@@ -517,13 +517,8 @@ fn with_auto_buff_off_auto_heal_keeps_recharge_items_going_and_nothing_is_cast()
     set(&mut r, &c);
     r.world.answer_last(Ok(()));
     r.after(1.0);
-    assert_eq!(
-        commands(&r)[1..],
-        [String::from(crate::Command::UseOn {
-            item: CHARGE,
-            target: SWORD
-        })]
-    );
+    assert_eq!(commands(&r)[1..], [on_me(&c, CHARGE)]);
+    never_on_gear(&r, &c);
     r.world.answer_last(Ok(()));
     c.equipped[0].mana = Some((1000, 1000));
     set(&mut r, &c);
@@ -592,15 +587,9 @@ fn recharge_items_reads_worn_mana_and_refills_an_item_under_the_line_from_the_fi
     set(&mut r, &c);
     r.world.answer_last(Ok(()));
     r.after(1.0);
-    // The sword at 20 percent: refilled before anything else, from a charge first, as the
-    // sources list it.
-    assert_eq!(
-        commands(&r)[1],
-        String::from(crate::Command::UseOn {
-            item: CHARGE,
-            target: SWORD
-        })
-    );
+    // The sword at 20 percent: refilled before anything else, from the stone with the most
+    // charge read, used on the character so that every worn item is refilled.
+    assert_eq!(commands(&r)[1], on_me(&c, STONE));
     let row = r
         .auto
         .status()
@@ -609,7 +598,7 @@ fn recharge_items_reads_worn_mana_and_refills_an_item_under_the_line_from_the_fi
         .expect("row");
     assert_eq!(
         row.report.doing.as_deref(),
-        Some("Refilling Iron Sword from Moderate Mana Charge.")
+        Some("Refilling Iron Sword from Mana Stone.")
     );
     r.world.answer_last(Ok(()));
     r.run(5.0, 0.5);
@@ -652,22 +641,13 @@ fn recharge_items_reads_worn_mana_and_refills_an_item_under_the_line_from_the_fi
     c.items_ready = true;
     set(&mut r, &c);
     r.run(1.0, 0.5);
-    assert_eq!(
-        commands(&r)[sent],
-        String::from(crate::Command::UseOn {
-            item: CHARGE,
-            target: SWORD
-        }),
-        "then the refill"
-    );
+    // The stone gave its mana, though its charge still reads 4000: the charge now.
+    assert_eq!(commands(&r)[sent], on_me(&c, CHARGE), "then the refill");
     r.world.answer_last(Err("refused by the client"));
     r.run(1.0, 0.5);
     assert_eq!(
         commands(&r)[sent + 1],
-        String::from(crate::Command::UseOn {
-            item: CHARGE,
-            target: SWORD
-        }),
+        on_me(&c, CHARGE),
         "a refusal for readiness keeps the charge"
     );
     c.equipped[0].mana = Some((1000, 1000));
@@ -692,8 +672,391 @@ fn recharge_items_reads_worn_mana_and_refills_an_item_under_the_line_from_the_fi
         .cloned()
         .expect("row");
     assert!(row.report.notes.contains(
-        &"Iron Sword is low on mana and no Mana Charge or Mana Stone is in the pack.".to_owned()
+        &"Iron Sword is low on mana and no charged mana stone or Mana Charge is in the pack."
+            .to_owned()
     ));
+    never_on_gear(&r, &c);
+}
+
+/// The commands that used a stone or charge of `c`'s.
+fn stone_uses(r: &Rig, c: &Character) -> Vec<String> {
+    commands(r)
+        .into_iter()
+        .filter(|cmd| {
+            c.mana_sources
+                .iter()
+                .any(|m| cmd.starts_with(&format!("UseOn {{ item: {},", m.id)))
+        })
+        .collect()
+}
+
+/// `stone` used on the character, which refills every worn item.
+fn on_me(c: &Character, stone: u32) -> String {
+    String::from(crate::Command::UseOn {
+        item: stone,
+        target: c.id,
+    })
+}
+
+/// The rule that is never broken: a stone or charge is used on the character, never on an item,
+/// which an empty stone would drain and destroy.
+fn never_on_gear(r: &Rig, c: &Character) {
+    for cmd in stone_uses(r, c) {
+        for it in c.equipped.iter().chain(&c.stowed) {
+            for m in &c.mana_sources {
+                assert_ne!(
+                    cmd,
+                    String::from(crate::Command::UseOn {
+                        item: m.id,
+                        target: it.id
+                    }),
+                    "a stone was used on {}",
+                    it.name
+                );
+            }
+        }
+        assert!(
+            cmd.ends_with(&format!("target: {} }}", c.id)),
+            "a stone went on something other than the character: {cmd}"
+        );
+    }
+}
+
+/// Recharge Items alone, with Auto-Buff off and Auto-Heal on: the sword at `sword` of 1000 mana
+/// read a moment ago, the coat holding none, and `sources` in the pack.
+fn refill_rig(sword: u32, sources: &[(u32, &str, Option<u32>)]) -> (Rig, Character) {
+    let mut c = caster(catalogue(1800), 400);
+    c.mana_sources = sources
+        .iter()
+        .map(|(id, name, mana)| ManaSource {
+            id: *id,
+            name: (*name).to_owned(),
+            mana: *mana,
+        })
+        .collect();
+    c.equipped[0].mana = Some((sword, 1000));
+    c.equipped[1].mana = Some((0, 0));
+    for it in &mut c.equipped {
+        it.appraised = Some(crate::sample::read_now());
+    }
+    let mut s = settings(&[]);
+    s.recharge.on = true;
+    let mut r = rig(&c, s);
+    r.auto
+        .set_feature(&mut r.world, BotFeature::SelfBuff, false)
+        .unwrap();
+    (r, c)
+}
+
+/// The server's lines this tick, gone by the next.
+fn hear(r: &mut Rig, lines: &[&str]) {
+    r.world.obs.loot_lines = lines.iter().map(|l| (*l).to_owned()).collect();
+    r.after(0.5);
+    r.world.obs.loot_lines.clear();
+}
+
+const STONE_B: u32 = 0x5000_0012;
+const STONE_C: u32 = 0x5000_0013;
+
+#[test]
+fn a_stone_or_charge_is_only_ever_used_on_the_character_and_never_on_a_worn_item() {
+    // Every way to a refill: the sword's read under the line, the server's word for the coat,
+    // a stone read first, and the macro off.
+    let (mut r, mut c) = refill_rig(
+        100,
+        &[
+            (STONE, "Major Mana Stone", Some(3000)),
+            (CHARGE, "Titan Mana Charge", None),
+            (STONE_B, "Greater Mana Stone", None),
+        ],
+    );
+    r.run(2.0, 0.5);
+    assert_eq!(stone_uses(&r, &c), [on_me(&c, STONE)]);
+    r.world.answer_last(Ok(()));
+    c.equipped[0].mana = Some((1000, 1000));
+    set(&mut r, &c);
+    r.run(10.0, 0.5);
+    let outstanding: Vec<_> = r.world.outstanding.iter().copied().collect();
+    for id in outstanding {
+        r.world.answer(id, Ok(()));
+    }
+    hear(&mut r, &["Your Chainmail Coat is out of Mana."]);
+    r.run(2.0, 0.5);
+    assert_eq!(
+        stone_uses(&r, &c).last(),
+        Some(&on_me(&c, CHARGE)),
+        "the server's word, with the stone empty: the charge"
+    );
+    r.world.answer_last(Ok(()));
+    hear(&mut r, &["Your items are fully charged."]);
+    r.run(5.0, 0.5);
+    never_on_gear(&r, &c);
+    // With the macro off as well.
+    let (mut r, c) = refill_rig(50, &[(STONE, "Mana Stone", Some(5000))]);
+    r.auto
+        .set_option(BotFeature::SelfBuff, "recharge_macro_off", "yes")
+        .unwrap();
+    r.auto
+        .set_feature(&mut r.world, BotFeature::Vitals, false)
+        .unwrap();
+    r.run(2.0, 0.5);
+    assert_eq!(stone_uses(&r, &c), [on_me(&c, STONE)]);
+    never_on_gear(&r, &c);
+}
+
+#[test]
+fn only_the_ordinary_stones_and_charges_refill_and_a_special_stone_only_where_items_names_it() {
+    let pack = [
+        (STONE, "Aligned Mana Stone", Some(9000)),
+        (STONE_B, "Unstable Mana Stone", Some(8000)),
+        (STONE_C, "Major Mana Stone", Some(3000)),
+        (CHARGE, "Titan Mana Charge", None),
+    ];
+    let (mut r, c) = refill_rig(100, &pack);
+    r.run(2.0, 0.5);
+    assert_eq!(
+        stone_uses(&r, &c),
+        [on_me(&c, STONE_C)],
+        "the Major stone, never a special one"
+    );
+    // Named in the Items list: that stone, and the charges, but no stone it doesn't name.
+    for (named, want) in [
+        ("Aligned Mana Stone", STONE),
+        ("Greater Mana Stone", CHARGE),
+    ] {
+        let (mut r, c) = refill_rig(100, &pack);
+        r.auto
+            .set_option(BotFeature::SelfBuff, "recharge_sources", named)
+            .unwrap();
+        r.run(2.0, 0.5);
+        assert_eq!(stone_uses(&r, &c), [on_me(&c, want)], "{named}");
+    }
+    // An Eternal Mana Charge first, its charge unread.
+    let mut eternal = pack.to_vec();
+    eternal.push((0x5000_0014, "Eternal Mana Charge", None));
+    let (mut r, c) = refill_rig(100, &eternal);
+    r.run(2.0, 0.5);
+    assert_eq!(stone_uses(&r, &c), [on_me(&c, 0x5000_0014)]);
+}
+
+#[test]
+fn a_stone_whose_charge_is_unread_is_read_first_then_used_and_an_empty_one_never() {
+    let (mut r, mut c) = refill_rig(100, &[(STONE, "Greater Mana Stone", None)]);
+    r.run(2.0, 0.5);
+    assert_eq!(
+        commands(&r),
+        [String::from(crate::Command::Appraise(STONE))],
+        "read, not used"
+    );
+    let row = r
+        .auto
+        .status()
+        .feature(BotFeature::SelfBuff)
+        .cloned()
+        .expect("row");
+    assert!(
+        row.report.notes.contains(
+            &"Iron Sword is low on mana. A mana stone is read for its charge first.".to_owned()
+        ),
+        "{:?}",
+        row.report.notes
+    );
+    c.mana_sources[0].mana = Some(3000);
+    set(&mut r, &c);
+    r.world.answer_last(Ok(()));
+    r.run(6.0, 0.5);
+    assert_eq!(stone_uses(&r, &c), [on_me(&c, STONE)], "then it refills");
+    assert_eq!(
+        commands(&r)
+            .iter()
+            .filter(|cmd| **cmd == String::from(crate::Command::Appraise(STONE)))
+            .count(),
+        1,
+        "read once"
+    );
+    // A stone read as empty is never used, and is not read again for 5 minutes.
+    let (mut r, c) = refill_rig(100, &[(STONE, "Greater Mana Stone", Some(0))]);
+    r.run(60.0, 1.0);
+    assert!(commands(&r).is_empty(), "{:?}", commands(&r));
+    // A Mana Charge needs no read.
+    let (mut r, c2) = refill_rig(100, &[(CHARGE, "Massive Mana Charge", Some(0))]);
+    r.run(2.0, 0.5);
+    assert_eq!(stone_uses(&r, &c2), [on_me(&c2, CHARGE)]);
+    never_on_gear(&r, &c);
+}
+
+#[test]
+fn the_servers_low_on_mana_refills_though_the_read_says_otherwise_until_it_says_full() {
+    let (mut r, c) = refill_rig(
+        900,
+        &[
+            (CHARGE, "Great Mana Charge", Some(1000)),
+            (STONE, "Great Mana Charge", Some(1000)),
+        ],
+    );
+    r.run(30.0, 1.0);
+    assert!(stone_uses(&r, &c).is_empty(), "the read says 90 percent");
+    hear(&mut r, &["Your Iron Sword is low on Mana."]);
+    r.run(1.0, 0.5);
+    assert_eq!(
+        stone_uses(&r, &c),
+        [on_me(&c, CHARGE)],
+        "the server's word wins"
+    );
+    r.world.obs.loot_lines = vec![
+        "The Mana Stone gives 1,000 points of mana to the following items: Iron Sword.\nYou need 2,000 more mana to fully charge your items.".to_owned(),
+    ];
+    r.world.answer_last(Ok(()));
+    r.after(0.5);
+    r.world.obs.loot_lines.clear();
+    r.run(2.0, 0.5);
+    assert_eq!(
+        stone_uses(&r, &c),
+        [on_me(&c, CHARGE), on_me(&c, STONE)],
+        "still short of full: the next charge"
+    );
+    r.world.obs.loot_lines = vec![
+        "The Mana Stone gives 1,000 points of mana to the following items: Iron Sword.".to_owned(),
+        "Your items are fully charged.".to_owned(),
+    ];
+    r.world.answer_last(Ok(()));
+    r.after(0.5);
+    r.world.obs.loot_lines.clear();
+    r.run(300.0, 2.0);
+    assert_eq!(stone_uses(&r, &c).len(), 2, "full: back to the reads");
+    never_on_gear(&r, &c);
+}
+
+#[test]
+fn a_stone_that_gave_its_mana_is_not_used_again_and_fully_charged_holds_the_refills() {
+    let (mut r, mut c) = refill_rig(
+        0,
+        &[
+            (STONE, "Major Mana Stone", Some(3000)),
+            (STONE_B, "Greater Mana Stone", Some(2000)),
+            (STONE_C, "Mana Stone", Some(1000)),
+        ],
+    );
+    // Each read of the sword answered at once; its read stays where the test puts it.
+    let serve_reads = |r: &mut Rig| {
+        let read = String::from(crate::Command::Appraise(SWORD));
+        let ids: Vec<_> = r
+            .world
+            .sent
+            .iter()
+            .filter(|(id, a)| {
+                r.world.outstanding.contains(id)
+                    && matches!(&a.body, crate::Body::Command(t) if *t == read)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            r.world.answer(id, Ok(()));
+        }
+    };
+    r.run(1.0, 0.5);
+    assert_eq!(stone_uses(&r, &c), [on_me(&c, STONE)], "the fullest stone");
+    r.world.obs.loot_lines = vec![
+        "The Mana Stone gives 3,000 points of mana to the following items: Iron Sword.\nYou need 2,000 more mana to fully charge your items.".to_owned(),
+    ];
+    r.world.answer_last(Ok(()));
+    r.after(0.5);
+    r.world.obs.loot_lines.clear();
+    for _ in 0..20 {
+        r.after(0.5);
+        serve_reads(&mut r);
+    }
+    assert_eq!(
+        stone_uses(&r, &c),
+        [on_me(&c, STONE), on_me(&c, STONE_B)],
+        "the sword still reads empty: stone B, not A again, whose charge still reads 3000"
+    );
+    r.world.obs.loot_lines = vec![
+        "The Mana Stone gives 2,000 points of mana to the following items: Iron Sword.\nYour items are fully charged.".to_owned(),
+    ];
+    r.world.answer_last(Ok(()));
+    r.after(0.5);
+    r.world.obs.loot_lines.clear();
+    for _ in 0..1200 {
+        r.after(1.0);
+        serve_reads(&mut r);
+    }
+    assert_eq!(
+        stone_uses(&r, &c).len(),
+        2,
+        "the same read as when the server said full counts as full, past the 2 minutes too"
+    );
+    // A newer read is real again.
+    c.equipped[0].mana = Some((100, 1000));
+    set(&mut r, &c);
+    r.run(2.0, 0.5);
+    assert_eq!(stone_uses(&r, &c).last(), Some(&on_me(&c, STONE_C)));
+    never_on_gear(&r, &c);
+}
+
+#[test]
+fn a_refill_with_no_answer_sets_the_stone_aside_five_minutes_and_an_eternal_charge_twenty_seconds()
+{
+    let (mut r, c) = refill_rig(100, &[(STONE, "Major Mana Stone", Some(3000))]);
+    r.run(1.0, 0.5);
+    assert_eq!(stone_uses(&r, &c).len(), 1);
+    // No answer: it times out at 8 seconds.
+    r.run(60.0, 1.0);
+    assert_eq!(stone_uses(&r, &c).len(), 1, "set aside");
+    r.run(250.0, 2.0);
+    assert_eq!(stone_uses(&r, &c).len(), 2, "tried again after 5 minutes");
+    let (mut r, c) = refill_rig(500, &[(CHARGE, "Eternal Mana Charge", None)]);
+    r.run(1.0, 0.5);
+    assert_eq!(
+        stone_uses(&r, &c),
+        [on_me(&c, CHARGE)],
+        "under 75 percent with an Eternal Mana Charge"
+    );
+    r.run(9.0, 1.0);
+    assert_eq!(stone_uses(&r, &c).len(), 1, "set aside after the timeout");
+    r.run(21.0, 1.0);
+    assert_eq!(stone_uses(&r, &c).len(), 2, "tried again within 20 seconds");
+    never_on_gear(&r, &c);
+}
+
+#[test]
+fn with_the_macro_off_stones_refill_while_auto_buff_and_auto_heal_are_both_off() {
+    for macro_off in [true, false] {
+        let (mut r, c) = refill_rig(100, &[(STONE, "Major Mana Stone", Some(3000))]);
+        let word = if macro_off { "yes" } else { "no" };
+        r.auto
+            .set_option(BotFeature::SelfBuff, "recharge_macro_off", word)
+            .unwrap();
+        r.auto
+            .set_feature(&mut r.world, BotFeature::Vitals, false)
+            .unwrap();
+        assert!(!r.auto.is_on(BotFeature::SelfBuff) && !r.auto.is_on(BotFeature::Vitals));
+        r.run(3.0, 0.5);
+        assert_eq!(r.auto.off_duty_wanted(), macro_off, "{word}");
+        if macro_off {
+            assert_eq!(stone_uses(&r, &c), [on_me(&c, STONE)]);
+            assert!(
+                r.auto
+                    .log()
+                    .lines()
+                    .any(|l| l.text.contains("while its feature is off")),
+                "said in the log"
+            );
+        } else {
+            assert!(commands(&r).is_empty(), "{:?}", commands(&r));
+        }
+    }
+    // With nothing to refill from, nothing is wanted with the macro off.
+    let (mut r, _) = refill_rig(100, &[]);
+    r.auto
+        .set_option(BotFeature::SelfBuff, "recharge_macro_off", "yes")
+        .unwrap();
+    r.auto
+        .set_feature(&mut r.world, BotFeature::Vitals, false)
+        .unwrap();
+    r.run(3.0, 0.5);
+    assert!(!r.auto.off_duty_wanted());
+    assert!(commands(&r).is_empty());
 }
 
 #[test]
@@ -1851,13 +2214,18 @@ fn the_weapon_goes_back_in_hand_when_a_fight_pauses_a_round() {
 }
 
 #[test]
-fn the_mana_reserve_is_one_and_a_half_times_the_best_stamina_to_mana_at_most_half_the_mana() {
+fn the_mana_reserve_is_one_and_a_half_times_the_best_stamina_to_mana_at_most_halfway_to_the_most() {
     // Stamina to Mana VI (difficulty 250) costs 60.
     let mut c = crate::sample::healer(400, 0);
     assert_eq!(c.stamina_to_mana().map(|s| s.level), Some(6));
     assert_eq!(c.mana_reserve(), 90);
     c.mana = (100, 150);
-    assert_eq!(c.mana_reserve(), 75, "half the most mana");
+    assert_eq!(c.mana_reserve(), 90, "60 and half of the 90 over it is 105");
+    c.mana = (100, 100);
+    assert_eq!(c.mana_reserve(), 80, "halfway from 60 to 100");
+    c.mana = (50, 60);
+    assert_eq!(c.mana_reserve(), 0, "it costs all the mana there is");
+    c.mana = (400, 400);
     // Life Magic 120 casts III (difficulty 100) at best: 30 mana.
     let mut c = crate::sample::healer(120, 0);
     assert_eq!(c.mana_reserve(), 45);
@@ -2690,10 +3058,7 @@ fn the_items_windows_stones_and_no_buff_reach_auto_buff_while_it_runs() {
     r.world.answer_last(Ok(()));
     r.after(1.0);
     assert!(
-        commands(&r).contains(&String::from(crate::Command::UseOn {
-            item: STONE,
-            target: SWORD
-        })),
+        commands(&r).contains(&on_me(&c, STONE)),
         "{:?}",
         commands(&r)
     );

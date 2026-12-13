@@ -234,11 +234,21 @@ fn life_mage_drinks_no_potions(pace: &Pace) -> Report {
         .iter()
         .filter(|(_, l)| l == &format!("use {:#x}", super::kit::POTIONS))
         .count();
+    // Under the emergency line a potion may go while a heal spell lands, as RynthAi's does.
+    let emergency = sim
+        .metrics
+        .log
+        .iter()
+        .filter(|l| l.text.contains("while a heal spell lands"))
+        .count();
     sim.check("Heal Self is cast", heals > 0, sim.log_tail(6));
     sim.check(
         "no potion is drunk while the spell does the job",
-        drunk == 0,
-        format!("{drunk} potions, {heals} heals: {}", sim.log_tail(8)),
+        drunk <= emergency,
+        format!(
+            "{drunk} potions, {emergency} in an emergency, {heals} heals: {}",
+            sim.log_tail(8)
+        ),
     );
     sim.check("the mage lives", sim.metrics.deaths == 0, sim.log_tail(6));
     sim.finish()
@@ -321,14 +331,17 @@ fn caster_swap_to_heal(pace: &Pace) -> Report {
     sim.run_for(40.0);
     let cast = first(&sim, &format!("cast {HEAL_SELF}"), "");
     sim.check("Heal Self is cast", cast.is_some(), sim.log_tail(6));
+    // As RynthAi's, the wand stays in hand: the fight's weapons come back only after a swing,
+    // with Weapons Back After Heals on.
+    let sword = format!("wield {SWORD:#x}");
     let back = sim
         .sent_at
         .iter()
-        .find(|(t, l)| cast.is_some_and(|c| *t > c) && l.starts_with(&format!("wield {SWORD:#x}")))
+        .find(|(t, l)| cast.is_some_and(|c| *t > c) && l.starts_with(&sword))
         .map(|(t, _)| *t);
     sim.check(
-        "the sword is back within 10 s of the heal",
-        matches!((cast, back), (Some(c), Some(b)) if b - c <= 10.0),
+        "the wand stays in hand after the heal",
+        cast.is_some() && back.is_none(),
         format!("cast {cast:?}, sword {back:?}"),
     );
     sim.finish()

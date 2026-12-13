@@ -24,6 +24,10 @@ pub(super) enum Ask {
     Open(WindowId),
     /// An engine setting, by its knob, with its new word.
     Knob(&'static str, String),
+    /// A summoning setting of Auto-Combat's.
+    Summons(super::super::automation::PetsAsk),
+    /// Appraise this item.
+    Appraise(u32),
 }
 
 /// A number being typed into a box.
@@ -226,7 +230,8 @@ impl Pen<'_, '_, '_, '_> {
     /// Takes the pointer from what lies under the type list before it is drawn; a press beside
     /// the list closes it and presses nothing else.
     pub fn cover(&mut self) -> Option<Covered> {
-        let r = self.s.picking.and(self.s.popup_rect)?;
+        let open = self.s.picking.is_some() || self.s.pet_popup.is_some();
+        let r = self.s.popup_rect.filter(|_| open)?;
         let input = &mut *self.ui.ctx.input;
         if r.contains(input.mouse.0, input.mouse.1) {
             let covered = Covered {
@@ -243,6 +248,7 @@ impl Pen<'_, '_, '_, '_> {
             input.pressed = [false; 3];
             input.captured = true;
             self.s.picking = None;
+            self.s.pet_popup = None;
         }
         None
     }
@@ -277,7 +283,7 @@ impl Pen<'_, '_, '_, '_> {
         if self.s.typing() || !self.ui.ctx.input.keys.contains(&vk::ESCAPE) {
             return;
         }
-        if self.s.picking.take().is_some() {
+        if self.s.picking.take().is_some() || self.s.pet_popup.take().is_some() {
             self.ui.ctx.input.take_key(vk::ESCAPE);
         }
     }

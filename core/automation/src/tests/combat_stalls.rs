@@ -1233,3 +1233,134 @@ fn a_mages_listed_wands_are_chosen_by_weakness_and_a_slayer_wand_comes_first() {
         h.commands()
     );
 }
+
+// ---- Missile ammunition crafting ----
+
+const HEADS: u32 = 0x5000_3101;
+const SHAFTS: u32 = 0x5000_3102;
+
+/// An archer with the bow in hand, nothing in the ammunition slot and bundles for plain arrows.
+fn fletcher(monsters: Vec<Monster>, bundles: u32) -> Fight {
+    use crate::combat::fletching::Bundle;
+    let mut f = Fight::new(rules(vec![]), monsters);
+    archer(&mut f, true);
+    f.field.fletching = vec![
+        Bundle {
+            id: HEADS,
+            name: "Bundle of Arrowheads".into(),
+            count: bundles,
+        },
+        Bundle {
+            id: SHAFTS,
+            name: "Bundle of Arrowshafts".into(),
+            count: bundles,
+        },
+    ];
+    f
+}
+
+fn combines(f: &Fight) -> usize {
+    f.commands()
+        .iter()
+        .filter(|c| {
+            **c == Command::UseOn {
+                item: HEADS,
+                target: SHAFTS,
+            }
+        })
+        .count()
+}
+
+#[test]
+fn a_bow_with_nothing_to_shoot_crafts_from_the_bundles_wields_them_and_shoots() {
+    use crate::sample_combat::FLETCHED;
+    let mut f = fletcher(vec![monster(1, "Drudge Skulker", 12.0)], 5);
+    f.tough(1, 100_000);
+    on(&mut f);
+    f.run(120);
+    let cmds = f.commands();
+    let first = position(
+        &cmds,
+        0,
+        &Command::UseOn {
+            item: HEADS,
+            target: SHAFTS,
+        },
+    )
+    .expect("crafted");
+    let wield = position(&cmds, first, &Command::Wield(FLETCHED)).expect("wielded");
+    assert!(
+        cmds[wield..]
+            .iter()
+            .any(|c| matches!(c, Command::Attack { target: 1, .. })),
+        "{cmds:?}"
+    );
+    assert!(
+        (1..=2).contains(&combines(&f)),
+        "the empty slot makes two combines at most: {cmds:?}"
+    );
+    assert!(f.field.ammo.iter().any(|a| a.id == FLETCHED && a.held));
+}
+
+#[test]
+fn the_line_for_a_bow_with_nothing_to_shoot_says_crafting_will_try() {
+    let mut f = fletcher(vec![monster(1, "Drudge Skulker", 12.0)], 0);
+    f.field.fletching.clear();
+    f.tough(1, 100_000);
+    on(&mut f);
+    f.run(20);
+    assert!(logged(
+        &f,
+        "There is no ammunition for the Longbow. Missile crafting will try to make some."
+    ));
+}
+
+#[test]
+fn make_ammo_now_with_auto_combat_off_tops_off_once_nothing_is_near() {
+    use crate::sample_combat::FLETCHED;
+    use crate::Clock;
+    let mut f = fletcher(Vec::new(), 20);
+    f.field.ammo = vec![ammo(ARROWS, "Arrow", ARROW, 40, true)];
+    f.set();
+    let (line, ok) = f.handle.ammo_make_now(&f.world.obs, f.clock.now());
+    assert!(ok, "{line}");
+    f.run(80);
+    assert_eq!(
+        combines(&f),
+        5,
+        "460 to go at about 100 a combine: {:?}",
+        f.commands()
+    );
+    let view = f.handle.ammo_view(&f.world.obs, f.clock.now(), false);
+    assert_eq!(
+        view.last,
+        "Make ammo when low made 5 combines of Arrow, about 500 arrows, and stopped because it \
+         made the 5 combines planned."
+    );
+    assert!(!view.running);
+    assert!(
+        !f.commands().contains(&Command::Wield(FLETCHED)),
+        "the arrows in the slot stay there"
+    );
+}
+
+#[test]
+fn make_ammo_now_waits_while_a_monster_is_within_thirty_five_metres() {
+    use crate::Clock;
+    let mut f = fletcher(vec![monster(1, "Drudge Skulker", 20.0)], 20);
+    f.field.ammo = vec![ammo(ARROWS, "Arrow", ARROW, 40, true)];
+    f.set();
+    assert!(f.handle.ammo_make_now(&f.world.obs, f.clock.now()).1);
+    f.run(50);
+    assert_eq!(combines(&f), 0);
+    let view = f.handle.ammo_view(&f.world.obs, f.clock.now(), false);
+    assert!(view.running, "Make ammo now still waits");
+    assert!(
+        view.status.contains("a monster is 20 m away"),
+        "{}",
+        view.status
+    );
+    f.field.monsters.clear();
+    f.run(100);
+    assert_eq!(combines(&f), 5, "{:?}", f.commands());
+}

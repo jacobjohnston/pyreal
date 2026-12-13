@@ -8,8 +8,9 @@ use std::sync::Arc;
 use pyreal_assets::tables::{SpellBase, SpellTable};
 use pyreal_automation::{
     power, Ammo, Arm, CombatSettings, CombatSpell, Debuff, Field, Fixture, FixtureKind, Monster,
-    MonsterRule, MonsterRules, OffHand, PetDevice, Power, PowerMode, Ranking, School, Shape,
-    Shield, SpellKind, Style, Unlist, Unlisted, Vital, Weapon, WeaponChoice, TOP_PRIORITY,
+    MonsterRule, MonsterRules, OffHand, PetDevice, PetKind, PetOut, PetSigns, Power, PowerMode,
+    Ranking, School, Shape, Shield, SpellKind, Style, Unlist, Unlisted, Vital, Weapon,
+    WeaponChoice, TOP_PRIORITY,
 };
 use pyreal_client_runtime::flight::{self, Flight};
 use pyreal_client_runtime::frame_hook::HookFrame;
@@ -59,41 +60,167 @@ const WIELD_SETS: [(u32, u32, u32); 4] = [
 ];
 /// Int property 25, the character's level.
 const LEVEL: u32 = 25;
-/// Int properties 92 and 91, an essence's charges and its most; 366 and 368, the skill its use
-/// asks trained or specialized (Summoning, 54, for a combat pet's); 18, its effects, which tell
-/// the element of its pet.
+/// Int properties 92 and 91 are an essence's charges and its most. 366 and 368 are the skill its
+/// use asks trained or specialized (Summoning, 54, for a combat pet's). 18 is its effects, which
+/// tell the element of its pet. 9053 and 9056 are ACECustom's bond level and stored potency.
 const STRUCTURE: u32 = 92;
 const MAX_STRUCTURE: u32 = 91;
 const USE_REQUIRES_SKILL: u32 = 366;
 const USE_REQUIRES_SKILL_SPEC: u32 = 368;
 const UI_EFFECTS: u32 = 18;
+const BOND_LEVEL: u32 = 9053;
+const STORED_POTENCY: u32 = 9056;
 /// What refills an empty essence.
 const SPIRIT: &str = "Encapsulated Spirit";
 
-/// A pet essence in the pack, by its signs as RynthAi's `PetDeviceKind` reads them: a combat
-/// pet's carries charges or asks for Summoning; one named an essence that shows neither summons
-/// a passive pet. `None` for anything else.
-fn pet_device(id: u32, name: &str, int: &dyn Fn(u32) -> Option<u32>) -> Option<PetDevice> {
-    let summoning = [USE_REQUIRES_SKILL, USE_REQUIRES_SKILL_SPEC]
+/// What the client was sent of an item that may be a pet essence.
+#[derive(Debug, Clone, Copy, Default)]
+struct EssenceRead {
+    /// Its name is on the Items list as a pet essence.
+    listed: bool,
+    signs: PetSigns,
+    /// Its charges, from the Structure the server keeps current in the public description, else
+    /// from the appraisal, which goes stale after a summon.
+    charges: Option<u32>,
+    effects: u32,
+}
+
+/// A pet essence in the pack. It is one named as a pet's (an essence, a healing, stamina or
+/// cosmetic pet), one the Items list or the Pets tab names, or one whose use asks for Summoning.
+/// Whether it summons a combat pet is told by its signs, as RynthAi's `PetDeviceKind` reads them.
+/// `None` for anything else.
+fn pet_device(id: u32, name: &str, read: &EssenceRead) -> Option<PetDevice> {
+    let summoning = [read.signs.requires, read.signs.requires_spec]
         .into_iter()
-        .any(|k| int(k) == Some(pyreal_automation::SUMMONING));
-    let charges = int(STRUCTURE);
-    let essence = name.to_ascii_lowercase().contains("essence");
-    if !summoning && !essence {
+        .any(|k| k == Some(pyreal_automation::SUMMONING));
+    if !summoning && !read.listed && !pyreal_automation::is_pet_name(name) {
         return None;
     }
     Some(PetDevice {
         id,
         name: name.to_owned(),
-        charges,
-        combat: summoning || charges.is_some() || int(MAX_STRUCTURE).is_some(),
-        element: pet_element(int(UI_EFFECTS).unwrap_or(0), name),
+        wcid: read.signs.wcid,
+        charges: read.charges,
+        kind: PetKind::judge(&read.signs),
+        element: pet_element(read.effects, name),
     })
+}
+
+/// What the client was sent of `id` that tells a pet essence.
+fn essence_read(
+    world: &pyreal_client_model::World,
+    id: ObjectId,
+    w: &pyreal_client_model::Weenie,
+    listed: bool,
+) -> EssenceRead {
+    let int = |k| crate::reads::int(world, id, k).and_then(|v| u32::try_from(v).ok());
+    let charges = w.pwd.structure.map(u32::from).or_else(|| int(STRUCTURE));
+    EssenceRead {
+        listed,
+        signs: PetSigns {
+            wcid: w.pwd.wcid,
+            charges: charges.is_some()
+                || w.pwd.max_structure.is_some()
+                || int(MAX_STRUCTURE).is_some(),
+            requires: int(USE_REQUIRES_SKILL),
+            requires_spec: int(USE_REQUIRES_SKILL_SPEC),
+            bond_level: int(BOND_LEVEL),
+            potency: int(STORED_POTENCY).is_some(),
+            underlay: w.pwd.icon_underlay_id,
+            appraised: world.appraisal.get(id).is_some(),
+        },
+        charges,
+        effects: w.pwd.effects.or_else(|| int(UI_EFFECTS)).unwrap_or(0),
+    }
+}
+
+/// What the client was sent of each pet essence in `field`, for the Pets tab's stat lines.
+#[must_use]
+pub fn pet_reads(
+    world: &pyreal_client_model::World,
+    field: &Field,
+) -> Vec<pyreal_automation::combat::stats::PetReads> {
+    use pyreal_automation::combat::stats::{props, PetReads};
+    const INTS: [u32; 30] = [
+        props::DAMAGE_TYPE,
+        props::MAX_STRUCTURE,
+        props::STRUCTURE,
+        props::WORKMANSHIP,
+        props::SUMMONING_MASTERY,
+        props::USE_LEVEL_REQUIREMENT,
+        props::USE_REQUIRES_LEVEL,
+        props::GEAR_DAMAGE,
+        props::GEAR_DAMAGE_RESIST,
+        props::GEAR_CRIT,
+        props::GEAR_CRIT_RESIST,
+        props::GEAR_CRIT_DAMAGE,
+        props::GEAR_CRIT_DAMAGE_RESIST,
+        props::DAMAGE_RATING,
+        props::DAMAGE_RESIST_RATING,
+        props::CRIT_RATING,
+        props::CRIT_DAMAGE_RATING,
+        props::CRIT_RESIST_RATING,
+        props::CRIT_DAMAGE_RESIST_RATING,
+        props::BOND_LEVEL,
+        props::CAPTURED_DAMAGE_TYPE,
+        props::POTENCY_STORED,
+        props::MALE_BREEDING_CHARGES,
+        props::MUT_DAMAGE,
+        props::MUT_DAMAGE_RESIST,
+        props::MUT_CRIT,
+        props::MUT_VITALITY,
+        props::MUT_POTENCY,
+        props::MUTATION_COUNT,
+        props::MATURITY_KILLS,
+    ];
+    field
+        .pets
+        .iter()
+        .map(|d| {
+            let id = ObjectId(d.id);
+            let mut ints: Vec<(u32, i32)> = INTS
+                .iter()
+                .filter_map(|k| {
+                    let v = crate::reads::int(world, id, *k)?;
+                    Some((*k, i32::try_from(v).ok()?))
+                })
+                .collect();
+            // The charges the server keeps current after a summon.
+            if let Some(c) = d.charges.and_then(|c| i32::try_from(c).ok()) {
+                ints.retain(|(k, _)| *k != props::STRUCTURE);
+                ints.push((props::STRUCTURE, c));
+            }
+            let flag = |k| crate::reads::boolean(world, id, k);
+            PetReads {
+                id: d.id,
+                name: d.name.clone(),
+                appraised: world.appraisal.get(id).is_some(),
+                ints,
+                male: flag(props::MALE_OVERRIDE),
+                neutered: flag(props::NEUTERED).unwrap_or(false),
+                juvenile: flag(props::JUVENILE).unwrap_or(false),
+                next_breeding: crate::reads::float(world, id, props::NEXT_BREEDING_TIME),
+                element: d.element.map(|e| e.name().to_owned()).unwrap_or_default(),
+            }
+        })
+        .collect()
+}
+
+/// A pet's lifespan and the time left of it, int properties 267 and 268, which come with its
+/// appraisal.
+#[must_use]
+pub fn pet_lifespan(world: &pyreal_client_model::World, id: u32) -> (Option<u32>, Option<u32>) {
+    let int = |k| {
+        crate::reads::int(world, ObjectId(id), k)
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|v| *v > 0)
+    };
+    (int(267), int(268))
 }
 
 /// The element of an essence's pet: by its effects, else by words in its name, as RynthAi's
 /// `PetChoice` reads them.
-fn pet_element(effects: u32, name: &str) -> Option<DamageType> {
+pub(crate) fn pet_element(effects: u32, name: &str) -> Option<DamageType> {
     const BY_EFFECT: [(u32, DamageType); 8] = [
         (0x20, DamageType::Fire),
         (0x40, DamageType::Lightning),
@@ -680,6 +807,9 @@ pub struct Fighting {
     far_at: Option<f64>,
     /// The names that struck at the character, and when (frame time).
     struck: BTreeMap<String, f64>,
+    /// The essences the Items list names, lower case. An item of one of these names is read as a
+    /// pet essence whatever it is called.
+    pet_names: Vec<String>,
 }
 
 impl Default for Fighting {
@@ -698,6 +828,7 @@ impl Default for Fighting {
             far: Vec::new(),
             far_at: None,
             struck: BTreeMap::new(),
+            pet_names: Vec::new(),
         }
     }
 }
@@ -706,6 +837,15 @@ impl Fighting {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The essences the Items list names, read as pet essences whatever they are called.
+    pub fn set_pet_names(&mut self, names: &[String]) {
+        self.pet_names = names
+            .iter()
+            .map(|n| n.trim().to_ascii_lowercase())
+            .filter(|n| !n.is_empty())
+            .collect();
     }
 
     /// Judge sight by `rules` from now: what was swept by others is swept again.
@@ -792,7 +932,7 @@ impl Fighting {
         self.struck
             .retain(|_, t| now - *t < STRUCK_KEPT && now >= *t);
         let mut far = Vec::new();
-        // The character's own pets: "<name>'s ..." creatures.
+        // The character's own pets are "<name>'s ..." creatures, or those the server says it owns.
         let pet_prefix = world
             .weenie(me)
             .map(|w| format!("{}'s ", w.pwd.name))
@@ -809,8 +949,12 @@ impl Fighting {
                 if pet_prefix
                     .as_deref()
                     .is_some_and(|p| w.pwd.name.starts_with(p))
+                    || w.pwd.pet_owner == Some(me)
                 {
-                    field.pets_out.push(id.0);
+                    field.pets_out.push(PetOut {
+                        id: id.0,
+                        name: w.pwd.name.clone(),
+                    });
                     continue;
                 }
                 let at = frame.places.object(id);
@@ -930,7 +1074,12 @@ impl Fighting {
                     field.spirits.push(id.0);
                     continue;
                 }
-                if let Some(p) = pet_device(id.0, &w.pwd.name, &int) {
+                let listed = self
+                    .pet_names
+                    .iter()
+                    .any(|n| w.pwd.name.eq_ignore_ascii_case(n));
+                let read = essence_read(world, id, w, listed);
+                if let Some(p) = pet_device(id.0, &w.pwd.name, &read) {
                     field.pets.push(p);
                     continue;
                 }
@@ -957,6 +1106,18 @@ impl Fighting {
                     continue;
                 }
                 _ => {}
+            }
+            // The heads, shafts and loose ammunition the ammunition crafter reads.
+            if !held
+                && pyreal_automation::combat::fletching::recipes::is_fletching_name(&w.pwd.name)
+            {
+                field
+                    .fletching
+                    .push(pyreal_automation::combat::fletching::Bundle {
+                        id: id.0,
+                        name: w.pwd.name.clone(),
+                        count,
+                    });
             }
             let t = w.inq_type();
             let arm = if t & item_type::CASTER != 0 {
@@ -1002,6 +1163,7 @@ impl Fighting {
         field.ammo.sort_by_key(|a| a.id);
         field.shields.sort_by_key(|sh| sh.id);
         field.pets.sort_by_key(|p| p.id);
+        field.fletching.sort_by_key(|b| b.id);
         field.spirits.sort_unstable();
         let known: Vec<u32> = world
             .player_qualities()
@@ -1151,7 +1313,7 @@ const MAX_DISENGAGE: f32 = 250.0;
 /// `give_up_seconds` (0 never), `tries`, `unreached_seconds`, `attack_settle_ms`,
 /// `swap_gain_percent`, `switch_wait_ms`, `slayer_element`, `melee_off_hazards`, `spell_delay_ms`,
 /// `peace_when_idle`, the `[sight]`,
-/// `[stay_alive]`, `[kite]` and `[summons]` tables, and
+/// `[stay_alive]`, `[kite]`, `[summons]` and `[ammo]` tables, and
 /// the `[[monster]]` rules (each with its `style`, `shapes` and `spells`, `expression`, `kite`,
 /// `pet_damage`, `custom_debuffs` and `off_hand_item`).
 #[must_use]
@@ -1415,16 +1577,40 @@ pub fn combat_settings(text: &str) -> (CombatSettings, Option<String>) {
             s.kite_tag_first = b;
         }
     }
+    // RynthAi's missile ammunition crafting and Make ammo when low.
+    if let Some(t) = doc.get("ammo").and_then(toml::Value::as_table) {
+        use pyreal_automation::combat::fletching::{MAX_BELOW, MAX_UP_TO};
+        let a = &mut s.ammo;
+        if let Some(b) = t.get("craft").and_then(toml::Value::as_bool) {
+            a.craft = b;
+        }
+        if let Some(b) = t.get("when_low").and_then(toml::Value::as_bool) {
+            a.when_low = b;
+        }
+        if let Some(k) = text_of(t, "kind") {
+            a.kind = k.trim().to_owned();
+        }
+        if let Some(n) = int(t, "below") {
+            a.below = u32::try_from(n.clamp(1, i64::from(MAX_BELOW))).unwrap_or(1);
+        }
+        if let Some(n) = int(t, "up_to") {
+            a.up_to = u32::try_from(n.clamp(1, i64::from(MAX_UP_TO))).unwrap_or(1);
+        }
+    }
     if let Some(t) = doc.get("summons").and_then(toml::Value::as_table) {
         if let Some(b) = t.get("summon").and_then(toml::Value::as_bool) {
             s.summon = b;
         }
         #[allow(clippy::cast_possible_truncation)]
         if let Some(m) = num(t, "range").filter(|m| m.is_finite()) {
-            s.pet_range = m.clamp(1.0, f64::from(MAX_RANGE)) as f32;
+            s.pet_range = m.clamp(
+                f64::from(*pyreal_automation::PET_RANGE.start()),
+                f64::from(*pyreal_automation::PET_RANGE.end()),
+            ) as f32;
         }
         if let Some(n) = int(t, "monsters") {
-            s.pet_monsters = u32::try_from(n.clamp(1, 50)).unwrap_or(1);
+            let (low, high) = pyreal_automation::PET_MONSTERS.into_inner();
+            s.pet_monsters = u32::try_from(n.clamp(i64::from(low), i64::from(high))).unwrap_or(1);
         }
         if let Some(b) = t.get("refill").and_then(toml::Value::as_bool) {
             s.pet_refill = b;
@@ -1440,6 +1626,46 @@ pub fn combat_settings(text: &str) -> (CombatSettings, Option<String>) {
             .into_iter()
             .filter(|n| !n.trim().is_empty())
             .collect();
+        // RynthAi's Pets tab: the healing and cosmetic pets and the roles given essences.
+        let c = &mut s.pet_care;
+        let whole = |k: &str| int(t, k).and_then(|n| u32::try_from(n.max(0)).ok());
+        for (key, into) in [
+            ("healing", &mut c.heal),
+            ("healing_dismiss", &mut c.heal_dismiss),
+            ("cosmetic_out", &mut c.cosmetic_out),
+        ] {
+            if let Some(b) = t.get(key).and_then(toml::Value::as_bool) {
+                *into = b;
+            }
+        }
+        for (key, into) in [
+            ("healing_below", &mut c.heal_below),
+            ("healing_least", &mut c.heal_least),
+            ("healing_again", &mut c.heal_again),
+            ("healing_wait", &mut c.heal_wait),
+            ("cosmetic_again", &mut c.cosmetic_again),
+        ] {
+            if let Some(n) = whole(key) {
+                *into = n;
+            }
+        }
+        if let Some(n) = text_of(t, "healing_pet") {
+            c.heal_pet = n.trim().to_owned();
+        }
+        if let Some(n) = text_of(t, "cosmetic_pet") {
+            c.cosmetic_pet = n.trim().to_owned();
+        }
+        if let Some(roles) = t.get("roles").and_then(toml::Value::as_table) {
+            for (name, role) in roles {
+                match role.as_str().and_then(pyreal_automation::PetRole::from_key) {
+                    Some(r) if !name.trim().is_empty() => c.roles.push((name.trim().to_owned(), r)),
+                    _ => problems.push(format!(
+                        "The pet role of {name} is not combat, healing or cosmetic."
+                    )),
+                }
+            }
+        }
+        c.bound();
     }
     let mut rules = Vec::new();
     for t in doc
@@ -1729,7 +1955,34 @@ pub fn combat_toml(s: &CombatSettings) -> String {
     if !s.pets.is_empty() {
         summons.insert("essences".into(), s.pets.clone().into());
     }
+    let c = &s.pet_care;
+    summons.insert("healing".into(), c.heal.into());
+    summons.insert("healing_pet".into(), c.heal_pet.as_str().into());
+    summons.insert("healing_below".into(), i64::from(c.heal_below).into());
+    summons.insert("healing_least".into(), i64::from(c.heal_least).into());
+    summons.insert("healing_dismiss".into(), c.heal_dismiss.into());
+    summons.insert("healing_again".into(), i64::from(c.heal_again).into());
+    summons.insert("healing_wait".into(), i64::from(c.heal_wait).into());
+    summons.insert("cosmetic_pet".into(), c.cosmetic_pet.as_str().into());
+    summons.insert("cosmetic_out".into(), c.cosmetic_out.into());
+    summons.insert("cosmetic_again".into(), i64::from(c.cosmetic_again).into());
+    if !c.roles.is_empty() {
+        let roles: toml::Table = c
+            .roles
+            .iter()
+            .map(|(n, r)| (n.clone(), toml::Value::from(r.key())))
+            .collect();
+        summons.insert("roles".into(), roles.into());
+    }
     doc.insert("summons".into(), summons.into());
+    let a = &s.ammo;
+    let mut ammo = toml::Table::new();
+    ammo.insert("craft".into(), a.craft.into());
+    ammo.insert("kind".into(), a.kind.as_str().into());
+    ammo.insert("when_low".into(), a.when_low.into());
+    ammo.insert("below".into(), i64::from(a.below).into());
+    ammo.insert("up_to".into(), i64::from(a.up_to).into());
+    doc.insert("ammo".into(), ammo.into());
     let rules: Vec<toml::Value> = s
         .rules
         .rules
@@ -1836,8 +2089,14 @@ impl PetsAndKite {
     pub fn apply(&self, s: &mut CombatSettings) {
         match *self {
             Self::Summon(b) => s.summon = b,
-            Self::PetRange(m) => s.pet_range = m.clamp(1.0, MAX_RANGE),
-            Self::PetMonsters(n) => s.pet_monsters = n.clamp(1, 50),
+            Self::PetRange(m) => {
+                let r = pyreal_automation::PET_RANGE;
+                s.pet_range = m.clamp(*r.start(), *r.end());
+            }
+            Self::PetMonsters(n) => {
+                let r = pyreal_automation::PET_MONSTERS;
+                s.pet_monsters = n.clamp(*r.start(), *r.end());
+            }
             Self::PetRefill(b) => s.pet_refill = b,
             Self::PetElement(e) => s.pet_element = e,
             Self::KiteMetres(m) => {
@@ -2166,23 +2425,107 @@ kite = "pull"
     }
 
     #[test]
+    fn missile_crafting_and_make_ammo_when_low_are_read_and_written_back() {
+        use pyreal_automation::combat::fletching::AmmoCraft;
+        let text = r#"
+[ammo]
+craft = false
+kind = "Greater Prismatic"
+when_low = true
+below = 7000
+up_to = 300
+"#;
+        let (s, why) = combat_settings(text);
+        assert_eq!(why, None);
+        let a = &s.ammo;
+        assert!(!a.craft && a.when_low);
+        assert_eq!(a.tier(), "Greater Prismatic");
+        assert_eq!((a.below, a.up_to), (5000, 300), "into RynthAi's bounds");
+        let (back, why) = combat_settings(&combat_toml(&s));
+        assert_eq!(why, None);
+        assert_eq!(back, s);
+        let (plain, _) = combat_settings("");
+        assert_eq!(plain.ammo, AmmoCraft::default());
+        assert!(plain.ammo.craft, "on by default, as RynthAi has it");
+    }
+
+    #[test]
+    fn the_pets_tabs_healing_and_cosmetic_pets_and_roles_are_read_and_written_back() {
+        use pyreal_automation::PetRole;
+        let text = r#"
+[summons]
+essences = ["Fire K'nath Essence"]
+healing = true
+healing_pet = "Healing Buddy Essence"
+healing_below = 150
+healing_least = 250
+healing_dismiss = false
+healing_again = 4
+healing_wait = 2
+cosmetic_pet = "Plush Wasp Essence"
+cosmetic_out = true
+cosmetic_again = 9000
+[summons.roles]
+"Healing Buddy Essence" = "healing"
+"Plush Wasp Essence" = "cosmetic"
+"Odd Essence" = "sideways"
+"#;
+        let (s, why) = combat_settings(text);
+        assert!(why.is_some_and(|w| w.contains("Odd Essence")));
+        let c = &s.pet_care;
+        assert!(c.heal && !c.heal_dismiss && c.cosmetic_out);
+        assert_eq!(c.heal_pet, "Healing Buddy Essence");
+        assert_eq!(c.cosmetic_pet, "Plush Wasp Essence");
+        // Into RynthAi's bounds.
+        assert_eq!((c.heal_below, c.heal_least), (99, 250));
+        assert_eq!((c.heal_again, c.heal_wait, c.cosmetic_again), (4, 5, 600));
+        assert_eq!(c.role_set("plush wasp essence"), Some(PetRole::Cosmetic));
+        assert_eq!(c.roles.len(), 2);
+        let (back, why) = combat_settings(&combat_toml(&s));
+        assert_eq!(why, None);
+        assert_eq!(back, s);
+        let (plain, _) = combat_settings("");
+        assert_eq!(plain.pet_care, pyreal_automation::PetCare::default());
+    }
+
+    #[test]
     fn an_essence_is_known_by_its_signs_and_its_pet_element_by_its_effects_or_name() {
-        let ints = |pairs: &'static [(u32, u32)]| {
-            move |k: u32| pairs.iter().find(|(key, _)| *key == k).map(|(_, v)| *v)
-        };
-        let combat = pet_device(1, "Fire K'nath Essence (50)", &ints(&[(92, 40), (91, 50)]))
-            .expect("an essence");
-        assert!(combat.combat);
+        let read =
+            |listed: bool, charges: Option<u32>, requires: Option<u32>, effects: u32| EssenceRead {
+                listed,
+                signs: PetSigns {
+                    charges: charges.is_some(),
+                    requires,
+                    appraised: true,
+                    ..PetSigns::default()
+                },
+                charges,
+                effects,
+            };
+        let combat = pet_device(
+            1,
+            "Fire K'nath Essence (50)",
+            &read(false, Some(40), None, 0),
+        )
+        .expect("an essence");
+        assert_eq!(combat.kind, PetKind::Combat);
         assert_eq!(combat.charges, Some(40));
         assert_eq!(combat.element, Some(DamageType::Fire));
-        let by_skill = pet_device(2, "Duo Summon Gem", &ints(&[(366, 54), (18, 0x80)]))
+        let by_skill = pet_device(2, "Duo Summon Gem", &read(false, None, Some(54), 0x80))
             .expect("asks for Summoning");
-        assert!(by_skill.combat);
+        assert_eq!(by_skill.kind, PetKind::Combat);
         assert_eq!(by_skill.element, Some(DamageType::Cold), "by its effects");
-        let passive = pet_device(3, "Common Golem Essence", &ints(&[])).expect("named one");
-        assert!(!passive.combat, "no charges, no Summoning: a passive pet's");
+        let passive =
+            pet_device(3, "Common Golem Essence", &read(false, None, None, 0)).expect("named one");
+        assert_eq!(passive.kind, PetKind::NotCombat, "appraised with no sign");
         assert_eq!(passive.element, Some(DamageType::Bludgeon));
-        assert!(pet_device(4, "Healing Kit", &ints(&[(92, 10)])).is_none());
+        assert!(pet_device(4, "Healing Kit", &read(false, Some(10), None, 0)).is_none());
+        assert!(
+            pet_device(5, "Essence of Zerzelikyr", &read(false, None, None, 0)).is_none(),
+            "only a name that ends in Essence is one"
+        );
+        let listed = pet_device(6, "Duo Summon Gem", &read(true, None, None, 0));
+        assert!(listed.is_some(), "the Items list names it");
     }
 
     #[test]

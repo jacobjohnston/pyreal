@@ -7,11 +7,17 @@
 //! Nothing here touches the game: the host says what it sees ([`Seen`]) each tick and carries out
 //! what comes back ([`Out`]). Test Mode sends nothing at all: it prints what would be done.
 //!
+//! A split goes one at a time and is watched until the pack shows where it went, over the end of
+//! a run too. Part stacks of an item are merged down to one before a split, since a split lands on
+//! a part stack of the same item when there is one. A stack a split made to be sold is sold even
+//! when a rule reads the smaller stack differently.
+//!
 //! Selling goes through Auto-Sell's own refusals ([`planner::never_sold`]): a rare, a tinkered,
-//! imbued, retained or inscribed item, a trade note, an item never appraised, a Keep-marked one, a
-//! worn one and a pack are never sold, by a profile or by a command.
+//! imbued, retained or inscribed item, an item never appraised, a Keep-marked one, a worn one and a
+//! pack are never sold, by a profile or by a command. A trade note is sold as RynthAi sells one:
+//! only to pay for a ware the profile wants, one note at a time.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,7 +28,7 @@ pub mod planner;
 #[cfg(test)]
 mod tests;
 
-use planner::{ForSale, Trade};
+use planner::{ForSale, SplitOffs, SplitOutcome, Trade};
 
 /// The least and most tries, and milliseconds between them, of `/ub vendor open`.
 pub const TRIES: (u32, u32) = (1, 20);
@@ -53,6 +59,14 @@ const ADD_APPRAISALS: usize = 20;
 const MAX_SINGLES: u64 = 1000;
 /// The most held-back items the test report names.
 const REPORT_HELD: usize = 10;
+/// Splits and merges in a row with no trade between them before a run gives up. They only get the
+/// stacks ready for a trade, so more of them are going round in circles.
+const MAX_TIDY_STEPS: u32 = 8;
+/// How often an appraisal outside the run's first round of them is asked, and how many times.
+const ID_RESEND: Duration = Duration::from_millis(1500);
+const ID_TRIES: u8 = 3;
+/// How long a run waits before it looks again for an appraisal it waits on.
+const ID_WAIT: Duration = Duration::from_millis(500);
 
 /// AutoVendor's settings, with RynthAi's defaults: off, and in Test Mode when turned on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,6 +178,8 @@ pub struct Seen {
     pub ready: bool,
     /// The vendor window's own buy list, and its sell list, have rows.
     pub listed: (bool, bool),
+    /// The profile is the vendor's own, or one named on `/ub autovendor`, and not `default.utl`.
+    pub own_profile: bool,
 }
 
 /// What AutoVendor asks of the host.
@@ -209,12 +225,45 @@ enum Phase {
         until: Duration,
         expect: Expect,
     },
-    Splitting {
+    /// Waiting for the pack to show where the split went.
+    Splitting,
+    /// One stack put onto another, done when either count moves.
+    Merging {
+        source: u32,
+        target: u32,
+        source_count: u32,
+        target_count: u32,
         name: String,
-        count: u32,
-        before: BTreeSet<u32>,
         until: Duration,
     },
+}
+
+/// A split sent and not yet seen in the pack. It outlives the run, so a vendor closed in the
+/// middle of one still learns where the units went, and the next run does not split again.
+#[derive(Debug, Clone)]
+struct PendingSplit {
+    source: u32,
+    source_before: u32,
+    amount: u32,
+    name: String,
+    class: u32,
+    /// The rule that sold the stack it comes from.
+    rule: String,
+    /// Every item before the split.
+    before: BTreeSet<u32>,
+    /// The item's stacks and their counts before the split.
+    siblings: BTreeMap<u32, u32>,
+    until: Duration,
+}
+
+/// How a split watched came out.
+#[derive(Debug, Clone)]
+enum SplitEnd {
+    /// It is in the pack, as a new stack or on one that was there.
+    Done {
+        new: bool,
+    },
+    Failed(String),
 }
 
 #[derive(Debug, Clone)]
@@ -230,6 +279,10 @@ struct Session {
     /// Wares a buy was sent for that never came: not asked for again this run.
     unbought: BTreeSet<String>,
     told_waiting: bool,
+    /// Splits or merges that never showed up, in a row.
+    tidy_fails: u32,
+    /// Splits and merges since the last trade.
+    tidy_steps: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -267,6 +320,10 @@ pub struct AutoVendor {
     adding: Option<Adding>,
     buy_list: Vec<(u32, u64)>,
     sell_list: Vec<u32>,
+    pending: Option<PendingSplit>,
+    offs: SplitOffs,
+    /// Appraisals asked outside a run's first round of them, how often, and when last.
+    extra_ids: BTreeMap<u32, (u8, Duration)>,
 }
 
 /// A number with its thousands marked.
@@ -346,7 +403,7 @@ impl AutoVendor {
     /// Whether the host must say what it sees.
     #[must_use]
     pub fn looking(&self) -> bool {
-        self.session.is_some() || self.adding.is_some()
+        self.session.is_some() || self.adding.is_some() || self.pending.is_some()
     }
 
     /// Whether walking, looting and errands wait.
@@ -381,6 +438,8 @@ impl AutoVendor {
             skip: BTreeSet::new(),
             unbought: BTreeSet::new(),
             told_waiting: false,
+            tidy_fails: 0,
+            tidy_steps: 0,
         });
     }
 
@@ -442,8 +501,18 @@ impl AutoVendor {
         if let Some(seen) = seen {
             self.add(now, seen, &mut out);
         }
+        // A split is watched in any phase, and with no run, as one sent before the vendor closed.
+        let end = seen.and_then(|seen| {
+            let end = self.watch_split(now, seen, &mut out);
+            self.offs.read(&seen.inventory);
+            self.extra_ids
+                .retain(|id, _| seen.inventory.items.contains_key(id));
+            end
+        });
         if let Some(mut s) = self.session.take() {
-            if self.advance(&mut s, now, seen, &mut out) {
+            if self.split_ended(&mut s, end, now, &mut out)
+                && self.advance(&mut s, now, seen, &mut out)
+            {
                 self.session = Some(s);
             } else {
                 out.push(self.think(format!("AutoVendor finished: {}", s.name)));
@@ -473,12 +542,15 @@ impl AutoVendor {
         out.push(self.think("AutoVendor failed to open vendor".to_owned()));
     }
 
-    /// A trade that did not go through; whether the run goes on.
+    /// A trade that did not go through, and whether the run goes on. A sale refused for one item of
+    /// `sold` the refusal names by its id leaves that item out for the rest of the run, and is not
+    /// counted as a failure.
     fn failed(
         &mut self,
         s: &mut Session,
         buy: bool,
         why: &str,
+        sold: &[u32],
         now: Duration,
         out: &mut Vec<Out>,
     ) -> bool {
@@ -487,6 +559,12 @@ impl AutoVendor {
             "AutoVendor: vendor {what} refused: {why}"
         )));
         out.push(Out::Clear { sell: !buy });
+        let named = named_id(why).filter(|id| !buy && sold.contains(id));
+        if named.is_some_and(|id| s.skip.insert(id)) {
+            s.phase = Phase::Ready;
+            s.next_at = now + RETRY;
+            return true;
+        }
         s.failures += 1;
         if s.failures >= MAX_FAILURES {
             out.push(self.think(format!("AutoVendor Fatal - {why}")));
@@ -497,6 +575,120 @@ impl AutoVendor {
         true
     }
 
+    /// A split or a merge that never showed up, and whether the run goes on. Three in a row end
+    /// it.
+    fn tidy_failed(&self, s: &mut Session, what: &str, out: &mut Vec<Out>) -> bool {
+        s.tidy_fails += 1;
+        if s.tidy_fails >= MAX_FAILURES {
+            out.push(self.think(format!(
+                "AutoVendor Fatal - {what}, {MAX_FAILURES} times in a row"
+            )));
+            return false;
+        }
+        s.phase = Phase::Ready;
+        true
+    }
+
+    /// Ask for `id`'s appraisal outside a run's first round of them, and say whether it is worth
+    /// waiting for. It is while one is asked or another may be, and not once it has come or three
+    /// went unanswered.
+    fn await_id(&mut self, id: u32, now: Duration, seen: &Seen, out: &mut Vec<Out>) -> bool {
+        if seen.inventory.items.get(&id).is_none_or(|t| t.appraised) {
+            return false;
+        }
+        let (tries, last) = self.extra_ids.get(&id).copied().unwrap_or_default();
+        if tries > 0 && now.saturating_sub(last) < ID_RESEND {
+            return true;
+        }
+        if tries >= ID_TRIES {
+            return false;
+        }
+        out.push(Out::Do(Command::Appraise(id)));
+        self.extra_ids.insert(id, (tries + 1, now));
+        true
+    }
+
+    /// Look for where the split under way went. A stack it made is kept as one to sell, and
+    /// appraised.
+    fn watch_split(&mut self, now: Duration, seen: &Seen, out: &mut Vec<Out>) -> Option<SplitEnd> {
+        let p = self.pending.as_ref()?;
+        let inv = &seen.inventory;
+        let source_now = inv.items.get(&p.source).map_or(0, |t| t.stack.max(1));
+        let stacks: Vec<(u32, u32, bool)> = planner::held(inv)
+            .filter(|t| planner::same_thing(t, &p.name, p.class))
+            .map(|t| (t.id, t.stack.max(1), p.before.contains(&t.id)))
+            .collect();
+        let created: BTreeSet<u32> = stacks
+            .iter()
+            .filter(|(_, _, existed)| !existed)
+            .map(|(id, _, _)| *id)
+            .collect();
+        let outcome = planner::resolve_split(
+            p.amount,
+            p.source_before,
+            source_now,
+            &p.siblings,
+            &created,
+            &stacks,
+            now > p.until,
+        );
+        let p = match outcome {
+            SplitOutcome::Pending => return None,
+            _ => self.pending.take()?,
+        };
+        let (id, new) = match outcome {
+            SplitOutcome::NewStack { id, count } => {
+                // Only a stack the split made is sold past the rules. One it joined was there
+                // before, and keeps what the profile says of it.
+                if count == p.amount {
+                    self.offs.made.insert(id, (p.rule.clone(), count));
+                }
+                (id, true)
+            }
+            SplitOutcome::JoinedStack { id, .. } => (id, false),
+            _ => {
+                return Some(SplitEnd::Failed(if source_now == p.source_before {
+                    format!(
+                        "splitting {} off {} changed nothing, as the server didn't split it (still x{source_now})",
+                        p.amount, p.name
+                    )
+                } else {
+                    format!(
+                        "splitting {} off {} made no stack AutoVendor can find (the source went from x{} to x{source_now})",
+                        p.amount, p.name, p.source_before
+                    )
+                }));
+            }
+        };
+        self.await_id(id, now, seen, out);
+        Some(SplitEnd::Done { new })
+    }
+
+    /// Move a run waiting on a split on as the split came out, and say whether the run goes on.
+    fn split_ended(
+        &self,
+        s: &mut Session,
+        end: Option<SplitEnd>,
+        now: Duration,
+        out: &mut Vec<Out>,
+    ) -> bool {
+        if !matches!(s.phase, Phase::Splitting) {
+            return true;
+        }
+        match end {
+            Some(SplitEnd::Done { new }) => {
+                if new {
+                    s.tidy_fails = 0;
+                }
+                s.phase = Phase::Ready;
+                s.next_at = now;
+                true
+            }
+            Some(SplitEnd::Failed(what)) => self.tidy_failed(s, &what, out),
+            None => true,
+        }
+    }
+
     /// The answer to the run's last [`Out::Act`].
     pub fn answered(&mut self, result: &Result<(), String>, now: Duration) -> Vec<Out> {
         let mut out = Vec::new();
@@ -504,14 +696,17 @@ impl AutoVendor {
             return out;
         };
         let mut goes_on = true;
+        // No answer in time: it may still have gone through, so the pack is looked at.
+        let silent =
+            matches!(result, Err(w) if matches!(w.as_str(), "timeout" | "busy" | "stopped"));
         match (&mut s.phase, result) {
             (Phase::Identify { asked, .. }, Err(_)) => *asked = None,
             (Phase::Trading { buy, expect, .. }, result) => {
                 let (buy, expect) = (*buy, std::mem::take(expect));
-                // No answer in time: it may still have gone through, so the pack is looked at.
-                let silent = matches!(result, Err(w) if matches!(w.as_str(), "timeout" | "busy" | "stopped"));
                 match result {
-                    Err(why) if !silent => goes_on = self.failed(&mut s, buy, why, now, &mut out),
+                    Err(why) if !silent => {
+                        goes_on = self.failed(&mut s, buy, why, &expect.sold, now, &mut out);
+                    }
                     _ => {
                         s.failures = if silent { s.failures + 1 } else { 0 };
                         if s.failures >= MAX_FAILURES {
@@ -528,9 +723,14 @@ impl AutoVendor {
                     }
                 }
             }
-            (Phase::Splitting { name, .. }, Err(why)) => {
+            (Phase::Splitting, Err(why)) if !silent => {
+                let name = self.pending.take().map(|p| p.name).unwrap_or_default();
                 let why = format!("could not split {name}: {why}");
-                goes_on = self.failed(&mut s, false, &why, now, &mut out);
+                goes_on = self.failed(&mut s, false, &why, &[], now, &mut out);
+            }
+            (Phase::Merging { name, .. }, Err(why)) if !silent => {
+                let what = format!("could not merge {name}: {why}");
+                goes_on = self.tidy_failed(&mut s, &what, &mut out);
             }
             _ => {}
         }
@@ -569,14 +769,23 @@ impl AutoVendor {
                 if !seen.judged {
                     return true;
                 }
+                if self.settings.selling && planner::sells_for_nothing(counter, seen) {
+                    let name = &counter.name;
+                    out.push(Out::Say(format!(
+                        "AutoVendor: {name} pays nothing for items (buy rate 0), so nothing is sold \
+                         to it with default.utl. To hand it items anyway, as to a storage vault, \
+                         give it its own profile, {name}.utl."
+                    )));
+                }
                 if self.settings.test_mode {
                     self.report(counter, seen, out);
                     return false;
                 }
-                let queue: Vec<(u32, u8)> = planner::to_identify(counter, seen, &self.settings)
-                    .into_iter()
-                    .map(|id| (id, 0))
-                    .collect();
+                let queue: Vec<(u32, u8)> =
+                    planner::to_identify(counter, seen, &self.settings, &self.offs)
+                        .into_iter()
+                        .map(|id| (id, 0))
+                        .collect();
                 if queue.is_empty() {
                     s.phase = Phase::Ready;
                 } else {
@@ -678,20 +887,37 @@ impl AutoVendor {
                     s.phase = Phase::Ready;
                 }
             }
-            Phase::Splitting {
+            // Where the split went is looked for in every tick, run or none.
+            Phase::Splitting => {
+                if self.pending.is_none() {
+                    s.phase = Phase::Ready;
+                }
+            }
+            Phase::Merging {
+                source,
+                target,
+                source_count,
+                target_count,
                 name,
-                count,
-                before,
                 until,
             } => {
-                // The new stack is judged and appraised before it is sold.
-                if new_stack(&seen.inventory, before, name, *count).is_some() {
-                    s.bail_at = now;
-                    s.failures = 0;
-                    s.phase = Phase::Look;
+                // Done when the source is used up or either count moved. Past the most a stack
+                // holds, the target fills and the source is left smaller.
+                let inv = &seen.inventory;
+                let moved = inv
+                    .items
+                    .get(source)
+                    .is_none_or(|t| t.stack.max(1) != *source_count)
+                    || inv
+                        .items
+                        .get(target)
+                        .is_some_and(|t| t.stack.max(1) != *target_count);
+                if moved {
+                    s.tidy_fails = 0;
+                    s.phase = Phase::Ready;
                 } else if now > *until {
-                    let why = format!("could not split {name}");
-                    return self.failed(s, false, &why, now, out);
+                    let what = format!("merging {name} stacks moved nothing");
+                    return self.tidy_failed(s, &what, out);
                 }
             }
         }
@@ -707,15 +933,57 @@ impl AutoVendor {
         now: Duration,
         out: &mut Vec<Out>,
     ) -> bool {
+        // A split that has not come yet is waited for, or a second would land on its stack.
+        if self.pending.is_some() {
+            s.phase = Phase::Splitting;
+            return true;
+        }
         let mut wishes = if self.settings.buying {
             planner::wishes(counter, seen)
         } else {
             Vec::new()
         };
         wishes.retain(|w| !s.unbought.contains(&counter.listings[w.listing].name));
-        let sales = planner::for_sale(counter, seen, &self.settings, &s.skip);
-        match planner::next_trade(counter, seen, &wishes, &sales) {
-            Trade::Done => return false,
+        let sales = planner::for_sale(counter, seen, &self.settings, &s.skip, &self.offs);
+        let spare = planner::spare_notes(seen, &self.settings, &s.skip, &self.offs);
+        let plan = planner::next_trade_with(counter, seen, &wishes, &sales, &spare);
+        // A split or merge waits while a stack of the same item is still being appraised, and so
+        // does the end of a run with a ware still wanted. The stack may be the very one needed.
+        let tidy = match &plan {
+            Trade::Split { item, .. } => Some(item.clone()),
+            Trade::Merge { source, .. } => Some(source.clone()),
+            _ => None,
+        };
+        if tidy.is_some() || (matches!(plan, Trade::Done(_)) && !wishes.is_empty()) {
+            let waits = planner::awaiting_id(seen, &self.settings, &s.skip, &self.offs);
+            for w in waits {
+                if tidy.as_ref().is_some_and(|t| !planner::same_item(&w, t)) {
+                    continue;
+                }
+                if self.await_id(w.id, now, seen, out) {
+                    s.next_at = now + ID_WAIT;
+                    s.bail_at = now;
+                    return true;
+                }
+            }
+        }
+        if let Some(t) = &tidy {
+            s.tidy_steps += 1;
+            if s.tidy_steps > MAX_TIDY_STEPS {
+                out.push(self.think(format!(
+                    "AutoVendor Fatal - {MAX_TIDY_STEPS} splits and merges of {} without a sale",
+                    t.name
+                )));
+                return false;
+            }
+        } else {
+            s.tidy_steps = 0;
+        }
+        match plan {
+            Trade::Done(why) => {
+                out.extend(why.map(|why| Out::Say(format!("AutoVendor: {why}"))));
+                return false;
+            }
             Trade::Fatal(why) => {
                 out.push(self.think(why));
                 return false;
@@ -767,9 +1035,9 @@ impl AutoVendor {
                     },
                 };
             }
-            Trade::Split { item, count } => {
+            Trade::Split { item, count, why } => {
                 out.push(Out::Say(format!(
-                    "AutoVendor: splitting {} off {} (the pyreals for the whole stack won't fit)",
+                    "AutoVendor: splitting {} off {} ({why})",
                     grouped(u64::from(count)),
                     item.name
                 )));
@@ -777,11 +1045,46 @@ impl AutoVendor {
                     item: item.id,
                     count,
                 }));
-                s.bail_at = now;
-                s.phase = Phase::Splitting {
+                let inv = &seen.inventory;
+                self.pending = Some(PendingSplit {
+                    source: item.id,
+                    source_before: item.stack,
+                    amount: count,
+                    siblings: planner::held(inv)
+                        .filter(|t| planner::same_thing(t, &item.name, item.class))
+                        .map(|t| (t.id, t.stack.max(1)))
+                        .collect(),
                     name: item.name,
-                    count,
-                    before: seen.inventory.items.keys().copied().collect(),
+                    class: item.class,
+                    rule: item.rule,
+                    before: inv.items.keys().copied().collect(),
+                    until: now + SPLIT_WAIT,
+                });
+                s.bail_at = now;
+                s.phase = Phase::Splitting;
+            }
+            Trade::Merge {
+                source,
+                target,
+                why,
+            } => {
+                out.push(Out::Say(format!(
+                    "AutoVendor: merging {} stacks ({why})",
+                    source.name
+                )));
+                let room = target.max_stack.saturating_sub(target.stack);
+                out.push(Out::Act(Command::JoinSome {
+                    item: source.id,
+                    target: target.id,
+                    count: source.stack.min(room).max(1),
+                }));
+                s.bail_at = now;
+                s.phase = Phase::Merging {
+                    source: source.id,
+                    target: target.id,
+                    source_count: source.stack,
+                    target_count: target.stack,
+                    name: source.name,
                     until: now + SPLIT_WAIT,
                 };
             }
@@ -817,7 +1120,9 @@ impl AutoVendor {
             say("  (Nothing)".to_owned());
         }
         say("Sell Items:".to_owned());
-        let mut sales = planner::for_sale(counter, seen, &self.settings, &BTreeSet::new());
+        let none = BTreeSet::new();
+        let by_payout = planner::for_sale(counter, seen, &self.settings, &none, &self.offs);
+        let mut sales = by_payout.clone();
         sales.sort_by_key(|s| s.order);
         let stacked = |name: &str, stack: u32| {
             if stack > 1 {
@@ -837,11 +1142,12 @@ impl AutoVendor {
         if sales.is_empty() {
             say("  (Nothing)".to_owned());
         }
-        let mut unknown: Vec<ForSale> = planner::to_identify(counter, seen, &self.settings)
-            .into_iter()
-            .filter_map(|id| seen.inventory.items.get(&id))
-            .map(|t| ForSale::of(seen, t))
-            .collect();
+        let mut unknown: Vec<ForSale> =
+            planner::to_identify(counter, seen, &self.settings, &self.offs)
+                .into_iter()
+                .filter_map(|id| seen.inventory.items.get(&id))
+                .map(|t| ForSale::of(seen, t))
+                .collect();
         unknown.sort_by_key(|s| s.order);
         if !unknown.is_empty() {
             say("Not identified yet (Test Mode asks the server nothing), which a Sell rule might take:".to_owned());
@@ -852,6 +1158,35 @@ impl AutoVendor {
                 say(format!("  ...and {} more", unknown.len() - REPORT_HELD));
             }
         }
+        let spare = planner::spare_notes(seen, &self.settings, &none, &self.offs);
+        if !spare.is_empty() {
+            say("Loose notes (one is sold when a note has to pay for a buy):".to_owned());
+            for s in spare.iter().take(REPORT_HELD) {
+                say(format!("  {}: {} - {}", s.place, s.name, s.rule));
+            }
+            if spare.len() > REPORT_HELD {
+                say(format!("  ...and {} more", spare.len() - REPORT_HELD));
+            }
+        }
+        let step = match planner::next_trade_with(counter, seen, &wishes, &by_payout, &spare) {
+            Trade::Buy { lines, .. } => {
+                let each: Vec<String> = lines
+                    .iter()
+                    .map(|(i, n)| format!("{}x {}", grouped(*n), counter.listings[*i].name))
+                    .collect();
+                format!("buy {}", each.join(", "))
+            }
+            Trade::Sell { items, .. } => {
+                let names: Vec<&str> = items.iter().map(|s| s.name.as_str()).collect();
+                format!("sell {}", names.join(", "))
+            }
+            Trade::Split { item, count, .. } => format!("split {count} off {}", item.name),
+            Trade::Merge { source, .. } => format!("merge {} stacks", source.name),
+            Trade::Fatal(why) => why,
+            Trade::Done(None) => "done".to_owned(),
+            Trade::Done(Some(why)) => format!("done - {why}"),
+        };
+        say(format!("Next step: {step}"));
         let held = planner::held_back(seen, &self.settings);
         if !held.is_empty() {
             say("Held back (never sold):".to_owned());
@@ -1156,4 +1491,16 @@ impl AutoVendor {
 
 fn said(line: String) -> Vec<Out> {
     vec![Out::Say(line)]
+}
+
+/// The first item id a refusal names, as `0x` and eight hex digits.
+fn named_id(why: &str) -> Option<u32> {
+    why.match_indices("0x").find_map(|(at, _)| {
+        let hex = why.get(at + 2..at + 10)?;
+        if hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            u32::from_str_radix(hex, 16).ok()
+        } else {
+            None
+        }
+    })
 }

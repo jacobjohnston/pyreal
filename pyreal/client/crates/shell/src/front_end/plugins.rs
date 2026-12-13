@@ -469,6 +469,15 @@ impl<H: Host> ClientShell<H> {
         if host.take_automation_tidy() {
             ui.ask_tidy();
         }
+        // RynthAi's /ra pets: the Items window at its Pets section.
+        if let Some(how) = host.take_pets_window() {
+            ui.pets_window(&how);
+        }
+        // RynthAi's /ra ammo show. Its Crafting tab's Ammo part is on the Settings window's
+        // Combat tab.
+        if host.take_ammo_window() {
+            ui.ammo_window();
+        }
         let moved = host.take_automation_moved_out();
         if !moved.is_empty() {
             ui.note_automation_moved(&moved);

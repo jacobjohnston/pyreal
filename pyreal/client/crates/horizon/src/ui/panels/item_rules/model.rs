@@ -121,11 +121,25 @@ pub fn in_pack(names: &[String], name: &str) -> bool {
     names.iter().any(|n| n.eq_ignore_ascii_case(name))
 }
 
+/// Whether `name` is a pet essence's, as RynthAi's `IsPetEssenceName`. It ends in "Essence", or
+/// in "Essence (50)" with its level. "Essence of ..." is none.
+#[must_use]
+pub fn is_essence_name(name: &str) -> bool {
+    let mut n = name.trim();
+    if let Some(open) = n.strip_suffix(')').and_then(|m| m.rfind(" (")) {
+        if n[open + 2..n.len() - 1].parse::<i64>().is_ok() {
+            n = n[..open].trim_end();
+        }
+    }
+    let lower = n.to_ascii_lowercase();
+    lower.ends_with(" essence") && !lower.starts_with("scroll of ")
+}
+
 /// A consumable's kind as its name says it, as RynthAi's Add Selected Consumable guesses it.
 #[must_use]
 pub fn kind_of_name(name: &str) -> &'static str {
     let n = name.to_lowercase();
-    if n.contains("essence") {
+    if is_essence_name(name) {
         "pet"
     } else if n.contains("lockpick") {
         "lockpick"

@@ -9,11 +9,13 @@ use pyreal_horizon::ui::panels::automation::combat::Tune;
 use pyreal_horizon::ui::panels::automation::{
     AutomationRequest, AutomationView, BuffsView, CombatPage, CombatRequest, FeatureView, HuntAsk,
     HuntView, LootAsk, LootView, MetaRequest, MetaState, MetasView, NamedAct, NamedKind, NamedRow,
-    PetsAsk, ReachAsk, ReachView, RechargeAsk, RechargeView, RuleView, RunState, SafeChoice,
-    SafeView, WeaponPick,
+    PetOutView, PetRemoteView, PetsAsk, ReachAsk, ReachView, RechargeAsk, RechargeView, RuleView,
+    RunState, SafeChoice, SafeView, WeaponPick,
 };
 use pyreal_horizon::ui::panels::away_report::AwayReportView;
-use pyreal_horizon::ui::panels::item_rules::{Carried, CarriedKind, ItemsAsk, ItemsView};
+use pyreal_horizon::ui::panels::item_rules::{
+    Carried, CarriedKind, ItemsAsk, ItemsView, PetCareView, PetKind, PetRowView, PetsTabView,
+};
 use pyreal_horizon::ui::panels::monster_rules::{
     model::OFF_HANDS, FightView, HealthFrom, MonsterFact, MonsterFacts, PetsView,
 };
@@ -161,12 +163,119 @@ pub(crate) fn ask_of(r: AutomationRequest) -> ToEngine {
 
 /// The Items window's change as the client's.
 fn items_change(a: ItemsAsk) -> ItemsChange {
+    use pyreal_automation::{PetCare, PetPress};
+    use pyreal_plugin_host::automation::items::PetChange;
     match a {
         ItemsAsk::Weapons(w) => ItemsChange::Weapons(w),
         ItemsAsk::NoBuff(name, never) => ItemsChange::NoBuff(name, never),
         ItemsAsk::Consumables(c) => ItemsChange::Consumables(c),
         ItemsAsk::Recharge(on) => ItemsChange::Recharge(on),
         ItemsAsk::RechargeBelow(p) => ItemsChange::RechargeBelow(p),
+        ItemsAsk::PetKind(name, k) => ItemsChange::Pets(PetChange::Role(name, k.map(role_of))),
+        ItemsAsk::PetPick(name, k, on) => ItemsChange::Pets(PetChange::Pick(name, role_of(k), on)),
+        ItemsAsk::PetMove(name, up) => ItemsChange::Pets(PetChange::Move(name, up)),
+        ItemsAsk::PetCare(c) => ItemsChange::Pets(PetChange::Care(PetCare {
+            roles: Vec::new(),
+            heal: c.heal,
+            heal_pet: c.heal_pet,
+            heal_below: c.heal_below,
+            heal_least: c.heal_least,
+            heal_dismiss: c.heal_dismiss,
+            heal_again: c.heal_again,
+            heal_wait: c.heal_wait,
+            cosmetic_pet: c.cosmetic_pet,
+            cosmetic_out: c.cosmetic_out,
+            cosmetic_again: c.cosmetic_again,
+        })),
+        ItemsAsk::PetSummon(id, k) => {
+            ItemsChange::Pets(PetChange::Press(PetPress::Summon(id, role_of(k))))
+        }
+        ItemsAsk::PetDespawn => ItemsChange::Pets(PetChange::Press(PetPress::Despawn)),
+    }
+}
+
+/// The window's pet type as the engine's.
+fn role_of(k: PetKind) -> pyreal_automation::PetRole {
+    match k {
+        PetKind::Combat => pyreal_automation::PetRole::Combat,
+        PetKind::Healing => pyreal_automation::PetRole::Healing,
+        PetKind::Cosmetic => pyreal_automation::PetRole::Cosmetic,
+    }
+}
+
+/// The engine's pet role as the window's.
+fn kind_of(r: pyreal_automation::PetRole) -> PetKind {
+    match r {
+        pyreal_automation::PetRole::Combat => PetKind::Combat,
+        pyreal_automation::PetRole::Healing => PetKind::Healing,
+        pyreal_automation::PetRole::Cosmetic => PetKind::Cosmetic,
+    }
+}
+
+/// The Items window's Pets section, while the essences are read.
+#[must_use]
+pub(crate) fn pets_tab_view(n: &Native) -> Option<PetsTabView> {
+    let t = n.pets_tab()?;
+    let s = n.combat.settings();
+    let c = t.care;
+    Some(PetsTabView {
+        rows: t
+            .rows
+            .into_iter()
+            .map(|r| PetRowView {
+                id: r.entry.device.id,
+                name: r.entry.device.name.clone(),
+                kind: kind_of(r.entry.role),
+                assigned: r.entry.assigned,
+                chosen: r.entry.chosen,
+                priority: r.entry.priority,
+                empty: r.stats.most_uses > 0 && r.stats.uses == 0,
+                appraised: r.stats.appraised,
+                bond: r.stats.bond,
+                stored_potency: r.stats.stored_potency,
+                active_potency: r.stats.active_potency,
+                breed_ready: r.stats.breed_ready,
+                level: r.stats.level,
+                uses: r.stats.uses,
+                damage: r.stats.damage_type,
+                lines: r.stats.lines,
+            })
+            .collect(),
+        active: t.out.map(|o| o.name),
+        heal_status: t.heal_status,
+        cosmetic_status: t.cosmetic_status,
+        care: PetCareView {
+            heal: c.heal,
+            heal_pet: c.heal_pet,
+            heal_below: c.heal_below,
+            heal_least: c.heal_least,
+            heal_dismiss: c.heal_dismiss,
+            heal_again: c.heal_again,
+            heal_wait: c.heal_wait,
+            cosmetic_pet: c.cosmetic_pet,
+            cosmetic_out: c.cosmetic_out,
+            cosmetic_again: c.cosmetic_again,
+        },
+        summon: s.summon,
+        monsters: s.pet_monsters,
+        refill: s.pet_refill,
+        element: s.pet_element.map(|d| d.key().to_owned()),
+    })
+}
+
+/// The Mini Remote's pet line.
+#[must_use]
+pub(crate) fn pet_remote_view(n: &Native) -> PetRemoteView {
+    let p = n.pet_remote();
+    PetRemoteView {
+        out: p.out.map(|o| PetOutView {
+            name: o.name,
+            left: o.left,
+            lifespan: o.lifespan,
+            out_for: o.out_for,
+        }),
+        line: p.line.map(|(name, state)| (name, state.to_owned())),
+        summon: p.summon,
     }
 }
 
@@ -207,13 +316,17 @@ pub(crate) fn item_lists_view(n: &Native) -> ItemsView {
                 held: s.held,
                 element: None,
             });
-            let pets = f.pets.iter().filter(|p| p.combat).map(|p| Carried {
-                id: p.id,
-                name: p.name.clone(),
-                kind: CarriedKind::Essence,
-                held: false,
-                element: None,
-            });
+            let pets = f
+                .pets
+                .iter()
+                .filter(|p| p.kind != pyreal_automation::PetKind::NotCombat)
+                .map(|p| Carried {
+                    id: p.id,
+                    name: p.name.clone(),
+                    kind: CarriedKind::Essence,
+                    held: false,
+                    element: None,
+                });
             weapons.chain(shields).chain(pets).collect()
         })
         .unwrap_or_default();
@@ -227,6 +340,7 @@ pub(crate) fn item_lists_view(n: &Native) -> ItemsView {
         recharge: l.recharge,
         recharge_below: l.recharge_below,
         carried,
+        pets: pets_tab_view(n),
     }
 }
 
@@ -574,9 +688,11 @@ fn pets_view(n: &Native) -> PetsView {
         .map(|f| {
             f.pets
                 .iter()
-                .filter(|p| p.combat)
+                .filter(|p| p.kind != pyreal_automation::PetKind::NotCombat)
                 .filter(|p| {
-                    s.pets.is_empty() || s.pets.iter().any(|w| w.eq_ignore_ascii_case(&p.name))
+                    s.pets
+                        .iter()
+                        .any(|w| w.trim().eq_ignore_ascii_case(&p.name))
                 })
                 .map(|p| match p.charges {
                     Some(c) => format!("{} ({c})", p.name),
@@ -967,6 +1083,7 @@ impl AutomationSurface {
             );
         }
         view.scribe = scribe_view(native);
+        view.pet = Some(pet_remote_view(native));
         view.profiles.clone_from(&self.named.0);
         view.layouts.clone_from(&self.named.1);
         if let Some((_, _, loot, knobs)) = &self.settings {
@@ -1865,6 +1982,59 @@ mod tests {
             ]),
         );
         assert_eq!(shown.consumables, v.consumables);
+    }
+
+    #[test]
+    fn the_pets_sections_asks_reach_the_engines_settings() {
+        use pyreal_horizon::ui::panels::automation::AutomationRequest;
+        use pyreal_horizon::ui::panels::item_rules::{ItemsAsk, PetCareView, PetKind};
+        let (mut n, _) = native();
+        let send = |n: &mut Native, a: ItemsAsk| {
+            let ToEngine::Items(c) = ask_of(AutomationRequest::Items(a)) else {
+                panic!("an item list change");
+            };
+            n.set_item_lists(c).expect("taken");
+        };
+        for a in [
+            ItemsAsk::PetPick("Fire Banshee Essence".into(), PetKind::Combat, true),
+            ItemsAsk::PetPick("Frost K'nath Essence".into(), PetKind::Combat, true),
+            ItemsAsk::PetMove("Frost K'nath Essence".into(), true),
+            ItemsAsk::PetKind("Plush Wasp Essence".into(), Some(PetKind::Cosmetic)),
+            ItemsAsk::PetPick("Plush Wasp Essence".into(), PetKind::Cosmetic, true),
+            ItemsAsk::PetCare(PetCareView {
+                heal: true,
+                heal_below: 60,
+                cosmetic_out: true,
+                cosmetic_again: 3,
+                ..PetCareView::default()
+            }),
+        ] {
+            send(&mut n, a);
+        }
+        let s = n.combat.settings();
+        assert_eq!(s.pets, ["Frost K'nath Essence", "Fire Banshee Essence"]);
+        let c = &s.pet_care;
+        assert!(c.heal && c.cosmetic_out);
+        assert_eq!(c.heal_below, 60);
+        assert_eq!(c.cosmetic_again, 5, "RynthAi's least");
+        assert_eq!(
+            c.cosmetic_pet, "Plush Wasp Essence",
+            "the settings keep the picks"
+        );
+        assert_eq!(
+            c.role_set("Plush Wasp Essence"),
+            Some(pyreal_automation::PetRole::Cosmetic)
+        );
+        // A combat essence moved to another type leaves the summon list.
+        send(
+            &mut n,
+            ItemsAsk::PetKind("Fire Banshee Essence".into(), Some(PetKind::Healing)),
+        );
+        assert_eq!(n.combat.settings().pets, ["Frost K'nath Essence"]);
+        // With no field read yet, the Mini Remote has no pet and the Items window no section.
+        let p = super::pet_remote_view(&n);
+        assert!(p.out.is_none() && p.line.is_none());
+        assert!(super::item_lists_view(&n).pets.is_none());
     }
 
     #[test]

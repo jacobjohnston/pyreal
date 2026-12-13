@@ -245,6 +245,8 @@ pub enum Press {
     Scrolls,
     /// Auto-Buff says in chat which buffs it leaves out.
     BuffsLeftOut,
+    /// One of Auto-Combat's `/ra` words, such as Make ammo now.
+    Combat(&'static [&'static str]),
 }
 
 /// Where a ported row's value lives.
@@ -371,6 +373,7 @@ impl Bind {
                 Press::Word(_) => "sends the Rynth looter a command",
                 Press::BuffsLeftOut => "lists the left out buffs in chat",
                 Press::Scrolls => "opens the Level VIII Scrolls window",
+                Press::Combat(_) => "sends Auto-Combat a command",
             }
             .to_owned(),
             Self::Open(id) => format!("opens the {} window", id.title()),
@@ -579,6 +582,7 @@ fn read_press(w: &Windows, state: &GameState, p: Press) -> Read {
         | Press::UnboxNow
         | Press::Word(_)
         | Press::Scrolls
+        | Press::Combat(_)
         | Press::BuffsLeftOut => None,
         Press::LogFolder => w
             .options_page
@@ -1011,7 +1015,7 @@ impl Windows {
                 }
             }
             Press::UnboxNow => self.automation_word(&["aetheria", "unbox"]),
-            Press::Word(words) => self.automation_word(words),
+            Press::Word(words) | Press::Combat(words) => self.automation_word(words),
             Press::BuffsLeftOut => self.automation_word(&["buff", "skipped"]),
             Press::Scrolls => self.open(WindowId::Scribe, now),
             Press::LogFolder => {

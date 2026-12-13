@@ -95,6 +95,62 @@ const SKIPPED: &str = "Unticked, Auto-Buff never casts it.";
 const SHAPE: &str = "Whether the monster rule for anything else may cast this shape. With every \
      shape ticked Pyreal picks among them all, preferring none by these ticks.";
 
+/// Ammo to Make's kinds in their order, as the engine words them. A test holds them to the
+/// recipes' own list.
+pub const AMMO_KIND_WORDS: &[&str] = &[
+    "highest",
+    "Deadly Prismatic",
+    "Greater Prismatic",
+    "Prismatic",
+    "Greater Deadly Armor Piercing",
+    "Greater Deadly Broadhead",
+    "Greater Deadly Frog Crotch",
+    "Deadly Broadhead",
+    "Greater Deadly",
+    "Greater Deadly Blunt",
+    "Deadly",
+    "Burning Sands",
+    "Gear Blade Slashing",
+    "Olthoi Acid",
+    "Raider Lightning",
+    "Deadly Acid",
+    "Deadly Armor Piercing",
+    "Deadly Blunt",
+    "Deadly Fire",
+    "Deadly Frog Crotch",
+    "Deadly Frost",
+    "Deadly Lightning",
+    "Greater Acid",
+    "Greater Fire",
+    "Greater Frost",
+    "Greater Lightning",
+    "Deadly Barbed",
+    "Greater Armor Piercing",
+    "Greater Barbed",
+    "Greater Frog Crotch",
+    "Deadly Chorizite",
+    "Greater Blunt",
+    "Greater Broadhead",
+    "Chorizite",
+    "Greater",
+    "Soulrender",
+    "Fleshripper",
+    "Acid",
+    "Fire",
+    "Frost",
+    "Lightning",
+    "Bloodletter",
+    "Crystal-tip",
+    "Armor Piercing",
+    "Barbed",
+    "Frog Crotch",
+    "Blunt",
+    "Broadhead",
+    "Plain",
+];
+
+const AMMO_KINDS: Code = Code::Words(AMMO_KIND_WORDS);
+
 /// RynthAi's attack heights in its order.
 const HEIGHTS: Code = Code::Words(&["low", "medium", "high"]);
 
@@ -210,8 +266,8 @@ pub static PORTS: &[Port] = &[
     port("recharge/kits-potions/use-kits-in-magic-mode", Bind::Engine("heal.kits_in_magic", Code::Flag), "Off, in the magic stance the next way of healing goes."),
     port("recharge/kits-potions/peace-mode-for-kits", Bind::Engine("heal.peace_for_kits", Code::Flag), "As in RynthAi, the stance stays while combat holds it because no heal is landing."),
     port("recharge/kits-potions/use-potions", Bind::Engine("heal.use_potions", Code::Flag), "Off, Auto-Heal drinks no potion for any vital."),
-    port("recharge/kits-potions/kit-min-success", Bind::Engine("heal.min_chance", Code::Num), "Pyreal's number is for every way of healing but stamina kits: a way surer than this later in the order is used before one under it, and the surest when none reaches it. Pyreal starts at 50."),
-    port("recharge/kits-potions/stamina-kit-min-success", Bind::Engine("heal.stamina_kit_min_chance", Code::Num), "A stamina kit under this gives way to a surer way later in the order, and the surest is used when none reaches it."),
+    port("recharge/kits-potions/kit-min-success", Bind::Engine("heal.min_chance", Code::Num), "As in RynthAi, a healing kit is used only when its chance to work reaches this. Stamina kits have their own line. Pyreal starts at 50."),
+    port("recharge/kits-potions/stamina-kit-min-success", Bind::Engine("heal.stamina_kit_min_chance", Code::Num), "As in RynthAi, a stamina kit whose chance to work is under this is never used."),
     // Combat.
     port("combat/attack-power-height/use-recklessness", Bind::Engine("combat.recklessness", Code::Flag), ""),
     port("combat/attack-power-height/melee-auto-power", Bind::Engine("combat.melee_auto", Code::Flag), ""),
@@ -253,6 +309,14 @@ pub static PORTS: &[Port] = &[
     port("combat/line-of-sight/spell-arc-length-m", Bind::Engine("combat.spell_arc_length", Code::Num), "Pyreal's own."),
     port("combat/pull-away-kite/pull-distance-m", Bind::Engine("combat.kite_metres", Code::Num), "Used by monsters whose rule says to pull away."),
     port("combat/pull-away-kite/tag-before-fleeing", Bind::Engine("combat.kite_tag_first", Code::Flag), ""),
+    port("combat/missile-ammo-crafting/enable-missile-crafting", Bind::Engine("combat.missile_crafting", Code::Flag), "When the launcher in hand has nothing to shoot, it makes ammunition from the bundles carried."),
+    port("combat/missile-ammo-crafting/ammo-to-make", Bind::Engine("combat.ammo_kind", AMMO_KINDS), ""),
+    port("combat/missile-ammo-crafting/make-ammo-when-low", Bind::Engine("combat.make_ammo_when_low", Code::Flag), ""),
+    port("combat/missile-ammo-crafting/when-fewer-than", Bind::Engine("combat.make_ammo_below", Code::Num), ""),
+    port("combat/missile-ammo-crafting/make-up-to", Bind::Engine("combat.make_ammo_up_to", Code::Num), ""),
+    port("combat/missile-ammo-crafting/make-ammo-now", Bind::Press(Press::Combat(&["ammo", "make"])), "Auto-Combat says in chat whether it starts."),
+    port("combat/missile-ammo-crafting/stop-making-ammo", Bind::Press(Press::Combat(&["ammo", "stop"])), ""),
+    port("combat/missile-ammo-crafting/ammo-status", Bind::Press(Press::Combat(&["ammo", "status"])), ""),
     port("combat/native-attack-and-pets/summon-pets", Bind::Engine("combat.summon", Code::Flag), ""),
     port("combat/native-attack-and-pets/pet-min-monsters", Bind::Engine("combat.pet_monsters", Code::Num), ""),
     port("combat/native-attack-and-pets/pet-range", Bind::Engine("combat.pet_range", Code::Num), ""),
@@ -645,11 +709,6 @@ pub static GAPS: &[Gap] = &[
         "combat/hitting-the-environment/",
         "Environment hits",
         "Pyreal has no response of its own to missiles or spells hitting the environment.",
-    ),
-    gap(
-        "combat/missile-ammo-crafting/",
-        "Missile ammo crafting",
-        "Pyreal does not craft missile ammunition.",
     ),
     // Looting.
     gap(

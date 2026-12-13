@@ -1255,6 +1255,54 @@ fn stacking_goes_beside_the_turn_and_never_takes_it() {
     assert!(!chose, "the stacking took no turn");
 }
 
+/// Part stacks of one kind with Auto-Loot off, as Conquest Coins that the server puts in the pack
+/// one by one while the character only fights.
+fn coins_with_auto_loot_off() -> Errands {
+    let mut inv = inventory(20);
+    put(&mut inv, part_stack(PEA, 90));
+    put(&mut inv, part_stack(PEA + 1, 5));
+    crate::sample_loot::Errands::rynth(RynthSettings::default(), inv)
+}
+
+#[test]
+fn stacks_are_joined_while_the_run_goes_with_auto_loot_off() {
+    let mut e = coins_with_auto_loot_off();
+    e.switch(BotFeature::VendorTrip, true).expect("allowed");
+    e.run(30);
+    assert_eq!(e.inv.items[&PEA].stack, 95, "{:?}", e.commands());
+    assert!(!e.inv.items.contains_key(&(PEA + 1)));
+}
+
+#[test]
+fn with_nothing_on_or_the_run_paused_no_stack_is_joined() {
+    let mut e = coins_with_auto_loot_off();
+    e.run(30);
+    assert!(e.commands().is_empty(), "nothing on: {:?}", e.commands());
+    e.switch(BotFeature::VendorTrip, true).expect("allowed");
+    e.engine.pause(&mut e.world);
+    e.run(30);
+    assert!(e.commands().is_empty(), "paused: {:?}", e.commands());
+    e.engine.resume();
+    e.run(30);
+    assert_eq!(e.inv.items[&PEA].stack, 95, "{:?}", e.commands());
+}
+
+#[test]
+fn with_auto_stack_off_and_auto_loot_off_no_stack_is_joined() {
+    let mut inv = inventory(20);
+    put(&mut inv, part_stack(PEA, 90));
+    put(&mut inv, part_stack(PEA + 1, 5));
+    let settings = RynthSettings {
+        auto_stack: false,
+        auto_cram: false,
+        ..RynthSettings::default()
+    };
+    let mut e = crate::sample_loot::Errands::rynth(settings, inv);
+    e.switch(BotFeature::VendorTrip, true).expect("allowed");
+    e.run(30);
+    assert!(e.commands().is_empty(), "{:?}", e.commands());
+}
+
 #[test]
 fn nothing_is_stacked_while_the_client_is_busy() {
     let mut inv = inventory(20);

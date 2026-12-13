@@ -2,7 +2,7 @@
 
 Written by the `rynth_settings` window's audit from the tables the window draws from, so it matches the window: do not edit it by hand. A row is ported when it is bound to a Pyreal setting that the window reads and writes live. Every other row is drawn greyed with Not ported yet, and the sentence below says what Pyreal is missing. Stable releases, built without the `rynth-unported` feature, leave those rows and the counts out (RELEASING.md).
 
-270 of 287 settings are ported; 17 are not.
+278 of 294 settings are ported; 16 are not.
 
 | Tab | Ported | Settings |
 | --- | --- | --- |
@@ -11,7 +11,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Hotkeys | 1 | 1 |
 | General | 17 | 18 |
 | Recharge | 16 | 16 |
-| Combat | 43 | 52 |
+| Combat | 51 | 59 |
 | Spell Combat | 23 | 23 |
 | Ranges | 6 | 6 |
 | Navigation | 39 | 39 |
@@ -98,10 +98,10 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Kits & Potions: Emergency Heal At | Whole number 0 to 100, default 30 | yes | the dashboard's emergency-heal-at |
 | Kits & Potions: Stamina To Health At | Whole number 0 to 100, default 30 | yes | the dashboard's stamina-to-health-at |
 | Kits & Potions: Stamina To Health Min Stamina | Whole number 0 to 100, default 20 | yes | the dashboard's stamina-to-health-min-stamina |
-| Kits & Potions: Kit Min Success % | Whole number 0 to 100, default 70 | yes | Auto-Heal (heal.min_chance). Pyreal's number is for every way of healing but stamina kits: a way surer than this later in the order is used before one under it, and the surest when none reaches it. Pyreal starts at 50. |
-| Kits & Potions: Stamina Kit Min Success % | Whole number 0 to 100, default 70 | yes | Auto-Heal (heal.stamina_kit_min_chance). A stamina kit under this gives way to a surer way later in the order, and the surest is used when none reaches it. |
+| Kits & Potions: Kit Min Success % | Whole number 0 to 100, default 70 | yes | Auto-Heal (heal.min_chance). As in RynthAi, a healing kit is used only when its chance to work reaches this. Stamina kits have their own line. Pyreal starts at 50. |
+| Kits & Potions: Stamina Kit Min Success % | Whole number 0 to 100, default 70 | yes | Auto-Heal (heal.stamina_kit_min_chance). As in RynthAi, a stamina kit whose chance to work is under this is never used. |
 
-## Combat (43 of 52 ported)
+## Combat (51 of 59 ported)
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
@@ -119,7 +119,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Variable Power (monster rules): Variable Max % | Whole number 0 to 100, default 100 | yes | Auto-Combat (combat.varied_max) |
 | Targeting: Targeting | Choice of Lowest health, Closest, Farthest, Least turning, default Lowest health | yes | Auto-Combat (combat.ranking). The ways of choosing among monsters of one priority. The last is Pyreal's own. |
 | Targeting: Target Lock | On/off, default on | yes | Auto-Combat (combat.target_lock) |
-| Targeting: Fight the monster I select | On/off, default off | yes | Auto-Combat (combat.selected_first). It is fought ahead of every priority, out to the disengage range. |
+| Targeting: Fight selected monster first | On/off, default off | yes | Auto-Combat (combat.selected_first). It is fought ahead of every priority, out to the disengage range. |
 | Targeting: Melee through walls | On/off, default on | yes | Auto-Combat (combat.melee_through_walls) |
 | Targeting: No melee on monsters in lava or acid | On/off, default on | yes | Auto-Combat (combat.melee_off_hazards). Pyreal's own. |
 | Targeting: Debuff every monster in range before attacking | On/off, default off | yes | Auto-Combat (combat.debuff_all) |
@@ -151,7 +151,14 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Hitting the Environment: Move closer by (m) | Whole number 1 to 30, default 6 | no | Pyreal has no response of its own to missiles or spells hitting the environment. |
 | Hitting the Environment: Closest (m) | Whole number 1 to 30, default 3 | no | Pyreal has no response of its own to missiles or spells hitting the environment. |
 | Hitting the Environment: Skip target (s) | Whole number 5 to 300, default 30 | no | Pyreal has no response of its own to missiles or spells hitting the environment. |
-| Missile Ammo Crafting: Enable Missile Crafting | On/off, default on | no | Pyreal does not craft missile ammunition. |
+| Missile Ammo Crafting: Enable Missile Crafting | On/off, default on | yes | Auto-Combat (combat.missile_crafting). When the launcher in hand has nothing to shoot, it makes ammunition from the bundles carried. |
+| Missile Ammo Crafting: Ammo to Make | Choice of 49 choices, default Highest available | yes | Auto-Combat (combat.ammo_kind) |
+| Missile Ammo Crafting: Make Ammo When Low | On/off, default off | yes | Auto-Combat (combat.make_ammo_when_low) |
+| Missile Ammo Crafting: When Fewer Than | Whole number 1 to 5000, default 100 | yes | Auto-Combat (combat.make_ammo_below) |
+| Missile Ammo Crafting: Make Up To | Whole number 1 to 10000, default 500 | yes | Auto-Combat (combat.make_ammo_up_to) |
+| Missile Ammo Crafting: Make Ammo Now | Button "Make Now" | yes | sends Auto-Combat a command. Auto-Combat says in chat whether it starts. |
+| Missile Ammo Crafting: Stop Making Ammo | Button "Stop" | yes | sends Auto-Combat a command |
+| Missile Ammo Crafting: Ammo Status | Button "Say It" | yes | sends Auto-Combat a command |
 | Pull Away (Kite): Pull Distance (m) | Whole number 3 to 100, default 20 | yes | Auto-Combat (combat.kite_metres). Used by monsters whose rule says to pull away. |
 | Pull Away (Kite): Tag Before Fleeing | On/off, default on | yes | Auto-Combat (combat.kite_tag_first) |
 | Pets: Summon Pets | On/off, default off | yes | Auto-Combat (combat.summon) |
@@ -423,12 +430,6 @@ Rows: Combat: LoS Debug Log.
 Pyreal has no switch to print debug lines to chat.
 
 Rows: Diagnostics: Debug to chat.
-
-### Missile ammo crafting (1 rows)
-
-Pyreal does not craft missile ammunition.
-
-Rows: Combat: Enable Missile Crafting.
 
 ### Trace categories (1 rows)
 

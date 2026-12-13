@@ -709,9 +709,12 @@ fn the_default_page_sets_summons_and_the_pull_with_typed_numbers() {
     type_into(&mut h, &state, "pet range", "8", vk::ENTER);
     assert_eq!(asked(&mut h), [CombatRequest::Pets(PetsAsk::Range(8))]);
     type_into(&mut h, &state, "monsters", "500", vk::ENTER);
-    assert_eq!(asked(&mut h), [CombatRequest::Pets(PetsAsk::Monsters(50))]);
+    assert_eq!(asked(&mut h), [CombatRequest::Pets(PetsAsk::Monsters(20))]);
     click(&mut h, &state, "monsters down");
-    assert_eq!(asked(&mut h), [CombatRequest::Pets(PetsAsk::Monsters(49))]);
+    assert_eq!(asked(&mut h), [CombatRequest::Pets(PetsAsk::Monsters(19))]);
+    // Pet Range goes no farther than 50 metres, as RynthAi keeps it.
+    type_into(&mut h, &state, "pet range", "80", vk::ENTER);
+    assert_eq!(asked(&mut h), [CombatRequest::Pets(PetsAsk::Range(50))]);
     click(&mut h, &state, "refill essences");
     assert_eq!(asked(&mut h), [CombatRequest::Pets(PetsAsk::Refill(false))]);
     click(&mut h, &state, "pet element");
@@ -732,7 +735,7 @@ fn the_default_page_sets_summons_and_the_pull_with_typed_numbers() {
     click(&mut h, &state, "back");
     click(&mut h, &state, "monster Tusker");
     assert!(
-        shows(&h, "A pet of Acid when 49 monsters are within 8 metres."),
+        shows(&h, "A pet of Acid when 19 monsters are within 50 metres."),
         "{:?}",
         h.ui.windows.monster_rules.texts
     );

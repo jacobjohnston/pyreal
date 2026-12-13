@@ -179,6 +179,11 @@ pub struct MonsterRulesPanel {
 }
 
 impl MonsterRulesPanel {
+    /// A summoning setting another window changed, shown here before the client's next word.
+    pub(in crate::ui::panels) fn note_pets(&mut self, a: &super::automation::PetsAsk) {
+        pets::apply(&mut self.facts.pets, a);
+    }
+
     /// A box of the window has the keyboard.
     #[must_use]
     pub fn typing(&self) -> bool {

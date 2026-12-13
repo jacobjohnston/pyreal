@@ -1719,7 +1719,8 @@ fn rynthai_kit_modes_and_field_rations_come_in() {
 }
 
 #[test]
-fn rynthai_helper_lines_and_recovery_retry_come_into_auto_heal() {
+fn rynthai_helper_lines_stay_out_and_recovery_retry_comes_into_auto_heal() {
+    // RynthAi keeps the others percents but never heals others, so they carry nothing.
     let (kind, v) = rynth::read(
         r#"{"HealOthersAt": 50, "RestamOthersAt": 10, "InfuseOthersAt": 15,
             "RecoveryRetryMs": 200}"#,
@@ -1727,15 +1728,15 @@ fn rynthai_helper_lines_and_recovery_retry_come_into_auto_heal() {
     .expect("reads");
     let b = rynth::bundle(kind, &v, &dereth());
     let heal = &b.sections["auto_heal"];
-    for (key, want) in [
-        ("health_others_below", 50),
-        ("stamina_others_below", 10),
-        ("mana_others_below", 15),
-        // Pyreal casts at most once a second.
-        ("recovery_retry_ms", 1000),
+    for key in [
+        "health_others_below",
+        "stamina_others_below",
+        "mana_others_below",
     ] {
-        assert_eq!(heal[key].as_integer(), Some(want), "{key}");
+        assert!(heal.get(key).is_none(), "{key}");
     }
+    // Pyreal casts at most once a second.
+    assert_eq!(heal["recovery_retry_ms"].as_integer(), Some(1000));
     assert!(b.left_out.is_empty(), "{:?}", b.left_out);
     let (s, why) = crate::automation::heal_settings(&toml::to_string(heal).expect("text"));
     assert!(why.is_none());
@@ -1746,7 +1747,7 @@ fn rynthai_helper_lines_and_recovery_retry_come_into_auto_heal() {
             s.mana_others_below,
             s.recovery_retry_ms
         ),
-        (50, 10, 15, 1000)
+        (0, 0, 0, 1000)
     );
     let (kind, v) = rynth::read(r#"{"RecoveryRetryMs": 3500}"#).expect("reads");
     let b = rynth::bundle(kind, &v, &dereth());
@@ -1754,6 +1755,20 @@ fn rynthai_helper_lines_and_recovery_retry_come_into_auto_heal() {
         b.sections["auto_heal"]["recovery_retry_ms"].as_integer(),
         Some(3500)
     );
+}
+
+#[test]
+fn rynthai_use_potions_and_failsafe_recall_come_into_auto_heal() {
+    let (kind, v) =
+        rynth::read(r#"{"UsePotions": false, "HpFailsafeRecallOptIn": true}"#).expect("reads");
+    let b = rynth::bundle(kind, &v, &dereth());
+    assert!(b.left_out.is_empty(), "{:?}", b.left_out);
+    let heal = &b.sections["auto_heal"];
+    assert_eq!(heal["use_potions"].as_bool(), Some(false));
+    assert_eq!(heal["failsafe_recall"].as_bool(), Some(true));
+    let (s, why) = crate::automation::heal_settings(&toml::to_string(heal).expect("text"));
+    assert!(why.is_none());
+    assert!(!s.use_potions && s.failsafe_recall);
 }
 
 #[test]
@@ -2548,6 +2563,10 @@ families = [\"Strength\"]
     n.set_heal("hold_recharge", "all").expect("taken");
     n.set_heal("resume_recharge", "health").expect("taken");
     assert_eq!(n.heal_in_force().held, [false, true, true]);
+    // A recharge or a one-touch heal asked for is taken and never kept.
+    n.set_heal("recharge_now", "").expect("taken");
+    n.set_heal("one_touch", "health").expect("taken");
+    assert!(n.set_heal("one_touch", "all").is_err());
     // Heal, Re-stam and Infuse Others, off until set, and Recovery Retry in milliseconds.
     assert_eq!(line(&n, "health_others_below"), 0);
     assert_eq!(line(&n, "recovery_retry_ms"), 1000);
@@ -2566,6 +2585,89 @@ families = [\"Strength\"]
     assert!(n.heal_in_force().failsafe_recall);
     assert_eq!(n.buff_profiles().1, "Mine");
     assert_eq!(n.heal_in_force().held, [false; 3]);
+}
+
+#[test]
+fn ra_norecharge_holds_and_releases_the_recharge_as_rynthai_does() {
+    use crate::automation::Native;
+    use crate::botwords::read;
+    let s = Scratch::new("norecharge");
+    let mut n = Native::open(Some(&s.0), "Thistledown", "Mira");
+    let say = |n: &mut Native, text: &str| {
+        let words: Vec<String> = text.split_whitespace().map(str::to_owned).collect();
+        let word = read("ra", &words).expect("reads");
+        n.answer_word("ra", word, false).expect("answered")
+    };
+    // A toggle of all three with none held holds them all.
+    let said = say(&mut n, "norecharge");
+    assert_eq!(n.heal_in_force().held, [true; 3]);
+    assert!(
+        said.starts_with("Health, stamina and mana won't be recharged for now."),
+        "{said}"
+    );
+    assert!(said.contains("Recharge drawer"), "{said}");
+    // One vital turns over: mana is let go, and the rest are said to be still held.
+    let said = say(&mut n, "norecharge mn");
+    assert_eq!(n.heal_in_force().held, [true, true, false]);
+    assert_eq!(
+        said,
+        "Recharge is back on for mana, with your settings as they were. Health and stamina are \
+         still held."
+    );
+    // A toggle of all three with any held lets them all go.
+    let said = say(&mut n, "rechargehold");
+    assert_eq!(n.heal_in_force().held, [false; 3]);
+    assert_eq!(
+        said,
+        "Recharge is back on for health, stamina and mana, with your settings as they were."
+    );
+    say(&mut n, "norecharge stam on");
+    say(&mut n, "norecharge stam on");
+    assert_eq!(n.heal_in_force().held, [false, true, false], "on stays on");
+    say(&mut n, "norecharge hp");
+    assert_eq!(n.heal_in_force().held, [true, true, false]);
+    let said = say(&mut n, "norecharge health off");
+    assert_eq!(said.matches("still held").count(), 1, "{said}");
+    assert!(said.ends_with("Stamina is still held."), "{said}");
+    say(&mut n, "norecharge off");
+    assert_eq!(n.heal_in_force().held, [false; 3]);
+    say(&mut n, "norecharge on");
+    assert_eq!(n.heal_in_force().held, [true; 3]);
+    // Never kept: a new start has nothing held.
+    let n = Native::open(Some(&s.0), "Thistledown", "Mira");
+    assert_eq!(n.heal_in_force().held, [false; 3]);
+}
+
+#[test]
+fn ra_recharge_and_the_one_touch_words_go_to_auto_heal_with_its_keys() {
+    use crate::automation::Native;
+    use crate::botwords::read;
+    let s = Scratch::new("one-touch");
+    let mut n = Native::open(Some(&s.0), "Thistledown", "Mira");
+    for (typed, key, value) in [
+        ("recharge", "recharge_now", ""),
+        ("heal", "one_touch", "health"),
+        ("onetouchheal", "one_touch", "health"),
+        ("restam", "one_touch", "stamina"),
+        ("remana", "one_touch", "mana"),
+    ] {
+        let words: Vec<String> = vec![typed.to_owned()];
+        let word = read("ra", &words).expect("reads");
+        // Auto-Heal says what came of it later: the word itself says nothing.
+        assert_eq!(
+            n.answer_word("ra", word, false).as_deref(),
+            Ok(""),
+            "{typed}"
+        );
+        // It waits for the next tick as Auto-Heal's own setting, with these keys. Whether
+        // Auto-Heal takes the keys is for Auto-Heal's own tests.
+        let asked = std::mem::take(&mut n.asked_options.options);
+        assert_eq!(
+            asked,
+            [(BotFeature::Vitals, key.to_owned(), value.to_owned())],
+            "{typed}"
+        );
+    }
 }
 
 #[test]
@@ -2875,4 +2977,99 @@ fn rynthai_weapons_back_dispels_approach_and_the_salvage_panel_come_in() {
     let (s, why) = crate::automation::heal_settings(&text);
     assert_eq!(why, None);
     assert!(s.weapons_back && s.cast_dispel_self && !s.use_dispel_items);
+}
+
+#[test]
+fn rynthais_missile_crafting_settings_come_in_within_its_limits() {
+    let json = r#"{"EnableMissileCrafting": false, "MissileCraftTier": " deadly prismatic ",
+        "MakeAmmoWhenLow": true, "MakeAmmoBelow": 9000, "MakeAmmoUpTo": 0}"#;
+    let (s, left) = rynth_combat(json);
+    assert!(left.is_empty(), "{left:?}");
+    assert!(!s.ammo.craft && s.ammo.when_low);
+    assert_eq!(s.ammo.tier(), "Deadly Prismatic");
+    assert_eq!((s.ammo.below, s.ammo.up_to), (5000, 1));
+    assert_eq!(s.ammo.up_to(), 5000, "never under the start line");
+    let (plain, _) = rynth_combat("{}");
+    assert_eq!(
+        plain.ammo,
+        pyreal_automation::combat::fletching::AmmoCraft::default()
+    );
+}
+
+#[test]
+fn ra_ammo_reads_and_sets_ammo_to_make_and_make_ammo_when_low() {
+    use crate::automation::Native;
+    use crate::botwords::read;
+    let s = Scratch::new("ra-ammo");
+    let mut n = Native::open(Some(&s.0), "Thistledown", "Mira");
+    let say = |n: &mut Native, text: &str| {
+        let words: Vec<String> = text.split_whitespace().map(str::to_owned).collect();
+        let word = read("ra", &words).expect("reads");
+        n.answer_word("ra", word, false)
+    };
+    let said = say(&mut n, "ammo").expect("answered");
+    assert_eq!(
+        said,
+        "There is no bow, crossbow or atlatl in hand.\nMake ammo when low is off, under 100 and \
+         making up to 500, with no monster within 35 m. Off. /ra ammo auto on or off switches it."
+    );
+    assert_eq!(
+        say(&mut n, "ammo kind"),
+        Ok(
+            "Ammo to make is Highest available. /ra ammo kind highest, or /ra ammo kind with a \
+            kind such as deadly prismatic, changes it."
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        say(&mut n, "ammo kind greater  prismatic"),
+        Ok(
+            "Ammo to make is Greater Prismatic only, and bundles of other kinds in the pack are \
+            left alone."
+                .to_owned()
+        )
+    );
+    assert!(say(&mut n, "ammo kind pointy sticks")
+        .is_err_and(|e| e.starts_with("There is no kind of ammunition called pointy sticks.")));
+    assert_eq!(
+        say(&mut n, "ammo auto on"),
+        Ok(
+            "Make ammo when low is on, under 100 and making up to 500. It works while \
+            Auto-Combat runs."
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        say(&mut n, "ammo auto below 250"),
+        Ok("Make ammo when low starts when you carry fewer than 250.".to_owned())
+    );
+    assert_eq!(
+        say(&mut n, "ammo auto upto 200"),
+        Ok(
+            "Make ammo when low makes up to 250 a top-off. It never makes up to less than the \
+            start line, 250."
+                .to_owned()
+        )
+    );
+    assert!(say(&mut n, "ammo auto upto 0").is_err_and(|e| e.contains("from 1 to 10000")));
+    assert!(say(&mut n, "ammo auto sideways").is_err());
+    assert!(say(&mut n, "ammo sideways").is_err_and(|e| e.contains("/ra ammo [status")));
+    assert_eq!(
+        say(&mut n, "ammo stop"),
+        Ok("Nothing is making ammunition.".to_owned())
+    );
+    assert!(say(&mut n, "ammo make").is_err(), "no bow in hand");
+    assert_eq!(
+        say(&mut n, "ammo show"),
+        Ok("Make ammo is in the Settings window, on its Combat tab.".to_owned())
+    );
+    assert!(n.take_ammo_window());
+    // The settings are kept for the next login.
+    let n = Native::open(Some(&s.0), "Thistledown", "Mira");
+    let a = n.combat.settings().ammo;
+    assert!(a.when_low);
+    assert_eq!(
+        (a.tier().as_str(), a.below, a.up_to),
+        ("Greater Prismatic", 250, 200)
+    );
 }

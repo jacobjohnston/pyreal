@@ -341,6 +341,11 @@ pub struct RynthLoot {
     mana: Mana,
     aetheria: Aetheria,
     packs: Packs,
+    /// The work out with Auto-Loot off is a pack move of Auto Cram or Auto Stack.
+    packs_off: bool,
+    /// The run was going at the last look with Auto-Loot off, so the packs are read for Auto Cram
+    /// and Auto Stack.
+    run_going: bool,
     /// The time of the last turn, for what is asked between turns.
     now: Duration,
     report: Report,
@@ -916,22 +921,39 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
         Some(BotFeature::Loot)
     }
 
+    // With Auto-Loot off, the drains the looter took go on, and so do Auto Cram and Auto Stack
+    // while the run goes, as RynthAi's heartbeat moves things whenever the macro runs.
     fn off_duty(&mut self, view: &View<'_>) -> Option<Action<C>> {
-        let job = self.drain_while_off(view)?;
-        Some(Action::command(
-            job.kind,
-            Some(job.domain),
-            C::from(job.command),
-            job.what,
-        ))
+        self.run_going = view.world.run_going;
+        if let Some(job) = self.drain_while_off(view) {
+            self.packs_off = false;
+            return Some(Action::command(
+                job.kind,
+                Some(job.domain),
+                C::from(job.command),
+                job.what,
+            ));
+        }
+        if !view.world.run_going || !(self.settings.auto_stack || self.settings.auto_cram) {
+            return None;
+        }
+        let inv = Arc::clone(Self::inventory(view)?);
+        let action = self.packs_aside(&inv, view)?;
+        self.packs_off = true;
+        Some(action)
     }
 
     fn off_duty_answered(&mut self, answer: &Answer, view: &View<'_>) {
+        // A pack move is looked for in the packs, not in its answer.
+        if std::mem::take(&mut self.packs_off) {
+            return;
+        }
         self.drain_off_answered(answer, view.now);
     }
 
     fn off_duty_wanted(&self) -> bool {
         self.drains_while_off()
+            || (self.run_going && (self.settings.auto_stack || self.settings.auto_cram))
     }
 
     // Each corpse near is appraised beside the turn, as RynthAi asks for a corpse's ID as it

@@ -74,6 +74,63 @@ pub enum Word {
     /// RynthAi's `/ra nav`, `/ra navtrail` and `/ra navrec` (`verb`) with what follows them:
     /// read by [`crate::automation::navwords`].
     Nav { verb: String, args: Vec<String> },
+    /// RynthAi's `/ra norecharge` (`rechargehold`): Disable recharging, for health, stamina and
+    /// mana in that order where each is true. `on` is none for a toggle.
+    NoRecharge { vitals: [bool; 3], on: Option<bool> },
+    /// RynthAi's `/ra petelement`, the element combat pets are summoned for. `None` reads it and
+    /// what each listed essence deals. Else it is the word typed (`any`, or a damage type).
+    PetElement(Option<String>),
+    /// RynthAi's `/ra ammo` with the words after it, for missile ammunition crafting, Make ammo now
+    /// and Make ammo when low.
+    Ammo(Vec<String>),
+    /// RynthAi's `/ra pets [show|hide|toggle]`: the Items window at its Pets section.
+    PetsWindow(String),
+    /// A word Auto-Heal answers by its own setting `key` with `value`, saying later what came of
+    /// it: RynthAi's `/ra recharge` and its one-touch `/ra heal`, `/ra stam` and `/ra mana`.
+    Vitals {
+        key: &'static str,
+        value: &'static str,
+    },
+}
+
+/// How `/ra norecharge` is typed.
+pub const NO_RECHARGE_USAGE: &str = "/ra norecharge [hp|stam|mana|all] [on|off]";
+
+/// `/ra norecharge` and what follows it.
+fn no_recharge(words: &[String]) -> Result<Word, String> {
+    let w = |i: usize| {
+        words
+            .get(i)
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default()
+    };
+    let (mut which, mut on_off) = (w(1), w(2));
+    // "/ra norecharge on" and "off" are for all three.
+    if matches!(which.as_str(), "on" | "off" | "1" | "0" | "true" | "false") {
+        on_off = std::mem::replace(&mut which, "all".to_owned());
+    }
+    let vitals = match which.as_str() {
+        "" | "all" => [true; 3],
+        "hp" | "health" | "heal" => [true, false, false],
+        "st" | "stam" | "stamina" => [false, true, false],
+        "mn" | "mana" => [false, false, true],
+        _ => {
+            return Err(format!(
+                "{NO_RECHARGE_USAGE}. No recharge has no vital called {which}."
+            ))
+        }
+    };
+    let on = match on_off.as_str() {
+        "" | "toggle" => None,
+        "on" | "1" | "true" => Some(true),
+        "off" | "0" | "false" => Some(false),
+        _ => {
+            return Err(format!(
+                "{NO_RECHARGE_USAGE}. No recharge can't be set to {on_off}."
+            ))
+        }
+    };
+    Ok(Word::NoRecharge { vitals, on })
 }
 
 /// A word of level VIII scroll crafting (the scroll-scribe script's window and commands).
@@ -277,6 +334,32 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
             args: words.get(1..).unwrap_or_default().to_vec(),
         }),
         ("ra", "buff") if w(1) == "skipped" => Ok(Word::BuffsLeftOut),
+        ("ra", "norecharge" | "rechargehold") => no_recharge(words),
+        ("ra", "ammo") => Ok(Word::Ammo(words.get(1..).unwrap_or_default().to_vec())),
+        ("ra", "petelement") => Ok(Word::PetElement(
+            Some(w(1)).filter(|a| !a.is_empty() && a != "status"),
+        )),
+        ("ra", "pets" | "pet") => match w(1).as_str() {
+            "" => Ok(Word::PetsWindow("toggle".to_owned())),
+            a @ ("show" | "hide" | "toggle") => Ok(Word::PetsWindow(a.to_owned())),
+            _ => Err("/ra pets takes show, hide or toggle.".to_owned()),
+        },
+        ("ra", "recharge") => Ok(Word::Vitals {
+            key: "recharge_now",
+            value: "",
+        }),
+        ("ra", "heal" | "healme" | "onetouchheal") => Ok(Word::Vitals {
+            key: "one_touch",
+            value: "health",
+        }),
+        ("ra", "stam" | "stamina" | "restam") => Ok(Word::Vitals {
+            key: "one_touch",
+            value: "stamina",
+        }),
+        ("ra", "mana" | "remana") => Ok(Word::Vitals {
+            key: "one_touch",
+            value: "mana",
+        }),
         // RynthAi's `/ra hunt fence <x> <y> <radius> [walk]` and `/ra hunt fence off`.
         ("ra", "hunt") if w(1) == "fence" => Ok(Word::Hunt(
             "huntfence".into(),
@@ -387,7 +470,8 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
             "The client's automation doesn't answer /{verb} {}. It answers /vt and /ra start, \
              stop and pause, /ra panic, /ra hunt fence, /vt opt set and get, /vt meta load, \
              /vt setmetastate, /vt nav load, /vt loot load, /vt forcebuff, /vt cancelforcebuff, \
-             /vt setattackbar, /ub autovendor, /ub vendor and /ub autotrade.",
+             /vt setattackbar, /ra recharge, /ra norecharge, /ra heal, /ra stam, /ra mana, \
+             /ra petelement, /ra pets, /ra ammo, /ub autovendor, /ub vendor and /ub autotrade.",
             words.join(" ")
         )
         .replace(" . It", ". It")),
@@ -567,6 +651,149 @@ mod tests {
     #[test]
     fn the_left_out_buffs_word_reads() {
         assert_eq!(read("ra", &words("buff skipped")), Ok(Word::BuffsLeftOut));
+    }
+
+    #[test]
+    fn the_no_recharge_word_reads_its_vitals_and_on_off_or_toggle() {
+        use crate::automation::metawords::{asker, Asker};
+        let no = |s: &str| read("ra", &words(s));
+        let word = |vitals, on| Ok(Word::NoRecharge { vitals, on });
+        let all = [true; 3];
+        assert_eq!(no("norecharge"), word(all, None));
+        assert_eq!(no("NoRecharge on"), word(all, Some(true)));
+        assert_eq!(no("norecharge 0"), word(all, Some(false)));
+        assert_eq!(no("norecharge all off"), word(all, Some(false)));
+        assert_eq!(no("rechargehold false"), word(all, Some(false)));
+        for (name, vitals) in [
+            ("hp", [true, false, false]),
+            ("health", [true, false, false]),
+            ("heal", [true, false, false]),
+            ("st", [false, true, false]),
+            ("stam", [false, true, false]),
+            ("stamina", [false, true, false]),
+            ("mn", [false, false, true]),
+            ("mana", [false, false, true]),
+        ] {
+            assert_eq!(
+                no(&format!("norecharge {name}")),
+                word(vitals, None),
+                "{name}"
+            );
+            assert_eq!(
+                no(&format!("norecharge {name} 1")),
+                word(vitals, Some(true)),
+                "{name}"
+            );
+            assert_eq!(
+                no(&format!("norecharge {name} toggle")),
+                word(vitals, None),
+                "{name}"
+            );
+        }
+        let e = no("norecharge wings").expect_err("no such vital");
+        assert!(e.starts_with(super::NO_RECHARGE_USAGE), "{e}");
+        let e = no("norecharge mana maybe").expect_err("no such value");
+        assert!(e.starts_with(super::NO_RECHARGE_USAGE), "{e}");
+        assert!(read("vt", &words("norecharge")).is_err());
+        let w = no("norecharge").expect("reads");
+        assert_eq!(asker(&w), Asker::Feature(BotFeature::Vitals));
+    }
+
+    #[test]
+    fn the_recharge_and_one_touch_words_read_as_auto_heals_settings() {
+        use crate::automation::metawords::{asker, Asker};
+        let vitals = |key, value| Ok(Word::Vitals { key, value });
+        for (typed, key, value) in [
+            ("recharge", "recharge_now", ""),
+            ("heal", "one_touch", "health"),
+            ("HealMe", "one_touch", "health"),
+            ("onetouchheal", "one_touch", "health"),
+            ("stam", "one_touch", "stamina"),
+            ("stamina", "one_touch", "stamina"),
+            ("restam", "one_touch", "stamina"),
+            ("mana", "one_touch", "mana"),
+            ("remana", "one_touch", "mana"),
+        ] {
+            let w = read("ra", &words(typed));
+            assert_eq!(w, vitals(key, value), "{typed}");
+            assert_eq!(
+                asker(&w.expect("reads")),
+                Asker::Feature(BotFeature::Vitals),
+                "{typed}"
+            );
+        }
+        assert!(read("vt", &words("recharge")).is_err());
+        let e = read("ra", &words("")).expect_err("no word");
+        assert!(
+            e.contains("/ra recharge, /ra norecharge, /ra heal, /ra stam, /ra mana"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn rynthais_pet_element_word_reads_or_sets_it() {
+        use crate::automation::metawords::{asker, Asker};
+        let pet = |s: &str| read("ra", &words(s));
+        for typed in ["petelement", "petelement status", "PetElement Status"] {
+            let w = pet(typed).expect("reads");
+            assert_eq!(w, Word::PetElement(None), "{typed}");
+            assert_eq!(asker(&w), Asker::Anyone, "{typed}");
+        }
+        let w = pet("petelement Fire").expect("reads");
+        assert_eq!(w, Word::PetElement(Some("fire".into())));
+        assert_eq!(asker(&w), Asker::Feature(BotFeature::Combat));
+        assert_eq!(
+            pet("petelement any"),
+            Ok(Word::PetElement(Some("any".into())))
+        );
+    }
+
+    #[test]
+    fn rynthais_ammo_word_reads_for_anyone_and_changes_for_auto_combat() {
+        use crate::automation::metawords::{asker, Asker};
+        let ammo = |s: &str| read("ra", &words(s)).expect("reads");
+        assert_eq!(ammo("ammo"), Word::Ammo(Vec::new()));
+        assert_eq!(
+            ammo("ammo auto below 250"),
+            Word::Ammo(words("auto below 250"))
+        );
+        for typed in [
+            "ammo",
+            "ammo status",
+            "ammo show",
+            "ammo kind",
+            "ammo auto",
+            "ammo auto status",
+            "ammo auto below",
+        ] {
+            assert_eq!(asker(&ammo(typed)), Asker::Anyone, "{typed}");
+        }
+        for typed in [
+            "ammo make",
+            "ammo stop",
+            "ammo kind deadly",
+            "ammo auto on",
+            "ammo auto upto 900",
+        ] {
+            assert_eq!(
+                asker(&ammo(typed)),
+                Asker::Feature(BotFeature::Combat),
+                "{typed}"
+            );
+        }
+        assert!(read("vt", &words("ammo")).is_err());
+    }
+
+    #[test]
+    fn rynthais_pets_word_shows_hides_or_toggles_the_pets_tab() {
+        use crate::automation::metawords::{asker, Asker};
+        let pets = |s: &str| read("ra", &words(s));
+        assert_eq!(pets("pets"), Ok(Word::PetsWindow("toggle".into())));
+        assert_eq!(pets("pets Show"), Ok(Word::PetsWindow("show".into())));
+        assert_eq!(pets("pet hide"), Ok(Word::PetsWindow("hide".into())));
+        assert_eq!(asker(&Word::PetsWindow("show".into())), Asker::Anyone);
+        assert!(pets("pets sideways").is_err());
+        assert!(read("vt", &words("pets")).is_err());
     }
 
     #[test]

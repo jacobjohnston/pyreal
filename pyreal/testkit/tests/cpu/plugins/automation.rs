@@ -315,9 +315,11 @@ fn recharge_items_reads_the_wands_mana_and_refills_it_from_a_charge_in_the_pack(
                 container: Some(SCRIPTED_PLAYER),
                 ints: vec![(107, 5000)],
                 value: 10,
-                // Used from the pack on a wielded item.
-                useability: Some(0x0008 | (0x0004 << 16)),
-                target_type: Some(item_type::REDIRECTABLE_ITEM_ENCHANTMENT_TARGET),
+                // Used from the pack on oneself or on an item in the pack, as a retail stone is.
+                useability: Some(0x0008 | ((0x0002 | 0x0008) << 16)),
+                target_type: Some(
+                    item_type::REDIRECTABLE_ITEM_ENCHANTMENT_TARGET | item_type::CREATURE,
+                ),
                 ..ScriptedObject::default()
             },
         ],
@@ -334,8 +336,8 @@ fn recharge_items_reads_the_wands_mana_and_refills_it_from_a_charge_in_the_pack(
         .unwrap_or_else(|| panic!("the wand's mana read: {sent:?}"));
     let refill = sent
         .iter()
-        .position(|s| *s == format!("use_with_target {CHARGE:#x} {WAND:#x}"))
-        .unwrap_or_else(|| panic!("the wand refilled from the charge: {sent:?}"));
+        .position(|s| *s == format!("use_with_target {CHARGE:#x} {SCRIPTED_PLAYER:#x}"))
+        .unwrap_or_else(|| panic!("the charge used on the character: {sent:?}"));
     assert!(read < refill);
     // The scripted wand's mana does not rise: the charge is set aside after one refill, and the
     // row says no source is left.
@@ -353,7 +355,8 @@ fn recharge_items_reads_the_wands_mana_and_refills_it_from_a_charge_in_the_pack(
     let row = status.feature(BotFeature::SelfBuff).expect("row");
     assert!(
         row.report.notes.contains(
-            &"Bone Wand is low on mana and no Mana Charge or Mana Stone is in the pack.".to_owned()
+            &"Bone Wand is low on mana and no charged mana stone or Mana Charge is in the pack."
+                .to_owned()
         ),
         "{:?}",
         row.report.notes

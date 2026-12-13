@@ -127,6 +127,88 @@ fn heals(r: &mut Rig, c: &mut Character, v: Vital, by: u32) {
     set(r, c);
 }
 
+/// Auto-Combat as Auto-Heal's fight lines see it: on, with a Monster Range of 50 metres.
+struct Combatant;
+
+impl crate::activity::Activity<String> for Combatant {
+    fn id(&self) -> &str {
+        "combatant"
+    }
+
+    fn name(&self) -> &str {
+        "Combatant"
+    }
+
+    fn priority(&self) -> crate::activity::Priority {
+        crate::activity::Priority::Combat
+    }
+
+    fn feature(&self) -> Option<BotFeature> {
+        Some(BotFeature::Combat)
+    }
+
+    fn monster_range(&self) -> Option<f32> {
+        Some(50.0)
+    }
+
+    fn want(&mut self, _: &crate::activity::View<'_>) -> Option<crate::Want> {
+        None
+    }
+
+    fn next(
+        &mut self,
+        _: &crate::activity::View<'_>,
+        _: &mut crate::clock::Budget<'_>,
+    ) -> crate::activity::Step<String> {
+        crate::activity::Step::Working
+    }
+
+    fn answered(
+        &mut self,
+        _: &crate::Answer,
+        _: &crate::activity::View<'_>,
+    ) -> crate::activity::After {
+        crate::activity::After::More
+    }
+}
+
+/// A monster `metres` away, or none.
+fn monster_at(r: &mut Rig, metres: Option<f32>) {
+    r.world.obs.field = metres.map(|m| {
+        Arc::new(crate::Field {
+            monsters: vec![crate::sample_combat::monster(
+                0x8000_0001,
+                "Drudge Skulker",
+                m,
+            )],
+            ..crate::Field::default()
+        })
+    });
+}
+
+/// Auto-Heal with `s` over `c`, Auto-Combat on, and a monster `metres` away: a fight within
+/// Monster Range.
+fn fighting(c: &Character, s: HealSettings, metres: Option<f32>) -> Rig {
+    let mut r = rig_with(c, s);
+    r.auto.add(Box::new(Combatant));
+    r.on(BotFeature::Combat).expect("allowed");
+    monster_at(&mut r, metres);
+    r
+}
+
+/// An observation with a monster within Monster Range while Auto-Combat runs.
+fn in_range(o: &mut crate::Observation) {
+    o.threat.in_range = true;
+    o.threat.combat_on = true;
+}
+
+/// What Auto-Heal with `s` first sends for `c` between fights, and what its row says it does.
+fn first_step(c: &Character, s: &HealSettings) -> (Vec<String>, Option<String>) {
+    let mut r = rig_with(c, s.clone());
+    r.after(0.5);
+    (commands(&r), row(&r).doing)
+}
+
 // Methods from recorded skill sets
 // -------------------------------------------------------------------------------------------------
 
@@ -189,7 +271,11 @@ fn a_vital_with_no_method_says_so_on_the_row_and_in_the_log() {
     assert!(p.usable.is_empty());
     let want = "Nothing can restore stamina: no Healing, no stamina spells, no potions or food.";
     assert_eq!(p.nothing().as_deref(), Some(want));
-    let mut r = rig(&c);
+    let s = HealSettings {
+        stamina_idle_below: 95,
+        ..HealSettings::default()
+    };
+    let mut r = rig_with(&c, s);
     r.run(2.0, 0.5);
     assert!(notes(&r).contains(&want.to_owned()), "{:?}", notes(&r));
     let log = r.lines(LineKind::Note);
@@ -423,59 +509,21 @@ fn each_vital_gets_its_own_method_in_order() {
         .iter()
         .map(|p| (p.vital, p.choice(50).expect("a choice").what.clone()))
         .collect();
+    // RynthAi refills mana with Stamina to Mana alone: Mana Boost is never cast.
     assert_eq!(
         first,
         [
             (Vital::Health, "Heal Self VI".to_owned()),
             (Vital::Stamina, "Revitalize Self VI".to_owned()),
-            (Vital::Mana, "Mana Boost Self VI".to_owned()),
+            (Vital::Mana, "Stamina to Mana Self VI".to_owned()),
         ]
     );
-    // Moving spells are kept for after the restoring ones.
     let mana = &all[2];
     assert_eq!(
         methods(mana),
         [
-            (Method::Spells, "Mana Boost Self VI".to_owned()),
+            (Method::Spells, "Stamina to Mana Self VI".to_owned()),
             (Method::Potions, "Mana Potion".to_owned())
-        ]
-    );
-}
-
-#[test]
-fn a_spell_moving_points_is_used_only_while_the_source_stays_over_its_line() {
-    let mut c = healer(300, 0);
-    let mut book = (*c.book).clone();
-    // Only Stamina to Mana Self is known for mana.
-    book.known.retain(|id| !(121..=126).contains(id));
-    c.book = Arc::new(book);
-    c.restoratives.retain(|i| i.vital != Some(Vital::Mana));
-    c.mana = (100, 400);
-    c.stamina = (400, 400);
-    let p = plan(&c, Vital::Mana);
-    assert_eq!(p.usable[0].what, "Stamina to Mana Self VI");
-    // Half is enough: only stamina not over its floor of 30 percent is spared.
-    c.stamina = (200, 400);
-    assert_eq!(
-        plan(&c, Vital::Mana).usable[0].what,
-        "Stamina to Mana Self VI"
-    );
-    c.stamina = (120, 400);
-    let p = plan(&c, Vital::Mana);
-    assert!(p.usable.is_empty());
-    assert_eq!(
-        p.unusable,
-        [
-            (
-                Method::Spells,
-                Unusable::SourceLow {
-                    spell: "Stamina to Mana Self VI".into(),
-                    from: Vital::Stamina
-                }
-            ),
-            (Method::Potions, Unusable::NoPotion(Vital::Mana)),
-            (Method::Food, Unusable::NoFood(Vital::Mana)),
-            (Method::Kits, Unusable::NoHealing),
         ]
     );
 }
@@ -499,72 +547,21 @@ fn a_surer_method_later_in_the_order_wins_when_the_first_is_unlikely() {
 }
 
 #[test]
-fn the_potion_that_fits_the_amount_missing_is_drunk() {
-    let mut c = fighter();
-    c.restoratives.push(restorative(
-        0x5000_0033,
-        "Major Health Potion",
-        RestorativeKind::Potion,
-        Vital::Health,
-        150,
-        2,
-    ));
-    c.health = (200, 400);
-    // 200 missing: the biggest, as none covers it.
-    assert_eq!(
-        plan(&c, Vital::Health).usable[0].what,
-        "Major Health Potion"
-    );
-    // Under the line at 230: 170 missing; still the bigger one.
-    c.health = (230, 400);
-    assert_eq!(
-        plan(&c, Vital::Health).usable[0].what,
-        "Major Health Potion"
-    );
-    let mut d = fighter();
-    d.restoratives.push(restorative(
-        0x5000_0033,
-        "Major Health Potion",
-        RestorativeKind::Potion,
-        Vital::Health,
-        500,
-        2,
-    ));
-    d.health = (230, 400);
-    // 170 missing: the smallest that covers it.
-    assert_eq!(
-        plan(&d, Vital::Health).usable[0].what,
-        "Major Health Potion"
-    );
-    d.health = (370, 400);
-    // In a fight, the line's 160 missing is what it is chosen for even when barely hurt.
-    d.fighting = true;
-    assert_eq!(
-        plan(&d, Vital::Health).usable[0].what,
-        "Major Health Potion"
-    );
-    // Between fights, the top-off line's 20.
-    d.fighting = false;
-    assert_eq!(plan(&d, Vital::Health).usable[0].what, "Health Potion");
-}
-
-#[test]
-fn health_comes_before_stamina_and_mana() {
+fn health_comes_first_then_mana_then_stamina() {
     let mut c = with_kits();
     c.health = HURT;
     c.stamina = (50, 200);
     c.mana = (50, 400);
-    let mut r = rig(&c);
+    let mut r = fighting(&c, HealSettings::default(), Some(10.0));
     r.after(0.5);
     assert_eq!(commands(&r), [kit(GIFTED_KIT)]);
     heals(&mut r, &mut c, Vital::Health, 300);
     r.run(1.0, 0.5);
-    assert_eq!(commands(&r)[1], kit(STAMINA_KIT));
-    heals(&mut r, &mut c, Vital::Stamina, 300);
+    // Stamina is at its floor for Stamina to Mana, so the mana potion goes.
+    assert_eq!(commands(&r)[1], used(MANA_POTION));
+    heals(&mut r, &mut c, Vital::Mana, 300);
     r.run(1.5, 0.5);
-    // Mana's first method is its spell, in the magic stance the sample stands in: with 50 mana,
-    // the best one it can pay for (Mana Boost Self IV, 45).
-    assert_eq!(commands(&r)[2], cast(124));
+    assert_eq!(commands(&r)[2], kit(STAMINA_KIT));
 }
 
 #[test]
@@ -708,21 +705,21 @@ fn a_use_the_client_keeps_refusing_is_left_after_five() {
 }
 
 #[test]
-fn a_fizzle_is_cast_again_and_too_little_mana_waits() {
+fn a_fizzle_is_cast_again_and_too_little_mana_rests_the_heal_a_moment() {
     let mut c = healer(300, 0);
     c.restoratives.clear();
     c.health = (100, 400);
-    let mut r = rig(&c);
+    let mut r = rig_with(&c, no_failsafe());
     r.after(0.5);
     assert_eq!(commands(&r), [cast(106)]);
     r.world.answer_last(Err("your spell fizzled"));
     r.run(1.5, 0.5);
     assert_eq!(commands(&r), [cast(106), cast(106)]);
+    // Without Mana Conversion no retry can help: Heal Self rests 2 seconds.
     r.world.answer_last(Err("failed (0x0401)"));
-    r.run(5.0, 0.5);
-    assert_eq!(commands(&r).len(), 2, "it waits for mana");
-    assert!(notes(&r).contains(&"Auto-Heal waits for mana to cast.".to_owned()));
-    r.run(6.0, 0.5);
+    r.run(1.5, 0.5);
+    assert_eq!(commands(&r).len(), 2, "it rests");
+    r.run(2.0, 0.5);
     assert_eq!(commands(&r).len(), 3);
 }
 
@@ -749,7 +746,7 @@ fn the_magic_stance_is_never_asked_for_with_no_caster_in_hand() {
 }
 
 #[test]
-fn a_cast_from_peace_goes_into_the_magic_stance_and_back() {
+fn a_cast_from_peace_goes_into_the_magic_stance_and_stays_there() {
     let mut c = healer(300, 0);
     c.restoratives.clear();
     c.stance = Stance::Peace;
@@ -763,8 +760,9 @@ fn a_cast_from_peace_goes_into_the_magic_stance_and_back() {
     r.run(1.0, 0.5);
     assert_eq!(commands(&r)[1], cast(106));
     heals(&mut r, &mut c, Vital::Health, 300);
-    r.run(2.0, 0.5);
-    assert_eq!(commands(&r)[2], String::from(Command::Fight(false)));
+    // RynthAi leaves the stance and the caster as they are.
+    r.run(5.0, 0.5);
+    assert_eq!(commands(&r).len(), 2, "{:?}", commands(&r));
 }
 
 #[test]
@@ -942,70 +940,12 @@ fn the_list_is_rebuilt_when_skills_spells_or_the_pack_change() {
 }
 
 #[test]
-fn unread_items_are_read_once_a_name_while_nothing_is_low() {
-    let mut c = fighter();
-    for r in &mut c.restoratives {
-        r.read = false;
-        r.vital = None;
-        r.boost = None;
-    }
-    c.restoratives.push(heal::Restorative {
-        id: 0x5000_0050,
-        ..c.restoratives[3].clone()
-    });
-    let mut r = rig(&c);
-    for _ in 0..40 {
-        r.after(0.5);
-        if !r.world.outstanding.is_empty() {
-            r.world.answer_last(Ok(()));
-        }
-    }
-    let reads: Vec<String> = commands(&r);
-    let names = c.restoratives.len() - 1;
-    assert_eq!(reads.len(), names, "{reads:?}");
-    assert!(reads.iter().all(|s| s.starts_with("Appraise")));
-    assert!(!reads.contains(&String::from(Command::Appraise(0x5000_0050))));
-    // Once one is read, its namesakes take its values.
-    c.restoratives[3].read = true;
-    c.restoratives[3].vital = Some(Vital::Health);
-    c.restoratives[3].boost = Some(50);
-    c.health = (100, 400);
-    let p = plan(&c, Vital::Health);
-    assert_eq!(methods(&p), [(Method::Potions, "Health Potion".to_owned())]);
-}
-
-#[test]
-fn an_item_not_yet_read_is_read_while_a_vital_waits_for_it() {
-    let mut c = fighter();
-    c.restoratives.retain(|i| i.id == APPLE);
-    c.restoratives[0].read = false;
-    c.restoratives[0].vital = None;
-    c.restoratives[0].boost = None;
-    c.stamina = (50, 400);
-    let mut r = rig(&c);
-    r.after(0.5);
-    assert_eq!(commands(&r), [String::from(Command::Appraise(APPLE))]);
-    r.world.answer_last(Ok(()));
-    c.restoratives[0] = restorative(
-        APPLE,
-        "Apple",
-        RestorativeKind::Food,
-        Vital::Stamina,
-        10,
-        12,
-    );
-    set(&mut r, &c);
-    r.run(1.0, 0.5);
-    assert_eq!(commands(&r)[1], used(APPLE));
-}
-
-#[test]
 fn a_vital_nothing_restores_does_not_hold_up_the_next_one() {
     let mut c = fighter();
     c.restoratives.retain(|i| i.vital == Some(Vital::Stamina));
     c.health = (100, 400);
     c.stamina = (50, 400);
-    let mut r = rig(&c);
+    let mut r = fighting(&c, no_failsafe(), Some(10.0));
     r.after(0.5);
     assert_eq!(commands(&r), [used(STAMINA_POTION)]);
 }
@@ -1015,7 +955,7 @@ fn the_row_says_what_it_is_doing() {
     let mut c = with_kits();
     // Over the top-off line, and steady.
     c.health = (390, 400);
-    let mut r = rig(&c);
+    let mut r = fighting(&c, HealSettings::default(), Some(10.0));
     r.after(0.5);
     assert_eq!(
         row(&r).doing.as_deref(),
@@ -1258,16 +1198,31 @@ fn a_refusal_from_the_client_waits_a_minute() {
 }
 
 #[test]
-fn food_restores_stamina_when_nothing_comes_before_it() {
+fn food_counts_only_by_its_name_and_field_rations_restore_stamina() {
+    const RATIONS: u32 = 0x5000_0041;
     let mut c = fighter();
-    c.restoratives
-        .retain(|i| i.id == APPLE || i.id == STAMINA_POTION);
     c.restoratives.retain(|i| i.id == APPLE);
+    c.restoratives.push(restorative(
+        RATIONS,
+        "Field Rations",
+        RestorativeKind::Food,
+        Vital::Stamina,
+        10,
+        12,
+    ));
     c.stamina = (50, 400);
-    let mut r = rig(&c);
+    let mut r = fighting(&c, HealSettings::default(), Some(10.0));
     r.after(0.5);
-    assert_eq!(commands(&r), [used(APPLE)]);
-    assert_eq!(row(&r).doing.as_deref(), Some("Eating Apple for stamina."));
+    assert_eq!(commands(&r), [used(RATIONS)]);
+    assert_eq!(
+        row(&r).doing.as_deref(),
+        Some("Eating Field Rations for stamina.")
+    );
+    // An apple names no vital, so it is never eaten for one.
+    c.restoratives.retain(|i| i.id == APPLE);
+    let mut r = fighting(&c, HealSettings::default(), Some(10.0));
+    r.run(3.0, 0.5);
+    assert!(commands(&r).is_empty(), "{:?}", commands(&r));
 }
 
 #[test]
@@ -1300,9 +1255,10 @@ fn the_kits_potions_and_food_named_are_used_first_where_the_pack_holds_them() {
             .find(|p| p.vital == Vital::Health)
             .map(|p| p.usable[0].what.clone())
     };
+    // None named: the first in the pack, as RynthAi takes it.
     assert_eq!(
         first(&HealSettings::default()).as_deref(),
-        Some("Health Elixir")
+        Some("Health Potion")
     );
     assert_eq!(
         first(&named(&["major health potion"])).as_deref(),
@@ -1311,7 +1267,7 @@ fn the_kits_potions_and_food_named_are_used_first_where_the_pack_holds_them() {
     // Named but not in the pack: the others still serve.
     assert_eq!(
         first(&named(&["Mana Potion"])).as_deref(),
-        Some("Health Elixir")
+        Some("Health Potion")
     );
     // The Items window's list sets them while Auto-Heal runs, a name a line.
     let mut s = HealSettings::default();
@@ -1320,7 +1276,7 @@ fn the_kits_potions_and_food_named_are_used_first_where_the_pack_holds_them() {
     assert_eq!(s.items, ["Mana Potion", "major health potion"]);
     assert_eq!(first(&s).as_deref(), Some("Major Health Potion"));
     s.set("items", "").expect("an empty list");
-    assert_eq!(first(&s).as_deref(), Some("Health Elixir"));
+    assert_eq!(first(&s).as_deref(), Some("Health Potion"));
 }
 
 #[test]
@@ -1418,11 +1374,11 @@ fn knows_stamina_to_health(c: &mut Character) {
 fn health_is_topped_off_between_fights_and_kept_to_its_fight_line_in_one() {
     let mut c = with_kits();
     c.health = (320, 400);
-    c.fighting = true;
-    let mut r = rig(&c);
+    let mut r = fighting(&c, HealSettings::default(), Some(10.0));
     r.run(2.0, 0.5);
     assert!(commands(&r).is_empty(), "80 percent is over the fight line");
-    c.fighting = false;
+    // No monster within Monster Range: Top Off HP.
+    monster_at(&mut r, None);
     set(&mut r, &c);
     r.run(1.5, 0.5);
     assert_eq!(commands(&r), [kit(GIFTED_KIT)]);
@@ -1459,12 +1415,12 @@ fn a_top_off_waits_while_the_fight_has_drain_health_and_a_heal_under_the_fight_l
         row(&r).doing.as_deref(),
         Some("Drain Health tops off health in the fight.")
     );
-    // Under the fight line the kit goes, drain or not.
-    c.health = (200, 400);
+    // Under Heal At the kit goes, drain or not.
+    c.health = HURT;
     set(&mut r, &c);
     r.run(1.5, 0.5);
     assert_eq!(commands(&r), [kit(GIFTED_KIT)]);
-    // Out of the fight the top-off goes as before.
+    // With no drain to cast the top-off goes as before.
     let mut c = with_kits();
     c.health = (320, 400);
     drain.0.set(false);
@@ -1481,9 +1437,8 @@ fn a_top_off_waits_while_the_fight_has_drain_health_and_a_heal_under_the_fight_l
 #[test]
 fn a_line_is_crossed_strictly_under_and_a_line_of_0_is_off() {
     let mut c = with_kits();
-    c.fighting = true;
     c.health = (240, 400);
-    let mut r = rig(&c);
+    let mut r = fighting(&c, HealSettings::default(), Some(10.0));
     r.run(2.0, 0.5);
     assert!(commands(&r).is_empty(), "exactly on the line");
     c.health = (239, 400);
@@ -1507,115 +1462,102 @@ fn a_line_is_crossed_strictly_under_and_a_line_of_0_is_off() {
         settings.contains("Health is not restored, as its lines are 0."),
         "{settings}"
     );
-    // The emergency line alone still heals.
+    // Emergency Heal At alone heals out of the magic stance, at its line too.
+    c.stance = Stance::Melee;
+    c.health = (40, 400);
     let mut r = rig_with(
         &c,
         HealSettings {
-            health_emergency_below: 30,
+            health_emergency_below: 10,
+            failsafe: false,
             ..off
         },
     );
     r.after(0.5);
-    assert_eq!(commands(&r).len(), 1);
+    assert_eq!(commands(&r), [used(HEALTH_POTION)]);
 }
 
 #[test]
-fn under_the_emergency_line_kits_and_potions_come_first() {
+fn under_the_emergency_line_out_of_the_magic_stance_a_kit_or_potion_comes_first() {
     let mut c = with_kits();
-    c.fighting = true;
-    // A spell would need the magic stance first.
+    c.caster = None;
+    c.weapon = Some(SWORD);
+    c.pack_casters = vec![WAND];
     c.stance = Stance::Melee;
-    let s = HealSettings {
-        order: Some(vec![Method::Spells, Method::Kits, Method::Potions]),
-        ..HealSettings::default()
-    };
-    c.health = (200, 400);
-    let health = |c: &Character| {
-        plans(c, &s, &none())
-            .into_iter()
-            .next()
-            .expect("health's plan")
-    };
-    let p = health(&c);
-    assert!(!p.emergency);
-    assert_eq!(p.usable[0].method, Method::Spells);
     c.health = (100, 400);
-    let p = health(&c);
-    assert!(p.emergency);
-    let order: Vec<Method> = p.usable.iter().map(|u| u.method).collect();
-    assert_eq!(order[..3], [Method::Kits, Method::Potions, Method::Spells]);
+    let s = no_failsafe();
     // The kit is unlikely with so much missing, so the potion goes.
-    assert_eq!(
-        p.choice(50).expect("a choice").act,
-        Act::Item(HEALTH_POTION)
-    );
-    let settings = {
-        let mut r = rig_with(&c, s.clone());
-        r.after(0.5);
-        row(&r).settings.expect("settings")
-    };
+    let mut r = rig_with(&c, s.clone());
+    r.after(0.5);
+    assert_eq!(commands(&r), [used(HEALTH_POTION)]);
     assert!(
-        settings.contains("Under 30 percent, kits and potions come first."),
-        "{settings}"
+        row(&r)
+            .settings
+            .expect("settings")
+            .contains("Under 30 percent, kits and potions come first."),
+        "{:?}",
+        row(&r).settings
     );
+    // A likely kit goes first.
+    c.skills.get_mut(&HEALING).expect("Healing").current = 700;
+    let mut r = rig_with(&c, s);
+    r.after(0.5);
+    assert_eq!(commands(&r), [kit(GIFTED_KIT)]);
 }
 
 #[test]
 fn stamina_to_health_goes_first_under_its_line_while_stamina_is_over_its_share() {
     let mut c = with_kits();
     knows_stamina_to_health(&mut c);
-    c.fighting = true;
+    c.caster = None;
+    c.weapon = Some(SWORD);
+    c.pack_casters = vec![WAND];
     c.stance = Stance::Melee;
     let s = HealSettings {
         health_emergency_below: 20,
+        failsafe: false,
         ..HealSettings::default()
     };
-    let first = |c: &Character| {
-        plans(c, &s, &none())
-            .into_iter()
-            .next()
-            .expect("health's plan")
-            .usable
-            .into_iter()
-            .map(|u| u.what)
-            .collect::<Vec<_>>()
-    };
-    // Under its line of 30 and over the emergency line: ahead of the kits.
+    // Under its line of 30 and over the emergency line: ahead of the kits, and it takes up the
+    // wand though a kit is carried.
     c.health = (100, 400);
     c.stamina = (300, 400);
-    assert_eq!(first(&c)[0], "Stamina to Health Self VI");
-    // Stamina at its share of 20 percent or under: not cast.
+    let (sent, doing) = first_step(&c, &s);
+    assert_eq!(sent, [wield(WAND)]);
+    assert_eq!(
+        doing.as_deref(),
+        Some("Casting Stamina to Health Self VI for health.")
+    );
+    // Stamina at its share of 20 percent or under: not cast, and Heal Self takes the wand only
+    // because the kit is under Kit Min Success between fights.
     c.stamina = (80, 400);
-    assert!(!first(&c).contains(&"Stamina to Health Self VI".to_owned()));
-    // Under the emergency line: after the kits and potions.
+    let (_, doing) = first_step(&c, &s);
+    assert_eq!(doing.as_deref(), Some("Casting Heal Self VI for health."));
+    // Under the emergency line: the kit or potion first.
     c.stamina = (300, 400);
     c.health = (60, 400);
-    let order = first(&c);
+    assert_eq!(first_step(&c, &s).0, [used(HEALTH_POTION)]);
+    // At its line exactly it still goes.
+    c.health = (120, 400);
+    let (_, doing) = first_step(&c, &s);
     assert_eq!(
-        order[..3],
-        [
-            "Gifted Healing Kit".to_owned(),
-            "Health Potion".to_owned(),
-            "Stamina to Health Self VI".to_owned()
-        ]
+        doing.as_deref(),
+        Some("Casting Stamina to Health Self VI for health.")
     );
-    // Over its line it is no heal of its own: stamina would end under its line.
-    c.health = (200, 400);
-    assert!(!first(&c).contains(&"Stamina to Health Self VI".to_owned()));
 }
 
 #[test]
 fn a_stamina_refill_started_under_its_line_runs_on_to_restam_to() {
     let potions = |restam_to: u32| {
         let mut c = fighter();
-        c.fighting = true;
         c.stamina = (50, 200);
-        let mut r = rig_with(
+        let mut r = fighting(
             &c,
             HealSettings {
                 restam_to,
                 ..HealSettings::default()
             },
+            Some(10.0),
         );
         let mut n = 0;
         for _ in 0..40 {
@@ -1638,11 +1580,10 @@ fn a_stamina_refill_started_under_its_line_runs_on_to_restam_to() {
 fn health_falling_toward_its_line_is_healed_before_stamina() {
     let first = |falls: bool| {
         let mut c = with_kits();
-        c.fighting = true;
         c.health = (300, 400);
         c.stamina = (50, 200);
         c.items_ready = false;
-        let mut r = rig(&c);
+        let mut r = fighting(&c, HealSettings::default(), Some(10.0));
         r.run(1.0, 0.5);
         if falls {
             c.health = (270, 400);
@@ -1673,9 +1614,9 @@ fn sword_in_hand() -> Character {
 }
 
 #[test]
-fn a_heal_spell_holds_a_caster_from_the_pack_and_puts_the_weapon_back() {
+fn a_heal_spell_holds_a_caster_from_the_pack_and_leaves_it_in_hand() {
     let mut c = sword_in_hand();
-    let mut r = rig(&c);
+    let mut r = rig_with(&c, no_failsafe());
     r.after(0.5);
     assert_eq!(commands(&r), [wield(WAND)]);
     assert!(r.world.sent[0].1.yields, "a wield waits for the player");
@@ -1687,25 +1628,19 @@ fn a_heal_spell_holds_a_caster_from_the_pack_and_puts_the_weapon_back() {
     r.run(1.0, 0.5);
     assert_eq!(commands(&r)[1], cast(106));
     heals(&mut r, &mut c, Vital::Health, 300);
-    r.run(1.5, 0.5);
-    assert_eq!(commands(&r)[2], wield(SWORD));
-    r.world.answer_last(Ok(()));
-    c.caster = None;
-    c.weapon = Some(SWORD);
-    c.stance = Stance::Melee;
-    set(&mut r, &c);
-    r.run(3.0, 0.5);
-    assert_eq!(commands(&r).len(), 3, "{:?}", commands(&r));
+    // As RynthAi's, only Weapons Back After Heals puts the sword back.
+    r.run(5.0, 0.5);
+    assert_eq!(commands(&r).len(), 2, "{:?}", commands(&r));
 }
 
 #[test]
 fn no_caster_is_held_while_a_kit_or_potion_will_do() {
     let mut c = sword_in_hand();
     c.restoratives = crate::sample::healer(300, 300).restoratives;
+    c.health = (200, 400);
     let p = plan(&c, Vital::Health);
-    assert_eq!(p.usable[0].act, Act::Item(HEALTH_POTION));
-    assert_eq!(p.usable.last().expect("the spell").swap, Some(WAND));
-    let mut r = rig(&c);
+    assert!(p.usable.iter().any(|u| u.swap == Some(WAND)), "{p:?}");
+    let mut r = rig_with(&c, no_failsafe());
     r.after(0.5);
     assert_eq!(commands(&r), [used(HEALTH_POTION)]);
     // Nothing in the pack to hold: no spell at all.
@@ -1727,11 +1662,14 @@ fn a_caster_the_server_will_not_let_it_hold_is_left_for_the_next() {
     const STAFF: u32 = 0x5000_0004;
     let mut c = sword_in_hand();
     c.pack_casters = vec![WAND, STAFF];
-    let mut r = rig(&c);
+    let mut r = rig_with(&c, no_failsafe());
     r.after(0.5);
     assert_eq!(commands(&r), [wield(WAND)]);
     r.world.answer_last(Err("failed (0x0036)"));
-    r.run(1.5, 0.5);
+    // A switch that failed waits 10 seconds before the next.
+    r.run(5.0, 0.5);
+    assert_eq!(commands(&r), [wield(WAND)]);
+    r.run(6.0, 0.5);
     assert_eq!(commands(&r), [wield(WAND), wield(STAFF)]);
     assert!(notes(&r)
         .iter()
@@ -1962,46 +1900,6 @@ fn the_failsafe_jump_is_on_by_default_and_its_recall_off() {
     assert!(commands(&r).is_empty(), "{:?}", commands(&r));
 }
 
-#[test]
-fn a_mana_top_off_never_loops_through_stamina() {
-    let mut c = only_stamina_to_mana();
-    c.stamina = (400, 400);
-    c.mana = (320, 400);
-    let mut r = rig(&c);
-    r.after(0.5);
-    assert_eq!(commands(&r), [cast(136)], "a top-off by Stamina to Mana");
-    // The drain: stamina half, mana up. Mana spent again goes by Stamina to Mana again.
-    r.world.answer_last(Ok(()));
-    c.stamina = (200, 400);
-    c.mana = (400, 400);
-    set(&mut r, &c);
-    r.run(2.0, 0.5);
-    c.mana = (320, 400);
-    set(&mut r, &c);
-    r.run(1.5, 0.5);
-    assert_eq!(commands(&r), [cast(136), cast(136)]);
-    // That leaves stamina under its fight line, so Revitalize refills it.
-    r.world.answer_last(Ok(()));
-    c.stamina = (100, 400);
-    c.mana = (400, 400);
-    set(&mut r, &c);
-    r.run(2.0, 0.5);
-    assert_eq!(commands(&r), [cast(136), cast(136), cast(116)]);
-    // Just refilled, a mana top-off takes stamina only while half leaves it over the floor, so
-    // the two never go round.
-    r.world.answer_last(Ok(()));
-    c.stamina = (200, 400);
-    c.mana = (320, 400);
-    set(&mut r, &c);
-    r.run(20.0, 0.5);
-    assert_eq!(
-        commands(&r),
-        [cast(136), cast(136), cast(116)],
-        "{:?}",
-        commands(&r)
-    );
-}
-
 /// Auto-Buff keeping up Strength Self and Auto-Heal with `heal`, both on over `c`.
 fn buffing(c: &Character, heal: HealSettings) -> Rig {
     let mut r = Rig::new();
@@ -2108,25 +2006,25 @@ fn an_imported_stamina_top_off_does_not_stop_stamina_to_mana() {
 fn stamina_to_mana_takes_stamina_only_over_its_floor() {
     let mut c = only_stamina_to_mana();
     c.mana = (100, 400);
-    let goes = |c: &Character, stamina_below: u32| {
+    let first = |c: &Character, stamina_below: u32| {
         let s = HealSettings {
             stamina_below,
             ..HealSettings::default()
         };
-        plans(c, &s, &none())
-            .iter()
-            .any(|p| p.vital == Vital::Mana && !p.usable.is_empty())
+        let mut r = rig_with(c, s);
+        r.after(0.5);
+        commands(&r)
     };
-    // The floor is the stamina fight line.
+    // The floor is Re-stam At: at it, stamina is refilled first.
     c.stamina = (160, 400);
-    assert!(!goes(&c, 40));
-    c.stamina = (161, 400);
-    assert!(goes(&c, 40));
+    assert_eq!(first(&c, 40), [cast(116)]);
+    c.stamina = (164, 400);
+    assert_eq!(first(&c, 40), [cast(136)]);
     // And never under 15 percent, whatever the line.
     c.stamina = (60, 400);
-    assert!(!goes(&c, 10));
-    c.stamina = (61, 400);
-    assert!(goes(&c, 10));
+    assert_eq!(first(&c, 10), [cast(116)]);
+    c.stamina = (64, 400);
+    assert_eq!(first(&c, 10), [cast(136)]);
 }
 
 #[test]
@@ -2144,47 +2042,6 @@ fn stamina_at_the_floor_is_refilled_so_mana_can_come_from_it() {
     set(&mut r, &c);
     r.run(2.0, 0.5);
     assert_eq!(commands(&r), [cast(116), cast(136)]);
-}
-
-#[test]
-fn stamina_is_not_refilled_for_a_mere_mana_top_off() {
-    let mut c = only_stamina_to_mana();
-    c.stamina = (120, 400);
-    c.mana = (300, 400);
-    let mut r = rig(&c);
-    r.run(5.0, 0.5);
-    assert!(commands(&r).is_empty(), "{:?}", commands(&r));
-}
-
-#[test]
-fn no_revitalize_that_would_leave_too_little_mana_for_stamina_to_mana() {
-    let mut c = only_stamina_to_mana();
-    c.stamina = (120, 400);
-    // Revitalize VI costs 65 and Stamina to Mana VI 60.
-    c.mana = (124, 400);
-    let mut r = rig(&c);
-    r.run(5.0, 0.5);
-    assert!(commands(&r).is_empty(), "{:?}", commands(&r));
-}
-
-#[test]
-fn a_stamina_top_off_by_spell_waits_while_it_would_put_mana_under_its_line() {
-    let mut c = only_stamina_to_mana();
-    c.stamina = (200, 400);
-    c.mana = (400, 400);
-    let s = HealSettings {
-        stamina_idle_below: 95,
-        ..HealSettings::default()
-    };
-    let mut r = rig_with(&c, s.clone());
-    r.run(5.0, 0.5);
-    assert!(commands(&r).is_empty(), "{:?}", commands(&r));
-    assert_eq!(row(&r).problem, None);
-    // A pool large enough to stay over the mana line.
-    c.mana = (4000, 4000);
-    let mut r = rig_with(&c, s);
-    r.after(0.5);
-    assert_eq!(commands(&r), [cast(116)]);
 }
 
 #[test]
@@ -2271,15 +2128,10 @@ fn the_failsafe_says_why_it_cant_recall() {
 // -------------------------------------------------------------------------------------------------
 
 #[test]
-fn an_emergency_kit_goes_while_a_heal_spell_lands_then_the_next_spell_and_never_a_potion() {
-    let mut c = with_kits();
-    c.fighting = true;
+fn an_emergency_potion_goes_while_a_heal_spell_lands_then_the_next_spell() {
+    let mut c = mage_with_potions();
     c.health = (200, 400);
-    let s = HealSettings {
-        order: Some(vec![Method::Spells, Method::Kits, Method::Potions]),
-        ..HealSettings::default()
-    };
-    let mut r = rig_with(&c, s);
+    let mut r = fighting(&c, no_failsafe(), Some(10.0));
     r.after(0.5);
     assert_eq!(commands(&r), [cast(106)]);
     r.world.answer_last(Ok(()));
@@ -2289,28 +2141,14 @@ fn an_emergency_kit_goes_while_a_heal_spell_lands_then_the_next_spell_and_never_
     c.health = (80, 400);
     set(&mut r, &c);
     r.after(0.5);
-    assert_eq!(commands(&r)[1], kit(GIFTED_KIT));
-    // The client was too busy for it. Ready to cast, the next spell goes a second after the
-    // first landed unseen.
-    r.world.answer_last(Err("failed (0x001D)"));
-    r.run(1.0, 0.5);
-    assert_eq!(commands(&r).len(), 3, "{:?}", commands(&r));
-    assert_eq!(commands(&r)[2], cast(106));
-    // A mage with potions and no kit: the spell again, never a potion while it lands.
-    let mut c = mage_with_potions();
-    c.health = (200, 400);
-    let mut r = rig(&c);
-    r.after(0.5);
+    assert_eq!(commands(&r)[1], used(HEALTH_POTION));
     r.world.answer_last(Ok(()));
-    c.health = (80, 400);
-    set(&mut r, &c);
-    r.run(5.0, 0.5);
+    r.run(6.0, 0.5);
     assert!(
-        !commands(&r).contains(&used(HEALTH_POTION)),
+        commands(&r).iter().filter(|k| **k == cast(106)).count() >= 2,
         "{:?}",
         commands(&r)
     );
-    assert!(commands(&r).iter().filter(|k| **k == cast(106)).count() >= 2);
 }
 
 #[test]
@@ -2379,28 +2217,34 @@ fn a_monster_near_keeps_the_fight_line_though_the_character_is_not_hurt() {
         "a top-off between fights"
     );
     let mut h = AutoHeal::new(HealSettings::default());
-    let near = seen(&mut h, &c, 1.0, |o| o.fight = crate::Fight::MonsterNear);
+    let near = seen(&mut h, &c, 1.0, in_range);
     assert!(near.is_none(), "{near:?}");
     c.health = (200, 400);
-    let hurt = seen(&mut h, &c, 3.0, |o| o.fight = crate::Fight::MonsterNear);
+    let hurt = seen(&mut h, &c, 3.0, in_range);
     assert!(hurt.is_some_and(|w| w.urgent));
+    // A monster near with Auto-Combat off keeps Top Off HP.
+    let mut c = with_kits();
+    c.health = (320, 400);
+    let mut h = AutoHeal::new(HealSettings::default());
+    let off = seen(&mut h, &c, 1.0, |o| o.threat.in_range = true);
+    assert!(off.is_some(), "{off:?}");
 }
 
 #[test]
 fn next_is_kit_or_potion_says_when_the_next_heal_changes_no_stance() {
     use crate::activity::Activity;
     let mut c = with_kits();
-    c.fighting = true;
     c.health = HURT;
     let mut h = AutoHeal::new(HealSettings::default());
-    seen(&mut h, &c, 1.0, |_| {});
+    seen(&mut h, &c, 1.0, in_range);
     assert!(Activity::<String>::next_is_kit_or_potion(&h), "a kit");
-    let spells_first = HealSettings {
-        order: Some(vec![Method::Spells, Method::Kits]),
+    // The kit under Kit Min Success: the spell.
+    let picky = HealSettings {
+        min_chance: 95,
         ..HealSettings::default()
     };
-    let mut h = AutoHeal::new(spells_first);
-    seen(&mut h, &c, 1.0, |_| {});
+    let mut h = AutoHeal::new(picky);
+    seen(&mut h, &c, 1.0, in_range);
     assert!(!Activity::<String>::next_is_kit_or_potion(&h), "a spell");
 }
 
@@ -2417,21 +2261,14 @@ fn while_combat_has_the_turn_for_the_heals_no_stance_change_or_wield_goes() {
     assert_eq!(h.plans()[0].usable.last().map(|u| u.swap), Some(Some(WAND)));
     let mut h = AutoHeal::new(HealSettings::default());
     let held = seen(&mut h, &c, 1.0, |o| o.heal_hold = true);
-    assert!(
-        !h.plans()[0]
-            .usable
-            .iter()
-            .any(|u| u.method == Method::Spells),
-        "{:?}",
-        h.plans()[0].usable
-    );
     assert!(held.is_none(), "{held:?}");
     // In the magic stance with a caster in hand, a spell changes nothing and still goes.
     c.caster = Some(WAND);
     c.weapon = None;
     c.stance = Stance::Magic;
     let mut h = AutoHeal::new(HealSettings::default());
-    seen(&mut h, &c, 1.0, |o| o.heal_hold = true);
+    let w = seen(&mut h, &c, 1.0, |o| o.heal_hold = true);
+    assert!(w.is_some());
     assert!(h.plans()[0]
         .usable
         .iter()
@@ -2455,48 +2292,47 @@ fn the_failsafe_never_counts_in_portal_space() {
 #[test]
 fn mana_is_topped_up_to_the_reserve_for_stamina_to_mana() {
     let mut c = healer(300, 0);
-    c.fighting = true;
-    // Stamina to Mana Self VI costs 60: a reserve of 90 of 400, 23 percent.
+    c.restoratives.clear();
+    // Stamina to Mana Self VI costs 60: a reserve of 90 of 400.
     assert_eq!(c.mana_reserve(), 90);
     let s = HealSettings {
         mana_below: Some(10),
         ..HealSettings::default()
     };
-    let mana = |c: &Character| {
-        plans(c, &s, &none())
-            .into_iter()
-            .find(|p| p.vital == Vital::Mana)
-            .expect("mana's plan")
-    };
     c.mana = (80, 400);
-    let p = mana(&c);
-    assert_eq!(p.line, Some(23));
-    assert!(p.low(), "under the reserve though over its own line of 10");
+    let mut r = fighting(&c, s.clone(), Some(10.0));
+    r.after(0.5);
+    assert_eq!(
+        commands(&r),
+        [cast(136)],
+        "under the reserve though over its own line of 10"
+    );
     c.mana = (100, 400);
-    assert!(!mana(&c).low());
+    let mut r = fighting(&c, s, Some(10.0));
+    r.run(2.0, 0.5);
+    assert!(commands(&r).is_empty(), "{:?}", commands(&r));
 }
 
 #[test]
 fn under_the_emergency_line_a_likely_kit_goes_before_stamina_to_health_and_an_unlikely_one_after() {
     let mut c = with_kits();
     knows_stamina_to_health(&mut c);
-    c.fighting = true;
     c.stance = Stance::Melee;
     c.stamina = (400, 400);
     c.restoratives.retain(|i| i.id == GIFTED_KIT);
     // 100 of 400: 300 missing.
     c.health = (100, 400);
-    let first = |c: &Character| {
-        plans(c, &HealSettings::default(), &none())
-            .remove(0)
-            .choice(50)
-            .map(|ch| ch.what.clone())
-    };
-    // Healing 300 against 300 missing: under 50 percent, so Stamina to Health goes.
-    assert_eq!(first(&c).as_deref(), Some("Stamina to Health Self VI"));
+    let s = no_failsafe();
+    // Healing 300 against 300 missing: unlikely, so Stamina to Health goes.
+    let (sent, doing) = first_step(&c, &s);
+    assert_eq!(sent, [String::from(Command::Fight(true))]);
+    assert_eq!(
+        doing.as_deref(),
+        Some("Casting Stamina to Health Self VI for health.")
+    );
     // Healing 700: the kit is likely and goes first.
     c.skills.get_mut(&HEALING).expect("Healing").current = 700;
-    assert_eq!(first(&c).as_deref(), Some("Gifted Healing Kit"));
+    assert_eq!(first_step(&c, &s).0, [kit(GIFTED_KIT)]);
 }
 
 #[test]
@@ -2548,52 +2384,35 @@ fn first_health(c: &Character, s: &HealSettings) -> Option<Act> {
 }
 
 #[test]
-fn a_mage_with_heal_self_reliable_and_the_mana_never_drinks_a_potion_over_the_emergency_line() {
+fn a_mage_in_the_magic_stance_casts_heal_self_and_out_of_it_drinks_before_taking_up_the_wand() {
     let mut c = mage_with_potions();
     let s = HealSettings::default();
-    for health in [120, 160, 200, 239] {
+    for health in [100, 120, 160, 200, 239] {
         c.health = (health, 400);
         assert_eq!(first_health(&c, &s), Some(Act::Cast(106)), "{health}");
+        assert_eq!(first_step(&c, &no_failsafe()).0, [cast(106)], "{health}");
     }
-    // Holding a sword with the wand in the pack: the wand is taken, no potion.
+    // Holding a sword with the wand in the pack: the potion goes, and no wand is taken up.
     c.caster = None;
     c.weapon = Some(SWORD);
     c.pack_casters = vec![WAND];
     c.stance = Stance::Melee;
     c.health = (200, 400);
-    let p = plans(&c, &s, &none()).remove(0);
-    assert_eq!(
-        p.choice(50).map(|ch| (ch.act, ch.swap)),
-        Some((Act::Cast(106), Some(WAND)))
-    );
-    let mut r = rig(&c);
-    r.run(10.0, 0.5);
-    assert!(
-        !commands(&r).contains(&used(HEALTH_POTION)),
-        "{:?}",
-        commands(&r)
-    );
+    let mut r = fighting(&c, no_failsafe(), Some(10.0));
+    r.run(2.0, 0.5);
+    assert_eq!(commands(&r), [used(HEALTH_POTION)]);
 }
 
 #[test]
-fn a_potion_goes_when_mana_is_short_or_no_spell_is_reliable() {
+fn heal_self_goes_with_too_little_mana_and_above_the_levels_allowed() {
     let s = HealSettings::default();
-    // Too little mana for any Heal Self.
+    // Too little mana for any Heal Self: it is cast all the same, as Mana Conversion may pay.
     let mut c = mage_with_potions();
     c.health = (200, 400);
     c.mana = (5, 500);
-    assert_eq!(first_health(&c, &s), Some(Act::Item(HEALTH_POTION)));
-    // Mana for the spell but not for the reserve kept for Stamina to Mana.
-    let mut c = mage_with_potions();
-    c.health = (200, 400);
-    let reserve = c.mana_reserve();
-    assert!(reserve > 0);
-    c.mana = (reserve + 10, 500);
-    assert_eq!(first_health(&c, &s), Some(Act::Item(HEALTH_POTION)));
-    // With no potion it casts all the same.
-    c.restoratives.clear();
-    assert!(matches!(first_health(&c, &s), Some(Act::Cast(_))));
-    // Life Magic too low for any level to be likely.
+    assert_eq!(first_health(&c, &s), Some(Act::Cast(106)));
+    assert_eq!(first_step(&c, &no_failsafe()).0, [cast(106)]);
+    // Life Magic too low for any level it knows: the lowest above them.
     let mut c = mage_with_potions();
     c.health = (200, 400);
     c.skills
@@ -2603,58 +2422,33 @@ fn a_potion_goes_when_mana_is_short_or_no_spell_is_reliable() {
     let mut book = (*c.book).clone();
     book.known.retain(|id| !(101..=102).contains(id));
     c.book = Arc::new(book);
-    assert_eq!(first_health(&c, &s), Some(Act::Item(HEALTH_POTION)));
+    assert_eq!(
+        plans(&c, &s, &none())[0].usable.first().map(|u| u.act),
+        Some(Act::Cast(103))
+    );
+    assert_eq!(first_step(&c, &no_failsafe()).0, [cast(103)]);
+    // Revitalize waits for its cost.
+    let mut c = healer(300, 0);
+    c.restoratives.clear();
+    c.mana = (5, 400);
+    c.stamina = (40, 400);
+    let mut r = fighting(&c, no_failsafe(), Some(10.0));
+    r.run(2.0, 0.5);
+    assert!(!commands(&r).contains(&cast(116)), "{:?}", commands(&r));
 }
 
 #[test]
 fn in_an_emergency_with_a_caster_held_in_the_magic_stance_the_spell_goes_first() {
-    let s = HealSettings::default();
+    let s = no_failsafe();
     let mut c = mage_with_potions();
     c.health = (60, 400);
     assert!(plans(&c, &s, &none())[0].emergency);
-    assert_eq!(first_health(&c, &s), Some(Act::Cast(106)));
+    assert_eq!(first_step(&c, &s).0, [cast(106)]);
     // Out of the magic stance the potion is quicker.
     c.stance = Stance::Melee;
-    assert_eq!(first_health(&c, &s), Some(Act::Item(HEALTH_POTION)));
+    assert_eq!(first_step(&c, &s).0, [used(HEALTH_POTION)]);
     c.stance = Stance::Peace;
-    assert_eq!(first_health(&c, &s), Some(Act::Item(HEALTH_POTION)));
-}
-
-#[test]
-fn a_heal_that_took_a_caster_puts_the_weapon_and_the_shield_back() {
-    const SHIELD: u32 = 0x5000_0060;
-    let mut c = sword_in_hand();
-    c.off_hand = Some(SHIELD);
-    let mut r = rig(&c);
-    r.after(0.5);
-    assert_eq!(commands(&r), [wield(WAND)]);
-    r.world.answer_last(Ok(()));
-    c.caster = Some(WAND);
-    c.weapon = None;
-    c.off_hand = None;
-    c.stance = Stance::Magic;
-    set(&mut r, &c);
-    r.run(1.0, 0.5);
-    assert_eq!(commands(&r)[1], cast(106));
-    heals(&mut r, &mut c, Vital::Health, 300);
-    r.run(1.5, 0.5);
-    assert_eq!(commands(&r)[2], wield(SWORD));
-    // The first try fails: it goes again, and the shield after it.
-    r.world.answer_last(Err("failed (0x001D)"));
-    r.run(3.0, 0.5);
-    assert_eq!(commands(&r)[3], wield(SWORD));
-    c.caster = None;
-    c.weapon = Some(SWORD);
-    c.stance = Stance::Melee;
-    set(&mut r, &c);
-    r.world.answer_last(Ok(()));
-    r.run(1.5, 0.5);
-    assert_eq!(commands(&r)[4], wield(SHIELD));
-    c.off_hand = Some(SHIELD);
-    set(&mut r, &c);
-    r.world.answer_last(Ok(()));
-    r.run(3.0, 0.5);
-    assert_eq!(commands(&r).len(), 5, "{:?}", commands(&r));
+    assert_eq!(first_step(&c, &s).0, [used(HEALTH_POTION)]);
 }
 
 fn ask_heal(r: &mut Rig, key: &str, value: &str) {
@@ -2667,8 +2461,7 @@ fn ask_heal(r: &mut Rig, key: &str, value: &str) {
 fn a_line_changed_from_the_window_is_in_force_at_once() {
     let mut c = with_kits();
     c.health = (280, 400);
-    c.fighting = true;
-    let mut r = rig(&c);
+    let mut r = fighting(&c, HealSettings::default(), Some(10.0));
     r.run(3.0, 0.5);
     assert!(r.world.sent.is_empty(), "{:?}", commands(&r));
     ask_heal(&mut r, "health_below", "80");
@@ -2682,6 +2475,8 @@ fn a_line_changed_from_the_window_is_in_force_at_once() {
         .auto
         .set_option(BotFeature::Vitals, "no_such", "1")
         .is_err());
+    c.health = (400, 400);
+    set(&mut r, &c);
 }
 
 #[test]
@@ -2990,20 +2785,21 @@ fn a_heal_refused_for_mana_is_tried_again_after_recovery_retry_with_mana_convers
 }
 
 #[test]
-fn without_mana_conversion_a_refusal_for_mana_still_waits_ten_seconds() {
+fn without_mana_conversion_a_refusal_for_mana_rests_the_heal_two_seconds() {
     let mut c = converter();
     c.skills.remove(&heal::MANA_CONVERSION);
     let mut r = rig_with(&c, retrying_every(1000));
     r.after(0.5);
     r.world.answer_last(Err("failed (0x0401)"));
-    r.run(8.0, 0.5);
+    r.run(1.5, 0.5);
     assert_eq!(
         commands(&r).len(),
         1,
         "no roll to wait for: {:?}",
         commands(&r)
     );
-    assert!(notes(&r).contains(&"Auto-Heal waits for mana to cast.".to_owned()));
+    r.run(1.5, 0.5);
+    assert_eq!(commands(&r).len(), 2, "{:?}", commands(&r));
 }
 
 #[test]
@@ -3021,11 +2817,11 @@ fn recovery_retry_stops_after_twenty_refusals_in_a_row() {
         }
     }
     assert_eq!(commands(&r).len(), heal::RECOVERY_REFUSALS as usize);
-    r.run(8.0, 0.5);
+    r.run(1.5, 0.5);
     assert_eq!(
         commands(&r).len(),
         heal::RECOVERY_REFUSALS as usize,
-        "then casting waits as before"
+        "then Heal Self rests a moment"
     );
     assert!(
         r.lines(LineKind::Note)
@@ -3034,46 +2830,6 @@ fn recovery_retry_stops_after_twenty_refusals_in_a_row() {
         "{:?}",
         r.lines(LineKind::Note)
     );
-}
-
-#[test]
-fn with_too_little_mana_for_any_heal_one_goes_on_mana_conversions_roll_after_the_potions() {
-    let mut c = converter();
-    c.mana = (5, 400);
-    let p = plan(&c, Vital::Health);
-    assert_eq!(
-        methods(&p),
-        [(Method::Spells, "Heal Self I".to_owned())],
-        "the cheapest heal, on the roll"
-    );
-    let mut r = rig_with(&c, retrying_every(1000));
-    r.after(0.5);
-    assert_eq!(commands(&r), [cast(101)]);
-    // A potion goes first while there is one.
-    let mut c = converter();
-    c.mana = (5, 400);
-    c.restoratives = crate::sample::healing_pack();
-    let p = plan(&c, Vital::Health);
-    assert_eq!(
-        methods(&p),
-        [
-            (Method::Potions, "Health Potion".to_owned()),
-            (Method::Spells, "Heal Self I".to_owned())
-        ]
-    );
-    // Without Mana Conversion, or with no mana at all, there is no roll.
-    let mut c = converter();
-    c.mana = (5, 400);
-    c.skills.remove(&heal::MANA_CONVERSION);
-    assert!(plan(&c, Vital::Health).usable.is_empty());
-    let mut c = converter();
-    c.mana = (0, 400);
-    assert!(plan(&c, Vital::Health).usable.is_empty());
-    // Only under the fight line: a top-off never gambles.
-    let mut c = converter();
-    c.mana = (5, 400);
-    c.health = (300, 400);
-    assert!(plan(&c, Vital::Health).usable.is_empty());
 }
 
 #[test]
@@ -3143,7 +2899,7 @@ fn stamina_kits_have_their_own_least_chance() {
     assert_eq!(HealSettings::default().stamina_kit_min_chance, 70);
     // Auto-Heal goes by it.
     s.stamina_kit_min_chance = 100;
-    let mut r = rig_with(&c, s);
+    let mut r = fighting(&c, s, Some(10.0));
     r.after(0.5);
     assert!(!commands(&r).is_empty());
     assert!(
@@ -3217,10 +2973,11 @@ fn weapons_back_after_heals_waits_while_something_is_to_be_fought() {
         weapons_back: true,
         ..HealSettings::default()
     };
-    let (mut c, mut r) = wand_after_a_fight(s);
-    // The character is attacking again.
-    c.fighting = true;
-    set(&mut r, &c);
+    let (_, mut r) = wand_after_a_fight(s);
+    // A monster comes within Monster Range.
+    r.auto.add(Box::new(Combatant));
+    r.on(BotFeature::Combat).expect("allowed");
+    monster_at(&mut r, Some(10.0));
     r.run(6.0, 0.5);
     assert_eq!(commands(&r), [cast(106)]);
 }
@@ -3360,4 +3117,558 @@ fn use_dispel_items_uses_a_rune_or_a_gromnie_as_vtank_does() {
     let mut r = rig_with(&c, s);
     r.after(0.5);
     assert_eq!(commands(&r), [used(GROMNIE)]);
+}
+
+// -------------------------------------------------------------------------------------------------
+// RynthAi's VitalsTests, ported
+// -------------------------------------------------------------------------------------------------
+
+/// Settings with every line at 0 but those `f` sets, no potions and no failsafe.
+fn only(f: impl FnOnce(&mut HealSettings)) -> HealSettings {
+    let mut s = HealSettings {
+        health_below: 0,
+        health_idle_below: 0,
+        health_emergency_below: 0,
+        stamina_to_health_below: 0,
+        stamina_below: 0,
+        stamina_idle_below: 0,
+        mana_below: Some(0),
+        mana_idle_below: 0,
+        use_potions: false,
+        failsafe: false,
+        ..HealSettings::default()
+    };
+    f(&mut s);
+    s
+}
+
+#[test]
+fn stamina_to_health_follows_its_own_health_line_and_stamina_floor() {
+    let casts = |hp: u32, st: u32, f: fn(&mut HealSettings)| {
+        let mut c = healer(300, 0);
+        knows_stamina_to_health(&mut c);
+        c.restoratives.clear();
+        c.health = (hp * 4, 400);
+        c.stamina = (st * 4, 400);
+        let s = only(|s| {
+            s.stamina_to_health_below = 30;
+            s.stamina_to_health_stamina = 20;
+            f(s);
+        });
+        first_step(&c, &s).0 == [cast(151)]
+    };
+    let keep: fn(&mut HealSettings) = |_| {};
+    assert!(casts(30, 50, keep), "at its line of 30");
+    assert!(!casts(31, 50, keep), "over it");
+    assert!(!casts(30, 20, keep), "stamina must be over its floor");
+    assert!(casts(30, 21, keep));
+    assert!(
+        !casts(10, 80, |s| s.stamina_to_health_below = 0),
+        "a line of 0 is off"
+    );
+    assert!(
+        casts(45, 80, |s| s.stamina_to_health_below = 50),
+        "its own line, with Emergency Heal At off"
+    );
+    assert!(
+        !casts(45, 80, |s| s.health_emergency_below = 60),
+        "Emergency Heal At does not cast it over its own line"
+    );
+    assert!(!casts(20, 40, |s| s.stamina_to_health_stamina = 50));
+    assert!(casts(20, 60, |s| s.stamina_to_health_stamina = 50));
+    assert!(casts(20, 5, |s| s.stamina_to_health_stamina = 0));
+    let d = HealSettings::default();
+    assert!(heal::stamina_to_health_allowed(&d, 30, 21));
+    assert!(!heal::stamina_to_health_allowed(&d, 31, 99));
+}
+
+#[test]
+fn restam_to_keeps_a_started_refill_going_to_its_line() {
+    let mut s = HealSettings {
+        stamina_below: 30,
+        restam_to: 0,
+        stamina_idle_below: 95,
+        ..HealSettings::default()
+    };
+    let (mut run, mut casts) = (false, 0);
+    let mut line = |fight, st, s: &HealSettings, casts: &mut u32| {
+        heal::stamina_line(fight, st, s, &mut run, casts)
+    };
+    assert_eq!(line(true, 25, &s, &mut casts), 30, "off: Re-stam At");
+    assert_eq!(line(true, 40, &s, &mut casts), 30);
+    s.restam_to = 70;
+    assert_eq!(
+        line(true, 40, &s, &mut casts),
+        30,
+        "no run started over Re-stam At"
+    );
+    assert_eq!(
+        line(true, 25, &s, &mut casts),
+        70,
+        "under Re-stam At: to 70"
+    );
+    casts += 1;
+    assert_eq!(line(true, 45, &s, &mut casts), 70, "the run goes on");
+    casts += 1;
+    assert_eq!(line(true, 72, &s, &mut casts), 30, "reached 70: done");
+    assert_eq!(line(true, 20, &s, &mut casts), 70, "a new run");
+    casts = heal::RESTAM_RUN;
+    assert_eq!(
+        line(true, 35, &s, &mut casts),
+        30,
+        "a run that never gains stops"
+    );
+    assert_eq!(
+        line(false, 50, &s, &mut casts),
+        95,
+        "between fights: Top Off Stamina"
+    );
+    s.restam_to = 20;
+    assert_eq!(
+        line(true, 25, &s, &mut casts),
+        30,
+        "Re-stam To not over Re-stam At is ignored"
+    );
+}
+
+#[test]
+fn a_refill_started_in_a_fight_or_under_restam_at_after_one_finishes_to_restam_to() {
+    let s = HealSettings {
+        stamina_below: 35,
+        restam_to: 90,
+        stamina_idle_below: 60,
+        ..HealSettings::default()
+    };
+    let (mut run, mut casts) = (false, 0);
+    assert_eq!(heal::stamina_line(true, 30, &s, &mut run, &mut casts), 90);
+    casts += 1;
+    assert_eq!(
+        heal::stamina_line(false, 58, &s, &mut run, &mut casts),
+        90,
+        "the fight over"
+    );
+    casts += 1;
+    assert_eq!(
+        heal::stamina_line(false, 91, &s, &mut run, &mut casts),
+        60,
+        "done"
+    );
+    assert!(!run);
+    assert_eq!(heal::stamina_line(false, 55, &s, &mut run, &mut casts), 60);
+    let (mut run, mut casts) = (false, 0);
+    assert_eq!(
+        heal::stamina_line(false, 20, &s, &mut run, &mut casts),
+        90,
+        "under Re-stam At"
+    );
+    assert!(run);
+    casts += 1;
+    assert_eq!(heal::stamina_line(false, 65, &s, &mut run, &mut casts), 90);
+    casts += 1;
+    assert_eq!(heal::stamina_line(false, 92, &s, &mut run, &mut casts), 60);
+    assert_eq!(heal::stamina_line(false, 40, &s, &mut run, &mut casts), 60);
+    let off = HealSettings { restam_to: 0, ..s };
+    let (mut run, mut casts) = (false, 0);
+    assert_eq!(
+        heal::stamina_line(false, 20, &off, &mut run, &mut casts),
+        60
+    );
+    assert!(!run);
+}
+
+#[test]
+fn a_restam_to_run_counts_the_casts_sent_and_not_the_waits() {
+    let mut c = healer(300, 0);
+    c.restoratives.clear();
+    c.stamina = (120, 400);
+    let s = only(|s| {
+        s.stamina_below = 35;
+        s.restam_to = 90;
+        s.stamina_idle_below = 60;
+    });
+    let mut r = fighting(&c, s, Some(10.0));
+    r.after(0.5);
+    assert_eq!(commands(&r), [cast(116)]);
+    r.run(4.0, 0.5);
+    assert_eq!(commands(&r).len(), 1, "nothing sent while the first is out");
+    heals(&mut r, &mut c, Vital::Stamina, 100);
+    r.run(2.0, 0.5);
+    assert_eq!(
+        commands(&r),
+        [cast(116), cast(116)],
+        "55 percent: the run goes on"
+    );
+}
+
+#[test]
+fn out_of_the_magic_stance_a_listed_stamina_potion_goes_before_revitalize() {
+    let mut c = sword_in_hand();
+    c.fighting = false;
+    c.health = (400, 400);
+    c.stamina = (80, 400);
+    c.restoratives = crate::sample::healer(300, 0).restoratives;
+    c.restoratives.retain(|i| i.id == STAMINA_POTION);
+    let s = only(|s| {
+        s.stamina_below = 30;
+        s.stamina_idle_below = 95;
+        s.use_potions = true;
+        s.items = vec!["Stamina Potion".into()];
+    });
+    assert_eq!(first_step(&c, &s).0, [used(STAMINA_POTION)]);
+    // With a caster in hand in the magic stance, Revitalize first.
+    c.caster = Some(WAND);
+    c.weapon = None;
+    c.stance = Stance::Magic;
+    assert_eq!(first_step(&c, &s).0, [cast(116)]);
+}
+
+#[test]
+fn no_caster_is_taken_up_for_a_stamina_top_off_between_fights() {
+    let s = |potions: bool| {
+        only(|s| {
+            s.stamina_below = 30;
+            s.restam_to = 90;
+            s.stamina_idle_below = 60;
+            s.use_potions = potions;
+        })
+    };
+    let mut c = sword_in_hand();
+    c.fighting = false;
+    c.health = (400, 400);
+    c.stamina = (200, 400);
+    let mut r = rig_with(&c, s(false));
+    r.run(2.0, 0.5);
+    assert!(commands(&r).is_empty(), "{:?}", commands(&r));
+    assert!(
+        r.lines(LineKind::Note)
+            .iter()
+            .chain(notes(&r).iter())
+            .any(|l| l.contains("No caster is taken up for it out of a fight")),
+        "said why"
+    );
+    // Under Re-stam At the refill goes, wand and all.
+    c.stamina = (100, 400);
+    assert_eq!(first_step(&c, &s(false)).0, [wield(WAND)]);
+    // A potion still tops it off.
+    c.stamina = (200, 400);
+    c.restoratives = crate::sample::healer(300, 0).restoratives;
+    c.restoratives.retain(|i| i.id == STAMINA_POTION);
+    assert_eq!(first_step(&c, &s(true)).0, [used(STAMINA_POTION)]);
+    // In the magic stance with a caster in hand no swap is needed.
+    c.restoratives.clear();
+    c.caster = Some(WAND);
+    c.weapon = None;
+    c.stance = Stance::Magic;
+    assert_eq!(first_step(&c, &s(false)).0, [cast(116)]);
+}
+
+#[test]
+fn health_falling_with_no_monster_near_is_a_fight_for_five_seconds() {
+    let mut c = with_kits();
+    let mut r = fighting(&c, HealSettings::default(), None);
+    r.run(1.0, 0.5);
+    c.health = (320, 400);
+    set(&mut r, &c);
+    r.run(3.0, 0.5);
+    assert!(
+        commands(&r).is_empty(),
+        "hit to 80 percent: a fight, and over Heal At"
+    );
+    r.run(4.0, 0.5);
+    assert_eq!(
+        commands(&r),
+        [kit(GIFTED_KIT)],
+        "no blow for 5 seconds: Top Off HP"
+    );
+    let mut c = with_kits();
+    let mut r = fighting(&c, HealSettings::default(), None);
+    r.run(1.0, 0.5);
+    c.health = (200, 400);
+    set(&mut r, &c);
+    r.after(0.5);
+    // Half of it missing: the kit is under Kit Min Success, so Heal Self.
+    assert_eq!(commands(&r), [cast(106)], "under Heal At");
+}
+
+#[test]
+fn a_level_refused_for_its_components_is_passed_over_for_the_next_lower() {
+    let mut c = healer(300, 0);
+    c.restoratives.clear();
+    c.mana = (40, 400);
+    let s = only(|s| {
+        s.mana_below = Some(50);
+        s.mana_idle_below = 50;
+    });
+    let mut r = rig_with(&c, s);
+    r.after(0.5);
+    // Life Magic 300 allows level 4.
+    assert_eq!(commands(&r), [cast(134)]);
+    r.world.answer_last(Err("failed (0x0400)"));
+    r.run(3.0, 0.5);
+    assert_eq!(commands(&r), [cast(134), cast(133)]);
+}
+
+#[test]
+fn the_health_kit_is_the_first_listed_else_the_best_by_its_name() {
+    let mut c = with_kits();
+    c.health = HURT;
+    // Handy Healing Kit comes first in the pack, and Gifted ranks over it.
+    c.restoratives.sort_by_key(|i| i.id != HANDY_KIT);
+    c.skills.get_mut(&HEALING).expect("Healing").current = 700;
+    let s = no_failsafe();
+    assert_eq!(first_step(&c, &s).0, [kit(GIFTED_KIT)]);
+    let listed = HealSettings {
+        items: vec!["Handy Healing Kit".into()],
+        ..s
+    };
+    assert_eq!(first_step(&c, &listed).0, [kit(HANDY_KIT)]);
+}
+
+// The failsafe's recall, as RynthAi's HpFailsafe
+// -------------------------------------------------------------------------------------------------
+
+/// A stuck caster that knows Lifestone Recall.
+fn recaller() -> Character {
+    let mut c = stuck();
+    let mut book = (*c.book).clone();
+    book.known.insert(heal::LIFESTONE_RECALL);
+    c.book = Arc::new(book);
+    c
+}
+
+/// How many times Lifestone Recall was sent.
+fn recalls(r: &Rig) -> usize {
+    commands(r)
+        .iter()
+        .filter(|k| **k == cast(heal::LIFESTONE_RECALL))
+        .count()
+}
+
+/// `c` through the failsafe's jump with the recall on, the cast freed, the first recall sent.
+fn recalling(c: &mut Character) -> Rig {
+    let mut r = rig_with(c, failsafe(true));
+    r.run(6.0, 0.5);
+    assert_eq!(commands(&r), [jump()]);
+    r.world.answer_last(Ok(()));
+    c.busy = false;
+    set(&mut r, c);
+    r.after(0.5);
+    assert_eq!(recalls(&r), 1, "{:?}", commands(&r));
+    r
+}
+
+#[test]
+fn the_recall_is_cast_again_every_3_seconds_until_portal_space_then_the_run_stops() {
+    let mut c = recaller();
+    let mut r = recalling(&mut c);
+    r.world.answer_last(Ok(()));
+    r.run(2.0, 0.5);
+    assert_eq!(recalls(&r), 1, "nothing in between: {:?}", commands(&r));
+    r.run(1.5, 0.5);
+    assert_eq!(recalls(&r), 2, "again after 3 seconds");
+    r.world.answer_last(Ok(()));
+    r.world.obs.portal_space = true;
+    r.after(0.5);
+    assert!(
+        r.lines(LineKind::Stop)
+            .iter()
+            .any(|l| l.starts_with("The failsafe's Lifestone Recall went through")),
+        "{:?}",
+        r.lines(LineKind::Stop)
+    );
+}
+
+#[test]
+fn a_recall_with_no_portal_space_is_given_up_and_the_heals_go_on() {
+    let mut c = recaller();
+    let mut r = recalling(&mut c);
+    for _ in 0..30 {
+        r.after(0.5);
+        if !r.world.outstanding.is_empty() {
+            r.world.answer_last(Ok(()));
+        }
+    }
+    assert_eq!(recalls(&r), 3, "three casts at most: {:?}", commands(&r));
+    assert!(
+        r.lines(LineKind::Note).iter().any(|l| l.ends_with(
+            "The failsafe saw no portal space after 3 cast(s) of Lifestone Recall, which were refused or fizzled. Healing goes on, and the next recall waits at least 30 s."
+        )),
+        "{:?}",
+        r.lines(LineKind::Note)
+    );
+    assert!(
+        commands(&r).contains(&cast(106)),
+        "Heal Self again: {:?}",
+        commands(&r)
+    );
+}
+
+#[test]
+fn a_death_drops_the_recall() {
+    let mut c = recaller();
+    let mut r = recalling(&mut c);
+    r.world.answer_last(Ok(()));
+    c.health = (0, 400);
+    set(&mut r, &c);
+    r.run(6.0, 0.5);
+    assert_eq!(recalls(&r), 1, "{:?}", commands(&r));
+    assert!(r
+        .lines(LineKind::Note)
+        .iter()
+        .any(|l| l.ends_with("The character died, so the failsafe's pending recall is dropped.")));
+}
+
+#[test]
+fn no_recall_without_item_enchantment_or_the_mana_for_it() {
+    let mut c = recaller();
+    c.skills.remove(&School::Item.skill());
+    let mut r = rig_with(&c, failsafe(true));
+    r.run(6.0, 0.5);
+    assert_eq!(commands(&r), [jump()]);
+    assert!(r.lines(LineKind::Note).iter().any(
+        |l| l.ends_with("Lifestone Recall can't be cast: it needs the Item Enchantment skill.")
+    ));
+    let mut c = recaller();
+    let mut cat = (*c.book.catalogue).clone();
+    let mut sp = cat.spells.values().next().expect("a spell").clone();
+    sp.id = heal::LIFESTONE_RECALL;
+    sp.mana = 500;
+    cat.spells.insert(sp.id, sp);
+    let mut book = (*c.book).clone();
+    book.catalogue = Arc::new(cat);
+    c.book = Arc::new(book);
+    let mut r = rig_with(&c, failsafe(true));
+    r.run(6.0, 0.5);
+    assert!(
+        r.lines(LineKind::Note)
+            .iter()
+            .any(|l| l
+                .ends_with("Lifestone Recall can't be cast: mana 400 is under its cost of 500.")),
+        "{:?}",
+        r.lines(LineKind::Note)
+    );
+}
+
+// Passes the player asks for: RynthAi's /ra recharge and one-touch heals
+// -------------------------------------------------------------------------------------------------
+
+/// Auto-Heal with `s` over `c`, switched off.
+fn heal_off(c: &Character, s: HealSettings) -> Rig {
+    let mut r = Rig::new();
+    r.auto.add(Box::new(AutoHeal::new(s)));
+    set(&mut r, c);
+    r
+}
+
+fn said(r: &Rig, line: &str) -> bool {
+    r.lines(LineKind::Note).iter().any(|l| l.ends_with(line))
+}
+
+#[test]
+fn recharge_now_tops_off_once_with_the_run_paused() {
+    let mut c = with_kits();
+    c.health = (320, 400);
+    let mut r = fighting(&c, no_failsafe(), Some(10.0));
+    r.run(2.0, 0.5);
+    assert!(commands(&r).is_empty(), "over the fight line");
+    r.auto.pause(&mut r.world);
+    ask_heal(&mut r, "recharge_now", "");
+    r.after(0.5);
+    assert_eq!(commands(&r), [kit(GIFTED_KIT)]);
+    assert!(
+        said(
+            &r,
+            "The recharge is using a healing kit (health 80%, stamina 100%, mana 100%)."
+        ),
+        "{:?}",
+        r.lines(LineKind::Note)
+    );
+    r.world.answer_last(Ok(()));
+    r.run(5.0, 0.5);
+    assert_eq!(commands(&r).len(), 1, "one pass: {:?}", commands(&r));
+}
+
+#[test]
+fn recharge_now_says_when_nothing_is_under_its_top_off_line() {
+    let c = with_kits();
+    let mut r = heal_off(&c, no_failsafe());
+    ask_heal(&mut r, "recharge_now", "");
+    r.after(0.5);
+    assert!(commands(&r).is_empty());
+    assert!(
+        said(
+            &r,
+            "The recharge found nothing to do (health 100%, stamina 100%, mana 100%, all at or over Top Off 95/0/95%)."
+        ),
+        "{:?}",
+        r.lines(LineKind::Note)
+    );
+}
+
+#[test]
+fn a_one_touch_heal_goes_with_auto_heal_off_and_a_second_press_is_no_second_heal() {
+    let mut c = with_kits();
+    c.health = (300, 400);
+    let mut r = heal_off(&c, no_failsafe());
+    ask_heal(&mut r, "one_touch", "health");
+    ask_heal(&mut r, "one_touch", "health");
+    r.after(0.5);
+    assert_eq!(commands(&r), [kit(GIFTED_KIT)]);
+    assert!(said(
+        &r,
+        "The one-touch heal is using a healing kit (health 75%, stamina 100%, mana 100%)."
+    ));
+    r.world.answer_last(Ok(()));
+    r.run(5.0, 0.5);
+    assert_eq!(commands(&r).len(), 1, "{:?}", commands(&r));
+    // Full: it says so and does nothing.
+    ask_heal(&mut r, "one_touch", "stamina");
+    r.after(0.5);
+    assert!(said(
+        &r,
+        "Stamina is full (health 75%, stamina 100%, mana 100%)."
+    ));
+    assert!(r
+        .auto
+        .set_option(BotFeature::Vitals, "one_touch", "all")
+        .is_err());
+}
+
+#[test]
+fn a_one_touch_mana_takes_stamina_first_at_its_floor() {
+    let mut c = only_stamina_to_mana();
+    c.mana = (100, 400);
+    c.stamina = (40, 400);
+    let mut r = heal_off(&c, no_failsafe());
+    ask_heal(&mut r, "one_touch", "mana");
+    r.after(0.5);
+    assert_eq!(commands(&r), [cast(116)]);
+    assert!(
+        said(
+            &r,
+            "The one-touch mana refill is casting Revitalize Self VI to refill stamina first for Stamina to Mana (health 100%, stamina 10%, mana 25%)."
+        ),
+        "{:?}",
+        r.lines(LineKind::Note)
+    );
+}
+
+#[test]
+fn a_one_touch_heal_gives_up_after_8_seconds_of_a_busy_character() {
+    let mut c = with_kits();
+    c.health = (300, 400);
+    c.busy = true;
+    let mut r = heal_off(&c, no_failsafe());
+    ask_heal(&mut r, "one_touch", "health");
+    r.run(7.0, 0.5);
+    assert!(commands(&r).is_empty());
+    r.run(2.0, 0.5);
+    assert!(said(
+        &r,
+        "The one-touch heal was not done because the character stayed busy (server answering the last action)."
+    ));
+    c.busy = false;
+    set(&mut r, &c);
+    r.run(2.0, 0.5);
+    assert!(commands(&r).is_empty(), "given up: {:?}", commands(&r));
 }

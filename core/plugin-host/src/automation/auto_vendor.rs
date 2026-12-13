@@ -281,6 +281,16 @@ pub fn profile_file(
     Err(f.vendor_dir().join(&names[names.len() - 1]))
 }
 
+/// Whether the profile at `path` is the vendor's own word on it: one named on `/ub autovendor`,
+/// or any but `default.utl`. A vendor that pays nothing is sold nothing with `default.utl`.
+#[must_use]
+pub fn own_profile(path: &Path, named: Option<&str>) -> bool {
+    named.is_some_and(|n| !n.trim().is_empty())
+        || !path
+            .file_name()
+            .is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case("default.utl"))
+}
+
 /// What the game keeps of AutoVendor between frames.
 #[derive(Debug, Default)]
 pub struct Vendoring {
@@ -289,6 +299,8 @@ pub struct Vendoring {
     looting: Looting,
     /// The same profile, for what to buy.
     profile: Option<Profile>,
+    /// The profile is the vendor's own (see [`own_profile`]).
+    own_profile: bool,
     /// What the profile says to each ware, by its id, and the appraisal it was said of.
     wants: HashMap<u32, (u64, Option<Wanted>)>,
     /// The vendor open at the last frame, and its name.
@@ -548,7 +560,8 @@ impl Native {
             && v.answers.is_empty()
             && v.refused.is_empty()
             && !v.holding
-            && !v.core.holds(now);
+            && !v.core.holds(now)
+            && !v.core.looking();
         if quiet {
             return;
         }
@@ -599,11 +612,9 @@ impl Native {
         self.vendor_carry(frame, actions, printed, chat_out, outs);
     }
 
-    /// Why AutoVendor may not work now: automation is paused, or the world does not let it.
+    /// Why AutoVendor may not work now: the world does not let it. It works with the run stopped
+    /// or paused, as RynthAi's goes whether the macro runs or not. Stop All and a panic end it.
     fn vendor_blocked(&self) -> Option<String> {
-        if matches!(self.engine.phase(), pyreal_automation::Phase::Paused { .. }) {
-            return Some("AutoVendor: stopped, since automation is paused.".to_owned());
-        }
         let policy = self.world.policy();
         let ctx = self.engine.status().context;
         match gate(
@@ -702,6 +713,7 @@ impl Native {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         self.vendoring.looting.set_profile(&name, Some(&text));
         self.vendoring.profile = Some(profile);
+        self.vendoring.own_profile = own_profile(&path, named);
         self.vendoring.wants.clear();
         self.vendoring.seen_at = None;
         Ok(())
@@ -986,6 +998,7 @@ impl Native {
             ),
             carried,
             inventory: std::sync::Arc::new(inventory),
+            own_profile: self.vendoring.own_profile,
         }
     }
 }

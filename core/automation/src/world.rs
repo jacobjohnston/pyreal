@@ -149,6 +149,11 @@ pub struct Observation {
     pub hazard_hits: Vec<crate::hazard::HazardHit>,
     /// What the game said of healing kits used on the character since the last tick.
     pub kit_results: Vec<crate::heal::KitResult>,
+    /// What the server said of pet summons and essence refills since the last tick.
+    pub pet_lines: Vec<crate::combat::PetLine>,
+    /// Every chat line since the last tick, for the ammunition crafter, which reads the server's
+    /// line for each combine from the chat as RynthAi's does.
+    pub craft_lines: Vec<String>,
     /// Journeys the world finished since the last tick, with the answer to their action.
     pub journeys: Vec<Journey>,
     /// The rooms of the dungeon the character is in, once the world has found them.
@@ -165,6 +170,12 @@ pub struct Observation {
     pub fight: Fight,
     /// Auto-Buff's round of buffs under way, filled by the controller each tick.
     pub buff_run: Option<BuffRun>,
+    /// A route is under way with Boost Nav Priority, so it only follows the route, filled by the
+    /// controller each tick.
+    pub route_boosted: bool,
+    /// The run is going: a feature is on and the run is not paused (RynthAi's macro running),
+    /// filled by the controller each tick.
+    pub run_going: bool,
     /// The reachable monsters about and whether the fight is engaged, filled by the controller
     /// each tick.
     pub threat: crate::fight::Threat,
@@ -178,6 +189,12 @@ pub struct Observation {
     /// activity that heals (RynthAi's HealAt): buffs and Boost Loot weigh health against it. None
     /// where nothing heals, and nothing counts as under it then.
     pub heal_at: Option<u32>,
+    /// Auto-Heal's lines, filled by the controller each tick from the activity that heals, for
+    /// the ammunition top-off's wait for the vitals. None where nothing heals.
+    pub vital_lines: Option<crate::heal::VitalLines>,
+    /// The id of the activity that had the turn at the last decision, filled by the controller
+    /// each tick. The ammunition top-off waits while buffing, healing or a vendor has it.
+    pub turn: Option<String>,
     /// The time of day, filled by the controller each tick.
     pub wall: Option<WallTime>,
 }
@@ -208,6 +225,8 @@ impl Default for Observation {
             loot_lines: Vec::new(),
             hazard_hits: Vec::new(),
             kit_results: Vec::new(),
+            pet_lines: Vec::new(),
+            craft_lines: Vec::new(),
             journeys: Vec::new(),
             rooms: None,
             portal_space: false,
@@ -215,10 +234,14 @@ impl Default for Observation {
             travelling: false,
             fight: Fight::None,
             buff_run: None,
+            route_boosted: false,
+            run_going: false,
             threat: crate::fight::Threat::default(),
             heal_hold: false,
             looting: false,
             heal_at: None,
+            vital_lines: None,
+            turn: None,
             wall: None,
         }
     }

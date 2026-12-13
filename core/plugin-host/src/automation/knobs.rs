@@ -681,8 +681,42 @@ pub static KNOBS: &[Knob] = &[
     ),
     flags!("combat.kite_tag_first", Combat, combat.kite_tag_first),
     flags!("combat.summon", Combat, combat.summon),
-    wholes!("combat.pet_monsters", Combat, combat.pet_monsters, 1, 50),
-    reals!("combat.pet_range", Combat, combat.pet_range, 1.0, 200.0),
+    wholes!("combat.pet_monsters", Combat, combat.pet_monsters, 1, 20),
+    reals!("combat.pet_range", Combat, combat.pet_range, 1.0, 50.0),
+    // Missile ammunition crafting and Make ammo when low.
+    flags!("combat.missile_crafting", Combat, combat.ammo.craft),
+    knob(
+        "combat.ammo_kind",
+        Group::Combat,
+        |s| {
+            let t = s.combat.ammo.tier();
+            if t.is_empty() {
+                "highest".to_owned()
+            } else {
+                t
+            }
+        },
+        |s, v| {
+            s.combat.ammo.kind = pyreal_automation::combat::fletching::recipes::resolve_tier(v)
+                .ok_or_else(|| format!("{v:?} is no kind of ammunition."))?;
+            Ok(())
+        },
+    ),
+    flags!("combat.make_ammo_when_low", Combat, combat.ammo.when_low),
+    wholes!(
+        "combat.make_ammo_below",
+        Combat,
+        combat.ammo.below,
+        1,
+        pyreal_automation::combat::fletching::MAX_BELOW
+    ),
+    wholes!(
+        "combat.make_ammo_up_to",
+        Combat,
+        combat.ammo.up_to,
+        1,
+        pyreal_automation::combat::fletching::MAX_UP_TO
+    ),
     // Ranges and spell shapes.
     reals!("combat.disengage", Combat, combat.disengage, 0.0, 250.0),
     wholes!("combat.ring_targets", Combat, combat.ring_targets, 1, 20),

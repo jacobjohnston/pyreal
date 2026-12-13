@@ -23,12 +23,15 @@ Each is drawn, greyed, and its tooltip says "Not in Pyreal yet". Clicking it ask
 |---|---|---|
 | Launchers | Patrol (click) | Walks the dungeon's rooms as Roam an Area does, lap after lap, not along a route laid as RynthAi lays one. |
 | Options | Find a feature, Classic look | No search window and no tabbed RynthAi look. |
-| Options | Fight the monster I select, Debuff every monster first | No such Auto-Combat switches. |
+| Options | Fight selected monster first, Debuff monsters first | No such Auto-Combat switches. |
 | Options | Active gear, Timed commands, Dirty Fighting heights, Clear busy | Not in Pyreal. |
 | Options | Command buttons | Backed: it opens the Command Buttons window. |
 | Options, Launchers | Trade shop, Buffing, Meta, Rates | No such windows in Pyreal. |
-| Character menu | Quest Timers, Pets, Crafting, Global Inventory | No such windows. |
+| Character menu | Crafting, Global Inventory | No such windows. The Crafting window's Ammo part is on the Settings window's Combat tab. |
+| Character menu | Quest Timers | Backed: it opens the Journal on its Timers tab. |
+| Character menu | Pets | Backed: it opens the Items window at its Pets section, as `/ra pets` does. |
 | Character menu | Item Count, Characters | Not mapped to a window yet. |
+| Character menu | DreamWeave | Backed, on DreamWeave only: RynthSuite's DreamWeave server plugin as a window of its own (`horizon/src/ui/panels/dreamweave.rs`). On any other server the entry is not drawn. |
 | Ranges | Monster range, Nav point reach, Ring range, Blast | No such settings in Automation. |
 | Ranges | Corpse range | Backed: Auto-Loot's range (metres shown as yards). |
 | Ranges | Approach range | Backed: Auto-Combat's Approach Range, how near the walk round to a monster out of sight comes (RynthAi's combat yards are the game's metres). |
@@ -74,13 +77,26 @@ maps and the Mini Remote's item slots are not drawn.
   It works while Buffing is on. Pyreal's rules on fights hold, so it waits as other buffs do.
 - **Recharge drawer.** RynthAi keeps these on its settings window's Recharge tab, with No
   recharge for now in its menu and two of them on Spell Combat. Here they are one drawer in two
-  columns, its tab on the right edge, writing Auto-Heal's own settings. No recharge for now is never saved.
+  columns, its tab on the right edge, writing Auto-Heal's own settings. The menu's Disable recharging is never saved.
 - **Heal, Re-stam and Infuse Others.** RynthAi saves these lines and never acts on them. Here they
   work as Virindi Tank's helper lines did: a fellow or another of your own characters, in view
   within 20 metres, is healed, revitalized or given mana with the Other spells under each line.
   Your own vitals come first.
 - **Recovery Retry.** Pyreal casts at most once a second, so it runs from 1000 ms; RynthAi's 200
   to 1000 are 1000 here.
+- **Pets.** RynthAi's Mini Remote Pets tab is the Items window's Pets section, beside the
+  essences it lists, since Pyreal has no Mini Remote window of tabs. Its Combat options set the
+  same summoning settings as the Monsters window's Summons. The server plugins' pet sections
+  (charms, capture, logs) are not drawn.
+- **Ammo.** RynthAi's Crafting window's Ammo part is under Missile Ammo Crafting on the Settings
+  window's Combat tab. Ammo to Make, Make Ammo When Low with its two numbers, and the Make Ammo Now,
+  Stop and Ammo Status buttons are there, and `/ra ammo show` opens it. What is carried and what
+  the pack makes are said in chat by Ammo Status and `/ra ammo`, where RynthAi's tab draws them.
+  The window's kits part is not in Pyreal.
+- **Mini Remote's pet row.** It shows the pet out and the time it has left, or how long it has
+  been out until its appraisal says, else the next combat essence and whether it is ready or
+  empty. Its Pet key turns summoning on and off, as RynthAi's Pet toggle does. The pet's health
+  bar is left out, as the target's is.
 - **Pin list.** It shows a screenful of settings and scrolls to the rest.
 - **Footer version.** It reads "Pyreal" and the client's version.
 - **Window chrome.** None, as in RynthAi. The panel stands bare on its own ground, in the skin's

@@ -302,8 +302,12 @@ fn a_hotkey_is_added_with_its_key_captured_and_its_action_picked_switched_off_an
     press(&mut h, &state, "hotkey action");
     assert!(shows(&h, "More bot actions"));
     assert!(
-        find(&h, "hotkey action heal").is_none(),
-        "Pyreal can't heal"
+        find(&h, "hotkey action reload").is_none(),
+        "Pyreal can't reload the engine"
+    );
+    assert!(
+        find(&h, "hotkey action heal").is_some(),
+        "the one-touch heal is offered"
     );
     press(&mut h, &state, "hotkey action looting");
     assert!(shows(&h, "Toggle Looting"));
@@ -353,10 +357,10 @@ fn esc_cancels_the_capture_and_leaves_the_window_open() {
 #[test]
 fn a_chat_command_and_a_meta_state_are_typed_and_a_binding_pyreal_cant_do_is_kept_and_said() {
     let (mut h, state, path) = on_the_tab("typed");
-    // RynthCore's one-touch heal, from a copy of its file: kept, shown, never fired.
+    // RynthCore's engine reload, from a copy of its file: kept, shown, never fired.
     h.ui.windows
         .hotkeys
-        .add(HotkeyBinding::new(combo("F6"), "heal", ""));
+        .add(HotkeyBinding::new(combo("F6"), "reload", ""));
     h.frame(&state);
     assert!(
         h.ui.windows
@@ -424,8 +428,8 @@ fn rc_hotkey_is_answered_by_pyreal_and_never_sent_on() {
     let out = say(&mut h, &state, "/rc hotkey off");
     assert!(shown(&out)[0].starts_with("Hotkeys off."));
     assert!(!h.ui.windows.hotkeys.enabled());
-    let out = say(&mut h, &state, "/rc hotkey add F6 heal");
-    assert!(shown(&out)[0].starts_with("Pyreal can't do Heal now (one touch)."));
+    let out = say(&mut h, &state, "/rc hotkey add F6 reload");
+    assert!(shown(&out)[0].starts_with("Pyreal can't do Reload the engine."));
     let out = say(&mut h, &state, "/rc hotkey");
     assert_eq!(shown(&out), [hotkeys::USAGE]);
     for line in shown(&out) {

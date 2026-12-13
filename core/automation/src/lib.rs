@@ -93,6 +93,10 @@ pub use combat::{
     PetDevice, Ranking, Shape, Shield, SightRules, SpellKind, Style, Unlist, Unlisted, Weaknesses,
     Weapon, WeaponChoice, SUMMONING, TOP_PRIORITY,
 };
+pub use combat::{
+    is_essence_name, is_pet_name, PetCare, PetEntry, PetKind, PetLine, PetOut, PetPick, PetPress,
+    PetRole, PetSigns, PetsNow, PET_MONSTERS, PET_RANGE,
+};
 pub use combat::{power, Power, PowerMode};
 pub use command::{Command, Leg, Steering};
 pub use controller::{
@@ -102,7 +106,7 @@ pub use controller::{
 pub use follow::{follow_and_assist, FollowSettings, Mate, MateBuff, Party, Vitals};
 pub use heal::{
     spell_for_other, AutoHeal, HealSettings, KitRules, Method, Restorative, RestorativeKind, Vital,
-    VitalEffect, VitalSpell,
+    VitalEffect, VitalLines, VitalSpell,
 };
 pub use hunt::{
     hunting, Area, Coverage, HuntHandle, HuntPick, HuntSettings, Progress, Resume, RoomSpot, Rooms,

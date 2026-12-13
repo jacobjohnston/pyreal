@@ -323,8 +323,9 @@ fn the_tabs_and_their_rows_are_rynthais_in_its_order() {
     // Pyreal's own No melee on monsters in lava or acid; less the 102 rows that can never do
     // anything in Pyreal, that RynthAi never reads or that Pyreal does its own way. The Hotkeys
     // editor and Remember Open Windows and Positions were among those, and they work in Pyreal
-    // now, so they are counted again.
-    assert_eq!(rows, 362 + 13 + 5 + 4 + 1 + 1 + 1 - 102 + 2);
+    // now, so they are counted again. The 7 of RynthAi's Crafting tab's Ammo part sit under
+    // Missile Ammo Crafting.
+    assert_eq!(rows, 362 + 13 + 5 + 4 + 1 + 1 + 1 - 102 + 2 + 7);
     let sections: usize = tabs
         .iter()
         .map(|t| {
@@ -1737,4 +1738,15 @@ fn buffs_left_out_asks_for_the_list_in_chat() {
             "skipped".into()
         ])]
     );
+}
+
+#[test]
+fn ammo_to_make_lists_the_recipes_kinds_in_their_order() {
+    use pyreal_automation::combat::fletching::recipes;
+    let words = pyreal_horizon::ui::panels::rynth_settings::ports::AMMO_KIND_WORDS;
+    assert_eq!(words[0], "highest");
+    assert_eq!(&words[1..], recipes::tiers());
+    for w in words {
+        assert!(recipes::resolve_tier(w).is_some(), "{w}");
+    }
 }

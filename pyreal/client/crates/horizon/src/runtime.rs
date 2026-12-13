@@ -2537,6 +2537,20 @@ impl HorizonFrontEnd {
         windows.is_open(crate::ui::panels::WindowId::Items) && windows.item_rules.view_wanted()
     }
 
+    /// RynthAi's `/ra pets`: `show`, `hide` or `toggle` the Items window at its Pets section.
+    pub fn pets_window(&mut self, how: &str) {
+        let now = self.ui.time;
+        self.ui.windows.pets_window(how, now);
+    }
+
+    /// RynthAi's `/ra ammo show` opens the Settings window at its Combat tab, where Make ammo is.
+    pub fn ammo_window(&mut self) {
+        let now = self.ui.time;
+        let w = &mut self.ui.windows;
+        w.rynth_settings.show_tab("Combat");
+        w.open(crate::ui::panels::WindowId::RynthSettings, now);
+    }
+
     /// The Items window's lists as the client has them.
     pub fn set_items_view(&mut self, view: crate::ui::panels::item_rules::ItemsView) {
         self.ui.windows.item_rules.set_view(view);

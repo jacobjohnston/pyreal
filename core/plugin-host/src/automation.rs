@@ -23,6 +23,7 @@
 //! The buyer's side of a shop window between two Pyreal clients runs here too
 //! ([`shop`](mod@shop)), hiding its compact lines from chat.
 
+pub mod ammo_words;
 mod areas;
 pub mod auto_vendor;
 pub mod autotrade;
@@ -46,6 +47,7 @@ pub mod loot_edit;
 pub mod metas;
 pub mod metawords;
 pub mod navwords;
+pub mod pets;
 mod pickup;
 pub mod recall;
 pub mod route_edit;
@@ -242,7 +244,7 @@ pub struct HealInForce {
     pub lines: Vec<(&'static str, u32)>,
     /// With the failsafe, Lifestone Recall is cast too.
     pub failsafe_recall: bool,
-    /// No recharge for now: health, stamina and mana.
+    /// Disable recharging: health, stamina and mana.
     pub held: [bool; 3],
 }
 
@@ -250,7 +252,7 @@ pub struct HealInForce {
 #[derive(Debug, Default)]
 struct InForce {
     heal: HealSettings,
-    /// No recharge for now: health, stamina and mana. Never kept.
+    /// Disable recharging: health, stamina and mana. Never kept.
     held: [bool; 3],
     buff: BuffSettings,
 }
@@ -326,6 +328,8 @@ impl World for ClientWorld {
         self.obs.loot_lines.clear();
         self.obs.hazard_hits.clear();
         self.obs.kit_results.clear();
+        self.obs.pet_lines.clear();
+        self.obs.craft_lines.clear();
         self.obs.journeys.clear();
         o
     }
@@ -1115,6 +1119,14 @@ pub struct Native {
     pub tested: Vec<String>,
     /// The Auto-Combat tab is shown: the field is built while Auto-Combat is off too.
     pub page_shown: bool,
+    /// What the client was sent of each pet essence, read with the field.
+    pet_reads: Vec<pyreal_automation::combat::stats::PetReads>,
+    /// The pet out and its time left.
+    pet_life: Option<pets::PetLife>,
+    /// What `/ra pets` asked of the Pets tab's window.
+    pets_window: Option<String>,
+    /// `/ra ammo show` asked for the Settings window at its Combat tab.
+    ammo_window: bool,
     asked_options: Asked,
     /// Whether Auto-Buff has a buff due now, for a meta's NeedToBuff.
     buff_need: pyreal_automation::BuffNeed,
@@ -1289,18 +1301,6 @@ impl Native {
         // The Items window's mana stones and charges are what Recharge Items refills from.
         let listed = items::assist_rows(&doc.section("items"));
         buff.recharge.sources = items::recharge_sources(&listed, &buff.recharge.sources);
-        let fight = settings_file(dir, "auto-combat.toml", combat::combat_settings);
-        let (fights, combat_handle) = pyreal_automation::auto_combat::<Command>(fight);
-        let in_force = InForce {
-            heal: heal.clone(),
-            held: [false; 3],
-            buff: buff.clone(),
-        };
-        let buff_need = pyreal_automation::BuffNeed::default();
-        engine.add(Box::new(AutoBuff::new(buff).with_need(buff_need.clone())));
-        engine.add(Box::new(
-            AutoHeal::new(heal).with_drain(Box::new(combat_handle.clone())),
-        ));
         let mut looting = inventory::Looting::new();
         let text = dir.map(|d| d.feature_text("auto-loot.toml"));
         let (profile, why) = text
@@ -1316,6 +1316,20 @@ impl Native {
         for why in problems {
             tracing::warn!("{why}");
         }
+        // The Rynth looter's Mana tap with macro off is Recharge Items' too.
+        buff.recharge.macro_off = rynth.mana_tap_macro_off;
+        let fight = settings_file(dir, "auto-combat.toml", combat::combat_settings);
+        let (fights, combat_handle) = pyreal_automation::auto_combat::<Command>(fight);
+        let in_force = InForce {
+            heal: heal.clone(),
+            held: [false; 3],
+            buff: buff.clone(),
+        };
+        let buff_need = pyreal_automation::BuffNeed::default();
+        engine.add(Box::new(AutoBuff::new(buff).with_need(buff_need.clone())));
+        engine.add(Box::new(
+            AutoHeal::new(heal).with_drain(Box::new(combat_handle.clone())),
+        ));
         if let Some(name) = profile {
             let text = files.as_ref().and_then(|f| {
                 let kept = f.loot_dir().join(files::import::kept_name(&name, "utl"));
@@ -1484,6 +1498,10 @@ impl Native {
             doc,
             tested: Vec::new(),
             page_shown: false,
+            pet_reads: Vec::new(),
+            pet_life: None,
+            pets_window: None,
+            ammo_window: false,
             asked_options,
             buff_need,
             need_asked: std::sync::atomic::AtomicBool::new(false),
@@ -2105,6 +2123,15 @@ impl Native {
             .map_or_else(|| value.to_string(), ToOwned::to_owned);
         self.engine
             .set_option(BotFeature::Loot, key, &engine_value)?;
+        // Mana tap with macro off is Recharge Items' too.
+        if key == "rynth_mana_tap_macro_off" {
+            let on = matches!(engine_value.as_str(), "true" | "yes" | "on");
+            self.engine.set_option(
+                BotFeature::SelfBuff,
+                "recharge_macro_off",
+                if on { "yes" } else { "no" },
+            )?;
+        }
         let mut t = self.doc.section("auto_loot");
         t.insert(key.into(), value);
         self.doc.set_section("auto_loot", t);
@@ -2201,8 +2228,9 @@ impl Native {
 
     /// The player changed an Auto-Heal setting in the window: in force at once and kept in the
     /// character's file. `key` is its name there and `value` a percent, or `yes` or `no`.
-    /// `hold_recharge` and `resume_recharge` (`health`, `stamina`, `mana` or `all`) are No
-    /// recharge for now, which is never kept.
+    /// `hold_recharge` and `resume_recharge` (`health`, `stamina`, `mana` or `all`) are
+    /// Disable recharging, which is never kept. Nor are `recharge_now` (RynthAi's /ra recharge)
+    /// and `one_touch` (`health`, `stamina` or `mana`), which ask for one pass.
     ///
     /// # Errors
     /// The world does not allow Auto-Heal (its words), or the setting was not taken.
@@ -2211,6 +2239,10 @@ impl Native {
             return Err(why);
         }
         self.engine.set_option(BotFeature::Vitals, key, value)?;
+        // A recharge or a one-touch heal the player asked for is one pass, never kept.
+        if key == "recharge_now" || key == "one_touch" {
+            return Ok(());
+        }
         if key == "hold_recharge" || key == "resume_recharge" {
             for (held, name) in self
                 .in_force
@@ -3430,6 +3462,10 @@ impl Native {
         // The character is read only while automation is in use: the era's catalogue costs a
         // few milliseconds to build, once, and a player who never turns anything on never pays.
         let in_use = self.engine.any_on() || !self.asks.is_empty();
+        // The healing and cosmetic pets watch the chat and the pets with nothing on too.
+        let pets_wanted = self.combat.pets_wanted();
+        // Make ammo now works with nothing on, as RynthAi's does with the macro off.
+        let ammo_asked = self.combat.ammo_asked();
         let due = self
             .built
             .as_ref()
@@ -3453,8 +3489,31 @@ impl Native {
                     .filter_map(|l| pyreal_automation::heal::KitResult::read(&l.body)),
             );
         }
+        if in_use || pets_wanted {
+            // The server's lines about pet summons and essence refills. The summoner reads what
+            // came of a use from them, as the server answers a refused one as one that worked.
+            self.world.obs.pet_lines.extend(
+                frame
+                    .chat
+                    .iter()
+                    .filter(|l| !l.spell_words)
+                    .filter_map(|l| pyreal_automation::PetLine::read(&l.body)),
+            );
+        }
+        if in_use || ammo_asked {
+            // Every chat line goes to the ammunition crafter, which reads the server's line for
+            // each combine as RynthAi's reads its chat.
+            self.world
+                .obs
+                .craft_lines
+                .extend(frame.chat.iter().map(|l| l.body.clone()));
+        }
         // A meta's NeedToBuff reads the character too.
-        let read = in_use || self.need_asked.load(std::sync::atomic::Ordering::Relaxed);
+        // Recharge Items with the macro off reads it too.
+        let read = in_use
+            || ammo_asked
+            || self.need_asked.load(std::sync::atomic::Ordering::Relaxed)
+            || self.engine.off_duty_wanted();
         if read && due {
             if let Some(c) = self.character(frame) {
                 // Follow and Assist's leader, and Auto-Heal's Heal, Re-stam and Infuse Others.
@@ -3482,6 +3541,8 @@ impl Native {
             .into_iter()
             .any(|f| reads_field(f) && self.engine.is_on(f))
             || self.page_shown
+            || pets_wanted
+            || ammo_asked
             || self
                 .asks
                 .iter()
@@ -3498,8 +3559,29 @@ impl Native {
             };
             self.fighting.set_reach(look, self.combat.kept_range());
             self.fighting.set_sight_rules(self.combat.sight_rules());
+            // The essences the Items list and the Pets tab name, whatever they are called.
+            let s = self.combat.settings();
+            let care = &s.pet_care;
+            let names: Vec<String> = s
+                .pets
+                .iter()
+                .chain(care.roles.iter().map(|(n, _)| n))
+                .chain([&care.heal_pet, &care.cosmetic_pet])
+                .cloned()
+                .collect();
+            self.fighting.set_pet_names(&names);
             let mut field = self.fighting.build(frame);
             field.hazard_cells = self.dun_patrol.hazards.get_hazard_cells();
+            // The Pets tab's stat lines, and the time the pet out has left.
+            self.pet_reads = combat::pet_reads(frame.world, &field);
+            self.pet_life = field.pets_out.first().map(|p| {
+                pets::PetLife::read(
+                    self.pet_life,
+                    p.id,
+                    frame.local_time,
+                    combat::pet_lifespan(frame.world, p.id),
+                )
+            });
             self.world.obs.field = Some(Arc::new(field));
             self.fielded = Some(frame.local_time);
         } else if !fighting && self.world.obs.field.is_some() {
@@ -3516,8 +3598,13 @@ impl Native {
             );
         }
         // Mana tap with macro off reads the pack and the drain's lines with Auto-Loot off too.
+        // Recharge Items reads what the server says of the worn items' mana and the stone used.
         let draining_off = self.engine.off_duty_wanted();
-        if self.engine.is_on(BotFeature::Loot) || draining_off {
+        if self.engine.is_on(BotFeature::Loot)
+            || self.engine.is_on(BotFeature::SelfBuff)
+            || self.engine.is_on(BotFeature::Vitals)
+            || draining_off
+        {
             self.world.obs.loot_lines.extend(
                 frame
                     .chat
@@ -3820,10 +3907,15 @@ impl Native {
                     restoratives.push(r);
                 }
                 if t & item_type::MANASTONE != 0 {
+                    // An appraised stone with no charge in it is empty: the server leaves the
+                    // charge out of an empty stone (RynthAi's RequestStoneId).
+                    let mana = crate::reads::int(world, id, 107)
+                        .and_then(|m| u32::try_from(m).ok())
+                        .or_else(|| world.appraisal.get(id).map(|_| 0));
                     mana_sources.push(ManaSource {
                         id: id.0,
                         name: w.pwd.name.clone(),
-                        mana: crate::reads::int(world, id, 107).and_then(|m| u32::try_from(m).ok()),
+                        mana,
                     });
                 }
             }

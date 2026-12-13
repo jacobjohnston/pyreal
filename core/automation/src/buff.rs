@@ -16,6 +16,14 @@
 //! Worn items are read beside the turn, one every few seconds at most and none in a fight: each
 //! one's mana every 10 minutes, and what is on an item before a buff goes on it. A read never
 //! takes the turn.
+//!
+//! Recharge Items is RynthAi's ManaStoneManager refilling worn gear. A charged stone or a Mana
+//! Charge is used on the character, which refills every worn item at once. A stone is never used
+//! on an item, since an empty stone would drain it. The ordinary stones and the charges are used,
+//! a special stone only where the Items list names it, and an Eternal Mana Charge first. A stone
+//! is used only once its charge is read and is more than nothing. A Mana Charge needs no read. With
+//! the macro off it goes on while Auto-Buff and Auto-Heal are both off, as RynthAi's Mana tap with
+//! macro off has it.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -58,6 +66,9 @@ pub struct Recharge {
     pub sources: Vec<String>,
     /// How often a worn item's mana is read again, beside the turn.
     pub read_every: Duration,
+    /// Refill with the macro off too, while Auto-Buff and Auto-Heal are both off (the Rynth
+    /// looter's `rynth_mana_tap_macro_off`, RynthAi's Mana tap with macro off).
+    pub macro_off: bool,
 }
 
 impl Default for Recharge {
@@ -67,6 +78,7 @@ impl Default for Recharge {
             below_percent: 25,
             sources: vec!["Mana Charge".into(), "Mana Stone".into()],
             read_every: Duration::from_secs(600),
+            macro_off: false,
         }
     }
 }
@@ -1490,6 +1502,23 @@ enum Sent {
 
 /// How long a cast's buff is given to show before it is cast again.
 const SHOW_WAIT: Duration = Duration::from_secs(4);
+/// A refill with no answer by then did not go (ManaStoneManager's `ActionTimeoutMs`).
+const REFILL_TIMEOUT: Duration = Duration::from_secs(8);
+/// A stone whose refill had no answer is set aside this long (`StoneUseOnPlayerCooldownMs`), and
+/// an Eternal Mana Charge, which can't be what went wrong, this long (`EternalRetryMs`).
+const STONE_ASIDE: Duration = Duration::from_secs(5 * 60);
+const ETERNAL_AGAIN: Duration = Duration::from_secs(20);
+/// A stone whose charge can't be read is read at most this often (`StoneIdRetryMs`).
+const STONE_READ_EVERY: Duration = Duration::from_secs(5 * 60);
+/// No refill for this long after the server says the worn items are full (`RefillHoldMs`).
+const REFILL_HOLD: Duration = Duration::from_secs(2 * 60);
+/// With an Eternal Mana Charge carried, worn items are refilled under this percent
+/// (`WornRefillPctOfMaxEternal`).
+const ETERNAL_LINE: u32 = 75;
+/// With the macro off and no stone or charge carried, the pack is looked at again this often.
+const OFF_DUTY_IDLE: Duration = Duration::from_secs(60);
+/// And that look waits this long for the character to be read again.
+const OFF_DUTY_WAKE: Duration = Duration::from_secs(2);
 /// Tries in a row before a spell is left for a while.
 const TRIES: u32 = 5;
 /// How long a cast waits for mana over the reserve before it goes anyway.
@@ -1627,6 +1656,48 @@ pub struct AutoBuff {
     ration_before: Option<u32>,
     /// Auto-Buff is off and Auto-Heal on: only Recharge Items runs, and nothing is cast.
     recharge_only: bool,
+    /// Auto-Heal runs, as the controller last told.
+    heal_running: bool,
+    /// Stones that gave their mana, with the charge read then: a different read later is a newer
+    /// appraisal and stands (`_stoneKnownEmpty`).
+    stones_empty: BTreeMap<u32, Option<u32>>,
+    /// Stones the server said are charged though their charge reads nothing (`_stoneKnownCharged`).
+    stones_charged: BTreeSet<u32>,
+    /// When each stone whose charge can't be read was last read.
+    stones_asked: BTreeMap<u32, Duration>,
+    /// A stone to read before it is used, as the last look found.
+    stone_to_read: Option<u32>,
+    /// The last look found a stone whose charge is still unread, read lately or not.
+    stone_unread: bool,
+    /// No refill before then: the server said the worn items are full.
+    refill_hold: Option<Duration>,
+    /// The server said a worn item is low on or out of mana, by its name: that beats every read
+    /// until it says the items are full.
+    server_low: Option<String>,
+    /// Each worn item's mana read when the server said the items are full: that same read counts
+    /// as full (`_gearFullAtRead`).
+    full_at_read: BTreeMap<u32, u32>,
+    /// The server just said the items are full: the next look keeps each read it has.
+    full_snapshot_due: bool,
+    /// The refill last sent: its stone, when, what the server said of it.
+    refill_out: Option<RefillOut>,
+    /// The server's lines were last heard then.
+    heard_at: Option<Duration>,
+    /// With the macro off: no stone or charge was carried, so nothing is looked at until then,
+    /// and the look after waits for the character to be read since.
+    off_idle: Option<Duration>,
+    off_waking: Option<Duration>,
+}
+
+/// A refill sent: the stone used on the character, and what the server said of it since.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RefillOut {
+    source: u32,
+    at: Duration,
+    /// "The Mana Stone gives ..."
+    gave: bool,
+    /// "You have no items equipped that need mana": the stone keeps its charge.
+    kept: bool,
 }
 
 impl AutoBuff {
@@ -1688,6 +1759,20 @@ impl AutoBuff {
             ration_tries: 0,
             ration_before: None,
             recharge_only: false,
+            heal_running: false,
+            stones_empty: BTreeMap::new(),
+            stones_charged: BTreeSet::new(),
+            stones_asked: BTreeMap::new(),
+            stone_to_read: None,
+            stone_unread: false,
+            refill_hold: None,
+            server_low: None,
+            full_at_read: BTreeMap::new(),
+            full_snapshot_due: false,
+            refill_out: None,
+            heard_at: None,
+            off_idle: None,
+            off_waking: None,
         }
     }
 
@@ -1847,7 +1932,7 @@ impl AutoBuff {
             self.hold_casting = None;
         }
         if self.recharge_only {
-            self.look_recharge_only(c);
+            self.look_recharge_only(c, now);
             return;
         }
         // The early top up only while idle: a fight brings the line back to Rebuff With
@@ -1995,7 +2080,7 @@ impl AutoBuff {
             notes.push(why.clone());
         }
         // Recharge Items first: an item out of mana loses its spells.
-        self.job = self.recharge_job(c, &mut notes);
+        self.job = self.recharge_job(c, now, &mut notes);
         // What is on an item, read beside the turn before a buff goes on it.
         self.unread = if self.hold_casting.is_none() {
             unread
@@ -2420,9 +2505,9 @@ impl AutoBuff {
     }
 
     /// With Auto-Buff off and Auto-Heal on: Recharge Items alone, no buff cast or item used.
-    fn look_recharge_only(&mut self, c: &Character) {
+    fn look_recharge_only(&mut self, c: &Character, now: Duration) {
         let mut notes = Vec::new();
-        self.job = self.recharge_job(c, &mut notes);
+        self.job = self.recharge_job(c, now, &mut notes);
         self.round = None;
         self.unread.clear();
         self.due_on_timer = false;
@@ -2452,43 +2537,325 @@ impl AutoBuff {
         };
     }
 
-    /// A worn item under the line and a source to refill it from.
-    fn recharge_job(&mut self, c: &Character, notes: &mut Vec<String>) -> Option<Job> {
-        let r = &self.settings.recharge;
+    /// A worn item that needs mana and the stone or charge to use on the character for it
+    /// (ManaStoneManager's WornEquipmentNeedsMana and FindChargedStone).
+    fn recharge_job(
+        &mut self,
+        c: &Character,
+        now: Duration,
+        notes: &mut Vec<String>,
+    ) -> Option<Job> {
+        self.stone_to_read = None;
         // Item use waits only for the client's own readiness (an attack swing, a move under way);
         // the stance never stops it.
-        if !r.on || !c.items_ready {
+        if !self.settings.recharge.on || !c.items_ready {
             return None;
         }
+        let eternal = c.mana_sources.iter().any(|m| is_eternal(&m.name));
+        let below = self.settings.recharge.below_percent;
+        let line = if eternal {
+            below.max(ETERNAL_LINE)
+        } else {
+            below
+        };
+        // The server said the items are full: each read they have now counts as full until it
+        // changes.
+        if std::mem::take(&mut self.full_snapshot_due) {
+            for it in &c.equipped {
+                if let Some((cur, _)) = it.mana {
+                    self.full_at_read.insert(it.id, cur);
+                }
+            }
+        }
+        let full_at_read = &mut self.full_at_read;
+        full_at_read.retain(|id, read| {
+            c.equipped
+                .iter()
+                .any(|it| it.id == *id && it.mana.is_some_and(|(cur, _)| cur == *read))
+        });
+        let full_at_read = &self.full_at_read;
         let low = c.equipped.iter().find(|it| {
             it.mana.is_some_and(|(cur, most)| {
-                most > 0 && u64::from(cur) * 100 < u64::from(most) * u64::from(r.below_percent)
+                most > 0 && u64::from(cur) * 100 < u64::from(most) * u64::from(line)
             }) && !self.reread.contains(&it.id)
-        })?;
-        let source = r.sources.iter().find_map(|want| {
-            let want = want.to_lowercase();
-            c.mana_sources.iter().find(|m| {
-                m.name.to_lowercase().contains(&want)
-                    && m.mana != Some(0)
-                    && !self.empty_sources.contains_key(&m.id)
-            })
+                && !full_at_read.contains_key(&it.id)
         });
-        let Some(source) = source else {
-            let line = format!(
-                "{} is low on mana and no {} is in the pack.",
-                low.name,
-                or_list(&r.sources)
-            );
+        // The server's word that an item is low beats every read: the item it names, or the one
+        // that reads lowest.
+        let low = low.or_else(|| {
+            let said = self.server_low.as_deref()?;
+            c.equipped
+                .iter()
+                .find(|it| it.name.eq_ignore_ascii_case(said))
+                .or_else(|| {
+                    c.equipped
+                        .iter()
+                        .filter_map(|it| {
+                            let (cur, most) = it.mana.filter(|(_, most)| *most > 0)?;
+                            Some((u64::from(cur) * 1000 / u64::from(most), it))
+                        })
+                        .min_by_key(|(share, _)| *share)
+                        .map(|(_, it)| it)
+                })
+                .or_else(|| c.equipped.first())
+        })?;
+        if self.refill_hold.is_some_and(|t| now < t) {
+            return None;
+        }
+        let (id, name) = (low.id, low.name.clone());
+        let why = match low.mana {
+            Some((cur, most)) => format!("{name} has {cur} of {most} mana."),
+            None => format!("The server says {name} is low on mana."),
+        };
+        let Some(source) = self.refill_source(c, now) else {
+            let line = if self.stone_unread {
+                format!("{name} is low on mana. A mana stone is read for its charge first.")
+            } else {
+                format!("{name} is low on mana and no charged mana stone or Mana Charge is in the pack.")
+            };
             notes.push(line.clone());
             self.note_once(line);
             return None;
         };
-        let (cur, most) = low.mana.unwrap_or_default();
         Some(Job::Recharge {
-            item: low.id,
-            source: source.id,
-            why: format!("{} has {cur} of {most} mana.", low.name),
+            item: id,
+            source,
+            why,
         })
+    }
+
+    /// The stone or charge to refill from: an Eternal Mana Charge, else the one with the most
+    /// charge read, a Mana Charge whose charge is unread counting as the least. A stone whose
+    /// charge is unread is not used, and the first one not read for a while is read.
+    fn refill_source(&mut self, c: &Character, now: Duration) -> Option<u32> {
+        let named = self.named_sources();
+        let mut best: Option<(u32, u32)> = None;
+        let mut to_read = None;
+        let mut unread = false;
+        for m in &c.mana_sources {
+            if !refill_stone(&m.name, &named) {
+                continue;
+            }
+            if self.empty_sources.get(&m.id).is_some_and(|t| now < *t) {
+                continue;
+            }
+            if is_eternal(&m.name) {
+                return Some(m.id);
+            }
+            // It gave its mana since its charge was read: empty, unless a newer read says not.
+            match self.stones_empty.get(&m.id) {
+                Some(read) if *read == m.mana => continue,
+                Some(_) => {
+                    self.stones_empty.remove(&m.id);
+                }
+                None => {}
+            }
+            let mana = match m.mana {
+                Some(n) if n > 0 => n,
+                _ if self.stones_charged.contains(&m.id) || is_charge(&m.name) => 1,
+                None => {
+                    unread = true;
+                    if to_read.is_none()
+                        && self
+                            .stones_asked
+                            .get(&m.id)
+                            .is_none_or(|t| now.saturating_sub(*t) >= STONE_READ_EVERY)
+                    {
+                        to_read = Some(m.id);
+                    }
+                    continue;
+                }
+                Some(_) => continue,
+            };
+            if best.is_none_or(|(_, most)| mana > most) {
+                best = Some((m.id, mana));
+            }
+        }
+        self.stone_to_read = to_read;
+        self.stone_unread = unread;
+        best.map(|(id, _)| id)
+    }
+
+    /// The stones the Items list names, none where it names none.
+    fn named_sources(&self) -> Vec<String> {
+        let own = &self.settings.recharge.sources;
+        let default = Recharge::default().sources;
+        let same = own.len() == default.len()
+            && own
+                .iter()
+                .zip(&default)
+                .all(|(a, b)| a.trim().eq_ignore_ascii_case(b));
+        if same {
+            Vec::new()
+        } else {
+            own.iter().map(|n| n.trim().to_owned()).collect()
+        }
+    }
+
+    /// What the server said since the last tick about the worn items' mana and the stone used
+    /// (ManaStoneManager.OnChatWindowText), once a tick.
+    fn hear(&mut self, lines: &[String], now: Duration) {
+        if self.heard_at == Some(now) {
+            return;
+        }
+        self.heard_at = Some(now);
+        let mut out = self
+            .refill_out
+            .filter(|r| now.saturating_sub(r.at) <= REFILL_TIMEOUT);
+        for l in lines {
+            let l = l.trim();
+            let lower = l.to_ascii_lowercase();
+            if let Some(rest) = l.strip_prefix("Your ") {
+                let said = [" is low on mana", " is out of mana"]
+                    .iter()
+                    .find_map(|w| lower.find(w));
+                if let Some(at) = said {
+                    let name = rest.get(..at.saturating_sub(5)).unwrap_or_default();
+                    self.server_low = Some(name.trim().to_owned());
+                    self.refill_hold = None;
+                    self.full_at_read.clear();
+                    self.full_snapshot_due = false;
+                    self.last_look = None;
+                    continue;
+                }
+            }
+            if l.contains("Your items are fully charged") {
+                self.server_low = None;
+                self.full_snapshot_due = true;
+                self.refill_hold = Some(now + REFILL_HOLD);
+                self.details.push(
+                    "The server says the worn items are fully charged, so nothing is refilled for 2 minutes."
+                        .to_owned(),
+                );
+            }
+            if l.contains("no items equipped that need mana") {
+                self.server_low = None;
+                self.full_snapshot_due = true;
+                // Said only for a charged stone: it keeps its charge.
+                if let Some(r) = out.as_mut() {
+                    r.kept = true;
+                    self.stones_empty.remove(&r.source);
+                    self.stones_charged.insert(r.source);
+                    self.refill_hold = Some(now + REFILL_HOLD);
+                }
+            }
+            if l.contains("The Mana Stone gives") {
+                if let Some(r) = out.as_mut() {
+                    r.gave = true;
+                }
+            }
+        }
+        if let (Some(r), Some(o)) = (self.refill_out.as_mut(), out) {
+            *r = o;
+        }
+    }
+
+    /// The stone used on the character gave its mana: empty from now, an Eternal Mana Charge
+    /// excepted, though its charge still reads what it did.
+    fn mark_empty(&mut self, c: &Character, source: u32) {
+        let Some(m) = c.mana_sources.iter().find(|m| m.id == source) else {
+            return;
+        };
+        if is_eternal(&m.name) {
+            return;
+        }
+        self.stones_charged.remove(&source);
+        self.stones_empty.insert(source, m.mana);
+    }
+
+    /// The refill to send: the stone used on the character, which refills every worn item. It is
+    /// never used on an item, which an empty stone would drain.
+    fn refill_action<A: From<Command>>(
+        &mut self,
+        c: &Character,
+        item: u32,
+        source: u32,
+        now: Duration,
+    ) -> Action<A> {
+        self.sent = Some(Sent::Recharge { item, source });
+        self.refill_out = Some(RefillOut {
+            source,
+            at: now,
+            gave: false,
+            kept: false,
+        });
+        let it = c.item(item).map_or("an item", |i| i.name.as_str());
+        let src = c
+            .mana_sources
+            .iter()
+            .find(|m| m.id == source)
+            .map_or("a mana stone", |m| m.name.as_str());
+        command(
+            ActionKind::Use,
+            Command::UseOn {
+                item: source,
+                target: c.id,
+            },
+            &format!("using {src} on yourself for {it}"),
+        )
+        .with_timeout(REFILL_TIMEOUT)
+    }
+
+    /// The answer to a refill.
+    fn refill_answered(
+        &mut self,
+        c: &Character,
+        item: u32,
+        source: u32,
+        answer: &Answer,
+        now: Duration,
+    ) {
+        let out = self.refill_out.filter(|r| r.source == source);
+        let eternal = c
+            .mana_sources
+            .iter()
+            .find(|m| m.id == source)
+            .is_some_and(|m| is_eternal(&m.name));
+        match answer {
+            Answer::Done => {
+                if !out.is_some_and(|r| r.kept) {
+                    self.mark_empty(c, source);
+                }
+                self.reread.insert(item);
+                let before = c.item(item).and_then(|i| i.mana).map_or(0, |(cur, _)| cur);
+                self.refills.insert(item, (source, before));
+            }
+            // The client not ready for it (a swing, a move under way): tried again later.
+            Answer::Failed(why) | Answer::Refused(why)
+                if why.contains("refused by the client") || why == "busy" => {}
+            _ if out.is_some_and(|r| r.gave) => {
+                self.mark_empty(c, source);
+                self.reread.insert(item);
+            }
+            _ => {
+                let why = match answer {
+                    Answer::Failed(why) | Answer::Refused(why) => {
+                        format!("The answer was \"{why}\".")
+                    }
+                    _ => "No answer came in 8 seconds.".to_owned(),
+                };
+                let src = c
+                    .mana_sources
+                    .iter()
+                    .find(|m| m.id == source)
+                    .map_or("The mana stone", |m| m.name.as_str());
+                let (aside, words) = if eternal {
+                    (ETERNAL_AGAIN, "20 seconds")
+                } else {
+                    (STONE_ASIDE, "5 minutes")
+                };
+                self.notes.push(format!(
+                    "{src} could not refill your items and is set aside for {words}. {why}"
+                ));
+                self.empty_sources.insert(source, now + aside);
+            }
+        }
+    }
+
+    /// With the macro off, whether Recharge Items works: Auto-Buff and Auto-Heal are both off.
+    fn works_off_duty(&self) -> bool {
+        let r = &self.settings.recharge;
+        r.on && r.macro_off && !self.heal_running && !self.recharge_only
     }
 
     /// A worn item whose mana is due to be read.
@@ -2532,6 +2899,9 @@ impl AutoBuff {
 
     /// Note what an appraisal told: an item with no mana is not read again.
     fn after_read(&mut self, c: &Character, item: u32, now: Duration) {
+        if c.mana_sources.iter().any(|m| m.id == item) {
+            return;
+        }
         self.reread.remove(&item);
         self.read_at.insert(item, now);
         // A refill that left the mana where it was: that source is set aside.
@@ -2561,12 +2931,27 @@ impl AutoBuff {
     }
 }
 
-fn or_list(names: &[String]) -> String {
-    match names {
-        [] => "mana stone".to_owned(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} or {last}", rest.join(", ")),
-    }
+/// An Eternal Mana Charge: never used up, the first choice to refill from.
+fn is_eternal(name: &str) -> bool {
+    name.trim().to_ascii_lowercase().starts_with("eternal mana")
+}
+
+/// A Mana Charge, bought charged to refill gear.
+fn is_charge(name: &str) -> bool {
+    name.to_ascii_lowercase().contains("mana charge")
+}
+
+/// What Recharge Items may refill from (ManaStoneManager.IsRefillStone): the charges, and the
+/// ordinary stones where the Items list names none, or the stones it names. A special stone
+/// (Aligned, Aetheria, Unstable, Adjanite) only where it is named.
+fn refill_stone(name: &str, named: &[String]) -> bool {
+    is_eternal(name)
+        || is_charge(name)
+        || if named.is_empty() {
+            crate::rynth_loot::is_mana_stone(name)
+        } else {
+            named.iter().any(|n| n.eq_ignore_ascii_case(name.trim()))
+        }
 }
 
 /// The code in a failure's text ("failed (0x0402)").
@@ -2613,7 +2998,8 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
 
     // Told before each tick; while Auto-Buff is on but waits, the controller holds it whole.
     fn follow(&mut self, running: &dyn Fn(BotFeature) -> bool) {
-        let only = !running(BotFeature::SelfBuff) && running(BotFeature::Vitals);
+        self.heal_running = running(BotFeature::Vitals);
+        let only = !running(BotFeature::SelfBuff) && self.heal_running;
         if std::mem::replace(&mut self.recharge_only, only) != only {
             self.last_look = None;
             if only {
@@ -2820,21 +3206,7 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                 ))
             }
             Job::Recharge { item, source, .. } => {
-                self.sent = Some(Sent::Recharge { item, source });
-                let it = c.item(item).map_or("an item", |i| i.name.as_str());
-                let src = c
-                    .mana_sources
-                    .iter()
-                    .find(|m| m.id == source)
-                    .map_or("a mana stone", |m| m.name.as_str());
-                Step::Act(command(
-                    ActionKind::Use,
-                    Command::UseOn {
-                        item: source,
-                        target: item,
-                    },
-                    &format!("refilling {it} from {src}"),
-                ))
+                Step::Act(self.refill_action(&c, item, source, now))
             }
             Job::Cast {
                 name,
@@ -2936,6 +3308,7 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
 
     fn answered(&mut self, answer: &Answer, view: &View<'_>) -> After {
         let now = view.now;
+        self.hear(&view.world.loot_lines, now);
         self.last_look = None;
         let c = Self::character(view).cloned().unwrap_or_default();
         let Some(sent) = self.sent.take() else {
@@ -3106,26 +3479,7 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                 After::More
             }
             Sent::Recharge { item, source } => {
-                match failure {
-                    None => {
-                        self.reread.insert(item);
-                        let before = c.item(item).and_then(|i| i.mana).map_or(0, |(cur, _)| cur);
-                        self.refills.insert(item, (source, before));
-                    }
-                    // The client not ready for it (a swing, a move under way): tried again later.
-                    Some(why) if why.contains("refused by the client") || why == "busy" => {}
-                    Some(why) => {
-                        let src = c
-                            .mana_sources
-                            .iter()
-                            .find(|m| m.id == source)
-                            .map_or("The mana stone", |m| m.name.as_str());
-                        self.notes
-                            .push(format!("{src} could not refill the item: {why}"));
-                        self.empty_sources
-                            .insert(source, now + Duration::from_secs(600));
-                    }
-                }
+                self.refill_answered(&c, item, source, answer, now);
                 After::More
             }
             Sent::UseItem | Sent::Ration => After::More,
@@ -3186,10 +3540,26 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                 self.spells_read.insert(i, now);
                 (i, "reading what is on")
             }
-            None => (self.mana_due(&c, now)?, "reading the mana of"),
+            None => match self.mana_due(&c, now) {
+                Some(i) => (i, "reading the mana of"),
+                None => {
+                    let stone = self.stone_to_read.take()?;
+                    self.stones_asked.insert(stone, now);
+                    (stone, "reading the charge of")
+                }
+            },
         };
         self.reading = Some(item);
-        let name = c.item(item).map_or("an item", |i| i.name.as_str());
+        let name = c
+            .item(item)
+            .map(|i| i.name.as_str())
+            .or_else(|| {
+                c.mana_sources
+                    .iter()
+                    .find(|m| m.id == item)
+                    .map(|m| m.name.as_str())
+            })
+            .unwrap_or("an item");
         Some(
             Action::command(
                 ActionKind::Use,
@@ -3216,11 +3586,109 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
             Answer::Failed(_) => {
                 self.no_mana.insert(item);
             }
+            // Refused: a stone is asked again at the next look.
+            Answer::Refused(_) if self.stones_asked.contains_key(&item) => {
+                self.stones_asked.remove(&item);
+            }
             // Lost on the way or refused: tried again in a while.
             Answer::TimedOut | Answer::Refused(_) => {
                 self.read_retry.insert(item, now + READ_RETRY);
             }
         }
+    }
+
+    // The server's lines about the worn items' mana and the stone used.
+    fn see(&mut self, view: &View<'_>) {
+        self.hear(&view.world.loot_lines, view.now);
+    }
+
+    // With the macro off (Auto-Buff and Auto-Heal both off), Recharge Items goes on when the Rynth
+    // looter's Mana tap with macro off is on: the worn items' reads and the refill, one at a time.
+    fn off_duty(&mut self, view: &View<'_>) -> Option<Action<C>> {
+        if !self.works_off_duty() {
+            self.off_idle = None;
+            self.off_waking = None;
+            return None;
+        }
+        let now = view.now;
+        if self.off_idle.is_some_and(|t| now < t) {
+            return None;
+        }
+        if self.off_idle.take().is_some() {
+            self.off_waking = Some(now);
+        }
+        if self
+            .off_waking
+            .is_some_and(|t| now.saturating_sub(t) < OFF_DUTY_WAKE)
+        {
+            return None;
+        }
+        self.off_waking = None;
+        self.hear(&view.world.loot_lines, now);
+        let c = Self::character(view)?.clone();
+        if self.sent.is_some() || self.reading.is_some() {
+            return None;
+        }
+        let named = self.named_sources();
+        if !c.mana_sources.iter().any(|m| refill_stone(&m.name, &named)) {
+            self.off_idle = Some(now + OFF_DUTY_IDLE);
+            return None;
+        }
+        self.empty_sources.retain(|_, until| *until > now);
+        let mut notes = Vec::new();
+        if let Some(Job::Recharge { item, source, .. }) = self.recharge_job(&c, now, &mut notes) {
+            return Some(self.refill_action(&c, item, source, now));
+        }
+        if view.world.fight.on() {
+            return None;
+        }
+        self.reads_from.get_or_insert(now + READS_AFTER);
+        self.note_fresh_reads(&c, now);
+        let (item, what) = match self.mana_due(&c, now) {
+            Some(i) => (i, "reading the mana of"),
+            None => {
+                let stone = self.stone_to_read.take()?;
+                self.stones_asked.insert(stone, now);
+                (stone, "reading the charge of")
+            }
+        };
+        self.reading = Some(item);
+        let name = c
+            .item(item)
+            .map(|i| i.name.as_str())
+            .or_else(|| {
+                c.mana_sources
+                    .iter()
+                    .find(|m| m.id == item)
+                    .map(|m| m.name.as_str())
+            })
+            .unwrap_or("an item");
+        Some(
+            Action::command(
+                ActionKind::Use,
+                None,
+                C::from(Command::Appraise(item)),
+                format!("{what} {name}"),
+            )
+            .routine(),
+        )
+    }
+
+    fn off_duty_answered(&mut self, answer: &Answer, view: &View<'_>) {
+        let now = view.now;
+        self.hear(&view.world.loot_lines, now);
+        if self.reading.is_some() {
+            Activity::<C>::background_answered(self, answer, view);
+            return;
+        }
+        if let Some(Sent::Recharge { item, source }) = self.sent.take() {
+            let c = Self::character(view).cloned().unwrap_or_default();
+            self.refill_answered(&c, item, source, answer, now);
+        }
+    }
+
+    fn off_duty_wanted(&self) -> bool {
+        self.works_off_duty() && self.off_idle.is_none()
     }
 
     /// A death strips the spells cast on worn items, as RynthAi found in play: the records of
@@ -3376,6 +3844,14 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                 };
                 self.job = None;
                 self.last_look = None;
+            }
+            // The Rynth looter's Mana tap with macro off: Recharge Items goes on with the macro off.
+            ("recharge_macro_off", v) => {
+                self.settings.recharge.macro_off = match v {
+                    "yes" | "true" | "on" => true,
+                    "no" | "false" | "off" => false,
+                    _ => return Err("recharge_macro_off is yes or no.".to_owned()),
+                };
             }
             ("recharge_below", v) => {
                 let p = v

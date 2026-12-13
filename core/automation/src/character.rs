@@ -477,10 +477,6 @@ impl Hands {
         self.off = c.off_hand.or(self.off);
     }
 
-    pub const fn is_empty(self) -> bool {
-        self.main.is_none() && self.off.is_none()
-    }
-
     pub fn ids(self) -> impl Iterator<Item = u32> {
         self.main.into_iter().chain(self.off)
     }
@@ -583,13 +579,16 @@ impl Character {
             .copied()
     }
 
-    /// The mana kept for Stamina to Mana: 1.5 times what the best one costs, at most half the
-    /// most mana; 0 with none to cast.
+    /// The mana kept for Stamina to Mana, as RynthAi's: 1.5 times what the best one costs, at
+    /// most halfway from its cost to the most mana. It is 0 with none to cast or when it costs
+    /// the most mana or more.
     #[must_use]
     pub fn mana_reserve(&self) -> u32 {
         let most = self.mana.1;
         match self.stamina_to_mana().map(|sp| sp.mana) {
-            Some(cost) if cost > 0 && most > 0 => (cost * 3).div_ceil(2).min(most / 2),
+            Some(cost) if cost > 0 && most > cost => {
+                (cost * 3).div_ceil(2).min(cost + (most - cost) / 2)
+            }
             _ => 0,
         }
     }

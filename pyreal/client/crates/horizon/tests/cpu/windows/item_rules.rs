@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use pyreal_client_contract::UiRequest;
 use pyreal_horizon::art::Art;
 use pyreal_horizon::draw::{DrawList, Rect};
 use pyreal_horizon::options::HorizonOptions;
@@ -13,7 +14,9 @@ use pyreal_horizon::ui::game::{GameState, Item, Target};
 use pyreal_horizon::ui::input::{vk, InputFrame};
 use pyreal_horizon::ui::panels::automation::loot::LootView;
 use pyreal_horizon::ui::panels::automation::AutomationRequest;
-use pyreal_horizon::ui::panels::item_rules::{model, Carried, CarriedKind, ItemsAsk, ItemsView};
+use pyreal_horizon::ui::panels::item_rules::{
+    model, Carried, CarriedKind, ItemsAsk, ItemsView, PetCareView, PetKind, PetRowView, PetsTabView,
+};
 use pyreal_horizon::ui::panels::WindowId;
 use pyreal_horizon::ui::scheme::ColourScheme;
 use pyreal_horizon::ui::HorizonUi;
@@ -54,6 +57,7 @@ fn lists() -> ItemsView {
         ],
         recharge: true,
         recharge_below: 25,
+        pets: None,
         carried: vec![
             carried(1, "Iron Sword", CarriedKind::Melee, true, Some("Slash")),
             carried(2, "Fire Axe", CarriedKind::Melee, false, Some("Fire")),
@@ -510,6 +514,8 @@ fn every_control_is_big_enough_and_every_line_follows_the_text_rules() {
 #[test]
 fn the_model_guesses_kinds_by_name_and_keeps_moves_within_a_kind() {
     assert_eq!(model::kind_of_name("Frost K'nath Essence (50)"), "pet");
+    assert_eq!(model::kind_of_name("Common Golem Essence"), "pet");
+    assert_ne!(model::kind_of_name("Essence of Zerzelikyr"), "pet");
     assert_eq!(model::kind_of_name("Plentiful Healing Kit"), "kit");
     assert_eq!(model::kind_of_name("Mana Stone"), "stone");
     assert_eq!(model::kind_of_name("Major Mana Potion"), "mana");
@@ -588,5 +594,267 @@ fn draw_the_items_window_for_a_person_to_look_at() {
         h.move_to(0.0, 0.0);
         h.frame(&state);
         crate::ui_shots::write(&dir.join(format!("items-{name}-types.png")), &h, &art);
+    }
+}
+
+fn pet_row(
+    id: u32,
+    name: &str,
+    kind: PetKind,
+    chosen: bool,
+    priority: Option<usize>,
+) -> PetRowView {
+    PetRowView {
+        id,
+        name: name.into(),
+        kind,
+        chosen,
+        priority,
+        lines: [
+            format!("{name}  level 50"),
+            format!("Bond {id}, potency 3 of 5"),
+            if id == 32 {
+                "No uses left of 50".to_owned()
+            } else {
+                "Uses 40 of 50".to_owned()
+            },
+        ],
+        damage: "Fire".into(),
+        empty: id == 32,
+        appraised: id != 32,
+        bond: i32::try_from(id).unwrap_or(0),
+        ..PetRowView::default()
+    }
+}
+
+/// Three combat essences, two on the summon list, and a healing one, with a pet out.
+fn pets() -> PetsTabView {
+    PetsTabView {
+        rows: vec![
+            pet_row(30, "Fire Banshee Essence", PetKind::Combat, true, Some(1)),
+            pet_row(
+                31,
+                "Frost K'nath Essence (50)",
+                PetKind::Combat,
+                true,
+                Some(0),
+            ),
+            pet_row(32, "Acid Wasp Essence", PetKind::Combat, false, None),
+            pet_row(33, "Healing Buddy Essence", PetKind::Healing, false, None),
+        ],
+        active: Some("Frost K'nath".into()),
+        heal_status: "Off.".into(),
+        cosmetic_status: String::new(),
+        care: PetCareView::default(),
+        summon: true,
+        monsters: 2,
+        refill: true,
+        element: None,
+    }
+}
+
+/// The window open at its Pets section, as the Character menu's Pets opens it; the requests the
+/// frames made.
+fn pets_open(state: &GameState) -> (Harness, Vec<UiRequest>) {
+    let (mut h, _) = harness_and_art(ColourScheme::Horizon);
+    h.frame(state);
+    h.ui.windows.pets_window("show", 0.0);
+    h.ui.windows.item_rules.set_view(ItemsView {
+        pets: Some(pets()),
+        ..lists()
+    });
+    let mut requests = Vec::new();
+    for _ in 0..4 {
+        requests.extend(h.frame(state).requests);
+    }
+    let _ = h.ui.windows.automation.take_requests();
+    (h, requests)
+}
+
+fn appraised(requests: &[UiRequest]) -> Vec<u32> {
+    requests
+        .iter()
+        .filter_map(|r| match r {
+            UiRequest::Appraise(id) => Some(id.0),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_pets_section_lists_the_type_shown_with_three_lines_and_asks_for_each_change() {
+    let state = world();
+    let (mut h, requests) = pets_open(&state);
+    assert!(h.ui.windows.is_open(WindowId::Items));
+    for text in [
+        "PETS",
+        "Active summon: Frost K'nath",
+        "Frost K'nath Essence (50)  level 50",
+        "Bond 31, potency 3 of 5",
+        "No uses left of 50",
+        "HEALING PET SETTINGS",
+    ] {
+        assert!(
+            shows(&h, text),
+            "{text:?} in {:?}",
+            h.ui.windows.item_rules.texts
+        );
+    }
+    // Priority: the ticked ones first in their summon order.
+    let at = |h: &Harness, t: &str| {
+        h.ui.windows
+            .item_rules
+            .texts
+            .iter()
+            .position(|x| x.starts_with(t))
+    };
+    assert!(at(&h, "Frost") < at(&h, "Fire Banshee") && at(&h, "Fire Banshee") < at(&h, "Acid"));
+    assert!(
+        !shows(&h, "Healing Buddy Essence  level 50"),
+        "the Combat type is shown"
+    );
+    // The essence no appraisal came for is appraised on its own.
+    assert_eq!(appraised(&requests), [32]);
+    click(&mut h, &state, "pet tick 32");
+    assert_eq!(
+        asked(&mut h),
+        [ItemsAsk::PetPick(
+            "Acid Wasp Essence".into(),
+            PetKind::Combat,
+            true
+        )]
+    );
+    click(&mut h, &state, "pet up 30");
+    assert_eq!(
+        asked(&mut h),
+        [ItemsAsk::PetMove("Fire Banshee Essence".into(), true)]
+    );
+    assert!(
+        find(&h, "pet up 32").is_none(),
+        "an unticked pet has no place to move"
+    );
+    click(&mut h, &state, "pet summon");
+    assert_eq!(asked(&mut h), [ItemsAsk::PetSummon(None, PetKind::Combat)]);
+    click(&mut h, &state, "pet row 30");
+    click(&mut h, &state, "pet summon");
+    assert_eq!(
+        asked(&mut h),
+        [ItemsAsk::PetSummon(Some(30), PetKind::Combat)]
+    );
+    click(&mut h, &state, "pet despawn");
+    assert_eq!(asked(&mut h), [ItemsAsk::PetDespawn]);
+    click(&mut h, &state, "pet heal on");
+    assert_eq!(
+        asked(&mut h),
+        [ItemsAsk::PetCare(PetCareView {
+            heal: true,
+            ..PetCareView::default()
+        })]
+    );
+    // Auto-Combat's summoning is asked for as the Monsters window asks it.
+    click(&mut h, &state, "pet summon near");
+    let combat = h.ui.windows.automation.combat_requests().to_vec();
+    assert_eq!(
+        combat,
+        [pyreal_horizon::ui::panels::automation::CombatRequest::Pets(
+            pyreal_horizon::ui::panels::automation::PetsAsk::Summon(false)
+        )]
+    );
+    // Scan pack appraises every essence.
+    let r = control(&h, "pet scan");
+    let mut sent = appraised(&click_rect(&mut h, &state, r));
+    sent.sort_unstable();
+    sent.dedup();
+    assert_eq!(sent, [30, 31, 32, 33]);
+    assert!(shows(&h, "Appraising 4 pets."));
+}
+
+#[test]
+fn the_type_list_shows_another_type_and_a_rows_menu_moves_it_there() {
+    let state = world();
+    let (mut h, _) = pets_open(&state);
+    click(&mut h, &state, "pet type");
+    click(&mut h, &state, "pet type Healing");
+    assert_eq!(h.ui.windows.item_rules.pet_kind, PetKind::Healing);
+    h.frame(&state);
+    assert!(shows(&h, "Healing Buddy Essence  level 50"));
+    assert!(!shows(&h, "Acid Wasp Essence  level 50"));
+    click(&mut h, &state, "pet type");
+    click(&mut h, &state, "pet type Cosmetic");
+    h.frame(&state);
+    assert!(shows(&h, "No cosmetic pets yet. Select an essence in your pack and press Add sel., or right-click a pet of another type."));
+    click(&mut h, &state, "pet type");
+    click(&mut h, &state, "pet type Combat");
+    // A right-click on a row opens its menu.
+    let r = control(&h, "pet row 31");
+    h.move_to(r.x + 20.0, r.y + r.h / 2.0);
+    h.frame(&state);
+    h.input.pressed[1] = true;
+    h.frame(&state);
+    h.frame(&state);
+    click(&mut h, &state, "pet row Move to Healing");
+    assert_eq!(
+        asked(&mut h),
+        [ItemsAsk::PetKind(
+            "Frost K'nath Essence (50)".into(),
+            Some(PetKind::Healing)
+        )]
+    );
+    // Escape closes an open list.
+    click(&mut h, &state, "pet sort");
+    assert!(h.ui.windows.item_rules.takes_escape());
+    h.input.keys.push(vk::ESCAPE);
+    h.frame(&state);
+    assert!(!h.ui.windows.item_rules.takes_escape());
+}
+
+#[test]
+fn ra_pets_shows_hides_and_toggles_the_window() {
+    let state = world();
+    let (mut h, _) = harness_and_art(ColourScheme::Horizon);
+    h.frame(&state);
+    h.ui.windows.pets_window("toggle", 0.0);
+    h.frame(&state);
+    assert!(h.ui.windows.is_open(WindowId::Items));
+    h.ui.windows.pets_window("show", 0.0);
+    h.frame(&state);
+    assert!(h.ui.windows.is_open(WindowId::Items));
+    h.ui.windows.pets_window("toggle", 0.0);
+    h.frame(&state);
+    assert!(!h.ui.windows.is_open(WindowId::Items));
+    h.ui.windows.pets_window("hide", 0.0);
+    h.frame(&state);
+    assert!(!h.ui.windows.is_open(WindowId::Items));
+}
+
+#[test]
+fn every_pets_control_is_big_enough_and_every_line_follows_the_text_rules() {
+    let state = world();
+    let (mut h, _) = pets_open(&state);
+    for kind in ["Combat", "Healing", "Cosmetic"] {
+        click(&mut h, &state, "pet type");
+        click(&mut h, &state, &format!("pet type {kind}"));
+        h.frame(&state);
+        let names: Vec<String> =
+            h.ui.windows
+                .item_rules
+                .controls
+                .iter()
+                .filter(|(n, _)| n.starts_with("pet"))
+                .map(|(n, _)| n.clone())
+                .collect();
+        let mut all: Vec<String> = h.ui.windows.item_rules.texts.clone();
+        for name in &names {
+            let r = control(&h, name);
+            assert!(r.h >= 20.0 && r.w >= 20.0, "{name}: {r:?}");
+            h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+            for _ in 0..30 {
+                h.frame(&state);
+            }
+            all.extend(h.ui.windows.item_rules.texts.clone());
+        }
+        for t in &all {
+            assert_eq!(breaks_text_rules(t), None, "{t:?}");
+        }
     }
 }

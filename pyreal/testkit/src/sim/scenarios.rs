@@ -1013,6 +1013,11 @@ fn heal_spells_through_fizzles(pace: &Pace) -> Report {
     );
     sim.run_for(0.5);
     sim.switch(F::Vitals, true);
+    // With Auto-Combat off Top Off HP holds in the fight too: at 60 the heals start where the
+    // landing is measured.
+    sim.client(Who::Me)
+        .host()
+        .set_automation_option(F::Vitals, "health_idle_below", "60");
     sim.run_for(150.0);
     let fizzles = sim.metrics.fizzles;
     let landed = sim.metrics.heal_landed.len();

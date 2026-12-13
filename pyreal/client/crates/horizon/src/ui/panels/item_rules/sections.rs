@@ -36,10 +36,16 @@ impl Pen<'_, '_, '_, '_> {
             return;
         }
         self.escape();
+        self.appraise_pets();
         let covered = self.cover();
         let mut y = body.y;
         self.top(body, &mut y);
         let area = Rect::new(body.x, y, body.w, body.bottom() - y);
+        // The Character menu's Pets and /ra pets scroll to the Pets section.
+        if let (true, Some(top)) = (self.s.show_pets, self.s.pets_top) {
+            self.s.show_pets = false;
+            self.s.scroll = top;
+        }
         let mut offset = self.s.scroll;
         let bar = flat::scroll(
             &mut self.ui,
@@ -64,6 +70,11 @@ impl Pen<'_, '_, '_, '_> {
         let mut picked = None;
         self.weapons(inner, &mut y);
         self.consumables(inner, &mut y, &mut picked);
+        self.s.pets_top = None;
+        let pet_anchor = self
+            .pets(inner, &mut y)
+            .filter(|_| self.s.pet_popup.is_some());
+        self.s.pets_top = self.s.pets_top.map(|top| top - start);
         self.mana(inner, &mut y);
         self.elsewhere(inner, &mut y);
         self.s.content = y - start;
@@ -71,6 +82,11 @@ impl Pen<'_, '_, '_, '_> {
         self.ui.ctx.input.occluders.truncate(occluded);
         self.ui.p.list.pop_clip();
         self.uncover(covered);
+        match pet_anchor {
+            Some(anchor) => self.pet_popup(body, anchor),
+            // Its control scrolled out of sight or went.
+            None => self.s.pet_popup = None,
+        }
         if let (Some(at), Some(anchor)) = (self.s.picking, picked) {
             let kind = self.data.view.consumables.get(at).map(|(_, k)| k.clone());
             match kind {
@@ -86,7 +102,7 @@ impl Pen<'_, '_, '_, '_> {
                 }
                 None => self.s.picking = None,
             }
-        } else if picked.is_none() {
+        } else if picked.is_none() && self.s.pet_popup.is_none() {
             // Its row scrolled out of sight or went.
             self.s.picking = None;
             self.s.popup_rect = None;

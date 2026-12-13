@@ -2,7 +2,7 @@
 
 use pyreal_automation::VendorSettings;
 
-use super::{profile_dirs, profile_file, settings, table, VendorWord};
+use super::{own_profile, profile_dirs, profile_file, settings, table, VendorWord};
 use crate::automation::files::layout::Files;
 use crate::automation::Native;
 use crate::botwords::{read, Word};
@@ -176,4 +176,18 @@ fn a_vendors_profile_is_the_characters_then_the_servers_then_the_suites_then_def
         Ok("server default".into())
     );
     std::fs::remove_dir_all(&scratch).expect("cleaned up");
+}
+
+#[test]
+fn a_profile_is_the_vendors_own_unless_it_is_the_default_one_found_for_it() {
+    use std::path::Path;
+    assert!(own_profile(Path::new("AutoVendor/Laurana.utl"), None));
+    assert!(!own_profile(Path::new("AutoVendor/default.utl"), None));
+    assert!(!own_profile(Path::new("AutoVendor/Default.UTL"), None));
+    // One named on /ub autovendor is the player's word for this vendor, whatever was found.
+    assert!(own_profile(
+        Path::new("AutoVendor/default.utl"),
+        Some("Sales")
+    ));
+    assert!(!own_profile(Path::new("AutoVendor/default.utl"), Some(" ")));
 }

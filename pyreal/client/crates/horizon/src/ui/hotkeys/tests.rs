@@ -134,20 +134,17 @@ fn every_rynthcore_action_is_kept_with_its_id_and_those_pyreal_lacks_say_why() {
         }
     }
     let offered = |id: &str| find(id).expect(id).offered();
-    for id in [
-        "heal",
-        "stamina",
-        "mana",
-        "reload",
-        "vt:targetlock",
-        "panel:Radar",
-    ] {
+    for id in ["reload", "vt:targetlock", "panel:Radar"] {
         assert!(!offered(id), "{id}");
     }
     for id in [
         "macro",
         "meta",
         "patrol",
+        "heal",
+        "stamina",
+        "mana",
+        "vt:recharge",
         "vt:meleehigh",
         "panel:Settings",
         "panel:Lua",
@@ -168,7 +165,7 @@ fn actions_resolve_loosely_and_folded_ids_find_their_action() {
     assert_eq!(id("vt:startstop"), Some("macro"));
     assert_eq!(id("forcebuff"), Some("forcerebuff"));
     // Pyreal has nothing for these, so they are not offered.
-    assert_eq!(id("heal"), None);
+    assert_eq!(id("reload"), None);
     assert_eq!(id("monsters"), None);
     assert_eq!(resolve_any("monsters").map(|a| a.id), Some("panel:Damage"));
     assert_eq!(find("vt:combat").map(|a| a.id), Some("combat"));
@@ -204,7 +201,7 @@ fn a_binding_is_described_as_the_list_shows_it() {
 fn a_press_matches_only_its_exact_modifiers_and_only_what_fires() {
     let mut list = vec![
         bind("Ctrl+F1", "combat"),
-        bind("F2", "heal"),
+        bind("F2", "reload"),
         bind("F2", "meta"),
     ];
     assert_eq!(
@@ -213,7 +210,7 @@ fn a_press_matches_only_its_exact_modifiers_and_only_what_fires() {
     );
     assert!(find_binding(&list, combo("Ctrl+Shift+F1")).is_none());
     assert!(find_binding(&list, combo("F1")).is_none());
-    // Heal is kept but never fires, so the next binding on F2 does.
+    // Reload is kept but never fires, so the next binding on F2 does.
     assert_eq!(
         find_binding(&list, combo("F2")).map(|b| b.action.as_str()),
         Some("meta")
@@ -331,7 +328,7 @@ fn the_rc_hotkey_words_read_as_rynthcore_reads_them() {
     };
     assert!(error("add F3 vt:metastate").contains("needs a state"));
     assert!(error("add F3").starts_with("/rc hotkey add <combo>"));
-    assert!(error("add F6 heal").starts_with("Pyreal can't do Heal now (one touch)."));
+    assert!(error("add F6 reload").starts_with("Pyreal can't do Reload the engine."));
     assert!(error("add F6 dance").starts_with("Unknown action 'dance'."));
     assert!(error("remove").starts_with("Which key?"));
     assert!(error("spin").starts_with("Pyreal doesn't know /rc hotkey spin."));
@@ -400,7 +397,7 @@ fn the_editor_saves_only_what_it_can_and_opens_a_binding_as_it_is() {
     assert_eq!(e.binding(), Err("Pick the state first."));
     e.param = "Pull".into();
     assert_eq!(e.binding().map(|b| b.command), Ok("Pull".into()));
-    e.action = "heal".into();
+    e.action = "reload".into();
     assert!(e.binding().is_err(), "Pyreal can't do it");
     // An old id opens as the action it is now.
     let old = HotkeyBinding {
@@ -603,7 +600,7 @@ fn rc_hotkey_answers_and_changes_the_hotkeys() {
         "Built-in actions, or any chat command starting with /."
     );
     assert!(actions[1].starts_with("  macro, combat, buffing"));
-    assert!(!actions.concat().contains("heal"), "{actions:?}");
+    assert!(!actions.concat().contains("reload"), "{actions:?}");
     assert!(actions
         .iter()
         .any(|l| l.starts_with("  More bot actions are vt:metastate <state>, vt:cancelforcebuff")));

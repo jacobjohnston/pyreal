@@ -9,7 +9,8 @@
 
 use pyreal_automation::LineKind;
 use pyreal_client_runtime::frame_hook::HookFrame;
-use pyreal_plugin_api::{combat::Height, BotFeature};
+use pyreal_plugin_api::combat::{DamageType, Height};
+use pyreal_plugin_api::BotFeature;
 use pyreal_rules::weenie::{bitfield, item_type};
 
 use super::inventory::is_chest;
@@ -40,6 +41,8 @@ pub enum Unit {
     Count,
     /// 1 high, 2 medium, 3 low (or the word).
     Height,
+    /// A damage type's name, or `any` (`auto`) for none.
+    Element,
 }
 
 /// Which of Pyreal's settings a VTank option sets.
@@ -78,7 +81,7 @@ const fn setting(name: &'static str, target: Target, unit: Unit) -> Setting {
 }
 
 /// VTank's options beyond the four switches that set one of Pyreal's own settings.
-pub const SETTINGS: [Setting; 28] = [
+pub const SETTINGS: [Setting; 32] = [
     setting(
         "idlepeacemode",
         Target::Combat("peace_when_idle"),
@@ -107,6 +110,15 @@ pub const SETTINGS: [Setting; 28] = [
         Target::Combat("pet_monsters"),
         Unit::Count,
     ),
+    // RynthAi's own names for the pet settings, and VTank's pet range in map units.
+    setting(
+        "petminmonsters",
+        Target::Combat("pet_monsters"),
+        Unit::Count,
+    ),
+    setting("custompetrange", Target::Combat("pet_range"), Unit::Count),
+    setting("petcustomrange", Target::Combat("pet_range"), Unit::Metres),
+    setting("petelement", Target::Combat("pet_element"), Unit::Element),
     setting("autoattackpower", Target::Combat("power_auto"), Unit::Bool),
     setting("lootpriorityboost", Target::Loot("rynth_boost"), Unit::Bool),
     setting("lootfellowcorpses", Target::Loot("fellows"), Unit::Bool),
@@ -290,6 +302,12 @@ pub fn read_value(name: &str, unit: Unit, value: &str) -> Result<String, String>
                 "{name} is 1 (high), 2 (medium) or 3 (low), not {value}."
             )),
         },
+        Unit::Element => match value.trim().to_ascii_lowercase().as_str() {
+            "" | "any" | "auto" | "none" => Ok("any".into()),
+            v => DamageType::from_key(v)
+                .map(|d| d.key().to_owned())
+                .ok_or_else(|| format!("{name} is a damage type or any, not {value}.")),
+        },
     }
 }
 
@@ -322,6 +340,10 @@ pub fn asker(word: &Word) -> Asker {
         Word::Loot(
             LootWord::SalvageCarried(true) | LootWord::Set("rynth_salvage_main_only", _),
         ) => return Asker::Runner,
+        Word::PetElement(None) | Word::PetsWindow(_) => return Asker::Anyone,
+        Word::PetElement(Some(_)) => BotFeature::Combat,
+        Word::Ammo(args) if super::ammo_words::only_reads(args) => return Asker::Anyone,
+        Word::Ammo(_) => BotFeature::Combat,
         Word::Set(f, _) => *f,
         Word::Hunt(..) => BotFeature::CombatRoam,
         Word::NavLoad(_) => BotFeature::CombatRoute,
@@ -357,6 +379,7 @@ pub fn asker(word: &Word) -> Asker {
         Word::Nav { .. } => BotFeature::CombatRoute,
         Word::LootLoad(_) | Word::Loot(_) => BotFeature::Loot,
         Word::ForceBuff(_) => BotFeature::SelfBuff,
+        Word::NoRecharge { .. } | Word::Vitals { .. } => BotFeature::Vitals,
         Word::Scribe(_) => BotFeature::Macros,
         Word::AttackBar(_) => BotFeature::Combat,
         Word::Setting(name, _) => match setting_of(name).map(|s| s.target) {
@@ -375,6 +398,33 @@ pub fn asker(word: &Word) -> Asker {
         | Word::MetaLoad(_)
         | Word::MetaState(_) => return Asker::Runner,
     })
+}
+
+/// The vitals Disable recharging holds, in the order of `HealInForce::held`.
+const VITALS: [&str; 3] = ["health", "stamina", "mana"];
+
+/// The vitals marked in `which` in a few words: "health", "stamina and mana".
+fn vitals_named(which: [bool; 3]) -> String {
+    let names: Vec<&str> = which
+        .iter()
+        .zip(VITALS)
+        .filter(|(on, _)| **on)
+        .map(|(_, n)| n)
+        .collect();
+    match names.as_slice() {
+        [] => "nothing".to_owned(),
+        [one] => (*one).to_owned(),
+        [a, b] => format!("{a} and {b}"),
+        _ => "health, stamina and mana".to_owned(),
+    }
+}
+
+/// `s` with its first letter a capital, to start a sentence.
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
 }
 
 /// The file in `names` that `name` names: the same, any case, with or without `ext`.
@@ -474,7 +524,141 @@ impl Native {
             Word::DunRoute { patrol_save, args } => self.dun_route_word(patrol_save, &args),
             Word::DunNavTo(args) => self.dun_nav_to_word(&args),
             Word::Nav { verb, args } => self.nav_word(&verb, &args),
+            Word::NoRecharge { vitals, on } => self.no_recharge(vitals, on),
+            Word::PetElement(arg) => self.pet_element_word(arg.as_deref()),
+            Word::Ammo(args) => self.ammo_word(&args),
+            // The window opens or closes, which says it.
+            Word::PetsWindow(how) => {
+                self.pets_window = Some(how);
+                Ok(String::new())
+            }
+            // Auto-Heal says what came of it once it has done it, as RynthAi's vitals step does.
+            Word::Vitals { key, value } => {
+                if let Some(why) = self.refusal(BotFeature::Vitals) {
+                    return Err(why);
+                }
+                self.set_option(BotFeature::Vitals, key, value);
+                Ok(String::new())
+            }
         }
+    }
+
+    /// RynthAi's `/ra petelement`. With nothing, the Pet element setting and what each essence on
+    /// the Items list deals. With `any` or a damage type, the setting, kept in the character's
+    /// files.
+    ///
+    /// # Errors
+    /// The word is no damage type, or the world does not allow Auto-Combat.
+    pub fn pet_element_word(&mut self, arg: Option<&str>) -> Result<String, String> {
+        const USAGE: &str = "/ra petelement [status | any | fire | cold | acid | lightning | \
+                             nether | slash | pierce | bludgeon]";
+        let Some(arg) = arg else {
+            let s = self.combat.settings();
+            let mut lines = vec![match s.pet_element {
+                Some(d) => format!(
+                    "Pet element is {}. /ra petelement any goes back to each monster's own choice.",
+                    d.name()
+                ),
+                None => "Pet element is any, so each monster's own choice stands. \
+                         /ra petelement <element> sets one."
+                    .to_owned(),
+            }];
+            let field = self.world.obs.field.clone();
+            for name in s.pets.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
+                let carried = field
+                    .as_deref()
+                    .and_then(|f| f.pets.iter().find(|p| p.name.eq_ignore_ascii_case(name)));
+                let element =
+                    carried.map_or_else(|| super::combat::pet_element(0, name), |p| p.element);
+                lines.push(match element {
+                    Some(d) => format!("  {name} deals {}.", d.name()),
+                    None => format!("  {name} deals an element not known."),
+                });
+            }
+            if lines.len() == 1 {
+                lines.push(
+                    "  No pet essence is listed. Tick them as pets in the Items window.".to_owned(),
+                );
+            }
+            return Ok(lines.join("\n"));
+        };
+        let element = match arg.trim().to_ascii_lowercase().as_str() {
+            "any" | "auto" => None,
+            "frost" => Some(DamageType::Cold),
+            a => Some(
+                DamageType::from_key(a).ok_or_else(|| format!("{arg} is no element. {USAGE}"))?,
+            ),
+        };
+        if let Some(why) = self.refusal(BotFeature::Combat) {
+            return Err(why);
+        }
+        self.set_pets_and_kite(&super::combat::PetsAndKite::PetElement(element));
+        Ok(match element {
+            Some(d) => format!(
+                "Pet element is {}. A {} essence is summoned first unless the monster has a rule \
+                 of its own.",
+                d.name(),
+                d.name()
+            ),
+            None => "Pet element is any, so each monster's own choice stands. That is its \
+                     Monsters rule, then its weakness."
+                .to_owned(),
+        })
+    }
+
+    /// RynthAi's `/ra norecharge`: hold or release Disable recharging for `vitals` (health,
+    /// stamina, mana). With no `on` it toggles: for all three, any held releases them all and
+    /// none held holds them all. For one, it turns over.
+    ///
+    /// # Errors
+    /// The world does not allow Auto-Heal.
+    pub fn no_recharge(&mut self, vitals: [bool; 3], on: Option<bool>) -> Result<String, String> {
+        let held = self.in_force.held;
+        let all = vitals == [true; 3];
+        let on = on.unwrap_or_else(|| {
+            if all {
+                !held.contains(&true)
+            } else {
+                vitals.iter().zip(held).all(|(v, h)| !v || !h)
+            }
+        });
+        let key = if on {
+            "hold_recharge"
+        } else {
+            "resume_recharge"
+        };
+        if all {
+            self.set_heal(key, "all")?;
+        } else {
+            for (v, name) in vitals.iter().zip(VITALS) {
+                if *v {
+                    self.set_heal(key, name)?;
+                }
+            }
+        }
+        let these = vitals_named(vitals);
+        let now = self.in_force.held;
+        Ok(if on {
+            format!(
+                "{} won't be recharged for now. Emergency Heal At still heals, and your settings \
+                 are kept. To recharge again, untick the box under Disable recharging in the \
+                 RynthAi panel's Recharge drawer, or type /ra norecharge.",
+                capital(&these)
+            )
+        } else if now.contains(&true) {
+            let verb = if now.iter().filter(|h| **h).count() > 1 {
+                "are"
+            } else {
+                "is"
+            };
+            format!(
+                "Recharge is back on for {these}, with your settings as they were. {} {verb} \
+                 still held.",
+                capital(&vitals_named(now))
+            )
+        } else {
+            format!("Recharge is back on for {these}, with your settings as they were.")
+        })
     }
 
     /// One of RynthAi's looting words. `frame` is the game as the player typing it sees it,
@@ -637,10 +821,26 @@ impl Native {
                         format!("Summoning pets is {}.", if c.summon { "on" } else { "off" })
                     }
                     "pet_monsters" => {
+                        let r = pyreal_automation::PET_MONSTERS;
                         c.pet_monsters = u32::try_from(pyreal_primitives::num::to_i64_f64(num()))
                             .unwrap_or(1)
-                            .max(1);
+                            .clamp(*r.start(), *r.end());
                         format!("A pet is summoned with {} monsters near.", c.pet_monsters)
+                    }
+                    "pet_range" => {
+                        let r = pyreal_automation::PET_RANGE;
+                        c.pet_range = (num() as f32).clamp(*r.start(), *r.end());
+                        format!(
+                            "Monsters are counted for a pet within {} metres.",
+                            c.pet_range
+                        )
+                    }
+                    "pet_element" => {
+                        c.pet_element = DamageType::from_key(&v);
+                        match c.pet_element {
+                            Some(d) => format!("Pets of {} are summoned first.", d.name()),
+                            None => "Pets of any element are summoned.".to_owned(),
+                        }
                     }
                     "approach" => {
                         let (near, far) = super::combat::APPROACH_RANGE;

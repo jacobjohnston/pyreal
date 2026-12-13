@@ -12,7 +12,7 @@ use pyreal_plugin_api::BotFeature;
 use crate::character::{Character, School, Skill, Stance};
 use crate::combat::{
     auto_combat, Ammo, Arm, CombatHandle, CombatSettings, CombatSpell, Debuff, Field, Monster,
-    Shape, Shield, SpellKind, Weapon,
+    PetLine, PetOut, Shape, Shield, SpellKind, Weapon,
 };
 use crate::heal::Vital;
 use crate::sample::SampleWorld;
@@ -36,6 +36,8 @@ pub const QUARRELS: u32 = 0x5000_2007;
 
 /// A pet summoned from essence `id` is creature `PET_OUT + id`.
 pub const PET_OUT: u32 = 0x0100_0000;
+/// The first id of the ammunition the server crafts.
+pub const FLETCHED: u32 = 0x5000_4000;
 /// The charges a spirit fills an essence with.
 pub const SPIRIT_CHARGES: u32 = 50;
 
@@ -272,6 +274,12 @@ pub struct Fight {
     /// A weapon taken up shows held only at the next answer, as a field a frame behind.
     pub wield_lag: bool,
     lagging: Option<u32>,
+    /// When a pet was last summoned. Every essence shares the 45 second cooldown.
+    pub summoned_at: Option<Duration>,
+    /// Combines of a head on a shaft the server takes and never answers.
+    pub silent_combines: bool,
+    /// Combines the server fails, in order, destroying both bundles.
+    pub failed_combines: u32,
     /// Events still to tell.
     events: Vec<CombatEvent>,
 }
@@ -315,6 +323,7 @@ impl Fight {
             spirits: Vec::new(),
             pets_out: Vec::new(),
             hazard_cells: std::collections::BTreeSet::new(),
+            fletching: Vec::new(),
         };
         let mut f = Self {
             clock,
@@ -339,6 +348,9 @@ impl Fight {
             serving: true,
             wield_lag: false,
             lagging: None,
+            summoned_at: None,
+            silent_combines: false,
+            failed_combines: 0,
             events: Vec::new(),
         };
         f.character.stance = Stance::Peace;
@@ -378,6 +390,7 @@ impl Fight {
         self.engine.tick(&mut self.world);
         self.world.obs.combat.clear();
         self.world.obs.fight_lines.clear();
+        self.world.obs.craft_lines.clear();
     }
 
     /// Tick, answering every action as the server would, `ticks` times a tenth of a second
@@ -538,6 +551,63 @@ impl Fight {
         self.set();
     }
 
+    /// A head used on a shaft, as the server crafts it.
+    fn combine(&mut self, head: u32, shaft: u32) {
+        use crate::combat::fletching::recipes;
+        if self.silent_combines {
+            return;
+        }
+        let name = |id: u32| {
+            self.field
+                .fletching
+                .iter()
+                .find(|b| b.id == id)
+                .map(|b| b.name.clone())
+                .unwrap_or_default()
+        };
+        let (h, sh) = (name(head), name(shaft));
+        let Some(r) = recipes::all()
+            .iter()
+            .find(|r| r.is_head(&h) && r.is_shaft(&sh))
+        else {
+            self.world
+                .obs
+                .craft_lines
+                .push("You cannot combine these.".into());
+            return;
+        };
+        for b in &mut self.field.fletching {
+            if (b.id == head && !recipes::head_is_infinite(r)) || b.id == shaft {
+                b.count = b.count.saturating_sub(1);
+            }
+        }
+        self.field.fletching.retain(|b| b.count > 0);
+        if self.failed_combines > 0 {
+            self.failed_combines -= 1;
+            self.world
+                .obs
+                .craft_lines
+                .push(format!("You fail to make {}.", r.output));
+            return;
+        }
+        let n = recipes::estimated_yield(r);
+        let kind = match r.kind {
+            recipes::Kind::Bow => ARROW,
+            recipes::Kind::Crossbow => QUARREL,
+            recipes::Kind::Atlatl => 4,
+        };
+        if let Some(a) = self.field.ammo.iter_mut().find(|a| a.name == r.output) {
+            a.count += n;
+        } else {
+            let id = FLETCHED + u32::try_from(self.field.ammo.len()).unwrap_or(0);
+            self.field.ammo.push(ammo(id, r.output, kind, n, false));
+        }
+        self.world
+            .obs
+            .craft_lines
+            .push(format!("You make {n} {}s.", r.output));
+    }
+
     fn held(&self) -> Option<&Weapon> {
         self.field.held()
     }
@@ -598,23 +668,73 @@ impl Fight {
                     sh.held = false;
                 }
             }
-            // An essence with charges brings out a pet and spends one; an empty one is refused.
+            // An essence with charges brings out a pet and spends one. As on ACE, a refused summon
+            // is answered as done, and only the server's line says why.
             Command::Use(id) if self.field.pets.iter().any(|p| p.id == *id) => {
+                let now = self.clock.now();
                 let Some(p) = self.field.pets.iter_mut().find(|p| p.id == *id) else {
                     return Ok(());
                 };
-                if p.charges == Some(0) {
-                    return Err("does not have enough charges to function".into());
+                // The essence of the pet out puts its pet away, as a passive pet's does on ACE.
+                let own = PET_OUT + *id;
+                if self.field.pets_out.iter().any(|o| o.id == own) {
+                    self.field.pets_out.retain(|o| o.id != own);
+                    return Ok(());
+                }
+                let line = if !self.field.pets_out.is_empty() {
+                    Some("You already have a pet that is already active.")
+                } else if self
+                    .summoned_at
+                    .is_some_and(|t| now.saturating_sub(t) < Duration::from_secs(45))
+                {
+                    Some("You have used this item too recently.")
+                } else if p.charges == Some(0) {
+                    Some("The essence does not have enough charges to function.")
+                } else {
+                    None
+                };
+                if let Some(line) = line {
+                    self.world.obs.pet_lines.extend(PetLine::read(line));
+                    return Ok(());
                 }
                 p.charges = p.charges.map(|n| n - 1);
-                self.field.pets_out.push(PET_OUT + *id);
+                let base = p.name.split(" Essence").next().unwrap_or("Pet").to_owned();
+                self.summoned_at = Some(now);
+                self.field.pets_out.push(PetOut {
+                    id: PET_OUT + *id,
+                    name: format!("Ethangar's {base}"),
+                });
             }
-            // A spirit used on an essence fills it.
+            // A spirit used on an essence fills it, or is refused while the essence is full.
             Command::UseOn { item, target } if self.field.spirits.contains(item) => {
+                let full = self
+                    .field
+                    .pets
+                    .iter()
+                    .any(|p| p.id == *target && p.charges == Some(SPIRIT_CHARGES));
+                if full {
+                    self.world
+                        .obs
+                        .pet_lines
+                        .extend(PetLine::read("That essence is already full."));
+                    return Ok(());
+                }
                 self.field.spirits.retain(|s| s != item);
                 for p in self.field.pets.iter_mut().filter(|p| p.id == *target) {
                     p.charges = Some(SPIRIT_CHARGES);
                 }
+                self.world
+                    .obs
+                    .pet_lines
+                    .extend(PetLine::read("You add the spirit to the essence."));
+            }
+            // A head used on a shaft takes one of each and makes the recipe's ammunition, and
+            // the server says so in the chat.
+            Command::UseOn { item, target }
+                if self.field.fletching.iter().any(|b| b.id == *item)
+                    && self.field.fletching.iter().any(|b| b.id == *target) =>
+            {
+                self.combine(*item, *target);
             }
             Command::Take { item, .. } => {
                 for w in self.field.weapons.iter_mut().filter(|w| w.id == *item) {

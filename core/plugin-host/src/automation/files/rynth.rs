@@ -534,7 +534,7 @@ enum Conv {
     Fellows,
 }
 
-const OPTIONS: [(&str, &str, &str, Conv); 97] = [
+const OPTIONS: [(&str, &str, &str, Conv); 96] = [
     (
         "PeaceModeWhenIdle",
         "auto_combat",
@@ -683,23 +683,12 @@ const OPTIONS: [(&str, &str, &str, Conv); 97] = [
         "make_rations_below",
         Conv::Whole(0, 100),
     ),
+    ("UsePotions", "auto_heal", "use_potions", Conv::Bool),
     (
-        "HealOthersAt",
+        "HpFailsafeRecallOptIn",
         "auto_heal",
-        "health_others_below",
-        Conv::Percent,
-    ),
-    (
-        "RestamOthersAt",
-        "auto_heal",
-        "stamina_others_below",
-        Conv::Percent,
-    ),
-    (
-        "InfuseOthersAt",
-        "auto_heal",
-        "mana_others_below",
-        Conv::Percent,
+        "failsafe_recall",
+        Conv::Bool,
     ),
     // Pyreal casts at most once a second: RynthAi's 200 to 1000 are 1000 here.
     (
@@ -975,7 +964,7 @@ const SWITCHES: [&str; 5] = [
 ];
 
 /// RynthAi's lists that come in, besides the monster rules, and the settings read with others.
-const LISTS: [&str; 22] = [
+const LISTS: [&str; 27] = [
     "EnableRaycasting",
     "UseArcs",
     "BowArcVelocity",
@@ -998,6 +987,11 @@ const LISTS: [&str; 22] = [
     "RebuffWhenIdle",
     "RebuffIdleMarginMinutes",
     "PetElement",
+    "EnableMissileCrafting",
+    "MissileCraftTier",
+    "MakeAmmoWhenLow",
+    "MakeAmmoBelow",
+    "MakeAmmoUpTo",
 ];
 
 /// RynthAi's line of sight settings, as Auto-Combat's `[sight]` table: the name, the key, and
@@ -1119,6 +1113,47 @@ fn pets_and_kite(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
         b.options.push(name.to_owned());
     };
     let get = |k: &str| field(o, k);
+    // Missile ammunition crafting and Make ammo when low, in RynthAi's own limits.
+    sub(
+        "ammo",
+        "craft",
+        "EnableMissileCrafting",
+        get("EnableMissileCrafting")
+            .and_then(boolean)
+            .map(toml::Value::from),
+    );
+    sub(
+        "ammo",
+        "kind",
+        "MissileCraftTier",
+        get("MissileCraftTier")
+            .and_then(Json::as_str)
+            .map(|t| toml::Value::from(t.trim())),
+    );
+    sub(
+        "ammo",
+        "when_low",
+        "MakeAmmoWhenLow",
+        get("MakeAmmoWhenLow")
+            .and_then(boolean)
+            .map(toml::Value::from),
+    );
+    sub(
+        "ammo",
+        "below",
+        "MakeAmmoBelow",
+        get("MakeAmmoBelow")
+            .and_then(int)
+            .map(|n| n.clamp(1, 5000).into()),
+    );
+    sub(
+        "ammo",
+        "up_to",
+        "MakeAmmoUpTo",
+        get("MakeAmmoUpTo")
+            .and_then(int)
+            .map(|n| n.clamp(1, 10000).into()),
+    );
     sub(
         "summons",
         "summon",
@@ -1132,7 +1167,7 @@ fn pets_and_kite(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
         get("CustomPetRange")
             .and_then(num)
             .filter(|m| m.is_finite() && *m > 0.0)
-            .map(|m| hundredths(m.min(100.0)).into()),
+            .map(|m| hundredths(m.clamp(1.0, 50.0)).into()),
     );
     sub(
         "summons",
@@ -1140,7 +1175,7 @@ fn pets_and_kite(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
         "PetMinMonsters",
         get("PetMinMonsters")
             .and_then(int)
-            .map(|n| n.clamp(1, 50).into()),
+            .map(|n| n.clamp(1, 20).into()),
     );
     sub(
         "summons",
@@ -1186,7 +1221,7 @@ const OFF_UNTIL_ASKED: [(&str, &str, &str); 3] = [
 ];
 
 /// Fields RynthAi saves and never reads: not carried, and not listed as left out.
-const INERT: [&str; 28] = [
+const INERT: [&str; 31] = [
     "MacroSettingsIdx",
     "T11ItemAugsOverride",
     "FeatureServerNames",
@@ -1215,6 +1250,10 @@ const INERT: [&str; 28] = [
     "UsePyrealRefillPath",
     "AutoCaptureEnabled",
     "CaptureLensIndex",
+    // RynthAi keeps these percents but never heals others.
+    "HealOthersAt",
+    "RestamOthersAt",
+    "InfuseOthersAt",
 ];
 
 /// Fields that are another player's words, a key or a log, never read.

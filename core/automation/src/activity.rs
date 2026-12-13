@@ -406,8 +406,28 @@ pub trait Activity<C> {
     fn fight_cuts_in(&self, threat: &crate::fight::Threat, starved: bool) -> bool {
         threat.pressing() || !starved
     }
+    /// Whether health is under a heal line in a fight now: the controller's heal hold counts only
+    /// that. `None` lets an urgent want stand for it.
+    fn heal_due(&self, _view: &View<'_>) -> Option<bool> {
+        None
+    }
+    /// A heal under way that combat's turn would break: a kit in use, or a caster on its way to
+    /// hand for a heal. The heal hold waits for it.
+    fn heal_under_way(&self, _now: Duration) -> bool {
+        false
+    }
+    /// Its next action is for health: while combat has the turn for the heals, only that goes
+    /// after combat.
+    fn heals_next(&self) -> bool {
+        true
+    }
     /// Its Heal At, for the activity that heals: what buffs and Boost Loot weigh health against.
     fn heal_at(&self) -> Option<u32> {
+        None
+    }
+    /// Its lines for the vitals, for the activity that heals. The ammunition top-off waits while
+    /// a vital is under one.
+    fn vital_lines(&self) -> Option<crate::heal::VitalLines> {
         None
     }
     /// The health line health is under now and its value, by its name ("Heal At"), for the line
@@ -441,6 +461,12 @@ pub trait Activity<C> {
     fn background(&mut self, _view: &View<'_>) -> Option<Action<C>> {
         None
     }
+    /// Work beside the turn that is not held for the pacing of [`Self::background`], such as a pet
+    /// summon, which RynthAi's heartbeat tries every tick. It is asked every tick with nothing
+    /// beside the turn in flight, ahead of the paced work, and answered the same way.
+    fn background_now(&mut self, _view: &View<'_>) -> Option<Action<C>> {
+        None
+    }
     /// The answer to its work beside the turn.
     fn background_answered(&mut self, _answer: &Answer, _view: &View<'_>) {}
     /// Work it does while its feature is off, as RynthAi's "with macro off" settings do (a drain
@@ -451,6 +477,22 @@ pub trait Activity<C> {
     }
     /// The answer to its work while off.
     fn off_duty_answered(&mut self, _answer: &Answer, _view: &View<'_>) {}
+    /// Whether its work while off goes while the run is paused too, as RynthAi's Pets tab keeps
+    /// its healing and cosmetic pets with the macro off.
+    fn off_duty_paused(&self) -> bool {
+        false
+    }
+    /// Whether the player asked it for a pass that goes while the run is paused or its feature
+    /// is off (RynthAi's /ra recharge and one-touch heals): [`Self::off_duty`] gives its steps
+    /// then, never after the watchdog's stop and never while dead.
+    fn asked_pending(&self) -> bool {
+        false
+    }
+    /// Why the run stops now, once, if it does: Auto-Heal's recall went, and the run waits for
+    /// the player as RynthAi's macro stays off after one.
+    fn stops_run(&mut self) -> Option<String> {
+        None
+    }
     /// Whether it has work while its feature is off, so the client reads what that needs (the
     /// pack, the chat) though the feature is off.
     fn off_duty_wanted(&self) -> bool {
@@ -480,6 +522,8 @@ pub trait Activity<C> {
     /// Each tick while its feature is on, whether or not it is asked what it wants: the tick's
     /// events are its to read.
     fn see(&mut self, _view: &View<'_>) {}
+    /// Each tick while its feature is off, for what its work while off reads of the tick.
+    fn see_off(&mut self, _view: &View<'_>) {}
     /// What it wants now, if anything.
     fn want(&mut self, view: &View<'_>) -> Option<Want>;
     /// Its turn: what it does next, within `budget` for work spread over ticks.

@@ -154,6 +154,8 @@ pub struct Threat {
     /// A reachable monster in sight stands within Auto-Combat's Monster Range while Auto-Combat
     /// runs (RynthAi's HasEngageableTarget). Filled by the controller each tick.
     pub in_range: bool,
+    /// Auto-Combat runs with a Monster Range. Filled by the controller each tick.
+    pub combat_on: bool,
     /// The reachable monsters, by id.
     pub reachable: Vec<u32>,
 }

@@ -11,9 +11,12 @@ use pyreal_plugin_api::BotFeature;
 
 use crate::character::{Aim, Catalogue, FamilyKey, School, Skill, Spell, Spellbook};
 use crate::combat::expression::{holds, Matching};
-use crate::combat::{CombatSettings, Monster, MonsterRule, MonsterRules, PetDevice, SUMMONING};
+use crate::combat::{
+    CombatSettings, Monster, MonsterRule, MonsterRules, PetCare, PetDevice, PetKind, PetLine,
+    PetOut, PetPress, PetRole, SUMMONING,
+};
 use crate::sample_combat::{monster, shield, Fight, PET_OUT, SWORD};
-use crate::{Command, Place};
+use crate::{Clock, Command, Place};
 
 fn rules(rs: Vec<MonsterRule>) -> CombatSettings {
     CombatSettings {
@@ -199,21 +202,31 @@ fn a_pull_that_gains_no_ground_ends_and_the_monster_is_fought_where_it_stands() 
 const ESSENCE: u32 = 0x5000_3001;
 const COLD_ESSENCE: u32 = 0x5000_3002;
 const SPIRIT: u32 = 0x5000_3003;
+const FIRE: &str = "Fire K'nath Essence (50)";
+const FROST: &str = "Frost K'nath Essence (50)";
 
 fn essence(id: u32, name: &str, charges: u32, element: DamageType) -> PetDevice {
     PetDevice {
         id,
         name: name.into(),
         charges: Some(charges),
-        combat: true,
+        kind: PetKind::Combat,
         element: Some(element),
+        ..PetDevice::default()
     }
 }
 
+/// A summoner with the fire essence carried and, unless the settings list others, listed.
 fn summoner(settings: CombatSettings) -> Fight {
+    let pets = if settings.pets.is_empty() {
+        vec![FIRE.to_owned(), FROST.to_owned()]
+    } else {
+        settings.pets.clone()
+    };
     let mut f = Fight::new(
         CombatSettings {
             summon: true,
+            pets,
             ..settings
         },
         vec![monster(1, "Drudge Skulker", 2.0)],
@@ -227,12 +240,7 @@ fn summoner(settings: CombatSettings) -> Fight {
             trained: true,
         },
     );
-    f.field.pets = vec![essence(
-        ESSENCE,
-        "Fire K'nath Essence (50)",
-        10,
-        DamageType::Fire,
-    )];
+    f.field.pets = vec![essence(ESSENCE, FIRE, 10, DamageType::Fire)];
     f
 }
 
@@ -243,18 +251,56 @@ fn uses(f: &Fight, id: u32) -> usize {
         .count()
 }
 
+fn refills(f: &Fight) -> usize {
+    f.commands()
+        .iter()
+        .filter(|c| matches!(c, Command::UseOn { item: SPIRIT, .. }))
+        .count()
+}
+
+fn logged(f: &Fight, text: &str) -> bool {
+    f.engine.log().lines().any(|l| l.text.contains(text))
+}
+
+/// Ticks `secs` a tenth of a second apart with every action answered as done and nothing
+/// carried out. That is a server that refuses each use in silence, as ACE does. The monster is struck
+/// now and then, so the fight goes on.
+fn unheard(f: &mut Fight, secs: u32) {
+    f.serving = false;
+    for i in 0..secs * 10 {
+        if i % 50 == 0 {
+            f.strike(1, 1, DamageType::Slash);
+        }
+        f.after(0.1);
+        for id in f.world.outstanding().to_vec() {
+            f.world.answer(id, Ok(()));
+        }
+    }
+}
+
+fn pet_out(id: u32, name: &str) -> PetOut {
+    PetOut {
+        id,
+        name: name.into(),
+    }
+}
+
 #[test]
 fn a_pet_is_summoned_once_with_monsters_near_and_again_only_after_the_shared_cooldown() {
     let mut f = summoner(CombatSettings::default());
     on(&mut f);
     f.run(30);
     assert_eq!(uses(&f, ESSENCE), 1, "{:?}", f.commands());
-    assert_eq!(f.field.pets_out, vec![PET_OUT + ESSENCE]);
+    assert_eq!(
+        f.field.pets_out,
+        vec![pet_out(PET_OUT + ESSENCE, "Ethangar's Fire K'nath")]
+    );
     assert!(f.struck().contains(&1), "and the fight goes on");
     // The pet dies: no essence is used until the game's 45 seconds are over.
     f.field.pets_out.clear();
     f.run(50);
     assert_eq!(uses(&f, ESSENCE), 1);
+    assert!(logged(&f, "shares the 45 second summon cooldown"));
     f.after(40.0);
     f.run(10);
     assert_eq!(uses(&f, ESSENCE), 2, "{:?}", f.commands());
@@ -286,7 +332,7 @@ fn no_pet_without_summoning_trained_with_summons_off_or_with_too_few_monsters_ne
     assert_eq!(uses(&f, ESSENCE), 0, "one monster of the two asked for");
     f.field.monsters.push(monster(2, "Drudge Skulker", 4.0));
     f.tough(2, 100_000);
-    f.run(10);
+    f.run(20);
     assert_eq!(uses(&f, ESSENCE), 1, "two near");
 
     let mut f = summoner(CombatSettings {
@@ -296,6 +342,34 @@ fn no_pet_without_summoning_trained_with_summons_off_or_with_too_few_monsters_ne
     on(&mut f);
     f.run(20);
     assert_eq!(uses(&f, ESSENCE), 0, "none within the pet range");
+
+    // A monster its rule leaves alone is not counted.
+    let mut f = summoner(rules(vec![MonsterRule {
+        priority: -1,
+        ..named("Drudge Skulker")
+    }]));
+    on(&mut f);
+    f.run(20);
+    assert_eq!(uses(&f, ESSENCE), 0, "the only monster is left alone");
+}
+
+#[test]
+fn with_no_essence_listed_no_pet_is_summoned_and_that_is_said_once() {
+    let mut f = summoner(CombatSettings::default());
+    f.handle.set_settings(CombatSettings {
+        pets: Vec::new(),
+        ..f.handle.settings()
+    });
+    on(&mut f);
+    f.run(40);
+    assert_eq!(uses(&f, ESSENCE), 0, "{:?}", f.commands());
+    let said = f
+        .engine
+        .log()
+        .lines()
+        .filter(|l| l.text.contains("no essence is listed in the Items window"))
+        .count();
+    assert_eq!(said, 1);
 }
 
 #[test]
@@ -304,7 +378,7 @@ fn an_empty_essence_is_refilled_from_a_spirit_then_summoned_from() {
     f.field.pets[0].charges = Some(0);
     f.field.spirits = vec![SPIRIT];
     on(&mut f);
-    f.run(20);
+    f.run(40);
     let cmds = f.commands();
     let refill = cmds
         .iter()
@@ -320,8 +394,14 @@ fn an_empty_essence_is_refilled_from_a_spirit_then_summoned_from() {
         .position(|c| *c == Command::Use(ESSENCE))
         .expect("summoned");
     assert!(refill < summon, "{cmds:?}");
+    assert_eq!(refills(&f), 1);
+    assert!(
+        cmds.contains(&Command::Appraise(ESSENCE)),
+        "the essence is appraised again after the refill: {cmds:?}"
+    );
 
-    // Refill off: an empty essence is passed over.
+    // With refill off, an empty essence is tried once, as the server may not have called it empty,
+    // and once the server says so it is passed over.
     let mut f = summoner(CombatSettings {
         pet_refill: false,
         ..CombatSettings::default()
@@ -329,22 +409,183 @@ fn an_empty_essence_is_refilled_from_a_spirit_then_summoned_from() {
     f.field.pets[0].charges = Some(0);
     f.field.spirits = vec![SPIRIT];
     on(&mut f);
+    f.run(200);
+    assert_eq!(uses(&f, ESSENCE), 1, "{:?}", f.commands());
+    assert_eq!(refills(&f), 0);
+}
+
+#[test]
+fn an_essence_the_server_calls_empty_with_no_spirit_waits_for_one() {
+    let mut f = summoner(CombatSettings::default());
+    f.field.pets[0].charges = Some(0);
+    on(&mut f);
+    f.run(600);
+    assert_eq!(uses(&f, ESSENCE), 1, "tried once: {:?}", f.commands());
+    assert!(logged(
+        &f,
+        "The server says the Fire K'nath Essence (50) is empty"
+    ));
+    // A spirit is picked up, so the essence is refilled, then summoned from.
+    f.field.spirits = vec![SPIRIT];
+    f.run(300);
+    assert_eq!(refills(&f), 1);
+    assert_eq!(uses(&f, ESSENCE), 2, "{:?}", f.commands());
+}
+
+#[test]
+fn a_summon_that_brings_nothing_is_no_pet_and_waits_the_essences_cooldown() {
+    let mut f = summoner(CombatSettings::default());
+    on(&mut f);
+    unheard(&mut f, 2);
+    assert_eq!(uses(&f, ESSENCE), 1);
+    unheard(&mut f, 9);
+    assert_eq!(uses(&f, ESSENCE), 1, "no use again within the cooldown");
+    assert!(logged(&f, "counts as a use that did not work"));
+    unheard(&mut f, 32);
+    assert_eq!(
+        uses(&f, ESSENCE),
+        1,
+        "still cooling about 44 seconds from the use"
+    );
+    unheard(&mut f, 4);
+    assert_eq!(
+        uses(&f, ESSENCE),
+        2,
+        "the next use 45 seconds after the first"
+    );
+}
+
+#[test]
+fn a_summon_refused_as_too_recent_tries_the_same_essence_again_in_five_seconds() {
+    let mut f = summoner(CombatSettings::default());
+    f.field
+        .pets
+        .push(essence(COLD_ESSENCE, FROST, 10, DamageType::Cold));
+    // A pet was summoned 40 seconds before the run began, by hand.
+    f.after(1.0);
+    f.summoned_at = Some(f.clock.now());
+    f.after(40.0);
+    on(&mut f);
     f.run(20);
-    assert_eq!(uses(&f, ESSENCE), 0, "{:?}", f.commands());
-    assert!(!f
-        .commands()
-        .iter()
-        .any(|c| matches!(c, Command::UseOn { .. })));
+    assert_eq!(uses(&f, ESSENCE), 1, "{:?}", f.commands());
+    assert!(logged(&f, "as used too recently"));
+    f.run(50);
+    assert_eq!(uses(&f, COLD_ESSENCE), 0, "no other essence is tried");
+    assert_eq!(
+        uses(&f, ESSENCE),
+        2,
+        "the same one again: {:?}",
+        f.commands()
+    );
+    assert_eq!(f.field.pets_out.len(), 1, "the cooldown over, the pet came");
+}
+
+#[test]
+fn a_full_essence_read_as_empty_is_summoned_from_after_one_spirit() {
+    let mut f = summoner(CombatSettings::default());
+    f.field.pets[0].charges = Some(0);
+    f.field.spirits = vec![SPIRIT, SPIRIT + 1, SPIRIT + 2];
+    on(&mut f);
+    unheard(&mut f, 2);
+    assert_eq!(refills(&f), 1);
+    for _ in 0..10 {
+        f.world
+            .obs
+            .pet_lines
+            .extend(PetLine::read("That essence is already full."));
+        unheard(&mut f, 2);
+    }
+    assert_eq!(refills(&f), 1, "no spirit more: {:?}", f.commands());
+    assert!(uses(&f, ESSENCE) >= 1, "it is summoned from");
+    assert!(f.commands().contains(&Command::Appraise(ESSENCE)));
+    assert!(logged(&f, "was already full"));
+}
+
+#[test]
+fn refills_that_still_read_empty_rest_the_essence_five_minutes() {
+    let mut f = summoner(CombatSettings::default());
+    f.field.pets[0].charges = Some(0);
+    f.field.spirits = (0..20).map(|i| SPIRIT + i * 0x10).collect();
+    on(&mut f);
+    unheard(&mut f, 90);
+    assert_eq!(refills(&f), 2, "{:?}", f.commands());
+    assert!(logged(&f, "still reads empty, so it waits 5 minutes"));
+    unheard(&mut f, 510);
+    let n = refills(&f);
+    assert!((2..=4).contains(&n), "{n} refills in ten minutes");
+}
+
+#[test]
+fn a_pet_out_that_is_none_of_the_summoners_does_not_stop_a_summon() {
+    let mut f = summoner(CombatSettings::default());
+    f.field.pets_out = vec![pet_out(0x0900_0001, "Ethangar's Cow")];
+    // The world answers as the server would, which knows the cow holds no slot.
+    f.serving = false;
+    on(&mut f);
+    f.run(20);
+    assert_eq!(uses(&f, ESSENCE), 1, "{:?}", f.commands());
+    assert!(logged(
+        &f,
+        "Ethangar's Cow is out, but it is none of your combat pets"
+    ));
+
+    // One named for a listed essence holds the slot, as it is one of the character's own.
+    let mut f = summoner(CombatSettings::default());
+    f.field.pets_out = vec![pet_out(0x0900_0002, "Ethangar's Fire K'nath")];
+    on(&mut f);
+    f.run(30);
+    assert_eq!(uses(&f, ESSENCE), 0);
+}
+
+#[test]
+fn after_a_death_the_pet_left_behind_no_longer_counts() {
+    let mut f = summoner(CombatSettings::default());
+    on(&mut f);
+    f.run(20);
+    assert_eq!(uses(&f, ESSENCE), 1);
+    f.world.obs.deaths += 1;
+    f.run(5);
+    assert!(logged(&f, "After the death, the pet out is left behind"));
+    f.after(45.0);
+    f.run(20);
+    assert_eq!(uses(&f, ESSENCE), 2, "a new pet: {:?}", f.commands());
+}
+
+#[test]
+fn an_essence_not_appraised_waits_for_its_appraisal_and_a_passive_one_is_never_used() {
+    let mut f = summoner(CombatSettings::default());
+    f.field.pets[0].kind = PetKind::Unknown;
+    on(&mut f);
+    f.run(20);
+    assert!(f.commands().contains(&Command::Appraise(ESSENCE)));
+    assert_eq!(uses(&f, ESSENCE), 0, "waits for the appraisal");
+    f.run(30);
+    assert_eq!(uses(&f, ESSENCE), 1, "the wait is once: {:?}", f.commands());
+
+    let mut f = summoner(CombatSettings::default());
+    f.field.pets[0].kind = PetKind::NotCombat;
+    on(&mut f);
+    f.run(50);
+    assert_eq!(uses(&f, ESSENCE), 0);
+    assert!(logged(&f, "is no combat pet essence"));
+}
+
+#[test]
+fn an_item_with_no_charges_that_twice_brings_no_pet_is_skipped() {
+    let mut f = summoner(CombatSettings::default());
+    f.field.pets[0].kind = PetKind::Unknown;
+    f.field.pets[0].charges = None;
+    on(&mut f);
+    unheard(&mut f, 120);
+    assert_eq!(uses(&f, ESSENCE), 2, "{:?}", f.commands());
+    assert!(logged(&f, "The summoner skips it"));
+    unheard(&mut f, 120);
+    assert_eq!(uses(&f, ESSENCE), 2);
 }
 
 #[test]
 fn the_rules_pet_element_then_the_settings_choose_the_essence() {
-    let cold = essence(
-        COLD_ESSENCE,
-        "Frost K'nath Essence (50)",
-        10,
-        DamageType::Cold,
-    );
+    let cold = essence(COLD_ESSENCE, FROST, 10, DamageType::Cold);
     // The monster's rule names cold: the cold essence first, though listed second.
     let mut f = summoner(rules(vec![MonsterRule {
         pet_damage: Some(DamageType::Cold),
@@ -355,6 +596,7 @@ fn the_rules_pet_element_then_the_settings_choose_the_essence() {
     f.run(20);
     assert_eq!(uses(&f, COLD_ESSENCE), 1, "{:?}", f.commands());
     assert_eq!(uses(&f, ESSENCE), 0);
+    assert!(logged(&f, "its Monsters rule asks for Cold"));
 
     // No rule of its own: the settings' element.
     let mut f = summoner(CombatSettings {
@@ -368,7 +610,7 @@ fn the_rules_pet_element_then_the_settings_choose_the_essence() {
 
     // The essences the settings name, and no other.
     let mut f = summoner(CombatSettings {
-        pets: vec!["Frost K'nath Essence (50)".into()],
+        pets: vec![FROST.into()],
         ..CombatSettings::default()
     });
     f.field.pets.push(cold);
@@ -379,12 +621,14 @@ fn the_rules_pet_element_then_the_settings_choose_the_essence() {
 }
 
 #[test]
-fn a_passive_pets_essence_is_never_used_for_a_fight() {
+fn a_kill_fought_with_a_pet_out_teaches_no_health() {
     let mut f = summoner(CombatSettings::default());
-    f.field.pets[0].combat = false;
+    f.tough(1, 100);
     on(&mut f);
-    f.run(20);
-    assert_eq!(uses(&f, ESSENCE), 0);
+    f.run(60);
+    assert!(f.hp(1) <= 0);
+    assert!(!f.field.pets_out.is_empty());
+    assert_eq!(f.handle.learned_health("Drudge Skulker"), None);
 }
 
 // ---- Match expressions ----
@@ -668,4 +912,160 @@ fn the_shield_a_rule_names_goes_in_the_off_hand_in_place_of_the_one_there() {
     assert!(f.commands()[n..]
         .iter()
         .all(|c| !matches!(c, Command::Take { .. } | Command::Wield(_))));
+}
+
+// ---- The Pets tab's healing and cosmetic pets ----
+
+const HEALER: u32 = 0x5000_3010;
+const PLUSH: u32 = 0x5000_3011;
+
+fn healer(id: u32, name: &str) -> PetDevice {
+    PetDevice {
+        id,
+        name: name.into(),
+        charges: Some(5),
+        kind: PetKind::Combat,
+        ..PetDevice::default()
+    }
+}
+
+fn healing_on(f: &mut Fight) {
+    f.handle.set_settings(CombatSettings {
+        pet_care: PetCare {
+            heal: true,
+            ..PetCare::default()
+        },
+        ..f.handle.settings()
+    });
+    f.field.pets.push(healer(HEALER, "Healing Buddy"));
+}
+
+#[test]
+fn the_healing_pet_comes_under_the_percent_holds_the_summons_and_goes_once_its_heal_lands() {
+    let mut f = summoner(CombatSettings::default());
+    healing_on(&mut f);
+    on(&mut f);
+    f.character.health = (100, 300);
+    f.run(20);
+    assert_eq!(uses(&f, HEALER), 1, "{:?}", f.commands());
+    assert_eq!(uses(&f, ESSENCE), 0, "the healing pet comes first");
+    assert_eq!(
+        f.field.pets_out,
+        vec![pet_out(PET_OUT + HEALER, "Ethangar's Healing Buddy")]
+    );
+    f.run(30);
+    assert_eq!(uses(&f, ESSENCE), 0, "no combat pet while it is out");
+    f.world.obs.pet_lines.push(PetLine::HealLanded);
+    f.character.health = (300, 300);
+    f.run(20);
+    assert_eq!(uses(&f, HEALER), 2, "dismissed after its heal");
+    assert!(f.field.pets_out.is_empty());
+    let now = f.handle.pets_now(&f.field);
+    assert!(now.heal_status.contains("Dismissed"), "{}", now.heal_status);
+}
+
+#[test]
+fn no_healing_pet_at_death_door_or_with_another_pet_out_and_one_with_no_heal_is_sent_away() {
+    let mut f = summoner(CombatSettings::default());
+    healing_on(&mut f);
+    f.character.health = (50, 300);
+    f.run(20);
+    assert_eq!(uses(&f, HEALER), 0, "under the least it summons at");
+    f.character.health = (150, 300);
+    f.field.pets_out.push(pet_out(77, "Ethangar's Fire K'nath"));
+    f.run(20);
+    assert_eq!(uses(&f, HEALER), 0, "another pet is out");
+    f.field.pets_out.clear();
+    f.handle.set_settings(CombatSettings {
+        pet_care: PetCare {
+            heal: true,
+            heal_again: 60,
+            ..PetCare::default()
+        },
+        ..f.handle.settings()
+    });
+    // Auto-Combat is off, as RynthAi's macro may be: the healing pet still comes.
+    f.run(20);
+    assert_eq!(uses(&f, HEALER), 1, "{:?}", f.commands());
+    f.run(310);
+    assert_eq!(
+        uses(&f, HEALER),
+        2,
+        "no heal in 30 seconds, so it is sent away"
+    );
+    assert!(f.field.pets_out.is_empty());
+}
+
+#[test]
+fn the_cosmetic_pet_is_kept_out_in_peace_and_makes_way_for_a_combat_pet() {
+    let mut f = summoner(CombatSettings::default());
+    let plush = "Plush Drudge Essence";
+    f.field.pets.push(healer(PLUSH, plush));
+    f.handle.set_settings(CombatSettings {
+        pet_care: PetCare {
+            cosmetic_pet: plush.into(),
+            cosmetic_out: true,
+            ..PetCare::default()
+        },
+        ..f.handle.settings()
+    });
+    let now = f.handle.pets_now(&f.field);
+    let role = now
+        .essences
+        .iter()
+        .find(|e| e.device.id == PLUSH)
+        .map(|e| e.role);
+    assert_eq!(role, Some(PetRole::Cosmetic), "by its name");
+    f.run(20);
+    assert_eq!(uses(&f, PLUSH), 1, "kept out with Auto-Combat off");
+    assert_eq!(f.field.pets_out.len(), 1);
+    f.run(200);
+    assert_eq!(uses(&f, PLUSH), 1, "once");
+    // A fight with Summon Pets on: the cosmetic pet goes and a combat pet comes.
+    f.after(40.0);
+    on(&mut f);
+    f.run(60);
+    assert_eq!(uses(&f, PLUSH), 2, "{:?}", f.commands());
+    assert_eq!(uses(&f, ESSENCE), 1, "{:?}", f.commands());
+    assert!(logged(&f, "dismissed so a combat pet can be summoned"));
+}
+
+#[test]
+fn the_pets_tabs_presses_summon_and_despawn_the_characters_own_pet() {
+    let mut f = summoner(CombatSettings::default());
+    f.handle
+        .press_pet(PetPress::Summon(None, PetRole::Cosmetic));
+    f.run(5);
+    assert!(f.commands().is_empty(), "no cosmetic pet is ticked");
+    f.handle.press_pet(PetPress::Summon(None, PetRole::Combat));
+    f.run(5);
+    assert_eq!(
+        uses(&f, ESSENCE),
+        1,
+        "the first listed, with Auto-Combat off"
+    );
+    let now = f.handle.pets_now(&f.field);
+    assert_eq!(now.out.as_ref().and_then(|(_, e)| *e), Some(ESSENCE));
+    assert_eq!(now.line, Some((FIRE.to_owned(), "Out")));
+    f.handle.press_pet(PetPress::Despawn);
+    f.run(5);
+    assert_eq!(uses(&f, ESSENCE), 2);
+    assert!(f.field.pets_out.is_empty());
+    let now = f.handle.pets_now(&f.field);
+    assert_eq!(now.line, Some((FIRE.to_owned(), "Ready")));
+    f.handle.press_pet(PetPress::Despawn);
+    f.run(5);
+    assert_eq!(uses(&f, ESSENCE), 2, "no pet is out");
+}
+
+#[test]
+fn the_healing_pet_comes_with_the_run_paused_too() {
+    let mut f = summoner(CombatSettings::default());
+    healing_on(&mut f);
+    on(&mut f);
+    f.engine.pause(&mut f.world);
+    f.character.health = (100, 300);
+    f.run(20);
+    assert_eq!(uses(&f, HEALER), 1, "{:?}", f.commands());
+    assert_eq!(uses(&f, ESSENCE), 0, "the summoner waits for the run");
 }

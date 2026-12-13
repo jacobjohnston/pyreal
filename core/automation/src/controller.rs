@@ -912,6 +912,11 @@ impl<W: World> Automation<W> {
     /// decision.
     pub fn tick(&mut self, world: &mut W) {
         self.tick_inner(world);
+        let stop = self.slots.iter_mut().find_map(|s| s.activity.stops_run());
+        if let Some(why) = stop {
+            self.drain_notes();
+            self.pause_because(world, &why);
+        }
         self.drain_notes();
     }
 
@@ -955,6 +960,10 @@ impl<W: World> Automation<W> {
         if let Some(at) = self.slots.iter().find_map(|s| s.activity.heal_at()) {
             obs.heal_at = Some(at);
         }
+        if let Some(lines) = self.slots.iter().find_map(|s| s.activity.vital_lines()) {
+            obs.vital_lines = Some(lines);
+        }
+        obs.turn = self.current.map(|i| self.slots[i].activity.id().to_owned());
         let range = self
             .slots
             .iter()
@@ -967,6 +976,7 @@ impl<W: World> Automation<W> {
             })
             .find_map(|s| s.activity.monster_range());
         threat.in_range = range.is_some_and(|r| crate::fight::within_range(&obs, &threat, r));
+        threat.combat_on = range.is_some();
         obs.fight = fight;
         obs.threat = threat;
         let down = self.down.see(&obs, now);
@@ -1021,6 +1031,11 @@ impl<W: World> Automation<W> {
             running.then(|| s.activity.buff_run(&view)).flatten()
         });
         obs.buff_run = run;
+        obs.run_going = !self.on.is_empty() && self.paused.is_none();
+        obs.route_boosted = (0..self.slots.len()).any(|i| {
+            let a = &self.slots[i].activity;
+            self.runs(i) && a.class() == Priority::Travel && a.priority() < Priority::Combat
+        });
         let view = View { now, world: &obs };
         for i in 0..self.slots.len() {
             let on = match self.slots[i].activity.feature() {
@@ -1046,6 +1061,8 @@ impl<W: World> Automation<W> {
             let under = s.activity.runs_under().is_some_and(|u| on.contains(&u));
             if s.activity.feature().is_some_and(|f| on.contains(&f)) || under {
                 s.activity.see(&view);
+            } else if s.activity.feature().is_some() {
+                s.activity.see_off(&view);
             }
         }
         let hp = obs.character.as_deref().and_then(|c| {
@@ -1145,17 +1162,22 @@ impl<W: World> Automation<W> {
     fn heal_turn(&mut self, obs: &mut Observation, now: Duration) {
         let view = View { now, world: obs };
         let mut under = false;
+        let mut under_way = false;
         for j in 0..self.slots.len() {
             if !self.enabled(j) || self.slots[j].activity.priority() != Priority::Vitals {
                 continue;
             }
-            if self.slots[j].activity.want(&view).is_some_and(|w| w.urgent) {
+            // Only health under a heal line counts, where the activity can say.
+            let urgent = self.slots[j].activity.want(&view).is_some_and(|w| w.urgent);
+            let a = &self.slots[j].activity;
+            under_way |= a.heal_under_way(now);
+            if a.heal_due(&view).unwrap_or(urgent) {
                 under = true;
                 break;
             }
         }
         let health = obs.character.as_ref().map(|c| c.health);
-        match self.heal_hold.see(under, obs.fight.on(), health, now) {
+        match self.heal_hold.see(under, obs.fight.on(), health, now, under_way) {
             holds::HealChange::None => {}
             holds::HealChange::Started => self.detail(
                 LineKind::Decision,
@@ -1183,6 +1205,7 @@ impl<W: World> Automation<W> {
         let p = a.priority();
         let after_combat = self.heals_yield
             && p == Priority::Vitals
+            && a.heals_next()
             && (!a.next_is_kit_or_potion() || !self.kit_turn);
         let after_loot = looting && want.waits_for_loot && p < Priority::Loot;
         let (priority, after) = if after_combat {
@@ -1804,44 +1827,62 @@ impl<W: World> Automation<W> {
     /// Whether the run lets an activity work while its feature is off: RynthSuite on, not paused,
     /// not after the watchdog's stop, not while dead, a Travel trip lands or AutoVendor works.
     fn may_work_off_duty(&self) -> bool {
+        self.paused.is_none() && self.may_work_asked()
+    }
+
+    /// Whether the run lets a pass the player asked for go off the turn: paused or not, but not
+    /// with RynthSuite off, after the watchdog's stop, while dead, while a Travel trip lands or
+    /// while AutoVendor works.
+    fn may_work_asked(&self) -> bool {
         self.allowed
-            && self.paused.is_none()
             && self.hard.is_none()
             && self.down.holding().is_none()
             && !self.trip.holding()
             && !self.errand
     }
 
-    /// Whether feature `f`'s activity may work while `f` is off: neither on nor run by a plugin.
-    fn off_duty_feature(&self, f: BotFeature) -> bool {
-        !self.on.contains(&f) && !self.leases.contains_key(&f)
-    }
-
-    /// Whether an activity whose feature is off has work, so the client reads what it needs.
+    /// Whether an activity whose feature is off, or one with a pass the player asked for, has
+    /// work, so the client reads what it needs.
     #[must_use]
     pub fn off_duty_wanted(&self) -> bool {
-        self.may_work_off_duty()
-            && self.slots.iter().any(|s| {
-                s.activity
-                    .feature()
-                    .is_some_and(|f| self.off_duty_feature(f))
-                    && s.activity.off_duty_wanted()
-            })
+        let paused = self.paused.is_some();
+        self.slots.iter().any(|s| {
+            let a = &s.activity;
+            let Some(f) = a.feature() else {
+                return false;
+            };
+            if self.leases.contains_key(&f) {
+                return false;
+            }
+            let off = !self.on.contains(&f) || (paused && a.off_duty_paused());
+            let may = self.may_work_off_duty() || (paused && a.off_duty_paused());
+            (self.may_work_asked() && a.asked_pending())
+                || (may && self.may_work_asked() && off && a.off_duty_wanted())
+        })
     }
 
     /// An activity's work while its feature is off (RynthAi's "with macro off"): one at a time,
     /// through the server's gate as the feature's own would go, and only with the player at the
     /// keyboard where the server asks for that.
     fn send_off_duty(&mut self, world: &mut W, obs: &Observation, now: Duration) {
-        if self.off_duty.is_some() || !self.may_work_off_duty() {
+        if self.off_duty.is_some() || !self.may_work_asked() {
             return;
         }
+        let paused = self.paused.is_some();
         let view = View { now, world: obs };
         for i in 0..self.slots.len() {
             let Some(f) = self.slots[i].activity.feature() else {
                 continue;
             };
-            if !self.off_duty_feature(f) {
+            // A feature that runs takes its own turn, and a plugin's runs it. Paused, only what the
+            // player asked for goes, and the work that goes with the macro off, as RynthAi's Pets
+            // tab's.
+            let asked = self.slots[i].activity.asked_pending();
+            let always = self.slots[i].activity.off_duty_paused();
+            if self.leases.contains_key(&f)
+                || (self.on.contains(&f) && !paused)
+                || (paused && !asked && !always)
+            {
                 continue;
             }
             let Some(action) = self.slots[i].activity.off_duty(&view) else {
@@ -1863,7 +1904,7 @@ impl<W: World> Automation<W> {
                     self.sent += 1;
                     self.detail(
                         LineKind::Decision,
-                        &format!("{name}, with the macro off: {}.", action.what),
+                        &format!("{name}, while its feature is off: {}.", action.what),
                     );
                     self.off_duty = Some(Background {
                         slot: i,
@@ -1888,19 +1929,27 @@ impl<W: World> Automation<W> {
     /// Work beside the turn (a worn item read): one at a time, at most one every
     /// [`BACKGROUND_EVERY`], never held in flight and never in the way of the turn.
     fn send_background(&mut self, world: &mut W, obs: &Observation, now: Duration) {
-        if self.background.is_some()
-            || self
-                .background_at
-                .is_some_and(|t| now.saturating_sub(t) < BACKGROUND_EVERY)
-        {
+        if self.background.is_some() {
             return;
         }
+        let paced = self
+            .background_at
+            .is_some_and(|t| now.saturating_sub(t) < BACKGROUND_EVERY);
         let view = View { now, world: obs };
         for i in 0..self.slots.len() {
             if !self.enabled(i) {
                 continue;
             }
-            let Some(action) = self.slots[i].activity.background(&view) else {
+            let activity = &mut self.slots[i].activity;
+            let now_action = activity.background_now(&view);
+            let unpaced = now_action.is_some();
+            let Some(action) = now_action.or_else(|| {
+                if paced {
+                    None
+                } else {
+                    activity.background(&view)
+                }
+            }) else {
                 continue;
             };
             // A stance change beside the turn waits for the player too.
@@ -1920,7 +1969,9 @@ impl<W: World> Automation<W> {
                 Some(why) => Err(why),
                 None => world.send(&action),
             };
-            self.background_at = Some(now);
+            if !unpaced {
+                self.background_at = Some(now);
+            }
             match sent {
                 Ok(id) => {
                     self.sent += 1;

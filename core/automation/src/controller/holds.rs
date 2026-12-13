@@ -202,6 +202,7 @@ impl HealHold {
         fight: bool,
         health: Option<(u32, u32)>,
         now: Duration,
+        under_way: bool,
     ) -> HealChange {
         let pct = match health {
             Some((cur, most)) if most > 0 => {
@@ -244,9 +245,11 @@ impl HealHold {
             self.since = Some(now);
             return HealChange::Ended("its 5 seconds are over");
         }
-        if self
-            .since
-            .is_some_and(|t| now.saturating_sub(t) >= HEAL_GIVE_UP)
+        // A kit whose use is out, or a caster on its way for a heal, puts the turn off.
+        if !under_way
+            && self
+                .since
+                .is_some_and(|t| now.saturating_sub(t) >= HEAL_GIVE_UP)
         {
             self.until = Some(now + HEAL_RELEASE);
             return HealChange::Started;

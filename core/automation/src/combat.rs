@@ -8,6 +8,7 @@
 //! its damage type asks [`Weaknesses`]; with nothing known it takes a fixed order.
 
 pub mod expression;
+pub mod fletching;
 pub mod kill_shot;
 pub mod kite;
 pub mod pets;
@@ -35,7 +36,10 @@ use crate::weakness::choose;
 use crate::world::{Observation, Place};
 
 pub use expression::{Matching, Pattern};
-pub use pets::{PetDevice, SUMMONING};
+pub use pets::{
+    is_essence_name, is_pet_name, stats, PetCare, PetDevice, PetEntry, PetKind, PetLine, PetOut,
+    PetPick, PetPress, PetRole, PetSigns, PetsNow, PET_MONSTERS, PET_RANGE, SUMMONING,
+};
 pub use power::{Power, PowerMode};
 pub use rules::{and_list, Debuff, MonsterRule, MonsterRules, Style, WeaponChoice, TOP_PRIORITY};
 
@@ -361,11 +365,13 @@ pub struct Field {
     pub pets: Vec<PetDevice>,
     /// The Encapsulated Spirits carried, which refill an essence.
     pub spirits: Vec<u32>,
-    /// The character's own pets out (`<name>'s ...` creatures, corpses aside), by id.
-    pub pets_out: Vec<u32>,
+    /// The character's own pets out (`<name>'s ...` creatures, or those it owns, corpses aside).
+    pub pets_out: Vec<PetOut>,
     /// The dungeon cells whose floor is lava, acid or the like: a listed floor picture, a pool
     /// seen, a hurt there or the player's mark, as Dungeon Patrol keeps out of them.
     pub hazard_cells: BTreeSet<u32>,
+    /// The heads, shafts and loose ammunition carried that the ammunition crafter reads.
+    pub fletching: Vec<fletching::Bundle>,
 }
 
 /// A creature the client holds that the field leaves out of its monsters.
@@ -640,8 +646,15 @@ pub struct CombatSettings {
     pub pet_refill: bool,
     /// The element of the pet summoned where the monster's rule names none.
     pub pet_element: Option<DamageType>,
-    /// The essences summoned from, by name, in order; every combat essence carried when empty.
+    /// The essences summoned from, by name, in order, as the Items window lists them. None
+    /// listed, no pet is summoned, as in RynthAi.
     pub pets: Vec<String>,
+    /// A pet picked for a kind of monster, by its weenie class, as RynthAi's Damage panel keeps
+    /// it. Pyreal has no window for these yet, so the list stays empty until one fills it.
+    pub pet_picks: BTreeMap<u32, PetPick>,
+    /// The healing and cosmetic pets and the roles given essences, as RynthAi's Pets tab keeps
+    /// them.
+    pub pet_care: PetCare,
     /// Failed attacks or walks in a row, or shots with no word back, before a monster is left
     /// alone.
     pub tries: u32,
@@ -668,6 +681,8 @@ pub struct CombatSettings {
     /// With nothing to fight, put the weapon up and go to peace mode.
     pub peace_when_idle: bool,
     pub sight: SightRules,
+    /// Missile ammunition crafting and Make ammo when low, as RynthAi keeps them.
+    pub ammo: fletching::AmmoCraft,
 }
 
 impl Default for CombatSettings {
@@ -720,6 +735,9 @@ impl Default for CombatSettings {
             pet_refill: true,
             pet_element: None,
             pets: Vec::new(),
+            pet_picks: BTreeMap::new(),
+            pet_care: PetCare::default(),
+            ammo: fletching::AmmoCraft::default(),
             tries: TRIES,
             leave_unreached: LEAVE_UNREACHED_FOR,
             attack_settle: ATTACK_SETTLE,
@@ -1068,10 +1086,8 @@ enum Sent {
     Stow(u32),
     /// A run away from a monster being pulled.
     Kite(u32),
-    /// A pet summoned from an essence.
-    Summon(u32),
-    /// An essence refilled from a spirit.
-    Refill(u32),
+    /// The ammunition crafter's peace mode, combine or wield.
+    Craft(fletching::Out),
 }
 
 /// The attack spell chosen for a monster, and why.
@@ -1425,7 +1441,9 @@ struct State {
     kite: Option<kite::Kite>,
     kited: BTreeSet<u32>,
     /// The pet summoner's state.
-    summons: pets::Summons,
+    summons: pets::Summoner,
+    /// The missile ammunition crafter.
+    fletcher: fletching::Fletcher,
 }
 
 impl std::fmt::Debug for State {
@@ -1561,7 +1579,8 @@ pub fn auto_combat<C: From<Command> + 'static>(
         matching: Matching::default(),
         kite: None,
         kited: BTreeSet::new(),
-        summons: pets::Summons::default(),
+        summons: pets::Summoner::default(),
+        fletcher: fletching::Fletcher::default(),
     }));
     (
         vec![
@@ -1672,6 +1691,24 @@ impl CombatHandle {
     #[must_use]
     pub fn target(&self) -> Option<u32> {
         self.s.borrow().target.as_ref().map(|t| t.id)
+    }
+
+    /// The pets carried and out, for the Pets tab and the Mini Remote.
+    #[must_use]
+    pub fn pets_now(&self, field: &Field) -> PetsNow {
+        self.s.borrow().pets_now(field)
+    }
+
+    /// A press of the Pets tab's Summon or Despawn, done at the next chance whether Auto-Combat
+    /// runs or not.
+    pub fn press_pet(&self, press: PetPress) {
+        self.s.borrow_mut().press_pet(press);
+    }
+
+    /// Whether the healing or cosmetic pet or a press wants the pets watched.
+    #[must_use]
+    pub fn pets_wanted(&self) -> bool {
+        self.s.borrow().care_wanted()
     }
 
     /// The character's kills since Auto-Combat began, by id, newest last.
@@ -1957,8 +1994,11 @@ impl State {
                     {
                         self.book.kill(key, name, *casts);
                     }
+                    // A pet's blows are not the character's, so a kill fought with a pet out
+                    // teaches no health, as in RynthAi.
+                    let with_pet = self.summons.fought_with_pet.remove(id) || self.pet_out();
                     if let Some((damage, casts)) = self.dealt.remove(id).filter(|_| *own) {
-                        if damage > 0.0 {
+                        if damage > 0.0 && !with_pet {
                             let l = self.learned.entry(name.clone()).or_default();
                             l.kills += 1;
                             l.damage += damage;
@@ -2038,6 +2078,12 @@ impl State {
                     #[allow(clippy::cast_precision_loss)]
                     let a = *amount as f32;
                     self.dealt.entry(*id).or_default().0 += a;
+                    if self.pet_out() {
+                        if self.summons.fought_with_pet.len() > 256 {
+                            self.summons.fought_with_pet.clear();
+                        }
+                        self.summons.fought_with_pet.insert(*id);
+                    }
                     self.kite_tagged(*id);
                     if let (Some(_), Some((key, name))) = (spell, self.bolted.get(id)) {
                         let (key, name) = (key.clone(), name.clone());
@@ -2656,7 +2702,7 @@ impl State {
     /// The monster to fight within range and the area hunted, on the character's floor, as
     /// RynthAi's HandleCombatTrigger picks it: of those in sight while any is, the highest
     /// priority, then by the ranking. The player's selection comes before all of them, out to the
-    /// disengage range (Fight the monster I select). The one fought now stays while it is the
+    /// disengage range (Fight selected monster first). The one fought now stays while it is the
     /// only one, out to a little past the range, and gives way to one inside the range once it is
     /// past it. With the target lock it stays whatever comes, unless the nearest come first and
     /// one stands on the character while it is farther off. Without the lock one of higher
@@ -4810,7 +4856,78 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
     fn see(&mut self, view: &View<'_>) {
         let mut s = self.s.borrow_mut();
         s.read(view.world, view.now);
+        s.pets_see(view.world, view.now);
+        s.care_see(view.world, view.now);
         s.watch_idle(view.world, view.now);
+        s.ammo_see(view.world, view.now);
+    }
+
+    // The healing pet's heal is read with Auto-Combat off too, as RynthAi's Pets tab reads it
+    // with the macro off. So are the crafter's chat lines and its top-off's danger, for Make
+    // ammo now.
+    fn see_off(&mut self, view: &View<'_>) {
+        let mut s = self.s.borrow_mut();
+        s.care_see(view.world, view.now);
+        s.ammo_see(view.world, view.now);
+    }
+
+    // The Pets tab's presses, the healing pet and the cosmetic pet, then the pet summoner, go
+    // beside the turn ahead of the fight, as RynthAi's heartbeat runs them before the fight's
+    // step. They are asked every tick and never take the fight's turn.
+    fn background_now(&mut self, view: &View<'_>) -> Option<Action<C>> {
+        let mut s = self.s.borrow_mut();
+        s.summons.care.sent = false;
+        if let Some(a) = s.care_due(view.world, view.now, true) {
+            s.summons.sent = false;
+            return Some(a);
+        }
+        s.summons.care.sent = false;
+        let action = s.summon_due(view.world, view.now);
+        s.summons.sent = action.is_some();
+        action
+    }
+
+    // With Auto-Combat off or the run paused the healing and cosmetic pets and the presses go
+    // on, as the Pets tab runs with RynthAi's macro off. So does Make ammo now, as RynthAi's
+    // runs with the macro off, and a top-off left going is stopped.
+    fn off_duty(&mut self, view: &View<'_>) -> Option<Action<C>> {
+        let mut s = self.s.borrow_mut();
+        if s.ammo_asked() {
+            let why = if view.world.run_going {
+                "Auto-Combat was turned off"
+            } else {
+                "the run was stopped"
+            };
+            let (hold, scene) = s.ammo_hold(view.world, view.now, Some(why));
+            if let Some(a) = s.ammo_work(hold, &scene, view.world) {
+                return Some(a);
+            }
+        }
+        if !s.care_wanted() {
+            return None;
+        }
+        s.care_due(view.world, view.now, false)
+    }
+
+    fn off_duty_answered(&mut self, answer: &Answer, view: &View<'_>) {
+        let mut s = self.s.borrow_mut();
+        if let Some(Sent::Craft(out)) = s.sent.take_if(|t| matches!(t, Sent::Craft(_))) {
+            s.ammo_answered(&out, answer, view.now);
+        }
+    }
+
+    fn off_duty_wanted(&self) -> bool {
+        let s = self.s.borrow();
+        s.care_wanted() || s.ammo_asked()
+    }
+
+    fn off_duty_paused(&self) -> bool {
+        self.s.borrow().care_wanted()
+    }
+
+    fn asked_pending(&self) -> bool {
+        let s = self.s.borrow();
+        s.pet_pressed() || s.ammo_asked()
     }
 
     // Peace Mode When Idle goes beside the turn, so a walk or a pick up under way goes on. It
@@ -4822,14 +4939,37 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
         }
         let now = view.now;
         let mut s = self.s.borrow_mut();
+        s.summons.sent = false;
+        s.summons.care.sent = false;
         s.peace_due(now).then(|| s.idle_peace(now))
     }
 
     // One not sent is no try that didn't take.
     fn background_answered(&mut self, answer: &Answer, _view: &View<'_>) {
-        if matches!(answer, Answer::Refused(_)) {
-            self.s.borrow_mut().peace_tries = 0;
+        let mut s = self.s.borrow_mut();
+        if std::mem::take(&mut s.summons.sent) {
+            s.summon_answered(answer);
+        } else if std::mem::take(&mut s.summons.care.sent) {
+            // The server answers a use of an essence the same whether it worked or not, so what
+            // came of it is read from the pets out.
+        } else if matches!(answer, Answer::Refused(_)) {
+            s.peace_tries = 0;
         }
+    }
+
+    // An essence not appraised yet is appraised beside the turn, so the summoner can tell a
+    // combat pet's essence from a passive one.
+    fn aside(&mut self, _view: &View<'_>) -> Option<Action<C>> {
+        let id = self.s.borrow_mut().pet_appraisal()?;
+        Some(
+            Action::command(
+                ActionKind::Use,
+                Some(AutoDomain::Combat),
+                C::from(Command::Appraise(id)),
+                "appraising a pet essence to see what it summons".to_owned(),
+            )
+            .routine(),
+        )
     }
 
     // The server said it is out of reach: no fight for the others until it comes nearer, or
@@ -4864,6 +5004,12 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
         let now = view.now;
         let mut s = self.s.borrow_mut();
         let field = view.world.field.clone()?;
+        // Missile ammunition crafting goes ahead of the fight, as RynthAi's tick runs it ahead of
+        // combat, and holds the turn while it crafts or a top-off gets ready.
+        let (hold, _) = s.ammo_hold(view.world, now, None);
+        if hold != fletching::Hold::No {
+            return Some(Want::because(s.ammo_why(hold)));
+        }
         if let Some(until) = s.recovering {
             let health = view
                 .world
@@ -4950,7 +5096,11 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                 .filter(|w| w.arm == Arm::Missile && w.ammo != 0)
                 .filter(|w| s.ammo_for(&field, w, None).is_none())
             {
-                let line = format!("There is no ammunition for the {}.", l.name);
+                let line = format!(
+                    "There is no ammunition for the {}.{}",
+                    l.name,
+                    s.crafting_will_try()
+                );
                 s.note(line.clone());
                 s.say(line, true);
                 s.target = None;
@@ -5014,6 +5164,13 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
         let Some(field) = view.world.field.clone() else {
             return Step::Working;
         };
+        let (hold, scene) = s.ammo_hold(view.world, now, None);
+        if hold != fletching::Hold::No {
+            return match s.ammo_work(hold, &scene, view.world) {
+                Some(a) => Step::Act(a),
+                None => Step::Working,
+            };
+        }
         let c = view.world.character.clone();
         let c = c.as_deref();
         // What was just taken up shows held a moment later: until then nothing is decided on it.
@@ -5325,10 +5482,6 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                 }
             }
         }
-        // A combat pet, once the debuffs are cast.
-        if let Some(step) = pets::step(&mut s, &field, &m, c, now) {
-            return step;
-        }
         if !rule.attack {
             if (!due.is_empty() && !short) || s.retrying(m.id, &rule) {
                 s.say(format!("Waiting to debuff {} again.", m.name), false);
@@ -5416,12 +5569,23 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                     .map(|a| (a.clone(), true)),
                 None => {
                     let Some(a) = s.ammo_against(&field, l, &m, &rule, damage).cloned() else {
-                        let line = format!("There is no ammunition for the {}.", l.name);
+                        let line = format!(
+                            "There is no ammunition for the {}.{}",
+                            l.name,
+                            s.crafting_will_try()
+                        );
                         s.note(line.clone());
                         s.say(line, true);
                         s.target = None;
                         return Step::Done("no ammunition".into());
                     };
+                    // The crafter wielded some a moment ago, and the server has time to answer it.
+                    if s.fletcher
+                        .last_equip_at
+                        .is_some_and(|t| now.saturating_sub(t) < fletching::WIELDED_ELSEWHERE_GRACE)
+                    {
+                        return Step::Working;
+                    }
                     Some((a, false))
                 }
             };
@@ -5638,6 +5802,10 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
             }
         }
         match (sent, answer) {
+            (Some(Sent::Craft(out)), _) => {
+                s.ammo_answered(&out, answer, now);
+                After::More
+            }
             (Some(Sent::Wield { id, back }), Answer::Done) => {
                 if back {
                     s.put_back = None;
@@ -5783,12 +5951,6 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                 s.missed_named(id, name, now, &format!("attacks keep failing ({why})."));
                 After::More
             }
-            (Some(sent @ (Sent::Summon(_) | Sent::Refill(_))), _)
-                if !matches!(answer, Answer::Refused(_)) =>
-            {
-                s.summon_answered(&sent, *answer == Answer::Done, now);
-                After::More
-            }
             (Some(Sent::Approach(_)), Answer::Failed(why)) if why == LET_GO => After::More,
             (Some(Sent::Approach(id)), Answer::Failed(why)) => {
                 s.missed(id, now, &format!("no way round to it was found ({why})."));
@@ -5818,11 +5980,16 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
         let mut s = self.s.borrow_mut();
         let mut fresh = std::mem::take(&mut s.fresh);
         fresh.append(&mut s.kill_lines);
+        fresh.append(&mut s.fletcher.lines);
+        fresh.append(&mut s.fletcher.auto.lines);
         fresh
     }
 
     fn take_details(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.s.borrow_mut().details)
+        let mut s = self.s.borrow_mut();
+        let mut details = std::mem::take(&mut s.details);
+        details.append(&mut s.fletcher.details);
+        details
     }
 
     fn report(&self) -> Report {

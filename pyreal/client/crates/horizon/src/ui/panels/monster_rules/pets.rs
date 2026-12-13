@@ -11,15 +11,17 @@ use super::{model, PetsView};
 use crate::draw::Rect;
 use crate::ui::paint::Align;
 
-/// The most a pet's range or a pull goes, metres.
+/// The most a pull goes, metres.
 pub const MOST_METRES: u32 = 100;
-/// The most monsters a summon waits for.
-pub const MOST_MONSTERS: u32 = 50;
+/// The most a pet's range goes, metres, as RynthAi keeps it.
+pub const MOST_PET_METRES: u32 = 50;
+/// The most monsters a summon waits for, as RynthAi keeps it.
+pub const MOST_MONSTERS: u32 = 20;
 /// The least pull, as the engine keeps it.
 pub const LEAST_PULL: u32 = 3;
 
 /// What `a` changes in `v`, so the page shows it before the client's next word.
-pub(super) fn apply(v: &mut PetsView, a: &PetsAsk) {
+pub(in crate::ui::panels) fn apply(v: &mut PetsView, a: &PetsAsk) {
     match a {
         PetsAsk::Summon(b) => v.summon = *b,
         PetsAsk::Range(m) => v.range = *m,
@@ -137,7 +139,7 @@ impl Pen<'_, '_, '_, '_> {
                 r,
                 ("Pet range", "metres from you"),
                 v.range,
-                (1, MOST_METRES),
+                (1, MOST_PET_METRES),
             )
             .map(PetsAsk::Range);
         ask(self, a);
@@ -162,7 +164,7 @@ impl Pen<'_, '_, '_, '_> {
         }
         y += line;
         let carried = if v.essences.is_empty() {
-            "No combat essence is carried.".to_owned()
+            "No essence on the Items list is carried, so no pet is summoned.".to_owned()
         } else {
             format!("Carried: {}", v.essences.join(", "))
         };
@@ -208,7 +210,7 @@ impl Pen<'_, '_, '_, '_> {
             return "Summoning is off: DEFAULT's Summons turns it on.".to_owned();
         }
         if v.essences.is_empty() {
-            return "Summoning is on, but no combat essence is carried.".to_owned();
+            return "Summoning is on, but no essence on the Items list is carried.".to_owned();
         }
         let rule = model::fought(&self.rules, name);
         let element = rule

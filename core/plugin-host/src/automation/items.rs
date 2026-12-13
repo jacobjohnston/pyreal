@@ -1,7 +1,8 @@
 //! The Items window's lists, as RynthAi's Items tab keeps them: the weapons list Auto-Combat
 //! picks from (with its default weapon, its caster and the shields Auto-Buff leaves alone), the
 //! consumables (`[items].assist`, and the essences Auto-Combat summons from), and Auto-Buff's
-//! Recharge Items. Each change is in force at once and kept in the character's file.
+//! Recharge Items, and RynthAi's Pets tab (each essence's role and the healing and cosmetic
+//! pets). Each change is in force at once and kept in the character's file.
 
 use pyreal_plugin_api::BotFeature;
 
@@ -50,6 +51,23 @@ pub enum ItemsChange {
     Recharge(bool),
     /// Refill a worn item under this percent of its mana.
     RechargeBelow(u32),
+    /// A change on the Pets tab.
+    Pets(PetChange),
+}
+
+/// What the Pets tab changed, or a press of its buttons.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PetChange {
+    /// The essence given a role, or sorted by its signs again with `None`.
+    Role(String, Option<pyreal_automation::PetRole>),
+    /// The essence ticked under its role, or not.
+    Pick(String, pyreal_automation::PetRole, bool),
+    /// The listed essence one place up the summon order (true) or down.
+    Move(String, bool),
+    /// The healing and cosmetic pets' settings. Their roles and picks are kept as they are.
+    Care(pyreal_automation::PetCare),
+    /// Summon or despawn now.
+    Press(pyreal_automation::PetPress),
 }
 
 /// The `[items].assist` rows of a doc: each name with its kind.
@@ -235,6 +253,33 @@ impl Native {
                     .set_option(BotFeature::SelfBuff, "recharge_below", &p.to_string())?;
                 self.in_force.buff.recharge.below_percent = p;
                 self.keep_recharge()
+            }
+            ItemsChange::Pets(PetChange::Press(p)) => {
+                if !self.engine.is_allowed() {
+                    return Err(pyreal_automation::AUTOMATIONS_OFF.to_owned());
+                }
+                self.combat.press_pet(p);
+                Ok(())
+            }
+            ItemsChange::Pets(change) => {
+                let mut s = self.combat.settings();
+                match change {
+                    PetChange::Role(name, role) => s.set_pet_role(&name, role),
+                    PetChange::Pick(name, role, on) => s.pick_pet(&name, role, on),
+                    PetChange::Move(name, up) => s.move_pet(&name, up),
+                    PetChange::Care(mut c) => {
+                        // The roles and the picks are changed one by one.
+                        c.roles = s.pet_care.roles.clone();
+                        c.heal_pet.clone_from(&s.pet_care.heal_pet);
+                        c.cosmetic_pet.clone_from(&s.pet_care.cosmetic_pet);
+                        c.bound();
+                        s.pet_care = c;
+                    }
+                    PetChange::Press(_) => {}
+                }
+                self.combat.set_settings(s);
+                self.keep_combat_settings();
+                Ok(())
             }
         }
     }

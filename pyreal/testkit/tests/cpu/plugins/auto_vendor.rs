@@ -1,6 +1,7 @@
 //! AutoVendor through the real client over a scripted vendor: off until asked, Test Mode sending
 //! nothing, a run that buys what a Keep # rule wants and sells what a Sell rule takes but never
-//! what Auto-Sell keeps, and Auto-Sell's own trip left to itself.
+//! what Auto-Sell keeps, part stacks merged and split down to what the pyreals fit, and Auto-Sell's
+//! own trip left to itself.
 
 use std::collections::BTreeMap;
 
@@ -266,6 +267,34 @@ fn auto_sells_own_trip_is_left_to_auto_sell() {
 }
 
 #[test]
+fn a_run_goes_with_the_bot_stopped() {
+    let (mut run, mut dir) = rig("auto-vendor-stopped");
+    typed(&mut run, "/ub opt set AutoVendor.Enabled true", 0.2);
+    typed(&mut run, "/ub opt set AutoVendor.TestMode false", 0.2);
+    typed(&mut run, "/ra stop", 0.2);
+    typed(&mut run, "/ub vendor open selected", 0.2);
+    typed(&mut run, "/ub vendor open Thomas the Shopkeeper", 30.0);
+    let sent = run.sent();
+    let sold: Vec<&String> = sent
+        .iter()
+        .filter(|s| s.starts_with("vendor_sell"))
+        .collect();
+    assert_eq!(
+        sold,
+        [&format!("vendor_sell {VENDOR:#x} {SOLD:#x}")],
+        "{sent:#?}
+{:#?}",
+        run.printed()
+    );
+    assert!(
+        said(&run, "AutoVendor finished: Thomas the Shopkeeper"),
+        "{:#?}",
+        run.printed()
+    );
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
 fn stop_all_ends_a_run_at_once() {
     let (mut run, mut dir) = rig("auto-vendor-stop");
     typed(&mut run, "/ub opt set AutoVendor.Enabled true", 0.2);
@@ -282,5 +311,67 @@ fn stop_all_ends_a_run_at_once() {
             .any(|s| s.starts_with("vendor_buy") || s.starts_with("vendor_sell")),
         "{sent:#?}"
     );
+    dir.cleanup().expect("cleaned up");
+}
+
+/// A version-1 profile that sells what is worth 1,000 or more.
+fn sales_profile() -> String {
+    let body = "1000\r\n19\r\n";
+    format!(
+        "UTL\r\n1\r\n1\r\nSales\r\n\r\n0;3;3\r\n{}\r\n{body}",
+        body.len()
+    )
+}
+
+#[test]
+fn part_stacks_are_merged_and_split_down_to_what_the_pyreals_fit() {
+    let pea = |id: u32, stack: u16| ScriptedObject {
+        stack: Some(stack),
+        max_stack: Some(100),
+        class: 0x0777,
+        ..item(id, "Gold Pea", 10_000 * u32::from(stack), item_type::GEM)
+    };
+    let mut objects: Vec<ScriptedObject> = objects()
+        .into_iter()
+        .filter(|o| o.container != Some(SCRIPTED_PLAYER))
+        .collect();
+    objects.push(pea(0x5000_0801, 30));
+    objects.push(pea(0x5000_0802, 20));
+    // The main pack holds 102, so four slots are free: the pyreals of 7 peas fit, of 20 not.
+    objects.extend((0..96).map(|n| item(0x5000_0700 + n, "Pebble", 1, item_type::MISC)));
+    let (mut run, mut dir) = rig_with("auto-vendor-part-stacks", objects);
+    let vendors = run
+        .host()
+        .automation()
+        .and_then(|n| n.files())
+        .expect("the character's files")
+        .vendor_dir();
+    std::fs::write(vendors.join("default.utl"), sales_profile()).expect("the profile");
+    typed(&mut run, "/ub opt set AutoVendor.Enabled true", 0.2);
+    typed(&mut run, "/ub opt set AutoVendor.TestMode false", 0.2);
+    typed(&mut run, "/ub vendor open Thomas the Shopkeeper", 90.0);
+    let sent = run.sent();
+    // The two part stacks are merged first, then split from one stack, seven at a time.
+    let at = |what: &str| -> Vec<usize> { (0..sent.len()).filter(|i| sent[*i] == what).collect() };
+    let (merges, splits) = (at("StackableMerge"), at("StackableSplitToContainer"));
+    assert!(
+        merges.len() == 1 && splits.len() == 6 && merges[0] < splits[0],
+        "{sent:#?}\n{:#?}",
+        run.printed()
+    );
+    assert_eq!(
+        sent.iter().filter(|s| s.starts_with("vendor_sell")).count(),
+        7,
+        "{sent:#?}"
+    );
+    assert!(
+        !run.held_items()
+            .iter()
+            .any(|(_, name, _)| name == "Gold Pea"),
+        "{:#?}\n{sent:#?}\n{:#?}",
+        run.held_items(),
+        run.printed()
+    );
+    assert!(said(&run, "AutoVendor finished: Thomas the Shopkeeper"));
     dir.cleanup().expect("cleaned up");
 }

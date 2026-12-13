@@ -1,7 +1,7 @@
 //! AutoVendor's planning, as RynthAi's own tests have it, its refusals to sell, and its runs:
 //! Test Mode sending nothing, a run to its end, a refused trade, the lists and the vendor opener.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,7 +10,8 @@ use crate::sample_loot::{inventory, judged, put, take_out, thing, ME, SIDE, VEND
 use crate::Command;
 
 use super::planner::{
-    self, add_sell_plan, estimate_cost, next_trade, player_pays, vendor_pays, ForSale, Trade, Wish,
+    self, add_sell_plan, estimate_cost, next_trade, next_trade_with, player_pays, vendor_pays,
+    ForSale, SplitOffs, Trade, Wish,
 };
 use super::{
     grouped, AutoVendor, Carried, Counter, Listing, Out, Seen, VendorSettings, Wanted, MAX_FAILURES,
@@ -81,6 +82,7 @@ fn seen(inv: Inventory, listings: Vec<Listing>) -> Seen {
         judged: true,
         ready: true,
         listed: (false, false),
+        own_profile: false,
     }
 }
 
@@ -107,7 +109,7 @@ fn live() -> VendorSettings {
 
 fn sold(seen: &Seen, settings: &VendorSettings) -> Vec<String> {
     let c = seen.counter.as_ref().expect("a vendor");
-    planner::for_sale(c, seen, settings, &BTreeSet::new())
+    planner::for_sale(c, seen, settings, &BTreeSet::new(), &SplitOffs::default())
         .into_iter()
         .map(|s| s.name)
         .collect()
@@ -208,7 +210,7 @@ fn bought(s: &Seen, wishes: &[Wish]) -> Vec<(usize, u64)> {
             assert!(total <= s.funds);
             lines
         }
-        Trade::Done => Vec::new(),
+        Trade::Done(_) => Vec::new(),
         other => panic!("{other:?}"),
     }
 }
@@ -270,8 +272,10 @@ fn sale(id: u32, value: u32, stack: u32) -> ForSale {
     ForSale {
         id,
         name: "Gem".into(),
+        class: 0,
         item_type: 0x800,
         stack,
+        max_stack: 1,
         value,
         rule: "S".into(),
         place: "Main Pack".into(),
@@ -303,11 +307,11 @@ fn a_sale_takes_99_at_most_and_leaves_room_for_its_pyreals() {
         next_trade(&c, &s, &[], &[sale(1, 100_000, 100)]),
         Trade::Fatal(m) if m.contains("No inventory room to sell Gem")
     ));
-    assert_eq!(next_trade(&c, &s, &[], &[]), Trade::Done);
-    // A trade note on the list is passed over.
+    assert_eq!(next_trade(&c, &s, &[], &[]), Trade::Done(None));
+    // A trade note is not sold with nothing to buy.
     let mut note = sale(4, 100, 1);
     note.item_type = NOTE;
-    assert_eq!(next_trade(&c, &s, &[], &[note]), Trade::Done);
+    assert_eq!(next_trade(&c, &s, &[], &[note]), Trade::Done(None));
 }
 
 #[test]
@@ -337,10 +341,6 @@ fn nothing_auto_sell_keeps_is_sold_whatever_the_rule_says() {
         (
             change("inscribed", &|t| t.never_sell = Some(NeverSell::Inscribed)),
             "inscribed",
-        ),
-        (
-            change("note", &|t| t.never_sell = Some(NeverSell::TradeNote)),
-            "a trade note",
         ),
         (
             change("money", &|t| t.never_sell = Some(NeverSell::Money)),
@@ -459,6 +459,7 @@ fn test_mode_prints_what_it_would_do_and_sends_nothing() {
         "Spell Components -> Taper * 100 - B: Taper",
         "Main Pack: Bracelet - S: junk",
         "Main Pack: Gold Ring",
+        "Next step: buy 100x Taper",
         "nothing was bought or sold",
         "AutoVendor finished: Test Vendor",
     ] {
@@ -624,17 +625,16 @@ fn addsell_takes_whole_stacks_and_splits_the_smallest_bigger_one() {
 #[test]
 fn sellall_sends_only_what_may_be_sold_and_addsell_says_why_not() {
     let mut av = AutoVendor::new(live());
-    let mut note = thing(0x5000_0001, "Trade Note (250,000)", ME);
-    note.never_sell = Some(NeverSell::TradeNote);
+    let mut rare = thing(0x5000_0001, "Rare Bracelet", ME);
+    rare.never_sell = Some(NeverSell::Rare);
     let mut s = seen(
-        pack_of(vec![note, thing(0x5000_0002, "Sword", ME)]),
+        pack_of(vec![rare, thing(0x5000_0002, "Sword", ME)]),
         Vec::new(),
     );
-    av.add_sell(1, "trade note", true, secs(0), &s);
+    av.add_sell(1, "rare bracelet", true, secs(0), &s);
     let out = av.tick(secs(1), Some(&s));
     assert!(sends(&out).is_empty());
-    assert!(lines(&out)
-        .contains(&"AutoVendor: addsell: not selling Trade Note (250,000): a trade note"));
+    assert!(lines(&out).contains(&"AutoVendor: addsell: not selling Rare Bracelet: a rare"));
 
     av.add_sell(1, "sword", false, secs(2), &s);
     assert_eq!(
@@ -698,4 +698,659 @@ fn numbers_are_grouped_by_thousands() {
     assert_eq!(grouped(0), "0");
     assert_eq!(grouped(999), "999");
     assert_eq!(grouped(1_234_567), "1,234,567");
+}
+
+fn note(id: u32, value: u32, stack: u32) -> ForSale {
+    ForSale {
+        name: "Trade Note (250,000)".into(),
+        item_type: NOTE,
+        ..sale(id, value, stack)
+    }
+}
+
+/// A vendor with a Taper the character can't pay for, and no money.
+fn broke_at_taper() -> (Counter, Seen) {
+    let mut s = seen(
+        inventory(100),
+        vec![wanted(
+            listing(0x7000_0001, "Prismatic Taper", 500, 5000),
+            None,
+        )],
+    );
+    s.funds = 0;
+    (s.counter.clone().expect("a vendor"), s)
+}
+
+#[test]
+fn a_note_is_sold_on_its_own_to_pay_for_a_ware_and_never_for_nothing() {
+    let (c, s) = broke_at_taper();
+    let wants = [wish(0, u64::MAX)];
+    // Nothing wanted: kept, as RynthAi keeps it.
+    assert_eq!(
+        next_trade(&c, &s, &[], &[note(1, 250_000, 1)]),
+        Trade::Done(None)
+    );
+    // A ware wanted: the single note goes, and on its own.
+    let Trade::Sell { items, total } =
+        next_trade(&c, &s, &wants, &[sale(2, 100, 1), note(1, 250_000, 1)])
+    else {
+        panic!("a sale");
+    };
+    assert_eq!(items.iter().map(|i| i.id).collect::<Vec<_>>(), [2]);
+    assert_eq!(total, 100);
+    let Trade::Sell { items, total } = next_trade(&c, &s, &wants, &[note(1, 250_000, 1)]) else {
+        panic!("the note");
+    };
+    assert_eq!((items[0].id, total), (1, 250_000));
+}
+
+#[test]
+fn from_a_stack_of_notes_one_is_split_off_unless_a_loose_one_is_carried() {
+    let (c, s) = broke_at_taper();
+    let wants = [wish(0, u64::MAX)];
+    let stack = note(1, 1_250_000, 5);
+    match next_trade(&c, &s, &wants, std::slice::from_ref(&stack)) {
+        Trade::Split { item, count, why } => {
+            assert_eq!((item.id, count), (1, 1));
+            assert_eq!(why, "one Trade Note (250,000) to afford Prismatic Taper");
+        }
+        other => panic!("{other:?}"),
+    }
+    let loose = note(2, 250_000, 1);
+    let Trade::Sell { items, .. } = next_trade_with(&c, &s, &wants, &[stack], &[loose]) else {
+        panic!("the loose note");
+    };
+    assert_eq!(items[0].id, 2);
+}
+
+#[test]
+fn notes_never_buy_notes_nor_pay_a_vendor_of_another_currency() {
+    let (mut c, mut s) = broke_at_taper();
+    c.listings[0].item_type = NOTE;
+    s.counter = Some(c.clone());
+    let wants = [wish(0, u64::MAX)];
+    assert_eq!(
+        next_trade(&c, &s, &wants, &[note(1, 250_000, 1)]),
+        Trade::Done(None)
+    );
+    let (mut c, _) = broke_at_taper();
+    c.currency = Some("Conquest Coin".into());
+    assert_eq!(
+        next_trade(&c, &s, &wants, &[note(1, 250_000, 1)]),
+        Trade::Done(None)
+    );
+}
+
+#[test]
+fn a_trade_note_a_sell_rule_takes_is_on_the_sell_list_and_a_loose_kept_one_is_spare() {
+    let mut sold_note = junk(0x5000_0001, "Trade Note (250,000)");
+    sold_note.item_type = NOTE;
+    sold_note.stack = 4;
+    sold_note.never_sell = Some(NeverSell::TradeNote);
+    let mut kept = judged(
+        thing(0x5000_0002, "Trade Note (250,000)", ME),
+        Verdict::Keep,
+        "K: notes",
+    );
+    kept.item_type = NOTE;
+    kept.never_sell = Some(NeverSell::TradeNote);
+    let s = seen(pack_of(vec![sold_note, kept]), Vec::new());
+    assert_eq!(sold(&s, &live()), ["Trade Note (250,000)"]);
+    let spare = planner::spare_notes(&s, &live(), &BTreeSet::new(), &SplitOffs::default());
+    assert_eq!(spare.len(), 1);
+    assert_eq!(spare[0].id, 0x5000_0002);
+    assert_eq!(spare[0].rule, "loose note, rule 'K: notes' alone keeps it");
+}
+
+/// The class of a Gold Pea, worth 10,000 each and 100 to a stack.
+const PEA: u32 = 0x0777;
+
+/// A stack of Gold Peas a Sell rule takes.
+fn peas(id: u32, stack: u32) -> Thing {
+    let mut t = judged(thing(id, "Gold Pea", ME), Verdict::Sell, "S: peas");
+    (t.class, t.item_type, t.stack, t.max_stack, t.value) =
+        (PEA, 0x800, stack, 100, stack * 10_000);
+    t
+}
+
+fn pea_sale(id: u32, stack: u32) -> ForSale {
+    ForSale {
+        name: "Gold Pea".into(),
+        class: PEA,
+        max_stack: 100,
+        ..sale(id, stack * 10_000, stack)
+    }
+}
+
+/// A pack with four free slots: the pyreals of more than 7 peas don't fit.
+fn tight(items: Vec<Thing>) -> Seen {
+    let mut s = seen(pack_of(items), Vec::new());
+    s.free_main = 4;
+    s
+}
+
+/// The pack changed: what is new in it is carried, and the vendor takes it.
+fn change(s: &mut Seen, f: impl FnOnce(&mut Inventory)) {
+    let mut inv = (*s.inventory).clone();
+    f(&mut inv);
+    for id in inv.items.keys() {
+        s.carried.entry(*id).or_insert_with(|| Carried {
+            takes: true,
+            place: "Main Pack".into(),
+            order: id & 0xFFFF,
+            ..Carried::default()
+        });
+    }
+    s.inventory = Arc::new(inv);
+}
+
+fn acts(out: &[Out]) -> Vec<&Command> {
+    out.iter()
+        .filter_map(|o| match o {
+            Out::Act(c) => Some(c),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn part_stacks_are_merged_down_to_one_before_a_split_and_one_that_fits_is_sold_whole() {
+    let c = counter(Vec::new());
+    let why = || "w".to_owned();
+    let full = pea_sale(1, 100);
+    // Two part stacks too big to sell whole: the smaller goes onto the bigger.
+    let sales = [pea_sale(2, 20), pea_sale(3, 30), full.clone()];
+    match planner::split_clean(&c, &sales, &sales[0], 5, why(), Some(7)) {
+        Trade::Merge { source, target, .. } => assert_eq!((source.id, target.id), (2, 3)),
+        other => panic!("{other:?}"),
+    }
+    // A part stack that fits is sold whole, up to the most a whole sale holds.
+    let sales = [pea_sale(2, 7), pea_sale(3, 30)];
+    assert!(matches!(
+        planner::split_clean(&c, &sales, &sales[1], 5, why(), Some(7)),
+        Trade::Sell { items, total: 70_000 } if items[0].id == 2
+    ));
+    assert!(matches!(
+        planner::split_clean(&c, &sales, &sales[1], 5, why(), None),
+        Trade::Merge { .. }
+    ));
+    // One part stack left: the split is made from it, so the new stack has no part to join.
+    let sales = [pea_sale(3, 30), full.clone()];
+    assert!(matches!(
+        planner::split_clean(&c, &sales, &sales[1], 5, why(), None),
+        Trade::Split { item, count: 5, .. } if item.id == 3
+    ));
+    // Only full stacks: the split is made as asked.
+    let sales = [full.clone()];
+    assert!(matches!(
+        planner::split_clean(&c, &sales, &full, 5, why(), None),
+        Trade::Split { item, .. } if item.id == 1
+    ));
+    // Another item by the same name is not merged with it.
+    let mut other = pea_sale(4, 20);
+    other.class = PEA + 1;
+    let sales = [other, pea_sale(3, 30)];
+    assert!(matches!(
+        planner::split_clean(&c, &sales, &sales[1], 5, why(), None),
+        Trade::Split { item, .. } if item.id == 3
+    ));
+    // An item whose most to a stack is unknown is split plainly.
+    let plain = sale(5, 100_000, 100);
+    assert!(matches!(
+        planner::split_clean(&c, std::slice::from_ref(&plain), &plain, 5, why(), None),
+        Trade::Split { item, .. } if item.id == 5
+    ));
+
+    // The planner asks for the merge when the pyreals of neither part fit.
+    let s = tight(Vec::new());
+    let sales = [pea_sale(2, 20), pea_sale(3, 30)];
+    assert!(matches!(
+        next_trade(&c, &s, &[], &sales),
+        Trade::Merge { source, target, why }
+            if (source.id, target.id) == (2, 3)
+                && why == "one partial Gold Pea stack, so the split makes a new stack"
+    ));
+}
+
+#[test]
+fn a_split_is_found_as_a_new_stack_or_on_a_stack_it_joined() {
+    use planner::{resolve_split, SplitOutcome};
+    let siblings = BTreeMap::from([(1, 30), (2, 10)]);
+    let none = BTreeSet::new();
+    // The stack it made, holding the amount.
+    assert_eq!(
+        resolve_split(
+            5,
+            30,
+            25,
+            &siblings,
+            &BTreeSet::from([9]),
+            &[(1, 25, true), (9, 5, false)],
+            false
+        ),
+        SplitOutcome::NewStack { id: 9, count: 5 }
+    );
+    // A new stack of another count is the split's once the source shrank by the amount.
+    let created = BTreeSet::from([9]);
+    assert_eq!(
+        resolve_split(
+            5,
+            30,
+            30,
+            &siblings,
+            &created,
+            &[(1, 30, true), (9, 1, false)],
+            false
+        ),
+        SplitOutcome::Pending
+    );
+    assert_eq!(
+        resolve_split(
+            5,
+            30,
+            25,
+            &siblings,
+            &created,
+            &[(1, 25, true), (9, 1, false)],
+            false
+        ),
+        SplitOutcome::NewStack { id: 9, count: 1 }
+    );
+    assert_eq!(
+        resolve_split(
+            5,
+            30,
+            30,
+            &siblings,
+            &created,
+            &[(1, 30, true), (9, 1, false)],
+            true
+        ),
+        SplitOutcome::NewStack { id: 9, count: 1 }
+    );
+    // Nothing new: the units went onto a stack that was there.
+    assert_eq!(
+        resolve_split(
+            5,
+            30,
+            25,
+            &siblings,
+            &none,
+            &[(1, 25, true), (2, 15, true)],
+            false
+        ),
+        SplitOutcome::JoinedStack { id: 2, count: 15 }
+    );
+    // Nothing moved, and the wait is over.
+    let still = [(1, 30, true), (2, 10, true)];
+    assert_eq!(
+        resolve_split(5, 30, 30, &siblings, &none, &still, false),
+        SplitOutcome::Pending
+    );
+    assert_eq!(
+        resolve_split(5, 30, 30, &siblings, &none, &still, true),
+        SplitOutcome::Failed
+    );
+}
+
+#[test]
+fn a_stack_a_split_made_waits_for_its_appraisal_and_is_sold_whatever_a_rule_says_of_it() {
+    let mut av = AutoVendor::new(live());
+    let mut s = tight(vec![peas(0x5000_0001, 30)]);
+    av.start(VENDOR, "Test Vendor", secs(0));
+    av.tick(secs(1), Some(&s));
+    let out = av.tick(secs(2), Some(&s));
+    assert_eq!(
+        acts(&out),
+        [&Command::Split {
+            item: 0x5000_0001,
+            count: 5
+        }]
+    );
+    // The split comes. A rule reads the five peas as ones to keep.
+    change(&mut s, |inv| {
+        let a = inv.items.get_mut(&0x5000_0001).expect("the peas");
+        (a.stack, a.value) = (25, 250_000);
+        let mut five = judged(peas(0x5000_0002, 5), Verdict::Keep, "K: a few peas");
+        five.appraised = false;
+        put(inv, five);
+    });
+    // It is appraised, and no other split goes while it is.
+    let out = av.tick(secs(3), Some(&s));
+    assert_eq!(out, [Out::Do(Command::Appraise(0x5000_0002))]);
+    assert!(acts(&av.tick(secs(4), Some(&s))).is_empty());
+    change(&mut s, |inv| {
+        inv.items.get_mut(&0x5000_0002).expect("the five").appraised = true;
+    });
+    let out = av.tick(secs(5), Some(&s));
+    assert_eq!(acts(&out), [&Command::Sell(vec![0x5000_0002])]);
+    let c = s.counter.as_ref().expect("a vendor");
+    let sales = planner::for_sale(c, &s, &live(), &BTreeSet::new(), &av.offs);
+    assert_eq!(sales[0].rule, "S: peas (split off to sell)");
+    // Once it is gone it is forgotten.
+    change(&mut s, |inv| {
+        take_out(inv, 0x5000_0002);
+    });
+    av.tick(secs(6), Some(&s));
+    assert!(av.offs.made.is_empty());
+}
+
+#[test]
+fn a_split_is_waited_for_over_the_end_of_a_run_and_its_stack_appraised_in_the_next() {
+    let mut av = AutoVendor::new(live());
+    let mut s = tight(vec![peas(0x5000_0001, 30)]);
+    av.start(VENDOR, "Test Vendor", secs(0));
+    av.tick(secs(1), Some(&s));
+    assert_eq!(acts(&av.tick(secs(2), Some(&s))).len(), 1);
+    av.stop();
+    assert!(av.looking() && !av.holds(secs(2)));
+    // A run started again does not split while the first split has not come.
+    av.start(VENDOR, "Test Vendor", secs(3));
+    for t in 4..8 {
+        assert!(acts(&av.tick(secs(t), Some(&s))).is_empty());
+    }
+    av.stop();
+    // It comes with no run, and its stack is appraised all the same.
+    change(&mut s, |inv| {
+        let a = inv.items.get_mut(&0x5000_0001).expect("the peas");
+        (a.stack, a.value) = (25, 250_000);
+        let mut five = judged(peas(0x5000_0002, 5), Verdict::Keep, "K: a few peas");
+        five.appraised = false;
+        put(inv, five);
+    });
+    assert_eq!(
+        av.tick(secs(9), Some(&s)),
+        [Out::Do(Command::Appraise(0x5000_0002))]
+    );
+    assert!(!av.looking());
+    // The next run appraises it first whatever rule reads it, since it is to be sold.
+    av.start(VENDOR, "Test Vendor", secs(10));
+    let out = av.tick(secs(11), Some(&s));
+    assert_eq!(lines(&out), ["AutoVendor: identifying 1 item(s)..."]);
+}
+
+#[test]
+fn a_split_that_never_shows_up_three_times_ends_the_run() {
+    let mut av = AutoVendor::new(VendorSettings {
+        think: true,
+        ..live()
+    });
+    let s = tight(vec![peas(0x5000_0001, 30)]);
+    av.start(VENDOR, "Test Vendor", secs(0));
+    let mut out = Vec::new();
+    let mut t = 1;
+    while av.running().is_some() && t < 100 {
+        out.extend(av.tick(secs(t), Some(&s)));
+        t += 1;
+    }
+    let splits = out
+        .iter()
+        .filter(|o| matches!(o, Out::Act(Command::Split { .. })))
+        .count();
+    assert_eq!(splits, 3);
+    assert!(out.contains(&Out::Think(
+        "AutoVendor Fatal - splitting 5 off Gold Pea changed nothing, as the server didn't split it (still x30), 3 times in a row".into()
+    )));
+}
+
+#[test]
+fn a_merge_waits_for_a_count_to_move_and_one_that_never_moves_three_times_ends_the_run() {
+    let mut av = AutoVendor::new(live());
+    let mut s = tight(vec![peas(0x5000_0001, 30), peas(0x5000_0002, 20)]);
+    av.start(VENDOR, "Test Vendor", secs(0));
+    av.tick(secs(1), Some(&s));
+    let out = av.tick(secs(2), Some(&s));
+    assert_eq!(
+        acts(&out),
+        [&Command::JoinSome {
+            item: 0x5000_0002,
+            target: 0x5000_0001,
+            count: 20
+        }]
+    );
+    assert!(lines(&out)[0].starts_with("AutoVendor: merging Gold Pea stacks"));
+    // It lands: one part stack is left, and the split is made from it.
+    change(&mut s, |inv| {
+        take_out(inv, 0x5000_0002);
+        let a = inv.items.get_mut(&0x5000_0001).expect("the peas");
+        (a.stack, a.value) = (50, 500_000);
+    });
+    av.tick(secs(3), Some(&s));
+    assert_eq!(
+        acts(&av.tick(secs(4), Some(&s))),
+        [&Command::Split {
+            item: 0x5000_0001,
+            count: 5
+        }]
+    );
+
+    let mut av = AutoVendor::new(live());
+    let s = tight(vec![peas(0x5000_0001, 30), peas(0x5000_0002, 20)]);
+    av.start(VENDOR, "Test Vendor", secs(0));
+    let mut out = Vec::new();
+    let mut t = 1;
+    while av.running().is_some() && t < 100 {
+        out.extend(av.tick(secs(t), Some(&s)));
+        t += 1;
+    }
+    let merges = out
+        .iter()
+        .filter(|o| matches!(o, Out::Act(Command::JoinSome { .. })))
+        .count();
+    assert_eq!(merges, 3);
+    assert!(lines(&out)
+        .contains(&"AutoVendor Fatal - merging Gold Pea stacks moved nothing, 3 times in a row"));
+}
+
+#[test]
+fn eight_splits_and_merges_with_no_sale_between_end_the_run() {
+    let mut av = AutoVendor::new(live());
+    let mut s = tight(vec![peas(0x5000_0001, 30), peas(0x5000_0002, 20)]);
+    av.start(VENDOR, "Test Vendor", secs(0));
+    let mut out = Vec::new();
+    let mut t = 1;
+    while av.running().is_some() && t < 100 {
+        let now = av.tick(secs(t), Some(&s));
+        // Each merge moves one pea, and both stacks stay too big to sell whole.
+        if let Some(Command::JoinSome { item, target, .. }) = acts(&now).first().copied() {
+            let (item, target) = (*item, *target);
+            change(&mut s, |inv| {
+                for (id, by) in [(item, -1), (target, 1)] {
+                    let p = inv.items.get_mut(&id).expect("a stack");
+                    p.stack = p.stack.saturating_add_signed(by);
+                    p.value = p.stack * 10_000;
+                }
+            });
+        }
+        out.extend(now);
+        t += 1;
+    }
+    let merges = out
+        .iter()
+        .filter(|o| matches!(o, Out::Act(Command::JoinSome { .. })))
+        .count();
+    assert_eq!(merges, 8);
+    assert!(
+        lines(&out).contains(&"AutoVendor Fatal - 8 splits and merges of Gold Pea without a sale")
+    );
+}
+
+#[test]
+fn a_stack_is_valued_at_the_unit_most_of_its_kind_carry_or_at_a_fresh_split_reading() {
+    use planner::{fresh_split_reading, most_carried_unit};
+    assert_eq!(
+        most_carried_unit(&BTreeMap::from([(10, 90), (100, 10)])),
+        10
+    );
+    assert_eq!(
+        most_carried_unit(&BTreeMap::from([(10, 50), (100, 50)])),
+        100
+    );
+    assert!(fresh_split_reading(10, 10));
+    assert!(!fresh_split_reading(10, 5) && !fresh_split_reading(0, 0));
+
+    // Ten peas keep the value of a hundred after a split.
+    let mut stale = peas(0x5000_0002, 10);
+    stale.value = 1_000_000;
+    let s = seen(pack_of(vec![peas(0x5000_0001, 90), stale]), Vec::new());
+    let c = s.counter.as_ref().expect("a vendor");
+    let value = |offs: &SplitOffs, id: u32| {
+        planner::for_sale(c, &s, &live(), &BTreeSet::new(), offs)
+            .into_iter()
+            .find(|f| f.id == id)
+            .map(|f| f.value)
+    };
+    let mut offs = SplitOffs::default();
+    offs.read(&s.inventory);
+    assert_eq!(value(&offs, 0x5000_0002), Some(100_000));
+    // A stack a split has just made reads fresh, and its unit wins.
+    offs.made.insert(0x5000_0002, ("S: peas".into(), 10));
+    offs.read(&s.inventory);
+    assert_eq!(value(&offs, 0x5000_0001), Some(9_000_000));
+}
+
+#[test]
+fn a_run_ends_saying_why_a_ware_a_keep_count_wants_was_not_bought() {
+    let (c, mut s) = broke_at_taper();
+    let wants = [Wish {
+        listing: 0,
+        amount: 5,
+        rule: "B: tapers".into(),
+    }];
+    assert_eq!(
+        next_trade(&c, &s, &wants, &[]),
+        Trade::Done(Some(
+            "can't buy 5x Prismatic Taper (rule 'B: tapers'). It costs 500 pyreals each and you \
+             have 0. Nothing the profile sells is here to pay for it."
+                .into()
+        ))
+    );
+    let loose = ForSale {
+        rule: "loose note".into(),
+        ..note(2, 250_000, 1)
+    };
+    assert!(matches!(
+        next_trade_with(&c, &s, &wants, &[], &[loose]),
+        Trade::Done(Some(why)) if why.ends_with("No Sell rule matches a note stack here, so the loose Trade Note (250,000) (loose note) stays.")
+    ));
+    s.free_main = 1;
+    assert_eq!(
+        next_trade(&c, &s, &wants, &[]),
+        Trade::Done(Some(
+            "can't buy 5x Prismatic Taper (rule 'B: tapers') with only 1 free main-pack slot(s), \
+             as one always stays free."
+                .into()
+        ))
+    );
+    // A Keep rule that ran out of money is how it ends: nothing is said.
+    assert_eq!(
+        next_trade(&c, &s, &[wish(0, u64::MAX)], &[]),
+        Trade::Done(None)
+    );
+
+    // A run says it as it ends.
+    let mut av = AutoVendor::new(live());
+    let mut s = seen(
+        inventory(100),
+        vec![wanted(
+            listing(0x7000_0001, "Prismatic Taper", 500, 5000),
+            Some(5),
+        )],
+    );
+    s.funds = 0;
+    av.start(VENDOR, "Test Vendor", secs(0));
+    av.tick(secs(1), Some(&s));
+    let said = lines(&av.tick(secs(2), Some(&s))).join("\n");
+    assert!(
+        said.contains("AutoVendor: can't buy 5x Prismatic Taper (rule 'B: Prismatic Taper')."),
+        "{said}"
+    );
+    assert!(said.contains("AutoVendor finished: Test Vendor"));
+}
+
+#[test]
+fn a_run_with_a_ware_still_wanted_waits_for_a_loose_note_to_be_appraised() {
+    let mut av = AutoVendor::new(live());
+    let mut n = junk(0x5000_0001, "Trade Note (250,000)");
+    (n.item_type, n.value, n.appraised) = (NOTE, 250_000, false);
+    n.never_sell = Some(NeverSell::TradeNote);
+    let mut s = seen(
+        pack_of(vec![n]),
+        vec![wanted(
+            listing(0x7000_0001, "Prismatic Taper", 500, 5000),
+            None,
+        )],
+    );
+    s.funds = 0;
+    // Not a type this vendor buys, so the run's first round of appraisals leaves it.
+    s.counter.as_mut().expect("a vendor").types = 0x1000;
+    av.start(VENDOR, "Test Vendor", secs(0));
+    av.tick(secs(1), Some(&s));
+    let mut out = Vec::new();
+    for ms in (2000..7000).step_by(250) {
+        out.extend(av.tick(Duration::from_millis(ms), Some(&s)));
+    }
+    let asked = out
+        .iter()
+        .filter(|o| **o == Out::Do(Command::Appraise(0x5000_0001)))
+        .count();
+    assert_eq!(asked, 3, "{out:?}");
+    // Three asked and none answered: the run ends.
+    assert!(av.running().is_none());
+}
+
+#[test]
+fn a_vendor_that_pays_nothing_is_sold_nothing_with_the_default_profile() {
+    assert_eq!(vendor_pays(0.0, true, 250_000), 0);
+    assert_eq!(player_pays(0.0, false, 100), 0);
+    let mut s = seen(pack_of(vec![junk(0x5000_0001, "Bracelet")]), Vec::new());
+    s.counter.as_mut().expect("a vendor").buy_rate = 0.0;
+    assert!(sold(&s, &live()).is_empty());
+    assert_eq!(
+        planner::held_back(&s, &live()),
+        [(
+            "everything".to_owned(),
+            "Test Vendor pays nothing (buy rate 0) and the profile is default.utl".to_owned()
+        )]
+    );
+    let mut av = AutoVendor::new(live());
+    av.start(VENDOR, "Test Vendor", secs(0));
+    let out = av.tick(secs(1), Some(&s));
+    assert!(lines(&out)[0].starts_with(
+        "AutoVendor: Test Vendor pays nothing for items (buy rate 0), so nothing is sold to it"
+    ));
+    assert!(acts(&av.tick(secs(2), Some(&s))).is_empty());
+    // Its own profile sells to it as written.
+    s.own_profile = true;
+    assert_eq!(sold(&s, &live()), ["Bracelet"]);
+}
+
+#[test]
+fn a_sale_refused_for_one_item_it_names_leaves_that_item_out() {
+    let mut av = AutoVendor::new(live());
+    let s = seen(
+        pack_of(vec![
+            junk(0x5000_0001, "Bracelet"),
+            junk(0x5000_0002, "Necklace"),
+        ]),
+        Vec::new(),
+    );
+    av.start(VENDOR, "Test Vendor", secs(0));
+    av.tick(secs(1), Some(&s));
+    assert_eq!(
+        acts(&av.tick(secs(2), Some(&s))),
+        [&Command::Sell(vec![0x5000_0001, 0x5000_0002])]
+    );
+    av.answered(&Err("0x50000001 is not in your packs".into()), secs(2));
+    // It is not counted as a failure: two refusals more leave the run going.
+    let mut t = 4;
+    for _ in 1..MAX_FAILURES {
+        assert_eq!(
+            acts(&av.tick(secs(t), Some(&s))),
+            [&Command::Sell(vec![0x5000_0002])]
+        );
+        av.answered(&Err("refused (0x001D)".into()), secs(t));
+        assert!(av.running().is_some());
+        t += 2;
+    }
 }

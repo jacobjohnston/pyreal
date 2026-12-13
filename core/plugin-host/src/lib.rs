@@ -875,6 +875,24 @@ impl PluginHost {
             .unwrap_or_default()
     }
 
+    /// What `/ra pets` asked of the Pets tab's window since the last call: `show`, `hide` or
+    /// `toggle`.
+    pub fn take_pets_window(&mut self) -> Option<String> {
+        self.shared
+            .automation
+            .as_mut()
+            .and_then(automation::Native::take_pets_window)
+    }
+
+    /// Whether `/ra ammo show` asked for the Settings window at its Combat tab since the last
+    /// call.
+    pub fn take_ammo_window(&mut self) -> bool {
+        self.shared
+            .automation
+            .as_mut()
+            .is_some_and(automation::Native::take_ammo_window)
+    }
+
     /// Whether Auto-Loot asked for the main pack to be tidied since the last call.
     pub fn take_automation_tidy(&mut self) -> bool {
         self.shared

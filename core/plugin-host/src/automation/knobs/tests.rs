@@ -125,6 +125,9 @@ const VALUES: &[(&str, &str)] = &[
     ("buff.level_6", "253"),
     ("buff.level_7", "293"),
     ("buff.level_8", "333"),
+    ("combat.ammo_kind", "Deadly Prismatic"),
+    ("combat.make_ammo_below", "250"),
+    ("combat.make_ammo_up_to", "750"),
     ("vendor.tries", "7"),
     ("vendor.tries_ms", "2000"),
 ];

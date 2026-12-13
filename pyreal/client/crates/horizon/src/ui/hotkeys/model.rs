@@ -423,20 +423,25 @@ pub static BUILT_INS: [HotkeyAction; 49] = [
         act("forcerebuff", "Force rebuff", Does::Rebuff(true)),
         "Casts every buff again now, as the dashboard's Force Rebuff does.",
     ),
-    lacks(
-        "heal",
-        "Heal now (one touch)",
-        "Pyreal's Auto-Heal has no one-touch heal to run on a key.",
+    tip(
+        act("heal", "Heal now (one touch)", Does::Chat("/ra heal")),
+        "Uses the best you have for health now, whatever the lines say, as /ra heal does.",
     ),
-    lacks(
-        "stamina",
-        "Restore stamina now (one touch)",
-        "Pyreal's Auto-Heal has no one-touch stamina to run on a key.",
+    tip(
+        act(
+            "stamina",
+            "Restore stamina now (one touch)",
+            Does::Chat("/ra stam"),
+        ),
+        "Uses the best you have for stamina now, whatever the lines say, as /ra stam does.",
     ),
-    lacks(
-        "mana",
-        "Restore mana now (one touch)",
-        "Pyreal's Auto-Heal has no one-touch mana to run on a key.",
+    tip(
+        act(
+            "mana",
+            "Restore mana now (one touch)",
+            Does::Chat("/ra mana"),
+        ),
+        "Uses the best you have for mana now, whatever the lines say, as /ra mana does.",
     ),
     tip(
         act(
@@ -627,10 +632,9 @@ pub static BUILT_INS: [HotkeyAction; 49] = [
         "PropertyDump",
         "Pyreal has no word that lists an object's properties in chat.",
     )),
-    more(lacks(
-        "vt:recharge",
-        "Recharge",
-        "Pyreal's Auto-Heal has no one-touch top off to run on a key.",
+    more(tip(
+        act("vt:recharge", "Recharge", Does::Chat("/ra recharge")),
+        "Tops off one vital now by the top-off lines, as /ra recharge does.",
     )),
     more(lacks(
         "vt:navprio",

@@ -12,6 +12,7 @@ const WAND: u32 = 0x5000_0101;
 const KIT: u32 = 0x5000_0201;
 const POTION: u32 = 0x5000_0202;
 const APPLE: u32 = 0x5000_0203;
+const RATIONS: u32 = 0x5000_0204;
 const HELD: u32 = 0x0100_0000;
 
 /// The scripted table's Heal Self I, Revitalize Self I and Stamina to Mana Self I as the game
@@ -84,6 +85,16 @@ fn apple() -> ScriptedObject {
         value: 2,
         useability: Some(0x0002),
         ..ScriptedObject::default()
+    }
+}
+
+/// Food whose name says it restores stamina.
+fn rations() -> ScriptedObject {
+    ScriptedObject {
+        id: RATIONS,
+        name: "Field Rations".into(),
+        class: 9_999,
+        ..apple()
     }
 }
 
@@ -245,13 +256,19 @@ fn a_vital_nothing_can_restore_says_so_on_the_row_and_in_the_log() {
 }
 
 #[test]
-fn food_restores_stamina() {
-    let mut run = run_with(vec![apple()], false);
+fn food_restores_stamina_when_its_name_says_so() {
+    let mut run = run_with(vec![apple(), rations()], false);
     run.set_vitals((400, 400), (50, 400), (400, 400));
     on(&mut run);
+    // Between fights stamina is refilled only under Top Off Stamina.
+    run.host()
+        .set_automation_option(BotFeature::Vitals, "stamina_idle_below", "95");
     run.advance(10.0);
-    let me = format!("use {APPLE:#x}");
-    assert!(run.sent().contains(&me), "{:?}", run.sent());
+    let rations = format!("use {RATIONS:#x}");
+    assert!(run.sent().contains(&rations), "{:?}", run.sent());
+    // An apple's name says nothing of stamina, so it is never eaten for it.
+    let apple = format!("use {APPLE:#x}");
+    assert!(!run.sent().contains(&apple), "{:?}", run.sent());
 }
 
 #[test]
