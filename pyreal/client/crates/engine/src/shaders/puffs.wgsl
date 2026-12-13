@@ -26,6 +26,9 @@ const PUFF_DEATH: f32 = 0.88;
 // The kind's bits in a run's material word (above its first and count), and the first kind
 // `smoke.wgsl` marches (`puffs::SMOKE`).
 const PUFF_KINDS: u32 = 31u;
+// The one kind a pipeline marches (`puffs::MARCHED_ALONE`), so the others' code drops out of it;
+// all of them at its default.
+override PUFF_ONLY: u32 = 31u;
 const PUFF_SMOKE: u32 = 3u;
 // A frost elemental's snow (`puffs::SNOW`), marched with steam.
 const PUFF_SNOW: u32 = 6u;
@@ -237,7 +240,7 @@ fn puff_seed(i: u32) -> u32 {
 // eased in at its birth; steam's swells into being while it is small.
 fn puff_weight(i: u32) -> f32 {
     let age = puff_age(i);
-    let kind = (particles[i].material >> 23u) & PUFF_KINDS;
+    let kind = select((particles[i].material >> 23u) & PUFF_KINDS, PUFF_ONLY, PUFF_ONLY != PUFF_KINDS);
     if (kind == PUFF_SNOW) {
         // Snow holds its body as its pictures fade: they fade as the next ones come.
         return pow(clamp(particles[i].alpha, 0.0, 1.0), 0.3) * smoothstep(0.0, STEAM_SWELL, puff_ball(i).w);
@@ -944,7 +947,7 @@ fn puff_seen(in: PuffOut) -> vec4<f32> {
     let p = particles[in.index];
     let first = p.material & 0x7FFFu;
     let count = puff_count(first, (p.material >> 15u) & 0xFFu);
-    let kind = (p.material >> 23u) & PUFF_KINDS;
+    let kind = select((p.material >> 23u) & PUFF_KINDS, PUFF_ONLY, PUFF_ONLY != PUFF_KINDS);
     // A portal is its own disc (`gates.wgsl`).
     if (kind == GATE_KIND) {
         return gate_volume(in);

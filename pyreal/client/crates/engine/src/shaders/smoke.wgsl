@@ -275,7 +275,7 @@ fn smokes_volume(in: PuffOut) -> vec4<f32> {
     let first = p.material & 0x7FFFu;
     let all = (p.material >> 15u) & 0xFFu;
     let count = puff_count(first, all);
-    let fk = smokes_kind((p.material >> 23u) & 31u);
+    let fk = smokes_kind(select((p.material >> 23u) & 31u, PUFF_ONLY, PUFF_ONLY != PUFF_KINDS));
     let eye = frame.camera.xyz;
     let dir = normalize(in.world - eye);
     let px = in.clip.xy;

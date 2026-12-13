@@ -2203,6 +2203,25 @@ fn headless(a: &Args) -> Result<(), String> {
         engine.renderer.particle_draws,
         engine.particles.cpu_ms
     );
+    // Each vapour body drawn: its kind, its balls and its share of the screen.
+    #[allow(clippy::cast_precision_loss)] // a picture's size
+    let view_proj = camera.view_projection(a.size.0 as f32 / a.size.1 as f32);
+    let vapour: Vec<String> = engine
+        .particles
+        .puff_runs
+        .iter()
+        .map(|&run| {
+            let balls = engine.particles.run_balls(run);
+            let share =
+                pyreal_engine::puffs::screen_share(&balls, camera.position, view_proj) * 100.0;
+            let kind = engine.particles.run_kind(run);
+            let name = pyreal_engine::puffs::KIND_NAMES
+                .get(usize::from(kind))
+                .unwrap_or(&"?");
+            format!("{name} {} {share:.0}%", balls.len())
+        })
+        .collect();
+    println!("vapour bodies: {} [{}]", vapour.len(), vapour.join(", "));
     if let Some(land) = engine.land.as_ref() {
         let (sin, cos) = pyreal_primitives::num::math::sin_cosf(camera.yaw);
         let h = pyreal_engine::falls::heard(

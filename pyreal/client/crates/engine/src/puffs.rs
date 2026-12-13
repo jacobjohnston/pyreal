@@ -52,6 +52,15 @@ pub const WISP: u8 = 11;
 /// A Shadow heritage's crown smoke ([`crown_of`]): thin dark threads rising from the head, curling
 /// and thinning as they go, laid over what is behind them. `shaders/smoke.wgsl` marches it.
 pub const CROWN: u8 = 12;
+/// The kinds each marched by a pipeline of their own (`puffs.wgsl`'s `PUFF_ONLY`), the others'
+/// code left out of it; the rest share one.
+pub const MARCHED_ALONE: [u8; 4] = [STEAM, SMOKE, HAZE, GAS];
+
+/// Which of [`MARCHED_ALONE`]'s pipelines marches `kind`, if one does.
+#[must_use]
+pub fn marched_alone(kind: u8) -> Option<usize> {
+    MARCHED_ALONE.iter().position(|&k| k == kind)
+}
 /// Each kind's name, by its number.
 pub const KIND_NAMES: [&str; 13] = [
     "acid", "steam", "frost", "smoke", "dust", "vortex", "snow", "portal", "haze", "gas", "fume",

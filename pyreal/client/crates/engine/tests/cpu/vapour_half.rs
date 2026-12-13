@@ -7,6 +7,7 @@ use pyreal_engine::puffs::{
     half_bodies, half_size, half_slot, screen_share, ACID, DUST, GAS, HALF_BODIES, HALF_COLUMNS,
     HALF_FROM, HALF_PIXELS, HALF_SHIFT, OUTLINE_WIDEN, SMOKE, SNOW, STEAM, VORTEX, WISP,
 };
+use pyreal_engine::puffs::{marched_alone, MARCHED_ALONE};
 use pyreal_engine::renderer::source;
 use pyreal_engine::Camera;
 use pyreal_primitives::num::math;
@@ -171,4 +172,38 @@ fn the_vapour_shader_knows_the_quarters_mark_and_the_outlines_octagon() {
     assert!(wgsl.contains(&format!("const PUFF_HALF_COLUMNS: u32 = {HALF_COLUMNS}u;")));
     assert!(wgsl.contains(&format!("const PUFF_OUTLINE_WIDEN: f32 = {OUTLINE_WIDEN};")));
     assert!((OUTLINE_WIDEN - 1.0 / math::cosf(std::f32::consts::PI / 8.0)).abs() < 1e-6);
+}
+
+/// Each kind marched by a pipeline of its own is one the shader's `PUFF_ONLY` names (its default
+/// marches every kind), and the forward module holds together with each.
+#[test]
+fn each_kind_marched_alone_has_a_shader_of_its_own() {
+    let wgsl = source::forward();
+    assert!(wgsl.contains("const PUFF_KINDS: u32 = 31u;"));
+    assert!(wgsl.contains("override PUFF_ONLY: u32 = 31u;"));
+    let module = naga::front::wgsl::parse_str(&wgsl).expect("the forward module");
+    let info = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .expect("valid");
+    for (k, &kind) in MARCHED_ALONE.iter().enumerate() {
+        assert_eq!(marched_alone(kind), Some(k));
+        assert!(u32::from(kind) < 31, "{kind}");
+        let only: naga::back::PipelineConstants = [("PUFF_ONLY".to_owned(), f64::from(kind))]
+            .into_iter()
+            .collect();
+        for entry in ["fs_puff", "fs_puff_half"] {
+            naga::back::pipeline_constants::process_overrides(
+                &module,
+                &info,
+                Some((naga::ShaderStage::Fragment, entry)),
+                &only,
+            )
+            .unwrap_or_else(|e| panic!("{entry} for kind {kind}: {e:?}"));
+        }
+    }
+    assert_eq!(marched_alone(ACID), None);
+    assert_eq!(marched_alone(WISP), None);
 }
