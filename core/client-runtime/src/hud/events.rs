@@ -545,6 +545,11 @@ impl Hud {
                         if m.text.contains(super::ACE_GREETING) {
                             self.ace_world = true;
                         }
+                        // Not retail's: the shard not finding a member the allegiance window
+                        // asked about in the background prints nothing.
+                        if world.allegiance_branch_not_found(&m.text, self.now.0) {
+                            return;
+                        }
                         // A player-killer death broadcast carries the tag `[PKDe]`. With the
                         // hear-PK-deaths option off the line is dropped before anything else;
                         // with it on, the tag is taken out and the line goes on to the squelch
@@ -1023,6 +1028,10 @@ impl Hud {
                                 )
                                 .map(|c| c.body),
                             );
+                        }
+                        // Not retail's: the allegiance window's background ask prints nothing.
+                        if world.allegiance_branch_refused(m.error_type, self.now.0) {
+                            return;
                         }
                         if let Some(c) =
                             pyreal_client_contract::chat::failure::handle_failure_event_in(

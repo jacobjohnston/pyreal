@@ -315,21 +315,35 @@ pub fn fellowship(view: &dyn GameView) -> Value {
 }
 
 /// The character's allegiance, or nil outside one: `{ name, members, followers, rank, monarch,
-/// patron, vassals }`, each person `{ id, name, online, rank, passed_up }`.
+/// patron, vassals }`, each person `{ id, name, online, rank, passed_up, level, heritage, gender,
+/// loyalty, leadership }`, plus `followers` and `vassals` once the Allegiance window has opened
+/// their branch.
 #[must_use]
 pub fn allegiance(view: &dyn GameView) -> Value {
     let r = view.allegiance_roster();
     if r.monarch.is_none() && r.patron.is_none() && r.vassals.is_empty() && r.total_members == 0 {
         return Value::Nil;
     }
-    let person = |e: &pyreal_client_contract::view::AllegianceEntry| {
-        Value::map()
+    fn person(e: &pyreal_client_contract::view::AllegianceEntry) -> Value {
+        let mut v = Value::map()
             .with("id", e.id.0)
             .with("name", e.full_name.as_str())
             .with("online", e.logged_in)
             .with("rank", u32::from(e.rank))
             .with("passed_up", e.cp_tithed)
-    };
+            .with("level", e.level)
+            .with("heritage", e.heritage.as_str())
+            .with("gender", u32::from(e.gender))
+            .with("loyalty", u32::from(e.loyalty))
+            .with("leadership", u32::from(e.leadership));
+        if let Some(b) = &e.branch {
+            v = v.with("followers", b.followers).with(
+                "vassals",
+                Value::List(b.vassals.iter().map(person).collect()),
+            );
+        }
+        v
+    }
     Value::map()
         .with("name", r.allegiance_name.as_str())
         .with("members", r.total_members)
@@ -366,6 +380,7 @@ mod tests {
             logged_in: true,
             rank: 1,
             cp_tithed,
+            ..AllegianceEntry::default()
         };
         let a = allegiance(&V(AllegianceRoster {
             total_members: 3,
@@ -377,5 +392,45 @@ mod tests {
         let vassals = a.get("vassals").as_list().expect("a list");
         assert_eq!(vassals[0].get("passed_up").as_i64(), Some(4_000_000_000));
         assert_eq!(a.get("patron").get("passed_up").as_i64(), Some(0));
+    }
+
+    /// Each person carries their level and the rest, and an opened vassal their own vassals.
+    #[test]
+    fn each_person_carries_their_facts_and_an_opened_branch() {
+        let sub = AllegianceEntry {
+            id: ObjectId(4),
+            full_name: "Corus".into(),
+            level: 247,
+            ..AllegianceEntry::default()
+        };
+        let vassal = AllegianceEntry {
+            id: ObjectId(3),
+            full_name: "Akira".into(),
+            level: 274,
+            heritage: "Sho".into(),
+            gender: 2,
+            loyalty: 120,
+            leadership: 80,
+            branch: Some(pyreal_client_contract::view::AllegianceBranchEntry {
+                followers: 1,
+                vassals: vec![sub],
+            }),
+            ..AllegianceEntry::default()
+        };
+        let a = allegiance(&V(AllegianceRoster {
+            total_members: 3,
+            vassals: vec![vassal],
+            ..AllegianceRoster::default()
+        }));
+        let akira = &a.get("vassals").as_list().expect("a list")[0];
+        assert_eq!(akira.get("level").as_i64(), Some(274));
+        assert_eq!(akira.get("heritage").as_str(), Some("Sho"));
+        assert_eq!(akira.get("gender").as_i64(), Some(2));
+        assert_eq!(akira.get("loyalty").as_i64(), Some(120));
+        assert_eq!(akira.get("leadership").as_i64(), Some(80));
+        assert_eq!(akira.get("followers").as_i64(), Some(1));
+        let corus = &akira.get("vassals").as_list().expect("Akira's vassals")[0];
+        assert_eq!(corus.get("level").as_i64(), Some(247));
+        assert!(corus.get("vassals").as_list().is_none(), "not opened");
     }
 }

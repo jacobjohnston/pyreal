@@ -172,6 +172,7 @@ fn the_vassals_scroll_and_the_buttons_under_them_keep_their_presses() {
         logged_in: true,
         rank: 1,
         cp_tithed: 0,
+        ..AllegianceEntry::default()
     };
     state.roster = AllegianceRoster {
         total_members: 42,
@@ -204,6 +205,178 @@ fn the_vassals_scroll_and_the_buttons_under_them_keep_their_presses() {
     h.release();
     let (_, target, _, _) = out.allegiance_question.expect("Release asks");
     assert_eq!(target, ObjectId(0x5000_0200 + 39));
+}
+
+/// The vassal rows, top first.
+fn vassal_rows(h: &Harness, body: Rect) -> Vec<Rect> {
+    let foot = body.bottom() - 30.0;
+    let mut rows: Vec<Rect> = h
+        .input
+        .nav
+        .last
+        .targets
+        .iter()
+        .map(|t| t.rect)
+        .filter(|r| (r.h - 26.0).abs() < 0.5 && r.y < foot && body.contains(r.x + 1.0, r.y + 1.0))
+        .collect();
+    rows.sort_by(|a, b| a.y.partial_cmp(&b.y).unwrap());
+    rows
+}
+
+#[test]
+fn a_vassals_marker_asks_for_their_branch_and_lists_it_under_them() {
+    use pyreal_client_contract::view::AllegianceBranchEntry;
+    let mut state = in_world();
+    let entry = |id: u32, name: &str| AllegianceEntry {
+        id: ObjectId(id),
+        name: name.into(),
+        full_name: name.into(),
+        level: 200,
+        ..AllegianceEntry::default()
+    };
+    state.roster = AllegianceRoster {
+        total_members: 4,
+        vassals: vec![entry(0x5000_0010, "Akira"), entry(0x5000_0011, "Kiyoshi")],
+        can_ask_branches: true,
+        ..AllegianceRoster::default()
+    };
+    let mut h = opened(&state, WindowId::Allegiance);
+    let b = body(&h, WindowId::Allegiance);
+    let rows = vassal_rows(&h, b);
+    assert_eq!(rows.len(), 2);
+    let marker = |r: Rect| (r.x + 29.0, r.y + r.h / 2.0);
+    let asked = press(&mut h, &state, marker(rows[0]));
+    assert!(
+        asked.contains(&UiRequest::AllegianceBranch {
+            id: ObjectId(0x5000_0010),
+            name: "Akira".into()
+        }),
+        "{asked:?}"
+    );
+    // While the answer is on its way nothing is listed under Akira; then Corus is.
+    h.frame(&state);
+    assert_eq!(vassal_rows(&h, b).len(), 2);
+    state.roster.vassals[0].branch = Some(AllegianceBranchEntry {
+        followers: 1,
+        vassals: vec![entry(0x5000_0100, "Corus")],
+    });
+    h.frame(&state);
+    h.frame(&state);
+    let rows = vassal_rows(&h, b);
+    assert_eq!(rows.len(), 3, "Akira, Corus, Kiyoshi");
+    // Release is for the player's own vassals: off for Corus, on for Kiyoshi.
+    let bw = (b.w - 12.0) / 3.0;
+    let release = (b.x + 2.0 * (bw + 6.0) + bw / 2.0, b.bottom() - 30.0 + 14.0);
+    press(&mut h, &state, centre(rows[1]));
+    h.move_to(release.0, release.1);
+    h.frame(&state);
+    h.press();
+    let out = h.frame(&state);
+    h.release();
+    h.frame(&state);
+    assert!(
+        out.allegiance_question.is_none(),
+        "Corus is not the player's vassal"
+    );
+    press(&mut h, &state, centre(rows[2]));
+    h.move_to(release.0, release.1);
+    h.frame(&state);
+    h.press();
+    let out = h.frame(&state);
+    h.release();
+    h.frame(&state);
+    let (_, target, _, _) = out.allegiance_question.expect("Release asks");
+    assert_eq!(target, ObjectId(0x5000_0011));
+    // The window's refresh asks about the opened branch again.
+    state.clock += pyreal_horizon::ui::panels::ALLEGIANCE_REFRESH_SECONDS + 1.0;
+    let again = h.frame(&state).requests;
+    assert!(
+        again
+            .iter()
+            .any(|r| matches!(r, UiRequest::AllegianceBranch { name, .. } if name == "Akira")),
+        "{again:?}"
+    );
+    // Pressing the marker again closes the branch without asking.
+    let closed = press(&mut h, &state, marker(rows[0]));
+    assert!(
+        !closed
+            .iter()
+            .any(|r| matches!(r, UiRequest::AllegianceBranch { .. })),
+        "{closed:?}"
+    );
+    h.frame(&state);
+    assert_eq!(vassal_rows(&h, b).len(), 2);
+}
+
+fn branch_asks(requests: &[UiRequest]) -> Vec<&str> {
+    requests
+        .iter()
+        .filter_map(|r| match r {
+            UiRequest::AllegianceBranch { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_window_probes_once_and_offers_markers_only_where_the_shard_answers() {
+    use pyreal_client_contract::view::AllegianceBranchEntry;
+    let mut state = in_world();
+    let entry = |id: u32, name: &str| AllegianceEntry {
+        id: ObjectId(id),
+        name: name.into(),
+        full_name: name.into(),
+        ..AllegianceEntry::default()
+    };
+    state.roster = AllegianceRoster {
+        total_members: 4,
+        vassals: vec![entry(0x5000_0010, "Akira"), entry(0x5000_0011, "Kiyoshi")],
+        branch_probe: Some(ObjectId(0x5000_0010)),
+        ..AllegianceRoster::default()
+    };
+    let mut h = Harness::new(Default::default());
+    assert!(
+        branch_asks(&h.frame(&state).requests).is_empty(),
+        "not while closed"
+    );
+    h.ui.windows.open(WindowId::Allegiance, 0.0);
+    assert_eq!(
+        branch_asks(&h.frame(&state).requests),
+        ["Akira"],
+        "the probe"
+    );
+    // The game takes the probe out. Unanswered or refused, it leaves no marker.
+    state.roster.branch_probe = None;
+    for _ in 0..12 {
+        assert!(branch_asks(&h.frame(&state).requests).is_empty());
+    }
+    let b = body(&h, WindowId::Allegiance);
+    let rows = vassal_rows(&h, b);
+    let marker = |r: Rect| (r.x + 29.0, r.y + r.h / 2.0);
+    assert!(branch_asks(&press(&mut h, &state, marker(rows[0]))).is_empty());
+    // The shard answered: the markers open branches.
+    state.roster.can_ask_branches = true;
+    assert_eq!(
+        branch_asks(&press(&mut h, &state, marker(rows[0]))),
+        ["Akira"]
+    );
+    state.roster.vassals[0].branch = Some(AllegianceBranchEntry {
+        followers: 1,
+        vassals: vec![entry(0x5000_0100, "Corus")],
+    });
+    h.frame(&state);
+    assert_eq!(vassal_rows(&h, b).len(), 3);
+    // A refusal mid-tree: the game drops every branch, and nothing is asked again.
+    state.roster.can_ask_branches = false;
+    state.roster.vassals[0].branch = None;
+    h.frame(&state);
+    assert_eq!(vassal_rows(&h, b).len(), 2);
+    assert!(branch_asks(&press(&mut h, &state, marker(rows[1]))).is_empty());
+    state.clock += pyreal_horizon::ui::panels::ALLEGIANCE_REFRESH_SECONDS + 1.0;
+    assert!(
+        branch_asks(&h.frame(&state).requests).is_empty(),
+        "nor on the refresh"
+    );
 }
 
 #[test]

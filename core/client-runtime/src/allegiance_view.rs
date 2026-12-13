@@ -11,7 +11,7 @@
 //! display name, and online fields. Those are the same three lookups the original panel performs
 //! for each node.
 
-use pyreal_client_contract::view::{AllegianceEntry, AllegianceRoster};
+use pyreal_client_contract::view::{AllegianceBranchEntry, AllegianceEntry, AllegianceRoster};
 use pyreal_rules::quality::QualityRead;
 
 /// Int property 30, the player's allegiance rank as the shard stores it.
@@ -64,17 +64,41 @@ pub fn roster(
         monarch: ids.monarch.and_then(entry),
         patron: ids.patron.and_then(entry),
         vassals: ids.vassals.into_iter().filter_map(entry).collect(),
+        can_ask_branches: w.can_ask_allegiance_branches(),
+        branch_probe: w.allegiance_branch_probe(),
     }
 }
 
-/// Look up one allegiance node and project the identity, login state, rank, and passed-up
-/// experience the panel reads from it.
+/// Look up one allegiance node in the tree `0x0020` sent and project it, with any branch below it.
 fn entry_for(
     w: &pyreal_client_model::World,
     id: pyreal_primitives::ObjectId,
 ) -> Option<AllegianceEntry> {
     let d = w.allegiance.look_up(id)?;
-    Some(AllegianceEntry {
+    let mut path = Vec::new();
+    Some(project(w, d, &mut path))
+}
+
+/// One member as the panel reads them, with their branch when an info answer gave it. `path` holds
+/// the branch's ancestors so that answers which name each other end the walk.
+fn project(
+    w: &pyreal_client_model::World,
+    d: &pyreal_client_model::allegiance::AllegianceData,
+    path: &mut Vec<pyreal_primitives::ObjectId>,
+) -> AllegianceEntry {
+    let known = (!path.contains(&d.id))
+        .then(|| w.allegiance_branches.known.get(&d.id))
+        .flatten();
+    let branch = known.map(|b| {
+        path.push(d.id);
+        let vassals = b.vassals.iter().map(|v| project(w, v, path)).collect();
+        path.pop();
+        AllegianceBranchEntry {
+            followers: b.followers,
+            vassals,
+        }
+    });
+    AllegianceEntry {
         id: d.id,
         // `full_name` prepends the rank title selected by rank, heritage group, and gender, and
         // falls back to the bare name when the rank is out of range.
@@ -82,7 +106,19 @@ fn entry_for(
         logged_in: d.is_logged_in(),
         rank: d.rank,
         cp_tithed: d.cp_tithed,
-    })
+        name: d.name.clone(),
+        level: d.level,
+        heritage: pyreal_rules::allegiance::heritage_name(d.hg)
+            .unwrap_or_default()
+            .to_owned(),
+        gender: d.gender,
+        loyalty: d.loyalty,
+        leadership: d.leadership,
+        cp_cached: d.cp_cached,
+        sworn_seconds: u32::try_from(d.allegiance_age).unwrap_or(0),
+        branch,
+        unreachable: w.allegiance_branches.unreachable.contains(&d.id),
+    }
 }
 
 #[cfg(test)]
@@ -167,6 +203,123 @@ mod tests {
         assert_eq!(
             r.vassals.iter().map(|e| e.cp_tithed).collect::<Vec<_>>(),
             [1_234_567]
+        );
+    }
+
+    /// The monarch's two vassals, one with a branch two levels deep from info answers.
+    #[test]
+    fn the_roster_carries_sub_vassals_from_info_answers_with_their_facts() {
+        use pyreal_client_model::allegiance::{AllegianceBranch, AllegianceData};
+        let node = |id: u32, name: &str, level: u32| AllegianceData {
+            id: ObjectId(id),
+            name: name.into(),
+            gender: 2,
+            hg: 3,
+            rank: 4,
+            level,
+            loyalty: 120,
+            leadership: 80,
+            allegiance_age: 3 * 86_400,
+            ..AllegianceData::default()
+        };
+        let mut w = pyreal_client_model::World::new();
+        w.allegiance.add(None, node(1, "Ethan", 275));
+        w.allegiance.add(Some(ObjectId(1)), node(2, "Akira", 274));
+        w.allegiance.add(Some(ObjectId(1)), node(3, "Kiyoshi", 265));
+        w.player = Some(ObjectId(1));
+        let branch = |of: AllegianceData, followers: u32, vassals: Vec<AllegianceData>| {
+            (
+                of.id,
+                AllegianceBranch {
+                    data: of,
+                    followers,
+                    vassals,
+                },
+            )
+        };
+        let known = &mut w.allegiance_branches.known;
+        known.extend([
+            branch(node(2, "Akira", 274), 2, vec![node(20, "Corus", 247)]),
+            branch(node(20, "Corus", 247), 1, vec![node(200, "Isys", 243)]),
+            branch(node(3, "Kiyoshi", 265), 0, Vec::new()),
+        ]);
+        let r = roster(&w, None, None);
+        assert!(
+            !r.can_ask_branches,
+            "nothing offered before the shard answers"
+        );
+        assert_eq!(r.branch_probe, Some(ObjectId(3)), "the window's one probe");
+        w.allegiance_branches.access = pyreal_client_model::allegiance::BranchAccess::Granted;
+        w.allegiance_branches.unreachable.insert(ObjectId(3));
+        let r = roster(&w, None, None);
+        assert!(r.can_ask_branches);
+        assert_eq!(r.branch_probe, None);
+        assert!(r
+            .vassals
+            .iter()
+            .any(|v| v.id == ObjectId(3) && v.unreachable));
+        let akira = r
+            .vassals
+            .iter()
+            .find(|v| v.id == ObjectId(2))
+            .expect("Akira");
+        assert_eq!(
+            (
+                akira.name.as_str(),
+                akira.level,
+                akira.heritage.as_str(),
+                akira.gender
+            ),
+            ("Akira", 274, "Sho", 2)
+        );
+        assert_eq!((akira.loyalty, akira.leadership), (120, 80));
+        assert_eq!(akira.sworn_seconds, 3 * 86_400);
+        let b = akira.branch.as_ref().expect("Akira's branch");
+        assert_eq!(b.followers, 2);
+        let corus = &b.vassals[0];
+        assert_eq!((corus.name.as_str(), corus.level), ("Corus", 247));
+        let isys = &corus.branch.as_ref().expect("Corus's branch").vassals[0];
+        assert_eq!((isys.name.as_str(), isys.level), ("Isys", 243));
+        assert!(isys.branch.is_none(), "nobody asked about Isys");
+        let kiyoshi = r
+            .vassals
+            .iter()
+            .find(|v| v.id == ObjectId(3))
+            .expect("Kiyoshi");
+        assert_eq!(kiyoshi.branch.as_ref().map(|b| b.vassals.len()), Some(0));
+    }
+
+    /// Answers that name each other (a shard that moved people between asks) end the walk.
+    #[test]
+    fn answers_that_name_each_other_end_the_walk() {
+        use pyreal_client_model::allegiance::{AllegianceBranch, AllegianceData};
+        let node = |id: u32| AllegianceData {
+            id: ObjectId(id),
+            name: format!("M{id}"),
+            ..AllegianceData::default()
+        };
+        let mut w = pyreal_client_model::World::new();
+        w.allegiance.add(None, node(1));
+        w.allegiance.add(Some(ObjectId(1)), node(2));
+        w.player = Some(ObjectId(1));
+        for (of, under) in [(2, 3), (3, 2)] {
+            w.allegiance_branches.known.insert(
+                ObjectId(of),
+                AllegianceBranch {
+                    data: node(of),
+                    followers: 1,
+                    vassals: vec![node(under)],
+                },
+            );
+        }
+        let r = roster(&w, None, None);
+        let two = &r.vassals[0];
+        let three = &two.branch.as_ref().expect("2's branch").vassals[0];
+        let again = &three.branch.as_ref().expect("3's branch").vassals[0];
+        assert_eq!(again.id, ObjectId(2));
+        assert!(
+            again.branch.is_none(),
+            "2 is already above, so the walk stops"
         );
     }
 

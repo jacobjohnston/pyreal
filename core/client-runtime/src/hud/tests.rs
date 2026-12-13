@@ -2218,3 +2218,35 @@ fn every_era_s_skill_formulas_come_from_its_skill_table() {
         }
     }
 }
+
+/// The allegiance window's background asks: the shard's refusal and its not-found line print
+/// nothing, and the same lines print when the player caused them.
+#[test]
+fn the_allegiance_windows_background_refusals_print_nothing() {
+    use pyreal_client_model::allegiance::{BranchAccess, NO_ALLEGIANCE_AUTHORITY};
+    let err =
+        |code| ui_event(&pyreal_protocol::comms::CommunicationWeenieError { error_type: code });
+    let line = |text: &str| {
+        ui_event(&pyreal_protocol::comms::CommunicationTextboxString {
+            text: text.into(),
+            text_type: 0,
+        })
+    };
+    let mut h = Hud::new();
+    let mut w = pyreal_client_model::World::new();
+    let mut sink = pyreal_client_model::NullRequests;
+    w.ask_allegiance_branch(&mut sink, ObjectId(10), "Dee", 0.0);
+    assert!(h
+        .apply_events(&[err(NO_ALLEGIANCE_AUTHORITY)], &mut w)
+        .is_empty());
+    assert_eq!(
+        h.apply_events(&[err(NO_ALLEGIANCE_AUTHORITY)], &mut w)
+            .len(),
+        1
+    );
+    w.allegiance_branches.access = BranchAccess::Granted;
+    w.ask_allegiance_branch(&mut sink, ObjectId(11), "Eve", 0.0);
+    let missing = "Eve not found in this allegiance";
+    assert!(h.apply_events(&[line(missing)], &mut w).is_empty());
+    assert_eq!(h.apply_events(&[line(missing)], &mut w).len(), 1);
+}

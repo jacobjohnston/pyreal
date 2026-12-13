@@ -524,6 +524,11 @@ pub fn apply_events_at_boundary(
             // An error the shard gives refuses whatever the player asked for: while the client
             // repeats attacks itself, the attack that is out.
             Opcode::COMMUNICATION_WEENIE_ERROR | Opcode::COMMUNICATION_WEENIE_ERROR_WITH_STRING => {
+                // The allegiance window's background ask was refused: it refused nothing the
+                // player did.
+                if game.take_swallowed_allegiance_error() {
+                    continue;
+                }
                 game.note_shard_refusal();
                 // Loot All keeps the once-only refusals, which come before the attempt-failed.
                 let code = if opcode == Opcode::COMMUNICATION_WEENIE_ERROR {
@@ -772,6 +777,7 @@ pub fn apply_events_at_boundary(
                     ));
                 }
                 inter.stats.allegiance_info_responses += 1;
+                game.expire_allegiance_asks(inter.last_use_time.0);
                 if game.allegiance_info_response(m.target, &m.profile) {
                     inter.stats.allegiance_info_reports += 1;
                 }

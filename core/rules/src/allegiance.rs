@@ -47,6 +47,24 @@ pub mod heritage {
     pub const UNDEAD: u8 = 11;
 }
 
+/// The name a heritage id is shown by, or `None` for an id outside 1..=11.
+#[must_use]
+pub fn heritage_name(hg: u8) -> Option<&'static str> {
+    Some(match hg {
+        heritage::ALUVIAN => "Aluvian",
+        heritage::GHARUNDIM => "Gharu'ndim",
+        heritage::SHO => "Sho",
+        heritage::VIAMONTIAN => "Viamontian",
+        heritage::SHADOWBOUND | heritage::SHADOWBOUND_ALIAS => "Penumbraen",
+        heritage::GEARKNIGHT => "Gear Knight",
+        heritage::TUMEROK => "Tumerok",
+        heritage::LUGIAN => "Lugian",
+        heritage::EMPYREAN => "Empyrean",
+        heritage::UNDEAD => "Undead",
+        _ => return None,
+    })
+}
+
 const ALUVIAN_M: [&str; 10] = [
     "Yeoman",
     "Baronet",

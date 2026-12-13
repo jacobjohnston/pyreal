@@ -880,6 +880,13 @@ pub enum UiRequest {
         on: bool,
     },
 
+    /// The allegiance window opening a member's branch: an allegiance-info ask (`0x027B`) by
+    /// name, whose answer fills the branch and prints nothing.
+    AllegianceBranch {
+        id: ObjectId,
+        name: String,
+    },
+
     /// The allegiance panel's three confirmation dialogs: the question, before any
     /// send.
     ///

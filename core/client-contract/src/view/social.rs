@@ -134,9 +134,8 @@ pub struct SquelchEntry {
 
 /// One allegiance member projected for the panel.
 ///
-/// The host walks the hierarchy's monarch, patron and direct vassals and supplies
-/// the four fields the panel reads from each node. The rest of `AllegianceData`
-/// stays behind the seam.
+/// The host walks the hierarchy's monarch, patron and direct vassals, and below them the branches
+/// info answers have given, and supplies what the shard sends for each node.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AllegianceEntry {
     pub id: ObjectId,
@@ -153,6 +152,30 @@ pub struct AllegianceEntry {
     /// The experience this member has passed up to their patron, `_cp_tithed`. Every shard
     /// fills `_cp_cached` with the member's own uncollected pass-up instead.
     pub cp_tithed: u32,
+    /// The bare character name, which an allegiance-info ask names.
+    pub name: String,
+    pub level: u32,
+    /// The heritage's name, empty for an id the client does not know.
+    pub heritage: String,
+    /// 1 = male, 2 = female.
+    pub gender: u8,
+    pub loyalty: u16,
+    pub leadership: u16,
+    /// Experience waiting for this member from their own vassals, `_cp_cached`.
+    pub cp_cached: u32,
+    /// Real seconds since this member swore to their patron; 0 where the shard does not say.
+    pub sworn_seconds: u32,
+    /// The member's own branch, once an allegiance-info answer has given it.
+    pub branch: Option<AllegianceBranchEntry>,
+    /// The shard could not find this member when asked, so their branch is not offered.
+    pub unreachable: bool,
+}
+
+/// A member's branch: their followers at every depth and their direct vassals, newest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AllegianceBranchEntry {
+    pub followers: u32,
+    pub vassals: Vec<AllegianceEntry>,
 }
 
 /// The allegiance header, monarch, patron and direct vassals.
@@ -196,4 +219,10 @@ pub struct AllegianceRoster {
     /// Newest first: the client inserts at the head of the vassal list
     /// and its first-vassal query returns that head.
     pub vassals: Vec<AllegianceEntry>,
+    /// Whether the shard has answered the window's allegiance-info asks, so it can open a
+    /// vassal's branch.
+    pub can_ask_branches: bool,
+    /// The vassal the window asks about once to learn whether the shard answers, while nobody
+    /// has asked yet.
+    pub branch_probe: Option<ObjectId>,
 }

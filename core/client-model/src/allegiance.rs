@@ -163,6 +163,103 @@ pub struct AllegianceHierarchy {
     pub approved_vassal: ObjectId,
 }
 
+/// One member's branch as an allegiance-info answer (`0x027C`) gives it: the member's own record,
+/// their follower count at every depth and their direct vassals, newest first.
+///
+/// `0x0020` carries only the player's direct vassals, so this is how the window reaches deeper.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AllegianceBranch {
+    pub data: AllegianceData,
+    /// The profile's second header dword, which for an info answer is the target's followers.
+    pub followers: u32,
+    pub vassals: Vec<AllegianceData>,
+}
+
+impl AllegianceBranch {
+    /// The branch of `target` in an info answer's profile, or `None` when the profile lacks it.
+    #[must_use]
+    pub fn from_profile(
+        target: ObjectId,
+        p: &pyreal_protocol::social::AllegianceProfile,
+    ) -> Option<Self> {
+        let mut h = AllegianceHierarchy::default();
+        for (patron, d) in &p.hierarchy.members {
+            h.add(*patron, AllegianceData::from_wire(d));
+        }
+        Self::from_hierarchy(&h, target, p.total_vassals)
+    }
+
+    fn from_hierarchy(h: &AllegianceHierarchy, target: ObjectId, followers: u32) -> Option<Self> {
+        let data = h.look_up(target)?.clone();
+        let vassals = h
+            .vassals
+            .get(&target)
+            .map(|list| {
+                list.iter()
+                    .filter_map(|id| h.look_up(*id).cloned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(Self {
+            data,
+            followers,
+            vassals,
+        })
+    }
+}
+
+/// Whether the shard answers the window's info asks, as its replies have shown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BranchAccess {
+    /// Nothing asked yet: the window may send its one probe.
+    #[default]
+    Untried,
+    /// The probe is out.
+    Probing,
+    /// The shard answered an ask.
+    Granted,
+    /// The shard refused, or left the probe unanswered; nothing more is asked.
+    Refused,
+}
+
+/// One of the window's own info asks that the shard has not answered yet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BranchAsk {
+    pub id: ObjectId,
+    pub name: String,
+    /// When it was sent, in local seconds.
+    pub sent: f64,
+}
+
+/// How long the window waits for an answer to its ask before taking it as lost, in seconds.
+pub const BRANCH_ASK_TIMEOUT: f64 = 15.0;
+
+/// The shard's refusal of an officer command: `WeenieError::YouDoNotHaveAuthorityInAllegiance`.
+pub const NO_ALLEGIANCE_AUTHORITY: u32 = 0x0535;
+/// `WeenieError::YouAreNotInAllegiance`.
+pub const NOT_IN_ALLEGIANCE: u32 = 0x0414;
+
+/// The branches below the player's own vassals that info answers have given, for the window.
+///
+/// The window's asks go out in the background: their answers and refusals print nothing, and only
+/// what the shard answered is shown.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AllegianceBranches {
+    /// The latest answer for each member.
+    pub known: BTreeMap<ObjectId, AllegianceBranch>,
+    /// The window's asks awaiting a reply, oldest first; the shard replies in order.
+    pub pending: std::collections::VecDeque<BranchAsk>,
+    pub access: BranchAccess,
+    /// Members the shard could not find; they are not asked about again.
+    pub unreachable: std::collections::BTreeSet<ObjectId>,
+    /// The monarch the answers were given under; a new monarch drops them.
+    pub monarch: Option<ObjectId>,
+    /// The player's rank and officer level when access was refused; a change tries again.
+    pub refused_standing: Option<(u32, u32)>,
+    /// Set when the chat pass swallowed a refusal, so the game pass leaves that error alone.
+    pub swallowed_error: bool,
+}
+
 /// The node count above which [`AllegianceHierarchy::add`] refuses another vassal: an add is
 /// allowed while the tree holds 40,000 nodes or fewer.
 pub const MAX_NODES_BEFORE_ADD: u32 = 40_000;
@@ -264,6 +361,137 @@ impl crate::world::World {
                 on_off: i32::from(on),
             },
         ));
+    }
+
+    /// The allegiance window's ask for one member's branch: `0x027B` by name, as
+    /// `/allegiance info` sends it. The answer fills [`AllegianceBranches::known`] and, being the
+    /// window's, prints nothing. Nothing goes out while the probe is out or after a refusal.
+    pub fn ask_allegiance_branch(
+        &mut self,
+        req: &mut dyn crate::RequestSink,
+        id: ObjectId,
+        name: &str,
+        now: f64,
+    ) {
+        self.expire_allegiance_asks(now);
+        let b = &mut self.allegiance_branches;
+        match b.access {
+            BranchAccess::Probing | BranchAccess::Refused => return,
+            BranchAccess::Untried => b.access = BranchAccess::Probing,
+            BranchAccess::Granted => {}
+        }
+        if name.is_empty() || b.unreachable.contains(&id) {
+            if b.access == BranchAccess::Probing {
+                b.access = BranchAccess::Untried;
+            }
+            return;
+        }
+        b.pending.push_back(BranchAsk {
+            id,
+            name: name.to_owned(),
+            sent: now,
+        });
+        req.send(crate::Request::AllegianceInfoRequest(
+            pyreal_protocol::social::AllegianceInfoRequest {
+                name: name.to_owned(),
+            },
+        ));
+    }
+
+    /// The vassal the window probes with while access is untried: the player's highest-ranked
+    /// direct vassal, the likeliest to have vassals of their own.
+    #[must_use]
+    pub fn allegiance_branch_probe(&self) -> Option<ObjectId> {
+        if self.allegiance_branches.access != BranchAccess::Untried {
+            return None;
+        }
+        self.allegiance_roster_ids()
+            .vassals
+            .into_iter()
+            .filter_map(|id| self.allegiance.look_up(id))
+            .filter(|d| !d.name.is_empty() && !self.allegiance_branches.unreachable.contains(&d.id))
+            .min_by_key(|d| std::cmp::Reverse(d.rank))
+            .map(|d| d.id)
+    }
+
+    /// Whether the shard has answered the window's asks, so its markers may show.
+    #[must_use]
+    pub fn can_ask_allegiance_branches(&self) -> bool {
+        self.allegiance_branches.access == BranchAccess::Granted
+    }
+
+    /// Drop the window's asks that have waited past [`BRANCH_ASK_TIMEOUT`]. An unanswered probe
+    /// counts as a refusal.
+    pub fn expire_allegiance_asks(&mut self, now: f64) {
+        let b = &mut self.allegiance_branches;
+        let before = b.pending.len();
+        b.pending.retain(|a| now - a.sent < BRANCH_ASK_TIMEOUT);
+        if b.pending.len() < before && b.access == BranchAccess::Probing && b.pending.is_empty() {
+            self.refuse_allegiance_branches();
+        }
+    }
+
+    /// A `0x028A` error: whether it refuses the window's oldest ask, and so prints nothing.
+    pub fn allegiance_branch_refused(&mut self, code: u32, now: f64) -> bool {
+        self.expire_allegiance_asks(now);
+        if !matches!(code, NO_ALLEGIANCE_AUTHORITY | NOT_IN_ALLEGIANCE)
+            || self.allegiance_branches.pending.pop_front().is_none()
+        {
+            return false;
+        }
+        self.refuse_allegiance_branches();
+        self.allegiance_branches.swallowed_error = true;
+        true
+    }
+
+    /// Whether the game pass should leave this `0x028A` alone: the chat pass swallowed it as the
+    /// window's refusal.
+    pub fn take_swallowed_allegiance_error(&mut self) -> bool {
+        std::mem::take(&mut self.allegiance_branches.swallowed_error)
+    }
+
+    /// A system chat line: whether it is the shard not finding the member the window's oldest ask
+    /// named, and so prints nothing.
+    pub fn allegiance_branch_not_found(&mut self, text: &str, now: f64) -> bool {
+        self.expire_allegiance_asks(now);
+        let b = &mut self.allegiance_branches;
+        let Some(a) = b.pending.front() else {
+            return false;
+        };
+        let text = text.trim_end();
+        let missing = text
+            .strip_prefix(a.name.as_str())
+            .is_some_and(|rest| rest == " not found" || rest == " not found in this allegiance");
+        if !missing {
+            return false;
+        }
+        let id = a.id;
+        b.pending.pop_front();
+        b.unreachable.insert(id);
+        b.known.remove(&id);
+        // The shard checks authority before it looks the name up.
+        if b.access == BranchAccess::Probing {
+            b.access = BranchAccess::Granted;
+        }
+        true
+    }
+
+    fn refuse_allegiance_branches(&mut self) {
+        let standing = self.allegiance_standing();
+        let b = &mut self.allegiance_branches;
+        b.access = BranchAccess::Refused;
+        b.refused_standing = Some(standing);
+        b.known.clear();
+    }
+
+    /// The player's rank in the tree and officer level, which decide what the shard answers.
+    fn allegiance_standing(&self) -> (u32, u32) {
+        let Some(me) = self.player else { return (0, 0) };
+        let rank = self.allegiance.look_up(me).map_or(0, |d| u32::from(d.rank));
+        (
+            rank,
+            self.allegiance.officers.get(&me).copied().unwrap_or(0),
+        )
     }
 
     /// The swear-allegiance send — `0x001D`.
@@ -378,6 +606,19 @@ impl crate::world::World {
                 d.set_may_passup_experience(false);
             }
         }
+        // Branches belong to one allegiance: a new monarch (or none) drops them. A refusal holds
+        // until the player's rank or office changes.
+        if self.allegiance_branches.monarch != self.allegiance.monarch {
+            self.allegiance_branches = AllegianceBranches {
+                monarch: self.allegiance.monarch,
+                ..AllegianceBranches::default()
+            };
+        } else if self.allegiance_branches.access == BranchAccess::Refused
+            && self.allegiance_branches.refused_standing != Some(self.allegiance_standing())
+        {
+            self.allegiance_branches.access = BranchAccess::Untried;
+            self.allegiance_branches.refused_standing = None;
+        }
         let ids = self.allegiance_roster_ids();
         let online = |id| {
             self.allegiance
@@ -446,9 +687,25 @@ impl crate::world::World {
         for (patron, d) in &p.hierarchy.members {
             h.add(*patron, AllegianceData::from_wire(d));
         }
+        // Not retail's: the answer also fills the window's branch, and the window's own ask
+        // prints nothing. Its asks before this one went unanswered.
+        let b = &mut self.allegiance_branches;
+        let own = b.pending.iter().position(|a| a.id == target);
+        if let Some(i) = own {
+            b.pending.drain(..=i);
+        }
+        b.access = BranchAccess::Granted;
+        b.refused_standing = None;
+        b.unreachable.remove(&target);
+        if let Some(branch) = AllegianceBranch::from_hierarchy(&h, target, p.total_vassals) {
+            b.known.insert(target, branch);
+        }
         let Some(target_data) = h.look_up(target) else {
             return false;
         };
+        if own.is_some() {
+            return false;
+        }
 
         let star = |d: &AllegianceData| if d.is_logged_in() { " *" } else { "" };
         let mut lines = vec![
@@ -927,6 +1184,247 @@ mod tests {
         let n = w.handle_allegiance_update(profile);
         assert_eq!(n, w.allegiance.total);
         w
+    }
+
+    /// Cid's branch as `/allegiance info Cid` returns it: the monarch, Cid, and Cid's two vassals,
+    /// with Cid's 7 followers at every depth in the second header dword.
+    fn cid_info() -> wire::AllegianceProfile {
+        wire::AllegianceProfile {
+            total_members: 12,
+            total_vassals: 7,
+            hierarchy: wire::AllegianceHierarchy {
+                members: vec![
+                    (None, member(9, "Bob", 9)),
+                    (Some(ObjectId(9)), member(5, "Cid", 5)),
+                    (Some(ObjectId(5)), member(30, "Gus", 2)),
+                    (Some(ObjectId(5)), member(31, "Hal", 3)),
+                ],
+                ..version_eleven_blocks()
+            },
+        }
+    }
+
+    fn info_lines(w: &World) -> usize {
+        w.scroll.pending().len()
+    }
+
+    #[test]
+    fn an_info_answer_reads_as_the_targets_branch_with_every_fact() {
+        let b = AllegianceBranch::from_profile(ObjectId(5), &through_the_wire(&cid_info()))
+            .expect("Cid is in the answer");
+        assert_eq!(b.data.name, "Cid");
+        assert_eq!(b.followers, 7);
+        assert_eq!(
+            b.vassals
+                .iter()
+                .map(|v| v.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Hal", "Gus"],
+            "newest first, as the tree's own vassal lists"
+        );
+        let hal = &b.vassals[0];
+        assert_eq!(
+            (hal.level, hal.rank, hal.hg, hal.gender),
+            (30, 3, heritage::ALUVIAN, 1)
+        );
+        assert_eq!((hal.loyalty, hal.leadership), (200, 300));
+        assert_eq!((hal.cp_tithed, hal.cp_cached), (3_100, 217));
+        assert_eq!(hal.allegiance_age, 90);
+        assert!(hal.is_logged_in());
+        assert!(AllegianceBranch::from_profile(ObjectId(77), &cid_info()).is_none());
+    }
+
+    /// Dee's branch as the shard answers an ask about Dee: Dee's one vassal, Fay.
+    fn dee_info() -> wire::AllegianceProfile {
+        wire::AllegianceProfile {
+            total_members: 6,
+            total_vassals: 1,
+            hierarchy: wire::AllegianceHierarchy {
+                members: vec![
+                    (None, member(9, "Bob", 9)),
+                    (Some(ObjectId(9)), member(5, "Cid", 5)),
+                    (Some(ObjectId(5)), member(1, "Lark", 3)),
+                    (Some(ObjectId(1)), member(10, "Dee", 1)),
+                    (Some(ObjectId(10)), member(20, "Fay", 1)),
+                ],
+                ..version_eleven_blocks()
+            },
+        }
+    }
+
+    fn ask(w: &mut World, id: u32, name: &str, now: f64) -> usize {
+        let mut sent = crate::RecordingRequests::default();
+        w.ask_allegiance_branch(&mut sent, ObjectId(id), name, now);
+        sent.0.len()
+    }
+
+    #[test]
+    fn the_windows_own_ask_fills_the_branch_and_prints_nothing() {
+        let mut w = world_with(&through_the_wire(&synthesised_profile()));
+        let mut sent = crate::RecordingRequests::default();
+        w.ask_allegiance_branch(&mut sent, ObjectId(5), "Cid", 0.0);
+        assert_eq!(
+            sent.0,
+            [crate::Request::AllegianceInfoRequest(
+                wire::AllegianceInfoRequest { name: "Cid".into() }
+            )]
+        );
+        let before = info_lines(&w);
+        assert!(!w.allegiance_info_response(ObjectId(5), &cid_info()));
+        assert_eq!(info_lines(&w), before, "no report for the window's ask");
+        assert!(w.allegiance_branches.pending.is_empty());
+        assert_eq!(w.allegiance_branches.known[&ObjectId(5)].followers, 7);
+        // A typed `/allegiance info` still prints, and refreshes the branch.
+        assert!(w.allegiance_info_response(ObjectId(5), &cid_info()));
+        assert!(info_lines(&w) > before);
+    }
+
+    #[test]
+    fn a_successful_probe_lets_the_window_offer_its_markers() {
+        let w = world_with(&through_the_wire(&synthesised_profile()));
+        assert!(
+            !w.can_ask_allegiance_branches(),
+            "nothing is offered before the shard answers"
+        );
+        let probe = w
+            .allegiance_branch_probe()
+            .expect("Lark has vassals to probe with");
+        assert_eq!(
+            probe,
+            ObjectId(11),
+            "the first listed when the ranks are equal"
+        );
+        let mut dee_ranked = synthesised_profile();
+        dee_ranked.hierarchy.members[3].1.rank = 2;
+        let mut w = world_with(&through_the_wire(&dee_ranked));
+        assert_eq!(
+            w.allegiance_branch_probe(),
+            Some(ObjectId(10)),
+            "the highest-ranked"
+        );
+        assert_eq!(ask(&mut w, 10, "Dee", 0.0), 1);
+        assert_eq!(w.allegiance_branches.access, BranchAccess::Probing);
+        assert_eq!(w.allegiance_branch_probe(), None, "one probe at a time");
+        assert_eq!(
+            ask(&mut w, 11, "Eve", 0.1),
+            0,
+            "nothing else goes out while it is out"
+        );
+        let before = info_lines(&w);
+        assert!(!w.allegiance_info_response(ObjectId(10), &dee_info()));
+        assert_eq!(info_lines(&w), before);
+        assert!(w.can_ask_allegiance_branches());
+        assert_eq!(
+            w.allegiance_branches.known[&ObjectId(10)].vassals[0].name,
+            "Fay"
+        );
+        assert_eq!(
+            ask(&mut w, 11, "Eve", 1.0),
+            1,
+            "the player may open the others now"
+        );
+    }
+
+    #[test]
+    fn a_refused_probe_hides_everything_and_prints_nothing() {
+        let mut w = world_with(&through_the_wire(&synthesised_profile()));
+        ask(&mut w, 10, "Dee", 0.0);
+        assert!(
+            !w.allegiance_branch_refused(0x0036, 0.2),
+            "another error is not the window's"
+        );
+        assert!(w.allegiance_branch_refused(NO_ALLEGIANCE_AUTHORITY, 0.3));
+        assert!(
+            w.take_swallowed_allegiance_error(),
+            "the game pass leaves it alone"
+        );
+        assert!(!w.take_swallowed_allegiance_error());
+        assert_eq!(w.allegiance_branches.access, BranchAccess::Refused);
+        assert!(!w.can_ask_allegiance_branches());
+        assert_eq!(w.allegiance_branch_probe(), None, "no second probe");
+        assert_eq!(ask(&mut w, 11, "Eve", 1.0), 0, "and no more asks");
+        assert!(
+            !w.allegiance_branch_refused(NO_ALLEGIANCE_AUTHORITY, 2.0),
+            "the player's own refusals still print"
+        );
+        // The refusal holds through refreshes, and lifts when the player's rank changes.
+        w.handle_allegiance_update(&through_the_wire(&synthesised_profile()));
+        assert_eq!(w.allegiance_branches.access, BranchAccess::Refused);
+        let mut promoted = synthesised_profile();
+        promoted.hierarchy.members[2].1.rank = 4;
+        w.handle_allegiance_update(&through_the_wire(&promoted));
+        assert!(w.allegiance_branch_probe().is_some());
+    }
+
+    #[test]
+    fn an_unanswered_probe_counts_as_a_refusal() {
+        let mut w = world_with(&through_the_wire(&synthesised_profile()));
+        ask(&mut w, 10, "Dee", 0.0);
+        w.expire_allegiance_asks(BRANCH_ASK_TIMEOUT - 1.0);
+        assert_eq!(w.allegiance_branches.access, BranchAccess::Probing);
+        w.expire_allegiance_asks(BRANCH_ASK_TIMEOUT + 1.0);
+        assert_eq!(w.allegiance_branches.access, BranchAccess::Refused);
+        assert!(w.allegiance_branches.pending.is_empty());
+    }
+
+    #[test]
+    fn a_refusal_mid_tree_drops_that_branch_or_every_branch() {
+        let mut w = world_with(&through_the_wire(&synthesised_profile()));
+        ask(&mut w, 10, "Dee", 0.0);
+        w.allegiance_info_response(ObjectId(10), &dee_info());
+        ask(&mut w, 11, "Eve", 1.0);
+        ask(&mut w, 20, "Fay", 1.1);
+        // The shard no longer finds Eve: only Eve's marker goes.
+        assert!(
+            !w.allegiance_branch_not_found("Fay not found\n", 1.2),
+            "not the oldest ask"
+        );
+        assert!(w.allegiance_branch_not_found("Eve not found in this allegiance\n", 1.2));
+        assert!(w.allegiance_branches.unreachable.contains(&ObjectId(11)));
+        assert_eq!(
+            ask(&mut w, 11, "Eve", 1.3),
+            0,
+            "Eve is not asked about again"
+        );
+        assert!(w.can_ask_allegiance_branches());
+        assert!(w.allegiance_branches.known.contains_key(&ObjectId(10)));
+        // Then the player loses the authority: every branch goes, and nothing prints.
+        assert!(w.allegiance_branch_refused(NO_ALLEGIANCE_AUTHORITY, 1.4));
+        assert!(w.allegiance_branches.known.is_empty());
+        assert!(!w.can_ask_allegiance_branches());
+    }
+
+    #[test]
+    fn a_typed_info_prints_after_a_refused_or_lost_background_ask() {
+        let mut w = world_with(&through_the_wire(&synthesised_profile()));
+        ask(&mut w, 10, "Dee", 0.0);
+        w.allegiance_info_response(ObjectId(10), &dee_info());
+        // Lost: no reply came, so after the wait the typed answer is the player's.
+        ask(&mut w, 10, "Dee", 1.0);
+        let before = info_lines(&w);
+        w.expire_allegiance_asks(1.0 + BRANCH_ASK_TIMEOUT);
+        assert!(w.allegiance_info_response(ObjectId(10), &dee_info()));
+        assert!(info_lines(&w) > before);
+        // Refused: the refusal took the background ask, so the typed answer prints.
+        ask(&mut w, 5, "Cid", 20.0);
+        assert!(w.allegiance_branch_refused(NO_ALLEGIANCE_AUTHORITY, 20.1));
+        let before = info_lines(&w);
+        assert!(w.allegiance_info_response(ObjectId(5), &cid_info()));
+        assert!(info_lines(&w) > before);
+    }
+
+    #[test]
+    fn a_new_monarch_drops_the_branches_and_the_same_one_keeps_them() {
+        let mut w = world_with(&through_the_wire(&synthesised_profile()));
+        w.allegiance_info_response(ObjectId(5), &cid_info());
+        w.handle_allegiance_update(&through_the_wire(&synthesised_profile()));
+        assert!(w.allegiance_branches.known.contains_key(&ObjectId(5)));
+        let mut other = synthesised_profile();
+        other.hierarchy.members[0].1.id = ObjectId(8);
+        other.hierarchy.members[1].0 = Some(ObjectId(8));
+        w.handle_allegiance_update(&through_the_wire(&other));
+        assert!(w.allegiance_branches.known.is_empty());
+        assert_eq!(w.allegiance_branches.access, BranchAccess::Untried);
     }
 
     #[test]

@@ -201,7 +201,14 @@ feedback,channel: 0x1A, text},
                 // The toolbar's Use button sends
                 // `(id, 0, 0)` behind a null check — the same entry point the
                 // double-click uses, so it is routed the same way.
-                UiRequest::Use(id) => self.use_object(id, game, &mut req, &mut out, now),
+                UiRequest::Use(id) => {
+                    let behalf = self.behalf_uses.iter().position(|b| *b == id);
+                    self.use_object(id, game, &mut req, &mut out, now);
+                    if let Some(i) = behalf {
+                        self.behalf_uses.swap_remove(i);
+                        game.used_on_behalf = Some(id);
+                    }
+                }
                 UiRequest::ExecuteTargetItem(id) => {
                     self.execute_target_mode_for_item(id, game, &mut req, &mut out, now);
                 }
@@ -1299,6 +1306,9 @@ feedback,channel: 0x1A, text},
                     game.allegiance_update_request(&mut req, on);
                     self.stats.allegiance_update_requests += 1;
                 }
+                UiRequest::AllegianceBranch { id, name } => {
+                    game.ask_allegiance_branch(&mut req, id, &name, now.0);
+                }
                 // ---- the allegiance panel's three buttons ---------------------------------
                 //
                 // The allegiance panel's message-1 handler raises a dialog
@@ -1502,6 +1512,7 @@ feedback,channel: 0x1A, text},
             self.stats.ui_requests_handled += 1;
         }
         self.behalf_selects.clear();
+        self.behalf_uses.clear();
         // The Loot All run sends its next move once the last one is answered.
         game.loot_all_step(&mut req, &mut out, now);
         self.follow_health_watch(game, &mut req);
@@ -1670,6 +1681,9 @@ feedback,channel: 0x1A, text},
                 if !self.pick.find_object(self.cursor.0, self.cursor.1, rect) {
                     self.stats.drops_outside_the_viewport += 1;
                 }
+                // The picture's last answer is seldom at the release point, so the drop waits
+                // for it there: the sweep alone can name a corpse lying behind an NPC.
+                self.pick.wait_for_the_picture();
                 return;
             }
             DropTarget::Container(c) => {

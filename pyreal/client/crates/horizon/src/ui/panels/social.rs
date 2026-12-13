@@ -4,11 +4,16 @@
 //! squelch off, and the allegiance with swearing, breaking and releasing (each after the game's
 //! own question).
 //! While a window is open the game is asked for its live updates, as its panels ask.
+//! The allegiance shows each member's level and, on hover, all the shard sends about them. It asks
+//! `/allegiance info` once in the background, and where the shard answers it a vassal's branch
+//! opens under them; refusals print nothing and show nothing.
 //! On a world that tells the client its AI Players, each AI fellow's row shows its mode, and the
 //! leader sets the selected one's mode (`@aifellow`) and gives it orders (a tell); a player in no
 //! fellowship does the same for the AI Players following them.
 
-use pyreal_client_contract::view::{AllegianceAction, PlayerOption};
+use std::collections::BTreeSet;
+
+use pyreal_client_contract::view::{AllegianceAction, AllegianceEntry, PlayerOption};
 use pyreal_client_contract::UiRequest;
 use pyreal_primitives::ObjectId;
 
@@ -63,6 +68,20 @@ impl Windows {
             self.allegiance_asked = state.clock;
             out.requests
                 .push(UiRequest::AllegianceUpdateRequest { on: allegiance });
+            if allegiance && state.roster.can_ask_branches {
+                for e in open_members(&state.roster.vassals, &self.allegiance_open) {
+                    out.requests.push(branch_ask(e));
+                }
+            }
+        }
+        // One background ask shows whether the shard answers this player's asks at all.
+        if let Some(v) = state
+            .roster
+            .branch_probe
+            .filter(|_| allegiance)
+            .and_then(|id| state.roster.vassals.iter().find(|v| v.id == id))
+        {
+            out.requests.push(branch_ask(v));
         }
     }
 
@@ -830,14 +849,19 @@ impl Windows {
             }
         }
         let online = |on: bool| if on { 0xFF6E_CB5C } else { 0xFF60_6060 };
-        let person = |p: &mut Painter<'_>,
-                      ctx: &mut Ctx<'_>,
-                      y: f32,
-                      label: &str,
-                      e: &pyreal_client_contract::view::AllegianceEntry,
-                      sel: &mut Option<ObjectId>| {
+        let mut selected = self.allegiance_selected;
+        let mut tip = None;
+        let monarch_followers = a.total_members.checked_sub(1);
+        for (label, e) in [
+            ("Monarch", a.monarch.as_ref()),
+            ("Patron", a.patron.as_ref()),
+        ] {
+            let Some(e) = e else { continue };
+            if label == "Patron" && a.monarch.as_ref().is_some_and(|m| m.id == e.id) {
+                continue;
+            }
             let row = Rect::new(body.x, y, body.w, 26.0 * k);
-            let on = *sel == Some(e.id);
+            let on = selected == Some(e.id);
             if on || ctx.input.hover(&row) {
                 crate::ui::pregame::list_highlight(p, row, on);
             }
@@ -861,76 +885,112 @@ impl Windows {
                 &dim,
                 row.offset(-8.0 * k, 0.0),
                 Align::Right,
-                &format!("rank {}", e.rank),
+                &level_and_rank(e),
             );
-            if ctx.over(&row) && ctx.input.clicked(&row) {
-                *sel = Some(e.id);
+            if ctx.input.hover(&row) {
+                let followers = if label == "Monarch" {
+                    monarch_followers
+                } else {
+                    None
+                };
+                tip = Some((e.full_name.clone(), member_lines(e, followers)));
             }
-        };
-        let mut selected = self.allegiance_selected;
-        if let Some(m) = &a.monarch {
-            person(p, ctx, y, "Monarch", m, &mut selected);
-            y += 28.0 * k;
-        }
-        if let Some(pa) = a
-            .patron
-            .as_ref()
-            .filter(|pa| a.monarch.as_ref().is_none_or(|m| m.id != pa.id))
-        {
-            person(p, ctx, y, "Patron", pa, &mut selected);
+            if ctx.over(&row) && ctx.input.clicked(&row) {
+                selected = Some(e.id);
+            }
             y += 28.0 * k;
         }
         y += 8.0 * k;
+        let xp_col = |row: Rect| Rect::new(row.right() - 112.0 * k, row.y, 104.0 * k, row.h);
+        let level_col = |row: Rect| Rect::new(row.right() - 170.0 * k, row.y, 50.0 * k, row.h);
+        let header = Rect::new(body.x, y - 4.0 * k, body.w - 14.0 * k, 20.0 * k);
         p.text(
             &dim,
             body.x + 8.0 * k,
             y,
             &format!("Vassals ({})", a.vassals.len()),
         );
+        p.text_in(&dim, level_col(header), Align::Right, "Level");
+        p.text_in(&dim, xp_col(header), Align::Right, "Passed up");
         y += 20.0 * k;
         let foot = body.bottom() - 30.0 * k;
         let list = Rect::new(body.x, y, body.w, foot - y - 8.0 * k);
-        let rows = kit::ScrollList::begin(
-            p,
-            ctx,
-            list,
-            a.vassals.len(),
-            28.0 * k,
-            &mut self.vassals_scroll,
-        );
-        for (i, v) in a.vassals.iter().enumerate() {
-            let Some(row) = rows.row(i, 26.0 * k) else {
+        let rows = tree_rows(&a.vassals, &self.allegiance_open);
+        // Names leave room for the open markers only where a row has one.
+        let name_x = if rows.iter().any(|r| opens(r.entry, a.can_ask_branches)) {
+            40.0 * k
+        } else {
+            24.0 * k
+        };
+        let mut toggled = None;
+        let scroll =
+            kit::ScrollList::begin(p, ctx, list, rows.len(), 28.0 * k, &mut self.vassals_scroll);
+        for (i, r) in rows.iter().enumerate() {
+            let Some(row) = scroll.row(i, 26.0 * k) else {
                 continue;
             };
             let y = row.y;
+            #[allow(clippy::cast_precision_loss)] // LINT-OK: a tree a few levels deep
+            let indent = 16.0 * k * r.depth as f32;
+            let v = r.entry;
             let on = selected == Some(v.id);
             if on || ctx.input.hover(&row) {
                 crate::ui::pregame::list_highlight(p, row, on);
             }
             p.fill(
-                Rect::new(row.x + 8.0 * k, y + 9.0 * k, 8.0 * k, 8.0 * k),
+                Rect::new(row.x + 8.0 * k + indent, y + 9.0 * k, 8.0 * k, 8.0 * k),
                 online(v.logged_in),
             );
+            let marker = Rect::new(row.x + 20.0 * k + indent, y, 18.0 * k, row.h);
+            if opens(v, a.can_ask_branches) {
+                let open = self.allegiance_open.contains(&v.id);
+                p.text_in(&name, marker, Align::Centre, if open { "-" } else { "+" });
+            }
             p.text_in(
                 &name,
-                Rect::new(row.x + 24.0 * k, y, row.w - 32.0 * k, row.h),
+                Rect::new(
+                    row.x + name_x + indent,
+                    y,
+                    row.w - 174.0 * k - name_x - indent,
+                    row.h,
+                ),
                 Align::Left,
                 &v.full_name,
             );
+            if v.level > 0 {
+                p.text_in(&dim, level_col(row), Align::Right, &v.level.to_string());
+            }
             p.text_in(
                 &dim,
-                row.offset(-8.0 * k, 0.0),
+                xp_col(row),
                 Align::Right,
-                &passed_up(v.cp_tithed),
+                &crate::ui::hud::grouped(u64::from(v.cp_tithed)),
             );
+            if ctx.input.hover(&row) {
+                let followers = v.branch.as_ref().map(|b| b.followers);
+                tip = Some((v.full_name.clone(), member_lines(v, followers)));
+            }
             if ctx.over(&row) && ctx.input.clicked(&row) {
-                selected = Some(v.id);
+                if opens(v, a.can_ask_branches) && ctx.input.hover(&marker) {
+                    toggled = Some(v);
+                } else {
+                    selected = Some(v.id);
+                }
             }
         }
         if a.vassals.is_empty() {
             p.text(&dim, list.x + 8.0 * k, list.y, "None.");
         }
-        rows.end(p, ctx);
+        scroll.end(p, ctx);
+        if let Some(v) = toggled {
+            if !self.allegiance_open.remove(&v.id) {
+                self.allegiance_open.insert(v.id);
+                out.requests.push(branch_ask(v));
+            }
+        }
+        if tip.is_some() {
+            self.tip = tip;
+        }
         self.allegiance_selected = selected;
         // Swear to the selected player, break from the patron, release the selected vassal:
         // each after the game's own question.
@@ -1097,6 +1157,126 @@ fn passed_up(xp: u32) -> String {
     format!("{} XP passed up", crate::ui::hud::grouped(u64::from(xp)))
 }
 
+/// One line of the vassal tree: a member at a depth below the player's vassals.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TreeRow<'a> {
+    depth: usize,
+    entry: &'a AllegianceEntry,
+}
+
+/// The vassal tree as the window lists it: each member, then their vassals once opened and
+/// answered.
+fn tree_rows<'a>(vassals: &'a [AllegianceEntry], open: &BTreeSet<ObjectId>) -> Vec<TreeRow<'a>> {
+    fn walk<'a>(
+        list: &'a [AllegianceEntry],
+        open: &BTreeSet<ObjectId>,
+        depth: usize,
+        out: &mut Vec<TreeRow<'a>>,
+    ) {
+        for e in list {
+            out.push(TreeRow { depth, entry: e });
+            if let Some(b) = e.branch.as_ref().filter(|_| open.contains(&e.id)) {
+                walk(&b.vassals, open, depth + 1, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(vassals, open, 0, &mut out);
+    out
+}
+
+/// The opened members the tree shows, which the window asks about again as it refreshes.
+fn open_members<'a>(
+    vassals: &'a [AllegianceEntry],
+    open: &BTreeSet<ObjectId>,
+) -> Vec<&'a AllegianceEntry> {
+    tree_rows(vassals, open)
+        .into_iter()
+        .map(|r| r.entry)
+        .filter(|e| open.contains(&e.id))
+        .collect()
+}
+
+/// Whether a member's row has the open marker: the shard has answered the window's asks, and the
+/// member's branch is known to hold vassals or is not known yet.
+fn opens(e: &AllegianceEntry, can_ask: bool) -> bool {
+    can_ask
+        && !e.unreachable
+        && e.branch
+            .as_ref()
+            .map_or(!e.name.is_empty(), |b| !b.vassals.is_empty())
+}
+
+/// The ask that opens a member's branch.
+fn branch_ask(e: &AllegianceEntry) -> UiRequest {
+    UiRequest::AllegianceBranch {
+        id: e.id,
+        name: e.name.clone(),
+    }
+}
+
+/// The monarch and patron rows' right-hand text.
+fn level_and_rank(e: &AllegianceEntry) -> String {
+    if e.level == 0 {
+        format!("Rank {}", e.rank)
+    } else {
+        format!("Level {}  ·  Rank {}", e.level, e.rank)
+    }
+}
+
+/// What hovering a member shows: who they are, their standing, what they have passed up and how
+/// long they have been sworn. `followers` is their follower count where the window knows it.
+fn member_lines(e: &AllegianceEntry, followers: Option<u32>) -> Vec<String> {
+    let mut lines = Vec::new();
+    let gender = match e.gender {
+        1 => "male",
+        2 => "female",
+        _ => "",
+    };
+    let who = [e.heritage.as_str(), gender]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ");
+    lines.push(match (e.level, who.is_empty()) {
+        (0, true) => String::new(),
+        (0, false) => who,
+        (l, true) => format!("Level {l}"),
+        (l, false) => format!("Level {l} {who}"),
+    });
+    lines.retain(|l| !l.is_empty());
+    lines.push(match followers {
+        Some(1) => format!("Rank {}, 1 follower", e.rank),
+        Some(n) => format!("Rank {}, {n} followers", e.rank),
+        None => format!("Rank {}", e.rank),
+    });
+    lines.push(format!(
+        "Loyalty {}, Leadership {}",
+        e.loyalty, e.leadership
+    ));
+    lines.push(format!(
+        "Has passed up {} XP",
+        crate::ui::hud::grouped(u64::from(e.cp_tithed))
+    ));
+    if e.cp_cached > 0 {
+        lines.push(format!(
+            "{} XP from their vassals is waiting for them",
+            crate::ui::hud::grouped(u64::from(e.cp_cached))
+        ));
+    }
+    match e.sworn_seconds / 86_400 {
+        _ if e.sworn_seconds == 0 => {}
+        0 => lines.push("Sworn today".to_owned()),
+        1 => lines.push("Sworn 1 day ago".to_owned()),
+        d => lines.push(format!(
+            "Sworn {} days ago",
+            crate::ui::hud::grouped(u64::from(d))
+        )),
+    }
+    lines.push(if e.logged_in { "Online" } else { "Offline" }.to_owned());
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1109,6 +1289,7 @@ mod tests {
             logged_in: true,
             rank: 2,
             cp_tithed,
+            ..AllegianceEntry::default()
         }
     }
 
@@ -1147,6 +1328,144 @@ mod tests {
             "1,234,567 XP passed up"
         );
         assert_eq!(passed_up(0), "0 XP passed up");
+    }
+
+    fn named(id: u32, name: &str, branch: Option<Vec<AllegianceEntry>>) -> AllegianceEntry {
+        AllegianceEntry {
+            id: ObjectId(id),
+            name: name.into(),
+            full_name: name.into(),
+            branch: branch.map(
+                |vassals| pyreal_client_contract::view::AllegianceBranchEntry {
+                    followers: u32::try_from(vassals.len()).unwrap_or(0),
+                    vassals,
+                },
+            ),
+            ..AllegianceEntry::default()
+        }
+    }
+
+    #[test]
+    fn the_tree_lists_an_opened_branch_under_its_member_and_nothing_for_an_unanswered_one() {
+        let vassals = vec![
+            named(
+                1,
+                "Akira",
+                Some(vec![named(
+                    10,
+                    "Corus",
+                    Some(vec![named(100, "Isys", None)]),
+                )]),
+            ),
+            named(2, "Kiyoshi", None),
+            named(3, "Belin", Some(vec![named(30, "Erior", None)])),
+        ];
+        let rows = |open: &[u32]| {
+            let open = open.iter().map(|i| ObjectId(*i)).collect::<BTreeSet<_>>();
+            tree_rows(&vassals, &open)
+                .iter()
+                .map(|r| format!("{}{}", " ".repeat(r.depth), r.entry.name))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(rows(&[]), ["Akira", "Kiyoshi", "Belin"]);
+        assert_eq!(
+            rows(&[1, 10, 2]),
+            ["Akira", " Corus", "  Isys", "Kiyoshi", "Belin"]
+        );
+        assert_eq!(
+            rows(&[10]),
+            ["Akira", "Kiyoshi", "Belin"],
+            "a closed parent hides it"
+        );
+        let open = [ObjectId(1), ObjectId(10), ObjectId(30)]
+            .into_iter()
+            .collect();
+        assert_eq!(
+            open_members(&vassals, &open)
+                .iter()
+                .map(|e| e.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Akira", "Corus"],
+            "Erior is under a closed member, so it is not asked about"
+        );
+    }
+
+    #[test]
+    fn a_member_opens_once_the_shard_answers_and_while_their_branch_may_hold_vassals() {
+        assert!(
+            opens(&named(1, "A", None), true),
+            "unknown, the shard answers"
+        );
+        assert!(
+            !opens(&named(1, "A", None), false),
+            "the shard has not answered"
+        );
+        assert!(
+            !opens(&named(1, "A", Some(Vec::new())), true),
+            "known empty"
+        );
+        assert!(opens(&named(1, "A", Some(vec![named(2, "B", None)])), true));
+        assert!(
+            !opens(&named(1, "A", Some(vec![named(2, "B", None)])), false),
+            "a refusal leaves no marker"
+        );
+        let missing = AllegianceEntry {
+            unreachable: true,
+            ..named(1, "A", None)
+        };
+        assert!(!opens(&missing, true), "the shard could not find them");
+        assert!(!opens(&named(1, "", None), true), "no name to ask by");
+        assert_eq!(
+            branch_ask(&named(7, "Hiroshi the Cruel", None)),
+            UiRequest::AllegianceBranch {
+                id: ObjectId(7),
+                name: "Hiroshi the Cruel".into()
+            }
+        );
+    }
+
+    #[test]
+    fn hovering_a_member_shows_every_fact_the_server_sent() {
+        let e = AllegianceEntry {
+            level: 274,
+            heritage: "Sho".into(),
+            gender: 2,
+            rank: 5,
+            loyalty: 120,
+            leadership: 80,
+            cp_tithed: 11_000_000,
+            cp_cached: 4_500,
+            sworn_seconds: 412 * 86_400 + 7,
+            logged_in: true,
+            ..named(1, "Akira", None)
+        };
+        assert_eq!(
+            member_lines(&e, Some(15)),
+            [
+                "Level 274 Sho, female",
+                "Rank 5, 15 followers",
+                "Loyalty 120, Leadership 80",
+                "Has passed up 11,000,000 XP",
+                "4,500 XP from their vassals is waiting for them",
+                "Sworn 412 days ago",
+                "Online",
+            ]
+        );
+        let bare = AllegianceEntry {
+            rank: 1,
+            ..named(2, "Solo", None)
+        };
+        assert_eq!(
+            member_lines(&bare, Some(1)),
+            [
+                "Rank 1, 1 follower",
+                "Loyalty 0, Leadership 0",
+                "Has passed up 0 XP",
+                "Offline"
+            ]
+        );
+        assert_eq!(level_and_rank(&e), "Level 274  ·  Rank 5");
+        assert_eq!(level_and_rank(&bare), "Rank 1");
     }
 
     #[test]
