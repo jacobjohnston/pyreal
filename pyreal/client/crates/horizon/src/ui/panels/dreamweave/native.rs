@@ -95,7 +95,68 @@ pub struct Page<'a> {
 impl DreamWeave {
     /// One of the window's reads is out or waiting to go.
     fn busy(&self) -> bool {
-        self.asking || !self.wanted.is_empty()
+        self.asking.is_some() || !self.wanted.is_empty()
+    }
+
+    /// What the read out, or else the next one, is reading, for the busy mark's tooltip.
+    fn reading_now(&self) -> String {
+        self.asking
+            .or_else(|| self.wanted.front().copied())
+            .map_or_else(|| "Reading from DreamWeave".to_owned(), |a| self.reads(a))
+    }
+
+    /// What `ask` reads, in words.
+    fn reads(&self, ask: Ask) -> String {
+        match ask {
+            Ask::Bank => "Reading your bank".to_owned(),
+            Ask::OfflineBonus => "Reading your offline bonus".to_owned(),
+            Ask::Board(i) => boards::BOARDS.get(i).map_or_else(
+                || "Reading a leaderboard".to_owned(),
+                |b| format!("Reading the {} board", b.label),
+            ),
+            Ask::AbilityPoints => "Reading your class ability points".to_owned(),
+            Ask::AbilityList | Ask::AbilityEnhanced => "Reading the class abilities".to_owned(),
+            Ask::AbilityInfo => self.info_for.as_ref().map_or_else(
+                || "Reading what the ability does".to_owned(),
+                |a| format!("Reading what {a} does"),
+            ),
+            Ask::Realm => "Reading where you are".to_owned(),
+            Ask::WebLogin => "Asking for a website sign-in code".to_owned(),
+            Ask::Quests => "Reading your quests".to_owned(),
+        }
+    }
+
+    /// The busy mark and `label` in `r`, and `tip` over them.
+    #[allow(clippy::too_many_arguments)]
+    fn busy_at(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        style: &TextStyle,
+        r: Rect,
+        align: Align,
+        label: &str,
+        tip: String,
+    ) {
+        let area = kit::busy_text_in(p, style, r, align, ctx.time, label);
+        if ctx.over_quiet(&area) {
+            self.tip = Some((tip, Vec::new()));
+        }
+    }
+
+    /// The busy mark alone in place of a value `ask` is reading, at the height of `style`.
+    #[allow(clippy::too_many_arguments)]
+    fn value_busy(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        style: &TextStyle,
+        r: Rect,
+        align: Align,
+        ask: Ask,
+    ) {
+        let tip = self.reads(ask);
+        self.busy_at(p, ctx, style, r, align, "", tip);
     }
 
     /// The window's body in the client's look.
@@ -109,6 +170,7 @@ impl DreamWeave {
     ) {
         let k = p.scale;
         let st = Styles::of(ctx);
+        self.links.clear();
         let head = Rect::new(body.x, body.y, body.w, 58.0 * k);
         self.header(p, ctx, head, &pg, &st);
         let tabs = Rect::new(body.x, head.bottom(), body.w, 26.0 * k);
@@ -191,24 +253,24 @@ impl DreamWeave {
         let sub = format!("Level {}  ·  DreamWeave{bonus}", s.level);
         p.text(&st.dim, r.x + 12.0 * k, r.y + 34.0 * k, &sub);
         let b = Rect::new(r.right() - 96.0 * k, r.y + 10.0 * k, 84.0 * k, 24.0 * k);
-        if kit::button(p, ctx, b, "Refresh", !self.busy()) {
+        // While a read is out, the button holds the busy mark in place of its label.
+        let busy = self.busy();
+        if kit::button(p, ctx, b, if busy { "" } else { "Refresh" }, !busy) {
             self.page_shown(self.page);
         }
-        let read = if self.busy() {
-            "Reading...".to_owned()
-        } else {
-            match self.bank.read_at.or(self.bonus.read_at) {
-                Some(at) if pg.now - at < 60.0 => "Updated just now".to_owned(),
-                Some(at) => format!("Updated {} min ago", ((pg.now - at) / 60.0).floor()),
-                None => "Not read yet".to_owned(),
-            }
+        let mut fine = st.dim;
+        fine.points = 11.0;
+        if busy {
+            let tip = self.reading_now();
+            self.busy_at(p, ctx, &fine, b, Align::Centre, "Reading", tip);
+        }
+        let read = match self.bank.read_at.or(self.bonus.read_at) {
+            Some(at) if pg.now - at < 60.0 => "Updated just now".to_owned(),
+            Some(at) => format!("Updated {} min ago", ((pg.now - at) / 60.0).floor()),
+            None => "Not read yet".to_owned(),
         };
-        p.text_in(
-            &st.dim,
-            Rect::new(b.x - 200.0 * k, r.y + 34.0 * k, 284.0 * k, 16.0 * k),
-            Align::Right,
-            &read,
-        );
+        let at = Rect::new(b.x - 200.0 * k, b.bottom() + 3.0 * k, 284.0 * k, 13.0 * k);
+        p.text_in(&fine, at, Align::Right, &read);
     }
 
     fn overview(
@@ -248,18 +310,22 @@ impl DreamWeave {
             "Offline Bonus",
         );
         let left = self.bonus.remaining(pg.now);
-        let big = if self.bonus.read_at.is_none() {
-            "...".to_owned()
+        let number = Rect::new(c.x, c.y + 24.0 * k, c.w, 28.0 * k);
+        let bonus_reading = self.reading(Ask::OfflineBonus);
+        if self.bonus.read_at.is_some() {
+            p.text(&st.number, c.x, c.y + 24.0 * k, &xp_bonus::format(left));
+        } else if bonus_reading {
+            self.value_busy(p, ctx, &st.number, number, Align::Left, Ask::OfflineBonus);
         } else {
-            xp_bonus::format(left)
-        };
-        p.text(&st.number, c.x, c.y + 24.0 * k, &big);
+            p.text(&st.number, c.x, c.y + 24.0 * k, "...");
+        }
         let (state, colour) = match self.bonus.state {
             xp_bonus::State::Active => ("Being spent while you fight", GREEN),
             xp_bonus::State::Banking => ("Banking while you are idle", BLUE),
             xp_bonus::State::Empty => ("None banked", st.dim.colour),
             xp_bonus::State::Disabled => ("Off on this server", st.dim.colour),
-            xp_bonus::State::Unknown => ("Reading...", st.dim.colour),
+            xp_bonus::State::Unknown if bonus_reading => ("Reading", st.dim.colour),
+            xp_bonus::State::Unknown => ("Not read yet", st.dim.colour),
         };
         let mut sd = st.dim;
         sd.colour = colour;
@@ -278,20 +344,32 @@ impl DreamWeave {
         let c = pad(cards[1], k);
         titled(p, &st.card, c.x, c.y, Mark::Piece("icon.coins"), "Bank");
         let mut y = c.y + 24.0 * k;
+        // One mark for the balances still to come, on the first.
+        let mut bank_mark = self.reading(Ask::Bank);
         for name in ["Pyreals", "Luminance", "Legendary Keys"] {
             let v = self
                 .bank
                 .balances
                 .iter()
                 .find(|(n, _)| n.starts_with(name))
-                .map_or("...", |(_, v)| v.as_str());
+                .map(|(_, v)| v.clone());
             mark(
                 p,
                 currency_mark(name),
                 Rect::new(c.x, y, 16.0 * k, 16.0 * k),
             );
             p.text(&st.dim, c.x + 22.0 * k, y, name);
-            p.text_in(&st.text, Rect::new(c.x, y, c.w, 16.0 * k), Align::Right, v);
+            let row = Rect::new(c.x, y, c.w, 16.0 * k);
+            match v {
+                Some(v) => p.text_in(&st.text, row, Align::Right, &v),
+                None if bank_mark => {
+                    bank_mark = false;
+                    self.value_busy(p, ctx, &st.text, row, Align::Right, Ask::Bank);
+                    0.0
+                }
+                None if self.reading(Ask::Bank) => 0.0,
+                None => p.text_in(&st.text, row, Align::Right, "..."),
+            };
             y += 18.0 * k;
         }
         let b = Rect::new(
@@ -325,11 +403,18 @@ impl DreamWeave {
             Mark::Piece("menu.spellbook"),
             "Class Ability Points",
         );
-        let avail = self
-            .abilities
-            .available
-            .map_or("...".to_owned(), |a| a.to_string());
-        p.text(&st.number, c.x, c.y + 24.0 * k, &avail);
+        match self.abilities.available {
+            Some(a) => {
+                p.text(&st.number, c.x, c.y + 24.0 * k, &a.to_string());
+            }
+            None if self.reading(Ask::AbilityPoints) => {
+                let at = Rect::new(c.x, c.y + 24.0 * k, 40.0 * k, 28.0 * k);
+                self.value_busy(p, ctx, &st.number, at, Align::Left, Ask::AbilityPoints);
+            }
+            None => {
+                p.text(&st.number, c.x, c.y + 24.0 * k, "...");
+            }
+        }
         let earned = self
             .abilities
             .earned
@@ -444,8 +529,19 @@ impl DreamWeave {
             .bank
             .luminance
             .and_then(|l| u64::try_from(l).ok())
-            .map_or("...".to_owned(), abilities::num);
-        p.text(&st.number, c.x, c.y + 24.0 * k, &banked);
+            .map(abilities::num);
+        match banked {
+            Some(b) => {
+                p.text(&st.number, c.x, c.y + 24.0 * k, &b);
+            }
+            None if self.reading(Ask::Bank) => {
+                let at = Rect::new(c.x, c.y + 24.0 * k, c.w, 28.0 * k);
+                self.value_busy(p, ctx, &st.number, at, Align::Left, Ask::Bank);
+            }
+            None => {
+                p.text(&st.number, c.x, c.y + 24.0 * k, "...");
+            }
+        }
         p.text(&st.dim, c.x, c.y + 54.0 * k, "In the bank");
         match pg.luminance {
             Some((earned, per_hour)) => {
@@ -516,6 +612,22 @@ impl DreamWeave {
         titled(p, &st.head, r.x, r.y, Mark::Piece("icon.coins"), "Balances");
         kit::well(p, list);
         let mut y = list.y + 8.0 * k;
+        if self.bank.balances.is_empty() {
+            if self.reading(Ask::Bank) {
+                let tip = self.reads(Ask::Bank);
+                self.busy_at(
+                    p,
+                    ctx,
+                    &st.dim,
+                    list,
+                    Align::Centre,
+                    "Reading your bank",
+                    tip,
+                );
+            } else {
+                p.text_in(&st.dim, list, Align::Centre, "Not read yet.");
+            }
+        }
         for (name, value) in &self.bank.balances {
             let short = name.split(" (").next().unwrap_or(name);
             mark(
@@ -673,12 +785,20 @@ impl DreamWeave {
             .iter()
             .filter(|b| !self.boards.read.contains_key(b.key))
             .count();
-        let foot = if left == 0 {
-            "Every board is up to date.".to_owned()
+        let foot_at = Rect::new(r.x, list.bottom() + 6.0 * k, list.w, 16.0 * k);
+        if left == 0 {
+            p.text(&st.dim, r.x, foot_at.y, "Every board is up to date.");
+        } else if !self.sweep.is_empty() {
+            let tip = match self.asking {
+                Some(a @ Ask::Board(_)) => self.reads(a),
+                _ => "Reading the leaderboards".to_owned(),
+            };
+            let label = format!("Reading the boards: {left} to go.");
+            self.busy_at(p, ctx, &st.dim, foot_at, Align::Left, &label, tip);
         } else {
-            format!("Reading the boards in the background: {left} to go.")
-        };
-        p.text(&st.dim, r.x, list.bottom() + 6.0 * k, &foot);
+            let foot = format!("Reading the boards in the background: {left} to go.");
+            p.text(&st.dim, r.x, foot_at.y, &foot);
+        }
         // The board shown.
         let x = list.right() + 14.0 * k;
         let w = r.right() - x;
@@ -696,7 +816,21 @@ impl DreamWeave {
         let table = Rect::new(x, r.y + 48.0 * k, w, list.bottom() - r.y - 48.0 * k);
         kit::well(p, table);
         let Some((reading, _)) = reading else {
-            p.text_in(&st.dim, table, Align::Centre, "Reading...");
+            let ask = Ask::Board(self.board);
+            if self.reading(ask) {
+                let tip = self.reads(ask);
+                self.busy_at(
+                    p,
+                    ctx,
+                    &st.dim,
+                    table,
+                    Align::Centre,
+                    "Reading the board",
+                    tip,
+                );
+            } else {
+                p.text_in(&st.dim, table, Align::Centre, "Not read yet.");
+            }
             return;
         };
         let mut y = table.y + 6.0 * k;
@@ -777,8 +911,14 @@ impl DreamWeave {
             Some("The quest tracker starts once you are in the world.")
         } else if q.disabled {
             Some("DreamWeave has the quest tracker off for this character.")
+        } else if self.tracker_waiting(pg.now) {
+            let at = Rect::new(body.x, body.y, body.w, 16.0 * k);
+            let label = "Waiting for DreamWeave's quest tracker";
+            let tip = "Reading your quest tracker".to_owned();
+            self.busy_at(p, ctx, &st.dim, at, Align::Left, label, tip);
+            return;
         } else if q.version == 0 {
-            Some("Waiting for DreamWeave's quest tracker...")
+            Some("DreamWeave's quest tracker has not answered.")
         } else {
             None
         };
@@ -826,7 +966,12 @@ impl DreamWeave {
             return;
         };
         let mut y = r.y;
-        titled(p, &st.head, r.x, y, Mark::Piece("menu.journal"), &t.title);
+        mark(
+            p,
+            Mark::Piece("menu.journal"),
+            Rect::new(r.x, y - 1.0 * k, 18.0 * k, 18.0 * k),
+        );
+        self.linked_line(p, ctx, &st.head, r.x + 24.0 * k, y, 22.0 * k, &t.title, out);
         y += 24.0 * k;
         let mut about = vec![format!("{} quest", t.kind.word())];
         if t.levels.0 > 0 || t.levels.1 > 0 {
@@ -895,17 +1040,21 @@ impl DreamWeave {
             }
             // The way there, leg by leg, under the step the player is on.
             if current == Some(i) && self.quests.showing_way {
-                if let Some(quests::Route::Legs { current: at, legs }) = &self.quests.route {
+                if let Some(quests::Route::Legs { current: at, legs }) = self.quests.route.clone() {
                     for (j, leg) in legs.iter().enumerate() {
                         let mut style = st.dim;
-                        if j == usize::from(*at) {
+                        if j == usize::from(at) {
                             style.colour = GOLD;
                         }
-                        p.text(
+                        self.linked_line(
+                            p,
+                            ctx,
                             &style,
                             r.x + 48.0 * k,
                             y,
+                            17.0 * k,
                             &format!("{}. {}", j + 1, leg.label),
+                            out,
                         );
                         y += 17.0 * k;
                     }
@@ -923,9 +1072,18 @@ impl DreamWeave {
                 "Rewards",
             );
             y += 22.0 * k;
-            for line in p.wrap(&st.text, &t.rewards.join("  ·  "), w) {
-                p.text(&st.text, r.x, y, &line);
-                y += 17.0 * k;
+            let span = quests::level_span(pg.state.xp_next, pg.state.xp_capped);
+            let shown: Vec<String> = t
+                .rewards
+                .iter()
+                .map(|l| quests::reward_text(l, span))
+                .collect();
+            let text = shown.join("  ·  ");
+            let n = self.linked_text(p, ctx, &st.text, r.x, y, w, 17.0 * k, &text, out);
+            #[allow(clippy::cast_precision_loss)]
+            let over = Rect::new(r.x, y, w, 17.0 * k * n as f32);
+            if ctx.over(&over) && self.tip.is_none() {
+                self.tip = share_tip(&t.rewards, span, pg.state.level);
             }
         }
         // Its buttons, and the stamps under them.
@@ -1022,11 +1180,17 @@ impl DreamWeave {
             words.push_str(" (optional)");
         }
         let right = 110.0 * k;
-        let lines = p.wrap(&style, &words, w - 24.0 * k - right);
-        for (j, line) in lines.iter().enumerate() {
-            #[allow(clippy::cast_precision_loss)]
-            p.text(&style, x + 24.0 * k, y + 16.0 * k * j as f32, line);
-        }
+        let lines = self.linked_text(
+            p,
+            ctx,
+            &style,
+            x + 24.0 * k,
+            y,
+            w - 24.0 * k - right,
+            16.0 * k,
+            &words,
+            out,
+        );
         if let Some((have, need)) = s.counter {
             p.text_in(
                 &st.card,
@@ -1055,7 +1219,7 @@ impl DreamWeave {
             }
         }
         #[allow(clippy::cast_precision_loss)]
-        let tall = 16.0 * k * lines.len().max(1) as f32;
+        let tall = 16.0 * k * lines.max(1) as f32;
         y + tall + 8.0 * k
     }
 
@@ -1137,7 +1301,20 @@ impl DreamWeave {
         let list = Rect::new(r.x, r.y, lw, r.h);
         kit::well(p, list);
         let Some(log) = self.quests.log.clone() else {
-            p.text_in(&st.dim, list, Align::Centre, "Reading the quest log...");
+            if self.log_waiting(pg.now) {
+                let tip = "Reading your quest log".to_owned();
+                self.busy_at(
+                    p,
+                    ctx,
+                    &st.dim,
+                    list,
+                    Align::Centre,
+                    "Reading the quest log",
+                    tip,
+                );
+            } else {
+                p.text_in(&st.dim, list, Align::Centre, "The quest log has not come.");
+            }
             return;
         };
         let rows: Vec<(String, String, String, Mark, u32)> = log
@@ -1165,7 +1342,7 @@ impl DreamWeave {
             return;
         };
         let mut y = r.y;
-        p.text(&st.head, x, y, &e.title);
+        self.linked_line(p, ctx, &st.head, x, y, 22.0 * k, &e.title, out);
         y += 26.0 * k;
         let (state, _, _) = log_state(&e, &self.quests, pg.state.wall);
         for line in [
@@ -1187,9 +1364,10 @@ impl DreamWeave {
             },
         ] {
             if !line.is_empty() {
-                for l in p.wrap(&st.text, &line, w) {
-                    p.text(&st.text, x, y, &l);
-                    y += 17.0 * k;
+                let n = self.linked_text(p, ctx, &st.text, x, y, w, 17.0 * k, &line, out);
+                #[allow(clippy::cast_precision_loss)]
+                {
+                    y += 17.0 * k * n as f32;
                 }
             }
         }
@@ -1284,12 +1462,21 @@ impl DreamWeave {
         kit::well(p, list);
         let c = self.quests.catalog.clone();
         if c.entries.is_empty() {
-            let says = if self.quests.version < 3 {
-                "DreamWeave sends no quest catalog to this client."
+            if self.quests.version < 3 {
+                let says = "DreamWeave sends no quest catalog to this client.";
+                p.text_in(&st.dim, list, Align::Centre, says);
             } else {
-                "Reading every quest..."
-            };
-            p.text_in(&st.dim, list, Align::Centre, says);
+                let tip = "Reading DreamWeave's quest catalog".to_owned();
+                self.busy_at(
+                    p,
+                    ctx,
+                    &st.dim,
+                    list,
+                    Align::Centre,
+                    "Reading every quest",
+                    tip,
+                );
+            }
             return;
         }
         let mut shown: Vec<usize> = (0..c.entries.len())
@@ -1305,6 +1492,7 @@ impl DreamWeave {
             })
             .collect();
         // A quest with no level or experience to go by stays at the end either way.
+        let span = quests::level_span(pg.state.xp_next, pg.state.xp_capped);
         let key = |i: &usize| {
             let e = &c.entries[*i];
             if self.find_sort == 0 {
@@ -1313,7 +1501,7 @@ impl DreamWeave {
                     u64::from(e.levels.0) << 16 | u64::from(e.levels.1),
                 )
             } else {
-                let xp = e.experience();
+                let xp = e.experience(span);
                 (xp == 0, xp)
             }
         };
@@ -1330,7 +1518,7 @@ impl DreamWeave {
             .map(|i| {
                 let e = &c.entries[*i];
                 let s = c.status.get(*i).copied().flatten();
-                let (state, m, colour) = status_words(s);
+                let (state, m, colour) = status_words(s, ctx.time);
                 (
                     e.title.clone(),
                     state.to_owned(),
@@ -1360,7 +1548,7 @@ impl DreamWeave {
         let e = c.entries[i].clone();
         let s = c.status.get(i).copied().flatten();
         let mut y = list.y;
-        p.text(&st.head, x, y, &e.title);
+        self.linked_line(p, ctx, &st.head, x, y, 22.0 * k, &e.title, out);
         y += 26.0 * k;
         let mut lines = vec![format!(
             "Levels {}, best at {}",
@@ -1370,9 +1558,19 @@ impl DreamWeave {
         if !e.giver.is_empty() {
             lines.push(format!("Given by {}", e.giver));
         }
-        lines.push(status_words(s).0.to_owned());
+        lines.push(if s.is_some() {
+            status_words(s, 0.0).0.to_owned()
+        } else {
+            "Its standing is being read.".to_owned()
+        });
+        let rewards_at = lines.len();
         if !e.rewards.is_empty() {
-            lines.push(format!("Rewards: {}", e.rewards.join(", ")));
+            let shown: Vec<String> = e
+                .rewards
+                .iter()
+                .map(|l| quests::reward_text(l, span))
+                .collect();
+            lines.push(format!("Rewards: {}", shown.join(", ")));
         }
         if !e.requires.is_empty() {
             lines.push(format!("Comes after: {}", e.requires.join(", ")));
@@ -1380,12 +1578,14 @@ impl DreamWeave {
         if e.season.is_some() {
             lines.push("Seasonal: open only while its event is on.".to_owned());
         }
-        for line in lines {
-            for l in p.wrap(&st.text, &line, w) {
-                p.text(&st.text, x, y, &l);
-                y += 17.0 * k;
+        for (i, line) in lines.iter().enumerate() {
+            let n = self.linked_text(p, ctx, &st.text, x, y, w, 17.0 * k, line, out);
+            #[allow(clippy::cast_precision_loss)]
+            let h = 17.0 * k * n as f32;
+            if i == rewards_at && ctx.over(&Rect::new(x, y, w, h)) && self.tip.is_none() {
+                self.tip = share_tip(&e.rewards, span, pg.state.level);
             }
-            y += 3.0 * k;
+            y += h + 3.0 * k;
         }
         let tracked = s.is_some_and(|s| s.tracked);
         let b = Rect::new(x, r.bottom() - 26.0 * k, w.min(200.0 * k), 26.0 * k);
@@ -1761,8 +1961,14 @@ impl DreamWeave {
         let a = self.abilities.clone();
         // Points, and buying more.
         let avail = a.available.map_or("...".to_owned(), |v| v.to_string());
-        p.text(&st.number, r.x, r.y, &avail);
-        let w = p.measure(&st.number, &avail) + 8.0 * k;
+        let w = if a.available.is_none() && self.reading(Ask::AbilityPoints) {
+            let at = Rect::new(r.x, r.y, 28.0 * k, 28.0 * k);
+            self.value_busy(p, ctx, &st.number, at, Align::Left, Ask::AbilityPoints);
+            at.w + 8.0 * k
+        } else {
+            p.text(&st.number, r.x, r.y, &avail);
+            p.measure(&st.number, &avail) + 8.0 * k
+        };
         p.text(&st.text, r.x + w, r.y + 2.0 * k, "points to spend");
         let earned = a
             .earned
@@ -1929,17 +2135,32 @@ impl DreamWeave {
             p.outline(pr, 1.0, 0xFF8A_6A3A);
         }
         y += 24.0 * k;
-        let text = if ab.info.is_empty() {
-            vec!["Reading what it does...".to_owned()]
-        } else {
+        let asked = self.info_for.as_deref() == Some(ab.name.as_str());
+        let text = if !ab.info.is_empty() {
             ab.info.clone()
+        } else if asked && self.reading(Ask::AbilityInfo) {
+            let at = Rect::new(x, y, w, 17.0 * k);
+            let tip = self.reads(Ask::AbilityInfo);
+            self.busy_at(
+                p,
+                ctx,
+                &st.text,
+                at,
+                Align::Left,
+                "Reading what it does",
+                tip,
+            );
+            y += 20.0 * k;
+            Vec::new()
+        } else {
+            vec!["Not read yet. Choose it again to read what it does.".to_owned()]
         };
         for para in &text {
-            for line in p.wrap(&st.text, para, w) {
-                p.text(&st.text, x, y, &line);
-                y += 17.0 * k;
+            let n = self.linked_text(p, ctx, &st.text, x, y, w, 17.0 * k, para, out);
+            #[allow(clippy::cast_precision_loss)]
+            {
+                y += 17.0 * k * n as f32 + 3.0 * k;
             }
-            y += 3.0 * k;
         }
         y += 6.0 * k;
         let next = if ab.coming_soon {
@@ -2139,10 +2360,11 @@ fn log_state(e: &quests::LogEntry, q: &quests::Quests, wall: u64) -> (String, Ma
     )
 }
 
-/// A catalog quest's standing in words, its mark and its colour.
-fn status_words(s: Option<quests::Status>) -> (&'static str, Mark, u32) {
+/// A catalog quest's standing in words, its mark and its colour; the busy mark at `time` while
+/// it is read.
+fn status_words(s: Option<quests::Status>, time: f64) -> (&'static str, Mark, u32) {
     let Some(s) = s else {
-        return ("Reading...", Mark::Piece("control.box"), 0xFFA0_A0A0);
+        return ("Reading", Mark::Busy(time), 0xFFA0_A0A0);
     };
     if s.tracked {
         return ("Tracked", Mark::Piece("focus.pointer"), GOLD);
@@ -2186,16 +2408,21 @@ fn short(v: u64) -> String {
     }
 }
 
-/// A small picture: one of the interface's own pieces.
+/// A small picture: one of the interface's own pieces, or the busy mark at a time.
 #[derive(Debug, Clone, Copy)]
 enum Mark {
     Piece(&'static str),
+    Busy(f64),
 }
 
 fn mark(p: &mut Painter<'_>, m: Mark, r: Rect) {
-    let Mark::Piece(n) = m;
-    if let Some(s) = p.piece(n) {
-        p.sprite(&s, r, 0xFFFF_FFFF);
+    match m {
+        Mark::Piece(n) => {
+            if let Some(s) = p.piece(n) {
+                p.sprite(&s, r, 0xFFFF_FFFF);
+            }
+        }
+        Mark::Busy(time) => kit::busy_mark(p, r, time),
     }
 }
 
@@ -2222,6 +2449,41 @@ fn currency_mark(name: &str) -> Mark {
 
 /// How many stamps each line of the quest stamp timeline spans.
 const BAND: u32 = 500;
+
+/// The tip over rewards that hold a share of a level: what it pays this character now.
+fn share_tip(rewards: &[String], span: Option<u64>, level: u32) -> Option<(String, Vec<String>)> {
+    let span = span?;
+    let line = rewards
+        .iter()
+        .find(|l| quests::LevelShare::parse(l).is_some())?;
+    let s = quests::LevelShare::parse(line)?;
+    let mut says = vec![
+        "This reward pays a share of the experience from your level to the next.".to_owned(),
+        if span == 0 {
+            "Your character is at the top of DreamWeave's level chart, so it pays nothing more."
+                .to_owned()
+        } else {
+            format!(
+                "For this character at level {level} it is worth {} XP.",
+                crate::ui::hud::grouped(s.worth(span))
+            )
+        },
+    ];
+    if s.cap > 0 {
+        says.push(format!(
+            "It pays at most {} XP.",
+            crate::ui::hud::grouped(s.cap)
+        ));
+    }
+    if s.floor > 0 {
+        says.push(format!(
+            "It pays at least {} XP.",
+            crate::ui::hud::grouped(s.floor)
+        ));
+    }
+    says.push("Experience bonuses are added on top when it is paid.".to_owned());
+    Some(("Experience for this character".to_owned(), says))
+}
 
 /// A rung's rewards as chips: the words shown and the chip's fill and ink.
 fn chips(label: &str) -> Vec<(String, u32, u32)> {

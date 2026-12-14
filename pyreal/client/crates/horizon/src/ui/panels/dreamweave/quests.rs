@@ -638,23 +638,153 @@ fn catalog_entry(e: &mut Reader<'_>, version: u32) -> Result<CatalogEntry, Error
 
 impl CatalogEntry {
     /// The experience its rewards name: the largest amount on a line about experience
-    /// ("2,400,000,000 experience", "1.5M XP"); 0 when none says.
+    /// ("2,400,000,000 experience", "1.5M XP"), with a share of a level worth what it pays across
+    /// `span` ([`LevelShare::worth`]); 0 when none says, or for a share without a span.
     #[must_use]
-    pub fn experience(&self) -> u64 {
+    pub fn experience(&self, span: Option<u64>) -> u64 {
         self.rewards
             .iter()
-            .filter(|l| {
-                let l = l.to_lowercase();
-                l.contains("experience")
-                    || l.split(|c: char| !c.is_alphanumeric()).any(|w| w == "xp")
+            .flat_map(|l| match LevelShare::parse(l) {
+                Some(s) => vec![span.map_or(0, |n| s.worth(n))],
+                None if is_experience(l) => amounts(l),
+                None => Vec::new(),
             })
-            .flat_map(|l| amounts(l))
             .max()
             .unwrap_or(0)
     }
 }
 
-/// The amounts written in `line`: "2,400,000,000", "1.5M", "250k".
+fn is_experience(line: &str) -> bool {
+    let l = line.to_lowercase();
+    l.contains("experience") || l.split(|c: char| !c.is_alphanumeric()).any(|w| w == "xp")
+}
+
+/// A reward of a share of a level's experience ("10% of a level's XP", "100% of your level's
+/// experience (max 5,000,000 XP)"), which DreamWeave pays as ACE's `AwardLevelProportionalXP`:
+/// the share of the span from the character's level to the next, rounded, held to the cap and
+/// raised to the floor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LevelShare {
+    /// 0.1 for 10%.
+    pub fraction: f64,
+    /// The most it pays; 0 for no cap.
+    pub cap: u64,
+    /// The least it pays; 0 for no floor.
+    pub floor: u64,
+}
+
+impl LevelShare {
+    /// The share a reward line names: a percentage followed by words about a level, with a cap or
+    /// floor named after it ("max", "up to", "at least"). A bonus ("+10% XP") is not a share.
+    #[must_use]
+    pub fn parse(line: &str) -> Option<Self> {
+        let l = line.to_lowercase();
+        let b = l.as_bytes();
+        for (at, _) in l.match_indices('%') {
+            let head = l[..at].trim_end();
+            let start = head
+                .trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ',')
+                .len();
+            let digits = head[start..].trim_matches(',').replace(',', "");
+            let Ok(percent) = digits.parse::<f64>() else {
+                continue;
+            };
+            if start > 0 && b[start - 1] == b'+' {
+                continue;
+            }
+            let rest = &l[at + 1..];
+            let end = rest.find([',', ';', '(', ')']).unwrap_or(rest.len());
+            let phrase = rest[..end].trim_start();
+            let words: Vec<&str> = phrase
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .collect();
+            let about_level = matches!(words.first(), Some(&"of" | &"level"))
+                && words
+                    .iter()
+                    .take(8)
+                    .any(|w| *w == "level" || *w == "levels");
+            if !about_level || !percent.is_finite() || percent <= 0.0 {
+                continue;
+            }
+            let after = &rest[end..];
+            let named = |keys: &[&str]| {
+                keys.iter()
+                    .filter_map(|k| word_at(after, k).map(|i| i + k.len()))
+                    .min()
+                    .and_then(|i| amounts(&after[i..]).first().copied())
+                    .unwrap_or(0)
+            };
+            return Some(Self {
+                fraction: percent / 100.0,
+                cap: named(&[
+                    "max",
+                    "maximum",
+                    "up to",
+                    "capped at",
+                    "at most",
+                    "no more than",
+                ]),
+                floor: named(&["min", "minimum", "at least", "no less than"]),
+            });
+        }
+        None
+    }
+
+    /// What it pays a character whose level spans `span` experience to the next: rounded half to
+    /// even as the server's `Math.Round`, then held to the cap and raised to the floor. A span of 0
+    /// is the chart's top, where the server adds no more experience.
+    #[must_use]
+    pub fn worth(self, span: u64) -> u64 {
+        if span == 0 {
+            return 0;
+        }
+        #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+        #[allow(clippy::cast_sign_loss)]
+        // LINT-OK: the server multiplies in double too; the cast saturates.
+        let mut v = (span as f64 * self.fraction).round_ties_even() as u64;
+        if self.cap > 0 {
+            v = v.min(self.cap);
+        }
+        if self.floor > 0 {
+            v = v.max(self.floor);
+        }
+        v
+    }
+}
+
+/// The experience between the character's level and the next, as the server reckons a share of a
+/// level: `next` is the level's span (DreamWeave's own chart past 275), and at the chart's top
+/// (`capped`) the server pays nothing more.
+#[must_use]
+pub fn level_span(next: Option<u64>, capped: bool) -> Option<u64> {
+    if capped {
+        Some(0)
+    } else {
+        next
+    }
+}
+
+/// A reward line as shown: a share of a level gets what it pays this character now after it,
+/// "10% of a level (1,234,567 XP now)".
+#[must_use]
+pub fn reward_text(line: &str, span: Option<u64>) -> String {
+    match (LevelShare::parse(line), span) {
+        (Some(s), Some(n)) => format!("{line} ({} XP now)", crate::ui::hud::grouped(s.worth(n))),
+        _ => line.to_owned(),
+    }
+}
+
+/// Where `key` starts in `text` as a whole word.
+fn word_at(text: &str, key: &str) -> Option<usize> {
+    text.match_indices(key).map(|(i, _)| i).find(|&i| {
+        let before = text[..i].chars().next_back();
+        let after = text[i + key.len()..].chars().next();
+        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+    })
+}
+
+/// The amounts written in `line`: "2,400,000,000", "1.5M", "250k". A percentage is not one.
 fn amounts(line: &str) -> Vec<u64> {
     let mut found = Vec::new();
     let b = line.as_bytes();
@@ -672,6 +802,9 @@ fn amounts(line: &str) -> Vec<u64> {
         let Ok(v) = digits.parse::<f64>() else {
             continue;
         };
+        if line[i..].trim_start().starts_with('%') {
+            continue;
+        }
         let scale = match b.get(i).map(u8::to_ascii_lowercase) {
             Some(b'k') => 1e3,
             Some(b'm') => 1e6,
@@ -1541,12 +1674,114 @@ pub(crate) mod tests {
             ..CatalogEntry::default()
         };
         assert_eq!(
-            e(&["2,400,000,000 experience", "1 quest stamp"]).experience(),
+            e(&["2,400,000,000 experience", "1 quest stamp"]).experience(None),
             2_400_000_000
         );
-        assert_eq!(e(&["1.5M XP"]).experience(), 1_500_000);
-        assert_eq!(e(&["250k xp and a sword"]).experience(), 250_000);
-        assert_eq!(e(&["A random weapon", "3 trade notes"]).experience(), 0);
+        assert_eq!(e(&["1.5M XP"]).experience(None), 1_500_000);
+        assert_eq!(e(&["250k xp and a sword"]).experience(None), 250_000);
+        assert_eq!(e(&["A random weapon", "3 trade notes"]).experience(None), 0);
+        assert_eq!(
+            e(&["+50% XP"]).experience(None),
+            0,
+            "a bonus's percentage is not experience"
+        );
+        // A share of a level is worth what it pays across the character's span, and sorts by it.
+        let share = e(&["10% of a level's XP", "A sword"]);
+        assert_eq!(share.experience(None), 0, "no character yet");
+        assert_eq!(share.experience(Some(4_000)), 400);
+        let fixed = e(&["1,000,000 XP"]);
+        let big = Some(3_439_410_036);
+        assert!(share.experience(big) > fixed.experience(big));
+        assert!(share.experience(Some(4_000)) < fixed.experience(Some(4_000)));
+    }
+
+    /// Every wording of a share of a level the reader takes, and lines that only look like one.
+    #[test]
+    fn a_share_of_a_level_reads_from_its_wording() {
+        let s = |f: f64, cap: u64, floor: u64| {
+            Some(LevelShare {
+                fraction: f,
+                cap,
+                floor,
+            })
+        };
+        for (line, want) in [
+            ("10% of a level's XP", s(0.1, 0, 0)),
+            ("10% of your level's experience", s(0.1, 0, 0)),
+            ("10% of a level", s(0.1, 0, 0)),
+            ("10 % of a level's experience", s(0.1, 0, 0)),
+            ("2.5% of a level-up", s(0.025, 0, 0)),
+            (
+                "Up to 25% of the experience to your next level",
+                s(0.25, 0, 0),
+            ),
+            ("100% of a level (max 5,000,000 XP)", s(1.0, 5_000_000, 0)),
+            (
+                "50% of a level's experience, up to 2.5M XP",
+                s(0.5, 2_500_000, 0),
+            ),
+            ("50% of a level's XP (at least 1,000 XP)", s(0.5, 0, 1_000)),
+            (
+                "20% of a level (minimum 500 XP, maximum 1B XP)",
+                s(0.2, 1_000_000_000, 500),
+            ),
+            ("200% of a level", s(2.0, 0, 0)),
+        ] {
+            assert_eq!(LevelShare::parse(line), want, "{line}");
+        }
+        for line in [
+            "+100% XP and Luminance for 1h 16m",
+            "+10% of a level's XP",
+            "10% more loot",
+            "A level 50 sword",
+            "10% of your luminance",
+            "0% of a level",
+            "30,000,000 XP",
+        ] {
+            assert_eq!(LevelShare::parse(line), None, "{line}");
+        }
+    }
+
+    /// The share at a low level, at and past 275 on DreamWeave's chart, at a cap and floor, and at
+    /// the chart's top.
+    #[test]
+    fn a_share_of_a_level_pays_what_the_server_pays() {
+        let tenth = LevelShare::parse("10% of a level").expect("a share");
+        // Low levels: the table's own span, rounded half to even as Math.Round.
+        assert_eq!(tenth.worth(4_590), 459);
+        assert_eq!(tenth.worth(5), 0, "0.5 rounds to even");
+        assert_eq!(tenth.worth(15), 2, "1.5 rounds to even");
+        // Past 275 the span is DreamWeave's own chart's.
+        let mut retail = vec![0; 273];
+        retail.extend([184_493_669_177, 187_835_858_847, 191_226_310_247]);
+        let chart = super::super::xp::extend(&retail, 400, super::super::xp::TOTAL_CAP);
+        let span = |level: usize| chart[level + 1] - chart[level];
+        assert_eq!(span(275), 3_439_410_036);
+        assert_eq!(tenth.worth(span(275)), 343_941_004);
+        assert_eq!(span(344), 9_249_274_742);
+        assert_eq!(tenth.worth(span(344)), 924_927_474);
+        // A cap holds it and a floor raises it.
+        let capped = LevelShare::parse("100% of a level (max 5,000,000 XP)").expect("a share");
+        assert_eq!(capped.worth(span(344)), 5_000_000);
+        assert_eq!(capped.worth(4_590), 4_590);
+        let floored = LevelShare::parse("1% of a level, at least 1,000 XP").expect("a share");
+        assert_eq!(floored.worth(4_590), 1_000);
+        assert_eq!(floored.worth(span(344)), 92_492_747);
+        // At the chart's top the server adds nothing, floor or not.
+        assert_eq!(level_span(Some(span(344)), true), Some(0));
+        assert_eq!(floored.worth(0), 0);
+        assert_eq!(level_span(Some(span(344)), false), Some(span(344)));
+        assert_eq!(level_span(None, false), None);
+    }
+
+    #[test]
+    fn a_share_of_a_level_shows_what_it_pays_now() {
+        assert_eq!(
+            reward_text("10% of a level", Some(3_439_410_036)),
+            "10% of a level (343,941,004 XP now)"
+        );
+        assert_eq!(reward_text("10% of a level", None), "10% of a level");
+        assert_eq!(reward_text("1,000 XP", Some(5)), "1,000 XP");
     }
 
     #[test]

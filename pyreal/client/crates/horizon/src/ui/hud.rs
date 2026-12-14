@@ -1054,7 +1054,10 @@ impl Hud {
             windows.dreamweave.answered(answer.ask, answer.gave_up);
         }
         windows.asking_quests = self.quiet.asking(crate::ui::quiet::Ask::Quests);
-        windows.dreamweave.asking = dw_open(&self.quiet);
+        windows.dreamweave.asking = self
+            .quiet
+            .open_asks()
+            .find(|a| *a != crate::ui::quiet::Ask::Quests);
         let taken = |line: &crate::ui::game::ChatLine| {
             quiet.iter().any(|i| {
                 state

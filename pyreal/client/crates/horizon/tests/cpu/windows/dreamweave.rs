@@ -144,6 +144,145 @@ fn the_quest_tracker_is_subscribed_once_in_the_world_and_its_feed_read() {
     assert_eq!(t.title, "The Quest");
 }
 
+/// The busy mark's gold points drawn this frame.
+fn busy_points(h: &Harness) -> usize {
+    let gold = h.ui.art.fill_colour(pyreal_horizon::ui::kit::BUSY_GOLD) & 0x00FF_FFFF;
+    h.list
+        .quads
+        .iter()
+        .filter(|q| {
+            q.tex.is_none()
+                && (q.turn - std::f32::consts::FRAC_PI_4).abs() < 1e-4
+                && q.colour & 0x00FF_FFFF == gold
+        })
+        .count()
+}
+
+/// A DreamWeave line from the server.
+fn says(state: &GameState, lines: &[&str]) -> GameState {
+    let mut s = state.clone();
+    s.new_chat = lines
+        .iter()
+        .map(|t| ChatLine {
+            chat_type: 5,
+            text: (*t).into(),
+            window: 0,
+        })
+        .collect();
+    s
+}
+
+/// Frames until `done`, at most ten seconds of them.
+fn until(h: &mut Harness, state: &GameState, done: impl Fn(&Harness) -> bool) {
+    for _ in 0..600 {
+        if done(h) {
+            return;
+        }
+        h.frame(state);
+    }
+    panic!("not within ten seconds");
+}
+
+#[test]
+fn the_busy_mark_shows_while_a_read_is_pending_and_goes_when_it_ends() {
+    use pyreal_horizon::ui::quiet::Ask;
+    let state = on(Some("dreamweave"));
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    h.ui.windows.dreamweave.page = 3;
+    h.ui.windows.open(WindowId::DreamWeave, 0.0);
+    h.frame(&state);
+    // Where the character is is read first, and the bank waits its turn: both show the mark.
+    assert_eq!(h.ui.windows.dreamweave.asking, Some(Ask::Realm));
+    assert!(busy_points(&h) >= 2 * 8, "{}", busy_points(&h));
+    h.frame(&says(&state, &["[REALM] id=1 inst=0 eph=0 name=Dereth"]));
+    until(&mut h, &state, |h| {
+        h.ui.windows.dreamweave.asking == Some(Ask::Bank)
+    });
+    h.frame(&state);
+    assert!(busy_points(&h) >= 2 * 8, "{}", busy_points(&h));
+    // The answer comes: the mark goes from the header and the balances.
+    let bank = says(
+        &state,
+        &[
+            "[BANK] Your balances:",
+            "[BANK] Pyreals: 12,345",
+            "[BANK] Luminance: 8,904,758",
+            "[BANK] Type /bank for the full list of commands.",
+        ],
+    );
+    h.frame(&bank);
+    h.frame(&state);
+    assert_eq!(h.ui.windows.dreamweave.asking, None);
+    assert!(h.ui.windows.dreamweave.wanted.is_empty());
+    assert_eq!(busy_points(&h), 0);
+    // Closed, nothing is drawn; opened again, the bank is read again and the mark is back.
+    h.ui.windows.close(WindowId::DreamWeave);
+    h.frame(&state);
+    assert_eq!(busy_points(&h), 0);
+    h.ui.windows.open(WindowId::DreamWeave, 0.0);
+    h.frame(&state);
+    h.frame(&state);
+    assert!(busy_points(&h) >= 8, "{}", busy_points(&h));
+    // Unanswered, the read gives up and the mark stops.
+    until(&mut h, &state, |h| {
+        h.ui.windows.dreamweave.asking == Some(Ask::Bank)
+    });
+    until(&mut h, &state, |h| h.ui.windows.dreamweave.asking.is_none());
+    h.frame(&state);
+    assert!(h.ui.windows.dreamweave.wanted.is_empty());
+    assert_eq!(busy_points(&h), 0);
+}
+
+#[test]
+fn a_place_in_the_dreamweave_window_is_a_link_that_sets_the_waypoint_there() {
+    use pyreal_horizon::ui::panels::dreamweave::{links, native};
+    let state = on(Some("dreamweave"));
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    h.ui.windows.open(WindowId::DreamWeave, 0.0);
+    sample_quests(&mut h.ui.windows.dreamweave.quests);
+    let dw = &mut h.ui.windows.dreamweave;
+    dw.page = native::QUESTS_PAGE;
+    dw.quest_view = 2;
+    dw.find_chosen = Some(0);
+    h.frame(&state);
+    let shown = |h: &Harness| -> Vec<String> {
+        let links = &h.ui.windows.dreamweave.links;
+        links.iter().map(|(place, _)| place.clone()).collect()
+    };
+    // Find Quests: the place in who gives the quest.
+    assert_eq!(shown(&h), ["12.3N, 45.6E"]);
+    // Tracked: the step's place and the way's.
+    h.ui.windows.dreamweave.quest_view = 0;
+    h.frame(&state);
+    assert_eq!(shown(&h), ["33.6S, 72.8E", "33.4S 72.9E"]);
+    let (_, r) = h.ui.windows.dreamweave.links[0].clone();
+    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    h.frame(&state);
+    let tip = h.ui.windows.tip().cloned().expect("the link's tooltip");
+    assert_eq!(tip.0, links::SET_WAYPOINT);
+    assert_eq!(tip.1, ["Click to set the waypoint at 33.6S, 72.8E."]);
+    assert!(h.ui.windows.waypoints.active.is_none());
+    h.press();
+    let mut requests = h.frame(&state).requests;
+    h.release();
+    requests.extend(h.frame(&state).requests);
+    let w = h.ui.windows.waypoints.active.clone().expect("the waypoint");
+    assert!(
+        (w.ns + 33.6).abs() < 1e-9 && (w.ew - 72.8).abs() < 1e-9,
+        "{w:?}"
+    );
+    let said: Vec<&str> = requests
+        .iter()
+        .filter_map(|r| match r {
+            UiRequest::DisplayChatText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(said, ["Waypoint set to 33.6S 72.8E."]);
+}
+
 /// DreamWeave's lines for a character at level 344, for the pictures.
 fn sample_lines() -> Vec<ChatLine> {
     let sys = |t: &str| ChatLine {
@@ -258,6 +397,16 @@ fn draw_the_dreamweave_window_for_a_person_to_look_at() {
         h.frame(&state);
         crate::ui_shots::write(&dir.join(format!("dreamweave-quests-{name}.png")), &h, &art);
     }
+    // A place in a step under the pointer, with its tooltip.
+    h.ui.windows.dreamweave.quest_view = 0;
+    h.frame(&state);
+    if let Some((_, r)) = h.ui.windows.dreamweave.links.first().cloned() {
+        h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+        h.frame(&state);
+        h.frame(&state);
+        crate::ui_shots::write(&dir.join("dreamweave-quests-place-link.png"), &h, &art);
+        h.move_to(900.0, 500.0);
+    }
     for (i, name) in [
         "overview",
         "quests",
@@ -312,6 +461,54 @@ fn draw_the_dreamweave_window_for_a_person_to_look_at() {
     crate::ui_shots::write(&dir.join("dreamweave-vendor.png"), &h, &art);
 }
 
+/// An instrument: the window while its reads are out, each page as it opens, into
+/// `<PYREAL_UI_SHOTS>/dreamweave-reading-*.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_dreamweave_window_reading_for_a_person_to_look_at() {
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let mut state = on(Some("dreamweave"));
+    state.level = 344;
+    state.player_id = Some(pyreal_primitives::ObjectId(0x5000_0001));
+    let mut h = Harness::with_built_in_art();
+    if let Some(dats) = std::env::var_os("PYREAL_TEST_DAT_DIR") {
+        use pyreal_horizon::art::AcArt as _;
+        let store = pyreal_dat::RetailDatStore::open_dir(std::path::Path::new(&dats))
+            .expect("the data files open");
+        h.ui.art.set_ac_store(std::sync::Arc::new(store));
+    }
+    let art = h.ui.art.clone();
+    h.frame(&state);
+    h.ui.windows.open(WindowId::DreamWeave, 0.0);
+    for (page, name) in ["overview", "quests", "abilities", "bank", "leaderboards"]
+        .iter()
+        .enumerate()
+    {
+        h.ui.windows.dreamweave.page = page;
+        h.ui.windows.dreamweave.page_shown(page);
+        if page == 2 {
+            for line in [
+                "Class abilities:",
+                "  Multi-Shot (multishot) - rank 1/3, next rank costs 4 points",
+            ] {
+                h.ui.windows.dreamweave.catalog.hear(line);
+            }
+            h.ui.windows.dreamweave.choose_ability(0);
+        }
+        h.frame(&state);
+        h.frame(&state);
+        crate::ui_shots::write(
+            &dir.join(format!("dreamweave-reading-{name}.png")),
+            &h,
+            &art,
+        );
+    }
+}
+
 /// Sample quests, as DreamWeave's quest tracker would send them.
 fn sample_quests(q: &mut pyreal_horizon::ui::panels::dreamweave::quests::Quests) {
     use pyreal_horizon::ui::panels::dreamweave::quests::{
@@ -330,7 +527,10 @@ fn sample_quests(q: &mut pyreal_horizon::ui::panels::dreamweave::quests::Quests)
             StepState::Done,
             "Speak with Thread-Guide Oren in the Drift Network",
         ),
-        step(StepState::Current, "Find the Knot's sealed shrines"),
+        step(
+            StepState::Current,
+            "Find the Knot's sealed shrines, the first at 33.6S, 72.8E",
+        ),
         step(StepState::Todo, "Defeat the Shrine Warden"),
         step(StepState::Todo, "Bring the Warden's sigil to Oren"),
         step(StepState::Todo, "Recover the lost lantern"),
@@ -374,7 +574,7 @@ fn sample_quests(q: &mut pyreal_horizon::ui::panels::dreamweave::quests::Quests)
         legs: vec![
             leg(3, "Recall: /dn Drift Network"),
             leg(1, "Take Portal to the Knot"),
-            leg(0, "Walk to the third shrine"),
+            leg(0, "Walk to the third shrine at 33.4S 72.9E"),
         ],
     });
     let entry = |title: &str, kind, lo, hi, f: (bool, bool, bool, bool)| LogEntry {
@@ -500,7 +700,13 @@ fn sample_quests(q: &mut pyreal_horizon::ui::panels::dreamweave::quests::Quests)
     };
     q.catalog.held = Some([1; 8]);
     q.catalog.entries = vec![
-        ce("A Thread Pulled Loose", 200, 240, 0, "Thread-Guide Oren"),
+        ce(
+            "A Thread Pulled Loose",
+            200,
+            240,
+            0,
+            "Thread-Guide Oren at 12.3N, 45.6E",
+        ),
         ce("Lost Pages of Ilservian", 120, 160, 200, "Archivist Ulla"),
         ce("Eye of the Remoran", 100, 140, 180, "Captain Vash"),
         ce("Frozen Fury", 250, 275, 0, "Hrolf the Cold"),
@@ -520,4 +726,175 @@ fn sample_quests(q: &mut pyreal_horizon::ui::panels::dreamweave::quests::Quests)
         st(true, true, 0),
         st(false, false, 1),
     ];
+}
+
+/// A level 344 character on DreamWeave: its level spans 9,249,274,742 experience on the server's
+/// chart past 275.
+fn level_344() -> GameState {
+    let mut state = on(Some("dreamweave"));
+    state.level = 344;
+    state.total_xp = 600_303_541_190;
+    state.xp_this = Some(6_736_288_498);
+    state.xp_next = Some(9_249_274_742);
+    state
+}
+
+/// Find Quests with two quests paying a share of a level and two paying fixed experience.
+fn share_quests(q: &mut pyreal_horizon::ui::panels::dreamweave::quests::Quests) {
+    use pyreal_horizon::ui::panels::dreamweave::quests::{CatalogEntry, Kind, Status};
+    let ce = |title: &str, lo, giver: &str, rewards: &[&str]| CatalogEntry {
+        title: title.into(),
+        id: title.to_lowercase(),
+        levels: (lo, lo + 20, 0),
+        giver: giver.into(),
+        rewards: rewards.iter().map(|r| (*r).to_owned()).collect(),
+        ..CatalogEntry::default()
+    };
+    q.subscribed = true;
+    q.version = 6;
+    q.catalog.held = Some([1; 8]);
+    q.catalog.entries = vec![
+        ce(
+            "Sealed Shrines of the Knot",
+            275,
+            "Knot-Warden Ise",
+            &["2,400,000,000 experience", "1 quest stamp"],
+        ),
+        ce(
+            "A Thread Pulled Loose",
+            200,
+            "Thread-Guide Oren",
+            &["10% of a level's XP", "A random weapon"],
+        ),
+        ce(
+            "Lost Pages of Ilservian",
+            120,
+            "Archivist Ulla",
+            &["30,000,000 XP"],
+        ),
+        ce(
+            "Frozen Fury",
+            250,
+            "Hrolf the Cold",
+            &["100% of a level (max 5,000,000,000 XP)", "Frost Shard"],
+        ),
+    ];
+    let status = Some(Status {
+        eligible: true,
+        group: 1,
+        kind: Kind::Once,
+        ..Status::default()
+    });
+    q.catalog.status = vec![status; 4];
+}
+
+/// Find Quests on a level 344 character, sorted by experience, highest first.
+fn find_quests_by_experience() -> (crate::Harness, GameState, pyreal_horizon::draw::Rect) {
+    let state = level_344();
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    h.ui.windows.open(WindowId::DreamWeave, 0.0);
+    share_quests(&mut h.ui.windows.dreamweave.quests);
+    let dw = &mut h.ui.windows.dreamweave;
+    (dw.page, dw.quest_view, dw.find_filter) = (1, 2, 2);
+    (dw.find_sort, dw.find_descending) = (1, true);
+    for _ in 0..400 {
+        h.ui.windows.dreamweave.wanted.clear();
+        h.frame(&state);
+    }
+    let k = h.ui.layout_scale(h.screen);
+    let r =
+        h.ui.windows
+            .rects(k)
+            .into_iter()
+            .find(|(id, _)| *id == WindowId::DreamWeave)
+            .map(|(_, r)| r)
+            .expect("the DreamWeave window is open");
+    (h, state, r)
+}
+
+/// The tooltip over the chosen quest's rewards, found by moving down its details.
+fn reward_tip(
+    h: &mut crate::Harness,
+    state: &GameState,
+    r: pyreal_horizon::draw::Rect,
+) -> Option<(String, Vec<String>)> {
+    let k = h.ui.layout_scale(h.screen);
+    let mut y = r.y + 220.0 * k;
+    while y < r.bottom() {
+        h.move_to(r.x + 420.0 * k, y);
+        h.frame(state);
+        if let Some(t) = h.ui.windows.tip() {
+            return Some(t.clone());
+        }
+        y += 4.0 * k;
+    }
+    None
+}
+
+#[test]
+fn a_share_of_a_level_shows_and_sorts_by_what_it_pays_this_character() {
+    let (mut h, state, r) = find_quests_by_experience();
+    let k = h.ui.layout_scale(h.screen);
+    // The list's top row, highest first: the 100% share held to its cap of 5,000,000,000 beats
+    // 2,400,000,000 fixed.
+    let mut y = r.y + 225.0 * k;
+    while h.ui.windows.dreamweave.find_chosen.is_none() && y < r.y + 320.0 * k {
+        h.move_to(r.x + 150.0 * k, y);
+        h.frame(&state);
+        h.press();
+        h.frame(&state);
+        h.release();
+        h.frame(&state);
+        y += 4.0 * k;
+    }
+    assert_eq!(
+        h.ui.windows.dreamweave.find_chosen,
+        Some(3),
+        "Frozen Fury first"
+    );
+    let (title, says) = reward_tip(&mut h, &state, r).expect("a tip over the rewards");
+    assert_eq!(title, "Experience for this character");
+    assert!(
+        says.iter()
+            .any(|l| l == "For this character at level 344 it is worth 5,000,000,000 XP."),
+        "{says:?}"
+    );
+    assert!(
+        says.iter()
+            .any(|l| l == "It pays at most 5,000,000,000 XP."),
+        "{says:?}"
+    );
+    // A tenth of level 344's span on DreamWeave's chart.
+    h.ui.windows.dreamweave.find_chosen = Some(1);
+    let (_, says) = reward_tip(&mut h, &state, r).expect("a tip over the rewards");
+    assert!(
+        says.iter()
+            .any(|l| l == "For this character at level 344 it is worth 924,927,474 XP."),
+        "{says:?}"
+    );
+    // Fixed experience has no tip.
+    h.ui.windows.dreamweave.find_chosen = Some(2);
+    assert_eq!(reward_tip(&mut h, &state, r), None);
+}
+
+/// An instrument: Find Quests sorted by experience on a level 344 character, with the tooltip over
+/// a share of a level, into `<PYREAL_UI_SHOTS>/dreamweave-find-xp*.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_find_quests_by_experience_for_a_person_to_look_at() {
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let (mut h, state, r) = find_quests_by_experience();
+    let art = h.ui.art.clone();
+    h.ui.windows.dreamweave.find_chosen = Some(1);
+    h.frame(&state);
+    h.frame(&state);
+    crate::ui_shots::write(&dir.join("dreamweave-find-xp.png"), &h, &art);
+    if reward_tip(&mut h, &state, r).is_some() {
+        crate::ui_shots::write(&dir.join("dreamweave-find-xp-tip.png"), &h, &art);
+    }
 }

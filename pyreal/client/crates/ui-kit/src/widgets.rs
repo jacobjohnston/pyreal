@@ -1737,6 +1737,102 @@ fn glow_frame(p: &mut Painter<'_>, dst: Rect, width: f32, colour: Argb) {
     );
 }
 
+/// The busy mark's gold, as the menu icons' light face.
+pub const BUSY_GOLD: Argb = 0xFFFF_CF6A;
+/// The busy mark's points round its ring.
+pub const BUSY_POINTS: usize = 8;
+/// How often the busy mark's light goes round, in turns a second.
+pub const BUSY_TURNS: f64 = 0.75;
+
+/// How lit each of the busy mark's points is at `time`, from the top clockwise: the head full and
+/// the rest fading behind it, at a steady rate whatever the frame rate.
+#[must_use]
+pub fn busy_light(time: f64) -> [f32; BUSY_POINTS] {
+    #[allow(clippy::cast_precision_loss)]
+    let n = BUSY_POINTS as f64;
+    let head = (time * BUSY_TURNS).rem_euclid(1.0) * n;
+    let mut lit = [0.0; BUSY_POINTS];
+    for (i, l) in lit.iter_mut().enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        let behind = (head - i as f64).rem_euclid(n) / n;
+        let tail = crate::narrow(1.0 - behind);
+        *l = 0.22 + 0.78 * tail * tail;
+    }
+    lit
+}
+
+/// The busy mark in the square at the centre of `r` at `time`: gold diamonds round a ring, their
+/// light going round. Points the clip would cut are left out.
+pub fn busy_mark(p: &mut Painter<'_>, r: Rect, time: f64) {
+    let side = r.w.min(r.h);
+    if side < 2.0 {
+        return;
+    }
+    let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+    let ring = side * 0.36;
+    let clip = crate::draw::current_clip();
+    for (i, lit) in busy_light(time).into_iter().enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        let a = i as f32 * std::f32::consts::TAU / BUSY_POINTS as f32;
+        let (s, c) = (
+            pyreal_primitives::num::math::sinf(a),
+            pyreal_primitives::num::math::cosf(a),
+        );
+        let (x, y) = (cx + ring * s, cy - ring * c);
+        let d = side * (0.15 + 0.07 * lit);
+        let dot = Rect::new(x - d / 2.0, y - d / 2.0, d, d);
+        let edge = dot.inset(-side * 0.04);
+        let inside = |c: Rect| {
+            edge.x >= c.x
+                && edge.y >= c.y
+                && edge.right() <= c.right()
+                && edge.bottom() <= c.bottom()
+        };
+        if clip.is_some_and(|c| !inside(c)) {
+            continue;
+        }
+        let turn = std::f32::consts::FRAC_PI_4;
+        p.fill_turned(edge, crate::draw::with_alpha(0xFF1A_1208, 0.55 * lit), turn);
+        p.fill_turned(dot, crate::draw::with_alpha(BUSY_GOLD, lit), turn);
+    }
+}
+
+/// The busy mark at the height of a line of `style`, then `text`, set in `r` as `align` says; the
+/// area they cover.
+pub fn busy_text_in(
+    p: &mut Painter<'_>,
+    style: &TextStyle,
+    r: Rect,
+    align: Align,
+    time: f64,
+    text: &str,
+) -> Rect {
+    let side = p.line_height(style).round();
+    let gap = if text.is_empty() {
+        0.0
+    } else {
+        (side * 0.4).round()
+    };
+    let w = side + gap + p.measure(style, text);
+    let x = match align {
+        Align::Left => r.x,
+        Align::Centre => r.x + (r.w - w) / 2.0,
+        Align::Right => r.right() - w,
+    };
+    let y = (r.y + (r.h - side) / 2.0).round();
+    let mark = Rect::new(x.round(), y, side, side);
+    busy_mark(p, mark, time);
+    if !text.is_empty() {
+        p.text_in(
+            style,
+            Rect::new(mark.right() + gap, r.y, w - side - gap, r.h),
+            Align::Left,
+            text,
+        );
+    }
+    Rect::new(mark.x, y, w, side)
+}
+
 /// What starts a tooltip line that is an entry of a list: its wrapped lines hang under its text.
 pub const TOOLTIP_BULLET: &str = "\u{2022} ";
 
@@ -4247,6 +4343,76 @@ mod tests {
             rim_group >= 180,
             "a group's rim still stands out: {rim_group}"
         );
+    }
+
+    /// The busy mark's gold diamonds, drawn in a square of `side` at `time` under `clip`.
+    fn busy_dots(side: f32, time: f64, clip: Option<Rect>) -> Vec<(Rect, Argb)> {
+        let art = Art::empty();
+        let mut list = DrawList::default();
+        let mut p = Painter {
+            list: &mut list,
+            art: &art,
+            scale: 1.0,
+            screen: (800.0, 600.0),
+            fade: 1.0,
+        };
+        if let Some(c) = clip {
+            p.list.push_clip(c);
+        }
+        busy_mark(&mut p, Rect::new(100.0, 100.0, side, side), time);
+        if clip.is_some() {
+            p.list.pop_clip();
+        }
+        list.quads
+            .iter()
+            .filter(|q| q.colour & 0x00FF_FFFF == BUSY_GOLD & 0x00FF_FFFF)
+            .map(|q| (q.dst, q.colour))
+            .collect()
+    }
+
+    /// The busy mark's light goes round at a steady rate whatever the frame rate: the head is
+    /// the brightest point, a quarter turn later it has moved two points on, and it is back where
+    /// it began after a whole turn.
+    #[test]
+    fn the_busy_mark_s_light_goes_round_at_a_steady_rate() {
+        let head = |t: f64| {
+            let lit = busy_light(t);
+            (0..BUSY_POINTS)
+                .max_by(|a, b| lit[*a].total_cmp(&lit[*b]))
+                .unwrap_or(0)
+        };
+        let turn = 1.0 / BUSY_TURNS;
+        assert!((1.0..=2.0).contains(&turn), "a calm turn: {turn}");
+        for t in [0.01, 0.4, 3.3, 1000.2] {
+            assert_eq!(head(t + turn), head(t), "after a whole turn at {t}");
+            assert_eq!(head(t + turn / 4.0), (head(t) + 2) % BUSY_POINTS);
+            let lit = busy_light(t);
+            assert!(lit.iter().all(|l| (0.2..=1.0).contains(l)), "{lit:?}");
+        }
+    }
+
+    /// The mark is eight gold points that grow with the square they are drawn in, and the points
+    /// a list's clip would cut are left out.
+    #[test]
+    fn the_busy_mark_scales_with_its_square_and_keeps_inside_the_clip() {
+        let small = busy_dots(16.0, 0.3, None);
+        let big = busy_dots(32.0, 0.3, None);
+        assert_eq!(small.len(), BUSY_POINTS);
+        assert_eq!(big.len(), BUSY_POINTS);
+        for (s, b) in small.iter().zip(&big) {
+            assert!((b.0.w - 2.0 * s.0.w).abs() < 1e-3, "{s:?} {b:?}");
+        }
+        for (r, _) in &big {
+            assert!(r.x >= 100.0 && r.right() <= 132.0 && r.y >= 100.0 && r.bottom() <= 132.0);
+        }
+        let half = busy_dots(32.0, 0.3, Some(Rect::new(0.0, 0.0, 800.0, 116.0)));
+        assert!(
+            !half.is_empty() && half.len() < BUSY_POINTS,
+            "{}",
+            half.len()
+        );
+        assert!(half.iter().all(|(r, _)| r.bottom() <= 116.0));
+        assert!(busy_dots(1.0, 0.3, None).is_empty());
     }
 
     /// A frame with no art of a window 300 by 200 at (100, 100) with a minimize pip, `rolled_up`

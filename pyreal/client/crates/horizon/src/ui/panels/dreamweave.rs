@@ -13,6 +13,7 @@ pub mod abilities;
 pub mod bank;
 pub mod boards;
 pub mod catalog;
+pub mod links;
 pub mod native;
 pub mod quests;
 pub mod server;
@@ -58,6 +59,9 @@ pub const POINTS_EVERY: f64 = 600.0;
 pub const BOARDS_FIRST: f64 = 45.0;
 pub const BOARDS_EVERY: f64 = 35.0;
 pub const SWEEP_GAP: f64 = 6.0;
+
+/// How long the quest tracker's first answer and the quest log are waited for, in seconds.
+pub const QUEST_GIVE_UP: f64 = 20.0;
 
 /// Whether the session is on DreamWeave.
 #[must_use]
@@ -125,8 +129,8 @@ pub struct DreamWeave {
     pub catalog: catalog::Catalog,
     /// What the window wants asked, for the HUD to send quietly one at a time.
     pub wanted: VecDeque<Ask>,
-    /// One of the window's asks is out, waiting for its answer.
-    pub asking: bool,
+    /// The window's ask that is out, waiting for its answer.
+    pub asking: Option<Ask>,
     /// The website page waiting for its code, and when it was asked.
     web_pending: Option<(usize, f64)>,
     /// What the last website button came to.
@@ -152,6 +156,9 @@ pub struct DreamWeave {
     pub stamp_scroll: f32,
     /// When the catalog was last asked for.
     catalog_asked: Option<f64>,
+    /// When the quest tracker was subscribed to, and the quest log last asked for.
+    pub tracker_asked: Option<f64>,
+    pub log_asked: Option<f64>,
     pub bank_act: usize,
     pub bank_cur: usize,
     pub amount: String,
@@ -175,6 +182,8 @@ pub struct DreamWeave {
     teleporting: bool,
     /// The tooltip the window asks for this frame.
     pub tip: Option<(String, Vec<String>)>,
+    /// The places drawn as links this frame, and where.
+    pub links: Vec<(String, Rect)>,
     /// How far the abilities list is scrolled.
     pub ability_scroll: f32,
     /// How far the Server page's commands are scrolled.
@@ -211,6 +220,26 @@ impl DreamWeave {
                 ..Self::default()
             };
         }
+    }
+
+    /// Whether `ask` is out or waiting to go.
+    #[must_use]
+    pub fn reading(&self, ask: Ask) -> bool {
+        self.asking == Some(ask) || self.wanted.contains(&ask)
+    }
+
+    /// Whether the quest tracker was subscribed to and has not answered, within the wait.
+    #[must_use]
+    pub fn tracker_waiting(&self, now: f64) -> bool {
+        self.quests.version == 0
+            && !self.quests.disabled
+            && self.tracker_asked.is_some_and(|t| now - t < QUEST_GIVE_UP)
+    }
+
+    /// Whether the quest log was asked for and has not come, within the wait.
+    #[must_use]
+    pub fn log_waiting(&self, now: f64) -> bool {
+        self.quests.log.is_none() && self.log_asked.is_some_and(|t| now - t < QUEST_GIVE_UP)
     }
 
     /// Ask for `ask` unless it is already wanted.
@@ -342,10 +371,13 @@ impl DreamWeave {
     /// The whole quest log: in one list from a server at version 2 or later, else page by page,
     /// the pages joined as they come.
     pub fn read_log(&mut self, now: f64, out: &mut Outcome) {
-        if self.quests.version >= 2 {
-            self.quest_request(quests::op::LIST, 0, "", now, out);
+        let op = if self.quests.version >= 2 {
+            quests::op::LIST
         } else {
-            self.quest_request(quests::op::LOG, 0, "", now, out);
+            quests::op::LOG
+        };
+        if self.quest_request(op, 0, "", now, out) {
+            self.log_asked = Some(now);
         }
     }
 
@@ -484,6 +516,7 @@ impl Windows {
             state.in_world && !state.teleporting && !state.entering && state.player_id.is_some();
         if standing && !dw.quests.subscribed {
             dw.quests.subscribed = true;
+            dw.tracker_asked = Some(now);
             out.requests
                 .push(UiRequest::DreamWeaveMessage(quests::subscribe()));
             out.requests
