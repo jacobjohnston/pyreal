@@ -687,7 +687,7 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     let ldy = dpdy(in.local);
     let grow = sqrt(max(dot(wdx, wdx) + dot(wdy, wdy), 1e-20) / max(dot(ldx, ldx) + dot(ldy, ldy), 1e-20));
     let m = materials[in.material];
-    if (web_card_hidden(m.flags)) {
+    if (web_card_hidden(m.flags) || lip_hidden(m)) {
         discard;
     }
     let card = (m.flags & M_IMPOSTOR) != 0u;
@@ -701,10 +701,12 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     // Radeon RX 6800 faulted on the cover's plants, under Direct3D 12 and Vulkan alike.
     var at = Relief(in.uv, 1.0, 0.0);
     var tile = vec4<f32>(0.0, 0.0, 1.0, 1.0);
+    // Retail's acid drawn as ooze takes none of a pack material's maps.
+    let ooze_on = m.kind == KIND_OOZE && has(F_OOZE) && !card;
     if (card) {
         tile = impostor_uv(m, in.uv, in.turn, door(in.clip.xy + vec2<f32>(37.0, 91.0)));
         at.uv = tile.xy;
-    } else {
+    } else if (!ooze_on) {
         at = relief(m, in, n, wdx, wdy, dx, dy, hold);
     }
     // A face's edge slot shares the views word's high bits ([`MaterialRecord::brews`]).
@@ -741,7 +743,7 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     if (in.shade >= SHADE_OVERLAY && !overlay_kept(m, in.shade - 6.0, uv, dx, dy, hold, in.clip.xy)) {
         discard;
     }
-    if ((m.flags & M_HAS_NORMAL) != 0u) {
+    if ((m.flags & M_HAS_NORMAL) != 0u && !ooze_on) {
         // A pack material's bend on a retail picture is depth mapping's.
         let k = select(1.0, frame.relief.y, (m.flags & M_PACKED_SURFACE) != 0u);
         if (projected) {
@@ -754,7 +756,7 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     var rough = m.roughness;
     var metal = m.metal;
     var occlusion = 1.0;
-    if ((m.flags & M_HAS_ROUGH_METAL) != 0u) {
+    if ((m.flags & M_HAS_ROUGH_METAL) != 0u && !ooze_on) {
         var rm: vec4<f32>;
         if (projected) {
             rm = tri_pic(m.tex_rough_metal, pp, pdx, pdy, m.alpha_cutoff, tw);
@@ -787,7 +789,7 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
         metal *= k;
         c = vec4<f32>(c.rgb * mix(1.0, m.emissive.w, k), c.a);
     }
-    if ((m.flags & (M_HAS_OCCLUSION | M_PACKED_SURFACE)) == M_HAS_OCCLUSION) {
+    if ((m.flags & (M_HAS_OCCLUSION | M_PACKED_SURFACE)) == M_HAS_OCCLUSION && !ooze_on) {
         occlusion = pic_grad(m.tex_occlusion, uv, dx, dy, hold).r;
     }
     var heat = vec2<f32>(0.0);
@@ -850,6 +852,18 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
         c = vec4<f32>(mix(c.rgb, glow.rgb, heat.x), c.a);
         emissive = max(emissive, glow.w);
         bits |= G_GLOWS;
+    }
+    if (ooze_on) {
+        // Down a lip's side the ooze is laid out as far as the lip has dropped from its top.
+        var at = in.world.xy;
+        if ((m.views & VIEWS_LIP) != 0u) {
+            let side = length(face_n.xy);
+            at += face_n.xy / max(side, 1e-3) * max(m.emissive.y - in.local.z, 0.0) * smoothstep(0.0, 0.2, side);
+        }
+        let o = ooze(c.rgb, m.tex_base, n, at, wdx, wdy);
+        c = vec4<f32>(o.c, c.a);
+        n = o.n;
+        rough = o.rough;
     }
     if ((m.flags & M_POLISHED) != 0u) {
         let s = polish_sheen(n, normalize(frame.camera.xyz - in.world), (in.cell & 0xFFFFFFu) != 0u);
@@ -931,6 +945,185 @@ fn brew_bubbles(uv: vec2<f32>, boil: f32) -> vec3<f32> {
         }
     }
     return out;
+}
+
+// Whether `m` is retail's acid's lip while the acid is not drawn as ooze: not drawn.
+fn lip_hidden(m: Material) -> bool {
+    return (m.views & VIEWS_LIP) != 0u && (m.flags & (M_IMPOSTOR | M_FACE)) == 0u && !has(F_OOZE);
+}
+
+// Retail's acid drawn as ooze (`KIND_OOZE`): its picture's lime lumps, dark green between them and
+// pale gloss on their rims, drawn live. Each lump swells out of the ooze, runs into its neighbours
+// and collapses, leaving a ring. Every size here divides a block (192 m) and the noise repeats each
+// block, so render space's origin moving by whole blocks leaves it in place; every period divides
+// the clock's ten-minute wrap (frame.shore.z).
+// The lumps' two grids, metres, and their reach on each, the least and the most (the edge shows at
+// about half of it); how far a lump drifts over its life; the share of its life it swells for
+// before it pops, receding at once; the share of its next life its dimple takes to fill.
+const OOZE_CELL = vec2<f32>(0.96, 0.64);
+const OOZE_REACH = vec4<f32>(0.56, 1.0, 0.3, 0.6);
+const OOZE_DRIFT: f32 = 0.15;
+const OOZE_SWELLS_FOR: f32 = 0.93;
+const OOZE_FILLS_FOR: f32 = 0.12;
+// The noise that bends the lumps' outlines, coarse and fine: metres across, seconds to change, how
+// far it bends.
+const OOZE_BEND = vec3<f32>(1.2, 20.0, 0.32);
+const OOZE_WOBBLE = vec3<f32>(0.32, 10.0, 0.07);
+// The grain over the lumps and the valleys: metres across, and how much it darkens.
+const OOZE_GRAIN = vec2<f32>(0.12, 0.35);
+// The picture's colours, linear, from the valleys' deepest to the lumps' gloss (end of retail's
+// picture, whose mean is `OOZE_MEAN`; another era's palette scales them by its own mean).
+const OOZE_DEEP = vec3<f32>(0.022, 0.1, 0.004);
+const OOZE_VALLEY = vec3<f32>(0.043, 0.178, 0.0095);
+const OOZE_EDGE = vec3<f32>(0.133, 0.42, 0.029);
+const OOZE_BODY = vec3<f32>(0.35, 0.88, 0.031);
+const OOZE_TOP = vec3<f32>(0.51, 0.965, 0.07);
+const OOZE_GLOSS = vec3<f32>(0.74, 0.99, 0.36);
+const OOZE_MEAN = vec3<f32>(0.216, 0.509, 0.035);
+// Where a lump's gloss lies: the side of its rim toward `OOZE_LIT` across the surface.
+const OOZE_LIT = vec2<f32>(-0.6, 0.8);
+// The pixel's width, metres, over which the lumps give way to retail's picture far off.
+const OOZE_FAR = vec2<f32>(0.05, 0.14);
+
+// Four hashes of lattice point `k` wrapped every `period` points.
+fn ooze_hash(k: vec3<i32>, period: vec3<i32>) -> vec4<f32> {
+    let w = vec3<u32>(((k % period) + period) % period);
+    var h = w.x * 1664525u + w.y * 1013904223u + w.z * 2654435761u + 0x9E3779B9u;
+    h = (h ^ (h >> 16u)) * 0x7FEB352Du;
+    h = (h ^ (h >> 15u)) * 0x846CA68Bu;
+    let a = h ^ (h >> 16u);
+    let b = a * 0x27D4EB2Du;
+    return vec4<f32>(vec4<u32>(a, b, b ^ (a >> 7u), a ^ (b << 3u)) & vec4<u32>(0xFFFFu)) / 65535.0;
+}
+
+// Smooth value noise at `p`, its lattice `size` metres across in xy and `time` seconds in z.
+fn ooze_noise(p: vec2<f32>, size: f32, time: f32) -> f32 {
+    let q = vec3<f32>(p / size, frame.shore.z / time);
+    let period = vec3<i32>(i32(round(192.0 / size)), i32(round(192.0 / size)), i32(round(600.0 / time)));
+    let i = vec3<i32>(floor(q));
+    let f = fract(q);
+    let u = f * f * (3.0 - 2.0 * f);
+    var z = array<f32, 2>(0.0, 0.0);
+    for (var c = 0; c < 2; c++) {
+        let a = ooze_hash(i + vec3<i32>(0, 0, c), period).x;
+        let b = ooze_hash(i + vec3<i32>(1, 0, c), period).x;
+        let d = ooze_hash(i + vec3<i32>(0, 1, c), period).x;
+        let e = ooze_hash(i + vec3<i32>(1, 1, c), period).x;
+        z[c] = mix(mix(a, b, u.x), mix(d, e, u.x), u.y);
+    }
+    return mix(z[0], z[1], u.z);
+}
+
+// One grid's lumps at `q` (metres, bent): `cell` its spacing, `reach` the least and the most; x
+// their field, y how deep a popped lump's dimple is, z the gloss of a popping lump's edge.
+fn ooze_grid(q: vec2<f32>, cell: f32, reach: vec2<f32>, layer: i32) -> vec3<f32> {
+    let at = vec2<i32>(floor(q / cell));
+    let period = vec3<i32>(i32(round(192.0 / cell)), i32(round(192.0 / cell)), 4);
+    var out = vec3<f32>(0.0);
+    for (var j = -1; j <= 1; j++) {
+        for (var i = -1; i <= 1; i++) {
+            let k = at + vec2<i32>(i, j);
+            let h = ooze_hash(vec3<i32>(k, 2 * layer), period);
+            let g = ooze_hash(vec3<i32>(k, 2 * layer + 1), period);
+            // Lives of 3, 4, 5 or 6 seconds.
+            let life = 3.0 + floor(h.z * 3.999);
+            let t = fract(frame.shore.z / life + h.x);
+            let a = 6.2831853 * g.w;
+            let centre = (vec2<f32>(k) + 0.25 + 0.5 * g.xy) * cell + vec2<f32>(cos(a), sin(a)) * OOZE_DRIFT * t;
+            let most = mix(reach.x, reach.y, h.w);
+            let d = length(q - centre);
+            let x0 = min(d / most, 1.0);
+            let under = (1.0 - x0 * x0) * (1.0 - x0 * x0);
+            if (t < OOZE_SWELLS_FOR) {
+                // Swelling up out of the ooze to its widest, rounding out as it goes.
+                let s = t / OOZE_SWELLS_FOR;
+                let x = min(d / (most * (0.15 + 0.85 * sqrt(s))), 1.0);
+                out.x += (1.0 - x * x) * (1.0 - x * x) * (0.5 + 0.6 * smoothstep(0.0, 0.3, s) + 0.1 * s);
+                // The dimple the last lump left, filling.
+                out.y += under * max(1.0 - t / OOZE_FILLS_FOR, 0.0);
+            } else {
+                // Popping: it recedes at once, its edge flashing as it goes, and leaves a dimple.
+                let s = (t - OOZE_SWELLS_FOR) / (1.0 - OOZE_SWELLS_FOR);
+                let r = most * (1.0 - s);
+                let x = min(d / max(r, 1e-4), 1.0);
+                out.x += (1.0 - x * x) * (1.0 - x * x) * 1.2 * (1.0 - s);
+                out.y += under * s;
+                out.z += exp(-pow((d - 0.55 * r) / (0.03 + 0.05 * s), 2.0)) * (1.0 - s * s);
+            }
+        }
+    }
+    return out;
+}
+
+// The lumps at `p` (metres): x their field (a lump's edge at 0.5, its top past 1), y how deep the
+// dimples popped lumps leave are, z the gloss of a popping lump's edge.
+fn ooze_lumps(p: vec2<f32>) -> vec3<f32> {
+    let bend = vec2<f32>(ooze_noise(p, OOZE_BEND.x, OOZE_BEND.y), ooze_noise(p + 0.5 * OOZE_BEND.x, OOZE_BEND.x, OOZE_BEND.y));
+    let wobble = vec2<f32>(ooze_noise(p, OOZE_WOBBLE.x, OOZE_WOBBLE.y), ooze_noise(p + 0.5 * OOZE_WOBBLE.x, OOZE_WOBBLE.x, OOZE_WOBBLE.y));
+    let q = p + (bend - 0.5) * 2.0 * OOZE_BEND.z + (wobble - 0.5) * 2.0 * OOZE_WOBBLE.z;
+    return ooze_grid(q, OOZE_CELL.x, OOZE_REACH.xy, 0) + ooze_grid(q, OOZE_CELL.y, OOZE_REACH.zw, 1);
+}
+
+// Retail's acid at `p` (metres), its picture `slot` read as `c` there, under normal `n`, with
+// `wdx`/`wdy` the pixel's steps across the world: its colour, its normal and its roughness.
+struct Ooze {
+    c: vec3<f32>,
+    n: vec3<f32>,
+    rough: f32,
+}
+
+fn ooze(c: vec3<f32>, slot: u32, n: vec3<f32>, p: vec2<f32>, wdx: vec3<f32>, wdy: vec3<f32>) -> Ooze {
+    var o: Ooze;
+    o.c = c;
+    o.n = n;
+    o.rough = KIND_ROUGHNESS[KIND_OOZE];
+    let near = 1.0 - smoothstep(OOZE_FAR.x, OOZE_FAR.y, max(length(wdx), length(wdy)));
+    if (near <= 0.0) {
+        return o;
+    }
+    // Another era's palette: its picture's mean over end of retail's.
+    let mean = textureSampleLevel(textures[slot], samp_repeat, vec2<f32>(0.5), 16.0).rgb;
+    let tint = clamp(mean / OOZE_MEAN, vec3<f32>(0.5), vec3<f32>(2.0));
+    let e = 0.03;
+    let f = ooze_lumps(p);
+    let fx = ooze_lumps(p + vec2<f32>(e, 0.0)).x;
+    let fy = ooze_lumps(p + vec2<f32>(0.0, e)).x;
+    let grad = vec2<f32>(fx - f.x, fy - f.x) / e;
+    let lump = smoothstep(0.44, 0.52, f.x);
+    let dome = clamp((f.x - 0.48) / 0.7, 0.0, 1.0);
+    let width = max(length(wdx), length(wdy));
+    let fine = 1.0 - smoothstep(0.01, 0.04, width);
+    let grain = mix(0.5, ooze_noise(p, OOZE_GRAIN.x, 600.0) * 0.6 + ooze_noise(p, OOZE_GRAIN.x * 0.5, 600.0) * 0.4, fine);
+    // The valleys: mottled deep green, darkest at a lump's foot and in a fresh dimple, with pale
+    // gloss winding along the lumps' outlines a little way out, broken here and there.
+    var valley = mix(OOZE_DEEP * 0.55, OOZE_VALLEY * 0.85, smoothstep(0.3, 0.8, grain));
+    valley = mix(valley, OOZE_DEEP * 0.7, smoothstep(0.22, 0.44, f.x) * 0.7 + min(f.y, 1.0));
+    let broken = smoothstep(0.35, 0.6, ooze_noise(p, 0.48, 8.0));
+    let lines = exp(-pow((f.x - 0.3) / 0.022, 2.0)) * broken;
+    valley = mix(valley, OOZE_GLOSS * 0.55, min(lines, 1.0) * 0.8);
+    // The lumps: their edge, their body, their top, mottled, their side away from the light darker.
+    let slope = length(grad);
+    let toward = dot(-grad / max(slope, 1e-4), OOZE_LIT);
+    let steep = smoothstep(0.6, 3.0, slope);
+    var body = mix(OOZE_EDGE, OOZE_BODY, smoothstep(0.0, 0.15, dome));
+    body = mix(body, OOZE_TOP, smoothstep(0.4, 1.0, dome) * 0.55);
+    // Creases where lumps run into each other.
+    body = mix(body, OOZE_EDGE * 0.7, exp(-pow((f.x - 0.75) / 0.03, 2.0)) * max(-toward, 0.0) * 0.6);
+    body = mix(body, OOZE_EDGE * 0.8, max(-toward, 0.0) * steep * 0.7);
+    body *= mix(0.85, 1.1, grain);
+    // Gloss on the rim toward the light and along a line over each lump's shoulder: thin pale
+    // streaks, as retail's picture paints them.
+    let rim = smoothstep(0.45, 0.9, toward) * steep * exp(-pow((f.x - 0.6) / 0.07, 2.0));
+    let shoulder = smoothstep(0.2, 0.8, toward) * exp(-pow((f.x - 0.87) / 0.035, 2.0)) * broken;
+    let spot = smoothstep(0.85, 1.0, dome) * smoothstep(0.62, 0.8, ooze_noise(p, 0.24, 6.0));
+    var lit = mix(valley, body, lump);
+    lit = mix(lit, OOZE_GLOSS, clamp(rim + shoulder * 0.8 + spot * 0.6, 0.0, 1.0));
+    // A popping lump's edge flashes as it recedes.
+    lit = mix(lit, OOZE_GLOSS * 1.2, clamp(f.z, 0.0, 1.0) * 0.85);
+    o.c = mix(c, lit * tint, near);
+    o.n = normalize(n + vec3<f32>(-grad * 0.12 * near, 0.0) * step(0.5, n.z));
+    o.rough = mix(0.28, 0.1, lump);
+    return o;
 }
 
 // `c` turned `a` radians round the hues, its brightness kept (a turn in YIQ).

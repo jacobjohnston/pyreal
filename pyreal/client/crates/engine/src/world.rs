@@ -1380,6 +1380,9 @@ impl AssetLoader {
             }) {
                 pack.kind = Some(SurfaceKind::Molten);
             }
+            if crate::asset::material::is_ooze(&s, &|t| self.print_of(Some(store), t)) {
+                pack.kind = Some(SurfaceKind::Ooze);
+            }
             if key.2.is_some() {
                 // A tinted picture is the dat's; the pack's picture would lose the tint.
                 pack.base = None;
@@ -1659,8 +1662,38 @@ impl AssetLoader {
     ) -> Option<MeshId> {
         let webs = self.weave_webs(engine, store, &mut mesh, id, variant);
         let polished = self.polish && crate::spell_blade::is_blade(id);
+        // Retail's acid: its sheet's open edge rounded down to the floor ([`crate::ooze`]).
+        let acid: Vec<usize> = mesh
+            .submeshes
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| {
+                s.surface
+                    .and_then(|sf| decode::<Surface>(store, DbType::Surface, sf))
+                    .is_some_and(|rec| {
+                        crate::asset::material::is_ooze(&rec, &|t| self.print_of(Some(store), t))
+                    })
+            })
+            .map(|(k, _)| k)
+            .collect();
+        let lips = crate::ooze::add_lips(&mut mesh, &acid);
         let mut draws = Vec::with_capacity(mesh.submeshes.len());
         for (k, s) in mesh.submeshes.iter().enumerate() {
+            if lips.contains(&k) {
+                let m = s
+                    .surface
+                    .and_then(|surface| self.material(engine, store, surface, false))
+                    .and_then(|(index, f)| {
+                        let mut record = *engine.materials.material(index)?;
+                        record.pad |= crate::asset::material::VIEWS_LIP;
+                        record.emissive[1] = lip_top(&mesh, k)?;
+                        let lip = engine.materials.add_material(record).ok()?;
+                        self.stats.materials += 1;
+                        Some((lip, f))
+                    });
+                draws.push(m.map(|(index, f)| (index, pipeline_for(f, s.sides))));
+                continue;
+            }
             if let Some((silk, material, cards)) = &webs {
                 if k == *silk {
                     draws.push(Some((*material, PipelineKind::Web)));
@@ -5310,6 +5343,18 @@ fn tinted_average(
     }
     let n = (texels.len() as u64).max(1);
     Some(sum.map(|s| u8::try_from(s / n).unwrap_or(u8::MAX)))
+}
+
+/// The height of lip sub-mesh `k` of `mesh`'s top over the model's zero: its highest vertex.
+fn lip_top(mesh: &crate::asset::mesh::MeshData, k: usize) -> Option<f32> {
+    let s = mesh.submeshes.get(k)?;
+    let first = s.first_index as usize;
+    mesh.indices
+        .get(first..first + s.index_count as usize)?
+        .iter()
+        .filter_map(|&i| mesh.vertices.get(i as usize))
+        .map(|v| v.position[2])
+        .reduce(f32::max)
 }
 
 /// A plain colour for ground the dats give no single picture (the older dats shift their

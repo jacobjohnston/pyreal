@@ -86,7 +86,9 @@ fn fs_shadow(in: ShadowOut) {
         discard;
     }
     let m = materials[in.material];
-    if (web_card_hidden(m.flags)) {
+    // Retail's acid's lip, while the acid is not drawn as ooze.
+    let lip = (m.views & VIEWS_LIP) != 0u && (m.flags & (M_IMPOSTOR | M_FACE)) == 0u && !has(F_OOZE);
+    if (web_card_hidden(m.flags) || lip) {
         discard;
     }
     if ((m.flags & M_IMPOSTOR) != 0u && (m.flags & M_HAS_BASE) != 0u) {

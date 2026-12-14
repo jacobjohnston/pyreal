@@ -122,10 +122,13 @@ pub enum SurfaceKind {
     Mirror,
     /// A colourless mirror (`mirror = "plain"`): silver or chrome.
     PlainMirror,
+    /// Retail's acid ([`is_ooze`]): a self-lit green ooze, churning and bubbling while water is
+    /// drawn as water.
+    Ooze,
 }
 
 impl SurfaceKind {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Plain,
         Self::Stone,
         Self::Wood,
@@ -139,6 +142,7 @@ impl SurfaceKind {
         Self::Ice,
         Self::Mirror,
         Self::PlainMirror,
+        Self::Ooze,
     ];
 
     /// `(roughness, metal)` for a surface of this kind with no map.
@@ -156,6 +160,7 @@ impl SurfaceKind {
             Self::Snow => (0.55, 0.0),
             Self::Molten => (0.8, 0.0),
             Self::Ice => (0.3, 0.0),
+            Self::Ooze => (0.2, 0.0),
             Self::Mirror | Self::PlainMirror => (pyreal_assets::art_pack::MIRROR_ROUGHNESS, 1.0),
         }
     }
@@ -170,7 +175,7 @@ impl SurfaceKind {
     }
 
     /// How much of the rain's wetness a surface of this kind takes, 0 to 1: stone and metal
-    /// most, cloth, earth and leaves least, and none on water, snow, ice or molten rock.
+    /// most, cloth, earth and leaves least, and none on water, snow, ice, molten rock or ooze.
     #[must_use]
     pub fn wet_share(self) -> f32 {
         match self {
@@ -180,7 +185,7 @@ impl SurfaceKind {
             Self::Earth => 0.45,
             Self::Cloth => 0.4,
             Self::Foliage => 0.35,
-            Self::Water | Self::Snow | Self::Molten | Self::Ice => 0.0,
+            Self::Water | Self::Snow | Self::Molten | Self::Ice | Self::Ooze => 0.0,
         }
     }
 
@@ -270,6 +275,31 @@ pub fn molten_dress(
                 .zip(print(t))
                 .is_some_and(|(a, b)| a.matches(&b))
     })
+}
+
+/// Retail's acid pools' picture, by id and fingerprint: end of retail's, and the one the 2005 files
+/// lay there in their own palette. End of retail's files hold that one too, on an unlit weapon's
+/// part, which [`is_ooze`] leaves out.
+const OOZE_PICTURES: [(u32, &str); 2] = [
+    (0x0500_29F8, "picture 128x128 fe40029bb360535f"),
+    (0x0500_18A7, "picture 128x128 fe40029b9360537e"),
+];
+
+/// Whether `surface` is retail's acid: self-lit, its picture the acid pools' (`print` reads a
+/// record's fingerprint from the world's files).
+#[must_use]
+pub fn is_ooze(surface: &Surface, print: &dyn Fn(DataId) -> Option<Fingerprint>) -> bool {
+    let Some(t) = surface.orig_texture_id else {
+        return false;
+    };
+    surface.luminosity > 0.0
+        && surface.surface_type & (st::BASE1_IMAGE | st::BASE1_CLIPMAP) != 0
+        && OOZE_PICTURES.iter().any(|&(id, made_from)| {
+            id == t.0
+                && Fingerprint::parse(made_from)
+                    .zip(print(t))
+                    .is_some_and(|(a, b)| a.matches(&b))
+        })
 }
 
 /// A surface's kind, keyed by texture id: small, filled at load from what the dats name (the
@@ -663,6 +693,10 @@ pub const VIEWS_SCROLL: u32 = 1 << 25;
 /// each blink of `emissive.y` seconds, starting `emissive.z` of the way in. Never a brew's.
 pub const VIEWS_BLINK: u32 = 1 << 26;
 
+/// Retail's acid's lip ([`crate::ooze`]), in the views word: drawn only while the acid is drawn
+/// as ooze. Never an impostor's or a face's.
+pub const VIEWS_LIP: u32 = 1 << 27;
+
 /// The bytes of one material record.
 pub const MATERIAL_RECORD_SIZE: u64 = 80;
 
@@ -795,6 +829,37 @@ mod tests {
         assert!(!molten_dress(golem, &magma, &other));
         assert!(!molten_dress(golem, &magma, &|_| None));
         assert!(!molten_dress(Some(DataId(0x0500_1311)), &magma, &as_1999));
+    }
+
+    #[test]
+    fn retails_acid_picture_is_ooze_only_where_it_glows() {
+        let acid = Surface {
+            surface_type: st::BASE1_IMAGE,
+            orig_texture_id: Some(DataId(0x0500_29F8)),
+            orig_palette_id: None,
+            color_value: None,
+            translucency: 0.0,
+            luminosity: 0.75,
+            diffuse: 1.0,
+        };
+        let as_eor = |_| Fingerprint::parse("picture 128x128 fe40029bb360535f");
+        let other = |_| Fingerprint::parse("picture 128x128 f3e6995ff9060051");
+        assert!(is_ooze(&acid, &as_eor));
+        assert!(!is_ooze(&acid, &other));
+        assert!(!is_ooze(&acid, &|_| None));
+        // The 2005 files' acid picture, in its own palette.
+        let older = Surface {
+            orig_texture_id: Some(DataId(0x0500_18A7)),
+            ..acid
+        };
+        let as_2005 = |_| Fingerprint::parse("picture 128x128 fe40029b9360537e");
+        assert!(is_ooze(&older, &as_2005));
+        // The same picture on an unlit weapon's part is no ooze.
+        let weapon = Surface {
+            luminosity: 0.0,
+            ..older
+        };
+        assert!(!is_ooze(&weapon, &as_2005));
     }
 
     #[test]

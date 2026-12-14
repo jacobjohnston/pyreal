@@ -95,6 +95,7 @@ pub mod materials;
 pub mod memory;
 pub mod metalfx;
 pub mod model_ground;
+pub mod ooze;
 pub mod overlay;
 pub mod pack;
 pub mod particles;

@@ -952,6 +952,8 @@ pub mod flags {
     pub const LAST_FRAME: u32 = 524_288;
     /// Metal and mirrors mirror nothing round them ([`crate::diagnose`]'s `mirrors`).
     pub const NO_MIRRORS: u32 = 1_048_576;
+    /// Retail's acid is drawn as ooze (`SurfaceKind::Ooze`): water is drawn as water.
+    pub const OOZE: u32 = 2_097_152;
 }
 
 /// The surfaces' depth, each on its own so its cost and its look can be told
@@ -5283,6 +5285,9 @@ impl Renderer {
         }
         if physical && self.water_on && view.outside && (near_water || far_water) {
             features |= flags::WATER;
+        }
+        if physical && self.water_on {
+            features |= flags::OOZE;
         }
         // The nearest few shadowed lamps whose light reaches near the eye get ray-traced slots.
         let mut slots = [u32::MAX; 4];
