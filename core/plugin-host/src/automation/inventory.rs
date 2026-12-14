@@ -109,6 +109,8 @@ pub struct Looting {
     verdicts: HashMap<ObjectId, (Stamp, Judgement)>,
     /// The player's marks by item id, from the interface.
     marks: BTreeMap<u32, Mark>,
+    /// Loot Items Marked Keep: a carried item's Keep mark also marks items like it.
+    like_kept: bool,
     /// Deaths by the creature's id, each waiting for its corpse.
     deaths: BTreeMap<ObjectId, Death>,
     /// Each corpse's source as its death told it, decided when it is first seen.
@@ -168,6 +170,11 @@ impl Looting {
     /// The names on the Items window's weapons and items lists, which are kept.
     pub fn set_listed(&mut self, names: Vec<String>) {
         self.listed = names;
+    }
+
+    /// Whether a Keep mark on a carried item takes items like it (Loot Items Marked Keep).
+    pub fn set_like_kept(&mut self, on: bool) {
+        self.like_kept = on;
     }
 
     /// The profile's salvage combining, as Auto-Loot takes it.
@@ -281,9 +288,14 @@ impl Looting {
             inv.capacity = u32::try_from(cap.max(0)).unwrap_or(0);
             inv.coins = u64::try_from(q.inq_int(COIN_VALUE).max(0)).unwrap_or(0);
         }
-        // Marks on carried items also mark items of their class and name elsewhere.
+        // Marks on carried items also mark items of their class and name elsewhere: Junk always,
+        // Keep with Loot Items Marked Keep on or no profile (Keep marks only).
+        let like_kept = self.like_kept || self.profile.is_none();
         let mut by_kind: BTreeMap<(u32, String), Mark> = BTreeMap::new();
         for (id, m) in &self.marks {
+            if *m == Mark::Keep && !like_kept {
+                continue;
+            }
             if let Some(w) = world.weenie(ObjectId(*id)) {
                 by_kind.insert((w.pwd.wcid, w.pwd.name.clone()), *m);
             }
@@ -824,22 +836,31 @@ impl Looting {
             return lines;
         }
         // A mark on this item, or on a carried one of its kind.
-        let mark = self.marks.get(&item.0).copied().or_else(|| {
+        let own = self.marks.get(&item.0).copied();
+        let like_kept = settings.loot_like_kept || self.profile.is_none();
+        let kind = || {
             self.marks.iter().find_map(|(id, m)| {
-                world
-                    .weenie(ObjectId(*id))
+                (*m == Mark::Junk || like_kept)
+                    .then(|| world.weenie(ObjectId(*id)))
+                    .flatten()
                     .filter(|o| o.pwd.wcid == w.pwd.wcid && o.pwd.name == name)
                     .map(|_| *m)
             })
-        });
-        if let Some(mark) = mark {
-            lines.push(
-                match mark {
-                    Mark::Keep => "You marked it Keep, so it is taken.",
-                    Mark::Junk => "You marked it Junk, so it is left.",
+        };
+        let line = match own {
+            Some(Mark::Keep) => Some("You marked it Keep, so it is taken.".to_owned()),
+            Some(Mark::Junk) => Some("You marked it Junk, so it is left.".to_owned()),
+            None => kind().map(|m| match m {
+                Mark::Keep => {
+                    format!("You marked a {name} you carry Keep, so items like it are taken.")
                 }
-                .to_owned(),
-            );
+                Mark::Junk => {
+                    format!("You marked a {name} you carry Junk, so items like it are left.")
+                }
+            }),
+        };
+        if let Some(line) = line {
+            lines.push(line);
             return lines;
         }
         let stone = settings.mana_tapping && pyreal_automation::is_mana_stone(&name);

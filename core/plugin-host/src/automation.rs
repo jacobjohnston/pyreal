@@ -244,7 +244,7 @@ pub struct HealInForce {
     pub lines: Vec<(&'static str, u32)>,
     /// With the failsafe, Lifestone Recall is cast too.
     pub failsafe_recall: bool,
-    /// Disable recharging: health, stamina and mana.
+    /// Held recharges (Replenish Vitals): health, stamina and mana.
     pub held: [bool; 3],
 }
 
@@ -252,7 +252,7 @@ pub struct HealInForce {
 #[derive(Debug, Default)]
 struct InForce {
     heal: HealSettings,
-    /// Disable recharging: health, stamina and mana. Never kept.
+    /// Held recharges (Replenish Vitals): health, stamina and mana. Never kept.
     held: [bool; 3],
     buff: BuffSettings,
 }
@@ -2229,7 +2229,7 @@ impl Native {
     /// The player changed an Auto-Heal setting in the window: in force at once and kept in the
     /// character's file. `key` is its name there and `value` a percent, or `yes` or `no`.
     /// `hold_recharge` and `resume_recharge` (`health`, `stamina`, `mana` or `all`) are
-    /// Disable recharging, which is never kept. Nor are `recharge_now` (RynthAi's /ra recharge)
+    /// Replenish Vitals, which is never kept. Nor are `recharge_now` (RynthAi's /ra recharge)
     /// and `one_touch` (`health`, `stamina` or `mana`), which ask for one pass.
     ///
     /// # Errors
@@ -3633,6 +3633,8 @@ impl Native {
         if stocking && due {
             let listed = self.looter_listed();
             self.looting.set_listed(listed);
+            self.looting
+                .set_like_kept(self.rynth_loot_choice().loot_like_kept);
             let inv = self.looting.build(frame);
             self.world.obs.pack_full = inv.pack_full();
             self.world.obs.inventory = Some(Arc::new(inv));

@@ -157,7 +157,10 @@ fn auto_loot_takes_its_own_kill_by_the_profile_and_the_keep_marks_through_the_cl
     let (mut run, mut dir) = rig(
         "auto-loot-profile",
         &[
-            ("auto-loot.toml", "profile = \"Loot.utl\"\n"),
+            (
+                "auto-loot.toml",
+                "profile = \"Loot.utl\"\nrynth_loot_like_kept = true\n",
+            ),
             ("Loot.utl", &profile()),
         ],
         vec![opal, creature(0x8000_0501, "Drudge Skulker", (0.0, 0.01))],
@@ -211,6 +214,47 @@ fn auto_loot_takes_its_own_kill_by_the_profile_and_the_keep_marks_through_the_cl
     assert_eq!(
         row.report.settings.as_deref(),
         Some("RynthAi's looter with Loot.utl. My kills.")
+    );
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn auto_loot_leaves_items_like_a_keep_item_to_the_profile_while_loot_items_marked_keep_is_off() {
+    let opal = item(
+        0x5000_0201,
+        "Black Opal",
+        SCRIPTED_PLAYER,
+        10,
+        item_type::GEM,
+    );
+    let (mut run, mut dir) = rig(
+        "auto-loot-like-kept-off",
+        &[
+            ("auto-loot.toml", "profile = \"Loot.utl\"\n"),
+            ("Loot.utl", &profile()),
+        ],
+        vec![opal, creature(0x8000_0501, "Drudge Skulker", (0.0, 0.01))],
+    );
+    run.host()
+        .set_automation_marks(BTreeMap::from([(0x5000_0201, Mark::Keep)]));
+    switch(&mut run, BotFeature::Loot);
+    fight(&mut run, 20);
+    kill(&mut run, 0x8000_0501);
+    run.remove(0x8000_0501);
+    let c = 0x8000_0601;
+    let mut another_opal = item(0x8000_0701, "Black Opal", c, 10, item_type::GEM);
+    another_opal.class = 0x0201;
+    run.spawn(vec![
+        corpse_of(c, "Drudge Skulker", (0.0, 0.01)),
+        another_opal,
+        item(0x8000_0702, "Diamond Ring", c, 9000, item_type::JEWELRY),
+    ]);
+    run.advance(15.0);
+    assert!(in_pack(&run, 0x8000_0702), "the profile takes the ring");
+    assert!(
+        !in_pack(&run, 0x8000_0701),
+        "no rule takes the opal, and the carried one's Keep mark is its own: {:#?}",
+        picked(&run)
     );
     dir.cleanup().expect("cleaned up");
 }

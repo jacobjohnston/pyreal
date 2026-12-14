@@ -291,7 +291,8 @@ RynthAi's are:
   `rynth_retry_timeout_ms`.
 - Items: `rynth_read_unknown_scrolls`, `rynth_combine_salvage`, `rynth_combine_during_salvage`,
   `rynth_mana_tapping`, `rynth_mana_tap_min`, `rynth_mana_stones_keep`, `rynth_unbox_aetheria`,
-  `rynth_auto_stack`, `rynth_auto_cram`.
+  `rynth_auto_stack`, `rynth_auto_cram`, and Pyreal's own `rynth_loot_like_kept` (off: a Keep mark
+  on a carried item takes items like it only with no profile).
 - Salvage by command, both off: `rynth_salvage_carried` and `rynth_salvage_main_only`.
 - Elsewhere: `rynth_ground_loot`, `rynth_loot_names` (names separated by `|`, `*` for part of a
   name), `rynth_loot_name_radius_yards`, `rynth_chest_relock_seconds`.

@@ -1095,6 +1095,9 @@ pub static KNOBS: &[Knob] = &[
     rynth_knob!("rynth.pickup_leave_open", "rynth_pickup_leave_open", |r| {
         yes(r.pickup_leave_open)
     }),
+    rynth_knob!("rynth.loot_like_kept", "rynth_loot_like_kept", |r| yes(
+        r.loot_like_kept
+    )),
     // AutoVendor.
     flags!("vendor.enabled", Vendor, vendor.enabled),
     flags!("vendor.test_mode", Vendor, vendor.test_mode),

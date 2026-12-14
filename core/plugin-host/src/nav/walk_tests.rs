@@ -172,6 +172,9 @@ enum Travel {
     Ask,
     /// There is no way: the journey fails at once with no plan.
     NoWay,
+    /// The journey arrives at once this many metres short of its goal, as the travel does at a
+    /// goal it snaps to the nearest place to stand.
+    Short(f32),
 }
 
 /// Walk the scene's body straight to `to`, within 1 m, keeping off `portals`, for at most
@@ -184,6 +187,22 @@ fn walk(
     secs: f64,
     travel: Travel,
     route: bool,
+) -> Walked {
+    walk_from(scene, nav, to, portals, secs, travel, route, false)
+}
+
+/// [`walk`], going round by a journey from the start when `round`, as a route's leg that can't
+/// go straight does.
+#[allow(clippy::too_many_arguments)]
+fn walk_from(
+    scene: &mut Scene,
+    nav: &mut Nav,
+    to: (f64, f64),
+    portals: Vec<Position>,
+    secs: f64,
+    travel: Travel,
+    route: bool,
+    round: bool,
 ) -> Walked {
     let (view, world, table) = (NoView, World::new(), CommandInterp::new());
     let dt = 1.0 / 30.0;
@@ -200,6 +219,9 @@ fn walk(
             false,
         );
     }
+    if round {
+        assert!(nav.go_round().is_empty());
+    }
     let mut journeys = 0;
     let mut news = TravelStatus::default();
     while now < secs {
@@ -210,7 +232,13 @@ fn walk(
             .with_places(&*scene)
             .with_travel(&status, None);
         let (settled, _) = nav.travel_news(&frame);
-        assert!(settled.is_empty(), "{settled:?}");
+        if let Some(s) = settled.into_iter().next() {
+            return Walked {
+                result: Some(s.result.map(|_| ())),
+                journeys,
+                secs: now,
+            };
+        }
         let ended = nav.step(&mut frame);
         nav.flush_travel(&mut frame);
         let out = frame.into_output();
@@ -218,10 +246,17 @@ fn walk(
         for r in &out.travel {
             if let TravelRequest::Go { id, .. } = r {
                 journeys += 1;
-                news.events.push(TravelEvent::Failed {
-                    id: *id,
-                    reason: "no_route".into(),
-                    stats: TripStats::default(),
+                news.events.push(match travel {
+                    Travel::Short(distance) => TravelEvent::Arrived {
+                        id: *id,
+                        distance,
+                        stats: TripStats::default(),
+                    },
+                    Travel::Ask | Travel::NoWay => TravelEvent::Failed {
+                        id: *id,
+                        reason: "no_route".into(),
+                        stats: TripStats::default(),
+                    },
                 });
             }
         }
@@ -390,6 +425,49 @@ fn a_routes_leg_at_a_wall_too_long_never_gives_up_and_a_plain_walk_does() {
         w.result,
         w.secs
     );
+}
+
+/// A route's leg to a point no body can stand at, past a wall too long, whose journeys arrive
+/// 3.8 m short where the travel snapped the goal. That is a stuck, not the point reached: the leg
+/// never ends done there, its detours are used up and the dungeon patrol is told it is stuck for
+/// good, both when the leg goes round from the start and when only its detours do.
+#[test]
+fn a_routes_leg_whose_journeys_stop_short_is_stuck_for_good() {
+    for round in [false, true] {
+        let mut scene = Scene::new(vec![((-40.0, 5.0), (40.0, 5.0))]);
+        let mut nav = Nav::default();
+        let w = walk_from(
+            &mut scene,
+            &mut nav,
+            (0.0, 20.0),
+            Vec::new(),
+            240.0,
+            Travel::Short(3.8),
+            true,
+            round,
+        );
+        assert_eq!(w.result, None, "round {round}: ended at {:.1} s", w.secs);
+        assert_eq!(
+            w.journeys,
+            super::escape::DETOURS + u32::from(round),
+            "round {round}: the detours used up"
+        );
+        assert!(nav.take_stuck_for_good().is_some(), "round {round}");
+    }
+    // Arriving within reach is arriving: the leg is done.
+    let mut scene = Scene::new(vec![((-40.0, 5.0), (40.0, 5.0))]);
+    let mut nav = Nav::default();
+    let w = walk_from(
+        &mut scene,
+        &mut nav,
+        (0.0, 20.0),
+        Vec::new(),
+        240.0,
+        Travel::Short(0.5),
+        true,
+        true,
+    );
+    assert_eq!(w.result, Some(Ok(())));
 }
 
 /// A walk passing within the keep-out of a portal, or starting inside it, does not go straight.

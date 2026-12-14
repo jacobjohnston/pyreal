@@ -1156,6 +1156,15 @@ fn suits_better(a: (bool, Option<f32>), b: (bool, Option<f32>)) -> bool {
     }
 }
 
+/// The held caster's own element, when it has exactly one.
+fn held_element(field: &Field) -> Option<DamageType> {
+    field.held().filter(|w| w.arm == Arm::Caster).and_then(|w| {
+        DamageType::ELEMENTS
+            .into_iter()
+            .find(|t| w.damage == t.mask())
+    })
+}
+
 /// What facing a monster calls for before an attack.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Aimed {
@@ -1802,7 +1811,24 @@ impl CombatHandle {
             } else {
                 "the first of the fixed order you can strike with"
             };
-            out.push(format!("Damage: {}, {how}.", d.name().to_lowercase()));
+            match s
+                .cast_element(monster, rule, field, c, damage)
+                .filter(|t| *t != d)
+                .zip(field.held())
+            {
+                Some((own, w)) => {
+                    out.push(format!(
+                        "Damage: {}, the {}'s own element. A caster in your hands casts its own element.",
+                        own.name().to_lowercase(),
+                        w.name
+                    ));
+                    out.push(format!(
+                        "The pick would be {}, {how}. A rule set to {0} casts it from any caster.",
+                        d.name().to_lowercase()
+                    ));
+                }
+                None => out.push(format!("Damage: {}, {how}.", d.name().to_lowercase())),
+            }
         }
         if let Some(said) = s.table.says(monster) {
             out.push(format!("The weakness table: {said}"));
@@ -2928,6 +2954,46 @@ impl State {
         )
     }
 
+    /// The element War or Void spells go out in, as [`Self::ladder`] casts them: the held
+    /// caster's own where the fight keeps it and a spell of it can be cast, as RynthAi does,
+    /// else `damage`.
+    fn cast_element(
+        &self,
+        monster: &Monster,
+        rule: &MonsterRule,
+        field: &Field,
+        c: Option<&Character>,
+        damage: Option<DamageType>,
+    ) -> Option<DamageType> {
+        if rule.damage.is_some() || !rule.spells || rule.style == Style::Drain {
+            return damage;
+        }
+        let Some(own) = held_element(field) else {
+            return damage;
+        };
+        let school = if own == DamageType::Nether {
+            School::Void
+        } else {
+            School::War
+        };
+        let forced = matches!(
+            (rule.style, school),
+            (Style::Void, School::War) | (Style::War, School::Void)
+        );
+        let kept = self
+            .weapon_for(monster, rule, field, damage)
+            .is_some_and(|w| w.held && w.arm == Arm::Caster);
+        let castable = field.spells.iter().any(|sp| {
+            sp.school == school
+                && matches!(sp.kind, SpellKind::Attack(_, t) if t == own)
+                && self.castable(sp, c)
+        });
+        if forced || !kept || !castable {
+            return damage;
+        }
+        Some(own)
+    }
+
     /// Whether the weakness table has any share for `monster`, its own or learned.
     fn has_row(&self, monster: &Monster) -> bool {
         DamageType::ELEMENTS.iter().any(|t| {
@@ -3453,12 +3519,7 @@ impl State {
                 || rule.shapes.contains(&sh)
                 || (walled && sh == Shape::Bolt && rule.shapes.contains(&Shape::Arc))
         };
-        // The held caster's own element.
-        let wand = field.held().filter(|w| w.arm == Arm::Caster).and_then(|w| {
-            DamageType::ELEMENTS
-                .into_iter()
-                .find(|t| w.damage == t.mask())
-        });
+        let wand = held_element(field);
         // A vulnerability on it is of the fight's damage type.
         let vulnerable = damage.filter(|_| {
             self.debuffed
@@ -3710,13 +3771,15 @@ impl State {
             return Vec::new();
         }
         let on = self.debuffed.get(&monster.id);
+        // The vulnerability is of the element the spells go out in.
+        let damage = self.cast_element(monster, rule, field, c, damage);
         // The vulnerability goes first when the table's best type is clearly better.
         let mut order = rule.debuffs.clone();
         if let Some(i) = order.iter().position(|d| *d == Debuff::Vulnerability) {
             if i > 0
                 && self
                     .by_row(monster, rule, field, c)
-                    .is_some_and(|p| p.clearly)
+                    .is_some_and(|p| p.clearly && Some(p.damage) == damage)
             {
                 let v = order.remove(i);
                 order.insert(0, v);
@@ -5392,6 +5455,23 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
         }
         let damage = s.damage_for(&m, &rule, &field, c);
         let weapon = s.weapon_for(&m, &rule, &field, damage).cloned();
+        // Said once a name when the held caster's element goes out in place of the pick.
+        if let (Some(d), Some(own), Some(w)) = (
+            damage,
+            s.cast_element(&m, &rule, &field, c, damage),
+            field.held(),
+        ) {
+            if own != d {
+                let line = format!(
+                    "{} is fought with {}, the {}'s own element. The weakness table picks {}. A Monsters rule set to {3} casts it from any caster.",
+                    m.name,
+                    own.name().to_lowercase(),
+                    w.name,
+                    d.name().to_lowercase()
+                );
+                s.note_on(0, &format!("own element {}", m.name), line);
+            }
+        }
         // Debuffs first, from a caster.
         let due = s.debuffs_due(&m, &rule, &field, c, now, damage);
         // Debuffs wait for mana only on a monster the rule says only to debuff; any other is

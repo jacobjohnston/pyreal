@@ -316,7 +316,7 @@ fn the_tabs_and_their_rows_are_rynthais_in_its_order() {
         .iter()
         .map(|t| t.rows.iter().filter(|r| r.is_setting()).count())
         .sum();
-    // RynthAi's 362, the 13 of Pyreal's own looter section (Drain With Macro Off is RynthAi's
+    // RynthAi's 362, the 14 of Pyreal's own looter section (Drain With Macro Off is RynthAi's
     // Items panel's), the 5 for salvaging what you
     // carry, the 4 of route recording that RynthAi keeps out of its window, Record Spacing from
     // its Nav panel, Lines to Other Monsters, which RynthAi draws with Show Line of Sight, and
@@ -325,7 +325,7 @@ fn the_tabs_and_their_rows_are_rynthais_in_its_order() {
     // editor and Remember Open Windows and Positions were among those, and they work in Pyreal
     // now, so they are counted again. The 7 of RynthAi's Crafting tab's Ammo part sit under
     // Missile Ammo Crafting.
-    assert_eq!(rows, 362 + 13 + 5 + 4 + 1 + 1 + 1 - 102 + 2 + 7);
+    assert_eq!(rows, 362 + 14 + 5 + 4 + 1 + 1 + 1 - 102 + 2 + 7);
     let sections: usize = tabs
         .iter()
         .map(|t| {
@@ -1335,9 +1335,9 @@ fn pyreals_own_options_are_read_and_written() {
     assert_eq!(h.ui.windows.rynth_live(&state)[marks], Val::Bool(!was));
 
     let low = bound(Bind::Client(Client::LowPower));
-    for pick in [1, 0] {
-        set_row(&mut h, &state, low, &Val::Pick(pick));
-        assert_eq!(h.ui.windows.rynth_live(&state)[low], Val::Pick(pick));
+    for on in [true, false] {
+        set_row(&mut h, &state, low, &Val::Bool(on));
+        assert_eq!(h.ui.windows.rynth_live(&state)[low], Val::Bool(on));
     }
 
     let places = bound(Bind::Client(Client::RememberWindows));

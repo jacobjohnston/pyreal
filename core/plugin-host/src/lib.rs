@@ -991,10 +991,10 @@ impl PluginHost {
         }
     }
 
-    /// Hunting a route set to no route, which drops To Waypoint when it was followed.
-    pub fn drop_to_waypoint(&mut self) {
+    /// Hunting a route set to no route, which drops the route it holds with no file behind it.
+    pub fn drop_route(&mut self) {
         if let Some(n) = self.shared.automation.as_mut() {
-            n.drop_to_waypoint();
+            n.drop_route();
         }
     }
 

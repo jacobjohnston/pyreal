@@ -878,7 +878,10 @@ impl Nav {
                     stats,
                 } => {
                     if let Some(j) = self.journey.take_if(|j| j.travel == *id) {
-                        self.journey_arrived(*id, frame.local_time);
+                        // A walk gone on as a journey that stopped short goes on straight.
+                        if self.journey_arrived(*id, f64::from(*distance), frame.local_time) {
+                            continue;
+                        }
                         settled_out.push(Settled {
                             plugin: j.plugin,
                             id: j.id,

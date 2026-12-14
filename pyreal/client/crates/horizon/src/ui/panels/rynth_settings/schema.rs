@@ -2,8 +2,8 @@
 //! the 13 tabs, their sections and rows in order, with each row's label, tooltip, kind, range,
 //! default and the condition that shows it.
 //!
-//! GENERATED from that file, but for the sections of Pyreal's own, which say so and stay when it
-//! is generated again. Do not edit the rest by hand. A row whose RynthAi default the engine keeps
+//! GENERATED from that file, but for the sections and rows of Pyreal's own, which say so and stay
+//! when it is generated again. Do not edit the rest by hand. A row whose RynthAi default the engine keeps
 //! (not the profile) shows the engine's usual one. Ids are `tab/section/label`. The tooltips leave
 //! out the commands Pyreal doesn't answer, which a test in the client shell checks.
 
@@ -51,7 +51,8 @@ pub static TABS: [Tab; 14] = [
         group: None,
         rows: &[
             Row::section("Performance"),
-            Row::combo("game-client/performance/video-patch", "Video patch", "Stop drawing the game to save CPU and GPU (game logic, the bot and the plugins keep running).\nWorld when unfocused: the 3D world isn't drawn while another window has the focus.\nWorld: the 3D world is never drawn; AC's windows and these panels still are.\nAll: AC's windows aren't drawn either (this session only).\nSaved for this character. The phone live view shows what the client draws.", 0, &["Off", "World when unfocused", "World (keep AC's UI)", "All (session only)"], Cond::Always),
+            // Pyreal's own row, where RynthAi has Video patch.
+            Row::boolean("game-client/performance/low-power-background-mode", "Low-Power Background Mode", "This saves power and memory while Pyreal is in the background. While automation runs and another window is active, world rendering is replaced with a character information card.", false, Cond::Always),
         ],
     },
     Tab {
@@ -418,6 +419,7 @@ Off: it is fought where it stands, and a monster within 3 m is struck whatever l
             Row::int("looting/looter/mana-stones-to-keep", "Mana Stones To Keep", "Mana stones are looted until you carry this many.", 5, (0, 999, 1), Cond::Always),
             Row::boolean("looting/looter/drain-with-macro-off", "Drain With Macro Off", "With Auto-Loot off, an item the looter took to drain is still drained into an empty stone.
 Nothing else in your pack is ever drained.", true, Cond::Always),
+            Row::boolean("looting/looter/loot-items-marked-keep", "Loot Items Marked Keep", "Takes items that have the same name as an item you carry and marked Keep, even when\nthe loot profile leaves them or has their rule turned off. Off by default.\nWith no loot profile, items like your Keep items are always taken.", false, Cond::Always),
             Row::button("looting/looter/why-not-looted", "Why Not Looted", "Select an item first. The chat says what the looter makes of it.", "Why Not Looted?", Cond::Always),
             Row::button("looting/looter/stack-now", "Stack Now", "Joins part stacks once. Auto-Loot must be on.", "Stack Now", Cond::Always),
             Row::button("looting/looter/cram-now", "Cram Now", "Moves loose items into side packs once. Auto-Loot must be on.", "Cram Now", Cond::Always),

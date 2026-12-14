@@ -518,25 +518,20 @@ impl DunExplore {
         store: &dyn HazardStore,
         out: &mut Vec<Do>,
     ) {
-        // Another route took the explore's place (a route file, a meta's route, the patrol): it
-        // ends, and that route stays.
+        // Another route took the explore's place (a route file, a meta's route, the patrol), or
+        // navigation was ended: it ends, and that route stays.
         let ours = matches!((&self.route, &f.hunt_route), (Some(a), Some(b)) if Arc::ptr_eq(a, b));
         if !ours {
             let patrol_route = patrol.is_active()
                 && matches!((patrol.route(), &f.hunt_route), (Some(a), Some(b)) if Arc::ptr_eq(a, b));
-            let what = if patrol_route {
-                "the dungeon patrol".to_owned()
+            let note = if f.hunt_route.is_none() {
+                "navigation was ended".to_owned()
+            } else if patrol_route {
+                "the dungeon patrol is the route now".to_owned()
             } else {
-                patrol_replacement_name(&f.nav_path)
+                format!("{} is the route now", patrol_replacement_name(&f.nav_path))
             };
-            self.end_run(
-                run,
-                DunExploreState::Stopped,
-                &format!("{what} is the route now"),
-                false,
-                f.running,
-                out,
-            );
+            self.end_run(run, DunExploreState::Stopped, &note, false, f.running, out);
             return;
         }
         let Some(here) = f.here.filter(|h| h.cell != 0) else {

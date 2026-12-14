@@ -321,6 +321,59 @@ fn a_wand_casts_its_own_element() {
 }
 
 #[test]
+fn a_held_casters_own_element_sets_the_vulnerability_and_is_said() {
+    // The table picks lightning; the fire wand in hand casts fire, so its vulnerability is fire's.
+    struct Lightning;
+    impl crate::combat::Weaknesses for Lightning {
+        fn share(&self, _: &crate::combat::Monster, d: DamageType) -> Option<f32> {
+            Some(if d == DamageType::Lightning { 1.0 } else { 0.5 })
+        }
+    }
+    const FIRE_VULN: u32 = 0x1005;
+    const LIGHTNING_VULN: u32 = 0x1020;
+    let mut r = rule("Drudge Skulker");
+    r.debuffs = vec![Debuff::Vulnerability];
+    let mut f = Fight::new(wand(vec![r]), vec![monster(1, "Drudge Skulker", 12.0)]);
+    f.field.spells.push(spell(
+        LIGHTNING_VULN,
+        "Lightning Vulnerability Other V",
+        SpellKind::Debuff(Debuff::Vulnerability, Some(DamageType::Lightning)),
+        5,
+    ));
+    f.field
+        .weapons
+        .iter_mut()
+        .find(|w| w.id == WAND)
+        .expect("wand")
+        .damage = DamageType::Fire.mask();
+    f.handle.set_weaknesses(Box::new(Lightning));
+    on(&mut f);
+    f.run(30);
+    assert!(casts_of(&f, FIRE_VULN) > 0, "{:?}", f.commands());
+    assert_eq!(casts_of(&f, LIGHTNING_VULN), 0);
+    assert!(casts_of(&f, FLAME_BOLT) > 0);
+    assert_eq!(casts_of(&f, LIGHTNING_BOLT), 0);
+    assert!(logged(
+        &f,
+        "Drudge Skulker is fought with fire, the Ivory Wand's own element. The weakness table picks lightning."
+    ));
+    let m = f.field.monsters[0].clone();
+    let lines = f.handle.test(&m, &f.field.clone(), Some(&f.character));
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("Damage: fire, the Ivory Wand's own element.")),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("The pick would be lightning, as the weakness table says.")),
+        "{lines:?}"
+    );
+}
+
+#[test]
 fn a_rules_style_and_shapes_decide_how_a_monster_is_fought() {
     // War with a sword held: the wand comes out and bolts go.
     let mut war = rule("Drudge Skulker");

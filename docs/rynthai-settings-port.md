@@ -2,7 +2,7 @@
 
 Written by the `rynth_settings` window's audit from the tables the window draws from, so it matches the window: do not edit it by hand. A row is ported when it is bound to a Pyreal setting that the window reads and writes live. Every other row is drawn greyed with Not ported yet, and the sentence below says what Pyreal is missing. Stable releases, built without the `rynth-unported` feature, leave those rows and the counts out (RELEASING.md).
 
-278 of 294 settings are ported; 16 are not.
+279 of 295 settings are ported; 16 are not.
 
 | Tab | Ported | Settings |
 | --- | --- | --- |
@@ -16,7 +16,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Ranges | 6 | 6 |
 | Navigation | 39 | 39 |
 | Buffing | 37 | 37 |
-| Looting | 39 | 42 |
+| Looting | 40 | 43 |
 | Inventory | 14 | 15 |
 | Vendoring | 15 | 15 |
 | Diagnostics | 1 | 3 |
@@ -49,7 +49,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
-| Performance: Video patch | Choice of Off, World when unfocused, World (keep AC's UI), All (session only), default Off | yes | the Low-Power Mode switch. In Pyreal this is Low-Power Mode, kept for this character. While automation runs and another window is active, a small card stands in for the world and automation keeps its own pace. A log out waiting after a stop keeps it on too. Click Pyreal or press a key to see the world again. Greyed choice World (keep AC's UI): Pyreal saves drawing only while another window is active. Greyed choice All (session only): Pyreal saves drawing only while another window is active. |
+| Performance: Low-Power Background Mode | On/off, default off | yes | the Low-Power Mode switch |
 
 ## Hotkeys (1 of 1 ported)
 
@@ -290,7 +290,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Buff Difficulty (Min Buffed Skill): Level 7 | Whole number 1 to 500, default 335 | yes | Auto-Buff (buff.level_7) |
 | Buff Difficulty (Min Buffed Skill): Level 8 | Whole number 1 to 500, default 435 | yes | Auto-Buff (buff.level_8) |
 
-## Looting (39 of 42 ported)
+## Looting (40 of 43 ported)
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
@@ -313,6 +313,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Looter: Drain Mana At Least | Whole number 0 to 1000000, default 2500 | yes | The Rynth looter (rynth.mana_tap_min) |
 | Looter: Mana Stones To Keep | Whole number 0 to 999, default 5 | yes | The Rynth looter (rynth.mana_stones_keep) |
 | Looter: Drain With Macro Off | On/off, default on | yes | The Rynth looter (rynth.mana_tap_macro_off). RynthAi's Mana tap with macro off. Its refill of worn gear is Pyreal's Recharge Items. |
+| Looter: Loot Items Marked Keep | On/off, default off | yes | The Rynth looter (rynth.loot_like_kept) |
 | Looter: Why Not Looted | Button "Why Not Looted?" | yes | sends the Rynth looter a command |
 | Looter: Stack Now | Button "Stack Now" | yes | sends the Rynth looter a command |
 | Looter: Cram Now | Button "Cram Now" | yes | sends the Rynth looter a command |

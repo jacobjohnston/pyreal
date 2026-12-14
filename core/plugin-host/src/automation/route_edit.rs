@@ -1657,18 +1657,32 @@ impl super::Native {
         }
     }
 
-    /// Hunting a route set to no route: To Waypoint, when it was followed, is dropped, and the
-    /// window's route with it unless it was changed.
-    pub fn drop_to_waypoint(&mut self) {
-        if !self.route_edit.to_waypoint || self.where_to_hunt.route.is_some() {
+    /// Hunting a route set to no route: the route it holds with no file behind it is dropped too
+    /// (To Waypoint, a dungeon patrol's, a walk's), and To Waypoint's window route with it unless
+    /// it was changed. The patrol stands down, so its Patrol key goes off.
+    pub fn drop_route(&mut self) {
+        if self.where_to_hunt.route.is_some() {
             return;
         }
-        if self.route_edit.dirty {
-            self.route_edit.to_waypoint = false;
-        } else {
-            self.route_edit.new_route();
+        if self.route_edit.to_waypoint {
+            if self.route_edit.dirty {
+                self.route_edit.to_waypoint = false;
+            } else {
+                self.route_edit.new_route();
+            }
+            self.route_edit.said = Some("Navigation ended.".into());
         }
-        self.route_edit.said = Some("Navigation ended.".into());
+        let Some(route) = self.hunt.route() else {
+            return;
+        };
+        if self
+            .dun_patrol
+            .route()
+            .is_some_and(|r| std::sync::Arc::ptr_eq(r, &route))
+        {
+            self.dun_patrol.stand_down();
+            self.set_patrol_flag(false);
+        }
         self.hunt.set_route(None);
     }
 

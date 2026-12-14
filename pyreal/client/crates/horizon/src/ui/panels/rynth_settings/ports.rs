@@ -180,9 +180,6 @@ const HUD_SIZES_OUT: &[(usize, &str)] = &[
     (9, HUD_SIZE_RANGE),
 ];
 
-const ONLY_UNFOCUSED: &str = "Pyreal saves drawing only while another window is active.";
-const LOW_POWER_OUT: &[(usize, &str)] = &[(2, ONLY_UNFOCUSED), (3, ONLY_UNFOCUSED)];
-
 const NO_EXIT: &[(usize, &str)] = &[(
     2,
     "Pyreal logs the character out; it has no choice to close the game.",
@@ -230,7 +227,7 @@ pub static PORTS: &[Port] = &[
     port("interface/window-layout/remember-open-windows-and-positions", Bind::Client(Client::RememberWindows), "Kept on this PC. Popped-out windows and the RynthAi dashboard keep their own places."),
     port("interface/window-layout/bring-windows-back", Bind::Press(Press::DockAll), "Docks every popped-out panel back into the game window."),
     // Game Client.
-    port("game-client/performance/video-patch", Bind::Client(Client::LowPower), "In Pyreal this is Low-Power Mode, kept for this character. While automation runs and another window is active, a small card stands in for the world and automation keeps its own pace. A log out waiting after a stop keeps it on too. Click Pyreal or press a key to see the world again.").greyed(LOW_POWER_OUT),
+    port("game-client/performance/low-power-background-mode", Bind::Client(Client::LowPower), ""),
     // Hotkeys.
     port("hotkeys/top/hotkeys", Bind::Hotkeys, "Kept in hotkeys.txt in Pyreal's settings folder for every character on this PC, in RynthCore's own format, so a copy of RynthCore's file works here. The actions Pyreal can't do are kept in the file and never fire, and RynthCore's one-touch heal keys on F6, F7 and F8 are not added."),
     // General.
@@ -596,6 +593,7 @@ pub static PORTS: &[Port] = &[
     rynth("looting/looter/drain-mana-at-least", "rynth.mana_tap_min", Code::Num, ""),
     rynth("looting/looter/mana-stones-to-keep", "rynth.mana_stones_keep", Code::Num, ""),
     rynth("looting/looter/drain-with-macro-off", "rynth.mana_tap_macro_off", Code::Flag, "RynthAi's Mana tap with macro off. Its refill of worn gear is Pyreal's Recharge Items."),
+    rynth("looting/looter/loot-items-marked-keep", "rynth.loot_like_kept", Code::Flag, ""),
     rynth_press("looting/looter/why-not-looted", Press::Word(&["loot", "why"]), ""),
     rynth_press("looting/looter/stack-now", Press::Word(&["autostack"]), ""),
     rynth_press("looting/looter/cram-now", Press::Word(&["autocram"]), ""),

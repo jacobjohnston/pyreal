@@ -129,7 +129,8 @@ impl RouteLeg {
         }
     }
 
-    fn sweep(&self, range: f64) -> f64 {
+    /// How near a point counts as come by when the walk turns away from it.
+    pub(super) fn sweep(&self, range: f64) -> f64 {
         let times = f64::from(self.steering.sweep).max(1.0);
         self.reach(range)
             * if self.tight {

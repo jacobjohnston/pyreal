@@ -596,6 +596,40 @@ fn another_route_in_the_patrols_place_ends_it_and_says_what_took_it() {
     assert!(p.tick(&f, &store).is_empty(), "ended once");
 }
 
+/// End Navigation, the Patrol key off or no route picked while the travel's patrol is the route:
+/// Where to Hunt names no route, so the patrol's route is dropped and the patrol stands down.
+#[test]
+fn no_route_chosen_drops_the_patrols_route_and_ends_the_patrol() {
+    let world = Scripted::default();
+    let store = Kept::default();
+    let (p, route) = running(&world, &store);
+    let mut n = crate::automation::Native::open(None, "DreamWeave", "Mira");
+    n.dun_patrol = p;
+    n.hunt.set_route(Some(Arc::clone(&route)));
+    n.set_patrol_flag(true);
+    // Hunting a route turned off leaves the patrol waiting, still the route.
+    let w = n.where_to_hunt.clone();
+    n.set_where_to_hunt(w);
+    assert!(n.hunt.route().is_some(), "no route was already chosen");
+    n.drop_route();
+    assert!(n.hunt.route().is_none(), "the patrol's route dropped");
+    assert!(!n.dun_patrol.is_active() && n.dun_patrol.route().is_none());
+    assert!(!n.where_to_hunt.patrol, "the Patrol key off");
+    let mut f = facts(&world, 100, None);
+    f.flag = false;
+    assert!(n.dun_patrol.tick(&f, &store).is_empty(), "not laid again");
+
+    // A walk's route with no file behind it is dropped too.
+    let walk = Arc::new(Route {
+        name: "Dungeon walk".into(),
+        kind: RouteKind::Once,
+        points: vec![Waypoint::Walk(at(PATROL_CELL))],
+    });
+    n.hunt.set_route(Some(walk));
+    n.drop_route();
+    assert!(n.hunt.route().is_none());
+}
+
 #[test]
 fn with_the_run_or_the_route_walk_off_the_patrol_waits_and_goes_on_after() {
     let world = Scripted::default();

@@ -110,6 +110,9 @@ pub struct RynthSettings {
     pub pickup_chests: bool,
     /// `rynth_pickup_leave_open` (Leave the chest open): and it is not shut after.
     pub pickup_leave_open: bool,
+    /// `rynth_loot_like_kept` (Loot Items Marked Keep), Pyreal's own: a Keep mark on a carried
+    /// item takes others of its class and name, ahead of the profile. Off by default.
+    pub loot_like_kept: bool,
 }
 
 impl Default for RynthSettings {
@@ -149,12 +152,13 @@ impl Default for RynthSettings {
             auto_stack: true,
             pickup_chests: false,
             pickup_leave_open: false,
+            loot_like_kept: false,
         }
     }
 }
 
 /// Every key [`RynthSettings::set`] takes.
-pub const KEYS: [&str; 34] = [
+pub const KEYS: [&str; 35] = [
     "rynth_loot_from",
     "rynth_only_rare_corpses",
     "rynth_own_corpse",
@@ -189,6 +193,7 @@ pub const KEYS: [&str; 34] = [
     "rynth_auto_stack",
     "rynth_pickup_chests",
     "rynth_pickup_leave_open",
+    "rynth_loot_like_kept",
 ];
 
 impl RynthSettings {
@@ -276,6 +281,7 @@ impl RynthSettings {
             "rynth_auto_stack" => self.auto_stack = flag()?,
             "rynth_pickup_chests" => self.pickup_chests = flag()?,
             "rynth_pickup_leave_open" => self.pickup_leave_open = flag()?,
+            "rynth_loot_like_kept" => self.loot_like_kept = flag()?,
             _ => return Err(format!("Auto-Loot has no setting {key}.")),
         }
         Ok(())

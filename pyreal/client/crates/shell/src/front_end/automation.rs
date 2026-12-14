@@ -1017,7 +1017,7 @@ pub(crate) fn hunt_request(host: &mut pyreal_plugin_host::PluginHost, a: HuntAsk
     }
     host.set_where_to_hunt(w);
     if none {
-        host.drop_to_waypoint();
+        host.drop_route();
     }
 }
 

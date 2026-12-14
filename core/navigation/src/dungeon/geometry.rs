@@ -62,6 +62,10 @@ const CLEAR_WALL_LOW: f64 = 0.45;
 const CLEAR_WALL_HIGH: f64 = 1.8;
 /// Past this many remembered clearances the memory starts again.
 const CLEARANCE_MEMO_MAX: usize = 200_000;
+/// The clearance a floor needs somewhere to be stood on, a spot 0.7 m across.
+pub const ROOM_TO_STAND: f64 = 0.35;
+/// The grid [`DungeonGeometry::has_room_to_stand`] looks for that spot on.
+const ROOM_TO_STAND_STEP: f64 = 0.25;
 
 /// One opening between two cells (`DungeonDoorway`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -384,6 +388,30 @@ impl DungeonGeometry {
     #[must_use]
     pub fn has_floor(&self, cell: u32) -> bool {
         self.floors.contains_key(&cell)
+    }
+
+    /// Somewhere on the cell's floor a body has [`ROOM_TO_STAND`] all round. The top of a
+    /// balustrade, 0.5 m wide, has floor data and no room.
+    #[must_use]
+    pub fn has_room_to_stand(&self, cell: u32) -> bool {
+        let Some((x0, y0, x1, y1)) = self.try_cell_floor_bounds(cell) else {
+            return false;
+        };
+        let step = ROOM_TO_STAND_STEP;
+        let mut x = x0 + step / 2.0;
+        while x < x1 {
+            let mut y = y0 + step / 2.0;
+            while y < y1 {
+                if let Some(h) = self.try_cell_floor_height(cell, x, y, 0.0) {
+                    if self.clearance(x, y, h, ROOM_TO_STAND) >= ROOM_TO_STAND - 1e-9 {
+                        return true;
+                    }
+                }
+                y += step;
+            }
+            x += step;
+        }
+        false
     }
 
     /// `(x, y)` is on one of the cell's floor polygons, that floor at most 1 m above and 4 m

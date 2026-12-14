@@ -102,6 +102,9 @@ const SNAG_NEAR: f64 = 2.0;
 pub const SNAG_MEMORY: f64 = 600.0;
 /// How many walks must have stopped at a spot before walks past it go by the journey.
 const SNAG_REPEATS: u32 = 2;
+/// A parked walk's journey that arrives farther than this past the walk's reach stopped short,
+/// metres: as the route walker's `ENDED_SHORT`.
+const ARRIVED_SHORT: f64 = 2.0;
 
 /// What a straight walk's ladder is doing.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1118,19 +1121,39 @@ impl Nav {
         );
     }
 
-    /// The journey `travel` arrived: a detour back on the route.
-    pub(super) fn journey_arrived(&mut self, travel: u64, now: f64) {
-        if self.parked.take_if(|(t, _)| *t == travel).is_none() {
-            return;
-        }
-        if self
+    /// The journey `travel` arrived `distance` metres from its goal: a detour back on the route.
+    /// A parked walk's journey that stopped more than [`ARRIVED_SHORT`] past the walk's reach, and
+    /// past its sweep, was snapped short of a point no body can stand at: the walk goes on
+    /// straight, a stuck there.
+    /// `true` when the walk went on, and the journey's promise is the walk's.
+    pub(super) fn journey_arrived(&mut self, travel: u64, distance: f64, now: f64) -> bool {
+        let Some((_, walk)) = self.parked.take_if(|(t, _)| *t == travel) else {
+            return false;
+        };
+        let detour = self
             .recovery
             .detour
             .as_ref()
-            .is_some_and(|d| d.travel == Some(travel))
-        {
-            self.recovery.end_detour("rejoined the route", true, now);
+            .is_some_and(|d| d.travel == Some(travel));
+        let range = match walk.goal {
+            Goal::MoveTo { range, .. } => range,
+            _ => f64::INFINITY,
+        };
+        let sweep = walk.leg.as_ref().map_or(range, |l| l.sweep(range));
+        if distance <= sweep.max(range + ARRIVED_SHORT) {
+            if detour {
+                self.recovery.end_detour("rejoined the route", true, now);
+            }
+            return false;
         }
+        let line = format!("arrived {distance:.1} m from the point");
+        tracing::info!(target: "nav", "{line}, so the walk counts it a stuck");
+        if detour {
+            self.recovery.end_detour(&line, false, now);
+        }
+        self.recovery.stuck += 1;
+        self.take_up(*walk, now, true);
+        true
     }
 
     /// The journey `travel` ended without arriving for `why`: a parked walk goes on straight,

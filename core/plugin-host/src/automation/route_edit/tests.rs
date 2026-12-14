@@ -708,7 +708,7 @@ fn no_route_chosen_drops_the_route_to_the_waypoint() {
     };
     to_waypoint(&mut n);
     assert!(n.hunt.route().is_some());
-    n.drop_to_waypoint();
+    n.drop_route();
     assert!(n.hunt.route().is_none(), "nothing followed");
     assert!(!n.nav_is_hunts());
     assert!(
@@ -719,7 +719,7 @@ fn no_route_chosen_drops_the_route_to_the_waypoint() {
     // Changed, it stays open as a new route to save.
     to_waypoint(&mut n);
     n.nav_ask(NavAsk::AddOnMap(spot(north(40.0), 33.0), At::End));
-    n.drop_to_waypoint();
+    n.drop_route();
     assert!(n.hunt.route().is_none());
     assert_eq!(n.route_edit.name(), "New route");
     assert!(n.route_edit.dirty);

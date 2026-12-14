@@ -117,6 +117,7 @@ impl Native {
                 let mut looting = self.looting.for_pickup();
                 looting.set_listed(self.looter_listed());
                 let settings = self.rynth_loot_choice();
+                looting.set_like_kept(settings.loot_like_kept);
                 self.pickup.run = Some(Run {
                     core: ChestPickup::new(&settings, id, self.clock.now()),
                     looting,
