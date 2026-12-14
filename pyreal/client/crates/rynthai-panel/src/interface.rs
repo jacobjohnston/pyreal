@@ -160,18 +160,20 @@ pub enum Setting {
     TopHp,
     TopStam,
     TopMana,
-    NoHealthRecharge,
-    NoStaminaRecharge,
-    NoManaRecharge,
+    ReplenishHealth,
+    ReplenishStamina,
+    ReplenishMana,
     HealOthers,
     RestamOthers,
     InfuseOthers,
     RecoveryRetry,
     FailsafeRecall,
-    /// The Options menu's Fight selected monster first: 1 on, 0 off. Not in a drawer.
+    /// The Options menu's Fight Selected Monster First: 1 on, 0 off. Not in a drawer.
     FightSelected,
-    /// The Options menu's Debuff monsters first: 1 on, 0 off. Not in a drawer.
+    /// The Options menu's Debuff Monsters First: 1 on, 0 off. Not in a drawer.
     DebuffAll,
+    /// The Options menu's Low-Power Background Mode: 1 on, 0 off. Not in a drawer.
+    LowPowerBackground,
 }
 
 /// The Loaded files drawer's rows.
@@ -442,8 +444,8 @@ pub enum Request {
     File(FileKind, FileAct),
     /// A drawer's setting set to a value.
     Set(Setting, f32),
-    /// Disable recharging for health, stamina and mana together (true), or recharge again.
-    NoRecharge(bool),
+    /// Replenish health, stamina and mana (true), or stop restoring all three.
+    Replenish(bool),
     /// Cast every buff again now (true), or stop doing so.
     ForceRebuff(bool),
     /// The Mini Remote's Reset: the session's numbers start again.
@@ -582,9 +584,9 @@ impl Setting {
         Self::TopHp,
         Self::TopStam,
         Self::TopMana,
-        Self::NoHealthRecharge,
-        Self::NoStaminaRecharge,
-        Self::NoManaRecharge,
+        Self::ReplenishHealth,
+        Self::ReplenishStamina,
+        Self::ReplenishMana,
         Self::HealOthers,
         Self::RestamOthers,
         Self::InfuseOthers,
@@ -618,9 +620,9 @@ impl Setting {
             Self::TopHp => "top-hp",
             Self::TopStam => "top-stam",
             Self::TopMana => "top-mana",
-            Self::NoHealthRecharge => "no-health-recharge",
-            Self::NoStaminaRecharge => "no-stamina-recharge",
-            Self::NoManaRecharge => "no-mana-recharge",
+            Self::ReplenishHealth => "no-health-recharge",
+            Self::ReplenishStamina => "no-stamina-recharge",
+            Self::ReplenishMana => "no-mana-recharge",
             Self::HealOthers => "heal-others",
             Self::RestamOthers => "restam-others",
             Self::InfuseOthers => "infuse-others",
@@ -628,6 +630,7 @@ impl Setting {
             Self::FailsafeRecall => "hp-failsafe-recall",
             Self::FightSelected => "fight-selected",
             Self::DebuffAll => "debuff-all",
+            Self::LowPowerBackground => "low-power-background",
         }
     }
 }

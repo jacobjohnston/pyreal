@@ -1,6 +1,6 @@
 //! Low-Power Mode's card: drawn alone with the character, their vitals, what runs, the last tell,
-//! the running feature's own rows and the client's use; the Low-Power switch kept for the
-//! character; and every line held to the text rules.
+//! and the client's use; the Low-Power switch kept for the character; and every line held to the
+//! text rules.
 
 use pyreal_client_runtime::monitor::Figures;
 use pyreal_horizon::draw::Rect;
@@ -65,10 +65,6 @@ fn keep_hunting(h: &mut Harness) -> GameState {
             ..FeatureView::default()
         },
     );
-    h.ui.low_power.rows = vec![
-        ("Components".into(), "Enough for about 5 hours".into()),
-        ("Note".into(), "This round is short of Hyssop.".into()),
-    ];
     GameState {
         low_power_for: Some(60.0),
         monitor: Some(low_power_figures()),
@@ -87,8 +83,7 @@ fn card_rect(h: &Harness) -> Rect {
 }
 
 /// The card shows the character where they stand, their three vitals, what Keep Hunting is doing,
-/// the last tell, the feature's own rows and the client's CPU, memory and power, and says how to
-/// see the world. Nothing else is drawn: no window, no HUD, no blur over a world.
+/// the last tell and the client's CPU, memory and power, and says how to see the world. Nothing else is drawn: no window, no HUD, no blur over a world.
 #[test]
 fn the_card_shows_the_character_what_runs_the_last_tell_and_the_clients_use_alone() {
     let mut h = Harness::with_built_in_art();
@@ -112,10 +107,6 @@ fn the_card_shows_the_character_what_runs_the_last_tell_and_the_clients_use_alon
         "Hunting round the Holtburg Lifestone",
         "Last tell",
         "Kaelis, just now",
-        "Components",
-        "Enough for about 5 hours",
-        "Note",
-        "This round is short of Hyssop.",
         "CPU",
         "2% of one core",
         "Memory",
@@ -220,7 +211,7 @@ fn the_card_says_when_nothing_runs_and_follows_a_pause() {
     assert!(out.ui.low_power.texts.iter().any(|t| t == "Pyreal"));
 }
 
-/// The Low-Power switch (the RynthSuite Settings window's Video patch row) is kept for the
+/// The Low-Power switch (Low-Power Background Mode) is kept for the
 /// character in its file, and another character starts with it off.
 #[test]
 fn the_low_power_switch_is_kept_for_the_character() {
@@ -341,16 +332,7 @@ fn no_name_on_the_card_runs_under_its_value_at_either_scale() {
         ..small.clone()
     };
     for (scale, state) in [(1.0_f32, &small), (2.0, &small), (1.0, &big), (2.0, &big)] {
-        let mut memory = CardMemory {
-            rows: vec![
-                ("Components".into(), "Enough for about 5 players".into()),
-                (
-                    "A feature's own row with a name too long to sit beside its value".into(),
-                    "On".into(),
-                ),
-            ],
-            ..CardMemory::default()
-        };
+        let mut memory = CardMemory::default();
         let mut list = pyreal_horizon::draw::DrawList::default();
         draw_card(
             &mut list,

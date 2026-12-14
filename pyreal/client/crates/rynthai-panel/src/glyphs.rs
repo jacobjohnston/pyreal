@@ -35,6 +35,8 @@ pub enum Glyph {
     Sliders,
     X,
     Plus,
+    /// An outlined medical cross: Replenish Vitals.
+    Cross,
     Minus,
     CaretDown,
     CaretLeft,
@@ -276,6 +278,24 @@ pub fn glyph(c: &mut Canvas, g: Glyph, min: Pt, size: Pt, px: f32, colour: Argb)
             line(c, (8.0, 2.5), (8.0, 13.5));
             line(c, (2.5, 8.0), (13.5, 8.0));
         }
+        Glyph::Cross => poly(
+            c,
+            &[
+                (6.0, 2.5),
+                (10.0, 2.5),
+                (10.0, 6.0),
+                (13.5, 6.0),
+                (13.5, 10.0),
+                (10.0, 10.0),
+                (10.0, 13.5),
+                (6.0, 13.5),
+                (6.0, 10.0),
+                (2.5, 10.0),
+                (2.5, 6.0),
+                (6.0, 6.0),
+            ],
+            true,
+        ),
         Glyph::Minus => line(c, (2.5, 8.0), (13.5, 8.0)),
         Glyph::CaretDown => poly(c, &[(3.0, 6.0), (8.0, 11.0), (13.0, 6.0)], false),
         Glyph::CaretLeft => poly(c, &[(10.0, 3.0), (5.0, 8.0), (10.0, 13.0)], false),

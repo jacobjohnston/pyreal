@@ -400,7 +400,7 @@ pub fn asker(word: &Word) -> Asker {
     })
 }
 
-/// The vitals Disable recharging holds, in the order of `HealInForce::held`.
+/// The vitals Replenish Vitals switches, in the order of `HealInForce::held`.
 const VITALS: [&str; 3] = ["health", "stamina", "mana"];
 
 /// The vitals marked in `which` in a few words: "health", "stamina and mana".
@@ -606,7 +606,7 @@ impl Native {
         })
     }
 
-    /// RynthAi's `/ra norecharge`: hold or release Disable recharging for `vitals` (health,
+    /// RynthAi's `/ra norecharge`: hold or release the recharge (Replenish Vitals) for `vitals` (health,
     /// stamina, mana). With no `on` it toggles: for all three, any held releases them all and
     /// none held holds them all. For one, it turns over.
     ///
@@ -641,7 +641,7 @@ impl Native {
         Ok(if on {
             format!(
                 "{} won't be recharged for now. Emergency Heal At still heals, and your settings \
-                 are kept. To recharge again, untick the box under Disable recharging in the \
+                 are kept. To recharge again, tick its box under Replenish Vitals in the \
                  RynthAi panel's Recharge drawer, or type /ra norecharge.",
                 capital(&these)
             )

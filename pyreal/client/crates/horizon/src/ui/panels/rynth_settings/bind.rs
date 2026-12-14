@@ -506,7 +506,7 @@ fn read_client(w: &Windows, state: &GameState, port: &Port, c: Client) -> Read {
         Client::LowPower => {
             read.value = state
                 .in_world
-                .then(|| Val::Pick(usize::from(w.automation.low_power_switch)));
+                .then_some(Val::Bool(w.automation.low_power_switch));
         }
         Client::Crumbs => {
             read.value = state
@@ -895,7 +895,7 @@ impl Windows {
                     self.rynth_settings.hud_asks.push(HudAsk::Size(name, *size));
                 }
             }
-            Client::LowPower => self.automation.set_low_power_switch(pick == 1),
+            Client::LowPower => self.automation.set_low_power_switch(on),
             Client::RememberWindows => {
                 self.options_page.remember_windows = on;
                 out.settings.push((

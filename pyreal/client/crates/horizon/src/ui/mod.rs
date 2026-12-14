@@ -228,7 +228,7 @@ pub struct HorizonUi {
     pub popouts_offered: bool,
     /// The popped-out windows' own shares of the interface.
     pub panes: panels::popout::Panes,
-    /// Low-Power Mode's card: the last tells and the rows the running feature adds.
+    /// Low-Power Mode's card: the last tells.
     pub low_power: low_power::CardMemory,
     /// Seconds since the interface came up.
     pub time: f64,

@@ -942,7 +942,7 @@ fn the_dashboard_pops_out_and_docks_from_its_header_or_its_menu() {
     // The options menu's Pop out, and out, its Dock.
     let options = dash_control(&h, "options");
     press_at(&mut h, &state, options);
-    let row = dash_control(&h, "menu Pop out");
+    let row = dash_control(&h, "menu Pop Out");
     press_at(&mut h, &state, row);
     for _ in 0..3 {
         hosted_frame(&mut h, &state);

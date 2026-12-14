@@ -404,7 +404,7 @@ fn an_item_buff_goes_on_the_worn_armour_through_the_clients_targeted_cast() {
 }
 
 /// Low-Power Mode follows the running engine as the shell does each frame: with RynthSuite's
-/// Video patch row on and the window in the background it turns on once Auto-Buff runs, at a
+/// Low-Power Background Mode on and the window in the background it turns on once Auto-Buff runs, at a
 /// buff bot's rate, and goes off when the window is active again, when Stop All ends the run, or
 /// with the switch unticked. The keep-awake hold is taken while Auto-Buff runs, paused too, and
 /// given back the moment it stops.

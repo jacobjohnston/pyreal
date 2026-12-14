@@ -232,11 +232,11 @@ pub struct RechargeView {
     pub lines: Vec<(&'static str, u32)>,
     /// With the failsafe, Lifestone Recall is cast too.
     pub failsafe_recall: bool,
-    /// Disable recharging: health, stamina and mana.
+    /// Held recharges (Replenish Vitals off): health, stamina and mana.
     pub held: [bool; 3],
 }
 
-/// The vitals Disable recharging holds, as [`RechargeAsk::Hold`] names them.
+/// The vitals Replenish Vitals switches, as [`RechargeAsk::Hold`] names them.
 pub const RECHARGE_VITALS: [&str; 3] = ["health", "stamina", "mana"];
 
 /// What the Recharge drawer asks.
@@ -246,7 +246,7 @@ pub enum RechargeAsk {
     /// milliseconds).
     Line(&'static str, u32),
     FailsafeRecall(bool),
-    /// Disable recharging (true) for `health`, `stamina`, `mana` or `all`, or recharge again.
+    /// Hold the recharge (true) for `health`, `stamina`, `mana` or `all`, or recharge again.
     Hold(&'static str, bool),
 }
 
@@ -267,7 +267,7 @@ pub struct Automation {
     path: Option<PathBuf>,
     loaded_for: Option<String>,
     /// Low-Power Mode turns on by itself while automation runs and Pyreal isn't the active window:
-    /// RynthSuite's Video patch row.
+    /// The Low-Power Background Mode switch.
     pub low_power_switch: bool,
     /// The player's changes to Auto-Combat's rules and hunt, oldest first.
     combat_requests: Vec<CombatRequest>,

@@ -487,7 +487,7 @@ fn header(
         (cx, cy),
         t.text,
         if view.unported {
-            "Options: opacity, size, Find a feature, the Classic look."
+            "Options: opacity, size, Find a Feature, the Classic look."
         } else {
             "Options: opacity, size, the features' shortcuts and what the panel shows."
         },

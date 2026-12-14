@@ -372,11 +372,12 @@ const PATROL_TUNES: [(Setting, Tune); 4] = [
     (Setting::WalkIntoRooms, Tune::LookIn),
 ];
 
-/// The Recharge drawer's Disable recharging boxes, in [`RECHARGE_VITALS`]' order.
+/// The Recharge drawer's Replenish boxes, ticked while a vital isn't held, in [`RECHARGE_VITALS`]'
+/// order.
 const RECHARGE_HOLDS: [(Setting, &str); 3] = [
-    (Setting::NoHealthRecharge, RECHARGE_VITALS[0]),
-    (Setting::NoStaminaRecharge, RECHARGE_VITALS[1]),
-    (Setting::NoManaRecharge, RECHARGE_VITALS[2]),
+    (Setting::ReplenishHealth, RECHARGE_VITALS[0]),
+    (Setting::ReplenishStamina, RECHARGE_VITALS[1]),
+    (Setting::ReplenishMana, RECHARGE_VITALS[2]),
 ];
 
 /// Where the dashboard itself lies in its window, in screen pixels from the window's top left
@@ -620,7 +621,11 @@ impl Windows {
                 },
             ));
         }
-        let settings = self.rynthai_settings();
+        let mut settings = self.rynthai_settings();
+        if state.in_world {
+            let on = self.automation.low_power_switch;
+            settings.push((Setting::LowPowerBackground, f32::from(u8::from(on))));
+        }
         if let Some(b) = &a.buffs {
             files.push((
                 FileKind::Buffs,
@@ -799,7 +804,7 @@ impl Windows {
                 }
             }
             for (s, held) in RECHARGE_HOLDS.into_iter().zip(r.held) {
-                settings.push((s.0, if held { 1.0 } else { 0.0 }));
+                settings.push((s.0, if held { 0.0 } else { 1.0 }));
             }
             settings.push((
                 Setting::FailsafeRecall,
@@ -1162,7 +1167,7 @@ impl Windows {
                 },
             )
         } else if let Some(i) = hold {
-            RechargeAsk::Hold(RECHARGE_HOLDS[i].1, on)
+            RechargeAsk::Hold(RECHARGE_HOLDS[i].1, !on)
         } else if s == Setting::FailsafeRecall {
             RechargeAsk::FailsafeRecall(on)
         } else {
@@ -1339,6 +1344,9 @@ impl Windows {
                 self.automation
                     .request(AutomationRequest::Meta(MetaRequest::Reload));
             }
+            Request::Set(Setting::LowPowerBackground, v) => {
+                self.automation.set_low_power_switch(v > 0.5);
+            }
             Request::Set(Setting::CorpseRange, yards) => self.rynthai_corpse_range(yards),
             Request::Set(
                 s @ (Setting::MonsterRange
@@ -1362,12 +1370,12 @@ impl Windows {
                 }
                 None => self.rynthai_recharge(s, v),
             },
-            Request::NoRecharge(on) => {
+            Request::Replenish(on) => {
                 if let Some(r) = &mut self.automation.view.recharge {
-                    r.held = [on; 3];
+                    r.held = [!on; 3];
                 }
                 self.automation
-                    .request(AutomationRequest::Recharge(RechargeAsk::Hold("all", on)));
+                    .request(AutomationRequest::Recharge(RechargeAsk::Hold("all", !on)));
             }
             Request::ForceRebuff(on) => {
                 self.automation.request(AutomationRequest::Rebuff(on));

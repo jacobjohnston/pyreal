@@ -322,7 +322,7 @@ fn pop_out_item(view: &View) -> Item {
     match (&view.pop_out.not, view.pop_out.on) {
         (Some(why), _) => Item::new(
             Glyph::ArrowSquareOut,
-            "Pop out",
+            "Pop Out",
             "",
             tip,
             Act::Not(why.clone()),
@@ -336,7 +336,7 @@ fn pop_out_item(view: &View) -> Item {
         ),
         (None, false) => Item::new(
             Glyph::ArrowSquareOut,
-            "Pop out",
+            "Pop Out",
             "",
             tip,
             Act::Ask(Request::PopOut(true)),
@@ -363,14 +363,14 @@ fn options_items(view: &View, state: &State) -> (Vec<Item>, Vec<Item>) {
     let main = vec![
         Item::new(
             Glyph::Magnifier,
-            "Find a feature",
+            "Find a Feature",
             "",
             "Find a feature: search every setting and window by name.",
             Act::Unported,
         ),
         Item::new(
             Glyph::Code,
-            "Classic look",
+            "Classic Look",
             "",
             "The Classic look: RynthAi's tabbed window.",
             Act::Unported,
@@ -378,45 +378,46 @@ fn options_items(view: &View, state: &State) -> (Vec<Item>, Vec<Item>) {
         pop_out_item(view),
         Item::new(
             Glyph::Info,
-            "Why is it doing that?",
+            "Why Is It Doing That?",
             "",
             "Says in chat what the bot is doing and why.",
             Act::Ask(Request::Why),
         ),
         switch_item(view, Glyph::Crosshair, Setting::FightSelected),
         switch_item(view, Glyph::Flask, Setting::DebuffAll),
-        no_recharge_item(view),
+        replenish_item(view),
+        switch_item(view, Glyph::Battery, Setting::LowPowerBackground),
         Item::new(
             Glyph::Knife,
-            "Active gear",
+            "Active Gear",
             "",
             "Opens the Items window, which lists the weapons, wands and consumables Combat uses.",
             open_or_none(Window::Items),
         ),
         Item::new(
             Glyph::Hourglass,
-            "Timed commands",
+            "Timed Commands",
             "",
             "Commands said on a timer.",
             Act::Unported,
         ),
         Item::new(
             Glyph::SquaresFour,
-            "Command buttons",
+            "Command Buttons",
             "",
             "Buttons that say a command.",
             open_or_none(Window::CommandButtons),
         ),
         Item::new(
             Glyph::Coins,
-            "Trade shop",
+            "Trade Shop",
             "",
             "Sell from a shop of your own.",
             open_or_unported(Window::TradeShop),
         ),
         Item::new(
             Glyph::Sword,
-            "Dirty Fighting heights",
+            "Dirty Fighting Heights",
             "",
             "Opens the Settings window on its Combat tab, where the Dirty Fighting rows set the attack heights.",
             if has(Window::DirtyFighting) {
@@ -427,7 +428,7 @@ fn options_items(view: &View, state: &State) -> (Vec<Item>, Vec<Item>) {
         ),
         Item::new(
             Glyph::X,
-            "Clear busy",
+            "Clear Busy",
             "",
             "Clear the client's busy state when it sticks.",
             Act::Unported,
@@ -444,21 +445,21 @@ fn options_items(view: &View, state: &State) -> (Vec<Item>, Vec<Item>) {
     let shows = vec![
         Item::new(
             Glyph::Info,
-            "Show bot activity",
+            "Show Bot Activity",
             on(state.prefs.show_activity),
             "The line under the header: what the bot does now.",
             Act::Prefs(|s| s.prefs.show_activity = !s.prefs.show_activity),
         ),
         Item::new(
             Glyph::Hourglass,
-            "Show FPS and timers",
+            "Show FPS and Timers",
             on(state.prefs.show_footer),
             "The footer: frame rate, version and uptimes.",
             Act::Prefs(|s| s.prefs.show_footer = !s.prefs.show_footer),
         ),
         Item::new(
             Glyph::Warning,
-            "Show Report button",
+            "Show Report Button",
             on(state.prefs.show_report),
             "The Report a Problem key at the foot.",
             Act::Prefs(|s| s.prefs.show_report = !s.prefs.show_report),
@@ -487,34 +488,34 @@ fn switch_item(view: &View, icon: Glyph, s: Setting) -> Item {
     )
 }
 
-/// Disable recharging: health, stamina and mana held together, as RynthAi's menu does. SOME
-/// when the Recharge drawer holds only some of them.
-fn no_recharge_item(view: &View) -> Item {
-    let held: Vec<bool> = [
-        Setting::NoHealthRecharge,
-        Setting::NoStaminaRecharge,
-        Setting::NoManaRecharge,
+/// Replenish Vitals: health, stamina and mana switched together. SOME when the Recharge drawer
+/// has only some of them on.
+fn replenish_item(view: &View) -> Item {
+    let ticked: Vec<bool> = [
+        Setting::ReplenishHealth,
+        Setting::ReplenishStamina,
+        Setting::ReplenishMana,
     ]
     .into_iter()
     .filter_map(|s| view.setting(s))
     .map(|v| v > 0.5)
     .collect();
-    let all = !held.is_empty() && held.iter().all(|h| *h);
-    let hint = match (held.is_empty(), all, held.contains(&true)) {
+    let all = !ticked.is_empty() && ticked.iter().all(|t| *t);
+    let hint = match (ticked.is_empty(), all, ticked.contains(&true)) {
         (true, ..) => "",
         (_, true, _) => "ON",
         (_, _, true) => "SOME",
         _ => "OFF",
     };
     Item::new(
-        Glyph::Battery,
-        "Disable recharging",
+        Glyph::Cross,
+        "Replenish Vitals",
         hint,
-        "Health, stamina and mana aren't recharged until this is turned off. The settings are kept, and Emergency Heal At still heals.\nThe Recharge drawer holds each on its own.",
-        if held.is_empty() {
+        "Health, stamina and mana are restored as your settings say. Turned off, none of them are until you turn it back on. Your settings are kept, and Emergency Heal At still heals.\nThe Recharge drawer has a box for each.",
+        if ticked.is_empty() {
             Act::None
         } else {
-            Act::Ask(Request::NoRecharge(!all))
+            Act::Ask(Request::Replenish(!all))
         },
     )
 }

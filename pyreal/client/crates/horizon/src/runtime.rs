@@ -2613,12 +2613,6 @@ impl HorizonFrontEnd {
         self.ui.windows.automation.low_power_switch
     }
 
-    /// The rows the running feature adds to Low-Power's card, by name: "Components", "AI today",
-    /// "Today", "Lowest stock".
-    pub fn set_low_power_rows(&mut self, rows: Vec<(String, String)>) {
-        self.ui.low_power.rows = rows;
-    }
-
     /// The plugins this frame, as the host has them: their windows, HUDs, bar and marks.
     pub fn set_plugins(&mut self, frame: crate::ui::plugins::PluginFrame) {
         self.ui.windows.plugins.frame = frame;

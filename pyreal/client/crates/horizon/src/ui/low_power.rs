@@ -1,6 +1,6 @@
 //! Low-Power Mode's card: the only thing drawn while the world isn't. The character and where
-//! they stand, their vitals, what automation is doing, the last tells, what the running feature
-//! adds (components, takings, AI spend) and the client's own CPU, memory and power.
+//! they stand, their vitals, what automation is doing, the last tell and the client's own CPU,
+//! memory and power.
 
 use std::collections::VecDeque;
 
@@ -14,14 +14,11 @@ use crate::draw::{DrawList, Rect};
 /// The tells kept for the card.
 pub const TELLS_KEPT: usize = 3;
 
-/// What the card remembers between frames: the last tells, whoever sent them and when, and the
-/// rows the running feature asked for.
+/// What the card remembers between frames: the last tells, whoever sent them and when.
 #[derive(Debug, Default)]
 pub struct CardMemory {
     /// Newest last: who, and when in seconds since 1970.
     pub tells: VecDeque<(String, u64)>,
-    /// Rows the running feature adds, by name: "Components", "AI today", "Today".
-    pub rows: Vec<(String, String)>,
     /// Every line the card showed when it was last drawn, for tests.
     pub texts: Vec<String>,
     /// Each row's name and value as last drawn, the ground each line's text covers, for tests.
@@ -121,7 +118,6 @@ pub fn card_rows(
             format!("{who}, {}", ago(*at, state.wall)),
         ));
     }
-    rows.extend(memory.rows.iter().cloned());
     if let Some(f) = &state.monitor {
         rows.push(("CPU".to_owned(), monitor::cpu_short(f)));
         rows.push(("Memory".to_owned(), monitor::memory_words(f.memory)));

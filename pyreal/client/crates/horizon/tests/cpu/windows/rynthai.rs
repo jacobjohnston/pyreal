@@ -675,7 +675,7 @@ fn every_line_of_the_recharge_drawer_is_set_with_the_mouse() {
 }
 
 #[test]
-fn the_recharge_boxes_hold_and_resume_and_nothing_in_the_drawer_is_greyed() {
+fn the_replenish_boxes_hold_and_resume_and_nothing_in_the_drawer_is_greyed() {
     let state = in_world();
     let mut h = harness(ColourScheme::Horizon);
     h.ui.windows.automation.view.recharge = Some(recharge_view());
@@ -686,12 +686,12 @@ fn the_recharge_boxes_hold_and_resume_and_nothing_in_the_drawer_is_greyed() {
         h.ui.windows.automation.take_requests()
     };
     for (label, ask) in [
-        ("No health recharge", RechargeAsk::Hold("health", true)),
-        ("No stamina recharge", RechargeAsk::Hold("stamina", true)),
-        ("No mana recharge", RechargeAsk::Hold("mana", true)),
+        ("Replenish Health", RechargeAsk::Hold("health", true)),
+        ("Replenish Stamina", RechargeAsk::Hold("stamina", true)),
+        ("Replenish Mana", RechargeAsk::Hold("mana", true)),
         ("HP Failsafe Recall", RechargeAsk::FailsafeRecall(true)),
-        // Ticked, a second click lets go.
-        ("No mana recharge", RechargeAsk::Hold("mana", false)),
+        // Unticked, a second click lets go.
+        ("Replenish Mana", RechargeAsk::Hold("mana", false)),
     ] {
         assert_eq!(
             tick(&mut h, label),
@@ -721,7 +721,7 @@ fn the_recharge_boxes_hold_and_resume_and_nothing_in_the_drawer_is_greyed() {
 }
 
 #[test]
-fn disable_recharging_in_the_menu_holds_all_three_and_lets_them_go() {
+fn replenish_vitals_in_the_menu_switches_all_three() {
     let state = in_world();
     let mut h = harness(ColourScheme::Horizon);
     let mut view = recharge_view();
@@ -729,16 +729,30 @@ fn disable_recharging_in_the_menu_holds_all_three_and_lets_them_go() {
     h.ui.windows.automation.view.recharge = Some(view);
     open(&mut h, &state);
     let _ = h.ui.windows.automation.take_requests();
-    // Only some held: the menu's row holds them all; all held: it lets them go.
-    for on in [true, false] {
+    // Only some on: the menu's row turns them all on; all on: it holds them all.
+    for held in [false, true] {
         let r = control(&h, "options");
         click(&mut h, &state, r);
-        let item = control(&h, "menu Disable recharging");
+        let item = control(&h, "menu Replenish Vitals");
         click(&mut h, &state, item);
         assert_eq!(
             h.ui.windows.automation.take_requests(),
-            [AutomationRequest::Recharge(RechargeAsk::Hold("all", on))]
+            [AutomationRequest::Recharge(RechargeAsk::Hold("all", held))]
         );
+    }
+}
+
+#[test]
+fn low_power_background_mode_is_switched_from_the_menu() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    for on in [true, false] {
+        let r = control(&h, "options");
+        click(&mut h, &state, r);
+        let item = control(&h, "menu Low-Power Background Mode");
+        click(&mut h, &state, item);
+        assert_eq!(h.ui.windows.automation.low_power_switch, on);
     }
 }
 
@@ -1146,7 +1160,7 @@ fn the_options_menu_opens_and_shuts_the_command_buttons_window() {
     for opened in [true, false] {
         let r = control(&h, "options");
         click(&mut h, &state, r);
-        let item = control(&h, "menu Command buttons");
+        let item = control(&h, "menu Command Buttons");
         click(&mut h, &state, item);
         assert_eq!(h.ui.windows.is_open(WindowId::CommandButtons), opened);
         assert!(!h.ui.windows.is_open(WindowId::Options));
@@ -1188,7 +1202,7 @@ fn active_gear_in_the_options_menu_opens_the_items_window() {
     let mut h = harness(ColourScheme::Horizon);
     open(&mut h, &state);
     assert!(!h.ui.windows.is_open(WindowId::Items));
-    options_row(&mut h, &state, "Active gear");
+    options_row(&mut h, &state, "Active Gear");
     assert!(h.ui.windows.is_open(WindowId::Items));
 }
 
@@ -1200,7 +1214,7 @@ fn dirty_fighting_heights_opens_the_settings_window_on_its_combat_tab() {
     open(&mut h, &state);
     let name = |h: &Harness| rynth_settings::tabs()[h.ui.windows.rynth_settings.tab].name;
     assert_ne!(name(&h), "Combat");
-    options_row(&mut h, &state, "Dirty Fighting heights");
+    options_row(&mut h, &state, "Dirty Fighting Heights");
     assert!(h.ui.windows.is_open(WindowId::RynthSettings));
     assert_eq!(name(&h), "Combat");
 }
@@ -1213,7 +1227,7 @@ fn fight_selected_monster_first_and_debuff_monsters_first_show_and_set_their_set
     open(&mut h, &state);
     let _ = h.ui.windows.automation.take_requests();
     // With no value from the engine both are greyed and ask nothing.
-    options_row(&mut h, &state, "Fight selected monster first");
+    options_row(&mut h, &state, "Fight Selected Monster First");
     assert!(h.ui.windows.automation.take_requests().is_empty());
     // A greyed row leaves the menu open.
     h.ui.windows.rynthai.state.popup = None;
@@ -1223,17 +1237,17 @@ fn fight_selected_monster_first_and_debuff_monsters_first_show_and_set_their_set
     knobs.insert("combat.debuff_all", "yes".to_owned());
     for (label, key, then) in [
         (
-            "Fight selected monster first",
+            "Fight Selected Monster First",
             "combat.selected_first",
             "yes",
         ),
         (
-            "Fight selected monster first",
+            "Fight Selected Monster First",
             "combat.selected_first",
             "no",
         ),
-        ("Debuff monsters first", "combat.debuff_all", "no"),
-        ("Debuff monsters first", "combat.debuff_all", "yes"),
+        ("Debuff Monsters First", "combat.debuff_all", "no"),
+        ("Debuff Monsters First", "combat.debuff_all", "yes"),
     ] {
         options_row(&mut h, &state, label);
         assert_eq!(
@@ -1370,19 +1384,19 @@ fn the_options_menu_opens_and_its_switches_change_what_shows() {
     open(&mut h, &state);
     let r = control(&h, "options");
     click(&mut h, &state, r);
-    let item = control(&h, "menu Show Report button");
+    let item = control(&h, "menu Show Report Button");
     click(&mut h, &state, item);
     assert!(!h.ui.windows.rynthai.state.prefs.show_report);
-    control(&h, "menu Find a feature");
+    control(&h, "menu Find a Feature");
 }
 
 /// The menu items and keys with nothing behind them in Pyreal.
 const UNPORTED_OPTIONS: [&str; 5] = [
-    "Find a feature",
-    "Classic look",
-    "Timed commands",
-    "Trade shop",
-    "Clear busy",
+    "Find a Feature",
+    "Classic Look",
+    "Timed Commands",
+    "Trade Shop",
+    "Clear Busy",
 ];
 const UNPORTED_CHAR: [&str; 3] = ["Crafting", "Global Inventory", "Characters"];
 
@@ -1408,8 +1422,8 @@ fn the_dashboard_leaves_out_what_isnt_ported_without_rynth_unported() {
             assert_eq!(has(&h, &format!("menu {item}")), shown, "{item} {shown}");
         }
         // What works stays either way.
-        assert!(has(&h, "menu Show Report button"));
-        assert!(has(&h, "menu Command buttons"));
+        assert!(has(&h, "menu Show Report Button"));
+        assert!(has(&h, "menu Command Buttons"));
         h.ui.windows.rynthai.state.popup = Some((Popup::Char, (900.0, 300.0)));
         h.frame(&state);
         h.frame(&state);

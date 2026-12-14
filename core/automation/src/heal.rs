@@ -1484,7 +1484,7 @@ pub struct AutoHeal {
     bad_casters: BTreeMap<u32, (Duration, String)>,
     /// Auto-Buff's round under way, as the controller told it.
     buff_run: Option<BuffRun>,
-    /// Disable recharging: the vitals whose recharge is off until it is asked for again.
+    /// The vitals whose recharge is off until it is asked for again (Replenish Vitals).
     /// Health keeps its emergency line. Never kept with the settings.
     unrecharged: BTreeSet<Vital>,
     /// What the game said of the kit in use.
@@ -1869,7 +1869,7 @@ impl AutoHeal {
         }
     }
 
-    /// The settings the vitals step goes by now: with Disable recharging on health, only its
+    /// The settings the vitals step goes by now: with Replenish Health off, only its
     /// emergency line is left, and the heal chain goes under it in any stance.
     fn lines_now(&self) -> HealSettings {
         let mut s = self.settings.clone();

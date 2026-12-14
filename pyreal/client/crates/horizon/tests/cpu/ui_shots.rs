@@ -9944,7 +9944,6 @@ fn draw_low_power_for_a_person_to_look_at() {
             ..FeatureView::default()
         },
     );
-    h.ui.low_power.rows = vec![("Components".into(), "Enough for about 5 hours".into())];
     let told = GameState {
         new_chat: vec![ChatLine {
             chat_type: 3,

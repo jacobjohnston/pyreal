@@ -65,7 +65,7 @@ pub const fn def(d: Drawer) -> (Glyph, &'static str, Option<&'static str>, &'sta
             Glyph::Battery,
             "RECHARGE",
             Some("percent"),
-            "Recharge: the health, stamina and mana lines in and out of fights, and Disable recharging.",
+            "Recharge: the health, stamina and mana lines in and out of fights, and Replenish Vitals.",
         ),
         Drawer::Pinned => (
             Glyph::Sliders,
@@ -627,21 +627,23 @@ pub const fn spec(s: Setting) -> (&'static str, Kind, &'static str) {
             PERCENT,
             "Between fights, mana under this percent is topped off.",
         ),
-        Setting::NoHealthRecharge => (
-            "No health recharge",
+        Setting::ReplenishHealth => (
+            "Replenish Health",
             Kind::Check,
-            "Health isn't recharged for now. The settings are kept, and Emergency Heal At still \
-             heals.",
+            "Health is restored as your settings say. While unticked, only Emergency Heal At still \
+             heals, and the settings are kept.",
         ),
-        Setting::NoStaminaRecharge => (
-            "No stamina recharge",
+        Setting::ReplenishStamina => (
+            "Replenish Stamina",
             Kind::Check,
-            "Stamina isn't recharged for now. The settings are kept.",
+            "Stamina is restored as your settings say. While unticked it is left alone, and the \
+             settings are kept.",
         ),
-        Setting::NoManaRecharge => (
-            "No mana recharge",
+        Setting::ReplenishMana => (
+            "Replenish Mana",
             Kind::Check,
-            "Mana isn't recharged for now. The settings are kept.",
+            "Mana is restored as your settings say. While unticked it is left alone, and the \
+             settings are kept.",
         ),
         Setting::HealOthers => (
             "Heal Others",
@@ -679,14 +681,21 @@ pub const fn spec(s: Setting) -> (&'static str, Kind, &'static str) {
              cast, cast Lifestone Recall too.",
         ),
         Setting::FightSelected => (
-            "Fight selected monster first",
+            "Fight Selected Monster First",
             Kind::Check,
             "Combat fights the monster you select ahead of every other, out to the disengage range.",
         ),
         Setting::DebuffAll => (
-            "Debuff monsters first",
+            "Debuff Monsters First",
             Kind::Check,
             "Combat debuffs every monster in range before it attacks any of them.",
+        ),
+        Setting::LowPowerBackground => (
+            "Low-Power Background Mode",
+            Kind::Check,
+            "This saves power and memory while Pyreal is in the background. While automation runs \
+             and another window is active, world rendering is replaced with a character \
+             information card.",
         ),
         Setting::WalkIntoRooms => (
             "Walk into rooms from",
@@ -1657,7 +1666,7 @@ fn remote(
 // ── Recharge ──────────────────────────────────────────────────────────
 
 /// RynthAi's Recharge settings by its groups, in the drawer's two columns: its Recharge tab,
-/// No recharge for now from its menu, and the two recharge settings of its Spell Combat tab.
+/// Replenish Vitals from its menu, and the two recharge settings of its Spell Combat tab.
 const RECHARGE: [&[(&str, &[Setting])]; 2] = [
     &[
         (
@@ -1683,11 +1692,11 @@ const RECHARGE: [&[(&str, &[Setting])]; 2] = [
             &[Setting::TopHp, Setting::TopStam, Setting::TopMana],
         ),
         (
-            "DISABLE RECHARGING",
+            "REPLENISH VITALS",
             &[
-                Setting::NoHealthRecharge,
-                Setting::NoStaminaRecharge,
-                Setting::NoManaRecharge,
+                Setting::ReplenishHealth,
+                Setting::ReplenishStamina,
+                Setting::ReplenishMana,
             ],
         ),
         (

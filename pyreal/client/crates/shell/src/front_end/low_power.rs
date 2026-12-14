@@ -1,7 +1,6 @@
 //! Low-Power Mode and the keep-awake hold, following the automation engine each frame: what runs
-//! sets the frame's rate and the hold, and with RynthSuite's Video patch row on anything that runs
-//! turns Low-Power on while the window isn't the active one. The card's own rows come from the
-//! engine's status.
+//! sets the frame's rate and the hold, and with Low-Power Background Mode on anything that runs
+//! turns Low-Power on while the window isn't the active one.
 
 use pyreal_automation::{Phase, Status};
 use pyreal_client_runtime::low_power::Running;
@@ -47,20 +46,8 @@ pub fn running(status: &Status) -> Running {
     }
 }
 
-/// The card's rows from the engine: what each feature that is on can't do.
-#[must_use]
-pub fn card_rows(status: &Status) -> Vec<(String, String)> {
-    status
-        .features
-        .iter()
-        .filter(|f| f.on && !f.report.notes.is_empty())
-        .map(|f| ("Note".to_owned(), f.report.notes.join(" ")))
-        .collect()
-}
-
 impl<H: Host> ClientShell<H> {
-    /// Each frame, after the engine ran: the hold, the frame's rate, Low-Power on by itself, and
-    /// the card's rows.
+    /// Each frame, after the engine ran: the hold, the frame's rate and Low-Power on by itself.
     pub(super) fn follow_low_power(&mut self, cx: &mut Cx<'_, H>) {
         let switch = self
             .horizon
@@ -69,9 +56,6 @@ impl<H: Host> ClientShell<H> {
             .is_some_and(pyreal_horizon::runtime::HorizonFrontEnd::automation_low_power_switch);
         let status = host_mut(cx).and_then(|h| h.automation().map(|n| n.status()));
         let running = status.as_ref().map(running).unwrap_or_default();
-        if let Some(ui) = self.horizon.ui.as_mut() {
-            ui.set_low_power_rows(status.as_ref().map(card_rows).unwrap_or_default());
-        }
         cx.follow_automation(running, switch);
     }
 }
@@ -152,7 +136,7 @@ mod tests {
         assert!(!running(&stopped).any());
     }
 
-    /// RynthSuite's Video patch row on: whatever runs in the client's engine turns Low-Power on
+    /// Low-Power Background Mode on: whatever runs in the client's engine turns Low-Power on
     /// while another window is active, at the pace of what runs, so automation keeps its own rate.
     /// The window coming back, the row turned off, the run's stop and a pending log-out going each
     /// end it; a pending log-out keeps it until then.
@@ -245,18 +229,5 @@ mod tests {
             "the log-out went"
         );
         assert_eq!(lp.running_tick_ms(), None);
-    }
-
-    #[test]
-    fn the_cards_rows_are_what_a_running_feature_cannot_do() {
-        let mut s = status(Phase::Running, &[BotFeature::SelfBuff, BotFeature::Vitals]);
-        s.features[0].report.notes = vec!["This round is short of Hyssop.".into()];
-        assert_eq!(
-            card_rows(&s),
-            [(
-                "Note".to_owned(),
-                "This round is short of Hyssop.".to_owned()
-            )]
-        );
     }
 }
