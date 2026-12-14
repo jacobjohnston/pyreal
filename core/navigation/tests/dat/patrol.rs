@@ -2,7 +2,8 @@
 //! Surface Portal (`PatrolPortalTests.TinyHiveRealDats`), the patrols that go round the objects
 //! placed in Thread 0x0169 and 0x000A (`ObstacleMergeTests`, `PlacedObjectTests`), and the summary
 //! the patrol logs for the Matron hive 0x6146, and a patrol RynthAi logged in game in 0x02E7.
-//! The whole build from where a character stands (`TryBuildDunPatrol`) is run in both of those.
+//! The whole build from where a character stands (`TryBuildDunPatrol`) is run in both of those,
+//! and in the portal hub 0x018A, whose walkways over its tall rooms have railings.
 
 use std::collections::BTreeSet;
 
@@ -617,4 +618,48 @@ fn drift_network_whole_build_starts_in_sight_and_laps_the_logged_patrol() {
     println!("  the lap starts at logged waypoint {k}");
     let report = b.portal_report.as_ref().expect("a report");
     assert_eq!(report.len(), 2);
+}
+
+// The whole build in the portal hub 0x018A from the walkway over the portal room, where a report
+// had the patrol walk into the railing: no point is off walkable floor, none in the air over the
+// room or on the railing's top, and the walkway is still patrolled.
+#[test]
+fn portal_hub_whole_build_lays_no_point_off_the_floor() {
+    const BLOCK: u16 = 0x018A;
+    const START: u32 = 0x018A_03C3;
+    const AT: (f64, f64, f64) = (128.962_708, -51.117_722, 6.105);
+    // The air over the portal room, and the railing's top beside the walkway.
+    const AIR: u32 = 0x018A_03C7;
+    const RAIL: u32 = 0x018A_03C9;
+    let d = dungeon(BLOCK);
+    let map = dungeon_map(d.nav.source(), BLOCK).expect("the dungeon's map");
+    assert!(!map.geometry.has_floor(AIR) && !map.geometry.has_room_to_stand(RAIL));
+    assert!(
+        map.graph[&RAIL].neighbors.is_empty(),
+        "the railing's top leads nowhere: {:08X?}",
+        map.graph[&RAIL].neighbors
+    );
+    let ask = PatrolAsk::new(START, AT.0, AT.1, AT.2);
+    println!("018A from {START:08X}:");
+    let b = whole_build(&map, &ask, None);
+    let off: Vec<String> = b
+        .route
+        .points
+        .iter()
+        .filter(|p| !map.geometry.on_walkable_floor(p.x, p.y, p.z))
+        .map(|p| format!("({:.1}, {:.1}, {:.1})", p.x, p.y, p.z))
+        .collect();
+    assert!(
+        off.is_empty(),
+        "{} points off the floor: {}",
+        off.len(),
+        off.join(" ")
+    );
+    assert!(
+        b.route.points.len() > 200,
+        "the hub patrolled ({})",
+        b.route.points.len()
+    );
+    let walkway = nearest_leg(&b.route, 130.0, -50.0);
+    assert!(walkway < 1.0, "the walkway walked ({walkway:.1} m)");
 }

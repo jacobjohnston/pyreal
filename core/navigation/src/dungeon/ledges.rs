@@ -3,9 +3,10 @@
 //! walk a body off one (it slides along the edge, only a jump goes over) and nobody walks up one.
 //! The map closes every ledge in the graph both ways, as if it were a wall, so every walk laid on
 //! it goes round by the stairs. A ledge whose closing would cut cells off from the rest is the
-//! only way on and stays open, unless all it alone leads to is air with no floor of its own.
+//! only way on and stays open, unless all it alone leads to is air with no floor of its own to
+//! stand on.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 
 use super::geometry::{edge_key, Doorway, DungeonGeometry};
@@ -165,8 +166,27 @@ pub fn remove_links(graph: &mut Graph, a: u32, b: u32) -> usize {
 /// Closes each ledge in `graph`, both ways, unless that leaves its two cells with no other way
 /// between them. Those are returned as kept, the only way on, with how many were closed
 /// (`CloseLedges`). With `has_floor`, a ledge into air is closed even then: when nothing it alone
-/// leads to has a floor of its own it leads nowhere to walk.
+/// leads to has a floor of its own it leads nowhere to walk. The kept ones are then looked at
+/// again until none closes, as closing a later ledge can leave an earlier one leading only to air.
 pub fn close_ledges(
+    graph: &mut Graph,
+    ledges: &[DungeonLedge],
+    has_floor: Option<&dyn Fn(u32) -> bool>,
+) -> (Vec<DungeonLedge>, usize) {
+    let (mut kept, mut closed) = close_ledges_once(graph, ledges, has_floor);
+    while has_floor.is_some() && !kept.is_empty() {
+        let (again, more) = close_ledges_once(graph, &kept, has_floor);
+        kept = again;
+        closed += more;
+        if more == 0 {
+            break;
+        }
+    }
+    (kept, closed)
+}
+
+/// One pass of [`close_ledges`] over `ledges`.
+fn close_ledges_once(
     graph: &mut Graph,
     ledges: &[DungeonLedge],
     has_floor: Option<&dyn Fn(u32) -> bool>,
@@ -260,7 +280,14 @@ pub fn close_ledges_of(graph: &mut Graph, geo: &DungeonGeometry) -> Option<Strin
     if ledges.is_empty() {
         return None;
     }
-    let has_floor = |c: u32| geo.has_floor(c);
+    // ORDER-OK: lookup only.
+    let room = std::cell::RefCell::new(HashMap::new());
+    let has_floor = |c: u32| {
+        *room
+            .borrow_mut()
+            .entry(c)
+            .or_insert_with(|| geo.has_room_to_stand(c))
+    };
     let (kept, closed) = close_ledges(graph, &ledges, Some(&has_floor));
     let mut note = format!(
         "{} ledge(s) (floors over {} m apart across an opening): {} closed, walked round",

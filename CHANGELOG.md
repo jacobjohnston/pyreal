@@ -7,6 +7,29 @@ and the versions follow [Semantic Versioning](https://semver.org/). While the ve
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-14
+
+### Added
+
+- Map coordinates in the DreamWeave window are links: in a tracked quest's steps and rewards, the directions from Show the Way, Find Quests, the Quest Log and the abilities' descriptions. Clicking one sets your waypoint there, as a place in a chat line does, and its tooltip says so.
+
+### Changed
+
+- RynthSuite's Video patch setting is now Low-Power Background Mode, a single switch with a shorter explanation. The RynthSuite dashboard menu has the same switch.
+- The dashboard menu's Disable recharging is now Replenish Vitals, which reads ON while health, stamina and mana are restored. The Recharge drawer's three boxes are ticked the same way.
+- Every row of the RynthSuite dashboard menu is in title case, and Replenish Vitals has a cross icon.
+- The Low-Power Mode card no longer shows Note rows from Auto-Buff, Auto-Combat and other features.
+- On DreamWeave, a quest reward that pays a share of a level's experience shows in Find Quests and the tracked quest with what it is worth for your character at its current level, such as "10% of a level's XP (924,927,474 XP now)". Its tooltip explains the amount, and Sort by XP in Find Quests uses it.
+- The pools of green acid in dungeons such as the Olthoi hives are a live ooze. Its lime lumps swell up out of the dark green, run together and sink back, with gloss on their rims as the original picture shows. A lump pops by sinking back all at once. Where the acid meets a dry floor, its edge rounds down to the floor. It keeps its color and its glow. With Water Detail off, or Enhanced Lighting off, the acid is drawn as before.
+- The DreamWeave window shows a turning gold mark while it waits for DreamWeave's answer: in the Refresh button, on the bank, offline bonus and class ability points, on a leaderboard, the quest tracker, the quest log, the quest list and an ability's description. Point at the mark to see what is being read. It stops when the answer comes or the window gives up waiting, and a value that has not been read yet says so.
+
+### Fixed
+
+- When Auto-Combat casts the element of the caster in your hands, a monster rule's Vulnerability is cast for that same element. The automation log says once for each kind of monster which element the caster casts and which the weakness table picks, and the Monsters window's Test button says the same.
+- Auto-Loot no longer takes items from corpses only because you carry one like them marked Keep, so a loot profile rule you turned off now holds. Loot Items Marked Keep, under Looter on the Looting tab of the RynthSuite Settings window, takes them again. It is off by default. With no loot profile, items like your Keep items are still taken.
+- End Navigation on the Navigation card ends a dungeon patrol that started by itself in a dungeon, and the card stops showing its route. Choosing no route on the RynthSuite panel ends the patrol the same way.
+- The dungeon patrol no longer walks into the railing of a walkway over a tall room and stays there, as it did on the galleries over the portal room of a portal hub. It lays no points in the air over such a room or on top of its railings. When the patrol can't reach one of its points, navigation tries its detours and steps aside, then the patrol goes on without that point.
+
 ## [0.5.0] - 2026-12-13
 
 ### Added
@@ -1695,7 +1718,8 @@ work.
 - Far terrain pipelines are made once, and the ray scene gathers nearby statics once a frame.
 - Startup makes its pipelines side by side on several threads, warms up the ray-tracing builders in the background, and keeps a Vulkan pipeline cache in the settings folder, so a first launch on Windows reaches the world about twice as fast and later launches sooner still. The front door says when shaders are being prepared.
 
-[Unreleased]: https://github.com/jacobjohnston/pyreal/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/jacobjohnston/pyreal/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.5.1
 [0.5.0]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.5.0
 [0.5.0-preview.8]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.5.0-preview.8
 [0.5.0-preview.7]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.5.0-preview.7
