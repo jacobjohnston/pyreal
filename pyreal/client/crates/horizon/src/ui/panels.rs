@@ -867,6 +867,8 @@ pub struct Windows {
     sort_scroll: f32,
     sort_list: Option<sort::SortList>,
     sort_list_top: usize,
+    /// Where the open list was drawn last frame, kept from the rule rows under it.
+    sort_list_rect: Option<Rect>,
     sort_lit: Option<usize>,
     /// The Import and Export buttons' files: asked of the host, read back, and the last result.
     pub exchange: file_exchange::Exchange,

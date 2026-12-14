@@ -7,6 +7,10 @@ and the versions follow [Semantic Versioning](https://semver.org/). While the ve
 
 ## [Unreleased]
 
+### Fixed
+
+- In the Loot Sorting window, a choice in an open dropdown list is picked even where the list lies over the rules below it. Before, the rule under the list took the click, so it opened that rule's own list or pressed its Move Up or remove button instead.
+
 ## [0.5.1] - 2026-12-14
 
 ### Added

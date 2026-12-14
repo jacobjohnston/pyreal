@@ -987,6 +987,23 @@ impl Windows {
             return;
         }
         self.sort_files(state, ctx.time);
+        // While a list is open, the pointer over it is kept from the rows under it, which are
+        // drawn first; a press beside it closes it and presses nothing else.
+        let mut covered = None;
+        if let Some(r) = self.sort_list.and(self.sort_list_rect) {
+            let input = &mut *ctx.input;
+            if r.contains(input.mouse.0, input.mouse.1) {
+                covered = Some((input.pressed, input.mouse, input.wheel));
+                input.pressed = [false; 3];
+                input.mouse = (-1.0e6, -1.0e6);
+                input.wheel = 0.0;
+            } else if input.pressed[0] || input.pressed[1] {
+                input.pressed = [false; 3];
+                input.captured = true;
+                self.sort_list = None;
+            }
+        }
+        self.sort_list_rect = None;
         let k = p.scale;
         let row_h = 32.0 * k;
         let w = panel.w;
@@ -1279,6 +1296,13 @@ impl Windows {
             self.sort_rules.raise(i);
             self.sort_list = None;
         }
+        // The pointer given back to the open list; only its own tooltips show over it.
+        if let Some((pressed, mouse, wheel)) = covered {
+            ctx.input.pressed = pressed;
+            ctx.input.mouse = mouse;
+            ctx.input.wheel = wheel;
+            self.tip = None;
+        }
         // The open list, over the rows below it.
         if let Some((list, anchor)) = lists
             .iter()
@@ -1315,6 +1339,9 @@ impl Windows {
                     .unwrap_or(0),
             };
             let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+            if !refs.is_empty() {
+                self.sort_list_rect = Some(kit::dropdown_list_rect(p, anchor, refs.len()));
+            }
             if refs.is_empty() {
                 self.sort_list = None;
             } else if let Some(c) =

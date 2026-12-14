@@ -449,6 +449,45 @@ fn the_loot_sorting_button_opens_the_panel_where_a_rule_is_added_and_sort_now_mo
 }
 
 #[test]
+fn a_choice_in_an_open_list_is_picked_over_the_rule_below_it() {
+    use pyreal_horizon::ui::panels::sort::SortRule;
+    let (state, mut h) = two_sacks();
+    h.ui.windows
+        .open(pyreal_horizon::ui::panels::WindowId::LootSorting, 0.0);
+    let gems = SortBy::Kind(item_type::GEM);
+    for _ in 0..2 {
+        h.ui.windows.sort_rules.add(SortRule {
+            pack: SACK_TWO,
+            by: gems.clone(),
+        });
+    }
+    h.frame(&state);
+    // The two rules' pack boxes, one above the other.
+    let packs = stops(&h, 128.0, 26.0);
+    assert_eq!(packs.len(), 2, "{packs:?}");
+    click(&mut h, &state, packs[0]);
+    // The open list's first row, Sack (1), lies over the second rule's pack box.
+    let first = pyreal_horizon::draw::Rect::new(
+        packs[0].x + 3.0,
+        packs[0].bottom() + 5.0,
+        packs[0].w - 6.0,
+        26.0,
+    );
+    let (mx, my) = (first.x + first.w / 2.0, first.y + first.h / 2.0);
+    assert!(packs[1].contains(mx, my), "{first:?} misses {:?}", packs[1]);
+    click(&mut h, &state, first);
+    let rules = &h.ui.windows.sort_rules.rules;
+    assert_eq!(
+        rules[0].pack, SACK,
+        "the list's choice goes to the first rule"
+    );
+    assert_eq!(
+        rules[1].pack, SACK_TWO,
+        "the rule under the list is left alone"
+    );
+}
+
+#[test]
 fn escape_closes_the_rename_box_and_a_name_is_kept_on_save() {
     let (state, mut h) = two_sacks();
     let at = h.ui.drops.iter().map(|(r, _)| *r).next().unwrap();
