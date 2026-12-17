@@ -1771,6 +1771,22 @@ impl<S: Shell> App<S> {
                     )
                 })
                 .count();
+            // A portal's own refusal of a use, for the travel watching a plugin's portal use.
+            for o in crate::frame_hook::outcomes_of(events) {
+                use crate::frame_hook::Outcome;
+                let (Outcome::WeenieError { code } | Outcome::UseDone { failure: code }) = o else {
+                    continue;
+                };
+                if crate::travel::PORTAL_REFUSALS.contains(&code) {
+                    let reason =
+                        pyreal_client_contract::chat::failure::handle_failure_event(code, "")
+                            .map_or_else(
+                                || format!("refused ({code:#06X})"),
+                                |m| m.body.trim_end().to_owned(),
+                            );
+                    self.travel.portal_refused(&reason);
+                }
+            }
             if let Some(hook) = &self.frame_hook {
                 self.hook_outcomes
                     .extend(crate::frame_hook::outcomes_of(events));

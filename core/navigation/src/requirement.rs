@@ -24,6 +24,17 @@
 
 use std::fmt;
 
+/// A character's player-killer status, as a portal's rules see it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PkStatus {
+    /// A non-player killer.
+    Npk,
+    /// A player killer.
+    Pk,
+    /// A lite player killer.
+    PkLite,
+}
+
 /// One thing a portal asks.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Requirement {
@@ -72,6 +83,36 @@ impl Requirement {
             self,
             Self::Event { .. } | Self::Night | Self::Day | Self::Temporary
         )
+    }
+
+    /// Whether it turns away a character of player-killer status `pk`.
+    #[must_use]
+    pub const fn refuses(&self, pk: PkStatus) -> bool {
+        matches!(
+            (self, pk),
+            (Self::NoPk, PkStatus::Pk)
+                | (Self::NoPkLite, PkStatus::PkLite)
+                | (Self::NoNpk, PkStatus::Npk)
+        )
+    }
+
+    /// Whether a journey keeps off a portal that asks it unless nothing else leads on: a quest
+    /// flag, or a rule the character may well not meet (Olthoi only, no vitae, an account's age
+    /// or subscription, an Advocate, and non-player killers turned away while the character's
+    /// status `pk` is not known). A status known that the portal turns away keeps it out of
+    /// routes altogether ([`Self::refuses`]).
+    #[must_use]
+    pub const fn avoided(&self, pk: Option<PkStatus>) -> bool {
+        match self {
+            Self::Quest(_)
+            | Self::OlthoiOnly
+            | Self::NoVitae
+            | Self::AccountAge
+            | Self::Account(_)
+            | Self::Advocate => true,
+            Self::NoNpk => pk.is_none(),
+            _ => false,
+        }
     }
 
     /// Reads one term.
@@ -249,5 +290,17 @@ mod tests {
             vec![Requirement::Other("event".into())]
         );
         assert!(Requirement::Night.of_the_world() && !Requirement::NoPk.of_the_world());
+        assert!(Requirement::Quest("x".into()).avoided(Some(PkStatus::Pk)));
+        assert!(
+            Requirement::NoNpk.avoided(None) && !Requirement::NoNpk.avoided(Some(PkStatus::Pk))
+        );
+        assert!(!Requirement::NoOlthoi.avoided(None) && !Requirement::NoPk.avoided(None));
+        assert!(
+            Requirement::NoPk.refuses(PkStatus::Pk) && !Requirement::NoPk.refuses(PkStatus::Npk)
+        );
+        assert!(Requirement::NoPkLite.refuses(PkStatus::PkLite));
+        assert!(
+            Requirement::NoNpk.refuses(PkStatus::Npk) && !Requirement::NoNpk.refuses(PkStatus::Pk)
+        );
     }
 }

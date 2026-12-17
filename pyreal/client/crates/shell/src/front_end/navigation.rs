@@ -25,6 +25,16 @@ fn whole(v: f64) -> u32 {
     u32::try_from(pyreal_primitives::num::to_i32(narrow(v.round()))).unwrap_or(0)
 }
 
+/// The place and height a step keeps as `{ns, ew, z}`.
+fn spot_of(v: &pyreal_plugin_api::Value) -> Option<MapSpot> {
+    let metres = |units: f64| (units + places::ORIGIN) * places::UNIT;
+    Some(MapSpot::of(
+        metres(v.get("ew").as_f64()?),
+        metres(v.get("ns").as_f64()?),
+        v.get("z").as_f64().unwrap_or(0.0),
+    ))
+}
+
 /// One step as the window lists it.
 fn point_view(id: u64, p: &pyreal_plugin_api::Value) -> NavPointView {
     let (label, detail) = edit::step_words(p);
@@ -62,11 +72,10 @@ fn point_view(id: u64, p: &pyreal_plugin_api::Value) -> NavPointView {
         label,
         detail,
         at: edit::coords_of(p).map(|(ns, ew)| (narrow(ns), narrow(ew))),
-        spot: edit::coords_of(p).map(|(ns, ew)| {
-            let metres = |units: f64| (units + places::ORIGIN) * places::UNIT;
-            let up = p.get("position").get("z").as_f64().unwrap_or(0.0);
-            MapSpot::of(metres(ew), metres(ns), up)
-        }),
+        spot: spot_of(p.get("position")),
+        exit: (kind == NavKind::Portal)
+            .then(|| spot_of(p.get("exit")))
+            .flatten(),
         ms: whole(ms_f),
         text,
         heading: whole(p.get("heading").as_f64().unwrap_or(0.0)) % 360,
@@ -179,7 +188,12 @@ pub(crate) fn nav_view(n: &Native) -> NavView {
 /// A spot picked on a map, in metres.
 fn spot(s: MapSpot) -> Spot {
     let (east, north, up) = s.metres();
-    Spot { east, north, up }
+    Spot {
+        east,
+        north,
+        up,
+        cell: None,
+    }
 }
 
 /// The window's ask as the route editor's.
@@ -258,7 +272,7 @@ pub(crate) fn ask_of(r: NavRequest) -> NavAsk {
         } => NavAsk::NewRoute {
             steps: steps
                 .into_iter()
-                .map(|(step, at)| {
+                .map(|(step, at, cell)| {
                     let step = match step {
                         NavPlanned::Point => PlannedStep::Point,
                         NavPlanned::Portal { name, exit } => PlannedStep::Portal {
@@ -269,7 +283,7 @@ pub(crate) fn ask_of(r: NavRequest) -> NavAsk {
                         NavPlanned::Chat(t) => PlannedStep::Chat(t),
                         NavPlanned::Pause(ms) => PlannedStep::Pause(ms),
                     };
-                    (step, spot(at))
+                    (step, Spot { cell, ..spot(at) })
                 })
                 .collect(),
             said,
@@ -285,6 +299,29 @@ mod tests {
     };
     use pyreal_plugin_host::automation::route_edit::{At, End, NavAsk, NewStep};
     use pyreal_plugin_host::automation::Native;
+
+    #[test]
+    fn a_portal_step_tells_the_maps_where_it_lands() {
+        use pyreal_plugin_host::automation::route_edit::{step_value, Step};
+        use pyreal_plugin_host::places;
+        let at = |ns, ew| places::from_coords(ns, ew, 50.0).expect("on the map");
+        let portal = Step::Portal {
+            name: "Far Claw Villas Portal".into(),
+            class: 13104,
+            exit: at(54.42, 59.52),
+        };
+        let view = super::point_view(1, &step_value(&portal, &at(32.87, 59.43)));
+        assert_eq!(view.kind, NavKind::Portal);
+        let (east, north, _) = view.exit.expect("its landing").metres();
+        let coords = |m: f64| m / places::UNIT - places::ORIGIN;
+        assert!(
+            (coords(north) - 54.42).abs() < 1e-3 && (coords(east) - 59.52).abs() < 1e-3,
+            "{view:?}"
+        );
+        // Any other step has none.
+        let point = super::point_view(2, &step_value(&Step::Point, &at(32.87, 59.43)));
+        assert_eq!(point.exit, None);
+    }
 
     #[test]
     fn the_windows_asks_reach_the_route_editor_in_its_units() {

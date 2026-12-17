@@ -365,7 +365,7 @@ pub struct Config {
     /// run; see [`crate::nav_proof`].
     pub nav_proof: Option<crate::nav_proof::ProofSpec>,
     /// `--nav-store <dir>`: where the travel keeps what it learns about portals and recalls, one
-    /// file per world, and finds `hints.tsv`. `None` keeps them beside the preferences file.
+    /// file per world and account, and finds `hints.tsv`. `None` keeps them beside the preferences file.
     pub nav_store: Option<PathBuf>,
     /// `--nav-published <url>`: a server's published portal table (`http://`, `https://`, or a
     /// file), fetched at start and taken into the travel's store as the server's knowledge.

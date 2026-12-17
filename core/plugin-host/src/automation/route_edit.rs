@@ -19,7 +19,7 @@
 use std::path::Path;
 
 use pyreal_plugin_api::Value;
-use pyreal_primitives::Position;
+use pyreal_primitives::{CellId, Frame, Position, Quat, Vec3};
 
 use crate::places;
 
@@ -236,6 +236,16 @@ pub fn step_value(step: &Step, here: &Position) -> Value {
             .with("class", i64::from(*class))
             .with("at", place_value(npc)),
     }
+}
+
+/// `point` with the dungeon cell of `at` kept beside its map coordinates, so the route reads it
+/// as being in that dungeon. Route files keep no cell.
+fn in_its_cell(point: Value, at: &Position) -> Value {
+    if at.cell.0 & 0xFFFF < 0x0100 {
+        return point;
+    }
+    let position = point.get("position").clone().with("cell", at.cell.0);
+    point.with("position", position)
 }
 
 /// The first "Route N.nav" that `dir` has no file of (RynthAi's `SaveRoute` for a route never
@@ -611,7 +621,10 @@ impl RouteEdit {
         self.file = None;
         self.to_waypoint = to_waypoint;
         self.route = empty(end);
-        *self.points_mut() = steps.iter().map(|(s, p)| step_value(s, p)).collect();
+        *self.points_mut() = steps
+            .iter()
+            .map(|(s, p)| in_its_cell(step_value(s, p), p))
+            .collect();
         self.number_all();
         self.dirty = !to_waypoint;
         self.undo = None;
@@ -1487,17 +1500,34 @@ fn jump_words(heading: f64, ms: f64, shift: bool) -> String {
 }
 
 /// A spot picked on a map: metres east and north of the world's south-west corner, and its
-/// height.
+/// height; and the dungeon cell it is in, when that is known.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Spot {
     pub east: f64,
     pub north: f64,
     pub up: f64,
+    pub cell: Option<u32>,
 }
 
 impl Spot {
-    /// The spot as a route can hold it.
+    /// The spot as a route can hold it: in its dungeon cell when it has one, else on the land.
     fn place(self) -> Result<Position, String> {
+        if let Some(cell) = self.cell.filter(|c| c & 0xFFFF >= 0x0100) {
+            let (bx, by) = (f64::from(cell >> 24), f64::from((cell >> 16) & 0xFF));
+            #[allow(clippy::cast_possible_truncation)]
+            let local = |m: f64| m as f32;
+            return Ok(Position::new(
+                CellId(cell),
+                Frame::new(
+                    Vec3::new(
+                        local(self.east - bx * places::BLOCK),
+                        local(self.north - by * places::BLOCK),
+                        local(self.up),
+                    ),
+                    Quat::IDENTITY,
+                ),
+            ));
+        }
         places::from_coords(
             self.north / places::UNIT - places::ORIGIN,
             self.east / places::UNIT - places::ORIGIN,

@@ -214,7 +214,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Nav Marker Display: Ring Thickness | Number 1 to 16, default 6 | yes | the navigation marks' ring thickness |
 | Nav Marker Display: Line Thickness | Number 1 to 16, default 6 | yes | the navigation marks' line thickness |
 | Nav Marker Display: Show Terrain Passability | On/off, default on | yes | the land colored where it can't be crossed. Steep ground in red and water that stops a character in blue, judged on the original land as the server judges it. It starts off in Pyreal. |
-| Nav Marker Display: Waypoint Labels | Choice of Off, Numbers, Numbers and names, default Numbers | yes | the navigation marks' labels. Numbers at first. Names give the kind of thing done at a point, such as portal or jump. |
+| Nav Marker Display: Waypoint Labels | Choice of Off, Numbers, Numbers and names, default Numbers | yes | the navigation marks' labels. Numbers at first. Names give the kind of thing done at a point, such as portal or jump. Off hides every label, the next points' too. |
 | Nav Marker Display: Guide Line | On/off, default off | yes | the navigation marks' guide line. Off at first. Pyreal draws it as a trail like the one between the route's points, to the next point however far it is when both ends are outdoors, laid on the land there. |
 | Route Recording: Record Portals | On/off, default on | yes | Route recording (routes.record_portals) |
 | Route Recording: Wait After A Portal Step | Whole number 0 to 30000, default 1500 | yes | Route recording (routes.portal_pause_ms) |

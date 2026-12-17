@@ -542,7 +542,15 @@ fn save_as_leaves_another_route_alone_until_replace_is_chosen() {
     n.nav_ask(NavAsk::New);
     for m in [10.0, 20.0] {
         let (east, north, up) = places::global(&at(north(m), 33.0));
-        n.nav_ask(NavAsk::AddOnMap(super::Spot { east, north, up }, At::End));
+        n.nav_ask(NavAsk::AddOnMap(
+            super::Spot {
+                east,
+                north,
+                up,
+                cell: None,
+            },
+            At::End,
+        ));
     }
     assert_eq!(n.route_edit.points().len(), 2);
     n.nav_ask(NavAsk::SaveAs("keep ME".into()));
@@ -584,7 +592,12 @@ fn a_planned_route_opens_unsaved_with_each_step_in_order() {
 
     let spot = |ns: f64, ew: f64| {
         let (east, north, up) = places::global(&at(ns, ew));
-        Spot { east, north, up }
+        Spot {
+            east,
+            north,
+            up,
+            cell: None,
+        }
     };
     let steps = vec![
         (PlannedStep::Recall(1635), spot(north(0.0), 33.0)),
@@ -654,7 +667,12 @@ fn the_route_to_the_waypoint_is_followed_unsaved_until_saved() {
 
     let spot = |ns: f64, ew: f64| {
         let (east, north, up) = places::global(&at(ns, ew));
-        Spot { east, north, up }
+        Spot {
+            east,
+            north,
+            up,
+            cell: None,
+        }
     };
     n.nav_ask(NavAsk::NewRoute {
         steps: vec![
@@ -697,7 +715,12 @@ fn no_route_chosen_drops_the_route_to_the_waypoint() {
     stand(&mut n, &at(north(0.0), 33.0));
     let spot = |ns: f64, ew: f64| {
         let (east, north, up) = places::global(&at(ns, ew));
-        Spot { east, north, up }
+        Spot {
+            east,
+            north,
+            up,
+            cell: None,
+        }
     };
     let to_waypoint = |n: &mut crate::automation::Native| {
         n.nav_ask(NavAsk::NewRoute {
@@ -723,4 +746,79 @@ fn no_route_chosen_drops_the_route_to_the_waypoint() {
     assert!(n.hunt.route().is_none());
     assert_eq!(n.route_edit.name(), "New route");
     assert!(n.route_edit.dirty);
+}
+
+/// Navigate's route through the Town Network: its points there are read in the dungeon's cell,
+/// so the area check finds them where the character is, though their map coordinates fall in the
+/// landblock beside it.
+#[test]
+fn the_route_to_the_waypoint_keeps_the_dungeon_cell_of_a_step_inside_one() {
+    use super::{NavAsk, PlannedStep, Spot};
+    use pyreal_automation::hunt::{classify_area, AreaCheck, Waypoint};
+    let s = Scratch::new("to-waypoint-dungeon");
+    let mut n = crate::automation::Native::open(Some(&s.0), "Thistledown", "Mira");
+    stand(&mut n, &at(north(0.0), 33.0));
+    let land = |ns: f64, ew: f64| {
+        let (east, north, up) = places::global(&at(ns, ew));
+        Spot {
+            east,
+            north,
+            up,
+            cell: None,
+        }
+    };
+    // Cell 0x0007012D at (60, -3.482): 7 landblocks north of the corner, less 3.482 metres.
+    let plateau = Spot {
+        east: 60.0,
+        north: 7.0 * 192.0 - 3.482,
+        up: -0.063,
+        cell: Some(0x0007_012D),
+    };
+    n.nav_ask(NavAsk::NewRoute {
+        steps: vec![
+            (
+                PlannedStep::Portal {
+                    name: "Portal to Town Network".into(),
+                    exit: land(north(0.0), 33.0),
+                },
+                land(north(0.0), 33.0),
+            ),
+            (PlannedStep::Point, plateau),
+            (
+                PlannedStep::Portal {
+                    name: "Plateau Portal".into(),
+                    exit: land(45.3, -42.6),
+                },
+                plateau,
+            ),
+            (PlannedStep::Point, land(41.9, -11.1)),
+        ],
+        said: "To Waypoint: 4 steps.".into(),
+        to_waypoint: true,
+    });
+    let route = n.hunt.route().expect("Hunting a route follows it");
+    let Waypoint::Walk(walk) = route.points[1] else {
+        panic!("{:?}", route.points[1]);
+    };
+    assert_eq!(walk.cell, 0x0007_012D);
+    assert!(
+        (walk.x - 60.0).abs() < 0.01 && (walk.y + 3.482).abs() < 0.01,
+        "{walk:?}"
+    );
+    assert!(matches!(route.points[2], Waypoint::Portal { at, .. } if at.cell == 0x0007_012D));
+    let Waypoint::Walk(last) = route.points[3] else {
+        panic!("{:?}", route.points[3]);
+    };
+    assert!(last.cell & 0xFFFF < 0x0100, "on the land: {last:?}");
+    // In the Town Network, with no cell of it known to be near, the point is still here.
+    let check = |p| classify_area(0x0007_0156, p, |_| Some(true), |_, _| Some(false));
+    assert_eq!(check(&walk), AreaCheck::Match);
+
+    // Saved, the route file keeps the map coordinates alone, as route files do.
+    n.nav_ask(NavAsk::SaveAs("Through the network".into()));
+    let text = std::fs::read_to_string(routes(&s).join("Through the network.nav")).unwrap();
+    assert!(
+        !text.contains("0x0007012D") && !text.contains("458797"),
+        "{text}"
+    );
 }

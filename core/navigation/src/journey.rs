@@ -9,7 +9,11 @@
 //!   straight line, in a dungeon the way through its cells, or far longer than the straight line
 //!   where that is not known;
 //! * **portals**, from where a portal stands to where it sends, costed by the trip through portal
-//!   space, more for knowledge less trusted, and far more for one past a locked door;
+//!   space, more for knowledge less trusted, far more for one past a locked door, and more than
+//!   any other way for one the journey keeps off ([`PortalEdge::avoided`]: one asking a quest flag
+//!   or a rule the character may not meet, a hidden one, one a spawner makes, or one in or into a
+//!   dungeon with monsters that is neither the start's nor the goal's), so that one is taken only
+//!   where nothing else leads on;
 //! * **teleports from anywhere**: the character's recall spells and recall items whose destination
 //!   it has learned, or that the world's places say send to a fixed place, costed by the cast and
 //!   the trip, and only when it can cast them now;
@@ -25,6 +29,7 @@ use pyreal_primitives::{CellId, ObjectId, Position};
 use crate::path::global_distance;
 use crate::places::Sending;
 use crate::portals::{PortalEdge, PortalStore, Recall};
+use crate::requirement::PkStatus;
 
 /// Where a body can walk: the outdoors (with the buildings it opens onto) or a dungeon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -161,6 +166,8 @@ pub struct CharacterState {
     pub jump_speed: Option<f32>,
     /// Its health now, when known: how much a drop that hurts may cost it ([`affordable_drop`]).
     pub health: Option<u32>,
+    /// Its player-killer status, when known: which portals' rules turn it away.
+    pub pk: Option<PkStatus>,
 }
 
 /// Where `spell` sends, as the most trusted of `sendings` that names it says.
@@ -341,6 +348,13 @@ pub struct JourneyConfig {
     /// Seconds a hand-back takes: the question to the player, the token taken and given back,
     /// and the trip. Dear, as there is no coming back by it.
     pub hand_back_seconds: f32,
+    /// What a portal the journey keeps off ([`PortalEdge::avoided`]) weighs in the search, beyond
+    /// its trip: more than any journey without one, so it is taken only where nothing else leads
+    /// on. Never counted in the journey's expected seconds.
+    pub avoid_seconds: f32,
+    /// The character's player-killer status, when known: whether a portal turning non-player
+    /// killers away is one to keep off.
+    pub pk: Option<PkStatus>,
     /// What the journey's drops off ledges cost the character in health, and how much they may
     /// cost together; `None` counts no drop's cost.
     pub falls: Option<FallCost>,
@@ -374,6 +388,8 @@ impl Default for JourneyConfig {
             doubt_seconds: 30.0,
             locked_seconds: 600.0,
             hand_back_seconds: 60.0,
+            avoid_seconds: 1_000_000.0,
+            pk: None,
             falls: None,
         }
     }
@@ -655,6 +671,7 @@ pub fn plan_journey_with_drops(
     config: &JourneyConfig,
 ) -> Option<Journey> {
     let (start_realm, goal_realm) = (realm(from)?, realm(to)?);
+    let (start_block, goal_block) = (from.cell.0 >> 16, to.cell.0 >> 16);
     let portals: Vec<Link> = portals
         .iter()
         .map(|p| Link::Portal(p))
@@ -751,9 +768,10 @@ pub fn plan_journey_with_drops(
         let mut relax = |v: usize,
                          step: f32,
                          points: f32,
+                         avoid: f32,
                          leg: Leg,
                          open: &mut std::collections::BinaryHeap<Open>| {
-            let (cost, spent) = (c + step + points * point_seconds, spent + points);
+            let (cost, spent) = (c + step + avoid + points * point_seconds, spent + points);
             if spent > budget {
                 return;
             }
@@ -789,7 +807,20 @@ pub fn plan_journey_with_drops(
         if let Node::PortalEntry(i) = kind {
             if let Some(&v) = exit_of.get(&i) {
                 let e = portals[i];
-                relax(v, e.seconds(config), e.points(config), e.leg(), &mut open);
+                let avoid = match e {
+                    Link::Portal(p) if p.avoided(start_block, goal_block, config.pk) => {
+                        config.avoid_seconds
+                    }
+                    _ => 0.0,
+                };
+                relax(
+                    v,
+                    e.seconds(config),
+                    e.points(config),
+                    avoid,
+                    e.leg(),
+                    &mut open,
+                );
             }
         }
         // A teleport from anywhere.
@@ -798,6 +829,7 @@ pub fn plan_journey_with_drops(
                 relax(
                     v,
                     config.cast_seconds + config.portal_seconds,
+                    0.0,
                     0.0,
                     Leg::Teleport {
                         teleport: teleports[i].clone(),
@@ -809,13 +841,13 @@ pub fn plan_journey_with_drops(
         // A walk: to the goal, and to the portals near enough to beat it.
         if r == goal_realm {
             let step = walk_seconds(&here, to, r, length, config);
-            relax(1, step, 0.0, Leg::Walk { to: *to }, &mut open);
+            relax(1, step, 0.0, 0.0, Leg::Walk { to: *to }, &mut open);
         }
         let Some(grid) = grids.get(&r) else { continue };
         let mut walk = |v: usize, open: &mut std::collections::BinaryHeap<Open>| {
             if v != u {
                 let step = walk_seconds(&here, &nodes[v].1, r, length, config);
-                relax(v, step, 0.0, Leg::Walk { to: nodes[v].1 }, open);
+                relax(v, step, 0.0, 0.0, Leg::Walk { to: nodes[v].1 }, open);
             }
         };
         // Few targets, or nothing yet to beat: every one. Otherwise ring by ring outward, until a
@@ -926,6 +958,7 @@ mod tests {
             levels: (None, None),
             retired: None,
             requires: Vec::new(),
+            traits: Vec::new(),
         }
     }
 
@@ -1353,6 +1386,7 @@ mod tests {
                     levels: (None, None),
                     retired: None,
                     requires: Vec::new(),
+                    traits: Vec::new(),
                 })
                 .collect();
             let portals: Vec<&PortalEdge> = edges.iter().collect();
@@ -1429,6 +1463,7 @@ mod tests {
             can_cast: true,
             jump_speed: None,
             health: None,
+            pk: None,
         };
         // Ten landblocks away from home: recalling beats a long walk.
         let far = at(0xB3B4_0001, 10.0, 10.0);
@@ -1638,6 +1673,7 @@ mod tests {
             levels: (None, None),
             retired: None,
             requires: Vec::new(),
+            traits: Vec::new(),
         };
         let config = JourneyConfig::default();
         // The exit portal stands in the other part: no journey without the hand-back.

@@ -14,7 +14,8 @@ use pyreal_horizon::ui::game::GameState;
 use pyreal_horizon::ui::input::{vk, InputFrame};
 use pyreal_horizon::ui::panels::automation::{AutomationRequest, CombatRequest, FeatureView};
 use pyreal_horizon::ui::panels::navigation::{
-    map_metres, NavAt, NavEnd, NavKind, NavNewStep, NavPicked, NavPointView, NavRequest, NavView,
+    map_metres, MapSpot, NavAt, NavEnd, NavKind, NavNewStep, NavPicked, NavPointView, NavRequest,
+    NavView,
 };
 use pyreal_horizon::ui::panels::WindowId;
 use pyreal_horizon::ui::scheme::ColourScheme;
@@ -282,6 +283,8 @@ fn the_window_has_the_approved_controls_and_no_others() {
         "map",
         "zoom in",
         "zoom out",
+        "world",
+        "here",
         "add waypoint",
         "add step",
         "record",
@@ -920,6 +923,88 @@ fn outdoors_the_map_fits_the_route_but_shows_no_less_than_the_radar_zoomed_out()
     }
 }
 
+/// Navigate's way from Arwic to the waypoint south of Far Claw Villas: a walk to the portal, the
+/// portal, whose landing is north of the waypoint, and the waypoint.
+fn far_claw() -> NavView {
+    let spot = |(ns, ew): (f32, f32)| {
+        MapSpot::of(
+            f64::from((ew + 101.95) * 240.0),
+            f64::from((ns + 101.95) * 240.0),
+            50.0,
+        )
+    };
+    NavView {
+        in_world: true,
+        name: "To Waypoint".into(),
+        to_waypoint: true,
+        end: NavEnd::Once,
+        points: vec![
+            point(1, NavKind::Point, "Waypoint", 32.87, 59.40),
+            NavPointView {
+                exit: Some(spot((54.42, 59.52))),
+                ..point(
+                    2,
+                    NavKind::Portal,
+                    "Portal: Far Claw Villas Portal",
+                    32.87,
+                    59.43,
+                )
+            },
+            point(3, NavKind::Point, "Waypoint", 51.80, 59.80),
+        ],
+        here: Some((32.90, 59.20)),
+        ..NavView::default()
+    }
+}
+
+#[test]
+fn a_portal_step_is_drawn_as_a_purple_jump_to_its_ringed_landing_and_a_walk_on_from_there() {
+    const PURPLE: u32 = 0xFFE6_73FF;
+    let (h, _) = opened(far_claw());
+    let (portal, landing, goal) = (
+        on_map(&h, (32.87, 59.43)),
+        on_map(&h, (54.42, 59.52)),
+        on_map(&h, (51.80, 59.80)),
+    );
+    let map = control(&h, "map");
+    assert!(
+        map.contains(landing.0, landing.1),
+        "the landing is fitted on the map"
+    );
+    assert!(
+        ring_about(&h, PURPLE, landing, (2.0, 6.0)) > 10,
+        "the landing is ringed"
+    );
+    // The jump is purple and bows out to the side of the straight way up from the portal.
+    let length = (landing.1 - portal.1).abs();
+    let bowed = h
+        .list
+        .quads
+        .iter()
+        .filter(|q| q.colour == PURPLE && q.tex.is_none())
+        .filter(|q| {
+            let (x, y) = (q.dst.x + q.dst.w / 2.0, q.dst.y + q.dst.h / 2.0);
+            y < portal.1 - length * 0.3
+                && y > landing.1 + length * 0.3
+                && x > portal.0 + length * 0.05
+        })
+        .count();
+    assert!(bowed > 10, "{bowed} purple dots out to the side");
+    // The walk on from the landing reaches the waypoint, south of it.
+    let half = ((landing.0 + goal.0) / 2.0, (landing.1 + goal.1) / 2.0);
+    let walked = h
+        .list
+        .quads
+        .iter()
+        .filter(|q| q.tex.is_none() && q.colour >> 24 > 0 && q.colour & 0x00FF_FFFF == 0x00FF_A733)
+        .filter(|q| {
+            let (x, y) = (q.dst.x + q.dst.w / 2.0, q.dst.y + q.dst.h / 2.0);
+            (x - half.0).abs() < 3.0 && (y - half.1).abs() < 3.0
+        })
+        .count();
+    assert!(walked > 0, "no walk from the landing to the waypoint");
+}
+
 #[test]
 fn a_step_on_the_map_is_named_on_hover_and_selected_by_a_click_the_next_one_ringed() {
     use pyreal_horizon::draw::WHITE;
@@ -1214,11 +1299,18 @@ fn in_a_dungeon_the_map_draws_the_player_s_level_under_the_route_the_others_fain
             .map(|s| s.1)
             .expect("step 1");
     assert!((drawn.0 - at.0).abs() < 0.5 && (drawn.1 - at.1).abs() < 0.5);
-    // Nothing of the wait is drawn whole.
+    // Nothing of the wait is drawn whole (the keys over the map's top aside).
     let wait = view.on((52.0, -88.0));
+    let keys: Vec<Rect> = ["world", "dungeon", "here"]
+        .iter()
+        .filter_map(|n| find(&h, n))
+        .collect();
     let near = |q: &&pyreal_horizon::draw::Quad| {
         q.tex.is_none()
             && q.dst.w < 30.0
+            && !keys
+                .iter()
+                .any(|k| k.contains(q.dst.x + q.dst.w / 2.0, q.dst.y + q.dst.h / 2.0))
             && (q.dst.x + q.dst.w / 2.0 - wait.0).abs() < 6.0
             && (q.dst.y + q.dst.h / 2.0 - wait.1).abs() < 6.0
     };
@@ -1245,6 +1337,213 @@ fn in_a_dungeon_the_map_draws_the_player_s_level_under_the_route_the_others_fain
         "{} from {fit}",
         across(&h)
     );
+}
+
+/// Holtburg Dungeon's bottom level, the player in its hall, and a route of the hall's steps.
+fn in_the_hall() -> (GameState, NavView) {
+    let state = GameState {
+        in_dungeon: true,
+        cell: Some(u32::from(DUNGEON) << 16 | 0x0100),
+        local: Some((50.0, -100.0, -12.0)),
+        ..in_world()
+    };
+    let view = NavView {
+        in_world: true,
+        name: "Holtburg".into(),
+        points: vec![
+            dungeon_step(11, NavKind::Point, "Waypoint", (40.0, -110.0, -12.0)),
+            dungeon_step(12, NavKind::Point, "Waypoint", (62.0, -100.0, -12.0)),
+            dungeon_step(13, NavKind::Pause, "Wait", (52.0, -88.0, 0.0)),
+        ],
+        ..NavView::default()
+    };
+    (state, view)
+}
+
+/// The window open over `view` in Holtburg Dungeon.
+fn opened_in_the_dungeon(state: &GameState, view: NavView) -> Harness {
+    let (mut h, _) = harness_and_art();
+    h.ui.windows.dungeon.floors = Some(Arc::new(floors()));
+    h.frame(state);
+    h.ui.windows.navigation.set_view(view);
+    h.ui.windows.open_by_name("navigation");
+    for _ in 0..3 {
+        h.frame(state);
+    }
+    h
+}
+
+#[test]
+fn in_a_dungeon_the_map_steps_through_the_levels_with_its_up_and_down_keys() {
+    let (state, view) = in_the_hall();
+    let mut h = opened_in_the_dungeon(&state, view);
+    assert!(shows(&h, "Level 3 of 3 is shown."));
+    assert!(!h
+        .ui
+        .windows
+        .navigation
+        .texts
+        .iter()
+        .any(|t| t.starts_with("You are on")));
+    // The bottom level has no level under it.
+    click(&mut h, &state, "level down");
+    assert_eq!(h.ui.windows.navigation.map_zoom.level, None);
+    click(&mut h, &state, "level up");
+    h.frame(&state);
+    assert_eq!(h.ui.windows.navigation.map_zoom.level, Some(1));
+    assert!(shows(&h, "Level 2 of 3 is shown."));
+    assert!(shows(&h, "You are on level 3."));
+    // The wait on the level shown is the only step drawn whole now.
+    let view = h.ui.windows.navigation.map_view.expect("the map is drawn");
+    let wait = view.on((52.0, -88.0));
+    let whole = h.list.quads.iter().any(|q| {
+        q.tex.is_none()
+            && q.colour >> 24 >= 0xC0
+            && (q.dst.x + q.dst.w / 2.0 - wait.0).abs() < 6.0
+            && (q.dst.y + q.dst.h / 2.0 - wait.1).abs() < 6.0
+    });
+    assert!(whole, "the wait drawn whole on its level");
+    click(&mut h, &state, "level up");
+    click(&mut h, &state, "level up");
+    h.frame(&state);
+    assert_eq!(
+        h.ui.windows.navigation.map_zoom.level,
+        Some(2),
+        "the top stops it"
+    );
+    assert!(shows(&h, "Level 1 of 3 is shown."));
+    for _ in 0..2 {
+        click(&mut h, &state, "level down");
+    }
+    h.frame(&state);
+    assert!(shows(&h, "Level 3 of 3 is shown."));
+    // Outdoors there are no levels to step through.
+    let (h, _) = opened(route());
+    assert!(find(&h, "level up").is_none() && find(&h, "level down").is_none());
+}
+
+#[test]
+fn when_the_route_ends_the_map_comes_back_to_the_player() {
+    // Outdoors, zoomed and moved over a wide route: back about the player at the radar's width.
+    let (mut h, state) = opened(spread(route(), 40.0));
+    click(&mut h, &state, "zoom in");
+    click(&mut h, &state, "zoom in");
+    let ended = |view: NavView| NavView {
+        points: Vec::new(),
+        next: None,
+        hunts: false,
+        ..view
+    };
+    let mut crumbed = ended(route());
+    crumbed.crumbs = (0..8)
+        .map(|i| (41.40 + i as f32 * 0.05, 32.70, false))
+        .collect();
+    crumbed.crumbs_on = true;
+    h.ui.windows.navigation.set_view(crumbed);
+    h.frame(&state);
+    h.frame(&state);
+    assert_eq!(h.ui.windows.navigation.map_zoom.notches, 0);
+    let view = h.ui.windows.navigation.map_view.expect("the map is drawn");
+    let here = map_metres((42.11, 33.61));
+    assert!(
+        (view.centre.0 - here.0).abs() < 1.0 && (view.centre.1 - here.1).abs() < 1.0,
+        "{:?} not about {here:?}",
+        view.centre
+    );
+    assert!((across(&h) - 600.0).abs() < 1.0, "{}", across(&h));
+    assert!(!shows(&h, "The next step is ringed in yellow."));
+
+    // In a dungeon, on another level and zoomed: back to the player's level, about them.
+    let (state, view) = in_the_hall();
+    let mut h = opened_in_the_dungeon(&state, view.clone());
+    click(&mut h, &state, "zoom in");
+    click(&mut h, &state, "level up");
+    h.ui.windows.navigation.set_view(ended(view));
+    h.frame(&state);
+    h.frame(&state);
+    assert_eq!(h.ui.windows.navigation.map_zoom.level, None);
+    assert!(shows(&h, "Level 3 of 3 is shown."));
+    let view = h.ui.windows.navigation.map_view.expect("the map is drawn");
+    assert!(
+        (view.centre.0 - 50.0).abs() < 0.5 && (view.centre.1 + 100.0).abs() < 0.5,
+        "{:?}",
+        view.centre
+    );
+    assert!(across(&h) <= 80.5, "{}", across(&h));
+}
+
+#[test]
+fn world_dungeon_and_here_choose_the_map_and_dungeon_shows_only_in_a_dungeon() {
+    use pyreal_horizon::ui::panels::navigation::MapPick;
+    // Outdoors: World and Here, no Dungeon. Here brings a zoomed map back about the player.
+    let (mut h, state) = opened(spread(route(), 40.0));
+    assert!(find(&h, "world").is_some() && find(&h, "here").is_some());
+    assert!(find(&h, "dungeon").is_none(), "no Dungeon outdoors");
+    click(&mut h, &state, "zoom in");
+    click(&mut h, &state, "zoom in");
+    click(&mut h, &state, "here");
+    h.frame(&state);
+    let zoom = h.ui.windows.navigation.map_zoom;
+    assert!(zoom.follow && zoom.notches == 0, "{zoom:?}");
+    let view = h.ui.windows.navigation.map_view.expect("the map is drawn");
+    let here = map_metres((42.11, 33.61));
+    assert!(
+        (view.centre.0 - here.0).abs() < 1.0 && (view.centre.1 - here.1).abs() < 1.0,
+        "{:?} not about {here:?}",
+        view.centre
+    );
+
+    // In a dungeon with a route outdoors: the world first, the dungeon on Dungeon.
+    let (state, _) = in_the_hall();
+    let mut h = opened_in_the_dungeon(&state, route());
+    assert!(find(&h, "dungeon").is_some());
+    assert_eq!(map_steps(&h), vec![11, 12, 13, 14, 15]);
+    click(&mut h, &state, "dungeon");
+    h.frame(&state);
+    assert_eq!(
+        h.ui.windows.navigation.map_zoom.pick,
+        Some(MapPick::Dungeon)
+    );
+    assert!(shows(&h, "Level 3 of 3 is shown."));
+    assert!(
+        map_steps(&h).is_empty(),
+        "the route outdoors isn't in the dungeon"
+    );
+    click(&mut h, &state, "world");
+    h.frame(&state);
+    assert_eq!(map_steps(&h), vec![11, 12, 13, 14, 15]);
+    // Here: the dungeon the player is in, their level, about them.
+    click(&mut h, &state, "world");
+    click(&mut h, &state, "here");
+    h.frame(&state);
+    assert!(shows(&h, "Level 3 of 3 is shown."));
+    let view = h.ui.windows.navigation.map_view.expect("the map is drawn");
+    assert!(
+        (view.centre.0 - 50.0).abs() < 0.5 && (view.centre.1 + 100.0).abs() < 0.5,
+        "{:?}",
+        view.centre
+    );
+
+    // With no route, World from a dungeon shows the whole world map.
+    let empty = NavView {
+        in_world: true,
+        ..NavView::default()
+    };
+    let mut h = opened_in_the_dungeon(&state, empty);
+    click(&mut h, &state, "world");
+    h.frame(&state);
+    assert!(across(&h) > 40_000.0, "{}", across(&h));
+
+    // Out of the dungeon, the Dungeon key goes and the choice with it.
+    click(&mut h, &state, "dungeon");
+    let outside = GameState {
+        in_dungeon: false,
+        ..in_world()
+    };
+    h.frame(&outside);
+    h.frame(&outside);
+    assert!(find(&h, "dungeon").is_none());
+    assert_eq!(h.ui.windows.navigation.map_zoom.pick, None);
 }
 
 #[test]
@@ -1347,6 +1646,103 @@ fn outdoors_a_route_s_steps_in_a_dungeon_are_left_off_the_world_and_the_way_down
     assert_eq!(map_steps(&h), vec![11, 12, 15, 16]);
 }
 
+/// A route through a hub: a walk to its portal, two steps in it, the last a portal out to the
+/// far southwest, and a waypoint by where that portal lets you out; hunted to that waypoint.
+fn through_a_hub() -> NavView {
+    let spot = |(ns, ew): (f32, f32)| {
+        MapSpot::of(
+            f64::from((ew + 101.95) * 240.0),
+            f64::from((ns + 101.95) * 240.0),
+            50.0,
+        )
+    };
+    let mut view = route();
+    view.end = NavEnd::Once;
+    view.points = vec![
+        point(11, NavKind::Point, "Waypoint", 42.26, 33.32),
+        point(12, NavKind::Portal, "Portal: Town Network", 42.28, 33.31),
+        kept(dungeon_step(
+            13,
+            NavKind::Point,
+            "Waypoint",
+            (40.0, -110.0, -12.0),
+        )),
+        NavPointView {
+            exit: Some(spot((-17.30, -61.00))),
+            ..kept(dungeon_step(
+                14,
+                NavKind::Portal,
+                "Portal: Fort Tethana",
+                (90.0, -100.0, -12.0),
+            ))
+        },
+        point(15, NavKind::Point, "Waypoint", -17.00, -61.20),
+    ];
+    view.hunts = true;
+    view.next = Some(4);
+    view.here = Some((-17.20, -61.10));
+    view
+}
+
+#[test]
+fn a_way_through_a_dungeon_is_drawn_up_to_the_way_down_and_on_from_where_it_comes_back_up() {
+    const PURPLE: u32 = 0xFFE6_73FF;
+    let mut view = through_a_hub();
+    let (mut h, state) = opened(view.clone());
+    h.ui.windows.navigation.underground.set(
+        DUNGEON,
+        vec![
+            [30.0, -120.0, -12.0, 70.0, -80.0, -6.0],
+            [70.0, -104.0, -12.0, 110.0, -96.0, -6.0],
+        ],
+    );
+    h.frame(&state);
+    // Fitted to what is left: where the hub's portal lets you out, the waypoint and the player.
+    assert_eq!(map_steps(&h), vec![15]);
+    assert!(across(&h) < 1_500.0, "{} metres across", across(&h));
+    let (landing, goal) = (on_map(&h, (-17.30, -61.00)), on_map(&h, (-17.00, -61.20)));
+    assert!(
+        ring_about(&h, PURPLE, landing, (2.0, 6.0)) > 10,
+        "where the route comes back up is ringed"
+    );
+    assert!(shows(&h, "Step 4 comes up at a purple ring."));
+    // The walk on from there to the waypoint is the one walked now; no jump comes in to it.
+    let half = ((landing.0 + goal.0) / 2.0, (landing.1 + goal.1) / 2.0);
+    let near = |q: &pyreal_horizon::draw::Quad, at: (f32, f32), d: f32| {
+        let (x, y) = (q.dst.x + q.dst.w / 2.0, q.dst.y + q.dst.h / 2.0);
+        (x - at.0).abs() < d && (y - at.1).abs() < d
+    };
+    assert!(h
+        .list
+        .quads
+        .iter()
+        .any(|q| q.tex.is_none() && q.colour & 0x00FF_FFFF == 0x00FF_A733 && near(q, half, 3.0)));
+    let purple_arcs = h
+        .list
+        .quads
+        .iter()
+        .filter(|q| q.tex.is_none() && q.colour & 0x00FF_FFFF == PURPLE & 0x00FF_FFFF)
+        .filter(|q| !near(q, landing, 8.0))
+        .count();
+    assert_eq!(purple_arcs, 0, "a jump drawn across the land");
+    // Before the portal into the hub, the whole way is fitted, still with no jump across it.
+    view.next = Some(1);
+    view.here = Some((42.20, 33.30));
+    h.ui.windows.navigation.set_view(view);
+    h.frame(&state);
+    assert_eq!(map_steps(&h), vec![11, 12, 15]);
+    let (down, landing) = (on_map(&h, (42.28, 33.31)), on_map(&h, (-17.30, -61.00)));
+    let between = h
+        .list
+        .quads
+        .iter()
+        .filter(|q| q.tex.is_none() && q.colour & 0x00FF_FFFF == PURPLE & 0x00FF_FFFF)
+        .filter(|q| !near(q, landing, 8.0) && !near(q, down, 12.0))
+        .count();
+    assert_eq!(between, 0, "a jump drawn from the way down");
+    assert!(ring_about(&h, PURPLE, landing, (2.0, 6.0)) > 10);
+}
+
 #[test]
 #[ignore = "reads the End of Retail data: PYREAL_TEST_DAT_DIR"]
 fn a_step_in_a_room_of_glenden_wood_dungeon_is_underground_and_the_town_s_steps_are_not() {
@@ -1432,7 +1828,11 @@ fn the_world_s_picture_is_drawn_under_the_route_and_kept_while_the_map_is_closed
 /// draws the route over Holtburg (`-outdoors`), with a hunt area (`-hunt`), ten times as wide
 /// (`-outdoors-wide`) and a route in Holtburg Dungeon (`-dungeon`); and zoomed in and out
 /// (`-outdoors-zoom-in`, `-outdoors-zoom-out`, `-outdoors-zoom-most-out`, `-dungeon-zoom-in`);
-/// and Navigate's way through Glenden Wood Dungeon (`-glenden`, `-glenden-before`).
+/// Navigate's way through Glenden Wood Dungeon (`-glenden`, `-glenden-before`); and its way
+/// through Far Claw Villas Portal (`-far-claw`, `-far-claw-landed`); a way through a hub (`-hub`,
+/// `-hub-landed`). It also draws the level above
+/// in the dungeon (`-dungeon-level-up`) and each map once its route has ended (`-outdoors-ended`,
+/// `-dungeon-ended`), and World and then Here chosen there (`-dungeon-world`, `-dungeon-here`).
 #[test]
 #[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
 fn draw_the_navigation_window_for_a_person_to_look_at() {
@@ -1615,8 +2015,18 @@ fn drawn_over_the_data(dir: &std::path::Path, dats: &std::path::Path, view: &Nav
             middle.1 + (c.1 - middle.1) * 10.0,
         );
     }
-    h.ui.windows.navigation.set_view(wide);
+    h.ui.windows.navigation.set_view(wide.clone());
     shot(&mut h, &state, "outdoors-wide");
+    // Zoomed in, then the route ended: back about the player.
+    for _ in 0..3 {
+        click(&mut h, &state, "zoom in");
+    }
+    h.ui.windows.navigation.set_view(NavView {
+        points: Vec::new(),
+        next: None,
+        ..wide
+    });
+    shot(&mut h, &state, "outdoors-ended");
 
     // Navigate's way from Glenden Wood through Glenden Wood Dungeon and North Glenden Prison,
     // their steps underground (`-glenden`); and as drawn before steps underground were told
@@ -1698,6 +2108,72 @@ fn drawn_over_the_data(dir: &std::path::Path, dats: &std::path::Path, view: &Nav
             .all(|at| h.ui.windows.navigation.underground.read(*at))
     });
     shot(&mut h, &at_glenden, "glenden");
+
+    // Navigate's way through Far Claw Villas Portal: before Start (`-far-claw`), and through the
+    // portal walking south from its landing to the waypoint (`-far-claw-landed`).
+    let mut far = far_claw();
+    let at_arwic = GameState {
+        cell: Some(0xC9A8_002D),
+        local: Some((134.0, 100.0, 50.0)),
+        coords: Some((32.90, 59.20)),
+        heading: 90.0,
+        ..state.clone()
+    };
+    h.ui.windows.navigation.map_zoom = Default::default();
+    h.ui.windows.navigation.set_view(far.clone());
+    wait(&mut h, &at_arwic, &|_| true);
+    shot(&mut h, &at_arwic, "far-claw");
+    far.hunts = true;
+    far.running = true;
+    far.next = Some(2);
+    far.here = Some((53.70, 59.52));
+    let landed = GameState {
+        cell: Some(0xC9C2_0030),
+        local: Some((160.0, 108.0, 22.0)),
+        coords: Some((53.70, 59.52)),
+        heading: 180.0,
+        ..state.clone()
+    };
+    h.ui.windows.navigation.set_view(far);
+    wait(&mut h, &landed, &|_| true);
+    shot(&mut h, &landed, "far-claw-landed");
+
+    // A way through a hub: walking to its portal (`-hub`), and out of the hub's portal to
+    // Fort Tethana walking to the waypoint (`-hub-landed`).
+    let mut hub = through_a_hub();
+    hub.running = true;
+    hub.next = Some(1);
+    hub.here = Some((42.20, 33.30));
+    let by_the_hub = GameState {
+        cell: Some(0xA9B4_0002),
+        local: Some((12.0, 36.0, 50.0)),
+        coords: Some((42.20, 33.30)),
+        heading: 0.0,
+        ..state.clone()
+    };
+    h.ui.windows.navigation.map_zoom = Default::default();
+    h.ui.windows.navigation.underground.set(
+        DUNGEON,
+        vec![
+            [30.0, -120.0, -12.0, 70.0, -80.0, -6.0],
+            [70.0, -104.0, -12.0, 110.0, -96.0, -6.0],
+        ],
+    );
+    h.ui.windows.navigation.set_view(hub.clone());
+    wait(&mut h, &by_the_hub, &|_| true);
+    shot(&mut h, &by_the_hub, "hub");
+    hub.next = Some(4);
+    hub.here = Some((-17.20, -61.10));
+    let by_tethana = GameState {
+        cell: Some(0x3369_0008),
+        local: Some((12.0, 180.0, 50.0)),
+        coords: Some((-17.20, -61.10)),
+        heading: 30.0,
+        ..state.clone()
+    };
+    h.ui.windows.navigation.set_view(hub);
+    wait(&mut h, &by_tethana, &|_| true);
+    shot(&mut h, &by_tethana, "hub-landed");
 
     // Holtburg Dungeon, the player in its first room and a loop of the rooms about them on
     // their level.
@@ -1781,6 +2257,19 @@ fn drawn_over_the_data(dir: &std::path::Path, dats: &std::path::Path, view: &Nav
         click(&mut h, &state, "zoom in");
     }
     shot(&mut h, &state, "dungeon-zoom-in");
+    // The level above, then the route ended: back on the player's level, about them.
+    click(&mut h, &state, "level up");
+    shot(&mut h, &state, "dungeon-level-up");
+    let mut ended = h.ui.windows.navigation.view.clone();
+    ended.points.clear();
+    ended.next = None;
+    h.ui.windows.navigation.set_view(ended);
+    shot(&mut h, &state, "dungeon-ended");
+    // World chosen from the dungeon, then Here back to it.
+    click(&mut h, &state, "world");
+    shot(&mut h, &state, "dungeon-world");
+    click(&mut h, &state, "here");
+    shot(&mut h, &state, "dungeon-here");
 }
 
 /// The route list starts with To Waypoint, over the route files: greyed with no waypoint, and with

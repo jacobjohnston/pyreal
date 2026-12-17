@@ -40,6 +40,12 @@ const POINT: Argb = 0xFFFF_C266;
 pub const NEXT: Argb = 0xFFFF_F04D;
 const BAD: Argb = 0xFFFF_4D4D;
 const BADGE: Argb = 0xF014_1210;
+/// How strongly a leg already walked is drawn.
+const WALKED: f32 = 0.35;
+/// A portal's landing nearer its stand than this many pixels is not drawn apart from it.
+const LANDS_APART: f32 = 2.0;
+/// How far a jump's arc bows out, times its length.
+const BOW: f32 = 0.2;
 
 /// What a dungeon map shows, switched on the map itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -507,6 +513,10 @@ pub struct Placed {
     pub alpha: f32,
     /// Its level and height, where it is of this dungeon.
     pub level: Option<(usize, f32)>,
+    /// A portal step's landing, where it is on this map.
+    pub exit: Option<(f32, f32)>,
+    /// It stands for an underground portal step at its landing, where the route comes back up.
+    pub rises: bool,
 }
 
 /// The landblock metres of `s` in the dungeon of landblock `block`, and its height.
@@ -579,11 +589,19 @@ pub fn placed(scene: &Scene<'_>, nav: &NavView) -> Vec<Placed> {
                 _ if scene.shows.all_levels => FAR_STEP,
                 _ => 0.0,
             });
+            let exit = s.exit.map(|e| local(e, floors.block).0).filter(|e| {
+                e.0 >= west - EDGE_MARGIN
+                    && e.0 <= east + EDGE_MARGIN
+                    && e.1 >= south - EDGE_MARGIN
+                    && e.1 <= north + EDGE_MARGIN
+            });
             Some(Placed {
                 index,
                 spot,
                 alpha,
                 level: level.map(|l| (l, z)),
+                exit,
+                rises: false,
             })
         })
         .collect()
@@ -594,7 +612,7 @@ pub fn placed(scene: &Scene<'_>, nav: &NavView) -> Vec<Placed> {
 pub fn nearest(placed: &[Placed], view: &View, mouse: (f32, f32), reach: f32) -> Option<Placed> {
     placed
         .iter()
-        .filter(|s| s.alpha > 0.0)
+        .filter(|s| s.alpha > 0.0 && !s.rises)
         .map(|s| {
             let q = view.on(s.spot);
             (hypotf(q.0 - mouse.0, q.1 - mouse.1), *s)
@@ -602,6 +620,101 @@ pub fn nearest(placed: &[Placed], view: &View, mouse: (f32, f32), reach: f32) ->
         .filter(|(d, _)| *d <= reach)
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, s)| s)
+}
+
+/// Where a stretch of the route stands in a walk of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Walked {
+    Done,
+    /// Walked now, to the next step.
+    Now,
+    Ahead,
+}
+
+/// A stretch of the route as a map draws it, on the screen.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Piece {
+    pub from: (f32, f32),
+    pub to: (f32, f32),
+    /// A portal's or a recall's jump, drawn as a dashed arc; otherwise a walk.
+    pub jump: bool,
+    /// It ends at a portal's landing.
+    pub lands: bool,
+    /// A walk's in the route's colour, a jump's in its step's.
+    pub colour: Argb,
+    pub walked: Walked,
+    pub alpha: f32,
+}
+
+/// The stretches of the route from `steps` (each step, where it is drawn and how strongly) as
+/// `view` shows them: a walk from each step to the next, and after a portal with a known landing
+/// its jump there and the walk on; nothing between a way down and where the route rises. While a
+/// route walked once is hunted, those before the next step are done.
+#[must_use]
+pub fn pieces(nav: &NavView, steps: &[(Placed, (f32, f32), f32)], view: &View) -> Vec<Piece> {
+    let n = steps.len();
+    let legs = if nav.end == NavEnd::Loop && n > 2 {
+        n
+    } else {
+        n.saturating_sub(1)
+    };
+    let once = nav.end == NavEnd::Once;
+    let mut out = Vec::new();
+    for i in 0..legs {
+        let (a, b) = (&steps[i], &steps[(i + 1) % n]);
+        let alpha = a.2.min(b.2);
+        // The way from a way down to where the route rises again is underground.
+        if alpha <= 0.0 || b.0.rises {
+            continue;
+        }
+        let walked = match nav.next.filter(|_| nav.hunts) {
+            Some(next) if next == b.0.index => Walked::Now,
+            Some(next) if once && b.0.index < next => Walked::Done,
+            _ => Walked::Ahead,
+        };
+        // Where the route rises it walks on.
+        let kind = if a.0.rises {
+            NavKind::Point
+        } else {
+            nav.points[a.0.index].kind
+        };
+        let landing =
+            a.0.exit
+                .filter(|_| kind == NavKind::Portal)
+                .map(|e| view.on(e))
+                .filter(|q| hypotf(q.0 - a.1 .0, q.1 - a.1 .1) >= LANDS_APART);
+        let jumped = badge(kind).map_or(LEG, |(c, _)| c);
+        let piece = |from, to, jump: bool, lands, walked| Piece {
+            from,
+            to,
+            jump,
+            lands,
+            colour: if jump { jumped } else { LEG },
+            walked,
+            alpha,
+        };
+        match landing {
+            Some(at) => {
+                // The jump is behind once the walk on from its landing is begun.
+                let hop = if walked == Walked::Ahead {
+                    Walked::Ahead
+                } else {
+                    Walked::Done
+                };
+                out.push(piece(a.1, at, true, true, hop));
+                out.push(piece(at, b.1, false, false, walked));
+            }
+            // After a recall, or a portal whose landing isn't known, there is no walk.
+            None => out.push(piece(
+                a.1,
+                b.1,
+                matches!(kind, NavKind::Recall | NavKind::Portal),
+                false,
+                walked,
+            )),
+        }
+    }
+    out
 }
 
 /// How the route is drawn this frame beyond what the route holds: the step selected, the one
@@ -636,7 +749,8 @@ pub struct Sheet {
     pub k: f32,
 }
 
-/// The route, read only: its legs (dashed after a portal or a recall), then its steps with their
+/// The route, read only: its legs (a dashed arc after a portal or a recall, a portal's to its
+/// ringed landing and a walk on from there; faint once walked), then its steps with their
 /// badges, numbered when near enough, those on other levels fainter and the one held on top. The
 /// steps drawn, by number, and where.
 pub fn route(
@@ -671,38 +785,43 @@ pub fn route_on(
     let steps: Vec<(Placed, (f32, f32), f32, bool)> = placed
         .iter()
         .map(|s| match marks.held {
-            Some((id, at)) if id == nav.points[s.index].id => (*s, at, 1.0, true),
+            Some((id, at)) if id == nav.points[s.index].id && !s.rises => (*s, at, 1.0, true),
             _ => (*s, view.on(s.spot), s.alpha, false),
         })
         .collect();
     // Legs, from each step to the next, and back to the first on a loop.
-    let n = steps.len();
-    let legs = if nav.end == NavEnd::Loop && n > 2 {
-        n
-    } else {
-        n.saturating_sub(1)
-    };
-    for i in 0..legs {
-        let (a, b) = (&steps[i], &steps[(i + 1) % n]);
-        let alpha = a.2.min(b.2);
-        if alpha <= 0.0 {
-            continue;
+    let at: Vec<(Placed, (f32, f32), f32)> = steps.iter().map(|s| (s.0, s.1, s.2)).collect();
+    let pieces = pieces(nav, &at, view);
+    for piece in &pieces {
+        let fade = if piece.walked == Walked::Done {
+            WALKED
+        } else {
+            1.0
+        };
+        let colour = crate::draw::with_alpha(piece.colour, piece.alpha * fade);
+        let width = if piece.walked == Walked::Now {
+            2.8 * k
+        } else {
+            1.6 * k
+        };
+        leg(p, area, (piece.from, piece.to), (width, colour), piece.jump);
+    }
+    // Each portal's landing, ringed in the portal's colour; where the route rises too.
+    if let Some((colour, _)) = badge(NavKind::Portal) {
+        let rises = steps.iter().filter(|s| s.0.rises).map(|s| (s.1, s.2));
+        let lands = pieces.iter().filter(|q| q.lands).map(|q| (q.to, q.alpha));
+        for (at, alpha) in lands.chain(rises) {
+            if alpha > 0.0 && area.contains(at.0, at.1) {
+                let c = crate::draw::with_alpha(colour, alpha);
+                aw::ring(p, at, 4.0 * k, 1.3 * k, c, false);
+            }
         }
-        let colour = crate::draw::with_alpha(LEG, alpha);
-        let into_next = nav.hunts && nav.next == Some(b.0.index);
-        let width = if into_next { 2.8 * k } else { 1.6 * k };
-        // After a recall or a portal there is no walk.
-        let jump = matches!(
-            nav.points[a.0.index].kind,
-            NavKind::Recall | NavKind::Portal
-        );
-        leg(p, area, (a.1, b.1), (width, colour), jump);
     }
     let numbers = view.scale / p.scale >= NUMBERS_FROM;
     let mut drawn = Vec::new();
     for top in [false, true] {
         for (s, q, alpha, held) in &steps {
-            if *held != top || *alpha <= 0.0 || !area.contains(q.0, q.1) {
+            if *held != top || *alpha <= 0.0 || s.rises || !area.contains(q.0, q.1) {
                 continue;
             }
             let step = &nav.points[s.index];
@@ -824,48 +943,38 @@ fn inside(r: Rect, a: (f32, f32), b: (f32, f32)) -> Option<((f32, f32), (f32, f3
     ))
 }
 
-/// A leg of the route, dashed where it is no walk, with an arrowhead at its middle when long.
+/// A leg of the route: straight where it is walked, a dashed arc where it is jumped; with an
+/// arrowhead at its middle when long.
 fn leg(
     p: &mut Painter<'_>,
     area: Rect,
     (a, b): ((f32, f32), (f32, f32)),
     (width, colour): (f32, Argb),
-    dashed: bool,
+    jump: bool,
 ) {
     let k = p.scale;
     let length = hypotf(b.0 - a.0, b.1 - a.1);
-    let Some((from, to)) = inside(area, a, b) else {
+    if length < 1e-3 {
         return;
-    };
-    if dashed {
-        let shown = hypotf(to.0 - from.0, to.1 - from.1);
-        let (dash, gap) = (5.0 * k, 4.0 * k);
-        let point = |d: f32| {
-            let f = d / shown.max(1e-6);
-            (from.0 + (to.0 - from.0) * f, from.1 + (to.1 - from.1) * f)
-        };
-        let mut along = 0.0;
-        while along < shown {
-            aw::stroke(
-                p,
-                point(along),
-                point((along + dash).min(shown)),
-                width,
-                colour,
-            );
-            along += dash + gap;
-        }
-    } else {
+    }
+    let (ux, uy) = ((b.0 - a.0) / length, (b.1 - a.1) / length);
+    // The arc bows to the right of the way it goes, its middle the bow's half out.
+    let bow = if jump { BOW * length } else { 0.0 };
+    let middle = (
+        (a.0 + b.0) / 2.0 - uy * bow / 2.0,
+        (a.1 + b.1) / 2.0 + ux * bow / 2.0,
+    );
+    if jump {
+        let control = ((a.0 + b.0) / 2.0 - uy * bow, (a.1 + b.1) / 2.0 + ux * bow);
+        let path = arc(a, control, b);
+        dashed(p, area, &path, (width, colour));
+    } else if let Some((from, to)) = inside(area, a, b) {
         aw::stroke(p, from, to, width, colour);
     }
     if length < 48.0 * k {
         return;
     }
-    let (ux, uy) = ((b.0 - a.0) / length, (b.1 - a.1) / length);
-    let tip = (
-        (a.0 + b.0) / 2.0 + ux * 4.0 * k,
-        (a.1 + b.1) / 2.0 + uy * 4.0 * k,
-    );
+    let tip = (middle.0 + ux * 4.0 * k, middle.1 + uy * 4.0 * k);
     if !area.contains(tip.0, tip.1) {
         return;
     }
@@ -878,9 +987,220 @@ fn leg(
     }
 }
 
+/// The curve from `a` to `b` drawn towards `control`, as a few straight pieces.
+fn arc(a: (f32, f32), control: (f32, f32), b: (f32, f32)) -> Vec<(f32, f32)> {
+    const PARTS: u8 = 24;
+    (0..=PARTS)
+        .map(|i| {
+            let t = f32::from(i) / f32::from(PARTS);
+            let (s, u) = ((1.0 - t) * (1.0 - t), 2.0 * (1.0 - t) * t);
+            let v = t * t;
+            (
+                s * a.0 + u * control.0 + v * b.0,
+                s * a.1 + u * control.1 + v * b.1,
+            )
+        })
+        .collect()
+}
+
+/// `path` in dashes, the parts inside `area`.
+fn dashed(p: &mut Painter<'_>, area: Rect, path: &[(f32, f32)], (width, colour): (f32, Argb)) {
+    let k = p.scale;
+    let (dash, gap) = (5.0 * k, 4.0 * k);
+    // How far along the dash or the gap begun at the start of each piece.
+    let mut along = 0.0f32;
+    for w in path.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let length = hypotf(b.0 - a.0, b.1 - a.1);
+        let point = |d: f32| {
+            let f = d / length.max(1e-6);
+            (a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f)
+        };
+        let mut d = 0.0;
+        while d < length {
+            let into = along % (dash + gap);
+            let left = if into < dash {
+                dash - into
+            } else {
+                dash + gap - into
+            }
+            .max(0.01);
+            let end = (d + left).min(length);
+            if into < dash {
+                if let Some((from, to)) = inside(area, point(d), point(end)) {
+                    aw::stroke(p, from, to, width, colour);
+                }
+            }
+            along += end - d;
+            d = end;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::panels::navigation::NavPointView;
+
+    /// A step with its kind, where it is and a portal's landing; a step placed and drawn; and a
+    /// route of them as [`walk`] lays it.
+    type Step = (NavKind, (f32, f32), Option<(f32, f32)>);
+    type Drawn = (Placed, (f32, f32), f32);
+    type Walk = (NavView, Vec<Drawn>, View);
+
+    /// A route walked once of `kinds`, each step at its `(east, north)` metres with a portal's
+    /// landing, and the steps placed on a view one pixel a metre, north up.
+    fn walk(kinds: &[Step]) -> Walk {
+        let view = View::new((0.0, 0.0), 1.0, (0.0, 0.0), 0.0);
+        let nav = NavView {
+            end: NavEnd::Once,
+            to_waypoint: true,
+            points: kinds
+                .iter()
+                .map(|(kind, ..)| NavPointView {
+                    kind: *kind,
+                    ..NavPointView::default()
+                })
+                .collect(),
+            ..NavView::default()
+        };
+        let steps = kinds
+            .iter()
+            .enumerate()
+            .map(|(index, (_, spot, exit))| {
+                let placed = Placed {
+                    index,
+                    spot: *spot,
+                    alpha: 1.0,
+                    level: None,
+                    exit: *exit,
+                    rises: false,
+                };
+                (placed, view.on(*spot), 1.0)
+            })
+            .collect();
+        (nav, steps, view)
+    }
+
+    /// The pieces as `(from, to, jump, lands, walked)`.
+    #[allow(clippy::type_complexity)]
+    fn drawn(
+        nav: &NavView,
+        steps: &[(Placed, (f32, f32), f32)],
+        view: &View,
+    ) -> Vec<((f32, f32), (f32, f32), bool, bool, Walked)> {
+        pieces(nav, steps, view)
+            .iter()
+            .map(|p| (p.from, p.to, p.jump, p.lands, p.walked))
+            .collect()
+    }
+
+    /// Navigate's way through Far Claw Villas Portal: a walk to the portal, the portal, whose
+    /// landing is 500 m north, and the waypoint 50 m back south of it.
+    fn far_claw() -> Walk {
+        walk(&[
+            (NavKind::Point, (0.0, 0.0), None),
+            (NavKind::Portal, (0.0, 10.0), Some((0.0, 500.0))),
+            (NavKind::Point, (5.0, 450.0), None),
+        ])
+    }
+
+    #[test]
+    fn a_portal_is_drawn_as_its_jump_to_its_landing_and_the_walk_on_from_there() {
+        let (nav, steps, view) = far_claw();
+        let (stand, landing, goal) = ((0.0, -10.0), (0.0, -500.0), (5.0, -450.0));
+        assert_eq!(
+            drawn(&nav, &steps, &view),
+            vec![
+                ((0.0, -0.0), stand, false, false, Walked::Ahead),
+                (stand, landing, true, true, Walked::Ahead),
+                (landing, goal, false, false, Walked::Ahead),
+            ]
+        );
+        // The jump in the portal's purple, the walks in the route's colour.
+        let colours: Vec<Argb> = pieces(&nav, &steps, &view)
+            .iter()
+            .map(|p| p.colour)
+            .collect();
+        let purple = badge(NavKind::Portal).map(|(c, _)| c);
+        assert_eq!(colours, vec![LEG, purple.unwrap_or(0), LEG]);
+    }
+
+    #[test]
+    fn each_leg_is_drawn_done_or_walked_now_as_the_hunt_goes_along_it() {
+        let (mut nav, steps, view) = far_claw();
+        nav.hunts = true;
+        let walked = |nav: &NavView| -> Vec<Walked> {
+            pieces(nav, &steps, &view)
+                .iter()
+                .map(|p| p.walked)
+                .collect()
+        };
+        nav.next = Some(1);
+        assert_eq!(
+            walked(&nav),
+            vec![Walked::Now, Walked::Ahead, Walked::Ahead],
+            "walking to the portal"
+        );
+        nav.next = Some(2);
+        assert_eq!(
+            walked(&nav),
+            vec![Walked::Done, Walked::Done, Walked::Now],
+            "through the portal, walking from its landing"
+        );
+        // A loop starts over, so only the jump just taken is behind.
+        nav.end = NavEnd::Loop;
+        assert_eq!(
+            walked(&nav),
+            vec![Walked::Ahead, Walked::Done, Walked::Now, Walked::Ahead]
+        );
+    }
+
+    #[test]
+    fn a_recall_or_a_portal_whose_landing_isnt_known_jumps_straight_to_the_next_step() {
+        let (nav, steps, view) = walk(&[
+            (NavKind::Recall, (0.0, 0.0), None),
+            (NavKind::Portal, (0.0, 10.0), None),
+            (NavKind::Portal, (0.0, 20.0), Some((0.5, 20.0))),
+            (NavKind::Point, (0.0, 30.0), None),
+        ]);
+        assert_eq!(
+            drawn(&nav, &steps, &view),
+            vec![
+                ((0.0, -0.0), (0.0, -10.0), true, false, Walked::Ahead),
+                ((0.0, -10.0), (0.0, -20.0), true, false, Walked::Ahead),
+                ((0.0, -20.0), (0.0, -30.0), true, false, Walked::Ahead),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_way_through_a_dungeon_leaves_a_gap_and_walks_on_from_where_it_rises() {
+        // A walk to a portal into a hub, the hub's portal out standing at its landing far
+        // away, and the waypoint by it.
+        let (mut nav, mut steps, view) = walk(&[
+            (NavKind::Point, (0.0, 0.0), None),
+            (NavKind::Portal, (0.0, 10.0), None),
+            (NavKind::Portal, (-9000.0, -6000.0), None),
+            (NavKind::Point, (-9000.0, -6100.0), None),
+        ]);
+        steps[2].0.rises = true;
+        nav.hunts = true;
+        nav.next = Some(3);
+        assert_eq!(
+            drawn(&nav, &steps, &view),
+            vec![
+                ((0.0, -0.0), (0.0, -10.0), false, false, Walked::Done),
+                (
+                    (-9000.0, 6000.0),
+                    (-9000.0, 6100.0),
+                    false,
+                    false,
+                    Walked::Now
+                ),
+            ]
+        );
+    }
 
     #[test]
     fn a_view_turned_puts_the_way_faced_up_and_reads_a_pixel_back_to_its_spot() {

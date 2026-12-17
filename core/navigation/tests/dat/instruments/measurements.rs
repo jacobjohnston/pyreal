@@ -171,6 +171,7 @@ fn journey_planning_cost_over_a_world_of_portals() {
             levels: (None, None),
             retired: None,
             requires: Vec::new(),
+            traits: Vec::new(),
         });
     }
     let mut store = PortalStore::new("synthetic");

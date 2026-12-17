@@ -42,8 +42,7 @@ pub const CRUMBS_MOST: usize = 20;
 pub const CRUMBS_WITHIN: f32 = 150.0;
 /// The most other monsters given a line of sight.
 pub const OTHERS_MOST: usize = 12;
-/// The distance labels over the points walked to next, and the longest a label's words run.
-pub const AHEAD_LABELS: usize = 3;
+/// The longest a label's words run.
 const LABEL_CHARS: usize = 28;
 
 /// The points ahead drawn however far they are (within [`ALWAYS_WITHIN`]): the next and the two
@@ -632,11 +631,9 @@ fn route_marks(
     first.filter(|_| walking).and_then(|k| placed(travel.at(k)))
 }
 
-/// The text over the route's points, with where each stands, into `out` (emptied first): over the
-/// [`AHEAD_LABELS`] points walked to next their number, what is done there and how far it is
-/// ("#3 Jump, 41 m"), and over the others near the character their number as the Navigation
-/// window counts them, with names also what is done there. A point with no place is told over the
-/// point before it.
+/// The text over the route's points, with where each stands, into `out` (emptied first): over
+/// every point with a place within [`LABEL_WITHIN`] of the character its number as the Navigation
+/// window counts them, and with names also what is done there. Off leaves none.
 pub fn labels(
     route: &NavRoute,
     here: &Position,
@@ -644,54 +641,15 @@ pub fn labels(
     out: &mut Vec<(Position, String)>,
 ) {
     out.clear();
-    let n = route.points.len();
-    let mut ahead = Vec::new();
-    if let Some(active) = route.heading_to().filter(|_| n > 0) {
-        let mut i = active.min(n - 1);
-        for _ in 0..n {
-            if let Some(at) = route.points[i].at {
-                let d = distance_text(f64::from(flat(here, &at)));
-                let text = match action(route, i) {
-                    Some(does) => format!("#{} {does}, {d}", i + 1),
-                    None => format!("#{} {d}", i + 1),
-                };
-                out.push((at, text));
-                ahead.push(i);
-                if ahead.len() == AHEAD_LABELS {
-                    break;
-                }
-            }
-            i = if i + 1 < n {
-                i + 1
-            } else if route.circular() {
-                0
-            } else {
-                break;
-            };
-        }
-    }
     if settings.labels == 0 {
         return;
     }
     for (i, point) in route.points.iter().enumerate() {
-        if ahead.contains(&i) {
-            continue;
-        }
         let Some(at) = point.at.filter(|at| distance(here, at) <= LABEL_WITHIN) else {
             continue;
         };
         let mut text = (i + 1).to_string();
-        let (glyph, ..) = look(route, i);
-        let does = match glyph {
-            NavGlyph::Point => None,
-            NavGlyph::Pause => Some("pause"),
-            NavGlyph::Chat => Some("chat"),
-            NavGlyph::Portal => Some("portal"),
-            NavGlyph::Recall => Some("recall"),
-            NavGlyph::Jump => Some("jump"),
-            NavGlyph::Use => Some("use"),
-        };
-        if let Some(does) = does.filter(|_| settings.labels > 1) {
+        if let Some(does) = action(route, i).filter(|_| settings.labels > 1) {
             text = format!("{text} {does}");
         }
         out.push((at, text));
@@ -909,11 +867,10 @@ mod tests {
         let mut said = Vec::new();
         labels(&route, &at(4.0), set, &mut said);
         let words: Vec<&str> = said.iter().map(|(_, t)| t.as_str()).collect();
-        // The next three with how far they are, and the one passed by its number.
-        assert_eq!(words, ["#2 6 m", "#3 16 m", "#4 196 m", "1"]);
+        // Each point near by its number, the far one none, whether passed or ahead.
+        assert_eq!(words, ["1", "2", "3"]);
         labels(&route, &at(4.0), Settings { labels: 0, ..set }, &mut said);
-        let words: Vec<&str> = said.iter().map(|(_, t)| t.as_str()).collect();
-        assert_eq!(words, ["#2 6 m", "#3 16 m", "#4 196 m"]);
+        assert!(said.is_empty(), "Off leaves the next points unlabelled too");
     }
 
     #[test]
@@ -1005,7 +962,10 @@ mod tests {
         let mut said = Vec::new();
         labels(&route, &at(0.0), guided, &mut said);
         let words: Vec<&str> = said.iter().map(|(_, t)| t.as_str()).collect();
-        assert_eq!(words, ["#1 200 m", "#2 1.1 km"]);
+        assert!(
+            words.is_empty(),
+            "a point past the label range has none, next or not"
+        );
     }
 
     #[test]
@@ -1185,7 +1145,7 @@ mod tests {
     }
 
     #[test]
-    fn the_labels_ahead_say_what_is_done_at_a_point() {
+    fn the_names_setting_says_what_is_done_at_every_point_near() {
         let mut route = east(&[0.0, 10.0, 20.0], Some(1), Shape::Once);
         route.points.insert(
             2,
@@ -1202,9 +1162,16 @@ mod tests {
             walk: false,
         };
         let mut said = Vec::new();
+        let names = Settings {
+            labels: 2,
+            ..Settings::default()
+        };
+        labels(&route, &at(4.0), names, &mut said);
+        let words: Vec<&str> = said.iter().map(|(_, t)| t.as_str()).collect();
+        assert_eq!(words, ["1", "2 Use Holtburg Portal", "4 Jump"]);
         labels(&route, &at(4.0), Settings::default(), &mut said);
         let words: Vec<&str> = said.iter().map(|(_, t)| t.as_str()).collect();
-        assert_eq!(words, ["#2 Use Holtburg Portal, 6 m", "#4 Jump, 16 m", "1"]);
+        assert_eq!(words, ["1", "2", "4"]);
     }
 
     #[test]

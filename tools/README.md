@@ -180,3 +180,20 @@ database and patches, publish the file at an `https://` address, and name it as
 `weakness_table` in the world's list entry; the creature data in it is the world's.
 `PYREAL_TEST_WORLD_DB` and `PYREAL_TEST_LAUNCH_WORLD_BASE` let the ignored test check the
 shipped tables against the databases.
+
+## `portal-lists`: the portal lists travel ships
+
+`portal-lists/` writes `core/navigation/data/portals-<server>.tsv`, every portal a kind of server
+places or spawns, with what it asks and what it is (hidden, spawned, in or into a dungeon with
+monsters). It runs Dereth's own portal table code (`dereth-world-places`, the code Empyrean's
+`/portals` runs) over a world pack, so it is not in this workspace: it builds against a Dereth
+checkout beside this one (`<folder>/pyreal` and `<folder>/dereth`).
+
+```text
+cargo run --release --manifest-path tools/portal-lists/Cargo.toml -- <world.pack> <out.tsv> <source line>
+```
+
+The packs: Empyrean's era layers (`empyrean-import fetch --world dereth-eor|dereth-infiltration|dereth-launch --latest --pack`),
+ACE's end of retail (`empyrean-import fetch --world patches --pack`, which gives the same list as
+Empyrean's), and the AC1999 server's world (`empyrean-import ac1999 --revision <commit> --source
+<AC1999 checkout> --target source --allow-incomplete`).

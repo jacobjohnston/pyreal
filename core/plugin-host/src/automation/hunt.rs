@@ -425,10 +425,26 @@ pub fn where_to_hunt_toml(w: &WhereToHunt) -> String {
     doc.to_string()
 }
 
-/// A place a route file names, as the engine takes it.
+/// A place a route file names, as the engine takes it: in the dungeon cell a planned route keeps
+/// beside the map coordinates, when it has one.
 fn place_of(v: &Value) -> Option<Place> {
     let p = crate::places::from_value(v).ok()?;
-    Some(super::inventory::place_of(&p))
+    let place = super::inventory::place_of(&p);
+    let cell = v
+        .get("cell")
+        .as_i64()
+        .and_then(|c| u32::try_from(c).ok())
+        .filter(|c| c & 0xFFFF >= 0x0100);
+    Some(cell.map_or(place, |cell| {
+        let (x, y, z) = place.global();
+        let block = |b: u32| f32::from(u8::try_from(b & 0xFF).unwrap_or(0)) * 192.0;
+        Place {
+            cell,
+            x: x - block(cell >> 24),
+            y: y - block(cell >> 16),
+            z,
+        }
+    }))
 }
 
 /// A route value, as [`crate::navfile::parse`] reads one, as the engine's route named `name`.

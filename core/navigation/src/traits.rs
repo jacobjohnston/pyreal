@@ -1,0 +1,116 @@
+//! What a portal is beyond what it asks ([`crate::requirement`]): hidden from the interface, made
+//! by a spawner, or standing in or leading into a dungeon with creatures in it.
+//!
+//! In the store each is a term, and a portal's terms are one field, separated by `;`:
+//!
+//! | Term | The portal… |
+//! |---|---|
+//! | `hidden` | is hidden from the interface (a trap's, or a dungeon's own way between its rooms) |
+//! | `spawned` | is made by a spawner, so it may not be standing |
+//! | `stands-among-monsters <low> <high>` | stands in a dungeon where creatures of these levels spawn |
+//! | `leads-among-monsters <low> <high>` | leads into one |
+//!
+//! A level of `0` is one not known. A reader keeps a term it does not know as [`Trait::Other`].
+
+use std::fmt;
+
+/// One thing a portal is.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Trait {
+    /// Its weenie hides it from the interface.
+    Hidden,
+    /// A spawner makes it.
+    Spawned,
+    /// It stands in a dungeon where creatures of these levels spawn.
+    StandsAmongMonsters { low: i32, high: i32 },
+    /// It leads into a dungeon where creatures of these levels spawn.
+    LeadsAmongMonsters { low: i32, high: i32 },
+    /// A term this reader does not know, as written.
+    Other(String),
+}
+
+impl Trait {
+    /// Reads one term.
+    #[must_use]
+    pub fn parse(term: &str) -> Self {
+        let mut words = term.split(' ');
+        let levels = |w: &mut std::str::Split<'_, char>| {
+            let low = w.next()?.parse().ok()?;
+            let high = w.next()?.parse().ok()?;
+            w.next().is_none().then_some((low, high))
+        };
+        match words.next() {
+            Some("hidden") if term == "hidden" => Self::Hidden,
+            Some("spawned") if term == "spawned" => Self::Spawned,
+            Some("stands-among-monsters") => levels(&mut words).map_or_else(
+                || Self::Other(term.to_owned()),
+                |(low, high)| Self::StandsAmongMonsters { low, high },
+            ),
+            Some("leads-among-monsters") => levels(&mut words).map_or_else(
+                || Self::Other(term.to_owned()),
+                |(low, high)| Self::LeadsAmongMonsters { low, high },
+            ),
+            _ => Self::Other(term.to_owned()),
+        }
+    }
+}
+
+impl fmt::Display for Trait {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Hidden => f.write_str("hidden"),
+            Self::Spawned => f.write_str("spawned"),
+            Self::StandsAmongMonsters { low, high } => {
+                write!(f, "stands-among-monsters {low} {high}")
+            }
+            Self::LeadsAmongMonsters { low, high } => {
+                write!(f, "leads-among-monsters {low} {high}")
+            }
+            Self::Other(term) => f.write_str(term),
+        }
+    }
+}
+
+/// The field of `traits`: `-` for none, else the terms separated by `;`.
+#[must_use]
+pub fn write_field(traits: &[Trait]) -> String {
+    if traits.is_empty() {
+        return "-".to_owned();
+    }
+    let terms: Vec<String> = traits.iter().map(ToString::to_string).collect();
+    terms.join(";")
+}
+
+/// Reads a field [`write_field`] wrote.
+#[must_use]
+pub fn read_field(field: &str) -> Vec<Trait> {
+    if field == "-" || field.is_empty() {
+        return Vec::new();
+    }
+    field.split(';').map(Trait::parse).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    //! Behaviour: none (the store's traits field, written and read back).
+    use super::*;
+
+    #[test]
+    fn every_trait_reads_back_as_written_and_an_unknown_one_is_kept() {
+        let all = vec![
+            Trait::Hidden,
+            Trait::Spawned,
+            Trait::StandsAmongMonsters { low: 5, high: 30 },
+            Trait::LeadsAmongMonsters { low: 0, high: 0 },
+            Trait::Other("tidal".into()),
+        ];
+        let field = write_field(&all);
+        assert_eq!(read_field(&field), all);
+        assert_eq!(write_field(&[]), "-");
+        assert!(read_field("-").is_empty());
+        assert_eq!(
+            read_field("leads-among-monsters 5"),
+            vec![Trait::Other("leads-among-monsters 5".into())]
+        );
+    }
+}

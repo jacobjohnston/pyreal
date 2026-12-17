@@ -7,7 +7,7 @@
 //! portal once standing at it, recalling by item, by spell (taking up a caster and going into
 //! the magic stance first) or by command, and handing a person's token back to them (the Training
 //! Academy's way out, which the player is asked about first: it is for good). What each use shows
-//! is learned and kept per world: where a portal sent the character, that it refused, where each
+//! is learned and kept per world and account: where a portal sent the character, that it refused, where each
 //! recall landed. A leg that fails is learned from and the journey planned again.
 //!
 //! One journey runs at a time. It is asked for with a
@@ -15,14 +15,20 @@
 //! [`TravelEvent`](crate::travel::TravelEvent)s; its state for display is a
 //! [`TripView`](crate::travel::TripView). The player's own movement ends it.
 //!
-//! The store is one text file per world, in the folder the travel was given, beside an optional
-//! hints file read at each start and never written.
+//! The store is one text file per world and account (an account's first begins from the world's
+//! shared file of earlier clients), in the folder the travel was given, beside an optional hints
+//! file read at each start and never written. A world whose server publishes no portal table has
+//! the portal list of its kind of server as hints ([`pyreal_navigation::portal_list()`]), and on
+//! every world that list says what each published or learned portal asks and is.
+//! Each save reads the file again and takes in what another client of the same account wrote to
+//! it since. A file that is there but does not read (a later client's, or damaged) is never
+//! written: the session keeps what it learns in memory.
 //!
 //! Planning is never done in the frame: journeys and routes are asked of [`crate::planning`] and
 //! taken up when they are answered, some frames later; the character stands while it waits.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use pyreal_dat::RetailDatStore;
@@ -130,8 +136,18 @@ pub enum TravelRequest {
     /// Use each recall whose destination is not yet known, to learn it.
     LearnRecalls { id: u64 },
     /// The walking route there, round what stands in the way and through doors, planned but not
-    /// walked.
-    Route { id: u64, target: TravelTarget },
+    /// walked: from `from` (the character when `None`), ending within `near` metres of the target
+    /// when given (an object's at least its use range).
+    Route {
+        id: u64,
+        target: TravelTarget,
+        from: Option<Position>,
+        near: Option<f32>,
+    },
+    /// What ground `at` is on, and the stretch of it a walk joins.
+    Where { id: u64, at: Position },
+    /// The cells of the dungeon or building `at` is in, and the ways between them.
+    Cells { id: u64, at: Position },
     /// The rooms of the dungeon the character stands in, a patrol starting where it stands.
     Rooms { id: u64 },
     /// RynthAi's dungeon patrol laid from where `ask` says the character stands, built off the
@@ -255,6 +271,61 @@ pub struct TravelPlan {
     pub seconds: f32,
 }
 
+/// What ground a place is on, and the stretch of it a walk joins.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TravelWhere {
+    /// The place asked about.
+    pub at: Position,
+    /// What ground it is: outdoors, a building's inside or a dungeon; `None` for an inside the
+    /// client cannot tell.
+    pub kind: Option<GroundKind>,
+    /// The stretch of ground a walk from it reaches, by a name of the client's own: two places of
+    /// the same name are joined by walking. `None` where it cannot tell.
+    pub area: Option<String>,
+}
+
+/// What ground a place is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroundKind {
+    Outdoors,
+    Building,
+    Dungeon,
+}
+
+impl GroundKind {
+    /// Its name, as a plugin reads it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Outdoors => "outdoors",
+            Self::Building => "building",
+            Self::Dungeon => "dungeon",
+        }
+    }
+}
+
+impl TravelWhere {
+    /// What `at` is, from the realm the client's planner reads it in.
+    #[must_use]
+    pub fn of(at: Position, realm: Option<pyreal_navigation::Realm>) -> Self {
+        use pyreal_navigation::Realm;
+        let outdoors = at.cell.0 & 0xFFFF < 0x0100;
+        let kind = match (outdoors, realm) {
+            (true, _) => Some(GroundKind::Outdoors),
+            (false, Some(Realm::Outdoors)) => Some(GroundKind::Building),
+            (false, Some(_)) => Some(GroundKind::Dungeon),
+            (false, None) => None,
+        };
+        let area = realm.map(|r| match r {
+            Realm::Outdoors => String::from("outdoors"),
+            Realm::Dungeon(block) => format!("dungeon:{block:04X}"),
+            Realm::Part(cell) => format!("part:{:08X}", cell.0),
+            Realm::Set { part, set } => format!("part:{:08X}:{set}", part.0),
+        });
+        Self { at, kind, area }
+    }
+}
+
 /// A walking route, planned but not walked: the client's own planner's answer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TravelRoute {
@@ -323,6 +394,13 @@ pub enum TravelEvent {
         id: u64,
         route: Result<TravelRoute, String>,
     },
+    /// The answer to [`TravelRequest::Where`].
+    Where { id: u64, place: TravelWhere },
+    /// The answer to [`TravelRequest::Cells`]; `None` where the cells cannot be read.
+    Cells {
+        id: u64,
+        cells: Option<pyreal_navigation::cells::Rooms>,
+    },
     /// Leg `index` began.
     Leg {
         id: u64,
@@ -369,6 +447,11 @@ pub struct TripView {
     pub target: Option<Position>,
     /// The way still to go: the rest of the walk being followed, then each later leg's end.
     pub route: Vec<Position>,
+    /// The way still to walk, as one line: from the corner of the walk being followed that the
+    /// character has passed last, through the rest of it and each walk after it, to where the
+    /// route next leaves the ground (a portal, a recall, a hand-back, a drop) or ends. Walking on
+    /// along it drops its corners from the front; a new plan replaces it.
+    pub way: Vec<Position>,
     /// The goal.
     pub goal: Position,
 }
@@ -479,6 +562,8 @@ pub struct TravelInput<'a> {
     pub fizzled: bool,
     /// Where an object is.
     pub object: &'a dyn Fn(ObjectId) -> Option<Position>,
+    /// What a walk to use an object needs to know of it.
+    pub use_of: &'a dyn Fn(ObjectId) -> Option<ObjectUse>,
     /// The people in sight who send the character on for a token handed back.
     pub hand_backs: Vec<HandBackSeen>,
     /// An item of this name the character holds, if any.
@@ -487,6 +572,15 @@ pub struct TravelInput<'a> {
     pub answer: Option<bool>,
     /// Whether the character is dead: its body's forward motion is `Dead`.
     pub dead: bool,
+}
+
+/// What a walk to use an object needs to know of it: its use radius, when its description gives
+/// one, and its body (its setup and scale), whose cylinder the use is measured from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ObjectUse {
+    pub use_radius: Option<f32>,
+    pub setup: Option<u32>,
+    pub scale: f32,
 }
 
 impl std::fmt::Debug for TravelInput<'_> {
@@ -704,6 +798,9 @@ struct Trip {
     purpose: Purpose,
     target: TravelTarget,
     goal: Option<Position>,
+    /// How near the goal the last walk ends where no walk gets to it: an object's use range;
+    /// `None` to go to the goal itself.
+    reach: Option<f32>,
     allow: TravelAllow,
     journey: Option<Journey>,
     /// The legs as shown, the first walk's doors among them.
@@ -795,13 +892,46 @@ const STANCE_SETTLE: f64 = 1.5;
 /// A portal is used from this close.
 const PORTAL_REACH: f32 = 3.0;
 /// An object whose own place a body cannot walk to (a shopkeeper behind a counter, someone in a
-/// booth with a window to the street) is walked to within this of it: inside the distance an
-/// object is used from.
+/// booth with a window to the street), and whose use radius is not known, is walked to within this
+/// of it: inside the distance most objects are used from.
 pub const OBJECT_REACH: f32 = 3.0;
+/// How far inside an object's use range a walk to it ends, meters: a body stops within a third of
+/// a meter of where it was walked to, and the server's last word of where it stood may lag.
+pub const USE_MARGIN: f32 = 0.5;
+
+/// How far from an object's middle a walk to use it ends: within its use radius, which a use
+/// measures between the two bodies' cylinders (`object_radius` and `body_radius` across), less
+/// [`USE_MARGIN`], and at least that margin; [`OBJECT_REACH`] when its use radius is not known.
+#[must_use]
+pub fn use_reach(use_radius: Option<f32>, object_radius: f32, body_radius: f32) -> f32 {
+    use_radius.map_or(OBJECT_REACH, |u| {
+        (u.max(0.0) + object_radius.max(0.0) + body_radius.max(0.0) - USE_MARGIN).max(USE_MARGIN)
+    })
+}
 /// The spell that sends a character to where the last portal it used sent it.
 pub const PORTAL_RECALL: u32 = 2645;
 /// The server's word that a cast fizzled (`Communication_WeenieError` code).
 pub const FIZZLED: u32 = 0x0402;
+/// The server's answers to a portal's use that are that portal's own refusal (`WeenieError`
+/// codes): player killer status, expansion, quest, advocate, players, level too low or too high.
+pub const PORTAL_REFUSALS: [u32; 9] = [
+    0x045C, 0x045D, 0x0466, 0x0474, 0x04A8, 0x04AA, 0x04AB, 0x04AC, 0x04F3,
+];
+/// Wall seconds a portal used outside a journey has to take the character into portal space: a
+/// route's use may be from afar, walked to first (the route's own wait for it).
+pub const OUTSIDE_USE_WAIT: f64 = 60.0;
+
+/// A portal used outside a journey (a plugin's route), watched for where it sends the character.
+#[derive(Debug, Clone)]
+struct OutsideUse {
+    seen: PortalSeen,
+    /// The character who used it, whose Portal Recall it sets.
+    character: String,
+    /// When it was used, wall seconds.
+    since: f64,
+    /// Portal space was entered since.
+    in_space: bool,
+}
 /// How near the person of a hand-back the character stands before it uses them or gives back
 /// the token, metres: the server walks it the last of the way.
 const HAND_BACK_REACH: f32 = 4.0;
@@ -824,6 +954,16 @@ fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+/// The identity of `account`'s store on `world`: each account learns its own portals.
+#[must_use]
+pub fn account_world(world: &str, account: &str) -> String {
+    if account.is_empty() {
+        world.to_owned()
+    } else {
+        format!("{world}#{}", account.to_lowercase())
+    }
 }
 
 /// A world identity as a file name.
@@ -955,19 +1095,88 @@ pub fn planner(land: &Arc<DatLandSource>, store: &Arc<RetailDatStore>) -> Result
     ))
 }
 
+/// The store file at `path`, as `parse` reads it: `None` when there is none, or it is empty, which
+/// holds nothing to lose.
+///
+/// A write cut short by a crash could leave the file empty, or with its last line cut off: a last
+/// line with no line break after it that does not read, even part way through a character, is
+/// dropped and the whole lines before it are read.
+///
+/// # Errors
+/// Why a file that is there does not read: as text, or as a store, anywhere but a cut-short last
+/// line.
+fn read_store_file<T, E: std::fmt::Display>(
+    path: &Path,
+    parse: impl Fn(&str) -> Result<T, E>,
+) -> Result<Option<T>, String> {
+    let bytes = match crate::platform::files::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    let text = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        // A character cut off at the very end, which only a cut-short last line has.
+        Err(e) if e.utf8_error().error_len().is_none() => {
+            let whole = e.utf8_error().valid_up_to();
+            String::from_utf8_lossy(&e.as_bytes()[..whole]).into_owned()
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    parse(&text)
+        .or_else(|e| {
+            let whole_lines = text
+                .rfind('\n')
+                .filter(|_| !text.ends_with('\n'))
+                .map(|end| &text[..=end]);
+            match whole_lines.map(&parse) {
+                Some(Ok(store)) => {
+                    tracing::warn!(
+                        target: "travel",
+                        "{}: its last line was cut short; read without it",
+                        path.display()
+                    );
+                    Ok(store)
+                }
+                _ => Err(e),
+            }
+        })
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
 /// The travel: one journey at a time, and this world's portal and recall knowledge.
 pub struct Travel {
     files: StoreFiles,
     portals: PortalStore,
+    /// The store files found there but not read, each said once: never written over.
+    stores_left: BTreeSet<PathBuf>,
+    /// Each body's cylinder radius, by setup and scale: `None` for one whose setup does not read.
+    radii: HashMap<(u32, u32), Option<f32>>,
     /// What the server publishes, kept to merge into each world's store as it loads.
     published: Vec<pyreal_navigation::PortalEdge>,
+    /// The hints file's edges, as read with the world's store.
+    file_hints: Vec<pyreal_navigation::PortalEdge>,
+    /// The world's kind of server, whose portal list says what each portal asks and is, and goes
+    /// in as hints while the server publishes none ([`pyreal_navigation::portal_list`]); `None`
+    /// for none.
+    server: Option<pyreal_navigation::PortalWorld>,
     /// The spells the server's places say send to a fixed place.
     published_sendings: Vec<pyreal_navigation::Sending>,
+    /// The server's published places, as it published them, for plugins that read them.
+    published_places: Option<pyreal_navigation::PlaceStore>,
     planning: Option<Planning>,
     /// The planning's next job number.
     jobs: u64,
     /// Walking routes asked for (`TravelRequest::Route`): the job, and the request it answers.
     routes_asked: BTreeMap<u64, u64>,
+    /// Places asked about (`TravelRequest::Where`): the job, and the request and place it answers.
+    wheres_asked: BTreeMap<u64, (u64, Position)>,
+    /// Cells asked for (`TravelRequest::Cells`): the job, and the request it answers.
+    cells_asked: BTreeMap<u64, u64>,
     /// Rooms asked for (`TravelRequest::Rooms`): the job, and the request it answers.
     rooms_asked: BTreeMap<u64, u64>,
     /// Dungeon patrols asked for (`TravelRequest::DungeonPatrol`), the same way.
@@ -996,6 +1205,8 @@ pub struct Travel {
     token: Option<ObjectId>,
     requests: Vec<TravelRequest>,
     trip: Option<Trip>,
+    /// A portal used outside a journey, until it sends the character or the wait runs out.
+    outside_use: Option<OutsideUse>,
     events: Vec<TravelEvent>,
     /// Plan round creatures standing or ambling near the route.
     pub creatures: bool,
@@ -1037,11 +1248,18 @@ impl Travel {
         Self {
             files,
             portals: PortalStore::default(),
+            stores_left: BTreeSet::new(),
+            radii: HashMap::new(),
             published: Vec::new(),
+            file_hints: Vec::new(),
+            server: None,
             published_sendings: Vec::new(),
+            published_places: None,
             planning: None,
             jobs: 0,
             routes_asked: BTreeMap::new(),
+            wheres_asked: BTreeMap::new(),
+            cells_asked: BTreeMap::new(),
             rooms_asked: BTreeMap::new(),
             patrols_asked: BTreeMap::new(),
             plans_asked: BTreeMap::new(),
@@ -1059,6 +1277,7 @@ impl Travel {
             token: None,
             requests: Vec::new(),
             trip: None,
+            outside_use: None,
             events: Vec::new(),
             creatures: true,
             wait_for_plans: false,
@@ -1085,6 +1304,7 @@ impl Travel {
     pub fn end_session(&mut self) {
         self.requests.clear();
         self.trip = None;
+        self.outside_use = None;
         self.sighted.clear();
         self.hand_backs.clear();
         self.answer = None;
@@ -1163,6 +1383,101 @@ impl Travel {
         self.load_store(world);
     }
 
+    /// A portal used outside a journey (a plugin's use, such as a route's portal point) by
+    /// `character` at `wall`: where it sends the character is learned as a journey's use is. A
+    /// journey learns its own.
+    pub fn portal_used(&mut self, seen: PortalSeen, character: &str, wall: f64) {
+        if self.trip.is_some() {
+            return;
+        }
+        // The route uses a portal again until its use goes out: the first use's wait stands.
+        if self
+            .outside_use
+            .as_ref()
+            .is_some_and(|u| u.seen.id == seen.id && !u.in_space)
+        {
+            return;
+        }
+        tracing::info!(
+            target: "travel",
+            "watching portal {:?} {:08X}, used outside a journey",
+            seen.sighting.name,
+            seen.id.0
+        );
+        self.outside_use = Some(OutsideUse {
+            seen,
+            character: character.to_owned(),
+            since: wall,
+            in_space: false,
+        });
+    }
+
+    /// The server refused a use with a portal's own refusal (`reason`, one of
+    /// [`PORTAL_REFUSALS`]): the portal used outside a journey, while it has not sent the
+    /// character, is learned refused.
+    pub fn portal_refused(&mut self, reason: &str) {
+        let Some(u) = self.outside_use.take_if(|u| !u.in_space) else {
+            return;
+        };
+        tracing::warn!(
+            target: "travel",
+            "portal {:?} refused the character ({reason}); retired",
+            u.seen.sighting.name
+        );
+        self.portals
+            .learn_refusal(&u.seen.sighting, reason, unix_now());
+        self.save_store();
+    }
+
+    /// A frame of watching the portal used outside a journey, the body at `at` and out of portal
+    /// space when `idle`: out of portal space again, where it stands is learned as where the
+    /// portal sends, and saved. With no portal space in [`OUTSIDE_USE_WAIT`] nothing is learned:
+    /// the use may never have reached the portal.
+    pub fn watch_outside_use(&mut self, at: Option<&Position>, idle: bool, wall: f64) {
+        let Some(u) = self.outside_use.as_mut() else {
+            return;
+        };
+        if !idle {
+            u.in_space = true;
+            return;
+        }
+        if !u.in_space {
+            if wall - u.since > OUTSIDE_USE_WAIT {
+                tracing::info!(
+                    target: "travel",
+                    "portal {:?} sent the character nowhere in {OUTSIDE_USE_WAIT:.0} s; nothing learned",
+                    u.seen.sighting.name
+                );
+                self.outside_use = None;
+            }
+            return;
+        }
+        let Some(p) = at.copied() else {
+            return;
+        };
+        let Some(u) = self.outside_use.take() else {
+            return;
+        };
+        if global_distance(&p, &u.seen.sighting.position) <= TeleportWatch::MOVED {
+            return;
+        }
+        tracing::info!(
+            target: "travel",
+            "portal {:?} sent the character to {:08X} {:?}; learned",
+            u.seen.sighting.name,
+            p.cell.0,
+            p.frame.origin
+        );
+        let t = unix_now();
+        self.portals.learn_use(&u.seen.sighting, &p, t);
+        // Portal Recall sends a character to where the last portal it used sent it.
+        if !u.character.is_empty() {
+            self.portals
+                .learn_recall(&u.character, Recall::Spell(PORTAL_RECALL), &p, t);
+        }
+        self.save_store();
+    }
+
     /// The events since the last take.
     pub fn take_events(&mut self) -> Vec<TravelEvent> {
         std::mem::take(&mut self.events)
@@ -1195,6 +1510,29 @@ impl Travel {
                 Leg::HandBack { hand_back } => hand_back.at,
                 Leg::Drop { drop } => drop.stand,
             });
+        // The way still to walk, for display only: from the corner passed last, on through each
+        // walk, to where the route next leaves the ground; along the walk followed, in short steps.
+        let mut way = t.follower.as_ref().map_or_else(Vec::new, |f| {
+            let behind = f.next_waypoint().saturating_sub(1);
+            in_short_steps(f.path().waypoints.iter().skip(behind).map(|w| w.position))
+        });
+        if let Some(Step::Approach { portal }) = &t.step {
+            if way.is_empty() {
+                way.push(*portal);
+            }
+        }
+        if let Some(j) = t.journey.as_ref() {
+            for l in j.legs.iter().skip(t.leg) {
+                match l {
+                    Leg::Walk { to } => way.push(*to),
+                    Leg::Portal { edge } => {
+                        way.push(edge.from);
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+        }
         let mut shown = t.leg;
         if let Some(j) = t.journey.as_ref() {
             route.extend(j.legs.iter().skip(t.leg).filter_map(|l| match l {
@@ -1216,6 +1554,7 @@ impl Travel {
             leg: shown,
             target,
             route,
+            way,
             goal,
         })
     }
@@ -1330,27 +1669,26 @@ impl Travel {
         }
         self.portals = PortalStore::new(world);
         if let Some(path) = self.store_path(&file_name(world)) {
-            match crate::platform::files::read_to_string(&path) {
-                Ok(text) => match PortalStore::from_text(&text) {
-                    Ok(s) => {
-                        self.portals = s;
-                        self.portals.world = world.to_owned();
-                    }
-                    Err(e) => tracing::warn!(target: "travel", "{}: {e}", path.display()),
-                },
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => tracing::warn!(target: "travel", "{}: {e}", path.display()),
+            match read_store_file(&path, PortalStore::from_text) {
+                Ok(Some(s)) => {
+                    self.portals = s;
+                    self.portals.world = world.to_owned();
+                }
+                Ok(None) => self.begin_from_shared(world),
+                Err(e) => self.leave_store(&path, &e),
             }
         }
+        self.file_hints.clear();
         if let Some(path) = self.store_path("hints") {
             if let Ok(text) = crate::platform::files::read_to_string(&path) {
                 match PortalStore::from_text(&text) {
-                    Ok(h) => self.portals.merge(h.portals().iter().cloned()),
+                    Ok(h) => self.file_hints = h.portals().to_vec(),
                     Err(e) => tracing::warn!(target: "travel", "hints: {e}"),
                 }
             }
         }
         self.portals.merge(self.published.iter().cloned());
+        self.reseat_hints();
         let learned = self
             .portals
             .portals()
@@ -1363,6 +1701,24 @@ impl Travel {
             self.portals.portals().len(),
             self.portals.recalls().len()
         );
+    }
+
+    /// An account's store with no file yet begins from the world's shared one of earlier clients:
+    /// its recalls and the portals learned there, less those retired, as a refusal may have been
+    /// another account's.
+    fn begin_from_shared(&mut self, world: &str) {
+        let Some((shared, _)) = world.rsplit_once('#') else {
+            return;
+        };
+        let Some(path) = self.store_path(&file_name(shared)) else {
+            return;
+        };
+        if let Ok(Some(s)) = read_store_file(&path, PortalStore::from_text) {
+            let mut kept = s.without(EdgeSource::Hint).without(EdgeSource::Published);
+            kept.world = world.to_owned();
+            kept.retain(|e| e.retired.is_none());
+            self.portals = kept;
+        }
     }
 
     /// Take in the portal table the server publishes (the store's text form, its edges of
@@ -1379,6 +1735,7 @@ impl Travel {
             .cloned()
             .collect();
         self.portals.merge(self.published.iter().cloned());
+        self.reseat_hints();
         tracing::info!(
             target: "travel",
             "the server publishes {} portals",
@@ -1391,6 +1748,28 @@ impl Travel {
     pub fn forget_published(&mut self) {
         self.published.clear();
         self.portals = self.portals.without(EdgeSource::Published);
+        self.reseat_hints();
+    }
+
+    /// The world's kind of server (`None`: none known). Its portal list says what each portal
+    /// asks and is, and is the hints while the server publishes no table.
+    pub fn note_server(&mut self, server: Option<pyreal_navigation::PortalWorld>) {
+        if self.server != server {
+            self.server = server;
+            self.reseat_hints();
+        }
+    }
+
+    /// The store's hints made the hints file's, and the server's portal list while it publishes
+    /// none; then what each edge does not say filled in from that list.
+    fn reseat_hints(&mut self) {
+        let list = self.server.map_or(&[][..], pyreal_navigation::portal_list);
+        self.portals = self.portals.without(EdgeSource::Hint);
+        self.portals.merge(self.file_hints.iter().cloned());
+        if self.published.is_empty() {
+            self.portals.merge(list.iter().cloned());
+        }
+        self.portals.fill_known(list);
     }
 
     /// Take in the places the server publishes (a place store's text): the spells they say send
@@ -1411,20 +1790,37 @@ impl Travel {
             "the server's places say where {} spells send",
             self.published_sendings.len()
         );
+        self.published_places = Some(table);
         Ok(self.published_sendings.len())
+    }
+
+    /// The places the server published, while it has.
+    #[must_use]
+    pub fn published_places(&self) -> Option<&pyreal_navigation::PlaceStore> {
+        self.published_places.as_ref()
     }
 
     /// Forget the server's published places: the next world's server publishes its own.
     pub fn forget_published_places(&mut self) {
         self.published_sendings.clear();
+        self.published_places = None;
     }
 
-    fn save_store(&self) {
+    fn save_store(&mut self) {
         let Some(path) = self.store_path(&file_name(&self.portals.world)) else {
             return;
         };
         if self.portals.world.is_empty() {
             return;
+        }
+        // Another client on this world may have written the file since it was read: what it
+        // learned is taken in, not written over. A write of the other's between this read and the
+        // write below is still lost from the file, as no lock is taken on it; the other still
+        // holds what it learned, and its next save writes it again.
+        match read_store_file(&path, PortalStore::from_text) {
+            Ok(Some(there)) => self.portals.take_in(&there),
+            Ok(None) => {}
+            Err(e) => return self.leave_store(&path, &e),
         }
         // Hints and the server's table stay out: the world's file holds what was learned.
         let text = self
@@ -1434,6 +1830,19 @@ impl Travel {
             .to_text();
         if let Err(e) = crate::platform::files::write(&path, text) {
             tracing::warn!(target: "travel", "{}: {e}", path.display());
+        }
+    }
+
+    /// Leave the store file at `path` as it is: it is there but does not read (`why`), a later
+    /// client's or a damaged one, and writing would lose what it holds. What this session learns
+    /// is kept in memory. Said once a file.
+    fn leave_store(&mut self, path: &Path, why: &str) {
+        if self.stores_left.insert(path.to_path_buf()) {
+            tracing::warn!(
+                target: "travel",
+                "{}: {why}; left as it is, and what this session learns is kept in memory only",
+                path.display()
+            );
         }
     }
 
@@ -1691,6 +2100,43 @@ impl Travel {
         }
     }
 
+    /// How near `target` a walk that cannot get to it ends: an object's use range, or `None` (to
+    /// the goal itself).
+    fn reach_of(&mut self, target: TravelTarget, input: &TravelInput<'_>) -> Option<f32> {
+        match target {
+            TravelTarget::Object(o) => {
+                let used = (input.use_of)(o);
+                let object_radius = used
+                    .and_then(|u| Some((u.setup?, u.scale)))
+                    .and_then(|(setup, scale)| self.radius_of(input.store, setup, scale))
+                    .unwrap_or(0.0);
+                let body_radius = pyreal_navigation::Agent::human().radius;
+                Some(use_reach(
+                    used.and_then(|u| u.use_radius),
+                    object_radius,
+                    body_radius,
+                ))
+            }
+            TravelTarget::Place(_) | TravelTarget::Cell(_) => None,
+        }
+    }
+
+    /// The cylinder radius of a body of `setup` at `scale`; `None` when its setup does not read.
+    fn radius_of(&mut self, store: &RetailDatStore, setup: u32, scale: f32) -> Option<f32> {
+        let key = (setup, scale.to_bits());
+        if let Some(r) = self.radii.get(&key) {
+            return *r;
+        }
+        let measured = pyreal_world_data::env_cells::static_geometry(
+            store,
+            DataId(setup),
+            &mut pyreal_world_data::setup::SetupPartStats::default(),
+        )
+        .map(|g| g.radius * scale);
+        self.radii.insert(key, measured);
+        measured
+    }
+
     /// The teleports the character can use now under `allow`, less those that failed on `trip`.
     fn teleports(&self, allow: TravelAllow, disabled: &BTreeSet<Recall>) -> Vec<Teleport> {
         let mut c = self.character.clone();
@@ -1710,15 +2156,15 @@ impl Travel {
     }
 
     /// Ask the planning for the journey from `from` to `to` under `allow`, less the recalls in
-    /// `disabled`; its job, or `None` with no planning. `object` says the journey ends at an
-    /// object, so a journey that is one walk ends within reach of it.
+    /// `disabled`; its job, or `None` with no planning. A journey whose last walk cannot get to
+    /// `to` ends within `reach` of it, where that is given.
     fn ask_journey(
         &mut self,
         from: &Position,
         to: Goal,
         allow: TravelAllow,
         disabled: &BTreeSet<Recall>,
-        object: bool,
+        reach: Option<f32>,
     ) -> Option<u64> {
         let teleports = self.teleports(allow, disabled);
         let unwalkable = self
@@ -1729,7 +2175,7 @@ impl Travel {
         let (portals, hand_backs) = if allow.portals {
             (
                 self.portals
-                    .routable(self.character.level)
+                    .routable_for(self.character.level, self.character.pk)
                     .into_iter()
                     .filter(|e| {
                         !unwalkable.iter().any(|u| {
@@ -1752,12 +2198,13 @@ impl Travel {
             portals,
             teleports,
             hand_backs,
-            reach: object.then_some(OBJECT_REACH),
+            reach,
             // Only a drop the character lands from unhurt, or that costs it no more than its
             // share of health; none with its jump unknown.
             highest_drop: self.character.highest_drop(allow.fall_share),
             // Every drop together within that share.
             falls: self.character.fall_cost(allow.fall_share),
+            pk: self.character.pk,
         });
         Some(id)
     }
@@ -1809,8 +2256,8 @@ impl Travel {
             Some(g) => (Goal::Place(g), t.allow, t.disabled.clone()),
             None => return,
         };
-        let object = matches!(t.target, TravelTarget::Object(_));
-        self.ask_trip(from, goal, allow, &disabled, object, reason, out);
+        let reach = t.reach;
+        self.ask_trip(from, goal, allow, &disabled, reach, reason, out);
     }
 
     /// Ask for the trip's journey from `from` to `goal`, and stand while it is planned.
@@ -1821,7 +2268,7 @@ impl Travel {
         goal: Goal,
         allow: TravelAllow,
         disabled: &BTreeSet<Recall>,
-        object: bool,
+        reach: Option<f32>,
         reason: Option<String>,
         out: &mut Vec<TravelCommand>,
     ) {
@@ -1841,7 +2288,7 @@ impl Travel {
             c.highest_drop(allow.fall_share),
             self.stance
         );
-        let Some(job) = self.ask_journey(from, goal, allow, disabled, object) else {
+        let Some(job) = self.ask_journey(from, goal, allow, disabled, reach) else {
             self.end(out, Some(from), Some("no_path"));
             return;
         };
@@ -2355,12 +2802,12 @@ impl Travel {
     /// Ask for the route as far toward `to` as one window holds; the body stands until it comes,
     /// and then follows it.
     fn walk_toward(&mut self, here: &Position, to: &Position, out: &mut Vec<TravelCommand>) {
-        // The walk to the object a journey goes to ends within reach of it.
+        // The walk to what a journey goes to ends within its reach: an object's use range.
         let reach = self
             .trip
             .as_ref()
-            .filter(|t| matches!(t.target, TravelTarget::Object(_)) && t.goal == Some(*to))
-            .map(|_| OBJECT_REACH);
+            .filter(|t| t.goal == Some(*to))
+            .and_then(|t| t.reach);
         let id = self.job();
         // The portals the walk keeps off, toward where it goes.
         self.send_obstacles();
@@ -2375,6 +2822,7 @@ impl Travel {
             to: Goal::Place(*to),
             reach,
             snap: reach.is_none().then_some(6.0),
+            from_snap: None,
         });
         self.release_keys(out);
         if let Some(t) = self.trip.as_mut() {
@@ -2447,6 +2895,12 @@ impl Travel {
                 let why = match e {
                     NoPath::OnlyByDrop { .. } => format!("only_by_drop: {e}"),
                     _ if !t.locked.is_empty() => String::from(DOOR_SHUT),
+                    _ if t.reach.is_some() && matches!(t.target, TravelTarget::Object(_)) => {
+                        format!(
+                            "no_route: no walk comes within use range of it ({:.1} m)",
+                            t.reach.unwrap_or(OBJECT_REACH)
+                        )
+                    }
                     _ => String::from("no_route"),
                 };
                 if t.stats.replans > MAX_REPLANS {
@@ -2664,6 +3118,19 @@ impl Travel {
         };
         for a in answers {
             match a {
+                Answer::Where { id, realm } => {
+                    if let Some((request, at)) = self.wheres_asked.remove(&id) {
+                        self.events.push(TravelEvent::Where {
+                            id: request,
+                            place: TravelWhere::of(at, realm),
+                        });
+                    }
+                }
+                Answer::Cells { id, cells } => {
+                    if let Some(request) = self.cells_asked.remove(&id) {
+                        self.events.push(TravelEvent::Cells { id: request, cells });
+                    }
+                }
                 Answer::Route { id, to, route, ms } => {
                     if let Some(request) = self.routes_asked.remove(&id) {
                         self.route_answered(request, to, route);
@@ -2798,8 +3265,8 @@ impl Travel {
                     let asked = (|| {
                         let from = input.at.ok_or("no_position")?;
                         let goal = Self::goal_of(target, input).ok_or("no_target")?;
-                        let object = matches!(target, TravelTarget::Object(_));
-                        self.ask_journey(&from, goal, allow, &BTreeSet::new(), object)
+                        let reach = self.reach_of(target, input);
+                        self.ask_journey(&from, goal, allow, &BTreeSet::new(), reach)
                             .ok_or("no_world")
                     })();
                     match asked {
@@ -2849,13 +3316,21 @@ impl Travel {
                     trip.then = then;
                     self.trip = Some(trip);
                 }
-                TravelRequest::Route { id, target } => {
+                TravelRequest::Route {
+                    id,
+                    target,
+                    from,
+                    near,
+                } => {
                     let asked = (|| {
-                        let from = input.at.ok_or("no_position")?;
+                        // A start the plugin gives is taken to a place to stand, as its goal is.
+                        let from_snap = from.is_some().then_some(12.0);
+                        let from = from.or(input.at).ok_or("no_position")?;
                         let goal = Self::goal_of(target, input).ok_or("no_target")?;
                         input.land.ok_or("no_world")?;
-                        let reach =
-                            matches!(target, TravelTarget::Object(_)).then_some(OBJECT_REACH);
+                        let reach = self.reach_of(target, input);
+                        // Asked for, no nearer than an object's use range.
+                        let reach = near.map_or(reach, |n| Some(reach.map_or(n, |r| n.max(r))));
                         let job = self.job();
                         self.planning.as_mut().ok_or("no_world")?.ask(Job::Route {
                             id: job,
@@ -2863,6 +3338,7 @@ impl Travel {
                             to: goal,
                             reach,
                             snap: Some(12.0),
+                            from_snap,
                         });
                         Ok::<_, &str>(job)
                     })();
@@ -2911,6 +3387,29 @@ impl Travel {
                                 "no_world",
                             )),
                         }),
+                    }
+                }
+                TravelRequest::Where { id, at } => {
+                    let job = self.job();
+                    match self.planning.as_mut() {
+                        Some(planning) => {
+                            planning.ask(Job::Where { id: job, at });
+                            self.wheres_asked.insert(job, (id, at));
+                        }
+                        None => self.events.push(TravelEvent::Where {
+                            id,
+                            place: TravelWhere::of(at, None),
+                        }),
+                    }
+                }
+                TravelRequest::Cells { id, at } => {
+                    let job = self.job();
+                    match self.planning.as_mut() {
+                        Some(planning) => {
+                            planning.ask(Job::Cells { id: job, at });
+                            self.cells_asked.insert(job, id);
+                        }
+                        None => self.events.push(TravelEvent::Cells { id, cells: None }),
                     }
                 }
                 TravelRequest::LearnRecalls { id } => {
@@ -3037,13 +3536,12 @@ impl Travel {
                 Purpose::LearnRecalls => self.next_recall(&p, &mut out),
                 Purpose::Go => match Self::goal_of(target, input) {
                     Some(goal) => {
-                        let (allow, object) = self
-                            .trip
-                            .as_ref()
-                            .map_or((TravelAllow::default(), false), |t| {
-                                (t.allow, matches!(t.target, TravelTarget::Object(_)))
-                            });
-                        self.ask_trip(&p, goal, allow, &BTreeSet::new(), object, None, &mut out);
+                        let reach = self.reach_of(target, input);
+                        let allow = self.trip.as_mut().map_or(TravelAllow::default(), |t| {
+                            t.reach = reach;
+                            t.allow
+                        });
+                        self.ask_trip(&p, goal, allow, &BTreeSet::new(), reach, None, &mut out);
                     }
                     None => self.end(&mut out, Some(&p), Some("no_target")),
                 },
@@ -3435,6 +3933,7 @@ impl Travel {
             to: Goal::Place(on),
             reach: None,
             snap: Some(6.0),
+            from_snap: None,
         });
         if let Some(t) = self.trip.as_mut() {
             t.ahead = Some((id, None));
@@ -3727,6 +4226,7 @@ impl Trip {
             purpose,
             target,
             goal: None,
+            reach: None,
             allow,
             journey: None,
             view: Vec::new(),
@@ -3879,9 +4379,189 @@ pub fn farthest_by_walking(region: &pyreal_navigation::Region, start: u32) -> u3
     last
 }
 
+/// The longest step a journey's shown way takes between two places along a planned walk,
+/// metres: a long straight stretch of a route is shown as places this far apart at most, so what
+/// draws the way never takes the stretch for a jump (a step past a portal or a recall).
+pub const WAY_STEP: f32 = 10.0;
+
+/// `points`, a walk's corners, with places put in along each stretch longer than [`WAY_STEP`]
+/// so no step between two of them is longer.
+fn in_short_steps(points: impl IntoIterator<Item = Position>) -> Vec<Position> {
+    let mut out: Vec<Position> = Vec::new();
+    for p in points {
+        if let Some(a) = out.last().copied() {
+            let (ga, gb) = (pyreal_navigation::global(&a), pyreal_navigation::global(&p));
+            let step = hypotf(gb.x - ga.x, gb.y - ga.y);
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            // LINT-OK: a count of steps along one stretch of a walk.
+            let pieces = (step / WAY_STEP).ceil().max(1.0) as u32;
+            for i in 1..pieces {
+                #[allow(clippy::cast_precision_loss)]
+                let f = i as f32 / pieces as f32;
+                out.push(along(
+                    &a,
+                    Vec3::new((gb.x - ga.x) * f, (gb.y - ga.y) * f, (gb.z - ga.z) * f),
+                ));
+            }
+        }
+        out.push(p);
+    }
+    out
+}
+
+/// `p` moved by `d` metres (east, north, up): outdoors in whichever landblock and cell that
+/// falls in, indoors in `p`'s own cell.
+fn along(p: &Position, d: Vec3) -> Position {
+    /// A landblock's side, metres.
+    const BLOCK: f32 = 192.0;
+    let mut q = *p;
+    let (x, y) = (q.frame.origin.x + d.x, q.frame.origin.y + d.y);
+    q.frame.origin = Vec3::new(x, y, q.frame.origin.z + d.z);
+    if q.cell.0 & 0xFFFF >= 0x100 {
+        return q;
+    }
+    let (bx, by) = ((q.cell.0 >> 24) as f32, ((q.cell.0 >> 16) & 0xFF) as f32);
+    let (dx, dy) = ((x / BLOCK).floor(), (y / BLOCK).floor());
+    let (nx, ny) = (bx + dx, by + dy);
+    if !(0.0..=255.0).contains(&nx) || !(0.0..=255.0).contains(&ny) {
+        return q;
+    }
+    let (lx, ly) = (x - dx * BLOCK, y - dy * BLOCK);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    // LINT-OK: landblock and cell numbers, checked in range above.
+    {
+        let index = ((lx / 24.0) as u32).min(7) * 8 + ((ly / 24.0) as u32).min(7) + 1;
+        q.cell = CellId((nx as u32) << 24 | (ny as u32) << 16 | index);
+    }
+    q.frame.origin = Vec3::new(lx, ly, q.frame.origin.z);
+    q
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A new folder of the test's own under the system's temporary folder.
+    fn new_folder(kind: &str) -> PathBuf {
+        for n in 0u32.. {
+            let dir = std::env::temp_dir().join(format!(
+                "pyreal-travel-store-{kind}-{}-{n}",
+                std::process::id()
+            ));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return dir,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => panic!("a scratch folder: {e}"),
+            }
+        }
+        unreachable!("a free folder name")
+    }
+
+    const STORE_WORLD: &str = "Here@127.0.0.1:9000";
+
+    fn travel_in(dir: &Path) -> Travel {
+        let mut t = Travel::new(StoreFiles {
+            dir: Some(dir.to_path_buf()),
+            prefix: String::from("navigation-"),
+        });
+        t.load_store(STORE_WORLD);
+        t
+    }
+
+    fn portals_file(dir: &Path) -> PathBuf {
+        dir.join(format!("navigation-{}.tsv", file_name(STORE_WORLD)))
+    }
+
+    /// The character uses portal `n` in landblock `block`, and the store is saved.
+    fn learn(t: &mut Travel, n: u32, block: u32) {
+        let at = |x: f32| {
+            Position::new(
+                CellId(block << 16 | 0x0011),
+                Frame::new(Vec3::new(x, 20.0, 0.0), Quat::IDENTITY),
+            )
+        };
+        let portal = PortalSighting {
+            wcid: Some(1000 + n),
+            name: format!("Portal {n}"),
+            position: at(40.0),
+        };
+        t.portals.learn_use(&portal, &at(150.0), 100);
+        t.save_store();
+    }
+
+    fn portal_names(t: &Travel) -> Vec<String> {
+        let mut names: Vec<String> = t.store().portals().iter().map(|e| e.name.clone()).collect();
+        names.sort();
+        names
+    }
+
+    /// A portal store of a later format, and damaged ones (a line that does not read before the
+    /// last, and not text at all), are left byte for byte after the session learns portals and
+    /// saves; the session still knows what it learned.
+    #[test]
+    fn a_store_file_that_does_not_read_is_left_byte_for_byte_and_the_session_keeps_what_it_learns()
+    {
+        let cases: [(&str, &[u8]); 3] = [
+            (
+                "later",
+                b"dereth-navigation-store\t99\nworld\tHere\nsomething later\n",
+            ),
+            (
+                "damaged",
+                b"dereth-navigation-store\t1\nworld\tHere\nportal\tbroken\nportal\tlearned\t1001\tPortal",
+            ),
+            ("not-text", b"\xFF\xFE\x00not text\x00"),
+        ];
+        for (kind, portals) in cases {
+            let dir = new_folder(kind);
+            std::fs::write(portals_file(&dir), portals).expect("the portal store");
+            let mut t = travel_in(&dir);
+            learn(&mut t, 1, 0xA9B4);
+            learn(&mut t, 2, 0xA9B5);
+            assert_eq!(
+                std::fs::read(portals_file(&dir)).expect("read"),
+                portals,
+                "{kind}: the portal store is as it was"
+            );
+            assert_eq!(portal_names(&t), ["Portal 1", "Portal 2"], "{kind}");
+            std::fs::remove_dir_all(&dir).expect("cleared");
+        }
+    }
+
+    /// A store whose last line was cut off part way, even inside a character, is read up to that
+    /// line, and the next save writes it whole again with what was learned since.
+    #[test]
+    fn a_store_whose_last_line_was_cut_short_is_read_without_it() {
+        let dir = new_folder("cut");
+        let mut first = travel_in(&dir);
+        learn(&mut first, 1, 0xA9B4);
+        let whole = std::fs::read(portals_file(&dir)).expect("the store");
+        let mut cut = whole.clone();
+        cut.extend_from_slice("portal\tlearned\t1002\tPort\u{e9}".as_bytes());
+        cut.pop();
+        std::fs::write(portals_file(&dir), &cut).expect("cut short");
+        let mut t = travel_in(&dir);
+        assert_eq!(portal_names(&t), ["Portal 1"]);
+        learn(&mut t, 3, 0xA9B6);
+        let again = travel_in(&dir);
+        assert_eq!(portal_names(&again), ["Portal 1", "Portal 3"]);
+        std::fs::remove_dir_all(&dir).expect("cleared");
+    }
+
+    /// Two clients on the same world, each saving what it learns: neither writes over what the
+    /// other saved, and a client started after both reads all of it.
+    #[test]
+    fn two_clients_on_one_world_keep_what_each_other_saved() {
+        let dir = new_folder("two");
+        let mut a = travel_in(&dir);
+        let mut b = travel_in(&dir);
+        learn(&mut a, 1, 0xA9B4);
+        learn(&mut b, 2, 0xA9B5);
+        learn(&mut a, 3, 0xA9B6);
+        let later = travel_in(&dir);
+        assert_eq!(portal_names(&later), ["Portal 1", "Portal 2", "Portal 3"]);
+        std::fs::remove_dir_all(&dir).expect("cleared");
+    }
 
     #[test]
     fn a_world_name_becomes_a_safe_file_name() {
@@ -3943,6 +4623,171 @@ mod tests {
             .map(|e| e.name.as_str())
             .collect();
         assert_eq!(names, ["Holtburg"]);
+    }
+
+    /// A world whose server publishes nothing has its server's portal list as hints, Far Claw
+    /// Villas' among them; a published table puts them out, its portals told what they are by
+    /// the list, and forgetting it brings them back.
+    #[test]
+    fn a_world_that_publishes_no_table_has_its_servers_portal_list_until_it_publishes_one() {
+        use pyreal_navigation::{PortalWorld, Trait};
+        let mut t = Travel::new(StoreFiles::default());
+        t.load_store("DreamWeave@play.example.org:9000#player");
+        assert!(t.store().portals().is_empty(), "no server yet");
+        t.note_server(Some(PortalWorld::Eor));
+        let hints = |t: &Travel| {
+            t.store()
+                .portals()
+                .iter()
+                .filter(|e| e.source == EdgeSource::Hint)
+                .count()
+        };
+        // As many as the store holds of the list: a portal it lists twice at one spot is one.
+        let mut once = PortalStore::new("");
+        once.merge(
+            pyreal_navigation::portal_list(PortalWorld::Eor)
+                .iter()
+                .cloned(),
+        );
+        let era = once.portals().len();
+        assert_eq!(hints(&t), era);
+        assert!(t
+            .store()
+            .routable(Some(60))
+            .iter()
+            .any(|e| e.name == "Far Claw Villas Portal"));
+        let table = "dereth-navigation-store\t1\nworld\tW\n\
+            portal\tpublished\t2068\tDrudge Hideout\t0xA9B30002 5.4 29.5 94.0\t0x019E0114 10.0 -40.0 0.0\t0\t0\t0\t-\t-\t-\n";
+        assert_eq!(t.set_published(table), Ok(1));
+        assert_eq!(hints(&t), 0, "the server's table alone");
+        assert_eq!(
+            t.store().portals()[0].traits,
+            [Trait::LeadsAmongMonsters { low: 8, high: 15 }],
+            "the Drudge Hideout leads among monsters, as the list says"
+        );
+        t.forget_published();
+        assert_eq!(hints(&t), era);
+        t.note_server(None);
+        assert_eq!(hints(&t), 0);
+    }
+
+    /// Each account keeps the portals it learns; its first store begins from the world's shared
+    /// file, less the portals refused there.
+    #[test]
+    fn each_account_learns_its_own_portals_begun_from_the_worlds_shared_file() {
+        let dir = new_folder("accounts");
+        let mut shared = travel_in(&dir);
+        learn(&mut shared, 1, 0xA9B4);
+        let refused = PortalSighting {
+            wcid: Some(1002),
+            name: String::from("Portal 2"),
+            position: Position::new(
+                CellId(0xA9B5_0011),
+                Frame::new(Vec3::new(40.0, 20.0, 0.0), Quat::IDENTITY),
+            ),
+        };
+        shared.portals.learn_use(&refused, &refused.position, 100);
+        shared
+            .portals
+            .learn_refusal(&refused, "You must complete a quest.", 101);
+        shared.save_store();
+        let account = |name: &str| {
+            let mut t = Travel::new(StoreFiles {
+                dir: Some(dir.clone()),
+                prefix: String::from("navigation-"),
+            });
+            t.load_store(&account_world(STORE_WORLD, name));
+            t
+        };
+        let mut alpha = account("Alpha");
+        assert_eq!(portal_names(&alpha), ["Portal 1"]);
+        learn(&mut alpha, 3, 0xA9B6);
+        assert!(dir
+            .join(format!(
+                "navigation-{}.tsv",
+                file_name(&account_world(STORE_WORLD, "alpha"))
+            ))
+            .exists());
+        assert_eq!(portal_names(&account("ALPHA")), ["Portal 1", "Portal 3"]);
+        assert_eq!(portal_names(&account("Beta")), ["Portal 1"]);
+        std::fs::remove_dir_all(&dir).expect("cleared");
+    }
+
+    /// A portal a plugin's route uses outside a journey is learned in the account's own file once
+    /// the character comes out of portal space somewhere else, with the character's Portal Recall.
+    /// A use that never reaches portal space learns nothing, and the portal's own refusal retires
+    /// it.
+    #[test]
+    fn a_routes_portal_use_is_learned_in_the_accounts_file() {
+        let dir = new_folder("route");
+        let world = account_world(STORE_WORLD, "Alpha");
+        let mut t = Travel::new(StoreFiles {
+            dir: Some(dir.clone()),
+            prefix: String::from("navigation-"),
+        });
+        t.note_world(&world);
+        let at = |block: u32, x: f32| {
+            Position::new(
+                CellId(block << 16 | 0x0011),
+                Frame::new(Vec3::new(x, 20.0, 0.0), Quat::IDENTITY),
+            )
+        };
+        let seen = |n: u32| PortalSeen {
+            id: ObjectId(0x7000_0000 + n),
+            sighting: PortalSighting {
+                wcid: Some(1000 + n),
+                name: format!("Portal {n}"),
+                position: at(0xA9B4, 20.0 * n as f32),
+            },
+        };
+        let read = || {
+            let file = dir.join(format!("navigation-{}.tsv", file_name(&world)));
+            PortalStore::from_text(&std::fs::read_to_string(file).expect("the account's file"))
+                .expect("reads")
+        };
+        // The route uses the portal from afar and again until its use goes out; the server walks
+        // the character to it, then portal space, then the landing.
+        t.portal_used(seen(1), "Tester", 10.0);
+        t.watch_outside_use(Some(&at(0xA9B4, 0.0)), true, 10.0);
+        t.portal_used(seen(1), "Tester", 11.5);
+        t.watch_outside_use(Some(&at(0xA9B4, 19.0)), true, 13.0);
+        t.watch_outside_use(Some(&at(0xA9B4, 20.0)), false, 14.0);
+        t.watch_outside_use(Some(&at(0x0106, 8.0)), false, 17.0);
+        let landed = at(0x0106, 8.0);
+        t.watch_outside_use(Some(&landed), true, 18.0);
+        let store = read();
+        let edge = &store.portals()[0];
+        assert_eq!(store.portals().len(), 1);
+        assert_eq!(edge.source, EdgeSource::Learned);
+        assert_eq!(edge.name, "Portal 1");
+        assert_eq!(edge.wcid, Some(1001));
+        assert_eq!(edge.to, Some(landed));
+        assert_eq!(store.recalls()[0].character, "Tester");
+        assert_eq!(store.recalls()[0].recall, Recall::Spell(PORTAL_RECALL));
+        assert!(
+            !portals_file(&dir).exists(),
+            "the world's shared file is left"
+        );
+        // A use that never reaches portal space learns nothing, even when the body later moves.
+        t.portal_used(seen(2), "Tester", 30.0);
+        t.watch_outside_use(Some(&at(0xA9B4, 40.0)), true, 30.0 + OUTSIDE_USE_WAIT + 1.0);
+        t.watch_outside_use(Some(&at(0xA9B4, 40.0)), false, 95.0);
+        t.watch_outside_use(Some(&at(0x0107, 8.0)), true, 99.0);
+        assert_eq!(read().portals().len(), 1);
+        // The portal's own refusal retires it.
+        t.portal_used(seen(3), "Tester", 100.0);
+        t.portal_refused("You must complete a quest to interact with that portal.");
+        let store = read();
+        let refused = store
+            .portals()
+            .iter()
+            .find(|e| e.name == "Portal 3")
+            .expect("the refused portal");
+        assert_eq!(
+            refused.retired.as_deref(),
+            Some("You must complete a quest to interact with that portal.")
+        );
+        std::fs::remove_dir_all(&dir).expect("cleared");
     }
 
     #[test]
@@ -4573,6 +5418,7 @@ mod tests {
             levels: (None, None),
             retired: None,
             requires: Vec::new(),
+            traits: Vec::new(),
         };
         let mut travel = Travel::new(StoreFiles::default());
         travel.planning = Some(Planning::held());
@@ -4665,6 +5511,7 @@ mod tests {
                         levels: (None, None),
                         retired: None,
                         requires: Vec::new(),
+                        traits: Vec::new(),
                     },
                 },
                 Leg::Walk { to: goal },
@@ -4905,6 +5752,8 @@ mod tests {
             travel.request(TravelRequest::Route {
                 id,
                 target: TravelTarget::Place(scene.to),
+                from: None,
+                near: None,
             });
             let mut cost = Cost {
                 frames: 0,
@@ -4930,6 +5779,7 @@ mod tests {
                     player_input: false,
                     fizzled: false,
                     object: &object,
+                    use_of: &|_| None,
                     hand_backs: Vec::new(),
                     holds: &holds,
                     answer: None,
@@ -4992,6 +5842,123 @@ mod tests {
         assert!(sliced.frames > 50, "{} frames", sliced.frames);
     }
 
+    /// An object's use range is measured between the two bodies, as a use is: a walk to it ends
+    /// within its use radius and both radii, less a margin, at least the margin; 3 metres where
+    /// its use radius is not known.
+    #[test]
+    fn a_walk_to_use_an_object_ends_inside_its_use_range_between_the_two_bodies() {
+        assert!((use_reach(Some(5.0), 0.3, 0.48) - 5.28).abs() < 1e-5);
+        assert!((use_reach(Some(0.0), 0.0, 0.0) - USE_MARGIN).abs() < 1e-6);
+        assert!((use_reach(Some(-0.1), 0.2, 0.2) - USE_MARGIN).abs() < 1e-6);
+        assert!((use_reach(None, 0.3, 0.48) - OBJECT_REACH).abs() < 1e-6);
+    }
+
+    /// The route to an object in Holtburg, from the street, as the frames answer it: `use_radius`
+    /// is the object's own, and it stands at `at`.
+    fn route_to_object(
+        land: &Arc<DatLandSource>,
+        store: &Arc<RetailDatStore>,
+        from: Position,
+        at: Position,
+        use_radius: Option<f32>,
+    ) -> Result<TravelRoute, String> {
+        let him = ObjectId(0x7A9B_4001);
+        let mut travel = Travel::new(StoreFiles::default());
+        travel.request(TravelRequest::Route {
+            id: 1,
+            target: TravelTarget::Object(him),
+            from: None,
+            near: None,
+        });
+        let object = |id: ObjectId| (id == him).then_some(at);
+        let use_of = |id: ObjectId| {
+            (id == him).then_some(ObjectUse {
+                use_radius,
+                setup: None,
+                scale: 1.0,
+            })
+        };
+        let holds = |_: &str| None;
+        let started = std::time::Instant::now();
+        let mut frames = 0u32;
+        while started.elapsed().as_secs_f64() < 60.0 {
+            let input = TravelInput {
+                now: f64::from(frames) / 30.0,
+                wall: f64::from(frames) / 30.0,
+                at: Some(from),
+                idle: true,
+                land: Some(land),
+                store,
+                character: CharacterState::default(),
+                stance: Stance::default(),
+                portals: Vec::new(),
+                world: Some(String::from("use range")),
+                player_input: false,
+                fizzled: false,
+                object: &object,
+                use_of: &use_of,
+                hand_backs: Vec::new(),
+                holds: &holds,
+                answer: None,
+                dead: false,
+            };
+            let _ = travel.use_time(&input);
+            frames += 1;
+            for e in travel.take_events() {
+                if let TravelEvent::Route { id: 1, route } = e {
+                    return route;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        Err(String::from("never answered"))
+    }
+
+    /// Holtburg's elder shopkeeper keeps a booth no walk gets into, opening onto the street through
+    /// a window. From the street, a route to him with his own 5 metres of use radius ends at his
+    /// window, within his use range between the two bodies; one used from no further than 0.6
+    /// metres finds none. Something standing in the open street, used from where its body
+    /// touches the character's, is walked right up to, not stopped 3 metres short of.
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn a_route_to_an_object_ends_within_its_use_range() {
+        let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+        let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+        let land = Arc::new(DatLandSource::new(Arc::clone(&store), &region).expect("the land"));
+        let ground = |x: f32, y: f32| {
+            let z = land
+                .ground_height(LandblockId(0xA9B4), x, y)
+                .expect("terrain");
+            let mut cell = CellId(0xA9B4_0001);
+            let mut o = Vec3::new(x, y, z);
+            assert!(pyreal_physics::landdefs::adjust_to_outside(
+                &mut cell, &mut o
+            ));
+            Position::new(cell, Frame::new(o, Quat::IDENTITY))
+        };
+        let shopkeeper = Position::new(
+            CellId(0xA9B4_0141),
+            Frame::new(Vec3::new(139.234, 18.329, 94.005), Quat::IDENTITY),
+        );
+        let street = ground(139.2, 26.0);
+        let end = |r: &TravelRoute| *r.points.last().expect("a corner");
+        let far = |p: &Position, to: &Position| pyreal_navigation::global_distance(p, to);
+
+        let route = route_to_object(&land, &store, street, shopkeeper, Some(5.0)).expect("a route");
+        let reach = use_reach(Some(5.0), 0.0, pyreal_navigation::Agent::human().radius);
+        assert!(far(&end(&route), &shopkeeper) <= reach + 0.5, "{route:?}");
+
+        let tight = route_to_object(&land, &store, street, shopkeeper, Some(0.6));
+        assert!(tight.is_err(), "{tight:?}");
+
+        let open = ground(139.2, 40.0);
+        let route = route_to_object(&land, &store, street, open, Some(0.0)).expect("a route");
+        assert!(far(&end(&route), &open) <= 1.0, "{route:?}");
+    }
+
     /// The rooms of Glenden Wood Dungeon asked from a cell's middle, the frames going on as the
     /// app's do (an idle frame when the travel wants nothing): the answer and the frames it took.
     fn glenden_wood_rooms(
@@ -5025,6 +5992,7 @@ mod tests {
                 player_input: false,
                 fizzled: false,
                 object: &object,
+                use_of: &|_| None,
                 hand_backs: Vec::new(),
                 holds: &holds,
                 answer: None,
@@ -5064,6 +6032,8 @@ mod tests {
                 t.request(TravelRequest::Route {
                     id: 8,
                     target: TravelTarget::Place(to),
+                    from: None,
+                    near: None,
                 });
                 t.request(TravelRequest::Cancel {
                     id: 8,
@@ -5138,6 +6108,7 @@ mod tests {
                     player_input: false,
                     fizzled: false,
                     object: &object,
+                    use_of: &|_| None,
                     hand_backs: Vec::new(),
                     holds: &holds,
                     answer: None,
@@ -5418,6 +6389,71 @@ mod tests {
         // Walked on past the first, it stands by it: still kept off.
         travel.set_obstacles(four(), Some(&at(14.0)));
         assert_eq!(sent(&travel), vec![1, 2, 4]);
+    }
+
+    /// The journey asked of the planning carries the character's player-killer status, and
+    /// leaves out a portal that turns that status away.
+    #[test]
+    fn a_journey_leaves_out_the_portals_that_turn_the_characters_status_away() {
+        use pyreal_navigation::{PkStatus, PortalEdge, Requirement};
+        let at = |cell: u32, x: f32, y: f32| {
+            Position::new(
+                CellId(cell),
+                Frame::new(Vec3::new(x, y, 0.005), Quat::IDENTITY),
+            )
+        };
+        let (here, there) = (at(0xA9B4_0011, 10.0, 10.0), at(0xA9B6_0011, 10.0, 10.0));
+        let arena = |name: &str, rule: Requirement, x: f32| PortalEdge {
+            source: EdgeSource::Published,
+            wcid: None,
+            name: name.to_owned(),
+            from: at(0xA9B4_0011, x, 20.0),
+            to: Some(at(0xA9B6_0011, 20.0, 20.0)),
+            verified: 0,
+            uses: 0,
+            failures: 0,
+            levels: (None, None),
+            retired: None,
+            requires: vec![rule],
+            traits: Vec::new(),
+        };
+        let asked = |pk: PkStatus| {
+            let mut travel = Travel::new(StoreFiles::default());
+            travel.planning = Some(Planning::held());
+            travel.portals.merge([
+                arena("Killers' Gate", Requirement::NoNpk, 20.0),
+                arena("Peaceful Gate", Requirement::NoPk, 40.0),
+            ]);
+            travel.character = CharacterState {
+                name: String::from("+Gatekeeper"),
+                pk: Some(pk),
+                ..CharacterState::default()
+            };
+            let mut trip = Trip::new(
+                1,
+                Purpose::Go,
+                TravelTarget::Place(there),
+                TravelAllow::default(),
+                0.0,
+                0.0,
+            );
+            trip.goal = Some(there);
+            travel.trip = Some(trip);
+            travel.plan_trip(&here, &mut Vec::new(), None);
+            match travel.planning.as_ref().and_then(Planning::last_asked) {
+                Some(Job::Journey {
+                    portals,
+                    pk: status,
+                    ..
+                }) => {
+                    assert_eq!(*status, Some(pk), "the status goes with the journey");
+                    portals.iter().map(|e| e.name.clone()).collect::<Vec<_>>()
+                }
+                j => panic!("no journey asked for: {j:?}"),
+            }
+        };
+        assert_eq!(asked(PkStatus::Npk), ["Peaceful Gate"]);
+        assert_eq!(asked(PkStatus::Pk), ["Killers' Gate"]);
     }
 
     /// A held planning's journey for a character jumping at `jump` with `health`, on a trip that

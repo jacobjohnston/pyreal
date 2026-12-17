@@ -109,6 +109,8 @@ pub struct NavPointView {
     pub at: Option<(f32, f32)>,
     /// Its place and height, for the Dungeon Map.
     pub spot: Option<MapSpot>,
+    /// A portal step's landing, where it is known.
+    pub exit: Option<MapSpot>,
     /// A wait's length, milliseconds.
     pub ms: u32,
     /// A chat step's line.
@@ -341,12 +343,15 @@ pub enum NavRequest {
     /// A new route of these steps, each at its spot, walked once and not saved (Navigate's
     /// plan), with the window's line.
     NewRoute {
-        steps: Vec<(NavPlanned, MapSpot)>,
+        steps: Vec<PlannedStep>,
         said: String,
         /// The route to the waypoint, which Hunting a route follows with no file.
         to_waypoint: bool,
     },
 }
+
+/// A planned step, its spot, and the dungeon cell it stands in when it is in one.
+pub type PlannedStep = (NavPlanned, MapSpot, Option<u32>);
 
 /// A step of a route made whole at once (Navigate's plan).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -409,6 +414,21 @@ pub struct MapZoom {
     indoors: Option<bool>,
     /// The most notches out it may go now: outdoors, as far as the world map reaches.
     pub least: i32,
+    /// The dungeon level chosen with Up and Down; `None` is the player's.
+    pub level: Option<usize>,
+    /// Whether a route was open, to fit the map again when one opens or ends.
+    routed: Option<bool>,
+    /// The map chosen with World or Dungeon; `None` lets the route choose.
+    pub pick: Option<MapPick>,
+    /// Here: the map is centred on the player and follows them.
+    pub follow: bool,
+}
+
+/// The map the World and Dungeon keys choose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MapPick {
+    World,
+    Dungeon,
 }
 
 impl MapZoom {

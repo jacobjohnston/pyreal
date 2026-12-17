@@ -1,0 +1,14 @@
+# Writes core/navigation/data/portals-<server>.tsv from a server type's world pack, with Dereth's
+# own portal table code. Not a member of Pyreal's workspace: it builds against a Dereth checkout
+# beside the Pyreal one (`<folder>/pyreal` and `<folder>/dereth`). See README.md.
+[package]
+name = "portal-lists"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+dereth-world-places = { path = "../../../dereth/core/world-places" }
+empyrean-content = { path = "../../../dereth/empyrean/crates/content" }

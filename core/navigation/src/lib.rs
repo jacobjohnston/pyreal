@@ -46,12 +46,15 @@
 //! of a fenced land cell's edges and ends in no fenced cell. The barriers are built into the
 //! outdoor windows they reach, so a window whose barriers change is built again.
 //!
-//! Routes through portals between places are not made yet: a dungeon and the outdoors are
-//! [`NoPath::Disconnected`] from each other, and two ends farther apart than one window are
-//! [`NoPath::TooFar`].
+//! A route stays in one region: a dungeon and the outdoors are [`NoPath::Disconnected`] from each
+//! other, and two ends farther apart than one window are [`NoPath::TooFar`]. A journey
+//! ([`plan_journey`]) goes between regions by portals and recalls, and plans each walk in its
+//! region when the body gets there. Its portals come from a [`PortalStore`]; a world that
+//! publishes none has the list of its kind of server ([`portal_list()`]).
 
 #![doc(html_no_source)]
 
+pub mod cells;
 pub mod dungeon;
 mod export;
 mod follow;
@@ -61,6 +64,7 @@ mod mesh;
 pub mod passability;
 mod path;
 mod places;
+mod portal_lists;
 mod portals;
 mod region;
 pub mod requirement;
@@ -69,6 +73,7 @@ mod search;
 mod solids;
 mod source;
 mod task;
+pub mod traits;
 mod vmath;
 mod walk;
 mod world;
@@ -86,16 +91,18 @@ pub use path::{End, NavPath, NoPath, Waypoint, WaypointAction};
 pub use places::{
     KnownPlace, MarkKind, PlaceKind, PlaceMark, PlaceStore, PortalUseWatch, Sending, PLACES_VERSION,
 };
+pub use portal_lists::{portal_list, PortalWorld};
 pub use portals::{
     EdgeSource, PortalEdge, PortalSighting, PortalStore, Recall, RecallEdge, StoreError,
     TeleportOutcome, TeleportWatch, STORE_VERSION,
 };
 pub use region::{BuildReport, Place, Region};
-pub use requirement::Requirement;
+pub use requirement::{PkStatus, Requirement};
 pub use rooms::{NoRooms, Room, RoomBuild, RoomGraph, ROOM_LEAST, ROOM_REACH, ROOM_RISE};
 pub use source::{
     Agent, LandNavSource, LandStatics, NavConfig, NavSource, NoLandStatics, StaticPlacement,
 };
 pub use task::{Done, Task, Want};
+pub use traits::Trait;
 pub use walk::{stand, CheckReport, PhysicsWalker, SegmentCheck, WalkOutcome, WalkerConfig};
 pub use world::{fence_near_way, DoorState, NavWorld, Obstacle, ObstacleKind};

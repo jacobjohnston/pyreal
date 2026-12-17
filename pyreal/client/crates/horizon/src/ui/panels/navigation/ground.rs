@@ -1,6 +1,8 @@
 //! The Navigation window's map: what lies under the route. Outdoors the World map's picture and
 //! its places, never narrower than the radar zoomed all the way out; in a dungeon the shared
-//! dungeon picture of the player's level. The route is drawn over either by the maps' shared
+//! dungeon picture of the player's level, or the level chosen with its Up and Down keys. With no
+//! route it is about the player. World, Dungeon (only in a dungeon) and Here across its top
+//! choose the map and bring it back to the player. The route is drawn over either by the maps' shared
 //! route layer ([`dv::route_on`]), with the trail, the hunt area outdoors and the player.
 
 use std::sync::Arc;
@@ -11,7 +13,7 @@ use pyreal_rynthai_panel::glyphs::Glyph;
 use pyreal_rynthai_panel::ui::Face;
 
 use super::pen::Pen;
-use super::{MapZoom, NavView};
+use super::{MapPick, MapZoom, NavEnd, NavKind, NavView};
 use crate::art::Family;
 use crate::draw::{with_alpha, Rect, WHITE};
 use crate::ui::awareness as aw;
@@ -31,8 +33,8 @@ const BLOCK: f32 = 192.0;
 const EDGE: f32 = 24.0;
 /// The least a dungeon is shown across, in metres.
 const DUNGEON_LEAST: f32 = 40.0;
-/// Room left round what is fitted, in RynthAi pixels.
-const ROOM: f32 = 16.0;
+/// Room left round what is fitted, in RynthAi pixels: clear of the row of keys at each edge.
+const ROOM: f32 = 16.0 + 2.0 * (KEY + KEY_GAP);
 /// How near the pointer a step or a place is named, in RynthAi pixels.
 const PICK: f32 = 8.0;
 /// A town's icon and a place's mark, in RynthAi pixels.
@@ -51,6 +53,8 @@ const KEY_GAP: f32 = 4.0;
 const HUNT: u32 = 0xFFE0_6048;
 /// The ring of a step that leads underground: the Map's dungeon colour.
 const DOWN: u32 = 0xFFE0_8830;
+/// How many metres across the map shows about the player in a dungeon with no route on its level.
+const AROUND: f32 = 80.0;
 
 /// What the map drew: how many metres across, whether the hunt area, and the steps left off the
 /// world for being underground, by place in the route.
@@ -60,6 +64,10 @@ pub(super) struct Drawn {
     pub below: Vec<usize>,
     /// Whether a step leading underground is ringed.
     pub ringed: bool,
+    /// The underground portal steps whose landings on the land are ringed.
+    pub rises: Vec<usize>,
+    /// In a dungeon: the level shown, the player's and how many there are.
+    pub levels: Option<(usize, usize, usize)>,
 }
 
 /// Steps by place in the route as the legend names them: "Steps 4 to 7 and 10".
@@ -139,16 +147,27 @@ fn bounds(spots: &[(f32, f32)]) -> Option<(f32, f32, f32, f32)> {
 }
 
 impl Pen<'_, '_, '_, '_> {
-    /// The dungeon the player stands in, when the route is in it or nowhere outdoors.
-    fn under(&self) -> Under {
+    /// The dungeon the player stands in and their level, once its rooms are read.
+    fn floors_here(&self) -> Option<(Arc<Floors>, usize)> {
         let state = self.g.state;
-        let Some(floors) = self.g.dungeon.floors.clone().filter(|f| {
+        let floors = self.g.dungeon.floors.clone().filter(|f| {
             state.in_dungeon && state.cell.is_some_and(|c| u32::from(f.block) == c >> 16)
-        }) else {
+        })?;
+        let (_, _, z) = state.local.unwrap_or((0.0, 0.0, 0.0));
+        Some((floors, self.g.dungeon.level_of_player(state.cell, z)))
+    }
+
+    /// The map chosen with World or Dungeon; otherwise the dungeon the player stands in, when
+    /// the route is in it or nowhere outdoors.
+    fn under(&self) -> Under {
+        let Some((floors, level)) = self.floors_here() else {
             return Under::World;
         };
-        let (_, _, z) = state.local.unwrap_or((0.0, 0.0, 0.0));
-        let level = self.g.dungeon.level_of_player(state.cell, z);
+        match self.s.map_zoom.pick {
+            Some(MapPick::World) => return Under::World,
+            Some(MapPick::Dungeon) => return Under::Dungeon(floors, level),
+            None => {}
+        }
         let v = &self.s.view;
         let here = v
             .points
@@ -169,26 +188,57 @@ impl Pen<'_, '_, '_, '_> {
     pub(super) fn ground(&mut self, r: Rect) -> Option<Drawn> {
         let v = self.s.view.clone();
         self.ui.flush_text();
+        // Everything chosen is let go when a route opens or ends, so the map fits the route or
+        // the player again; the zoom and the level when the map changes between the world and a
+        // dungeon.
+        let routed = !v.points.is_empty();
+        if self.s.map_zoom.routed != Some(routed) {
+            self.s.map_zoom = MapZoom {
+                routed: Some(routed),
+                ..MapZoom::default()
+            };
+        }
+        // Dungeon is chosen only while the player is in one.
+        if self.s.map_zoom.pick == Some(MapPick::Dungeon) && self.floors_here().is_none() {
+            self.s.map_zoom.pick = None;
+        }
         let under = self.under();
-        // The zoom is let go when the map changes between the world and a dungeon.
         let indoors = matches!(under, Under::Dungeon(..));
         if self.s.map_zoom.indoors != Some(indoors) {
+            let was = self.s.map_zoom;
             self.s.map_zoom = MapZoom {
                 indoors: Some(indoors),
+                routed: was.routed,
+                pick: was.pick,
+                follow: was.follow,
                 ..MapZoom::default()
             };
         }
         let drawn = match under {
             Under::World => self.world(r, &v),
-            Under::Dungeon(floors, level) => Some(Drawn {
-                across: self.dungeon(r, &v, &floors, level),
-                hunt: false,
-                below: Vec::new(),
-                ringed: false,
-            }),
+            Under::Dungeon(floors, player) => {
+                let count = floors.levels.len();
+                let shown = self
+                    .s
+                    .map_zoom
+                    .level
+                    .map_or(player, |l| l.min(count.saturating_sub(1)));
+                Some(Drawn {
+                    across: self.dungeon(r, &v, &floors, (shown, player)),
+                    hunt: false,
+                    below: Vec::new(),
+                    ringed: false,
+                    rises: Vec::new(),
+                    levels: Some((shown, player, count)),
+                })
+            }
         };
-        if drawn.is_some() {
+        if let Some(d) = &drawn {
             self.zoom_keys(r);
+            self.view_keys(r, indoors);
+            if let Some((shown, _, count)) = d.levels.filter(|l| l.2 > 1) {
+                self.level_keys(r, shown, count);
+            }
         }
         drawn
     }
@@ -199,6 +249,125 @@ impl Pen<'_, '_, '_, '_> {
         let zoom_in = Rect::new(r.right() - side - gap, r.y + gap, side, side);
         let zoom_out = Rect::new(zoom_in.x, zoom_in.bottom() + gap / 2.0, side, side);
         (zoom_in, zoom_out)
+    }
+
+    /// The World, Dungeon (only in a dungeon) and Here keys' places across the map's top middle.
+    fn view_rects(&self, r: Rect) -> Vec<Rect> {
+        let (side, gap) = (self.u(KEY).round(), self.u(KEY_GAP).round());
+        let count: u8 = if self.floors_here().is_some() { 3 } else { 2 };
+        let n = f32::from(count);
+        let left = (r.x + (r.w - n * side - (n - 1.0) * gap) / 2.0).round();
+        (0..count)
+            .map(|i| Rect::new(left + f32::from(i) * (side + gap), r.y + gap, side, side))
+            .collect()
+    }
+
+    /// World, Dungeon while the player is in one, and Here: the map shown, `indoors` the
+    /// dungeon's, and back to the player.
+    fn view_keys(&mut self, r: Rect, indoors: bool) {
+        let rects = self.view_rects(r);
+        let dungeon = self.floors_here().is_some();
+        let state = self.g.state;
+        let known = if dungeon {
+            state.local.is_some()
+        } else {
+            self.s.view.here.is_some()
+        };
+        let lit = |on: bool| if on { Look::Lit } else { Look::Plain };
+        let z = self.s.map_zoom;
+        let centred = z.follow && z.pan == (0.0, 0.0) && z.level.is_none();
+        let mut keys = vec![(
+            "world",
+            Glyph::Globe,
+            lit(!indoors),
+            "World\nShows the land, even while you are in a dungeon.",
+        )];
+        if dungeon {
+            keys.push((
+                "dungeon",
+                Glyph::Stairs,
+                lit(indoors),
+                "Dungeon\nShows the dungeon you are in, a level at a time.",
+            ));
+        }
+        let here = if known {
+            lit(centred)
+        } else {
+            Look::Off("Where you are isn't known yet.")
+        };
+        keys.push((
+            "here",
+            Glyph::Locate,
+            here,
+            "Here\nShows the map you are on, centered on you and on your own level.",
+        ));
+        for ((name, glyph, look, tip), at) in keys.into_iter().zip(rects) {
+            if !flat::icon_key(&mut self.ui, name, at, glyph, look, None, tip)
+                || matches!(look, Look::Off(_))
+            {
+                continue;
+            }
+            let zoom = &mut self.s.map_zoom;
+            match name {
+                "world" => (zoom.pick, zoom.follow) = (Some(MapPick::World), false),
+                "dungeon" => (zoom.pick, zoom.follow) = (Some(MapPick::Dungeon), false),
+                _ => {
+                    *zoom = MapZoom {
+                        indoors: zoom.indoors,
+                        routed: zoom.routed,
+                        pick: Some(if dungeon {
+                            MapPick::Dungeon
+                        } else {
+                            MapPick::World
+                        }),
+                        follow: true,
+                        ..MapZoom::default()
+                    };
+                }
+            }
+        }
+    }
+
+    /// The level keys' places at the map's top left: up, then down under it.
+    fn level_rects(&self, r: Rect) -> (Rect, Rect) {
+        let (side, gap) = (self.u(KEY).round(), self.u(KEY_GAP).round());
+        let up = Rect::new(r.x + gap, r.y + gap, side, side);
+        let down = Rect::new(up.x, up.bottom() + gap / 2.0, side, side);
+        (up, down)
+    }
+
+    /// The level keys in a dungeon of `count` levels: the level above or below `shown`, from the
+    /// next frame.
+    fn level_keys(&mut self, r: Rect, shown: usize, count: usize) {
+        let (up, down) = self.level_rects(r);
+        for (name, at, glyph, can, rise, tip) in [
+            (
+                "level up",
+                up,
+                Glyph::CaretUp,
+                shown + 1 < count,
+                true,
+                "Up one level",
+            ),
+            (
+                "level down",
+                down,
+                Glyph::CaretDown,
+                shown > 0,
+                false,
+                "Down one level",
+            ),
+        ] {
+            let why = if rise {
+                "This is the top level."
+            } else {
+                "This is the bottom level."
+            };
+            let look = if can { Look::Plain } else { Look::Off(why) };
+            if flat::icon_key(&mut self.ui, name, at, glyph, look, None, tip) && can {
+                self.s.map_zoom.level = Some(if rise { shown + 1 } else { shown - 1 });
+            }
+        }
     }
 
     /// The zoom keys: a notch in or out about the map's middle, from the next frame.
@@ -239,7 +408,8 @@ impl Pen<'_, '_, '_, '_> {
 
     /// `fitted` as the player has zoomed and moved it: the wheel over the map zooms about the
     /// pointer, and a drag moves the map while it is zoomed.
-    fn look(&mut self, r: Rect, fitted: View, world: bool) -> View {
+    /// Following the player, the map is about `you` rather than the fit's middle.
+    fn look(&mut self, r: Rect, fitted: View, world: bool, you: Option<(f32, f32)>) -> View {
         let pointer = self.pointer(r);
         let input = &mut *self.ui.ctx.input;
         let zoom = &mut self.s.map_zoom;
@@ -258,9 +428,10 @@ impl Pen<'_, '_, '_, '_> {
             NOTCHES.0
         };
         zoom.notches = zoom.notches.max(zoom.least);
+        let base = you.filter(|_| zoom.follow).unwrap_or(fitted.centre);
         let at = |z: &MapZoom| {
             let scale = (fitted.scale * z.times()).max(least_scale);
-            let mut centre = (fitted.centre.0 + z.pan.0, fitted.centre.1 + z.pan.1);
+            let mut centre = (base.0 + z.pan.0, base.1 + z.pan.1);
             if world {
                 let hold = |c: f32, half: f32| {
                     if 2.0 * half >= WORLD_SIDE {
@@ -308,10 +479,7 @@ impl Pen<'_, '_, '_, '_> {
         // Held at the edges, so a drag past them comes straight back.
         let view = at(zoom);
         if zoom.notches != 0 {
-            zoom.pan = (
-                view.centre.0 - fitted.centre.0,
-                view.centre.1 - fitted.centre.1,
-            );
+            zoom.pan = (view.centre.0 - base.0, view.centre.1 - base.1);
         }
         view
     }
@@ -336,20 +504,65 @@ impl Pen<'_, '_, '_, '_> {
             .map(|(i, _)| i)
             .collect();
         let on_land = |i: usize| !below.contains(&i);
-        let mut spots: Vec<(f32, f32)> = v
+        // Each portal step's landing, where it is on the land.
+        let landings: Vec<Option<(f32, f32)>> = v
             .points
             .iter()
-            .enumerate()
-            .filter(|(i, _)| on_land(*i))
-            .filter_map(|(_, p)| p.at.map(metres))
+            .map(|p| {
+                let (east, north, up) = p.exit?.metres();
+                #[allow(clippy::cast_possible_truncation)] // LINT-OK: metres across the world.
+                let (east, north, up) = (east as f32, north as f32, up as f32);
+                let at = (north / UNIT - CORNER, east / UNIT - CORNER);
+                (!self.s.underground.holds(at, up)).then_some((east, north))
+            })
+            .collect();
+        // The steps on the land, and where the route comes back up from underground: an
+        // underground portal step leading out onto the land stands at its landing.
+        let mut placed: Vec<Placed> = Vec::new();
+        for (index, p) in v.points.iter().enumerate() {
+            let Some(at) = p.at else { continue };
+            let step = Placed {
+                index,
+                spot: metres(at),
+                alpha: 1.0,
+                level: None,
+                exit: landings[index],
+                rises: false,
+            };
+            if on_land(index) {
+                placed.push(step);
+            } else if let Some(up) =
+                landings[index].filter(|_| p.kind == NavKind::Portal && on_land(index + 1))
+            {
+                placed.push(Placed {
+                    spot: up,
+                    exit: None,
+                    rises: true,
+                    ..step
+                });
+            }
+        }
+        // While a route walked once is hunted, the map is fitted to what is left of it.
+        let from = v
+            .next
+            .filter(|_| v.hunts && v.end == NavEnd::Once)
+            .and_then(|next| placed.iter().position(|s| s.index >= next))
+            .map_or(0, |j| j.saturating_sub(1));
+        let mut spots: Vec<(f32, f32)> = placed[from..]
+            .iter()
+            .flat_map(|s| [Some(s.spot), s.exit])
+            .flatten()
             .collect();
         let crumbs: Vec<(f32, f32)> = if v.crumbs_on && outdoors {
             v.crumbs.iter().map(|c| metres((c.0, c.1))).collect()
         } else {
             Vec::new()
         };
-        spots.extend(&crumbs);
         let here = v.here.filter(|_| outdoors).map(metres);
+        // With no route, the map is about the player; the trail is drawn where it falls.
+        if from == 0 && (!spots.is_empty() || here.is_none()) {
+            spots.extend(&crumbs);
+        }
         spots.extend(here);
         let hunt = v
             .hunt_area
@@ -357,6 +570,10 @@ impl Pen<'_, '_, '_, '_> {
             .map(|a| (metres(a.at), a.radius_metres));
         if let Some(((e, n), radius)) = hunt {
             spots.extend([(e - radius, n - radius), (e + radius, n + radius)]);
+        }
+        // The world chosen from a dungeon with nothing outdoors to show: all of it.
+        if spots.is_empty() && self.s.map_zoom.pick == Some(MapPick::World) {
+            spots.extend([(0.0, 0.0), (WORLD_SIDE, WORLD_SIDE)]);
         }
         let (west, south, east, north) = bounds(&spots)?;
         // Fitted to the route, but never narrower than the radar zoomed all the way out.
@@ -367,22 +584,8 @@ impl Pen<'_, '_, '_, '_> {
             .max(1e-3);
         let centre = ((west + east) / 2.0, (south + north) / 2.0);
         let fitted = View::new(centre, scale, (r.x + r.w / 2.0, r.y + r.h / 2.0), 0.0);
-        let view = self.look(r, fitted, true);
+        let view = self.look(r, fitted, true, here);
         let sheet = Sheet { view, area: r, k };
-        let placed: Vec<Placed> = v
-            .points
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| on_land(*i))
-            .filter_map(|(index, p)| {
-                p.at.map(|at| Placed {
-                    index,
-                    spot: metres(at),
-                    alpha: 1.0,
-                    level: None,
-                })
-            })
-            .collect();
         let pointer = self.pointer(r);
         let hovered = pointer.and_then(|m| dv::nearest(&placed, &view, m, self.u(PICK)));
 
@@ -426,6 +629,8 @@ impl Pen<'_, '_, '_, '_> {
             hunt: hunt.is_some(),
             below,
             ringed: !ways_down.is_empty(),
+            rises: placed.iter().filter(|s| s.rises).map(|s| s.index).collect(),
+            levels: None,
         })
     }
 
@@ -438,7 +643,7 @@ impl Pen<'_, '_, '_, '_> {
         below: &[usize],
     ) -> Vec<(usize, Vec<usize>)> {
         let mut out = Vec::new();
-        for s in placed {
+        for s in placed.iter().filter(|s| !s.rises) {
             let under: Vec<usize> = (s.index + 1..).take_while(|i| below.contains(i)).collect();
             if under.is_empty() {
                 continue;
@@ -452,9 +657,15 @@ impl Pen<'_, '_, '_, '_> {
         out
     }
 
-    /// The route in a dungeon, over the shared picture of the player's level fitted to the
-    /// route's steps on it; steps on the levels beside it fainter.
-    fn dungeon(&mut self, r: Rect, v: &NavView, floors: &Arc<Floors>, level: usize) -> f32 {
+    /// The route in a dungeon, over the shared picture of the level shown fitted to the route's
+    /// steps on it, or about the player where none are; steps on the levels beside it fainter.
+    fn dungeon(
+        &mut self,
+        r: Rect,
+        v: &NavView,
+        floors: &Arc<Floors>,
+        (level, player): (usize, usize),
+    ) -> f32 {
         let k = self.ui.k;
         let state = self.g.state;
         let shows = Shows {
@@ -470,7 +681,7 @@ impl Pen<'_, '_, '_, '_> {
             view: View::of(floors, r, whole, 1.0, 0.0),
             area: r,
             level,
-            player: level,
+            player,
             shows,
             k,
             pointer: None,
@@ -482,17 +693,26 @@ impl Pen<'_, '_, '_, '_> {
             .filter(|s| s.level.is_some_and(|(l, _)| l == level))
             .map(|s| s.spot)
             .collect();
-        if !spots.is_empty() {
-            spots.push((x, y));
+        let side = r.w.min(r.h);
+        let middle = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        if spots.is_empty() {
+            // No route here: the player and the rooms about them, on their level.
+            if level == player && state.local.is_some() {
+                let scale = scene.view.scale.max(side / AROUND);
+                scene.view = View::new((x, y), scale, middle, 0.0);
+            }
+        } else {
+            if level == player {
+                spots.push((x, y));
+            }
+            if let Some((west, south, east, north)) = bounds(&spots) {
+                let extent = (east - west).max(north - south).max(1.0);
+                let scale = ((side - self.u(ROOM)) / extent).min(side / DUNGEON_LEAST);
+                let centre = ((west + east) / 2.0, (south + north) / 2.0);
+                scene.view = View::new(centre, scale, middle, 0.0);
+            }
         }
-        if let Some((west, south, east, north)) = bounds(&spots) {
-            let side = r.w.min(r.h);
-            let extent = (east - west).max(north - south).max(1.0);
-            let scale = ((side - self.u(ROOM)) / extent).min(side / DUNGEON_LEAST);
-            let centre = ((west + east) / 2.0, (south + north) / 2.0);
-            scene.view = View::new(centre, scale, (r.x + r.w / 2.0, r.y + r.h / 2.0), 0.0);
-        }
-        let view = self.look(r, scene.view, false);
+        let view = self.look(r, scene.view, false, state.local.map(|(x, y, _)| (x, y)));
         scene.view = view;
         scene.pointer = self.pointer(r);
         let hovered = scene
@@ -534,7 +754,18 @@ impl Pen<'_, '_, '_, '_> {
     fn pointer(&mut self, r: Rect) -> Option<(f32, f32)> {
         let m = self.ui.ctx.input.mouse;
         let (zoom_in, zoom_out) = self.key_rects(r);
-        let on_keys = zoom_in.contains(m.0, m.1) || zoom_out.contains(m.0, m.1);
+        let (up, down) = self.level_rects(r);
+        let levels = if self.s.map_zoom.indoors == Some(true) {
+            [up, down]
+        } else {
+            [Rect::default(); 2]
+        };
+        let views = self.view_rects(r);
+        let on_keys = [zoom_in, zoom_out]
+            .iter()
+            .chain(&levels)
+            .chain(&views)
+            .any(|k| k.contains(m.0, m.1));
         (self.ui.ctx.over_quiet(&r) && !on_keys).then_some(m)
     }
 
@@ -687,12 +918,18 @@ impl Pen<'_, '_, '_, '_> {
     pub(super) fn legend(&mut self, at: Rect, drawn: &Drawn) {
         let dim = self.ui.t.dim;
         let line = self.u(14.0);
-        let mut lines = vec![
-            format!("{:.0} metres across.", drawn.across),
-            "The next step is ringed in yellow.".to_owned(),
-        ];
+        let mut lines = vec![format!("{:.0} metres across.", drawn.across)];
+        if !self.s.view.points.is_empty() {
+            lines.push("The next step is ringed in yellow.".to_owned());
+        }
         if drawn.hunt {
             lines.push("The shaded circle is the hunt area.".to_owned());
+        }
+        if let Some((shown, player, count)) = drawn.levels.filter(|l| l.2 > 1) {
+            lines.push(format!("Level {} of {count} is shown.", count - shown));
+            if shown != player {
+                lines.push(format!("You are on level {}.", count - player));
+            }
         }
         if !drawn.below.is_empty() {
             let verb = if drawn.below.len() == 1 { "is" } else { "are" };
@@ -700,6 +937,17 @@ impl Pen<'_, '_, '_, '_> {
             if drawn.ringed {
                 lines.push("The orange ring is the way down.".to_owned());
             }
+        }
+        if !drawn.rises.is_empty() {
+            let (verb, ring) = if drawn.rises.len() == 1 {
+                ("comes", "a purple ring")
+            } else {
+                ("come", "purple rings")
+            };
+            lines.push(format!(
+                "{} {verb} up at {ring}.",
+                steps_named(&drawn.rises)
+            ));
         }
         for (i, words) in lines.iter().enumerate() {
             #[allow(clippy::cast_precision_loss)] // LINT-OK: five lines.

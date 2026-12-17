@@ -4,16 +4,25 @@ use super::*;
 
 impl<S: Shell> App<S> {
     /// The world's identity for the travel's store: its name and the server's address, since two
-    /// servers may share a name and hold different portals.
+    /// servers may share a name and hold different portals, and the account, as each account
+    /// learns its own.
     fn travel_world(&self) -> Option<String> {
         self.host_state.world_name.as_ref().map(|n| {
             // `-h` may carry the port itself.
-            if self.cfg.host.contains(':') {
+            let world = if self.cfg.host.contains(':') {
                 format!("{n}@{}", self.cfg.host)
             } else {
                 format!("{n}@{}:{}", self.cfg.host, self.cfg.port)
-            }
+            };
+            crate::travel::account_world(&world, &self.cfg.account)
         })
+    }
+
+    /// Watch a portal a plugin used for where it sends the character, the body at `at`.
+    fn watch_outside_portal_use(&mut self, at: Option<&pyreal_primitives::Position>) {
+        let idle = self.teleport.anim.state == crate::teleport::TeleportAnimState::Off;
+        self.travel
+            .watch_outside_use(at, idle, self.timer.local_time);
     }
 
     /// The travel's frame, with `--nav-proof`'s before it: read where the player is and what
@@ -48,6 +57,12 @@ impl<S: Shell> App<S> {
                 tracing::warn!("--nav-published: {e}");
             }
         }
+        // The portal list of the world's kind of server.
+        self.travel
+            .note_server(Some(pyreal_navigation::PortalWorld::of(
+                self.hud.era.era,
+                self.interaction.wire_1999,
+            )));
         // Nothing asks for a journey or a plan: the travel keeps its world's knowledge loaded
         // (plugins read it), and the frame gathers nothing for it and builds no planner.
         if self.nav_proof.is_none() && self.cfg.nav_prep.is_empty() && !self.travel.wanted() {
@@ -63,6 +78,7 @@ impl<S: Shell> App<S> {
                 .filter(|_| self.playable_at.is_some())
                 .map(crate::character::Character::position);
             self.travel.idle(at.as_ref());
+            self.watch_outside_portal_use(at.as_ref());
             self.travel_player_moves = self.player_moves;
             self.travel_status = crate::travel::TravelStatus {
                 events: self.travel.take_events(),
@@ -150,6 +166,14 @@ impl<S: Shell> App<S> {
         let objects = &self.objects;
         let object =
             |id: pyreal_primitives::ObjectId| objects.presence(id).and_then(|p| p.position);
+        let use_of = |id: pyreal_primitives::ObjectId| {
+            let p = objects.presence(id)?;
+            Some(crate::travel::ObjectUse {
+                use_radius: objects.world.weenie(id).and_then(|w| w.pwd.use_radius),
+                setup: p.setup_id.map(|d| d.0),
+                scale: p.scale,
+            })
+        };
         let holds = |name: &str| nav_held(&objects.world, name);
         let answer = self.interaction.take_travel_answer();
         let commands = self.travel.use_time(&crate::travel::TravelInput {
@@ -182,6 +206,7 @@ impl<S: Shell> App<S> {
                 || self.orbit_pending.iter().any(crate::actions::is_movement),
             fizzled: std::mem::take(&mut self.travel_fizzles) > 0,
             object: &object,
+            use_of: &use_of,
             hand_backs,
             holds: &holds,
             answer,
@@ -191,6 +216,7 @@ impl<S: Shell> App<S> {
                 .and_then(|w| w.character.as_ref())
                 .is_some_and(crate::character::Character::is_dead),
         });
+        self.watch_outside_portal_use(at.as_ref());
         self.travel_player_moves = self.player_moves;
         self.travel_status = crate::travel::TravelStatus {
             events: self.travel.take_events(),

@@ -2,8 +2,8 @@
 //! them, published by the server, or seeded as hints, and never assumed permanent.
 //!
 //! A world's portals are not fixed: each server has its own, and they change over time. So the
-//! store is kept per world, every edge says where it came from and when it was last confirmed, and
-//! what the character sees overrides what it was told:
+//! store is kept per world (and by the client, per account), every edge says where it came from
+//! and when it was last confirmed, and what the character sees overrides what it was told:
 //!
 //! | Source | Confidence | Replaced by |
 //! |---|---|---|
@@ -18,18 +18,21 @@
 //! The store is text, one record a line, so it diffs and survives being edited by hand; see
 //! [`PortalStore::to_text`].
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use pyreal_primitives::{CellId, Frame, Position, Quat, Vec3};
 
 use crate::path::global_distance;
-use crate::requirement::{self, Requirement};
+use crate::requirement::{self, PkStatus, Requirement};
+use crate::traits::{self, Trait};
 
 /// The store's format version, the first line's second field. Version 1 had no `requires` field;
-/// a version 3 line's `shape` field is read past.
-pub const STORE_VERSION: u32 = 2;
-/// The newest version this reader takes, the server's published table.
-const READ_VERSION: u32 = 3;
+/// a version 3 line's last field is the portal's body (the server's published table), read past;
+/// version 4's is its traits ([`crate::traits`]).
+pub const STORE_VERSION: u32 = 4;
+/// The newest version this reader takes.
+const READ_VERSION: u32 = 4;
 
 /// Where an edge came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -109,6 +112,8 @@ pub struct PortalEdge {
     pub retired: Option<String>,
     /// What else it asks, of the character who uses it or of the world for it to stand there.
     pub requires: Vec<Requirement>,
+    /// What it is beyond that: hidden, made by a spawner, among monsters.
+    pub traits: Vec<Trait>,
 }
 
 impl PortalEdge {
@@ -130,6 +135,12 @@ impl PortalEdge {
         self.levels.0.is_none_or(|min| l >= min) && self.levels.1.is_none_or(|max| l <= max)
     }
 
+    /// Whether it lets in a character of player-killer status `pk`, as far as is known.
+    #[must_use]
+    pub fn admits_status(&self, pk: Option<PkStatus>) -> bool {
+        pk.is_none_or(|k| !self.requires.iter().any(|r| r.refuses(k)))
+    }
+
     /// Whether it admits nobody or may not be standing: `closed` or `temporary`.
     #[must_use]
     pub fn shut(&self) -> bool {
@@ -142,6 +153,26 @@ impl PortalEdge {
     #[must_use]
     pub fn past_lock(&self) -> bool {
         self.requires.contains(&Requirement::PastLock)
+    }
+
+    /// Whether a journey from landblock `start` to landblock `goal`, by a character of
+    /// player-killer status `pk`, keeps off it unless nothing else leads on: it asks what the
+    /// character may not meet ([`Requirement::avoided`]), is hidden, is made by a spawner (so may
+    /// not be standing), or stands in or leads into a dungeon with monsters that is neither the
+    /// start's nor the goal's.
+    #[must_use]
+    pub fn avoided(&self, start: u32, goal: u32, pk: Option<PkStatus>) -> bool {
+        let elsewhere = |p: &Position| {
+            let block = p.cell.0 >> 16;
+            block != start && block != goal
+        };
+        self.requires.iter().any(|r| r.avoided(pk))
+            || self.traits.iter().any(|t| match t {
+                Trait::Hidden | Trait::Spawned => true,
+                Trait::StandsAmongMonsters { .. } => elsewhere(&self.from),
+                Trait::LeadsAmongMonsters { .. } => self.to.as_ref().is_some_and(elsewhere),
+                Trait::Other(_) => false,
+            })
     }
 }
 
@@ -214,6 +245,19 @@ pub struct PortalStore {
     pub world: String,
     portals: Vec<PortalEdge>,
     recalls: Vec<RecallEdge>,
+    /// Counts the changes, so a reader can tell when to read again.
+    revision: Revision,
+}
+
+/// A store's count of changes: never part of what the store holds, so two stores of the same
+/// edges are equal whatever their histories.
+#[derive(Debug, Clone, Copy, Default)]
+struct Revision(u64);
+
+impl PartialEq for Revision {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// A position as one field: `0xCELLID x y z`.
@@ -279,7 +323,14 @@ impl PortalStore {
             world: world.into(),
             portals: Vec::new(),
             recalls: Vec::new(),
+            revision: Revision::default(),
         }
+    }
+
+    /// Counts the changes: a reader that kept what it read at one revision reads again at another.
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.revision.0
     }
 
     /// Every portal edge, every source, retired ones included.
@@ -307,7 +358,14 @@ impl PortalStore {
                 .cloned()
                 .collect(),
             recalls: self.recalls.clone(),
+            revision: self.revision,
         }
+    }
+
+    /// Keep only the edges `keep` says to.
+    pub fn retain(&mut self, keep: impl Fn(&PortalEdge) -> bool) {
+        self.revision.0 += 1;
+        self.portals.retain(|e| keep(e));
     }
 
     fn find_mut(
@@ -324,6 +382,7 @@ impl PortalStore {
     /// The character used `portal` at `now` and arrived at `arrival`: the learned edge is
     /// confirmed, or corrected to where it really sends, or made.
     pub fn learn_use(&mut self, portal: &PortalSighting, arrival: &Position, now: u64) {
+        self.revision.0 += 1;
         // A use that succeeds lifts a refusal from every edge of the portal, not only the learned.
         for e in &mut self.portals {
             if e.same_portal(portal.wcid, &portal.position) {
@@ -353,12 +412,15 @@ impl PortalStore {
             levels: (None, None),
             retired: None,
             requires: Vec::new(),
+            traits: Vec::new(),
         });
+        self.fill_known(&[]);
     }
 
     /// The character used `portal` at `now` and it refused (`reason`): every edge for that
     /// portal is retired until a use succeeds, so routes stop counting on it.
     pub fn learn_refusal(&mut self, portal: &PortalSighting, reason: &str, now: u64) {
+        self.revision.0 += 1;
         let mut learned = false;
         for e in &mut self.portals {
             if e.same_portal(portal.wcid, &portal.position) {
@@ -383,13 +445,112 @@ impl PortalStore {
                 levels: (None, None),
                 retired: Some(reason.to_owned()),
                 requires: Vec::new(),
+                traits: Vec::new(),
             });
+            self.fill_known(&[]);
+        }
+    }
+
+    /// Fill in what each edge does not say, from `reference` (the world's portal list) and the
+    /// store's own edges: a learned edge's levels and requirements from another edge of the same
+    /// portal; whether it is hidden or spawned likewise; and whether it stands in or leads into a
+    /// dungeon with monsters, from the dungeons any edge says have them.
+    pub fn fill_known(&mut self, reference: &[PortalEdge]) {
+        self.revision.0 += 1;
+        let others: Vec<PortalEdge> = reference.iter().chain(&self.portals).cloned().collect();
+        let mut by_class: HashMap<u32, Vec<usize>> = HashMap::new();
+        // The dungeons with monsters, by landblock: their creatures' lowest and highest levels.
+        let mut dungeons: HashMap<u32, (i32, i32)> = HashMap::new();
+        for (i, e) in others.iter().enumerate() {
+            if let Some(w) = e.wcid {
+                by_class.entry(w).or_default().push(i);
+            }
+            for t in &e.traits {
+                let (at, levels) = match t {
+                    Trait::StandsAmongMonsters { low, high } => (Some(e.from), (*low, *high)),
+                    Trait::LeadsAmongMonsters { low, high } => (e.to, (*low, *high)),
+                    _ => continue,
+                };
+                if let Some(at) = at {
+                    dungeons.insert(at.cell.0 >> 16, levels);
+                }
+            }
+        }
+        let monsters = |at: &Position| {
+            (at.cell.0 & 0xFFFF >= 0x0100)
+                .then(|| dungeons.get(&(at.cell.0 >> 16)).copied())
+                .flatten()
+        };
+        for e in &mut self.portals {
+            let same = e
+                .wcid
+                .and_then(|w| by_class.get(&w))
+                .map_or(&[][..], Vec::as_slice);
+            let other = same
+                .iter()
+                .map(|&i| &others[i])
+                .filter(|o| o.source != e.source && o.same_portal(e.wcid, &e.from))
+                .max_by_key(|o| o.source);
+            if let Some(o) = other {
+                if e.source == EdgeSource::Learned
+                    && e.requires.is_empty()
+                    && e.levels == (None, None)
+                {
+                    e.requires.clone_from(&o.requires);
+                    e.levels = o.levels;
+                }
+                for t in [Trait::Hidden, Trait::Spawned] {
+                    if o.traits.contains(&t) && !e.traits.contains(&t) {
+                        e.traits.push(t);
+                    }
+                }
+            }
+            let stands = e
+                .traits
+                .iter()
+                .any(|t| matches!(t, Trait::StandsAmongMonsters { .. }));
+            let leads = e
+                .traits
+                .iter()
+                .any(|t| matches!(t, Trait::LeadsAmongMonsters { .. }));
+            if let Some((low, high)) = monsters(&e.from).filter(|_| !stands) {
+                e.traits.push(Trait::StandsAmongMonsters { low, high });
+            }
+            if let Some((low, high)) = e.to.as_ref().and_then(monsters).filter(|_| !leads) {
+                e.traits.push(Trait::LeadsAmongMonsters { low, high });
+            }
+        }
+    }
+
+    /// Take in `other`, another copy of this world's store (as another client saved it), so this
+    /// one holds what both know. An edge or recall only `other` knows is added; of one both know,
+    /// the one learned last is kept (its `verified`), this store's on a tie.
+    pub fn take_in(&mut self, other: &Self) {
+        self.revision.0 += 1;
+        for e in &other.portals {
+            match self.find_mut(e.source, e.wcid, &e.from) {
+                Some(o) if e.verified > o.verified => *o = e.clone(),
+                Some(_) => {}
+                None => self.portals.push(e.clone()),
+            }
+        }
+        for r in &other.recalls {
+            match self
+                .recalls
+                .iter_mut()
+                .find(|o| o.character == r.character && o.recall == r.recall)
+            {
+                Some(o) if r.verified > o.verified => *o = r.clone(),
+                Some(_) => {}
+                None => self.recalls.push(r.clone()),
+            }
         }
     }
 
     /// Take in published or seeded edges. An edge replaces one of the same source for the same
     /// portal; it never replaces a more trusted one, which stays beside it and wins at routing.
     pub fn merge(&mut self, edges: impl IntoIterator<Item = PortalEdge>) {
+        self.revision.0 += 1;
         for e in edges {
             if let Some(old) = self.find_mut(e.source, e.wcid, &e.from) {
                 *old = e;
@@ -403,6 +564,13 @@ impl PortalStore {
     /// unless that portal is retired by any of its edges, or does not admit `level`.
     #[must_use]
     pub fn routable(&self, level: Option<i32>) -> Vec<&PortalEdge> {
+        self.routable_for(level, None)
+    }
+
+    /// [`Self::routable`] for a character of player-killer status `pk` too: a portal that turns
+    /// that status away is left out.
+    #[must_use]
+    pub fn routable_for(&self, level: Option<i32>, pk: Option<PkStatus>) -> Vec<&PortalEdge> {
         let mut out: Vec<&PortalEdge> = Vec::new();
         for e in &self.portals {
             let same: Vec<&PortalEdge> = self
@@ -420,7 +588,11 @@ impl PortalStore {
             else {
                 continue;
             };
-            if !std::ptr::eq(*best, e) || !best.admits(level) || best.shut() {
+            if !std::ptr::eq(*best, e)
+                || !best.admits(level)
+                || !best.admits_status(pk)
+                || best.shut()
+            {
                 continue;
             }
             out.push(e);
@@ -430,6 +602,7 @@ impl PortalStore {
 
     /// `character`'s `recall` sent it to `arrival` at `now`.
     pub fn learn_recall(&mut self, character: &str, recall: Recall, arrival: &Position, now: u64) {
+        self.revision.0 += 1;
         if let Some(r) = self
             .recalls
             .iter_mut()
@@ -461,9 +634,9 @@ impl PortalStore {
     /// The store as text:
     ///
     /// ```text
-    /// dereth-navigation-store<TAB>2
+    /// dereth-navigation-store<TAB>4
     /// world<TAB><identity>
-    /// portal<TAB>source<TAB>wcid<TAB>name<TAB>from<TAB>to<TAB>verified<TAB>uses<TAB>failures<TAB>min<TAB>max<TAB>retired<TAB>requires
+    /// portal<TAB>source<TAB>wcid<TAB>name<TAB>from<TAB>to<TAB>verified<TAB>uses<TAB>failures<TAB>min<TAB>max<TAB>retired<TAB>requires<TAB>traits
     /// recall<TAB>character<TAB>recall<TAB>to<TAB>verified<TAB>uses
     /// ```
     ///
@@ -478,7 +651,7 @@ impl PortalStore {
         for e in &self.portals {
             let _ = writeln!(
                 out,
-                "portal\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                "portal\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 e.source.word(),
                 opt(e.wcid),
                 escape(&e.name),
@@ -494,6 +667,7 @@ impl PortalStore {
                     .as_deref()
                     .map_or_else(|| String::from("-"), escape),
                 escape(&requirement::write_field(&e.requires)),
+                traits::write_field(&e.traits),
             );
         }
         for r in &self.recalls {
@@ -565,6 +739,12 @@ impl PortalStore {
                         requires: f
                             .get(12)
                             .map(|r| requirement::read_field(&unescape(r)))
+                            .unwrap_or_default(),
+                        // Version 3's last field is the portal's body.
+                        traits: f
+                            .get(13)
+                            .filter(|_| version >= 4)
+                            .map(|t| traits::read_field(t))
                             .unwrap_or_default(),
                     };
                     store.portals.push(e);
@@ -647,6 +827,39 @@ mod tests {
     }
 
     #[test]
+    fn a_store_takes_in_another_copy_keeping_what_was_learned_last() {
+        let far = |x: f32| PortalSighting {
+            wcid: Some(77),
+            ..sighting(x)
+        };
+        let mut here = PortalStore::new("W");
+        here.learn_use(&sighting(10.0), &at(0x0106_0104, 8.0, -60.0), 100);
+        here.learn_recall("+Here", Recall::Lifestone, &at(0xA9B4_0021, 1.0, 1.0), 100);
+        let mut there = here.clone();
+        // Each copy learns on its own: the other uses the first portal again later, and learns
+        // another portal and another character's recall.
+        there.learn_use(&sighting(10.0), &at(0x0106_0104, 9.0, -60.0), 300);
+        there.learn_use(&far(50.0), &at(0x0107_0104, 8.0, -60.0), 300);
+        there.learn_recall("+There", Recall::Lifestone, &at(0xA9B4_0022, 1.0, 1.0), 300);
+        here.learn_refusal(&far(90.0), "Not now.", 200);
+        here.take_in(&there);
+        assert_eq!(here.portals().len(), 3, "{:?}", here.portals());
+        assert_eq!(
+            here.portals()[0].verified,
+            300,
+            "the later use of the same portal"
+        );
+        assert_eq!(here.recalls().len(), 2);
+        // Taking in the same copy again changes nothing, and an older copy takes nothing back.
+        let before = here.clone();
+        here.take_in(&there);
+        let mut older = PortalStore::new("W");
+        older.learn_use(&sighting(10.0), &at(0x0106_0104, 7.0, -60.0), 50);
+        here.take_in(&older);
+        assert_eq!(here, before);
+    }
+
+    #[test]
     fn a_portal_used_is_learned_and_a_second_use_confirms_it() {
         let mut s = PortalStore::new("loopback");
         s.learn_use(&sighting(10.0), &at(0x0106_0104, 8.0, -60.0), 100);
@@ -677,6 +890,7 @@ mod tests {
             levels: (None, None),
             retired: None,
             requires: Vec::new(),
+            traits: Vec::new(),
         }]);
         s.learn_refusal(&sighting(10.0), "Busy", 100);
         assert!(s.routable(None).is_empty(), "premise: refused, retired");
@@ -799,6 +1013,7 @@ mod tests {
             levels: (None, None),
             retired: None,
             requires: Vec::new(),
+            traits: Vec::new(),
         }]);
         assert_eq!(s.routable(None).len(), 1);
         s.learn_refusal(&sighting(10.0), "You are not powerful enough", 300);
@@ -835,6 +1050,7 @@ mod tests {
             levels: (Some(10), None),
             retired: None,
             requires: Vec::new(),
+            traits: Vec::new(),
         };
         s.merge([hint.clone()]);
         assert!(
@@ -875,7 +1091,7 @@ mod tests {
             300,
         );
         let text = s.to_text();
-        assert!(text.starts_with("dereth-navigation-store\t2\n"), "{text}");
+        assert!(text.starts_with("dereth-navigation-store\t4\n"), "{text}");
         assert_eq!(PortalStore::from_text(&text), Ok(s));
         assert_eq!(
             PortalStore::from_text("dereth-navigation-store\t9\n"),
@@ -910,10 +1126,66 @@ mod tests {
             .map(|e| e.name.as_str())
             .collect();
         assert_eq!(routes, ["Open"]);
+        assert!(
+            s.portals.iter().all(|e| e.traits.is_empty()),
+            "a body is no trait"
+        );
         assert_eq!(PortalStore::from_text(&s.to_text()), Ok(s));
         assert_eq!(
-            PortalStore::from_text("dereth-navigation-store\t4\n"),
-            Err(StoreError::Version(4))
+            PortalStore::from_text("dereth-navigation-store\t5\n"),
+            Err(StoreError::Version(5))
+        );
+    }
+
+    /// A portal the character learns is told what it asks and is by the list's edge for it, and
+    /// one into a dungeon the list says holds monsters is said to lead among them.
+    #[test]
+    fn a_learned_portal_takes_what_the_list_says_of_it() {
+        let list = PortalEdge {
+            source: EdgeSource::Hint,
+            wcid: Some(7),
+            name: "Into the Warren".into(),
+            from: at(0xA9B4_0011, 50.0, 20.0),
+            to: Some(at(0x0106_0104, 8.0, -60.0)),
+            verified: 0,
+            uses: 0,
+            failures: 0,
+            levels: (Some(20), None),
+            retired: None,
+            requires: vec![Requirement::Quest("Warren".into())],
+            traits: vec![
+                Trait::Hidden,
+                Trait::LeadsAmongMonsters { low: 10, high: 30 },
+            ],
+        };
+        let mut s = PortalStore::new("W");
+        s.fill_known(std::slice::from_ref(&list));
+        let warren = PortalSighting {
+            wcid: Some(7),
+            name: "Into the Warren".into(),
+            position: list.from,
+        };
+        s.merge([list.clone()]);
+        s.learn_use(&warren, &at(0x0106_0110, 20.0, -50.0), 100);
+        let learned = s
+            .portals()
+            .iter()
+            .find(|e| e.source == EdgeSource::Learned)
+            .expect("learned");
+        assert_eq!(learned.levels, (Some(20), None));
+        assert_eq!(learned.requires, list.requires);
+        assert_eq!(
+            learned.traits,
+            [
+                Trait::Hidden,
+                Trait::LeadsAmongMonsters { low: 10, high: 30 }
+            ]
+        );
+        assert!(learned.avoided(0xA9B4, 0x0201, None));
+        let text = s.to_text();
+        assert_eq!(
+            PortalStore::from_text(&text).expect("reads").portals(),
+            s.portals()
         );
     }
 }

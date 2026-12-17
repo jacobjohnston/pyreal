@@ -5,7 +5,7 @@
 //! turn it off with the feature [`FEATURE`].
 
 use crate::ui::panels::map::{Place, PlaceKind};
-use crate::ui::panels::navigation::{MapSpot, NavPlanned};
+use crate::ui::panels::navigation::{MapSpot, NavPlanned, PlannedStep};
 use pyreal_client_runtime::travel::TravelLeg;
 use pyreal_primitives::Position;
 
@@ -195,8 +195,8 @@ const SHORT_OF_PORTAL: f64 = 6.0;
 
 /// The walk ending last in `steps`, from `from`, stopped short of the portal at `portal` when it
 /// ends on it; left out when it is no longer than that.
-fn stop_short(steps: &mut Vec<(NavPlanned, MapSpot)>, from: MapSpot, portal: MapSpot) {
-    let Some((NavPlanned::Point, end)) = steps.last() else {
+fn stop_short(steps: &mut Vec<PlannedStep>, from: MapSpot, portal: MapSpot) {
+    let Some((NavPlanned::Point, end, _)) = steps.last() else {
         return;
     };
     let across = |a: MapSpot, b: MapSpot| {
@@ -222,10 +222,16 @@ fn stop_short(steps: &mut Vec<(NavPlanned, MapSpot)>, from: MapSpot, portal: Map
     }
 }
 
+/// The dungeon cell `p` is in; `None` outdoors and in a building's inside on the land.
+#[must_use]
+pub fn dungeon_cell(p: &Position) -> Option<u32> {
+    (p.cell.0 & 0xFFFF >= 0x0100).then_some(p.cell.0)
+}
+
 /// A plan made into a route's steps.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PlannedRoute {
-    pub steps: Vec<(NavPlanned, MapSpot)>,
+    pub steps: Vec<PlannedStep>,
     /// What the route does differently from the plan, in sentences.
     pub notes: Vec<String>,
 }
@@ -244,18 +250,20 @@ pub fn route_of(
     let spot = |p: &Position| spot_of(p, ground);
     let mut out = PlannedRoute::default();
     let mut at = here.unwrap_or(to);
+    // The interior cell `at` is in, when the plan says.
+    let mut cell = None;
     // Where the last walk set out from.
     let mut walked_from = at;
     for leg in legs {
         match leg {
             TravelLeg::Walk { to, .. } | TravelLeg::Drop { to, .. } => {
                 walked_from = at;
-                at = spot(to);
-                out.steps.push((NavPlanned::Point, at));
+                (at, cell) = (spot(to), dungeon_cell(to));
+                out.steps.push((NavPlanned::Point, at, cell));
             }
             TravelLeg::Door { .. } => {}
             TravelLeg::Portal { name, from, to, .. } => {
-                at = spot(from);
+                (at, cell) = (spot(from), dungeon_cell(from));
                 stop_short(&mut out.steps, walked_from, at);
                 let exit = to.as_ref().map_or(at, spot);
                 out.steps.push((
@@ -264,7 +272,11 @@ pub fn route_of(
                         exit,
                     },
                     at,
+                    cell,
                 ));
+                if let Some(to) = to {
+                    cell = dungeon_cell(to);
+                }
                 at = exit;
             }
             TravelLeg::Recall {
@@ -276,7 +288,7 @@ pub fn route_of(
                 use pyreal_navigation::Recall as R;
                 match recall {
                     R::Spell(spell) => {
-                        out.steps.push((NavPlanned::Recall(*spell), at));
+                        out.steps.push((NavPlanned::Recall(*spell), at, cell));
                         if item.is_some() {
                             out.notes.push(format!(
                                 "Step {} casts {name} where the plan used an item, so your character must know the spell.",
@@ -290,14 +302,17 @@ pub fn route_of(
                         } else {
                             "/marketplace"
                         };
-                        out.steps.push((NavPlanned::Chat(line.to_owned()), at));
-                        out.steps.push((NavPlanned::Pause(COMMAND_RECALL_MS), at));
+                        out.steps
+                            .push((NavPlanned::Chat(line.to_owned()), at, cell));
+                        out.steps
+                            .push((NavPlanned::Pause(COMMAND_RECALL_MS), at, cell));
                     }
                 }
-                at = spot(to);
+                (at, cell) = (spot(to), dungeon_cell(to));
             }
             TravelLeg::HandBack { name, at: by, .. } => {
-                out.steps.push((NavPlanned::Point, spot(by)));
+                out.steps
+                    .push((NavPlanned::Point, spot(by), dungeon_cell(by)));
                 out.notes.push(format!(
                     "The route ends at {name}. Hand the token back yourself, then press Navigate again."
                 ));
@@ -310,14 +325,14 @@ pub fn route_of(
         .steps
         .iter()
         .rev()
-        .find_map(|(s, at)| matches!(s, NavPlanned::Point).then_some(*at));
+        .find_map(|(s, at, _)| matches!(s, NavPlanned::Point).then_some(*at));
     let ends_there = near.is_some_and(|at| {
         let (e, n, _) = at.metres();
         let (te, tn, _) = to.metres();
         pyreal_primitives::num::math::hypot(e - te, n - tn) <= DESTINATION_REACH
-    }) && matches!(out.steps.last(), Some((NavPlanned::Point, _)));
+    }) && matches!(out.steps.last(), Some((NavPlanned::Point, _, _)));
     if !ends_there {
-        out.steps.push((NavPlanned::Point, to));
+        out.steps.push((NavPlanned::Point, to, None));
     }
     out
 }
@@ -427,7 +442,7 @@ mod tests {
             },
         ];
         let r = route_of(&legs, Some(here), target, &flat);
-        let kinds: Vec<&NavPlanned> = r.steps.iter().map(|(s, _)| s).collect();
+        let kinds: Vec<&NavPlanned> = r.steps.iter().map(|(s, _, _)| s).collect();
         assert_eq!(
             kinds,
             [
@@ -449,6 +464,51 @@ mod tests {
         assert_eq!(r.steps[3].1, spot_of(&at(-21.5, 1.8), &flat));
         assert_eq!(r.steps[5].1, target);
         assert!(r.notes.is_empty());
+    }
+
+    /// The Town Network on the way from Kryst to East Morntide: its walk and portal keep their
+    /// cells, as their map coordinates fall in the landblock beside the dungeon's.
+    #[test]
+    fn a_step_in_a_dungeon_keeps_its_cell_and_a_step_on_the_land_has_none() {
+        let inside = |cell: u32, x: f32, y: f32| {
+            Position::new(
+                pyreal_primitives::CellId(cell),
+                pyreal_primitives::Frame::new(
+                    pyreal_primitives::Vec3::new(x, y, 0.0),
+                    pyreal_primitives::Quat::IDENTITY,
+                ),
+            )
+        };
+        let portal = |name: &str, from: Position, to: Position| TravelLeg::Portal {
+            name: name.into(),
+            wcid: None,
+            from,
+            to: Some(to),
+            source: EdgeSource::Hint,
+        };
+        let walk = |to: Position| TravelLeg::Walk {
+            to,
+            path: Vec::new(),
+        };
+        let (kryst, plateau) = (at(-21.0, 74.0), inside(0x0007_012D, 60.0, -3.482));
+        let legs = vec![
+            walk(kryst),
+            portal(
+                "Portal to Town Network",
+                kryst,
+                inside(0x0007_0156, 80.0, -70.0),
+            ),
+            walk(plateau),
+            portal("Plateau Portal", plateau, at(45.3, -42.6)),
+        ];
+        let target = spot_of(&at(41.9, -11.1), &flat);
+        let r = route_of(&legs, None, target, &flat);
+        let cells: Vec<Option<u32>> = r.steps.iter().map(|(_, _, c)| *c).collect();
+        assert_eq!(
+            cells,
+            [None, None, Some(0x0007_012D), Some(0x0007_012D), None],
+            "{r:?}"
+        );
     }
 
     #[test]
@@ -474,7 +534,7 @@ mod tests {
             portal("Portal to Yaraq", exit, at(10.0, 10.0)),
         ];
         let r = route_of(&legs, Some(here), target, &flat);
-        let kinds: Vec<&NavPlanned> = r.steps.iter().map(|(s, _)| s).collect();
+        let kinds: Vec<&NavPlanned> = r.steps.iter().map(|(s, _, _)| s).collect();
         assert!(matches!(
             kinds[..],
             [
@@ -510,7 +570,7 @@ mod tests {
         }];
         let r = route_of(&legs, None, target, &flat);
         assert_eq!(r.steps.len(), 2);
-        assert_eq!(r.steps[1], (NavPlanned::Point, target));
+        assert_eq!(r.steps[1], (NavPlanned::Point, target, None));
         assert_eq!(
             r.notes,
             ["Step 1 casts Lifestone Recall where the plan used an item, so your character must know the spell."]
@@ -531,7 +591,7 @@ mod tests {
         let r = route_of(&legs, None, target, &flat);
         assert_eq!(
             r.steps,
-            [(NavPlanned::Point, spot_of(&at(1.0, 1.0), &flat))]
+            [(NavPlanned::Point, spot_of(&at(1.0, 1.0), &flat), None)]
         );
         assert!(r.notes[0].starts_with("The route ends at Academy Guide."));
     }

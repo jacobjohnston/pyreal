@@ -29,6 +29,7 @@ fn edge(wcid: u32, name: &str, from: Position, to: Position, min: Option<i32>) -
         levels: (min, None),
         retired: None,
         requires: Vec::new(),
+        traits: Vec::new(),
     }
 }
 

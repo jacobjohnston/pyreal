@@ -488,7 +488,7 @@ pub static PORTS: &[Port] = &[
     port(
         "navigation/nav-marker-display/waypoint-labels",
         Bind::Client(Client::Mark(MarkField::Labels)),
-        "Numbers at first. Names give the kind of thing done at a point, such as portal or jump.",
+        "Numbers at first. Names give the kind of thing done at a point, such as portal or jump. Off hides every label, the next points' too.",
     ),
     port(
         "navigation/nav-marker-display/guide-line",

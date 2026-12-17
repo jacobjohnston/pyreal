@@ -73,6 +73,10 @@ pub enum Glyph {
     Pin,
     /// A turned-back arrow: Undo.
     Undo,
+    /// A flight of steps: the Navigation map's Dungeon.
+    Stairs,
+    /// A ring with four ticks and a dot in it: the Navigation map's Here.
+    Locate,
 }
 
 /// `g` centred in the box at `min` of `size`, `px` pixels across, in `colour`.
@@ -546,6 +550,32 @@ pub fn glyph(c: &mut Canvas, g: Glyph, min: Pt, size: Pt, px: f32, colour: Argb)
             arc(c, 10.0, 9.5, 3.5, -PI * 0.5, PI * 0.5);
             line(c, (10.0, 13.0), (7.0, 13.0));
         }
+        Glyph::Stairs => {
+            poly(
+                c,
+                &[
+                    (1.5, 14.5),
+                    (1.5, 11.0),
+                    (5.0, 11.0),
+                    (5.0, 7.5),
+                    (8.5, 7.5),
+                    (8.5, 4.0),
+                    (12.0, 4.0),
+                    (12.0, 1.5),
+                    (14.5, 1.5),
+                ],
+                false,
+            );
+            line(c, (1.5, 14.5), (14.5, 14.5));
+        }
+        Glyph::Locate => {
+            ring(c, 8.0, 8.0, 5.0);
+            line(c, (8.0, 0.8), (8.0, 3.2));
+            line(c, (8.0, 12.8), (8.0, 15.2));
+            line(c, (0.8, 8.0), (3.2, 8.0));
+            line(c, (12.8, 8.0), (15.2, 8.0));
+            dot(c, 8.0, 8.0, 1.6);
+        }
     }
 }
 
@@ -562,6 +592,8 @@ mod tests {
             Glyph::Desktop,
             Glyph::Undo,
             Glyph::ArrowClockwise,
+            Glyph::Stairs,
+            Glyph::Locate,
         ] {
             let mut c = Canvas::new();
             glyph(&mut c, g, (0.0, 0.0), (16.0, 16.0), 16.0, 0xFFFF_FFFF);
