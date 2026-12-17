@@ -102,6 +102,7 @@ impl Engine {
         r.cliff_rock = main.cliff_rock;
         r.weathering = main.weathering;
         r.water_on = main.water_on;
+        r.magma_on = main.magma_on;
         r.cut_ground = main.cut_ground;
         // Every near level, wherever it stands: from this high the game's distances drop it all.
         r.lod_bias = 0.0;

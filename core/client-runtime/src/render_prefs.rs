@@ -264,6 +264,8 @@ pub enum FidelityFeature {
     NoFlowingWaterfalls,
     /// `Fidelity.NoFlowingFountains`.
     NoFlowingFountains,
+    /// `Fidelity.NoAnimatedMagma`.
+    NoAnimatedMagma,
     /// `Fidelity.NoLivingFlames`.
     NoLivingFlames,
     /// `Fidelity.NoLightBeams`.
@@ -304,7 +306,7 @@ pub enum FidelityFeature {
 
 impl FidelityFeature {
     /// Every option, in the order the names list them.
-    pub const ALL: [Self; 36] = [
+    pub const ALL: [Self; 37] = [
         Self::Shadows,
         Self::GlobalIllumination,
         Self::AmbientOcclusion,
@@ -323,6 +325,7 @@ impl FidelityFeature {
         Self::NoVolumetricSmoke,
         Self::NoFlowingWaterfalls,
         Self::NoFlowingFountains,
+        Self::NoAnimatedMagma,
         Self::NoLivingFlames,
         Self::NoLightBeams,
         Self::NoEnhancedSpellEffects,
@@ -365,6 +368,7 @@ impl FidelityFeature {
             Self::NoVolumetricSmoke => fidelity::NO_VOLUMETRIC_SMOKE,
             Self::NoFlowingWaterfalls => fidelity::NO_FLOWING_WATERFALLS,
             Self::NoFlowingFountains => fidelity::NO_FLOWING_FOUNTAINS,
+            Self::NoAnimatedMagma => fidelity::NO_ANIMATED_MAGMA,
             Self::NoLivingFlames => fidelity::NO_LIVING_FLAMES,
             Self::NoLightBeams => fidelity::NO_LIGHT_BEAMS,
             Self::NoEnhancedSpellEffects => fidelity::NO_ENHANCED_SPELL_EFFECTS,
@@ -415,6 +419,7 @@ impl FidelityFeature {
             | Self::NoVolumetricSmoke
             | Self::NoFlowingWaterfalls
             | Self::NoFlowingFountains
+            | Self::NoAnimatedMagma
             | Self::NoLivingFlames
             | Self::NoLightBeams
             | Self::NoEnhancedSpellEffects

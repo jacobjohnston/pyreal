@@ -1,4 +1,4 @@
-//! The words and rules of the high-fidelity presentation's options: nineteen check boxes, the
+//! The words and rules of the high-fidelity presentation's options: twenty-two check boxes, the
 //! Depth Mapping menu ([`super::depth_mapping`]), the God Rays menu ([`super::god_rays`]), the
 //! Cloud Detail menu ([`super::cloud_detail`]), the Water Detail menu ([`super::water_detail`]),
 //! the Landscape Smoothing menu
@@ -27,8 +27,8 @@
 //! how tall they grow. The flames' light
 //! flickers, which a box holds steady, Light Draw Distance chooses how far the lamps light the
 //! world, and Shadow Distance how far the sun's shadows reach. A box draws the sharper pictures
-//! of `client_highres.dat` where it is installed, from the next start. Four boxes draw smoke,
-//! waterfalls, fountains and flames as the pictures the dats give them.
+//! of `client_highres.dat` where it is installed, from the next start. Five boxes draw smoke,
+//! waterfalls, fountains, flames, and the acid and lava as the pictures the dats give them.
 //!
 //! Two menus follow the switches: the Render Scale, the share of the frame's pixels the better
 //! lighting draws the world at, or Dynamic, and the frame rate a Dynamic render scale holds
@@ -78,7 +78,7 @@ pub struct FidelityOption {
 }
 
 /// The eleven boxes.
-pub const OPTIONS: [FidelityOption; 21] = [
+pub const OPTIONS: [FidelityOption; 22] = [
     FidelityOption {
         name: fidelity::SHADOWS,
         caption: "Sun Shadows",
@@ -213,7 +213,8 @@ pub const OPTIONS: [FidelityOption; 21] = [
         name: fidelity::NO_LIGHT_BEAMS,
         caption: "Light Beams",
         note: "Draws lighthouse beacons and rods of light as beams that light what is around \
-               them. Turned off, they are the original game's pictures.",
+               them, and gives the blue pillars of Candeth Keep a pulsing glow. Turned off, \
+               they are the original game's pictures.",
         needs: Needs::Nothing,
         inverted: true,
         on_by_default: false,
@@ -233,7 +234,8 @@ pub const OPTIONS: [FidelityOption; 21] = [
         caption: "Enhanced Lighting",
         note: "Lights the world with sunlight, sky light and lamps in their real strengths. \
                Shadows, Global Illumination, Ambient Occlusion, Depth Mapping, God Rays, \
-               Cloud Detail, Water Detail, Flowing Fountains and HDR Output need it. Turned \
+               Cloud Detail, Water Detail, Flowing Fountains, Animated Magma & Acid and HDR \
+               Output need it. Turned \
                off, the world is lit as the original game lit it.",
         needs: Needs::Nothing,
         inverted: true,
@@ -265,6 +267,16 @@ pub const OPTIONS: [FidelityOption; 21] = [
                standing behind you. It works with Global Illumination on. Turned off, they \
                reflect only what is on screen.",
         needs: Needs::Rays,
+        inverted: true,
+        on_by_default: false,
+    },
+    FidelityOption {
+        name: fidelity::NO_ANIMATED_MAGMA,
+        caption: "Animated Magma & Acid",
+        note: "Draws pools of lava and acid as slow-moving, living surfaces with rounded edges. \
+               The lava throws sparks, and the cracks in volcanic ground pulse \
+               and flare. Turned off, they are the original game's pictures.",
+        needs: Needs::Nothing,
         inverted: true,
         on_by_default: false,
     },
@@ -408,6 +420,7 @@ pub const PRESET_VALUES: &[(&str, [PrefValue; PRESET_NAMES.len()])] = &[
         [ON, ON, OFF, OFF, OFF, OFF],
     ),
     (fidelity::NO_FLOWING_FOUNTAINS, [ON, ON, OFF, OFF, OFF, OFF]),
+    (fidelity::NO_ANIMATED_MAGMA, [ON, ON, OFF, OFF, OFF, OFF]),
     (fidelity::NO_LIVING_FLAMES, [ON, ON, OFF, OFF, OFF, OFF]),
     (fidelity::NO_LIGHT_BEAMS, [ON, ON, OFF, OFF, OFF, OFF]),
     (
@@ -560,6 +573,7 @@ pub const NEED_ENHANCED_LIGHTING: &[&str] = &[
     fidelity::CLOUD_DETAIL,
     fidelity::WATER_DETAIL,
     fidelity::NO_FLOWING_FOUNTAINS,
+    fidelity::NO_ANIMATED_MAGMA,
 ];
 
 /// Why a ticked box draws nothing, as the page says it under the row.
@@ -913,6 +927,7 @@ mod tests {
                     | fidelity::NO_VOLUMETRIC_SMOKE
                     | fidelity::NO_FLOWING_WATERFALLS
                     | fidelity::NO_FLOWING_FOUNTAINS
+                    | fidelity::NO_ANIMATED_MAGMA
                     | fidelity::NO_LIVING_FLAMES
                     | fidelity::NO_LIGHT_BEAMS
                     | fidelity::NO_ENHANCED_SPELL_EFFECTS
@@ -1157,6 +1172,10 @@ mod tests {
             ),
             (
                 fidelity::NO_FLOWING_FOUNTAINS,
+                [f.clone(), f.clone(), f.clone(), f.clone()],
+            ),
+            (
+                fidelity::NO_ANIMATED_MAGMA,
                 [f.clone(), f.clone(), f.clone(), f.clone()],
             ),
             (
@@ -1576,7 +1595,8 @@ mod tests {
                 "Enhanced Lighting",
                 "Enhanced Assets",
                 "Wear Patterns",
-                "Ray-Traced Reflections"
+                "Ray-Traced Reflections",
+                "Animated Magma & Acid"
             ]
         );
     }

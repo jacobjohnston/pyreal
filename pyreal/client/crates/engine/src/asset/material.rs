@@ -122,13 +122,16 @@ pub enum SurfaceKind {
     Mirror,
     /// A colourless mirror (`mirror = "plain"`): silver or chrome.
     PlainMirror,
-    /// Retail's acid ([`is_ooze`]): a self-lit green ooze, churning and bubbling while water is
-    /// drawn as water.
+    /// Retail's acid ([`is_ooze`]): a self-lit green ooze, churning and bubbling while the acid is
+    /// drawn live (Animated Magma & Acid).
     Ooze,
+    /// Retail's lava sheets ([`is_lava_sheet`]): molten rock under a drifting crust, drawn live
+    /// while the acid is.
+    Lava,
 }
 
 impl SurfaceKind {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Plain,
         Self::Stone,
         Self::Wood,
@@ -143,6 +146,7 @@ impl SurfaceKind {
         Self::Mirror,
         Self::PlainMirror,
         Self::Ooze,
+        Self::Lava,
     ];
 
     /// `(roughness, metal)` for a surface of this kind with no map.
@@ -161,6 +165,7 @@ impl SurfaceKind {
             Self::Molten => (0.8, 0.0),
             Self::Ice => (0.3, 0.0),
             Self::Ooze => (0.2, 0.0),
+            Self::Lava => (0.7, 0.0),
             Self::Mirror | Self::PlainMirror => (pyreal_assets::art_pack::MIRROR_ROUGHNESS, 1.0),
         }
     }
@@ -175,7 +180,7 @@ impl SurfaceKind {
     }
 
     /// How much of the rain's wetness a surface of this kind takes, 0 to 1: stone and metal
-    /// most, cloth, earth and leaves least, and none on water, snow, ice, molten rock or ooze.
+    /// most, cloth, earth and leaves least, and none on water, snow, ice, molten rock, ooze or lava.
     #[must_use]
     pub fn wet_share(self) -> f32 {
         match self {
@@ -185,7 +190,7 @@ impl SurfaceKind {
             Self::Earth => 0.45,
             Self::Cloth => 0.4,
             Self::Foliage => 0.35,
-            Self::Water | Self::Snow | Self::Molten | Self::Ice | Self::Ooze => 0.0,
+            Self::Water | Self::Snow | Self::Molten | Self::Ice | Self::Ooze | Self::Lava => 0.0,
         }
     }
 
@@ -243,8 +248,8 @@ pub fn is_pool(surface: &Surface) -> bool {
     pictured || puddle
 }
 
-/// Retail's pictures of molten rock beside the volcano ground: the dungeons' lava cells, and the
-/// smaller picture the 1999 and 2005 files lay there (`docs/ERAS.md`).
+/// Retail's pictures of molten rock beside the volcano ground: end of retail's vent mouths
+/// (0x05002A45) and the lava sheets' picture, which every era's files hold (`docs/ERAS.md`).
 const MOLTEN_PICTURES: [u32; 2] = [0x0500_2A45, 0x0500_1824];
 
 /// Pictures molten only in one palette (0: any), by id, the picture's fingerprint and the palette:
@@ -284,6 +289,25 @@ const OOZE_PICTURES: [(u32, &str); 2] = [
     (0x0500_29F8, "picture 128x128 fe40029bb360535f"),
     (0x0500_18A7, "picture 128x128 fe40029b9360537e"),
 ];
+
+/// Retail's lava sheets' picture (0x05001824), the same in every era's files. End of retail's
+/// vent mouths (0x05002A45) and 2005's unlit vent parts are left plain molten.
+const LAVA_PICTURE: (u32, &str) = (0x0500_1824, "picture 128x128 a128df32acf59d82");
+
+/// Whether `surface` is retail's lava sheet: self-lit, its picture the lava pools'
+/// ([`LAVA_PICTURE`]; `print` reads a record's fingerprint from the world's files).
+#[must_use]
+pub fn is_lava_sheet(surface: &Surface, print: &dyn Fn(DataId) -> Option<Fingerprint>) -> bool {
+    let Some(t) = surface.orig_texture_id else {
+        return false;
+    };
+    surface.luminosity > 0.0
+        && surface.surface_type & (st::BASE1_IMAGE | st::BASE1_CLIPMAP) != 0
+        && t.0 == LAVA_PICTURE.0
+        && Fingerprint::parse(LAVA_PICTURE.1)
+            .zip(print(t))
+            .is_some_and(|(a, b)| a.matches(&b))
+}
 
 /// Whether `surface` is retail's acid: self-lit, its picture the acid pools' (`print` reads a
 /// record's fingerprint from the world's files).
@@ -693,8 +717,8 @@ pub const VIEWS_SCROLL: u32 = 1 << 25;
 /// each blink of `emissive.y` seconds, starting `emissive.z` of the way in. Never a brew's.
 pub const VIEWS_BLINK: u32 = 1 << 26;
 
-/// Retail's acid's lip ([`crate::ooze`]), in the views word: drawn only while the acid is drawn
-/// as ooze. Never an impostor's or a face's.
+/// Retail's acid's or lava's lip ([`crate::ooze`]), in the views word: drawn only while the acid
+/// and lava are drawn live. Never an impostor's or a face's.
 pub const VIEWS_LIP: u32 = 1 << 27;
 
 /// The bytes of one material record.
@@ -860,6 +884,35 @@ mod tests {
             ..older
         };
         assert!(!is_ooze(&weapon, &as_2005));
+    }
+
+    #[test]
+    fn retails_lava_picture_is_a_lava_sheet_only_where_it_glows() {
+        let lava = Surface {
+            surface_type: st::BASE1_IMAGE,
+            orig_texture_id: Some(DataId(0x0500_1824)),
+            orig_palette_id: None,
+            color_value: None,
+            translucency: 0.0,
+            luminosity: 1.0,
+            diffuse: 1.0,
+        };
+        let as_retail = |_| Fingerprint::parse("picture 128x128 a128df32acf59d82");
+        let other = |_| Fingerprint::parse("picture 128x128 f3e6995ff9060051");
+        assert!(is_lava_sheet(&lava, &as_retail));
+        assert!(!is_lava_sheet(&lava, &other));
+        assert!(!is_lava_sheet(&lava, &|_| None));
+        // 2005's unlit vent parts and end of retail's vent mouth stay plain molten.
+        let vent = Surface {
+            luminosity: 0.0,
+            ..lava
+        };
+        assert!(!is_lava_sheet(&vent, &as_retail));
+        let mouth = Surface {
+            orig_texture_id: Some(DataId(0x0500_2A45)),
+            ..lava
+        };
+        assert!(!is_lava_sheet(&mouth, &as_retail));
     }
 
     #[test]

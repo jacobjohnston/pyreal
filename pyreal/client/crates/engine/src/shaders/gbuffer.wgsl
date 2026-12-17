@@ -701,12 +701,14 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     // Radeon RX 6800 faulted on the cover's plants, under Direct3D 12 and Vulkan alike.
     var at = Relief(in.uv, 1.0, 0.0);
     var tile = vec4<f32>(0.0, 0.0, 1.0, 1.0);
-    // Retail's acid drawn as ooze takes none of a pack material's maps.
+    // Retail's acid drawn as ooze, and its lava drawn live, take none of a pack material's maps.
     let ooze_on = m.kind == KIND_OOZE && has(F_OOZE) && !card;
+    let lava_on = m.kind == KIND_LAVA && has(F_OOZE) && !card;
+    let live = ooze_on || lava_on;
     if (card) {
         tile = impostor_uv(m, in.uv, in.turn, door(in.clip.xy + vec2<f32>(37.0, 91.0)));
         at.uv = tile.xy;
-    } else if (!ooze_on) {
+    } else if (!live) {
         at = relief(m, in, n, wdx, wdy, dx, dy, hold);
     }
     // A face's edge slot shares the views word's high bits ([`MaterialRecord::brews`]).
@@ -743,7 +745,7 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     if (in.shade >= SHADE_OVERLAY && !overlay_kept(m, in.shade - 6.0, uv, dx, dy, hold, in.clip.xy)) {
         discard;
     }
-    if ((m.flags & M_HAS_NORMAL) != 0u && !ooze_on) {
+    if ((m.flags & M_HAS_NORMAL) != 0u && !live) {
         // A pack material's bend on a retail picture is depth mapping's.
         let k = select(1.0, frame.relief.y, (m.flags & M_PACKED_SURFACE) != 0u);
         if (projected) {
@@ -756,7 +758,7 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     var rough = m.roughness;
     var metal = m.metal;
     var occlusion = 1.0;
-    if ((m.flags & M_HAS_ROUGH_METAL) != 0u && !ooze_on) {
+    if ((m.flags & M_HAS_ROUGH_METAL) != 0u && !live) {
         var rm: vec4<f32>;
         if (projected) {
             rm = tri_pic(m.tex_rough_metal, pp, pdx, pdy, m.alpha_cutoff, tw);
@@ -789,11 +791,18 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
         metal *= k;
         c = vec4<f32>(c.rgb * mix(1.0, m.emissive.w, k), c.a);
     }
-    if ((m.flags & (M_HAS_OCCLUSION | M_PACKED_SURFACE)) == M_HAS_OCCLUSION && !ooze_on) {
+    if ((m.flags & (M_HAS_OCCLUSION | M_PACKED_SURFACE)) == M_HAS_OCCLUSION && !live) {
         occlusion = pic_grad(m.tex_occlusion, uv, dx, dy, hold).r;
     }
     var heat = vec2<f32>(0.0);
-    if (m.kind == KIND_MOLTEN) {
+    if (m.kind == KIND_MOLTEN || (m.kind == KIND_LAVA && !lava_on)) {
+        heat = molten_heat(c.rgb);
+    }
+    if (lava_on) {
+        let lv = lava(live_at(m, face_n, in.world.xy, in.local.z), n, wdx, wdy);
+        c = vec4<f32>(lv.c, c.a);
+        n = lv.n;
+        rough = lv.rough;
         heat = molten_heat(c.rgb);
     }
     // A map's occlusion darkens the colour itself: the G-buffer has no channel for it.
@@ -854,13 +863,7 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
         bits |= G_GLOWS;
     }
     if (ooze_on) {
-        // Down a lip's side the ooze is laid out as far as the lip has dropped from its top.
-        var at = in.world.xy;
-        if ((m.views & VIEWS_LIP) != 0u) {
-            let side = length(face_n.xy);
-            at += face_n.xy / max(side, 1e-3) * max(m.emissive.y - in.local.z, 0.0) * smoothstep(0.0, 0.2, side);
-        }
-        let o = ooze(c.rgb, m.tex_base, n, at, wdx, wdy);
+        let o = ooze(c.rgb, m.tex_base, n, live_at(m, face_n, in.world.xy, in.local.z), wdx, wdy);
         c = vec4<f32>(o.c, c.a);
         n = o.n;
         rough = o.rough;
@@ -947,7 +950,17 @@ fn brew_bubbles(uv: vec2<f32>, boil: f32) -> vec3<f32> {
     return out;
 }
 
-// Whether `m` is retail's acid's lip while the acid is not drawn as ooze: not drawn.
+// Where the acid's ooze or the lava is laid at `world` (xy, metres): down a lip's side (`face_n`
+// its face, `local_z` the height in its model), as far out as the lip has dropped from its top.
+fn live_at(m: Material, face_n: vec3<f32>, world: vec2<f32>, local_z: f32) -> vec2<f32> {
+    if ((m.views & VIEWS_LIP) == 0u) {
+        return world;
+    }
+    let side = length(face_n.xy);
+    return world + face_n.xy / max(side, 1e-3) * max(m.emissive.y - local_z, 0.0) * smoothstep(0.0, 0.2, side);
+}
+
+// Whether `m` is retail's acid's or lava's lip while they are not drawn live: not drawn.
 fn lip_hidden(m: Material) -> bool {
     return (m.views & VIEWS_LIP) != 0u && (m.flags & (M_IMPOSTOR | M_FACE)) == 0u && !has(F_OOZE);
 }
@@ -1124,6 +1137,306 @@ fn ooze(c: vec3<f32>, slot: u32, n: vec3<f32>, p: vec2<f32>, wdx: vec3<f32>, wdy
     o.n = normalize(n + vec3<f32>(-grad * 0.12 * near, 0.0) * step(0.5, n.z));
     o.rough = mix(0.28, 0.1, lump);
     return o;
+}
+
+// Retail's lava sheets drawn live (`KIND_LAVA`): a crust of dark rounded plates over molten rock,
+// made here in the world's own metres with no picture, so sheets meet with no seam. The crust
+// creeps across the world over the day and its plates wander in their cells; each seam opens and
+// closes slowly, hottest where it is widest and where three plates part, and a plate now and then
+// thins to a dull red and crusts over again. The creep is whole blocks a day (the clock's 86,400 s
+// wrap, `frame.sun_light.w`); every other period divides ten minutes (`frame.shore.z`) and every
+// size a block (192 m).
+// The plates' spacing, metres (retail's picture's, about seven to its five metres); how far a
+// plate's heart wanders in its cell, a share of it, and the seconds a wander takes.
+const LAVA_CELL: f32 = 0.75;
+// How long the plates are over their width, and the way they lie (the bends turn it about).
+const LAVA_LONG: f32 = 1.35;
+const LAVA_ALONG = vec2<f32>(0.866, 0.5);
+const LAVA_WANDER = vec2<f32>(0.2, 30.0);
+// How many blocks the crust creeps east and north a day: about four centimetres a second.
+const LAVA_CREEP = vec2<f32>(16.0, 9.0);
+// The slow bend of the plates' outlines: metres across, seconds to change, how far it bends.
+const LAVA_BEND = vec3<f32>(2.4, 75.0, 0.42);
+// The finer bend that rounds the plates' outlines: metres across, seconds, how far.
+const LAVA_CURL = vec3<f32>(0.64, 40.0, 0.11);
+// How round the plates' corners are, plates.
+const LAVA_ROUND: f32 = 0.09;
+// A seam's half width, metres, shut and open; how far its warm rim reaches past it.
+const LAVA_SEAM = vec3<f32>(0.012, 0.048, 0.05);
+// How wide the glow where three plates part spreads, metres.
+const LAVA_JOIN: f32 = 0.1;
+// The crust's colours, linear, from retail's picture's plates: their darkest, their body, their
+// highest; and its fine grain, metres across.
+const LAVA_DEEP = vec3<f32>(0.004, 0.0018, 0.0015);
+const LAVA_BODY = vec3<f32>(0.011, 0.0035, 0.0045);
+const LAVA_TOP = vec3<f32>(0.028, 0.012, 0.009);
+const LAVA_GRAIN: f32 = 0.16;
+// A plate's dome: how far in from its seam it rises, metres, how steep its foot is, and how much
+// darker its foot is than its crown.
+const LAVA_DOME = vec3<f32>(0.3, 0.55, 0.4);
+// The crust hardening to stone as it cools: its pits' sizes, metres, how far they bend the light,
+// and how far from a seam it is stone.
+const LAVA_STONE = vec4<f32>(0.04, 0.012, 0.02, 0.22);
+// The molten rock's colours, linear, from retail's picture's seams: its dull red, red, orange and
+// yellow, which `molten_heat` reads as the picture's.
+const LAVA_DULL = vec3<f32>(0.12, 0.006, 0.003);
+const LAVA_RED = vec3<f32>(0.3, 0.005, 0.002);
+const LAVA_ORANGE = vec3<f32>(0.54, 0.17, 0.0);
+const LAVA_YELLOW = vec3<f32>(0.6, 0.5, 0.02);
+// The pixel's width, metres, over which the plates give way to the picture's mean far off.
+const LAVA_FAR = vec2<f32>(0.25, 0.8);
+const LAVA_MEAN = vec3<f32>(0.124, 0.02, 0.0036);
+// How a seam's opening beats: its periods, seconds (each, and twice each, divides ten minutes).
+const LAVA_BEATS = array<f32, 6>(12.0, 15.0, 20.0, 25.0, 30.0, 30.0);
+
+// Where plate `k`'s heart is now, in plates.
+fn lava_heart(k: vec2<i32>) -> vec2<f32> {
+    let h = ooze_hash(vec3<i32>(k, 5), vec3<i32>(240, 240, 8));
+    let a = 6.2831853 * (frame.shore.z / LAVA_WANDER.y + h.z);
+    let w = LAVA_WANDER.x;
+    return vec2<f32>(k) + 0.5 + (h.xy - 0.5) * (1.0 - 2.0 * w) + vec2<f32>(cos(a), sin(a)) * 0.5 * w;
+}
+
+// How open plate `k`'s seams are now, 0 to 1, on a beat of its own.
+fn lava_open(k: vec2<i32>) -> f32 {
+    let h = ooze_hash(vec3<i32>(k, 6), vec3<i32>(240, 240, 8));
+    let beat = LAVA_BEATS[min(u32(h.x * 6.0), 5u)];
+    let s = 0.5 + 0.5 * sin(6.2831853 * (frame.shore.z / beat + h.y));
+    return s * s * (3.0 - 2.0 * s);
+}
+
+// How thin plate `k`'s crust is now: mostly nought, now and then rising to 1 and crusting over.
+fn lava_thin(k: vec2<i32>) -> f32 {
+    let h = ooze_hash(vec3<i32>(k, 7), vec3<i32>(240, 240, 8));
+    let beat = LAVA_BEATS[min(u32(h.x * 6.0), 5u)] * 2.0;
+    let s = 0.5 + 0.5 * sin(6.2831853 * (frame.shore.z / beat + h.y));
+    return smoothstep(0.85, 1.0, s) * step(0.8, h.w);
+}
+
+// The plates at `q` (in plates): x how far the nearest seam is and y the next nearest (plates),
+// zw the way to the nearest seam; and which plates it parts.
+struct LavaPlates {
+    near: vec4<f32>,
+    plate: vec2<i32>,
+    other: vec2<i32>,
+}
+
+fn lava_plates(q: vec2<f32>) -> LavaPlates {
+    let base = vec2<i32>(floor(q));
+    var best = 1e9;
+    var bk = base;
+    var bo = vec2<f32>(0.0);
+    for (var j = -1; j <= 1; j++) {
+        for (var i = -1; i <= 1; i++) {
+            let k = base + vec2<i32>(i, j);
+            let o = lava_heart(k) - q;
+            let d = dot(o, o);
+            if (d < best) {
+                best = d;
+                bk = k;
+                bo = o;
+            }
+        }
+    }
+    var r: LavaPlates;
+    r.near = vec4<f32>(9.0, 9.0, 1.0, 0.0);
+    r.plate = bk;
+    r.other = bk;
+    for (var j = -2; j <= 2; j++) {
+        for (var i = -2; i <= 2; i++) {
+            let k = bk + vec2<i32>(i, j);
+            if (i == 0 && j == 0) {
+                continue;
+            }
+            let o = lava_heart(k) - q;
+            let dv = o - bo;
+            let len = length(dv);
+            if (len < 1e-4) {
+                continue;
+            }
+            let way = dv / len;
+            let e = dot(0.5 * (bo + o), way);
+            if (e < r.near.x) {
+                r.near.y = r.near.x;
+                r.near.x = e;
+                r.near = vec4<f32>(r.near.xy, way);
+                r.other = k;
+            } else if (e < r.near.y) {
+                r.near.y = e;
+            }
+        }
+    }
+    // The two nearest seams met softly, so a plate's corners round off.
+    let a = exp(-r.near.x / LAVA_ROUND);
+    let b = exp(-r.near.y / LAVA_ROUND);
+    r.near.x = max(-LAVA_ROUND * log(max(a + b, 1e-20)), 0.0);
+    return r;
+}
+
+// Retail's lava at `p` (metres) under normal `n`, with `wdx`/`wdy` the pixel's steps across the
+// world: its colour as retail's picture paints it (which `molten_heat` reads for its glow), its
+// normal and its roughness.
+struct Lava {
+    c: vec3<f32>,
+    n: vec3<f32>,
+    rough: f32,
+}
+
+// Molten rock `t` hot (0 to 1) over crust `crust`, `share` of it molten.
+fn lava_colour(crust: vec3<f32>, t: f32, share: f32) -> vec3<f32> {
+    var m = mix(LAVA_DULL, LAVA_RED, smoothstep(0.0, 0.35, t));
+    m = mix(m, LAVA_ORANGE, smoothstep(0.35, 0.7, t));
+    m = mix(m, LAVA_YELLOW, smoothstep(0.7, 1.0, t));
+    return mix(crust, m, clamp(share, 0.0, 1.0));
+}
+
+fn lava(p: vec2<f32>, n: vec3<f32>, wdx: vec3<f32>, wdy: vec3<f32>) -> Lava {
+    var o: Lava;
+    o.n = n;
+    o.rough = KIND_ROUGHNESS[KIND_LAVA];
+    o.c = LAVA_MEAN;
+    // The pixel's width across the surface, by its area: a glancing view's long footprint would
+    // blur the seams' width along it into a flood.
+    let width = sqrt(length(wdx) * length(wdy));
+    let near = 1.0 - smoothstep(LAVA_FAR.x, LAVA_FAR.y, width);
+    if (near <= 0.0) {
+        return o;
+    }
+    // The crust crept so far today, whole blocks at the wrap.
+    let crept = p - fract(LAVA_CREEP * (frame.sun_light.w / 86400.0)) * 192.0;
+    let bend = vec2<f32>(ooze_noise(crept, LAVA_BEND.x, LAVA_BEND.y),
+                         ooze_noise(crept + 0.5 * LAVA_BEND.x, LAVA_BEND.x, LAVA_BEND.y));
+    let curl = vec2<f32>(ooze_noise(crept, LAVA_CURL.x, LAVA_CURL.y),
+                         ooze_noise(crept + 0.5 * LAVA_CURL.x, LAVA_CURL.x, LAVA_CURL.y));
+    let at = crept + (bend - 0.5) * 2.0 * LAVA_BEND.z + (curl - 0.5) * 2.0 * LAVA_CURL.z;
+    // Stretched along the way the plates lie, so they come out long, as retail's are.
+    let across = vec2<f32>(-LAVA_ALONG.y, LAVA_ALONG.x);
+    let sq = (LAVA_ALONG * dot(at, LAVA_ALONG) / LAVA_LONG + across * dot(at, across)) / LAVA_CELL;
+    let r = lava_plates(sq);
+    let d = r.near.x * LAVA_CELL;
+    let d2 = r.near.y * LAVA_CELL;
+    let open = sqrt(lava_open(r.plate) * lava_open(r.other));
+    let half = mix(LAVA_SEAM.x, LAVA_SEAM.y, open);
+    // The seam: molten across, hottest down its middle, its edge blurred over the pixel; its rim
+    // warms the crust's edge.
+    let aa = width * 0.75;
+    let core = 1.0 - smoothstep(max(half - aa, 0.0) * 0.4, half + aa, d);
+    let rim = 1.0 - smoothstep(half, half + LAVA_SEAM.z + aa, d);
+    let join = exp(-(d * d + d2 * d2) / (LAVA_JOIN * LAVA_JOIN));
+    var molten = max(smoothstep(0.0, 0.4, core), 0.6 * rim);
+    var hot = mix(0.15, mix(0.4, 0.85, open), core);
+    molten = max(molten, join);
+    hot = max(hot, join * mix(0.8, 1.0, open));
+    // A plate thinning to a dull red, cooler toward its middle, and the faint veins in the crust.
+    let inner = smoothstep(half, half + 0.25, d);
+    let thin = lava_thin(r.plate) * (1.0 - 0.5 * inner);
+    let fine = 1.0 - smoothstep(0.012, 0.03, width);
+    let vein = exp(-pow((ooze_noise(at, 0.32, 600.0) - 0.5) / 0.02, 2.0)) * inner * fine;
+    let mottle = ooze_noise(at, 0.2, 30.0);
+    let plate = max(thin * smoothstep(0.3, 0.8, mottle) * 0.6, vein * 0.3);
+    hot = select(hot, max(hot, 0.1 + 0.2 * thin), plate > molten);
+    molten = max(molten, plate);
+    // The crust: dark, mottled, its plates rounded, darkest down their sides toward a seam.
+    let grain = mix(0.5, ooze_noise(at, LAVA_GRAIN, 600.0) * 0.6 + ooze_noise(at, LAVA_GRAIN * 0.5, 600.0) * 0.4, fine);
+    let top = smoothstep(half, half + 0.3, d);
+    var crust = mix(LAVA_DEEP, mix(LAVA_BODY, LAVA_TOP, smoothstep(0.35, 0.8, grain)), top);
+    crust *= mix(0.8, 1.2, grain);
+    o.c = mix(LAVA_MEAN, lava_colour(crust, hot, molten), near);
+    // Away from the seams the crust has cooled to rough, pitted stone, grained light and dark.
+    let hard = smoothstep(half, half + LAVA_STONE.w, d) * (1.0 - smoothstep(0.01, 0.05, width)) * near;
+    var pits = vec2<f32>(0.0);
+    if (hard > 0.0) {
+        let e = 0.012;
+        let s0 = ooze_noise(at, LAVA_STONE.x, 600.0) + 0.5 * ooze_noise(at, LAVA_STONE.y, 600.0);
+        let sx = ooze_noise(at + vec2<f32>(e, 0.0), LAVA_STONE.x, 600.0) + 0.5 * ooze_noise(at + vec2<f32>(e, 0.0), LAVA_STONE.y, 600.0);
+        let sy = ooze_noise(at + vec2<f32>(0.0, e), LAVA_STONE.x, 600.0) + 0.5 * ooze_noise(at + vec2<f32>(0.0, e), LAVA_STONE.y, 600.0);
+        pits = vec2<f32>(sx - s0, sy - s0) / e * LAVA_STONE.z * hard;
+        // Grained dark and light, and each pit's face toward the seam lit by its glow.
+        let grained = 0.4 + 1.1 * smoothstep(0.35, 1.15, s0);
+        let toward = 1.0 + clamp(-dot(pits, r.near.zw) * 4.0, -0.5, 0.9);
+        o.c *= mix(1.0, grained * toward, hard * (1.0 - molten));
+    }
+    // A plate's dome leans toward the seam it falls to, steepest at its foot, its foot darker.
+    let rise = clamp((d - half) / LAVA_DOME.x, 0.0, 1.0);
+    let lean = (1.0 - rise) * LAVA_DOME.y * (1.0 - core) * near;
+    o.c *= mix(1.0, mix(1.0 - LAVA_DOME.z, 1.1, sqrt(rise)), (1.0 - molten) * near);
+    o.n = normalize(n + vec3<f32>(r.near.zw * lean - pits, 0.0) * step(0.5, n.z));
+    o.rough = mix(mix(0.75, 0.45, molten), 0.95, hard);
+    return o;
+}
+
+// The volcano ground's flares (`lava.rs`, whose sites and beats these are): how far the nearest
+// flaring site brightens the cracks at `p` (render space, metres), 0 to 1.
+const FLARE_CELL: f32 = 12.0;
+const FLARE_REACH: f32 = 7.0;
+const FLARE_BEATS = array<f32, 6>(40.0, 50.0, 60.0, 75.0, 100.0, 120.0);
+const FLARE_FROM: f32 = 0.7;
+const FLARE_SHARE: f32 = 0.6;
+// The cracks' slow pulse: its patches, metres, its seconds, and how far it dims and brightens them.
+const CRACK_PULSE = vec3<f32>(6.0, 30.0, 0.25);
+// The surges under the volcano ground, when its cracks brighten toward yellow and widen, rolling
+// in from far off to the eye: the slots they come in, one to a slot, seconds (each divides the
+// clock's ten-minute wrap), and the most one comes after its slot starts, so they come a minute
+// apart at least; how far off it starts, metres, how long it takes to reach the eye, and the share
+// of its strength it starts with, growing to the whole by two thirds of its way; how long a crack
+// takes to rise, when it starts to fade and when it is gone; how strong a surge is at
+// most, its patches, metres, and the least share of that a patch takes; and how far it widens the
+// cracks and brightens them.
+const CRACK_SURGE_SLOT = vec2<f32>(75.0, 15.0);
+const CRACK_SURGE_ROLL = vec3<f32>(80.0, 1.07, 0.15);
+const CRACK_SURGE_LIFE = vec3<f32>(0.4, 0.6, 4.6);
+const CRACK_SURGE_STRENGTH = vec3<f32>(0.65, 12.0, 0.7);
+// The gentle swells between surges, rolling in as they do: their slots, one to a slot, seconds
+// (dividing the wrap), the shortest and longest a swell lasts, and how strong one is.
+const CRACK_SWELL = vec4<f32>(6.0, 3.0, 5.0, 0.15);
+const CRACK_SURGE_WIDEN: f32 = 0.75;
+const CRACK_SURGE_LIFT: f32 = 0.6;
+// How molten a texel is for it to take a surge's colour whole.
+const CRACK_OWN: f32 = 0.3;
+// How much hotter and brighter a flare makes the cracks.
+const FLARE_HEAT = vec2<f32>(0.4, 0.8);
+
+fn volcano_flare(p: vec2<f32>) -> f32 {
+    let base = vec2<i32>(floor(p / FLARE_CELL));
+    let period = vec3<i32>(16, 16, 8);
+    var most = 0.0;
+    for (var j = -1; j <= 1; j++) {
+        for (var i = -1; i <= 1; i++) {
+            let k = base + vec2<i32>(i, j);
+            let h = ooze_hash(vec3<i32>(k, 3), period);
+            if (h.w >= FLARE_SHARE) {
+                continue;
+            }
+            let at = (vec2<f32>(k) + 0.25 + 0.5 * h.xy) * FLARE_CELL;
+            let beat = FLARE_BEATS[min(u32(h.z * 6.0), 5u)];
+            let phase = ooze_hash(vec3<i32>(k, 4), period).x;
+            let s = 0.5 + 0.5 * sin(6.2831853 * (frame.shore.z / beat + phase));
+            let f = smoothstep(FLARE_FROM, 1.0, s);
+            most = max(most, f * (1.0 - smoothstep(0.0, FLARE_REACH, distance(p, at))));
+        }
+    }
+    return most;
+}
+
+// How far a surge or a swell has the volcano ground's cracks at `p` (render space, metres)
+// brightened now, 0 to 1: rolling in from far off to the eye, stronger in some patches than others.
+fn crack_surge(p: vec3<f32>) -> f32 {
+    let way = 1.0 - clamp(distance(p, frame.camera.xyz) / CRACK_SURGE_ROLL.x, 0.0, 1.0);
+    let t = frame.shore.z - CRACK_SURGE_ROLL.y * way;
+    let slots = i32(round(600.0 / CRACK_SURGE_SLOT.x));
+    let slot = floor(t / CRACK_SURGE_SLOT.x);
+    let h = ooze_hash(vec3<i32>(0, 0, (i32(slot) % slots + slots) % slots), vec3<i32>(1, 1, slots));
+    let u = t - slot * CRACK_SURGE_SLOT.x - CRACK_SURGE_SLOT.y * h.y;
+    let surge = mix(CRACK_SURGE_ROLL.z, 1.0, smoothstep(0.0, 0.67, way)) * smoothstep(0.0, CRACK_SURGE_LIFE.x, u)
+        * (1.0 - smoothstep(CRACK_SURGE_LIFE.y, CRACK_SURGE_LIFE.z, u));
+    let swells = i32(round(600.0 / CRACK_SWELL.x));
+    let at = floor(t / CRACK_SWELL.x);
+    let g = ooze_hash(vec3<i32>(1, 0, (i32(at) % swells + swells) % swells), vec3<i32>(2, 1, swells));
+    let long = mix(CRACK_SWELL.y, CRACK_SWELL.z, g.x);
+    let v = clamp((t - at * CRACK_SWELL.x) / long, 0.0, 1.0);
+    let swell = CRACK_SWELL.w * (0.5 - 0.5 * cos(6.2831853 * v));
+    let share = mix(CRACK_SURGE_STRENGTH.z, 1.0, ooze_noise(p.xy, CRACK_SURGE_STRENGTH.y, 600.0));
+    return share * max(CRACK_SURGE_STRENGTH.x * surge, swell);
 }
 
 // `c` turned `a` radians round the hues, its brightness kept (a turn in YIQ).
@@ -1818,9 +2131,23 @@ fn fs_terrain(in: VsOut) -> GOut {
     }
     var emissive = 0.0;
     if (heat.x > 0.0) {
+        // The cracks pulse slowly in their own red and orange, swell gently, brighten toward yellow
+        // and widen as a surge rolls in, and flare where a flare site does (`lava.rs`).
+        var lift = 1.0;
+        var own = heat.x;
+        if (has(F_OOZE)) {
+            let flash = crack_surge(in.world);
+            heat.x = min(heat.x * (1.0 + CRACK_SURGE_WIDEN * flash), 1.0);
+            let flare = volcano_flare(in.world.xy);
+            heat.y = min(mix(heat.y, 1.0, flash) + FLARE_HEAT.x * flare, 1.0);
+            // A surge takes the glow's colour whole, not mixed with the picture's.
+            own = mix(heat.x, smoothstep(0.0, CRACK_OWN, heat.x), flash);
+            lift = (1.0 + CRACK_PULSE.z * (2.0 * ooze_noise(in.world.xy, CRACK_PULSE.x, CRACK_PULSE.y) - 1.0))
+                * (1.0 + FLARE_HEAT.y * flare) * (1.0 + CRACK_SURGE_LIFT * flash);
+        }
         let glow = molten_glow(heat, in.world.xy);
-        c = mix(c, glow.rgb, heat.x);
-        emissive = glow.w;
+        c = mix(c, glow.rgb, own);
+        emissive = min(glow.w * lift, 1.0);
         bits |= G_GLOWS;
     }
     if (raised.lamp > 0.5) {

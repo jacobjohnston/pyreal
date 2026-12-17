@@ -69,7 +69,7 @@ fn rain_soak(n: vec3<f32>) -> f32 {
 
 // How much of the rain's wetness a surface of each kind takes, in `SurfaceKind::ALL`'s order
 // (`SurfaceKind::wet_share`).
-const KIND_WET = array<f32, 14>(0.7, 1.0, 0.7, 0.85, 0.4, 0.45, 0.35, 0.0, 0.0, 0.0, 0.0, 0.85, 0.85, 0.0);
+const KIND_WET = array<f32, 15>(0.7, 1.0, 0.7, 0.85, 0.4, 0.45, 0.35, 0.0, 0.0, 0.0, 0.0, 0.85, 0.85, 0.0, 0.0);
 // The wet ground's darkening, the film's roughness (to the lamps' light, sharper), and the share
 // of the sky's sheen a whole film shows.
 const WET_DARKER: f32 = 0.4;

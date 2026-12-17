@@ -145,6 +145,9 @@ pub mod fidelity {
     pub const NO_FLOWING_WATERFALLS: &str = "Fidelity.NoFlowingWaterfalls";
     /// `Fidelity.NoFlowingFountains`: fountains' jets are the dats' bubbles, not streams of water.
     pub const NO_FLOWING_FOUNTAINS: &str = "Fidelity.NoFlowingFountains";
+    /// `Fidelity.NoAnimatedMagma`: the acid's and lava's pools are the dats' pictures, not drawn
+    /// live.
+    pub const NO_ANIMATED_MAGMA: &str = "Fidelity.NoAnimatedMagma";
     /// `Fidelity.NoLivingFlames`: torches, braziers and fires are the dats' flame pictures.
     pub const NO_LIVING_FLAMES: &str = "Fidelity.NoLivingFlames";
     /// `Fidelity.NoLightBeams`: lighthouse beacons and rods of light are the dats' pictures.
@@ -231,6 +234,7 @@ pub mod fidelity {
         NO_VOLUMETRIC_SMOKE,
         NO_FLOWING_WATERFALLS,
         NO_FLOWING_FOUNTAINS,
+        NO_ANIMATED_MAGMA,
         NO_LIVING_FLAMES,
         NO_LIGHT_BEAMS,
         NO_ENHANCED_SPELL_EFFECTS,

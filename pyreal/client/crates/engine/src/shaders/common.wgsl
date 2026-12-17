@@ -175,7 +175,7 @@ const F_MIRROR_RAYS: u32 = 262144u;
 const F_LAST_FRAME: u32 = 524288u;
 // Metal and mirrors mirror nothing round them (`diagnose.txt`'s `mirrors`).
 const F_NO_MIRRORS: u32 = 1048576u;
-// Retail's acid is drawn as ooze (`KIND_OOZE`): water is drawn as water.
+// Retail's acid is drawn as ooze (`KIND_OOZE`) and its lava live (`KIND_LAVA`): Animated Magma & Acid.
 const F_OOZE: u32 = 2097152u;
 
 // A surface's motion since last frame in texture coordinates, this frame's place less the last's,
@@ -324,7 +324,7 @@ const VIEWS_SCROLL: u32 = 33554432u;
 // A glow that blinks (`VIEWS_BLINK`): lit for the share emissive.w of each blink of emissive.y
 // seconds, starting emissive.z of the way in.
 const VIEWS_BLINK: u32 = 67108864u;
-// Retail's acid's lip (`VIEWS_LIP`, `ooze.rs`): drawn only while the acid is drawn as ooze.
+// Retail's acid's or lava's lip (`VIEWS_LIP`, `ooze.rs`): drawn only while they are drawn live.
 const VIEWS_LIP: u32 = 134217728u;
 // A visible entry's material word for a picture that scrolls (scene.rs `DRAW_SCROLLS`), above its
 // billboard mode.
@@ -360,7 +360,7 @@ const G_VOLUME_LIT: u32 = 512u;
 const ID_GROWTH: u32 = 0x80000000u;
 
 // Roughness per surface kind, in `SurfaceKind::ALL`'s order.
-const KIND_ROUGHNESS = array<f32, 14>(0.8, 0.75, 0.7, 0.35, 0.95, 0.95, 0.7, 0.06, 0.55, 0.8, 0.3, 0.02, 0.02, 0.2);
+const KIND_ROUGHNESS = array<f32, 15>(0.8, 0.75, 0.7, 0.35, 0.95, 0.95, 0.7, 0.06, 0.55, 0.8, 0.3, 0.02, 0.02, 0.2, 0.7);
 // `SurfaceKind::Molten`: its hot texels glow.
 const KIND_MOLTEN: u32 = 9u;
 // `SurfaceKind::Mirror` (in its own colour) and `SurfaceKind::PlainMirror` (colourless).
@@ -368,6 +368,8 @@ const KIND_MIRROR: u32 = 11u;
 const KIND_PLAIN_MIRROR: u32 = 12u;
 // `SurfaceKind::Ooze`: retail's acid, churning and bubbling (`gbuffer.wgsl`'s `ooze`).
 const KIND_OOZE: u32 = 13u;
+// `SurfaceKind::Lava`: retail's lava sheets, a crust drifting over molten rock (`gbuffer.wgsl`'s `lava`).
+const KIND_LAVA: u32 = 14u;
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 // [0] the exposure the HDR target is drawn at this frame (last frame's adapted exposure).

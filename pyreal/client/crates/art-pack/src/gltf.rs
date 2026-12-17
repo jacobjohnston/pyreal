@@ -69,6 +69,9 @@ pub struct Material {
     pub brew: Option<Brew>,
     /// A glow that blinks (`extras.blink`).
     pub blink: Option<Blink>,
+    /// A picture that runs on, as a lava fall's does: its repeats a second across and down
+    /// (`extras.scroll`).
+    pub scroll: Option<[f32; 2]>,
     /// Still water, drawn as a fountain's basin is (`extras.pool`).
     pub pool: bool,
     /// The height picture its relief is drawn from, height in red (`extras.height`, a texture
@@ -110,6 +113,13 @@ fn blink_of(extras: Option<&Value>) -> Option<Blink> {
         phase: num(b, "phase", 0.0).rem_euclid(1.0),
         on: num(b, "on", 0.5).clamp(0.05, 0.95),
     })
+}
+
+/// The scroll a material's `extras` name, if any, held to four repeats a second: none still.
+fn scroll_of(extras: Option<&Value>) -> Option<[f32; 2]> {
+    floats::<2>(extras?, "scroll")
+        .map(|s| s.map(|x| x.clamp(-4.0, 4.0)))
+        .filter(|s| s.iter().any(|&x| x != 0.0))
 }
 
 /// The brew a material's `extras` name, if any.
@@ -253,6 +263,7 @@ impl Default for Material {
             retail: None,
             brew: None,
             blink: None,
+            scroll: None,
             pool: false,
             height_image: None,
             coverage: false,
@@ -629,6 +640,7 @@ fn material(doc: &Value, at: &str, i: Option<usize>) -> Result<Material, Refusal
         retail: retail_of(m.get("extras")),
         brew: brew_of(m.get("extras")),
         blink: blink_of(m.get("extras")),
+        scroll: scroll_of(m.get("extras")),
         pool: m
             .get("extras")
             .and_then(|e| e.get("pool"))
@@ -1530,6 +1542,23 @@ mod tests {
             })
         );
         assert_eq!((blink(2), blink(3)), (None, None));
+    }
+
+    /// A material's `extras.scroll` runs its picture on, held to four repeats a second; a still
+    /// scroll or one that does not read runs not at all.
+    #[test]
+    fn a_scroll_runs_its_picture_on_held_to_its_range() {
+        let doc = serde_json::json!({"materials": [
+            {"extras": {"scroll": [0.0, -0.15]}},
+            {"extras": {"scroll": [9.0, -0.5]}},
+            {"extras": {"scroll": [0.0, 0.0]}},
+            {"extras": {"scroll": [0.5]}},
+            {"extras": {"gloss": 0.5}}
+        ]});
+        let scroll = |i| material(&doc, "m.gltf", Some(i)).expect("reads").scroll;
+        assert_eq!(scroll(0), Some([0.0, -0.15]));
+        assert_eq!(scroll(1), Some([4.0, -0.5]));
+        assert_eq!((scroll(2), scroll(3), scroll(4)), (None, None, None));
     }
 
     /// A material's `extras.pool` makes it still water; any other material is not.

@@ -28,7 +28,7 @@
 //!             [--no-aa] [--upscaler metalfx|dlss|fsr|temporal|spatial|plain] [--render-scale 1.0]
 //!             [--budget MS] [--ui overlay.png] [--ui-grounds FILE] [--ui-layers FILE] [--ui-flat] [--ui-finish-runs N] [--select X,Y] [--hover X,Y] [--tele X,Y] [--waypoint DEG[,RADIUS]]
 //!             [--nav AHEAD,RIGHT;...] [--nav-guide AHEAD,RIGHT] [--nav-crumbs AHEAD,RIGHT;...]
-//!             [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit] [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--no-wear] [--ambience FILE] [--no-volumes] [--diagnose DIR] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-fountains] [--retail-armor] [--body-intensity I] [--body-mark N] [--no-wind] [--stride VX,VY]
+//!             [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit] [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--no-wear] [--ambience FILE] [--no-volumes] [--diagnose DIR] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-fountains] [--retail-magma] [--retail-armor] [--body-intensity I] [--body-mark N] [--no-wind] [--stride VX,VY]
 //!             [--turn DEG] [--orbit DEG] [--eyes] [--save-every N] [--exposure-trace] [--no-appear] [--set-time FRAME:TIME] [--moon-phase REZ,ALB] [--date YYYY-MM-DD]
 //! ```
 //!
@@ -80,10 +80,11 @@
 //! `--translucency` describe them as a server describes a creature. A body's own `;KEY=VALUE`
 //! settings (`stance`, `motion`, `facing`, `time`, `stride`, `swing` (RADIUS,DEG_PER_SECOND: swung
 //! round where it was put, its length pointing out, as a weapon in a swing), `dress`, `wear`, `script`,
-//! `translucency`, `placement` (the description's, 103 for an item on a house hook), and `lift`, metres over the ground it keeps as it walks) win over those flags
+//! `translucency`, `state` (the weenie's state word, hex: without lighting on, 0x800, its lights are off), `placement` (the description's, 103 for an item on a house hook), and `lift`, metres over the ground it keeps as it walks) win over those flags
 //! for it alone; `fade` fades every part as the close camera fades the player; `appear` and
 //! `vanish` (seconds into the clip) have it come into view and be deleted as a server object is;
 //! `hit` has it stop there, hidden as a spell's impact hides it, and play its Explode script.
+//! `hidden=1` marks its weenie hidden from the interface, so `--select` and `--hover` pass it by.
 //! `--eyes` puts the camera at the first asked-for body's eyes, looking its way and tilted by
 //! `--pitch`, the body drawn only as its shadow, as the game's view from the character's eyes is.
 
@@ -277,6 +278,8 @@ struct Args {
     bake_blocks: Vec<(u8, u8)>,
     /// Retail's fountains: their basins' picture and their bubbles.
     retail_fountains: bool,
+    /// The acid and lava drawn as their pictures (Animated Magma & Acid off).
+    retail_magma: bool,
     /// No wind: the grass, shrubs and trees stand still.
     no_wind: bool,
     /// `--objects` setups placed as the world places its statics, not stood up as bodies.
@@ -467,6 +470,7 @@ impl Default for Args {
             bake_falls: None,
             bake_blocks: Vec::new(),
             retail_fountains: false,
+            retail_magma: false,
             no_wind: false,
             statics: false,
             studio: false,
@@ -834,6 +838,7 @@ fn parse() -> Result<Args, String> {
                 }
             }
             "--retail-fountains" => a.retail_fountains = true,
+            "--retail-magma" => a.retail_magma = true,
             "--no-wind" => a.no_wind = true,
             "--statics" => a.statics = true,
             "--studio" => a.studio = true,
@@ -1506,6 +1511,10 @@ fn load(engine: &mut Engine, v: &View, a: &Args) -> Loaded {
                 if let Some(t) = own.translucency.or(a.translucency).filter(|_| asked) {
                     b.driver.set_described_translucency(t);
                 }
+                if let Some(s) = own.state.filter(|_| asked) {
+                    // LIGHTING_ON_PS.
+                    b.lit = s & 0x800 != 0;
+                }
                 if let Some(t) = own.fade.filter(|_| asked) {
                     b.driver.set_translucency(t);
                 }
@@ -1861,6 +1870,7 @@ fn headless(a: &Args) -> Result<(), String> {
     engine.renderer.weather.snowy_types = pyreal_engine::weather::snowy_types(&v.region);
     engine.renderer.weather.soft_types = pyreal_engine::weather::soft_types(&v.region);
     engine.renderer.weather.hard_types = pyreal_engine::weather::hard_types(&v.region);
+    engine.renderer.weather.glowing_types = pyreal_engine::lava::glowing_types(&v.region);
     settle_weather(&mut engine, a);
     // Headless frames are a sixtieth of a second apart (`--fps`), whatever they take to draw.
     #[allow(clippy::cast_possible_truncation)]
@@ -1877,6 +1887,7 @@ fn headless(a: &Args) -> Result<(), String> {
     engine.particles.beams &= !a.retail_beams;
     engine.particles.falls &= !a.retail_falls;
     engine.renderer.fountains_on = !a.retail_fountains;
+    engine.renderer.magma_on = !a.retail_magma;
     if a.no_wind {
         engine.renderer.foliage_wind = 0.0;
     }
@@ -2065,7 +2076,7 @@ fn headless(a: &Args) -> Result<(), String> {
             }
         }
         if frame == 1 {
-            select(&mut engine, a, &bodies);
+            select(&mut engine, a, &bodies, &poses);
         }
         if let (Some((deg, radius)), Some(b)) = (a.waypoint, bodies.first()) {
             let way = deg.to_radians();
@@ -2088,6 +2099,7 @@ fn headless(a: &Args) -> Result<(), String> {
             statics,
             camera.position,
         );
+        loader.tick_sparks(&mut engine, &v.store);
         if a.evict_at == Some(frame) && step >= warm {
             let gone = pyreal_engine::evict::evict(&mut engine, &mut loader, []);
             println!("frame {frame}: evicted {gone:?}");
@@ -2664,10 +2676,20 @@ fn tunnel(engine: &Engine, a: &Args, seconds: f32) -> Vec<u8> {
 }
 
 /// The light's options: its calibration, exposure, bloom and tone curve.
-/// Highlights the objects under `--select` and `--hover`, a body's with its target ring.
-fn select(engine: &mut Engine, a: &Args, bodies: &[Body]) {
+/// Highlights the objects under `--select` and `--hover`, a body's with its target ring; a body
+/// marked `hidden` is refused as the client's object-found handler refuses it.
+fn select(engine: &mut Engine, a: &Args, bodies: &[Body], poses: &[bodies::Pose]) {
     let gpu = &engine.gpu;
-    let picked = |at: Option<(u32, u32)>| at.and_then(|p| engine.renderer.pick(gpu, p));
+    let hidden = |o: &u32| {
+        bodies
+            .iter()
+            .zip(poses)
+            .any(|(b, p)| b.object == *o && p.hidden)
+    };
+    let picked = |at: Option<(u32, u32)>| {
+        at.and_then(|p| engine.renderer.pick(gpu, p))
+            .filter(|o| !hidden(o))
+    };
     let selected = picked(a.select);
     let hovered = picked(a.hover);
     let ring = selected.and_then(|o| {
@@ -3162,6 +3184,7 @@ mod window {
             engine.renderer.weather.snowy_types = pyreal_engine::weather::snowy_types(&v.region);
             engine.renderer.weather.soft_types = pyreal_engine::weather::soft_types(&v.region);
             engine.renderer.weather.hard_types = pyreal_engine::weather::hard_types(&v.region);
+            engine.renderer.weather.glowing_types = pyreal_engine::lava::glowing_types(&v.region);
             let (loader, bodies, _) = load(&mut engine, &v, a);
             let statics = engine.lamps.len();
             Ok(Running {
