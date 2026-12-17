@@ -39,6 +39,8 @@ pub use pyreal_client_runtime::platform::text;
 pub mod dialog;
 /// Keeping the pointer on the game's screen while the window is full screen.
 mod fence;
+/// Whether the window may take the front as it opens (macOS).
+pub mod front;
 /// The further windows popped-out panels are shown in.
 mod popout;
 /// The window, the display, and the event pump.

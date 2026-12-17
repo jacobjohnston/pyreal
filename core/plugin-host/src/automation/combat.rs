@@ -2139,8 +2139,6 @@ pub fn with_rule(rules: &MonsterRules, at: Option<usize>, rule: MonsterRule) -> 
     MonsterRules::for_play(list)
 }
 
-/// The physics state of a door standing open.
-const ETHEREAL: u32 = 0x0000_0004;
 /// The use flag of something used from afar, as a door is that opens when used.
 const USE_REMOTE: u32 = 0x0000_0020;
 
@@ -2169,7 +2167,7 @@ fn fixtures(frame: &HookFrame<'_>, here: &pyreal_primitives::Position, reach: f3
         }
         let kind = match crate::reads::class_of(w).1 {
             "Door" => FixtureKind::Door {
-                open: world.physics(id).is_some_and(|p| p.state & ETHEREAL != 0),
+                open: crate::reads::open(frame, id) == Some(true),
             },
             "Portal" => FixtureKind::Portal,
             _ if w.pwd.name.contains("Lever") => FixtureKind::Lever,

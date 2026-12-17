@@ -1,6 +1,8 @@
 //! The plugins in the Horizon interface. A plugin's hotkey, its marks in the world, its windows,
 //! HUDs and commands work there; a file a plugin asks for is asked in a dialog of the interface's
-//! own, answered by its buttons; and a press on the interface's map reaches the plugins.
+//! own, answered by its buttons; a press on the interface's map reaches the plugins; and a door the
+//! server opens by its motion alone reads open to a plugin once the client's body of it stands
+//! open.
 //!
 //! Fixture: the client at the Horizon interface's game screen (with no art) on the retail dats,
 //! on a device-free presentation that builds the world, with a body loaded, and a plugin host
@@ -295,6 +297,12 @@ impl Client {
             .find(|t| t.layer == at)
             .map(|t| t.rect)
             .expect("its button is noted")
+    }
+
+    /// Plugin `plugin`'s command `verb`, run as the player would, and three frames for it.
+    fn run(&mut self, plugin: &str, verb: &str) {
+        self.host().run_command(plugin, verb).expect("claimed");
+        self.frames(3);
     }
 
     fn finish(self) {
@@ -1070,5 +1078,146 @@ fn the_rynthsuite_switch_in_options_stops_the_run_and_a_start_is_refused_while_i
     set(&mut c, true);
     c.frames(3);
     assert_eq!(c.status().phase, off, "turning it on starts nothing");
+    c.finish();
+}
+
+/// A plugin that says, on its command, whether the door stands open.
+const DOOR_READER: &str = r#"
+commands.add("door", "is the door open", function()
+	local o = game.world:get(0x70001801)
+	print("open", o and o.open)
+end)
+"#;
+
+/// A door the server opens and closes by its motion alone, as the retail servers and Empyrean do,
+/// is open to a plugin once the client's animation of it has made its body ethereal, and shut again
+/// once the close has made it solid; the server's description of it says solid throughout.
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn a_door_the_server_opens_by_its_motion_is_open_to_a_plugin_while_its_body_is() {
+    use pyreal_client_net::client_session::SessionEvent;
+    use pyreal_primitives::{LocalTime, ObjectId};
+    use pyreal_protocol::movement::{
+        InterpretedMotionState, MovementBody, MovementBuffer, MovementSetObjectMovement,
+    };
+    use pyreal_protocol::objects::{ItemCreateObject, ObjectCreatePayload};
+    use pyreal_protocol::types::physicsdesc;
+    use pyreal_protocol::Opcode;
+    const DOOR: ObjectId = ObjectId(0x7000_1801);
+    /// The physics state's bit for a body everything passes through.
+    const ETHEREAL: u32 = 0x4;
+    /// The most frames the door's animation is given to open or close it: ten seconds.
+    const FRAMES: usize = 300;
+
+    let mut c = Client::new("door");
+    c.install(plugin_host(vec![package("test.doors", DOOR_READER, "")]));
+    c.frames(3);
+
+    let at = c
+        .app
+        .world_state()
+        .and_then(|w| w.character.as_ref())
+        .map(pyreal_client_runtime::character::Character::position)
+        .expect("the player's body");
+    let apply = |c: &mut Client, opcode: Opcode, body: Vec<u8>| {
+        let now = LocalTime(c.app.clock().local_time);
+        c.app
+            .probe_mut()
+            .objects_mut()
+            .apply_event(&SessionEvent::WorldObject { opcode, body }, now);
+    };
+    // A door ten metres from the body, shut: the Training Academy's door as a recorded session
+    // describes it.
+    let mut create = ObjectCreatePayload {
+        id: DOOR,
+        ..ObjectCreatePayload::default()
+    };
+    create.physicsdesc.bitfield |=
+        physicsdesc::flags::SETUP | physicsdesc::flags::MTABLE | physicsdesc::flags::POSITION;
+    create.physicsdesc.setup_id = Some(0x0200_05DA);
+    create.physicsdesc.mtable_id = Some(0x0900_0086);
+    create.physicsdesc.state = 0x0001_0018;
+    create.physicsdesc.position = Some(pyreal_protocol::types::PositionWire {
+        objcell_id: at.cell.0,
+        frame: pyreal_protocol::types::Frame {
+            origin: pyreal_protocol::types::Vec3 {
+                x: at.frame.origin.x + 10.0,
+                y: at.frame.origin.y,
+                z: at.frame.origin.z,
+            },
+            orientation: pyreal_protocol::types::Quat::default(),
+        },
+    });
+    create.physicsdesc.timestamps.instance = 1;
+    create.wdesc.name = "Door".to_owned();
+    create.wdesc.bitfield = 0x0000_1000;
+    let body = pyreal_protocol::write_body(&ItemCreateObject(create)).expect("the create encodes");
+    apply(&mut c, Opcode::ITEM_CREATE_OBJECT, body);
+    c.frames(3);
+
+    let body_open = |c: &Client| {
+        let ch = c.app.world_state()?.character.as_ref()?;
+        let h = ch.world.by_object_id(DOOR)?;
+        ch.world.get(h).map(|o| o.state.is_ethereal())
+    };
+    let server_says_open = |c: &Client| {
+        c.app
+            .objects()
+            .physics_state(DOOR)
+            .map(|s| s & ETHEREAL != 0)
+    };
+    let read = |c: &mut Client| {
+        c.run("test.doors", "door");
+        c.console("test.doors").last().cloned().unwrap_or_default()
+    };
+    assert_eq!(body_open(&c), Some(false), "the door's body stands shut");
+    assert_eq!(read(&mut c), "open\tfalse");
+
+    // The server's motion for the door, as it opens and closes one: no state of its own.
+    let mut stamp = 0u16;
+    let mut motion = |c: &mut Client, command: pyreal_animation::MotionCommand| {
+        stamp += 1;
+        let p = c.app.objects().presence(DOOR).expect("the door");
+        let movement = MovementSetObjectMovement::encode_movement(&MovementBuffer {
+            movement_timestamp: p.movement_ts.wrapping_add(stamp),
+            server_control_timestamp: p.server_control_ts.wrapping_add(stamp),
+            autonomous: false,
+            body: MovementBody {
+                current_style: 61, // NonCombat in the retail command_ids table.
+                interpreted: Some(InterpretedMotionState {
+                    current_style: Some(61),
+                    forward_command: command.to_index(),
+                    ..InterpretedMotionState::default()
+                }),
+                ..MovementBody::default()
+            },
+        })
+        .expect("the movement encodes");
+        let m = MovementSetObjectMovement {
+            id: DOOR,
+            instance_sequence: p.instance,
+            movement,
+        };
+        let body = pyreal_protocol::write_body(&m).expect("the motion encodes");
+        apply(c, Opcode::MOVEMENT_SET_OBJECT_MOVEMENT, body);
+    };
+    let until = |c: &mut Client, open: bool| {
+        for _ in 0..FRAMES {
+            if body_open(c) == Some(open) {
+                return;
+            }
+            c.frame();
+        }
+        panic!("the door's body never came to open = {open}");
+    };
+
+    motion(&mut c, pyreal_animation::MotionCommand::ON);
+    until(&mut c, true);
+    assert_eq!(server_says_open(&c), Some(false), "the server said nothing");
+    assert_eq!(read(&mut c), "open\ttrue", "open as its body is");
+
+    motion(&mut c, pyreal_animation::MotionCommand::OFF);
+    until(&mut c, false);
+    assert_eq!(read(&mut c), "open\tfalse", "shut as its body is");
     c.finish();
 }

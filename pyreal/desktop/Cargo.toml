@@ -52,6 +52,9 @@ gilrs = { workspace = true, features = ["xinput"] }
 gilrs = { workspace = true, features = ["xinput"] }
 # Where the pointer is on the screen, for moving a popped-out window; winit's own, safe calls.
 core-graphics = { version = "0.23", default-features = false }
+# Which app is in front as the window opens: the client takes the front only from the app that
+# started it.
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSRunningApplication", "NSWorkspace"] }
 
 # The same two host services off Windows.
 [target.'cfg(not(windows))'.dependencies]

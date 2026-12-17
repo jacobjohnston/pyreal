@@ -35,7 +35,7 @@
 //! All of it is in **region space**: the landblock space of the region's first landblock, so a
 //! window of several landblocks is one continuous plane.
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use pyreal_physics::globals::FLOOR_Z;
@@ -2189,7 +2189,7 @@ impl Region {
         &self,
         solids: &SolidIndex,
         config: &NavConfig,
-    ) -> HashMap<u32, Vec<u32>> {
+    ) -> BTreeMap<u32, Vec<u32>> {
         /// Columns of air beyond a ledge: a metre.
         const AIR: i32 = 4;
         /// The first column the body may land in, out from the ledge: clear of the edge.
@@ -2200,7 +2200,7 @@ impl Region {
         let clear = agent.radius + config.margin;
         let heights = agent.test_heights(config.step_allowance);
         let s = self.spacing;
-        let mut out: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut out: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         let mut points = Vec::with_capacity(heights.len());
         for i in 0..u32::try_from(self.nodes.len()).unwrap_or(0) {
             if !self.is_clear(i) {

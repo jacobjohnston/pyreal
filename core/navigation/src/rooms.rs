@@ -196,7 +196,7 @@ impl RoomBuild {
     pub fn with_drops(
         mut self,
         region: &Region,
-        drops: &std::collections::HashMap<u32, Vec<u32>>,
+        drops: &std::collections::BTreeMap<u32, Vec<u32>>,
     ) -> Self {
         for (&ledge, lands) in drops {
             let Some(p) = region.patch_of(ledge) else {

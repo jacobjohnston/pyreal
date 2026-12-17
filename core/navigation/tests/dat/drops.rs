@@ -308,3 +308,26 @@ fn a_drop_whose_floor_at_the_walls_foot_holds_no_body_lands_further_out_on_that_
         );
     }
 }
+
+/// Colier Mine's drops, asked of the planning built afresh several times, come out the same and in
+/// the same order each time: where several ledge places tie, the one taken does not follow a
+/// table's hash order.
+#[test]
+fn colier_mines_drops_are_the_same_each_time_the_planning_is_built() {
+    let entrance = at(ENTRANCE.0, ENTRANCE.1, ENTRANCE.2, ENTRANCE.3);
+    let below = at(0x01AE_01FE, 97.99, -28.29, -11.99);
+    let drops = || {
+        let mut d = dungeon(0x01AE);
+        // The planning builds the region round the entrance on its first question.
+        let _ = d.nav.plan(&entrance, &below);
+        d.nav.drops(&entrance, survivable_drop(SPRINGY))
+    };
+    let first = drops();
+    assert!(
+        first.len() > 1,
+        "premise: Colier Mine has several drops: {first:?}"
+    );
+    for round in 1..6 {
+        assert_eq!(drops(), first, "round {round}");
+    }
+}

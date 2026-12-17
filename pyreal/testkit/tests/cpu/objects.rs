@@ -466,6 +466,16 @@ pub fn an_unreceived_message_names_itself_once() {
         quiet &= dropped::announcements().is_empty() && !dropped::unreceived(opcode);
     }
 
+    // ...and the messages the retail client drops too are counted, never named.
+    let mut retail_drops_them = true;
+    for opcode in dropped::DROPPED_AS_RETAIL_DROPS {
+        dropped::clear();
+        deliver_unknown(opcode);
+        retail_drops_them &= dropped::announcements().is_empty()
+            && dropped::unreceived(opcode)
+            && dropped::count(Site::UiEvent, opcode) == 1;
+    }
+
     // The world-object queue: `Effects_PlayerTeleport 0xF751` is taken up beside the object stream,
     // so it is no gap there, and the state that takes it up does take it up...
     dropped::clear();
@@ -512,6 +522,7 @@ pub fn an_unreceived_message_names_itself_once() {
                 && no_spam
                 && per_message
                 && quiet
+                && retail_drops_them
                 && teleport_is_received
                 && a_real_gap_is_named
         },
