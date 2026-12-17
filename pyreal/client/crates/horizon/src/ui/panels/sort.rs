@@ -1031,17 +1031,6 @@ impl Windows {
         );
         #[allow(clippy::cast_precision_loss)]
         let content = row_h * n as f32 + 6.0 * k;
-        let offset = kit::scroll(p, ctx, area, content, &mut self.sort_scroll);
-        let top = area.y + 3.0 * k - offset;
-        if n == 0 {
-            p.text(
-                &body,
-                panel.x + 12.0 * k,
-                area.y + 4.0 * k,
-                "No rules yet. Add one, or use Sort Into in an item's menu.",
-            );
-        }
-        p.list.push_clip(area);
         let packs: Vec<(ObjectId, String)> = state
             .side_packs
             .iter()
@@ -1052,16 +1041,69 @@ impl Windows {
             })
             .map(|(pack, _)| (pack.id, self.pack_label(state, pack.id)))
             .collect();
+        // Rule `i`'s boxes with the rules scrolled to `offset`: its kind of rule, what it picks and
+        // its pack.
+        let boxes_at = |offset: f32, i: usize| {
+            #[allow(clippy::cast_precision_loss)]
+            let y = area.y + 3.0 * k - offset + i as f32 * row_h;
+            let attr_r = Rect::new(panel.x + 12.0 * k, y, 88.0 * k, 26.0 * k);
+            let value_r = Rect::new(attr_r.right() + 6.0 * k, y, 124.0 * k, 26.0 * k);
+            (
+                attr_r,
+                value_r,
+                Rect::new(panel.x + 256.0 * k, y, 128.0 * k, 26.0 * k),
+            )
+        };
+        let shown = |r: Rect| r.bottom() + 3.0 * k >= area.y && r.y - 3.0 * k <= area.bottom();
+        // The open list, where it was drawn last frame, takes the presses and the wheel over it
+        // before the rules scroll or draw; a press off it only closes it. A list scrolled out of
+        // sight is not drawn, so it covers nothing.
+        let occluders = ctx.input.occluders.len();
+        if let Some(list) = self.sort_list.filter(|l| {
+            let (SortList::Attr(i) | SortList::Value(i) | SortList::Pack(i)) = *l;
+            i < n && shown(boxes_at(self.sort_scroll, i).0)
+        }) {
+            let boxes = |i| boxes_at(self.sort_scroll, i);
+            let (anchor, count) = match list {
+                SortList::Attr(i) => (boxes(i).0, 4),
+                SortList::Value(i) => (
+                    boxes(i).1,
+                    match self.sort_rules.rules.get(i).map(|r| &r.by) {
+                        Some(SortBy::Mark(_)) => 2,
+                        _ => KINDS.len(),
+                    },
+                ),
+                SortList::Pack(i) => (boxes(i).2, packs.len()),
+            };
+            if kit::dropdown_dismissed(p, ctx, anchor, count) {
+                self.sort_list = None;
+            } else {
+                ctx.input
+                    .occluders
+                    .push(kit::dropdown_list_rect(p, anchor, count));
+            }
+        }
+        let offset = kit::scroll(p, ctx, area, content, &mut self.sort_scroll);
+        if n == 0 {
+            p.text(
+                &body,
+                panel.x + 12.0 * k,
+                area.y + 4.0 * k,
+                "No rules yet. Add one, or use Sort Into in an item's menu.",
+            );
+        }
+        p.list.push_clip(area);
         let mut lists: Vec<(SortList, Rect)> = Vec::new();
         let mut remove = None;
         let mut raise = None;
         let open = self.sort_list;
+        let boxes = |i| boxes_at(offset, i);
         for i in 0..n {
-            #[allow(clippy::cast_precision_loss)]
-            let y = top + i as f32 * row_h;
+            let (attr_r, value_r, pack_r) = boxes(i);
+            let y = attr_r.y;
             let rule = self.sort_rules.rules[i].clone();
             let row = Rect::new(panel.x + 6.0 * k, y - 3.0 * k, w - 24.0 * k, row_h);
-            if row.bottom() < area.y || row.y > area.bottom() {
+            if !shown(attr_r) {
                 ctx.input.nav.note_hidden(row);
                 continue;
             }
@@ -1069,9 +1111,6 @@ impl Windows {
                 self.sort_lit = Some(i);
                 kit::list_highlight(p, row, true);
             }
-            let attr_r = Rect::new(panel.x + 12.0 * k, y, 88.0 * k, 26.0 * k);
-            let value_r = Rect::new(attr_r.right() + 6.0 * k, y, 124.0 * k, 26.0 * k);
-            let pack_r = Rect::new(panel.x + 256.0 * k, y, 128.0 * k, 26.0 * k);
             let up_r = Rect::new(pack_r.right() + 8.0 * k, y, 34.0 * k, 26.0 * k);
             let gone_r = Rect::new(up_r.right() + 6.0 * k, y, 26.0 * k, 26.0 * k);
             p.text(&small, value_r.right() + 7.0 * k, y + 5.0 * k, "to");
@@ -1151,7 +1190,7 @@ impl Windows {
             } else if packs.iter().any(|(id, _)| *id == rule.pack) {
                 self.pack_label(state, rule.pack)
             } else {
-                "Not with you".to_owned()
+                "Missing".to_owned()
             };
             if kit::dropdown_box(
                 p,
@@ -1169,7 +1208,7 @@ impl Windows {
                 && ctx.input.hover(&pack_r)
             {
                 self.tip = Some((
-                    "Not with you".into(),
+                    "Missing".into(),
                     vec!["The pack this rule fills is not with you. The rule works again when it is.".into()],
                 ));
             }
@@ -1279,6 +1318,7 @@ impl Windows {
             self.sort_rules.raise(i);
             self.sort_list = None;
         }
+        ctx.input.occluders.truncate(occluders);
         // The open list, over the rows below it.
         if let Some((list, anchor)) = lists
             .iter()
