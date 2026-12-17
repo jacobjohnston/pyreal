@@ -360,6 +360,11 @@ fn hold_uses_until_arrival(inter: &mut Interaction, world: &pyreal_client_model:
         let (held, rest): (Vec<Request>, Vec<Request>) = std::mem::take(&mut inter.outbox)
             .into_iter()
             .partition(|r| uses_the_world(world, r));
+        if crate::trace::interaction() {
+            for r in &held {
+                tracing::debug!(target: crate::trace::INTERACTION, "held until arrival: {r:?}");
+            }
+        }
         inter.held_uses.extend(held);
         inter.outbox = rest;
     } else if !inter.held_uses.is_empty() {
@@ -370,6 +375,39 @@ fn hold_uses_until_arrival(inter: &mut Interaction, world: &pyreal_client_model:
         out.append(&mut inter.outbox);
         inter.outbox = out;
     }
+}
+
+/// One outbound request for the interaction trace, with the things it names.
+fn trace_request(world: &pyreal_client_model::World, r: &Request) {
+    let things: Vec<ObjectId> = match r {
+        Request::UseEvent(m) => vec![m.object],
+        Request::UseWithTargetEvent(m) => vec![m.object, m.target],
+        Request::PutItemInContainer(m) => vec![m.item, m.container],
+        Request::GetAndWieldItem(m) => vec![m.item],
+        Request::GiveObjectRequest(m) => vec![m.item, m.target],
+        Request::DropItem(m) => vec![m.item],
+        Request::NoLongerViewingContents(m) => vec![m.container],
+        _ => Vec::new(),
+    };
+    if let Some(id) = match r {
+        Request::UseEvent(m) => Some(m.object),
+        Request::UseWithTargetEvent(m) => Some(m.target),
+        _ => None,
+    } {
+        crate::trace::set_focus(id);
+    }
+    let named: Vec<String> = things
+        .into_iter()
+        .map(|id| crate::trace::thing(world, id))
+        .collect();
+    tracing::debug!(
+        target: crate::trace::INTERACTION,
+        "sent {r:?}; busy={} ground={:?} requested_ground={:?} [{}]",
+        world.magic.busy_count,
+        world.ground_object,
+        world.requested_ground_object,
+        named.join("; "),
+    );
 }
 
 pub(super) fn flush_requests(
@@ -400,6 +438,9 @@ pub(super) fn flush_requests(
     match net {
         Some(net) => {
             for r in outbox {
+                if crate::trace::interaction() {
+                    trace_request(world, &r);
+                }
                 if send_request(&mut net.session, &r) {
                     inter.stats.requests_sent += 1;
                 } else {

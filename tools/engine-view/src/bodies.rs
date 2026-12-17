@@ -76,6 +76,8 @@ pub struct Pose {
     pub lift: Option<f32>,
     /// Its physics-description translucency, as its weenie gives it.
     pub translucency: Option<f32>,
+    /// Its state word, as its weenie gives it: its lights go off without `LIGHTING_ON_PS`.
+    pub state: Option<u32>,
     /// Faded as the close camera fades the player, every part.
     pub fade: Option<f32>,
     /// Walks at the height it was put at, not on the ground.
@@ -92,6 +94,8 @@ pub struct Pose {
     pub dissolve: Option<f32>,
     /// Its weenie's class id, for the pack's bodies drawn for some weenies alone.
     pub wcid: u32,
+    /// Its weenie is hidden from the interface (a lava or acid hotspot): never hovered or selected.
+    pub hidden: bool,
     /// The server's id for it, which picks its look where the pack has several.
     pub id: Option<u32>,
     /// The placement its description names (103 for an item on a house hook), in place of resting.
@@ -101,8 +105,8 @@ pub struct Pose {
 }
 
 /// A body spec's `;KEY=VALUE` tail (`stance`, `motion`, `facing`, `time`, `stride`, `swing`, `dress`,
-/// `wear`, `script=SCRIPT@SECONDS`, the last three repeated, `lift`, `translucency`, `fade`,
-/// `appear`, `vanish`, `hit`, `dissolve`, `id`, `placement`, `wcid`), split from the rest.
+/// `wear`, `script=SCRIPT@SECONDS`, the last three repeated, `lift`, `translucency`, `state`, `fade`,
+/// `appear`, `vanish`, `hit`, `dissolve`, `id`, `placement`, `wcid`, `hidden`), split from the rest.
 fn pose(spec: &str) -> Result<(&str, Pose), String> {
     let mut it = spec.split(';');
     let head = it.next().unwrap_or_default();
@@ -119,12 +123,14 @@ fn pose(spec: &str) -> Result<(&str, Pose), String> {
             "time" => p.time = Some(f64::from(n(v)?)),
             "lift" => p.lift = Some(n(v)?),
             "translucency" => p.translucency = Some(n(v)?),
+            "state" => p.state = Some(hex(v)?),
             "fade" => p.fade = Some(n(v)?),
             "appear" => p.appear = Some(f64::from(n(v)?)),
             "vanish" => p.vanish = Some(f64::from(n(v)?)),
             "hit" => p.hit = Some(f64::from(n(v)?)),
             "dissolve" => p.dissolve = Some(n(v)?.clamp(0.0, 1.0)),
             "wcid" => p.wcid = v.trim().parse().map_err(|e| format!("{v}: {e}"))?,
+            "hidden" => p.hidden = v.trim() == "1",
             "id" => p.id = Some(hex(v)?),
             "placement" => p.placement = Some(v.trim().parse().map_err(|e| format!("{v}: {e}"))?),
             "stride" => {
@@ -727,7 +733,7 @@ pub fn gather(
                 .and_then(|r| pyreal_engine::body::whole_with_part(&b.driver, r, b.driver.scale));
             let at =
                 follows.unwrap_or_else(|| pyreal_engine::asset::object::frame_affine(&b.frame));
-            let mut lamps = loader.lamps_at(store, b.setup, &at, b.cell, b.object, true);
+            let mut lamps = loader.lamps_at(store, b.setup, &at, b.cell, b.object, true, b.lit);
             if let Some(c) = colour {
                 for l in &mut lamps {
                     l.colour = c;
@@ -736,6 +742,7 @@ pub fn gather(
             let shown = b.show.light();
             // The pack's own lights stand for its emitters' fire and glow.
             let own_lights = b.skinned.is_none()
+                && b.lit
                 && loader
                     .pack()
                     .is_some_and(|p| p.model(b.setup).is_some() && p.lights(b.setup));

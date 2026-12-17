@@ -352,6 +352,25 @@ pub fn apply_player_movement<S: AsObjectSim>(
             c.move_to_interpreted_state(state);
         }
     }
+    if crate::trace::interaction() {
+        let at = character
+            .as_ref()
+            .map(|c| crate::trace::position(&c.position()))
+            .unwrap_or_default();
+        if let Some(state) = state.as_ref() {
+            tracing::debug!(
+                target: crate::trace::INTERACTION,
+                "server movement for the player at {at}: style={style:?} sticky={:?} {state:?}",
+                buf.body.sticky_object,
+            );
+        } else {
+            tracing::debug!(
+                target: crate::trace::INTERACTION,
+                "server move-to for the player at {at}: {:?}",
+                buf.body.decode_move_to(),
+            );
+        }
+    }
     if state.is_some() {
         // `case 0`'s tail, after `move_to_interpreted_state` and before the
         // `return 1`. The id is read from the buffer only when `MotionFlags & StickToObject`

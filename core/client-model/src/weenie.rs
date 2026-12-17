@@ -193,6 +193,13 @@ impl Weenie {
         self.pwd.obj_type
     }
 
+    /// Whether the server hides it from the interface ([`bitfield::UI_HIDDEN`]): lava and acid
+    /// hotspots, spell bolts, house shells. The object-found handler and Tab both skip it.
+    #[must_use]
+    pub fn is_ui_hidden(&self) -> bool {
+        self.pwd.bitfield & bitfield::UI_HIDDEN != 0
+    }
+
     /// Whether this is a door (object-description bit [`bitfield::DOOR`]).
     #[must_use]
     pub fn is_door(&self) -> bool {

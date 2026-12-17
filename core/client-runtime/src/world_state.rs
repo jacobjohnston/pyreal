@@ -53,6 +53,9 @@ pub struct WorldObject {
     pub is_creature: bool,
     /// Whether the object is a door (its weenie's door bit when it was made).
     pub is_door: bool,
+    /// Whether the object-found handler takes it (`World::found_object_accepted`), kept each
+    /// frame: what it refuses is never shown as hovered.
+    pub selectable: bool,
     /// Its weenie class id, when it was made (0 unknown): what an art pack keeps by.
     pub wcid: u32,
     /// Whether it is a launcher (a missile weapon that fires ammunition): a bow, crossbow, sling
@@ -316,6 +319,14 @@ pub struct WorldState {
 }
 
 impl WorldState {
+    /// Whether the pointer's pick at `id` may be outlined as hovered: not what the object-found
+    /// handler refuses (lava and acid hotspots, spell bolts), which retail never lets be picked.
+    /// The local body has no world object and is always shown.
+    #[must_use]
+    pub fn shows_hover(&self, id: ObjectId) -> bool {
+        self.objects.get(&id).is_none_or(|o| o.selectable)
+    }
+
     /// A point inside one resident interior cell that a body can stand at, in that cell's own
     /// block-local space, for `--start-cell` and for the tests.
     ///

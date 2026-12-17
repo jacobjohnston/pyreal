@@ -108,6 +108,8 @@ struct Drawn {
     /// The landblock it stands in, where the pack's local stand-ins for its parts are drawn; none
     /// for a player or a held thing.
     block: Option<u16>,
+    /// Its part lights on: its state word's `LIGHTING_ON_PS`.
+    lit: bool,
 }
 
 impl Drawn {
@@ -131,6 +133,7 @@ impl Drawn {
             last: (Frame::default(), Vec3::ZERO, OUTSIDE),
             fade: 0.0,
             block: None,
+            lit: true,
         }
     }
 
@@ -778,11 +781,13 @@ impl Bridge {
             drawn.missile = (in_flight(ws, o) || drawn.quiet).then(|| Rc::clone(&o.sim.driver));
             let s = o.sim.state;
             drawn.flying = s.is_missile() && !s.is_nodraw() && !s.is_hidden();
+            drawn.lit = s.is_lighting_on();
             drawn.last = (o.frame, offset, cell);
             let held = o.sim.parent.is_some();
             engine.particles.show = drawn.show;
             engine.particles.colour = colour;
             let own_lights = whole.is_some()
+                && drawn.lit
                 && setup.is_some_and(|s| loader.pack().is_some_and(|p| p.lights(s)));
             engine.particles.own_lights = own_lights;
             // What the player holds shows no effects of its own from their eyes; its light stays.
@@ -835,8 +840,15 @@ impl Bridge {
                     },
                     |w| Affine3A::from_translation(offset) * w,
                 );
-                let mut lamps =
-                    loader.lamps_at(&self.store, setup, &t, cell, number, o.is_creature);
+                let mut lamps = loader.lamps_at(
+                    &self.store,
+                    setup,
+                    &t,
+                    cell,
+                    number,
+                    o.is_creature,
+                    drawn.lit,
+                );
                 if let Some(c) = colour {
                     for l in &mut lamps {
                         l.colour = c;
@@ -1035,7 +1047,15 @@ impl Bridge {
             if let Some(setup) = g.setup {
                 let t = Affine3A::from_translation(offset)
                     * pyreal_engine::asset::object::frame_affine(&frame);
-                let lamps = loader.lamps_at(&self.store, setup, &t, cell, g.drawn.number, false);
+                let lamps = loader.lamps_at(
+                    &self.store,
+                    setup,
+                    &t,
+                    cell,
+                    g.drawn.number,
+                    false,
+                    g.drawn.lit,
+                );
                 let shown = g.drawn.show.light();
                 engine.lamps.extend(
                     engine
@@ -1172,6 +1192,9 @@ impl Bridge {
         let scale = Affine3A::from_scale(Vec3::splat(driver.scale.max(1e-4)));
         let root = lift * pyreal_engine::asset::object::frame_affine(frame) * scale;
         body.update(engine, skin, root, &parts, driver, dt, drawn.number, cell);
+        if let Some(i) = body.instance {
+            seen_where_it_reaches(engine, i, cell);
+        }
     }
 
     /// The pack's model `whole` (the setup it stands for, its mesh) as `drawn`'s one instance at
@@ -1200,6 +1223,9 @@ impl Bridge {
                     Some((s, i))
                 });
             }
+        }
+        if let Some((_, i)) = drawn.whole {
+            seen_where_it_reaches(engine, i, word);
         }
     }
 
@@ -1312,7 +1338,9 @@ impl Bridge {
                 drawn.parts[k] = want;
             } else if let Some(i) = drawn.instances[k] {
                 engine.scene.set_transform(i, at);
-                engine.scene.set_cell(i, word);
+            }
+            if let Some(i) = drawn.instances[k] {
+                seen_where_it_reaches(engine, i, word);
             }
             if let (Some(d), None, Some(i)) = (face_at, head, drawn.instances[k]) {
                 if d < pyreal_engine::world::FACE_REACH {
@@ -1361,6 +1389,20 @@ impl Bridge {
             .particles
             .gather(driver, cell, offset, eye, shadow, held, pools);
     }
+}
+
+/// Moving instance `i` with cell word `word` seen through the rooms its sphere reaches past its
+/// room as well as that room ([`pyreal_engine::cells::CellGraph::body_slot`]), so a head over a
+/// bridge's room is not cut off where only the room above shows it.
+fn seen_where_it_reaches(engine: &mut Engine, i: u32, word: u32) {
+    let home = word & pyreal_engine::scene::CELL_BITS;
+    let slot = engine
+        .scene
+        .instance_sphere(i)
+        .map_or(home, |(c, r)| engine.cells.body_slot(home, c, r));
+    engine
+        .scene
+        .set_cell(i, (word & !pyreal_engine::scene::CELL_BITS) | slot);
 }
 
 /// Whether server object `o` is a missile still in flight, which goes as a ghost if the server

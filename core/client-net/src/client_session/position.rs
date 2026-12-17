@@ -323,6 +323,11 @@ impl PositionReporter {
         let pack = Self::autonomous_position_pack(m);
         match session.send_action(&MovementAutonomousPosition(pack)) {
             Ok(stamp) => {
+                tracing::debug!(
+                    target: "pyreal::trace::interaction",
+                    "sent autonomous position {:?}",
+                    m.position,
+                );
                 self.stats.position_events += 1;
                 self.last_sent_position_time = now;
                 self.last_sent_position = m.position;
@@ -355,6 +360,12 @@ impl PositionReporter {
         let pack = Self::move_to_state_pack(m);
         match session.send_action(&MovementMoveToState(pack)) {
             Ok(stamp) => {
+                tracing::debug!(
+                    target: "pyreal::trace::interaction",
+                    "sent move-to-state {:?} at {:?}",
+                    m.raw_motion_state,
+                    m.position,
+                );
                 self.stats.movement_events += 1;
                 self.last_sent_motion = Some(m.raw_motion_state.clone());
                 self.last_sent_position_time = now;

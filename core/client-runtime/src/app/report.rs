@@ -64,7 +64,7 @@ impl<S: Shell> App<S> {
         )>,
         Vec<crate::bug_report::scene::SceneObject>,
     ) {
-        use crate::bug_report::scene::SceneObject;
+        use crate::bug_report::scene::{SceneFlags, SceneObject};
         let world = &self.objects.world;
         let ws = self.world.as_ref();
         let name = |id: pyreal_primitives::ObjectId| {
@@ -87,14 +87,24 @@ impl<S: Shell> App<S> {
                 if p.position.is_none() && held_by.is_none() {
                     return None;
                 }
+                let pwd = world.weenie(id).map(|w| &w.pwd);
                 Some(SceneObject {
                     id,
                     name: name(id),
-                    wcid: world.weenie(id).map_or(0, |w| w.pwd.wcid),
+                    wcid: pwd.map_or(0, |d| d.wcid),
                     setup: p.setup_id,
                     position: p.position,
                     held_by,
                     in_view: world.tables.visible.contains(&id),
+                    flags: SceneFlags {
+                        bitfield: pwd.map_or(0, |d| d.bitfield),
+                        physics_state: self.objects.physics_state(id).unwrap_or(0),
+                        item_type: pwd.map_or(0, |d| d.obj_type),
+                        radar_blip: pwd.and_then(|d| d.blip_color).unwrap_or(0),
+                        radar: pwd.and_then(|d| d.radar_enum).unwrap_or(0),
+                        header2: pwd.and_then(|d| d.header2).unwrap_or(0),
+                    },
+                    selectable: world.found_object_accepted(id),
                 })
             })
             .collect();

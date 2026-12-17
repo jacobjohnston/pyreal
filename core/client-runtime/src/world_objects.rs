@@ -289,6 +289,7 @@ pub fn prepare_object_dispatch<H: ObjectAppearance>(
         let is_player = stream.player() == Some(id);
         let is_creature = stream.world.weenie(id).is_some_and(|w| w.is_creature());
         let is_door = stream.world.weenie(id).is_some_and(|w| w.is_door());
+        let selectable = stream.world.found_object_accepted(id);
         let wcid = stream.world.weenie(id).map_or(0, |w| w.pwd.wcid);
         // Combat use 2 is a missile weapon; the ammunition it fires makes it a launcher.
         let launcher = stream.world.weenie(id).is_some_and(|w| {
@@ -325,6 +326,7 @@ pub fn prepare_object_dispatch<H: ObjectAppearance>(
                 is_player,
                 is_creature,
                 is_door,
+                selectable,
                 wcid,
                 launcher,
                 wire_state: PhysicsState::DEFAULT.0,
@@ -491,6 +493,8 @@ pub fn sync_objects<H: ObjectAppearance>(
         if let Some((pos, par)) = stream.presence(id).map(|p| (p.server_position, p.parent)) {
             let mut was: Option<Option<(ObjectId, u32)>> = None;
             if let Some(o) = ws.objects.get_mut(&id) {
+                // The interface flag can change after the create.
+                o.selectable = stream.world.found_object_accepted(id);
                 // The holder's hidden bit decides no-draw on attach and detach, so the change is
                 // recorded here and acted on once the borrow is released.
                 if o.sim.parent != par {
@@ -861,7 +865,7 @@ mod tests {
     use pyreal_protocol::types::{Frame, PositionWire, Quat, Vec3};
     use pyreal_protocol::Message;
 
-    use super::{prepare_object_dispatch, NoAppearance, ObjectCounters};
+    use super::{prepare_object_dispatch, sync_objects, NoAppearance, ObjectCounters};
     use crate::objects::ObjectStream;
     use crate::scene::SceneConfig;
     use crate::world_state::WorldState;
@@ -989,5 +993,140 @@ mod tests {
             applied + 2,
             "both applied in order"
         );
+    }
+
+    /// End-of-Retail objects at Holtburg's corner: the hotspots the server hides from the
+    /// interface are never selectable, while a portal, a life stone and a drudge are.
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn ui_hidden_hotspots_are_not_selectable_and_portals_lifestones_and_creatures_are() {
+        use pyreal_rules::weenie::{bitfield, item_type};
+        let store = Arc::new(pyreal_dat::testing::open_store().unwrap_or_else(|| {
+            panic!(
+                "the retail dats are this test's oracle and they are not under {}",
+                pyreal_dat::testing::dat_dir().display()
+            )
+        }));
+        let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+        let cfg = SceneConfig::default();
+        let mut ws = WorldState::new(&region, &cfg);
+        let mut stream = ObjectStream::new();
+        let mut counters = ObjectCounters::default();
+        // (id, name, setup, item type, bitfield) as the world database sends them.
+        let hotspot = bitfield::STUCK | bitfield::UI_HIDDEN;
+        let objects = [
+            (
+                0x7A9B_4001,
+                "Boiling Magma",
+                0x0200_0485,
+                item_type::MISC,
+                hotspot,
+            ),
+            (
+                0x7A9B_4002,
+                "\"Mag-Ma!\"",
+                0x0200_068F,
+                item_type::MISC,
+                hotspot,
+            ),
+            (
+                0x7A9B_4003,
+                "Holtburg Portal",
+                0x0200_19E4,
+                item_type::PORTAL,
+                bitfield::STUCK,
+            ),
+            (
+                0x7A9B_4004,
+                "Life Stone",
+                0x0200_02EE,
+                item_type::LIFESTONE,
+                bitfield::STUCK,
+            ),
+            (
+                0x8000_0A02,
+                "Drudge Skulker",
+                0x0200_07DD,
+                item_type::CREATURE,
+                bitfield::ATTACKABLE,
+            ),
+        ];
+        for (n, (id, name, setup, obj_type, bits)) in objects.iter().enumerate() {
+            let create = ObjectCreatePayload {
+                id: ObjectId(*id),
+                objdesc: Default::default(),
+                physicsdesc: PhysicsDesc {
+                    bitfield: flags::POSITION | flags::SETUP,
+                    setup_id: Some(*setup),
+                    position: Some(PositionWire {
+                        objcell_id: 0xA9B4_0021,
+                        frame: Frame {
+                            origin: Vec3 {
+                                x: 90.0 + 2.0 * n as f32,
+                                y: 96.0,
+                                z: 0.0,
+                            },
+                            orientation: Quat {
+                                w: 1.0,
+                                x: 0.0,
+                                y: 0.0,
+                                z: 0.0,
+                            },
+                        },
+                    }),
+                    ..Default::default()
+                },
+                wdesc: pyreal_protocol::types::weeniedesc::PublicWeenieDesc {
+                    name: (*name).to_owned(),
+                    obj_type: *obj_type,
+                    bitfield: *bits,
+                    ..Default::default()
+                },
+            };
+            stream.apply_event(&event(&ItemCreateObject(create)), LocalTime(1.0));
+        }
+        let mut sync = |ws: &mut WorldState, stream: &mut ObjectStream| {
+            sync_objects(ws, &store, &cfg, stream, &mut counters, &mut NoAppearance)
+                .unwrap_or_else(|e| match e {});
+        };
+        sync(&mut ws, &mut stream);
+        let selectable =
+            |ws: &WorldState, id: u32| ws.objects.get(&ObjectId(id)).expect("built").selectable;
+        let named = |ws: &WorldState| -> Vec<(&str, bool)> {
+            objects.iter().map(|o| (o.1, selectable(ws, o.0))).collect()
+        };
+        assert_eq!(
+            named(&ws),
+            [
+                ("Boiling Magma", false),
+                ("\"Mag-Ma!\"", false),
+                ("Holtburg Portal", true),
+                ("Life Stone", true),
+                ("Drudge Skulker", true),
+            ]
+        );
+        // The flag is kept with the weenie after the create, both ways.
+        stream
+            .world
+            .weenie_mut(ObjectId(0x7A9B_4003))
+            .expect("the portal")
+            .pwd
+            .bitfield |= bitfield::UI_HIDDEN;
+        stream
+            .world
+            .weenie_mut(ObjectId(0x7A9B_4002))
+            .expect("the sheet")
+            .pwd
+            .bitfield &= !bitfield::UI_HIDDEN;
+        sync(&mut ws, &mut stream);
+        assert!(!selectable(&ws, 0x7A9B_4003), "hidden after the create");
+        assert!(selectable(&ws, 0x7A9B_4002), "shown after the create");
+        // The hover outline follows it, and an id with no world object (the local body) is shown.
+        assert!(!ws.shows_hover(ObjectId(0x7A9B_4001)), "Boiling Magma");
+        assert!(ws.shows_hover(ObjectId(0x7A9B_4004)), "the life stone");
+        assert!(ws.shows_hover(ObjectId(0x5000_0001)), "the local body");
     }
 }

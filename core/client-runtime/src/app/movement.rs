@@ -151,6 +151,54 @@ impl<S: Shell> App<S> {
                 self.position.adopt_motion(&motion);
             }
         }
+        if crate::trace::interaction() {
+            self.trace_interaction_state();
+        }
+    }
+
+    /// The interaction trace's state line: who moves the player, whether a move-to is running,
+    /// what is open, targeted or pending, where the player is and how far from the last thing a
+    /// use was sent for. Written when any of it but the position changes, and every half second
+    /// while a move-to runs.
+    fn trace_interaction_state(&self) {
+        let game = &self.objects.world;
+        let Some(w) = self.world.as_ref() else {
+            return;
+        };
+        let Some(c) = w.character.as_ref() else {
+            return;
+        };
+        let (pending, moving_to) = {
+            let d = c.driver();
+            (d.movement.motions_pending(), d.movement.is_moving_to())
+        };
+        let flags = format!(
+            "server_controlled={} moving_to={moving_to} motions_pending={pending} busy={} \
+             targeting={:#010x} selected={:?} ground={:?} requested_ground={:?} lock={:?}",
+            self.movement.lists.controlled_by_server,
+            game.magic.busy_count,
+            game.targeting_object.0,
+            game.selected,
+            game.ground_object,
+            game.requested_ground_object,
+            game.request_lock,
+        );
+        if !crate::trace::state_due(&flags, moving_to, self.timer.cur_time) {
+            return;
+        }
+        let focus = crate::trace::focus();
+        let distance = focus.and_then(|f| w.server_object_frame(f)).map(|f| {
+            let a = c.drawn_frame().origin;
+            let b = f.origin;
+            ((a.x - b.x).powi(2) + (a.y - b.y).powi(2) + (a.z - b.z).powi(2)).sqrt()
+        });
+        tracing::debug!(
+            target: crate::trace::INTERACTION,
+            "state {flags} at {} focus={:?} distance={:?}",
+            crate::trace::position(&c.position()),
+            focus,
+            distance,
+        );
     }
 
     /// Press starts `CommenceJump`; release calls `DoJump(true)`.

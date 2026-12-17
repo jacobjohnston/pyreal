@@ -264,6 +264,9 @@ struct Spill {
     spheres: Vec<(Vec3, f32)>,
     /// The rooms the spheres reach into through portals, once linked.
     into: Vec<u32>,
+    /// A moving body's part's ([`CellGraph::body_slot`]): `into` is what it reached when made,
+    /// and linking leaves it.
+    moving: bool,
 }
 
 /// The loaded cells, by slot (slot `k` is `cells[k - 1]`; a removed cell's slot is reused).
@@ -309,7 +312,7 @@ impl CellGraph {
         if inside {
             return home;
         }
-        if let Some(s) = self.spills.iter_mut().find(|s| s.home == home) {
+        if let Some(s) = self.spills.iter_mut().find(|s| s.home == home && !s.moving) {
             s.spheres.push((center, radius));
             return s.slot;
         }
@@ -319,22 +322,81 @@ impl CellGraph {
             home,
             spheres: vec![(center, radius)],
             into: Vec::new(),
+            moving: false,
         });
         slot
     }
 
-    /// The rooms `spill`'s spheres reach from its room through portals, each crossing a portal's
-    /// opening into a room whose volume it touches.
-    fn reached(&self, spill: &Spill) -> Vec<u32> {
+    /// The slot a moving body's part in room `home` with bounding sphere `center`, `radius` is
+    /// seen through, asked each frame: `home`'s own when the sphere stays within its volume, else
+    /// one seen wherever `home` or a room the sphere reaches through its portals is seen (a head
+    /// over a bridge's room, seen from the room above it). Outdoors, `home`.
+    pub fn body_slot(&mut self, home: u32, center: Vec3, radius: f32) -> u32 {
+        let Some(volume) = self.cell(home).and_then(|c| c.volume.as_ref()) else {
+            return home;
+        };
+        if volume
+            .planes
+            .iter()
+            .all(|p| p.xyz().dot(center) + p.w >= radius)
+        {
+            return home;
+        }
+        let mut into = self.reached(home, &[(center, radius)]);
+        // A part wholly past the opening (a head over a low room's ceiling) touches no portal.
+        let next: Vec<u32> = self
+            .cell(home)
+            .map(|c| c.portals.iter().filter_map(|p| p.to).collect())
+            .unwrap_or_default();
+        for k in next {
+            let touches = self
+                .cell(k)
+                .and_then(|c| c.volume.as_ref())
+                .is_some_and(|v| {
+                    center.cmpge(v.min - radius).all()
+                        && center.cmple(v.max + radius).all()
+                        && v.planes
+                            .iter()
+                            .all(|q| q.xyz().dot(center) + q.w >= -radius)
+                });
+            if k != home && touches && !into.contains(&k) {
+                into.push(k);
+            }
+        }
+        if into.is_empty() {
+            return home;
+        }
+        into.sort_unstable();
+        if let Some(s) = self
+            .spills
+            .iter()
+            .find(|s| s.moving && s.home == home && s.into == into)
+        {
+            return s.slot;
+        }
+        let slot = self.take_slot(None);
+        self.spills.push(Spill {
+            slot,
+            home,
+            spheres: Vec::new(),
+            into,
+            moving: true,
+        });
+        slot
+    }
+
+    /// The rooms `spheres` in room `home` reach through portals, each crossing a portal's opening
+    /// into a room whose volume it touches.
+    fn reached(&self, home: u32, spheres: &[(Vec3, f32)]) -> Vec<u32> {
         let mut into: Vec<u32> = Vec::new();
-        let mut open = vec![spill.home];
+        let mut open = vec![home];
         while let Some(slot) = open.pop() {
             let Some(cell) = self.cell(slot) else {
                 continue;
             };
             for p in &cell.portals {
                 let Some(next) = p.to else { continue };
-                if next == spill.home || into.contains(&next) {
+                if next == home || into.contains(&next) {
                     continue;
                 }
                 let (lo, hi) = p.points.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), q| {
@@ -344,7 +406,7 @@ impl CellGraph {
                     .cell(next)
                     .and_then(|c| c.volume.as_ref())
                     .is_some_and(|v| {
-                        spill.spheres.iter().any(|&(c, r)| {
+                        spheres.iter().any(|&(c, r)| {
                             p.side(c) < r
                                 && c.cmpge(lo - r).all()
                                 && c.cmple(hi + r).all()
@@ -365,8 +427,8 @@ impl CellGraph {
     fn link_spills(&mut self, homes: Option<&[u32]>) {
         let mut spills = std::mem::take(&mut self.spills);
         for s in &mut spills {
-            if homes.is_none_or(|h| h.contains(&s.home)) {
-                s.into = self.reached(s);
+            if !s.moving && homes.is_none_or(|h| h.contains(&s.home)) {
+                s.into = self.reached(s.home, &s.spheres);
             }
         }
         self.spills = spills;
@@ -400,6 +462,9 @@ impl CellGraph {
             }
             s.home != slot
         });
+        for s in &mut self.spills {
+            s.into.retain(|&k| k != slot);
+        }
     }
 
     /// Resolves every portal's dat id to a loaded slot; a portal to a cell not loaded leads

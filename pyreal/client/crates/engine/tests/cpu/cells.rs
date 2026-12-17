@@ -230,6 +230,64 @@ fn furniture_reaching_into_a_seen_room_is_seen_through_it() {
     ));
 }
 
+/// A moving body's part that rises past its room's ceiling into the room above (a head over a
+/// bridge's low room) is seen wherever that room is seen, not only through its own room's
+/// opening; a part within its room, or past a wall with no opening, keeps its room's slot.
+#[test]
+fn a_body_part_reaching_into_the_room_above_is_seen_through_it() {
+    // Room L (x 0 to 4, y 0 to 4, z 0 to 3) opens up through its whole ceiling into room U
+    // (x 0 to 4, y -8 to 4, z 3 to 6), where the eye stands.
+    let ceiling = |inside: Vec3, to: u32| {
+        Portal::new(
+            vec![
+                Vec3::new(0.0, 0.0, 3.0),
+                Vec3::new(4.0, 0.0, 3.0),
+                Vec3::new(4.0, 4.0, 3.0),
+                Vec3::new(0.0, 4.0, 3.0),
+            ],
+            inside,
+            Some(to),
+        )
+    };
+    let mut g = CellGraph::default();
+    let low = g.add(room(
+        0x0100,
+        (0.0, 4.0),
+        (0.0, 4.0),
+        vec![ceiling(Vec3::new(2.0, 2.0, 1.5), 0x0101)],
+    ));
+    let mut upper = room(
+        0x0101,
+        (0.0, 4.0),
+        (-8.0, 4.0),
+        vec![ceiling(Vec3::new(2.0, 2.0, 4.5), 0x0100)],
+    );
+    if let Some(v) = upper.volume.as_mut() {
+        v.planes[4].w = -3.0;
+        v.planes[5].w = 6.0;
+        v.min.z = 3.0;
+        v.max.z = 6.0;
+        v.center.z = 4.5;
+    }
+    let up = g.add(upper);
+    g.link();
+    assert_eq!(g.body_slot(low, Vec3::new(2.0, 2.0, 1.0), 0.5), low);
+    assert_eq!(g.body_slot(low, Vec3::new(4.2, 2.0, 1.0), 0.5), low);
+    let head = g.body_slot(low, Vec3::new(2.0, 2.0, 3.4), 0.25);
+    assert_ne!(head, low);
+    assert_eq!(g.body_slot(low, Vec3::new(2.0, 2.1, 3.4), 0.25), head);
+    // From the upper room looking north, the low room shows only through its ceiling's opening;
+    // the head is seen wherever the upper room is.
+    let (vp, at) = eye(Vec3::new(2.0, -6.0, 4.5), 0.0);
+    let v = g.visibility(&vp, at, None, 100.0, 1.0);
+    assert_eq!(v.rects[up as usize], FULL);
+    assert!(
+        !is_empty(&v.rects[low as usize]) && v.rects[low as usize] != FULL,
+        "{v:?}"
+    );
+    assert_eq!(v.rects[head as usize], FULL);
+}
+
 /// A report's cell wins over the volumes: an outdoor cell id means outdoors, a room's means that
 /// room.
 #[test]
