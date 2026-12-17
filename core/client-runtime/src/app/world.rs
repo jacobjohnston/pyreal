@@ -275,6 +275,18 @@ impl<S: Shell> App<S> {
         }
     }
 
+    /// Space frames to about sixty a second while the world list, character select or character
+    /// creation is up (`on`), with a window. Asked every frame.
+    pub fn cap_frame_rate(&mut self, on: bool) {
+        self.screens_before_world = on;
+    }
+
+    /// The world list is up while `on`, so the presentation can let go of the world's engine there.
+    /// Asked every frame.
+    pub fn show_world_list(&mut self, on: bool) {
+        self.present.set_world_list(on);
+    }
+
     /// Draw the portal lights behind the screens before the world while `on`, with the data
     /// files handed to the preview spaces while no world is built. Asked every frame.
     pub fn show_backdrop(&mut self, on: bool) {

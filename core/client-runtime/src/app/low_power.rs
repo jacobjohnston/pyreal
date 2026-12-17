@@ -7,7 +7,7 @@ use crate::low_power::{Change, Running, Woken};
 impl<S: Shell> App<S> {
     /// Follow what automation runs, once a frame, from the host: whether anything runs (the
     /// keep-awake hold and the asks after quiet monsters), the kind (the frame's rate) and whether
-    /// Low-Power turns on by itself (RynthSuite's switch, with anything running).
+    /// Low-Power turns on by itself (RynthSuite's switch).
     pub fn follow_automation(&mut self, running: Running, switch: bool) {
         let now = self.clock.monotonic_secs();
         // `--low-power` stands for automation running in the power runs, so it takes the hold too.
@@ -62,12 +62,16 @@ impl<S: Shell> App<S> {
                     audio.pause_output(false);
                 }
                 self.packet_watch = None;
+                self.monitor.note_woke();
                 tracing::info!("Low-Power Mode ended: {:?}", self.low_power.counters);
             }
             None => {}
         }
         if self.low_power.take_rest(now) {
+            let before = self.present.graphics_memory();
             self.present.rest();
+            self.monitor
+                .note_rest(before, self.present.graphics_memory());
         }
         self.follow_slowed_packet_watch();
         self.low_power.showing()
@@ -108,12 +112,16 @@ impl<S: Shell> App<S> {
     }
 
     /// Pace a Low-Power frame at its rate, quicker while a teleport is `arriving`, and count what
-    /// woke it.
+    /// woke it. A Travel trip or the run lock walks with nothing automated, at a mover's rate.
     pub(super) fn pace_low_power_frame(&mut self, arriving: bool) {
+        let mut tick_ms = self.low_power.tick_ms();
+        if self.travel.busy() || self.char_input.auto_run {
+            tick_ms = tick_ms.min(crate::low_power::COMBAT_TICK_MS);
+        }
         let (_, woken) = crate::platform::clock::pace_low_power_frame(
             self.pacer.as_mut(),
             self.window.as_ref(),
-            self.low_power.tick_ms(),
+            tick_ms,
             arriving,
         );
         self.low_power.counters.woke(woken);
@@ -132,7 +140,13 @@ impl<S: Shell> App<S> {
         self.monitor.note_frame(drawn, gpu_ms);
         let now = self.clock.monotonic_secs();
         let showing = self.low_power.showing();
-        if let Some(line) = self.monitor.tick(now, showing, &mut crate::monitor::read) {
+        let present = &self.present;
+        if let Some(line) = self
+            .monitor
+            .tick(now, showing, &mut crate::monitor::read, &mut || {
+                present.graphics_memory()
+            })
+        {
             let c = self.low_power.counters;
             tracing::info!(
                 target: "pyreal::monitor",

@@ -410,6 +410,42 @@ fn a_resting_engine_gives_back_the_world_and_wakes_to_draw_it() {
     );
 }
 
+/// The world list draws nothing of the world, so the engine rests there through its frames and is
+/// made in full again by the first frame of the screen after it.
+#[test]
+fn the_engine_rests_at_the_world_list_and_is_made_in_full_after_it() {
+    let _gpu = gpu_lock();
+    let mut app = App::new(Config {
+        headless: true,
+        width: 320,
+        height: 240,
+        sound: false,
+        ui: false,
+        dat_dir: pyreal_dat::testing::dat_dir(),
+        ..Default::default()
+    })
+    .expect("a headless App over the retail dats");
+    let store = std::sync::Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let scene: &mut pyreal_client_shell::gpu::SceneRenderer = app.renderer_mut();
+    let full = scene.engine.scene.sizes;
+    scene.use_data_files(&store);
+    scene.set_world_list(true);
+    assert!(scene.resting(), "the world list rests the engine");
+    assert!(scene.engine.scene.sizes.vertices < full.vertices);
+    for _ in 0..3 {
+        scene.start_frame();
+        scene.draw_scene(None);
+        scene.end_frame().expect("a frame");
+    }
+    assert!(scene.resting(), "its frames keep it resting");
+    scene.set_world_list(false);
+    scene.start_frame();
+    scene.draw_scene(None);
+    scene.end_frame().expect("a frame");
+    assert!(!scene.resting(), "the next screen's first frame wakes it");
+    assert_eq!(scene.engine.scene.sizes, full);
+}
+
 #[test]
 fn a_preview_keeps_its_meshes_from_eviction_until_it_lets_them_go() {
     let _gpu = gpu_lock();

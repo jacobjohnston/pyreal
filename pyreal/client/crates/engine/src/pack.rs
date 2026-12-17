@@ -37,12 +37,31 @@ const FLAT_SIDE: u32 = 4;
 /// its index, past any object's own looks.
 pub const DATED_LOOK: usize = 1 << 24;
 
+/// The pack at `path`, its models' arrays shared with the other clients that open it where a
+/// folder is named for them ([`pyreal_art_pack::shared`]), and how that went.
+fn opened_shared(
+    path: &std::path::Path,
+) -> Result<
+    (
+        ArtPack,
+        Result<Option<pyreal_art_pack::shared::Sharing>, String>,
+    ),
+    String,
+> {
+    let mut pack = ArtPack::open_path(path)?;
+    let sharing = pyreal_art_pack::shared::dir().map_or(Ok(None), |dir| pack.share_arrays(dir));
+    Ok((pack, sharing))
+}
+
 /// An open art pack, indexed for the engine.
 #[derive(Debug)]
 pub struct EnginePack {
     pub pack: Arc<ArtPack>,
     // ORDER-OK: looked up by retail id, never iterated.
     models: HashMap<u32, usize>,
+    /// Whether its models' arrays are shared with other clients as it opened: the file they are
+    /// read from, none where no folder was named, or why they are kept by this client alone.
+    pub sharing: Result<Option<pyreal_art_pack::shared::Sharing>, String>,
 }
 
 impl EnginePack {
@@ -54,7 +73,11 @@ impl EnginePack {
                 models.entry(m.id.0).or_insert(i);
             }
         }
-        Self { pack, models }
+        Self {
+            pack,
+            models,
+            sharing: Ok(None),
+        }
     }
 
     /// The waterfalls it carries modelled ahead of time: the first to stand for a landblock
@@ -81,12 +104,17 @@ impl EnginePack {
     /// # Errors
     /// The pack will not open.
     pub fn open(path: &std::path::Path) -> Result<Self, String> {
-        Ok(Self::new(Arc::new(ArtPack::open_path(path)?)))
+        let (pack, sharing) = opened_shared(path)?;
+        Ok(Self {
+            sharing,
+            ..Self::new(Arc::new(pack))
+        })
     }
 
     /// Opens the pack at `path` drawn over `base`, or alone without one: as a pack other than
     /// the built-in one when `added` ([`ArtPack::over`], [`ArtPack::added_alone`]), else as the
-    /// built-in one ([`ArtPack::over_as_built_in`]).
+    /// built-in one ([`ArtPack::over_as_built_in`]). Its models' arrays are shared with the other
+    /// clients that open it ([`pyreal_art_pack::shared`]).
     ///
     /// # Errors
     /// The pack will not open.
@@ -95,13 +123,16 @@ impl EnginePack {
         base: Option<&ArtPack>,
         added: bool,
     ) -> Result<Self, String> {
-        let pack = ArtPack::open_path(path)?;
-        Ok(Self::new(Arc::new(match base {
-            Some(base) if added => pack.over(base),
-            Some(base) => pack.over_as_built_in(base),
-            None if added => pack.added_alone(),
-            None => pack,
-        })))
+        let (pack, sharing) = opened_shared(path)?;
+        Ok(Self {
+            sharing,
+            ..Self::new(Arc::new(match base {
+                Some(base) if added => pack.over(base),
+                Some(base) => pack.over_as_built_in(base),
+                None if added => pack.added_alone(),
+                None => pack,
+            }))
+        })
     }
 
     /// The pack's remade cell `cell`, where it is built from `environment`'s cell shape `shape`.
@@ -1100,8 +1131,8 @@ pub(crate) mod tests {
             lods: vec![PackLod {
                 distance: f32::INFINITY,
                 primitives: vec![PackPrimitive {
-                    vertices: Arc::new(vertices),
-                    indices: Arc::new(indices),
+                    vertices: vertices.into(),
+                    indices: indices.into(),
                     material: PackMaterial {
                         base_color: [1.0; 4],
                         base_color_image: None,
@@ -1117,6 +1148,7 @@ pub(crate) mod tests {
                         emissive: 0.0,
                         brew: None,
                         blink: None,
+                        scroll: None,
                         pool: false,
                         retail: None,
                         height_image: None,
@@ -1196,7 +1228,7 @@ pub(crate) mod tests {
             v[0] += x;
             v[1] += y;
         }
-        p.vertices = std::sync::Arc::new(v);
+        p.vertices = v.into();
         p
     }
 

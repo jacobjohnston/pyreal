@@ -5,7 +5,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::TAU;
-use std::sync::Arc;
 
 use pyreal_assets::art_pack::Views;
 use pyreal_primitives::num::math;
@@ -605,8 +604,8 @@ fn quad(half: f32, foot: f32, top: f32, roughness: f32) -> PackPrimitive {
     ]
     .concat();
     PackPrimitive {
-        vertices: Arc::new(vertices),
-        indices: Arc::new(vec![0, 2, 1, 0, 3, 2]),
+        vertices: vertices.into(),
+        indices: vec![0, 2, 1, 0, 3, 2].into(),
         material: PackMaterial {
             base_color: [1.0; 4],
             base_color_image: None,
@@ -622,6 +621,7 @@ fn quad(half: f32, foot: f32, top: f32, roughness: f32) -> PackPrimitive {
             emissive: 0.0,
             brew: None,
             blink: None,
+            scroll: None,
             pool: false,
             retail: None,
             height_image: None,
@@ -692,8 +692,8 @@ mod tests {
             lods: vec![PackLod {
                 distance,
                 primitives: vec![PackPrimitive {
-                    vertices: Arc::new(vertices),
-                    indices: Arc::new(vec![0, 1, 2, 0, 2, 3]),
+                    vertices: vertices.into(),
+                    indices: vec![0, 1, 2, 0, 2, 3].into(),
                     material: PackMaterial {
                         alpha_cutoff: None,
                         ..quad(1.0, 0.0, 1.0, 1.0).material

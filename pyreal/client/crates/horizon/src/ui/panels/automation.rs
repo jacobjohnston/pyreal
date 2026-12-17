@@ -266,8 +266,8 @@ pub struct Automation {
     requests: Vec<AutomationRequest>,
     path: Option<PathBuf>,
     loaded_for: Option<String>,
-    /// Low-Power Mode turns on by itself while automation runs and Pyreal isn't the active window:
-    /// The Low-Power Background Mode switch.
+    /// Low-Power Mode turns on by itself while Pyreal isn't the active window: the Low-Power
+    /// Background Mode switch.
     pub low_power_switch: bool,
     /// The player's changes to Auto-Combat's rules and hunt, oldest first.
     combat_requests: Vec<CombatRequest>,

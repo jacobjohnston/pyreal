@@ -404,10 +404,10 @@ fn an_item_buff_goes_on_the_worn_armour_through_the_clients_targeted_cast() {
 }
 
 /// Low-Power Mode follows the running engine as the shell does each frame: with RynthSuite's
-/// Low-Power Background Mode on and the window in the background it turns on once Auto-Buff runs, at a
-/// buff bot's rate, and goes off when the window is active again, when Stop All ends the run, or
-/// with the switch unticked. The keep-awake hold is taken while Auto-Buff runs, paused too, and
-/// given back the moment it stops.
+/// Low-Power Background Mode on and the window in the background it is on with nothing running, at
+/// once a second, and at a buff bot's rate once Auto-Buff runs; it goes off when the window is
+/// active again or with the switch unticked. The keep-awake hold is taken while Auto-Buff runs,
+/// paused too, and given back the moment it stops.
 #[test]
 fn low_power_turns_on_and_off_with_the_running_engine() {
     use pyreal_client_runtime::low_power::{Change, LowPower};
@@ -443,17 +443,17 @@ fn low_power_turns_on_and_off_with_the_running_engine() {
         (change, lp.tick_ms(), lp.showing())
     };
 
-    // Nothing runs: no Low-Power and no hold.
-    assert_eq!(second(&mut run, true, false).0, None);
-    assert!(held.0.lock().unwrap().is_empty());
-
-    // Auto-Buff runs in the background: Low-Power at twice a second, the computer kept awake.
-    run.host()
-        .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
+    // Nothing runs: Low-Power once a second, and no hold.
     assert_eq!(
         second(&mut run, true, false),
-        (Some(Change::Began), 500, true)
+        (Some(Change::Began), 1_000, true)
     );
+    assert!(held.0.lock().unwrap().is_empty());
+
+    // Auto-Buff runs in the background: twice a second, the computer kept awake.
+    run.host()
+        .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
+    assert_eq!(second(&mut run, true, false), (None, 500, true));
     assert_eq!(*held.0.lock().unwrap(), ["hold"]);
     for _ in 0..5 {
         assert_eq!(second(&mut run, true, false).0, None);
@@ -463,16 +463,17 @@ fn low_power_turns_on_and_off_with_the_running_engine() {
     assert_eq!(second(&mut run, true, true).0, Some(Change::Ended));
     assert_eq!(second(&mut run, true, false).0, Some(Change::Began));
 
-    // A pause still runs; Stop All ends both.
+    // A pause still runs; Stop All gives the hold back and leaves Low-Power at once a second.
     run.host().ask_automation(Ask::Pause);
     assert_eq!(second(&mut run, true, false), (None, 500, true));
     run.host().ask_automation(Ask::StopAll);
-    assert_eq!(second(&mut run, true, false).0, Some(Change::Ended));
+    assert_eq!(second(&mut run, true, false), (None, 1_000, true));
     assert_eq!(*held.0.lock().unwrap(), ["hold", "release"]);
 
     // With the switch unticked Auto-Buff runs at full view, the computer still kept awake.
     run.host()
         .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
+    assert_eq!(second(&mut run, false, false).0, Some(Change::Ended));
     for _ in 0..3 {
         assert_eq!(second(&mut run, false, false).0, None);
     }

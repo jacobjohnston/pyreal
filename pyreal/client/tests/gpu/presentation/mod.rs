@@ -5,6 +5,7 @@
 mod engine_frames;
 mod headless_capture_determinism;
 mod headless_settings;
+mod low_power_memory;
 mod pre_tod_capture;
 mod screenshot_file;
 mod selected_preferences_profile;

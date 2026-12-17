@@ -1,6 +1,6 @@
 //! Low-Power Mode's card: the only thing drawn while the world isn't. The character and where
 //! they stand, their vitals, what automation is doing, the last tell and the client's own CPU,
-//! memory and power.
+//! RAM, VRAM and power.
 
 use std::collections::VecDeque;
 
@@ -80,6 +80,26 @@ pub fn coords_words((ns, ew): (f32, f32)) -> String {
     format!("{:.1}{n}, {:.1}{e}", ns.abs(), ew.abs())
 }
 
+/// `name` in title case, as the card's labels are: "Hunting a route" reads "Hunting a Route".
+#[must_use]
+pub fn title_case(name: &str) -> String {
+    const SMALL: [&str; 11] = [
+        "a", "an", "and", "at", "by", "for", "in", "of", "on", "or", "the",
+    ];
+    name.split(' ')
+        .enumerate()
+        .map(|(i, w)| {
+            if i > 0 && SMALL.contains(&w) {
+                return w.to_owned();
+            }
+            let mut c = w.chars();
+            c.next()
+                .map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The card's rows: name and value.
 #[must_use]
 pub fn card_rows(
@@ -98,7 +118,7 @@ pub fn card_rows(
                 None => d,
             })
             .unwrap_or_else(|| "On".to_owned());
-        rows.push((f.name().to_owned(), doing));
+        rows.push((title_case(f.name()), doing));
     }
     {
         use crate::ui::panels::automation::RunState;
@@ -114,13 +134,16 @@ pub fn card_rows(
     }
     if let Some((who, at)) = memory.tells.back() {
         rows.push((
-            "Last tell".to_owned(),
+            "Last Tell".to_owned(),
             format!("{who}, {}", ago(*at, state.wall)),
         ));
     }
     if let Some(f) = &state.monitor {
         rows.push(("CPU".to_owned(), monitor::cpu_short(f)));
-        rows.push(("Memory".to_owned(), monitor::memory_words(f.memory)));
+        rows.push(("RAM".to_owned(), monitor::memory_words(f.memory)));
+        if let Some(g) = monitor::graphics_words(f) {
+            rows.push(("VRAM".to_owned(), g));
+        }
         rows.push((monitor::power_label(f).to_owned(), monitor::power_words(f)));
     }
     rows
@@ -330,6 +353,19 @@ mod tests {
         assert_eq!(lasted(6.0 * 3_600.0 + 9.0), "6 hours");
         assert_eq!(coords_words((42.06, -33.61)), "42.1N, 33.6W");
         assert_eq!(coords_words((-0.5, 12.0)), "0.5S, 12.0E");
+    }
+
+    #[test]
+    fn labels_read_in_title_case() {
+        assert_eq!(title_case("Hunting a route"), "Hunting a Route");
+        assert_eq!(
+            title_case("Several characters at once"),
+            "Several Characters at Once"
+        );
+        assert_eq!(title_case("Repeating commands"), "Repeating Commands");
+        assert_eq!(title_case("Follow and Assist"), "Follow and Assist");
+        assert_eq!(title_case("Auto-Buff"), "Auto-Buff");
+        assert_eq!(title_case("a tell"), "A Tell");
     }
 
     /// Only tells to the player are kept, the newest last, one per person, three at most.

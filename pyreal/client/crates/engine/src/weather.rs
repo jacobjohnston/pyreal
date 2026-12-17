@@ -231,6 +231,9 @@ pub struct Weather {
     pub snowy_types: u32,
     pub soft_types: u32,
     pub hard_types: u32,
+    /// The terrain types whose ground glows, whose flares light the ground round them
+    /// ([`crate::lava::glowing_types`]).
+    pub glowing_types: u32,
     /// The share of the land round the eye that is snowy, 0 to 1, which the client works out.
     pub snow_share: f32,
     /// How much fresh snow covers the open snowy ground, 0 to 1.
@@ -355,7 +358,8 @@ pub fn lightning(clock: f64) -> f32 {
 }
 
 impl Weather {
-    /// The pass, drawing into `hdr` with the depth of `depth` format, the frame's group first.
+    /// The pass, drawing into `hdr` with the depth of `depth` format, the frame's group first;
+    /// its shelter map one texel unless `full` (a resting engine's).
     #[must_use]
     pub fn new(
         gpu: &Gpu,
@@ -363,6 +367,7 @@ impl Weather {
         common: &str,
         hdr: wgpu::TextureFormat,
         depth: wgpu::TextureFormat,
+        full: bool,
     ) -> Self {
         let device = &gpu.device;
         // Rain's and snow's, drawn one after the other in a frame.
@@ -393,7 +398,7 @@ impl Weather {
                 texture_binding_view_dimension: None,
             })
         };
-        let shelter = map("shelter", SHELTER_SIDE);
+        let shelter = map("shelter", if full { SHELTER_SIDE } else { 1 });
         let shelter_view = shelter.create_view(&Default::default());
         let no_shelter = map("no shelter", 1).create_view(&Default::default());
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -511,6 +516,7 @@ impl Weather {
             snowy_types: 0,
             soft_types: 0,
             hard_types: 0,
+            glowing_types: 0,
             snow_share: 0.0,
             cover: 0.0,
             snowy_land: false,

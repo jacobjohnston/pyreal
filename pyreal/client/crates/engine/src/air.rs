@@ -77,7 +77,8 @@ pub struct Air {
 }
 
 impl Air {
-    /// The passes, drawing into `hdr` targets with the frame's group (`frame_layout`) first.
+    /// The passes, drawing into `hdr` targets with the frame's group (`frame_layout`) first; the
+    /// volume one cell unless `full` (a resting engine's).
     #[must_use]
     pub fn new(
         gpu: &Gpu,
@@ -85,15 +86,16 @@ impl Air {
         common: &str,
         fullscreen: &str,
         hdr: wgpu::TextureFormat,
+        full: bool,
     ) -> Self {
         use wgpu::ShaderStages as S;
         let device = &gpu.device;
         let volume = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("air"),
             size: wgpu::Extent3d {
-                width: FROXELS.0,
-                height: FROXELS.1,
-                depth_or_array_layers: SLICES,
+                width: if full { FROXELS.0 } else { 1 },
+                height: if full { FROXELS.1 } else { 1 },
+                depth_or_array_layers: if full { SLICES } else { 1 },
             },
             mip_level_count: 1,
             sample_count: 1,

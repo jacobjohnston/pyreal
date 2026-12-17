@@ -354,6 +354,17 @@ impl<'a, S: Shell> UiContext<'a, S> {
         self.app.window.offers_full_screen()
     }
 
+    /// Space frames to about sixty a second while the world list, character select or character
+    /// creation is up (`on`). Asked every frame.
+    pub fn cap_frame_rate(&mut self, on: bool) {
+        self.app.cap_frame_rate(on);
+    }
+
+    /// The world list is up while `on`. Asked every frame.
+    pub fn show_world_list(&mut self, on: bool) {
+        self.app.show_world_list(on);
+    }
+
     /// Draw the portal lights behind the screens before the world while `on`. Asked every frame.
     pub fn show_backdrop(&mut self, on: bool) {
         self.app.show_backdrop(on);
@@ -423,6 +434,25 @@ impl<'a, S: Shell> UiContext<'a, S> {
     /// …writable.
     pub fn frame_hook_mut(&mut self) -> Option<&mut (dyn crate::frame_hook::FrameHook + 'static)> {
         self.app.frame_hook_mut()
+    }
+
+    /// The places the game's map names, for the frame hook: the interface's.
+    pub fn set_hook_map_places(
+        &mut self,
+        places: Option<std::sync::Arc<[pyreal_client_contract::panels::map::MapPlace]>>,
+    ) {
+        self.app.set_hook_map_places(places);
+    }
+
+    /// The objects the player picked for the plugins (the Pick for Plugins key) since the last
+    /// call, in order.
+    pub fn take_plugin_picks(&mut self) -> Vec<pyreal_primitives::ObjectId> {
+        self.app.interaction.take_plugin_picks()
+    }
+
+    /// The plugin command keys the player pressed since the last call, by index, in order.
+    pub fn take_plugin_command_keys(&mut self) -> Vec<u32> {
+        self.app.interaction.take_plugin_command_keys()
     }
 
     /// The presentation.

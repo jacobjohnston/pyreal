@@ -29,13 +29,13 @@ fn block(lo: Vec3, hi: Vec3) -> PackPrimitive {
         [0, 4, 6, 2],
         [1, 3, 7, 5],
     ];
-    let indices = faces
+    let indices: Vec<u32> = faces
         .iter()
         .flat_map(|f| [f[0], f[1], f[2], f[0], f[2], f[3]])
         .collect();
     PackPrimitive {
-        vertices: Arc::new(vertices),
-        indices: Arc::new(indices),
+        vertices: vertices.into(),
+        indices: indices.into(),
         material: PackMaterial {
             base_color: [1.0; 4],
             base_color_image: None,
@@ -51,6 +51,7 @@ fn block(lo: Vec3, hi: Vec3) -> PackPrimitive {
             emissive: 0.0,
             brew: None,
             blink: None,
+            scroll: None,
             pool: false,
             retail: None,
             height_image: None,

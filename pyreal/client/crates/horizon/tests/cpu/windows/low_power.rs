@@ -2,8 +2,10 @@
 //! and the client's use; the Low-Power switch kept for the character; and every line held to the
 //! text rules.
 
+use pyreal_client_contract::overlay::{OverlayItem, PreviewSpace};
 use pyreal_client_runtime::monitor::Figures;
-use pyreal_horizon::draw::Rect;
+use pyreal_client_runtime::present::NullPresentation;
+use pyreal_horizon::draw::{Overlay, Rect};
 use pyreal_horizon::ui::game::{ChatLine, GameState, Vital};
 use pyreal_horizon::ui::low_power::FOOT;
 use pyreal_horizon::ui::panels::automation::{self, FeatureView, RunState};
@@ -40,13 +42,16 @@ fn in_world() -> GameState {
 }
 
 /// The figures of a buff bot in Low-Power, as a recorded run gave them: 2% of a core, 610 MB, one
-/// card a second, a tenth of normal play's power.
+/// card a second, a tenth of normal play's power; graphics memory as the rest left it at Ultra
+/// 2560x1440, 1,620 MB down to 431 MB.
 fn low_power_figures() -> Figures {
     Figures {
         cpu_now: 0.02,
         cpu_kept: 0.08,
         kept_secs: 600,
         memory: 610 << 20,
+        graphics: Some(431 << 20),
+        graphics_freed: Some(1_189 << 20),
         frames: 1,
         watts: 0.24,
         estimated: false,
@@ -83,7 +88,7 @@ fn card_rect(h: &Harness) -> Rect {
 }
 
 /// The card shows the character where they stand, their three vitals, what Keep Hunting is doing,
-/// the last tell and the client's CPU, memory and power, and says how to see the world. Nothing else is drawn: no window, no HUD, no blur over a world.
+/// the last tell and the client's CPU, RAM, VRAM and power, and says how to see the world. Nothing else is drawn: no window, no HUD, no blur over a world.
 #[test]
 fn the_card_shows_the_character_what_runs_the_last_tell_and_the_clients_use_alone() {
     let mut h = Harness::with_built_in_art();
@@ -105,12 +110,14 @@ fn the_card_shows_the_character_what_runs_the_last_tell_and_the_clients_use_alon
         "Aldric at 42.1N, 33.6E",
         BotFeature::CombatUnattended.name(),
         "Hunting round the Holtburg Lifestone",
-        "Last tell",
+        "Last Tell",
         "Kaelis, just now",
         "CPU",
         "2% of one core",
-        "Memory",
+        "RAM",
         "610 MB",
+        "VRAM",
+        "431 MB, 1.2 GB freed",
         "Power",
         "Low, about a tenth of normal play",
         FOOT,
@@ -170,6 +177,54 @@ fn the_card_shows_the_character_what_runs_the_last_tell_and_the_clients_use_alon
     assert!(h.list.quads.len() >= full, "the full view is back");
 }
 
+/// The overlay this frame's list makes with the paper doll where the interface placed it, as the
+/// runtime composes it: whether a preview is drawn in it.
+fn composes_a_preview(h: &Harness) -> bool {
+    let doll =
+        h.ui.windows
+            .doll
+            .map(|(r, at)| (PreviewSpace::PaperDoll, r, at));
+    let mut present = NullPresentation::new(1920, 1080);
+    let mut overlay = Overlay::default();
+    overlay.compose(
+        &mut present,
+        &h.ui.art,
+        &h.list,
+        false,
+        &Vec::from_iter(doll),
+    );
+    overlay
+        .items()
+        .iter()
+        .any(|i| matches!(i, OverlayItem::Preview { .. }))
+}
+
+/// With the Character window open, the doll the window placed before the card cleared the list is
+/// not drawn over the card; the window shows it again once Low-Power is over.
+#[test]
+fn the_character_windows_doll_is_not_drawn_over_the_card() {
+    let mut h = Harness::with_built_in_art();
+    let plain = in_world();
+    h.frame(&plain);
+    h.ui.windows.open(WindowId::Character, 0.0);
+    h.frame(&plain);
+    h.frame(&plain);
+    assert!(h.ui.windows.doll.is_some(), "the window places the doll");
+    assert!(composes_a_preview(&h), "the doll is drawn in the window");
+
+    let card = GameState {
+        low_power_for: Some(60.0),
+        ..in_world()
+    };
+    h.frame(&card);
+    assert!(h.ui.windows.is_open(WindowId::Character));
+    assert_eq!(h.ui.windows.doll, None, "no doll is placed under the card");
+    assert!(!composes_a_preview(&h), "nothing is drawn over the card");
+
+    h.frame(&plain);
+    assert!(composes_a_preview(&h), "the doll is back in the window");
+}
+
 /// With nothing running and no figures yet, the card says nothing runs and leaves the client's use
 /// out; a pause or a stop is said in the run's own line.
 #[test]
@@ -183,7 +238,7 @@ fn the_card_says_when_nothing_runs_and_follows_a_pause() {
     let texts = h.ui.low_power.texts.clone();
     assert!(texts.iter().any(|t| t == "Nothing is running"), "{texts:?}");
     assert!(!texts.iter().any(|t| t == "CPU"), "{texts:?}");
-    assert!(!texts.iter().any(|t| t == "Last tell"), "{texts:?}");
+    assert!(!texts.iter().any(|t| t == "Last Tell"), "{texts:?}");
 
     let line = "Keep Hunting While I Am Away paused because you moved. It carries on in 3 seconds.";
     h.ui.windows.automation.view.features.insert(
@@ -209,6 +264,48 @@ fn the_card_says_when_nothing_runs_and_follows_a_pause() {
         ..GameState::default()
     });
     assert!(out.ui.low_power.texts.iter().any(|t| t == "Pyreal"));
+}
+
+/// The VRAM row follows the device's figure: the figure alone before the rest, what the
+/// rest freed after it, and no row where the device gives no figure.
+#[test]
+fn the_card_shows_vram_where_the_device_gives_a_figure() {
+    let rows = |figures: Figures| {
+        let mut h = Harness::with_built_in_art();
+        h.frame(&GameState {
+            low_power_for: Some(30.0),
+            monitor: Some(figures),
+            ..in_world()
+        });
+        let texts = h.ui.low_power.texts.clone();
+        let at = texts.iter().position(|t| t == "VRAM");
+        (texts, at)
+    };
+    let before = Figures {
+        graphics: Some(1_620 << 20),
+        graphics_freed: None,
+        ..low_power_figures()
+    };
+    let (texts, at) = rows(before);
+    assert!(at.is_some(), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "1.6 GB"), "{texts:?}");
+    let memory = texts.iter().position(|t| t == "RAM").expect("a RAM row");
+    assert_eq!(at, Some(memory + 1), "next to RAM: {texts:?}");
+
+    let (texts, at) = rows(low_power_figures());
+    assert!(at.is_some(), "{texts:?}");
+    assert!(
+        texts.iter().any(|t| t == "431 MB, 1.2 GB freed"),
+        "{texts:?}"
+    );
+
+    let (texts, at) = rows(Figures {
+        graphics: None,
+        graphics_freed: None,
+        ..low_power_figures()
+    });
+    assert_eq!(at, None, "no device figure, no row: {texts:?}");
+    assert!(texts.iter().any(|t| t == "RAM"), "{texts:?}");
 }
 
 /// The Low-Power switch (Low-Power Background Mode) is kept for the
@@ -369,6 +466,13 @@ fn no_name_on_the_card_runs_under_its_value_at_either_scale() {
             .texts
             .iter()
             .any(|t| t == "Keep Hunting While I Am Away"));
+        for label in ["Hunting a Route", "Hunting an Area", "RAM", "VRAM"] {
+            assert!(
+                memory.texts.iter().any(|t| t == label),
+                "{label:?} in title case: {:?}",
+                memory.texts
+            );
+        }
         assert!(memory.placed.len() >= 5, "{:?}", memory.placed);
         let mut foot = 0.0_f32;
         for (name, value) in &memory.placed {

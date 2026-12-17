@@ -1,6 +1,6 @@
 //! Low-Power Mode and the keep-awake hold, following the automation engine each frame: what runs
-//! sets the frame's rate and the hold, and with Low-Power Background Mode on anything that runs
-//! turns Low-Power on while the window isn't the active one.
+//! sets the frame's rate and the hold, and Low-Power Background Mode turns Low-Power on while the
+//! window isn't the active one.
 
 use pyreal_automation::{Phase, Status};
 use pyreal_client_runtime::low_power::Running;
@@ -49,11 +49,12 @@ pub fn running(status: &Status) -> Running {
 impl<H: Host> ClientShell<H> {
     /// Each frame, after the engine ran: the hold, the frame's rate and Low-Power on by itself.
     pub(super) fn follow_low_power(&mut self, cx: &mut Cx<'_, H>) {
-        let switch = self
-            .horizon
-            .ui
-            .as_ref()
-            .is_some_and(pyreal_horizon::runtime::HorizonFrontEnd::automation_low_power_switch);
+        // The switch is a character's, so it counts only with one in the world.
+        let switch =
+            cx.pregame().in_world
+                && self.horizon.ui.as_ref().is_some_and(
+                    pyreal_horizon::runtime::HorizonFrontEnd::automation_low_power_switch,
+                );
         let status = host_mut(cx).and_then(|h| h.automation().map(|n| n.status()));
         let running = status.as_ref().map(running).unwrap_or_default();
         cx.follow_automation(running, switch);
@@ -136,13 +137,14 @@ mod tests {
         assert!(!running(&stopped).any());
     }
 
-    /// Low-Power Background Mode on: whatever runs in the client's engine turns Low-Power on
-    /// while another window is active, at the pace of what runs, so automation keeps its own rate.
-    /// The window coming back, the row turned off, the run's stop and a pending log-out going each
-    /// end it; a pending log-out keeps it until then.
+    /// Low-Power Background Mode on: another window being active turns Low-Power on, whether or not
+    /// anything runs, at the pace of what runs, so automation keeps its own rate. The window coming
+    /// back and the row turned off end it; a pending log-out keeps its rate until it goes.
     #[test]
-    fn rynthsuites_switch_follows_the_focus_the_run_and_a_pending_log_out() {
-        use pyreal_client_runtime::low_power::{Change, LowPower, BUFF_TICK_MS, COMBAT_TICK_MS};
+    fn rynthsuites_switch_follows_the_focus_and_paces_to_the_run() {
+        use pyreal_client_runtime::low_power::{
+            Change, LowPower, BUFF_TICK_MS, COMBAT_TICK_MS, IDLE_TICK_MS,
+        };
         let clock: std::sync::Arc<dyn pyreal_automation::Clock> = std::sync::Arc::new(
             pyreal_automation::FakeClock::new(pyreal_automation::WallTime {
                 unix_ms: 1_796_040_000_000,
@@ -166,9 +168,11 @@ mod tests {
 
         assert_eq!(
             frame(&mut lp, &n.status(), true, false),
-            None,
+            Some(Change::Began),
             "nothing runs"
         );
+        assert_eq!(lp.tick_ms(), IDLE_TICK_MS);
+        assert_eq!(frame(&mut lp, &n.status(), true, true), Some(Change::Ended));
 
         // Auto-Combat alone, in the background: Low-Power at the fight's own pace.
         n.engine
@@ -198,36 +202,25 @@ mod tests {
             Some(Change::Began)
         );
 
-        // Stop All ends it; Auto-Buff alone starts it again at a buff bot's pace.
+        // Stop All leaves it on at the idle pace; Auto-Buff alone takes a buff bot's.
         n.engine.stop_all(&mut n.world);
-        assert_eq!(
-            frame(&mut lp, &n.status(), true, false),
-            Some(Change::Ended),
-            "the run stopped"
-        );
+        assert_eq!(frame(&mut lp, &n.status(), true, false), None);
+        assert_eq!(lp.tick_ms(), IDLE_TICK_MS, "the run stopped");
         n.engine
             .set_feature(&mut n.world, BotFeature::SelfBuff, true)
             .expect("allowed");
-        assert_eq!(
-            frame(&mut lp, &n.status(), true, false),
-            Some(Change::Began)
-        );
+        assert_eq!(frame(&mut lp, &n.status(), true, false), None);
         assert_eq!(lp.tick_ms(), BUFF_TICK_MS);
 
-        // A watchdog stop with "log out after" set: it stays until the log-out goes.
+        // A watchdog stop with "log out after" set keeps the pace until the log-out goes.
         n.engine.stop_all(&mut n.world);
         let mut stopped = n.status();
         stopped.log_out_at = Some(std::time::Duration::from_secs(600));
-        assert_eq!(frame(&mut lp, &stopped, true, false), None, "still waiting");
-        assert_eq!(lp.tick_ms(), BUFF_TICK_MS);
-        assert_eq!(frame(&mut lp, &stopped, true, true), Some(Change::Ended));
-        assert_eq!(frame(&mut lp, &stopped, true, false), Some(Change::Began));
+        assert_eq!(frame(&mut lp, &stopped, true, false), None);
+        assert_eq!(lp.tick_ms(), BUFF_TICK_MS, "still waiting");
         stopped.log_out_at = None;
-        assert_eq!(
-            frame(&mut lp, &stopped, true, false),
-            Some(Change::Ended),
-            "the log-out went"
-        );
+        assert_eq!(frame(&mut lp, &stopped, true, false), None);
+        assert_eq!(lp.tick_ms(), IDLE_TICK_MS, "the log-out went");
         assert_eq!(lp.running_tick_ms(), None);
     }
 }

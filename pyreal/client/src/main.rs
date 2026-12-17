@@ -138,8 +138,9 @@ fn run_with(
         };
         cfg.use_window_place_file(pyreal_launch::several::place_file(&settings, &who));
     }
-    // The device's pipeline cache, kept between runs in the settings folder; a headless run that
-    // named no preferences keeps none, as it keeps no settings.
+    // The device's pipeline cache, kept between runs in the settings folder, and the art packs'
+    // shared arrays; a headless run that named no preferences keeps neither, as it keeps no
+    // settings.
     if !settings.as_os_str().is_empty() && (!cfg.headless || cfg.preferences_named) {
         pyreal_scene::gpu::keep_pipeline_cache_in(
             settings.join("Cache"),
@@ -149,6 +150,8 @@ fn run_with(
                 option_env!("PYREAL_BUILD_COMMIT").unwrap_or("unknown")
             ),
         );
+        // The art packs' model arrays, one copy for every window open.
+        pyreal_scene::gpu::keep_pack_arrays_in(settings.join("Cache"));
         // A driver reset last run leaves ray queries off for this one.
         let _ = pyreal_scene::gpu::watch_for_resets_in(&settings);
     }

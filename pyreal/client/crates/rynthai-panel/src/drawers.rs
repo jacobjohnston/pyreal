@@ -693,9 +693,8 @@ pub const fn spec(s: Setting) -> (&'static str, Kind, &'static str) {
         Setting::LowPowerBackground => (
             "Low-Power Background Mode",
             Kind::Check,
-            "This saves power and memory while Pyreal is in the background. While automation runs \
-             and another window is active, world rendering is replaced with a character \
-             information card.",
+            "This saves power and memory while Pyreal is in the background. While another window \
+             is active, world rendering is replaced with a character information card.",
         ),
         Setting::WalkIntoRooms => (
             "Walk into rooms from",

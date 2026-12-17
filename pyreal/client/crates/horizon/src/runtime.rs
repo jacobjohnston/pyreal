@@ -32,6 +32,16 @@ use crate::state::Projections;
 use crate::ui::input::InputFrame;
 use crate::ui::HorizonUi;
 
+/// The game's pages a plugin may open (`retail_ui.open`), by the Horizon window each is.
+const RETAIL_PAGES: &[(&str, crate::ui::panels::WindowId)] = &[
+    ("inventory", crate::ui::panels::WindowId::Inventory),
+    ("character", crate::ui::panels::WindowId::Character),
+    ("map", crate::ui::panels::WindowId::Map),
+    ("social", crate::ui::panels::WindowId::Social),
+    ("quests", crate::ui::panels::WindowId::Journal),
+    ("options", crate::ui::panels::WindowId::Options),
+];
+
 mod pad_mode;
 mod popouts;
 
@@ -170,6 +180,8 @@ const PING_SECONDS: f64 = 10.0;
 pub struct HorizonFrontEnd {
     pub ui: HorizonUi,
     pub frame_input: InputFrame,
+    /// An item to put in the player's hand at the next frame, as though picked up from its tile.
+    carry_asked: Option<pyreal_primitives::ObjectId>,
     list: DrawList,
     overlay: Overlay,
     /// The requests no step of the interface took, for the runtime's own owners.
@@ -386,6 +398,7 @@ impl HorizonFrontEnd {
             focus_enabled: [true; 14],
             pad_mode: pad_mode::PadMode::default(),
             chargen: None,
+            carry_asked: None,
         }
     }
 
@@ -1042,6 +1055,9 @@ impl HorizonFrontEnd {
         let proc_scripts = cx.take_proc_scripts();
         let own_deaths = cx.hud_mut().take_own_deaths();
         let mut state = crate::state::snapshot(cx, chat);
+        if let Some(item) = self.carry_asked.take() {
+            self.carry_now(&state, item);
+        }
         if in_game {
             state.combat_lines = combat
                 .into_iter()
@@ -1379,13 +1395,19 @@ impl HorizonFrontEnd {
         }
     }
 
-    /// The portal lights behind the screens before the world.
+    /// The portal lights behind the screens before the world, their frame rate cap, and the world
+    /// list itself.
     fn backdrop<S: Shell>(&mut self, cx: &mut Cx<'_, S>) {
         use crate::ui::Screen;
         cx.show_backdrop(matches!(
             self.ui.screen,
             Screen::Worlds | Screen::Lobby | Screen::Creation
         ));
+        cx.cap_frame_rate(matches!(
+            self.ui.screen,
+            Screen::Worlds | Screen::Lobby | Screen::Creation
+        ));
+        cx.show_world_list(self.ui.screen == Screen::Worlds);
     }
 
     /// The vitae and burden windows' explanations, in the game's own words, while each is open.
@@ -1971,7 +1993,8 @@ impl HorizonFrontEnd {
     pub fn compose<S: Shell>(&mut self, cx: &mut Cx<'_, S>) {
         self.ground_ring(cx);
         let art = Arc::clone(&self.ui.art);
-        let portal = std::mem::take(&mut self.portal);
+        // The Low-Power card is drawn alone, with no swirl under it.
+        let portal = std::mem::take(&mut self.portal) && cx.low_power_for().is_none();
         // The previews' bodies move by the time that passed, so they play at one pace at any
         // frame rate.
         let dt = preview_dt(&mut self.preview_clock, cx.now());
@@ -2623,6 +2646,98 @@ impl HorizonFrontEnd {
         crate::retail_ui::follow(&mut self.ui, asked);
     }
 
+    /// The item the player carries in hand, picked up from a tile and dragged, or asked for with
+    /// [`Self::carry`]; none while a shortcut, a spell, a control, a command or a button is
+    /// dragged.
+    #[must_use]
+    pub fn carried(&self) -> Option<pyreal_primitives::ObjectId> {
+        self.carry_asked.or_else(|| {
+            self.ui
+                .drag
+                .as_ref()
+                .filter(|d| {
+                    d.active
+                        && d.from_shortcut.is_none()
+                        && d.spell.is_none()
+                        && d.stance.is_none()
+                        && d.command.is_none()
+                        && d.button.is_none()
+                })
+                .map(|d| d.item)
+        })
+    }
+
+    /// Put `item` in the player's hand at the next frame, lifted as a drag of its tile is, with
+    /// the button held: the release drops it where it lands. An item not among the player's own
+    /// (in a pack or worn) is not taken.
+    pub fn carry(&mut self, item: pyreal_primitives::ObjectId) {
+        self.carry_asked = Some(item);
+    }
+
+    fn carry_now(&mut self, state: &crate::ui::game::GameState, item: pyreal_primitives::ObjectId) {
+        let Some(it) = state
+            .pack
+            .iter()
+            .chain(state.equipped.iter())
+            .chain(
+                state
+                    .side_packs
+                    .iter()
+                    .flat_map(|(pack, items)| std::iter::once(pack).chain(items.iter())),
+            )
+            .find(|i| i.id == item)
+        else {
+            return;
+        };
+        self.ui.drag = Some(crate::ui::Drag {
+            item,
+            from_shortcut: None,
+            icon: it.ac_icon,
+            look: Some(it.clone()),
+            spell_look: None,
+            origin: self.frame_input.mouse,
+            active: true,
+            on_click: None,
+            spell: None,
+            from_spell_slot: None,
+            component: false,
+            stance: None,
+            command: None,
+            button: None,
+        });
+        self.frame_input.down[0] = true;
+    }
+
+    /// Something outside the interface took the item in hand as the button was let go: it drops
+    /// nowhere.
+    pub fn carried_taken(&mut self) {
+        if self.carried().is_some() {
+            self.carry_asked = None;
+            self.ui.drag = None;
+        }
+    }
+
+    /// The game's pages a plugin may open or close (`retail_ui.open`) that Horizon has a window
+    /// for, and whether each is open.
+    #[must_use]
+    pub fn retail_pages(&self) -> Vec<(String, bool)> {
+        RETAIL_PAGES
+            .iter()
+            .map(|(page, id)| ((*page).to_owned(), self.ui.windows.is_open(*id)))
+            .collect()
+    }
+
+    /// A plugin opens or closes one of the game's pages, as its window's key would; a page
+    /// already as asked, or one Horizon has no window for, is left alone.
+    pub fn set_retail_page(&mut self, page: &str, open: bool) {
+        let Some((_, id)) = RETAIL_PAGES.iter().find(|(p, _)| *p == page) else {
+            return;
+        };
+        if self.ui.windows.is_open(*id) != open {
+            self.ui.windows.toggle(*id, self.ui.time);
+        }
+    }
+
     /// What the player did on the plugins' windows, HUDs and bar since the last call.
     pub fn take_plugin_inputs(&mut self) -> Vec<pyreal_plugin_ui::Input> {
         self.ui.windows.plugins.take_inputs()
@@ -2849,7 +2964,7 @@ fn spell_tab_keys(keys: Option<&crate::ui::game::KeyBindingsView>) -> (String, S
 /// The appraisals of the objects the interface watches, read again only when a new reply came,
 /// a scroll's spell was learned or forgotten, or the character came to meet a requirement or
 /// stopped meeting it.
-fn watched_appraisals(
+pub fn watched_appraisals(
     view: &dyn pyreal_client_contract::view::GameView,
     watch: &[ObjectId],
     last: &mut BTreeMap<ObjectId, crate::ui::appraisals::Appraised>,

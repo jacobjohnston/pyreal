@@ -100,12 +100,16 @@ pub fn paced_frame_ms(
     hidden.max(background)
 }
 
+/// How far apart, in milliseconds, frames come at the world list, character select and character
+/// creation: about sixty a second. Unpaced, those screens queued GPU work faster than it was done.
+pub const SCREENS_BEFORE_WORLD_FRAME_MS: u32 = 16;
+
 /// Pace one frame: at full rate while the window is the active one; a window that can't be seen
 /// rests, and one in the background is slowed while Slow Down in the Background is on, which is
 /// read every frame, unless a teleport is `arriving` (its destination loads a few milliseconds a
-/// frame). While automation runs at `automation_ms` a slowed frame is no slower. A slowed frame
-/// waits on `window`, so taking the focus or a datagram ends the wait. Returns the milliseconds
-/// slept.
+/// frame). While automation runs at `automation_ms` a slowed frame is no slower. No frame comes
+/// sooner than `least_ms` after the last. A slowed frame waits on `window`, so taking the focus or
+/// a datagram ends the wait. Returns the milliseconds slept.
 pub fn pace_frame(
     pacer: &mut dyn Pacer,
     window: &dyn crate::platform::window::WindowHost,
@@ -113,9 +117,10 @@ pub fn pace_frame(
     window_hidden: bool,
     arriving: bool,
     automation_ms: Option<u32>,
+    least_ms: u32,
 ) -> u32 {
     let background_ms = slowed_in_background(arriving);
-    match paced_frame_ms(is_active_app, window_hidden, background_ms, automation_ms) {
+    match paced_frame_ms(is_active_app, window_hidden, background_ms, automation_ms).max(least_ms) {
         0 => pacer.frame_sleep(true),
         ms if ms > HIDDEN_FRAME_MS => {
             pacer.woken_frame_sleep(ms, &mut |left| window.wait_for_wake(left).is_some())
@@ -779,12 +784,15 @@ mod tests {
         store::init();
         // Off, as at first: full rate in the background, a hidden window rests.
         assert_eq!(
-            pace_frame(&mut pacer, &window, false, false, false, None),
+            pace_frame(&mut pacer, &window, false, false, false, None, 0),
             0
         );
-        assert_eq!(pace_frame(&mut pacer, &window, true, false, false, None), 0);
         assert_eq!(
-            pace_frame(&mut pacer, &window, false, true, false, None),
+            pace_frame(&mut pacer, &window, true, false, false, None, 0),
+            0
+        );
+        assert_eq!(
+            pace_frame(&mut pacer, &window, false, true, false, None, 0),
             17
         );
         // On: a background frame waits on the window, a focused one doesn't, on the next frame.
@@ -793,22 +801,56 @@ mod tests {
             PrefValue::Bool(true)
         ));
         assert_eq!(
-            pace_frame(&mut pacer, &window, false, false, false, None),
+            pace_frame(&mut pacer, &window, false, false, false, None, 0),
             10_500
         );
         assert_eq!(
-            pace_frame(&mut pacer, &window, false, true, false, None),
+            pace_frame(&mut pacer, &window, false, true, false, None, 0),
             10_500
         );
-        assert_eq!(pace_frame(&mut pacer, &window, true, false, false, None), 0);
-        assert_eq!(pace_frame(&mut pacer, &window, true, true, false, None), 17);
         assert_eq!(
-            pace_frame(&mut SystemClock::new(), &window, true, false, false, None),
+            pace_frame(&mut pacer, &window, true, false, false, None, 0),
+            0
+        );
+        assert_eq!(
+            pace_frame(&mut pacer, &window, true, true, false, None, 0),
+            17
+        );
+        assert_eq!(
+            pace_frame(
+                &mut SystemClock::new(),
+                &window,
+                true,
+                false,
+                false,
+                None,
+                0
+            ),
             0
         );
         // A teleport arriving is never slowed: full rate, or a hidden window's rest.
-        assert_eq!(pace_frame(&mut pacer, &window, false, false, true, None), 0);
-        assert_eq!(pace_frame(&mut pacer, &window, false, true, true, None), 17);
+        assert_eq!(
+            pace_frame(&mut pacer, &window, false, false, true, None, 0),
+            0
+        );
+        assert_eq!(
+            pace_frame(&mut pacer, &window, false, true, true, None, 0),
+            17
+        );
+        // The screens before the world are spaced even in front; a slower pace still wins.
+        let least = super::SCREENS_BEFORE_WORLD_FRAME_MS;
+        assert_eq!(
+            pace_frame(&mut pacer, &window, true, false, false, None, least),
+            16
+        );
+        assert_eq!(
+            pace_frame(&mut pacer, &window, true, true, false, None, least),
+            17
+        );
+        assert_eq!(
+            pace_frame(&mut pacer, &window, false, false, false, None, least),
+            10_500
+        );
         store::clear();
     }
 
@@ -888,13 +930,13 @@ mod tests {
             PrefValue::Bool(true)
         ));
         let _ = c.frame_sleep(true);
-        let slept = pace_frame(&mut c, &window, false, false, false, fight);
+        let slept = pace_frame(&mut c, &window, false, false, false, fight, 0);
         assert!(
             (100..160).contains(&slept),
             "a fight's frame slept {slept} ms"
         );
         window.0.borrow_mut().push_back(Woken::Packet);
-        let slept = pace_frame(&mut c, &window, false, false, false, Some(BUFF_TICK_MS));
+        let slept = pace_frame(&mut c, &window, false, false, false, Some(BUFF_TICK_MS), 0);
         assert!(slept < 50, "a datagram ended the wait at once: {slept} ms");
         store::clear();
     }

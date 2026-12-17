@@ -41,6 +41,12 @@ pub struct PoolSizes {
     pub cells: u64,
     /// Of `instances`, the slots at the top kept for dynamic instances.
     pub dynamic_instances: u64,
+    /// The sun's shadow atlas's side, texels ([`crate::shadows::ATLAS`]; one while resting).
+    pub shadow_atlas: u32,
+    /// The world's maps and frame lists at their full size: the trail map, the shelter map, the
+    /// air's volume, the light clusters, the falls' and the mirrors' lists. While resting each is
+    /// one texel or entry; the clusters and falls grow again as frames need.
+    pub world_maps: bool,
 }
 
 impl Default for PoolSizes {
@@ -58,6 +64,8 @@ impl Default for PoolSizes {
             cut_lists: 256 << 10,
             cells: 64 << 10,
             dynamic_instances: 32 << 10,
+            shadow_atlas: crate::shadows::ATLAS,
+            world_maps: true,
         }
     }
 }
@@ -75,7 +83,8 @@ impl PoolSizes {
         }
     }
 
-    /// The least pools, for an engine kept while nothing of the world is drawn (Low-Power).
+    /// The least pools, a one-texel shadow atlas and the world's maps at their least, for an engine
+    /// kept while nothing of the world is drawn (Low-Power, the world list).
     #[must_use]
     pub fn resting() -> Self {
         Self {
@@ -90,6 +99,8 @@ impl PoolSizes {
             cut_lists: 4 << 10,
             cells: 1 << 10,
             dynamic_instances: 1 << 10,
+            shadow_atlas: 1,
+            world_maps: false,
         }
     }
 }
@@ -467,6 +478,10 @@ pub struct Scene {
     unused_since: Vec<u64>,
     /// Ticks as meshes fall unused; a cleared world's all fall unused at one tick.
     use_clock: u64,
+    /// The acid's and lava's sheets among the meshes, by mesh id: each one's outline, whose bodies'
+    /// lips [`crate::ooze::Bodies`] draws.
+    // ORDER-OK: looked up by id, never iterated.
+    pub sheets: std::collections::HashMap<u32, Vec<crate::ooze::SheetPart>>,
     /// A degrade link changed under placed instances: the counts are taken again.
     recount: bool,
     /// Times the bucket layout was made.
@@ -619,6 +634,7 @@ impl Scene {
             capacity: Vec::new(),
             unused_since: Vec::new(),
             use_clock: 1,
+            sheets: std::collections::HashMap::new(),
             recount: false,
             layouts: 0,
             pinned: std::collections::BTreeSet::new(),
@@ -780,6 +796,7 @@ impl Scene {
             self.indices.free(m.first_index, m.index_count);
         }
         m.live = false;
+        self.sheets.remove(&id.0);
         m.draws.clear();
         m.lod_next = LOD_NONE;
         m.lod_switch = f32::MAX;
@@ -910,6 +927,21 @@ impl Scene {
             (center, radius) = enclose(center, radius, m.center, m.radius);
         }
         (center, radius)
+    }
+
+    /// Instance `id`'s sphere in render space, the one the cull pass tests: its chain's
+    /// ([`Self::chain_sphere`]) placed and scaled as the instance is.
+    #[must_use]
+    pub fn instance_sphere(&self, id: u32) -> Option<(Vec3, f32)> {
+        let inst = self.instance(id)?;
+        let m = inst.transform.matrix3;
+        let scale = m
+            .x_axis
+            .length()
+            .max(m.y_axis.length())
+            .max(m.z_axis.length());
+        let (center, radius) = self.chain_sphere(inst.mesh);
+        Some((inst.transform.transform_point3(center), radius * scale))
     }
 
     /// The level `mesh` stands in for: the next of its chain, where `mesh` is too small to see

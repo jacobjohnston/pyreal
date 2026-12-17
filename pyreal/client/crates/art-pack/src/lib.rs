@@ -46,7 +46,10 @@ pub mod gltf;
 pub mod images;
 pub mod materials;
 pub mod packed;
+pub mod shared;
 pub mod skin;
+
+pub use shared::Shared;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -101,6 +104,8 @@ pub struct PackMaterial {
     pub brew: Option<gltf::Brew>,
     /// A glow that blinks ([`gltf::Blink`]).
     pub blink: Option<gltf::Blink>,
+    /// A picture that runs on: its repeats a second across and down (`extras.scroll`).
+    pub scroll: Option<[f32; 2]>,
     /// Still water, drawn as a fountain's basin is.
     pub pool: bool,
     /// One of the retail object's own surfaces, drawn in place of the pictures above.
@@ -117,9 +122,9 @@ pub struct PackMaterial {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PackPrimitive {
     /// [`VERTEX_FLOATS`] floats a vertex, model space, height up.
-    pub vertices: Arc<Vec<f32>>,
+    pub vertices: Shared<f32>,
     /// Three a triangle, counter-clockwise seen from the front.
-    pub indices: Arc<Vec<u32>>,
+    pub indices: Shared<u32>,
     /// How it is drawn.
     pub material: PackMaterial,
 }
@@ -1252,6 +1257,25 @@ fn bounds(lods: &[PackLod]) -> ([f32; 3], f32) {
 }
 
 impl ArtPack {
+    /// Has every model's arrays read from the shared file of them in `dir` ([`shared`]), so the
+    /// clients that open this pack keep one copy between them.
+    ///
+    /// # Errors
+    /// The file could not be written or read; the pack keeps its own arrays.
+    pub fn share_arrays(&mut self, dir: &Path) -> Result<Option<shared::Sharing>, String> {
+        let mut arrays: Vec<&mut dyn shared::Array> = Vec::new();
+        for p in self
+            .models
+            .iter_mut()
+            .flat_map(|m| m.lods.iter_mut())
+            .flat_map(|l| l.primitives.iter_mut())
+        {
+            arrays.push(&mut p.vertices);
+            arrays.push(&mut p.indices);
+        }
+        shared::share(&mut arrays, dir)
+    }
+
     /// The pack at `path`: the folder of one ([`Self::open_dir`]), or the file it was packed into
     /// ([`Self::open_packed`]).
     ///
@@ -1433,6 +1457,7 @@ impl ArtPack {
                             emissive: m.emissive,
                             brew: m.brew,
                             blink: m.blink,
+                            scroll: m.scroll,
                             pool: m.pool,
                             retail: m.retail,
                             height_image: picture(&m.height_image, false, None, views)?,
@@ -1442,8 +1467,8 @@ impl ArtPack {
                     })();
                     match material {
                         Ok(material) => parts.push(PackPrimitive {
-                            vertices: Arc::new(p.vertices),
-                            indices: Arc::new(p.indices),
+                            vertices: p.vertices.into(),
+                            indices: p.indices.into(),
                             material,
                         }),
                         Err(e) => {
@@ -1529,6 +1554,7 @@ impl ArtPack {
                         emissive: m.emissive,
                         brew: m.brew,
                         blink: m.blink,
+                        scroll: m.scroll,
                         pool: m.pool,
                         retail: m.retail,
                         height_image: q(&m.height_image, false, None)?,
@@ -3090,8 +3116,8 @@ mod tests {
             lods: vec![PackLod {
                 distance: f32::INFINITY,
                 primitives: vec![PackPrimitive {
-                    vertices: Arc::new(Vec::new()),
-                    indices: Arc::new(Vec::new()),
+                    vertices: Shared::default(),
+                    indices: Shared::default(),
                     material: PackMaterial {
                         base_color: [1.0; 4],
                         base_color_image: Some(picture),
@@ -3107,6 +3133,7 @@ mod tests {
                         emissive: 0.0,
                         brew: None,
                         blink: None,
+                        scroll: None,
                         pool: false,
                         retail: None,
                         height_image: None,

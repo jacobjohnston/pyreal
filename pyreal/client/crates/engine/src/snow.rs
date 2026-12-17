@@ -80,14 +80,15 @@ pub struct Trails {
 }
 
 impl Trails {
+    /// The trail map, one texel unless `full` (a resting engine's).
     #[must_use]
-    pub fn new(gpu: &Gpu) -> Self {
+    pub fn new(gpu: &Gpu, full: bool) -> Self {
         let device = &gpu.device;
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("trail map"),
             size: wgpu::Extent3d {
-                width: TRAIL_SIDE,
-                height: TRAIL_SIDE,
+                width: if full { TRAIL_SIDE } else { 1 },
+                height: if full { TRAIL_SIDE } else { 1 },
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,

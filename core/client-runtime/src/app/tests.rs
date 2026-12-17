@@ -1626,9 +1626,9 @@ fn the_interface_s_trips_go_to_the_travel_under_ids_of_their_own() {
 /// Low-Power Mode in the frame: no world drawn while it shows (counted at the device), the card
 /// once a second, frames at the running feature's rate (twice a second for a buff bot, ten for
 /// combat), a datagram waking a slowed frame without ending it, and the full view back within two
-/// frames of the focus, a click or a key. It turns on by itself only with the switch ticked,
-/// automation running and the window in the background, and the keep-awake hold follows
-/// automation running, given back the moment it stops.
+/// frames of the focus, a click or a key. It turns on by itself with the switch ticked and the
+/// window in the background, and the keep-awake hold follows automation running, given back the
+/// moment it stops.
 #[test]
 #[cfg_attr(
     not(feature = "retail-dats"),
@@ -1750,8 +1750,7 @@ fn low_power_draws_no_world_and_ticks_at_the_running_features_rate() {
     let unfocus = HostEvent::Focused(false);
     let focus = HostEvent::Focused(true);
 
-    // In the background with nothing running, or with the switch off, or with the window active:
-    // the world is drawn at the frame's usual pace.
+    // With the switch off, or with the window active: the world is drawn at the frame's usual pace.
     app.handle_window_event(&mut shell, &unfocus, 0);
     assert!(app.frame(&mut shell));
     app.follow_automation(buff, false);
@@ -1846,19 +1845,34 @@ fn low_power_draws_no_world_and_ticks_at_the_running_features_rate() {
     assert!(app.frame(&mut shell));
     assert_eq!(world_draws(&app), 6, "the world is back within two frames");
 
+    // The switch with nothing running: once a second in the background, at a mover's rate while the
+    // run lock walks.
+    app.handle_window_event(&mut shell, &unfocus, 0);
+    app.follow_automation(Running::default(), true);
+    told.borrow_mut().clear();
+    assert!(app.frame(&mut shell));
+    assert!(app.low_power.showing());
+    app.char_input.auto_run = true;
+    assert!(app.frame(&mut shell));
+    app.char_input.auto_run = false;
+    assert_eq!(*told.borrow(), ["1000", "100"]);
+    app.handle_window_event(&mut shell, &focus, 0);
+    assert!(app.frame(&mut shell));
+    assert_eq!(world_draws(&app), 7);
+
     // By hand, with the window active, a key wakes the wait and ends it.
     app.follow_automation(Running::default(), true);
     app.low_power.set_by_hand(true);
     assert!(app.frame(&mut shell));
     assert!(app.low_power.showing());
-    assert_eq!(world_draws(&app), 6);
+    assert_eq!(world_draws(&app), 7);
     wakes.borrow_mut().push_back(Woken::Window);
     assert!(app.frame(&mut shell));
     assert!(!app.low_power.by_hand());
     assert!(app.frame(&mut shell));
     assert_eq!(
         world_draws(&app),
-        7,
+        8,
         "a key brings the world back on the next frame"
     );
 

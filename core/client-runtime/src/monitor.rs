@@ -1,6 +1,6 @@
-//! The Client Monitor: the client's own CPU, memory in use, frames and power, sampled once a
-//! second from the reading the host installs ([`crate::monitor::install_reader`]), kept for ten minutes and
-//! written to the log every minute.
+//! The Client Monitor: the client's own CPU, memory in use, graphics memory, frames and power,
+//! sampled once a second from the reading the host installs ([`crate::monitor::install_reader`]),
+//! kept for ten minutes and written to the log every minute.
 //!
 //! Power is the system's own energy count where the host has one (on a Mac, the per-process
 //! figure Activity Monitor's Energy Impact is built on), and otherwise an estimate from CPU and GPU
@@ -56,6 +56,8 @@ pub struct Sample {
     /// Processor time as a share of one core.
     pub cpu: f32,
     pub memory: u64,
+    /// Graphics memory in use, bytes, where the device gives a figure.
+    pub graphics: Option<u64>,
     /// Frames drawn.
     pub frames: u32,
     pub watts: f32,
@@ -74,6 +76,10 @@ pub struct Figures {
     /// How many seconds `cpu_kept` covers.
     pub kept_secs: u32,
     pub memory: u64,
+    /// Graphics memory in use, bytes, where the device gives a figure.
+    pub graphics: Option<u64>,
+    /// The graphics memory Low-Power's rest gave back, bytes, until Low-Power ends.
+    pub graphics_freed: Option<u64>,
     /// Frames drawn in the last second.
     pub frames: u32,
     /// Power over the last ten seconds.
@@ -93,6 +99,7 @@ pub struct Monitor {
     samples: VecDeque<Sample>,
     normal: (f64, u32),
     since_log: u32,
+    graphics_freed: Option<u64>,
     /// How many times the host's reading was taken.
     pub readings: u64,
 }
@@ -108,19 +115,39 @@ impl Monitor {
         }
     }
 
-    /// Take a sample if a second has passed since the last, at `now` seconds on the frame clock.
-    /// Answers the log line when a minute of samples is due.
+    /// Low-Power's rest took the graphics memory from `before` to `after`: kept as given back
+    /// until [`Self::note_woke`], and the last sample made to show `after` at once.
+    pub fn note_rest(&mut self, before: Option<u64>, after: Option<u64>) {
+        let (Some(before), Some(after)) = (before, after) else {
+            return;
+        };
+        self.graphics_freed = Some(before.saturating_sub(after)).filter(|b| *b >= 1 << 20);
+        if let Some(last) = self.samples.back_mut() {
+            last.graphics = Some(after);
+        }
+    }
+
+    /// Low-Power ended, and the engine wakes with the next world drawn.
+    pub fn note_woke(&mut self) {
+        self.graphics_freed = None;
+    }
+
+    /// Take a sample if a second has passed since the last, at `now` seconds on the frame clock,
+    /// asking `graphics` for the graphics memory only then. Answers the log line when a minute of
+    /// samples is due.
     pub fn tick(
         &mut self,
         now: f64,
         low_power: bool,
         read: &mut dyn FnMut() -> Option<Reading>,
+        graphics: &mut dyn FnMut() -> Option<u64>,
     ) -> Option<String> {
         if self.last.is_some_and(|(at, _)| now - at < SAMPLE_SECS) {
             return None;
         }
         self.readings += 1;
         let reading = read()?;
+        let graphics = graphics();
         let Some((at, before)) = self.last.replace((now, reading)) else {
             self.frames = 0;
             self.gpu_secs = 0.0;
@@ -138,6 +165,7 @@ impl Monitor {
             Sample {
                 cpu,
                 memory: reading.memory_bytes,
+                graphics,
                 frames: self.frames,
                 watts: measured
                     .unwrap_or(cpu * ESTIMATE_CORE_WATTS + gpu as f32 * ESTIMATE_GPU_WATTS),
@@ -191,6 +219,8 @@ impl Monitor {
             cpu_kept: mean(&|s| s.cpu, KEPT),
             kept_secs: u32::try_from(self.samples.len()).unwrap_or(u32::MAX),
             memory: last.memory,
+            graphics: last.graphics,
+            graphics_freed: self.graphics_freed,
             frames: last.frames,
             watts: mean(&|s| s.watts, 10),
             estimated: last.estimated,
@@ -255,6 +285,17 @@ pub fn memory_words(bytes: u64) -> String {
     } else {
         format!("{} MB", (bytes + MB / 2) / MB)
     }
+}
+
+/// The graphics memory line, where the device gives a figure: "431 MB", and after Low-Power's
+/// rest "431 MB, 1.2 GB freed".
+#[must_use]
+pub fn graphics_words(f: &Figures) -> Option<String> {
+    let used = memory_words(f.graphics?);
+    Some(match f.graphics_freed {
+        Some(freed) => format!("{used}, {} freed", memory_words(freed)),
+        None => used,
+    })
 }
 
 /// The frames line: "2 each second".
@@ -327,7 +368,7 @@ pub fn power_words(f: &Figures) -> String {
 #[must_use]
 pub const fn power_label(f: &Figures) -> &'static str {
     if f.estimated {
-        "Estimated power"
+        "Estimated Power"
     } else {
         "Power"
     }
@@ -339,12 +380,16 @@ pub fn log_line(f: &Figures) -> String {
     let normal = f
         .normal_watts
         .map_or_else(String::new, |n| format!(", normal play {n:.3} W"));
+    let graphics = f
+        .graphics
+        .map_or_else(String::new, |g| format!("; graphics memory {} MB", g >> 20));
     format!(
-        "client monitor: cpu {:.1}% of one core now, {:.1}% over {} s; memory {} MB; frames {} a second; power {:.3} W {}{}; low-power {}",
+        "client monitor: cpu {:.1}% of one core now, {:.1}% over {} s; memory {} MB{}; frames {} a second; power {:.3} W {}{}; low-power {}",
         f.cpu_now * 100.0,
         f.cpu_kept * 100.0,
         f.kept_secs,
         f.memory >> 20,
+        graphics,
         f.frames,
         f.watts,
         if f.estimated { "estimated" } else { "measured" },
@@ -371,20 +416,33 @@ mod tests {
     fn the_monitor_reads_the_process_once_a_second() {
         let mut m = Monitor::default();
         let mut reads = 0;
+        let mut graphics_reads = 0;
         let mut lines = 0;
         for i in 0..36_060_u32 {
             let now = f64::from(i) / 60.0;
             m.note_frame(true, None);
-            if m.tick(now, false, &mut || {
-                reads += 1;
-                Some(reading(now * 0.3, 900, Some(now * 2.0)))
-            })
+            if m.tick(
+                now,
+                false,
+                &mut || {
+                    reads += 1;
+                    Some(reading(now * 0.3, 900, Some(now * 2.0)))
+                },
+                &mut || {
+                    graphics_reads += 1;
+                    Some(1_600 << 20)
+                },
+            )
             .is_some()
             {
                 lines += 1;
             }
         }
         assert!((601..=602).contains(&reads), "{reads} reads");
+        assert_eq!(
+            graphics_reads, reads,
+            "graphics memory is asked with each reading"
+        );
         assert_eq!(m.readings, reads);
         assert_eq!(m.samples().len(), KEPT);
         assert_eq!(lines, 10, "a log line each minute");
@@ -393,18 +451,34 @@ mod tests {
         assert!((59..=61).contains(&f.frames), "{f:?}");
         assert!((f.watts - 2.0).abs() < 0.05, "{f:?}");
         assert!(!f.estimated);
+        assert_eq!(f.graphics, Some(1_600 << 20));
+        assert!(
+            log_line(&f).contains("; graphics memory 1600 MB;"),
+            "{}",
+            log_line(&f)
+        );
     }
 
     /// One reading costs a call to the host; a real one is measured in the host's own tests.
     #[test]
     fn a_reading_that_fails_leaves_the_figures_as_they_were() {
         let mut m = Monitor::default();
-        assert!(m.tick(0.0, false, &mut || None).is_none());
+        assert!(m.tick(0.0, false, &mut || None, &mut || None).is_none());
         assert!(m.figures().is_none());
-        m.tick(1.0, false, &mut || Some(reading(0.0, 500, None)));
-        m.tick(2.0, false, &mut || Some(reading(0.25, 500, None)));
+        m.tick(
+            1.0,
+            false,
+            &mut || Some(reading(0.0, 500, None)),
+            &mut || None,
+        );
+        m.tick(
+            2.0,
+            false,
+            &mut || Some(reading(0.25, 500, None)),
+            &mut || None,
+        );
         let before = m.figures().unwrap();
-        m.tick(3.0, false, &mut || None);
+        m.tick(3.0, false, &mut || None, &mut || None);
         assert_eq!(m.figures(), Some(before));
     }
 
@@ -412,16 +486,26 @@ mod tests {
     #[test]
     fn without_an_energy_count_power_is_an_estimate_and_says_so() {
         let mut m = Monitor::default();
-        m.tick(0.0, false, &mut || Some(reading(0.0, 500, None)));
+        m.tick(
+            0.0,
+            false,
+            &mut || Some(reading(0.0, 500, None)),
+            &mut || None,
+        );
         for _ in 0..10 {
             m.note_frame(true, Some(25.0));
         }
-        m.tick(1.0, false, &mut || Some(reading(0.5, 500, None)));
+        m.tick(
+            1.0,
+            false,
+            &mut || Some(reading(0.5, 500, None)),
+            &mut || None,
+        );
         let f = m.figures().unwrap();
         assert!(f.estimated);
         let want = 0.5 * ESTIMATE_CORE_WATTS + 0.25 * ESTIMATE_GPU_WATTS;
         assert!((f.watts - want).abs() < 0.01, "{} vs {want}", f.watts);
-        assert_eq!(power_label(&f), "Estimated power");
+        assert_eq!(power_label(&f), "Estimated Power");
     }
 
     /// The figures in words, from samples recorded off this client: a town at full speed, then
@@ -434,6 +518,7 @@ mod tests {
             m.push(Sample {
                 cpu: 0.31,
                 memory: 1_503_238_553,
+                graphics: None,
                 frames: 60,
                 watts: 2.4,
                 estimated: false,
@@ -450,6 +535,7 @@ mod tests {
             m.push(Sample {
                 cpu: 0.02,
                 memory: 610 << 20,
+                graphics: None,
                 frames: 1,
                 watts: 0.24,
                 estimated: false,
@@ -468,6 +554,56 @@ mod tests {
         assert!(log_line(&f).contains("low-power on"), "{}", log_line(&f));
     }
 
+    /// The graphics memory reads as a figure, and after Low-Power's rest says what it freed until
+    /// Low-Power ends; with no device figure there is no line.
+    #[test]
+    fn graphics_memory_says_what_the_rest_freed_until_low_power_ends() {
+        let mut m = Monitor::default();
+        let mut used = 1_620_u64 << 20;
+        for t in 0..3 {
+            m.tick(
+                f64::from(t),
+                true,
+                &mut || Some(reading(0.0, 900, None)),
+                &mut || Some(used),
+            );
+        }
+        assert_eq!(
+            graphics_words(&m.figures().unwrap()).as_deref(),
+            Some("1.6 GB")
+        );
+        used = 431 << 20;
+        m.note_rest(Some(1_620 << 20), Some(used));
+        let f = m.figures().unwrap();
+        assert_eq!(f.graphics, Some(431 << 20), "shown at once");
+        assert_eq!(graphics_words(&f).as_deref(), Some("431 MB, 1.2 GB freed"));
+        m.tick(
+            3.0,
+            true,
+            &mut || Some(reading(0.0, 900, None)),
+            &mut || Some(used),
+        );
+        assert_eq!(
+            graphics_words(&m.figures().unwrap()).as_deref(),
+            Some("431 MB, 1.2 GB freed")
+        );
+        m.note_woke();
+        assert_eq!(
+            graphics_words(&m.figures().unwrap()).as_deref(),
+            Some("431 MB")
+        );
+        // A rest that freed nothing says nothing of it.
+        m.note_rest(Some(used), Some(used));
+        assert_eq!(m.figures().unwrap().graphics_freed, None);
+        m.tick(
+            4.0,
+            true,
+            &mut || Some(reading(0.0, 900, None)),
+            &mut || None,
+        );
+        assert_eq!(graphics_words(&m.figures().unwrap()), None);
+    }
+
     #[test]
     fn small_shares_and_one_minute_read_plainly() {
         let f = Figures {
@@ -475,6 +611,8 @@ mod tests {
             cpu_kept: 0.004,
             kept_secs: 75,
             memory: 300 << 20,
+            graphics: None,
+            graphics_freed: None,
             frames: 2,
             watts: 0.01,
             estimated: false,

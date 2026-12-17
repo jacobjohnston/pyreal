@@ -38,8 +38,8 @@ pub(super) fn grass_pack() -> ArtPack {
     let lod = |distance: f32| PackLod {
         distance,
         primitives: vec![PackPrimitive {
-            vertices: Arc::new(vertices.clone()),
-            indices: Arc::new(vec![0, 1, 2]),
+            vertices: vertices.clone().into(),
+            indices: vec![0, 1, 2].into(),
             material: PackMaterial {
                 base_color: [0.2, 0.6, 0.1, 1.0],
                 base_color_image: None,
@@ -55,6 +55,7 @@ pub(super) fn grass_pack() -> ArtPack {
                 emissive: 0.0,
                 brew: None,
                 blink: None,
+                scroll: None,
                 pool: false,
                 retail: None,
                 height_image: None,
@@ -131,7 +132,7 @@ fn pictured_pack() -> ArtPack {
         {
             v[10] = u;
         }
-        p.vertices = Arc::new(vertices);
+        p.vertices = vertices.into();
     }
     pack
 }

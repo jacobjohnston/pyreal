@@ -27,6 +27,20 @@ glam.workspace = true
 # A pack's pictures are PNGs, and its models are glTF, whose text is JSON.
 png.workspace = true
 serde_json.workspace = true
+# The models' arrays, kept once for every client in a file each maps ([`shared`]).
+bytemuck.workspace = true
+memmap2.workspace = true
 
-[lints]
-workspace = true
+[dev-dependencies]
+# A scratch folder for the shared arrays' files.
+pyreal-dat = { workspace = true, features = ["test-support"] }
+
+# Not the workspace lints: those forbid unsafe outright, and mapping the shared arrays' file takes
+# one unsafe call (`src/shared.rs`), with its SAFETY comment.
+[lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+cast_possible_truncation = "warn"
+undocumented_unsafe_blocks = "warn"

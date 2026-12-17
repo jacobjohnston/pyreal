@@ -10,6 +10,10 @@
 //! MetalFX's dynamic resolution and told each frame how large the picture was drawn. Rebuilding a
 //! scaler per scale stalled each step, and leaked about 150 MB a time at smaller outputs.
 //!
+//! MetalFX never frees a scaler: it holds references of its own from the moment one is made. So a
+//! scaler let go is kept with its pictures cleared, and the next engine drawing to the same output
+//! takes it again ([`TemporalScaler::new`]); a Low-Power rest and wake would leak one otherwise.
+//!
 //! At large outputs MetalFX runs part of each scale on the Neural Engine, which waits for the GPU's
 //! share; once Metal stops running a process's command buffers after GPU errors, those requests
 //! never finish, and the 128th aborts the process. Each scale's command buffer is watched
@@ -126,6 +130,26 @@ mod metal {
 
     use super::{within, ScaleInputs, Watch, MOST_SCALE};
 
+    /// A scaler let go, for the next made on the same device to the same output.
+    struct Kept {
+        device: usize,
+        scaler: Retained<ProtocolObject<dyn MTLFXTemporalScaler>>,
+        output: (u32, u32),
+        most: f32,
+        reactive: bool,
+    }
+
+    // SAFETY: a kept scaler is used by no one until it is taken out, by one engine at a time.
+    unsafe impl Send for Kept {}
+
+    /// The scalers let go this run ([`TemporalScaler::new`]); one per output size and device.
+    static KEPT: std::sync::Mutex<Vec<Kept>> = std::sync::Mutex::new(Vec::new());
+
+    /// The device's Metal object's address, which tells its kept scalers from another's.
+    fn device_key(device: &ProtocolObject<dyn objc2_metal::MTLDevice>) -> usize {
+        std::ptr::from_ref(device).cast::<()>() as usize
+    }
+
     /// A MetalFX temporal scaler for one output size, at any drawn size it accepts.
     #[derive(Debug)]
     pub struct TemporalScaler {
@@ -134,6 +158,35 @@ mod metal {
         /// The most it enlarges by.
         most: f32,
         reactive: bool,
+        /// The device it was made on ([`device_key`]).
+        device: usize,
+    }
+
+    impl Drop for TemporalScaler {
+        /// Kept for the next engine, without the last frame's pictures.
+        fn drop(&mut self) {
+            let s = &self.scaler;
+            // SAFETY: plain property writes; a command buffer already encoded holds its own
+            // references to the pictures it reads.
+            unsafe {
+                s.setColorTexture(None);
+                s.setDepthTexture(None);
+                s.setMotionTexture(None);
+                if self.reactive {
+                    s.setReactiveMaskTexture(None);
+                }
+                s.setOutputTexture(None);
+            }
+            KEPT.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(Kept {
+                    device: self.device,
+                    scaler: s.clone(),
+                    output: self.output,
+                    most: self.most,
+                    reactive: self.reactive,
+                });
+        }
     }
 
     /// The texture's Metal object, on a device that is Metal.
@@ -145,12 +198,32 @@ mod metal {
 
     impl TemporalScaler {
         /// A scaler to `output` pixels from any drawn size down to [`MOST_SCALE`] smaller (or
-        /// what the GPU allows); `None` where the device is not Metal or has no MetalFX.
+        /// what the GPU allows), the one kept for that output if there is one; `None` where the
+        /// device is not Metal or has no MetalFX.
         #[must_use]
         pub fn new(device: &wgpu::Device, output: (u32, u32)) -> Option<Self> {
             // SAFETY: the device is only read here, and outlives the call.
             let hal = unsafe { device.as_hal::<Metal>() }?;
             let raw = hal.raw_device();
+            let key = device_key(raw);
+            {
+                let mut kept = KEPT
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(i) = kept
+                    .iter()
+                    .position(|k| k.device == key && k.output == output)
+                {
+                    let k = kept.swap_remove(i);
+                    return Some(Self {
+                        scaler: k.scaler,
+                        output: k.output,
+                        most: k.most,
+                        reactive: k.reactive,
+                        device: key,
+                    });
+                }
+            }
             // SAFETY: plain property writes on an object made here, with values in the ranges
             // the header gives, and a device that is alive; the reactive mask's are asked of the
             // object first, as they are newer than the framework's first release, and so is the
@@ -198,6 +271,7 @@ mod metal {
                 output,
                 most,
                 reactive,
+                device: key,
             })
         }
 

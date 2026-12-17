@@ -137,7 +137,6 @@ fn trunk() -> (Vec<f32>, Vec<u32>) {
 pub(super) fn tree_pack(tree: DataId) -> pyreal_art_pack::ArtPack {
     use pyreal_art_pack::cards::{bake_parts, Part};
     use pyreal_art_pack::{ArtPack, PackLod, PackMaterial, PackModel, PackPrimitive};
-    use std::sync::Arc;
 
     let (vertices, indices) = trunk();
     let material = PackMaterial {
@@ -155,6 +154,7 @@ pub(super) fn tree_pack(tree: DataId) -> pyreal_art_pack::ArtPack {
         emissive: 0.0,
         brew: None,
         blink: None,
+        scroll: None,
         pool: false,
         retail: None,
         height_image: None,
@@ -182,8 +182,8 @@ pub(super) fn tree_pack(tree: DataId) -> pyreal_art_pack::ArtPack {
     let shape = PackLod {
         distance: f32::INFINITY,
         primitives: vec![PackPrimitive {
-            vertices: Arc::new(vertices),
-            indices: Arc::new(indices),
+            vertices: vertices.into(),
+            indices: indices.into(),
             material,
         }],
         views: None,
