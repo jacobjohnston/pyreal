@@ -106,10 +106,26 @@ fn a_body_of_clear_crystal_carries_no_glow() {
     use pyreal_engine::world::AssetLoader;
     let store = pyreal_dat::testing::open_store_or_fail();
     let golem = DataId(0x0200_07D7);
-    let lamps =
-        |loader: &mut AssetLoader| loader.lamps_at(&store, golem, &Affine3A::IDENTITY, 0, 0, true);
+    let lamps = |loader: &mut AssetLoader| {
+        loader.lamps_at(&store, golem, &Affine3A::IDENTITY, 0, 0, true, true)
+    };
     assert!(!lamps(&mut AssetLoader::new(Box::new(NoOverrides))).is_empty());
     assert!(lamps(&mut AssetLoader::new(Box::new(ClearIce))).is_empty());
+}
+
+/// The Emissary of Asheron's body 0x020009BB carries a blue light of intensity 100, but its weenie's
+/// state word has no `LIGHTING_ON_PS`, so retail's `set_state` puts its lights out: placed unlit
+/// it lights nothing, and no glow stands in for it.
+#[test]
+fn a_creature_whose_state_has_lighting_off_lights_nothing() {
+    use pyreal_engine::asset::material::NoOverrides;
+    use pyreal_engine::world::AssetLoader;
+    let store = pyreal_dat::testing::open_store_or_fail();
+    let emissary = DataId(0x0200_09BB);
+    let mut loader = AssetLoader::new(Box::new(NoOverrides));
+    let mut lamps = |lit| loader.lamps_at(&store, emissary, &Affine3A::IDENTITY, 1, 0, true, lit);
+    assert!(!lamps(true).is_empty(), "its setup has a light");
+    assert!(lamps(false).is_empty());
 }
 
 /// A room open to the sky (the swamp hut 0xBB630100, seen from outdoors at noon) lights its lamps at

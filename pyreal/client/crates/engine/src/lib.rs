@@ -91,6 +91,7 @@ pub mod land;
 pub mod landmarks;
 pub mod later_models;
 pub mod later_rooms;
+pub mod lava;
 pub mod materials;
 pub mod memory;
 pub mod metalfx;
@@ -99,6 +100,7 @@ pub mod ooze;
 pub mod overlay;
 pub mod pack;
 pub mod particles;
+pub mod pillar_glow;
 pub mod pipeline_cache;
 pub mod pool;
 pub mod portal;
@@ -198,6 +200,8 @@ pub struct Engine {
     pub clearings: Vec<glam::Vec3>,
     /// The loaded area's land field, when an area is loaded.
     pub land: Option<land::LandField>,
+    /// The acid's and lava's bodies' lips ([`ooze::update`]).
+    pub bodies_of_sheets: ooze::Bodies,
     /// Where the snowy land's share was last worked out, what it was, and whether the land held
     /// any snow.
     snow_share_at: Option<(glam::Vec3, u32, f32, bool)>,
@@ -250,6 +254,7 @@ impl Engine {
             umbrae: Vec::new(),
             clearings: Vec::new(),
             land: None,
+            bodies_of_sheets: ooze::Bodies::default(),
             snow_share_at: None,
             particles: particles::Particles::default(),
             flames: flames::Flames::default(),
@@ -314,6 +319,9 @@ impl Engine {
         self.model_ground.clear();
         self.model_ground_grid.0 = None;
         self.land = None;
+        for mesh in self.bodies_of_sheets.clear() {
+            self.scene.free_mesh(mesh);
+        }
         self.renderer.trails.clear();
         self.particles.hosts.clear();
         self.particles.external.clear();
@@ -476,6 +484,9 @@ impl Engine {
         overlay: Option<&overlay::Overlay>,
     ) -> Result<(), EngineError> {
         let t = std::time::Instant::now();
+        self.particles.lava =
+            self.renderer.calibration == renderer::Calibration::Physical && self.renderer.magma_on;
+        ooze::update(self);
         self.upload()?;
         let ms = frame_work::ms_since(t);
         frame_work::note(|w| w.upload_ms += ms);
@@ -608,6 +619,20 @@ impl Engine {
         };
         if !fire_lamps.is_empty() {
             kept.to_mut().extend(fire_lamps);
+        }
+        // The volcano ground's flares light the ground round them while the lava is drawn live.
+        if physical && self.renderer.magma_on {
+            if let Some(land) = &self.land {
+                let flares = lava::flare_lamps(
+                    land,
+                    self.renderer.weather.glowing_types,
+                    camera.position,
+                    self.renderer.clock,
+                );
+                if !flares.is_empty() {
+                    kept.to_mut().extend(flares);
+                }
+            }
         }
         // The client lights from the dats' own places, not the flames a light is drawn at; the
         // physical look does so in rooms, where the flame is on the wall, unless that place is

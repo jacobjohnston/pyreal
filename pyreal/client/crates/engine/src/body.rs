@@ -61,6 +61,8 @@ pub struct Body {
     pub fade: f32,
     /// The landblock it stands in, where the pack's local stand-ins for its parts are drawn.
     pub block: Option<u16>,
+    /// Its part lights on: its state word's `LIGHTING_ON_PS`.
+    pub lit: bool,
 }
 
 impl std::fmt::Debug for Body {
@@ -203,6 +205,7 @@ impl Body {
             wcid: 0,
             fade: 0.0,
             block: None,
+            lit: true,
         })
     }
 

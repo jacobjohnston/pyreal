@@ -155,6 +155,9 @@ pub fn twin_key(setup: DataId, cell: u32, frame: &Frame, scale: f32) -> Option<T
 const STEP_SHORTEST: f64 = 1.0 / 30.0 - 0.002;
 const STEP_LONGEST: f64 = 2.0;
 
+/// The seed the lava's bursts of sparks are drawn from ([`crate::lava::pop`]).
+const SPARK_SEED: u32 = 0x1A7A_5EED;
+
 impl std::fmt::Debug for Host {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Host")
@@ -233,6 +236,82 @@ fn heat(colour: Vec3, strength: f32) -> Look {
     Look::Heat {
         tint: crate::sparks::pack(colour),
         strength,
+    }
+}
+
+/// A Candeth Keep pillar `h`'s glow ([`crate::pillar_glow`]) at `(clock, eye, detail)`: each
+/// cap's deep blue pulse and its light, and its orb, flaring on its beat with a little light.
+fn pillar_glow(
+    h: &Host,
+    group: u32,
+    sprites: &HashMap<u32, Option<Sprite>>,
+    (clock, eye, detail): (f64, Vec3, f32),
+    drawn: &mut Vec<Drawn>,
+    lamps: &mut Vec<crate::lamps::Lamp>,
+) {
+    use crate::pillar_glow as ck;
+    let Some(Some(sprite)) = sprites.get(&ck::GLOW) else {
+        return;
+    };
+    // Retail's glow's largest scale, if the pillar's script runs, which says how far it shows.
+    let Some(scale) = h
+        .driver
+        .particles
+        .iter()
+        .find(|e| sprite_of(&e.info).0 == ck::GLOW)
+        .map(|e| e.info.start_scale.max(e.info.final_scale))
+    else {
+        return;
+    };
+    let o = h.frame.origin;
+    let seed = ck::seed_at(h.cell, Vec3::new(o.x, o.y, o.z));
+    let place = crate::asset::object::object_affine(&h.frame, h.driver.scale);
+    let colour = crate::spell_lightning::arc_colour(sprite.colour);
+    let deep = ck::deep(sprite.colour);
+    let pulse = ck::pulse(seed, clock);
+    let ball = |at: Vec3, radius: f32, look: Look| Drawn {
+        sprite: ck::GLOW,
+        transform: Affine3A::from_scale_rotation_translation(
+            Vec3::splat(radius),
+            glam::Quat::IDENTITY,
+            at,
+        ),
+        alpha: 1.0,
+        cell: h.cell,
+        distance: at.distance(eye),
+        light: false,
+        look,
+        age: 0.0,
+        seed,
+        group,
+    };
+    let light = |at: Vec3, colour: Vec3, share: f32, falloff: f32| {
+        let mut source = crate::glow::carried_source(colour, false);
+        source.intensity *= share;
+        source.falloff = falloff;
+        crate::lamps::place(&source, &Affine3A::from_translation(at), h.cell, u32::MAX)
+    };
+    for (k, &cap) in (0u32..).zip(ck::caps(h.setup.0)) {
+        let at = place.transform_point3(cap);
+        if at.distance(eye) / scale > sprite.reach * detail {
+            continue;
+        }
+        let pulsing = ck::PULSE_LEAST + (ck::PULSE_MOST - ck::PULSE_LEAST) * pulse;
+        drawn.push(ball(at, scale * ck::PULSE_SIZE, heat(deep, pulsing)));
+        lamps.push(light(
+            at,
+            deep,
+            ck::PULSE_LAMP * (0.25 + 0.75 * pulse),
+            ck::PULSE_FALLOFF,
+        ));
+        let f = ck::flare(seed, k, clock);
+        let hum = ck::HUM + ck::FLARE * f;
+        let tint = colour.lerp(Vec3::ONE, ck::FLARE_WHITE * f);
+        let radius = scale * (ck::HUM_SIZE + ck::FLARE_SIZE * f);
+        drawn.push(ball(at, radius, heat(tint, hum)));
+        if f > 1e-3 {
+            lamps.push(light(at, colour, ck::FLASH_LAMP * f, ck::FLASH_FALLOFF));
+        }
     }
 }
 
@@ -404,8 +483,8 @@ pub struct Particles {
     /// Whether the lighthouses' beacons are drawn as a magical white light ([`crate::beacons`]);
     /// off, as retail's added pictures.
     pub beacons: bool,
-    /// Whether rods of light are drawn as beams that light what is round them ([`crate::beams`]);
-    /// off, as retail's faint rods.
+    /// Whether rods of light are drawn as beams that light what is round them ([`crate::beams`]),
+    /// and Candeth Keep's pillars glow and pulse ([`crate::pillar_glow`]); off, as retail's faint rods and glow.
     pub beams: bool,
     /// Whether waterfalls are drawn as falling sheets of water ([`crate::falls`]); off, as
     /// retail's cards.
@@ -466,6 +545,15 @@ pub struct Particles {
     pub embers: Vec<crate::spell_fire::Ember>,
     pub shed: HashMap<u32, f64>,
     pub embers_at: f64,
+    /// Whether sparks burst over the lava ([`crate::lava`]): while the lava is drawn live.
+    pub lava: bool,
+    /// The lava sheets, which [`crate::ooze::update`] keeps.
+    pub lava_pools: Vec<crate::lava::Pool>,
+    /// The sparks alive; the bursts so far and the next one's time; and when they were last
+    /// stepped. Their picture is [`crate::lava::SPARK_PICTURE`], made ready while there is lava.
+    pub sparks: Vec<crate::lava::Spark>,
+    pub bursts: (u32, f64),
+    pub sparks_at: f64,
     /// Each bolt's core as last gathered (by body) and when, which gives its speed.
     pub heads: HashMap<u32, (Vec3, f64)>,
     /// Each ring spell's wave as it last flew (by body), to fade its dressing out once it ends.
@@ -584,6 +672,11 @@ impl Default for Particles {
             embers: Vec::new(),
             shed: HashMap::new(),
             embers_at: 0.0,
+            lava: false,
+            lava_pools: Vec::new(),
+            sparks: Vec::new(),
+            bursts: (0, 0.0),
+            sparks_at: 0.0,
             heads: HashMap::new(),
             waves: HashMap::new(),
             spells: true,
@@ -1429,6 +1522,8 @@ impl Particles {
         } else {
             Vec::new()
         };
+        // Asheron's spirits are figures of light ([`crate::glow::SPIRIT`]).
+        let spirit = self.smoke && crate::glow::spirit(driver);
         let roles: Vec<Option<Role>> = driver
             .particles
             .iter()
@@ -1452,6 +1547,15 @@ impl Particles {
                 } else {
                     self.role(e)
                         .map(|r| crate::spell_ring::keeps_bubbles(r, ring))
+                        .map(|r| match r {
+                            Role::Picture
+                                if spirit
+                                    && sprite_of(&e.info).0 == crate::glow::SPIRIT_PICTURE =>
+                            {
+                                Role::Glow(crate::glow::GlowKind::Ball as u8)
+                            }
+                            r => r,
+                        })
                 }
             })
             .collect();
@@ -1599,7 +1703,8 @@ impl Particles {
             let smoke = matches!(look, Look::Puff(k) if (crate::puffs::SMOKE..crate::puffs::HAZE).contains(&k));
             let stride = crate::puffs::stride(&e.info);
             let carried = match look {
-                Look::Glow(_) if !snowy => {
+                // A spirit's light is its glow alone: retail's spirit lights nothing.
+                Look::Glow(_) if !snowy && id != crate::glow::SPIRIT_PICTURE => {
                     sprite.glow.filter(|g| !g.glint()).map(|g| (0, g.colour))
                 }
                 // A void wisp swallows light and sheds none.
@@ -1929,6 +2034,18 @@ impl Particles {
                     ));
                 }
             }
+            // A Candeth Keep pillar's glow crackles ([`crate::pillar_glow`]).
+            let pillar = self.beams && crate::pillar_glow::is_pillar(h.setup.0);
+            if pillar {
+                pillar_glow(
+                    h,
+                    0x8000_0000 | u32::try_from(host).unwrap_or(0),
+                    &self.sprites,
+                    (self.clock, eye, self.detail),
+                    &mut self.drawn,
+                    &mut self.glow_lamps,
+                );
+            }
             // A geyser's jet: its spray round its foot is drawn in its volume.
             let jet = self.smoke
                 && h.driver.particles.iter().any(|e| {
@@ -1941,7 +2058,9 @@ impl Particles {
                 let Some(Some(sprite)) = self.sprites.get(&id) else {
                     continue;
                 };
-                if replaced.iter().any(|r| **r == *e.info) {
+                if replaced.iter().any(|r| **r == *e.info)
+                    || pillar && id == crate::pillar_glow::GLOW
+                {
                     continue;
                 }
                 if is_snowfall(&e.info)
@@ -2173,6 +2292,7 @@ impl Particles {
         self.hoops(eye, planes);
         self.drip(eye);
         self.embers(eye);
+        self.lava_sparks(eye);
         for d in std::mem::take(&mut self.external) {
             self.live += 1;
             let at = Vec3::from(d.transform.translation);
@@ -3790,6 +3910,61 @@ impl Particles {
         }
     }
 
+    /// Bursts the lava's sparks when the time comes ([`crate::lava::burst_site`]), steps them to
+    /// this frame and draws them ([`crate::lava::Spark`]).
+    fn lava_sparks(&mut self, eye: Vec3) {
+        let now = self.clock;
+        #[allow(clippy::cast_possible_truncation)] // a frame's seconds
+        let dt = (now - self.sparks_at).clamp(0.0, 0.1) as f32;
+        self.sparks_at = now;
+        let (n, next) = self.bursts;
+        if self.lava && now >= next {
+            let sprite = crate::lava::SPARK_PICTURE;
+            if let (Some(Some(_)), Some((at, cell))) = (
+                self.sprites.get(&sprite),
+                crate::lava::burst_site(&self.lava_pools, eye, n),
+            ) {
+                if self.sparks.len() < crate::lava::MOST_SPARKS {
+                    self.sparks
+                        .extend(crate::lava::pop(SPARK_SEED, n, at, now, cell, sprite));
+                }
+            }
+            // With no lava near, look again in a second.
+            let lava = crate::lava::near_lava(&self.lava_pools, eye);
+            let gap = crate::lava::burst_gap(n, lava).unwrap_or(1.0);
+            self.bursts = (n.wrapping_add(1), now + gap);
+        }
+        self.sparks.retain_mut(|s| {
+            s.step(dt);
+            s.age(now) < 1.0
+        });
+        for s in &self.sparks {
+            let Some(Some(sprite)) = self.sprites.get(&s.sprite) else {
+                continue;
+            };
+            let (colour, shows) = s.glow(s.age(now));
+            if shows <= 0.01 {
+                continue;
+            }
+            self.external.push(Drawn {
+                sprite: s.sprite,
+                transform: Affine3A::from_scale_rotation_translation(
+                    Vec3::splat(s.radius / sprite.half.max(1e-3)),
+                    glam::Quat::IDENTITY,
+                    s.at,
+                ),
+                alpha: shows,
+                cell: s.cell,
+                distance: s.at.distance(eye),
+                light: false,
+                look: heat(colour, crate::lava::SPARK_STRENGTH),
+                age: 0.0,
+                seed: s.seed,
+                group: 0x4000_0000,
+            });
+        }
+    }
+
     /// Steps the spells' embers to this frame and draws them ([`crate::spell_fire::Ember`]).
     fn embers(&mut self, eye: Vec3) {
         let now = self.clock;
@@ -4079,6 +4254,9 @@ impl Particles {
             let alpha = match (p.look, self.sprites.get(&p.sprite)) {
                 (Look::Mote, _) => p.seed,
                 (Look::Glow(_), Some(Some(Sprite { glow: Some(g), .. }))) => g.word(p.alpha),
+                (Look::Glow(_), _) if p.sprite == crate::glow::SPIRIT_PICTURE => {
+                    crate::glow::SPIRIT.word(p.alpha)
+                }
                 (Look::Sigil { tint, .. }, _) => {
                     crate::spell_sigil::light(crate::sparks::unpack(tint)).word(p.alpha)
                 }

@@ -93,7 +93,7 @@ fn room_flicker(l: Lamp) -> vec3<f32> {
 // only the dats' own lights. A moving object's (and the viewer's) is Direct3D's, its colour over
 // the distance facing it, to its range. Any other is burned into the room: wrapped half way round,
 // over the distance cubed past a metre, to 1.3 of its falloff, no more than its colour.
-fn retail_lamp(l: Lamp, n: vec3<f32>, to: vec3<f32>, d: f32) -> vec3<f32> {
+fn retail_lamp(l: Lamp, n: vec3<f32>, to: vec3<f32>, d: f32, through: f32) -> vec3<f32> {
     if ((l.flags & 1024u) == 0u || (l.flags & 2048u) != 0u) {
         return vec3<f32>(0.0);
     }
@@ -101,7 +101,7 @@ fn retail_lamp(l: Lamp, n: vec3<f32>, to: vec3<f32>, d: f32) -> vec3<f32> {
         return lamp_retail(l) * max(dot(n, to / d), 0.0) / d;
     }
     let reach = l.range * (1.3 / 1.5);
-    let n_dot = (dot(n, to) + d * 0.5) * 0.6666667;
+    let n_dot = (mix(dot(n, to), max(dot(n, to), 0.0), through) + d * 0.5) * 0.6666667;
     if (d >= reach || n_dot <= 0.0) {
         return vec3<f32>(0.0);
     }
@@ -109,6 +109,25 @@ fn retail_lamp(l: Lamp, n: vec3<f32>, to: vec3<f32>, d: f32) -> vec3<f32> {
     let retail = lamp_retail(l);
     return min(retail * (1.0 - d / reach) * (n_dot / denom), retail / max(l.intensity, 1e-6));
 }
+
+// How far `l`, `to` away, lights `p` through a wall: from another room (outside its own room's box,
+// its first) and just behind the face. Such light takes no shape from the face's angle to the lamp,
+// as the client's corners don't; a lamp further behind keeps it, as an open hall's next room does.
+fn lamp_through(l: Lamp, p: vec3<f32>, n: vec3<f32>, to: vec3<f32>) -> f32 {
+    if (l.rooms_count == 0u) {
+        return 0.0;
+    }
+    let b = lamps[l.rooms_first];
+    if (all(p >= b.position - ROOM_SLACK) && all(p <= b.colour + ROOM_SLACK)) {
+        return 0.0;
+    }
+    return 1.0 - smoothstep(THROUGH_NEAR, THROUGH_FAR, -dot(n, to));
+}
+
+// How far behind a face a lamp in another room lights it through the wall, metres: fully to the
+// first, not past the second.
+const THROUGH_NEAR: f32 = 0.6;
+const THROUGH_FAR: f32 = 1.2;
 
 // Whether `l` lights `p`: inside one of its rooms' boxes, so no wall passes its light.
 fn lamp_reaches(l: Lamp, p: vec3<f32>) -> bool {
@@ -248,7 +267,7 @@ fn lamp_light(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32, f0: vec3
             {
                 // The client's burn of a cell's lights: wrapped half way round, over the square
                 // of the distance past a metre, to 1.3 of its falloff, each no more than its colour.
-                let wrapped = select(max(ndl + 0.5, 0.0) * 0.6666667, lit, volume);
+                let wrapped = select(max(mix(ndl, max(ndl, 0.0), lamp_through(l, world, n, to)) + 0.5, 0.0) * 0.6666667, lit, volume);
                 let reach = max(1.0 - d / (l.range * (1.3 / 1.5)), 0.0);
                 let strength = select(top, min(top, MAGIC_INTENSITY), magic(l));
                 let one = min(tint * strength * reach * wrapped / max(d2, 1.0), tint) * room_flame * copies;
@@ -266,7 +285,7 @@ fn lamp_light(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32, f0: vec3
             // A volume takes the client's light as its colour over the distance, to its range.
             out.diffuse += lamp_retail(l) * flame * (lit / max(d, 1.0)) * (1.0 - smoothstep(0.85, 1.0, d / l.range)) * vis * copies;
         } else {
-            out.diffuse += retail_lamp(l, n, to, d) * copies;
+            out.diffuse += retail_lamp(l, n, to, d, lamp_through(l, world, n, to)) * copies;
         }
     }
     if (!indoor && has(F_PHYSICAL)) {

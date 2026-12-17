@@ -762,8 +762,8 @@ impl AssetLoader {
                     .iter()
                     .zip(&body.materials)
                     .map(|(p, m)| pyreal_art_pack::PackPrimitive {
-                        vertices: Arc::new(Vec::new()),
-                        indices: Arc::new(p.indices.clone()),
+                        vertices: Vec::new().into(),
+                        indices: p.indices.to_vec().into(),
                         material: *m,
                     })
                     .collect(),
@@ -1383,6 +1383,9 @@ impl AssetLoader {
             if crate::asset::material::is_ooze(&s, &|t| self.print_of(Some(store), t)) {
                 pack.kind = Some(SurfaceKind::Ooze);
             }
+            if crate::asset::material::is_lava_sheet(&s, &|t| self.print_of(Some(store), t)) {
+                pack.kind = Some(SurfaceKind::Lava);
+            }
             if key.2.is_some() {
                 // A tinted picture is the dat's; the pack's picture would lose the tint.
                 pack.base = None;
@@ -1662,38 +1665,40 @@ impl AssetLoader {
     ) -> Option<MeshId> {
         let webs = self.weave_webs(engine, store, &mut mesh, id, variant);
         let polished = self.polish && crate::spell_blade::is_blade(id);
-        // Retail's acid: its sheet's open edge rounded down to the floor ([`crate::ooze`]).
-        let acid: Vec<usize> = mesh
+        // Retail's acid and lava sheets, and which are lava: their bodies' open edges are rounded
+        // down to the floor ([`crate::ooze`]).
+        let acid: Vec<(usize, bool)> = mesh
             .submeshes
             .iter()
             .enumerate()
-            .filter(|(_, s)| {
-                s.surface
-                    .and_then(|sf| decode::<Surface>(store, DbType::Surface, sf))
-                    .is_some_and(|rec| {
-                        crate::asset::material::is_ooze(&rec, &|t| self.print_of(Some(store), t))
-                    })
+            .filter_map(|(k, s)| {
+                let rec = decode::<Surface>(store, DbType::Surface, s.surface?)?;
+                let print = |t| self.print_of(Some(store), t);
+                if crate::asset::material::is_lava_sheet(&rec, &print) {
+                    Some((k, true))
+                } else {
+                    crate::asset::material::is_ooze(&rec, &print).then_some((k, false))
+                }
             })
-            .map(|(k, _)| k)
             .collect();
-        let lips = crate::ooze::add_lips(&mut mesh, &acid);
+        // Their outlines, whose bodies take one lip round their outer edge.
+        let outlines: Vec<(usize, Vec<Vec<glam::Vec2>>, f32, bool)> = acid
+            .iter()
+            .filter_map(|&(k, lava)| {
+                let (rings, height) = crate::ooze::outline(&mesh, k)?;
+                let flat = rings
+                    .iter()
+                    .map(|r| {
+                        r.iter()
+                            .map(|v| glam::Vec2::new(v.position[0], v.position[1]))
+                            .collect()
+                    })
+                    .collect();
+                Some((k, flat, height, lava))
+            })
+            .collect();
         let mut draws = Vec::with_capacity(mesh.submeshes.len());
         for (k, s) in mesh.submeshes.iter().enumerate() {
-            if lips.contains(&k) {
-                let m = s
-                    .surface
-                    .and_then(|surface| self.material(engine, store, surface, false))
-                    .and_then(|(index, f)| {
-                        let mut record = *engine.materials.material(index)?;
-                        record.pad |= crate::asset::material::VIEWS_LIP;
-                        record.emissive[1] = lip_top(&mesh, k)?;
-                        let lip = engine.materials.add_material(record).ok()?;
-                        self.stats.materials += 1;
-                        Some((lip, f))
-                    });
-                draws.push(m.map(|(index, f)| (index, pipeline_for(f, s.sides))));
-                continue;
-            }
             if let Some((silk, material, cards)) = &webs {
                 if k == *silk {
                     draws.push(Some((*material, PipelineKind::Web)));
@@ -1735,6 +1740,24 @@ impl AssetLoader {
             .scene
             .add_mesh(&engine.gpu, &mesh, |k| draws.get(k).copied().flatten())
             .ok()?;
+        let parts: Vec<crate::ooze::SheetPart> = outlines
+            .into_iter()
+            .filter_map(|(k, rings, height, lava)| {
+                let (material, pipeline) = draws.get(k).copied().flatten()?;
+                Some(crate::ooze::SheetPart {
+                    rings,
+                    height,
+                    lava,
+                    material,
+                    pipeline,
+                })
+            })
+            .collect();
+        if parts.is_empty() {
+            engine.scene.sheets.remove(&id.0);
+        } else {
+            engine.scene.sheets.insert(id.0, parts);
+        }
         self.submeshes.insert(id.0, mesh.submeshes);
         Some(id)
     }
@@ -2154,6 +2177,19 @@ impl AssetLoader {
         }
     }
 
+    /// Once a frame: makes the lava's sparks' picture ready while there is lava drawn live
+    /// ([`crate::lava::SPARK_PICTURE`]).
+    pub fn tick_sparks(&mut self, engine: &mut Engine, store: &RetailDatStore) {
+        if engine.particles.lava && !engine.particles.lava_pools.is_empty() {
+            crate::particles::prepare_sprite(
+                engine,
+                self,
+                store,
+                DataId(crate::lava::SPARK_PICTURE),
+            );
+        }
+    }
+
     /// Once a frame: takes what the faces' thread has made onto the pools (the faces near players
     /// draw given their detail, heads shaped in full ready to draw), and lets go of detail no near
     /// player has drawn for its grace: materials drawn plain again, maps and heads freed.
@@ -2521,7 +2557,9 @@ impl AssetLoader {
     /// Object `id`'s lamps at `at` in cell slot `cell`, belonging to object number `object`: the
     /// pack's where it gives the object some there, else the dats', else a creature's glow (an
     /// acid creature's glow in place of its own; none for a body of clear crystal). For an object
-    /// that moves, whose lamps are placed again each frame.
+    /// that moves, whose lamps are placed again each frame. Unless `lit` (its state word's
+    /// `LIGHTING_ON_PS`), its setup's lights are off and the pack's stand-ins with them.
+    #[allow(clippy::too_many_arguments)]
     pub fn lamps_at(
         &mut self,
         store: &RetailDatStore,
@@ -2530,11 +2568,17 @@ impl AssetLoader {
         cell: u32,
         object: u32,
         creature: bool,
+        lit: bool,
     ) -> Vec<crate::lamps::Lamp> {
-        let retail = self.lamps.sources(store, id).to_vec();
+        let retail = if lit {
+            self.lamps.sources(store, id).to_vec()
+        } else {
+            Vec::new()
+        };
         let sources = self
             .pack
             .as_ref()
+            .filter(|_| lit)
             .and_then(|p| crate::lamps::pack_sources(&p.pack, id, cell == OUTSIDE, &retail))
             .unwrap_or(retail);
         // A body of clear crystal (an ice golem's) is lit, not a light: its luminosity is retail's ice.
@@ -3256,15 +3300,23 @@ impl AssetLoader {
                 .material
                 .blink
                 .filter(|_| p.material.brew.is_none() && p.material.emissive > 0.0);
+            // A picture that runs on: its repeats a second across and down.
+            let scroll = p
+                .material
+                .scroll
+                .filter(|_| p.material.brew.is_none() && blink.is_none() && views == 0);
             let views = views
                 | if p.material.brew.is_some() {
                     crate::asset::material::VIEWS_BREW
                 } else if blink.is_some() {
                     crate::asset::material::VIEWS_BLINK
+                } else if scroll.is_some() {
+                    crate::asset::material::VIEWS_SCROLL
                 } else {
                     0
                 };
             let brew = blink.map_or(brew, |b| [b.period, b.phase, b.on]);
+            let brew = scroll.map_or(brew, |[u, v]| [u, v, 0.0]);
             let record = MaterialRecord {
                 base_color: p.material.base_color,
                 emissive: [p.material.emissive, brew[0], brew[1], brew[2]],
@@ -3287,6 +3339,9 @@ impl AssetLoader {
             };
             let material = engine.materials.add_material(record).ok();
             self.stats.materials += usize::from(material.is_some());
+            if let Some(m) = material.filter(|_| scroll.is_some()) {
+                engine.scene.mark_scrolling(m);
+            }
             draws.push(material.map(|m| (m, pipeline_for(f, sub.sides))));
         }
         draws
@@ -5343,18 +5398,6 @@ fn tinted_average(
     }
     let n = (texels.len() as u64).max(1);
     Some(sum.map(|s| u8::try_from(s / n).unwrap_or(u8::MAX)))
-}
-
-/// The height of lip sub-mesh `k` of `mesh`'s top over the model's zero: its highest vertex.
-fn lip_top(mesh: &crate::asset::mesh::MeshData, k: usize) -> Option<f32> {
-    let s = mesh.submeshes.get(k)?;
-    let first = s.first_index as usize;
-    mesh.indices
-        .get(first..first + s.index_count as usize)?
-        .iter()
-        .filter_map(|&i| mesh.vertices.get(i as usize))
-        .map(|v| v.position[2])
-        .reduce(f32::max)
 }
 
 /// A plain colour for ground the dats give no single picture (the older dats shift their

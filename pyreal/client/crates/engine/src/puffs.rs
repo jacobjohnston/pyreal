@@ -407,12 +407,17 @@ pub fn rise(ty: pyreal_animation::data::ParticleType, [a, b, c]: [f32; 3]) -> f3
 /// Steam, frost mist and snow: an endless stream of soft additive puffs, white or cold, that swell
 /// over a second or more. A white puff that sinks is a frost elemental's snow; one that rises,
 /// vapour. A cold one only from a big puff (a pillar of frost's mist), since small cold ones are a
-/// spirit's flames. White puffs half a metre across are a pool's wisps; cold ones must be larger.
+/// spirit's flames, a grey one too (the Emissary of Asheron's glow, 0x0100205C). White puffs half
+/// a metre across are a pool's wisps; cold ones must be larger.
 #[must_use]
 pub fn steam_of(tone: Tone, additive: bool, e: &Stream) -> Option<u8> {
     let least = if tone.cool { 0.8 } else { 0.5 };
     let swells = e.final_scale >= e.start_scale * 1.4 && e.start_scale.max(e.final_scale) >= least;
-    let cloud = tone.grey || (tone.cool && e.start_scale >= 2.0);
+    let cloud = if tone.cool {
+        e.start_scale >= 2.0
+    } else {
+        tone.grey
+    };
     if !additive || tone.flat || !e.endless || e.lifespan < 1.5 || !swells || !cloud || e.light {
         return None;
     }

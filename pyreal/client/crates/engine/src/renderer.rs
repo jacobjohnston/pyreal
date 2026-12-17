@@ -952,7 +952,8 @@ pub mod flags {
     pub const LAST_FRAME: u32 = 524_288;
     /// Metal and mirrors mirror nothing round them ([`crate::diagnose`]'s `mirrors`).
     pub const NO_MIRRORS: u32 = 1_048_576;
-    /// Retail's acid is drawn as ooze (`SurfaceKind::Ooze`): water is drawn as water.
+    /// Retail's acid is drawn as ooze (`SurfaceKind::Ooze`) and its lava live
+    /// (`SurfaceKind::Lava`): Animated Magma & Acid ([`crate::renderer::Renderer::magma_on`]).
     pub const OOZE: u32 = 2_097_152;
 }
 
@@ -1601,6 +1602,9 @@ pub struct Renderer {
     pub water_on: bool,
     /// Whether fountains and basins are drawn as water while the water is ([`crate::fountains`]).
     pub fountains_on: bool,
+    /// The acid and lava drawn live, with the lava's sparks, heat and flares (Animated Magma &
+    /// Acid, [`crate::lava`]).
+    pub magma_on: bool,
     /// The ground cover, when the pack has some, and whether it is drawn.
     pub cover: Option<crate::cover::Cover>,
     /// The land field last given, whose footprints a cover made later takes.
@@ -1982,10 +1986,17 @@ impl Renderer {
             .targets
             .as_ref()
             .map_or((0, 0), |t| (t.bytes - t.vapour_bytes, t.vapour_bytes));
-        let lasting = [&self.shadow_atlas, &self.land_texture, &self.shore_texture]
-            .into_iter()
-            .map(crate::memory::texture_bytes)
-            .sum::<u64>();
+        let lasting = [
+            &self.shadow_atlas,
+            &self.land_texture,
+            &self.shore_texture,
+            self.trails.texture(),
+            self.weather.shelter_map().0,
+            self.air.volume(),
+        ]
+        .into_iter()
+        .map(crate::memory::texture_bytes)
+        .sum::<u64>();
         (targets + lasting + self.temporal.picture_bytes(), vapour)
     }
 
@@ -2081,13 +2092,14 @@ impl Renderer {
         let clouds = job!(jobs, [gpu, frame_layout, materials_layout], {
             crate::clouds::Clouds::new(&gpu, &frame_layout, &materials_layout)
         });
+        let full = scene.sizes.world_maps;
         let air = job!(jobs, [gpu, frame_layout], {
-            crate::air::Air::new(&gpu, &frame_layout, COMMON, FULLSCREEN, HDR)
+            crate::air::Air::new(&gpu, &frame_layout, COMMON, FULLSCREEN, HDR, full)
         });
         let weather = job!(jobs, [gpu, frame_layout], {
-            crate::weather::Weather::new(&gpu, &frame_layout, COMMON, HDR, DEPTH)
+            crate::weather::Weather::new(&gpu, &frame_layout, COMMON, HDR, DEPTH, full)
         });
-        let trails = job!(jobs, [gpu], crate::snow::Trails::new(&gpu));
+        let trails = job!(jobs, [gpu], crate::snow::Trails::new(&gpu, full));
         let water = job!(jobs, [gpu, frame_layout], {
             crate::water::WaterGpu::new(&gpu, &frame_layout, &crate::water::WaterTable::default())
         });
@@ -2546,8 +2558,8 @@ impl Renderer {
         let shadow_atlas = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("shadow atlas"),
             size: wgpu::Extent3d {
-                width: crate::shadows::ATLAS,
-                height: crate::shadows::ATLAS,
+                width: scene.sizes.shadow_atlas,
+                height: scene.sizes.shadow_atlas,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -2579,9 +2591,10 @@ impl Renderer {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let fall_room = if full { crate::falls::RUNTIME_FALLS } else { 1 };
         let fall_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("frame falls"),
-            size: crate::falls::FALL_SIZE * crate::falls::RUNTIME_FALLS as u64,
+            size: crate::falls::FALL_SIZE * fall_room as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -2592,7 +2605,11 @@ impl Renderer {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let cluster_capacity = CLUSTER_TILES.0 * CLUSTER_TILES.1;
+        let cluster_capacity = if full {
+            CLUSTER_TILES.0 * CLUSTER_TILES.1
+        } else {
+            1
+        };
         let (cluster_counts, cluster_lamps) = cluster_buffers(device, cluster_capacity);
         let cluster_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("clusters"),
@@ -4197,7 +4214,7 @@ impl Renderer {
         // The mirrors' pixels to trace, and the trace's dispatch ([`MIRROR_ARGS_RESET`]).
         let mirror_list = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("mirror pixels"),
-            size: MIRROR_PIXELS * 4,
+            size: if full { MIRROR_PIXELS * 4 } else { 4 },
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
@@ -4281,7 +4298,7 @@ impl Renderer {
             flame_buffer,
             flames_drawn: 0,
             fall_buffer,
-            fall_room: crate::falls::RUNTIME_FALLS,
+            fall_room,
             falls_drawn: 0,
             jet_buffer,
             jets_drawn: 0,
@@ -4311,6 +4328,7 @@ impl Renderer {
             water: water.wait(),
             water_on: true,
             fountains_on: true,
+            magma_on: true,
             cover: None,
             land_footprints: None,
             cover_on: true,
@@ -5286,7 +5304,7 @@ impl Renderer {
         if physical && self.water_on && view.outside && (near_water || far_water) {
             features |= flags::WATER;
         }
-        if physical && self.water_on {
+        if physical && self.magma_on {
             features |= flags::OOZE;
         }
         // The nearest few shadowed lamps whose light reaches near the eye get ray-traced slots.

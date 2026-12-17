@@ -26,8 +26,9 @@
 //! | Volumetric Smoke (off) | smoke, steam, mist and creatures' vapour drawn as their pictures ([`pyreal_engine::particles::Particles::smoke`]) |
 //! | Flowing Waterfalls (off) | waterfalls drawn as their emitters' cards ([`pyreal_engine::falls`]) |
 //! | Flowing Fountains (off) | fountains' jets drawn as their bubbles ([`pyreal_engine::fountains`]) |
+//! | Animated Magma & Acid (off) | the acid's and lava's pools drawn as their pictures, and the lava's extras left out ([`pyreal_engine::lava`]) |
 //! | Living Flames (off) | fires drawn as their emitters' pictures ([`pyreal_engine::flames`]) |
-//! | Light Beams (off) | beacons and rods of light drawn as their pictures ([`pyreal_engine::beams`], [`pyreal_engine::beacons`]) |
+//! | Light Beams (off) | beacons, rods of light and Candeth Keep's pillars drawn as their pictures ([`pyreal_engine::beams`], [`pyreal_engine::beacons`], [`pyreal_engine::pillar_glow`]) |
 //! | Enhanced Spell Effects (off) | spells drawn as their pictures, without dressing, rings, armour suits or fading |
 //! | Enhanced Lighting (off) | the client's own light ([`pyreal_engine::renderer::Calibration::Retail`]): none of the effects drawn inside the better lighting |
 //! | Enhanced Assets (off) | no art pack drawn, nor the loader's polish ([`crate::gpu`]) |
@@ -95,9 +96,11 @@ pub struct Settings {
     pub falls: bool,
     /// Flowing Fountains: fountains' jets drawn as streams.
     pub fountains: bool,
+    /// Animated Magma & Acid: the acid and lava drawn live.
+    pub magma: bool,
     /// Living Flames: fires drawn as flames.
     pub flames: bool,
-    /// Light Beams: beacons and rods of light drawn as beams.
+    /// Light Beams: beacons and rods of light drawn as beams, Candeth Keep's pillars glowing and pulsing.
     pub beams: bool,
     /// Enhanced Spell Effects: spells dressed, rings, armour suits and fading.
     pub spells: bool,
@@ -205,6 +208,7 @@ impl Settings {
             smoke: !on(F::NoVolumetricSmoke),
             falls: !on(F::NoFlowingWaterfalls),
             fountains: !on(F::NoFlowingFountains),
+            magma: !on(F::NoAnimatedMagma),
             flames: !on(F::NoLivingFlames),
             beams: !on(F::NoLightBeams),
             spells: !on(F::NoEnhancedSpellEffects),
@@ -252,6 +256,7 @@ impl Settings {
         r.foliage_wind = if self.wind { 1.0 } else { 0.0 };
         r.webs.on = self.webs;
         r.fountains_on = self.fountains;
+        r.magma_on = self.magma;
         engine.particles.smoke = self.smoke;
         engine.particles.falls = self.falls;
         engine.flames.on = self.flames;

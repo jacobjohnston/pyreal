@@ -622,6 +622,106 @@ fn a_vents_steam_rises_thinly_and_a_rooms_haze_is_haze() {
     assert_eq!(torch, None, "a torch's flame");
 }
 
+/// The Emissary of Asheron's body 0x020009BB is a few small glows (emitters 0x32000586 and
+/// 0x32000587, picture 0x0100205C, grey with a cold cast) that retail draws as pictures: no frost
+/// mist, nor any other volume. A pillar of frost 0x020009DD's big cold puffs stay frost.
+#[test]
+fn the_emissarys_small_cold_glows_are_no_frost_mist() {
+    use pyreal_engine::puffs::{placed_kind, FROST};
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let assets = DatAnimAssets::new(Arc::clone(&store));
+    let kind = |emitter: u32, picture: u32| {
+        let e = assets.emitter_info(DataId(emitter)).expect("the emitter");
+        placed_kind(&store, DataId(picture), &e)
+    };
+    assert!(pyreal_engine::lamps::tone(&store, DataId(0x0100_205C)).cool);
+    for emitter in [0x3200_0586, 0x3200_0587] {
+        assert_eq!(kind(emitter, 0x0100_205C), None, "{emitter:#010X}");
+    }
+    assert_eq!(
+        kind(0x3200_05B2, 0x0100_10A3),
+        Some(FROST),
+        "the pillar's mist"
+    );
+}
+
+/// Asheron's spirits (setup 0x020009BB, the Emissary of Asheron's body) are figures of light: their
+/// glows 0x0100205C are drawn as light, and light nothing round them. A Glacial Knight's chest glow
+/// of the same picture (0x02001482) stays its picture.
+#[test]
+fn an_emissary_is_a_figure_of_light_that_lights_nothing() {
+    use pyreal_engine::particles::Look;
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let assets: Arc<dyn AnimAssets> = Arc::new(DatAnimAssets::new(Arc::clone(&store)));
+    let picture = pyreal_engine::glow::SPIRIT_PICTURE;
+    let drawn = |setup: u32| -> (Vec<Look>, usize) {
+        let mut d = MotionDriver::new(Arc::clone(&assets));
+        assert!(d.set_setup(assets.setup(DataId(setup)).expect("the setup")));
+        d.env.in_cell = true;
+        let mut p = Particles {
+            smoke: true,
+            ..Particles::default()
+        };
+        p.sprites.insert(
+            picture,
+            Some(pyreal_engine::particles::Sprite {
+                mesh: pyreal_engine::scene::MeshId(0),
+                draws: Vec::new(),
+                mode: 0,
+                reach: 100.0,
+                tone: pyreal_engine::lamps::Tone::default(),
+                size: 0.5,
+                colour: glam::Vec3::splat(0.05),
+                slender: false,
+                half: 0.5,
+                bound: 1.0,
+                fire: None,
+                glow: None,
+                soft: false,
+                beam: None,
+            }),
+        );
+        let frame = Frame::new(Vec3::new(30.0, 40.0, 12.0), Quat::IDENTITY);
+        for k in 0..120 {
+            d.env.position = Position::new(CellId(0x1134_0025), frame);
+            d.cur_time = ServerTime(1000.0 + f64::from(k) / 60.0);
+            d.update_parts(&frame);
+            d.update_scripts();
+            d.update_particles(true);
+        }
+        let none = (Vec::new(), Vec::new());
+        p.gather(
+            &d,
+            OUTSIDE,
+            glam::Vec3::ZERO,
+            glam::Vec3::new(30.0, 35.0, 13.0),
+            false,
+            false,
+            &none,
+        );
+        let looks = p
+            .external
+            .iter()
+            .filter(|x| x.sprite == picture)
+            .map(|x| x.look)
+            .collect();
+        (looks, p.glow_lamps.len())
+    };
+    let (spirit, lamps) = drawn(0x0200_09BB);
+    assert!(!spirit.is_empty(), "its glows show");
+    assert!(
+        spirit.iter().all(|l| matches!(l, Look::Glow(_))),
+        "{spirit:?}"
+    );
+    assert_eq!(lamps, 0, "it lights nothing");
+    let (knight, _) = drawn(0x0200_1482);
+    assert!(!knight.is_empty(), "the knight's glow shows");
+    assert!(
+        knight.iter().all(|l| !matches!(l, Look::Glow(_))),
+        "{knight:?}"
+    );
+}
+
 /// A dungeon's mist 0x02000401 (emitter 0x3200013A, wide grey puffs that add their light, born
 /// three quarters clear) is a veil, drawn at retail's strength. The vent's steam of the same
 /// picture stays steam, and a mist of puffs that shrink or a torch's flame is no veil.
@@ -2246,6 +2346,49 @@ fn every_vital_and_aura_spark_is_a_sigil_and_no_other_is() {
                     }
                 }
             }
+        }
+    }
+}
+
+/// Candeth Keep's pillars' glow stands on each column's axis: the middle of the column's top ring
+/// in the pillar's model, within a centimetre, for every cap.
+#[test]
+fn the_pillars_glow_stands_on_their_columns() {
+    use pyreal_assets::{Decode, GfxObj, Setup};
+    use pyreal_engine::pillar_glow;
+    let store = pyreal_dat::testing::open_store_or_fail();
+    for &setup in &pillar_glow::SETUPS {
+        let id = DataId(setup);
+        let bytes = store.read_typed(DbType::Setup, id).expect("the pillar");
+        let s = Setup::decode_payload_in(store.era_of(id), id, &bytes).expect("its setup");
+        let part = s.parts[0];
+        let bytes = store.read_typed(DbType::GfxObj, part).expect("its model");
+        let g = GfxObj::decode_payload_in(store.era_of(part), part, &bytes).expect("its model");
+        for cap in pillar_glow::caps(setup) {
+            // The column's top ring under this cap: the model's points 4.25 to 4.46 m up near it.
+            let ring: Vec<_> = g
+                .vertex_array
+                .vertices
+                .iter()
+                .map(|v| v.position)
+                .filter(|p| (4.25..4.46).contains(&p.z) && (p.y - cap.y).abs() < 0.6)
+                .collect();
+            assert!(ring.len() >= 6, "{setup:#010X}: {} points", ring.len());
+            let (lo, hi) = ring.iter().fold(
+                ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN)),
+                |(lo, hi), p| {
+                    (
+                        (lo.0.min(p.x), lo.1.min(p.y)),
+                        (hi.0.max(p.x), hi.1.max(p.y)),
+                    )
+                },
+            );
+            let mid = ((lo.0 + hi.0) / 2.0, (lo.1 + hi.1) / 2.0);
+            let off = pyreal_primitives::num::math::hypotf(mid.0 - cap.x, mid.1 - cap.y);
+            assert!(
+                off < 0.01,
+                "{setup:#010X}: {cap:?} is {off} m off the column's {mid:?}"
+            );
         }
     }
 }

@@ -75,10 +75,28 @@ const GATE_BODY: vec2<f32> = vec2<f32>(0.55, 0.6);
 const GATE_SHADE: vec2<f32> = vec2<f32>(0.1, 0.25);
 const GATE_LIP: vec3<f32> = vec3<f32>(0.68, 0.12, 0.4);
 const GATE_SKIN: vec2<f32> = vec2<f32>(0.55, 0.86);
-// How much of the body's shading the arms take.
+// How much of the body's shading the arms take where it lies behind them, and the least of their
+// glow they keep where it is darkest.
 const GATE_SELF: f32 = 1.0;
+const GATE_ARMS_LEAST: f32 = 0.5;
+// How much of what is behind them the arms hide past the body, where they glow over the world, and
+// how much the arms and body hide where shaded darkest.
+const GATE_LOOSE: f32 = 0.3;
+const GATE_SEEN: f32 = 0.25;
 // How much of the daylight its body gives back.
 const GATE_DAY: f32 = 0.6;
+
+// A bell round 0 that is 1 there: a square, never `pow` of what may be below 0, which Vulkan and
+// Direct3D leave undefined.
+fn gate_bell(x: f32) -> f32 {
+    return exp(-x * x);
+}
+
+// An arm's profile across it at `phase` (radians, its middle at 0), narrowed by `power`. Its base is
+// kept from dipping below 0, as a fast cosine may, where `pow` would give NaN.
+fn gate_arm(phase: f32, power: f32) -> f32 {
+    return pow(max(0.5 + 0.5 * cos(phase), 0.0), power);
+}
 
 // How far its funnel's face lies behind its rim at `out` (over its radius) from its middle: its
 // heart sunk back away from the eye, so its arms run down into it.
@@ -122,7 +140,7 @@ fn gate_at(q: vec3<f32>, axis: vec3<f32>, u: vec3<f32>, v: vec3<f32>, radius: f3
         let width = mix(GATE_WIDTH.x, GATE_WIDTH.y, own) * (1.0 + GATE_SWELL * sin(out * 9.0 + which * 1.7));
         // As narrow as one of all of them would be in a single set.
         let narrow = (GATE_ALL / count) * (GATE_ALL / count);
-        let shape = pow(0.5 + 0.5 * cos(count * bent), narrow / width);
+        let shape = gate_arm(count * bent, narrow / width);
         let end = GATE_END.x + GATE_END.y * sin(3.0 * bent + seed) + GATE_END.z * sin(5.0 * bent + seed * 2.0);
         let tip = smoothstep(end + 0.04, end - 0.22, out);
         joined = 1.0 - (1.0 - joined) * (1.0 - shape * tip * GATE_SETS[j].z);
@@ -136,9 +154,17 @@ fn gate_at(q: vec3<f32>, axis: vec3<f32>, u: vec3<f32>, v: vec3<f32>, radius: f3
     let ball = (1.0 - out * out * out) * smoothstep(1.0, 0.7, out);
     let base = 1.0 - exp(-ball * 2.5);
     let dense = smoothstep(0.0, GATE_EDGE, base - GATE_ERODE * (1.0 - n)) * whirl * tip * GATE_DENSE / radius;
-    let rim = exp(-pow((out - GATE_RIM.x) / GATE_RIM.y, 2.0)) * GATE_RIM.z;
-    let core = 1.0 + GATE_CORE.y * exp(-pow(out / GATE_CORE.x, 2.0));
+    let rim = gate_bell((out - GATE_RIM.x) / GATE_RIM.y) * GATE_RIM.z;
+    let core = 1.0 + GATE_CORE.y * gate_bell(out / GATE_CORE.x);
     return vec2<f32>(dense, (0.35 + 0.9 * n) * (1.0 + rim) * core * arms * tip);
+}
+
+// The share of what is behind it a part of the portal hides: `stood`, the share its smoke or body
+// stands in the way, `held`, how much of the body lies behind it, and `bright`, how brightly it is lit
+// (1 at its fullest). Past the body and where shaded it lets what is behind it show, so it never
+// darkens the world, as retail's swirl, drawn by adding light, never does.
+fn gate_hides(stood: f32, held: f32, bright: f32) -> f32 {
+    return stood * mix(GATE_LOOSE, 1.0, held) * mix(GATE_SEEN, 1.0, clamp(bright, 0.0, 1.0));
 }
 
 // The sun's and sky's light outdoors, the room's indoors.
@@ -235,21 +261,25 @@ fn gate_layer(in: PuffOut, axis: vec3<f32>, own: vec3<f32>) -> vec4<f32> {
     let key = smoothstep(-0.45, 0.45, dot(n, vec3<f32>(0.0, 0.0, 1.0)));
     let deep = (1.0 - s) * (1.0 - s);
     let shade = mix(GATE_SHADE.x, 1.0, pow(max(dot(n, -dir), 0.0), 3.0) * key) * (1.0 + GATE_SHADE.y * deep);
-    let lip = exp(-pow((s - GATE_LIP.x) / GATE_LIP.y, 2.0)) * GATE_LIP.z;
+    let lip = gate_bell((s - GATE_LIP.x) / GATE_LIP.y) * GATE_LIP.z;
     let hue = mix(heart_tint, tint, smoothstep(0.15, 0.6, s));
-    let rim = exp(-pow((s - GATE_RIM.x) / GATE_RIM.y, 2.0));
-    let core = exp(-pow(s / GATE_CORE.x, 2.0));
+    let rim = gate_bell((s - GATE_RIM.x) / GATE_RIM.y);
+    let core = gate_bell(s / GATE_CORE.x);
     let white = min(GATE_WHITE * rim + GATE_CORE.z * core, 1.0) * lit;
-    let glow = mix(hue, vec3<f32>(max(max(hue.r, hue.g), hue.b)), white) * here.y * GATE_GLOW * lit
-        * mix(1.0, shade, GATE_SELF);
+    // Past the body the arms glow unshaded over the world.
     let ragged = 0.03 * sin(5.0 * atan2(dot(flat, v), dot(flat, u)) + seed);
-    let cover = GATE_BODY.x * smoothstep(GATE_SKIN.y, GATE_SKIN.x, s + ragged) * before;
+    let held = smoothstep(GATE_SKIN.y, GATE_SKIN.x, s + ragged);
+    let shaded = mix(1.0, max(shade, GATE_ARMS_LEAST), GATE_SELF * held);
+    let glow = mix(hue, vec3<f32>(max(max(hue.r, hue.g), hue.b)), white) * here.y * GATE_GLOW * lit * shaded;
+    let cover = GATE_BODY.x * held * before;
     let pale = mix(tint, vec3<f32>(max(max(tint.r, tint.g), tint.b)), GATE_CORE.z * core * lit);
     let body = pale * (shade + lip + GATE_CORE.y * core) * GATE_BODY.y * lit * cover;
     let light = glow * (1.0 - through) + body * through;
     let clear = 1.0 - fog_amount(distance(c.xy, frame.camera.xy));
     let day = min(tint * gate_daylight(p.cell != 0u) * GATE_DAY * (shade + lip) * cover * clear * pre_exposure(), vec3<f32>(HDR_MOST)) * through;
-    return vec4<f32>(additive_light(light, 0.0, c) + day, through * (1.0 - cover));
+    let hidden = gate_hides(1.0 - through, held, shaded);
+    let covered = gate_hides(cover, 1.0, shade);
+    return vec4<f32>(additive_light(light, 0.0, c) + day, (1.0 - hidden) * (1.0 - covered));
 }
 
 // The line of glow shown as the portal is seen near edge on, seen from along `e`: its disc's edge

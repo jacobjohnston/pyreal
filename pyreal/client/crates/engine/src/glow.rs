@@ -65,6 +65,31 @@ impl Glow {
 /// palest coloured star 0.79.
 const GLINT_WHITE: f32 = 0.9;
 
+/// The default script of Asheron's spirits (setup 0x020009BB: the Emissary of Asheron, Asheron's
+/// Servant, the Guardian Spirits), whose bodies are their glows alone.
+const SPIRIT_SCRIPT: u32 = 0x3300_0A5C;
+/// A spirit's glow picture, a soft cloud retail adds white.
+pub const SPIRIT_PICTURE: u32 = 0x0100_205C;
+/// A spirit's glows drawn as light: white with a lavender cast, at full strength. Added light, so
+/// the eye holds its exposure; and a spirit carries no lamp.
+pub const SPIRIT: Glow = Glow {
+    kind: GlowKind::Ball,
+    colour: Vec3::new(0.88, 0.84, 1.0),
+    strength: 1.0,
+    spread: 0.5,
+};
+
+/// Whether `driver` is one of Asheron's spirits, a figure of light ([`SPIRIT`]).
+#[must_use]
+pub fn spirit(driver: &pyreal_animation::MotionDriver) -> bool {
+    driver
+        .part_array
+        .setup
+        .as_ref()
+        .and_then(|s| s.default_script)
+        .is_some_and(|s| s.0 == SPIRIT_SCRIPT)
+}
+
 /// The lamp a creature's light carries: a magic light's most, reaching a few metres.
 pub const LAMP_INTENSITY: f32 = crate::lamps::MAGIC_INTENSITY;
 pub const LAMP_FALLOFF: f32 = 5.0;
