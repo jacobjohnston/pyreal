@@ -159,8 +159,170 @@ def swords():
     return body, detail
 
 
+def bar(x1, y1, x2, y2, w):
+    """A straight bar `w` wide from one point to another, as polygon points."""
+    dx, dy = x2 - x1, y2 - y1
+    n = math.hypot(dx, dy) or 1.0
+    ox, oy = -dy / n * w / 2, dx / n * w / 2
+    return (f"{x1 + ox:.1f},{y1 + oy:.1f} {x2 + ox:.1f},{y2 + oy:.1f} "
+            f"{x2 - ox:.1f},{y2 - oy:.1f} {x1 - ox:.1f},{y1 - oy:.1f}")
+
+
+def line(x1, y1, x2, y2, w=5):
+    return f'<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke="white" stroke-width="{w}"/>'
+
+
+def ring(cx, cy, r, w=5):
+    return f'<circle cx="{cx}" cy="{cy}" r="{r}" fill="none" stroke="white" stroke-width="{w}"/>'
+
+
+def wand():
+    body = (f'<polygon points="{bar(70, 320, 236, 154, 34)}" {W}/>'
+            f'<polygon points="{star(276, 112, 4, 96, 22)}" {W}/>'
+            f'<polygon points="{star(132, 92, 4, 40, 10)}" {W}/>'
+            f'<polygon points="{star(320, 250, 4, 36, 9)}" {W}/>')
+    detail = (line(98, 268, 122, 292, 6) + line(190, 176, 214, 200, 6) + line(206, 160, 230, 184, 4)
+              + line(276, 32, 276, 192, 4) + line(196, 112, 356, 112, 4))
+    return body, detail
+
+
+def players():
+    def bust(cx, cy, r, sw, f):
+        return (f'<circle cx="{cx}" cy="{cy}" r="{r}" {f}/>'
+                f'<path d="M{cx - sw} 348 Q{cx - sw} {cy + r + 30} {cx} {cy + r + 24} '
+                f'Q{cx + sw} {cy + r + 30} {cx + sw} 348 Z" {f}/>')
+    body = bust(258, 96, 52, 92, W) + bust(142, 158, 62, 110, W)
+    # The figure in front is cut round, so the one behind reads apart from it.
+    detail = bust(142, 158, 62, 110, 'fill="none" stroke="white" stroke-width="18"')
+    detail += bust(142, 158, 62, 110, 'fill="black"')
+    return body, detail
+
+
+def compass():
+    body = (f'<polygon points="{star(192, 192, 4, 176, 46)}" {W}/>'
+            f'<circle cx="192" cy="192" r="112" {W}/>')
+    detail = ring(192, 192, 112, 6) + ring(192, 192, 92, 3)
+    detail += f'<polygon points="{star(192, 192, 4, 86, 20, -math.pi / 4)}" fill="none" stroke="white" stroke-width="4"/>'
+    for a in range(4):
+        t = -math.pi / 2 + a * math.pi / 2
+        detail += line(192, 192, round(192 + 172 * math.cos(t)), round(192 + 172 * math.sin(t)), 4)
+    detail += '<circle cx="192" cy="192" r="14" fill="white"/>'
+    return body, detail
+
+
+def target():
+    body = (f'<circle cx="192" cy="192" r="150" {W}/>'
+            f'<rect x="180" y="16" width="24" height="352" {W}/><rect x="16" y="180" width="352" height="24" {W}/>')
+    detail = ring(192, 192, 116, 7) + ring(192, 192, 70, 7) + '<circle cx="192" cy="192" r="26" fill="white"/>'
+    return body, detail
+
+
+def chest():
+    body = (f'<rect x="58" y="176" width="268" height="150" rx="8" {W}/>'
+            f'<path d="M58 176 L58 132 Q58 70 192 66 Q326 70 326 132 L326 176 Z" {W}/>')
+    detail = (line(58, 178, 326, 178, 9) + line(108, 72, 108, 326, 7) + line(276, 72, 276, 326, 7)
+              + '<rect x="168" y="162" width="48" height="62" rx="6" fill="none" stroke="white" stroke-width="5"/>'
+              + '<circle cx="192" cy="186" r="9" fill="white"/><rect x="188" y="190" width="8" height="22" fill="white"/>')
+    return body, detail
+
+
+def globe():
+    body = f'<circle cx="192" cy="192" r="160" {W}/>'
+    detail = ring(192, 192, 160, 6)
+    detail += f'<ellipse cx="192" cy="192" rx="62" ry="160" fill="none" stroke="white" stroke-width="5"/>'
+    detail += f'<ellipse cx="192" cy="192" rx="120" ry="160" fill="none" stroke="white" stroke-width="4"/>'
+    detail += line(192, 32, 192, 352, 5) + line(32, 192, 352, 192, 5)
+    detail += ellipse_arc(192, 96, 132, 26, 0, math.pi, 4) + ellipse_arc(192, 288, 132, 26, math.pi, 2 * math.pi, 4)
+    return body, detail
+
+
+def scroll():
+    body = (f'<rect x="96" y="80" width="192" height="226" {W}/>'
+            f'<rect x="66" y="52" width="252" height="50" rx="25" {W}/>'
+            f'<rect x="66" y="284" width="252" height="50" rx="25" {W}/>')
+    detail = (line(80, 102, 304, 102, 6) + line(80, 284, 304, 284, 6)
+              + ring(92, 77, 12, 5) + ring(292, 309, 12, 5)
+              + "".join(line(124, y, 260 if i % 3 != 2 else 210, y, 6) for i, y in enumerate(range(138, 262, 30))))
+    return body, detail
+
+
+def portal():
+    body = f'<circle cx="192" cy="192" r="160" {W}/>'
+    pts = []
+    for i in range(240):
+        t = i / 240 * 3.2 * math.pi
+        r = 14 + 128 * i / 240
+        pts.append(f"{192 + r * math.cos(t):.1f},{192 + r * math.sin(t):.1f}")
+    detail = ring(192, 192, 160, 7) + f'<polyline points="{" ".join(pts)}" fill="none" stroke="white" stroke-width="9"/>'
+    return body, detail
+
+
+def shield():
+    edge = "M192 32 L322 82 L312 202 Q294 296 192 352 Q90 296 72 202 L62 82 Z"
+    inner = "M192 64 L294 104 L286 200 Q272 276 192 320 Q112 276 98 200 L90 104 Z"
+    body = f'<path d="{edge}" {W}/>'
+    detail = (f'<path d="{inner}" fill="none" stroke="white" stroke-width="6"/>'
+              + line(192, 66, 192, 318, 6) + line(94, 168, 290, 168, 6))
+    return body, detail
+
+
+def crown():
+    body = (f'<polygon points="70,280 70,118 134,204 192,92 250,204 314,118 314,280" {W}/>'
+            f'<rect x="62" y="266" width="260" height="56" rx="6" {W}/>'
+            f'<circle cx="70" cy="104" r="22" {W}/><circle cx="192" cy="76" r="24" {W}/><circle cx="314" cy="104" r="22" {W}/>')
+    detail = (line(62, 268, 322, 268, 6) + line(62, 320, 322, 320, 4)
+              + '<circle cx="128" cy="294" r="10" fill="white"/><circle cx="192" cy="294" r="13" fill="white"/>'
+              + '<circle cx="256" cy="294" r="10" fill="white"/>')
+    return body, detail
+
+
+def horn():
+    body = (f'<polygon points="104,156 104,228 300,320 300,64" {W}/>'
+            f'<ellipse cx="300" cy="192" rx="30" ry="128" {W}/>'
+            f'<rect x="44" y="168" width="64" height="48" rx="10" {W}/>')
+    detail = (f'<ellipse cx="300" cy="192" rx="18" ry="112" fill="none" stroke="white" stroke-width="6"/>'
+              + line(104, 152, 104, 232, 7) + line(190, 116, 190, 268, 5) + line(240, 92, 240, 292, 4))
+    return body, detail
+
+
+def cloud():
+    body = (f'<circle cx="126" cy="210" r="70" {W}/><circle cx="204" cy="160" r="94" {W}/>'
+            f'<circle cx="280" cy="214" r="64" {W}/><rect x="126" y="200" width="154" height="78" {W}/>')
+    detail = ('<polygon points="210,148 156,236 196,236 172,316 240,212 200,212 228,148" fill="white"/>'
+              + ellipse_arc(204, 160, 94, 94, math.pi * 1.05, math.pi * 1.6, 4))
+    return body, detail
+
+
+def flag():
+    body = (f'<rect x="76" y="44" width="24" height="306" rx="6" {W}/><circle cx="88" cy="40" r="22" {W}/>'
+            f'<path d="M100 62 Q160 28 216 62 Q272 96 326 62 L326 214 Q272 248 216 214 Q160 180 100 214 Z" {W}/>')
+    detail = ('<path d="M120 100 Q166 74 214 100 Q262 126 306 100" fill="none" stroke="white" stroke-width="5"/>'
+              '<path d="M120 176 Q166 150 214 176 Q262 202 306 176" fill="none" stroke="white" stroke-width="5"/>'
+              + line(100, 62, 100, 214, 6))
+    return body, detail
+
+
+def lens():
+    body = (f'<circle cx="160" cy="160" r="118" {W}/>'
+            f'<polygon points="{bar(236, 236, 340, 340, 52)}" {W}/>')
+    detail = (ring(160, 160, 88, 8) + line(250, 250, 274, 274, 8)
+              + ellipse_arc(160, 160, 62, 62, math.pi * 1.05, math.pi * 1.45, 6))
+    return body, detail
+
+
+def pin():
+    edge = "M192 356 Q112 248 100 172 A92 92 0 1 1 284 172 Q272 248 192 356 Z"
+    body = f'<path d="{edge}" {W}/>'
+    detail = ring(192, 156, 42, 8) + '<circle cx="192" cy="156" r="18" fill="white"/>'
+    return body, detail
+
+
 ICONS = {"coins": coins, "hourglass": hourglass, "luminance": luminance, "stamp": stamp,
-         "key": key, "note": note, "swords": swords}
+         "key": key, "note": note, "swords": swords,
+         # The Admin window's pages and cards.
+         "wand": wand, "players": players, "compass": compass, "target": target, "chest": chest,
+         "globe": globe, "scroll": scroll, "portal": portal, "shield": shield, "crown": crown,
+         "horn": horn, "cloud": cloud, "flag": flag, "lens": lens, "pin": pin}
 
 
 def gold_ramp(manifest, out):
