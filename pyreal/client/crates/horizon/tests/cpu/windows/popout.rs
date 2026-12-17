@@ -66,6 +66,11 @@ pub(crate) fn settings_open(offered: bool) -> Harness {
 /// A frame with each popped-out panel's window as the interface asked for it, side by side to the
 /// right of the game's.
 pub(crate) fn hosted_frame(h: &mut Harness, state: &GameState) -> Outcome {
+    hosted_frame_of(h, state, 1.0 / 60.0)
+}
+
+/// [`hosted_frame`], `dt` seconds long.
+pub(crate) fn hosted_frame_of(h: &mut Harness, state: &GameState, dt: f64) -> Outcome {
     h.ui.panes.game_origin = Some(GAME_AT);
     let mut left = PANE_AT.0;
     for pane in h.ui.panes.by_id.values_mut() {
@@ -76,7 +81,9 @@ pub(crate) fn hosted_frame(h: &mut Harness, state: &GameState) -> Outcome {
         });
         left += 2000;
     }
-    h.frame(state)
+    let out = h.ui.frame(&mut h.list, h.screen, dt, state, &mut h.input);
+    h.input.next_frame();
+    out
 }
 
 /// Panel `id` popped out and its window drawn.

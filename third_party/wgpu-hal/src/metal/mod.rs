@@ -27,6 +27,8 @@ mod device;
 mod icb;
 mod icb_probe;
 mod library_from_metallib;
+#[cfg(target_os = "macos")]
+mod hidden_tries;
 mod surface;
 mod time;
 
@@ -692,6 +694,9 @@ pub struct Surface {
     /// Whether the hosting window has been visible at some point, see `acquire_texture`.
     #[cfg(target_os = "macos")]
     has_been_visible: atomic::AtomicBool,
+    /// When a key window AppKit calls hidden is tried anyway, see `acquire_texture`.
+    #[cfg(target_os = "macos")]
+    hidden_tries: Mutex<hidden_tries::HiddenTries>,
 }
 
 unsafe impl Send for Surface {}

@@ -40,6 +40,8 @@ impl super::Surface {
             extent: RwLock::new(wgt::Extent3d::default()),
             #[cfg(target_os = "macos")]
             has_been_visible: wgpu_sync::atomic::AtomicBool::new(false),
+            #[cfg(target_os = "macos")]
+            hidden_tries: Mutex::new(super::hidden_tries::HiddenTries::new()),
         }
     }
 
@@ -365,6 +367,9 @@ impl crate::Surface for super::Surface {
         _fence: &super::Fence,
     ) -> Result<crate::AcquiredSurfaceTexture<super::Api>, crate::SurfaceError> {
         let render_layer = self.render_layer.lock();
+        // When a window AppKit calls hidden is tried for a drawable, see below.
+        #[cfg(target_os = "macos")]
+        let mut hidden_try = None;
 
         #[cfg(target_os = "macos")]
         {
@@ -383,22 +388,43 @@ impl crate::Surface for super::Surface {
 
             // The CAMetalLayer is typically a sublayer; find the hosting window
             // and skip acquisition while it is occluded.
+            //
+            // Pyreal: AppKit can leave the Visible bit unset for minutes after the
+            // window comes back to the front (an M2 on Sequoia), so
+            // the key window is tried anyway. A try that waits out nextDrawable()
+            // means the window really is hidden (the display asleep, the screen
+            // locked), and the next try waits longer (`HiddenTries`).
             if let Some(window) = hosting_window(Retained::into_super(render_layer.clone())) {
                 const NS_WINDOW_OCCLUSION_STATE_VISIBLE: usize = 1 << 1;
                 let occlusion_state: usize = unsafe { objc2::msg_send![&*window, occlusionState] };
                 if occlusion_state & NS_WINDOW_OCCLUSION_STATE_VISIBLE != 0 {
                     self.has_been_visible.store(true, atomic::Ordering::Relaxed);
+                    self.hidden_tries.lock().visible();
                 } else if self.has_been_visible.load(atomic::Ordering::Relaxed) {
-                    return Err(crate::SurfaceError::Occluded);
+                    // `isKeyWindow` is main-thread-only, like the rest of NSWindow.
+                    let key = objc2::MainThreadMarker::new().is_some()
+                        && unsafe { objc2::msg_send![&*window, isKeyWindow] };
+                    if !self.hidden_tries.lock().tries(key, std::time::Instant::now()) {
+                        return Err(crate::SurfaceError::Occluded);
+                    }
+                    hidden_try = Some(std::time::Instant::now());
                 }
             }
         }
 
-        let (drawable, texture) = match autoreleasepool(|_| {
+        let next = autoreleasepool(|_| {
             render_layer
                 .nextDrawable()
                 .map(|drawable| (drawable.to_owned(), drawable.texture().to_owned()))
-        }) {
+        });
+        #[cfg(target_os = "macos")]
+        if let Some(at) = hidden_try {
+            let now = std::time::Instant::now();
+            if next.is_none() || now - at > super::hidden_tries::HiddenTries::SLOW {
+                self.hidden_tries.lock().timed_out(now);
+            }
+        }
+        let (drawable, texture) = match next {
             Some(pair) => pair,
             None => return Err(crate::SurfaceError::Timeout),
         };
@@ -432,3 +458,4 @@ impl crate::Surface for super::Surface {
 
     unsafe fn discard_texture(&self, _texture: super::SurfaceTexture) {}
 }
+

@@ -198,9 +198,8 @@ impl Diagnostics {
 
     fn log_beat(&mut self, app: &App) {
         let r = app.renderer();
-        let rows = r.times.history.get(self.beat_from..).unwrap_or(&[]);
-        let t = times(rows);
-        self.beat_from = r.times.history.len();
+        let t = times(r.times.rows_since(self.beat_from));
+        self.beat_from = r.times.recorded();
         let counts = r.engine.scene.counts();
         let memory = pyreal_client_runtime::monitor::read().map_or_else(
             || "unknown".into(),

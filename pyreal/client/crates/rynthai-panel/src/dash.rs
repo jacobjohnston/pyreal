@@ -6,6 +6,7 @@
 //! Every measure is RynthAi's, in its pixels at the panel's size ([`Ui::px`]).
 
 use pyreal_ui_kit::draw::{Argb, Rect};
+use pyreal_ui_kit::paint::TextStyle;
 use pyreal_ui_kit::vector::{Op, Recolour};
 
 use crate::glyphs::Glyph;
@@ -169,6 +170,7 @@ pub fn frame(
             state.fps + (fps - state.fps) * 0.1
         };
     }
+    state.fps_wide = state.fps >= if state.fps_wide { 90.0 } else { 99.5 };
 
     // The drawers slide first. The panel stands where it stood: the window's body was placed
     // for last frame's left drawer, so the panel is drawn that far in, and the window moves by
@@ -1458,7 +1460,7 @@ pub fn clock(seconds: f64) -> String {
 fn footer(ui: &mut Ui<'_, '_, '_>, view: &View, state: &State, x0: f32, y: f32, w: f32) -> f32 {
     let t = ui.t;
     let h = ui.px(FOOT_H);
-    let fps = pyreal_primitives::num::to_i32(state.fps.round());
+    let fps = pyreal_primitives::num::to_i32(state.fps.round()).min(999);
     let fps_text = if fps > 0 {
         format!("{fps} FPS")
     } else {
@@ -1474,7 +1476,10 @@ fn footer(ui: &mut Ui<'_, '_, '_>, view: &View, state: &State, x0: f32, y: f32, 
         fixed::HP_TEXT
     };
     let f = ui.style(Face::Dash9, fps_col, 0.0);
-    let fps_w = ui.text(f, x0, y, h, &fps_text);
+    ui.text(f, x0, y, h, &fps_text);
+    // What fits is decided from each figure's room at its widest digits, not its width this
+    // frame, so nothing comes and goes as the frame rate and the seconds change.
+    let fps_room = figure_w(ui, &f, if state.fps_wide { "000 FPS" } else { "00 FPS" });
 
     // Uptime, right: BOT 1:42:07 · CLI 3:10:44 (labels faint, the times dim).
     let now = ui.time();
@@ -1490,30 +1495,51 @@ fn footer(ui: &mut Ui<'_, '_, '_>, view: &View, state: &State, x0: f32, y: f32, 
         (" \u{b7} CLI ", faint),
         (cli.as_str(), dim),
     ];
-    let up_w: f32 = parts.iter().map(|(s, st)| ui.measure(st, s)).sum();
+    let rooms = parts.map(|(s, st)| figure_w(ui, &st, s));
+    let up_w: f32 = rooms.iter().sum();
     let mut ux = (x0 + w - up_w).round();
-    let left_end = x0 + fps_w + ui.px(8.0);
+    let left_end = x0 + fps_room + ui.px(8.0);
     if ux > left_end {
+        // Each part at the start of its room, so the labels stay put as the times count.
         let mut cx = ux;
-        for (s, st) in parts {
-            cx += ui.text(st, cx, y, h, s);
+        for ((s, st), room) in parts.into_iter().zip(rooms) {
+            ui.text(st, cx, y, h, s);
+            cx += room;
         }
     } else {
         ux = x0 + w;
     }
-    // The version between them: centred when there's room, else after FPS.
-    if !view.version.is_empty() {
-        let right = ux - ui.px(8.0);
-        let vw = ui.measure(&faint, &view.version);
-        if right - left_end >= vw {
-            let mut vx = x0 + (w - vw) * 0.5;
-            if vx < left_end || vx + vw > right {
-                vx = left_end;
-            }
-            ui.text(faint, vx.round(), y, h, &view.version);
+    // The version between them, or its number alone when it's short of room: centred on the
+    // panel when there's room, else in the gap.
+    let right = ux - ui.px(8.0);
+    let short = view.version.rsplit_once(' ').map(|(_, n)| format!("v{n}"));
+    let fits = [Some(view.version.clone()), short]
+        .into_iter()
+        .flatten()
+        .filter(|v| !v.is_empty())
+        .map(|v| (ui.measure(&faint, &v), v))
+        .find(|(vw, _)| right - left_end >= *vw);
+    if let Some((vw, v)) = fits {
+        let mut vx = x0 + (w - vw) * 0.5;
+        if vx < left_end || vx + vw > right {
+            vx = left_end + (right - left_end - vw) * 0.5;
         }
+        ui.text(faint, vx.round(), y, h, &v);
     }
     y + h
+}
+
+/// How wide `text` is in `style` with each digit as its widest digit.
+fn figure_w(ui: &Ui<'_, '_, '_>, style: &TextStyle, text: &str) -> f32 {
+    let widest = ('0'..='9')
+        .map(|d| (ui.measure(style, d.encode_utf8(&mut [0; 4])), d))
+        .fold((0.0, '0'), |a, b| if b.0 > a.0 { b } else { a })
+        .1;
+    let wide: String = text
+        .chars()
+        .map(|c| if c.is_ascii_digit() { widest } else { c })
+        .collect();
+    ui.measure(style, &wide)
 }
 
 // ── Report a problem ──────────────────────────────────────────────────

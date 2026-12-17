@@ -2640,3 +2640,147 @@ fn the_mini_remotes_pet_row_shows_the_time_left_and_its_pet_key_switches_summoni
     assert!(texts.iter().any(|t| t == "Acid Wasp Essence"), "{texts:?}");
     assert!(texts.iter().any(|t| t == "Empty"), "{texts:?}");
 }
+
+/// The footer's line as drawn: each item and where it starts, none past the panel's end.
+fn footer_line(h: &Harness) -> Vec<(String, f32)> {
+    let rs = &h.ui.windows.rynthai.state;
+    let fps = rs
+        .text_spans
+        .iter()
+        .find(|(t, _)| t.ends_with(" FPS"))
+        .map(|(_, r)| *r)
+        .expect("the frame rate drawn");
+    let end = control(h, "report").right();
+    rs.text_spans
+        .iter()
+        .filter(|(_, r)| (r.y - fps.y).abs() < 0.5)
+        .map(|(t, r)| {
+            assert!(r.right() <= end + 0.5, "{t:?} runs past the panel");
+            (t.clone(), r.x)
+        })
+        .collect()
+}
+
+/// The footer's items and where its labels and version stand, leaving out the figures.
+fn footer_shape(h: &Harness) -> Vec<(String, f32)> {
+    footer_line(h)
+        .into_iter()
+        .filter(|(t, _)| !t.starts_with(|c: char| c.is_ascii_digit()))
+        .collect()
+}
+
+/// A frame drawn at `fps` frames a second, `seconds` after the client came up.
+fn frame_at(h: &mut Harness, state: &GameState, fps: f32, seconds: f64, popped: bool) {
+    h.ui.time = seconds;
+    h.ui.windows.rynthai.state.fps = fps;
+    let dt = 1.0 / f64::from(fps);
+    if popped {
+        super::popout::hosted_frame_of(h, state, dt);
+    } else {
+        h.ui.frame(&mut h.list, h.screen, dt, state, &mut h.input);
+        h.input.next_frame();
+    }
+}
+
+#[test]
+fn the_footer_keeps_its_items_in_place_as_the_frame_rate_and_clocks_change() {
+    let state = in_world();
+    let cases = [
+        ((1920.0, 1080.0), None, false),
+        ((1920.0, 1080.0), None, true),
+        ((4320.0, 2592.0), Some(1.5), false),
+        ((4320.0, 2592.0), Some(2.0), false),
+        ((1366.0, 768.0), Some(1.0), false),
+    ];
+    for (screen, step, popped) in cases {
+        let mut h = harness(ColourScheme::Horizon);
+        h.screen = screen;
+        h.ui.options.scale = step;
+        h.ui.popouts_offered = popped;
+        open(&mut h, &state);
+        if popped {
+            h.ui.windows.pop_out(WindowId::RynthAi);
+            for _ in 0..4 {
+                super::popout::hosted_frame(&mut h, &state);
+            }
+        }
+        for size in [100, 120, 150, 200] {
+            h.ui.windows.rynthai.state.prefs.size = size;
+            frame_at(&mut h, &state, 60.0, 5.0, popped);
+            // A clock under a minute, past ten minutes, and past an hour.
+            for start in [0.0, 13.0 * 60.0 + 40.0, 2.0 * 3600.0] {
+                let at =
+                    format!("{screen:?} at {step:?}, Size {size}%, popped out {popped}, {start} s");
+                // Frame rates under 100, then over it: 95 keeps the room the one before left.
+                for rates in [
+                    [11.0, 52.0, 9.0, 60.0, 30.0, 95.0],
+                    [144.0, 111.0, 95.0, 240.0, 100.0, 91.0],
+                ] {
+                    let mut first: Option<Vec<(String, f32)>> = None;
+                    for (n, fps) in rates.into_iter().enumerate() {
+                        #[allow(clippy::cast_precision_loss)]
+                        frame_at(&mut h, &state, fps, start + n as f64, popped);
+                        let shape = footer_shape(&h);
+                        assert!(
+                            shape.iter().any(|(t, _)| t.starts_with("BOT")),
+                            "no clocks, {at}: {shape:?}"
+                        );
+                        match &first {
+                            None => first = Some(shape),
+                            Some(was) => {
+                                assert_eq!(&shape, was, "the footer changed at {fps} FPS, {at}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Not a claim: an instrument. With `PYREAL_UI_SHOTS` set, draws the dashboard's footer at 11 and
+/// 52 frames a second, 13 minutes and 2 hours in, at Sizes 100% and 150%, into
+/// `<PYREAL_UI_SHOTS>/rynthai-footer-*.png`, cut to the footer.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_footer_at_two_frame_rates_for_a_person_to_look_at() {
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let state = in_world();
+    let (mut h, art) = harness_and_art(ColourScheme::Horizon);
+    open(&mut h, &state);
+    for size in [100, 150] {
+        h.ui.windows.rynthai.state.prefs.size = size;
+        frame_at(&mut h, &state, 60.0, 5.0, false);
+        for (start, when) in [(13.0 * 60.0 + 44.0, "13m"), (2.0 * 3600.0 + 7.0, "2h")] {
+            for fps in [11.0, 52.0] {
+                frame_at(&mut h, &state, fps, start, false);
+                let report = control(&h, "report");
+                let items = footer_line(&h);
+                let top =
+                    h.ui.windows
+                        .rynthai
+                        .state
+                        .text_spans
+                        .iter()
+                        .find(|(t, _)| *t == items[0].0)
+                        .map_or(report.y, |(_, r)| r.y);
+                let part = Rect::new(
+                    report.x - 10.0,
+                    top - 8.0,
+                    report.w + 20.0,
+                    report.bottom() - top + 16.0,
+                );
+                crate::ui_shots::write_part(
+                    &dir.join(format!("rynthai-footer-{size}-{when}-{fps}.png")),
+                    &h,
+                    &art,
+                    Some(part),
+                );
+            }
+        }
+    }
+}

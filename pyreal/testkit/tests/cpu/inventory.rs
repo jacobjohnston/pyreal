@@ -702,6 +702,9 @@ pyreal_testkit::scenarios! {
     scenario_the_shards_message_opens_the_shop => the_shards_message_opens_the_shop ["vendor.shop.the-shards-own-message-opens-the-shop-and-replaces-it"],
     scenario_a_pyreal_shop_counts_in_pyreals => a_pyreal_shop_counts_in_pyreals ["vendor.currency.a-pyreal-shop-prices-and-purse-are-in-pyreals"],
     scenario_an_alternate_currency_shop_counts_in_its_currency => an_alternate_currency_shop_counts_in_its_currency ["vendor.currency.an-alternate-currency-shop-prices-its-buy-side-in-that-currency-and-follows-the-players-stack"],
+    scenario_a_confirmed_purchase_takes_the_points_at_once => a_confirmed_purchase_takes_the_points_at_once ["vendor.currency.a-purchase-the-player-confirms-takes-its-points-at-once-and-the-answer-keeps-them-taken"],
+    scenario_a_declined_purchase_leaves_the_points_alone => a_declined_purchase_leaves_the_points_alone ["vendor.currency.a-purchase-the-player-declines-leaves-the-points-as-they-were"],
+    scenario_a_purchase_answer_counts_its_spend_once => a_purchase_answer_counts_its_spend_once ["vendor.currency.the-answer-to-a-purchase-takes-its-spend-off-once-and-a-refusal-takes-nothing"],
     scenario_the_button_and_the_basket_each_buy_once => the_button_and_the_basket_each_buy_once ["vendor.buy.the-button-and-the-basket-each-send-one-purchase"],
     scenario_the_quantity_only_moves_a_stackable_row => the_quantity_only_moves_a_stackable_row ["vendor.buy.the-quantity-slider-only-moves-a-stackable-row"],
     scenario_a_broke_or_full_player_buys_nothing => a_broke_or_full_player_buys_nothing ["vendor.buy.a-player-with-no-money-or-no-room-is-refused-and-sends-nothing"],
@@ -2064,6 +2067,225 @@ pub fn an_alternate_currency_shop_counts_in_its_currency() {
     c.assert_behaviour(
         "vendor.currency.an-alternate-currency-shop-prices-its-buy-side-in-that-currency-and-follows-the-players-stack",
         move |_| parsed && in_coins && followed && one,
+    );
+}
+
+const TRAINER: ObjectId = ObjectId(0x7000_004E);
+const THORNS: ObjectId = ObjectId(0x7000_004F);
+/// DreamWeave's class ability points, a currency no pack holds.
+const POINT_CLASS: u32 = 1_001_010;
+
+/// A DreamWeave class trainer as its server describes it: one rank for three points, and the
+/// server's count of the player's points (plus what it just charged, in an answer).
+fn a_trainer(count: i32) -> pyreal_protocol::trade::VendorInfo {
+    let mut m = a_shop(TRAINER, &[(THORNS, "Thorns", 3)]);
+    m.profile.trade_id = POINT_CLASS;
+    m.profile.trade_num = count;
+    m.profile.trade_name = "Class Ability Points".to_owned();
+    m
+}
+
+/// The points the trainer's window shows.
+fn points(c: &HeadlessClient) -> Option<i32> {
+    pyreal_client_runtime::vendor_view::shop(c.view().world())
+        .currency
+        .map(|currency| currency.held)
+}
+
+/// A front end that answers the server's question as the test says.
+#[derive(Debug, Default)]
+struct Boxes {
+    shown: Vec<pyreal_client_runtime::dialogs::Question>,
+    answer: Option<bool>,
+}
+
+impl pyreal_client_runtime::dialogs::DialogPresenter for Boxes {
+    fn accepting(&self) -> bool {
+        true
+    }
+    fn generation(&self) -> u64 {
+        1
+    }
+    fn open(&mut self, question: &pyreal_client_runtime::dialogs::Question) -> bool {
+        self.shown.push(question.clone());
+        true
+    }
+    fn poll(
+        &mut self,
+        _id: pyreal_client_runtime::dialogs::QuestionId,
+    ) -> pyreal_client_runtime::dialogs::Answer {
+        match self.answer {
+            Some(a) => pyreal_client_runtime::dialogs::Answer::Closed(Some(a)),
+            None => pyreal_client_runtime::dialogs::Answer::Waiting,
+        }
+    }
+    fn close(&mut self, id: pyreal_client_runtime::dialogs::QuestionId) {
+        self.shown.retain(|q| q.id != id);
+    }
+    fn deliver(&mut self, _request: UiRequest) {}
+}
+
+/// One pass of the dialog service, and the answers it sent as `(context, accepted)`.
+fn ask(
+    c: &mut HeadlessClient,
+    dialogs: &mut pyreal_client_runtime::dialogs::DialogService,
+    boxes: &mut Boxes,
+) -> Vec<(u32, i32)> {
+    let (inter, world) = c.interaction_and_world_mut();
+    dialogs.service(Some(boxes), inter, world, pyreal_primitives::LocalTime(0.0));
+    inter
+        .take_pending_requests()
+        .into_iter()
+        .filter_map(|r| match r {
+            Request::ConfirmationResponse(m) => Some((m.context_id, m.accepted)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// At a trainer holding 12 points: buy the rank, and the server's question and its resync of the
+/// window arrive as DreamWeave sends them. Returns the points shown on the way.
+fn buy_a_rank(
+    c: &mut HeadlessClient,
+    dialogs: &mut pyreal_client_runtime::dialogs::DialogService,
+    boxes: &mut Boxes,
+) -> [Option<i32>; 3] {
+    a_solvent_player(c);
+    c.when(Inbound::message(&a_trainer(12)));
+    let opened = points(c);
+    c.when(Player::ui(UiRequest::VendorBuySingle {
+        item: THORNS,
+        split: 1,
+    }));
+    let sent = points(c);
+    // Vendor.OfferClassAbilityInstantLearn: the question, then the window again, nothing charged.
+    c.when(Inbound::message(
+        &pyreal_protocol::comms::CharacterConfirmationRequest {
+            confirmation_type: 7,
+            context_id: 21,
+            text: "Learn Thorns rank 1 of 5 for 3 class ability points?".to_owned(),
+        },
+    ));
+    c.when(Inbound::message(&a_trainer(12)));
+    ask(c, dialogs, boxes);
+    [opened, sent, points(c)]
+}
+
+/// Yes to the trainer's question shows the points spent at once, and the server's answer (its
+/// count with the charge added back) keeps them spent.
+pub fn a_confirmed_purchase_takes_the_points_at_once() {
+    let mut c = HeadlessClient::model();
+    let mut dialogs = pyreal_client_runtime::dialogs::DialogService::default();
+    let mut boxes = Boxes::default();
+    let before = buy_a_rank(&mut c, &mut dialogs, &mut boxes);
+    let bought = matches!(
+        c.outbound().iter().find(|r| matches!(r, Request::VendorBuy(_))),
+        Some(Request::VendorBuy(m))
+            if m.vendor_id == TRAINER && m.alternate_currency_id == POINT_CLASS
+    );
+    let asked = boxes.shown.len() == 1;
+
+    boxes.answer = Some(true);
+    let answered = ask(&mut c, &mut dialogs, &mut boxes) == vec![(21, 1)];
+    let on_yes = points(&c);
+    // Player.TryLearnClassAbilityFromVendor: 9 left, sent as 9 + the price of 3.
+    c.when(Inbound::message(&a_trainer(12)));
+    let after = points(&c);
+    // Reopened later, the server's plain count.
+    c.when(Inbound::message(&a_trainer(9)));
+    let reopened = points(&c);
+
+    c.assert_behaviour(
+        "vendor.currency.a-purchase-the-player-confirms-takes-its-points-at-once-and-the-answer-keeps-them-taken",
+        move |_| {
+            before == [Some(12); 3]
+                && bought
+                && asked
+                && answered
+                && on_yes == Some(9)
+                && after == Some(9)
+                && reopened == Some(9)
+        },
+    );
+}
+
+/// No to the trainer's question, or the question withdrawn, leaves the points as they were.
+pub fn a_declined_purchase_leaves_the_points_alone() {
+    let mut c = HeadlessClient::model();
+    let mut dialogs = pyreal_client_runtime::dialogs::DialogService::default();
+    let mut boxes = Boxes::default();
+    let before = buy_a_rank(&mut c, &mut dialogs, &mut boxes);
+    boxes.answer = Some(false);
+    let answered = ask(&mut c, &mut dialogs, &mut boxes) == vec![(21, 0)];
+    let on_no = points(&c);
+    // The No's resync: the plain count.
+    c.when(Inbound::message(&a_trainer(12)));
+    let after_no = points(&c);
+
+    // Asked again and left to lapse: the server withdraws it and charges nothing.
+    let mut lapsed = HeadlessClient::model();
+    let mut dialogs = pyreal_client_runtime::dialogs::DialogService::default();
+    let mut boxes = Boxes::default();
+    let lapsed_before = buy_a_rank(&mut lapsed, &mut dialogs, &mut boxes);
+    lapsed.when(Inbound::message(
+        &pyreal_protocol::comms::CharacterConfirmationDone {
+            confirmation_type: 7,
+            context_id: 21,
+        },
+    ));
+    lapsed.when(Inbound::message(&a_trainer(12)));
+    let after_lapse = points(&lapsed);
+
+    c.assert_behaviour(
+        "vendor.currency.a-purchase-the-player-declines-leaves-the-points-as-they-were",
+        move |_| {
+            before == [Some(12); 3]
+                && answered
+                && on_no == Some(12)
+                && after_no == Some(12)
+                && lapsed_before == [Some(12); 3]
+                && after_lapse == Some(12)
+        },
+    );
+}
+
+/// At a shop that charges at once, as ACE's vendors do, the answer's count (what is held plus
+/// what was charged) shows what is held; a refused purchase is answered with the plain count.
+pub fn a_purchase_answer_counts_its_spend_once() {
+    let mut c = HeadlessClient::model();
+    a_solvent_player(&mut c);
+    // The refusal names the vendor the request was made of, so the client has to know it.
+    put(
+        c.world_mut(),
+        TRAINER,
+        "Trainer",
+        PublicWeenieDesc::default(),
+    );
+    c.when(Inbound::message(&a_trainer(12)));
+    c.when(Player::ui(UiRequest::VendorBuySingle {
+        item: THORNS,
+        split: 1,
+    }));
+    // Player.FinalizeBuyTransaction: 9 held, sent as 9 + 3.
+    c.when(Inbound::message(&a_trainer(12)));
+    let answered = points(&c);
+    // A later resync is the plain count.
+    c.when(Inbound::message(&a_trainer(9)));
+    let resynced = points(&c);
+
+    // Refused: the failure, then the window again with the points untouched.
+    c.when(Player::ui(UiRequest::VendorBuySingle {
+        item: THORNS,
+        split: 1,
+    }));
+    // Player.HandleActionBuyItem: the failure names the player.
+    c.when(Inbound::message(&a_refusal(PLAYER, 0)));
+    c.when(Inbound::message(&a_trainer(9)));
+    let refused = points(&c);
+
+    c.assert_behaviour(
+        "vendor.currency.the-answer-to-a-purchase-takes-its-spend-off-once-and-a-refusal-takes-nothing",
+        move |_| answered == Some(9) && resynced == Some(9) && refused == Some(9),
     );
 }
 

@@ -755,6 +755,8 @@ pub struct State {
     pub meta_flash_at: f64,
     /// The frame rate, smoothed.
     pub fps: f32,
+    /// The footer keeps room for a three-digit frame rate: from 100 until it falls under 90.
+    pub fps_wide: bool,
     /// The panel's pictures: the ground and hairlines, the keys' icons, the LED.
     pub pictures: Vec<Picture>,
     /// How far each drawer's body is scrolled.
