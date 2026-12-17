@@ -389,6 +389,16 @@ impl ParticleEmitter {
         self.info.total_particles == 0 && self.info.total_seconds == 0.0
     }
 
+    /// Whether the emitter finishes in time with no hook stopping it: it is stopped, or it emits by
+    /// the second and has a time or particle quota. A per-metre quota waits on movement.
+    #[must_use]
+    pub fn ends_by_itself(&self) -> bool {
+        self.stopped
+            || self.info.total_seconds > 0.0
+            || (self.info.total_particles != 0
+                && self.info.emitter_type & crate::data::BIRTHRATE_PER_SEC != 0)
+    }
+
     /// Where the particle object sits: the base frame carried through the parent offset.
     fn follow_parent(&self, ctx: &EmitterContext) -> Vec3 {
         let base = self.base_frame(ctx);

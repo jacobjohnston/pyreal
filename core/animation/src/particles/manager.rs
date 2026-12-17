@@ -2,7 +2,7 @@
 //!
 //! The one rule worth stating twice: **"blocking" has nothing to do with collision.**
 //! A blocking spawn returns 0 and creates nothing when an emitter with that id already exists,
-//! whereas a non-blocking spawn replaces it. That is what
+//! whereas a non-blocking spawn takes the slot. That is what
 //! stops a repeated buff from re-seeding its glow every time it is refreshed.
 
 use std::collections::BTreeMap;
@@ -19,6 +19,10 @@ use super::emitter::{EmitterContext, ParticleEmitter, NO_PART};
 /// so a spell's slot never replaces a creature's own emitters.
 pub const AUTO_EMITTER_ID: u32 = 0x8000_0000;
 
+/// The most emitters moved out of their slot to play out that one object keeps; past it the oldest
+/// goes, so a burst of spells landing at once stays bounded.
+pub const MOST_PLAYING_OUT: usize = 8;
+
 /// Particle emitters indexed by id, with a counter for the next emitter id.
 ///
 /// ORDER-OK: a `BTreeMap` replaces a hash table. The observed iteration order is
@@ -29,6 +33,8 @@ pub const AUTO_EMITTER_ID: u32 = 0x8000_0000;
 pub struct ParticleManager {
     next_emitter_id: u32,
     emitters: BTreeMap<u32, ParticleEmitter>,
+    /// Emitters moved out of their slot to play out, oldest first.
+    playing_out: std::collections::VecDeque<u32>,
 }
 
 impl ParticleManager {
@@ -57,8 +63,10 @@ impl ParticleManager {
         self.emitters.values()
     }
 
-    /// An explicit id **replaces** any
-    /// existing emitter with that id. Returns the id used, or `None` if creation failed.
+    /// An explicit id takes that slot. An emitter already there is **replaced**, unless it ends by
+    /// itself ([`ParticleEmitter::ends_by_itself`]): that one moves to an id of its own and plays
+    /// out, so a second spell landing in slot 1 does not cut the first one's effect short. Returns
+    /// the id used, or `None` if creation failed.
     pub fn create_particle_emitter(
         &mut self,
         info: Arc<ParticleEmitterInfo>,
@@ -69,17 +77,34 @@ impl ParticleManager {
         rng: &mut Ran2,
     ) -> Option<u32> {
         if emitter_id != 0 {
-            self.emitters.remove(&emitter_id);
+            if let Some(mut old) = self.emitters.remove(&emitter_id) {
+                if old.ends_by_itself() {
+                    old.id = self.next_auto_id();
+                    self.playing_out.retain(|id| self.emitters.contains_key(id));
+                    if self.playing_out.len() >= MOST_PLAYING_OUT {
+                        if let Some(oldest) = self.playing_out.pop_front() {
+                            self.emitters.remove(&oldest);
+                        }
+                    }
+                    self.playing_out.push_back(old.id);
+                    self.emitters.insert(old.id, old);
+                }
+            }
         }
         let id = if emitter_id == 0 {
-            self.next_emitter_id = self.next_emitter_id.max(AUTO_EMITTER_ID - 1) + 1;
-            self.next_emitter_id
+            self.next_auto_id()
         } else {
             emitter_id
         };
         let e = ParticleEmitter::new(id, info, part_index, offset, ctx, rng)?;
         self.emitters.insert(id, e);
         Some(id)
+    }
+
+    /// The next id from [`AUTO_EMITTER_ID`] up.
+    fn next_auto_id(&mut self) -> u32 {
+        self.next_emitter_id = self.next_emitter_id.max(AUTO_EMITTER_ID - 1) + 1;
+        self.next_emitter_id
     }
 
     /// Does nothing when the id
@@ -226,6 +251,92 @@ mod tests {
             None
         );
         assert_eq!(m.len(), 1);
+    }
+
+    /// A second spell landing in slot 1 while the first one's finite emitter still runs: the first
+    /// moves to an id of its own, keeps emitting and is reaped only after its last particle dies.
+    #[test]
+    fn a_finite_emitter_plays_out_when_its_slot_is_taken() {
+        let finite = |total: i32| {
+            let mut i = ParticleEmitterInfo {
+                particle_type: ParticleType::Still,
+                hw_gfxobj_id: DataId(0x0100_0001),
+                max_particles: 20,
+                initial_particles: 1,
+                total_particles: total,
+                emitter_type: crate::data::BIRTHRATE_PER_SEC,
+                birthrate: 0.1,
+                lifespan: 2.0,
+                ..ParticleEmitterInfo::default()
+            };
+            i.init_end();
+            Arc::new(i)
+        };
+        let mut m = ParticleManager::new();
+        let mut rng = Ran2::new(1);
+        let mut c = ctx();
+        m.create_particle_emitter(finite(10), NO_PART, Frame::default(), 1, &c, &mut rng);
+        for step in 1..=3 {
+            c.now = f64::from(step) * 0.11;
+            m.update_particles(&c, &mut rng);
+        }
+        let first = m.get(1).expect("first").total_emitted;
+        assert!(first > 1 && first < 10, "the first is part way: {first}");
+
+        m.create_particle_emitter(finite(5), NO_PART, Frame::default(), 1, &c, &mut rng);
+        assert_eq!(m.len(), 2, "both run");
+        assert_eq!(m.get(1).expect("second").info.total_particles, 5);
+        let moved = m.iter().find(|e| e.id != 1).expect("the first keeps going");
+        assert!(moved.id >= AUTO_EMITTER_ID);
+        assert_eq!(moved.total_emitted, first);
+        let moved = moved.id;
+
+        // The first emits its remaining particles and then lets them finish.
+        let mut gone = None;
+        for step in 4..=200 {
+            c.now = f64::from(step) * 0.11;
+            m.update_particles(&c, &mut rng);
+            match m.get(moved) {
+                Some(e) => assert_eq!(e.id, moved),
+                None => {
+                    gone = Some(c.now);
+                    break;
+                }
+            }
+            if let Some(e) = m.get(moved) {
+                if e.total_emitted == 10 {
+                    assert!(e.stopped);
+                }
+            }
+        }
+        let gone = gone.expect("the first is reaped once played out");
+        assert!(gone > 1.0 + 2.0, "it ran its ten particles' lives: {gone}");
+    }
+
+    /// A burst of spells in one slot keeps the newest in the slot and at most
+    /// [`MOST_PLAYING_OUT`] of the earlier ones playing out, the latest of them.
+    #[test]
+    fn a_burst_in_one_slot_keeps_only_the_latest_playing_out() {
+        let mut i = *info();
+        i.total_seconds = 5.0;
+        i.init_end();
+        let i = Arc::new(i);
+        let mut m = ParticleManager::new();
+        let mut rng = Ran2::new(1);
+        for _ in 0..20 {
+            m.create_particle_emitter(
+                Arc::clone(&i),
+                NO_PART,
+                Frame::default(),
+                1,
+                &ctx(),
+                &mut rng,
+            );
+        }
+        assert_eq!(m.len(), MOST_PLAYING_OUT + 1);
+        let aside: Vec<u32> = m.iter().map(|e| e.id).filter(|id| *id != 1).collect();
+        let first = AUTO_EMITTER_ID + u32::try_from(19 - MOST_PLAYING_OUT).unwrap_or(0);
+        assert_eq!(aside.first().copied(), Some(first), "the oldest went first");
     }
 
     /// An id of 0 asks the manager to allocate one, from [`AUTO_EMITTER_ID`] up, which a script's

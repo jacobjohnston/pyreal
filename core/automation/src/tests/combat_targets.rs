@@ -319,6 +319,88 @@ fn a_casters_walk_round_to_a_monster_stops_once_it_is_in_sight_and_a_melee_walk_
     }
 }
 
+/// An olthoi hitting a caster from behind a pillar 2 m off: the server bursts a spell sent at it on
+/// the pillar, so the caster walks round until it is in sight. A swing reaches it there.
+#[test]
+fn a_caster_walks_round_to_a_monster_hitting_it_out_of_sight_and_melee_strikes_it() {
+    for caster in [false, true] {
+        let mut m = monster(1, "Olthoi Swarm Worker", 2.0);
+        m.in_sight = Some(false);
+        let settings = CombatSettings {
+            weapon: caster.then(|| "Ivory Wand".into()),
+            ..rules(vec![])
+        };
+        let mut f = Fight::new(settings, vec![m]);
+        for w in &mut f.field.weapons {
+            w.held = if caster {
+                w.id == crate::sample_combat::WAND
+            } else {
+                w.id == crate::sample_combat::SWORD
+            };
+        }
+        f.character.stance = if caster { Stance::Magic } else { Stance::Melee };
+        f.serving = false;
+        f.tough(1, 100_000);
+        f.hit_by(1);
+        on(&mut f);
+        f.run(10);
+        if !caster {
+            assert_eq!(f.struck().first(), Some(&1), "{:?}", f.commands());
+            assert_eq!(walks(&f), 0, "{:?}", f.commands());
+            continue;
+        }
+        assert_eq!(walks(&f), 1, "{:?}", f.commands());
+        assert!(
+            !f.commands()
+                .iter()
+                .any(|c| matches!(c, Command::Cast { .. })),
+            "{:?}",
+            f.commands()
+        );
+        // Round the pillar: the cast goes.
+        f.field.monsters[0].in_sight = Some(true);
+        f.hit_by(1);
+        f.run(10);
+        let after = f.commands().last().cloned();
+        assert!(matches!(after, Some(Command::Cast { .. })), "{after:?}");
+    }
+}
+
+/// The olthoi out of sight stands in the next cell, which holds a sheet of acid: the caster is
+/// not walked round into it, whatever No Melee in Lava or Acid says. In a dry cell it is.
+#[test]
+fn a_caster_does_not_walk_round_to_a_monster_out_of_sight_in_acid() {
+    for (acid, melee_off) in [(true, true), (true, false), (false, true)] {
+        let mut m = monster(1, "Olthoi Swarm Worker", 6.0);
+        m.in_sight = Some(false);
+        m.place = Some(Place {
+            cell: HERE.cell + 1,
+            x: HERE.x + 6.0,
+            ..HERE
+        });
+        let settings = CombatSettings {
+            weapon: Some("Ivory Wand".into()),
+            melee_off_hazards: melee_off,
+            ..rules(vec![])
+        };
+        let mut f = Fight::new(settings, vec![m]);
+        for w in &mut f.field.weapons {
+            w.held = w.id == crate::sample_combat::WAND;
+        }
+        f.character.stance = Stance::Magic;
+        if acid {
+            f.field.hazard_cells.insert(HERE.cell + 1);
+        }
+        f.set();
+        f.serving = false;
+        f.tough(1, 100_000);
+        f.hit_by(1);
+        on(&mut f);
+        f.run(10);
+        assert_eq!(walks(&f), usize::from(!acid), "{:?}", f.commands());
+    }
+}
+
 #[test]
 fn monsters_rank_by_distance_by_health_left_or_by_who_is_hitting() {
     let two = || {
@@ -721,6 +803,68 @@ fn indoors_a_monster_a_floor_above_in_another_cell_is_passed_over_by_melee_howev
     on(&mut g);
     g.run(10);
     assert_eq!(g.struck().first(), Some(&1), "{:?}", g.commands());
+}
+
+#[test]
+fn a_caster_walks_round_to_one_on_its_own_floor_not_a_nearer_one_out_of_sight_a_floor_above() {
+    let indoor = Place {
+        cell: 0xA9B4_0105,
+        ..HERE
+    };
+    let hidden = |id: u32, cell: u32, metres: f32, rise: f32| {
+        let mut m = monster(id, "Drudge Skulker", metres);
+        m.place = Some(Place {
+            cell,
+            x: indoor.x + metres,
+            z: indoor.z + rise,
+            ..indoor
+        });
+        m.distance = (metres * metres + rise * rise).sqrt();
+        m.in_sight = Some(false);
+        m
+    };
+    let above = hidden(1, 0xA9B4_0106, 5.0, 6.0);
+    let level = hidden(2, 0xA9B4_0105, 15.0, 0.0);
+    let caster = |monsters| {
+        let mut f = Fight::new(
+            CombatSettings {
+                weapon: Some("Ivory Wand".into()),
+                ..rules(vec![])
+            },
+            monsters,
+        );
+        f.world.obs.position = Some(indoor);
+        for w in &mut f.field.weapons {
+            w.held = w.id == crate::sample_combat::WAND;
+        }
+        f.character.stance = Stance::Magic;
+        f.character.mana = (100_000, 100_000);
+        f.serving = false;
+        on(&mut f);
+        f
+    };
+    let walked_to = |f: &Fight| -> Vec<Place> {
+        f.commands()
+            .iter()
+            .filter_map(|c| match c {
+                Command::Walk { to, .. } => Some(*to),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut f = caster(vec![above.clone(), level.clone()]);
+    f.run(5);
+    let to = walked_to(&f);
+    assert!(
+        !to.is_empty() && to.iter().all(|p| Some(*p) == level.place),
+        "{:?}",
+        f.commands()
+    );
+    // Alone up there out of sight, it is left to the hunt: no walk round the long way.
+    let mut g = caster(vec![above]);
+    g.run(10);
+    assert!(walked_to(&g).is_empty(), "{:?}", g.commands());
+    assert!(g.struck().is_empty(), "{:?}", g.commands());
 }
 
 fn logged(f: &Fight, text: &str) -> bool {

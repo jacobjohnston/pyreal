@@ -1013,7 +1013,8 @@ enum Bar {
     Bounds,
     /// The walk to it goes on a floor that hurt the character.
     Hurt,
-    /// It stands on a floor that hurt the character, and a melee fight would step onto it.
+    /// It stands on a floor that hurts, and a melee fight or a walk round to it would step onto
+    /// it.
     InHurt,
     /// A closed door stands between.
     Door,
@@ -2493,14 +2494,14 @@ impl State {
     }
 
     /// Whether `m` stands in lava, acid or the like, to be fought in melee, with
-    /// [`CombatSettings::melee_off_hazards`]: in a dungeon cell whose floor hurts that the
-    /// character is not in, or on a spot where the floor hurt the character. Near or far,
-    /// hitting the character or not, as the swing would step into it. A cell may be marked for
-    /// one pool in a room, so in the character's own cell only the spots count. A caster or an
-    /// archer reaches it from where it stands.
+    /// [`CombatSettings::melee_off_hazards`], or walked round to out of sight: in a dungeon cell
+    /// whose floor hurts that the character is not in, or on a spot where the floor hurt the
+    /// character. Near or far, hitting the character or not, as the swing or the walk would step
+    /// into it. A cell may be marked for one pool in a room, so in the character's own cell only
+    /// the spots count. A caster or an archer reaches one in sight from where it stands.
     fn stands_in_hurt(&self, m: &Monster) -> bool {
-        self.settings.melee_off_hazards
-            && self.melee_for(m)
+        let melee = self.melee_for(m);
+        ((self.settings.melee_off_hazards && melee) || (!melee && m.in_sight == Some(false)))
             && m.place.is_some_and(|p| {
                 (self.hazard_cells.contains(&p.cell) && self.here.is_none_or(|h| h.cell != p.cell))
                     || self
@@ -2546,7 +2547,7 @@ impl State {
             Bar::Bounds => "it is outside the area hunted".into(),
             Bar::Hurt => "the way to it goes on a floor that hurt you".into(),
             Bar::Door => "a closed door stands between".into(),
-            Bar::InHurt => "it stands on a floor that hurt you".into(),
+            Bar::InHurt => "it stands on a floor that hurts".into(),
             Bar::Predicted => "it should be dead of the cast in the air".into(),
             Bar::Hidden => "it is out of sight while others are in sight".into(),
             Bar::Ignored => "its rule says to leave it alone".into(),
@@ -2567,9 +2568,10 @@ impl State {
 
     /// Whether `m` stands on another floor or a ledge for a melee fight: far above or below the
     /// character and steeply, or indoors in another cell by a floor's height. A caster or an
-    /// archer reaches it.
+    /// archer reaches it in sight; out of sight the walk round would go the long way up or down,
+    /// so it is left to the hunt as the area hunt leaves it.
     fn elsewhere(&self, m: &Monster) -> bool {
-        self.melee_for(m) && self.apart(m)
+        (self.melee_for(m) || !m.seen()) && self.apart(m)
     }
 
     /// Whether `m` is fought in melee: its rule's style, or the weapon in hand for one set to
@@ -5369,8 +5371,10 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
             return Step::Done("the monster can't be reached".into());
         }
         // A monster behind a wall is walked round to until it is in sight: a bolt or an arrow
-        // would hit the wall.
-        if let (Some(false), Some(place), false) = (m.in_sight, m.place, s.attacking_you(&m)) {
+        // would hit the wall, even one sent at a monster hitting the character through it.
+        if let (Some(false), Some(place), false) =
+            (m.in_sight, m.place, s.attacking_you(&m) && s.melee_for(&m))
+        {
             // Approach Range; within it already and still out of sight, nearer.
             let approach = s.settings.approach.max(0.5);
             let within = if m.distance <= approach + 0.5 {
