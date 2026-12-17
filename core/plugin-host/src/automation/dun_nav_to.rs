@@ -289,6 +289,13 @@ impl super::Native {
             f64::from(here.z),
         );
         ask.live_hazards = self.dun_patrol.hazards.get_hazard_cells();
+        ask.sheet_cells = self.dun_patrol.hazards.sheet_cells();
+        ask.sheet_cells
+            .extend(pyreal_navigation::dungeon::known_hazards::floor_cells(
+                f.world.hazard_world(),
+                self.dun_patrol.learned.rows(),
+                u16::try_from(here.cell >> 16).unwrap_or(0),
+            ));
         ask.route = Some(RouteAsk::NavTo {
             goal_cell,
             dest,

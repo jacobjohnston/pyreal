@@ -663,3 +663,155 @@ fn portal_hub_whole_build_lays_no_point_off_the_floor() {
     let walkway = nearest_leg(&b.route, 130.0, -50.0);
     assert!(walkway < 1.0, "the walkway walked ({walkway:.1} m)");
 }
+
+/// The cells of Matron Hive North (0x6347) where the End of Retail world database puts the
+/// server's "Acid" sheets (wcid 6122 and kin).
+const MATRON_NORTH_ACID: [u32; 18] = [
+    0x6347_0103,
+    0x6347_0118,
+    0x6347_0120,
+    0x6347_0121,
+    0x6347_0139,
+    0x6347_0153,
+    0x6347_0154,
+    0x6347_016C,
+    0x6347_0177,
+    0x6347_01A0,
+    0x6347_01A1,
+    0x6347_01A2,
+    0x6347_01BB,
+    0x6347_01C3,
+    0x6347_01EA,
+    0x6347_0208,
+    0x6347_021D,
+    0x6347_0227,
+];
+
+/// A patrol from the first dry, floored cell of `block`, with `sheets` sighted.
+fn sheets_build(block: u16, sheets: &BTreeSet<u32>) -> pyreal_navigation::dungeon::DunPatrolBuild {
+    spots_build(block, sheets, Vec::new())
+}
+
+/// The same, with `spots` to walk round as well.
+fn spots_build(
+    block: u16,
+    sheets: &BTreeSet<u32>,
+    spots: Vec<PatrolPortal>,
+) -> pyreal_navigation::dungeon::DunPatrolBuild {
+    let src = cells_source();
+    let map = map_of(&src, block);
+    let start = *map
+        .graph
+        .keys()
+        .filter(|c| !sheets.contains(c))
+        .find(|c| {
+            let n = &map.graph[*c];
+            map.geometry
+                .try_floor_height(n.x, n.y, f64::from(n.z), 3.0)
+                .is_some()
+        })
+        .expect("a dry cell");
+    let n = &map.graph[&start];
+    let mut ask = PatrolAsk::new(start, n.x, n.y, f64::from(n.z));
+    ask.sheet_cells = sheets.clone();
+    // Another landblock's sheet is no floor here.
+    ask.sheet_cells.insert(0x0001_0100);
+    ask.hazard_spots = spots;
+    println!("{block:04X} from {start:08X}:");
+    whole_build(&map, &ask, None)
+}
+
+// With no floor pictures listed, the acid sheets sighted keep the patrol out of their cells.
+#[test]
+fn matron_hive_north_patrol_keeps_out_of_the_acid_sheets_sighted() {
+    let sheets: BTreeSet<u32> = MATRON_NORTH_ACID.into_iter().collect();
+    let b = sheets_build(0x6347, &sheets);
+    assert_eq!(b.surface_hazards, sheets, "the sheets are its floor cells");
+    let kept_out = b.hazards.expect("hazards");
+    assert!(sheets.is_subset(&kept_out), "every acid cell kept out of");
+    assert!(b.route.points.len() > 20, "a patrol");
+}
+
+// 0x5954's flowing "Mag-Ma!" sheets (wcid 30764) lie across the way on: kept out of, they would
+// leave 1 of its 154 cells, so they are walked this time, as lava floors are.
+#[test]
+fn lava_sheets_that_would_shut_the_patrol_in_are_walked() {
+    let sheets = BTreeSet::from([
+        0x5954_0100,
+        0x5954_0103,
+        0x5954_0104,
+        0x5954_0105,
+        0x5954_0108,
+        0x5954_010F,
+        0x5954_0112,
+        0x5954_0113,
+        0x5954_0114,
+        0x5954_0117,
+        0x5954_0118,
+    ]);
+    let b = sheets_build(0x5954, &sheets);
+    assert_eq!(b.surface_hazards, sheets);
+    assert!(
+        b.hazards.as_ref().is_none_or(|h| h.is_disjoint(&sheets)),
+        "walked this time"
+    );
+    assert!(
+        b.route.points.len() >= 10,
+        "a patrol through the lava rooms"
+    );
+}
+
+/// The least level distance from `t` to the leg `a`-`b` on its level, or `None` off its level.
+fn leg_off(
+    a: &pyreal_navigation::dungeon::pathfinder::PatrolPoint,
+    b: &pyreal_navigation::dungeon::pathfinder::PatrolPoint,
+    t: &PatrolPortal,
+) -> Option<f64> {
+    if (a.z - t.z).abs() > 3.0 && (b.z - t.z).abs() > 3.0 {
+        return None;
+    }
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let len = dx * dx + dy * dy;
+    let k = if len > 0.0 {
+        (((t.x - a.x) * dx + (t.y - a.y) * dy) / len).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    Some(pyreal_primitives::num::math::hypot(
+        a.x + k * dx - t.x,
+        a.y + k * dy - t.y,
+    ))
+}
+
+/// The legs of `route` that pass over one of `spots`.
+fn legs_over(route: &LaidRoute, spots: &[PatrolPortal]) -> usize {
+    let n = route.points.len();
+    (0..n)
+        .filter(|&i| {
+            let (a, b) = (&route.points[i], &route.points[(i + 1) % n]);
+            spots
+                .iter()
+                .any(|t| leg_off(a, b, t).is_some_and(|d| d < t.radius - 0.75))
+        })
+        .count()
+}
+
+// 0x0024's three Dispel All Traps, from End of Retail's list: the patrol laid without them walks
+// over them, and with them no leg does.
+#[test]
+fn the_patrol_walks_round_the_spell_traps_on_the_servers_list() {
+    use pyreal_navigation::dungeon::known_hazards::{spots, HazardWorld};
+    const BLOCK: u16 = 0x0024;
+    let traps = spots(HazardWorld::Eor, &[], BLOCK);
+    assert_eq!(traps.len(), 3);
+    let plain = sheets_build(BLOCK, &BTreeSet::new());
+    let b = spots_build(BLOCK, &BTreeSet::new(), traps.clone());
+    let (before, after) = (legs_over(&plain.route, &traps), legs_over(&b.route, &traps));
+    println!(
+        "0024: {} points and {before} legs over a trap without them, {} points and {after} with",
+        plain.route.points.len(),
+        b.route.points.len()
+    );
+    assert!(before > 0, "the plain patrol crosses a trap");
+    assert_eq!(after, 0, "none crosses one");
+}

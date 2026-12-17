@@ -37,6 +37,8 @@ winit = { workspace = true, features = ["rwh_06"] }
 [dev-dependencies]
 # The landscape's retail heights for the ground_join_survey example.
 pyreal-terrain.workspace = true
+# The server's world rows for the hazard_map example.
+toml.workspace = true
 
 [lints]
 workspace = true

@@ -496,6 +496,52 @@ fn a_pool_is_known_by_its_name() {
     }
 }
 
+/// The server's acid sheets (wcid 6122 and kin) are named "Acid" alone, and its lava sheets
+/// (wcid 5489, 6425, 30764, 35114) "Mag-Ma!" in quotes.
+#[test]
+fn the_servers_acid_and_lava_sheets_are_known_by_their_whole_name() {
+    for n in [
+        "Acid",
+        "acid",
+        " Acid ",
+        "\"Mag-Ma!\"",
+        "\"Mini Mag-Ma!\"",
+        "Mag-Ma!",
+    ] {
+        assert!(is_hazard_sheet_name(n), "{n}");
+    }
+    for n in [
+        "",
+        "\"\"",
+        "Acid Sceptre",
+        "Acid Trap",
+        "Acidic Tentacle",
+        "Pool of Acid",
+        "Boiling Magma",
+    ] {
+        assert!(!is_hazard_sheet_name(n), "{n}");
+    }
+}
+
+#[test]
+fn a_sheet_marks_its_cell_as_a_floor_and_is_never_kept() {
+    const CELL: u32 = 0x6347_0139;
+    let store = Kept::default();
+    let mut s = HazardSet::new();
+    assert!(s.note_sheet(CELL));
+    assert!(!s.note_sheet(CELL), "once");
+    assert!(!s.note_sheet(0x6347_0031), "outdoors");
+    assert_eq!(s.hazard_version(), 1, "a running patrol is laid again");
+    assert_eq!(s.sheet_cells(), BTreeSet::from([CELL]));
+    assert!(
+        !s.is_hazard_cell(CELL),
+        "no hazard cell kept out of whatever"
+    );
+    assert!(store.load(0x6347).is_empty(), "never kept on disk");
+    s.clear_live_hazards(0x6347);
+    assert!(s.sheet_cells().is_empty());
+}
+
 /// A store in memory, counting its writes.
 #[derive(Default)]
 struct Kept {

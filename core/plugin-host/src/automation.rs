@@ -3572,6 +3572,23 @@ impl Native {
             self.fighting.set_pet_names(&names);
             let mut field = self.fighting.build(frame);
             field.hazard_cells = self.dun_patrol.hazards.get_hazard_cells();
+            field
+                .hazard_cells
+                .extend(self.dun_patrol.hazards.sheet_cells());
+            // And the sheets the world's server list puts in this landblock.
+            if let Some(p) = frame.places.player() {
+                let world = frame.view.era().map_or_else(Default::default, |e| {
+                    pyreal_navigation::dungeon::known_hazards::HazardWorld::of(e.era, e.wire_1999)
+                });
+                let block = u16::try_from(p.cell.0 >> 16).unwrap_or(0);
+                field
+                    .hazard_cells
+                    .extend(pyreal_navigation::dungeon::known_hazards::floor_cells(
+                        world,
+                        self.dun_patrol.learned.rows(),
+                        block,
+                    ));
+            }
             // The Pets tab's stat lines, and the time the pet out has left.
             self.pet_reads = combat::pet_reads(frame.world, &field);
             self.pet_life = field.pets_out.first().map(|p| {

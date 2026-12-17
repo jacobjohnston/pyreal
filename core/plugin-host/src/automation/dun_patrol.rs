@@ -14,6 +14,9 @@ use std::sync::Arc;
 use pyreal_automation::{Place, Route, RouteKind, Waypoint};
 use pyreal_navigation::dungeon::explore_run::{is_door_object, is_puzzle_gate_wcid, DoorSighting};
 use pyreal_navigation::dungeon::hazards::{DungeonHazardSurfaces, HazardSet, HazardStore};
+use pyreal_navigation::dungeon::known_hazards::{
+    HazardWorld, KnownHazard, LearnedHazards, FLOOR_REACH, HURT_REACH,
+};
 use pyreal_navigation::dungeon::options::{
     DungeonPatrolOptions, PatrolCoverage, PatrolSettingsWatch,
 };
@@ -225,6 +228,11 @@ pub trait PatrolWorld {
     fn object(&self, _id: u32) -> Option<super::dun_explore::SeenThing> {
         None
     }
+    /// Which server list of harmful spots the world plays. A world of unknown era takes the end
+    /// of retail's.
+    fn hazard_world(&self) -> HazardWorld {
+        HazardWorld::Eor
+    }
 }
 
 /// This frame's facts, for the patrol.
@@ -356,6 +364,9 @@ pub struct DunPatrol {
     stuck_lb: Option<u16>,
     /// The hazard cells sighted, kept and seeded (`WorldObjectCache`'s hazard cells).
     pub hazards: HazardSet,
+    /// The spots this world taught the player, and the file they were read from.
+    pub learned: LearnedHazards,
+    learned_from: Option<std::path::PathBuf>,
     /// The lava and acid floor pictures and the floors read for them, for the hazard words
     /// (`DungeonHazardSurfaces`). The list is read again from `HazardTextures.txt` before each
     /// word, and the floors are kept for one landblock.
@@ -672,6 +683,17 @@ impl DunPatrol {
         );
         ask.options = f.options;
         ask.live_hazards = self.hazards.get_hazard_cells();
+        ask.sheet_cells = self.hazards.sheet_cells();
+        // The world's server list: the sheets as floors, the smaller spots as circles.
+        let world = f.world.hazard_world();
+        let learned = self.learned.rows();
+        ask.sheet_cells
+            .extend(pyreal_navigation::dungeon::known_hazards::floor_cells(
+                world, learned, lb,
+            ));
+        if f.options.avoid_hazard_floors {
+            ask.hazard_spots = pyreal_navigation::dungeon::known_hazards::spots(world, learned, lb);
+        }
         ask.stored_hazards = store.load(lb).into_iter().collect();
         ask.hazard_textures = f.world.textures();
         ask.portals = self.portals_in(lb, f, out);
@@ -1103,6 +1125,10 @@ impl PatrolWorld for FrameWorld<'_, '_> {
             .unwrap_or_default()
     }
 
+    fn hazard_world(&self) -> HazardWorld {
+        hazard_world_of(self.frame)
+    }
+
     fn doors(&self) -> Vec<DoorSighting> {
         self.placed()
             .filter_map(|(id, w, at, _)| {
@@ -1389,14 +1415,31 @@ impl super::Native {
 
     /// The objects looked through for lava and acid pools, once a second (`MaybeRegisterHazard`):
     /// one in the world, no creature and no gear, whose name is a pool's marks its cell, which is
-    /// kept for later visits.
+    /// kept for later visits. A lava or acid sheet's cell is walked as a floor's.
     fn see_hazards(&mut self, frame: &HookFrame<'_>, store: &dyn HazardStore) {
         use pyreal_rules::weenie::item_type;
+        self.read_learned();
+        let world = hazard_world_of(frame);
+        let mut learned = false;
+        // A hot spot's own hurt line: the place the character stands is one to keep out of.
+        if let Some(at) = frame.places.player() {
+            for kind in frame
+                .chat
+                .iter()
+                .filter_map(|l| pyreal_navigation::dungeon::known_hazards::hurt_kind(&l.body))
+            {
+                learned |= self.dun_patrol.learned.learn(
+                    world,
+                    spot_at(&at, HURT_REACH, kind, 0, &format!("hurt by {kind}")),
+                );
+            }
+        }
         let now = frame.local_time;
         if self
             .hazards_seen_at
             .is_some_and(|t| now >= t && now - t < HAZARD_LOOK_EVERY)
         {
+            self.write_learned(learned);
             return;
         }
         self.hazards_seen_at = Some(now);
@@ -1405,7 +1448,8 @@ impl super::Native {
             | item_type::JEWELRY
             | item_type::CREATURE;
         for (id, w) in frame.world.tables.weenies.iter() {
-            if !pyreal_navigation::dungeon::hazards::is_hazard_name(&w.pwd.name)
+            let sheet = pyreal_navigation::dungeon::hazards::is_hazard_sheet_name(&w.pwd.name);
+            if !(sheet || pyreal_navigation::dungeon::hazards::is_hazard_name(&w.pwd.name))
                 || w.pwd.obj_type & gear != 0
             {
                 continue;
@@ -1413,6 +1457,19 @@ impl super::Native {
             let Some(at) = frame.places.object(id) else {
                 continue;
             };
+            if sheet {
+                self.dun_patrol.hazards.note_sheet(at.cell.0);
+                let kind = if w.pwd.name.to_ascii_lowercase().contains("acid") {
+                    "acid"
+                } else {
+                    "fire"
+                };
+                learned |= self.dun_patrol.learned.learn(
+                    world,
+                    spot_at(&at, FLOOR_REACH, kind, w.pwd.wcid, &w.pwd.name),
+                );
+                continue;
+            }
             self.dun_patrol.hazards.maybe_register_hazard(
                 id.0,
                 &w.pwd.name,
@@ -1420,6 +1477,63 @@ impl super::Native {
                 store,
             );
         }
+        self.write_learned(learned);
+    }
+
+    /// The learned spots of this world's folder, read again when the folder changes.
+    fn read_learned(&mut self) {
+        let path = self
+            .files
+            .as_ref()
+            .map(|f| f.server_dir().join(LEARNED_HAZARDS));
+        if path == self.dun_patrol.learned_from {
+            return;
+        }
+        self.dun_patrol.learned = path
+            .as_deref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|t| LearnedHazards::read(&t))
+            .unwrap_or_default();
+        self.dun_patrol.learned_from = path;
+    }
+
+    /// Keeps the learned spots, when one was learned.
+    fn write_learned(&self, learned: bool) {
+        if let (true, Some(path)) = (learned, &self.dun_patrol.learned_from) {
+            let _ =
+                super::files::layout::write_file(path, self.dun_patrol.learned.text().as_bytes());
+        }
+    }
+}
+
+/// The file in a server's folder the spots its world taught are kept in.
+const LEARNED_HAZARDS: &str = "LearnedHazards.tsv";
+
+/// Which server list of harmful spots the frame's world plays.
+fn hazard_world_of(frame: &HookFrame<'_>) -> HazardWorld {
+    frame
+        .view
+        .era()
+        .map_or_else(Default::default, |e| HazardWorld::of(e.era, e.wire_1999))
+}
+
+/// A spot at `at` reaching `radius`.
+fn spot_at(
+    at: &pyreal_primitives::Position,
+    radius: f64,
+    kind: &str,
+    wcid: u32,
+    name: &str,
+) -> KnownHazard {
+    KnownHazard {
+        cell: at.cell.0,
+        x: f64::from(at.frame.origin.x),
+        y: f64::from(at.frame.origin.y),
+        z: f64::from(at.frame.origin.z),
+        radius,
+        kind: kind.to_owned(),
+        wcid,
+        name: name.to_owned(),
     }
 }
 

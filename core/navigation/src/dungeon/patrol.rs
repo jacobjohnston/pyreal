@@ -106,6 +106,13 @@ pub struct PatrolAsk {
     /// The floor pictures that mark lava and acid (`HazardTextures`), which the caller turns into
     /// the landblock's floor hazard cells.
     pub hazard_textures: Vec<u32>,
+    /// The cells a lava or acid sheet was sighted in or the server's list puts one in
+    /// ([`super::known_hazards`]), every landblock's, walked as the floor hazard cells are.
+    /// Pyreal's own.
+    pub sheet_cells: BTreeSet<u32>,
+    /// The server's smaller harmful spots and spell traps here, walked round like a portal's
+    /// circle ([`super::known_hazards::spots`]). Pyreal's own.
+    pub hazard_spots: Vec<PatrolPortal>,
     /// Every portal the client knows in this dungeon, by id, each with its keep-out radius
     /// (`PatrolPortalsIn`).
     pub portals: Vec<PatrolPortal>,
@@ -159,6 +166,8 @@ impl PatrolAsk {
             live_hazards: BTreeSet::new(),
             stored_hazards: BTreeSet::new(),
             hazard_textures: Vec::new(),
+            sheet_cells: BTreeSet::new(),
+            hazard_spots: Vec::new(),
             portals: Vec::new(),
             stuck_edges: BTreeSet::new(),
             stuck_spots: Vec::new(),
@@ -407,12 +416,73 @@ pub fn try_get_dun_world<'a>(
 /// way to it. An empty explore walk is answered, where an empty patrol is refused. With a stuck
 /// ask, the opening or spot the walk got stuck at is closed first, and nothing is built when
 /// there is none to close. Each point of the route is given the cell it stands in.
+///
+/// A patrol going round the sheets and spots of [`PatrolAsk::sheet_cells`] and
+/// [`PatrolAsk::hazard_spots`] that keeps under three quarters of the points it has without them
+/// is laid again round the sheets alone, then round neither, and the log says so. A spot in a
+/// narrow passage leaves no way past it, and walking over it beats patrolling two rooms.
 #[must_use]
 pub fn try_build_dun_patrol(
     ask: &PatrolAsk,
     map: Option<&DungeonMap>,
     surface_hazards: Option<&BTreeSet<u32>>,
 ) -> PatrolOutcome {
+    let block = u32::from(ask.landblock());
+    let sheets = ask.sheet_cells.iter().any(|&c| c >> 16 == block);
+    let spots = !ask.hazard_spots.is_empty();
+    if ask.route.is_some() || ask.explore.is_some() || !(sheets || spots) {
+        return build_dun_patrol_once(ask, map, surface_hazards);
+    }
+    let full = build_dun_patrol_once(ask, map, surface_hazards);
+    let mut bare = ask.clone();
+    bare.sheet_cells.clear();
+    bare.hazard_spots.clear();
+    let base = build_dun_patrol_once(&bare, map, surface_hazards);
+    let points = |o: &PatrolOutcome| o.result.as_ref().map_or(0, |b| b.route.points.len());
+    let enough = |o: &PatrolOutcome| points(o) * 4 >= points(&base) * 3;
+    if enough(&full) {
+        return full;
+    }
+    let mut chosen = None;
+    if spots && sheets {
+        let mut floors = ask.clone();
+        floors.hazard_spots.clear();
+        let f = build_dun_patrol_once(&floors, map, surface_hazards);
+        if enough(&f) {
+            chosen = Some((f, "its harmful spots"));
+        }
+    }
+    let (mut out, what) = chosen.unwrap_or((base, "its harmful spots and sheets"));
+    out.log.push(format!(
+        "DunNav-Patrol: dungeon {block:04X}: going round {what} leaves {} of {} points: walked over them this time.",
+        points(&full),
+        points(&out)
+    ));
+    out
+}
+
+/// One build of [`try_build_dun_patrol`], with what the ask holds.
+fn build_dun_patrol_once(
+    ask: &PatrolAsk,
+    map: Option<&DungeonMap>,
+    surface_hazards: Option<&BTreeSet<u32>>,
+) -> PatrolOutcome {
+    // The sheets sighted in this landblock join its floor hazard cells.
+    let block = u32::from(ask.landblock());
+    let mut sheets = ask
+        .sheet_cells
+        .iter()
+        .filter(|&&c| c >> 16 == block)
+        .peekable();
+    let merged: Option<BTreeSet<u32>> = sheets.peek().is_some().then(|| {
+        surface_hazards
+            .into_iter()
+            .flatten()
+            .chain(sheets)
+            .copied()
+            .collect()
+    });
+    let surface_hazards = merged.as_ref().or(surface_hazards);
     if let Some(route) = &ask.route {
         return super::route_maker::route_outcome(ask, route, map, surface_hazards);
     }
@@ -527,9 +597,10 @@ pub(super) fn build_dun_patrol(
     let graph: &Graph = &graph;
     let hazards = w.hazards.as_ref();
     let geo = w.geo;
-    // The spots it got stuck at are walked round like a portal's circle.
+    // The spots it got stuck at and the harmful spots are walked round like a portal's circle.
     let mut portals = w.portals.clone();
     portals.extend(ask.stuck_spots.iter().cloned());
+    portals.extend(ask.hazard_spots.iter().cloned());
     let player_cell = w.player_cell;
     let mut start_cell = w.start_cell;
     let (px, py, pz) = (w.x, w.y, w.z);

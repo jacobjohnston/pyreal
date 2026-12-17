@@ -17,6 +17,7 @@ const OUTDOOR_CELL: u32 = 0xC4B6_0002;
 struct Scripted {
     portals: RefCell<Vec<PatrolPortal>>,
     textures: Vec<u32>,
+    hazard_world: HazardWorld,
 }
 
 impl PatrolWorld for Scripted {
@@ -28,6 +29,9 @@ impl PatrolWorld for Scripted {
     }
     fn textures(&self) -> Vec<u32> {
         self.textures.clone()
+    }
+    fn hazard_world(&self) -> HazardWorld {
+        self.hazard_world
     }
 }
 
@@ -856,4 +860,135 @@ fn a_start_the_map_was_not_ready_for_is_asked_again_and_said_only_when_given_up(
         now += START_RETRY_MS;
     }
     assert!(!p.is_starting());
+}
+
+/// In 0x0024 the patrol is asked to keep out of End of Retail's sheets and to walk round its three
+/// Dispel All Traps; with Avoid Lava/Acid Floors off it is given no circles.
+#[test]
+fn the_patrol_is_asked_round_the_servers_hazards_for_the_worlds_era() {
+    const CELL: u32 = 0x0024_0100;
+    let world = Scripted::default();
+    let store = Kept::default();
+    for avoid in [true, false] {
+        let mut f = facts(&world, 0, None);
+        f.here = Some(at(CELL));
+        f.options.avoid_hazard_floors = avoid;
+        let mut p = DunPatrol::default();
+        p.want_start();
+        let dos = p.tick(&f, &store);
+        let a = asks(&dos);
+        assert_eq!(a.len(), 1, "{dos:?}");
+        let names: Vec<&str> = a[0].hazard_spots.iter().map(|s| s.name.as_str()).collect();
+        if avoid {
+            assert_eq!(names, ["Dispel All Trap"; 3]);
+        } else {
+            assert!(names.is_empty());
+        }
+    }
+    // Matron Hive North's acid sheets are its floor cells.
+    let mut f = facts(&world, 0, None);
+    f.here = Some(at(0x6347_0104));
+    let mut p = DunPatrol::default();
+    p.want_start();
+    let dos = p.tick(&f, &store);
+    let a = asks(&dos);
+    assert_eq!(a.len(), 1, "{dos:?}");
+    assert!(a[0].sheet_cells.contains(&0x6347_0139));
+    assert_eq!(a[0].sheet_cells.len(), 18);
+}
+
+/// 0x0138's cold air is AC1999's alone: Empyrean's launch world places none there.
+#[test]
+fn a_1999_protocol_world_is_asked_round_ac1999s_hazards() {
+    let store = Kept::default();
+    for (hazard_world, any) in [(HazardWorld::Ac1999, true), (HazardWorld::Launch, false)] {
+        let world = Scripted {
+            hazard_world,
+            ..Scripted::default()
+        };
+        let mut f = facts(&world, 0, None);
+        f.here = Some(at(0x0138_0104));
+        let mut p = DunPatrol::default();
+        p.want_start();
+        let dos = p.tick(&f, &store);
+        let a = asks(&dos);
+        assert_eq!(a.len(), 1, "{dos:?}");
+        assert_eq!(!a[0].hazard_spots.is_empty(), any, "{hazard_world:?}");
+    }
+}
+
+/// A hot spot's hurt line keeps where the character stood in its world's own file, which the next
+/// login reads back; another world's folder starts with none.
+#[test]
+fn a_hurt_is_learned_into_the_worlds_own_file() {
+    use pyreal_automation::{Clock, FakeClock, Log, WallTime};
+    use pyreal_client_contract::chat::interface::ChatMessage;
+    use pyreal_client_contract::GameView;
+    use pyreal_client_runtime::frame_hook::Places;
+    use pyreal_primitives::{CellId, Frame, ObjectId, Position, Quat, Vec3};
+
+    #[derive(Debug)]
+    struct NoView;
+    impl GameView for NoView {}
+    struct At(Position);
+    impl Places for At {
+        fn player(&self) -> Option<Position> {
+            Some(self.0)
+        }
+        fn object(&self, _id: ObjectId) -> Option<Position> {
+            None
+        }
+        fn autorun(&self) -> bool {
+            false
+        }
+    }
+
+    let root = std::env::temp_dir().join(format!("pyreal-learned-hazards-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let login = |world: &str| {
+        let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(WallTime {
+            unix_ms: 0,
+            utc_offset_secs: 0,
+        }));
+        super::super::Native::with(
+            clock,
+            Log::in_memory(),
+            "Mira",
+            Some(super::super::files::layout::Files::new(
+                &root, world, "Mira",
+            )),
+        )
+    };
+    let (view, model, table) = (
+        NoView,
+        pyreal_client_model::World::new(),
+        pyreal_client_model::cmd::CommandInterp::new(),
+    );
+    let at = At(Position::new(
+        CellId(0x0007_0105),
+        Frame {
+            origin: Vec3::new(10.0, -40.0, 0.0),
+            rotation: Quat::IDENTITY,
+        },
+    ));
+    let hurt = [ChatMessage {
+        body: "You suffer 12 damage from the liquid magma!".to_owned(),
+        ..ChatMessage::default()
+    }];
+
+    let mut n = login("Thistledown");
+    let frame = HookFrame::new(&view, &model, &table, 1.0, 1.0, &hurt, &[]).with_places(&at);
+    n.see_hazards(&frame, &NoStore);
+    let text = std::fs::read_to_string(root.join("Thistledown").join(LEARNED_HAZARDS))
+        .expect("the world's file");
+    assert!(text.contains("0x00070105\t10.00\t-40.00"), "{text}");
+
+    let quiet = HookFrame::new(&view, &model, &table, 1.0, 1.0, &[], &[]).with_places(&at);
+    let mut again = login("Thistledown");
+    again.see_hazards(&quiet, &NoStore);
+    assert_eq!(again.dun_patrol.learned.rows().len(), 1);
+    let mut elsewhere = login("Leafcull");
+    elsewhere.see_hazards(&quiet, &NoStore);
+    assert!(elsewhere.dun_patrol.learned.rows().is_empty());
+    let _ = std::fs::remove_dir_all(&root);
 }

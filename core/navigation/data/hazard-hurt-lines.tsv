@@ -1,0 +1,71 @@
+# Every harmful hot spot's hurt line (its ActivationTalk, %i its damage) in the four hazard lists'
+# worlds, and its kind. Written by tools/engine-view/examples/hazard_map.rs --talk; do not edit.
+# kind	line
+acid	Harmful biles corrodes your flesh for %i points damage!
+acid	Pillar of Acid dissolves you for %i health.
+acid	The Acid Pool dissolves you for %i health.
+acid	The black mist boils %i points of flesh from your bones!
+acid	The flames burn you for %i damage!
+acid	The fumes of the Olthoi fungus choke you for %i points of damage!
+acid	The magma boils %i points of flesh off your bones!
+acid	The Shadow-twisted organic floor absorbs %i points of your flesh as you walk on it!
+acid	You suffer %i damage from acid!
+acid	You suffer %i damage from being submerged in acid!
+acid	You suffer %i damage from the acidic mist!
+acid	You suffer %i damage from the sewer's noxious fumes!
+acid	You suffer %i points of acid damage!
+bludgeon	The thundering water batters you for %i points of damage!
+cold	A blast of cold wind chills you for %i damage!
+cold	Cold air freezes you for %i points of damage!
+cold	Pillar of Frost freezes you for %i health.
+cold	The bitter cold causes you %i points of damage!
+cold	The Freezing Pool chills you for %i health.
+cold	The frigid air chills you for %i damage!
+cold	The frigid air chills you for %i points of damage!
+cold	You suffer %i damage from freezing cold!
+cold	You suffer %i damage from the frigid air!
+cold	You suffer %i points of damage from the unbearable cold!
+fire	A sudden gust of hot air burns you for %i points of damage!
+fire	Hot air burns you for %i points of damage!
+fire	Intense heat burns you for %i points of damage!
+fire	Pillar of Fire burns you for %i health.
+fire	Powerful acid dissolves your flesh for %i points of damage!
+fire	Static pulse course through your body shocking you for %i points of damage!
+fire	The crawling energies drain %i points of your health!
+fire	The ferocious heat of the forges blisters you for %i points of damage!
+fire	The fire burns you for %i of damage.
+fire	The flames from the fireplace burn you for %i points of damage!
+fire	The Magma Pool burns you for %i health.
+fire	The roaring flames burn you for %i damage!
+fire	The virulent air burns your lungs for %i points of damage!
+fire	The volcanic heat burns you for %i points of damage!
+fire	The wall of fire burns you for %i points of damage!
+fire	Toxic air singes your lungs for %i points of damage!
+fire	You feel a strange presence about you. A voice in your mind says, "Remember me Ithaenc," and the memory of flames burns you for %i points of damage.
+fire	You suffer %i damage from the geyser.
+fire	You suffer %i damage from the liquid magma!
+fire	You suffer %i damage from the plume of fire.
+fire	You suffer %i damage from the plume of steam
+fire	You suffer %i damage from the spurt of fire.
+fire	You suffer %i damage from the steam font.
+fire	You suffer %i damage from the steam vent.
+harm	You lose %i health, as hot liquid is dropped on you from above.
+harm	You lose %i health, as spores burrow into your eyes, throat and lungs.
+health	Aerbax's Field drains %i points of your health!
+health	The crawling energies drain %i of your health!
+lightning	Electric Floor shocks you for %i health.
+lightning	Pillar of Lightning shocks you for %i health.
+lightning	Suddenly, you hear a lone Tumerok's anguished scream from the depths of portal space, and you nearly jump out of your skin for %i points of damage!
+lightning	The cage's energy field suddenly arcs and hits you for %i points of electric damage.
+lightning	The Galvanic Pool shocks you for %i health.
+lightning	You suffer %i points of shocking damage!
+mana	You stagger as %i points of mana are drained by the mysterious crystal!
+mana	You stagger as %i points of mana are drained by the mysterious crystal! You should leave this room at once!
+mana	You stagger as %i points of mana are leached from you by the walls of the prison cell!
+pierce	Scuttling Grievvers bite you for %i points of piercing damage!
+pierce	The razor-sharp thorns pierce you for %i points of damage!
+pierce	The sharpened stakes of the palisade wall impale you for %i points of damage!
+pierce	You lose %i health, as a caltrop drives into your flesh.
+pierce	You lose %i health, as a corrosive cloud of filth devours your flesh.
+pierce	You lose %i health, as noxious fumes eat away at your lungs.
+stamina	You feel a tug at your foot and see a thin strand of Grievver silk catch the light near the floor.

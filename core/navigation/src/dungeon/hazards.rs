@@ -497,6 +497,22 @@ pub fn is_hazard_name(name: &str) -> bool {
     })
 }
 
+/// The whole names of the server's lava and acid sheets, case ignored, which
+/// [`HAZARD_NAME_PATTERNS`] misses: the acid of the Olthoi hives and other dungeons is named
+/// "Acid" alone, and the lava "Mag-Ma!" or "Mini Mag-Ma!" in quotes.
+pub const HAZARD_SHEET_NAMES: [&str; 3] = ["acid", "mag-ma!", "mini mag-ma!"];
+
+/// Whether an object named `name` is a lava or acid sheet: one of [`HAZARD_SHEET_NAMES`] as the
+/// whole name less quotes, so "Acid Sceptre" is none. A sheet's cell is walked as a lava or acid
+/// floor is ([`HazardSet::note_sheet`]).
+#[must_use]
+pub fn is_hazard_sheet_name(name: &str) -> bool {
+    let whole = name.trim().trim_matches('"');
+    HAZARD_SHEET_NAMES
+        .iter()
+        .any(|n| whole.eq_ignore_ascii_case(n))
+}
+
 /// Where the hazard cells a dungeon was found to have are kept between visits
 /// (`DungeonHazardStore`). It is one list of cells per landblock, which the plugin host keeps in
 /// `DungeonHazards\XXXX.txt`. Every call does its best and fails quietly.
@@ -524,6 +540,8 @@ fn block_of(cell: u32) -> u16 {
 #[derive(Debug, Clone, Default)]
 pub struct HazardSet {
     cells: BTreeSet<u32>,
+    /// The dungeon cells a lava or acid sheet was sighted in, walked as floor cells are.
+    sheets: BTreeSet<u32>,
     version: u32,
     /// The landblock whose kept cells are merged in already, 0 for none.
     seeded_landblock: u16,
@@ -622,6 +640,7 @@ impl HazardSet {
     /// patrol there (`ClearLiveHazards`). What is kept on disk is the caller's to clear.
     pub fn clear_live_hazards(&mut self, landblock_key: u16) {
         self.cells.retain(|&c| block_of(c) != landblock_key);
+        self.sheets.retain(|&c| block_of(c) != landblock_key);
         if self.seeded_landblock == landblock_key {
             self.seeded_landblock = 0;
         }
@@ -631,6 +650,7 @@ impl HazardSet {
     /// Drop every live cell and let the kept cells be merged in again (`ClearAllLiveHazards`).
     pub fn clear_all_live_hazards(&mut self) {
         self.cells.clear();
+        self.sheets.clear();
         self.seeded_landblock = 0;
         self.bump();
     }
@@ -682,6 +702,24 @@ impl HazardSet {
                 "[Hazard] Detector C: {added} EnvCell-surface hazard cell(s) seeded from floor textures"
             ));
         }
+    }
+
+    /// A lava or acid sheet ([`is_hazard_sheet_name`]) sighted in dungeon cell `cell_id`. The
+    /// cell is walked as a lava or acid floor is: kept out of while that leaves the patrol room,
+    /// and never kept on disk. The version goes up so a running patrol is laid again. True when
+    /// new.
+    pub fn note_sheet(&mut self, cell_id: u32) -> bool {
+        if cell_id & 0xFFFF < 0x0100 || !self.sheets.insert(cell_id) {
+            return false;
+        }
+        self.bump();
+        true
+    }
+
+    /// The dungeon cells a lava or acid sheet was sighted in.
+    #[must_use]
+    pub fn sheet_cells(&self) -> BTreeSet<u32> {
+        self.sheets.clone()
     }
 
     /// A landscape object just sorted, which marks its cell a hazard when its name is a pool's

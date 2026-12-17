@@ -16,6 +16,7 @@ pub mod geometry;
 pub mod graph;
 pub mod hazards;
 pub mod holes;
+pub mod known_hazards;
 pub mod ledges;
 pub mod map;
 pub mod options;
