@@ -898,3 +898,180 @@ fn draw_find_quests_by_experience_for_a_person_to_look_at() {
         crate::ui_shots::write(&dir.join("dreamweave-find-xp-tip.png"), &h, &art);
     }
 }
+
+/// A character with the affinity skills the guide's pictures and checks read.
+fn with_skills(mut state: GameState) -> GameState {
+    let skill = |name: &str, value: u32, training: u32| pyreal_horizon::ui::game::Skill {
+        name: name.into(),
+        value,
+        training,
+        ..Default::default()
+    };
+    state.skills = vec![
+        skill("Item Tinkering", 400, 3),
+        skill("Magic Item Tinkering", 300, 2),
+        skill("Assess Creature", 250, 2),
+        skill("Alchemy", 5, 1),
+    ];
+    state
+}
+
+/// The guide entry named `name`.
+fn guide_entry(name: &str) -> pyreal_horizon::ui::panels::dreamweave::native::guide_page::Entry {
+    use pyreal_horizon::ui::panels::dreamweave::guide;
+    let i = guide::all()
+        .iter()
+        .position(|a| a.name == name)
+        .expect("in the guide");
+    pyreal_horizon::ui::panels::dreamweave::native::guide_page::Entry::Ability(i)
+}
+
+#[test]
+fn the_ability_guide_draws_every_entry_from_the_character_s_skills_or_an_example() {
+    use pyreal_horizon::ui::panels::dreamweave::guide;
+    use pyreal_horizon::ui::panels::dreamweave::native::guide_page::{
+        standing, Entry, GUIDE_FILTER,
+    };
+    let state = with_skills(on(Some("dreamweave")));
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    h.ui.windows.open(WindowId::DreamWeave, 0.0);
+    h.ui.windows.dreamweave.page = 2;
+    h.ui.windows.dreamweave.ability_filter = GUIDE_FILTER;
+    h.frame(&state);
+    // Every ability and the passives draw, with the character's skills and with an example.
+    let entries = (0..guide::all().len())
+        .map(Entry::Ability)
+        .chain([Entry::Passives]);
+    for e in entries {
+        for example in [false, true] {
+            h.ui.windows.dreamweave.guide_chosen = Some(e);
+            h.ui.windows.dreamweave.guide_example = example;
+            h.ui.windows.dreamweave.guide_skill = "200".into();
+            h.frame(&state);
+            assert!(h.ui.windows.is_open(WindowId::DreamWeave), "{e:?}");
+        }
+    }
+    // The skill's standing: the character's, then an example's.
+    let (a, line) = standing("Item Tinkering", &state, None);
+    assert!((a.m() - 1.56).abs() < 1e-9);
+    assert_eq!(
+        line,
+        "Your Item Tinkering: 400 Specialized: x1.56 on this ability's own bonus."
+    );
+    assert_eq!(
+        standing("Magic Item Tinkering", &state, None).1,
+        "Your Magic Item Tinkering: 300 Trained: x1.27 on this ability's own bonus.",
+        "not taken for Item Tinkering"
+    );
+    let (a, line) = standing("Alchemy", &state, None);
+    assert_eq!(a.m(), 1.0);
+    assert_eq!(
+        line,
+        "Your Alchemy is untrained: no bonus (train it to scale this ability)."
+    );
+    assert_eq!(
+        standing("Cooking", &state, None).1,
+        "Cooking: not found in your skills."
+    );
+    let (a, line) = standing("Run", &state, Some((200, false)));
+    assert!((a.m() - 1.18).abs() < 1e-9);
+    assert_eq!(line, "Run 200 Trained: x1.18 on this ability's own bonus.");
+    // Runic Ward at Item Tinkering 400 Specialized: 9% becomes 14.04% at rank 3.
+    let ward = &guide::all()[guide::all()
+        .iter()
+        .position(|a| a.name == "Runic Ward")
+        .unwrap()];
+    assert_eq!(
+        guide::pair(
+            &ward.rows[0],
+            ward.rows[0].base(3),
+            ward.rows[0].at(3, standing("Item Tinkering", &state, None).0)
+        ),
+        "9% -> 14.04%"
+    );
+    // A search keeps only what matches.
+    h.ui.windows.dreamweave.guide_chosen = Some(guide_entry("Runic Ward"));
+    h.ui.windows.dreamweave.guide_search = "ward".into();
+    h.frame(&state);
+    assert!(h.ui.windows.is_open(WindowId::DreamWeave));
+}
+
+/// An instrument: the Ability Guide, an ability with the character's skills and with an example,
+/// the passives, a search, and the Abilities page's way into it, into
+/// `<PYREAL_UI_SHOTS>/dreamweave-guide-*.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_ability_guide_for_a_person_to_look_at() {
+    use pyreal_horizon::ui::panels::dreamweave::native::guide_page::{Entry, GUIDE_FILTER};
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let mut state = with_skills(GameState::preview());
+    state.in_world = true;
+    state.connected = true;
+    state.name = "Tester".into();
+    state.host = "play.acdreamweave.com".into();
+    state.address = "play.acdreamweave.com:9000".into();
+    state.world = Some("DreamWeave".into());
+    state.server_id = Some("dreamweave".into());
+    state.level = 344;
+    state.unassigned_xp = 1_234_567_890;
+    state = with_skills(state);
+    let mut h = Harness::with_built_in_art();
+    if let Some(dats) = std::env::var_os("PYREAL_TEST_DAT_DIR") {
+        use pyreal_horizon::art::AcArt as _;
+        let store = pyreal_dat::RetailDatStore::open_dir(std::path::Path::new(&dats))
+            .expect("the data files open");
+        h.ui.art.set_ac_store(std::sync::Arc::new(store));
+    }
+    let art = h.ui.art.clone();
+    h.frame(&state);
+    let mut heard = state.clone();
+    heard.new_chat = sample_lines();
+    h.frame(&heard);
+    h.ui.windows.open(WindowId::DreamWeave, 0.0);
+    for _ in 0..400 {
+        h.ui.windows.dreamweave.wanted.clear();
+        h.frame(&state);
+    }
+    let shots: [(&str, Option<Entry>, bool, &str); 6] = [
+        ("start", None, false, ""),
+        ("runic-ward", Some(guide_entry("Runic Ward")), false, ""),
+        ("multishot-mine", Some(guide_entry("Multishot")), false, ""),
+        (
+            "multishot-example",
+            Some(guide_entry("Multishot")),
+            true,
+            "",
+        ),
+        ("passives", Some(Entry::Passives), false, ""),
+        ("search", Some(guide_entry("Thorns")), false, "shield"),
+    ];
+    h.ui.windows.dreamweave.page = 2;
+    for (name, chosen, example, search) in shots {
+        let dw = &mut h.ui.windows.dreamweave;
+        dw.ability_filter = GUIDE_FILTER;
+        dw.guide_chosen = chosen;
+        dw.guide_example = example;
+        dw.guide_skill = "500".into();
+        dw.guide_specialized = true;
+        dw.guide_search = search.into();
+        dw.guide_scroll = 0.0;
+        dw.guide_detail_scroll = 0.0;
+        dw.wanted.clear();
+        h.frame(&state);
+        h.frame(&state);
+        crate::ui_shots::write(&dir.join(format!("dreamweave-guide-{name}.png")), &h, &art);
+    }
+    // The server's own list, its Multi-Shot chosen, with the button into the guide.
+    let dw = &mut h.ui.windows.dreamweave;
+    dw.ability_filter = 0;
+    dw.ability = Some(0);
+    dw.wanted.clear();
+    h.frame(&state);
+    h.frame(&state);
+    crate::ui_shots::write(&dir.join("dreamweave-guide-from-abilities.png"), &h, &art);
+}

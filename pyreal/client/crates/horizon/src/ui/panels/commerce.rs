@@ -31,6 +31,35 @@ fn name_matches(name: &str, words: &str) -> bool {
     words.split_whitespace().all(|w| name.contains(w))
 }
 
+/// Whether `line` is AutoVendor's note of a vendor opening or closing, which the chat leaves out:
+/// `Vendor open: <name>`, `Vendor closed: <name>` or `<name>[0x<id>]: BuyRate: ...`.
+#[must_use]
+pub fn vendor_notice(line: &crate::ui::game::ChatLine) -> bool {
+    if u32::from(line.chat_type) != pyreal_client_model::chat::text_type::SYSTEM {
+        return false;
+    }
+    let text = line.text.as_str();
+    if text.starts_with("Vendor open: ") || text.starts_with("Vendor closed: ") {
+        return true;
+    }
+    text.split_once("]: BuyRate: ")
+        .and_then(|(head, _)| head.rsplit_once("[0x"))
+        .is_some_and(|(name, id)| {
+            !name.is_empty() && id.len() == 8 && id.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+}
+
+/// The vendor's terms line, cut with an ellipsis to fit `room` pixels.
+fn terms_in(
+    p: &Painter<'_>,
+    style: &TextStyle,
+    shop: &ShopView,
+    selling: bool,
+    room: f32,
+) -> String {
+    p.fit(style, &retail::terms_line(shop, selling), room.max(0.0))
+}
+
 /// One row of a list: its object, icon, name and the words at its right.
 struct Row {
     item: ObjectId,
@@ -269,16 +298,27 @@ impl Windows {
             &["Buy", "Sell"],
             &mut self.vendor_tab,
         );
+        let purse = if self.vendor_tab == 0 {
+            retail::purse_line(held, currency)
+        } else {
+            retail::purse_line(shop.total_value, None)
+        };
         p.text_in(
             &dim,
             Rect::new(body.x, body.y, body.w - 6.0 * k, 26.0 * k),
             Align::Right,
-            &if self.vendor_tab == 0 {
-                retail::purse_line(held, currency)
-            } else {
-                retail::purse_line(shop.total_value, None)
-            },
+            &purse,
         );
+        // The vendor's terms between the tabs and the purse, cut short where they would reach it;
+        // all of them are in its tooltip.
+        let terms_x = body.x + 170.0 * k;
+        let room = body.right() - 6.0 * k - p.measure(&dim, &purse) - 16.0 * k - terms_x;
+        let terms = terms_in(p, &dim, shop, self.vendor_tab == 1, room);
+        let terms_r = Rect::new(terms_x, body.y, p.measure(&dim, &terms), 26.0 * k);
+        p.text_in(&dim, terms_r, Align::Left, &terms);
+        if ctx.input.hover(&terms_r) {
+            self.tip = Some(("Vendor's Terms".into(), retail::terms_tip(shop)));
+        }
         let top = body.y + 34.0 * k;
         let foot = body.bottom() - 34.0 * k;
         let half = (body.w - 12.0 * k) / 2.0;
@@ -907,6 +947,67 @@ fn row_cost(shop: &ShopView, r: &ShopRow, count: u32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_terms_line_is_cut_short_to_its_room() {
+        let art = crate::art::Art::new(std::sync::Arc::new(crate::pieces::Pieces::built_in()));
+        let mut list = crate::draw::DrawList::default();
+        let p = Painter {
+            list: &mut list,
+            art: &art,
+            scale: 1.0,
+            screen: (800.0, 600.0),
+            fade: 1.0,
+        };
+        let style = TextStyle::new(Family::Body, 12.0, 0xFFFF_FFFF);
+        let shop = ShopView {
+            buy_rate_bits: 0.9f32.to_bits(),
+            buy_max_value: Some(25_000),
+            buys: vec![
+                "Armor",
+                "Clothing",
+                "Containers",
+                "Gems",
+                "Jewelry",
+                "Weapons",
+            ],
+            ..ShopView::default()
+        };
+        let whole = retail::terms_line(&shop, true);
+        assert_eq!(terms_in(&p, &style, &shop, true, 2_000.0), whole);
+        let cut = terms_in(&p, &style, &shop, true, 200.0);
+        assert!(cut.ends_with("...") && cut.len() < whole.len(), "{cut}");
+        assert!(p.measure(&style, &cut) <= 200.0);
+        assert_eq!(terms_in(&p, &style, &shop, true, -5.0), "...");
+    }
+
+    #[test]
+    fn autovendor_s_open_and_close_notes_are_left_out_of_the_chat() {
+        let system = |text: &str| crate::ui::game::ChatLine {
+            chat_type: 5,
+            text: text.into(),
+            window: 0,
+        };
+        for text in [
+            "Tunlok Weapons Master[0x701F5F97]: BuyRate: 100% SellRate: 140% MaxValue: 1,000,000 Buy: Disabled Sell: Disabled",
+            "Vendor open: Ostravan the Pack Seller",
+            "Vendor closed: Ostravan the Pack Seller",
+        ] {
+            assert!(vendor_notice(&system(text)), "{text}");
+        }
+        for text in [
+            "AutoVendor finished: Ostravan the Pack Seller",
+            "[0x701F5F97]: BuyRate: 100%",
+            "Tunlok[0x701F]: BuyRate: 100%",
+        ] {
+            assert!(!vendor_notice(&system(text)), "{text}");
+        }
+        let said = crate::ui::game::ChatLine {
+            chat_type: 2,
+            ..system("Vendor closed: Ostravan the Pack Seller")
+        };
+        assert!(!vendor_notice(&said));
+    }
 
     /// A count of a stock row costs what the basket and the charge make it: the vendor's price
     /// of the whole count, not the one-unit price times the count.

@@ -1066,11 +1066,19 @@ impl Hud {
                     .is_some_and(|l| std::ptr::eq(l, line))
             })
         };
-        let alert = self.log.take(state, ctx.time, |line| {
-            line.chat_type != FEEDBACK_CHAT_TYPE
-                && !taken(line)
-                && !crate::ui::panels::dreamweave::secret(state, line)
-        });
+        let dw = &windows.dreamweave;
+        let alert = self.log.take(
+            state,
+            ctx.time,
+            |line| {
+                line.chat_type != FEEDBACK_CHAT_TYPE
+                    && !taken(line)
+                    && !crate::ui::panels::dreamweave::secret(state, line)
+                    && !crate::ui::panels::dreamweave::realm_notice(state, line)
+                    && !crate::ui::panels::commerce::vendor_notice(line)
+            },
+            |line| dw.retold(state, line),
+        );
         out.requests.extend(alert);
         if let Some(text) = self.ending.step(&state.effects, ctx.time) {
             push_notice(&mut self.notices, &text, ctx.time);

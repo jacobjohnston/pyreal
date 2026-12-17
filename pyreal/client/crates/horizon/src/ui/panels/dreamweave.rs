@@ -12,7 +12,9 @@
 pub mod abilities;
 pub mod bank;
 pub mod boards;
+pub mod cache;
 pub mod catalog;
+pub mod guide;
 pub mod links;
 pub mod native;
 pub mod quests;
@@ -80,6 +82,25 @@ pub const fn from_server(chat_type: u8) -> bool {
 #[must_use]
 pub fn secret(state: &GameState, line: &ChatLine) -> bool {
     on_dreamweave(state) && from_server(line.chat_type) && web::is_code_line(&line.text)
+}
+
+/// Whether `line` is DreamWeave's `[REALM]` line, which the window reads and the chat leaves out.
+#[must_use]
+pub fn realm_notice(state: &GameState, line: &ChatLine) -> bool {
+    on_dreamweave(state) && from_server(line.chat_type) && realm_line(&line.text).is_some()
+}
+
+impl DreamWeave {
+    /// The words the chat shows for `line` in place of the server's: DreamWeave's earned-stamp
+    /// line told plainly ([`quests::earned_told`]).
+    #[must_use]
+    pub fn retold(&self, state: &GameState, line: &ChatLine) -> Option<String> {
+        if !on_dreamweave(state) || !from_server(line.chat_type) {
+            return None;
+        }
+        let e = quests::earned_line(&line.text)?;
+        Some(quests::earned_told(&e, &self.quests.catalog))
+    }
 }
 
 /// The realm and instance the character is in, from DreamWeave's `[REALM]` line (its `/realm`
@@ -186,6 +207,18 @@ pub struct DreamWeave {
     pub links: Vec<(String, Rect)>,
     /// How far the abilities list is scrolled.
     pub ability_scroll: f32,
+    /// The Ability Guide: its search, the entry chosen, how far its list and the entry are
+    /// scrolled and how tall the entry was drawn.
+    pub guide_search: String,
+    pub guide_chosen: Option<native::guide_page::Entry>,
+    pub guide_scroll: f32,
+    pub guide_detail_scroll: f32,
+    guide_content_h: f32,
+    /// The guide works from an example skill (its value typed, and whether Specialized) rather
+    /// than the character's.
+    pub guide_example: bool,
+    pub guide_skill: String,
+    pub guide_specialized: bool,
     /// How far the Server page's commands are scrolled.
     pub command_scroll: f32,
     /// Deposit was pressed: the question before everything goes into the bank is up.
@@ -196,11 +229,16 @@ pub struct DreamWeave {
     /// The window was open last frame, and a vendor's.
     was_open: bool,
     vendor_open: bool,
+    /// Where the readings are kept for the next login.
+    cache: cache::Cache,
+    /// The quest catalog was asked for this login, with the hash of the one kept.
+    catalog_checked: bool,
 }
 
 impl DreamWeave {
-    /// Follow the session: readings are dropped when the character changes or leaves DreamWeave.
-    pub fn follow(&mut self, state: &GameState) {
+    /// Follow the session: readings are dropped when the character changes or leaves DreamWeave,
+    /// and those kept in `dir` for the new character are loaded.
+    pub fn follow(&mut self, state: &GameState, dir: Option<&std::path::Path>) {
         let who = if state.in_world && on_dreamweave(state) {
             format!("{}|{}", state.address, state.name)
         } else {
@@ -212,6 +250,7 @@ impl DreamWeave {
         }
         self.teleporting = state.teleporting;
         if who != self.who {
+            self.keep(state.wall, true);
             let (page, board) = (self.page, self.board);
             *self = Self {
                 page,
@@ -219,6 +258,11 @@ impl DreamWeave {
                 who,
                 ..Self::default()
             };
+            if !self.who.is_empty() {
+                self.load_cache(dir, &state.address, &state.name);
+            }
+        } else if !self.who.is_empty() {
+            self.keep(state.wall, false);
         }
     }
 
@@ -382,13 +426,18 @@ impl DreamWeave {
     }
 
     /// The catalog of every quest is wanted (the Find Quests view is shown): asked for while it
-    /// is not held, at most once every few seconds, and the standing in each asked with it.
+    /// is not held, once a login with the hash of one kept from an earlier login, and when the
+    /// server says its catalog changed, at most once every few seconds; else the standing in
+    /// each is asked.
     pub fn want_catalog(&mut self, now: f64, out: &mut Outcome) {
         if self.quests.version < 3 || self.catalog_asked.is_some_and(|t| now - t < 6.0) {
             return;
         }
         self.catalog_asked = Some(now);
-        if self.quests.catalog.held.is_none() {
+        let c = &self.quests.catalog;
+        let changed = c.announced.is_some_and(|a| c.held != Some(a));
+        if c.held.is_none() || !self.catalog_checked || changed {
+            self.catalog_checked = true;
             self.quest_request(quests::op::CATALOG, 0, "", now, out);
         } else {
             self.quest_request(quests::op::STATUS, 0, "", now, out);
@@ -412,10 +461,17 @@ impl DreamWeave {
             })));
     }
 
-    /// Ability `i` is chosen: what it does is read, unless it is already.
+    /// Ability `i` is chosen: what it does is read, unless it was this login. What an earlier
+    /// login read shows meanwhile.
     pub fn choose_ability(&mut self, i: usize) {
         self.ability = Some(i);
-        if let Some(a) = self.catalog.abilities.get(i).filter(|a| a.info.is_empty()) {
+        let read = &self.catalog.info_read;
+        if let Some(a) = self
+            .catalog
+            .abilities
+            .get(i)
+            .filter(|a| !read.contains(&a.name))
+        {
             self.info_for = Some(a.name.clone());
             self.want(Ask::AbilityInfo);
         }
@@ -447,6 +503,9 @@ impl DreamWeave {
         self.bank.hear(line, now);
         if let Some(r) = realm_line(line) {
             self.realm = Some(r);
+        }
+        if let (Some(e), Some(s)) = (quests::earned_line(line), self.quests.stamps.as_mut()) {
+            s.earned(&e);
         }
         self.bonus.hear(line, now);
         // What changes the points or the ranks has them read again.
@@ -482,8 +541,8 @@ impl DreamWeave {
 
 impl Windows {
     /// The DreamWeave window: offered and open only on DreamWeave.
-    pub fn follow_dreamweave(&mut self, state: &GameState) {
-        self.dreamweave.follow(state);
+    pub fn follow_dreamweave(&mut self, state: &GameState, dir: Option<&std::path::Path>) {
+        self.dreamweave.follow(state, dir);
         self.on_dreamweave = state.in_world && on_dreamweave(state);
         if state.in_world && !on_dreamweave(state) && self.is_open(WindowId::DreamWeave) {
             self.close(WindowId::DreamWeave);
@@ -526,9 +585,13 @@ impl Windows {
         for m in state.dreamweave_feed.iter().filter(|m| m.seq > seen) {
             dw.feed_seen = m.seq;
             let had_catalog = dw.quests.catalog.held;
+            let announced = dw.quests.catalog.announced;
             dw.quests.hear(m.opcode, &m.body, state.wall);
-            // A catalog just checked has its standings asked at once.
-            if had_catalog.is_none() && dw.quests.catalog.held.is_some() {
+            let c = &dw.quests.catalog;
+            // A catalog just checked, or the one kept found unchanged, has its standings asked
+            // at once.
+            let unchanged = c.announced != announced && c.announced == c.held;
+            if (had_catalog != c.held && c.held.is_some()) || unchanged {
                 dw.catalog_asked = None;
             }
         }
@@ -626,7 +689,7 @@ mod tests {
     #[test]
     fn readings_come_from_the_server_s_lines_only_and_go_with_the_character() {
         let mut dw = DreamWeave::default();
-        dw.follow(&on("dreamweave"));
+        dw.follow(&on("dreamweave"), None);
         let mut out = Outcome::default();
         let lines = [
             line(5, "[BANK] Luminance: 1,000"),
@@ -650,14 +713,14 @@ mod tests {
         assert!(!from_server(3) && from_server(5) && from_server(20));
         let mut other = on("dreamweave");
         other.name = "Alt".into();
-        dw.follow(&other);
+        dw.follow(&other, None);
         assert_eq!(dw.bank.luminance, None, "another character starts again");
     }
 
     #[test]
     fn reads_go_one_at_a_time_on_their_timers_and_what_the_player_asks_goes_first() {
         let mut dw = DreamWeave::default();
-        dw.follow(&on("dreamweave"));
+        dw.follow(&on("dreamweave"), None);
         let ask = |dw: &mut DreamWeave, now: f64| dw.next_ask(now, false).map(|(a, _)| a);
         assert_eq!(
             ask(&mut dw, 0.0),
@@ -706,6 +769,49 @@ mod tests {
     }
 
     #[test]
+    fn an_earned_stamp_line_moves_the_stamps_and_is_told_plainly_on_dreamweave() {
+        let mut dw = DreamWeave::default();
+        dw.follow(&on("dreamweave"), None);
+        dw.quests.stamps = Some(super::quests::Stamps {
+            own: 10,
+            account: 185,
+            high_water: 185,
+            enabled: true,
+            rows: Vec::new(),
+        });
+        let earned = line(
+            13,
+            "You've earned a quest stamp: OlthoiHunting2. (Account total: 186)",
+        );
+        dw.hear(
+            std::slice::from_ref(&earned),
+            1.0,
+            Some("DreamWeave"),
+            &mut Outcome::default(),
+        );
+        let s = dw.quests.stamps.as_ref().expect("the stamps");
+        assert_eq!((s.own, s.account), (11, 186));
+        assert_eq!(
+            dw.retold(&on("dreamweave"), &earned).as_deref(),
+            Some("You earned a quest stamp for Olthoi Hunting 2. Your account has 186 stamps.")
+        );
+        assert_eq!(dw.retold(&on("levistras"), &earned), None);
+        let said = line(2, &earned.text);
+        assert_eq!(dw.retold(&on("dreamweave"), &said), None);
+    }
+
+    #[test]
+    fn the_server_s_realm_line_is_left_out_of_the_chat_on_dreamweave_only() {
+        let realm = line(0, "[REALM] id=1 inst=0 eph=0 name=Weave Content 1");
+        assert!(super::realm_notice(&on("dreamweave"), &realm));
+        assert!(!super::realm_notice(&on("levistras"), &realm));
+        let said = line(2, "[REALM] id=1 inst=0 eph=0 name=Weave Content 1");
+        assert!(!super::realm_notice(&on("dreamweave"), &said));
+        let other = line(0, "Welcome to Dreamweave.");
+        assert!(!super::realm_notice(&on("dreamweave"), &other));
+    }
+
+    #[test]
     fn the_realm_line_says_whether_the_character_is_in_an_instance() {
         let r = super::realm_line("[REALM] id=1 inst=7 eph=1 name=Dereth Prime").expect("a realm");
         assert_eq!(
@@ -722,7 +828,7 @@ mod tests {
             None
         );
         let mut dw = DreamWeave::default();
-        dw.follow(&on("dreamweave"));
+        dw.follow(&on("dreamweave"), None);
         let mut out = Outcome::default();
         dw.hear(
             &[line(0, "[REALM] id=1 inst=3 eph=1 name=Dereth")],
@@ -736,7 +842,7 @@ mod tests {
     #[test]
     fn a_grant_or_a_learned_rank_reads_again_and_a_website_code_opens_its_page() {
         let mut dw = DreamWeave::default();
-        dw.follow(&on("dreamweave"));
+        dw.follow(&on("dreamweave"), None);
         let mut out = Outcome::default();
         dw.hear(
             &[line(
@@ -776,5 +882,35 @@ mod tests {
         );
         assert!(super::secret(&on("dreamweave"), &line(0, &text)));
         assert!(!super::secret(&on("levistras"), &line(0, &text)));
+    }
+
+    #[test]
+    fn a_kept_quest_catalog_is_checked_with_the_server_once_a_login_and_when_it_changes() {
+        use super::quests::{op, request};
+        let mut dw = DreamWeave::default();
+        dw.follow(&on("dreamweave"), None);
+        dw.quests.subscribed = true;
+        dw.quests.version = 5;
+        let kept = [7; 8];
+        dw.quests.catalog.held = Some(kept);
+        let sent = |out: &Outcome| match out.requests.last() {
+            Some(UiRequest::DreamWeaveMessage(m)) => Some(m.clone()),
+            _ => None,
+        };
+        let mut out = Outcome::default();
+        dw.want_catalog(10.0, &mut out);
+        assert_eq!(
+            sent(&out),
+            Some(request(op::CATALOG, 0, "", Some(kept))),
+            "asked with the kept hash, so an unchanged catalog is not sent again"
+        );
+        let mut out = Outcome::default();
+        dw.want_catalog(20.0, &mut out);
+        assert_eq!(sent(&out), Some(request(op::STATUS, 0, "", Some(kept))));
+        // The server says its catalog is another: it is asked for.
+        dw.quests.catalog.announced = Some([8; 8]);
+        let mut out = Outcome::default();
+        dw.want_catalog(30.0, &mut out);
+        assert_eq!(sent(&out), Some(request(op::CATALOG, 0, "", Some(kept))));
     }
 }

@@ -39,7 +39,7 @@ static GAIN: LazyLock<Regex> =
     LazyLock::new(|| re(r"^You gain {N} class ability points? from (.+?)\. Available: {N}\."));
 
 /// One lane's price curve.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Curve {
     pub base: f64,
     pub ratios: [f64; 3],
@@ -182,7 +182,7 @@ pub fn ordinal(n: u32) -> String {
 }
 
 /// One lane's reading.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Lane {
     /// Points bought in it.
     pub bought: Option<u32>,

@@ -25,7 +25,8 @@ static INFO_COST: LazyLock<Regex> =
     LazyLock::new(|| re(r"^Max rank: (\d+)\. Cost per rank: ([\d, ]+)\. Your rank: (\d+)\.$"));
 
 /// One class ability.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Ability {
     pub display: String,
     /// The name commands take (`multishot`).
@@ -50,6 +51,10 @@ pub struct Catalog {
     family: String,
     /// The ability whose info lines are coming in.
     info_for: Option<usize>,
+    /// A list was read this login: the ranks shown are DreamWeave's now, not an earlier login's.
+    pub fresh: bool,
+    /// The abilities whose info was read this login, by command name.
+    pub info_read: std::collections::BTreeSet<String>,
 }
 
 /// Whether `line` is part of an `/abilities all`, `enhanced` or `info` reply.
@@ -84,6 +89,7 @@ impl Catalog {
         if t == "Class abilities:" {
             "Combat".clone_into(&mut self.family);
             self.info_for = None;
+            self.fresh = true;
             return true;
         }
         // The lists' own words: a family's summary and the closing hint.
@@ -120,6 +126,7 @@ impl Catalog {
             let name = c[2].to_owned();
             self.entry(&name, &display).info.clear();
             self.info_for = self.abilities.iter().position(|a| a.name == name);
+            self.info_read.insert(name);
             return true;
         }
         let Some(i) = self.info_for.filter(|_| indented) else {

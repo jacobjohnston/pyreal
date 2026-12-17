@@ -8,8 +8,10 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 static LUMINANCE: LazyLock<Regex> = LazyLock::new(|| re(r"^\[BANK\]\s+Luminance:\s*([\d,]+)\s*$"));
+// A balance's name has no digits or '.', so a deposit line isn't one; brackets and dashes for a
+// name such as "Event Tokens [Dragon Coins] (non-transferable)".
 static BALANCE: LazyLock<Regex> =
-    LazyLock::new(|| re(r"^\[BANK\]\s+([A-Za-z][A-Za-z '()]*):\s*(\S.*?)\s*$"));
+    LazyLock::new(|| re(r"^\[BANK\]\s+([A-Za-z][A-Za-z '()\[\]\-]*):\s*(\S.*?)\s*$"));
 static HEADER: LazyLock<Regex> = LazyLock::new(|| re(r"^\[BANK\]\s+Your balances:\s*$"));
 static ALT_BONUS: LazyLock<Regex> =
     LazyLock::new(|| re(r"^\[BANK\]\s+(Alternate Character Bonus\b.*?)\s*$"));
@@ -58,6 +60,8 @@ pub struct Bank {
     pub read_at: Option<f64>,
     /// A `Your balances:` header started a new reply: the next balances replace the old.
     fresh: bool,
+    /// What is shown came from an earlier login, until the bank is read again.
+    pub saved: bool,
 }
 
 impl Bank {
@@ -66,6 +70,7 @@ impl Bank {
         let line = line.trim();
         if HEADER.is_match(line) {
             self.fresh = true;
+            self.saved = false;
             return true;
         }
         if let Some(c) = DEPOSIT.captures(line) {
@@ -111,15 +116,20 @@ impl Bank {
     }
 
     fn read_luminance(&mut self, lum: i64, now: f64) {
+        self.saved = false;
         self.luminance = Some(lum);
         // Spent below what deposits brought in: those deposits are gone too.
         self.moved_in = self.moved_in.min(lum);
         self.read_at = Some(now);
     }
 
-    /// The luminance Lum/hr counts: the bank less what deposits moved in.
+    /// The luminance Lum/hr counts: the bank less what deposits moved in. None for a bank kept
+    /// from an earlier login, which would count what came between as earned now.
     #[must_use]
     pub fn earned_luminance(&self) -> Option<i64> {
+        if self.saved {
+            return None;
+        }
         self.luminance.map(|l| l - self.moved_in)
     }
 }
@@ -190,6 +200,31 @@ mod tests {
             assert_eq!(reply_line(not), None);
         }
         assert_eq!(b.luminance, Some(100));
+    }
+
+    #[test]
+    fn a_balance_named_with_brackets_or_dashes_is_read() {
+        let mut b = Bank::default();
+        for l in [
+            "[BANK] Your balances:",
+            "[BANK] Pyreals: 6,657,446,353",
+            "[BANK] Luminance: 9,497,890",
+            "[BANK] Daily Transfer: 0 / 8,420,000 (+420,000 enlightenment)",
+            "[BANK] Event Tokens [Dragon Coins] (non-transferable): 29",
+            "[BANK] Conquest Coins (non-transferable): 6,271",
+        ] {
+            assert!(b.hear(l, 1.0), "{l}");
+            assert_eq!(reply_line(l), Some(false), "{l}");
+        }
+        assert_eq!(b.luminance, Some(9_497_890));
+        assert_eq!(
+            b.balances[3],
+            (
+                "Event Tokens [Dragon Coins] (non-transferable)".into(),
+                "29".into()
+            )
+        );
+        assert!(!b.hear("You've banked 193 Luminance.", 2.0));
     }
 
     #[test]

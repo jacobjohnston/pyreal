@@ -2,7 +2,9 @@
 //! read, and five pages (Overview, Bank, Leaderboards, Abilities, Server) of cards, lists and
 //! buttons that act, each sending DreamWeave's own command.
 
-use super::{abilities, boards, quests, server, web, xp_bonus, DreamWeave};
+pub mod guide_page;
+
+use super::{abilities, boards, guide, quests, server, web, xp_bonus, DreamWeave};
 use crate::art::Family;
 use crate::draw::Rect;
 use crate::ui::game::GameState;
@@ -165,7 +167,7 @@ impl DreamWeave {
         p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
         body: Rect,
-        pg: Page<'_>,
+        mut pg: Page<'_>,
         out: &mut Outcome,
     ) {
         let k = p.scale;
@@ -202,7 +204,7 @@ impl DreamWeave {
         match self.page {
             0 => self.overview(p, ctx, inner, &pg, &st, out),
             1 => self.quests_page(p, ctx, inner, &pg, &st, out),
-            2 => self.abilities_page(p, ctx, inner, &pg, &st, out),
+            2 => self.abilities_page(p, ctx, inner, &mut pg, &st, out),
             3 => self.bank_page(p, ctx, inner, pg, &st, out),
             4 => self.boards_page(p, ctx, inner, &pg, &st),
             _ => self.server_page(p, ctx, inner, &st, out),
@@ -264,10 +266,11 @@ impl DreamWeave {
             let tip = self.reading_now();
             self.busy_at(p, ctx, &fine, b, Align::Centre, "Reading", tip);
         }
-        let read = match self.bank.read_at.or(self.bonus.read_at) {
-            Some(at) if pg.now - at < 60.0 => "Updated just now".to_owned(),
-            Some(at) => format!("Updated {} min ago", ((pg.now - at) / 60.0).floor()),
-            None => "Not read yet".to_owned(),
+        let read = match (self.bank.read_at.or(self.bonus.read_at), self.kept_from()) {
+            (Some(at), _) if pg.now - at < 60.0 => "Updated just now".to_owned(),
+            (Some(at), _) => format!("Updated {} min ago", ((pg.now - at) / 60.0).floor()),
+            (None, Some(at)) => kept_words(pg.state.wall.saturating_sub(at)),
+            (None, None) => "Not read yet".to_owned(),
         };
         let at = Rect::new(b.x - 200.0 * k, b.bottom() + 3.0 * k, 284.0 * k, 13.0 * k);
         p.text_in(&fine, at, Align::Right, &read);
@@ -803,8 +806,8 @@ impl DreamWeave {
         let x = list.right() + 14.0 * k;
         let w = r.right() - x;
         let b = boards::BOARDS[self.board];
-        let reading = self.boards.read.get(b.key);
-        let title = reading.map_or(b.label, |(r, _)| {
+        let reading = self.boards.shown(b.key);
+        let title = reading.map_or(b.label, |r| {
             if r.title.is_empty() {
                 b.label
             } else {
@@ -815,7 +818,7 @@ impl DreamWeave {
         p.text(&st.dim, x, r.y + 24.0 * k, b.help);
         let table = Rect::new(x, r.y + 48.0 * k, w, list.bottom() - r.y - 48.0 * k);
         kit::well(p, table);
-        let Some((reading, _)) = reading else {
+        let Some(reading) = reading else {
             let ask = Ask::Board(self.board);
             if self.reading(ask) {
                 let tip = self.reads(ask);
@@ -1953,7 +1956,7 @@ impl DreamWeave {
         p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
         r: Rect,
-        pg: &Page<'_>,
+        pg: &mut Page<'_>,
         st: &Styles,
         out: &mut Outcome,
     ) {
@@ -2018,7 +2021,8 @@ impl DreamWeave {
             );
             let b = Rect::new(c.right() - 74.0 * k, c.y - 2.0 * k, 74.0 * k, 20.0 * k);
             if i == 1 {
-                let open = a.xp_unlock.is_none() && pg.state.level >= 275;
+                // Not on points kept from an earlier login.
+                let open = a.xp_unlock.is_none() && pg.state.level >= 275 && a.read_at.is_some();
                 if kit::button(p, ctx, b, "Buy 1", open && can > 0) {
                     out.chat.push("/abilities buyxp 1".to_owned());
                     self.want(Ask::AbilityPoints);
@@ -2027,13 +2031,25 @@ impl DreamWeave {
         }
         // The abilities.
         let top = r.y + 72.0 * k;
-        let filters = ["All", "Learned", "Combat", "Skills", "Attributes", "Vitals"];
+        let filters = [
+            "All",
+            "Learned",
+            "Combat",
+            "Skills",
+            "Attributes",
+            "Vitals",
+            "Guide",
+        ];
         let tabs = Rect::new(r.x, top, r.w, 24.0 * k);
         let page = Rect::new(r.x, tabs.bottom(), r.w, r.bottom() - tabs.bottom());
         let before = self.ability_filter;
         kit::inner_tabs_on(p, ctx, tabs, page, &filters, &mut self.ability_filter);
         if self.ability_filter != before {
             self.ability_scroll = 0.0;
+        }
+        if self.ability_filter == guide_page::GUIDE_FILTER {
+            self.guide_page(p, ctx, page, pg, st, out);
+            return;
         }
         let lw = 236.0 * k;
         let list = Rect::new(r.x, page.y + 6.0 * k, lw, page.h - 6.0 * k);
@@ -2176,6 +2192,22 @@ impl DreamWeave {
             }
         };
         p.text(&st.card, x, y, &next);
+        // What the guide says of it, rank by rank.
+        if let Some(i) = guide::find(&ab.display, &ab.name) {
+            let b = Rect::new(x + w - 120.0 * k, y - 3.0 * k, 120.0 * k, 22.0 * k);
+            if kit::button(p, ctx, b, "Ability Guide", true) {
+                self.show_in_guide(guide_page::Entry::Ability(i), k);
+            }
+            if ctx.over_quiet(&b) {
+                self.tip = Some((
+                    "Ability Guide".to_owned(),
+                    vec![format!(
+                        "What {} does at each rank, and what your skills add.",
+                        guide::all()[i].name
+                    )],
+                ));
+            }
+        }
         let by = list.bottom() - 26.0 * k;
         let bw = (w - 16.0 * k) / 3.0;
         let b1 = Rect::new(x, by, bw, 26.0 * k);
@@ -2194,7 +2226,7 @@ impl DreamWeave {
         if kit::button(p, ctx, b2, "Go to Trainers", !ab.coming_soon) {
             out.chat.push("/dn".to_owned());
         }
-        if kit::button_danger(p, ctx, b3, "Unlearn", ab.rank > 0) {
+        if kit::button_danger(p, ctx, b3, "Unlearn", ab.rank > 0 && self.catalog.fresh) {
             out.chat.push(format!("/abilities unlearn {}", ab.name));
             self.want(Ask::AbilityPoints);
         }
@@ -2313,6 +2345,16 @@ impl DreamWeave {
 }
 
 /// A quest's levels: "40-80", "275+", "Any level".
+/// When the readings kept from an earlier login were written, `ago` seconds back.
+fn kept_words(ago: u64) -> String {
+    match ago {
+        0..=119 => "Saved just now".to_owned(),
+        120..=7199 => format!("Saved {} min ago", ago / 60),
+        7200..=172_799 => format!("Saved {} hours ago", ago / 3600),
+        _ => format!("Saved {} days ago", ago / 86_400),
+    }
+}
+
 fn levels(lo: u16, hi: u16) -> String {
     match (lo, hi) {
         (0, 0) => "Any level".to_owned(),
@@ -2636,7 +2678,7 @@ fn mule_allowed(cell: Option<u32>, realm: Option<&super::Realm>) -> bool {
 
 /// Your place on board `key`.
 fn rank(b: &boards::Boards, key: &str, you: &str) -> Option<u32> {
-    let (r, _) = b.read.get(key)?;
+    let r = b.shown(key)?;
     r.rows
         .iter()
         .find(|row| row.marked || (!you.is_empty() && row.name.eq_ignore_ascii_case(you)))

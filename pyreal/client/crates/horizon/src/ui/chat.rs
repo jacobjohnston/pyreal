@@ -860,12 +860,14 @@ pub fn is_player_tell(line: &ChatLine) -> bool {
 
 impl ChatLog {
     /// Take this frame's lines, the game's `@clear`, and what the game did to the entry; and the
-    /// alert they call for at `time`, in seconds ([`Self::alert`]).
+    /// alert they call for at `time`, in seconds ([`Self::alert`]). `retell` gives the words a
+    /// kept line shows in place of its own; the chat file keeps the line as it came.
     pub fn take(
         &mut self,
         state: &GameState,
         time: f64,
         keep: impl Fn(&ChatLine) -> bool,
+        retell: impl Fn(&ChatLine) -> Option<String>,
     ) -> Option<UiRequest> {
         if state.chat_cleared {
             self.dropped += self.lines.len();
@@ -879,8 +881,16 @@ impl ChatLog {
         let now = i64::try_from(state.wall).unwrap_or(0) + i64::from(state.utc_offset);
         self.save_lines(state, now);
         let from = self.lines.len();
-        self.lines
-            .extend(state.new_chat.iter().filter(|l| keep(l)).cloned());
+        self.lines.extend(
+            state
+                .new_chat
+                .iter()
+                .filter(|l| keep(l))
+                .map(|l| match retell(l) {
+                    Some(text) => ChatLine { text, ..l.clone() },
+                    None => l.clone(),
+                }),
+        );
         self.times.resize(self.lines.len(), now);
         let added = self.lines.len() - from;
         for i in from..self.lines.len() {

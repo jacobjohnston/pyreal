@@ -1317,7 +1317,7 @@ fn draw_the_creation_pages_for_a_person_to_look_at() {
     }
 }
 
-/// Not a claim: draws the Admin window's every section, then Find and Spawn searching, into
+/// Not a claim: draws the Admin window's every page, then Spawn or Travel searching, into
 /// `PYREAL_UI_SHOTS`. `PYREAL_ADMIN_WEENIES` names a weenie list to search (a world's `/weenies`
 /// saved to a file), `PYREAL_ADMIN_DATS` a folder of retail data files for the icons, and
 /// `PYREAL_ADMIN_FIND` the searches, `;` between.
@@ -1366,7 +1366,7 @@ fn draw_every_admin_section_for_a_person_to_look_at() {
     };
     h.frame(&state);
     h.ui.windows.open(WindowId::Admin, 0.0);
-    for section in 0..pyreal_horizon::ui::panels::admin::SECTIONS.len() {
+    for section in 0..pyreal_horizon::ui::panels::admin::PAGES.len() {
         h.ui.windows.admin.tab = section;
         settle(&mut h, &state);
         write(&dir.join(format!("admin-section{section}.png")), &h, &art);
@@ -1375,12 +1375,13 @@ fn draw_every_admin_section_for_a_person_to_look_at() {
     let finds = std::env::var("PYREAL_ADMIN_FIND").unwrap_or_default();
     for (n, find) in finds.split(';').filter(|f| !f.is_empty()).enumerate() {
         let (find, only) = find.split_once('|').unwrap_or((find, "All"));
-        h.ui.windows
-            .admin
-            .set_field(pyreal_horizon::ui::panels::admin::field::FIND, find);
+        use pyreal_horizon::ui::panels::admin::{field, page};
         if only == "Places" {
-            h.ui.windows.admin.set_places();
+            h.ui.windows.admin.tab = page::TRAVEL;
+            h.ui.windows.admin.set_field(field::PLACE, find);
         } else {
+            h.ui.windows.admin.tab = page::SPAWN;
+            h.ui.windows.admin.set_field(field::FIND, find);
             let only = pyreal_client_model::cmd::weenies::Only::ALL
                 .into_iter()
                 .find(|o| o.name() == only)
@@ -9895,6 +9896,8 @@ fn draw_low_power_for_a_person_to_look_at() {
         cpu_kept: 0.08,
         kept_secs: 600,
         memory: 610 << 20,
+        graphics: Some(431 << 20),
+        graphics_freed: Some(1_189 << 20),
         frames: 1,
         watts: 0.24,
         estimated: false,
@@ -9960,6 +9963,19 @@ fn draw_low_power_for_a_person_to_look_at() {
     };
     settle(&mut h, &card);
     write(&dir.join("low-power-card-keep-hunting.png"), &h, &art);
+
+    // The same in its first minute, before the rest frees the graphics memory.
+    let first_minute = GameState {
+        low_power_for: Some(30.0),
+        monitor: Some(Figures {
+            graphics: Some(1_620 << 20),
+            graphics_freed: None,
+            ..figures
+        }),
+        ..card.clone()
+    };
+    settle(&mut h, &first_minute);
+    write(&dir.join("low-power-card-first-minute.png"), &h, &art);
 
     // Nothing running, no figures yet.
     let mut h = new_harness();
@@ -11423,4 +11439,171 @@ fn draw_the_allegiance_window_for_a_person_to_look_at() {
         &art,
         Some(window(&h)),
     );
+}
+
+/// Not a claim: an instrument that draws a weapons vendor's window, with the interface's own art,
+/// into `<PYREAL_UI_SHOTS>/vendor.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_a_weapons_vendor_for_a_person_to_look_at() {
+    use pyreal_client_contract::view::{ShopRow, ShopView};
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    store::init();
+    let art = Arc::new(Art::new(Arc::new(
+        pyreal_horizon::pieces::Pieces::built_in(),
+    )));
+    let mut h = Harness {
+        ui: HorizonUi::new(Arc::clone(&art), Default::default()),
+        list: DrawList::default(),
+        input: InputFrame::default(),
+        screen: (W as f32, H as f32),
+    };
+    let row = |id: u32, name: &str, price: i32| ShopRow {
+        item: pyreal_primitives::ObjectId(id),
+        name: name.into(),
+        amount: -1,
+        obj_type: 0x1,
+        max_stack_size: 1,
+        price,
+        unit_value: price * 10 / 14,
+        ..ShopRow::default()
+    };
+    let state = GameState {
+        in_world: true,
+        name: "Tester".into(),
+        shop: Some(ShopView {
+            open: true,
+            vendor: Some(pyreal_primitives::ObjectId(0x701F_5F97)),
+            stock: vec![
+                row(0x8000_0401, "Long Sword", 1_400),
+                row(0x8000_0402, "Battle Axe", 2_100),
+                row(0x8000_0403, "Spear", 980),
+                row(0x8000_0404, "Mace", 1_120),
+            ],
+            total_value: 28_380_617,
+            type_filters: vec![("Melee Weapons", 0x1)],
+            sell_rate_bits: 1.4f32.to_bits(),
+            buy_rate_bits: 1.0f32.to_bits(),
+            buy_max_value: Some(1_000_000),
+            buys: vec!["Weapons"],
+            buys_magic: true,
+            ..ShopView::default()
+        }),
+        ..GameState::default()
+    };
+    settle(&mut h, &state);
+    let r =
+        h.ui.windows
+            .rects(1.0)
+            .into_iter()
+            .find(|(w, _)| *w == WindowId::Vendor)
+            .map(|(_, r)| r)
+            .expect("the window is open");
+    write_part(&dir.join("vendor.png"), &h, &art, Some(r));
+    // The terms' tooltip, under the pointer.
+    h.move_to(r.x + 230.0, r.y + 40.0);
+    settle(&mut h, &state);
+    let shown = pyreal_horizon::draw::Rect::new(r.x, r.y, r.w + 260.0, r.h);
+    write_part(&dir.join("vendor-terms-tip.png"), &h, &art, Some(shown));
+    // The Sell tab.
+    h.move_to(r.x + 118.0, r.y + 40.0);
+    h.frame(&state);
+    h.press();
+    h.frame(&state);
+    h.release();
+    h.move_to(0.0, 0.0);
+    settle(&mut h, &state);
+    write_part(&dir.join("vendor-sell.png"), &h, &art, Some(r));
+    // A general store's long terms, cut short before the purse.
+    let mut long = state.clone();
+    if let Some(shop) = long.shop.as_mut() {
+        shop.buys = vec![
+            "Armor",
+            "Clothing",
+            "Containers",
+            "Food",
+            "Gems",
+            "Jewelry",
+            "Weapons",
+        ];
+        shop.buy_rate_bits = 0.9f32.to_bits();
+        shop.buy_max_value = Some(25_000);
+    }
+    settle(&mut h, &long);
+    write_part(&dir.join("vendor-sell-long.png"), &h, &art, Some(r));
+}
+
+/// Not a claim: DreamWeave's earned-stamp lines in the log window as the server words them and
+/// as Pyreal tells them, into `<PYREAL_UI_SHOTS>/quest-stamps-chat-{server,told}.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_dreamweave_s_earned_stamp_lines_for_a_person_to_look_at() {
+    use pyreal_horizon::ui::game::ChatLine;
+    use pyreal_horizon::ui::panels::dreamweave::quests::CatalogEntry;
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    store::init();
+    let art = Arc::new(Art::new(Arc::new(
+        pyreal_horizon::pieces::Pieces::built_in(),
+    )));
+    let line = |chat_type, text: &str| ChatLine {
+        chat_type,
+        text: text.into(),
+        window: 0,
+    };
+    let lines = [
+        line(13, "You've earned a quest stamp: BreathingDoorAccepted. (Account total: 183)"),
+        line(13, "You've earned a quest stamp: BreathingDoorCaptainKill. (Account total: 184)"),
+        line(21, "You hit the Door Warden for 84 points of slashing damage!"),
+        line(13, "You've earned a quest stamp: BreathingDoorComplete. (Account total: 185)"),
+        line(13, "You've earned a quest stamp: OlthoiHunting2. Another character on your account already claimed this quest, so the account total is unchanged. (Account total: 185)"),
+    ];
+    for (name, world) in [("server", "levistras"), ("told", "dreamweave")] {
+        let mut h = Harness {
+            ui: HorizonUi::new(Arc::clone(&art), Default::default()),
+            list: DrawList::default(),
+            input: InputFrame::default(),
+            screen: (W as f32, H as f32),
+        };
+        let mut state = GameState {
+            in_world: true,
+            name: "Tester".into(),
+            server_id: Some(world.into()),
+            ..GameState::default()
+        };
+        state.chat_windows = pyreal_horizon::ui::chat::WINDOWS
+            .iter()
+            .map(|id| pyreal_horizon::ui::game::ChatWindow {
+                id: *id,
+                filter: pyreal_horizon::ui::chat::default_filter(*id),
+                title: None,
+            })
+            .collect();
+        h.frame(&state);
+        // The catalog comes after sign-in, which starts the window afresh.
+        h.ui.windows.dreamweave.quests.catalog.entries = vec![CatalogEntry {
+            id: "Breathing_Door".into(),
+            title: "The Breathing Door".into(),
+            ..CatalogEntry::default()
+        }];
+        state.new_chat = lines.to_vec();
+        h.frame(&state);
+        state.new_chat.clear();
+        settle(&mut h, &state);
+        let d = h.ui.hud.log.dock;
+        let part = pyreal_horizon::draw::Rect::new(d.x - 12.0, d.y - 44.0, d.w + 24.0, d.h + 56.0);
+        write_part(
+            &dir.join(format!("quest-stamps-chat-{name}.png")),
+            &h,
+            &art,
+            Some(part),
+        );
+    }
 }

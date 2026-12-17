@@ -131,6 +131,15 @@ pub fn shop(w: &pyreal_client_model::World) -> ShopView {
         type_filters: type_filters(w),
         sell_rate_bits: s.profile.sell_price.to_bits(),
         notes_cash_anywhere: w.era_features.trade_notes_cash_anywhere,
+        buy_rate_bits: s.profile.buy_price.to_bits(),
+        // A negative limit is none.
+        buy_max_value: u32::try_from(s.profile.max_value).ok(),
+        buys: pyreal_client_model::vendor::TYPE_FILTERS
+            .iter()
+            .filter(|(_, mask)| mask & s.profile.item_types != 0)
+            .map(|(name, _)| *name)
+            .collect(),
+        buys_magic: s.profile.magic != 0,
         // Filled where the spell table and skills are: `HudView::shop`.
         sells_scrolls: false,
         // A class the spell-component table knows: what `/fillcomps` can buy here.
@@ -283,6 +292,26 @@ mod tests {
     use pyreal_client_model::{vendor::ItemProfile, World};
     use pyreal_primitives::ObjectId;
     use pyreal_protocol::types::PublicWeenieDesc;
+
+    #[test]
+    fn the_view_carries_what_the_vendor_buys_and_pays() {
+        let mut world = World::new();
+        world.shop.vendor_id = Some(ObjectId(1));
+        world.shop.profile.buy_price = 0.9;
+        world.shop.profile.max_value = 25_000;
+        world.shop.profile.item_types = 0x0000_0002 | 0x0000_0100;
+        world.shop.profile.magic = 1;
+        let v = shop(&world);
+        assert_eq!(f32::from_bits(v.buy_rate_bits), 0.9);
+        assert_eq!(v.buy_max_value, Some(25_000));
+        assert_eq!(v.buys, ["Armor", "Weapons"]);
+        assert!(v.buys_magic);
+        world.shop.profile.max_value = -1;
+        world.shop.profile.magic = 0;
+        let v = shop(&world);
+        assert_eq!(v.buy_max_value, None);
+        assert!(!v.buys_magic);
+    }
 
     #[test]
     fn buying_selected_units_counts_each_quantity_once() {

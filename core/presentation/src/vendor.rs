@@ -57,9 +57,124 @@ pub fn item_cost_line(
     )
 }
 
+/// A vendor's rate as a share of an item's value: `140%`.
+fn rate(bits: u32) -> String {
+    format!("{:.0}%", f64::from(f32::from_bits(bits)) * 100.0)
+}
+
+/// `Weapons`, `Weapons and Armor`, `Weapons, Armor and Gems`.
+fn listed(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// The Vendor window's line of the vendor's terms: what it charges on the Buy tab, what it pays
+/// for on the Sell tab.
+#[must_use]
+pub fn terms_line(shop: &pyreal_client_contract::view::ShopView, selling: bool) -> String {
+    if !selling {
+        return format!("Sells at {} of value", rate(shop.sell_rate_bits));
+    }
+    let what = if shop.buys.is_empty() {
+        "Buys nothing".to_owned()
+    } else {
+        format!("Buys {}", listed(&shop.buys))
+    };
+    match shop.buy_max_value {
+        Some(most) => format!(
+            "{what} up to {}p at {} of value",
+            crate::appraisal::insert_commas(i32::try_from(most).unwrap_or(i32::MAX)),
+            rate(shop.buy_rate_bits)
+        ),
+        None => format!("{what} at {} of value", rate(shop.buy_rate_bits)),
+    }
+}
+
+/// The lines of the tooltip over [`terms_line`]: everything the vendor's terms say.
+#[must_use]
+pub fn terms_tip(shop: &pyreal_client_contract::view::ShopView) -> Vec<String> {
+    let mut lines = vec![
+        format!(
+            "Sells items at {} of their value.",
+            rate(shop.sell_rate_bits)
+        ),
+        format!("Buys items at {} of their value.", rate(shop.buy_rate_bits)),
+    ];
+    if !shop.buys.is_empty() {
+        lines.push(format!("Buys {}.", listed(&shop.buys)));
+    }
+    lines.push(match shop.buy_max_value {
+        Some(most) => format!(
+            "Buys items worth up to {}p.",
+            crate::appraisal::insert_commas(i32::try_from(most).unwrap_or(i32::MAX))
+        ),
+        None => "Buys items with no limit on their value.".to_owned(),
+    });
+    lines.push(if shop.buys_magic {
+        "Buys magic items.".to_owned()
+    } else {
+        "Doesn't buy magic items.".to_owned()
+    });
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn weapons_vendor() -> pyreal_client_contract::view::ShopView {
+        pyreal_client_contract::view::ShopView {
+            sell_rate_bits: 1.4f32.to_bits(),
+            buy_rate_bits: 1.0f32.to_bits(),
+            buy_max_value: Some(1_000_000),
+            buys: vec!["Weapons"],
+            buys_magic: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_terms_line_says_what_the_vendor_charges_and_pays() {
+        let mut shop = weapons_vendor();
+        assert_eq!(terms_line(&shop, false), "Sells at 140% of value");
+        assert_eq!(
+            terms_line(&shop, true),
+            "Buys Weapons up to 1,000,000p at 100% of value"
+        );
+        shop.buys = vec!["Armor", "Clothing", "Jewelry"];
+        shop.buy_max_value = None;
+        assert_eq!(
+            terms_line(&shop, true),
+            "Buys Armor, Clothing and Jewelry at 100% of value"
+        );
+        shop.buys.clear();
+        assert_eq!(terms_line(&shop, true), "Buys nothing at 100% of value");
+    }
+
+    #[test]
+    fn the_terms_tip_names_the_rates_the_kinds_the_limit_and_magic() {
+        let mut shop = weapons_vendor();
+        assert_eq!(
+            terms_tip(&shop),
+            [
+                "Sells items at 140% of their value.",
+                "Buys items at 100% of their value.",
+                "Buys Weapons.",
+                "Buys items worth up to 1,000,000p.",
+                "Buys magic items.",
+            ]
+        );
+        shop.buys = vec!["Gems", "Jewelry"];
+        shop.buy_max_value = None;
+        shop.buys_magic = false;
+        let tip = terms_tip(&shop);
+        assert_eq!(tip[2], "Buys Gems and Jewelry.");
+        assert_eq!(tip[3], "Buys items with no limit on their value.");
+        assert_eq!(tip[4], "Doesn't buy magic items.");
+    }
 
     fn coins(held: i32, name: Option<&str>) -> ShopCurrency {
         ShopCurrency {

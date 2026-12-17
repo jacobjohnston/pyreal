@@ -28,7 +28,7 @@ pub mod automation;
 pub mod away_report;
 pub mod bug_report;
 pub mod command_buttons;
-mod commerce;
+pub(crate) mod commerce;
 pub mod component_watch;
 pub mod dreamweave;
 pub mod dungeon_window;

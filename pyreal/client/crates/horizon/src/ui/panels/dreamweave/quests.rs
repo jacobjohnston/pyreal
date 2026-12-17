@@ -475,7 +475,138 @@ pub struct Stamps {
     pub rows: Vec<StampRow>,
 }
 
+/// A quest stamp DreamWeave says was just earned:
+/// `You've earned a quest stamp: <flag>. (Account total: <n>)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Earned {
+    /// The quest flag that earned it, as the server names it (`BreathingDoorCaptainKill`).
+    pub flag: String,
+    pub account: u32,
+    /// The account had no stamp for this flag before. Otherwise only the character's count rose.
+    pub new_to_account: bool,
+}
+
+const EARNED: &str = "You've earned a quest stamp: ";
+const EARNED_TOTAL: &str = " (Account total: ";
+const EARNED_ALT: &str = ". Another character on your account already claimed this quest, so the account total is unchanged.";
+
+/// The stamp `text` says was earned, when it is DreamWeave's line for one.
+#[must_use]
+pub fn earned_line(text: &str) -> Option<Earned> {
+    let rest = text.trim().strip_prefix(EARNED)?;
+    let (head, total) = rest.rsplit_once(EARNED_TOTAL)?;
+    let account = total.strip_suffix(')')?.replace(',', "").parse().ok()?;
+    let (flag, new_to_account) = match head.strip_suffix(EARNED_ALT) {
+        Some(flag) => (flag, false),
+        None => (head.strip_suffix('.')?, true),
+    };
+    (!flag.is_empty()).then(|| Earned {
+        flag: flag.to_owned(),
+        account,
+        new_to_account,
+    })
+}
+
+/// A quest flag in words: `BreathingDoorCaptainKill` is `Breathing Door Captain Kill`,
+/// `OlthoiHunting2` is `Olthoi Hunting 2`, and `Mite_Maze` is `Mite Maze`.
+#[must_use]
+pub fn flag_words(flag: &str) -> String {
+    let mut out = String::new();
+    let mut last: Option<char> = None;
+    for c in flag.chars() {
+        if c == '_' || c == ' ' {
+            last = None;
+            continue;
+        }
+        let gap = last.is_some_and(|l| {
+            (l.is_lowercase() && c.is_uppercase())
+                || (l.is_alphabetic() && c.is_ascii_digit())
+                || (l.is_ascii_digit() && c.is_alphabetic())
+        });
+        if (gap || last.is_none()) && !out.is_empty() {
+            out.push(' ');
+        }
+        out.push(c);
+        last = Some(c);
+    }
+    out
+}
+
+/// Letters and digits only, lowercase: how a quest's id or title is matched to a flag.
+fn bare(s: &str) -> String {
+    s.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+impl Catalog {
+    /// The quest of the catalog whose id or title starts `flag`, and the rest of the flag: the
+    /// step it names (`BreathingDoorCaptainKill` is The Breathing Door's `CaptainKill`). The
+    /// longest match wins, and one under six letters is no match.
+    #[must_use]
+    pub fn quest_of_flag<'a>(&'a self, flag: &'a str) -> Option<(&'a CatalogEntry, &'a str)> {
+        let want = bare(flag);
+        let (entry, len) = self
+            .entries
+            .iter()
+            .flat_map(|e| {
+                let title = e.title.strip_prefix("The ").unwrap_or(&e.title);
+                [bare(&e.id), bare(&e.title), bare(title)].map(|k| (e, k))
+            })
+            .filter(|(_, k)| k.len() >= 6 && want.starts_with(k.as_str()))
+            .max_by_key(|(_, k)| k.len())
+            .map(|(e, k)| (e, k.len()))?;
+        // The rest begins after as many letters and digits of the flag as matched.
+        let mut seen = 0;
+        let at = flag
+            .char_indices()
+            .find(|(_, c)| {
+                if c.is_ascii_alphanumeric() {
+                    seen += 1;
+                }
+                seen > len
+            })
+            .map_or(flag.len(), |(i, _)| i);
+        Some((entry, &flag[at..]))
+    }
+}
+
+/// DreamWeave's earned-stamp line told plainly: the quest by its catalog title where one starts
+/// the flag, else the flag in words, and the account's count.
+#[must_use]
+pub fn earned_told(e: &Earned, catalog: &Catalog) -> String {
+    let what = match catalog.quest_of_flag(&e.flag) {
+        Some((q, rest)) if !rest.is_empty() => format!("{} ({})", q.title, flag_words(rest)),
+        Some((q, _)) => q.title.clone(),
+        None => flag_words(&e.flag),
+    };
+    let count = super::abilities::num(u64::from(e.account));
+    let stamps = if e.account == 1 { "stamp" } else { "stamps" };
+    if e.new_to_account {
+        format!("You earned a quest stamp for {what}. Your account has {count} {stamps}.")
+    } else {
+        format!(
+            "You earned a quest stamp for {what}. Another character on your account has it \
+             already, so your account has {count} {stamps}."
+        )
+    }
+}
+
 impl Stamps {
+    /// A stamp just earned: the character's count rises by one, the account's is the line's,
+    /// and the rungs the account's best has reached are marked.
+    pub fn earned(&mut self, e: &Earned) {
+        self.own = self.own.saturating_add(1);
+        self.account = e.account;
+        self.high_water = self.high_water.max(e.account);
+        for row in &mut self.rows {
+            if row.threshold <= self.high_water {
+                row.reached = true;
+            }
+        }
+    }
+
     /// The next rung not reached.
     #[must_use]
     pub fn next(&self) -> Option<&StampRow> {
@@ -1136,6 +1267,12 @@ pub struct Catalog {
     /// The checked catalog and its hash.
     pub held: Option<[u8; 8]>,
     pub entries: Vec<CatalogEntry>,
+    /// The checked catalog's entries as sent, and the version they were read in: what is kept
+    /// on disk for the next login.
+    pub raw: Vec<u8>,
+    pub entry_version: u32,
+    /// The hash of the catalog the server last said it has.
+    pub announced: Option<[u8; 8]>,
     /// Each quest's standing, by its place in [`Self::entries`].
     pub status: Vec<Option<Status>>,
 }
@@ -1143,6 +1280,7 @@ pub struct Catalog {
 impl Catalog {
     fn chunk(
         &mut self,
+        version: u32,
         hash: [u8; 8],
         index: u16,
         chunks: u16,
@@ -1170,8 +1308,32 @@ impl Catalog {
             self.held = Some(hash);
             self.entries = all.into_iter().map(|(_, e)| e).collect();
             self.status = vec![None; self.entries.len()];
+            self.raw = raw;
+            self.entry_version = version;
         }
         self.hash = None;
+    }
+
+    /// A catalog kept from an earlier login: its entries as sent, read in `version`, held when
+    /// they still give `hash`. Whether they did.
+    pub fn restore(&mut self, hash: [u8; 8], version: u32, raw: Vec<u8>) -> bool {
+        if raw.is_empty() || catalog_hash(&raw) != hash {
+            return false;
+        }
+        let mut r = Reader::new(&raw);
+        let mut entries = Vec::new();
+        while r.left() > 0 {
+            let Ok(entry) = r.block(25).and_then(|mut e| catalog_entry(&mut e, version)) else {
+                return false;
+            };
+            entries.push(entry);
+        }
+        self.held = Some(hash);
+        self.status = vec![None; entries.len()];
+        self.entries = entries;
+        self.raw = raw;
+        self.entry_version = version;
+        true
     }
 
     fn status(&mut self, hash: [u8; 8], first: u16, total: u16, records: &[Status]) -> bool {
@@ -1268,14 +1430,16 @@ impl Quests {
                 }
             }
             Update::Stamps(s) => self.stamps = Some(s),
-            Update::CatalogState { .. } => {}
+            Update::CatalogState { hash, .. } => self.catalog.announced = Some(hash),
             Update::CatalogChunk {
                 hash,
                 index,
                 chunks,
                 total,
                 entries,
-            } => self.catalog.chunk(hash, index, chunks, total, entries),
+            } => self
+                .catalog
+                .chunk(version, hash, index, chunks, total, entries),
             Update::Status {
                 hash,
                 first,
@@ -1665,6 +1829,18 @@ pub(crate) mod tests {
             .0;
         q2.hear(UPDATE, &wrong, 0);
         assert!(q2.catalog.held.is_none());
+        // Kept for the next login, the catalog comes back whole; a changed byte keeps nothing.
+        let (raw, version) = (q.catalog.raw.clone(), q.catalog.entry_version);
+        assert_eq!(version, 5);
+        let mut kept = Catalog::default();
+        assert!(kept.restore(hash, version, raw.clone()));
+        assert_eq!(kept.entries, q.catalog.entries);
+        assert_eq!((kept.held, kept.status.len()), (Some(hash), 2));
+        let mut bad = raw;
+        *bad.last_mut().unwrap() ^= 1;
+        let mut broken = Catalog::default();
+        assert!(!broken.restore(hash, version, bad));
+        assert!(broken.held.is_none() && broken.entries.is_empty());
     }
 
     #[test]
@@ -1885,5 +2061,127 @@ pub(crate) mod tests {
             .u16(0)
             .0;
         assert_eq!(decode_route(&arrived), Some(Route::Cleared(2)));
+    }
+
+    fn breathing_door() -> Catalog {
+        Catalog {
+            entries: vec![
+                CatalogEntry {
+                    id: "Breathing_Door".into(),
+                    title: "The Breathing Door".into(),
+                    ..CatalogEntry::default()
+                },
+                CatalogEntry {
+                    id: "Door".into(),
+                    title: "Doors".into(),
+                    ..CatalogEntry::default()
+                },
+            ],
+            ..Catalog::default()
+        }
+    }
+
+    #[test]
+    fn an_earned_stamp_line_reads_in_both_forms() {
+        let e =
+            earned_line("You've earned a quest stamp: BreathingDoorAccepted. (Account total: 186)")
+                .expect("a stamp");
+        assert_eq!(
+            e,
+            Earned {
+                flag: "BreathingDoorAccepted".into(),
+                account: 186,
+                new_to_account: true
+            }
+        );
+        let alt = earned_line(
+            "You've earned a quest stamp: BusyDoorReward. Another character on your account \
+             already claimed this quest, so the account total is unchanged. (Account total: 1,204)",
+        )
+        .expect("a stamp");
+        assert_eq!(
+            (alt.flag.as_str(), alt.account, alt.new_to_account),
+            ("BusyDoorReward", 1_204, false)
+        );
+        assert_eq!(earned_line("You've earned 1,000 experience."), None);
+        assert_eq!(
+            earned_line("You've earned a quest stamp: . (Account total: 3)"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_flag_reads_as_words() {
+        assert_eq!(
+            flag_words("BreathingDoorCaptainKill"),
+            "Breathing Door Captain Kill"
+        );
+        assert_eq!(flag_words("OlthoiHunting2"), "Olthoi Hunting 2");
+        assert_eq!(flag_words("Mite_Maze"), "Mite Maze");
+        assert_eq!(flag_words("cowtipcounter"), "cowtipcounter");
+    }
+
+    #[test]
+    fn a_flag_finds_its_quest_by_the_longest_match_and_names_the_step() {
+        let c = breathing_door();
+        let (q, rest) = c
+            .quest_of_flag("BreathingDoorCaptainKill")
+            .expect("the quest");
+        assert_eq!(
+            (q.title.as_str(), rest),
+            ("The Breathing Door", "CaptainKill")
+        );
+        assert_eq!(c.quest_of_flag("DoorOfDoom"), None, "under six letters");
+        assert_eq!(c.quest_of_flag("HiddenPassage"), None);
+    }
+
+    #[test]
+    fn the_earned_line_is_told_by_the_quest_s_title() {
+        let c = breathing_door();
+        let e = |flag: &str, account, new_to_account| Earned {
+            flag: flag.into(),
+            account,
+            new_to_account,
+        };
+        assert_eq!(
+            earned_told(&e("BreathingDoorCaptainKill", 186, true), &c),
+            "You earned a quest stamp for The Breathing Door (Captain Kill). Your account has 186 stamps."
+        );
+        assert_eq!(
+            earned_told(&e("BreathingDoor", 1, true), &c),
+            "You earned a quest stamp for The Breathing Door. Your account has 1 stamp."
+        );
+        assert_eq!(
+            earned_told(&e("OlthoiHunting2", 1_204, false), &c),
+            "You earned a quest stamp for Olthoi Hunting 2. Another character on your account has \
+             it already, so your account has 1,204 stamps."
+        );
+    }
+
+    #[test]
+    fn an_earned_stamp_moves_the_counts_and_reaches_a_rung() {
+        let rung = |threshold| StampRow {
+            threshold,
+            gem: true,
+            ..StampRow::default()
+        };
+        let mut s = Stamps {
+            own: 184,
+            account: 99,
+            high_water: 99,
+            enabled: true,
+            rows: vec![rung(100), rung(250)],
+        };
+        let e = |account, new_to_account| Earned {
+            flag: "x".into(),
+            account,
+            new_to_account,
+        };
+        s.earned(&e(100, true));
+        assert_eq!((s.own, s.account, s.high_water), (185, 100, 100));
+        assert!(s.rows[0].reached && !s.rows[1].reached);
+        assert_eq!(s.gems_waiting(), 1);
+        s.earned(&e(100, false));
+        assert_eq!((s.own, s.account, s.high_water), (186, 100, 100));
     }
 }

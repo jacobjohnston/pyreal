@@ -240,7 +240,8 @@ pub fn key_of_command(text: &str) -> Option<&'static str> {
 
 /// A row of a board. Arena: `value` is the rating and `detail` "template, W-L". Speed winners:
 /// `detail` is the season and dungeon.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Row {
     pub rank: u32,
     pub name: String,
@@ -253,7 +254,8 @@ pub struct Row {
 }
 
 /// A board as last read.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Reading {
     /// The server's title (the season's name on the speed board).
     pub title: String,
@@ -268,6 +270,8 @@ pub struct Reading {
 #[derive(Debug, Clone, Default)]
 pub struct Boards {
     pub read: BTreeMap<&'static str, (Reading, f64)>,
+    /// The boards as an earlier login last read them, shown until this login reads them.
+    pub saved: BTreeMap<&'static str, Reading>,
     /// The board last asked for (by the window or typed), and when: a reply with no board's name
     /// in it (a refusal, the speed trial's season) is that board's.
     expect: Option<(&'static str, f64)>,
@@ -300,11 +304,20 @@ impl Boards {
         Some(key)
     }
 
+    /// Board `key` as this login read it, or else as an earlier login did.
+    #[must_use]
+    pub fn shown(&self, key: &str) -> Option<&Reading> {
+        self.read
+            .get(key)
+            .map(|(r, _)| r)
+            .or_else(|| self.saved.get(key))
+    }
+
     /// Where you stand on board `key`, given your character's name: "#5", "#104, below the
     /// list", "Not on it" or "Not read yet".
     #[must_use]
     pub fn standing(&self, key: &str, you: &str) -> String {
-        let Some((r, _)) = self.read.get(key) else {
+        let Some(r) = self.shown(key) else {
             return "Not read yet".to_owned();
         };
         let mine =
