@@ -28,6 +28,8 @@ pyreal-client-runtime.workspace = true
 # The plugin host, reached through the runtime's frame hook, and the crate that builds its
 # windows in this interface.
 pyreal-plugin-host.workspace = true
+# A plugin's windows of its own drawing, lowered for the overlay.
+pyreal-plugin-immediate.workspace = true
 pyreal-plugin-ui.workspace = true
 # The widget kit the plugin windows are drawn with.
 pyreal-ui-kit.workspace = true

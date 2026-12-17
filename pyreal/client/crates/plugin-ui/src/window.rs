@@ -172,6 +172,9 @@ struct Win {
     /// Each canvas's and chart's drawing as rectangles and placed text, by node: the window's
     /// revision it was last seen at, the hash of what it draws, and the drawing.
     drawings: HashMap<u32, (u64, u64, Arc<Drawing>)>,
+    /// The scale each canvas that fits its room was last drawn at, by node: drawn again when its
+    /// room changes it.
+    fitted: HashMap<u32, f32>,
     /// Where it was drawn last, in screen pixels.
     rect: Rect,
     /// An edge or corner the player holds.
@@ -188,6 +191,9 @@ type Drawing = (
     Vec<pyreal_plugin_api::draw::Rect>,
     Vec<pyreal_plugin_api::draw::Placed>,
 );
+
+/// A canvas, by its plugin, its window and its node's id.
+type CanvasKey = (String, String, String);
 
 /// Where a window stands: `((plugin, window), (x, y))`, in screen pixels.
 pub type Place = ((String, String), (f32, f32));
@@ -223,6 +229,9 @@ pub struct PluginUi {
     made_picture: bool,
     /// The HUD the player is moving, and where on it the press took hold.
     hud_drag: Option<((String, String), (f32, f32))>,
+    /// The canvas the player is dragging across, `(plugin, window, node)`, and where the pointer
+    /// was at the last frame, in screen pixels.
+    canvas_drag: Option<(CanvasKey, (f32, f32))>,
     /// How many canvas and chart drawings have been made, for the tests.
     #[cfg(test)]
     pub(crate) drawings_made: usize,
@@ -371,6 +380,76 @@ pub fn meter_colour(style: &str) -> Argb {
 /// A plugin's colour, `0xRRGGBB`, made opaque.
 fn opaque(c: u32) -> Argb {
     c | 0xFF00_0000
+}
+
+/// A button's or toggle's accent colour (`color`), when it names one.
+fn accent(n: &UiNode) -> Option<Argb> {
+    n.props
+        .get("color")
+        .and_then(|c| pyreal_plugin_api::draw::color(c).ok())
+        .map(opaque)
+}
+
+/// How an icon is drawn on a toggle that is off, or on a control that is disabled: dimmed.
+pub(crate) const ICON_DIM: Argb = 0xFF60_6060;
+
+/// A button's or toggle's face showing game icon `icon` over `r`: a button's face (lit while
+/// `lit`), the icon in a square at its start (the whole face when it has no `text`), dimmed unless
+/// `bright`, and the text after it; a ring of `accent` round it, faint unless `lit`. Answers
+/// whether it was clicked.
+#[allow(clippy::too_many_arguments)] // the face, its look and its parts
+fn icon_face(
+    p: &mut Painter<'_>,
+    ctx: &mut Ctx<'_>,
+    style: &TextStyle,
+    r: Rect,
+    icon: u32,
+    text: &str,
+    on: (bool, bool, bool),
+    accent: Option<Argb>,
+) -> bool {
+    let (enabled, lit, bright) = on;
+    let k = p.scale;
+    let clicked = kit::button_lit(p, ctx, r, "", enabled, lit);
+    let square = if text.is_empty() {
+        r
+    } else {
+        Rect::new(r.x, r.y, r.h.min(r.w), r.h)
+    };
+    let side = (square.h - 6.0 * k).min(square.w - 6.0 * k).max(1.0);
+    let at = Rect::new(
+        (square.x + (square.w - side) / 2.0).floor(),
+        (square.y + (square.h - side) / 2.0).floor(),
+        side,
+        side,
+    );
+    if let Some(s) = p.art.icon(icon) {
+        let tint = if enabled && bright {
+            pyreal_ui_kit::draw::WHITE
+        } else {
+            ICON_DIM
+        };
+        p.sprite(&s, at, tint);
+    }
+    if !text.is_empty() {
+        let x = square.right() + 3.0 * k;
+        let label = Rect::new(x, r.y, (r.right() - x).max(0.0), r.h);
+        let colour = if enabled {
+            ctx.colours.text()
+        } else {
+            ctx.colours.dim()
+        };
+        p.text_in(&style.colour(colour), label, Align::Left, text);
+    }
+    if let Some(c) = accent {
+        let ring = if lit {
+            c
+        } else {
+            (c & 0x00FF_FFFF) | 0x5000_0000
+        };
+        p.outline(r, (2.0 * k).max(1.0).floor(), ring);
+    }
+    clicked
 }
 
 impl PluginUi {
@@ -1151,11 +1230,50 @@ impl PluginUi {
                 self.tip(ctx, n, id, r);
             }
             NodeKind::Button => {
-                if kit::button(p, ctx, r, n.text("text"), enabled(n)) {
+                let clicked = match layout::icon(n) {
+                    Some(icon) => icon_face(
+                        p,
+                        ctx,
+                        &style,
+                        r,
+                        icon,
+                        n.text("text"),
+                        (enabled(n), false, true),
+                        accent(n),
+                    ),
+                    None => {
+                        let clicked = kit::button(p, ctx, r, n.text("text"), enabled(n));
+                        if let Some(c) = accent(n) {
+                            p.outline(r, (2.0 * k).max(1.0).floor(), c);
+                        }
+                        clicked
+                    }
+                };
+                if clicked {
                     self.inputs.push(Input::Click {
                         plugin,
                         window,
                         node: node_name,
+                    });
+                }
+                self.tip(ctx, n, id, r);
+            }
+            NodeKind::Toggle if layout::icon(n).is_some() => {
+                // An icon in the check box's place: lit, bright and ringed in its accent while
+                // on, dimmed while off; a click turns it.
+                let on = n
+                    .props
+                    .get("value")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let icon = layout::icon(n).unwrap_or(0);
+                let face = (enabled(n), on, on);
+                if icon_face(p, ctx, &style, r, icon, n.text("text"), face, accent(n)) {
+                    self.inputs.push(Input::Toggle {
+                        plugin,
+                        window,
+                        node: node_name,
+                        value: !on,
                     });
                 }
                 self.tip(ctx, n, id, r);
@@ -1170,10 +1288,11 @@ impl PluginUi {
                 let boxr = Rect::new(r.x, r.y, check, r.h);
                 let text_x = r.x + p.art.palette().check_side * k + 6.0 * k;
                 let label = Rect::new(text_x, r.y, (r.right() - text_x).max(0.0), r.h);
-                let colour = if enabled(n) {
-                    ctx.colours.text()
-                } else {
-                    ctx.colours.dim()
+                // An accent colours the text while it is on.
+                let colour = match (enabled(n), accent(n)) {
+                    (false, _) => ctx.colours.dim(),
+                    (true, Some(c)) if on => c,
+                    (true, _) => ctx.colours.text(),
                 };
                 p.text_in(&style.colour(colour), label, Align::Left, n.text("text"));
                 if enabled(n) {
@@ -1211,6 +1330,11 @@ impl PluginUi {
                 self.tip(ctx, n, id, r);
             }
             NodeKind::Canvas | NodeKind::Chart => {
+                if n.kind == NodeKind::Canvas
+                    && n.props.get("pointer").and_then(Value::as_bool) == Some(true)
+                {
+                    self.canvas_pointer(p, ctx, n, r, (plugin, window, node_name));
+                }
                 self.drawing(p, view, n, id, r);
             }
             NodeKind::Image => {
@@ -1242,6 +1366,7 @@ impl PluginUi {
                         window,
                         node: node_name,
                         row: i64::try_from(selected).unwrap_or(0) + 1,
+                        column: None,
                     });
                 }
                 if let (Some(page), Some(pl)) = (n.children.get(chosen), l.children.get(chosen)) {
@@ -1680,11 +1805,18 @@ impl PluginUi {
                 p.text_in(&style.colour(colour), cellr, Align::Left, &shown);
             }
             if over && ctx.input.clicked(&row) {
+                // The column under the pointer, the room before the next one its own.
+                let mx = ctx.input.mouse.0;
+                let column = (0..cells.len())
+                    .rev()
+                    .find(|&c| mx >= col_x(c))
+                    .map(|c| i64::try_from(c).unwrap_or(0) + 1);
                 self.inputs.push(Input::Select {
                     plugin: view.plugin.clone(),
                     window: view.window.clone(),
                     node: n.id.clone().unwrap_or_default(),
                     row: i64::try_from(i).unwrap_or(0) + 1,
+                    column,
                 });
             }
         }
@@ -1775,10 +1907,71 @@ impl PluginUi {
         }
     }
 
-    /// A canvas or a chart: its drawing's rectangles and text, scaled to the node and cut to it.
+    /// A canvas that takes the pointer: the wheel over it, and a drag across it begun there with
+    /// the left button (followed wherever the pointer goes until the button comes up), handed to
+    /// its plugin in the canvas's own pixels.
+    fn canvas_pointer(
+        &mut self,
+        p: &Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        n: &UiNode,
+        r: Rect,
+        key: CanvasKey,
+    ) {
+        let k = p.scale;
+        let (fit, (ox, oy)) = n.canvas_fit(r.w / k.max(0.01), r.h / k.max(0.01));
+        // Screen pixels to one of the canvas's own.
+        let per = (k * fit).max(0.01);
+        let (left, top) = (r.x + ox * k, r.y + oy * k);
+        let (mx, my) = ctx.input.mouse;
+        let at = (f64::from((mx - left) / per), f64::from((my - top) / per));
+        let input = |key: &CanvasKey, wheel: f32, d: (f32, f32)| Input::Canvas {
+            plugin: key.0.clone(),
+            window: key.1.clone(),
+            node: key.2.clone(),
+            x: at.0,
+            y: at.1,
+            wheel: f64::from(wheel),
+            dx: f64::from(d.0 / per),
+            dy: f64::from(d.1 / per),
+        };
+        if ctx.input.wheel != 0.0 && ctx.input.hover(&r) {
+            let wheel = ctx.input.wheel;
+            ctx.input.wheel = 0.0;
+            self.inputs.push(input(&key, wheel, (0.0, 0.0)));
+        }
+        if ctx.input.clicked(&r) {
+            self.canvas_drag = Some((key.clone(), (mx, my)));
+            return;
+        }
+        let Some((held, (lx, ly))) = self.canvas_drag.clone() else {
+            return;
+        };
+        if held != key {
+            return;
+        }
+        if !ctx.input.down[0] {
+            self.canvas_drag = None;
+            return;
+        }
+        if (mx, my) != (lx, ly) {
+            self.inputs.push(input(&key, 0.0, (mx - lx, my - ly)));
+            self.canvas_drag = Some((key, (mx, my)));
+        }
+    }
+
+    /// A canvas or a chart: its drawing's rectangles and text, scaled to the node and cut to it;
+    /// a canvas that fits its room drawn as large as fits it, in its middle.
     fn drawing(&mut self, p: &mut Painter<'_>, view: &WindowView, n: &UiNode, id: u32, r: Rect) {
         let key = (view.plugin.clone(), view.window.clone());
         let win = self.wins.entry(key).or_default();
+        let k = p.scale;
+        let (fit, (ox, oy)) = n.canvas_fit(r.w / k.max(0.01), r.h / k.max(0.01));
+        // Drawn again at a new size when its room changes.
+        if win.fitted.get(&id).is_some_and(|f| *f != fit) {
+            win.drawings.remove(&id);
+        }
+        win.fitted.insert(id, fit);
         // Made again only when what it draws changes, not whenever something else in its window
         // does: a new revision of the window is looked at once, by what this node holds.
         let drawing = match win.drawings.get(&id) {
@@ -1794,10 +1987,26 @@ impl PluginUi {
                     }
                     _ => {
                         let (w, h) = n.pixel_size();
+                        #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+                        // LINT-OK: a canvas's pixels, at most 4096, at a scale that fits a screen
+                        let size = |v: i64, d: i32| {
+                            let v = i32::try_from(v).unwrap_or(d);
+                            if fit == 1.0 {
+                                v
+                            } else {
+                                (v as f32 * fit).round().max(1.0) as i32
+                            }
+                        };
+                        let commands = n.drawing();
+                        let commands = if fit == 1.0 {
+                            commands
+                        } else {
+                            pyreal_plugin_api::draw::scaled(&commands, f64::from(fit))
+                        };
                         let d = Arc::new(pyreal_plugin_api::draw::rasterize(
-                            &n.drawing(),
-                            i32::try_from(w).unwrap_or(160),
-                            i32::try_from(h).unwrap_or(80),
+                            &commands,
+                            size(w, 160),
+                            size(h, 80),
                         ));
                         win.drawings
                             .insert(id, (view.revision, what, Arc::clone(&d)));
@@ -1810,7 +2019,6 @@ impl PluginUi {
                 }
             }
         };
-        let k = p.scale;
         if let Some(bg) = n
             .props
             .get("background")
@@ -1819,12 +2027,13 @@ impl PluginUi {
             p.fill(r, opaque(bg));
         }
         p.list.push_clip(r);
+        let (left, top) = ((r.x + ox * k).round(), (r.y + oy * k).round());
         #[allow(clippy::cast_precision_loss)]
         for &(x, y, w, h, c) in &drawing.0 {
             p.fill(
                 Rect::new(
-                    r.x + x as f32 * k,
-                    r.y + y as f32 * k,
+                    left + x as f32 * k,
+                    top + y as f32 * k,
                     w as f32 * k,
                     h as f32 * k,
                 ),
@@ -1836,8 +2045,8 @@ impl PluginUi {
         for (x, y, text, c) in &drawing.1 {
             p.text(
                 &style.colour(opaque(*c)),
-                (r.x + *x as f32 * k).round(),
-                (r.y + *y as f32 * k).round(),
+                (left + *x as f32 * k).round(),
+                (top + *y as f32 * k).round(),
                 text,
             );
         }

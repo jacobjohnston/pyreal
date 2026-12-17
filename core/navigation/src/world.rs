@@ -72,6 +72,9 @@ pub const PORTAL_CLEARANCE: f32 = 1.0;
 /// How far a portal whose body has no collision shapes is kept off, metres from its place.
 const PORTAL_BODY: f32 = 1.0;
 
+/// How far from a way's middle a door stands in it, metres.
+const DOOR_IN_WAY: f32 = 2.0;
+
 /// An object that is not baked into the world: a door, a chest, a creature, anything the server
 /// places.
 #[derive(Debug, Clone)]
@@ -231,8 +234,9 @@ fn reaches_window(cell: u32, (x0, y0, x1, y1): (i32, i32, i32, i32)) -> bool {
     })
 }
 
-/// The drops off a region's ledges: the places a body lands on, by the place it stands at.
-type LedgeDrops = HashMap<u32, Vec<u32>>;
+/// The drops off a region's ledges: the places a body lands on, by the place it stands at, in
+/// place order so tied drops resolve the same way every time.
+type LedgeDrops = BTreeMap<u32, Vec<u32>>;
 
 /// A cell waiting in [`NavWorld::dungeon_walk`]'s search: how far, its id and its origin;
 /// nearest first.
@@ -357,6 +361,166 @@ impl<S: NavSource> NavWorld<S> {
             }
         }
         Some(Joined::Part(seen.first().copied().unwrap_or(cell.0)))
+    }
+
+    /// The rooms of the dungeon or building `p` is in, and the ways between them ([`crate::cells`]),
+    /// its region built where it has not been; the land's (none) for a place outdoors. `None` for
+    /// a cell the source cannot supply.
+    pub fn cells(&mut self, p: &Position) -> Option<crate::cells::Rooms> {
+        use crate::cells::{measure_portal, Room, Rooms, RoomsKind, Way, MAX_ROOM_CELLS};
+        if p.cell.0 & 0xFFFF < 0x0100 {
+            return Some(Rooms::outdoors());
+        }
+        let kind = if self.opens_outdoors(p.cell)? {
+            RoomsKind::Building
+        } else {
+            RoomsKind::Dungeon
+        };
+        // The cells its portals join inside the landblock, and each portal: its two cells (the
+        // second `None` for the land), its middle and its width.
+        let block = p.cell.0 & 0xFFFF_0000;
+        let mut cells = vec![p.cell.0];
+        let mut seen = BTreeSet::from([p.cell.0]);
+        let mut portals: BTreeMap<(u32, Option<u32>), (Vec3, f32)> = BTreeMap::new();
+        let mut i = 0;
+        while i < cells.len() {
+            let id = cells[i];
+            i += 1;
+            let Some(g) = self.source.env_cell(CellId(id)) else {
+                continue;
+            };
+            for portal in &g.portals {
+                let (at, width) = measure_portal(&portal.portal, &g.frame);
+                let key = if portal.other_cell_id == OUTDOORS {
+                    (id, None)
+                } else if portal.other_cell_id & 0xFFFF_0000 == block {
+                    let other = portal.other_cell_id;
+                    if seen.len() < MAX_ROOM_CELLS && seen.insert(other) {
+                        cells.push(other);
+                    }
+                    (id.min(other), Some(id.max(other)))
+                } else {
+                    continue;
+                };
+                let e = portals.entry(key).or_insert((at, width));
+                if width > e.1 {
+                    *e = (at, width);
+                }
+            }
+        }
+        cells.sort_unstable();
+        let room_of: BTreeMap<u32, u32> = cells.iter().zip(1..).map(|(c, r)| (*c, r)).collect();
+        // What a body finds at each: from the places of the region, where it is built.
+        let mut middles: BTreeMap<u32, Position> = BTreeMap::new();
+        let mut sizes: BTreeMap<u32, f32> = BTreeMap::new();
+        let mut walks: BTreeSet<(u32, u32)> = BTreeSet::new();
+        let mut drops: BTreeMap<(u32, u32), f32> = BTreeMap::new();
+        let index = {
+            let at = Position::new(p.cell, pyreal_primitives::Frame::default());
+            self.region_index(&at, &at).ok()
+        };
+        let ledges = index.map(|i| self.drops_of(&self.regions[i]));
+        let built = index.map(|i| &self.regions[i]).map(|region| {
+            let spacing = region.spacing();
+            let mut held: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+            for id in region.places() {
+                let place = region.place(id);
+                if place.clear && room_of.contains_key(&place.cell.0) {
+                    held.entry(place.cell.0).or_default().push(id);
+                }
+            }
+            for (cell, ids) in &held {
+                #[allow(clippy::cast_precision_loss)] // a count of places
+                let n = ids.len() as f32;
+                let points: Vec<Vec3> = ids.iter().map(|i| region.node_point(*i)).collect();
+                let mid = Vec3::new(
+                    points.iter().map(|q| q.x).sum::<f32>() / n,
+                    points.iter().map(|q| q.y).sum::<f32>() / n,
+                    points.iter().map(|q| q.z).sum::<f32>() / n,
+                );
+                let nearest = ids
+                    .iter()
+                    .zip(&points)
+                    .min_by(|a, b| dist(*a.1, mid).total_cmp(&dist(*b.1, mid)))
+                    .map(|(i, _)| *i);
+                if let Some(i) = nearest {
+                    let mut at = region.position(i);
+                    at.cell = CellId(*cell);
+                    middles.insert(*cell, at);
+                }
+                sizes.insert(*cell, n * spacing * spacing);
+                for i in ids {
+                    for j in region.neighbours(*i) {
+                        let other = region.place(j).cell.0;
+                        if other != *cell && room_of.contains_key(&other) {
+                            walks.insert((*cell.min(&other), *cell.max(&other)));
+                        }
+                    }
+                }
+            }
+            for (&stand, lands) in ledges.as_deref().into_iter().flatten() {
+                let from = region.place(stand).cell.0;
+                for &land in lands {
+                    let to = region.place(land).cell.0;
+                    if from == to || !room_of.contains_key(&from) || !room_of.contains_key(&to) {
+                        continue;
+                    }
+                    let height = region.node_point(stand).z - region.node_point(land).z;
+                    let e = drops.entry((from, to)).or_insert(height);
+                    *e = e.min(height);
+                }
+            }
+        });
+        let rooms = cells
+            .iter()
+            .map(|c| Room {
+                id: room_of[c],
+                cells: vec![CellId(*c)],
+                middle: middles.get(c).copied(),
+                size: sizes.get(c).copied().unwrap_or(0.0),
+            })
+            .collect();
+        let mut ways = Vec::new();
+        for ((a, b), (at, width)) in portals {
+            let place = Position::new(CellId(a), pyreal_primitives::Frame::new(at, Quat::IDENTITY));
+            let door = self
+                .obstacles
+                .values()
+                .filter(|o| matches!(o.kind, ObstacleKind::Door(_)))
+                .find(|o| global_distance(&o.position, &place) <= DOOR_IN_WAY)
+                .map(|o| o.id);
+            let mut way = Way {
+                a: room_of[&a],
+                b: b.map(|b| room_of[&b]),
+                at: place,
+                width,
+                door,
+                drop: None,
+                one_way: false,
+                blocked: false,
+            };
+            if let (Some(b), Some(())) = (b, built) {
+                if !walks.contains(&(a, b)) {
+                    // Down from one into the other, the room above first; neither, nothing goes
+                    // through.
+                    match (drops.get(&(a, b)), drops.get(&(b, a))) {
+                        (Some(h), _) => {
+                            way.drop = Some(*h);
+                            way.one_way = true;
+                        }
+                        (None, Some(h)) => {
+                            way.a = room_of[&b];
+                            way.b = Some(room_of[&a]);
+                            way.drop = Some(*h);
+                            way.one_way = true;
+                        }
+                        (None, None) => way.blocked = true,
+                    }
+                }
+            }
+            ways.push(way);
+        }
+        Some(Rooms { kind, rooms, ways })
     }
 
     /// Whether an interior cell is reached from the outdoors: its cells open onto the land
@@ -539,7 +703,7 @@ impl<S: NavSource> NavWorld<S> {
             return Vec::new();
         };
         let sets = self.sets_of(region);
-        let mut lowest: HashMap<(u32, u32), (f32, u32, u32)> = HashMap::new();
+        let mut lowest: BTreeMap<(u32, u32), (f32, u32, u32)> = BTreeMap::new();
         for (&stand, lands) in self.drops_of(region).iter() {
             let Some(&from) = sets.get(&stand) else {
                 continue;
@@ -1451,6 +1615,7 @@ mod tests {
             levels: (None, None),
             retired: None,
             requires: Vec::new(),
+            traits: Vec::new(),
         };
         let j = plan_journey(
             &in_cell(a, 2.0, 5.0),

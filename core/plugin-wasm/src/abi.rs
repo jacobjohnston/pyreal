@@ -484,6 +484,7 @@ mod tests {
             }],
             result: None,
             doc: "",
+            since: pyreal_plugin_api::ApiVersion::FIRST_RELEASED,
         };
         let mut m = Mem(vec![0; 1024], 512);
         m.write(16, &[0xFF, 0x00, 0xC3, 0x28]).unwrap();

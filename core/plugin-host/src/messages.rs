@@ -30,6 +30,16 @@ pub const PREFIX: &str = "messages.";
 /// The event that hears every message.
 pub const ANY: &str = "messages.any";
 
+/// The event of each message received, its bytes as they crossed (once reassembled, its type
+/// first, an ordered event's envelope kept) as its whole data.
+pub const RAW_RECEIVED: &str = "messages.raw.received";
+
+/// The event of each message the client sent, its bytes as they went as its whole data.
+pub const RAW_SENT: &str = "messages.raw.sent";
+
+/// The prefix of the raw events.
+pub const RAW_PREFIX: &str = "messages.raw.";
+
 /// The name a message of type `mtype` is heard by: its name in the master opcode table, or
 /// `0x` and its type in hexadecimal for a type the table does not have.
 #[must_use]
@@ -48,6 +58,8 @@ pub fn is_message_event(event: &str) -> bool {
     };
     rest == "any"
         || hex_type(event).is_some()
+        || event == RAW_RECEIVED
+        || event == RAW_SENT
         || pyreal_protocol::OPCODES.iter().any(|o| o.name == rest)
 }
 

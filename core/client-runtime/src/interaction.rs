@@ -59,6 +59,7 @@ pub use testing::{apply_events, use_time, use_time_with_chat_focus};
 
 use crate::requests::send_request;
 use pyreal_animation::parts::LightingMode;
+use pyreal_client_contract::feedback::RequestTag;
 use pyreal_client_contract::panels::external_container::ExternalContainerNotice;
 use pyreal_client_contract::panels::salvage::SalvageNotice;
 use pyreal_client_contract::view::{AllegianceAction, DropTarget, UiRequest};
@@ -66,6 +67,7 @@ use pyreal_client_contract::ElementId;
 use pyreal_client_model::combat::AttackHeight;
 use pyreal_client_model::inventory::SplitState;
 use pyreal_client_model::player::options::option;
+use pyreal_client_model::selection::SelectionSource;
 use pyreal_client_model::{Notice, NoticeSink, RecordingRequests, Request};
 use pyreal_dat::RetailDatStore;
 use pyreal_primitives::{ObjectId, ServerTime, Viewport};
@@ -128,6 +130,9 @@ pub enum SearchReason {
     Drop = 5,
     Drag = 6,
     TargetedUse = 7,
+    /// This client's Pick for Plugins key: the object found is told to the plugins, and nothing
+    /// else happens (no selection, no blink).
+    PluginPick = 8,
 }
 
 /// **The hovered world object's tooltip.**
@@ -245,6 +250,11 @@ pub struct Interaction {
     /// Shortcut slots an interface holds for its own buttons, as a mask of slot numbers: a
     /// search for an empty slot passes over them.
     pub held_shortcut_slots: u32,
+    /// The objects the player picked for the plugins (the Pick for Plugins key) since the host
+    /// last took them.
+    plugin_picks: Vec<ObjectId>,
+    /// The plugin command keys the player pressed since the host last took them, by index.
+    plugin_command_keys: Vec<u32>,
     /// Search reason, reset at the end of every object-found notice.
     reason: SearchReason,
     /// The item a `SearchReason::Drop` is carrying.
@@ -276,7 +286,12 @@ pub struct Interaction {
     chat: pyreal_client_model::cmd::CommandInterp,
     /// What the mouse and the screens asked for this frame, queued by [`Self::queue`].
     mouse: Vec<UiMouseEvent>,
-    ui_requests: Vec<UiRequest>,
+    /// The requests, each with who asked for it: the screens (the mouse), a frame hook with the
+    /// mark it put on it ([`Self::queue_marked_on_behalf`]), or a sender that did not say
+    /// ([`Self::queue_from`]).
+    ui_requests: Vec<(UiRequest, SelectionSource)>,
+    /// The marked request being carried out, while one is.
+    acting_for: Option<RequestTag>,
     /// Objects a plugin or automation selected this frame: selecting them is not the player
     /// looking at them, so they are not assessed for it.
     behalf_selects: Vec<ObjectId>,
@@ -289,6 +304,8 @@ pub struct Interaction {
     /// A requested combat-mode toggle awaiting the host's world borrow. The toolbar
     /// element handler cannot borrow the mutable world during UI dispatch.
     pending_combat_toggle: bool,
+    /// The marked request that asked for the pending toggle, when the last ask was one.
+    combat_toggle_cause: Option<RequestTag>,
     /// The last `interpreted_state.current_style` copied across the
     /// motion/combat seam, so the copy is edge-driven and a test can tell "the style did not move"
     /// from "the bridge never ran".
@@ -621,6 +638,9 @@ pub struct Interaction {
     /// `0x0276 Character_ConfirmationDone`, as `(ConfirmationType, context id)` —
     /// relayed by the confirmation-done handler's single notice call.
     pending_confirmation_aborts: Vec<(i32, u32)>,
+    /// The questions put to the character that a plugin answered, as `(ConfirmationType, context
+    /// id)`: their boxes close without answering again.
+    pending_question_dismissals: Vec<(i32, u32)>,
     /// `0x0274` with type **1** — the swear-allegiance request notice — as
     /// `(context id, the would-be vassal's name)`. The server's text field *is* the name here:
     /// the accept-swear confirmation dialog puts it straight into its confirmation string's one
@@ -780,6 +800,8 @@ struct Notices {
     /// placing an item in the backpack raises
     /// them as a pair around one attempt and the order is the whole meaning.
     pending_in_player: Vec<PendingInPlayer>,
+    /// The marked request being carried out as the notices are raised: their lines are its.
+    cause: Option<RequestTag>,
 }
 
 /// The two inventory pending-row notices.
@@ -800,13 +822,24 @@ enum TradeSplitNotice {
 impl pyreal_client_model::NoticeSink for Notices {
     fn emit(&mut self, n: Notice) {
         self.count += 1;
+        if crate::trace::interaction()
+            && !matches!(
+                n,
+                Notice::StatUpdated(..)
+                    | Notice::StatRemoved(..)
+                    | Notice::ItemAttributesChanged { .. }
+            )
+        {
+            tracing::debug!(target: crate::trace::INTERACTION, "notice {n:?}");
+        }
         match n {
             Notice::DisplayString {
                 channel,
                 text,
                 feedback,
             } => {
-                self.strings.push((channel, text.clone(), feedback));
+                self.strings
+                    .push((channel, text.clone(), feedback.caused_by(self.cause)));
                 self.last = Some(text);
             }
             Notice::SetGroundObject(id) => {
@@ -993,6 +1026,8 @@ impl Interaction {
             era_features: pyreal_primitives::era::EraId::default().features(),
             wire_1999: false,
             pick: WorldPicker::new(),
+            plugin_picks: Vec::new(),
+            plugin_command_keys: Vec::new(),
             ..Self::default()
         }
     }
@@ -1075,24 +1110,47 @@ impl Interaction {
     /// What step 7 produced: the pointer events dispatched
     /// and the requests the screens queued. Both are acted on in [`draw_use_time_with_chat_focus`], which is where the
     /// client's per-frame interaction update sits.
+    ///
+    /// The screens' requests are the player's clicks: a selection one makes is the mouse's.
     pub fn queue(&mut self, mouse: Vec<UiMouseEvent>, requests: Vec<UiRequest>) {
         self.mouse.extend(mouse);
-        self.ui_requests.extend(requests);
+        self.queue_from(requests, SelectionSource::Mouse);
+    }
+
+    /// Queue requests from `from`: a selection one of them makes is `from`'s.
+    pub fn queue_from(
+        &mut self,
+        requests: impl IntoIterator<Item = UiRequest>,
+        from: SelectionSource,
+    ) {
+        self.ui_requests
+            .extend(requests.into_iter().map(|r| (r, from)));
     }
 
     /// [`Self::queue`] for requests a plugin or automation made on the player's behalf.
     pub fn queue_on_behalf(&mut self, requests: Vec<UiRequest>) {
+        self.queue_marked_on_behalf(requests.into_iter().map(|r| (r, None)).collect());
+    }
+
+    /// [`Self::queue_on_behalf`] for requests a frame hook asked for, each with the mark it put
+    /// on it: the lines the client prints as it carries a marked request out carry its mark, and a
+    /// selection one makes is the hook's.
+    pub fn queue_marked_on_behalf(&mut self, requests: Vec<(UiRequest, Option<RequestTag>)>) {
         self.behalf_selects
-            .extend(requests.iter().filter_map(|r| match r {
+            .extend(requests.iter().filter_map(|(r, _)| match r {
                 UiRequest::Select(id) => Some(*id),
                 _ => None,
             }));
         self.behalf_uses
-            .extend(requests.iter().filter_map(|r| match r {
+            .extend(requests.iter().filter_map(|(r, _)| match r {
                 UiRequest::Use(id) => Some(*id),
                 _ => None,
             }));
-        self.ui_requests.extend(requests);
+        self.ui_requests.extend(
+            requests
+                .into_iter()
+                .map(|(r, mark)| (r, SelectionSource::Hook(mark))),
+        );
     }
 
     /// Whether the client asked the server to walk the player to one of `ids` (a server walk's

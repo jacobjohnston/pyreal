@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use pyreal_client_contract::feedback::RequestTag;
 use pyreal_client_contract::panels::salvage::SalvageAction;
 use pyreal_client_contract::view::{DropTarget, InventoryIntent, PlayerOption};
 use pyreal_client_contract::UiRequest;
@@ -32,7 +33,13 @@ pub const MAX_QUEUED: usize = 256;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Kind {
     Select(ObjectId),
+    /// Nothing selected.
+    ClearSelection,
+    /// The open corpse or chest closed.
+    CloseContainer(ObjectId),
     Use(ObjectId),
+    /// What a shortcut slot holds used, as `Use`.
+    UseShortcut(ObjectId),
     UseOn {
         item: ObjectId,
         target: ObjectId,
@@ -42,6 +49,11 @@ pub enum Kind {
     Recipes(Vec<ObjectId>),
     /// The answer to the craft question `context` about the plugin's own combine.
     Confirm {
+        context: u32,
+        yes: bool,
+    },
+    /// The answer to question `context` put to the character (`social.question`).
+    Answer {
         context: u32,
         yes: bool,
     },
@@ -86,15 +98,20 @@ pub enum Kind {
     FriendAdd(String),
     FriendRemove(ObjectId),
     RaiseSkill(u32),
+    TrainSkill(u32),
     RaiseAttribute(u32),
     RaiseVital(u32),
     SetOption(PlayerOption, bool),
+    /// A shortcut slot (from 0) made to hold this object, or emptied.
+    SetShortcut(usize, Option<ObjectId>),
     Cast(u32),
     /// Into combat (`true`) or back to peace.
     CombatMode(bool),
     Attack(ObjectId),
     /// The attack under way cancelled.
     CancelAttack,
+    /// A contract the character holds given up.
+    AbandonContract(u32),
 }
 
 impl Kind {
@@ -103,11 +120,15 @@ impl Kind {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Select(_) => "act.select",
+            Self::ClearSelection => "act.clear_selection",
+            Self::CloseContainer(_) => "act.close_container",
             Self::Use(_) => "act.use",
+            Self::UseShortcut(_) => "character.use_shortcut",
             Self::UseOn { .. } => "act.use_on",
             Self::Appraise(_) => "act.appraise",
             Self::Recipes(_) => "craft.recipes",
             Self::Confirm { .. } => "act.confirm",
+            Self::Answer { .. } => "social.answer",
             Self::Move { .. } => "items.move",
             Self::Split { .. } => "items.split",
             Self::Merge { .. } => "items.merge",
@@ -136,13 +157,16 @@ impl Kind {
             Self::FriendAdd(_) => "social.friend_add",
             Self::FriendRemove(_) => "social.friend_remove",
             Self::RaiseSkill(_) => "character.raise_skill",
+            Self::TrainSkill(_) => "character.train_skill",
             Self::RaiseAttribute(_) => "character.raise_attribute",
             Self::RaiseVital(_) => "character.raise_vital",
             Self::SetOption(..) => "character.set_option",
+            Self::SetShortcut(..) => "character.set_shortcut",
             Self::Cast(_) => "magic.cast",
             Self::CombatMode(_) => "combat.set_mode",
             Self::Attack(_) => "combat.attack",
             Self::CancelAttack => "combat.cancel_attack",
+            Self::AbandonContract(_) => "quests.abandon",
         }
     }
 
@@ -174,7 +198,12 @@ impl Kind {
     fn waits_for_use(&self) -> bool {
         matches!(
             self,
-            Self::Use(_) | Self::UseOn { .. } | Self::Cast(_) | Self::Salvage(_)
+            Self::Use(_)
+                | Self::UseShortcut(_)
+                | Self::UseOn { .. }
+                | Self::Cast(_)
+                | Self::Salvage(_)
+                | Self::CloseContainer(_)
         )
     }
 
@@ -183,12 +212,14 @@ impl Kind {
         use pyreal_plugin_api::pace::timeout as t;
         match self {
             Self::Select(_)
+            | Self::ClearSelection
             | Self::Inscribe(_)
             | Self::FillComponents
             | Self::VendorClose
             | Self::SetOption(..)
             | Self::CancelAttack
-            | Self::Confirm { .. } => t::QUICK,
+            | Self::Confirm { .. }
+            | Self::Answer { .. } => t::QUICK,
             Self::Appraise(_) => t::APPRAISE,
             Self::CombatMode(_) => t::MODE,
             Self::Attack(_) => t::ATTACK,
@@ -368,6 +399,26 @@ pub fn plan(name: &str, args: &Value, frame: &HookFrame<'_>) -> Result<Plan, Cal
             let id = id_of(&arg("id"), "act.select's id")?;
             one(Kind::Select(id), UiRequest::Select(id), None)
         }
+        // Nothing selected, as the Escape key leaves it.
+        "act.clear_selection" => one(Kind::ClearSelection, UiRequest::Select(ObjectId(0)), None),
+        // The open corpse or chest closed, as its window's close button closes it; one already
+        // closed, or another, is not the one open.
+        "act.close_container" => {
+            let open = frame
+                .world
+                .ground_object
+                .ok_or_else(|| CallError::Failed("no corpse or chest is open".into()))?;
+            if !arg("id").is_nil() && id_of(&arg("id"), "act.close_container's id")? != open {
+                return Err(CallError::Failed(
+                    "that is not the corpse or chest that is open".into(),
+                ));
+            }
+            one(
+                Kind::CloseContainer(open),
+                UiRequest::CloseExternalContainer(open),
+                Some(AutoDomain::Loot),
+            )
+        }
         "act.appraise" => {
             let id = id_of(&arg("id"), "act.appraise's id")?;
             one(Kind::Appraise(id), UiRequest::Appraise(id), None)
@@ -488,6 +539,20 @@ pub fn plan(name: &str, args: &Value, frame: &HookFrame<'_>) -> Result<Plan, Cal
                     Some(AutoDomain::Craft),
                 )
             }
+        }
+        "social.answer" => {
+            let context = arg("question")
+                .as_i64()
+                .and_then(|i| u32::try_from(i).ok())
+                .ok_or_else(|| bad("social.answer's question must be a question's number"))?;
+            let yes = arg("yes")
+                .as_bool()
+                .ok_or_else(|| bad("social.answer's answer must be true or false"))?;
+            one(
+                Kind::Answer { context, yes },
+                UiRequest::AnswerPutQuestion { context, yes },
+                Some(AutoDomain::Social),
+            )
         }
         "items.move" => {
             let item = id_of(&arg("id"), "items.move's id")?;
@@ -865,6 +930,28 @@ pub fn plan(name: &str, args: &Value, frame: &HookFrame<'_>) -> Result<Plan, Cal
                 },
             )
         }
+        "character.train_skill" => {
+            let skill = count_of(&arg("id"), "the skill")?.unwrap_or(0);
+            let adv = view
+                .skill_advancement(skill)
+                .ok_or_else(|| CallError::Failed(format!("no skill {skill} to train")))?;
+            // Below trained, the raise cost is the skill's price in credits.
+            if adv.sac >= SAC_TRAINED {
+                return Err(CallError::Failed(format!(
+                    "skill {skill} is trained already"
+                )));
+            }
+            if adv.cost_to_raise == 0 {
+                return Err(CallError::Failed(format!("skill {skill} can't be trained")));
+            }
+            gesture(
+                Kind::TrainSkill(skill),
+                UiRequest::TrainSkillAdvancementClass {
+                    skill,
+                    credits: adv.cost_to_raise,
+                },
+            )
+        }
         "character.raise_attribute" => {
             let attribute = count_of(&arg("id"), "the attribute")?.unwrap_or(0);
             let adv = view
@@ -890,6 +977,44 @@ pub fn plan(name: &str, args: &Value, frame: &HookFrame<'_>) -> Result<Plan, Cal
                     xp: adv.cost_to_raise,
                 },
             )
+        }
+        "character.use_shortcut" => {
+            let n = count_of(&arg("slot"), "the shortcut slot")?.unwrap_or(0);
+            let slot = shortcut_slot(n, "character.use_shortcut")?;
+            let item = frame
+                .world
+                .player_system
+                .shortcut_at(slot)
+                .ok_or_else(|| CallError::Failed(format!("shortcut slot {n} holds nothing")))?;
+            // What the slot holds, used as `act.use` uses it.
+            use_plan(frame, Kind::UseShortcut(item), item)
+        }
+        "character.set_shortcut" => {
+            let n = count_of(&arg("slot"), "the shortcut slot")?.unwrap_or(0);
+            let slot = shortcut_slot(n, "character.set_shortcut")?;
+            let held = frame.world.player_system.shortcut_at(slot);
+            match arg("id") {
+                Value::Nil => {
+                    let item = held.ok_or_else(|| {
+                        CallError::Failed(format!("shortcut slot {n} holds nothing"))
+                    })?;
+                    gesture(
+                        Kind::SetShortcut(slot, None),
+                        UiRequest::RemoveShortcut(item),
+                    )
+                }
+                v => {
+                    let item = id_of(&v, "the shortcut's object")?;
+                    // As the player dropping it on the slot: the toolbar's own checks decide.
+                    gesture(
+                        Kind::SetShortcut(slot, Some(item)),
+                        UiRequest::DragDrop {
+                            item,
+                            target: DropTarget::ShortcutSlot(u32::try_from(slot).unwrap_or(0)),
+                        },
+                    )
+                }
+            }
         }
         "character.set_option" => {
             let o = arg("name");
@@ -1031,6 +1156,13 @@ pub fn plan(name: &str, args: &Value, frame: &HookFrame<'_>) -> Result<Plan, Cal
                 gesture_only: false,
             }
         }
+        "quests.abandon" => {
+            let id = count_of(&arg("id"), "the contract's number")?.unwrap_or(0);
+            gesture(
+                Kind::AbandonContract(id),
+                UiRequest::AbandonContract { contract_id: id },
+            )
+        }
         other => return Err(CallError::Unknown(other.to_owned())),
     })
 }
@@ -1065,11 +1197,50 @@ pub fn wield_off_hand(item: ObjectId) -> Plan {
     }
 }
 
-/// Whether the action `name` may only follow a gesture: the character's own advancement and
-/// options.
+/// Whether the action `name` may only follow a gesture: the character's own advancement, options
+/// and shortcut bar (but using a slot, which is using an object), giving up a contract (its
+/// progress is lost, and the game's own button asks nothing), and the player's keys.
 #[must_use]
 pub fn gesture_only(name: &str) -> bool {
-    name.starts_with("character.")
+    (name.starts_with("character.") && name != "character.use_shortcut")
+        || name == "quests.abandon"
+        || name.starts_with("bindings.")
+}
+
+/// A shortcut slot as an action names it, from 1, as the bar's index from 0.
+fn shortcut_slot(n: u32, action: &str) -> Result<usize, CallError> {
+    usize::try_from(n)
+        .ok()
+        .filter(|s| (1..=pyreal_client_model::player::SHORTCUT_SLOTS).contains(s))
+        .map(|s| s - 1)
+        .ok_or_else(|| {
+            bad(format!(
+                "{action}'s slot must be 1 to {}",
+                pyreal_client_model::player::SHORTCUT_SLOTS
+            ))
+        })
+}
+
+/// A use of `id` as `kind`: in the loot domain for a container or a corpse, the nav domain
+/// otherwise.
+fn use_plan(frame: &HookFrame<'_>, kind: Kind, id: ObjectId) -> Plan {
+    let w = frame.world.weenie(id);
+    let ty = w.map_or(0, |w| w.pwd.obj_type);
+    let bits = w.map_or(0, |w| w.pwd.bitfield);
+    let domain = if ty & pyreal_rules::weenie::item_type::CONTAINER != 0
+        || bits & pyreal_rules::weenie::bitfield::CORPSE != 0
+    {
+        AutoDomain::Loot
+    } else {
+        AutoDomain::Nav
+    };
+    Plan {
+        kind,
+        // Marked as the plugin's first, so a question that follows it is the plugin's.
+        requests: vec![UiRequest::PluginUses(id), UiRequest::Use(id)],
+        domain: Some(domain),
+        gesture_only: false,
+    }
 }
 
 /// A character action: only ever with a gesture.
@@ -1194,12 +1365,82 @@ pub struct ActionQueue {
     /// The craft questions, and the questions after a plugin's give or use, told to a plugin, by
     /// the server's context: whose each is, and when it was told.
     pub(crate) questions: BTreeMap<u32, (String, f64)>,
+    /// The questions put to the character the plugins were told of, by the server's context.
+    pub(crate) put_told: std::collections::BTreeSet<u32>,
+    /// The last of their endings the plugins were told of.
+    pub(crate) put_seen: u64,
+    /// The plugin whose answer to a question put to the character went out, by its context.
+    pub(crate) put_answers: BTreeMap<u32, String>,
+    /// The last actions the client sent, newest last, each with its plugin: a change the client
+    /// makes as it carries out one of an action's requests is that plugin's.
+    sent_by: VecDeque<(i64, String)>,
+}
+
+/// How many of the actions sent [`ActionQueue::sent_by`] answers for: far more than are sent
+/// between a request and the frame that sees what it did.
+const SENT_BY: usize = 64;
+
+/// The mark an action's requests carry to the client: the action's id.
+#[must_use]
+pub fn action_mark(id: i64) -> Option<RequestTag> {
+    u64::try_from(id).ok().map(RequestTag)
+}
+
+/// The action a line's mark names, for a line the client printed as it carried out one of an
+/// action's requests.
+#[must_use]
+pub fn marked_action(mark: RequestTag) -> Option<i64> {
+    i64::try_from(mark.0).ok()
 }
 
 /// How often one plugin may ask what its items make, at most: once in this many seconds.
 pub const RECIPE_QUERY_SECS: f64 = 1.0;
 
 impl ActionQueue {
+    /// The plugin whose action's requests carry `mark`, among the last actions sent.
+    #[must_use]
+    pub fn sent_by(&self, mark: RequestTag) -> Option<&str> {
+        let id = marked_action(mark)?;
+        self.sent_by
+            .iter()
+            .rev()
+            .find(|(sent, _)| *sent == id)
+            .map(|(_, plugin)| plugin.as_str())
+    }
+
+    /// The questions put to the character asked since the plugins were last told, and the endings
+    /// of those they were told of, each with the plugin whose answer ended it.
+    pub fn put_news(
+        &mut self,
+        frame: &HookFrame<'_>,
+    ) -> (
+        Vec<pyreal_client_model::questions::PutQuestion>,
+        Vec<(
+            pyreal_client_model::questions::EndedQuestion,
+            Option<String>,
+        )>,
+    ) {
+        use pyreal_client_model::questions::Ender;
+        let q = &frame.world.character_questions;
+        let asked = q
+            .open
+            .iter()
+            .filter(|x| self.put_told.insert(x.context))
+            .cloned()
+            .collect();
+        let mut ended = Vec::new();
+        for e in q.ended.iter().filter(|e| e.seq > self.put_seen) {
+            let answered_by = self.put_answers.remove(&e.context);
+            if self.put_told.remove(&e.context) {
+                ended.push((e.clone(), answered_by.filter(|_| e.by == Ender::Plugin)));
+            }
+        }
+        if let Some(last) = q.ended.back() {
+            self.put_seen = self.put_seen.max(last.seq);
+        }
+        (asked, ended)
+    }
+
     /// The questions the server asked since the last frame about a plugin's own act, each with
     /// the plugin it is told to: a craft question, the plugin whose combine the client sent last;
     /// a question after a give or a use, the plugin whose give or use it sent last. A question
@@ -1482,11 +1723,12 @@ impl ActionQueue {
         }
         // The interface takes one use each fifth of a second; a use sent sooner would be
         // dropped by the client's own throttle.
-        if matches!(q.plan.kind, Kind::Use(_) | Kind::UseOn { .. })
-            && w.last_used.is_some_and(|t| {
-                frame.server_time < t.0 + pyreal_client_model::inventory::use_object::USE_THROTTLE
-            })
-        {
+        if matches!(
+            q.plan.kind,
+            Kind::Use(_) | Kind::UseShortcut(_) | Kind::UseOn { .. } | Kind::CloseContainer(_)
+        ) && w.last_used.is_some_and(|t| {
+            frame.server_time < t.0 + pyreal_client_model::inventory::use_object::USE_THROTTLE
+        }) {
             return;
         }
         if matches!(q.plan.kind, Kind::Appraise(_)) {
@@ -1544,9 +1786,30 @@ impl ActionQueue {
                 return;
             }
         }
+        // An answer to a question put to the character: only while it is open, and only the first
+        // plugin's.
+        if let Kind::Answer { context, .. } = &q.plan.kind {
+            if w.character_questions.get(*context).is_none()
+                || self.put_answers.contains_key(context)
+            {
+                let q = self.queue.pop_front().expect("the front");
+                self.early.push(Settled {
+                    plugin: q.plugin,
+                    id: q.id,
+                    action: q.plan.kind.name(),
+                    result: Err("no_such_question".into()),
+                });
+                return;
+            }
+        }
         let Some(mut q) = self.queue.pop_front() else {
             return;
         };
+        if let Kind::Answer { context, .. } = &q.plan.kind {
+            self.put_answers
+                .entry(*context)
+                .or_insert_with(|| q.plugin.clone());
+        }
         let mut request = 0;
         if let Kind::Recipes(items) = &q.plan.kind {
             self.last_request = self.last_request.wrapping_add(1).max(1);
@@ -1562,7 +1825,7 @@ impl ActionQueue {
         }
         if matches!(
             q.plan.kind,
-            Kind::Give { .. } | Kind::Use(_) | Kind::UseOn { .. }
+            Kind::Give { .. } | Kind::Use(_) | Kind::UseShortcut(_) | Kind::UseOn { .. }
         ) {
             self.last_actor = Some(q.plugin.clone());
         }
@@ -1583,8 +1846,17 @@ impl ActionQueue {
         base.request = request;
         tracing::debug!(target: "dereth::plugin::actions", "{} {} {} sent: {:?}",
             q.plugin, q.id, q.plan.kind.name(), q.plan.requests);
+        // Each request carries the action's id, so the lines the client prints as it carries
+        // them out name the action.
+        let mark = action_mark(q.id);
         for r in &q.plan.requests {
-            frame.request(r.clone());
+            frame.request_marked(r.clone(), mark);
+        }
+        if !q.plan.requests.is_empty() {
+            if self.sent_by.len() == SENT_BY {
+                self.sent_by.pop_front();
+            }
+            self.sent_by.push_back((q.id, q.plugin.clone()));
         }
         if matches!(q.plan.kind, Kind::Attack(_)) {
             self.last_attacker = Some(q.plugin.clone());
@@ -1598,6 +1870,17 @@ impl ActionQueue {
             error: None,
         });
     }
+}
+
+/// A skill's advancement class at which it counts as trained (untrained is 1).
+const SAC_TRAINED: u32 = 2;
+
+/// A skill's advancement class (0 when the character has no such skill).
+fn skill_class(frame: &HookFrame<'_>, skill: u32) -> i64 {
+    frame
+        .view
+        .skill_advancement(skill)
+        .map_or(0, |a| i64::from(a.sac))
 }
 
 fn skill_level(frame: &HookFrame<'_>, skill: u32) -> i64 {
@@ -1625,6 +1908,7 @@ fn baseline(kind: &Kind, frame: &HookFrame<'_>) -> Baseline {
                 .map_or(1, u32::from);
         }
         Kind::RaiseSkill(s) => b.level = skill_level(frame, *s),
+        Kind::TrainSkill(s) => b.level = skill_class(frame, *s),
         Kind::RaiseAttribute(a) => {
             b.level = view
                 .attribute_advancement(*a, false)
@@ -1688,6 +1972,27 @@ fn refused(frame: &HookFrame<'_>, objects: &[ObjectId]) -> Option<String> {
             Some(format!("refused (0x{code:04X})"))
         }
         _ => None,
+    })
+}
+
+/// The server's word that a friend add cannot be done, as its refusal: that the character it
+/// names does not exist, in the transient line a server says it with as the game's own did or the
+/// chat line (of the default type) another says it in, or that it names the character itself, in
+/// a chat line. None names the character, so it is the add's that is out: a friend add waits its
+/// turn with the actions the server is busy with, one out at a time.
+fn no_such_character(frame: &HookFrame<'_>) -> Option<String> {
+    use pyreal_client_contract::feedback::FeedbackKind;
+    frame.chat.iter().find_map(|m| {
+        let said = match m.feedback.kind {
+            FeedbackKind::ServerTransient => m.body == "That character does not exist.",
+            FeedbackKind::Ordinary => {
+                u32::from(m.ty) == pyreal_client_model::chat::text_type::DEFAULT
+                    && (m.body == "That character does not exist"
+                        || m.body == "Sorry, but you can't be friends with yourself.")
+            }
+            _ => false,
+        };
+        said.then(|| format!("refused ({})", m.body))
     })
 }
 
@@ -1818,6 +2123,11 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
     };
     match s.q.plan.kind.clone() {
         Kind::Select(id) => (w.selected == Some(id)).then_some(Ok(Value::Nil)),
+        Kind::ClearSelection => w.selected.is_none().then_some(Ok(Value::Nil)),
+        Kind::CloseContainer(id) => (w.ground_object != Some(id)).then_some(Ok(Value::Nil)),
+        Kind::SetShortcut(slot, item) => {
+            (w.player_system.shortcut_at(slot) == item).then_some(Ok(Value::Nil))
+        }
         Kind::Inscribe(_) | Kind::FillComponents | Kind::SetOption(..) if matches!(s.q.plan.kind, Kind::SetOption(o, v) if view.player_option(o) != v) => {
             None
         }
@@ -1842,6 +2152,19 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
                     .any(|q| q.context == context))
             .then_some(Ok(Value::Nil))
         }
+        // Settled when the question ends: by this answer, or first by the player's or the
+        // server's.
+        Kind::Answer { context, .. } => {
+            let q = &w.character_questions;
+            if q.get(context).is_some() {
+                return None;
+            }
+            Some(match q.ended.iter().rev().find(|e| e.context == context) {
+                // Only the first plugin's answer goes out, so a plugin's ending is this one.
+                Some(e) if e.by == pyreal_client_model::questions::Ender::Plugin => Ok(Value::Nil),
+                _ => Err("no_such_question".to_owned()),
+            })
+        }
         Kind::UseOn { item, target } => {
             if let Some(r) = use_done(frame) {
                 return Some(r);
@@ -1856,7 +2179,7 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
             }
             (!s.locked && s.frames >= 1).then(|| Err("refused by the client".to_owned()))
         }
-        Kind::Use(id) => {
+        Kind::Use(id) | Kind::UseShortcut(id) => {
             if let Some(r) = use_done(frame) {
                 return Some(r);
             }
@@ -1996,12 +2319,20 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
             .iter()
             .any(|f| f.name.eq_ignore_ascii_case(&name))
             .then_some(Ok(Value::Nil))
-            .or_else(|| refused(frame, &[]).map(Err)),
+            .or_else(|| refused(frame, &[]).map(Err))
+            .or_else(|| no_such_character(frame).map(Err)),
         Kind::FriendRemove(t) => {
             (!view.friends().iter().any(|f| f.id == t)).then_some(Ok(Value::Nil))
         }
         Kind::RaiseSkill(skill) => {
             (skill_level(frame, skill) > s.base.level).then_some(Ok(Value::Nil))
+        }
+        Kind::TrainSkill(skill) => {
+            (skill_class(frame, skill) > s.base.level).then_some(Ok(Value::Nil))
+        }
+        // Settled once the server takes the contract away.
+        Kind::AbandonContract(id) => {
+            (!w.contract_trackers().contains_key(&id)).then_some(Ok(Value::Nil))
         }
         Kind::RaiseAttribute(a) => (view
             .attribute_advancement(a, false)

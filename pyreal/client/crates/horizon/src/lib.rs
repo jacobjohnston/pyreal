@@ -50,4 +50,5 @@ pub mod rynth_colours;
 pub mod scale;
 pub mod state;
 pub mod strings;
+pub mod trail;
 pub mod ui;

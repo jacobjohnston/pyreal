@@ -3,10 +3,10 @@
 **Provenance: design.** The plugin interface is this client's own addition, not the original's; every statement here is what a host must do, and the conformance suite pins it.
 
 A plugin says **what** its window is, never where its pixels go. A window is a tree of typed
-nodes; each host draws it its own way: Dereth's desktop client in the look of the
-interface the player chose (see [what each interface draws](README.md#host-capabilities)), a
-controller interface as a focus-driven window the pad moves through, a host with no display not at
-all (it keeps the tree, which a test can read and click).
+nodes; each host draws it its own way: in the look of the interface the player chose, as a
+focus-driven window a controller moves through, or, a host with no display, not at all (it keeps
+the tree, which a test can read and click). How Pyreal draws it is [below](#in-pyreal). A window
+the plugin draws itself, to the pixel, is the other kind ([immediate.md](immediate.md)).
 
 ```lua
 local win = ui.window{ id = "main", title = "Looter", width = 30,
@@ -22,9 +22,12 @@ on("ui.clicked", function(e) if e.id == "now" then ... end end)
 `win:get(id)` is a node's handle, `win:close()` hides the window (keeping its tree) and
 `win:show()` shows it again, while the plugin answers the player ([opening a
 window](#opening-a-window)). Setting a property on a node handle changes it in the window; reading
-one reads it back. `ui.get("window.node")` is the same handle by path. The desktop
-client shows a window's tree afresh at most 30 times a second: a plugin changing it faster has
-its changes shown together, the latest each time (a window opened, closed or sized shows at once).
+one reads it back, `id` and `kind` the node's own. `ui.get("window.node")` is the same handle by
+path. Reading or setting a property of a node the window does not hold raises
+`no node "<id>"`, and of a window the plugin has not declared `no window "<id>"`. A host may show a window's
+tree afresh less often than a plugin changes it (Pyreal at most 30 times a second): a plugin
+changing it faster has its changes shown together, the latest each time (a window opened, closed
+or sized shows at once).
 
 ## HUDs
 
@@ -51,10 +54,9 @@ input, so its plugin hears nothing of the press. The place the player puts it is
 character, as a window's is, and the HUD stands there from then on, its anchor aside; it is kept
 wholly on the screen as it is dragged, as it opens and whenever the screen or the interface's
 scale changes. Locked again, the HUD stays where it was put, takes no press but on its controls,
-and they answer as before. This holds under every interface the desktop client
-has: under Horizon the place is the HUD's in Horizon's own HUD layout, kept with it for the
-character the moment the player lets go. A host that draws no HUDs keeps the rule for their
-controls.
+and they answer as before. This holds under every interface a host has; an interface with a HUD
+layout of its own keeps the place there, for the character, the moment the player lets go. A host
+that draws no HUDs keeps the rule for their controls.
 
 ## Nodes
 
@@ -73,16 +75,16 @@ it was.
 | `row`, `column` | `gap`, `align`, `justify` | yes |
 | `group` | `title`, `gap`, `align`, `justify` | yes |
 | `separator` | none | no |
-| `label` | `text`, `color` (a colour), `width` | no |
-| `button` | `text`, `enabled`, `width` | no |
-| `toggle` | `text`, `value` (boolean), `enabled` | no |
+| `label` | `text`, `color` (a color), `width` | no |
+| `button` | `text`, `enabled`, `icon`, `color`, `width` | no |
+| `toggle` | `text`, `value` (boolean), `enabled`, `icon`, `color` | no |
 | `meter` | `value`, `max`, `style` (`neutral`, `health`, `stamina`, `mana`), `text`, `width` | no |
 | `list` | `columns` (each a heading, or `{ title, width, grow, min_width }`), `rows` (lists of cells: a string, a number, or `{ text, color, icon }`), `selected` (a row from 1, or nil), `height`, `width` | no |
 | `image` | `src`, `icon` (an icon from the game's data, by id), `text`, `width`, `height` | no |
 | `tabs` | `selected` (a page from 1) | only `group`s: each a page, its `title` on its tab |
 | `number` | `text`, `value`, `min`, `max`, `step` (numbers), `enabled` | no |
 | `choice` | `text`, `options` (strings), `value` (one of them), `enabled` | no |
-| `canvas` | `width`, `height` (pixels), `background` (a colour), `draw` (draw commands, below) | no |
+| `canvas` | `width`, `height` (pixels), `background` (a color), `draw` (draw commands, below), `fit`, `pointer` | no |
 | `input` | `text` (its label), `value` (the text), `placeholder`, `enabled`, `width` | no |
 | `textbox` | `value` (the text, lines split at `\n`), `editable` (boolean), `height` (lines), `width` | no |
 | `slider` | `text`, `value`, `min`, `max`, `step` (numbers), `enabled`, `width` | no |
@@ -105,10 +107,12 @@ added at its end, so a log shows its newest line.
 An `image` shows a PNG picture: `src` names a file in the plugin's package (`"maps/town.png"`) or
 a picture the plugin fetched (the name `net.fetch{ …, as = "image" }` answered, see
 [peers.md](peers.md#https-net)). It is scaled to the node's size; `text` is a caption, and is shown
-in its place while there is no picture. The desktop client draws it as a picture of
-its own. A picture is looked at once, as it arrives (with its package, or fetched): one over 1,024
-pixels a side, or one that would take the plugin's pictures over 32 MiB decoded, is not kept (the
-client's log says why, and a fetch of it fails), and the image shows its caption. Pictures are
+in its place while there is no picture. A host that draws it draws it as a picture of its own. A
+picture is looked at once, as it arrives (with its package, or fetched): one over 1,024
+pixels a side, or one that would take the plugin's pictures over 32 MiB decoded, is not kept, and
+the image shows its caption. For one too large, the plugin's console says `the picture <src> is
+<width> by <height> pixels, over 1024 by 1024: it is not shown`, and a fetch of it fails
+([peers.md](peers.md#https-net)). Pictures are
 made one a frame, an image showing its caption until its turn.
 
 An `input` is one line the player types in, a `textbox` lines of text (typed in when it is
@@ -116,12 +120,19 @@ An `input` is one line the player types in, a `textbox` lines of text (typed in 
 the node. A host that draws them does not build the window again under the player's caret while
 they type. A `slider` is a number dragged between `min` and `max` in steps of `step`: each step
 it lands on is a `ui.changed` event with the new value. A list cell may be `{ text, color, icon }`:
-the row is drawn in the first colour one of its cells names. Every control may have a `tooltip`, a
+the row is drawn in the first color one of its cells names. Every control may have a `tooltip`, a
 line the host shows when the pointer rests on it.
 
 An `image` with an `icon` shows that icon from the game's data (`obj.icon` of an object, a spell's
 icon) instead of a picture, where the host has the game's data (`ui.icons`); a list cell's `icon`
 is drawn at its row's start.
+
+A `button` or `toggle` with an `icon` shows that icon on its face: with no `text`, the face is a
+square a control high, so a row of them makes a narrow strip of controls; with text, the icon is in
+a square at the start and the text after it. A toggle's icon stands in its check box's place: bright
+while the toggle is on and dimmed while it is off. Its `color` is an accent: an icon toggle is ringed
+in it while on and faintly while off, a plain toggle's text is drawn in it while on, and a button is
+ringed in it. A host without the game's data draws the face without the icon.
 
 **The game's own panels** (`retail_ui`, a host that draws the game's interface): a plugin hides,
 shows or moves the game's panels by name: `retail_ui.hide("radar")`,
@@ -131,30 +142,50 @@ had it. The panels are `chat`, `vitals`, `side_vitals`, `toolbar`, `radar`, `pan
 `environment`, `combat`, `power_bar` and `examination`. The last plugin to set a panel has it; a
 plugin's panels are given back when it unloads.
 
-The interface applies them to what it has that does what the panel does, and what it cannot do
-it leaves alone (the call still succeeds):
+A host applies them to what its interface has that does what the panel does, and leaves alone
+what it cannot do (the call still succeeds); `show` on an interface whose panels are docked is no
+more than not hiding. What each panel is:
 
-| panel | Horizon |
+| panel | what it is |
 |---|---|
-| `chat` | the log window |
-| `vitals` | the parameter bar |
-| `side_vitals` | none |
-| `toolbar` | the hotbars |
-| `radar` | the minimap |
-| `panels` | the character, inventory, spellbook, social, allegiance, map, settings and journal windows |
-| `environment` | the loot, shop, trade, salvage and housing windows |
-| `combat` | the stance gauge |
-| `power_bar` | none (part of the stance gauge) |
-| `examination` | the examine window |
+| `chat` | the chat window |
+| `vitals` | the vitals: health, stamina and mana |
+| `side_vitals` | the vitals shown side by side, where the interface has them apart |
+| `toolbar` | the shortcut bar |
+| `radar` | the radar |
+| `panels` | the panels of the character, inventory, spellbook, social, allegiance, map, settings and journal |
+| `environment` | what opens for a vendor, a container, a trade, salvage and maintenance |
+| `combat` | the combat controls |
+| `power_bar` | the power bar |
+| `examination` | the examination of an item or a creature |
+| `fellowship` | the fellowship's list |
+| `experience` | the experience bar |
+| `target` | the selected target's bar |
 
-A panel is hidden or moved as an overlay: the player's own layout and window places are kept, and
-come back when the plugin lets go. `show` is no more than not hiding.
+How Pyreal's Horizon interface maps them is [below](#the-games-panels-and-pages).
 
-**Horizon's own places for a plugin.** A plugin's HUD is one of the elements of Horizon's HUD
-layout editor, moved, scaled and kept like them (by plugin and window id); unlocked, it is moved by
-a drag without the editor, as above. A plugin's commands
-(`commands.add`) are offered on the Spellbook's *Plugins* page, to be put on a cross hotbar slot;
-the slot runs the command as the player typing it would, a gesture.
+**The game's own pages.** `retail_ui.open(page)` opens one of the game's pages, as its key or button
+would, and `retail_ui.close(page)` closes it; each takes effect at the next frame, and answers false
+when this interface has no such page. Opening one is a change the player sees, so it needs the
+player's click or command (an activation, as [an action does](permissions.md#gestures-and-automation));
+closing one does not. `retail_ui.pages()` gives `{ [page] = open }` for each page the interface has.
+
+| page | what it is |
+|---|---|
+| `inventory` | the inventory |
+| `character` | the character's attributes and skills |
+| `spellbook` | the spellbook |
+| `effects` | the beneficial effects |
+| `map` | the map |
+| `social` | the social page |
+| `fellowship` | the fellowship (from API 0.15) |
+| `quests` | the contracts, else the journal |
+| `character_info` | the character information |
+| `options` | the options |
+| `help` | the urgent assistance page |
+
+How Pyreal's Horizon interface maps them, and the places it gives a plugin's HUDs and commands, are
+[below](#in-pyreal).
 
 A `hotkey` declares a key for one of the plugin's commands. The plugin never sees a key: it names
 the command and the key it would like, and the host binds it. Pressing it runs the command as if
@@ -163,21 +194,43 @@ gesture, as a click or a typed command is. The key must hold Ctrl or Alt (`Ctrl+
 `Alt+K`; the keys are `F1` to `F24`, `A` to `Z` and `0` to `9`), so a key the game uses alone stays
 the game's; a hotkey asking for anything else is refused. A hotkey is live while its plugin is
 active, in an open window or a closed one, and shows in its window as its text and its key. The
-desktop client binds the key the hotkey asks for under every interface (the first
-plugin to ask for a key has it), and leaves a key alone while the player types in a text box and
-while the host's dialog for a file is up. A hotkey whose command the plugin has not claimed
+host binds the key the hotkey asks for under every interface it has (the first plugin to ask for
+a key has it), and leaves a key alone while the player types in a text box and while the host's
+dialog for a file is up; a test case presses one with a step's `hotkey`. A hotkey whose command the plugin has not claimed
 is told to the player.
+
+On a host with `bindings`, a player may also give any key to one of a plugin's command lines
+through the plugin (`bindings.bind` with `{ command = … }`, [api](api.md#key-bindings)): pressed in
+the host's own prompt, it may be a key without Ctrl or Alt, and it comes off whatever action had
+it. In Pyreal a hotkey keeps its key: giving that key elsewhere is refused.
 
 `ui.toast(text [, seconds])` shows a line briefly at the top of the screen with the plugin's name:
 1 to 30 seconds (5 when left out), three at once a plugin (a fourth takes the place of the oldest).
 The host shows the toasts as its own HUD, `dereth.plugins/toasts`; a host that draws no plugin
 windows shows each toast as a line in the chat instead, once.
 
+`ui.camera(control, pressed)` works the game's camera as its own keys do, on a host with
+`ui.camera`, for a plugin whose manifest names the `ui.camera` permission
+([permissions](permissions.md)): `turn_left`, `turn_right`, `raise`, `lower`, `closer` and
+`farther` go on from the press until they are let go of (`pressed` false), as a held key does;
+`default` (the camera's default place) and `first_person` act on the press. A press of a control
+held already, or a let go of one not held, changes nothing, and the controls a plugin holds are let
+go of when it stops. It is no movement of the character and needs no gesture.
+
 A `canvas` is a free drawing, in its own pixels from its top left: `draw` is a list of commands,
 `{ op = "line", x1, y1, x2, y2, color, width }`, `{ op = "rect", x, y, w, h, color, fill }`,
-`{ op = "circle", x, y, r, color, fill }` and `{ op = "text", x, y, text, color }` (colours
-`"#RRGGBB"` or `0xRRGGBB`, white when left out; at most 2,000 commands). Setting `draw` again
-redraws it: a map, a radar of one's own, a graph. A `chart` draws each series as a line through
+`{ op = "circle", x, y, r, color, fill }` and `{ op = "text", x, y, text, color }` (colors
+`"#RRGGBB"` or `0xRRGGBB`, white when left out; at most 1,000 commands). Setting `draw` again
+redraws it: a map, a radar of one's own, a graph. A canvas with `fit = true` takes the room its
+window has left (it grows by 1 unless it says its own `grow`, and stretches across its column) and
+draws its pixels scaled the same both ways to the largest that fits that room, in its middle, over
+its background filling the room: its places and sizes are scaled, its lines' widths and its text are
+not, so it stays as readable at any size. In a window the player sizes, a map made larger is drawn
+larger. A canvas with `pointer = true` takes the pointer: each turn of the wheel over it, and each
+move of a drag begun on it with the left button (followed outside it until the button comes up),
+is a `ui.canvas` event with the pointer, the notches and the drag in the canvas's own pixels, so a
+map can zoom and pan; the wheel over it no longer scrolls the window's body (not yet in Pyreal,
+as above). A `chart` draws each series as a line through
 its values (or as bars side by side), between `min` and `max` (the values' own when left out),
 with each series' label along its top. Both are drawn in the interface's text; a host with no
 display keeps them in the tree.
@@ -191,7 +244,7 @@ an `id`; a node the plugin never touches does not need one.
 
 Every host lays a window out by these rules, so that a window fills the room it is given: a log
 takes the rest of its window, a list's line column runs to the list's right edge, and a window too
-short for its nodes scrolls. The desktop client lays out in its own fonts; a host
+short for its nodes scrolls. A host that draws lays out in its own fonts; a host
 with no display lays out with the reference measures below, and the conformance suite checks what
 it computes.
 
@@ -206,7 +259,7 @@ of 7, a line of 16, a check box of 11 and a scrollbar of 8 (so a control is 22 a
 **What a node asks for.** Each node has, across and down, a **least** size it is never made
 smaller than, a **natural** size it asks for, and a **most** size (none unless it says). `width`
 (cells) and `height` (lines) set the natural size; `min_width`, `max_width` (cells) and
-`min_height`, `max_height` (lines) bound all three. A labelled control's label is its text and a
+`min_height`, `max_height` (lines) bound all three, over any least the node has of itself (a `max_width` under it lowers it; a `min_width` over a `max_width` wins). A labeled control's label is its text and a
 cell (nothing when it has no text).
 
 | node | natural width | natural height | least |
@@ -223,14 +276,16 @@ cell (nothing when it has no text).
 | `textbox` | 30 cells | its lines (4) and 8 | 10 cells; a line and 8 |
 | `list` | its columns (below), a cell between each two, a line and a gap where a row has an icon, its rim and a gap at each side, and a scrollbar and a gap when it has more rows than it shows; at least 8 cells | a line and 2 for its headings (when it has any), its rows (its `height`, else as many as it has, 1 to 8), and its rim above and below | its columns at their least; three rows, or fewer where it asks for fewer |
 | `image` | 24 cells | 12 lines | its natural size |
-| `canvas`, `chart` | its own pixels | its own pixels | its natural size |
+| `canvas`, `chart` | its own pixels (160 by 80 when it gives no `width` or `height`) | its own pixels | its natural size |
+| `canvas` with `fit` | its own pixels | its own pixels | a quarter of them each way, at least 16 |
 | `separator` | two gaps and 1 | two gaps and 1 | its natural size |
 
 **Columns and rows.** A `column` (and a window, a HUD, a group, each tab's page) sets its nodes one
 above the other, `gap` apart (a gap when it says none); a `row` sets them side by side, `gap` apart
 (two gaps when it says none). Along its direction a container asks for its nodes' sizes added up,
 with the gaps; across, for the largest of them. A group adds its padding round its nodes and a line
-over them for its title, and is at least as wide as its title and a cell. `tabs` ask for a control
+over them for its title, and is at least as wide as its title and a cell. A window's or a HUD's title
+is in its frame, and takes no room of its body. `tabs` ask for a control
 and a gap for the row of tabs (each tab its title and 34, at least 70), and for the widest and the
 tallest of their pages, so a window keeps its size from page to page; their least width is the
 chosen tab's and 28 for each other tab (narrower, the tabs share their row), and their least height
@@ -249,7 +304,7 @@ size, each in proportion to how far above it it is, none below its least. Each n
 whole units, rounded.
 
 **Across.** In a column every node takes the column's whole width, within its least and most,
-but an image, a canvas and a chart, which keep their own size and stand at the column's start. In a
+but an image, a canvas (unless it fits its room) and a chart, which keep their own size and stand at the column's start. In a
 row a list, a text box, a separator and a container take the row's whole height; every other node
 keeps its own height and stands in the row's middle. A container's `align` (`"stretch"`, the
 default, or `"start"`, `"center"`, `"end"`) otherwise keeps each of its nodes at its natural size
@@ -285,7 +340,7 @@ the pad's focus move through them. A HUD is laid out at its natural size.
 The player sizes a window by dragging its left, right or bottom edge, either bottom corner, or the
 grip in its bottom right corner (its top edge is the title bar, which moves it). The grip is part of
 the window's frame and takes nothing from its body: in the frame's corner, inside its border, the
-interface's own mark, or none where the frame's corner is a handle already (Horizon's). The
+interface's own mark, or none where the frame's corner is a handle already. The
 frame keeps as much room round the body below it as at its sides. The window stays
 within `min_width`/`max_width` (character cells) and `min_height`/`max_height` (lines) when it
 declares them, and within the screen. What the new size does to the window's nodes depends on how
@@ -365,12 +420,22 @@ it last said.
 | `ui.minimized` `{ window }` | the player rolled the window up to its title bar with its minimize button |
 | `ui.restored` `{ window }` | the player showed a rolled up window whole again with its minimize button |
 
-A click is a player gesture (see [permissions.md](permissions.md)).
+A click is a player gesture (see [permissions.md](permissions.md)), and only where the player sees
+what they click: a window takes input only while it is open, and then only on what the host draws
+of it (its title bar alone while it is rolled up); a HUD only on its controls. A declared window or
+HUD takes no drop: a game object the player lets go over one is the host's to drop, as anywhere off
+a plugin's own window ([immediate.md](immediate.md#drags)), and its plugin hears nothing of it.
 
 ## The tree as text
 
-A host with no display shows a window as text, one node a line, indented by depth: the kind, `#id`
-when there is one, then the properties in name order as JSON:
+A host with no display shows a window as text, one node a line, indented two spaces a level: the
+kind, `#id` when there is one, then the properties in name order, each `name=` and its value as
+JSON. `kind`, `id` and the nodes a node holds are not among its properties. In the JSON, text is in
+double quotes, with `"`, `\`, a line feed, a carriage return and a tab written `\"`, `\\`, `\n`,
+`\r` and `\t`, any other character below U+0020 as `\u` and four lower-case hexadecimal digits, and
+every other character as itself; a whole number within ±2^53 is its digits, any other number
+[its text](#a-numbers-text) (`0.1`, `1e-5`, `1.5e16`), and an infinity or a NaN `null`; a table is a JSON
+list, or an object with its keys in name order (an empty table is `[]`).
 
 ```text
 window #main title="Looter" width=30
@@ -381,12 +446,32 @@ window #main title="Looter" width=30
 
 The conformance suite compares windows in this form.
 
-A host lays a window out as text the same way: each node's kind and `#id`, then its place in its
+### A number's text
+
+Where the host writes a number that is not a whole number within ±2^53 as text (a table's key,
+a window's text form), it writes the shortest decimal that reads back as the same number: plain
+where its magnitude is from 1e-4 up to 1e16 (`0.1`, `1.5`, `123456.25`), and otherwise in exponent
+form, the digits, `e` and the exponent (`1e-5`, `2.5e-7`, `1.5e16`, `1e300`); a whole number past
+2^53 in plain form keeps a `.0` (`9007199254740994.0`). The infinities are `inf` and `-inf`. No key
+is NaN, for Lua allows none; a window's JSON writes an infinity or a NaN as `null`.
+
+### A window's layout as text
+
+A host writes a window's layout as text as it writes its tree: each node's kind and `#id`, then its place in its
 parent (its top left, from the parent's; a group's nodes from the group's own top left) and its
-size, `x,y wxh`; a labelled control's label width (`label=`); a list's column widths and the rows
-it shows (`columns=` and `rows=`); and for a body or a tab's page that scrolls, the height it
-scrolls through (`scrolls=`). The window's own line has its body's size. A window is laid out
-so at the reference measures, at the size its plugin keeps for it or else its natural size:
+size, `x,y wxh`; a labeled control's label width (`label=`); a list's column widths, `,` between,
+and the rows it shows (`columns=` and `rows=`); for a body or a tab's page that scrolls, the height
+it scrolls through (`scrolls=`); and for a canvas that fits its room, where its drawing stands in
+that room and the drawing's size (`drawn=x,y wxh`). Each figure is in layout units, a whole number
+written without a point (`280`) and any other number with as few digits as give it back (`4.5`).
+The window's own line, `window #<id>` (or `hud #<id>`), has no place, and has its body's size: the
+size its plugin keeps for it (the player's, a test case's `resize` step's), or else its
+natural size; where that is narrower than its nodes' least width, the nodes are laid out at their
+least width and stand wider than the window's line says. Each tab's page is a line of its own under
+its `tabs`, its kind (`group`) and no id, standing under the row of tabs (at `0,25` at the reference
+measures), every page as wide and as tall as the chosen one. A host with no display writes each
+open window and HUD so, at the reference measures, at the size its plugin keeps for it or else its
+natural size; a test case's `layout` has each after a line `window <plugin> <id>`:
 
 ```text
 window #main 280x320
@@ -395,4 +480,83 @@ window #main 280x320
   list #b 0,126 280x194 columns=270 rows=9
 ```
 
-The conformance suite's `layout` expectation compares windows in this form.
+A test case's `layout` expectation compares windows in this form.
+
+## In Pyreal
+
+How Pyreal's desktop client draws what this page, [immediate.md](immediate.md) and
+[overlays.md](overlays.md) describe. What its interface draws, and the pad under it, are in
+[the README](README.md#what-each-interface-draws).
+
+### Declared windows in Pyreal
+
+The desktop client draws a plugin's window tree as Horizon's own windows. It shows a window's tree
+afresh at most 30 times a second: a plugin changing it faster has its changes shown together, the
+latest each time (a window opened, closed or sized shows at once). It lays out in its own fonts,
+and draws a picture node as a picture of its own.
+
+**HUDs.** Unlocking and dragging a HUD holds under Horizon: the place is the HUD's in Horizon's own
+HUD layout, kept with it for the character the moment the player lets go. A plugin's HUD is one of
+the elements of Horizon's HUD layout editor, moved, scaled and kept like them (by plugin and window
+id); unlocked, it is moved by a drag without the editor. A plugin's commands (`commands.add`) are
+offered on Horizon's Spellbook's *Plugins* page, to be put on a cross hotbar slot; the slot runs
+the command as the player typing it would, a gesture.
+
+**Hotkeys.** The desktop client binds the key a hotkey asks for (the first plugin to ask for a key
+has it), and leaves a key alone while the player types in a text box and while the host's dialog
+for a file is up.
+
+### The game's panels and pages
+
+Horizon applies a plugin's panel requests to what it has that does what the panel does, and what
+it cannot do it leaves alone (the call still succeeds):
+
+| panel | Horizon |
+|---|---|
+| `chat` | the log window |
+| `vitals` | the parameter bar |
+| `side_vitals` | none |
+| `toolbar` | the hotbars |
+| `radar` | the minimap |
+| `panels` | the character, inventory, spellbook, social, allegiance, map, settings and journal windows |
+| `environment` | the loot, shop, trade, salvage and housing windows |
+| `combat` | the stance gauge |
+| `power_bar` | none (part of the stance gauge) |
+| `examination` | the examine window |
+| `fellowship` | none |
+| `experience` | none |
+| `target` | none |
+
+A panel is hidden or moved as an overlay: the player's own layout and window places are kept, and
+come back when the plugin lets go. `show` is no more than not hiding.
+
+| page | Horizon |
+|---|---|
+| `inventory` | the inventory window |
+| `character` | the character window |
+| `map` | the map window |
+| `social` | the social window |
+| `quests` | the journal window |
+| `options` | the settings window |
+
+Horizon has no window for the other pages (`spellbook`, `effects`, `fellowship`, `character_info`,
+`help`): `retail_ui.pages()` leaves them out, and opening one answers false.
+
+### Immediate windows
+
+The desktop client draws a plugin's immediate windows, standing over every window of Horizon's and
+every declared plugin window. An item picked up from Horizon's packs or paper doll and let go over
+one of them is the plugin's (`ui.dropped`), and Horizon drops it nowhere; a plugin's `ui.drag` puts
+one of the player's own items on the pointer while the button is held on its window.
+
+### Marks in the world, on the radar and the map
+
+The desktop client draws a world marker as a dot and its label, and the other marks as
+[overlays.md](overlays.md) describes, on Horizon's minimap and map window; an outline is drawn in
+the 3-D view itself.
+
+**Presses on the map.** The desktop client tells the presses on Horizon's map window, where the
+pad's A at the map's cursor is a left press there.
+
+**Picks in the world.** Pyreal's key for `world.picks` is *Pick for Plugins*, on the key page, with
+no key until the player binds one.

@@ -40,7 +40,10 @@ fn objects() -> Vec<ScriptedObject> {
         name: NAME.into(),
         obj_type: item_type::CREATURE,
         place: Some((HERE.0 + 0.01, HERE.1)),
-        vendor: Some(ScriptedVendor { buys: u32::MAX }),
+        vendor: Some(ScriptedVendor {
+            buys: u32::MAX,
+            ..ScriptedVendor::default()
+        }),
         ..ScriptedObject::default()
     };
     let ware = ScriptedObject {

@@ -1406,7 +1406,12 @@ fn vendor(off_ns: f64) -> ScriptedObject {
         name: "Thomas the Shopkeeper".into(),
         obj_type: item_type::CREATURE,
         place: Some((42.10 + off_ns, 33.60)),
-        vendor: Some(ScriptedVendor { buys: u32::MAX }),
+        vendor: Some(ScriptedVendor {
+            buys: u32::MAX,
+            sell_rate: None,
+            buy_rate: None,
+            currency: None,
+        }),
         ..ScriptedObject::default()
     }
 }

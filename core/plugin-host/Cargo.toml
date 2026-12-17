@@ -13,6 +13,8 @@ autotests = false
 pyreal-plugin-api.workspace = true
 # The automation engine, which the host runs each frame over the session (`automation`).
 pyreal-automation.workspace = true
+# A plugin's windows of its own drawing: their frames and textures, checked as they arrive.
+pyreal-plugin-immediate.workspace = true
 # The game, as the client reaches it: the frame hook the host installs itself as
 # (`pyreal-client-runtime`), the object model it reads (`pyreal-client-model`) and the view and
 # chat types (`pyreal-client-contract`). No crate under `pyreal/client/` (`cargo xtask seams`,
@@ -33,6 +35,8 @@ pyreal-rules.workspace = true
 pyreal-presentation.workspace = true
 # The game's data files' records, decoded for plugins that draw maps (`gamedata`).
 pyreal-assets.workspace = true
+# The sounds plugins play: the game's waves and their own files, decoded.
+pyreal-audio.workspace = true
 # The world's policy document, and the automation's own settings files.
 toml.workspace = true
 # RynthAi's settings and the damage seed players import.

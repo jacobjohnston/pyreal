@@ -291,9 +291,13 @@ impl<S: Shell> App<S> {
     }
 
     /// Queue requests for the interaction step of the next frame: a chat line, a use of an
-    /// object, anything the UI would have asked for.
+    /// object, anything the UI would have asked for. Who asked is not said, so a selection one of
+    /// them makes is [`SelectionSource::Unknown`](pyreal_client_model::selection::SelectionSource::Unknown)'s.
     pub fn submit_requests(&mut self, requests: Vec<pyreal_client_contract::UiRequest>) {
-        self.interaction.queue(Vec::new(), requests);
+        self.interaction.queue_from(
+            requests,
+            pyreal_client_model::selection::SelectionSource::Unknown,
+        );
     }
 
     /// Push the render device's viewport rectangle into [`crate::interaction`].

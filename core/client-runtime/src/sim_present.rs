@@ -338,6 +338,12 @@ impl Presentation for SimPresentation {
     fn set_ground_markers(&mut self, markers: &[pyreal_client_contract::overlay::GroundMarker]) {
         self.device.set_ground_markers(markers);
     }
+    fn set_ground_marks(&mut self, marks: &[pyreal_client_contract::overlay::GroundMark]) {
+        self.device.set_ground_marks(marks);
+    }
+    fn set_world_bands(&mut self, bands: &[pyreal_client_contract::overlay::WorldBand]) {
+        self.device.set_world_bands(bands);
+    }
     fn set_waypoint_ring(&mut self, ring: Option<pyreal_client_contract::overlay::WaypointRing>) {
         self.device.set_waypoint_ring(ring);
     }

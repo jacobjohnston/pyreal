@@ -55,6 +55,14 @@ pub struct World {
     /// The object last used on the player's behalf (by automation or a plugin), until the player
     /// uses something: a container it opens was opened for them.
     pub used_on_behalf: Option<ObjectId>,
+    /// Who made the last change of the selection; [`SelectionSource::Unknown`] before any.
+    ///
+    /// [`SelectionSource::Unknown`]: crate::selection::SelectionSource::Unknown
+    pub selection_source: crate::selection::SelectionSource,
+    /// Who the selection changes made now are for: [`Self::set_selected_object`] stamps it on
+    /// [`Self::selection_source`]. The client's own until the interaction step, carrying out the
+    /// player's input or a request, says otherwise for as long as it does.
+    pub selecting_for: crate::selection::SelectionSource,
     /// The single, global, un-timed inventory request lock.
     pub request_lock: RequestLock,
     /// blocks every inventory request.
@@ -146,6 +154,8 @@ pub struct World {
     pub plugin_questions: crate::questions::PluginQuestions,
     /// A server's own messages the interface reads (DreamWeave's quest tracker).
     pub server_feed: crate::server_feed::ServerFeed,
+    /// The questions put to the character, which the player is asked and a plugin may answer.
+    pub character_questions: crate::questions::CharacterQuestions,
     /// The component tracker and the busy count — see [`crate::magic`].
     pub magic: crate::magic::MagicState,
     /// The current allegiance hierarchy — see [`crate::allegiance`].
@@ -334,6 +344,8 @@ impl World {
             prev_selected_valid: None,
             selection_automatic: false,
             used_on_behalf: None,
+            selection_source: crate::selection::SelectionSource::Unknown,
+            selecting_for: crate::selection::SelectionSource::Client,
             request_lock: RequestLock::default(),
             attack_in_progress: false,
             open_container: None,
@@ -366,6 +378,7 @@ impl World {
             crafting: crate::crafting::Crafting::default(),
             plugin_questions: crate::questions::PluginQuestions::default(),
             server_feed: crate::server_feed::ServerFeed::default(),
+            character_questions: crate::questions::CharacterQuestions::default(),
             magic: crate::magic::MagicState::default(),
             allegiance: crate::allegiance::AllegianceHierarchy::default(),
             allegiance_branches: crate::allegiance::AllegianceBranches::default(),
@@ -413,6 +426,13 @@ impl World {
     #[must_use]
     pub fn weenie(&self, id: ObjectId) -> Option<&Weenie> {
         self.tables.weenies.get(id)
+    }
+
+    /// Whether the object-found handler takes `id`: a known weenie the server has not hidden
+    /// from the interface. What it refuses is never hovered, lit or selected from the world.
+    #[must_use]
+    pub fn found_object_accepted(&self, id: ObjectId) -> bool {
+        id.0 != 0 && self.weenie(id).is_some_and(|w| !w.is_ui_hidden())
     }
 
     pub fn weenie_mut(&mut self, id: ObjectId) -> Option<&mut Weenie> {
@@ -1608,6 +1628,8 @@ impl World {
     /// it records the broadcast and the next range-calculation pass consumes it. That pending edge
     /// is the observable effect of forcing an unchanged selection.
     ///
+    /// A change records who made it, [`Self::selecting_for`], as [`Self::selection_source`].
+    ///
     /// The client also performs a plugin callback outside the guard. This build has no plugin API
     /// and does not model that callback.
     pub fn set_selected_object(
@@ -1645,6 +1667,7 @@ impl World {
             }
             // A selected item is asked about again on the next tick.
             self.appraisal.look_pending = id;
+            self.selection_source = self.selecting_for;
             out.emit(Notice::SelectionChanged {
                 previous: old,
                 current: id,
@@ -2065,11 +2088,13 @@ impl World {
         // parent container or the item id of any row in it. The
         // provisional row is a row, so a refused move deletes it and the source un-ghosts above.
         self.flush_pending_row_for(id, [id, id]);
+        // The refusal answers the request that took the lock.
+        let cause = self.request_lock.cause;
         self.request_lock.clear();
         out.emit(Notice::DisplayString {
             channel: crate::inventory::requests::FEEDBACK_CHANNEL,
             text,
-            feedback: pyreal_client_contract::feedback::Feedback::LOCAL,
+            feedback: pyreal_client_contract::feedback::Feedback::LOCAL.caused_by(cause),
         });
         out.emit(Notice::AttemptFailed { object: id, reason });
     }

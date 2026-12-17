@@ -29,6 +29,12 @@ A case is a folder: a plugin (`plugin.toml`, Lua files, or a UtilityBelt script'
 ```toml
 says = "What the case proves, in one sentence."
 
+[case]                     # the header: its profile, the API version it pins, its game, and what
+profile = "core"           # it needs of a host (the driver's module docs list every key)
+since = "0.16"
+game = "dereth"
+needs = ["input.say"]
+
 [scenario]                 # absent: no login; the case runs on the host's frames alone
 session = "long-solo-play" # a recorded session (Dereth's are in fixtures/packet-captures/), or
 # world = "scripted"       # a scripted world: a character holding the [[object]]s below
@@ -153,3 +159,9 @@ A case's outcome never turns on how fast the machine runs it. Dereth's driver gi
 into a plugin's VM ten seconds, far past what any case's plugin takes, and counts no time against a
 plugin's share of a frame; only the case about the time budget itself, `core/budget`, runs at the
 host's own budget of 4 ms an entry. Another host's driver should do the same.
+
+Pyreal's driver runs every case but three. `nav/move-steer` and `nav/diagonal` test movement
+held back so RynthSuite's movement is unchanged, and `nav/journey-door` needs a journey to say which
+door stopped it. Pyreal's map origin is a twentieth of a unit south and west of Dereth's, so
+`nav/shot` lays its ground that much west and `overlay/path-packed` reads its cell places that much
+less; Pyreal's scripted walk is a tenth of a metre further on in the journey cases.

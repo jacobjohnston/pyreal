@@ -676,6 +676,12 @@ impl DesktopPlugins {
     /// until the player ticks it.
     #[must_use]
     pub fn host(&self) -> PluginHost {
+        self.host_with_sound(true)
+    }
+
+    /// [`Self::host`], offering plugins sound only where the client plays it (`sound`).
+    #[must_use]
+    pub fn host_with_sound(&self, sound: bool) -> PluginHost {
         let mut own = Vec::new();
         if let Some(dir) = &self.settings_dir {
             let plugins = dir.join(PLUGINS_DIR_NAME);
@@ -710,8 +716,25 @@ impl DesktopPlugins {
                 HostCapability::RetailUi,
                 HostCapability::GameData,
                 HostCapability::CraftRecipes,
+                HostCapability::WorldPicks,
+                HostCapability::UiCamera,
+                HostCapability::WorldLight,
+                HostCapability::AudioPlay,
+                HostCapability::Quests,
+                HostCapability::QuestsFlags,
+                HostCapability::Toolbar,
+                HostCapability::Bindings,
+                HostCapability::Status,
+                HostCapability::UiImmediate,
+                HostCapability::UiImmediateText,
+                HostCapability::UiDrag,
             ],
         );
+        if !sound {
+            config
+                .capabilities
+                .retain(|c| *c != HostCapability::AudioPlay);
+        }
         config.watch = self.watch;
         // `PYREAL_PLUGIN_PROFILE=1`: each Lua plugin writes where its time goes to its console
         // (and so to the log, `dereth::plugin` at debug) every half minute.
@@ -815,7 +838,7 @@ impl DesktopPlugins {
     /// application's data files.
     pub fn install(&self, app: &mut crate::app::CoreApp) {
         let host = self
-            .host()
+            .host_with_sound(app.audio.is_some())
             .with_game_data(Box::new(StoreData(app.store.clone())));
         app.install_frame_hook(Box::new(PluginHook { host }));
     }

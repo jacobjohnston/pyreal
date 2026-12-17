@@ -657,3 +657,321 @@ fn a_canvas_is_drawn_again_only_when_its_drawing_changes() {
         "its own drawing changing makes it again"
     );
 }
+
+/// A canvas that fits its room is drawn as large as fits the room the player gives its window, a
+/// square drawing kept square and in the middle: at two sizes of the window, the larger drawn
+/// larger, and drawn again only as its room changes it.
+/// Behaviour: plugins.ui.a-canvas-that-fits-takes-the-room-left-and-draws-as-large-as-fits
+#[test]
+fn a_canvas_that_fits_is_drawn_as_large_as_the_window_the_player_gives_it() {
+    let tree = window(
+        "map",
+        vec![node("canvas")
+            .with("id", "cv")
+            .with("width", 100_i64)
+            .with("height", 100_i64)
+            .with("fit", true)
+            .with(
+                "draw",
+                vec![Value::map()
+                    .with("op", "rect")
+                    .with("x", 0_i64)
+                    .with("y", 0_i64)
+                    .with("w", 100_i64)
+                    .with("h", 100_i64)
+                    .with("color", 0x00FF_0000_i64)
+                    .with("fill", true)],
+            )],
+    );
+    let views = [view(tree, 1)];
+    // The red square's extent on the screen, and the canvas's room (the window's body).
+    let square = |h: &Harness| {
+        let red: Vec<Rect> = h.drawn().windows[0]
+            .2
+            .quads
+            .iter()
+            .filter(|q| q.tex.is_none() && q.colour == 0xFFFF_0000)
+            .map(|q| q.dst)
+            .collect();
+        assert!(!red.is_empty(), "the drawing is drawn");
+        let x0 = red.iter().map(|r| r.x).fold(f32::MAX, f32::min);
+        let y0 = red.iter().map(|r| r.y).fold(f32::MAX, f32::min);
+        let x1 = red.iter().map(Rect::right).fold(f32::MIN, f32::max);
+        let y1 = red.iter().map(Rect::bottom).fold(f32::MIN, f32::max);
+        Rect::new(x0, y0, x1 - x0, y1 - y0)
+    };
+    let mut sides = Vec::new();
+    let mut h = Harness::new();
+    for (w, hh) in [(260.0, 400.0), (520.0, 360.0)] {
+        h.frame(&[]);
+        h.layer.ui.place_hint("test.kit", "map", 10.0, 10.0);
+        h.layer.ui.size_hint("test.kit", "map", w, hh);
+        h.frame(&views);
+        h.frame(&views);
+        let s = square(&h);
+        let win = h.rect("map");
+        assert!((s.w - s.h).abs() <= 1.0, "kept square: {s:?}");
+        assert!(
+            s.x >= win.x && s.right() <= win.right() + 0.5 && s.bottom() <= win.bottom() + 0.5,
+            "within its window: {s:?} in {win:?}"
+        );
+        let (left, right) = (s.x - win.x, win.right() - s.right());
+        assert!(
+            (left - right).abs() <= 2.0 || s.w >= win.w - 40.0,
+            "in the middle across, or as wide as the room: {left} and {right}"
+        );
+        sides.push(s.w);
+    }
+    assert!(
+        sides[0] > 150.0,
+        "far larger than its 100 pixels: {sides:?}"
+    );
+    assert!(
+        sides[1] > sides[0] + 50.0,
+        "larger in the larger window: {sides:?}"
+    );
+    assert_eq!(
+        h.layer.ui.drawings_made, 2,
+        "made again as its room changed"
+    );
+}
+
+/// The game's icons as the tests have them: every one a white square of 8 pixels.
+#[derive(Debug)]
+struct Squares;
+
+impl pyreal_ui_kit::art::ArtSource for Squares {
+    fn icon(&self, _did: u32) -> Option<pyreal_ui_kit::art::Image> {
+        Some(pyreal_ui_kit::art::Image {
+            width: 8,
+            height: 8,
+            bgra: vec![0xFF; 8 * 8 * 4],
+        })
+    }
+    fn fresh(&self) -> Arc<dyn pyreal_ui_kit::art::ArtSource> {
+        Arc::new(Squares)
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+/// The colours the pictures drawn within `r` are drawn in, in the window `window`.
+fn pictures_in(h: &Harness, window: &str, r: Rect) -> Vec<pyreal_ui_kit::draw::Argb> {
+    h.drawn()
+        .windows
+        .iter()
+        .filter(|((_, w), _, _)| w == window)
+        .flat_map(|(_, _, list)| list.quads.iter())
+        .filter(|q| {
+            q.tex.is_some()
+                && q.dst.x >= r.x
+                && q.dst.y >= r.y
+                && q.dst.right() <= r.right()
+                && q.dst.bottom() <= r.bottom()
+        })
+        .map(|q| q.colour)
+        .collect()
+}
+
+/// A button and a toggle that name a game icon show it on a face a control square, with no text;
+/// a toggle's icon is bright while it is on and dimmed while it is off, and a click turns it; the
+/// button's click reaches the plugin.
+/// Behaviour: plugins.ui.a-button-or-toggle-shows-a-game-icon-and-a-toggle-its-state
+#[test]
+fn an_icon_toggle_shows_its_state_and_turns_and_an_icon_button_is_clicked() {
+    let art = Art::empty();
+    art.set_source(Arc::new(Squares));
+    let mut h = Harness::with_art(art);
+    let toggle = |id: &str, on: bool| {
+        node("toggle")
+            .with("id", id)
+            .with("icon", 0x0600_1234_i64)
+            .with("color", "#40C0FF")
+            .with("value", on)
+    };
+    let views = [view(
+        window(
+            "strip",
+            vec![node("row").with(
+                "children",
+                vec![
+                    toggle("lit", true),
+                    toggle("unlit", false),
+                    node("button")
+                        .with("id", "go")
+                        .with("icon", 0x0600_1235_i64),
+                ],
+            )],
+        ),
+        1,
+    )];
+    h.frame(&views);
+    h.frame(&views);
+    let c = controls(&h);
+    let [lit, unlit, go] = c[..] else {
+        panic!("three controls: {c:?}");
+    };
+    for r in [lit, unlit, go] {
+        assert!((r.w - r.h).abs() < 0.5, "a control square: {r:?}");
+    }
+    assert_eq!(
+        pictures_in(&h, "strip", lit),
+        vec![pyreal_ui_kit::draw::WHITE]
+    );
+    assert_eq!(
+        pictures_in(&h, "strip", unlit),
+        vec![crate::window::ICON_DIM]
+    );
+    assert_eq!(
+        pictures_in(&h, "strip", go),
+        vec![pyreal_ui_kit::draw::WHITE]
+    );
+    let at = |r: Rect| (r.x + r.w / 2.0, r.y + r.h / 2.0);
+    let (x, y) = at(unlit);
+    let toggled = |node: &str, value: bool| Input::Toggle {
+        plugin: "test.kit".into(),
+        window: "strip".into(),
+        node: node.into(),
+        value,
+    };
+    assert_eq!(h.click(&views, x, y), vec![toggled("unlit", true)]);
+    let (x, y) = at(lit);
+    assert_eq!(h.click(&views, x, y), vec![toggled("lit", false)]);
+    let (x, y) = at(go);
+    assert_eq!(
+        h.click(&views, x, y),
+        vec![Input::Click {
+            plugin: "test.kit".into(),
+            window: "strip".into(),
+            node: "go".into(),
+        }]
+    );
+}
+
+/// A canvas that takes the pointer hands back the wheel over it and a drag across it begun on it,
+/// in its own pixels (half the screen's where it is drawn at twice its size), and goes on
+/// following the drag outside it until the button comes up; one that does not take the pointer
+/// hands back neither.
+#[test]
+fn a_canvas_that_takes_the_pointer_reports_the_wheel_and_a_drag_in_its_own_pixels() {
+    let canvas = |pointer: bool| {
+        view(
+            window(
+                "map",
+                vec![node("canvas")
+                    .with("id", "cv")
+                    .with("width", 100_i64)
+                    .with("height", 100_i64)
+                    .with("fit", true)
+                    .with("pointer", pointer)
+                    .with(
+                        "draw",
+                        vec![Value::map()
+                            .with("op", "rect")
+                            .with("x", 0_i64)
+                            .with("y", 0_i64)
+                            .with("w", 100_i64)
+                            .with("h", 100_i64)
+                            .with("color", 0x00FF_0000_i64)
+                            .with("fill", true)],
+                    )],
+            ),
+            1,
+        )
+    };
+    let red = |h: &Harness| {
+        let quads: Vec<Rect> = h.drawn().windows[0]
+            .2
+            .quads
+            .iter()
+            .filter(|q| q.tex.is_none() && q.colour == 0xFFFF_0000)
+            .map(|q| q.dst)
+            .collect();
+        let x0 = quads.iter().map(|r| r.x).fold(f32::MAX, f32::min);
+        let y0 = quads.iter().map(|r| r.y).fold(f32::MAX, f32::min);
+        let x1 = quads.iter().map(Rect::right).fold(f32::MIN, f32::max);
+        Rect::new(x0, y0, x1 - x0, x1 - x0)
+    };
+    let events = |out: Vec<Input>| -> Vec<(f64, f64, f64, f64, f64)> {
+        out.into_iter()
+            .filter_map(|i| match i {
+                Input::Canvas {
+                    node,
+                    x,
+                    y,
+                    wheel,
+                    dx,
+                    dy,
+                    ..
+                } if node == "cv" => Some((x, y, wheel, dx, dy)),
+                _ => None,
+            })
+            .collect()
+    };
+    for pointer in [true, false] {
+        let views = [canvas(pointer)];
+        let mut h = Harness::new();
+        h.frame(&[]);
+        h.layer.ui.place_hint("test.kit", "map", 10.0, 10.0);
+        h.layer.ui.size_hint("test.kit", "map", 260.0, 300.0);
+        h.frame(&views);
+        h.frame(&views);
+        let sq = red(&h);
+        let per = f64::from(sq.w) / 100.0;
+        assert!(per > 1.5, "drawn larger than its own size: {sq:?}");
+        // The wheel a notch up over its middle.
+        h.input.mouse = (sq.x + sq.w / 2.0, sq.y + sq.w / 2.0);
+        h.input.wheel = 1.0;
+        let wheel = events(h.frame(&views));
+        // Pressed at its middle, dragged 20 screen pixels right and 10 down, then on outside it.
+        h.input.down[0] = true;
+        h.input.pressed[0] = true;
+        let pressed = events(h.frame(&views));
+        h.input.mouse.0 += 20.0;
+        h.input.mouse.1 += 10.0;
+        let dragged = events(h.frame(&views));
+        h.input.mouse.0 += 400.0;
+        let outside = events(h.frame(&views));
+        h.input.down[0] = false;
+        h.input.mouse.0 += 30.0;
+        let released = events(h.frame(&views));
+        h.input.mouse.0 += 30.0;
+        let after = events(h.frame(&views));
+        if !pointer {
+            assert!(
+                [&wheel, &pressed, &dragged, &outside, &released, &after]
+                    .iter()
+                    .all(|e| e.is_empty()),
+                "a canvas that does not take the pointer reports nothing"
+            );
+            continue;
+        }
+        assert_eq!(wheel.len(), 1, "{wheel:?}");
+        let (x, y, n, dx, dy) = wheel[0];
+        assert!(
+            (x - 50.0).abs() < 1.0 && (y - 50.0).abs() < 1.0,
+            "{wheel:?}"
+        );
+        assert!(
+            (n - 1.0).abs() < 1e-6 && dx == 0.0 && dy == 0.0,
+            "{wheel:?}"
+        );
+        assert!(
+            pressed.is_empty(),
+            "a press alone moves nothing: {pressed:?}"
+        );
+        assert_eq!(dragged.len(), 1, "{dragged:?}");
+        let (_, _, n, dx, dy) = dragged[0];
+        assert!(n == 0.0, "{dragged:?}");
+        assert!(
+            (dx - 20.0 / per).abs() < 0.01 && (dy - 10.0 / per).abs() < 0.01,
+            "{dragged:?} at {per} screen pixels to one of its own"
+        );
+        assert_eq!(outside.len(), 1, "followed outside it: {outside:?}");
+        assert!(
+            released.is_empty() && after.is_empty(),
+            "{released:?} {after:?}"
+        );
+    }
+}

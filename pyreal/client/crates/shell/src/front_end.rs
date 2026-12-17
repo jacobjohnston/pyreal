@@ -18,6 +18,9 @@ mod loot_editor;
 pub mod low_power;
 mod nav_marks;
 mod navigation;
+mod plugin_bindings;
+mod plugin_drag;
+mod plugin_immediate;
 mod plugins;
 mod scripted_run;
 
@@ -757,7 +760,7 @@ impl<H: Host> Shell for ClientShell<H> {
         if let Some(ui) = self.horizon.ui.as_mut() {
             horizon::compose(ui, cx);
         }
-        Self::plugin_world_marks(cx);
+        self.plugin_world_marks(cx);
         self.follow_nav_marks(cx);
     }
 
@@ -769,6 +772,10 @@ impl<H: Host> Shell for ClientShell<H> {
         if !self.host_hides_ui {
             if let Some(ui) = self.horizon.ui.as_ref() {
                 ui.draw(present)?;
+                // The plugins' own drawing over Horizon's windows.
+                if !self.plugins.immediate.items.is_empty() {
+                    present.draw_overlay(&self.plugins.immediate.items)?;
+                }
             }
         }
         // The host's own controls go over its whole window, whatever part of it the game drew in.
@@ -838,6 +845,20 @@ pub(crate) fn route_host_event<H: Host>(
         if plugins::plugin_hotkey(cx, shell, *key, *pressed) {
             return;
         }
+        // The key as the keyboard named it, for a key a plugin asks the player for.
+        if *pressed {
+            let (ctrl, shift, alt) = shell.plugins.modifiers;
+            shell.plugins.keys.last_key = Some((
+                u32::try_from(key.virtual_key).unwrap_or(0),
+                ctrl,
+                shift,
+                alt,
+            ));
+        }
+    }
+    // The plugins' own windows stand over Horizon's.
+    if plugin_immediate::route(cx, shell, event) {
+        return;
     }
     // A paste key in a text box reads the clipboard on the keystroke.
     if let HostEvent::KeyboardInput {

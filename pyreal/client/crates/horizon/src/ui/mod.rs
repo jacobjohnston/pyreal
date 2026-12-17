@@ -238,6 +238,9 @@ pub struct HorizonUi {
     pub drops: Vec<(crate::draw::Rect, Option<kit::Drop>)>,
     /// Whether the pointer is over something of the interface this frame.
     pub pointer_over_ui: bool,
+    /// The world's places as the map names them, for the plugins: the list they were made from,
+    /// and the places.
+    plugin_places: Option<(Arc<Vec<panels::map::Place>>, PluginPlaces)>,
     /// Whether an item in hand is over the world, where the world's pick still follows the pointer.
     pub drag_over_world: bool,
     /// Whether a text box has the keyboard.
@@ -269,10 +272,61 @@ pub struct HorizonUi {
     pub hidden: Option<f64>,
 }
 
+/// The map's places as the plugins read them.
+type PluginPlaces = Arc<[pyreal_client_contract::panels::map::MapPlace]>;
+
+/// The map's places as the plugins read them (`nav.known_places`): the kinds the plugin
+/// interface names, the rest left out.
+fn plugin_places(
+    places: &[panels::map::Place],
+) -> Arc<[pyreal_client_contract::panels::map::MapPlace]> {
+    use panels::map::PlaceKind as P;
+    use pyreal_client_contract::panels::map::{MapPlace, MapPlaceKind as M};
+    places
+        .iter()
+        .filter_map(|p| {
+            let kind = match p.kind {
+                P::Town => M::Town,
+                P::Landmark => M::Landmark,
+                P::Cottage => M::Cottage,
+                P::Villa => M::Villa,
+                P::Mansion => M::Mansion,
+                P::Lifestone => M::Lifestone,
+                P::Portal => M::Portal,
+                P::Dungeon => M::Dungeon,
+                P::Vendor => M::Vendor,
+                P::Npc => M::Npc,
+                _ => return None,
+            };
+            Some(MapPlace {
+                kind,
+                name: p.name.clone(),
+                ns: p.ns,
+                ew: p.ew,
+            })
+        })
+        .collect()
+}
+
 impl HorizonUi {
+    /// The world's places as the map names them, for the plugins, once read.
+    #[must_use]
+    pub fn plugin_places(&self) -> Option<Arc<[pyreal_client_contract::panels::map::MapPlace]>> {
+        self.plugin_places.as_ref().map(|(_, p)| Arc::clone(p))
+    }
+
     /// The places the viewer comes across join their map, the notable ones told in chat; not in a
     /// dungeon or a portal's swirl, and an administrator, who sees every place, is told nothing.
     fn follow_discovery(&mut self, state: &game::GameState, who: &str, out: &mut Outcome) {
+        // The plugins read the same places, wherever the character is.
+        let places = self.windows.world_places(&self.art, state);
+        if self
+            .plugin_places
+            .as_ref()
+            .is_none_or(|(from, _)| !Arc::ptr_eq(from, &places))
+        {
+            self.plugin_places = Some((Arc::clone(&places), plugin_places(&places)));
+        }
         let world = state.explore.is_none().then_some(state.address.as_str());
         let discovery = &mut self.windows.discovery;
         discovery.load_for(self.hud.settings_dir.as_deref(), who, world);
@@ -283,7 +337,6 @@ impl HorizonUi {
         else {
             return;
         };
-        let places = self.windows.world_places(&self.art, state);
         for place in self.windows.discovery.follow(&places, here) {
             if state.is_admin || !discovery::announced(place.kind) {
                 continue;
@@ -432,6 +485,7 @@ impl HorizonUi {
             wants_escape: false,
             drops: Vec::new(),
             pointer_over_ui: false,
+            plugin_places: None,
             drag_over_world: false,
             text_focus: false,
             preview_shown: false,
@@ -520,7 +574,8 @@ impl HorizonUi {
                 .death_came(self.options.death_recap_opens, self.time);
         }
         self.follow_waypoint(state, &mut out);
-        self.windows.follow_dreamweave(state);
+        self.windows
+            .follow_dreamweave(state, self.hud.settings_dir.as_deref());
         self.windows.navigate.controls.clear();
         self.windows.navigate.texts.clear();
         self.windows
@@ -1282,6 +1337,12 @@ impl HorizonUi {
         self.windows.follow_hotkeys(state, self.time, &mut out);
         // Low-Power Mode draws its card alone, in place of the world and the interface.
         if world.low_power_for.is_some() {
+            // The previews placed in the list it clears go with it, or they draw over the card.
+            self.windows.doll = None;
+            self.pregame.doll = None;
+            if let Some(c) = self.pregame.creation.as_mut() {
+                c.preview = None;
+            }
             low_power::draw_card(
                 p.list,
                 &art,

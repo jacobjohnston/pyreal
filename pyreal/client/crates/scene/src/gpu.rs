@@ -252,6 +252,30 @@ pub fn nav_mark_draw(
     }
 }
 
+/// Keep the frame's own ambient light for the plugins, and lay the floor a plugin asked for under
+/// it: each channel of the ambient at least the floor's, and the sky's light raised by the same
+/// share so lit surfaces brighten with it.
+fn floor_ambient(light: &mut pyreal_engine::sky::SkyLight, look: &Look) {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0 to 255
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let a = light.ambient;
+    look.world_ambient
+        .set(Some(byte(a.x) << 16 | byte(a.y) << 8 | byte(a.z)));
+    let floor = look.ambient_floor.get();
+    if floor == 0 {
+        return;
+    }
+    #[allow(clippy::cast_precision_loss)] // a byte
+    let channel = |shift: u32| ((floor >> shift) & 0xFF) as f32 / 255.0;
+    let want = glam::Vec3::new(channel(16), channel(8), channel(0));
+    let raised = a.max(want);
+    // How much brighter each channel is drawn, at most eight times: a black sky's light is lifted
+    // only by the ambient.
+    let share = (raised / a.max(glam::Vec3::splat(1e-3))).min(glam::Vec3::splat(8.0));
+    light.ambient = raised;
+    light.sky_light *= share;
+}
+
 /// What the scene views read beside the world state: the selection the runtime names, the pick
 /// read off the last frame, the frame rate and the game viewport.
 #[derive(Debug, Default)]
@@ -275,6 +299,10 @@ pub struct Look {
     weather_sound: Cell<pyreal_audio::WeatherSound>,
     /// Thunder due now, waiting for the sound's next drain.
     thunder: RefCell<Vec<pyreal_client_runtime::audio::SoundTrigger>>,
+    /// The floor under the world's ambient light a plugin asked for, `0xRRGGBB` (0 for none).
+    ambient_floor: Cell<u32>,
+    /// The world's own ambient light the last frame drew, `0xRRGGBB`, before the floor.
+    world_ambient: Cell<Option<u32>>,
 }
 
 impl Look {
@@ -331,6 +359,13 @@ macro_rules! view_reads {
         impl Scene for View<'_, $inner> {
             fn world(&self) -> &WorldState {
                 self.inner.world()
+            }
+            fn world_light(&self) -> Option<pyreal_client_runtime::frame_hook::WorldLight> {
+                let own = self.look.world_ambient.get()?;
+                Some(pyreal_client_runtime::frame_hook::WorldLight::floored(
+                    own,
+                    self.look.ambient_floor.get(),
+                ))
             }
             fn character(&self) -> Option<&pyreal_client_runtime::character::Character> {
                 self.inner.character()
@@ -452,6 +487,9 @@ impl SceneMut for View<'_, dyn SceneMut + '_> {
     fn world_mut(&mut self) -> &mut WorldState {
         self.inner.world_mut()
     }
+    fn set_ambient_floor(&mut self, floor: u32) {
+        self.look.ambient_floor.set(floor & 0x00FF_FFFF);
+    }
     fn take_sound_events(&mut self) -> Vec<pyreal_client_runtime::audio::SoundTrigger> {
         let mut v = self.inner.take_sound_events();
         v.append(&mut self.look.thunder.borrow_mut());
@@ -505,17 +543,46 @@ pub struct FrameTimes {
     /// The engine's GPU span of the last timed frame, ms.
     pub gpu_ms: f64,
     pub frames: u64,
-    /// Each frame's period (from one frame's start to the next's) and the GPU span read then.
+    /// Each frame's period (from one frame's start to the next's) and the GPU span read then, the
+    /// newest [`Self::KEPT`] at most; the first is row `dropped` of the run.
     pub history: Vec<(f64, f64)>,
+    /// Rows let go from the front of `history`.
+    pub dropped: usize,
     last_start: Option<std::time::Instant>,
 }
 
 impl FrameTimes {
+    /// The most rows `history` keeps; half are let go when it fills.
+    pub const KEPT: usize = 200_000;
+
+    /// Adds a frame's row, letting the oldest half go when `history` is full.
+    pub fn record(&mut self, period_ms: f64, gpu_ms: f64) {
+        if self.history.len() >= Self::KEPT {
+            self.history.drain(..Self::KEPT / 2);
+            self.dropped += Self::KEPT / 2;
+        }
+        self.history.push((period_ms, gpu_ms));
+    }
+
+    /// Rows recorded in the run so far.
+    #[must_use]
+    pub fn recorded(&self) -> usize {
+        self.dropped + self.history.len()
+    }
+
+    /// The rows from row `from` of the run on, those still kept.
+    #[must_use]
+    pub fn rows_since(&self, from: usize) -> &[(f64, f64)] {
+        self.history
+            .get(from.saturating_sub(self.dropped)..)
+            .unwrap_or_default()
+    }
+
     /// The median frame period and the median and 95th percentile GPU span, ms, of the frames
-    /// after the first `skip`; and how many frames that is.
+    /// after the first `skip` of the run; and how many frames that is.
     #[must_use]
     pub fn summary(&self, skip: usize) -> Option<(usize, f64, f64, f64)> {
-        let rows = self.history.get(skip..)?;
+        let rows = self.history.get(skip.saturating_sub(self.dropped)..)?;
         if rows.is_empty() {
             return None;
         }
@@ -545,7 +612,7 @@ impl FrameTimes {
         use std::fmt::Write as _;
         let mut out = String::from("frame\tperiod_ms\tgpu_ms\n");
         for (i, (period, gpu)) in self.history.iter().enumerate() {
-            let _ = writeln!(out, "{}\t{period:.3}\t{gpu:.3}", i + 1);
+            let _ = writeln!(out, "{}\t{period:.3}\t{gpu:.3}", self.dropped + i + 1);
         }
         out
     }
@@ -622,13 +689,21 @@ pub struct SceneRenderer {
     unseen_target: Option<wgpu::Texture>,
     /// The portal lights behind the screens before the world, while they ask for it, and its clock.
     backdrop: bool,
+    /// The world list is up: the engine rests there ([`Self::set_world_list`]).
+    world_list: bool,
     drift: Option<pyreal_engine::drift::Drift>,
     drift_clock: f64,
     drift_last: Option<std::time::Instant>,
     inset: Option<Inset>,
     first_pixel: bool,
     pub world_marks: Vec<crate::marks::WorldMark>,
+    /// The filled triangles drawn in the world this frame, after the marks.
+    pub world_fills: Vec<crate::marks::WorldFill>,
     ground_markers: Vec<GroundMarker>,
+    /// The pictures laid on the ground at places (a journey's end), drawn each frame.
+    ground_marks: Vec<pyreal_client_contract::overlay::GroundMark>,
+    /// The bands drawn through the world (a plugin's path, a journey's trail), over the marks.
+    world_bands: Vec<pyreal_client_contract::overlay::WorldBand>,
     waypoint_ring: Option<pyreal_client_contract::overlay::WaypointRing>,
     /// The navigation marks asked for, laid on the ground each frame.
     nav_marks: Vec<pyreal_client_contract::overlay::NavMark>,
@@ -744,6 +819,16 @@ fn open_pack(
                 p.pack.hash,
                 started.elapsed().as_secs_f64() * 1e3
             );
+            match &p.sharing {
+                Ok(Some(s)) => tracing::info!(
+                    "{what}: its models' arrays, {} MiB, {} {}, shared with other clients",
+                    s.bytes >> 20,
+                    if s.written { "written to" } else { "read from" },
+                    s.file.display()
+                ),
+                Ok(None) => {}
+                Err(e) => tracing::warn!("{what}: its models' arrays are this client's alone: {e}"),
+            }
             Some(Arc::new(p))
         }
         Err(e) => {
@@ -778,6 +863,12 @@ fn log_cache_save(saved: Option<(std::path::PathBuf, std::io::Result<usize>)>) {
         }
         _ => {}
     }
+}
+
+/// Keep the art packs' shared model arrays in `dir`, one copy for every client that opens a pack
+/// ([`pyreal_art_pack::shared`]). Set before a pack opens.
+pub fn keep_pack_arrays_in(dir: impl Into<std::path::PathBuf>) {
+    crate::art_pack::shared::keep_in(dir);
 }
 
 /// Keep the device's pipeline cache in `dir` between runs, for this build (`version`: anything
@@ -1187,13 +1278,17 @@ impl SceneRenderer {
             unseen: false,
             unseen_target: None,
             backdrop: false,
+            world_list: false,
             drift: None,
             drift_clock: 0.0,
             drift_last: None,
             inset: None,
             first_pixel: false,
             world_marks: Vec::new(),
+            world_fills: Vec::new(),
             ground_markers: Vec::new(),
+            ground_marks: Vec::new(),
+            world_bands: Vec::new(),
             waypoint_ring: None,
             nav_marks: Vec::new(),
             land_shade: crate::land_shade::LandShadeState::default(),
@@ -1695,12 +1790,9 @@ impl SceneRenderer {
         self.frame = None;
         let now = std::time::Instant::now();
         if let Some(last) = self.times.last_start.replace(now) {
-            if self.times.history.len() < 100_000 {
-                self.times.history.push((
-                    now.duration_since(last).as_secs_f64() * 1e3,
-                    self.times.gpu_ms,
-                ));
-            }
+            let gpu_ms = self.times.gpu_ms;
+            self.times
+                .record(now.duration_since(last).as_secs_f64() * 1e3, gpu_ms);
         }
         self.frame_started = Some(now);
         self.work = pyreal_client_runtime::report::PresentWork::default();
@@ -1712,22 +1804,42 @@ impl SceneRenderer {
     }
 
     /// The engine's scene made to say what `ws` says, and the frame's camera and light taken.
-    /// Low-Power's rest: the engine made again at its least ([`PoolSizes::resting`], no world
-    /// and no screen targets) and the loader's caches let go, so the world's pools, pictures and
-    /// frames are given back while nothing of it is drawn. The next world drawn wakes it
-    /// ([`Self::wake`]), loading the land again round the viewer.
+    /// Low-Power's rest: the engine made again at its least ([`PoolSizes::resting`], no world,
+    /// no screen targets and no shadow atlas) and the loader's caches let go, so the world's
+    /// pools, pictures and frames are given back while nothing of it is drawn. The next world
+    /// drawn wakes it ([`Self::wake`]), loading the land again round the viewer.
     pub fn rest(&mut self) {
         if self.resting || self.store.is_none() {
             return;
         }
+        let before = self.graphics_memory();
         self.remake_engine_with(PoolSizes::resting());
         self.resting = true;
         self.fresh_loader();
         if let Some(b) = self.bridge.as_ref() {
             self.bridge = Some(b.again());
         }
+        // The old engine's last writes hold its buffers until a submission takes them.
+        self.gpu.queue.submit([]);
         self.gpu.wait();
-        tracing::info!("Low-Power: the engine rests");
+        tracing::info!(
+            "Low-Power: the engine rests, graphics memory {} to {}",
+            before,
+            self.graphics_memory()
+        );
+    }
+
+    /// The graphics memory held now, for the log: the device's figure where it gives one, else
+    /// the engine's own count.
+    fn graphics_memory(&self) -> String {
+        let mib = |b: u64| b / (1 << 20);
+        match pyreal_engine::memory::device_memory(&self.gpu) {
+            Some(d) => format!("{} MiB ({})", mib(d.used), d.api),
+            None => format!(
+                "{} MiB (the engine's count)",
+                mib(self.engine.memory_use(&self.loader).total())
+            ),
+        }
     }
 
     /// The engine made in full again after [`Self::rest`], its settings applied.
@@ -1735,13 +1847,18 @@ impl SceneRenderer {
         if !self.resting {
             return;
         }
+        let at = std::time::Instant::now();
         self.remake_engine();
         self.fresh_loader();
         if let Some(b) = self.bridge.as_ref() {
             self.bridge = Some(b.again());
         }
         self.apply_settings();
-        tracing::info!("Low-Power: the engine woke");
+        tracing::info!(
+            "Low-Power: the engine woke in {} ms, graphics memory {}; the land loads again",
+            at.elapsed().as_millis(),
+            self.graphics_memory()
+        );
     }
 
     /// Whether the engine rests ([`Self::rest`]).
@@ -1751,7 +1868,9 @@ impl SceneRenderer {
     }
 
     pub fn draw_scene(&mut self, ws: Option<&WorldState>) {
-        self.wake();
+        if !self.world_list {
+            self.wake();
+        }
         self.frame = None;
         self.look.frame.set(self.look.frame.get() + 1);
         // What DLSS and FSR said last frame: which one runs, or why one cannot.
@@ -1865,9 +1984,11 @@ impl SceneRenderer {
         let t = std::time::Instant::now();
         // Faces made off the frame taken on, and detail no near player drew let go.
         self.loader.tick_faces(&mut self.engine, &bridge.store);
+        self.loader.tick_sparks(&mut self.engine, &bridge.store);
         bridge.sync(&mut self.engine, &mut self.loader, ws, camera.position);
         self.work.sync_ms += pyreal_engine::frame_work::ms_since(t);
-        let light = crate::bridge::light(&bridge.region, ws);
+        let mut light = crate::bridge::light(&bridge.region, ws);
+        floor_ambient(&mut light, &self.look);
         let downfall = crate::bridge::fall(ws);
         hear_weather(
             &self.engine.renderer.weather,
@@ -1906,6 +2027,7 @@ impl SceneRenderer {
         self.loader.snowy_types = Some(weather.snowy_types);
         weather.soft_types = pyreal_engine::weather::soft_types(&bridge.region);
         weather.hard_types = pyreal_engine::weather::hard_types(&bridge.region);
+        weather.glowing_types = pyreal_engine::lava::glowing_types(&bridge.region);
         self.engine.renderer.atmosphere.cloud_knobs = crate::bridge::cloud_knobs(&ws.clouds);
         let (year, day, time_of_day) = ws.game_time();
         self.engine.renderer.atmosphere.moon_phases = crate::bridge::moon_phases(
@@ -1962,7 +2084,9 @@ impl SceneRenderer {
             .picked
             .get()
             .filter(|(_, _, when, _)| self.look.frame.get().saturating_sub(*when) <= PICK_FRESH)
-            .and_then(|(_, id, _, _)| bridge.number_of(id));
+            .map(|(_, id, _, _)| id)
+            .filter(|id| ws.shows_hover(*id))
+            .and_then(|id| bridge.number_of(id));
         // While a teleport aims, the pointer's pick is its, and nothing is hovered.
         let hovered = hovered.filter(|_| self.tele_aim.is_none());
         self.engine.renderer.tele =
@@ -2098,7 +2222,8 @@ impl SceneRenderer {
     /// square. Each is hidden wherever the world stands in front of it, unless it asks to stay on
     /// top.
     fn push_marks(&mut self, ws: &WorldState) {
-        if self.world_marks.is_empty() {
+        self.push_bands(ws);
+        if self.world_marks.is_empty() && self.world_fills.is_empty() {
             return;
         }
         if !self.overlay.contains(WHITE_KEY) {
@@ -2149,6 +2274,31 @@ impl SceneRenderer {
                 quad([(a - n, da), (b - n, db), (b + n, db), (a + n, da)]);
             }
         }
+        // The filled triangles, after the marks: a triangle with a corner behind the eye is left
+        // out.
+        for fill in &self.world_fills {
+            let out = if fill.on_top {
+                &mut on_top
+            } else {
+                &mut in_world
+            };
+            for tri in fill.vertices.as_chunks::<3>().0 {
+                let corners: Vec<Vertex> = tri
+                    .iter()
+                    .filter_map(|(p, colour)| {
+                        let (x, y, z) = self.screen_point(ws, glam::Vec3::from(*p))?;
+                        Some(Vertex {
+                            position: ndc(x, y, depth_metres(z)),
+                            colour: *colour,
+                            uv: [0.5, 0.5],
+                        })
+                    })
+                    .collect();
+                if corners.len() == 3 {
+                    out.extend(corners);
+                }
+            }
+        }
         for v in &mut on_top {
             v.position[2] = 0.0;
         }
@@ -2157,6 +2307,96 @@ impl SceneRenderer {
             .push_world(WHITE_KEY, Blend::Image, white, &in_world, None);
         self.overlay
             .push(WHITE_KEY, Blend::Image, white, &on_top, None);
+    }
+
+    /// The ground marks and the bands, laid over the world under the marks: each mark on the
+    /// ground at its place, each band held over the ground under each of its points (over its own
+    /// place where that is higher, as on a bridge) and turned to face the camera. Outdoors the
+    /// ground is the land as it is drawn; indoors a place's own height. Hidden wherever the world
+    /// stands in front, writing no depth.
+    fn push_bands(&mut self, ws: &WorldState) {
+        use crate::bands::{band_corners, mark_corners, Held};
+        if self.ground_marks.is_empty() && self.world_bands.is_empty() {
+            return;
+        }
+        let Some(bridge) = self.bridge.as_ref() else {
+            return;
+        };
+        let offset = bridge.offset();
+        let land = self.engine.land.as_ref();
+        let render = |p: &pyreal_primitives::Position| bridge.point_of(p, ws) - offset;
+        // The drawn ground's height at render-space `at`, for a place outdoors.
+        let ground = |p: &pyreal_primitives::Position, at: glam::Vec3| {
+            pyreal_physics::landdefs::is_outdoors(p.cell)
+                .then(|| land?.drawn_height(at.truncate() + offset.truncate()))
+                .flatten()
+        };
+        let (w, h) = self.size;
+        let fov = self.look.fov_y(w, h);
+        let eye =
+            crate::bridge::camera(&ws.camera.frame(), glam::Vec3::ZERO, fov, 1000.0, None).position;
+        let mut batches = Vec::new();
+        for mark in &self.ground_marks {
+            let Some(&key) = self.overlay_keys.get(&mark.texture) else {
+                continue;
+            };
+            let centre = render(&mark.at);
+            let under = |dx: f32, dy: f32| {
+                ground(&mark.at, centre + glam::Vec3::new(dx, dy, 0.0)).map(|g| g - centre.z)
+            };
+            let corners = mark_corners(centre, mark.radius, mark.turn, mark.uv, mark.tint, &under);
+            batches.push((key, corners));
+        }
+        for band in &self.world_bands {
+            let Some(&key) = self.overlay_keys.get(&band.texture) else {
+                continue;
+            };
+            let held: Vec<Held> = band
+                .points
+                .iter()
+                .map(|p| {
+                    let c = render(&p.at);
+                    let z = ground(&p.at, c).map_or(c.z, |g| g.max(c.z));
+                    Held {
+                        at: glam::Vec3::new(c.x, c.y, z + p.lift),
+                        half_width: p.half_width,
+                        tint: p.tint,
+                        u: p.u,
+                    }
+                })
+                .collect();
+            batches.push((key, band_corners(&held, eye)));
+        }
+        #[allow(clippy::cast_precision_loss)] // window pixels
+        let (fw, fh) = (w.max(1) as f32, h.max(1) as f32);
+        let ndc = |x: f32, y: f32, d: f32| [x / fw * 2.0 - 1.0, 1.0 - y / fh * 2.0, d];
+        let sampling = Sampling {
+            point: false,
+            wrap_u: false,
+            wrap_v: false,
+        };
+        for (key, corners) in batches {
+            // A triangle with a corner behind the eye is left out.
+            let mut out = Vec::with_capacity(corners.len());
+            for tri in corners.as_chunks::<3>().0 {
+                let v: Vec<Vertex> = tri
+                    .iter()
+                    .filter_map(|c| {
+                        let (x, y, z) = self.screen_point(ws, c.position)?;
+                        Some(Vertex {
+                            position: ndc(x, y, depth_metres(z)),
+                            colour: c.tint,
+                            uv: c.uv,
+                        })
+                    })
+                    .collect();
+                if v.len() == 3 {
+                    out.extend(v);
+                }
+            }
+            self.overlay
+                .push_world(key, Blend::Image, sampling, &out, None);
+        }
     }
 
     /// The first-pixel picture over the whole frame, while no world is drawn.
@@ -2193,6 +2433,7 @@ impl SceneRenderer {
                     sampler,
                     depth,
                     vertices,
+                    clip,
                 } => {
                     let Some(&key) = self.overlay_keys.get(texture) else {
                         continue;
@@ -2223,10 +2464,11 @@ impl SceneRenderer {
                         wrap_u: sampler.wrap_u,
                         wrap_v: sampler.wrap_v,
                     };
+                    let clip = clip.map(|c| (c.x, c.y, c.width, c.height));
                     if world {
-                        self.overlay.push_world(key, blend, sampling, &verts, None);
+                        self.overlay.push_world(key, blend, sampling, &verts, clip);
                     } else {
-                        self.overlay.push(key, blend, sampling, &verts, None);
+                        self.overlay.push(key, blend, sampling, &verts, clip);
                     }
                 }
                 OverlayItem::Preview { space, rect } => self.draw_preview(*space, *rect),
@@ -2994,6 +3236,15 @@ impl SceneRenderer {
         self.use_store(store);
     }
 
+    /// Whether the world list is up, each frame. Nothing of the world or a character is drawn
+    /// there, so the engine rests ([`Self::rest`]) until the screen after it draws.
+    pub fn set_world_list(&mut self, on: bool) {
+        self.world_list = on;
+        if on {
+            self.rest();
+        }
+    }
+
     /// Whether the portal lights are drawn behind the screens before the world, each frame.
     pub fn set_backdrop(&mut self, on: bool) {
         if !on {
@@ -3267,6 +3518,20 @@ impl SceneRenderer {
 
     pub fn set_ground_markers(&mut self, markers: &[GroundMarker]) {
         self.ground_markers = markers.to_vec();
+    }
+
+    /// Lay `marks` on the ground at their places from the next frame on, a later one over an
+    /// earlier one, until the next call; none takes them away. A mark whose texture is not
+    /// uploaded is not drawn.
+    pub fn set_ground_marks(&mut self, marks: &[pyreal_client_contract::overlay::GroundMark]) {
+        self.ground_marks = marks.to_vec();
+    }
+
+    /// Draw `bands` through the world from the next frame on, over the ground marks and in that
+    /// order, until the next call; none takes them away. A band whose texture is not uploaded is
+    /// not drawn.
+    pub fn set_world_bands(&mut self, bands: &[pyreal_client_contract::overlay::WorldBand]) {
+        self.world_bands = bands.to_vec();
     }
 
     /// The waypoint's ring round the player for the frames until the next call; `None` takes it
@@ -3566,6 +3831,12 @@ impl SceneRenderer {
             device,
             parts: self.engine.memory_use(&self.loader).parts().to_vec(),
         })
+    }
+
+    /// The graphics memory the device says the game holds, bytes, where it gives a figure.
+    #[must_use]
+    pub fn device_memory_used(&self) -> Option<u64> {
+        pyreal_engine::memory::device_memory(&self.gpu).map(|d| d.used)
     }
 
     /// The share of the frame's pixels the world is drawn at, percent.
@@ -4015,6 +4286,25 @@ mod tests {
             times.table(),
             "frame\tperiod_ms\tgpu_ms\n1\t16.250\t0.000\n2\t8.500\t7.125\n"
         );
+    }
+
+    #[test]
+    fn a_long_run_keeps_counting_frames_past_the_history_it_keeps() {
+        let mut times = FrameTimes::default();
+        for _ in 0..FrameTimes::KEPT {
+            times.record(20.0, 0.0);
+        }
+        let beat = times.recorded();
+        for _ in 0..3000 {
+            times.record(19.0, 0.0);
+        }
+        // The minute after a full history still has its frames (a player's log read 0).
+        assert_eq!(times.rows_since(beat).len(), 3000);
+        assert_eq!(times.recorded(), FrameTimes::KEPT + 3000);
+        assert!(times.history.len() <= FrameTimes::KEPT);
+        assert!(times.rows_since(beat).iter().all(|r| r.0 == 19.0));
+        let table = times.table();
+        assert!(table.ends_with(&format!("{}\t19.000\t0.000\n", FrameTimes::KEPT + 3000)));
     }
 
     #[test]

@@ -5,11 +5,13 @@
 //! `pyreal-client-runtime`, `pyreal-client-model`, `pyreal-rules`,
 //! `pyreal-client-contract`, `pyreal-client-net`, `pyreal-input`,
 //! `pyreal-primitives`, `pyreal-dat`, `pyreal-physics`, `pyreal-transport`, `pyreal-protocol`), and
-//! the plugin host a conformance case runs (`pyreal-plugin-api`, `pyreal-plugin-host`,
-//! `pyreal-plugin-lua` and `pyreal-plugin-wasm`, with `toml` for the cases' expectations, and `pyreal-assets` for the scripted
-//! world's spell table, and `pyreal-navigation` for its journeys), the automation engine the
-//! host runs (`pyreal-automation`), and for the bot simulator `pyreal-world-data` (dungeons from
-//! the retail data).
+//! the plugin host its plugin driver runs (`pyreal-plugin-api`, `pyreal-plugin-host`,
+//! `pyreal-plugin-lua` and `pyreal-plugin-wasm`, and `pyreal-plugin-immediate` for the
+//! input on a plugin's own windows, `pyreal-assets` for the scripted world's spell table,
+//! `pyreal-navigation` for its journeys and `pyreal-audio` for its game sounds, with `toml` for
+//! the conformance cases' expectations), the automation engine the host runs
+//! (`pyreal-automation`), and for the bot simulator `pyreal-world-data` (dungeons from the
+//! retail data).
 //! **Used by** nothing: it is a workspace member only so its tests are built and run.
 //!
 //! **Must never** be depended on from any crate's `src/` or from `tools/`, and it holds no oracle
@@ -23,8 +25,8 @@
 //! | [`golden`] | one output file per run instead of a dozen counters |
 //! | [`Inbound::from_corpus`] | messages from the recorded corpus, whose bytes are proved once |
 //! | [`input_steps`] | the action and input driver scenarios share |
-//! | [`plugins`], [`conformance`] | the plugin host over a replayed recording, and the spec's conformance cases run on it |
-//! | [`plugin_reference`] | the plugin reference pages of the spec, generated from the plugin interface's code |
+//! | [`plugins`], [`conformance`] | the plugin host over a replayed recording, and the plugin conformance cases run on it |
+//! | [`plugin_reference`] | the plugin reference pages, generated from the plugin interface's code |
 //! | [`sim`] | the bot simulator: an emulated server with monsters, corpses, spells and a network, its scenarios and their coverage, at any speed |
 //!
 //! ```no_run
@@ -65,6 +67,7 @@ pub mod plugins;
 pub mod replay;
 mod scenarios;
 pub mod scripted_fights;
+pub mod scripted_keys;
 pub mod scripted_trade;
 pub mod scripted_travel;
 pub mod sim;

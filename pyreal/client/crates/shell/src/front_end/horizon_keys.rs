@@ -50,9 +50,9 @@ pub(crate) struct HorizonKeys {
 }
 
 /// The game's names for keys, from its string tables.
-struct Labels<'a> {
-    strings: std::cell::RefCell<&'a mut pyreal_horizon::strings::Strings>,
-    store: &'a pyreal_dat::RetailDatStore,
+pub(super) struct Labels<'a> {
+    pub(super) strings: std::cell::RefCell<&'a mut pyreal_horizon::strings::Strings>,
+    pub(super) store: &'a pyreal_dat::RetailDatStore,
 }
 
 impl pyreal_input::labels::LabelProvider for Labels<'_> {

@@ -70,6 +70,11 @@ pub trait Scene: std::fmt::Debug {
     }
     /// `WorldScene::env_cell_counts().1` — interior draw batches in the viewer's own cell.
     fn interior_batches(&self) -> usize;
+    /// The ambient light the world is drawn with, with and without the floor under it
+    /// ([`SceneMut::set_ambient_floor`]); `None` from a scene that draws no light.
+    fn world_light(&self) -> Option<crate::frame_hook::WorldLight> {
+        None
+    }
 
     // ---------------------------------------------------------------------------------------
     // reads the UI and the HUD make
@@ -121,6 +126,11 @@ pub trait SceneMut: Scene {
     /// stays on this trait is what also reaches the drawing half.
     fn world_mut(&mut self) -> &mut crate::world_state::WorldState;
     fn take_sound_events(&mut self) -> Vec<crate::audio::SoundTrigger>;
+    /// A floor under the ambient light the world is drawn with, `0xRRGGBB` (0 for none): each
+    /// channel is drawn at least that bright. Pushed in once a frame, from the frame hook's step.
+    fn set_ambient_floor(&mut self, floor: u32) {
+        let _ = floor;
+    }
 
     // ---------------------------------------------------------------------------------------
     // writes
@@ -249,6 +259,11 @@ pub trait Presentation: std::fmt::Debug {
     fn video_memory(&self) -> Option<crate::perf::VideoMemory> {
         None
     }
+    /// The graphics memory the device says the game holds, bytes, for the monitor; asked once a
+    /// second. `None` where the device gives no figure.
+    fn graphics_memory(&self) -> Option<u64> {
+        None
+    }
     /// The device-owned `Render.*` names alone.
     fn apply_device_preference_requests(
         &mut self,
@@ -327,6 +342,8 @@ pub trait Presentation: std::fmt::Debug {
     fn set_world_view_state(&mut self, hidden: bool, view_distance: Option<f32>);
     /// Whether the backdrop of the screens before the world is drawn, every frame.
     fn set_backdrop(&mut self, _on: bool) {}
+    /// Whether the world list is up, every frame: nothing of the world is drawn there.
+    fn set_world_list(&mut self, _on: bool) {}
     /// The data files the preview spaces draw from while no world is built.
     fn use_data_files(&mut self, _store: &std::sync::Arc<pyreal_dat::RetailDatStore>) {}
     /// The teleport's moment, every frame, for a presentation that draws its own portal space.
@@ -445,6 +462,17 @@ pub trait Presentation: std::fmt::Debug {
     /// takes it away. A presentation with no world draws nothing.
     fn set_ground_markers(&mut self, markers: &[pyreal_client_contract::overlay::GroundMarker]) {
         let _ = markers;
+    }
+    /// Lay `marks` on the ground at their places for the frames until the next call, over the
+    /// ground markers, a later one over an earlier one; none takes them away. A presentation with
+    /// no world draws nothing.
+    fn set_ground_marks(&mut self, marks: &[pyreal_client_contract::overlay::GroundMark]) {
+        let _ = marks;
+    }
+    /// Draw `bands` in the world for the frames until the next call, over the ground marks, in
+    /// that order; none takes them away. A presentation with no world draws nothing.
+    fn set_world_bands(&mut self, bands: &[pyreal_client_contract::overlay::WorldBand]) {
+        let _ = bands;
     }
     /// Lay the waypoint's ring round the player for the frames until the next call; `None` takes
     /// it away. A presentation with no world draws nothing.
@@ -592,6 +620,8 @@ pub struct NullPresentationCounts {
     pub draw_overlay: u64,
     /// How many marks the world was last given to draw (a front end's own, such as plugins').
     pub world_marks: u64,
+    /// How many filled triangles the world was last given to draw.
+    pub world_fill_triangles: u64,
 }
 
 /// The presentation a headless `App` gets: it draws nothing and holds no scene, and records what
@@ -605,6 +635,8 @@ pub struct NullPresentation {
     size: (u32, u32),
     counts: NullPresentationCounts,
     ground_markers: Vec<pyreal_client_contract::overlay::GroundMarker>,
+    ground_marks: Vec<pyreal_client_contract::overlay::GroundMark>,
+    world_bands: Vec<pyreal_client_contract::overlay::WorldBand>,
     waypoint_ring: Option<pyreal_client_contract::overlay::WaypointRing>,
     nav_marks: Vec<pyreal_client_contract::overlay::NavMark>,
     land_shade: Option<pyreal_client_contract::overlay::LandShade>,
@@ -633,6 +665,8 @@ impl NullPresentation {
             size: (width, height),
             counts: NullPresentationCounts::default(),
             ground_markers: Vec::new(),
+            ground_marks: Vec::new(),
+            world_bands: Vec::new(),
             waypoint_ring: None,
             nav_marks: Vec::new(),
             land_shade: None,
@@ -658,6 +692,18 @@ impl NullPresentation {
     #[must_use]
     pub fn ground_markers(&self) -> &[pyreal_client_contract::overlay::GroundMarker] {
         &self.ground_markers
+    }
+
+    /// The ground marks last asked for, as a world would draw them.
+    #[must_use]
+    pub fn ground_marks(&self) -> &[pyreal_client_contract::overlay::GroundMark] {
+        &self.ground_marks
+    }
+
+    /// The bands last asked for, as a world would draw them.
+    #[must_use]
+    pub fn world_bands(&self) -> &[pyreal_client_contract::overlay::WorldBand] {
+        &self.world_bands
     }
 
     /// The waypoint's ring last asked for, as a world would draw it.
@@ -750,6 +796,12 @@ impl Presentation for NullPresentation {
     }
     fn set_ground_markers(&mut self, markers: &[pyreal_client_contract::overlay::GroundMarker]) {
         self.ground_markers = markers.to_vec();
+    }
+    fn set_ground_marks(&mut self, marks: &[pyreal_client_contract::overlay::GroundMark]) {
+        self.ground_marks = marks.to_vec();
+    }
+    fn set_world_bands(&mut self, bands: &[pyreal_client_contract::overlay::WorldBand]) {
+        self.world_bands = bands.to_vec();
     }
     fn set_waypoint_ring(&mut self, ring: Option<pyreal_client_contract::overlay::WaypointRing>) {
         self.waypoint_ring = ring;

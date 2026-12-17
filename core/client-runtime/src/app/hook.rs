@@ -41,8 +41,75 @@ impl<S: Shell> App<S> {
         }
     }
 
+    /// The places the game's map names, for the frame hook: the interface's, as it reads them
+    /// for the world's era.
+    pub fn set_hook_map_places(
+        &mut self,
+        places: Option<std::sync::Arc<[pyreal_client_contract::panels::map::MapPlace]>>,
+    ) {
+        self.hook_map_places = places;
+    }
+
+    /// What the window and its drawing show this frame, for the frame hook: the object under the
+    /// pointer, the window, whether the player is typing or pointing at the interface, the radar's
+    /// place, and the camera the world is drawn with (the same viewer, field of view and viewport a click picks
+    /// with, so a place the camera projects lands where [`Self::screen_point`] says).
+    pub(super) fn hook_screen_facts(&self, shell: &mut S) -> crate::frame_hook::ScreenFacts {
+        let (width, height) = self.present.size();
+        let over_interface = self.last_cursor.is_some_and(|(x, y)| {
+            #[allow(clippy::cast_possible_truncation)] // window pixels
+            let at = (x as i32, y as i32);
+            !shell.pointer_over_game_view(at)
+        });
+        let pick = Some(self.interaction.pick.click_object().0).filter(|id| id.0 != 0);
+        crate::frame_hook::ScreenFacts {
+            pick,
+            foreground: self.pump.state.is_active_app,
+            minimized: self.pump.state.is_minimized,
+            width,
+            height,
+            typing: shell.typing(),
+            over_interface,
+            camera: self.hook_camera(),
+            radar: shell.radar_rect(),
+        }
+    }
+
+    /// The camera the world is drawn with, in the frame of the player's landblock; none with no
+    /// world drawn.
+    fn hook_camera(&self) -> Option<crate::frame_hook::CameraFacts> {
+        let world = self.world.as_ref()?;
+        let character = world.character.as_ref()?;
+        let scene = self.present.scene(Some(world))?;
+        let pick = scene.as_pick_scene();
+        let viewer = pick.viewer();
+        let screen = self.present.size();
+        let fov = pick.fov_y_rad(screen);
+        let vp = self.interaction.device_viewport(screen);
+        let view = scene.view_params(screen.0, screen.1);
+        // The drawing's space is the viewer's block's; the player's block's is moved from it by
+        // whole blocks.
+        let player = character.position();
+        let drawn = character.render_frame_of(player).origin;
+        let o = pyreal_primitives::frame::V3::sub(viewer.origin, drawn);
+        let origin = [
+            o.x + player.frame.origin.x,
+            o.y + player.frame.origin.y,
+            o.z + player.frame.origin.z,
+        ];
+        let (xa, ya, za) = crate::pick_geometry::viewer_axes(&viewer);
+        let a = |v: pyreal_primitives::Vec3| [v.x, v.y, v.z];
+        Some(crate::frame_hook::CameraFacts::new(
+            origin,
+            (a(xa), a(ya), a(za)),
+            fov,
+            (view.znear, view.zfar),
+            [vp.x, vp.y, vp.width, vp.height],
+        ))
+    }
+
     /// Run the installed frame hook, and apply what it asked for.
-    pub(super) fn run_frame_hook(&mut self) {
+    pub(super) fn run_frame_hook(&mut self, screen: Option<&crate::frame_hook::ScreenFacts>) {
         let Some(mut hook) = self.frame_hook.take() else {
             return;
         };
@@ -69,13 +136,23 @@ impl<S: Shell> App<S> {
         let player_moving = self.player_moving();
         let player_control = self.player_control();
         let server_control = self.server_control();
-        let output = {
+        // The light the world is drawn with, as the last frame left it.
+        let light = self
+            .present
+            .scene(self.world.as_ref())
+            .and_then(|s| s.world_light());
+        let mut output = {
             let view = self.hud.view(&self.objects);
             let player = self
                 .world
                 .as_ref()
                 .and_then(|w| w.character.as_ref())
                 .map(crate::character::Character::position);
+            let body = self
+                .world
+                .as_ref()
+                .and_then(|w| w.character.as_ref())
+                .map(crate::frame_hook::BodyMotion::of);
             // Lines of sight are swept through the body's own world.
             let sight = self
                 .world
@@ -118,10 +195,16 @@ impl<S: Shell> App<S> {
             )
             .with_player_moving(player_moving)
             .with_player_control(player_control)
-            .with_server_control(server_control);
+            .with_server_control(server_control)
+            .with_world_places(self.travel.published_places())
+            .with_map_places(self.hook_map_places.as_deref())
+            .with_screen(screen)
+            .with_body(body)
+            .with_light(light);
             hook.step(&mut frame);
             frame.into_output()
         };
+        let requests = output.take_marked_requests();
         self.hook_control_losses = self.movement.lists.control_losses;
         self.hook_player_moves = self.player_moves;
         // The client keeps the frame's messages only while the hook reads them.
@@ -129,6 +212,25 @@ impl<S: Shell> App<S> {
             link.net.session.keep_sent(hook.wants_messages());
         }
         self.apply_hook_nav(&output.nav);
+        // The floor under the world's light, drawn from this frame on.
+        if let Some(mut scene) = self.present.scene_mut(self.world.as_mut()) {
+            scene.set_ambient_floor(output.light_floor);
+        }
+        // A plugin's sounds, through the client's own mixer; with no sound, nothing.
+        if let Some(audio) = self.audio.as_mut() {
+            for sound in &output.sounds {
+                audio.play_plugin_sound(&sound.sample, sound.volume);
+            }
+        }
+        // A plugin's camera controls, offered next frame as the keys' own presses.
+        for &(key, down) in &output.camera {
+            let id = key.action();
+            self.actions.inject(if down {
+                crate::actions::Action::begin(id)
+            } else {
+                crate::actions::Action::end(id)
+            });
+        }
         for r in output.travel {
             self.travel.request(r);
         }
@@ -144,8 +246,26 @@ impl<S: Shell> App<S> {
         self.hud
             .pending_chat
             .extend(output.printed.into_iter().map(|m| (None, m)));
-        if !output.requests.is_empty() {
-            self.interaction.queue_on_behalf(output.requests);
+        // A portal a plugin uses (a route's portal point) is watched for where it sends the
+        // character, and learned as a journey's use is.
+        if let Some(c) = self.world.as_ref().and_then(|w| w.character.as_ref()) {
+            for (r, _) in &requests {
+                if let pyreal_client_contract::UiRequest::Use(id) = r {
+                    if let Some(seen) = super::nav_portal(&self.objects.world, c, *id) {
+                        let name = self
+                            .objects
+                            .world
+                            .player
+                            .and_then(|p| self.objects.world.weenie(p))
+                            .map(|w| w.pwd.name.clone())
+                            .unwrap_or_default();
+                        self.travel.portal_used(seen, &name, self.timer.local_time);
+                    }
+                }
+            }
+        }
+        if !requests.is_empty() {
+            self.interaction.queue_marked_on_behalf(requests);
         }
         if let Some(verbs) = output.verbs {
             self.interaction.set_extension_verbs(verbs);

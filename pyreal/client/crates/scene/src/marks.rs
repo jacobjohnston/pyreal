@@ -17,3 +17,13 @@ pub struct WorldMark {
     /// Drawn over whatever stands in front of it.
     pub on_top: bool,
 }
+
+/// Filled triangles a front end places in the world: points in the world's own space (Z up), three
+/// a triangle, each with its colour (`0xAARRGGBB`, its top byte the opacity). Drawn as the marks
+/// are, against the world's depth unless on top.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct WorldFill {
+    pub vertices: Vec<([f32; 3], u32)>,
+    /// Drawn over whatever stands in front of it.
+    pub on_top: bool,
+}

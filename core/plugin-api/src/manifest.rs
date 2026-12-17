@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::capability::HostCapability;
+use crate::game::Game;
 use crate::permission::Permission;
 use crate::value::Value;
 use crate::version::ApiVersion;
@@ -244,8 +245,9 @@ pub struct Manifest {
     pub required_unknown: Vec<String>,
     /// Optional capability names this interface does not know: never offered.
     pub optional_unknown: Vec<String>,
-    /// The game it is written for (`game`); `dereth` when the manifest names none.
-    pub game: String,
+    /// The game it is written for (`game`); Dereth when the manifest names none. A host runs only
+    /// its own game's plugins.
+    pub game: Game,
     /// Hosts (by `host.name`) the plugin does not run in.
     pub exclude_hosts: Vec<String>,
     /// The domains its HTTPS requests may reach (`[net] domains`): each a host name, which also
@@ -269,6 +271,10 @@ pub const SCRIPT_ENTRY: &str = "index.lua";
 /// The first label of the ids given to scripts that come with no manifest.
 pub const SCRIPT_NAMESPACE: &str = "ubscript";
 
+/// What no capability's name begins with: a manifest listing such a name, required or optional, is
+/// refused rather than having it left out as a newer host's.
+const NOT_A_CAPABILITY: &str = "x-";
+
 /// Why a manifest was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ManifestError {
@@ -289,8 +295,10 @@ pub enum ManifestError {
     BadVersion(String),
     BadApi(String),
     UnknownPermission(String),
+    /// A capability the host does not know, listed as required; or a name beginning `x-`,
+    /// required or optional, which no capability has.
     UnknownCapability(String),
-    /// A `game` that is not one of [`GAMES`].
+    /// A `game` that is not `dereth` or `auberean`.
     UnknownGame(String),
     /// A context that is not `world`, `pregame` or `chargen`, or an empty list of them.
     BadContext(String),
@@ -317,8 +325,16 @@ impl fmt::Display for ManifestError {
             Self::BadVersion(s) => write!(f, "{s:?} is not a SemVer version"),
             Self::BadApi(s) => write!(f, "{s:?} is not an API version (MAJOR.MINOR)"),
             Self::UnknownPermission(s) => write!(f, "unknown permission {s:?}"),
+            Self::UnknownCapability(s) if s.starts_with(NOT_A_CAPABILITY) => write!(
+                f,
+                "unknown host capability {s:?}: no capability's name begins with {NOT_A_CAPABILITY}"
+            ),
             Self::UnknownCapability(s) => write!(f, "unknown host capability {s:?}"),
-            Self::UnknownGame(s) => write!(f, "unknown game {s:?} (one of {})", GAMES.join(", ")),
+            Self::UnknownGame(s) => write!(
+                f,
+                "unknown game {s:?} (one of {})",
+                Game::ALL.map(|g| format!("{:?}", g.name())).join(", ")
+            ),
             Self::BadContext(s) => write!(
                 f,
                 "contexts: {s} (each one of \"world\", \"pregame\", \"chargen\"; at least one)"
@@ -349,12 +365,6 @@ const TOP_KEYS: &[&str] = &[
     "ubscript",
     "game",
 ];
-
-/// The games a manifest's `game` may name.
-pub const GAMES: [&str; 2] = ["dereth", "auberean"];
-
-/// The game this interface's hosts run plugins for.
-pub const GAME: &str = "dereth";
 
 fn string(doc: &Value, key: &'static str, required: bool) -> Result<Option<String>, ManifestError> {
     match doc.get(key) {
@@ -498,6 +508,10 @@ impl Manifest {
             PluginVersion::parse(&version_text).ok_or(ManifestError::BadVersion(version_text))?;
         let api_text = string(doc, "api", true)?.unwrap_or_default();
         let api = ApiVersion::parse(&api_text).ok_or(ManifestError::BadApi(api_text))?;
+        let game = match string(doc, "game", false)? {
+            None => Game::default(),
+            Some(g) => Game::parse(&g).ok_or(ManifestError::UnknownGame(g))?,
+        };
         let ubscript = match doc.get("ubscript") {
             Value::Nil => false,
             Value::Bool(b) => *b,
@@ -540,6 +554,10 @@ impl Manifest {
         let cap_list = |key: &str| -> Result<(Vec<HostCapability>, Vec<String>), ManifestError> {
             let (mut known, mut unknown) = (Vec::new(), Vec::new());
             for s in strings(caps.get(key), &format!("capabilities.{key}"))? {
+                // A name beginning `x-` is no host's capability, so it is refused.
+                if s.starts_with(NOT_A_CAPABILITY) {
+                    return Err(ManifestError::UnknownCapability(s));
+                }
                 match HostCapability::parse(&s) {
                     Some(c) => known.push(c),
                     None if is_capability_name(&s) => unknown.push(s),
@@ -550,10 +568,6 @@ impl Manifest {
         };
         let (required, required_unknown) = cap_list("required")?;
         let (optional, optional_unknown) = cap_list("optional")?;
-        let game = string(doc, "game", false)?.unwrap_or_else(|| GAME.to_owned());
-        if !GAMES.contains(&game.as_str()) {
-            return Err(ManifestError::UnknownGame(game));
-        }
         let hosts = doc.get("hosts");
         only_keys(hosts, "hosts", &["exclude"])?;
         let net = doc.get("net");
@@ -669,13 +683,29 @@ impl Manifest {
             optional: Vec::new(),
             required_unknown: Vec::new(),
             optional_unknown: Vec::new(),
-            game: GAME.to_owned(),
+            game: Game::Dereth,
             exclude_hosts: Vec::new(),
             net_domains: Vec::new(),
             contexts: vec![Context::World],
             replaces: Vec::new(),
             ubscript: true,
         }
+    }
+
+    /// Whether the manifest lists, required or optional, a capability that `name` (an operation,
+    /// an action or an event) belongs to: the capability of that name, one whose name it begins
+    /// with before a dot (`retail_ui.open` is `retail_ui`'s), or one that brings it as an event.
+    /// Listing one is how a plugin reaches what is newer than the version it declares.
+    #[must_use]
+    pub fn lists_capability_of(&self, name: &str) -> bool {
+        self.required.iter().chain(&self.optional).any(|c| {
+            let c_name = c.name();
+            name == c_name
+                || name
+                    .strip_prefix(c_name)
+                    .is_some_and(|rest| rest.starts_with('.'))
+                || c.events().contains(&name)
+        })
     }
 
     /// Whether an HTTPS request to `host` at `port` is one the manifest's `[net] domains` admits:
@@ -693,8 +723,9 @@ impl Manifest {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_package_path, Manifest, ManifestError, PluginId, PluginVersion, GAME, GAMES};
+    use super::{is_package_path, Manifest, ManifestError, PluginId, PluginVersion};
     use crate::capability::HostCapability;
+    use crate::game::Game;
     use crate::permission::Permission;
     use crate::value::Value;
 
@@ -877,16 +908,79 @@ mod tests {
 
     #[test]
     fn a_manifest_names_its_game_dereth_when_it_names_none() {
-        assert_eq!(Manifest::from_value(&minimal()).expect("valid").game, GAME);
-        for name in GAMES {
-            let m = Manifest::from_value(&minimal().with("game", name)).expect("valid");
-            assert_eq!(m.game, name);
+        assert_eq!(
+            Manifest::from_value(&minimal()).expect("valid").game,
+            Game::Dereth
+        );
+        for g in Game::ALL {
+            let m = Manifest::from_value(&minimal().with("game", g.name())).expect("valid");
+            assert_eq!(m.game, g);
         }
         assert_eq!(
             Manifest::from_value(&minimal().with("game", "ac2")),
             Err(ManifestError::UnknownGame("ac2".into()))
         );
         assert!(Manifest::from_value(&minimal().with("game", true)).is_err());
+    }
+
+    #[test]
+    fn a_name_beginning_x_is_refused_as_an_unknown_capability_required_or_optional() {
+        for key in ["required", "optional"] {
+            for bad in ["x-example.radar", "x-example.radar@2"] {
+                let doc = minimal().with(
+                    "capabilities",
+                    Value::map().with(key, vec![Value::from(bad)]),
+                );
+                let refused = Manifest::from_value(&doc);
+                assert_eq!(
+                    refused,
+                    Err(ManifestError::UnknownCapability(bad.into())),
+                    "{key} {bad}"
+                );
+                assert_eq!(
+                    refused.unwrap_err().to_string(),
+                    format!("unknown host capability {bad:?}: no capability's name begins with x-")
+                );
+            }
+        }
+        let doc = minimal().with(
+            "capabilities",
+            Value::map()
+                .with("required", vec![Value::from("status")])
+                .with("optional", vec![Value::from("telepathy")]),
+        );
+        let m = Manifest::from_value(&doc).expect("valid");
+        assert_eq!(m.required, [crate::capability::HostCapability::Status]);
+        assert!(
+            m.optional.is_empty(),
+            "a newer host's capability is left out"
+        );
+        let doc = minimal().with(
+            "capabilities",
+            Value::map().with("required", vec![Value::from("ui.window@2")]),
+        );
+        assert_eq!(
+            Manifest::from_value(&doc),
+            Err(ManifestError::UnknownCapability("ui.window@2".into())),
+            "a capability has no version"
+        );
+    }
+
+    #[test]
+    fn what_belongs_to_a_listed_capability_is_named_by_it_or_brought_by_it() {
+        let doc = minimal().with(
+            "capabilities",
+            Value::map()
+                .with("required", vec![Value::from("retail_ui")])
+                .with("optional", vec![Value::from("world.picks")]),
+        );
+        let m = Manifest::from_value(&doc).expect("valid");
+        for listed in ["retail_ui", "retail_ui.open", "world.picks", "world.picked"] {
+            assert!(m.lists_capability_of(listed), "{listed}");
+        }
+        for not in ["retail_uix", "ui.camera", "world.find", "quests.list"] {
+            assert!(!m.lists_capability_of(not), "{not}");
+        }
     }
 
     #[test]

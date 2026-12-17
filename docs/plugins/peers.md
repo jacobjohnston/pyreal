@@ -19,8 +19,9 @@ may cap how many other clients a plugin hears from (`peers_local`): messages fro
 the cap are dropped, and a cap of 0 makes `peers.send` an error. A client counts once whatever
 character it is on, and stops counting after a minute without a message.
 
-The transport is the host's and never leaves the machine: the desktop client uses loopback
-datagrams, each client listing its port in the settings folder.
+The transport is the host's and never leaves the machine, and a message reaches only the clients
+on the same transport: Pyreal uses loopback datagrams, each client listing its port in the
+`plugin-peers` folder of its settings folder.
 
 ## HTTPS: `net`
 
@@ -38,15 +39,20 @@ ui.get("main.map").src = img                                      -- see ui.md, 
 ```
 
 `net.fetch{ url, method, headers, body, as }`: `method` is `GET` (the default), `POST`, `PUT` or
-`DELETE`; `as = "image"` answers a name an image node shows instead of the body, and fails with
-`the answer is not a PNG image` for anything else, and for a picture over 1,024 pixels a side or
-one that would take the plugin's pictures over 32 MiB decoded ([ui.md](ui.md)). Only `https://` URLs to a listed host, at the
+`DELETE`; `as = "image"` answers a name an image node shows instead of the body, `net:<n>`, `n`
+counting the pictures the host has taken from fetches, every plugin's together, from 1 (`net:1`),
+and fails with `the answer is not a PNG image` for anything else, which takes no number; a picture over 1,024 pixels a side fails with
+`the picture <name> is <width> by <height> pixels, over 1024 by 1024`, and one that would take the
+plugin's pictures over 32 MiB decoded fails too ([ui.md](ui.md)); a PNG refused so takes its number,
+which its error names. An answer over 8 MiB fails before it is read as a picture, and takes none. A plugin whose manifest does not
+name `net.http` makes no request: each fails, naming `net.http`. Only `https://` URLs to a listed host, at the
 port listed with it (443 when it names none), are allowed; a URL naming credentials or an address
 rather than a host name is refused, and so is a manifest listing an address or a label that is a
 number (`127.0.0.1`, `10.0.0.1`, `0x7f.1`, `123.example.org`). A host name that resolves only to
 addresses of the player's own machine or a private network (loopback, private, shared and
-link-local ranges) is not reached: the desktop client connects only to the public addresses a
-name resolves to, and makes the connection itself, through no proxy. At most four requests at a time
+link-local ranges) is not reached: a host connects only to the public addresses a name resolves
+to, and makes the connection itself, through no proxy. (A browser's own fetch resolves names
+itself; there the browser's protections apply.) At most four requests at a time
 per plugin, bodies at most 8 MiB, no redirects. The
 answer settles the promise at a later frame; a failure's reason is the transfer's.
 

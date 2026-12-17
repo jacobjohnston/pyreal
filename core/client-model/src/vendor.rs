@@ -202,11 +202,11 @@ pub struct Shop {
     /// **Advisory only**: the server repeats the affordability and capacity checks; the client
     /// checks them so the panel can refuse immediately.
     pub total_value: i32,
-    /// how much of an **alternate currency** this session has already
-    /// committed at this vendor. Read only on the alternate-currency arm of the money test, and
-    /// reset to 0 by every sell. Both recorded vendors are pyreal shops, so the corpus cannot
-    /// witness it.
-    pub last_sale: i32,
+    /// The purchase in the alternate currency still waiting on the server, kept across a close so
+    /// the answer that reopens the window is still read as one. Retail's `last_sale` in its place.
+    pub pending_spend: Option<PendingSpend>,
+    /// How much of the profile's count is a spend the server already charged and added back.
+    pub profile_spent: i32,
     /// How much of the alternate currency the pack held when the server's count of it arrived:
     /// what the server counted beyond it (a bank, or a balance kept on the character) stays
     /// counted while the pack changes. `None` before the pack was known.
@@ -219,6 +219,30 @@ pub struct Shop {
     pub pending_sell_split: Option<PendingSellSplit>,
     /// Submitted rows awaiting the merchant's inventory refresh.
     pub pending_transaction: Option<PendingTransaction>,
+}
+
+/// A purchase in the vendor's alternate currency the server has not yet answered.
+///
+/// ACE's answer to a purchase counts the currency held **plus** what it just charged, for the
+/// client to take its own spend off again; a refused purchase is answered with the plain count.
+/// Sells and the component fill leave it alone, unlike retail's `last_sale = 0`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingSpend {
+    pub vendor: ObjectId,
+    /// The price, which is what the server adds back.
+    pub amount: i32,
+    pub question: SpendQuestion,
+}
+
+/// Whether the server asked the player to confirm a purchase before charging it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpendQuestion {
+    /// No question: the shop's next profile is the purchase's answer.
+    NotAsked,
+    /// The question with this context is up; nothing is charged, and a profile now is a resync.
+    Asked(u32),
+    /// The player said Yes: the server charges it, and its next profile adds it back.
+    Accepted,
 }
 
 /// Receipt facts captured when a shop request is sent.
@@ -641,6 +665,7 @@ impl crate::world::World {
         let pending_sell_split = same_vendor
             .then_some(self.shop.pending_sell_split)
             .flatten();
+        let (pending_spend, profile_spent) = self.answer_pending_spend(m.merchant_id);
         let taken = stock.len();
         self.shop = Shop {
             vendor_id: Some(m.merchant_id),
@@ -660,7 +685,8 @@ impl crate::world::World {
             attempt_open_vendor: None,
             attempt_sale_object: None,
             total_value: self.shop.total_value,
-            last_sale: 0,
+            pending_spend,
+            profile_spent,
             profile_carried: None,
             pending_sell_split,
             pending_transaction: if same_vendor {
@@ -811,6 +837,7 @@ impl crate::world::World {
         }
         self.shop = Shop {
             total_value: self.shop.total_value,
+            pending_spend: self.shop.pending_spend,
             ..Shop::default()
         };
         out.emit(crate::Notice::CloseVendor);
@@ -876,7 +903,7 @@ impl crate::world::World {
 
     /// The same test directly on a stock row's description.
     #[must_use]
-    fn stock_needs_pack_slot(p: &PublicWeenieDesc) -> bool {
+    pub fn stock_needs_pack_slot(p: &PublicWeenieDesc) -> bool {
         p.bitfield & crate::inventory::use_object::use_bitfield::REQUIRES_PACK_SLOT != 0
             || p.items_capacity.unwrap_or(0) != 0
             || p.containers_capacity.unwrap_or(0) != 0
@@ -940,12 +967,32 @@ impl crate::world::World {
     ///
     /// The carried stacks of it once the player's pack is known, so it follows every change to
     /// them, and what the server counted beyond the pack when it sent its count (a server that
-    /// pays from a bank, or from a balance kept on the character, as DreamWeave does), less this
-    /// session's spend. Before the pack is known, the server's count less the spend.
+    /// pays from a bank, or from a balance kept on the character, as DreamWeave does), less the
+    /// spend the server confirmed (its answer, or the player's Yes to its question). Before the
+    /// pack is known, the server's count less that spend.
     #[must_use]
     pub fn trade_currency_held(&self) -> Option<i32> {
+        self.trade_currency_less(self.confirmed_spend())
+    }
+
+    /// The spend in flight at the open vendor that the server has charged or will charge.
+    fn confirmed_spend(&self) -> i32 {
+        let pending = match self.shop.pending_spend {
+            Some(p)
+                if p.question == SpendQuestion::Accepted
+                    && Some(p.vendor) == self.shop.vendor_id =>
+            {
+                p.amount
+            }
+            _ => 0,
+        };
+        self.shop.profile_spent.saturating_add(pending)
+    }
+
+    /// [`Self::trade_currency_held`] with `spent` taken off the server's count.
+    fn trade_currency_less(&self, spent: i32) -> Option<i32> {
         #[allow(clippy::cast_possible_wrap)]
-        let sent = (self.shop.profile.trade_num as i32).saturating_sub(self.shop.last_sale);
+        let sent = (self.shop.profile.trade_num as i32).saturating_sub(spent);
         let Some(carried) = self.trade_currency_carried() else {
             return self.shop.trade_currency().map(|_| sent.max(0));
         };
@@ -954,6 +1001,52 @@ impl crate::world::World {
             .profile_carried
             .map_or(0, |at| sent.saturating_sub(at).max(0));
         Some(carried.saturating_add(beyond))
+    }
+
+    /// What a profile from `vendor` does to the purchase in flight: the pending spend to keep, and
+    /// how much of the profile's count is that spend added back.
+    ///
+    /// Asked: a resync while the question is up, so the count is plain and the spend waits.
+    /// Not asked or accepted: the purchase's answer, which adds the spend back once.
+    fn answer_pending_spend(&self, vendor: ObjectId) -> (Option<PendingSpend>, i32) {
+        match self.shop.pending_spend {
+            Some(p) if p.vendor == vendor => match p.question {
+                SpendQuestion::Asked(_) => (Some(p), 0),
+                SpendQuestion::NotAsked | SpendQuestion::Accepted => (None, p.amount),
+            },
+            other => (other, 0),
+        }
+    }
+
+    /// The server asked a question while a purchase in the alternate currency waited on it:
+    /// DreamWeave's class trainers ask before teaching a rank, and charge only on Yes.
+    pub fn shop_question_asked(&mut self, confirmation_type: i32, context: u32) {
+        // Types 1 and 4 are an allegiance oath and a fellowship invitation.
+        if matches!(confirmation_type, 1 | 4) {
+            return;
+        }
+        if let Some(p) = self
+            .shop
+            .pending_spend
+            .as_mut()
+            .filter(|p| p.question == SpendQuestion::NotAsked)
+        {
+            p.question = SpendQuestion::Asked(context);
+        }
+    }
+
+    /// The player answered the question with `context`, or the server withdrew it (a No).
+    pub fn shop_question_answered(&mut self, context: u32, accepted: bool) {
+        let Some(p) = self.shop.pending_spend else {
+            return;
+        };
+        if p.question != SpendQuestion::Asked(context) {
+            return;
+        }
+        self.shop.pending_spend = accepted.then_some(PendingSpend {
+            question: SpendQuestion::Accepted,
+            ..p
+        });
     }
 
     /// The carried stacks of the vendor's alternate currency; `None` at a pyreal shop or before
@@ -985,12 +1078,22 @@ impl crate::world::World {
     /// if (vendor trade currency == INVALID_DID)  ok = total_value >= price
     /// else                                       ok = trade_num - last_sale >= price
     /// ```
+    ///
+    /// The alternate arm tests what the window shows, less a purchase still waiting on its answer.
     #[must_use]
     fn can_afford(&self, price: i32) -> bool {
         match self.shop.trade_currency() {
             None => self.shop.total_value >= price,
-            #[allow(clippy::cast_possible_wrap)]
-            Some(_) => (self.shop.profile.trade_num as i32) - self.shop.last_sale >= price,
+            Some(_) => {
+                let waiting = self
+                    .shop
+                    .pending_spend
+                    .filter(|p| p.question == SpendQuestion::NotAsked)
+                    .map_or(0, |p| p.amount);
+                self.trade_currency_less(self.confirmed_spend().saturating_add(waiting))
+                    .unwrap_or(0)
+                    >= price
+            }
         }
     }
 
@@ -1024,7 +1127,7 @@ impl crate::world::World {
     /// price = the shop profile's vendor_sell_price(w.pwd, count)
     /// if (!can_afford(price))  { print "You don't have enough money"; return false }
     /// if (!has_room_for(...))  { print "You must empty some slots..."; return false }
-    /// if (currency != INVALID_DID) last_sale = count
+    /// if (currency != INVALID_DID) last_sale = count      // the price here: see PendingSpend
     /// send_buy(vendor_id, [{count, obj_id}], the trade currency)
     /// record a shop-event request on vendor_id; increment the busy count
     /// ```
@@ -1063,9 +1166,7 @@ impl crate::world::World {
             self.refuse_shop(out, EMPTY_SOME_SLOTS);
             return Err(BuyRefusal::NoFreeSlot);
         }
-        if self.shop.trade_currency().is_some() {
-            self.shop.last_sale = count;
-        }
+        self.note_pending_spend(vendor, price);
         self.begin_vendor_purchase(&[(item, count)]);
         req.send(crate::Request::VendorBuy(
             pyreal_protocol::trade::VendorBuy {
@@ -1220,9 +1321,7 @@ impl crate::world::World {
             self.refuse_shop(out, EMPTY_SOME_SLOTS);
             return Err(BuyRefusal::NoFreeSlot);
         }
-        if self.shop.trade_currency().is_some() {
-            self.shop.last_sale = total;
-        }
+        self.note_pending_spend(vendor, total);
         let m = self
             .shop
             .event_buy()
@@ -1407,7 +1506,6 @@ impl crate::world::World {
             self.refuse_shop(out, PART_OF_A_STACK);
             return Err(PART_OF_A_STACK);
         }
-        self.shop.last_sale = 0;
         self.begin_vendor_sale(&[item]);
         req.send(crate::Request::VendorSell(
             pyreal_protocol::trade::VendorSell {
@@ -1451,7 +1549,6 @@ impl crate::world::World {
         let Some(m) = self.shop.event_sell() else {
             return false;
         };
-        self.shop.last_sale = 0;
         self.begin_vendor_sale(&m.items.iter().map(|row| row.iid).collect::<Vec<_>>());
         req.send(crate::Request::VendorSell(m));
         self.record_shop_request(vendor, now);
@@ -1766,9 +1863,28 @@ impl crate::world::World {
         });
     }
 
+    /// Remember a purchase in the vendor's alternate currency until the server answers it.
+    fn note_pending_spend(&mut self, vendor: ObjectId, price: i32) {
+        if self.shop.trade_currency().is_some() {
+            self.shop.pending_spend = Some(PendingSpend {
+                vendor,
+                amount: price,
+                question: SpendQuestion::NotAsked,
+            });
+        }
+    }
+
     /// A refusal ends receipt tracking without discarding either basket.
     pub fn refuse_vendor_transaction(&mut self) {
         self.shop.pending_transaction = None;
+        // A refused purchase charged nothing. One the player already answered stays.
+        if self
+            .shop
+            .pending_spend
+            .is_some_and(|p| p.question == SpendQuestion::NotAsked)
+        {
+            self.shop.pending_spend = None;
+        }
     }
 
     /// End an unsuccessful request without treating a generic acknowledgement as delivery.
@@ -1878,7 +1994,8 @@ impl crate::world::World {
 
     /// Record the outstanding shop request and increment the busy count after sending.
     fn record_shop_request(&mut self, vendor: ObjectId, now: pyreal_primitives::ServerTime) {
-        self.request_lock.record(
+        self.request_lock.record_for(
+            self.scroll.cause,
             vendor,
             crate::inventory::requests::InventoryRequest::ShopEvent,
             now,
@@ -2020,8 +2137,7 @@ impl crate::world::World {
             r.missing_line = Some(missing);
         }
         // `last_sale = 0`, then open tab `0x100000BA` — the Buying tab. The tab itself is
-        // the retired retail UI; what this crate owns is the reset.
-        self.shop.last_sale = 0;
+        // the retired retail UI, and the spend in flight is the server's to settle.
         r
     }
 }
@@ -2182,7 +2298,7 @@ mod tests {
         assert_eq!(w.trade_currency_held(), None, "a pyreal shop has none");
         w.shop.profile.trade_id = DataId(23_400);
         w.shop.profile.trade_num = 7;
-        w.shop.last_sale = 2;
+        w.shop.profile_spent = 2;
         assert_eq!(w.trade_currency_held(), Some(5));
         let player = ObjectId(1);
         w.player = Some(player);
@@ -2213,12 +2329,12 @@ mod tests {
             "the points, though none are carried"
         );
         assert!(w.can_afford(12) && !w.can_afford(13));
-        // A purchase spends from it until the server's next count.
-        w.shop.last_sale = 4;
+        // A purchase's answer adds the spend back, and it is taken off once.
+        w.shop.profile_spent = 4;
         assert_eq!(w.trade_currency_held(), Some(8));
         // A shop whose count is only the pack's is the carried stacks alone.
         w.shop.profile.trade_num = 0;
-        w.shop.last_sale = 0;
+        w.shop.profile_spent = 0;
         assert_eq!(w.trade_currency_held(), Some(0));
     }
 }

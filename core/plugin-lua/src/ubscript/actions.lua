@@ -396,6 +396,7 @@ return function(U)
 					end
 				end
 			end
+			-- UtilityBelt counts a container's places from 0, items.move from 1.
 			return call(a, D.items.move, id, target, (num(f(a, "slot")) or 0) + 1)
 		end,
 	})

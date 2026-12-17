@@ -3,6 +3,8 @@
 The sample plugins and their own credits live with the Dereth project.
 
 **Provenance: design.** The plugin interface is this client's own addition, not the original's.
+Parts of it and its host follow or are ported from MIT-licensed plugins for the retail client;
+their notices are below.
 
 ## VTClassic (loot profiles)
 

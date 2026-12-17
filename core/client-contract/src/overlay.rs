@@ -142,6 +142,9 @@ pub enum OverlayItem {
         sampler: OverlaySampler,
         depth: OverlayDepth,
         vertices: Vec<OverlayVertex>,
+        /// The rectangle of the back buffer (in its pixels) outside which nothing of the batch is
+        /// drawn; `None` draws it wherever its triangles fall.
+        clip: Option<Viewport>,
     },
     /// A preview space, drawn into `rect` (in back-buffer pixels) at this point in the order.
     Preview { space: PreviewSpace, rect: Viewport },
@@ -173,6 +176,93 @@ pub struct GroundMarker {
     pub scale: f32,
     /// How far it is turned about the object, in radians.
     pub turn: f32,
+}
+
+/// A picture laid on the ground at a place and drawn with the world, as a [`GroundMarker`] is:
+/// on the terrain there outdoors, following its shape, or level with the place on a floor indoors;
+/// hidden where something stands in front of it, and under the overlay. A front end that wants
+/// one asks for it each frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GroundMark<P = pyreal_primitives::Position> {
+    /// Where its centre lies.
+    pub at: P,
+    /// How far it reaches from its centre to each side, in metres.
+    pub radius: f32,
+    /// The picture, an overlay texture the front end has uploaded, and the part of it to lay
+    /// down: `[left, top, right, bottom]` in texture coordinates; the picture's top points north
+    /// before it is turned.
+    pub texture: OverlayTexture,
+    pub uv: [f32; 4],
+    /// The colour the picture is multiplied by, packed `0xAARRGGBB`.
+    pub tint: u32,
+    /// How far it is turned about its centre, in radians, counter-clockwise seen from above, as a
+    /// [`GroundMarker`] is turned: a picture turned by minus a heading's angle has its top toward
+    /// that heading.
+    pub turn: f32,
+}
+
+/// How a path drawn in the world looks (see [`PathStyle`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PathLook {
+    /// A faint glow that thins and fades along the path and shimmers a little.
+    Glow,
+    /// A flat band, soft at its edges.
+    Ribbon,
+    /// Short dashes along the path, moving along it.
+    Dashes,
+    /// A picture of the plugin's own, by its name in the plugin's pictures, repeated along the
+    /// path with its width across it.
+    Image(String),
+}
+
+/// How a path is drawn in the world: its look, and the measures it is drawn to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PathStyle {
+    pub look: PathLook,
+    /// How wide it is at its widest, metres.
+    pub width: f32,
+    /// How high over the ground or the floor it is held, metres; `None` for the middle of the
+    /// character's body.
+    pub height: Option<f32>,
+    /// Its colour, `0xRRGGBB`.
+    pub color: u32,
+    /// How strongly it is drawn at its strongest, 0 to 1.
+    pub glow: f32,
+    /// How far along it has faded away, metres; 0 for no fading.
+    pub fade: f32,
+    /// How fast its pattern moves along it, metres a second (backward when less than 0).
+    pub drift: f32,
+    /// How far ahead along it is drawn, metres.
+    pub reach: f32,
+    /// Whether it starts at the character, what lies behind the character left out.
+    pub from_player: bool,
+}
+
+/// One point of a [`WorldBand`]: the place it is over, and how it is drawn there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BandPoint<P = pyreal_primitives::Position> {
+    /// The place under it.
+    pub at: P,
+    /// How far over the ground or the floor under `at` it is held, metres.
+    pub lift: f32,
+    /// How far it reaches to each side of its line, metres.
+    pub half_width: f32,
+    /// The colour its picture is multiplied by there, packed `0xAARRGGBB`.
+    pub tint: u32,
+    /// How far along its picture it is there (the picture's `u`).
+    pub u: f32,
+}
+
+/// A band drawn in the world through a line of points, turned about its line to face the camera:
+/// held over the ground under each point as a [`GroundMark`] lies on it (on the terrain outdoors,
+/// or its place's own height on a floor indoors), with its picture's `v` running from one edge
+/// to the other and its `u` along it. Drawn with the world, hidden where something stands in
+/// front of it, written into no depth. A front end that wants one asks for it each frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorldBand<P = pyreal_primitives::Position> {
+    pub points: Vec<BandPoint<P>>,
+    /// The picture, an overlay texture the front end has uploaded.
+    pub texture: OverlayTexture,
 }
 
 /// The waypoint's ring, laid on the ground round the player with an arrow on its rim pointing the

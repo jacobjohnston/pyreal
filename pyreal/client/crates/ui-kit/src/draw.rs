@@ -737,10 +737,15 @@ impl Overlay {
                 sampler: last_sampler,
                 depth: last_depth,
                 vertices: batch,
+                clip: last_clip,
                 ..
             }) = self.items.last_mut()
             {
-                if *last == texture && *last_sampler == sampler && *last_depth == depth {
+                if *last == texture
+                    && *last_sampler == sampler
+                    && *last_depth == depth
+                    && last_clip.is_none()
+                {
                     batch.extend_from_slice(&vertices);
                     continue;
                 }
@@ -751,6 +756,7 @@ impl Overlay {
                 sampler,
                 depth,
                 vertices: vertices.to_vec(),
+                clip: None,
             });
         }
         for (space, r, _) in spaces {

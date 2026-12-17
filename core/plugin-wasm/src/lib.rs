@@ -28,7 +28,7 @@ use pyreal_plugin_api::engine::{
     VmClock,
 };
 use pyreal_plugin_api::event::Event;
-use pyreal_plugin_api::schema::OPS;
+use pyreal_plugin_api::schema::import_op;
 use pyreal_plugin_api::Value;
 
 pub mod abi;
@@ -48,8 +48,8 @@ pub trait Backend: fmt::Debug {
     fn name(&self) -> &'static str;
 
     /// Instantiate `module` (already prepared: [`module::prepare`]). Its imports are the
-    /// interface's operations, `imports[i]` the index in [`OPS`] of its `i`-th import; each call
-    /// of import `i` must reach [`host_import`]`(imports[i], guest, args)`.
+    /// interface's operations, `imports[i]` the operation index ([`import_op`]) of its `i`-th
+    /// import; each call of import `i` must reach [`host_import`]`(imports[i], guest, args)`.
     ///
     /// # Errors
     /// The runtime refused the module.
@@ -111,14 +111,14 @@ thread_local! {
     static EVENT_BYTES: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// One call of an interface import: operation `op` (an index in [`OPS`]) with `args`, the
-/// module's memory and allocator in `guest`. The answer is written where the module asked; the
+/// One call of an interface import: operation `op` (an index [`import_op`] answers) with `args`,
+/// the module's memory and allocator in `guest`. The answer is written where the module asked; the
 /// import itself answers nothing.
 ///
 /// # Errors
 /// The call does not fit the interface (a trap).
 pub fn host_import(op: usize, guest: &mut dyn Guest, args: &[Flat]) -> Result<Vec<Flat>, String> {
-    let op = OPS.get(op).ok_or("no such operation")?;
+    let op = import_op(op).ok_or("no such operation")?;
     if !HOST.is_set() {
         return Err("a host operation outside an entry".into());
     }

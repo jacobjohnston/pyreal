@@ -15,15 +15,15 @@ Every node may also have an `id`, a string unique within its window; a node that
 | [`group`](#group) | yes | `title`, `grow`, `min_width`, `max_width`, `min_height`, `max_height`, `gap`, `align`, `justify` |
 | [`separator`](#separator) | no | `grow`, `min_width`, `max_width`, `min_height`, `max_height` |
 | [`label`](#label) | no | `text`, `color`, `width`, `tooltip`, `grow`, `min_width`, `max_width`, `min_height`, `max_height` |
-| [`button`](#button) | no | `text`, `enabled`, `width`, `tooltip`, `grow`, `min_width`, `max_width`, `min_height`, `max_height` |
-| [`toggle`](#toggle) | no | `text`, `value`, `enabled`, `tooltip`, `grow`, `min_width`, `max_width`, `min_height`, `max_height` |
+| [`button`](#button) | no | `text`, `enabled`, `icon`, `color`, `width`, `tooltip`, `grow`, `min_width`, `max_width`, `min_height`, `max_height` |
+| [`toggle`](#toggle) | no | `text`, `value`, `enabled`, `icon`, `color`, `tooltip`, `grow`, `min_width`, `max_width`, `min_height`, `max_height` |
 | [`meter`](#meter) | no | `value`, `max`, `style`, `text`, `width`, `tooltip`, `grow`, `min_width`, `max_width`, `min_height`, `max_height` |
 | [`list`](#list) | no | `columns`, `rows`, `selected`, `height`, `width`, `tooltip`, `grow`, `min_width`, `max_width`, `min_height`, `max_height` |
 | [`image`](#image) | no | `src`, `icon`, `height`, `text`, `width`, `tooltip`, `grow`, `min_width`, `max_width`, `min_height`, `max_height` |
 | [`tabs`](#tabs) | yes | `selected`, `grow`, `min_width`, `max_width`, `min_height`, `max_height` |
 | [`number`](#number) | no | `text`, `value`, `min`, `max`, `step`, `enabled`, `tooltip`, `grow`, `min_width`, `max_width`, `min_height`, `max_height` |
 | [`choice`](#choice) | no | `text`, `options`, `value`, `enabled`, `tooltip`, `grow`, `min_width`, `max_width`, `min_height`, `max_height` |
-| [`canvas`](#canvas) | no | `width`, `height`, `background`, `draw`, `grow`, `min_width`, `max_width`, `min_height`, `max_height` |
+| [`canvas`](#canvas) | no | `width`, `height`, `background`, `draw`, `fit`, `pointer`, `grow`, `min_width`, `max_width`, `min_height`, `max_height` |
 | [`chart`](#chart) | no | `width`, `height`, `series`, `min`, `max`, `style`, `grow`, `min_width`, `max_width`, `min_height`, `max_height` |
 | [`input`](#input) | no | `text`, `value`, `placeholder`, `enabled`, `width`, `tooltip`, `grow`, `min_width`, `max_width`, `min_height`, `max_height` |
 | [`textbox`](#textbox) | no | `value`, `editable`, `height`, `width`, `tooltip`, `grow`, `min_width`, `max_width`, `min_height`, `max_height` |
@@ -143,6 +143,8 @@ A button; a click is a `ui.clicked` event and a player gesture.
 |---|---|
 | `text` | a string |
 | `enabled` | a boolean |
+| `icon` | a number |
+| `color` | a color, "#RRGGBB" or a number 0xRRGGBB |
 | `width` | a whole number from 0 to 10000 |
 | `tooltip` | a string |
 | `grow` | a number from 0 to 1000 |
@@ -160,6 +162,8 @@ A box the player ticks; a change is a `ui.changed` event and a player gesture.
 | `text` | a string |
 | `value` | a boolean |
 | `enabled` | a boolean |
+| `icon` | a number |
+| `color` | a color, "#RRGGBB" or a number 0xRRGGBB |
 | `tooltip` | a string |
 | `grow` | a number from 0 to 1000 |
 | `min_width` | a whole number from 0 to 10000 |
@@ -272,7 +276,7 @@ One of `options`, picked by the player from the list of them; a pick is a `ui.ch
 
 ## canvas
 
-A free drawing `width` by `height` pixels: its `draw` commands (`line`, `rect`, `circle`, `text`) in its own pixels from its top left, over its `background`.
+A free drawing `width` by `height` pixels: its `draw` commands (`line`, `rect`, `circle`, `text`) in its own pixels from its top left, over its `background`. With `fit = true` it takes the room its window has left and draws its pixels scaled to the largest that fits it, in its middle. With `pointer = true` the wheel over it and a drag across it are `ui.canvas` events.
 
 | property | takes |
 |---|---|
@@ -280,6 +284,8 @@ A free drawing `width` by `height` pixels: its `draw` commands (`line`, `rect`, 
 | `height` | a whole number from 0 to 10000 |
 | `background` | a color, "#RRGGBB" or a number 0xRRGGBB |
 | `draw` | a list of draw commands (`line`, `rect`, `circle`, `text`) |
+| `fit` | a boolean |
+| `pointer` | a boolean |
 | `grow` | a number from 0 to 1000 |
 | `min_width` | a whole number from 0 to 10000 |
 | `max_width` | a whole number from 0 to 10000 |

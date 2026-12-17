@@ -18,6 +18,19 @@ pub(crate) struct PluginSurface {
     views: ViewCache,
     /// Which of the plugins' world labels the world hides, from the depth at their anchors.
     pub(crate) occlusion: pyreal_plugin_ui::LabelOcclusion,
+    /// The plugins' windows of their own drawing, over Horizon's own windows.
+    pub(crate) immediate: super::plugin_immediate::ImmediateHost,
+    /// Where the pointer is, in the window's pixels.
+    pub(super) pointer: (f32, f32),
+    /// The player's keys as the plugins reach them.
+    pub(crate) keys: super::plugin_bindings::PluginKeys,
+    /// What the player carries on the pointer, between Horizon and the plugins' windows.
+    pub(crate) drag: super::plugin_drag::Drags,
+    /// Whether the pictures the plugins' paths and a journey's trail are drawn with are uploaded.
+    trail_uploaded: bool,
+    /// The plugins' own pictures uploaded for their paths, by hash: each picture's width over its
+    /// height, or `None` for one that would not decode.
+    path_pictures: std::collections::BTreeMap<u64, Option<f32>>,
 }
 
 /// What the player did on a plugin surface or on the game's map, handed to the plugin host: it
@@ -71,15 +84,38 @@ pub(super) fn deliver(host: &mut PluginHost, input: pyreal_plugin_ui::Input) {
             window,
             node,
             row,
+            column,
         } => (
             plugin,
             window,
             UiInput::Select {
                 node,
                 rows: vec![row],
+                column,
             },
         ),
         Input::Close { plugin, window } => (plugin, window, UiInput::Close),
+        Input::Canvas {
+            plugin,
+            window,
+            node,
+            x,
+            y,
+            wheel,
+            dx,
+            dy,
+        } => (
+            plugin,
+            window,
+            UiInput::Canvas {
+                node,
+                x,
+                y,
+                wheel,
+                dx,
+                dy,
+            },
+        ),
         Input::Minimize {
             plugin,
             window,
@@ -301,6 +337,27 @@ impl<H: Host> ClientShell<H> {
     pub(super) fn follow_plugins(&mut self, cx: &mut Cx<'_, H>) {
         self.seat_plugins_in_horizon(cx);
         self.follow_low_power(cx);
+        self.follow_immediate(cx);
+        self.report_drag(cx);
+        self.follow_drags(cx);
+        let places = self
+            .horizon
+            .ui
+            .as_ref()
+            .and_then(|ui| ui.ui.plugin_places());
+        cx.set_hook_map_places(places);
+        self.serve_plugin_keys(cx);
+        // The player's picks for the plugins, and the keys given to their commands.
+        let picks = cx.take_plugin_picks();
+        let keys = cx.take_plugin_command_keys();
+        if let Some(host) = host_mut(cx) {
+            for object in picks {
+                host.world_pick(object);
+            }
+            for index in keys {
+                host.press_command_key(index);
+            }
+        }
         let Some(host) = host_mut(cx) else {
             if let Some(ui) = self.horizon.ui.as_mut() {
                 ui.set_host_question(None);
@@ -312,12 +369,39 @@ impl<H: Host> ClientShell<H> {
             return;
         };
         host.set_windows_shown(true);
+        for (page, open) in host.take_page_requests() {
+            ui.set_retail_page(&page, open);
+        }
+        host.set_retail_pages(ui.retail_pages());
         if let Some(reply) = ui.take_host_reply() {
             if let Err(e) = host.reply(&reply) {
                 tracing::debug!("an answer to the plugin host's question went nowhere: {e}");
             }
         }
         ui.set_host_question(host.question());
+    }
+
+    /// Each frame: the plugins' windows of their own drawing, their textures uploaded and their
+    /// frames lowered for this frame's overlay; what a plugin copied goes on the clipboard.
+    fn follow_immediate(&mut self, cx: &mut Cx<'_, H>) {
+        let size = cx.present().size();
+        let (changes, copied) = match host_mut(cx) {
+            Some(host) => (
+                self.plugins.immediate.frame(host, size),
+                host.take_immediate_copies().pop(),
+            ),
+            None => {
+                self.plugins.immediate.items.clear();
+                (Vec::new(), None)
+            }
+        };
+        super::plugin_immediate::ImmediateHost::apply(changes, cx.present_mut());
+        if let Some(text) = copied {
+            use crate::clipboard::HostClipboard;
+            if let Err(e) = self.shared.host_clipboard.set_text(&text) {
+                tracing::debug!("a plugin's copy did not reach the clipboard: {e:?}");
+            }
+        }
     }
 
     /// The Horizon interface's share of the plugins: what the player did on their windows, HUDs
@@ -556,11 +640,21 @@ impl<H: Host> ClientShell<H> {
         ui.set_plugins(frame);
     }
 
-    /// The plugins' marks in the world: a world marker's dot and a shape's outline, drawn by the
-    /// world against its depth.
-    pub(super) fn plugin_world_marks(cx: &mut Cx<'_, H>) {
+    /// The plugins' marks in the world: a world marker's dot, a shape's outline and each plugin's
+    /// batch of filled triangles, drawn by the world against its depth under whichever interface is
+    /// shown; the plugins' paths and a shown
+    /// journey's trail, drawn through the world; and the journey's end, marked as a selection is.
+    pub(super) fn plugin_world_marks(&mut self, cx: &mut Cx<'_, H>) {
+        use pyreal_client_contract::overlay::{OverlaySpace, OverlayTexture, PathLook};
+        use pyreal_horizon::trail;
         use pyreal_plugin_host::overlay::{Kind, ShapeKind};
         let mut marks = Vec::new();
+        let mut fills = Vec::new();
+        let (mut trails, mut goals, mut time) = (Vec::new(), Vec::new(), 0.0);
+        // The plugins' paths: each line, its style, and its picture (its texture and width over
+        // height); and the pictures new this frame, decoded, to upload.
+        let mut paths = Vec::new();
+        let mut new_pictures = Vec::new();
         let host = cx
             .frame_hook()
             .and_then(|h| h.as_any().downcast_ref::<PluginHook>())
@@ -578,12 +672,79 @@ impl<H: Host> ClientShell<H> {
                     on_top,
                 })
             };
+            time = host.overlays().time;
+            // Each plugin's batch of world drawing, as filled triangles in the drawing's space.
+            let place = |p: &pyreal_primitives::Position| core.render_point(p);
+            fills = host
+                .batches()
+                .iter()
+                .map(|(_, b)| crate::present::WorldFill {
+                    vertices: b.triangles(&place),
+                    on_top: b.on_top,
+                })
+                .filter(|f| !f.vertices.is_empty())
+                .collect();
             for m in &host.overlays().markers {
                 match m.kind {
                     Kind::World => {
                         let Some(mut at) = m.at else { continue };
                         at.frame.origin.z += 2.0;
                         marks.extend(mark(&[at], m.color, 6, m.on_top));
+                    }
+                    Kind::Shape if m.shape == Some(ShapeKind::Trail) => {
+                        // How strongly it is drawn, coming in or going out: its colour's top byte,
+                        // none there meaning fully.
+                        let strength = match m.color >> 24 {
+                            0 => 1.0,
+                            #[allow(clippy::cast_precision_loss)] // 1 to 255
+                            a => a as f32 / 255.0,
+                        };
+                        trails.push((m.path.clone(), (strength, m.along)));
+                    }
+                    Kind::Shape if m.shape == Some(ShapeKind::Goal) => {
+                        goals.extend(m.at);
+                    }
+                    Kind::Shape if m.shape == Some(ShapeKind::Path) => {
+                        let Some(style) = &m.style else { continue };
+                        let picture = match &style.look {
+                            PathLook::Image(name) => {
+                                let Some((bytes, hash)) = host.image(&m.plugin, name) else {
+                                    continue;
+                                };
+                                let aspect = match self.plugins.path_pictures.get(&hash) {
+                                    Some(known) => *known,
+                                    None => {
+                                        let decoded = pyreal_ui_kit::pieces::decode_png(bytes).ok();
+                                        #[allow(clippy::cast_precision_loss)] // within 1,024
+                                        let aspect = decoded
+                                            .as_ref()
+                                            .filter(|i| i.width > 0 && i.height > 0)
+                                            .map(|i| i.width as f32 / i.height as f32);
+                                        self.plugins.path_pictures.insert(hash, aspect);
+                                        new_pictures.extend(decoded.map(|i| (hash, i)));
+                                        aspect
+                                    }
+                                };
+                                let Some(aspect) = aspect else { continue };
+                                let texture = OverlayTexture {
+                                    space: OverlaySpace::Local,
+                                    key: hash,
+                                };
+                                (texture, aspect)
+                            }
+                            look => (
+                                trail::look_texture(look).unwrap_or(trail::WISP_TEXTURE),
+                                1.0,
+                            ),
+                        };
+                        // How strongly it is drawn, coming in or going out: its colour's top byte,
+                        // none there meaning fully.
+                        let strength = match m.color >> 24 {
+                            0 => 1.0,
+                            #[allow(clippy::cast_precision_loss)] // 1 to 255
+                            a => a as f32 / 255.0,
+                        };
+                        paths.push((m.path.clone(), style.clone(), picture, (strength, m.along)));
                     }
                     Kind::Shape if m.shape != Some(ShapeKind::Text) => {
                         marks.extend(mark(&m.path, m.color, m.width, m.on_top));
@@ -593,6 +754,79 @@ impl<H: Host> ClientShell<H> {
             }
         }
         cx.present_mut().set_world_marks(marks);
+        cx.present_mut().set_world_fills(fills);
+        let (present, ws) = cx.present_with_world();
+        // The wisp leaves the body at its middle: the player's height, as its setup and scale
+        // stand it.
+        let height = ws
+            .and_then(|ws| ws.objects.get(&ws.player_object?))
+            .and_then(|o| {
+                let driver = o.sim.driver.borrow();
+                let parts = &driver.part_array;
+                parts.setup.as_ref().map(|s| s.height * parts.scale.z)
+            })
+            .filter(|h| *h > 0.1)
+            .unwrap_or(trail::BODY_HEIGHT);
+        let wanted = !trails.is_empty() || !goals.is_empty() || !paths.is_empty();
+        if wanted && !self.plugins.trail_uploaded {
+            self.plugins.trail_uploaded = true;
+            for (texture, picture) in trail::pictures() {
+                if let Err(e) = present.overlay_upload(texture, &picture) {
+                    self.plugins.trail_uploaded = false;
+                    tracing::warn!("a journey's trail: {e}");
+                }
+            }
+        }
+        // The wisp's picture, drawn here, is square.
+        let aspect = 1.0;
+        let (step, between) = (
+            pyreal_plugin_host::trail::TRAIL_STEP,
+            pyreal_plugin_host::trail::between,
+        );
+        let mut bands: Vec<_> = trails
+            .iter()
+            .map(|(line, strength)| {
+                trail::wisp(line, step, height, time, aspect, *strength, between)
+            })
+            .collect();
+        bands.extend(trails.iter().flat_map(|(line, (strength, _))| {
+            trail::motes(line, step, height, time, *strength, between)
+        }));
+        // The plugins' paths: a glow in the wisp's own picture, at that picture's shape.
+        bands.extend(
+            paths
+                .iter()
+                .map(|(line, style, (texture, shape), strength)| {
+                    let shape = if *texture == trail::WISP_TEXTURE {
+                        aspect
+                    } else {
+                        *shape
+                    };
+                    trail::path_band(
+                        line, step, style, height, time, *texture, shape, *strength, between,
+                    )
+                }),
+        );
+        for (hash, image) in new_pictures {
+            let picture = pyreal_primitives::TextureData {
+                width: image.width,
+                height: image.height,
+                format: pyreal_primitives::TextureFormat::Bgra8,
+                levels: vec![image.bgra],
+            };
+            let key = OverlayTexture {
+                space: OverlaySpace::Local,
+                key: hash,
+            };
+            if let Err(e) = present.overlay_upload(key, &picture) {
+                self.plugins.path_pictures.remove(&hash);
+                tracing::warn!("a plugin's path picture: {e}");
+            }
+        }
+        bands.extend(goals.iter().map(|g| trail::goal_arrow(*g, time)));
+        let ground: Vec<_> = goals.iter().map(|g| trail::goal_ring(*g, time)).collect();
+        present.set_ground_marks(&ground);
+        present.set_world_bands(&bands);
     }
 }
 

@@ -749,7 +749,10 @@ fn auto_sell_walks_to_the_vendor_when_two_slots_are_left_sells_junk_and_walks_ba
         name: "Thomas the Shopkeeper".into(),
         obj_type: item_type::CREATURE,
         place: Some((HERE.0 + 0.05, HERE.1)),
-        vendor: Some(ScriptedVendor { buys: u32::MAX }),
+        vendor: Some(ScriptedVendor {
+            buys: u32::MAX,
+            ..ScriptedVendor::default()
+        }),
         ..ScriptedObject::default()
     };
     let junk = item(

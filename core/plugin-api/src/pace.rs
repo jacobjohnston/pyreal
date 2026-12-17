@@ -85,6 +85,12 @@ impl Pace {
         self.sent.len() < self.most
     }
 
+    /// How many sends at `now` still keep to the limit.
+    pub fn room(&mut self, now: f64) -> usize {
+        self.forget(now);
+        self.most.saturating_sub(self.sent.len())
+    }
+
     /// Note a send at `now`.
     pub fn note(&mut self, now: f64) {
         self.sent.push_back(now);

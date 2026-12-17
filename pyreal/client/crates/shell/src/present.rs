@@ -22,7 +22,7 @@ pub use pyreal_client_runtime::world_state::WorldState;
 pub use pyreal_client_contract::overlay::PreviewSpace as PreviewId;
 
 /// A mark placed in the world, drawn after it and against its depth (the scene's).
-pub use pyreal_scene::marks::WorldMark;
+pub use pyreal_scene::marks::{WorldFill, WorldMark};
 
 /// A device error as the application reports it: the device's own message, unchanged.
 #[must_use]
@@ -41,6 +41,8 @@ pub trait ClientPresentation: Presentation {
     ) -> Option<pyreal_client_contract::target::Projection>;
     /// The marks drawn in the world this frame, replacing the last frame's.
     fn set_world_marks(&mut self, marks: Vec<WorldMark>);
+    /// The filled triangles drawn in the world this frame, replacing the last frame's.
+    fn set_world_fills(&mut self, fills: Vec<WorldFill>);
     /// Whether this presentation answers depth probes; one that does not shows every label.
     fn depth_probes_supported(&self) -> bool;
     /// Read the world's depth (0 at the near plane, 1 at the far one) at these back-buffer pixels
@@ -87,6 +89,11 @@ macro_rules! counted_ui {
             }
             fn set_world_marks(&mut self, marks: Vec<WorldMark>) {
                 self.counts_mut().world_marks = u64::try_from(marks.len()).unwrap_or(u64::MAX);
+            }
+            fn set_world_fills(&mut self, fills: Vec<WorldFill>) {
+                let triangles: usize = fills.iter().map(|f| f.vertices.len() / 3).sum();
+                self.counts_mut().world_fill_triangles =
+                    u64::try_from(triangles).unwrap_or(u64::MAX);
             }
             fn depth_probes_supported(&self) -> bool {
                 false

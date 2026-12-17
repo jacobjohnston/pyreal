@@ -77,6 +77,7 @@ pyreal_testkit::scenarios! {
     scenario_a_trade_and_a_salvage_end_at_the_servers_word => a_trade_and_a_salvage_end_at_the_servers_word ["plugins.actions.a-trade-and-a-salvage-end-at-the-servers-word"],
     scenario_a_refusal_of_something_the_character_said_settles_no_action => a_refusal_of_something_the_character_said_settles_no_action ["plugins.actions.a-refusal-of-something-the-character-said-settles-no-action"],
     scenario_a_refusal_of_the_action_itself_fails_it_with_its_reason => a_refusal_of_the_action_itself_fails_it_with_its_reason ["plugins.actions.a-refusal-of-the-action-itself-fails-it-with-its-reason"],
+    scenario_a_friend_add_of_a_name_no_character_has_fails_with_the_servers_words => a_friend_add_of_a_name_no_character_has_fails_with_the_servers_words ["plugins.actions.a-friend-add-of-a-name-no-character-has-fails-with-the-servers-words"],
     scenario_an_item_used_on_a_target_sends_one_use_with_target_and_a_wielded_caster_stays_in_hand => an_item_used_on_a_target_sends_one_use_with_target_and_a_wielded_caster_stays_in_hand ["plugins.actions.an-item-used-on-a-target-sends-one-use-with-target-and-a-wielded-caster-stays-in-hand"],
     scenario_an_appraisal_settles_its_promise_with_what_it_told => an_appraisal_settles_its_promise_with_what_it_told ["plugins.actions.an-appraisal-settles-its-promise-with-what-it-told"],
     scenario_without_a_gesture_an_action_needs_its_domain_and_the_worlds_leave => without_a_gesture_an_action_needs_its_domain_and_the_worlds_leave ["plugins.actions.without-a-gesture-an-action-needs-its-domain-and-the-worlds-leave"],
@@ -452,7 +453,10 @@ commands.add("give", "", function() act_on("give", items.give({GIFT}, {FRIEND}))
                 name: "Tester the Shopkeeper".into(),
                 obj_type: item_type::CREATURE,
                 place: Some((42.2, 33.80001)),
-                vendor: Some(ScriptedVendor { buys: 0 }),
+                vendor: Some(ScriptedVendor {
+                    buys: 0,
+                    ..ScriptedVendor::default()
+                }),
                 ..ScriptedObject::default()
             },
             ScriptedObject {
@@ -513,6 +517,87 @@ commands.add("give", "", function() act_on("give", items.give({GIFT}, {FRIEND}))
             .to_vec()
     );
     note_asserted("plugins.actions.a-refusal-of-something-the-character-said-settles-no-action");
+}
+
+/// A friend add of a name no character has fails with the server's own words: as the game's own
+/// server said them, in a transient line, or as a server that says them in chat does, in a line of
+/// the default type. So does an add of the character itself, in the chat line the servers answer
+/// it with. The same words with no add out settle nothing, and another transient line while an add
+/// is out does not settle it.
+fn a_friend_add_of_a_name_no_character_has_fails_with_the_servers_words() {
+    use pyreal_protocol::comms::{CommunicationTextboxString, CommunicationTransientString};
+    use pyreal_testkit::plugins::ui_event;
+    const MAIN: &str = r#"
+commands.add("add", "", function()
+	task.spawn(function()
+		print("add", pawait(social.friend_add("Nobody")))
+	end)
+end)
+"#;
+    let package = Package {
+        origin: "friends".into(),
+        files: [
+            (
+                "plugin.toml".to_owned(),
+                b"id = \"test.friends\"\nname = \"Friends\"\nversion = \"1.0.0\"\napi = \"0.7\"\n\n[permissions]\n\"act.interactive\" = \"Acts when typed to.\"\n"
+                    .to_vec(),
+            ),
+            ("main.lua".to_owned(), MAIN.as_bytes().to_vec()),
+        ]
+        .into(),
+    };
+    let mut run = PluginRun::new();
+    run.load(package);
+    run.scripted_world("Tester", Vec::new());
+    run.advance(0.5);
+    let transient = |text: &str| {
+        ui_event(&CommunicationTransientString {
+            text: text.to_owned(),
+        })
+    };
+    let said = |text: &str| {
+        ui_event(&CommunicationTextboxString {
+            text: text.to_owned(),
+            text_type: 0,
+        })
+    };
+    // Each add sent, and a frame later the server's answer.
+    let add = |run: &mut PluginRun, answer: SessionEvent| {
+        run.type_line("/add");
+        run.advance(1.0 / 30.0);
+        run.server_says(&[answer]);
+    };
+    add(&mut run, transient("That character does not exist."));
+    run.advance(1.0);
+    add(&mut run, said("That character does not exist"));
+    run.advance(1.0);
+    add(
+        &mut run,
+        said("Sorry, but you can't be friends with yourself."),
+    );
+    run.advance(1.0);
+    run.server_says(&[
+        transient("That character does not exist."),
+        said("That character does not exist"),
+    ]);
+    run.advance(1.0);
+    assert_eq!(run.console("test.friends").len(), 3, "nothing more settled");
+    add(&mut run, transient("You can't do that now."));
+    run.advance(11.0);
+    assert_eq!(
+        run.console("test.friends"),
+        [
+            "add\tfalse\trefused (That character does not exist.)",
+            "add\tfalse\trefused (That character does not exist)",
+            "add\tfalse\trefused (Sorry, but you can't be friends with yourself.)",
+            "add\tfalse\ttimeout",
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    );
+    note_asserted(
+        "plugins.actions.a-friend-add-of-a-name-no-character-has-fails-with-the-servers-words",
+    );
 }
 
 /// A refusal of the action itself still fails it, with the reason the server gave: a buy refused
@@ -582,6 +667,7 @@ commands.add("cast", "", function() act_on("cast", magic.cast(1)) end)
                 place: Some((42.2, 33.80001)),
                 vendor: Some(ScriptedVendor {
                     buys: item_type::MELEE_WEAPON,
+                    ..ScriptedVendor::default()
                 }),
                 ..ScriptedObject::default()
             },
@@ -1061,6 +1147,7 @@ fn a_found_plugin_is_listed_off_until_the_player_ticks_it() {
             pyreal_plugin_host::UiInput::Select {
                 node: "plugins".into(),
                 rows: vec![i64::try_from(row).expect("small")],
+                column: None,
             },
         )
         .expect("chosen");
@@ -1767,7 +1854,7 @@ fn the_specs_event_table_is_the_list_the_host_delivers() {
         .collect();
     let implemented: Vec<&str> = pyreal_plugin_api::event::EVENTS
         .iter()
-        .map(|(n, _)| *n)
+        .map(|e| e.name)
         .collect();
     assert_eq!(
         documented, implemented,
@@ -1783,8 +1870,14 @@ fn the_wit_interface_and_the_luau_definitions_are_what_the_schema_generates() {
     use pyreal_plugin_api::schema;
     let root = pyreal_testkit::conformance::workspace_root();
     for (file, text) in [
-        ("docs/plugins/wit/dereth-plugin.wit", schema::wit()),
-        ("docs/plugins/dereth.d.luau", schema::luau_definitions()),
+        (
+            "docs/plugins/wit/dereth-plugin.wit",
+            schema::wit(pyreal_plugin_api::Game::Dereth),
+        ),
+        (
+            "docs/plugins/dereth.d.luau",
+            schema::luau_definitions(pyreal_plugin_api::Game::Dereth),
+        ),
     ] {
         let path = root.join(file);
         if pyreal_testkit::golden::rewriting() {
@@ -1823,8 +1916,8 @@ fn the_wit_interface_and_the_luau_definitions_are_what_the_schema_generates() {
 }
 
 /// The spec's plugin reference (`docs/plugins/reference/`) is what the plugin interface's code
-/// generates: the host operations, the permissions, the host capabilities, the UI node kinds, the
-/// host's limits and the conformance cases. `PYREAL_TEST_GOLDEN=1` rewrites the pages.
+/// generates: the host operations, the permissions, the host capabilities, the UI node kinds and
+/// the host's limits. `PYREAL_TEST_GOLDEN=1` rewrites the pages.
 #[test]
 fn the_plugin_reference_is_what_the_code_generates() {
     use pyreal_testkit::plugin_reference::{pages, REFERENCE_DIR};
@@ -1912,26 +2005,45 @@ fn the_compiled_test_plugins_module_is_built_from_its_sources() {
     );
 }
 
-/// The conformance folders hold exactly the cases these scenarios run: a case nobody runs is a
-/// claim nobody checks.
+/// The conformance cases Pyreal leaves out, and why: features held back from the 0.16 port so
+/// RynthSuite's movement is not changed, and path looks Pyreal does not draw yet.
+const LEFT_OUT: &[(&str, &str)] = &[
+    (
+        "nav/move-steer",
+        "held back: move-steer changes how a plugin's movement steers",
+    ),
+    ("nav/diagonal", "held back: a jump paired with a direction"),
+    (
+        "nav/journey-door",
+        "Pyreal's travel does not say which door stopped a journey",
+    ),
+];
+
+/// Every conformance case in the folders passes on the driver, or is skipped for a host it cannot
+/// be, but those Pyreal leaves out ([`LEFT_OUT`]): a case nobody runs is a claim nobody checks.
 #[test]
-fn every_core_case_is_run_by_a_scenario() {
-    let source = include_str!("plugins.rs");
-    for profile in [
-        "core",
-        "ui",
-        "overlay",
-        "nav",
-        "pregame",
-        "peers",
-        "automation",
-    ] {
-        for c in pyreal_testkit::conformance::cases(profile) {
-            assert!(
-                source.contains(&format!("\"{}\"", c.name)),
-                "no scenario runs the {profile} case {}",
-                c.name
-            );
+fn every_conformance_case_passes_on_the_driver() {
+    use pyreal_testkit::conformance::{cases, profiles, run, Verdict};
+    let mut failed = Vec::new();
+    let mut seen = Vec::new();
+    for profile in profiles() {
+        for c in cases(&profile) {
+            let id = format!("{profile}/{}", c.name);
+            if LEFT_OUT.iter().any(|(l, _)| *l == id) {
+                seen.push(id);
+                continue;
+            }
+            match &run(&c).verdict {
+                Verdict::Fail(why) => failed.push(format!("{id}: {}", why.join("; "))),
+                Verdict::Skip(why) => eprintln!("skipped {id}: {why}"),
+                Verdict::Pass => {}
+            }
         }
     }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+    assert_eq!(
+        seen.len(),
+        LEFT_OUT.len(),
+        "a case left out is not there: {seen:?}"
+    );
 }

@@ -446,6 +446,13 @@ impl PhysicsWorld {
         self.objects.get_mut(h)
     }
 
+    /// Every object the world holds, with its handle, in no order anything depends on.
+    pub fn objects(&self) -> impl Iterator<Item = (PhysHandle, &PhysicsObj)> + '_ {
+        self.objects
+            .handles()
+            .filter_map(|h| self.objects.get(h).map(|o| (h, o)))
+    }
+
     #[must_use]
     pub fn by_object_id(&self, id: ObjectId) -> Option<PhysHandle> {
         self.object_table.get(id.0).copied()
@@ -1398,6 +1405,46 @@ impl PhysicsWorld {
         // by the create-object handler in this tree, which attaches no motion manager to a server
         // object — [`ObjectPhysics::spawn`] creates a body and a `SetupGeometry` and stops there.
         true
+    }
+
+    /// The placement [`Self::enter_world`] would make for an object that is not in the world yet,
+    /// without making it: the finished transition, whose sphere path's current cell and position
+    /// are where the object would stand, or `None` where entry would be refused or would find no
+    /// cell. Nothing is committed: the object keeps its position, cell and shadows (as any
+    /// transition, the placement still stops a velocity it is told to kill and raises the notice
+    /// of a house barrier it meets). A host uses it to ask how a placement would come out before
+    /// it commits one. It does not ask the game record: for a body [placed as
+    /// sent](crate::obj::WeenieRestrictions::placed_as_sent), which entry does not place, it
+    /// answers the placement an ordinary body would get.
+    pub fn placement_transition(&mut self, h: PhysHandle, pos: &Position) -> Option<Transition> {
+        let target = {
+            let o = self.objects.get_mut(h)?;
+            if o.parent.is_some() {
+                return None;
+            }
+            // The position entry stores, normalised as storing it normalises it.
+            let kept = o.position;
+            o.store_position(pos);
+            let target = o.position;
+            o.position = kept;
+            target
+        };
+        let center = self.objects.get(h).map_or(Vec3::ZERO, |o| {
+            o.geometry
+                .path_spheres()
+                .first()
+                .map_or(Sphere::dummy().center, |s| s.center)
+        });
+        let (adjusted, cell) = self.adjust_position(&target, center)?;
+        let cell = cell?;
+        let t = self.run_transition(
+            h,
+            TransitionSeed::Placement {
+                begin_cell: Some(cell),
+            },
+            &adjusted,
+        )?;
+        t.sphere_path.curr_cell.is_some().then_some(t)
     }
 
     fn run_transition(

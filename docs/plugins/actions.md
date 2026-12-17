@@ -18,7 +18,11 @@ plugin, in the order the actions were asked for, and sends the next only when:
   request at a time);
 - for a use or a cast, no use or cast is awaiting its acknowledgement;
 - for a use, a fifth of a second has passed since the last (the interface's own pace for uses);
-- for an appraisal, the plugin has asked for fewer than five in the last second.
+- for an appraisal, the plugin has asked for fewer than five in the last second;
+- for a recipe query, a second has passed since the plugin's last.
+
+Pyreal keeps one action in flight at a time, whatever its kind: a selection, an appraisal or an
+answer waits behind a use or a cast still awaiting its answer, as every other action does.
 
 An action that waits more than 30 seconds for its turn fails as `busy`. A plugin may have at most
 256 actions queued. Unloading a plugin drops its queued actions.
@@ -33,15 +37,15 @@ applied what settled it, after that frame's state events.
 |---|---|
 | `timeout` | no answer within the action's time |
 | `busy` | it waited more than 30 seconds for its turn |
-| `refused (0x…)` | the server refused it; the number is the reason it gave |
+| `refused (0x…)`, `refused (words)` | the server refused it: the number is the reason it gave, or, where the server answers in words, its own words (a friend add of a name no character has fails `refused (That character does not exist.)`) |
 | `failed (0x…)` | a use or a cast was acknowledged as failed, with the reason |
 | `refused by the client` | the client's own checks stopped it: nothing was sent (a use while busy, an item already moving, a spell the character cannot cast) |
-| `target_gone` | an attack's target stopped being the selection before the attack was answered: its swing was dropped, or cancelled if it had gone out, and never lands on what is selected now ([automation](automation.md)) |
+| `target_gone` | an attack's target stopped being the selection before the attack was answered: its swing was dropped, or canceled if it had gone out, and never lands on what is selected now ([automation](automation.md)) |
 | `denied_by_world` | the world does not allow the action's automation domain without a gesture |
 | `automation_running` | the client's own automation works in the action's domain, or moves the character, and the action had no gesture behind it ([automation](automation.md#the-control-lease-automation)) |
 | `automation_paused` | the plugin holds an activity in the action's domain and the client's automation is paused; no gesture was behind it |
 | `player_moving` | the plugin holds an activity in the action's domain, the player has the controls, and the action is a cast, attack or stance change with no gesture behind it (a movement: [navigation](nav.md)) |
-| `unavailable` | the host has no way to carry it out, so nothing was sent. `unavailable (why)` is one the host cannot carry out just now |
+| `unavailable` | the host has no way to carry it out, so nothing was sent: a host inside another program fails at once each action that program gives it no way to ask for. `unavailable (why)` is one the host cannot carry out just now, with the reason |
 
 **Which refusal is an action's.** A server refusal names no request: `Communication_WeenieError`
 (`0x028A`) and its form with a string (`0x028B`) carry only a reason, and
@@ -57,6 +61,8 @@ Movements, pre-game operations and HTTPS requests are settled by their own signa
 | action | sends | settles when | timeout | domain |
 |---|---|---|---|---|
 | `act.select(id)` | nothing (a local selection) | the object is selected | 2 s | none |
+| `act.clear_selection()` | nothing (nothing is selected, as the Escape key leaves it) | nothing is selected | 2 s | none |
+| `act.close_container([id])` | the close of the open corpse or chest, as its window's close button sends it; with none open, or `id` naming another, it fails at the call | the corpse or chest is closed | 10 s | `loot` |
 | `act.appraise(id)` | an appraisal request, without opening the examination window | the appraisal arrives; the value is the appraisal | 5 s | none |
 | `act.confirm(question, yes)` | the answer to a question about the plugin's own act: a `craft.confirm` question about its combine, or a `game.confirm` question after its give or use; any other question fails as `not_yours`, one already answered or gone as `no_such_question` | the question is answered | 2 s | `craft` for a craft question; none after a give or use (the give or use took its own) |
 | `craft.recipes(items)` | a query of what `items` (1 to 64 of the character's own; any other is refused at the call) make used on one another, to a world that offered recipe answers; to any other it fails as `no_recipes`. One plugin's queries go a second apart at most | the world answers: the value is a list of `{ item, target, recipe, skill, difficulty, chance, makes = { name, wcid, count }, fails = { item_lost, target_lost } }`, one for each ordered pair with a recipe, `chance` the character's now (0 to 1); a world that says it was asked too soon fails it as `too_soon`, and one that finds an item not the character's as `not_held` | 10 s | none (it reads, and changes nothing); needs the `craft.recipes` capability |
@@ -82,8 +88,17 @@ Movements, pre-game operations and HTTPS requests are settled by their own signa
 | `trade.accept()`, `decline()`, `reset()`, `close()` | the matching trade message | the trade shows it | 10 s | `trade` |
 | `social.fellowship_create(name [, share_xp])` and the other fellowship actions | the matching fellowship message | the fellowship shows it | 10 s | `social` |
 | `social.friend_add(name)`, `friend_remove(id)` | the matching friends message | the friends list shows it | 10 s | `social` |
+| `social.answer(question, yes)` | the answer to a question put to the character (`social.question`: a fellowship invitation, an allegiance sworn to it, a Yes/No after the player's own give or use), as the player's click on the game's box sends it; the box closes. A question already answered, by the player or another plugin, or taken back fails as `no_such_question` | the question is answered | 2 s | `social` |
 | `character.raise_skill(id)`, `raise_attribute(id)`, `raise_vital(id)` | a raise by one, at its experience cost | the level has risen | 10 s | only with a gesture |
+| `character.set_shortcut(slot, id)` | the object put in shortcut slot `slot` (1 to 18) as the player dropping it there would, or with no `id` the slot's shortcut removed; an empty slot to empty fails at the call | the slot holds it, or nothing | 10 s | only with a gesture |
+| `character.use_shortcut(slot)` | a use of what shortcut slot `slot` (1 to 18) holds, as `act.use` sends it; an empty slot fails at the call | as `act.use` | 10 s | as `act.use` |
+| `bindings.capture()` | nothing: the host's prompt for a key | the player presses one (`{ key, token }`) or cancels (nil) | none | only with a gesture |
+| `bindings.bind(target, token)` | nothing: the key given to the target, taken from whatever had it | the key map holds it; the value is what it was taken from | none | only with a gesture |
+| `bindings.unbind(target, key)` | nothing: the key taken off the target | the key map no longer holds it | none | only with a gesture |
+| `character.train_skill(id)` | the training of an untrained skill, at its price in skill credits; a skill trained already, or one the game doesn't let the player train, fails at the call | the skill is trained | 10 s | only with a gesture |
 | `character.set_option(name, value)` | the option change (`name` in snake case: `view_combat_target`) | the option reads the value | 2 s | only with a gesture |
+| `quests.abandon(id)` | the abandon of that contract, as the quest panel's Abandon button sends it; a contract the character does not hold fails as `refused by the client`, and on a world whose game has no contracts as `unavailable (this world has no contracts)`, nothing sent | the contract is gone from `quests.list` | 10 s | only with a gesture |
+| `quests.refresh_flags()` | `@myquests`, and behind it a command no server has, whose answer ends the list: two of the plugin's chat lines ([the chat allowance](api.md#the-chat-allowance)); none when it joins a request already out, as a second ask does; a plugin without two left fails at the call | the answer's end, or the server not answering: the value is what `quests.flags()` then answers | 10 s, after which a server that answered nothing is taken as not sharing its flags | none |
 | `combat.set_mode(mode)` | the combat toggle, when the mode differs | the character is in (or out of) a combat mode | 5 s | `combat` |
 | `combat.attack(target [, opts])` | the target's selection, then the combat window's power, height and release | a swing ended or begun, or the attack sequence's end with no refusal ([automation](automation.md)) | 20 s | `combat` |
 | `magic.cast(spell [, target])` | a selection of the target, then the cast | the cast is acknowledged | 10 s | `buff` on oneself or what one holds; on anyone else `support` when the spell helps (the spell table marks it beneficial: a buff, a protection) and `combat` when not; `heal` asked for as a heal. With no target a spell lands where the client casts it: on oneself for a self spell, else on the selection, else nowhere (`buff` when it helps, `combat` when not) |

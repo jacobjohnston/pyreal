@@ -1,14 +1,15 @@
 //! The host operations a plugin reaches through its bindings: one per API function, each checking
 //! its arguments, the world's policy and the rate ceilings before it acts.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pyreal_client_contract::chat::interface::ChatMessage;
 use pyreal_client_contract::view::Vital;
 use pyreal_client_model::cmd::CommandInterp;
-use pyreal_client_runtime::frame_hook::{HookFrame, NavKey};
+use pyreal_client_runtime::frame_hook::{CameraKey, HookFrame, NavKey};
 use pyreal_client_runtime::travel::{TravelAllow, TravelTarget};
 use pyreal_plugin_api::event;
+use pyreal_plugin_api::Game;
 use pyreal_plugin_api::{
     ApiVersion, AutoDomain, BotFeature, CallError, HostCalls, HostCapability, Permission, UiNode,
     Value,
@@ -16,7 +17,6 @@ use pyreal_plugin_api::{
 use pyreal_primitives::{ObjectId, Position};
 
 use crate::observe::chat_type;
-use crate::places::{raised, SIGHT_HEIGHT};
 use crate::slot::{SlotState, Timer, Window};
 use crate::HostConfig;
 
@@ -41,8 +41,21 @@ pub const RETAIL_PANELS: &[&str] = &[
     "examination",
 ];
 
-/// The physics state's ethereal bit: set on a door while it stands open.
-const ETHEREAL: u32 = 0x0000_0004;
+/// The game's own pages a plugin may open or close (`retail_ui.open`), each interface mapping them
+/// onto what it has.
+pub const RETAIL_PAGES: &[&str] = &[
+    "inventory",
+    "character",
+    "spellbook",
+    "effects",
+    "map",
+    "social",
+    "fellowship",
+    "quests",
+    "character_info",
+    "options",
+    "help",
+];
 
 /// The most local chat lines one plugin may print in one frame.
 pub const PRINTS_PER_FRAME: usize = 50;
@@ -70,6 +83,8 @@ pub struct Shared {
     pub layout_dirty: bool,
     /// Local lines to print, in order.
     pub printed: Vec<ChatMessage>,
+    /// What the host did with its plugins, kept only when asked ([`crate::PluginHost::keep_notes`]).
+    pub notes: Option<Vec<crate::Note>>,
     /// This frame's chat lines to hide, by index.
     pub hidden: Vec<usize>,
     /// Every claimed verb and its plugin, to refuse a second claim.
@@ -88,6 +103,17 @@ pub struct Shared {
     pub session: crate::session::Session,
     /// Messages for the other clients, sent at the end of the frame.
     pub peers_out: Vec<crate::peers::PeerMessage>,
+    /// The camera controls the plugins pressed and let go of this frame, in order.
+    pub camera_out: Vec<(CameraKey, bool)>,
+    /// The camera controls each plugin holds, by its id: let go of when it stops.
+    pub camera_held: BTreeMap<String, BTreeSet<CameraKey>>,
+    /// The floor under the world's ambient light, `0xRRGGBB`, and the plugin that set it last:
+    /// taken away when it stops.
+    pub light_floor: Option<(String, u32)>,
+    /// The sounds the plugins asked to play this frame, in order.
+    pub sounds_out: Vec<pyreal_client_runtime::frame_hook::HookSound>,
+    /// The game's sounds the plugins have played, decoded, by id.
+    pub game_sounds: BTreeMap<u32, std::sync::Arc<pyreal_audio::wave::Sample>>,
     /// Requests to start at the end of the frame.
     pub net_out: Vec<(i64, crate::net::HttpRequest)>,
     /// Requests outstanding: the asking plugin, and whether the answer is an image.
@@ -111,18 +137,42 @@ pub struct Shared {
     pub import_requests: Vec<crate::import::Request>,
     /// What plugins asked of the game's own panels: panel to (plugin, hidden, place).
     pub retail_ui: BTreeMap<String, RetailPanel>,
+    /// The game's pages the interface has, and whether each is open, as the host last said.
+    pub retail_pages: BTreeMap<String, bool>,
+    /// Pages plugins asked to open (true) or close since the host last took them, in order.
+    pub page_requests: Vec<(String, bool)>,
+    /// The game object the player carries on the pointer, as the host last said.
+    pub dragging: Option<u32>,
+    /// Objects plugins put on the pointer since the host last took them, by plugin.
+    pub drag_requests: Vec<(String, u32)>,
+    /// The plugin that started each drag in progress, by object.
+    pub dragged_by: BTreeMap<u32, String>,
     /// Service calls made this frame, delivered at the next.
     pub service_calls: Vec<crate::services::ServiceCall>,
+    /// Where the player's input goes among the plugins' windows of their own drawing.
+    pub immediate: pyreal_plugin_immediate::Router,
+    /// Text plugins copied, for the clipboard, the last last.
+    pub copied: Vec<String>,
     /// Calls delivered and not yet answered, by id.
     pub service_pending: BTreeMap<i64, crate::services::Pending>,
     /// Every running, active plugin's services as they stood at the frame's start: provider,
     /// service and the callers it allows.
     pub service_index: Vec<(String, String, Option<std::collections::BTreeSet<String>>)>,
+    /// The places a plugin searches (`nav.search`), indexed as the client's stores change.
+    pub(crate) index: crate::search::PlaceIndex,
     /// The player's items as `inventory.items` answers them, kept for the rest of the frame: the
     /// game holds still while the host steps, and a macro's entries ask again and again.
     pub held_items: Option<Value>,
     /// The automation engine for the character in the world, opened at login.
     pub automation: Option<crate::automation::Native>,
+    /// The status board: what each plugin publishes, and who subscribes to whom.
+    pub status: crate::status::Board,
+    /// When each held contract's record arrived on the game's clock, for `quests`.
+    pub quests: crate::quests::Anchors,
+    /// The server's quest flags and the request for them out, for `quests.flags`.
+    pub quest_flags: crate::quest_flags::Reader,
+    /// The player's keys as the plugins reach them, for `bindings`.
+    pub bindings: crate::bindings::Bindings,
 }
 
 /// The most toasts one plugin shows at once, and the longest a toast shows, in seconds.
@@ -177,6 +227,19 @@ fn sent_job(table: &CommandInterp, verb: &str, args: &str) -> SentJob {
 }
 
 impl Shared {
+    /// Tell the player `text` in the host's own words: a line in the chat, and a note of it.
+    pub fn tell(&mut self, text: &str) {
+        self.note(crate::Note::Told(text.to_owned()));
+        self.printed.push(crate::host_line(text));
+    }
+
+    /// Keep `note`, where notes are kept.
+    pub fn note(&mut self, note: crate::Note) {
+        if let Some(notes) = self.notes.as_mut() {
+            notes.push(note);
+        }
+    }
+
     /// The store scopes open now: everywhere, then the world and the character once logged in.
     #[must_use]
     pub fn scope_keys(&self) -> Vec<String> {
@@ -207,6 +270,20 @@ pub struct Call<'a, 'f> {
     /// The game's data files.
     pub data: &'a dyn crate::gamedata::PluginGameData,
 }
+
+/// The farthest from its target a route may end that `nav.path`'s `near` asks for, metres.
+pub const MAX_NEAR: f64 = 50.0;
+
+/// How many entries `nav.known_places` and `nav.known_portals` answer an ask that narrows nothing
+/// unless its `limit` says: a page of the world's thousands, the nearest first.
+pub const LIST_PAGE: usize = 100;
+
+/// The most entries `nav.known_places` and `nav.known_portals` answer at once: a `limit` past it
+/// answers this many.
+pub const LIST_MOST: usize = 250;
+
+/// The most text a plugin copies to the clipboard at once.
+pub const COPY_MAX: usize = 1 << 20;
 
 /// The most bytes one data file a plugin saves may hold, and the most files its data folder may.
 pub const DATA_FILE_MAX: usize = 4 << 20;
@@ -271,6 +348,46 @@ fn millis(v: &Value, min: f64, max: f64, what: &str) -> Result<f64, CallError> {
         })
 }
 
+/// The movement control a held motion names.
+fn motion_key(v: &Value) -> Result<NavKey, CallError> {
+    match v.as_str() {
+        Some("forward") => Ok(NavKey::Forward),
+        Some("backward") => Ok(NavKey::Backward),
+        Some("strafe_left") => Ok(NavKey::StrafeLeft),
+        Some("strafe_right") => Ok(NavKey::StrafeRight),
+        Some("turn_left") => Ok(NavKey::TurnLeft),
+        Some("turn_right") => Ok(NavKey::TurnRight),
+        _ => Err(bad(
+            "a motion is forward, backward, strafe_left, strafe_right, turn_left or turn_right",
+        )),
+    }
+}
+
+/// The controls a motion or a jump's direction names: one, by `one`, or two, a list of a forward or
+/// backward control and a strafe, held together (a diagonal). The forward or backward one first.
+fn paired_keys(
+    v: &Value,
+    one: impl Fn(&Value) -> Result<NavKey, CallError>,
+    what: &str,
+) -> Result<(NavKey, Option<NavKey>), CallError> {
+    let Some(list) = v.as_list() else {
+        return Ok((one(v)?, None));
+    };
+    let along = |k: NavKey| matches!(k, NavKey::Forward | NavKey::Backward);
+    let side = |k: NavKey| matches!(k, NavKey::StrafeLeft | NavKey::StrafeRight);
+    match list {
+        [k] => Ok((one(k)?, None)),
+        [a, b] => match (one(a)?, one(b)?) {
+            (a, b) if along(a) && side(b) => Ok((a, Some(b))),
+            (a, b) if side(a) && along(b) => Ok((b, Some(a))),
+            _ => Err(bad(format!(
+                "{what} names two controls only as forward or backward and a strafe"
+            ))),
+        },
+        _ => Err(bad(format!("{what} names one control, or two"))),
+    }
+}
+
 /// A flag that may be left out (false).
 fn flag(v: &Value, what: &str) -> Result<bool, CallError> {
     match v {
@@ -279,6 +396,14 @@ fn flag(v: &Value, what: &str) -> Result<bool, CallError> {
             .as_bool()
             .ok_or_else(|| bad(format!("{what} is true or false"))),
     }
+}
+
+/// Argument `i` as a whole number from 0 to `u32::MAX`.
+fn arg_u32(args: &[Value], i: usize, what: &str) -> Result<u32, CallError> {
+    args.get(i)
+        .and_then(Value::as_i64)
+        .and_then(|n| u32::try_from(n).ok())
+        .ok_or_else(|| bad(format!("{what} is a whole number of 0 or more")))
 }
 
 fn arg_id(args: &[Value], i: usize) -> Result<ObjectId, CallError> {
@@ -290,7 +415,7 @@ fn arg_id(args: &[Value], i: usize) -> Result<ObjectId, CallError> {
 }
 
 impl Call<'_, '_> {
-    fn frame(&self, op: &str) -> Result<&HookFrame<'_>, CallError> {
+    pub(crate) fn frame(&self, op: &str) -> Result<&HookFrame<'_>, CallError> {
         self.frame.ok_or_else(|| {
             CallError::Failed(format!(
                 "{op} is not available while the plugin loads outside the game"
@@ -298,7 +423,7 @@ impl Call<'_, '_> {
         })
     }
 
-    fn now(&self) -> f64 {
+    pub(crate) fn now(&self) -> f64 {
         self.frame.map_or(0.0, |f| f.local_time)
     }
 
@@ -439,7 +564,7 @@ impl Call<'_, '_> {
                     .get(&id.0)
                     .map(|(_, t)| *t - self.slot.loaded_at),
             ),
-            "open" => Value::from(f.world.physics(id).map(|p| p.state & ETHEREAL != 0)),
+            "open" => Value::from(crate::reads::open(f, id)),
             _ => Value::Nil,
         })
     }
@@ -965,7 +1090,7 @@ impl Call<'_, '_> {
         })
     }
 
-    fn capability(&self, op: &str, cap: HostCapability) -> Result<(), CallError> {
+    pub(crate) fn capability(&self, op: &str, cap: HostCapability) -> Result<(), CallError> {
         if self.config.capabilities.contains(&cap) {
             Ok(())
         } else {
@@ -977,6 +1102,12 @@ impl Call<'_, '_> {
     fn nav(&mut self, name: &str, args: &Value) -> Result<Value, CallError> {
         if name == "nav.path" {
             return self.path(args);
+        }
+        if name == "nav.where" {
+            return self.where_place(args);
+        }
+        if name == "nav.rooms" {
+            return self.rooms_of(args);
         }
         self.capability(name, HostCapability::NavMoveto)?;
         let range = |d: f64| -> Result<f64, CallError> {
@@ -997,6 +1128,15 @@ impl Call<'_, '_> {
                     return Ok(Value::Nil);
                 }
                 if let Some(s) = self.shared.nav.stop(&me) {
+                    self.shared.actions.settle_later(s);
+                }
+                return Ok(Value::Nil);
+            }
+            "nav.release" => {
+                // Letting go is always allowed: it touches only the motion this plugin holds.
+                let me = self.slot.manifest.id.to_string();
+                let key = motion_key(args.get("kind"))?;
+                if let Some(s) = self.shared.nav.release(&me, key, self.now()) {
                     self.shared.actions.settle_later(s);
                 }
                 return Ok(Value::Nil);
@@ -1046,9 +1186,9 @@ impl Call<'_, '_> {
             "nav.move_along" => {
                 // The host's own steering runs it, which is there where its journeys are.
                 self.capability(name, HostCapability::NavJourney)?;
-                let points = args
-                    .get("points")
-                    .as_list()
+                // A list of places, or the same places packed as parallel lists of numbers.
+                let points = crate::places::Points::of(args.get("points"), false)
+                    .transpose()?
                     .filter(|p| (1..=crate::nav::PATH_POINTS).contains(&p.len()))
                     .ok_or_else(|| {
                         bad(format!(
@@ -1057,10 +1197,7 @@ impl Call<'_, '_> {
                         ))
                     })?;
                 crate::nav::Goal::MoveAlong {
-                    points: points
-                        .iter()
-                        .map(crate::places::from_value)
-                        .collect::<Result<_, _>>()?,
+                    points: points.places()?,
                     range: range(2.0)?,
                 }
             }
@@ -1075,6 +1212,7 @@ impl Call<'_, '_> {
                     .filter(|h| h.is_finite())
                     .ok_or_else(|| bad("nav.face takes a heading in degrees"))?
                     .rem_euclid(360.0),
+                at_once: flag(args.get("at_once"), "nav.face's at_once")?,
             },
             "nav.jump" => crate::nav::Goal::Jump {
                 heading: match args.get("heading") {
@@ -1086,7 +1224,12 @@ impl Call<'_, '_> {
                             .rem_euclid(360.0),
                     ),
                 },
-                hold: millis(args.get("ms"), 0.0, crate::nav::JUMP_MAX_SECS, "a jump's ms")?,
+                hold: millis(
+                    args.get("ms"),
+                    0.0,
+                    crate::nav::JUMP_MAX_SECS,
+                    "a jump's ms",
+                )?,
                 walk: flag(args.get("walk"), "a jump's walk")?,
                 direction: match args.get("direction") {
                     Value::Nil => None,
@@ -1095,32 +1238,31 @@ impl Call<'_, '_> {
                         Some("backward") => NavKey::Backward,
                         Some("strafe_left") => NavKey::StrafeLeft,
                         Some("strafe_right") => NavKey::StrafeRight,
-                        _ => {
-                            return Err(bad(
-                                "a jump's direction is forward, backward, strafe_left or strafe_right",
-                            ))
-                        }
+                        _ => return Err(bad(
+                            "a jump's direction is forward, backward, strafe_left or strafe_right",
+                        )),
                     }),
                 },
                 settle: false,
             },
-            "nav.motion" => crate::nav::Goal::Motion {
-                key: match args.get("kind").as_str() {
-                    Some("forward") => NavKey::Forward,
-                    Some("backward") => NavKey::Backward,
-                    Some("strafe_left") => NavKey::StrafeLeft,
-                    Some("strafe_right") => NavKey::StrafeRight,
-                    Some("turn_left") => NavKey::TurnLeft,
-                    Some("turn_right") => NavKey::TurnRight,
-                    _ => {
-                        return Err(bad(
-                            "a motion is forward, backward, strafe_left, strafe_right, turn_left or turn_right",
-                        ))
-                    }
-                },
-                secs: millis(args.get("ms"), 0.05, crate::nav::MOTION_MAX_SECS, "a motion's ms")?,
-                walk: flag(args.get("walk"), "a motion's walk")?,
-            },
+            "nav.motion" => {
+                let (key, also) = paired_keys(args.get("kind"), motion_key, "a motion")?;
+                crate::nav::Goal::Motion {
+                    key,
+                    also,
+                    // Left out, it is held until the plugin lets it go.
+                    secs: match args.get("ms") {
+                        Value::Nil => None,
+                        ms => Some(millis(
+                            ms,
+                            0.05,
+                            crate::nav::MOTION_MAX_SECS,
+                            "a motion's ms",
+                        )?),
+                    },
+                    walk: flag(args.get("walk"), "a motion's walk")?,
+                }
+            }
             other => return Err(CallError::Unknown(other.to_owned())),
         };
         let action = goal.action();
@@ -1198,15 +1340,73 @@ impl Call<'_, '_> {
             .unwrap_or_default()
     }
 
-    /// The walking route to a target, planned by the client and not walked (`nav.path`):
-    /// answers the promise's id. Planning moves nothing, so it needs no domain.
+    /// The walking route to a target, planned by the client and not walked (`nav.path`): from
+    /// `from` (an object or a place; the character when absent), ending within `near` metres of
+    /// the target when given. Answers the promise's id. Planning moves nothing, so it needs no
+    /// domain.
     fn path(&mut self, args: &Value) -> Result<Value, CallError> {
         self.capability("nav.path", HostCapability::NavPath)?;
         let target = self.travel_target(args.get("target"))?;
+        let from = match args.get("from") {
+            Value::Nil => None,
+            v => Some(match v.as_i64().or_else(|| v.get("id").as_i64()) {
+                Some(id) => {
+                    let id =
+                        u32::try_from(id).map_err(|_| bad("an object id is a whole number"))?;
+                    self.frame("nav.path")?
+                        .places
+                        .object(ObjectId(id))
+                        .ok_or_else(|| CallError::Failed("nav.path's from has no place".into()))?
+                }
+                None => crate::places::from_value(v)?,
+            }),
+        };
+        let near = match args.get("near") {
+            Value::Nil => None,
+            n => {
+                let n = n
+                    .as_f64()
+                    .filter(|n| *n > 0.0 && *n <= MAX_NEAR)
+                    .ok_or_else(|| {
+                        bad(format!(
+                            "nav.path's near is metres, more than 0 and at most {MAX_NEAR}"
+                        ))
+                    })?;
+                #[allow(clippy::cast_possible_truncation)] // LINT-OK: metres up to 50
+                Some(n as f32)
+            }
+        };
+        let me = self.slot.manifest.id.to_string();
+        let id = self.shared.actions.allocate();
+        self.shared.nav.route(&me, id, target, from, near);
+        Ok(Value::Int(id))
+    }
+
+    /// What ground a place is on, and the stretch of it a walk joins (`nav.where`): answers the
+    /// promise's id. It moves nothing, so it needs no domain.
+    fn where_place(&mut self, args: &Value) -> Result<Value, CallError> {
+        self.capability("nav.where", HostCapability::NavPath)?;
+        let at = self.asked_place(args, "nav.where")?;
         let me = self.slot.manifest.id.to_string();
         self.plans_free(&me)?;
         let id = self.shared.actions.allocate();
-        self.shared.nav.route(&me, id, target);
+        self.shared.nav.where_place(&me, id, at);
+        Ok(Value::Int(id))
+    }
+
+    /// The rooms of the dungeon or building a place is in, and the ways between them
+    /// (`nav.rooms`): answers the promise's id. One at a time for each plugin.
+    fn rooms_of(&mut self, args: &Value) -> Result<Value, CallError> {
+        self.capability("nav.rooms", HostCapability::NavPath)?;
+        let at = self.asked_place(args, "nav.rooms")?;
+        let me = self.slot.manifest.id.to_string();
+        if self.shared.nav.rooms_waiting(&me) {
+            return Err(CallError::Failed(
+                "nav.rooms answers one at a time: the last one is not answered yet".into(),
+            ));
+        }
+        let id = self.shared.actions.allocate();
+        self.shared.nav.rooms_of(&me, id, at);
         Ok(Value::Int(id))
     }
 
@@ -1221,37 +1421,96 @@ impl Call<'_, '_> {
         Ok(())
     }
 
-    /// Whether a straight line from the character (or `from`) to `target` is clear of what stands
-    /// in the world (`nav.sight`): each end a metre above the ground the place or object stands
-    /// on. Nil where the host cannot tell, or the two are more than [`crate::places::SIGHT_MAX`]
-    /// apart.
-    fn sight(&self, args: &[Value]) -> Result<Value, CallError> {
-        self.capability("nav.sight", HostCapability::NavPath)?;
-        let f = self.frame("nav.sight")?;
-        let end = |v: &Value| -> Result<Option<Position>, CallError> {
-            if let Some(id) = v.as_i64().or_else(|| v.get("id").as_i64()) {
+    /// The object or place a query asks about (`args.place`).
+    fn asked_place(&self, args: &Value, what: &str) -> Result<Position, CallError> {
+        let place = args.get("place");
+        let at = match place.as_i64().or_else(|| place.get("id").as_i64()) {
+            Some(id) => {
                 let id = u32::try_from(id).map_err(|_| bad("an object id is a whole number"))?;
-                return Ok(f.places.object(pyreal_primitives::ObjectId(id)));
+                self.frame(what)?
+                    .places
+                    .object(ObjectId(id))
+                    .ok_or_else(|| CallError::Failed(format!("{what}'s object has no place")))?
             }
-            crate::places::from_value(v).map(Some)
+            None if place.is_nil() => {
+                return Err(bad(format!("{what} asks about an object or a place")));
+            }
+            None => crate::places::from_value(place)?,
         };
-        let to = match args.first() {
-            Some(v) if !v.is_nil() => end(v)?,
-            _ => return Err(bad("nav.sight looks at an object or a place")),
+        Ok(at)
+    }
+
+    /// What a list of places is to keep, from its call's first argument: nil (a page of all of
+    /// it), or a table of `name`, `kind`, `landblock`, `near`, `within` and `limit`.
+    /// Measured from the character when `within` or `limit` is given without `near`, or when the
+    /// ask narrows nothing.
+    fn list_filter(&self, args: &[Value]) -> Result<ListFilter, CallError> {
+        let character = || self.frame.and_then(|f| f.places.player());
+        let Some(v) = args.first().filter(|v| !v.is_nil()) else {
+            return Ok(ListFilter {
+                near: character(),
+                ..ListFilter::default()
+            });
         };
-        let from = match args.get(1) {
-            Some(v) if !v.is_nil() => end(v)?,
-            _ => f.places.player(),
+        // An empty name keeps every entry: it narrows nothing.
+        let name = v
+            .get("name")
+            .as_str()
+            .filter(|n| !n.is_empty())
+            .map(str::to_lowercase);
+        let kinds = match v.get("kind") {
+            k if k.is_nil() => None,
+            k => match (k.as_str(), k.as_list()) {
+                (Some(one), _) => Some(vec![one.to_owned()]),
+                (None, Some(list)) => Some(
+                    list.iter()
+                        .filter_map(|k| k.as_str().map(str::to_owned))
+                        .collect(),
+                ),
+                _ => return Err(bad("kind is a word or a list of words")),
+            },
         };
-        let (Some(from), Some(to)) = (from, to) else {
-            return Ok(Value::Nil);
+        #[allow(clippy::cast_possible_truncation)]
+        let within = v.get("within").as_f64().map(|w| w as f32);
+        let limit = match v.get("limit").as_i64() {
+            Some(n) => Some(usize::try_from(n).map_err(|_| bad("limit is a count"))?),
+            None => None,
         };
-        if crate::places::distance(&from, &to) > crate::places::SIGHT_MAX {
-            return Ok(Value::Nil);
-        }
-        Ok(f.places
-            .sight(&raised(&from, SIGHT_HEIGHT), &raised(&to, SIGHT_HEIGHT))
-            .map_or(Value::Nil, Value::Bool))
+        let landblock = match v.get("landblock").as_i64() {
+            Some(n) => Some(u16::try_from(n).map_err(|_| bad("a landblock is 0 to 0xFFFF"))?),
+            None => None,
+        };
+        let narrows = name.is_some() || kinds.is_some() || landblock.is_some() || within.is_some();
+        let near = match v.get("near") {
+            n if n.is_nil() => (within.is_some() || limit.is_some() || !narrows)
+                .then(character)
+                .flatten(),
+            n => Some(crate::places::from_value(n)?),
+        };
+        Ok(ListFilter {
+            name,
+            kinds,
+            near,
+            within,
+            limit,
+            landblock,
+            from: 0,
+        })
+    }
+
+    /// A list of places' filter with the page it asks for: its `from`, counted from 1 as
+    /// `magic.known`'s pages are (0 is the first too).
+    fn list_page(&self, args: &[Value]) -> Result<ListFilter, CallError> {
+        let mut filter = self.list_filter(args)?;
+        filter.from = match args.first().map_or(&Value::Nil, |v| v.get("from")) {
+            f if f.is_nil() => 0,
+            f => f
+                .as_i64()
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or_else(|| bad("from is a whole number, counted from 1"))?
+                .saturating_sub(1),
+        };
+        Ok(filter)
     }
 
     /// A journey (`nav.path_to`) or its plan (`nav.plan`): answers the promise's id.
@@ -1400,6 +1659,75 @@ impl Call<'_, '_> {
         Ok(Value::Int(id))
     }
 
+    /// `bindings.capture`, `bindings.bind` or `bindings.unbind`, after the player's gesture:
+    /// answers its promise's id; the host's prompt, or the client, answers it.
+    fn bindings_request(&mut self, name: &'static str, a: &Value) -> Result<Value, CallError> {
+        use crate::bindings::Request;
+        self.capability(name, HostCapability::Bindings)?;
+        if self.slot.activation_until < self.now() {
+            return Err(CallError::Failed(format!(
+                "{name} can only follow the player's click or command"
+            )));
+        }
+        let me = self.slot.manifest.id.to_string();
+        match name {
+            "bindings.capture" => {
+                let asker = format!(
+                    "{} {} ({me})",
+                    crate::shown::bounded(&self.slot.manifest.name, crate::shown::NAME),
+                    crate::shown::bounded(
+                        &self.slot.manifest.version.to_string(),
+                        crate::shown::NAME
+                    ),
+                );
+                let id = self.shared.actions.allocate();
+                self.shared.bindings.capture(id, &me, asker);
+                Ok(Value::Int(id))
+            }
+            "bindings.bind" => {
+                let token = a
+                    .get("token")
+                    .as_i64()
+                    .and_then(|t| u64::try_from(t).ok())
+                    .ok_or_else(|| bad("bindings.bind takes a token from bindings.capture"))?;
+                if !self.shared.bindings.holds(&me, token) {
+                    return Err(CallError::Failed(
+                        "that token is no key the player gave this plugin".to_owned(),
+                    ));
+                }
+                let target = self
+                    .shared
+                    .bindings
+                    .target(&me, a.get("target"), true)
+                    .map_err(bad)?
+                    .ok_or_else(|| bad("bindings.bind names what the key is given to"))?;
+                let id = self.shared.actions.allocate();
+                self.shared
+                    .bindings
+                    .request(&me, name, Request::Bind { id, target, token });
+                Ok(Value::Int(id))
+            }
+            _ => {
+                let key = a
+                    .get("key")
+                    .as_str()
+                    .ok_or_else(|| bad("bindings.unbind names the key, as bindings.of gives it"))?
+                    .to_owned();
+                let target = self
+                    .shared
+                    .bindings
+                    .target(&me, a.get("target"), false)
+                    .map_err(bad)?
+                    .ok_or_else(|| CallError::Failed("that command has no key".to_owned()))?;
+                let id = self.shared.actions.allocate();
+                self.shared
+                    .bindings
+                    .request(&me, name, Request::Unbind { id, target, key });
+                Ok(Value::Int(id))
+            }
+        }
+    }
+
     /// A call to another plugin's service (see [`crate::services`]): answers its promise's id.
     fn services_call(&mut self, args: &Value) -> Result<Value, CallError> {
         let plugin = args
@@ -1443,6 +1771,44 @@ impl Call<'_, '_> {
                 gesture: self.slot.activation_until >= now,
             });
         Ok(Value::Int(id))
+    }
+
+    /// One of the status board's operations (see [`crate::status`]). Publishing needs no
+    /// permission, as offering a service needs none; reading and subscribing are `plugins.call`'s,
+    /// as calling a service is.
+    fn status(&mut self, op: &str, args: &[Value]) -> Result<Value, CallError> {
+        self.capability(op, HostCapability::Status)?;
+        let me = self.slot.manifest.id.to_string();
+        let refused = |r: crate::status::Refusal| CallError::Failed(r.text());
+        let board = &mut self.shared.status;
+        if op == "status.publish" {
+            let key = arg_str(args, 0, "the key")?;
+            let value = args.get(1).cloned().unwrap_or_default();
+            board.publish(&me, key, value).map_err(refused)?;
+            return Ok(Value::Nil);
+        }
+        if !self.slot.has(Permission::PluginsCall) {
+            return Err(CallError::Failed(format!(
+                "{op} needs the plugins.call permission"
+            )));
+        }
+        let plugin = arg_str(args, 0, "the plugin's id")?;
+        match op {
+            "status.read" => {
+                let key = arg_str(args, 1, "the key")?;
+                Ok(board.read(plugin, key).cloned().unwrap_or_default())
+            }
+            "status.read_all" => Ok(board.read_all(plugin)),
+            "status.subscribe" => {
+                board.subscribe(&me, plugin).map_err(refused)?;
+                Ok(Value::Nil)
+            }
+            "status.unsubscribe" => {
+                board.unsubscribe(&me, plugin);
+                Ok(Value::Nil)
+            }
+            _ => Err(CallError::Unknown(op.to_owned())),
+        }
     }
 
     /// An HTTPS request (see [`crate::net`]): answers its promise's id. A request goes out only
@@ -1508,9 +1874,108 @@ impl Call<'_, '_> {
                 crate::overlay::MAX_MARKERS
             )));
         }
+        if let Some(style) = &m.style {
+            let paths = self
+                .slot
+                .markers
+                .values()
+                .filter(|k| k.style.is_some())
+                .count();
+            if paths >= crate::overlay::MAX_PATHS {
+                return Err(CallError::Failed(format!(
+                    "a plugin may keep at most {} paths",
+                    crate::overlay::MAX_PATHS
+                )));
+            }
+            if let pyreal_client_contract::overlay::PathLook::Image(name) = &style.look {
+                if !self.slot.pictures.kept.contains_key(name) {
+                    return Err(CallError::BadArgs(format!(
+                        "the plugin has no picture {name:?} (a PNG of its package, at most {} pixels a side)",
+                        crate::pictures::MAX_SIDE
+                    )));
+                }
+            }
+        }
         self.shared.next_marker += 1;
         let id = self.shared.next_marker;
         self.slot.markers.insert(id, m);
+        Ok(Value::Int(id))
+    }
+
+    /// `quests.abandon`: refused at once, nothing sent, for a contract the character does not hold
+    /// or on a world whose game has no contracts; otherwise an action like any other.
+    fn abandon_contract(&mut self, args: &Value) -> Result<Value, CallError> {
+        const NAME: &str = "quests.abandon";
+        self.capability(NAME, HostCapability::Quests)?;
+        let frame = self.frame(NAME)?;
+        let id = args
+            .get("id")
+            .as_i64()
+            .and_then(|i| u32::try_from(i).ok())
+            .filter(|i| *i != 0)
+            .ok_or_else(|| bad("quests.abandon takes a contract's number"))?;
+        let interactive = self.slot.activation_until >= frame.local_time;
+        if !interactive && crate::actions::gesture_only(NAME) {
+            return Err(CallError::Failed(format!(
+                "{NAME} can only follow the player's click or command"
+            )));
+        }
+        let me = self.slot.manifest.id.to_string();
+        let era = frame
+            .view
+            .era()
+            .map(pyreal_client_contract::EraView::features);
+        if pyreal_client_contract::era::EraSurface::Contracts.refused(era) {
+            return Ok(Value::Int(self.shared.actions.refuse(
+                &me,
+                NAME,
+                "unavailable (this world has no contracts)",
+            )));
+        }
+        if !frame.world.contract_trackers().contains_key(&id) {
+            return Ok(Value::Int(self.shared.actions.refuse(
+                &me,
+                NAME,
+                "refused by the client",
+            )));
+        }
+        self.act(NAME, args)
+    }
+
+    /// `quests.refresh_flags`: ask the server for the character's quest flags, sending
+    /// [`crate::quest_flags::ASK`] and the line that bounds its answer from the plugin's own chat
+    /// allowance; or join the request already out, which costs nothing. Answers the promise's id,
+    /// settled with the answer.
+    fn refresh_flags(&mut self) -> Result<Value, CallError> {
+        const NAME: &str = "quests.refresh_flags";
+        self.capability(NAME, HostCapability::QuestsFlags)?;
+        let frame = self.frame(NAME)?;
+        if frame.world.player.is_none() {
+            return Err(CallError::Failed(format!(
+                "{NAME} needs a character in the world"
+            )));
+        }
+        let now = self.now();
+        let me = self.slot.manifest.id.to_string();
+        if !self.shared.quest_flags.asking() {
+            let pace = &mut self.slot.chat_pace;
+            if pace.room(now) < crate::quest_flags::LINES {
+                return Err(CallError::Failed(
+                    "a plugin may send one chat line a second (three at once), and asking for \
+                     the quest flags takes two"
+                        .into(),
+                ));
+            }
+            for _ in 0..crate::quest_flags::LINES {
+                pace.note(now);
+            }
+        }
+        let id = self.shared.actions.allocate();
+        if self.shared.quest_flags.ask(now, (me, id)) {
+            self.shared
+                .chat_out
+                .extend([crate::quest_flags::ASK, crate::quest_flags::BOUND].map(str::to_owned));
+        }
         Ok(Value::Int(id))
     }
 
@@ -1601,12 +2066,80 @@ impl Call<'_, '_> {
 impl HostCalls for Call<'_, '_> {
     #[allow(clippy::too_many_lines)]
     fn call(&mut self, op: &str, args: &[Value]) -> Result<Value, CallError> {
+        // An operation newer than the contract the plugin declares answers as on an older host.
+        if let Some(since) = pyreal_plugin_api::schema::op_since(op) {
+            if !self.config.admits(&self.slot.manifest, op, since) {
+                return Err(CallError::Unknown(op.to_owned()));
+            }
+        }
         match op {
+            "ui.immediate.frame" => {
+                self.capability(op, HostCapability::UiImmediate)?;
+                let data = args.get(1).and_then(Value::as_bytes).unwrap_or_default();
+                let frame =
+                    pyreal_plugin_immediate::Frame::read(args.first().unwrap_or(&Value::Nil), data)
+                        .map_err(bad)?;
+                self.slot.immediate = Some(frame);
+                Ok(Value::Nil)
+            }
+            "ui.immediate.texture" => {
+                self.capability(op, HostCapability::UiImmediate)?;
+                let id = arg_u32(args, 0, "the texture's id")?;
+                let pixels = args.get(4).and_then(Value::as_bytes);
+                let textures = &mut self.slot.immediate_textures;
+                match args.get(3) {
+                    None | Some(Value::Nil) => {
+                        let width = arg_u32(args, 1, "the width")?;
+                        let height = arg_u32(args, 2, "the height")?;
+                        textures.make(id, width, height, pixels).map_err(bad)?;
+                    }
+                    Some(Value::List(r)) if r.len() == 4 => {
+                        let n = |i: usize| arg_u32(r, i, "a region's number");
+                        let region = [n(0)?, n(1)?, n(2)?, n(3)?];
+                        let pixels = pixels.ok_or_else(|| bad("a region update has its pixels"))?;
+                        textures.region(id, region, pixels).map_err(bad)?;
+                    }
+                    Some(_) => return Err(bad("a region is [x, y, width, height]")),
+                }
+                Ok(Value::Nil)
+            }
+            "ui.immediate.copy" => {
+                self.capability(op, HostCapability::UiImmediateText)?;
+                let text = arg_str(args, 0, "the text")?;
+                let mine = self
+                    .shared
+                    .immediate
+                    .focus()
+                    .is_some_and(|t| t.plugin == self.slot.manifest.id.as_str());
+                if !mine {
+                    return Err(bad(
+                        "text is copied only while one of the plugin's windows has the focus",
+                    ));
+                }
+                if text.len() > COPY_MAX {
+                    return Err(bad(format!(
+                        "at most {} KiB is copied at once",
+                        COPY_MAX >> 10
+                    )));
+                }
+                self.shared.copied.push(text.to_owned());
+                Ok(Value::Nil)
+            }
+            "ui.immediate.release" => {
+                let id = arg_u32(args, 0, "the texture's id")?;
+                self.slot.immediate_textures.release(id);
+                Ok(Value::Nil)
+            }
             // A Lua handler is handed an event's bytes as its argument; the compiled plugin's
             // engine answers this itself while it delivers.
             "events.bytes" => Ok(Value::Bytes(Vec::new())),
             "events.subscribe" => {
                 let name = arg_str(args, 0, "the event name")?;
+                let since = pyreal_plugin_api::schema::events::def(Game::Dereth, name)
+                    .map_or(ApiVersion::FIRST_RELEASED, |d| d.since);
+                if !self.config.admits(&self.slot.manifest, name, since) {
+                    return Err(CallError::Unknown(name.to_owned()));
+                }
                 if name.starts_with(event::MESSAGES_PREFIX) {
                     self.capability(op, HostCapability::Messages)?;
                     if !crate::messages::is_message_event(name) {
@@ -1615,13 +2148,24 @@ impl HostCalls for Call<'_, '_> {
                              names it, or by its type (messages.0x02CD), or messages.any"
                         )));
                     }
-                } else if !event::is_known(name) {
+                } else if !event::is_known(self.slot.manifest.game, name) {
                     return Err(bad(format!(
                         "there is no event {name:?} in this version of the API"
                     )));
                 } else if name == "map.clicked" {
                     // Heard only where the host tells the plugins of presses on its map.
                     self.capability(op, HostCapability::MapClicks)?;
+                } else if name == "world.picked" {
+                    // Heard only where the host has a key for picks in the world.
+                    self.capability(op, HostCapability::WorldPicks)?;
+                } else if name == "quests.changed" {
+                    self.capability(op, HostCapability::Quests)?;
+                } else if name == "quests.flags_changed" {
+                    self.capability(op, HostCapability::QuestsFlags)?;
+                } else if name == "toolbar.changed" {
+                    self.capability(op, HostCapability::Toolbar)?;
+                } else if name == crate::status::STATUS_CHANGED {
+                    self.capability(op, HostCapability::Status)?;
                 }
                 self.slot.subscriptions.insert(name.to_owned());
                 Ok(Value::Nil)
@@ -1646,6 +2190,10 @@ impl HostCalls for Call<'_, '_> {
                     )));
                 }
                 self.prints += 1;
+                self.shared.note(crate::Note::Printed {
+                    plugin: self.slot.manifest.id.to_string(),
+                    text: text.to_owned(),
+                });
                 self.shared.printed.push(ChatMessage {
                     feedback: pyreal_client_contract::feedback::Feedback::LOCAL,
                     ty,
@@ -1746,6 +2294,24 @@ impl HostCalls for Call<'_, '_> {
                 );
                 Ok(Value::Int(id))
             }
+            // A timer due at once: its event comes with the next timers the host runs.
+            "task.soon" => {
+                if self.slot.timers.len() >= MAX_TIMERS {
+                    return Err(CallError::Failed(format!(
+                        "a plugin may have at most {MAX_TIMERS} timers at once"
+                    )));
+                }
+                self.shared.next_timer += 1;
+                let id = self.shared.next_timer;
+                self.slot.timers.insert(
+                    id,
+                    Timer {
+                        due: self.now(),
+                        every: None,
+                    },
+                );
+                Ok(Value::Int(id))
+            }
             "task.cancel" => {
                 if let Some(id) = args.first().and_then(Value::as_i64) {
                     self.slot.timers.remove(&id);
@@ -1759,8 +2325,7 @@ impl HostCalls for Call<'_, '_> {
                 if self.prints < PRINTS_PER_FRAME {
                     self.prints += 1;
                     self.shared
-                        .printed
-                        .push(crate::error_line(&self.slot.manifest, &line, false));
+                        .tell(&crate::error_line(&self.slot.manifest, &line, false));
                 } else {
                     tracing::warn!(target: "dereth::plugin", "{}: {line}", self.slot.manifest.id);
                 }
@@ -1949,28 +2514,123 @@ impl HostCalls for Call<'_, '_> {
                 let used = i32::try_from(f.view.container_contents(p).len()).unwrap_or(i32::MAX);
                 Ok(Value::from(cap.saturating_sub(used).max(0)))
             }
+            "quests.list" => {
+                self.capability(op, HostCapability::Quests)?;
+                Ok(self.frame.map_or(Value::List(Vec::new()), |f| {
+                    crate::quests::list(f, &self.shared.quests)
+                }))
+            }
+            "quests.flags" => {
+                self.capability(op, HostCapability::QuestsFlags)?;
+                Ok(self.shared.quest_flags.value())
+            }
+            "toolbar.get" => {
+                self.capability(op, HostCapability::Toolbar)?;
+                Ok(self.frame.map_or(Value::Nil, crate::toolbar::get))
+            }
+            "bindings.of" => {
+                self.capability(op, HostCapability::Bindings)?;
+                let me = self.slot.manifest.id.to_string();
+                let target = args.first().cloned().unwrap_or(Value::Nil);
+                self.shared.bindings.of(&me, &target).map_err(bad)
+            }
+            "bindings.check" => {
+                self.capability(op, HostCapability::Bindings)?;
+                let me = self.slot.manifest.id.to_string();
+                let target = args.first().cloned().unwrap_or(Value::Nil);
+                let token = args
+                    .get(1)
+                    .and_then(Value::as_i64)
+                    .and_then(|t| u64::try_from(t).ok())
+                    .ok_or_else(|| bad("bindings.check takes a token from bindings.capture"))?;
+                self.shared
+                    .bindings
+                    .check(&me, &target, token)
+                    .map_err(CallError::Failed)
+            }
+            "quests.get" => {
+                self.capability(op, HostCapability::Quests)?;
+                let id = arg_u32(args, 0, "the contract's number")?;
+                Ok(self.frame.map_or(Value::Nil, |f| {
+                    crate::quests::get(f, &self.shared.quests, id)
+                }))
+            }
             "vendor.info" => {
                 let f = self.frame(op)?;
                 let shop = f.view.shop();
                 if !shop.open {
                     return Ok(Value::Nil);
                 }
-                let rows = |rows: &[pyreal_client_contract::view::ShopRow]| {
-                    Value::List(
-                        rows.iter()
-                            .map(|r| {
-                                Value::map()
-                                    .with("id", r.item.0)
-                                    .with("name", r.name.as_str())
-                                    .with("price", r.price)
-                                    .with("amount", r.amount)
-                            })
-                            .collect(),
-                    )
+                let row = |r: &pyreal_client_contract::view::ShopRow| {
+                    Value::map()
+                        .with("id", r.item.0)
+                        .with("name", r.name.as_str())
+                        .with("price", r.price)
+                        .with("amount", r.amount)
                 };
+                let rows = |rows: &[pyreal_client_contract::view::ShopRow]| {
+                    Value::List(rows.iter().map(row).collect())
+                };
+                // The vendor's profile and each stock row's description, as the vendor's list gave them.
+                let model = &f.world.shop;
+                let profile = &model.profile;
+                let stock = Value::List(
+                    shop.stock
+                        .iter()
+                        .map(|r| {
+                            let row = row(r);
+                            let Some(p) = model.stock.iter().find(|p| p.iid == r.item) else {
+                                return row;
+                            };
+                            let d = &p.pwd;
+                            row.with("unlimited", p.amount < 0)
+                                .with("wcid", d.wcid)
+                                .with("icon", d.icon_id)
+                                .with("type", d.obj_type)
+                                .with("stack", u32::from(d.stack_size.unwrap_or(1)))
+                                .with("max_stack", u32::from(d.max_stack_size.unwrap_or(1)))
+                                .with("value", d.value.unwrap_or(0))
+                                .with("burden", u32::from(d.burden.unwrap_or(0)))
+                                .with(
+                                    "pack_slot",
+                                    pyreal_client_model::World::stock_needs_pack_slot(d),
+                                )
+                        })
+                        .collect(),
+                );
+                let limit = |v: i32| (v >= 0).then_some(v);
+                let currency = model.trade_currency().map(|id| {
+                    Value::map()
+                        .with("wcid", id.0)
+                        .with("name", profile.trade_name.as_str())
+                        .with("server_count", profile.trade_num)
+                });
+                // What the client lets the player spend, by its own rule: the purse in pyreals, else the
+                // vendor's count of its currency less what was bought there since its list came.
+                let money = match model.trade_currency() {
+                    None => model.total_value,
+                    Some(_) => f.world.trade_currency_held().unwrap_or(0),
+                };
+                let name = shop
+                    .vendor
+                    .and_then(|v| f.world.weenie(v))
+                    .map(|w| w.pwd.name.as_str());
                 Ok(Value::map()
                     .with("id", shop.vendor.map(|v| v.0))
-                    .with("stock", rows(&shop.stock))
+                    .with("name", name)
+                    .with("buy_rate", f64::from(profile.buy_price))
+                    .with("sell_rate", f64::from(profile.sell_price))
+                    .with("currency", currency)
+                    .with("money", money)
+                    .with(
+                        "buys",
+                        Value::map()
+                            .with("types", profile.item_types)
+                            .with("min_value", limit(profile.min_value))
+                            .with("max_value", limit(profile.max_value))
+                            .with("magic", profile.magic != 0),
+                    )
+                    .with("stock", stock)
                     .with("buy_list", rows(&shop.buy_list))
                     .with("sell_list", rows(&shop.sell_list)))
             }
@@ -2071,6 +2731,10 @@ impl HostCalls for Call<'_, '_> {
             )),
             "act.request" => {
                 let name = arg_str(args, 0, "the action")?.to_owned();
+                let since = pyreal_plugin_api::schema::action_since(&name);
+                if !self.config.admits(&self.slot.manifest, &name, since) {
+                    return Err(CallError::Unknown(name));
+                }
                 if let Some(action) = self.config.unavailable.iter().find(|a| **a == name) {
                     let me = self.slot.manifest.id.to_string();
                     return Ok(Value::Int(self.shared.actions.refuse(
@@ -2108,8 +2772,20 @@ impl HostCalls for Call<'_, '_> {
                 if name == "files.import" {
                     return self.files_import(&a);
                 }
+                if let Some(kind) = ["bindings.capture", "bindings.bind", "bindings.unbind"]
+                    .into_iter()
+                    .find(|k| *k == name)
+                {
+                    return self.bindings_request(kind, &a);
+                }
                 if name == "craft.recipes" {
                     self.capability(&name, HostCapability::CraftRecipes)?;
+                }
+                if name == "quests.abandon" {
+                    return self.abandon_contract(&a);
+                }
+                if name == "quests.refresh_flags" {
+                    return self.refresh_flags();
                 }
                 // A use or a cast right after a move's arrival is made standing.
                 self.shared.nav.act_instead(self.slot.manifest.id.as_str());
@@ -2117,6 +2793,11 @@ impl HostCalls for Call<'_, '_> {
             }
             "nav.owner" => Ok(Value::from(self.shared.nav.owner().map(str::to_owned))),
             "nav.sight" => self.sight(args),
+            "nav.sights" => self.sights(args),
+            "nav.ray" => self.ray(args),
+            "nav.shot" => self.shot(args),
+            "nav.walkable" => self.walkable(args),
+            "nav.stand" => self.stand(args),
             "nav.journey" => Ok(self
                 .frame
                 .and_then(|f| f.travel.trip.as_ref())
@@ -2130,10 +2811,129 @@ impl HostCalls for Call<'_, '_> {
                 let me = self.slot.manifest.id.to_string();
                 Ok(Value::Bool(self.shared.nav.show_journey(&me, on)))
             }
-            "nav.known_portals" => Ok(self
-                .frame
-                .and_then(|f| f.travel_store)
-                .map_or_else(|| Value::List(Vec::new()), portals_value)),
+            "nav.search" => {
+                let text = args.first().and_then(Value::as_str).unwrap_or("");
+                let opts = args.get(1).cloned().unwrap_or(Value::Nil);
+                let filter = self.list_filter(std::slice::from_ref(&opts))?;
+                let flag = |k: &str| match opts.get(k) {
+                    Value::Nil => Ok(true),
+                    v => v
+                        .as_bool()
+                        .ok_or_else(|| bad(format!("a search's {k} is true or false"))),
+                };
+                let query = crate::search::Query {
+                    words: crate::search::query_words(text),
+                    kinds: filter.kinds.clone(),
+                    portals: flag("portals")?,
+                    places: flag("places")?,
+                    near: filter
+                        .near
+                        .or_else(|| self.frame.and_then(|f| f.places.player())),
+                    within: filter.within,
+                    limit: filter.limit.unwrap_or(SEARCH_LIMIT),
+                };
+                let frame = self.frame;
+                let stores = crate::search::Stores {
+                    portals: frame.and_then(|f| f.travel_store),
+                    places: frame.and_then(|f| f.world_places),
+                    map: frame.and_then(|f| f.map_places),
+                };
+                let found = self.shared.index.of(&stores).search(&query);
+                let items: Vec<Value> = found
+                    .items
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(k, src)| {
+                        let (entry, list) = match *src {
+                            crate::search::Src::Portal(i) => (
+                                Entry::Portal(stores.portals?.portals().get(i as usize)?),
+                                "portal",
+                            ),
+                            crate::search::Src::Map(i) => {
+                                let p = stores.map?.get(i as usize)?;
+                                let at = crate::places::from_map(p.ns, p.ew, 0.0)?;
+                                (Entry::MapPlace(p, at), "place")
+                            }
+                            crate::search::Src::Place(i) => (
+                                Entry::Place(stores.places?.places().get(i as usize)?),
+                                "place",
+                            ),
+                            crate::search::Src::Town(m, i) => (
+                                Entry::Town(
+                                    stores.map?.get(m as usize)?,
+                                    stores.places?.places().get(i as usize)?,
+                                ),
+                                "place",
+                            ),
+                        };
+                        let item = entry.value().with("list", list);
+                        Some(match found.far.get(k) {
+                            Some(&far) => item.with("far", f64::from(far)),
+                            None => item,
+                        })
+                    })
+                    .collect();
+                let answer = Value::map()
+                    .with("total", i64::try_from(found.total).unwrap_or(i64::MAX))
+                    .with("items", Value::List(items));
+                Ok(match &found.from {
+                    Some(from) => answer.with("from", crate::places::to_value(from)),
+                    None => answer,
+                })
+            }
+            "nav.knowledge" => {
+                // How many portals and places the client knows of this world, by where each was
+                // learned: what a search has to go on.
+                let frame = self.frame;
+                let mut portals: BTreeMap<&str, i64> = BTreeMap::new();
+                for e in frame
+                    .and_then(|f| f.travel_store)
+                    .map_or(&[][..], |s| s.portals())
+                    .iter()
+                    .filter(|e| e.retired.is_none())
+                {
+                    *portals.entry(e.source.word()).or_default() += 1;
+                }
+                let mut places: BTreeMap<&str, i64> = BTreeMap::new();
+                if let Some(m) = frame.and_then(|f| f.map_places) {
+                    *places.entry("data").or_default() +=
+                        i64::try_from(m.len()).unwrap_or(i64::MAX);
+                }
+                for p in frame
+                    .and_then(|f| f.world_places)
+                    .map_or(&[][..], |s| s.places())
+                    .iter()
+                    .filter(|p| !crate::places::lever(p.kind))
+                {
+                    *places.entry(p.source.word()).or_default() += 1;
+                }
+                let map = |m: BTreeMap<&str, i64>| {
+                    m.into_iter().fold(Value::map(), |v, (k, n)| v.with(k, n))
+                };
+                Ok(Value::map()
+                    .with("portals", map(portals))
+                    .with("places", map(places)))
+            }
+            "nav.known_portals" => {
+                let filter = self.list_page(args)?;
+                let list = self
+                    .frame
+                    .and_then(|f| f.travel_store)
+                    .map_or_else(Vec::new, portals_value);
+                Ok(filter.apply(list))
+            }
+            "nav.known_places" => {
+                let filter = self.list_page(args)?;
+                let map = self.frame.and_then(|f| f.map_places).unwrap_or_default();
+                let store = self.frame.and_then(|f| f.world_places);
+                // A town the map marks and the world's record keeps too is listed once.
+                let same = crate::places::same_towns(map, store);
+                let mut list = map_places_value(map, store, &same);
+                if let Some(store) = store {
+                    list.extend(places_value(store, &same));
+                }
+                Ok(filter.apply(list))
+            }
             "nav.recalls" => {
                 let character = self.character_name();
                 Ok(self
@@ -2283,6 +3083,18 @@ impl HostCalls for Call<'_, '_> {
             "session.info" => Ok(crate::session::info(self.frame(op)?)),
             "peers.send" => self.peers_send(args),
             "overlay.add" => self.overlay_add(args),
+            "overlay.batch" => {
+                self.capability("draw.batch", HostCapability::OverlayWorld)?;
+                // The player's place frames a point given as { x, y, z }; a plugin loading outside
+                // the game may still draw at places on the map or in a cell.
+                let frame = self.frame.and_then(|f| f.places.player());
+                self.slot.batch = crate::batch::Batch::from_value(
+                    args.first().unwrap_or(&Value::Nil),
+                    frame.as_ref(),
+                )?
+                .map(std::sync::Arc::new);
+                Ok(Value::Nil)
+            }
             "overlay.remove" => {
                 let id = args
                     .first()
@@ -2301,6 +3113,10 @@ impl HostCalls for Call<'_, '_> {
                 self.slot
                     .markers
                     .retain(|_, m| kind.is_some_and(|k| m.kind != k));
+                // The batch is shapes too.
+                if kind.is_none_or(|k| k == crate::overlay::Kind::Shape) {
+                    self.slot.batch = None;
+                }
                 Ok(Value::Nil)
             }
             "policy.info" => {
@@ -2410,6 +3226,30 @@ impl HostCalls for Call<'_, '_> {
             "world.selection" => Ok(Value::from(
                 self.frame("game.selection")?.world.selected.map(|s| s.0),
             )),
+            "world.light_floor" => {
+                self.capability(op, HostCapability::WorldLight)?;
+                let floor = args
+                    .first()
+                    .and_then(Value::as_i64)
+                    .and_then(|f| u32::try_from(f).ok())
+                    .filter(|f| *f <= 0x00FF_FFFF)
+                    .ok_or_else(|| bad("a light floor is a color 0xRRGGBB, from 0 to 0xFFFFFF"))?;
+                // One floor for every plugin: the last one set stands, and 0 takes it away.
+                self.shared.light_floor =
+                    (floor != 0).then(|| (self.slot.manifest.id.to_string(), floor));
+                Ok(Value::Nil)
+            }
+            "audio.play" => self.audio_play(op, args),
+            "world.light" => {
+                self.capability(op, HostCapability::WorldLight)?;
+                let floor = self.shared.light_floor.as_ref().map_or(0, |(_, f)| *f);
+                Ok(self.frame.and_then(|f| f.light).map_or(Value::Nil, |l| {
+                    Value::map()
+                        .with("ambient", i64::from(l.ambient))
+                        .with("without_floor", i64::from(l.without_floor))
+                        .with("floor", i64::from(floor))
+                }))
+            }
             "ui.window" | "ui.hud" => {
                 let (cap, kind) = if op == "ui.hud" {
                     (HostCapability::UiHud, pyreal_plugin_api::NodeKind::Hud)
@@ -2556,11 +3396,14 @@ impl HostCalls for Call<'_, '_> {
                     .and_then(Value::as_i64)
                     .and_then(|i| u32::try_from(i).ok())
                     .ok_or_else(|| bad("a landblock or cell id"))?;
-                Ok(if op == "data.landblock" {
-                    crate::gamedata::landblock(self.data, id)
+                let now = self.now();
+                let answer = if op == "data.landblock" {
+                    crate::gamedata::landblock_now(self.data, id, now)
                 } else {
-                    crate::gamedata::cell(self.data, id)
-                })
+                    crate::gamedata::cell_now(self.data, id, now)
+                };
+                // A record still being read: the plugin asks again.
+                answer.map_err(|_| CallError::Pending)
             }
             "retail_ui.set" | "retail_ui.reset" => {
                 self.capability(op, HostCapability::RetailUi)?;
@@ -2592,6 +3435,54 @@ impl HostCalls for Call<'_, '_> {
                     .insert(panel.to_owned(), (me, hidden, at));
                 Ok(Value::Nil)
             }
+            "retail_ui.open" | "retail_ui.close" => {
+                self.capability(op, HostCapability::RetailUi)?;
+                let page = arg_str(args, 0, "the page")?;
+                if !RETAIL_PAGES.contains(&page) {
+                    return Err(bad(format!("the pages are {}", RETAIL_PAGES.join(", "))));
+                }
+                let open = op == "retail_ui.open";
+                // Opening one of the game's windows is a change the player sees: theirs to ask for.
+                if open && self.slot.activation_until < self.now() {
+                    return Err(CallError::Failed(
+                        "retail_ui.open can only follow the player's click or command".into(),
+                    ));
+                }
+                if !self.shared.retail_pages.contains_key(page) {
+                    return Ok(Value::from(false));
+                }
+                self.shared.page_requests.push((page.to_owned(), open));
+                Ok(Value::from(true))
+            }
+            "ui.drag" => {
+                self.capability(op, HostCapability::UiDrag)?;
+                let object = args
+                    .first()
+                    .and_then(Value::as_i64)
+                    .and_then(|i| u32::try_from(i).ok())
+                    .filter(|i| *i != 0)
+                    .ok_or_else(|| bad("an object id"))?;
+                let me = self.slot.manifest.id.to_string();
+                // The player's press on one of the plugin's own windows is what starts it.
+                if self.shared.immediate.held().is_none_or(|t| t.plugin != me) {
+                    return Err(CallError::Failed(
+                        "ui.drag can only follow a press on the plugin's own window".into(),
+                    ));
+                }
+                self.shared.drag_requests.push((me.clone(), object));
+                self.shared.dragged_by.insert(object, me);
+                Ok(Value::Nil)
+            }
+            "retail_ui.pages" => {
+                self.capability(op, HostCapability::RetailUi)?;
+                let mut m = Value::map();
+                for (page, open) in &self.shared.retail_pages {
+                    m = m.with(page, *open);
+                }
+                Ok(m)
+            }
+            "status.publish" | "status.read" | "status.read_all" | "status.subscribe"
+            | "status.unsubscribe" => self.status(op, args),
             "services.list" => {
                 let me = self.slot.manifest.id.to_string();
                 Ok(Value::List(
@@ -2608,6 +3499,43 @@ impl HostCalls for Call<'_, '_> {
                         })
                         .collect(),
                 ))
+            }
+            "ui.camera" => {
+                self.capability(op, HostCapability::UiCamera)?;
+                if !self.slot.has(Permission::UiCamera) {
+                    return Err(CallError::Failed(
+                        "ui.camera needs the ui.camera permission named in the plugin's manifest"
+                            .into(),
+                    ));
+                }
+                let name = arg_str(args, 0, "the camera control")?;
+                let key = CameraKey::parse(name).ok_or_else(|| {
+                    bad(format!(
+                        "there is no camera control {name:?}: default, turn_left, turn_right, \
+                         raise, lower, closer, farther or first_person"
+                    ))
+                })?;
+                let pressed = args
+                    .get(1)
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| bad("ui.camera's pressed is true or false"))?;
+                let held = self
+                    .shared
+                    .camera_held
+                    .entry(self.slot.manifest.id.to_string())
+                    .or_default();
+                // A press of a control held already, or a let go of one not held, changes nothing.
+                let changes = if !key.held() {
+                    pressed
+                } else if pressed {
+                    held.insert(key)
+                } else {
+                    held.remove(&key)
+                };
+                if changes {
+                    self.shared.camera_out.push((key, pressed));
+                }
+                Ok(Value::Nil)
             }
             "ui.toast" => {
                 self.capability(op, HostCapability::UiHud)?;
@@ -2694,16 +3622,19 @@ impl HostCalls for Call<'_, '_> {
                 Ok(Value::Bool(self.slot.has(p)))
             }
             "host.info" => Ok(Value::map()
-                .with("api", ApiVersion::CURRENT.to_string())
+                .with("api", self.config.api.to_string())
                 .with("messages", event::MESSAGES_VERSION)
                 .with("name", self.config.name.as_str())
-                .with("version", self.config.version.as_str())),
+                .with("version", self.config.version.as_str())
+                .with("capabilities", self.config.backings())),
             "host.has" => {
                 let name = arg_str(args, 0, "the capability")?;
-                Ok(Value::Bool(
-                    HostCapability::parse(name)
-                        .is_some_and(|c| self.config.capabilities.contains(&c)),
-                ))
+                // A capability newer than the contract the plugin declares is there for it only
+                // when its manifest lists it.
+                Ok(Value::Bool(HostCapability::parse(name).is_some_and(|c| {
+                    self.config.capabilities.contains(&c)
+                        && self.config.admits(&self.slot.manifest, name, c.since())
+                })))
             }
             "time.clock" => Ok(Value::Num(self.now() - self.slot.loaded_at)),
             "time.unix" => Ok(Value::Int(
@@ -2780,48 +3711,347 @@ fn trip_value(t: &pyreal_client_runtime::travel::TripView) -> Value {
         )
         .with("leg", i64::try_from(t.leg).unwrap_or(0) + 1)
         .with("goal", place(&t.goal))
-        .with("route", Value::List(t.route.iter().map(place).collect()));
+        .with("route", Value::List(t.route.iter().map(place).collect()))
+        .with("way", Value::List(t.way.iter().map(place).collect()));
     if let Some(target) = &t.target {
         v = v.with("target", place(target));
     }
     v
 }
 
-/// The portals this world's store knows, as plugins read them.
-fn portals_value(store: &pyreal_navigation::PortalStore) -> Value {
-    Value::List(
-        store
-            .portals()
-            .iter()
-            .map(|e| {
-                let mut v = Value::map()
-                    .with("name", e.name.as_str())
-                    .with("source", e.source.word())
-                    .with("from", crate::places::to_value(&e.from))
-                    .with("uses", e.uses)
-                    .with("failures", e.failures);
-                if let Some(w) = e.wcid {
-                    v = v.with("class", w);
+/// One entry of a list of places a plugin reads: what it is and where, for the list's filter, and
+/// where its value comes from. The value is made only for an entry the filter keeps: a world's
+/// lists run to thousands (the portals and places of its era), and a search keeps a few hundred.
+struct Listed<'a> {
+    kind: &'static str,
+    name: &'a str,
+    at: Option<Position>,
+    of: Entry<'a>,
+}
+
+/// What a listed entry is made from.
+enum Entry<'a> {
+    Portal(&'a pyreal_navigation::PortalEdge),
+    MapPlace(&'a pyreal_client_contract::panels::map::MapPlace, Position),
+    Place(&'a pyreal_navigation::KnownPlace),
+    /// A town or landmark the map marks that the world's record keeps too: the map's name and
+    /// kind, standing where the record stands it.
+    Town(
+        &'a pyreal_client_contract::panels::map::MapPlace,
+        &'a pyreal_navigation::KnownPlace,
+    ),
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many listed entries' values were made, for a test of how much a list costs.
+    pub(crate) static VALUES_MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl Entry<'_> {
+    /// The value a plugin gets.
+    fn value(&self) -> Value {
+        #[cfg(test)]
+        VALUES_MADE.with(|n| n.set(n.get() + 1));
+        match self {
+            Self::Portal(e) => portal_value(e),
+            Self::MapPlace(p, at) => Value::map()
+                .with("kind", p.kind.word())
+                .with("name", p.name.as_str())
+                .with("source", "data")
+                .with("at", crate::places::to_value(at)),
+            Self::Place(p) => place_value(p),
+            Self::Town(m, p) => {
+                let v = Value::map()
+                    .with("kind", m.kind.word())
+                    .with("name", m.name.as_str())
+                    .with("source", "data")
+                    .with("at", crate::places::to_value(&p.at))
+                    .with("seen", i64::try_from(p.last_seen).unwrap_or(i64::MAX));
+                match p.wcid {
+                    Some(w) => v.with("class", w),
+                    None => v,
                 }
-                if let Some(t) = &e.to {
-                    v = v.with("to", crate::places::to_value(t));
-                }
-                if let Some(l) = e.levels.0 {
-                    v = v.with("min_level", l);
-                }
-                if let Some(l) = e.levels.1 {
-                    v = v.with("max_level", l);
-                }
-                if let Some(r) = &e.retired {
-                    v = v.with("retired", r.as_str());
-                }
-                if e.verified != 0 {
-                    v = v.with("verified", i64::try_from(e.verified).unwrap_or(i64::MAX));
-                }
-                v
+            }
+        }
+    }
+}
+
+/// Whether `name` holds `want`, already lower case, without regard to case.
+fn holds(name: &str, want: &str) -> bool {
+    if want.is_empty() {
+        return true;
+    }
+    if name.is_ascii() && want.is_ascii() {
+        let (h, n) = (name.as_bytes(), want.as_bytes());
+        return h.len() >= n.len()
+            && h.windows(n.len())
+                .any(|w| w.iter().zip(n).all(|(a, b)| a.to_ascii_lowercase() == *b));
+    }
+    name.to_lowercase().contains(want)
+}
+
+/// How many places a search answers unless it asks for another number.
+const SEARCH_LIMIT: usize = 8;
+
+/// What a plugin asked a list of places to keep (`nav.known_places{ ... }`,
+/// `nav.known_portals{ ... }`): those whose name holds `name` (without case), of `kind` (one word
+/// or a list), standing in `landblock` (a portal leading into it too), within `within` meters of
+/// `near` (a place; the character when left out), nearest first when measured from somewhere, at
+/// most `limit` of them (no more than [`LIST_MOST`]) from the `from`th. An ask that narrows
+/// nothing answers a page of [`LIST_PAGE`] unless its `limit` says, nearest the character first,
+/// or in name order where there is nowhere to measure from.
+#[derive(Default)]
+struct ListFilter {
+    name: Option<String>,
+    kinds: Option<Vec<String>>,
+    near: Option<Position>,
+    within: Option<f32>,
+    limit: Option<usize>,
+    landblock: Option<u16>,
+    /// The entries passed over before the page: its `from`, less one.
+    from: usize,
+}
+
+/// Whether `p` stands in landblock `lb`.
+fn in_landblock(p: &Position, lb: u16) -> bool {
+    p.cell.0 >> 16 == u32::from(lb)
+}
+
+/// An entry a list keeps: how far it is from where the list is measured (0 where it is not), its
+/// place in the list as built, and the entry.
+type Kept<'a> = (f32, usize, Listed<'a>);
+
+/// The order of a list's entries: the nearest first, then by name without regard to case, then by
+/// where each stands, then as the list was built. A whole order, so a page of it neither overlaps
+/// nor skips the next page of the same state.
+fn list_order(a: &Kept<'_>, b: &Kept<'_>) -> std::cmp::Ordering {
+    let at = |l: &Listed<'_>| {
+        l.at.map(|p| {
+            let o = p.frame.origin;
+            (p.cell.0, o.x, o.y, o.z)
+        })
+    };
+    let place = |x: &Listed<'_>, y: &Listed<'_>| match (at(x), at(y)) {
+        (Some(p), Some(q)) => {
+            p.0.cmp(&q.0)
+                .then(p.1.total_cmp(&q.1))
+                .then(p.2.total_cmp(&q.2))
+                .then(p.3.total_cmp(&q.3))
+        }
+        (p, q) => p.is_none().cmp(&q.is_none()),
+    };
+    a.0.total_cmp(&b.0)
+        .then_with(|| lower(a.2.name).cmp(lower(b.2.name)))
+        .then_with(|| a.2.name.cmp(b.2.name))
+        .then_with(|| place(&a.2, &b.2))
+        .then(a.1.cmp(&b.1))
+}
+
+/// A name's characters without regard to case.
+fn lower(name: &str) -> impl Iterator<Item = char> + '_ {
+    name.chars().flat_map(char::to_lowercase)
+}
+
+/// Put `list[from..end]` in [`list_order`], each entry there the one that order puts there,
+/// without ordering the rest: the entries before the page and after it are only set apart.
+fn order_page(list: &mut [Kept<'_>], from: usize, end: usize) {
+    if from > 0 {
+        list.select_nth_unstable_by(from, list_order);
+    }
+    let page = &mut list[from..];
+    let n = end - from;
+    if n < page.len() {
+        page.select_nth_unstable_by(n - 1, list_order);
+    }
+    page[..n].sort_unstable_by(list_order);
+}
+
+impl ListFilter {
+    /// Whether the ask narrows the list (by a name, a kind, a landblock or a distance), rather
+    /// than asking a page of all of it.
+    fn narrows(&self) -> bool {
+        self.name.is_some()
+            || self.kinds.is_some()
+            || self.landblock.is_some()
+            || self.within.is_some()
+    }
+
+    /// The most entries the ask answers: its `limit`, no more than [`LIST_MOST`]; unless given,
+    /// [`LIST_PAGE`] for an ask that narrows nothing, and every one kept for one that narrows.
+    fn most(&self) -> Option<usize> {
+        match self.limit {
+            Some(n) => Some(n.min(LIST_MOST)),
+            None => (!self.narrows()).then_some(LIST_PAGE),
+        }
+    }
+
+    fn apply(&self, list: Vec<Listed<'_>>) -> Value {
+        let mut kept: Vec<Kept<'_>> = list
+            .into_iter()
+            .enumerate()
+            .filter(|(_, l)| {
+                self.name.as_ref().is_none_or(|n| holds(l.name, n))
+                    && self
+                        .kinds
+                        .as_ref()
+                        .is_none_or(|k| k.iter().any(|k| k == l.kind))
+                    && self.landblock.is_none_or(|lb| {
+                        l.at.is_some_and(|at| in_landblock(&at, lb))
+                            || matches!(l.of, Entry::Portal(e)
+                                if e.to.is_some_and(|to| in_landblock(&to, lb)))
+                    })
             })
-            .collect(),
-    )
+            .filter_map(|(i, l)| {
+                let d = match (&self.near, &l.at) {
+                    (Some(near), Some(at)) => pyreal_navigation::global_distance(near, at),
+                    (Some(_), None) => return self.within.is_none().then_some((f32::MAX, i, l)),
+                    (None, _) => 0.0,
+                };
+                self.within.is_none_or(|w| d <= w).then_some((d, i, l))
+            })
+            .collect();
+        let end = self
+            .most()
+            .map_or(kept.len(), |n| self.from.saturating_add(n))
+            .min(kept.len());
+        if self.from >= end {
+            return Value::List(Vec::new());
+        }
+        // Measured, the nearest first; a page of everything from nowhere, in name order; else as
+        // the stores keep them. Only the page is put in order, and only its values are made.
+        if self.near.is_some() || !self.narrows() {
+            order_page(&mut kept, self.from, end);
+        }
+        Value::List(
+            kept.drain(self.from..end)
+                .map(|(_, _, l)| l.of.value())
+                .collect(),
+        )
+    }
+}
+
+/// The portals this world's store knows, as plugins list them.
+fn portals_value(store: &pyreal_navigation::PortalStore) -> Vec<Listed<'_>> {
+    store
+        .portals()
+        .iter()
+        .map(|e| Listed {
+            kind: "portal",
+            name: &e.name,
+            at: Some(e.from),
+            of: Entry::Portal(e),
+        })
+        .collect()
+}
+
+/// A portal of the store as plugins read it.
+fn portal_value(e: &pyreal_navigation::PortalEdge) -> Value {
+    let mut v = Value::map()
+        .with("name", e.name.as_str())
+        .with("source", e.source.word())
+        .with("from", crate::places::to_value(&e.from))
+        .with("uses", e.uses)
+        .with("failures", e.failures);
+    if let Some(w) = e.wcid {
+        v = v.with("class", w);
+    }
+    if let Some(t) = &e.to {
+        v = v.with("to", crate::places::to_value(t));
+    }
+    if let Some(l) = e.levels.0 {
+        v = v.with("min_level", l);
+    }
+    if let Some(l) = e.levels.1 {
+        v = v.with("max_level", l);
+    }
+    if let Some(r) = &e.retired {
+        v = v.with("retired", r.as_str());
+    }
+    if e.verified != 0 {
+        v = v.with("verified", i64::try_from(e.verified).unwrap_or(i64::MAX));
+    }
+    v
+}
+
+/// The places the game's data names, as plugins list them: each `{ kind, name, source = "data",
+/// at }`, on the ground where the map marks it; a town or landmark the world's record keeps too
+/// (paired in `same`, the map's index first) where the record stands it, with its class and when
+/// it was seen.
+fn map_places_value<'a>(
+    places: &'a [pyreal_client_contract::panels::map::MapPlace],
+    store: Option<&'a pyreal_navigation::PlaceStore>,
+    same: &[(usize, usize)],
+) -> Vec<Listed<'a>> {
+    places
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| {
+            let kept = same
+                .binary_search_by_key(&i, |&(m, _)| m)
+                .ok()
+                .and_then(|k| store?.places().get(same[k].1));
+            if let Some(kept) = kept {
+                return Some(Listed {
+                    kind: p.kind.word(),
+                    name: &p.name,
+                    at: Some(kept.at),
+                    of: Entry::Town(p, kept),
+                });
+            }
+            let at = crate::places::from_map(p.ns, p.ew, 0.0)?;
+            Some(Listed {
+                kind: p.kind.word(),
+                name: &p.name,
+                at: Some(at),
+                of: Entry::MapPlace(p, at),
+            })
+        })
+        .collect()
+}
+
+/// This world's learned places, as plugins list them, less those `same` pairs with the map's
+/// towns (listed with the map's).
+fn places_value<'a>(
+    store: &'a pyreal_navigation::PlaceStore,
+    same: &[(usize, usize)],
+) -> Vec<Listed<'a>> {
+    let mut taken: Vec<usize> = same.iter().map(|&(_, s)| s).collect();
+    taken.sort_unstable();
+    store
+        .places()
+        .iter()
+        .enumerate()
+        // A lever is no place to go: it is what opens a door on the way.
+        .filter(|(_, p)| !crate::places::lever(p.kind))
+        .filter(|(i, _)| taken.binary_search(i).is_err())
+        .map(|(_, p)| Listed {
+            kind: p.kind.word(),
+            name: &p.name,
+            at: Some(p.at),
+            of: Entry::Place(p),
+        })
+        .collect()
+}
+
+/// A learned place as plugins read it.
+fn place_value(p: &pyreal_navigation::KnownPlace) -> Value {
+    let mut v = Value::map()
+        .with("kind", p.kind.word())
+        .with("name", p.name.as_str())
+        .with("source", p.source.word())
+        .with("at", crate::places::to_value(&p.at))
+        .with("seen", i64::try_from(p.last_seen).unwrap_or(i64::MAX));
+    if let Some(w) = p.wcid {
+        v = v.with("class", w);
+    }
+    if let Some(o) = &p.owner {
+        v = v.with("owner", o.as_str());
+    }
+    if let Some(t) = &p.to {
+        v = v.with("to", crate::places::to_value(t));
+    }
+    v
 }
 
 /// The character's learned recalls, as plugins read them.
@@ -2979,5 +4209,319 @@ mod journey_allow_tests {
         .expect("reads");
         assert!(!on_foot.0.portals && !on_foot.0.items && !on_foot.0.spells);
         assert!(!journey_allow(&Value::Nil, false).expect("reads").0.spells);
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod list_tests {
+    //! Behaviour: none (what a list of a world's places costs a plugin that asks for it, and how
+    //! it is paged).
+    use super::*;
+    use pyreal_navigation::{
+        EdgeSource, KnownPlace, PlaceKind, PlaceStore, PortalEdge, PortalStore,
+    };
+    use pyreal_primitives::{CellId, Frame, Quat, Vec3};
+
+    /// An outdoor place in landblock `(x, y)`.
+    pub(crate) fn at(x: u32, y: u32) -> Position {
+        Position::new(
+            CellId((((x << 8) | y) << 16) | 1),
+            Frame::new(Vec3::new(12.0, 12.0, 0.0), Quat::IDENTITY),
+        )
+    }
+
+    /// How many listed entries' values this thread has made.
+    pub(crate) fn made() -> usize {
+        VALUES_MADE.with(std::cell::Cell::get)
+    }
+
+    /// A world's stores, generated: `portals` portals (one in 47 a Drudge Hideout) standing a
+    /// landblock apart across the map, and `places` people and shops standing north of them,
+    /// two people to a landblock.
+    pub(crate) fn world_stores(portals: u32, places: u32) -> (PortalStore, PlaceStore) {
+        let mut p = PortalStore::new("W");
+        p.merge((0..portals).map(|i| PortalEdge {
+            source: EdgeSource::Hint,
+            wcid: Some(i),
+            name: if i % 47 == 0 {
+                format!("Drudge Hideout {i}")
+            } else {
+                format!("Portal to Place {i}")
+            },
+            from: at(i % 250, i / 250),
+            to: Some(at((i + 7) % 250, i / 250)),
+            verified: 0,
+            uses: 0,
+            failures: 0,
+            levels: (None, None),
+            retired: None,
+            requires: Vec::new(),
+            traits: Vec::new(),
+        }));
+        let mut s = PlaceStore::new("W");
+        s.merge((0..places).map(|i| KnownPlace {
+            kind: if i % 2 == 0 {
+                PlaceKind::Npc
+            } else {
+                PlaceKind::Vendor
+            },
+            source: EdgeSource::Hint,
+            wcid: Some(100_000 + i),
+            name: format!("Person {i}"),
+            at: at((i / 2) % 250, (i / 2) / 250 + 30),
+            first_seen: 0,
+            last_seen: 0,
+            owner: None,
+            to: None,
+        }));
+        (p, s)
+    }
+
+    /// The portals and places of `stores` as one list.
+    fn listed<'a>((p, s): &'a (PortalStore, PlaceStore)) -> Vec<Listed<'a>> {
+        let mut list = portals_value(p);
+        list.extend(places_value(s, &[]));
+        list
+    }
+
+    /// What a list asked of `stores` answers, with how many values it made.
+    fn answer(filter: &ListFilter, stores: &(PortalStore, PlaceStore)) -> (Vec<Value>, usize) {
+        let before = made();
+        let v = filter.apply(listed(stores));
+        let list = v.as_list().expect("a list").to_vec();
+        (list, made() - before)
+    }
+
+    /// A list's entry by name and where it stands, as a plugin can tell them apart.
+    fn key(v: &Value) -> (String, Option<i64>) {
+        let at = match v.get("at") {
+            a if a.is_nil() => v.get("from"),
+            a => a,
+        };
+        (
+            v.get("name").as_str().unwrap_or_default().to_owned(),
+            at.get("cell").as_i64(),
+        )
+    }
+
+    /// How far an entry stands from `near`.
+    fn far(v: &Value, near: &Position) -> f32 {
+        let at = match v.get("at") {
+            a if a.is_nil() => v.get("from"),
+            a => a,
+        };
+        pyreal_navigation::global_distance(near, &crate::places::from_value(at).expect("a place"))
+    }
+
+    /// A page of a world-sized list that narrows nothing: the nearest hundred, each value made
+    /// only for those answered; the next from where it ended, until a page shorter than its
+    /// limit; each entry on one page only, and every one on some page.
+    #[test]
+    fn a_list_that_narrows_nothing_answers_a_page_nearest_first_and_the_rest_page_by_page() {
+        let stores = world_stores(4700, 12_600);
+        let near = at(3, 31);
+        let page = |from: usize, limit: Option<usize>| ListFilter {
+            near: Some(near),
+            from,
+            limit,
+            ..ListFilter::default()
+        };
+        let (first, values) = answer(&page(0, None), &stores);
+        assert_eq!(first.len(), LIST_PAGE);
+        assert_eq!(values, LIST_PAGE, "not the 17,300 there are");
+        assert!(
+            first
+                .windows(2)
+                .all(|w| far(&w[0], &near) <= far(&w[1], &near)),
+            "the nearest first"
+        );
+        assert_eq!(
+            far(&first[0], &near),
+            0.0,
+            "what stands where it is measured from"
+        );
+        // Every entry, page by page of the most a page may hold.
+        let mut seen = std::collections::BTreeSet::new();
+        let mut from = 0;
+        let mut last = 0.0_f32;
+        loop {
+            let (got, values) = answer(&page(from, Some(LIST_MOST)), &stores);
+            assert_eq!(values, got.len());
+            if let Some(f) = got.first() {
+                assert!(far(f, &near) >= last, "a page goes on from the last");
+            }
+            last = got.last().map_or(last, |l| far(l, &near));
+            for v in &got {
+                assert!(seen.insert(key(v)), "{v:?} on two pages");
+            }
+            from += got.len();
+            if got.len() < LIST_MOST {
+                break;
+            }
+        }
+        assert_eq!(seen.len(), 4700 + 12_600, "every entry on some page");
+        // A page past the end is empty, and makes nothing.
+        let (past, values) = answer(&page(17_300, None), &stores);
+        assert!(past.is_empty());
+        assert_eq!(values, 0);
+        // The second page is the next hundred of the same order.
+        let (two, _) = answer(&page(0, Some(200)), &stores);
+        let (second, _) = answer(&page(100, None), &stores);
+        assert_eq!(second, two[100..].to_vec());
+        assert_eq!(first, two[..100].to_vec());
+    }
+
+    /// A limit past the most a list answers answers that many, whether the ask narrows or not;
+    /// one that narrows with no limit answers every match, as it always has.
+    #[test]
+    fn a_list_answers_at_most_its_cap_however_large_a_limit_it_asks() {
+        let stores = world_stores(4700, 12_600);
+        let (all, values) = answer(
+            &ListFilter {
+                near: Some(at(0, 0)),
+                limit: Some(1000),
+                ..ListFilter::default()
+            },
+            &stores,
+        );
+        assert_eq!(all.len(), LIST_MOST);
+        assert_eq!(values, LIST_MOST);
+        let people = |limit| ListFilter {
+            kinds: Some(vec!["npc".to_owned()]),
+            limit,
+            ..ListFilter::default()
+        };
+        assert_eq!(answer(&people(Some(1000)), &stores).0.len(), LIST_MOST);
+        assert_eq!(answer(&people(None), &stores).0.len(), 6300, "every match");
+    }
+
+    /// With nowhere to measure from (before the character is in the world), a list that narrows
+    /// nothing is paged in name order, without regard to case; equal names by where each stands.
+    #[test]
+    fn a_list_with_nowhere_to_measure_from_is_paged_in_name_order() {
+        let mut places = PlaceStore::new("W");
+        places.merge(
+            [
+                ("beta", 2),
+                ("Alpha", 9),
+                ("alpha", 3),
+                ("Gamma", 5),
+                ("alpha", 1),
+            ]
+            .into_iter()
+            .map(|(name, x)| KnownPlace {
+                kind: PlaceKind::Npc,
+                source: EdgeSource::Hint,
+                wcid: None,
+                name: name.to_owned(),
+                at: at(x, 0),
+                first_seen: 0,
+                last_seen: 0,
+                owner: None,
+                to: None,
+            }),
+        );
+        let names = |from, limit| {
+            ListFilter {
+                from,
+                limit,
+                ..ListFilter::default()
+            }
+            .apply(places_value(&places, &[]))
+            .as_list()
+            .expect("a list")
+            .iter()
+            .map(|v| (key(v).0, key(v).1.map(|c| c >> 24)))
+            .collect::<Vec<_>>()
+        };
+        let n = |s: &str, x: i64| (s.to_owned(), Some(x));
+        assert_eq!(
+            names(0, None),
+            [
+                n("Alpha", 9),
+                n("alpha", 1),
+                n("alpha", 3),
+                n("beta", 2),
+                n("Gamma", 5)
+            ]
+        );
+        assert_eq!(names(3, Some(1)), [n("beta", 2)]);
+        assert_eq!(names(4, Some(5)), [n("Gamma", 5)], "the last page is short");
+    }
+
+    /// As many portals and places as the end of retail's package holds: a search over them makes
+    /// the values of what it keeps, not of the whole world, so it fits a plugin's budget.
+    #[test]
+    fn a_search_over_a_whole_eras_places_makes_only_what_it_keeps() {
+        let (portals, places) = world_stores(4700, 6600);
+        assert_eq!(portals.portals().len(), 4700);
+        assert_eq!(places.places().len(), 6600);
+        let filter = |name: Option<&str>| ListFilter {
+            name: name.map(str::to_owned),
+            near: Some(at(0, 0)),
+            limit: Some(200),
+            ..ListFilter::default()
+        };
+        // A name searched for: what holds it, nearest first, up to the limit.
+        let before = made();
+        let found = filter(Some("hideout")).apply(portals_value(&portals));
+        let found = found.as_list().expect("a list");
+        assert_eq!(found.len(), 100, "every portal of that name");
+        assert!(found.iter().all(|v| v
+            .get("name")
+            .as_str()
+            .is_some_and(|n| n.contains("Hideout"))));
+        assert_eq!(made() - before, 100, "values made only for those kept");
+        // Nothing typed: the nearest of everything, up to the limit; the nearest first.
+        let before = made();
+        let mut list = portals_value(&portals);
+        list.extend(places_value(&places, &[]));
+        let nearest = filter(None).apply(list);
+        let nearest = nearest.as_list().expect("a list");
+        assert_eq!(nearest.len(), 200);
+        assert_eq!(made() - before, 200, "not the 11,300 there are");
+        assert_eq!(
+            nearest[0].get("from").get("cell").as_i64(),
+            Some(i64::from(at(0, 0).cell.0)),
+            "the nearest first"
+        );
+        // One landblock's: the portals standing in it and those leading into it, and the places
+        // standing in it, each value made only for those kept.
+        let before = made();
+        let mut list = portals_value(&portals);
+        list.extend(places_value(&places, &[]));
+        let here = ListFilter {
+            landblock: Some(0x0A00),
+            ..ListFilter::default()
+        }
+        .apply(list);
+        let here = here.as_list().expect("a list");
+        assert_eq!(
+            made() - before,
+            here.len(),
+            "values made only for those kept"
+        );
+        let lb = |v: &Value, k: &str| {
+            v.get(k)
+                .get("cell")
+                .as_i64()
+                .map(|c| c >> 24 << 8 | (c >> 16 & 0xFF))
+        };
+        assert!(!here.is_empty());
+        assert!(
+            here.iter().all(|v| lb(v, "from") == Some(0x0A00)
+                || lb(v, "to") == Some(0x0A00)
+                || lb(v, "at") == Some(0x0A00)),
+            "{here:?}"
+        );
+        assert!(
+            here.iter()
+                .any(|v| lb(v, "to") == Some(0x0A00) && lb(v, "from") != Some(0x0A00)),
+            "a portal elsewhere that leads in"
+        );
+        // A name's case does not matter, nor where it falls in the name.
+        assert!(holds("Portal to Drudge Hideout", "drudge hideout"));
+        assert!(holds("ÆRLINTHE Portal", "ærlinthe"));
+        assert!(!holds("Portal to Arwic", "hideout"));
     }
 }

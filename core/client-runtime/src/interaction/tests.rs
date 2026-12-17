@@ -2410,3 +2410,121 @@ fn only_the_player_s_selection_of_an_item_asks_for_a_new_assessment() {
         .collect();
     assert_eq!(asked, vec![sword]);
 }
+
+/// A key used on a chest: the click on the chest arms a pick that waits for the drawn picture,
+/// and the next frame's leave of the target mode must not drop the targeted use before that pick
+/// names the chest. The developer's first click on the Grand Casino Chest sent nothing this way.
+#[test]
+fn a_target_click_still_waiting_for_the_picture_keeps_the_targeted_use() {
+    use pyreal_client_model::weenie::Weenie;
+    const PLAYER: ObjectId = ObjectId(0x5000_0001);
+    const KEY: ObjectId = ObjectId(0x8002_4D62);
+    const CHEST: ObjectId = ObjectId(0x7A9B_2014);
+    let mut game = pyreal_client_model::World::new();
+    game.player = Some(PLAYER);
+    game.tables.weenies.insert(PLAYER, Weenie::new(PLAYER));
+    let mut key = Weenie::new(KEY);
+    key.pwd.name = "Grand Casino Key".into();
+    key.pwd.obj_type = 0x4000;
+    key.pwd.container_id = Some(PLAYER);
+    key.pwd.useability = Some(0x0020_0008);
+    key.pwd.target_type = Some(0x280);
+    game.tables.weenies.insert(KEY, key);
+    let mut chest = Weenie::new(CHEST);
+    chest.pwd.name = "Grand Casino Chest".into();
+    chest.pwd.obj_type = 0x200;
+    chest.pwd.bitfield = pyreal_rules::weenie::bitfield::STUCK;
+    chest.pwd.useability = Some(0x30);
+    game.tables.weenies.insert(CHEST, chest);
+
+    let mut inter = Interaction::new();
+    inter.queue(vec![], vec![UiRequest::Use(KEY)]);
+    inter.run_ui_requests(&mut game, false, ServerTime(1.0));
+    assert_eq!(inter.target_mode(), TargetMode::UseTarget);
+    let _ = inter.take_pending_requests();
+
+    // The click on the chest arms a pick that waits for the picture.
+    inter.wrapper_mouse(
+        UiMouseEvent {
+            action: 7,
+            start: true,
+            x: 30,
+            y: 30,
+            over: None,
+        },
+        (800, 600),
+        true,
+    );
+    assert!(inter.pick.looking_for_object());
+    // The next frame's use-time runs before the picture answers.
+    inter.run_leave_target_mode();
+    assert_eq!(inter.target_mode(), TargetMode::UseTarget, "left too early");
+
+    inter.on_world_object_found(CHEST, &mut game, ServerTime(1.1));
+    let sent = inter.take_pending_requests();
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [Request::UseWithTargetEvent(m)] if m.object == KEY && m.target == CHEST
+        ),
+        "{sent:?}"
+    );
+    // With the pick answered, the click's leave runs.
+    inter.run_leave_target_mode();
+    assert_eq!(inter.target_mode(), TargetMode::None);
+}
+
+/// Behaviour: plugins.events.the-players-pick-in-the-world-tells-the-object-and-leaves-the-selection
+#[test]
+fn a_pick_for_plugins_is_kept_for_them_and_neither_selects_nor_lights_the_object() {
+    let mut game = pyreal_client_model::World::new();
+    let target = ObjectId(42);
+    game.tables
+        .weenies
+        .insert(target, pyreal_client_model::weenie::Weenie::new(target));
+    game.selected = Some(ObjectId(99));
+    let mut inter = Interaction::new();
+    inter.note_cursor((100, 100));
+    assert!(inter.pick_for_plugins((800, 600)));
+    assert_eq!(inter.reason, SearchReason::PluginPick);
+    // A click's search can't take its place while it is in flight.
+    assert!(!inter.pick_for_plugins((800, 600)));
+    inter.pick.set_found_object(target, 1);
+    inter.on_world_object_found(target, &mut game, ServerTime(1.0));
+    assert_eq!(inter.reason, SearchReason::None);
+    assert_eq!(game.selected, Some(ObjectId(99)));
+    assert!(inter.take_pending_lighting().is_empty());
+    assert!(inter.pending_requests().is_empty());
+    assert_eq!(inter.take_plugin_picks(), vec![target]);
+    assert!(inter.take_plugin_picks().is_empty());
+    // Over nothing: no pick is told.
+    assert!(inter.pick_for_plugins((800, 600)));
+    inter.on_world_object_found(ObjectId(0), &mut game, ServerTime(2.0));
+    assert!(inter.take_plugin_picks().is_empty());
+    // Off the game's view (a window over it): no search starts.
+    inter.note_pointer_over_game_view(false);
+    assert!(!inter.pick_for_plugins((800, 600)));
+}
+
+/// Behaviour: plugins.events.a-selection-change-says-who-made-it
+#[test]
+fn a_click_in_the_world_selects_as_the_mouse_and_the_object_going_away_clears_as_the_client() {
+    use pyreal_client_model::selection::SelectionSource;
+    let mut game = pyreal_client_model::World::new();
+    let target = ObjectId(42);
+    game.tables
+        .weenies
+        .insert(target, pyreal_client_model::weenie::Weenie::new(target));
+    assert_eq!(game.selection_source, SelectionSource::Unknown);
+    let mut inter = Interaction::new();
+    inter.reason = SearchReason::Select;
+    inter.pick.set_found_object(target, 1);
+    inter.on_world_object_found(target, &mut game, ServerTime(1.0));
+    assert_eq!(game.selected, Some(target));
+    assert_eq!(game.selection_source, SelectionSource::Mouse);
+    // What the client changes after the click is its own again.
+    assert_eq!(game.selecting_for, SelectionSource::Client);
+    game.delete_object_with_dispatch(target, ServerTime(2.0), &mut |_, _| {});
+    assert_eq!(game.selected, None);
+    assert_eq!(game.selection_source, SelectionSource::Client);
+}

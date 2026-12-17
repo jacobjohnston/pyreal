@@ -136,6 +136,7 @@ pub const ACTIONS: &[DerethAction] = {
         one_shot(a::AUTOMATION_PANIC, class::INTERFACE, "Panic"),
         one_shot(a::NAVIGATE, class::INTERFACE, "Navigate"),
         one_shot(a::TOGGLE_RYNTHSUITE, class::INTERFACE, "RynthSuite"),
+        one_shot(a::PICK_FOR_PLUGINS, class::INTERFACE, "Pick for Plugins"),
         one_shot(a::USE_SPELL_SLOT_13, class::INTERFACE, "Spell Slot 13"),
         one_shot(
             ActionId(a::USE_SPELL_SLOT_13.0 + 1),
@@ -448,6 +449,22 @@ impl ActionMap {
                     description: a.action.0,
                 },
             );
+        }
+        // The keys the player gives plugins' commands: bindable here, and so taken from whatever
+        // else had a key given to one, but on no key page.
+        for i in 0..pyreal_client_contract::actions::pyreal::PLUGIN_COMMANDS {
+            if let Some(action) = pyreal_client_contract::actions::pyreal::plugin_command(i) {
+                self.insert(
+                    INPUT_MAP,
+                    action,
+                    ActionMapValue {
+                        toggle_type: ToggleType::OneShot,
+                        action_class: class::INTERFACE,
+                        action_name: action.0,
+                        description: action.0,
+                    },
+                );
+            }
         }
     }
 }

@@ -23,11 +23,13 @@
 pub mod audit;
 pub mod bots;
 pub mod capability;
+pub mod checked;
 pub mod combat;
 pub mod draw;
 pub mod engine;
 pub mod event;
 pub mod features;
+pub mod game;
 pub mod layout;
 pub mod manifest;
 pub mod pace;
@@ -39,7 +41,7 @@ pub mod value;
 pub mod version;
 
 pub use bots::{gate, published_rule, BotFeature, BotPolicy, BotRule, Gate, GateContext, Reason};
-pub use capability::HostCapability;
+pub use capability::{Backing, HostCapability};
 pub use combat::{AttackKind, CombatEvent, DamageType, Height, Side};
 pub use engine::{
     CallError, HostCalls, Limits, ScriptEngine, ScriptError, ScriptErrorKind, ScriptInstance,
@@ -47,8 +49,9 @@ pub use engine::{
 };
 pub use event::Event;
 pub use features::{feature_name, ClientFeature, CLIENT_FEATURES};
+pub use game::Game;
 pub use manifest::{Context, Manifest, ManifestError, PluginId};
-pub use permission::{AutoDomain, Permission};
+pub use permission::{AutoDomain, Availability, Permission};
 pub use policy::{DomainRule, FeatureRule, PolicyOrigin, PolicySource, WorldPolicy};
 pub use ui::{NodeKind, UiError, UiNode};
 pub use value::Value;

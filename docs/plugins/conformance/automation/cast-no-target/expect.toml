@@ -1,4 +1,9 @@
 says = "A cast with no target lands on the selection, so its domain is the selection's: a world that allows buffs and denies combat refuses a debuff cast with no target while a monster is selected."
+[case]
+profile = "automation"
+since = "0.4"
+game = "dereth"
+needs = ["host.policy_document", "world.scripted"]
 [scenario]
 world = "scripted"
 seconds = 4

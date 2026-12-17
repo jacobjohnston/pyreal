@@ -31,6 +31,47 @@ fn channel_report(game: &mut pyreal_client_model::World, header: &str, names: &[
     u64::try_from(names.len()).unwrap_or(u64::MAX)
 }
 
+/// One inbound object or inventory event for the interaction trace: its raw head, and the thing
+/// its first id names where it names one.
+fn trace_event(game: &pyreal_client_model::World, opcode: pyreal_protocol::Opcode, body: &[u8]) {
+    use pyreal_protocol::Opcode;
+    let names_a_thing = matches!(
+        opcode,
+        Opcode::ITEM_SERVER_SAYS_CONTAIN_ID
+            | Opcode::ITEM_WEAR_ITEM
+            | Opcode::ITEM_SERVER_SAYS_MOVE_ITEM
+            | Opcode::ITEM_SERVER_SAYS_REMOVE
+            | Opcode::ITEM_ON_VIEW_CONTENTS
+            | Opcode::ITEM_STOP_VIEWING_OBJECT_CONTENTS
+            | Opcode::CHARACTER_SERVER_SAYS_ATTEMPT_FAILED
+    );
+    let traced = names_a_thing
+        || matches!(
+            opcode,
+            Opcode::ITEM_USE_DONE
+                | Opcode::COMMUNICATION_WEENIE_ERROR
+                | Opcode::COMMUNICATION_WEENIE_ERROR_WITH_STRING
+                | Opcode::CHARACTER_CONFIRMATION_REQUEST
+                | Opcode::CHARACTER_CONFIRMATION_DONE
+        );
+    if !traced {
+        return;
+    }
+    let thing = names_a_thing
+        .then(|| body.get(..4).and_then(|b| <[u8; 4]>::try_from(b).ok()))
+        .flatten()
+        .map(|b| crate::trace::thing(game, ObjectId(u32::from_le_bytes(b))))
+        .unwrap_or_default();
+    tracing::debug!(
+        target: crate::trace::INTERACTION,
+        "got {opcode:?} {} {thing}; busy={} ground={:?} requested_ground={:?}",
+        crate::trace::hex(body, 40),
+        game.magic.busy_count,
+        game.ground_object,
+        game.requested_ground_object,
+    );
+}
+
 /// App's one-message source boundary. UI0024 delivers its Remove callbacks before clearing
 /// being_removed; standalone callers can retain a collected NoticeSink with `None` geometry.
 pub fn apply_events_at_boundary(
@@ -102,6 +143,9 @@ pub fn apply_events_at_boundary(
                     crate::trace::item(game, ObjectId(u32::from_le_bytes(id))),
                 );
             }
+        }
+        if crate::trace::interaction() {
+            trace_event(game, opcode, body);
         }
         match opcode {
             Opcode::ITEM_SERVER_SAYS_CONTAIN_ID => {
@@ -844,6 +888,8 @@ pub fn apply_events_at_boundary(
                     inter.stats.confirmations_unknown_type += 1;
                     continue;
                 }
+                // A question about a purchase waiting on it holds that purchase's spend.
+                game.shop_question_asked(m.confirmation_type, m.context_id);
                 // **Type 1.** The allegiance panel turns it into an
                 // accept-swear confirmation — the question a **monarch or
                 // patron** is asked when somebody swears to them. Dropped, nobody could
@@ -857,6 +903,8 @@ pub fn apply_events_at_boundary(
                 //
                 // Type 4 is the fellowship invitation handled separately below.
                 if m.confirmation_type == 1 {
+                    // A question put to the character: a plugin may answer it too.
+                    game.character_questions.ask(1, m.context_id, &m.text);
                     inter.pending_swear_requests.push((m.context_id, m.text));
                     inter.stats.confirmations_raised += 1;
                     continue;
@@ -865,6 +913,7 @@ pub fn apply_events_at_boundary(
                 // queue, separate from gameplay and allegiance confirmations. Their dialog
                 // contexts are independent, so one can remain open while another is shown.
                 if m.confirmation_type == 4 {
+                    game.character_questions.ask(4, m.context_id, &m.text);
                     inter
                         .pending_fellowship_requests
                         .push((m.context_id, m.text));
@@ -915,6 +964,10 @@ pub fn apply_events_at_boundary(
                     }
                 }
                 inter.stats.confirmations_raised += 1;
+                // A plain Yes/No no plugin's act raised is put to the character: the player's, and
+                // a plugin may answer it too.
+                game.character_questions
+                    .ask(m.confirmation_type, m.context_id, &m.text);
                 inter.pending_server_confirmations.push((
                     m.confirmation_type,
                     m.context_id,
@@ -933,6 +986,10 @@ pub fn apply_events_at_boundary(
                 };
                 // A question a plugin was told is no one's once the server takes it back.
                 game.plugin_questions
+                    .withdrawn(m.confirmation_type, m.context_id);
+                // A withdrawn purchase question charged nothing.
+                game.shop_question_answered(m.context_id, false);
+                game.character_questions
                     .withdrawn(m.confirmation_type, m.context_id);
                 inter
                     .pending_confirmation_aborts
@@ -1330,7 +1387,18 @@ pub fn apply_events_at_boundary(
                     );
                 let before = (stack_key && crate::trace::items())
                     .then(|| (crate::trace::item(game, subject), format!("{:?}", u.value)));
+                let value = crate::trace::interaction().then(|| format!("{:?}", u.value));
                 let taken = game.apply_stat_update(subject, u.key, u.value, u.sequence, &mut out);
+                if let Some(value) = value {
+                    tracing::debug!(
+                        target: crate::trace::INTERACTION,
+                        "{op:?} seq={} key={:#x} value={value} {}: {}",
+                        u.sequence,
+                        u.key.0,
+                        if taken { "applied" } else { "refused: stale sequence" },
+                        crate::trace::thing(game, subject),
+                    );
+                }
                 if taken {
                     inter.stats.object_quality_updates += 1;
                 } else {

@@ -10,6 +10,7 @@ impl Interaction {
         // dispatch has no mutable world borrow, so `run_combat_mode_toggle` performs
         // the call one step later in the same frame.
         self.pending_combat_toggle = true;
+        self.combat_toggle_cause = self.acting_for;
     }
 
     /// **The tail of the two defender-notification handlers, run once per
@@ -109,7 +110,17 @@ impl Interaction {
     /// `use_time`, removing
     /// the exact map/callback pair before the next input drain. `update_cursor_state` then reads
     /// the resulting mode. Geometric pick completion remains at draw_no_blit, not inside input.
+    ///
+    /// The click that set the flag may still be waiting for the drawn picture
+    /// ([`crate::pick::PICTURE_WAIT_FRAMES`]); the mode stays until that pick names its target,
+    /// or a key used on a chest would be dropped with nothing sent.
     pub(super) fn run_leave_target_mode(&mut self) {
+        if self.leave_target_mode
+            && self.reason == SearchReason::TargetedUse
+            && self.pick.looking_for_object()
+        {
+            return;
+        }
         if !std::mem::take(&mut self.leave_target_mode) {
             return;
         }
@@ -163,6 +174,9 @@ impl Interaction {
         if !std::mem::take(&mut self.pending_combat_toggle) {
             return;
         }
+        // The toggle asked for by a marked request is that request's, and so are its lines.
+        let cause = self.combat_toggle_cause.take();
+        game.scroll.cause = cause;
         let (mode, refusal) = game.toggle_combat_mode_target(false);
         if let Some(text) = refusal {
             self.refuse(game, &text);
@@ -170,7 +184,10 @@ impl Interaction {
         let mut req = RecordingRequests::default();
         // `set_combat_mode`'s tail raises `SelectionChanged`, so the sink is a real one rather
         // than a discarded `Notices::default()`.
-        let mut notices = Notices::default();
+        let mut notices = Notices {
+            cause,
+            ..Notices::default()
+        };
         // `set_combat_mode(mode, send to server)`. `teleport_in_progress` is
         // false here; `ready` is the combat-ready predicate, which the caller supplies.
         let before = game.combat.combat_mode;
@@ -188,6 +205,7 @@ impl Interaction {
                 self.stats.auto_targets += 1;
             }
         }
+        game.scroll.cause = None;
         self.absorb(game, notices, req);
     }
 

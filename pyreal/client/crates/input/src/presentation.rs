@@ -367,6 +367,7 @@ pub const ROWS: &[Row] = &[
     row(M::OWN, "MarkKeep", G::Selection, "Mark as Keep"),
     row(M::OWN, "MarkJunk", G::Selection, "Mark as Junk"),
     row(M::OWN, "TidyPack", G::Selection, "Tidy Pack"),
+    row(M::OWN, "PickForPlugins", G::Selection, "Pick for Plugins"),
     row(M::ITEM_SELECTION, "SelectionSplitStack", G::Selection, "Split Selected"),
     row(M::ITEM_SELECTION, "SelectionPreviousSelection", G::Selection, "Previous Selection"),
     row(M::ITEM_SELECTION, "SelectionClosestCompassItem", G::Selection, "Closest Compass Item"),
@@ -803,7 +804,7 @@ mod tests {
             );
             assert!(!r.label.is_empty(), "{}", r.action_name);
         }
-        assert_eq!(ROWS.len(), 373);
+        assert_eq!(ROWS.len(), 374);
     }
 
     #[test]

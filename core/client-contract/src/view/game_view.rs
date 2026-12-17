@@ -727,6 +727,12 @@ pub trait GameView: std::fmt::Debug {
         Vec::new()
     }
 
+    /// The game's record of contract `id` ([`ContractRecord`]), from the contract table the world
+    /// plays with; `None` when the table has no such contract or none is loaded.
+    fn contract_record(&self, _id: u32) -> Option<ContractRecord> {
+        None
+    }
+
     /// How many `0x0226 House_HouseStatus` notices this session has received.
     ///
     /// The house panel's failed-transaction notice is a bare jump to its

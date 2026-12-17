@@ -1,0 +1,29 @@
+says = "A plugin that draws its own path while its journey runs has it drawn in place of the host's own trail, the two cross-fading over half a second."
+[case]
+profile = "overlay"
+since = "0.7"
+game = "dereth"
+needs = ["input.say", "outcome.overlays", "world.scripted", "world.scripted.portal"]
+[scenario]
+world = "scripted"
+seconds = 2
+[[portal]]
+name = "Drudge Hideout"
+class = 2068
+at = [42.2, 33.9]
+to = { cell = 0x019E0114, x = 10, y = -40, z = 0 }
+[[step]]
+after = 0.5
+say = "/go"
+[[step]]
+after = 1.0
+say = "/draw"
+# Pyreal's scripted walk is a tenth of a metre further on by the second step.
+[expect]
+status = "running"
+overlays = """shape conformance.journey-own-path #1 color=#FFD700 at=42.20N 33.83E shape=path path=46 span=0.4 look=ribbon width=0.40 height=0.05 reach=30 along=3.9
+arrow conformance.journey-own-path #-1 label="Walk" color=#40C0FF at=42.20N 33.90E turn=90 distance=17.9
+map conformance.journey-own-path #-2 label="Journey" color=#40C0FF line=[42.20N 33.83E, 42.20N 33.90E, 0x019E0114 10.0 -40.0 0.0, 0x019E0120 20.0 -40.0 0.0]
+map conformance.journey-own-path #-3 label="Portal: Drudge Hideout" color=#40C0FF at=42.20N 33.90E points=[42.20N 33.90E]
+radar conformance.journey-own-path #-4 label="Portal: Drudge Hideout" color=#40C0FF at=42.20N 33.90E
+"""

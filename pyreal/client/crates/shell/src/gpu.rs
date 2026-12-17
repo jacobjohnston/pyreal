@@ -180,6 +180,10 @@ mod imp {
             self.device.video_memory()
         }
 
+        fn graphics_memory(&self) -> Option<u64> {
+            self.device.device_memory_used()
+        }
+
         fn graphics_adapter(
             &self,
         ) -> Option<pyreal_client_contract::options::auto_quality::Adapter> {
@@ -284,6 +288,10 @@ mod imp {
             self.device.set_backdrop(on);
         }
 
+        fn set_world_list(&mut self, on: bool) {
+            self.device.set_world_list(on);
+        }
+
         fn use_data_files(&mut self, store: &std::sync::Arc<pyreal_dat::RetailDatStore>) {
             self.device.use_data_files(store);
         }
@@ -364,6 +372,14 @@ mod imp {
             markers: &[pyreal_client_contract::overlay::GroundMarker],
         ) {
             self.device.set_ground_markers(markers);
+        }
+
+        fn set_ground_marks(&mut self, marks: &[pyreal_client_contract::overlay::GroundMark]) {
+            self.device.set_ground_marks(marks);
+        }
+
+        fn set_world_bands(&mut self, bands: &[pyreal_client_contract::overlay::WorldBand]) {
+            self.device.set_world_bands(bands);
         }
 
         fn set_waypoint_ring(
@@ -571,6 +587,10 @@ mod imp {
     impl crate::present::ClientPresentation for Renderer {
         fn set_world_marks(&mut self, marks: Vec<crate::present::WorldMark>) {
             self.device.world_marks = marks;
+        }
+
+        fn set_world_fills(&mut self, fills: Vec<crate::present::WorldFill>) {
+            self.device.world_fills = fills;
         }
 
         /// The engine keeps its depth to itself: every label is shown.

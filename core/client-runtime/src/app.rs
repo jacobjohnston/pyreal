@@ -677,6 +677,9 @@ pub struct App<S: Shell> {
     /// When the cursor last moved under mouse look, for the input poll's 0.2 s idle tick.
     last_mouse_move: f64,
     pub last_cursor: Option<(f64, f64)>,
+    /// The places the game's map names, for the frame hook, as the interface gave them.
+    pub(crate) hook_map_places:
+        Option<std::sync::Arc<[pyreal_client_contract::panels::map::MapPlace]>>,
     /// Time at the previous frame, used to compute the camera timestep.
     pub last_time: f64,
     /// The three inputs target tracking reads,
@@ -856,6 +859,9 @@ pub struct App<S: Shell> {
     perf_font: bool,
     /// The video memory the panel shows, and when it was asked for (monotonic seconds).
     video_memory: Option<(f64, Option<crate::perf::VideoMemory>)>,
+    /// The world list, character select or character creation is up: frames are spaced to about
+    /// sixty a second.
+    screens_before_world: bool,
     /// The host's last size for the window had no extent: it is minimized, where a display shows
     /// nothing and some renderers can't tell.
     window_has_no_extent: bool,
@@ -1258,6 +1264,11 @@ fn nav_character(
     };
     if let Some(w) = world.weenie(player) {
         out.name.clone_from(&w.pwd.name);
+        out.pk = Some(match (w.is_pk(), w.is_pk_lite()) {
+            (true, _) => pyreal_navigation::PkStatus::Pk,
+            (false, true) => pyreal_navigation::PkStatus::PkLite,
+            (false, false) => pyreal_navigation::PkStatus::Npk,
+        });
     }
     // The object model's copy of the spell table, or the travel's own before it has one.
     let table = world.magic.spell_table.as_deref().or(spells);
@@ -1460,34 +1471,41 @@ fn nav_portals(
     world: &pyreal_client_model::world::World,
     character: Option<&crate::character::Character>,
 ) -> Vec<crate::travel::PortalSeen> {
-    /// `ObjectDescriptionFlag` bit 18: the object is a portal.
-    const PORTAL: u32 = 0x0004_0000;
     let Some(character) = character else {
         return Vec::new();
     };
-    let mut out = Vec::new();
-    for (id, _) in world.tables.physics.iter() {
-        let Some(w) = world.weenie(id) else { continue };
-        if w.pwd.bitfield & PORTAL == 0 {
-            continue;
-        }
-        let Some(o) = character
-            .world
-            .by_object_id(id)
-            .and_then(|h| character.world.get(h))
-        else {
-            continue;
-        };
-        out.push(crate::travel::PortalSeen {
-            id,
-            sighting: pyreal_navigation::PortalSighting {
-                wcid: (w.pwd.wcid != 0).then_some(w.pwd.wcid),
-                name: w.pwd.name.clone(),
-                position: o.position,
-            },
-        });
+    world
+        .tables
+        .physics
+        .iter()
+        .filter_map(|(id, _)| nav_portal(world, character, id))
+        .collect()
+}
+
+/// Object `id` as a portal the character can see, when it is one.
+fn nav_portal(
+    world: &pyreal_client_model::world::World,
+    character: &crate::character::Character,
+    id: pyreal_primitives::ObjectId,
+) -> Option<crate::travel::PortalSeen> {
+    /// `ObjectDescriptionFlag` bit 18: the object is a portal.
+    const PORTAL: u32 = 0x0004_0000;
+    let w = world.weenie(id)?;
+    if w.pwd.bitfield & PORTAL == 0 {
+        return None;
     }
-    out
+    let o = character
+        .world
+        .by_object_id(id)
+        .and_then(|h| character.world.get(h))?;
+    Some(crate::travel::PortalSeen {
+        id,
+        sighting: pyreal_navigation::PortalSighting {
+            wcid: (w.pwd.wcid != 0).then_some(w.pwd.wcid),
+            name: w.pwd.name.clone(),
+            position: o.position,
+        },
+    })
 }
 
 /// The world's objects as `--nav-proof` obstacles: every door, open when its body is ethereal,

@@ -42,13 +42,15 @@ pub enum Job {
     /// Build the region round `at`, ahead of any need for it.
     Prepare(Position),
     /// A walking route from `from` as far toward `to` as one window holds: within `reach` of it
-    /// when given, and with `snap`, to the nearest place to stand within that far of it first.
+    /// when given, and with `snap`, to the nearest place to stand within that far of it first;
+    /// with `from_snap`, from the nearest place to stand within that far of `from`.
     Route {
         id: u64,
         from: Position,
         to: Goal,
         reach: Option<f32>,
         snap: Option<f32>,
+        from_snap: Option<f32>,
     },
     /// A journey from `from` to `to` over walking and these portals, teleports and hand-backs:
     /// `to` taken to the nearest place to stand first, and the first walk's route planned too,
@@ -68,6 +70,8 @@ pub enum Job {
         /// What the journey's drops cost the character in health, and the most they may cost
         /// together.
         falls: Option<FallCost>,
+        /// The character's player-killer status, when known.
+        pk: Option<pyreal_navigation::PkStatus>,
     },
     /// The objects in the world now (doors, other solid objects, creatures), replacing the last.
     Obstacles(Vec<Obstacle>),
@@ -85,6 +89,10 @@ pub enum Job {
     /// RynthAi's dungeon patrol laid from where the character stands, as `ask` says
     /// ([`pyreal_navigation::dungeon::patrol`]).
     DungeonPatrol { id: u64, ask: Box<PatrolAsk> },
+    /// Where a body standing at `at` can walk: its realm, as a journey reads it (`nav.where`).
+    Where { id: u64, at: Position },
+    /// The cells of the dungeon or building `at` is in, and the ways between them (`nav.rooms`).
+    Cells { id: u64, at: Position },
 }
 
 /// What the planning answers.
@@ -122,6 +130,16 @@ pub enum Answer {
         outcome: Box<PatrolOutcome>,
         ms: f64,
     },
+    /// A [`Job::Where`]'s realm; `None` where the cells cannot be read.
+    Where {
+        id: u64,
+        realm: Option<pyreal_navigation::Realm>,
+    },
+    /// A [`Job::Cells`]'s cells; `None` where they cannot be read.
+    Cells {
+        id: u64,
+        cells: Option<pyreal_navigation::cells::Rooms>,
+    },
 }
 
 /// How many units of work (a place sampled, decided or settled) a slice is spent in: about a
@@ -143,6 +161,15 @@ enum Running {
     Route {
         id: u64,
         task: Box<Task>,
+        clock: std::time::Instant,
+    },
+    /// A route's start taken to a place to stand, before the route is planned from there.
+    Start {
+        id: u64,
+        task: Box<Task>,
+        to: Position,
+        reach: Option<f32>,
+        snap: Option<f32>,
         clock: std::time::Instant,
     },
     /// A journey's goal taken to a place to stand.
@@ -170,6 +197,15 @@ enum Running {
     },
 }
 
+/// The task a route from `from` to `to` is planned by: ending within `reach` of it when given,
+/// `to` first taken to the nearest place to stand within `snap` of it.
+const fn route_task(from: Position, to: Position, reach: Option<f32>, snap: Option<f32>) -> Task {
+    match reach {
+        Some(r) => Task::approach(from, to, r, snap),
+        None => Task::route(from, to, snap),
+    }
+}
+
 /// What a journey was asked over.
 #[derive(Debug)]
 struct Ask {
@@ -180,6 +216,7 @@ struct Ask {
     reach: Option<f32>,
     highest_drop: f32,
     falls: Option<FallCost>,
+    pk: Option<pyreal_navigation::PkStatus>,
 }
 
 /// The planner and its jobs, wherever they run.
@@ -219,6 +256,12 @@ impl Worker {
         })
     }
 
+    /// Where a body standing at `p` can walk: the stretch of floor a walk joins where the dungeon's
+    /// places are built, else the realm its cell is in.
+    fn realm_of(&self, p: &Position) -> Option<pyreal_navigation::Realm> {
+        self.nav.walk_set(p).or_else(|| self.nav.realm(p))
+    }
+
     /// Where a goal is, once its landblock's cells are decoded.
     fn place_of(&self, goal: Goal) -> Option<Position> {
         match goal {
@@ -234,9 +277,10 @@ impl Worker {
             Goal::Cell(c) => *c,
         };
         let (blocks, ends) = match job {
-            Job::Prepare(at) | Job::Rooms { at, .. } => {
-                (blocks_round(at.cell, at.cell), vec![at.cell])
-            }
+            Job::Prepare(at)
+            | Job::Rooms { at, .. }
+            | Job::Where { at, .. }
+            | Job::Cells { at, .. } => (blocks_round(at.cell, at.cell), vec![at.cell]),
             Job::Route { from, to, .. } => {
                 (blocks_round(from.cell, cell(to)), vec![from.cell, cell(to)])
             }
@@ -298,6 +342,14 @@ impl Worker {
                     ms: clock.elapsed().as_secs_f64() * 1000.0,
                 });
             }
+            Job::Where { id, at } => out.push(Answer::Where {
+                id,
+                realm: self.realm_of(&at),
+            }),
+            Job::Cells { id, at } => out.push(Answer::Cells {
+                id,
+                cells: self.nav.cells(&at),
+            }),
             Job::Rooms { id, at } => {
                 if at.cell.0 & 0xFFFF < 0x0100 {
                     out.push(Answer::Rooms {
@@ -320,6 +372,7 @@ impl Worker {
                 to,
                 reach,
                 snap,
+                from_snap,
             } => {
                 let clock = std::time::Instant::now();
                 let Some(to) = self.place_of(to) else {
@@ -331,14 +384,20 @@ impl Worker {
                     });
                     return;
                 };
-                let task = match reach {
-                    Some(r) => Task::approach(from, to, r, snap),
-                    None => Task::route(from, to, snap),
-                };
-                self.running = Some(Running::Route {
-                    id,
-                    task: Box::new(task),
-                    clock,
+                self.running = Some(match from_snap {
+                    Some(r) => Running::Start {
+                        id,
+                        task: Box::new(Task::place(from, r)),
+                        to,
+                        reach,
+                        snap,
+                        clock,
+                    },
+                    None => Running::Route {
+                        id,
+                        task: Box::new(route_task(from, to, reach, snap)),
+                        clock,
+                    },
                 });
             }
             Job::Journey {
@@ -351,6 +410,7 @@ impl Worker {
                 reach,
                 highest_drop,
                 falls,
+                pk,
             } => {
                 let Some(to) = self.place_of(to) else {
                     out.push(Answer::Journey {
@@ -372,6 +432,7 @@ impl Worker {
                         reach,
                         highest_drop,
                         falls,
+                        pk,
                     },
                 });
             }
@@ -473,6 +534,7 @@ impl Worker {
             &|a: &Position, b: &Position| nav.dungeon_walk(a, b),
             &JourneyConfig {
                 falls: ask.falls,
+                pk: ask.pk,
                 ..JourneyConfig::default()
             },
         )?;
@@ -561,6 +623,34 @@ impl Worker {
                 }
                 Some(Done::Place(_)) => None,
                 None => Some(Running::Route { id, task, clock }),
+            },
+            Running::Start {
+                id,
+                mut task,
+                to,
+                reach,
+                snap,
+                clock,
+            } => match self.nav.advance(&mut task, &mut budget) {
+                Some(done) => {
+                    let from = match done {
+                        Done::Place(Ok(p)) => p,
+                        _ => task.destination(),
+                    };
+                    Some(Running::Route {
+                        id,
+                        task: Box::new(route_task(from, to, reach, snap)),
+                        clock,
+                    })
+                }
+                None => Some(Running::Start {
+                    id,
+                    task,
+                    to,
+                    reach,
+                    snap,
+                    clock,
+                }),
             },
             Running::Goal { id, mut task, ask } => match self.nav.advance(&mut task, &mut budget) {
                 Some(done) => {
@@ -945,6 +1035,7 @@ mod drop_tests {
                     budget,
                     point_seconds: pyreal_navigation::FALL_POINT_SECONDS,
                 }),
+                pk: None,
             });
             match planning.answers_waited().as_slice() {
                 [Answer::Journey { journey, .. }] => journey.as_ref().map(|(j, _)| j.clone()),

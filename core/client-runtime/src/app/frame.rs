@@ -188,7 +188,11 @@ impl<S: Shell> App<S> {
         self.request_missing_cell_records();
         // The installed frame hook: after the frame's inbound messages have been applied, and
         // before the UI step shows their lines and turns clicks into requests.
-        self.run_frame_hook();
+        let screen = self
+            .frame_hook
+            .is_some()
+            .then(|| self.hook_screen_facts(shell));
+        self.run_frame_hook(screen.as_ref());
         // Step 7 is **where the phase state machine
         // advances**, after global message 3 and with the queued mode switch running last.
         // The input-manager update is step 6 inside it.
@@ -554,6 +558,11 @@ impl<S: Shell> App<S> {
                     && !self.present.draws_popouts(),
                 arriving,
                 self.low_power.running_tick_ms(),
+                if self.screens_before_world && !self.cfg.headless {
+                    crate::platform::clock::SCREENS_BEFORE_WORLD_FRAME_MS
+                } else {
+                    0
+                },
             );
         }
         self.perf_steps = spans.times();

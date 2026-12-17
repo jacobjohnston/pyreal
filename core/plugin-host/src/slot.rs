@@ -107,6 +107,9 @@ pub struct SlotState {
     /// Claimed command verbs, with their help text.
     pub commands: BTreeMap<String, String>,
     pub windows: BTreeMap<String, Window>,
+    /// Its windows of its own drawing, as its last frame drew them, and their textures.
+    pub immediate: Option<pyreal_plugin_immediate::Frame>,
+    pub immediate_textures: pyreal_plugin_immediate::Textures,
     pub stores: BTreeMap<String, Scope>,
     /// The local-clock times of recent errors, of recent budget overruns, and of recent frames
     /// the plugin ran past its share of.
@@ -133,6 +136,8 @@ pub struct SlotState {
     pub loot_profiles: Vec<crate::loot::Profile>,
     /// Its markers, by id.
     pub markers: BTreeMap<i64, crate::overlay::Marker>,
+    /// Its batch of world drawing (`draw.batch`), the last it handed over.
+    pub batch: Option<std::sync::Arc<crate::batch::Batch>>,
     /// Images it fetched, by the name `ui.image` shows them by (`net:<n>`).
     pub images: BTreeMap<String, Vec<u8>>,
     /// The pictures kept, its package's and those it fetched, each with its hash.
@@ -146,6 +151,12 @@ pub struct SlotState {
     pub peers_heard: BTreeMap<String, f64>,
     /// Its recent chat lines, on the local clock, against the chat limit.
     pub chat_pace: pyreal_plugin_api::pace::Pace,
+    /// The lines of sight it tested this frame: the frame's time and how many.
+    pub sights: (f64, usize),
+    /// When it started its recent sounds, on the local clock.
+    pub sound_starts: VecDeque<f64>,
+    /// Its package's sound files it has played, decoded, by path.
+    pub sounds: BTreeMap<String, std::sync::Arc<pyreal_audio::wave::Sample>>,
     /// The patterns it has matched with (`text.match`), compiled.
     pub patterns: crate::pattern::Patterns,
     /// Whether it is active: the session is in one of its contexts. An inactive plugin hears
@@ -175,6 +186,8 @@ impl SlotState {
             timers: BTreeMap::new(),
             commands: BTreeMap::new(),
             windows: BTreeMap::new(),
+            immediate: None,
+            immediate_textures: pyreal_plugin_immediate::Textures::default(),
             stores: BTreeMap::new(),
             errors: VecDeque::new(),
             overruns: VecDeque::new(),
@@ -188,12 +201,16 @@ impl SlotState {
             activation_until: f64::NEG_INFINITY,
             loot_profiles: Vec::new(),
             markers: BTreeMap::new(),
+            batch: None,
             images: BTreeMap::new(),
             pictures: crate::pictures::Pictures::default(),
             net_in_flight: 0,
             peer_sends: VecDeque::new(),
             peers_heard: BTreeMap::new(),
             chat_pace: pyreal_plugin_api::pace::Pace::chat(),
+            sights: (f64::NEG_INFINITY, 0),
+            sound_starts: VecDeque::new(),
+            sounds: BTreeMap::new(),
             patterns: crate::pattern::Patterns::default(),
             active: false,
             services: BTreeMap::new(),
@@ -239,9 +256,13 @@ impl SlotState {
     }
 
     /// Whether the plugin may do what `p` covers: everything, but HTTPS only when its manifest
-    /// asks for `net.http` (and then only to the domains it lists).
+    /// asks for `net.http` (and then only to the domains it lists), and the camera only when it
+    /// names `ui.camera`.
     #[must_use]
     pub fn has(&self, p: Permission) -> bool {
-        p != Permission::NetHttp || self.manifest.permissions.contains_key(&p)
+        !matches!(
+            p.availability(),
+            pyreal_plugin_api::Availability::Declared | pyreal_plugin_api::Availability::Named
+        ) || self.manifest.permissions.contains_key(&p)
     }
 }

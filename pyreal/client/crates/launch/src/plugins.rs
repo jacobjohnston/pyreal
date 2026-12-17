@@ -1354,10 +1354,10 @@ fn checked_release(entry: &Entry, zip: &[u8]) -> Result<Release, PluginError> {
 /// Why a plugin of manifest `m` cannot run in this client although its API version is one it
 /// runs: it is written for another game, or needs capabilities this client does not know.
 fn cannot_run(m: &Manifest) -> Option<PluginError> {
-    if m.game != pyreal_plugin_api::manifest::GAME {
+    if m.game != pyreal_plugin_api::Game::Dereth {
         return Some(PluginError::OtherGame {
             name: m.name.clone(),
-            game: m.game.clone(),
+            game: m.game.name().to_owned(),
         });
     }
     (!m.required_unknown.is_empty()).then(|| PluginError::NeedsFeatures {

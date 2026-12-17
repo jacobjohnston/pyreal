@@ -351,6 +351,16 @@ impl Audio {
         }
     }
 
+    /// A sound a plugin plays ([`crate::frame_hook::HookFrame::play_sound`]), held to the player's
+    /// own interface sound settings ([`AudioSystem::play_plugin_sound`]).
+    pub fn play_plugin_sound(&mut self, sample: &pyreal_audio::wave::Sample, volume: f32) {
+        if let Ok(mut s) = self.system.lock() {
+            if s.play_plugin_sound(sample, volume) {
+                self.stats.sounds_started += 1;
+            }
+        }
+    }
+
     /// The chat alert's chime ([`pyreal_audio::alert`]), made away from the lock the first time.
     pub fn play_alert(&mut self) {
         let wanted = self.system.lock().ok().and_then(|s| s.chime_wanted());
