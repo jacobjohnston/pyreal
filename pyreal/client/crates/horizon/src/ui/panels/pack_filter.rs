@@ -579,21 +579,52 @@ impl Windows {
         );
         #[allow(clippy::cast_precision_loss)]
         let content = row_h * self.pack_filter.rules.len() as f32 + 6.0 * k;
+        // Rule `i`'s two list boxes with the rules scrolled to `offset`: what it reads and how it
+        // tests it.
+        let boxes_at = |offset: f32, i: usize| {
+            #[allow(clippy::cast_precision_loss)]
+            let y = area.y + 4.0 * k - offset + i as f32 * row_h;
+            let attr_r = Rect::new(panel.x + 12.0 * k, y, 170.0 * k, 26.0 * k);
+            (
+                attr_r,
+                Rect::new(attr_r.right() + 6.0 * k, y, 104.0 * k, 26.0 * k),
+            )
+        };
+        let shown = |y: f32| y + 26.0 * k >= area.y && y <= area.bottom();
+        // The open list, where it was drawn last frame, takes the presses and the wheel over it
+        // before the rules scroll or draw; a press off it only closes it. A list scrolled out of
+        // sight is closed below, so it covers nothing.
+        let occluders = ctx.input.occluders.len();
+        if let Some((anchor, count)) = self.filter_list.and_then(|l| {
+            let (FilterList::Attr(i) | FilterList::Test(i)) = l;
+            let rule = self.pack_filter.rules.get(i)?;
+            let (attr_r, test_r) = boxes_at(self.filter_scroll, i);
+            shown(attr_r.y).then(|| match l {
+                FilterList::Attr(_) => (attr_r, ATTRS.len()),
+                FilterList::Test(_) => (test_r, rule.attr.tests().len()),
+            })
+        }) {
+            if kit::dropdown_dismissed(p, ctx, anchor, count) {
+                self.filter_list = None;
+            } else {
+                ctx.input
+                    .occluders
+                    .push(kit::dropdown_list_rect(p, anchor, count));
+            }
+        }
         let offset = kit::scroll(p, ctx, area, content, &mut self.filter_scroll);
-        let top = area.y + 4.0 * k - offset;
         p.list.push_clip(area);
         let mut changed = false;
         let mut remove = None;
         let mut lists: Vec<(FilterList, Rect)> = Vec::new();
+        let boxes = |i| boxes_at(offset, i);
         for i in 0..self.pack_filter.rules.len() {
-            #[allow(clippy::cast_precision_loss)]
-            let y = top + i as f32 * row_h;
+            let (attr_r, test_r) = boxes(i);
+            let y = attr_r.y;
             let rule = self.pack_filter.rules[i].clone();
-            let attr_r = Rect::new(panel.x + 12.0 * k, y, 170.0 * k, 26.0 * k);
-            let test_r = Rect::new(attr_r.right() + 6.0 * k, y, 104.0 * k, 26.0 * k);
             let value_r = Rect::new(test_r.right() + 6.0 * k, y, 96.0 * k, 26.0 * k);
             let gone_r = Rect::new(panel.right() - 50.0 * k, y, 26.0 * k, 26.0 * k);
-            if y + 26.0 * k < area.y || y > area.bottom() {
+            if !shown(y) {
                 ctx.input
                     .nav
                     .note_hidden(Rect::new(attr_r.x, y, 420.0 * k, 26.0 * k));
@@ -730,6 +761,7 @@ impl Windows {
             self.filter_list = None;
             changed = true;
         }
+        ctx.input.occluders.truncate(occluders);
         // The open list, over the rows below it.
         if let Some((list, anchor)) = lists
             .iter()

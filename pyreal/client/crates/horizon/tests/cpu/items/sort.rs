@@ -449,6 +449,45 @@ fn the_loot_sorting_button_opens_the_panel_where_a_rule_is_added_and_sort_now_mo
 }
 
 #[test]
+fn a_choice_in_an_open_list_is_picked_over_the_rule_below_it() {
+    use pyreal_horizon::ui::panels::sort::SortRule;
+    let (state, mut h) = two_sacks();
+    h.ui.windows
+        .open(pyreal_horizon::ui::panels::WindowId::LootSorting, 0.0);
+    let gems = SortBy::Kind(item_type::GEM);
+    for _ in 0..2 {
+        h.ui.windows.sort_rules.add(SortRule {
+            pack: SACK_TWO,
+            by: gems.clone(),
+        });
+    }
+    h.frame(&state);
+    // The two rules' pack boxes, one above the other.
+    let packs = stops(&h, 128.0, 26.0);
+    assert_eq!(packs.len(), 2, "{packs:?}");
+    click(&mut h, &state, packs[0]);
+    // The open list's first row, Sack (1), lies over the second rule's pack box.
+    let first = pyreal_horizon::draw::Rect::new(
+        packs[0].x + 3.0,
+        packs[0].bottom() + 5.0,
+        packs[0].w - 6.0,
+        26.0,
+    );
+    let (mx, my) = (first.x + first.w / 2.0, first.y + first.h / 2.0);
+    assert!(packs[1].contains(mx, my), "{first:?} misses {:?}", packs[1]);
+    click(&mut h, &state, first);
+    let rules = &h.ui.windows.sort_rules.rules;
+    assert_eq!(
+        rules[0].pack, SACK,
+        "the list's choice goes to the first rule"
+    );
+    assert_eq!(
+        rules[1].pack, SACK_TWO,
+        "the rule under the list is left alone"
+    );
+}
+
+#[test]
 fn escape_closes_the_rename_box_and_a_name_is_kept_on_save() {
     let (state, mut h) = two_sacks();
     let at = h.ui.drops.iter().map(|(r, _)| *r).next().unwrap();
@@ -524,4 +563,218 @@ fn import_adds_a_picked_rules_file_once_and_export_hands_the_host_the_file_to_sa
     };
     assert!(text.contains("\"packsFixed\": true"), "{text}");
     assert_eq!(name, "Tester.json");
+}
+
+const GONE: ObjectId = ObjectId(0x8000_0209);
+
+/// The rows of the open dropdown list under a pack box: 122 wide, a box's width less its rim.
+fn list_rows(h: &Harness) -> Vec<pyreal_horizon::draw::Rect> {
+    stops(h, 122.0, 26.0)
+}
+
+/// Three rules for a pack the character no longer carries, kept in a file, with the Loot Sorting
+/// panel open over two new sacks of one name.
+fn rules_for_a_gone_pack(name: &str) -> (GameState, Harness, std::path::PathBuf) {
+    let (state, mut h) = two_sacks();
+    let dir = std::env::temp_dir().join(format!("pyreal-sort-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let rules = &mut h.ui.windows.sort_rules;
+    *rules = pyreal_horizon::ui::panels::sort::SortRules::default();
+    rules.load_for(Some(&dir), &state.address, &state.name);
+    for kind in [item_type::GEM, item_type::MELEE_WEAPON, item_type::FOOD] {
+        rules.add(pyreal_horizon::ui::panels::sort::SortRule {
+            pack: GONE,
+            by: SortBy::Kind(kind),
+        });
+    }
+    h.ui.windows
+        .open(pyreal_horizon::ui::panels::WindowId::LootSorting, -1.0);
+    h.frame(&state);
+    h.frame(&state);
+    (state, h, dir)
+}
+
+#[test]
+fn a_rule_whose_pack_is_gone_takes_the_new_pack_picked_over_the_rules_below() {
+    let (state, mut h, dir) = rules_for_a_gone_pack("gone");
+    let boxes = stops(&h, 128.0, 26.0);
+    assert_eq!(boxes.len(), 3, "{boxes:?}");
+    click(&mut h, &state, boxes[0]);
+    // The list, Sack (1) and Sack (2), opens over the next two rules' pack boxes.
+    let rows = list_rows(&h);
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let middle = rows[1].y + rows[1].h / 2.0;
+    assert!(boxes[2].y < middle && middle < boxes[2].bottom());
+    click(&mut h, &state, rows[1]);
+    let packs: Vec<ObjectId> =
+        h.ui.windows
+            .sort_rules
+            .rules
+            .iter()
+            .map(|r| r.pack)
+            .collect();
+    assert_eq!(packs, [SACK_TWO, GONE, GONE]);
+    assert!(list_rows(&h).is_empty(), "the list closes on a choice");
+    // The choice is kept: the character's rules read back from the file name the new pack.
+    let mut again = pyreal_horizon::ui::panels::sort::SortRules::default();
+    again.load_for(Some(&dir), &state.address, &state.name);
+    assert_eq!(again.rules, h.ui.windows.sort_rules.rules);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_kind_picked_over_the_rules_below_changes_only_its_own_rule() {
+    let (state, mut h, dir) = rules_for_a_gone_pack("kind");
+    h.ui.windows.sort_rules.rules[0].by = SortBy::Kind(item_type::KEY);
+    h.frame(&state);
+    let values = stops(&h, 124.0, 26.0);
+    assert_eq!(values.len(), 3, "{values:?}");
+    click(&mut h, &state, values[0]);
+    // The kinds list is 124 wide less its rim, over the next rules' kind boxes.
+    let rows = stops(&h, 118.0, 26.0);
+    assert!(rows.len() > 3, "{rows:?}");
+    let middle = rows[1].y + rows[1].h / 2.0;
+    assert!(values[2].y < middle && middle < values[2].bottom());
+    click(&mut h, &state, rows[1]);
+    let kinds = pyreal_horizon::ui::panels::sort::kinds();
+    let by: Vec<SortBy> =
+        h.ui.windows
+            .sort_rules
+            .rules
+            .iter()
+            .map(|r| r.by.clone())
+            .collect();
+    assert_eq!(
+        by,
+        [
+            kinds[1].by(),
+            SortBy::Kind(item_type::MELEE_WEAPON),
+            SortBy::Kind(item_type::FOOD)
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_pack_that_comes_back_takes_its_rules_again_and_the_main_pack_is_never_offered() {
+    let (mut state, mut h, dir) = rules_for_a_gone_pack("back");
+    let ruby = state.pack.iter().find(|i| i.id == RUBY).unwrap().clone();
+    assert_eq!(h.ui.windows.sort_rules.pack_for(&ruby, None), Some(GONE));
+    assert_eq!(h.ui.windows.sort_waiting(&state), 0);
+    // The pack list offers the side packs that hold items, not the main pack.
+    let boxes = stops(&h, 128.0, 26.0);
+    click(&mut h, &state, boxes[2]);
+    assert_eq!(list_rows(&h).len(), 2);
+    click(&mut h, &state, boxes[2]);
+    assert!(list_rows(&h).is_empty());
+    // The pack is picked up again: its rules send the ruby and the sword to it, and it goes by
+    // its name.
+    state
+        .side_packs
+        .push((item(GONE, "Backpack", item_type::CONTAINER, 1), Vec::new()));
+    h.frame(&state);
+    assert_eq!(h.ui.windows.pack_label(&state, GONE), "Backpack");
+    assert_eq!(h.ui.windows.sort_waiting(&state), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Not a claim: the Loot Sorting panel with a gone pack's rules, the pack list open over the rules
+/// below and then the pack picked, into `<PYREAL_UI_SHOTS>/loot-sorting-*.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_pack_list_over_the_rules_below_for_a_person_to_look_at() {
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let (state, _) = two_sacks();
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    h.ui.windows.pack_names.set(SACK, "Spell Comps");
+    for kind in [item_type::GEM, item_type::MELEE_WEAPON, item_type::FOOD] {
+        h.ui.windows
+            .sort_rules
+            .add(pyreal_horizon::ui::panels::sort::SortRule {
+                pack: GONE,
+                by: SortBy::Kind(kind),
+            });
+    }
+    h.ui.windows
+        .open(pyreal_horizon::ui::panels::WindowId::LootSorting, -1.0);
+    h.frame(&state);
+    h.frame(&state);
+    let boxes = stops(&h, 128.0, 26.0);
+    click(&mut h, &state, boxes[0]);
+    let rows = list_rows(&h);
+    h.move_to(rows[1].x + 40.0, rows[1].y + rows[1].h / 2.0);
+    h.frame(&state);
+    h.frame(&state);
+    let part = pyreal_horizon::draw::Rect::new(
+        boxes[0].x - 300.0,
+        boxes[0].y - 110.0,
+        520.0,
+        boxes[2].bottom() - boxes[0].y + 260.0,
+    );
+    let art = std::sync::Arc::clone(&h.ui.art);
+    crate::ui_shots::write_part(&dir.join("loot-sorting-1-list.png"), &h, &art, Some(part));
+    click(&mut h, &state, rows[1]);
+    h.move_to(part.right() + 40.0, part.y);
+    h.frame(&state);
+    h.frame(&state);
+    crate::ui_shots::write_part(&dir.join("loot-sorting-2-picked.png"), &h, &art, Some(part));
+    let packs: Vec<ObjectId> =
+        h.ui.windows
+            .sort_rules
+            .rules
+            .iter()
+            .map(|r| r.pack)
+            .collect();
+    assert_eq!(packs, [SACK_TWO, GONE, GONE]);
+}
+
+#[test]
+fn the_wheel_over_an_open_list_leaves_the_rules_under_it_where_they_are() {
+    let (state, mut h, dir) = rules_for_a_gone_pack("wheel");
+    for _ in 0..20 {
+        h.ui.windows
+            .sort_rules
+            .add(pyreal_horizon::ui::panels::sort::SortRule {
+                pack: GONE,
+                by: SortBy::Kind(item_type::GEM),
+            });
+    }
+    h.frame(&state);
+    h.frame(&state);
+    let first = stops(&h, 124.0, 26.0)[0];
+    click(&mut h, &state, first);
+    let rows = stops(&h, 118.0, 26.0);
+    assert!(rows.len() > 3, "{rows:?}");
+    // The pack boxes, beside the kinds list.
+    let packs = stops(&h, 128.0, 26.0);
+    h.move_to(rows[2].x + rows[2].w / 2.0, rows[2].y + rows[2].h / 2.0);
+    h.frame(&state);
+    for _ in 0..3 {
+        h.input.wheel = -1.0;
+        h.frame(&state);
+    }
+    h.frame(&state);
+    assert_eq!(stops(&h, 128.0, 26.0), packs, "the rules stay put");
+    assert!(!stops(&h, 118.0, 26.0).is_empty(), "the list stays open");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_press_beside_an_open_list_closes_it_and_presses_nothing_else() {
+    let (state, mut h, dir) = rules_for_a_gone_pack("beside");
+    let first = stops(&h, 128.0, 26.0)[0];
+    click(&mut h, &state, first);
+    assert!(!list_rows(&h).is_empty(), "the list opens");
+    // The second rule's remove button, beside the list.
+    let gone = stops(&h, 26.0, 26.0);
+    assert!(gone.len() >= 3, "{gone:?}");
+    click(&mut h, &state, gone[1]);
+    assert!(list_rows(&h).is_empty(), "the list closes");
+    assert_eq!(h.ui.windows.sort_rules.rules.len(), 3, "no rule is removed");
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -488,3 +488,117 @@ fn filter_items_closes_with_the_inventory_and_opens_by_name_with_it() {
     assert!(h.ui.windows.is_open(WindowId::Inventory));
     assert!(h.ui.windows.is_open(WindowId::FilterItems));
 }
+
+#[test]
+fn a_test_picked_over_the_rules_below_changes_only_its_own_rule() {
+    let state = carrying();
+    let mut h = open(&state);
+    let armor = Rule {
+        attr: Attr::Kind,
+        test: Test::Is,
+        value: "armor".into(),
+    };
+    h.ui.windows.pack_filter.rules = vec![armor.clone(), armor.clone(), armor.clone()];
+    h.ui.windows.open(WindowId::FilterItems, -1.0);
+    h.frame(&state);
+    h.frame(&state);
+    let stops = |h: &Harness, w: f32| {
+        let mut r: Vec<Rect> = h
+            .input
+            .nav
+            .last
+            .targets
+            .iter()
+            .map(|t| t.rect)
+            .filter(|r| (r.w - w).abs() < 0.5 && (r.h - 26.0).abs() < 0.5)
+            .collect();
+        r.sort_by(|a, b| a.y.total_cmp(&b.y));
+        r
+    };
+    let click = |h: &mut Harness, r: Rect| {
+        h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+        h.frame(&state);
+        h.press();
+        h.frame(&state);
+        h.release();
+        h.frame(&state);
+    };
+    let tests = stops(&h, 104.0);
+    assert_eq!(tests.len(), 3, "{tests:?}");
+    click(&mut h, tests[0]);
+    // The list, "is" and "is not", opens over the next rules' test boxes.
+    let rows = stops(&h, 98.0);
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let middle = rows[1].y + rows[1].h / 2.0;
+    assert!(tests[2].y < middle && middle < tests[2].bottom());
+    click(&mut h, rows[1]);
+    let picked: Vec<Test> =
+        h.ui.windows
+            .pack_filter
+            .rules
+            .iter()
+            .map(|r| r.test)
+            .collect();
+    assert_eq!(picked, [Test::IsNot, Test::Is, Test::Is]);
+}
+
+#[test]
+fn the_wheel_over_an_open_list_and_a_press_beside_it_leave_the_rules_alone() {
+    let state = carrying();
+    let mut h = open(&state);
+    let armor = Rule {
+        attr: Attr::Kind,
+        test: Test::Is,
+        value: "armor".into(),
+    };
+    h.ui.windows.pack_filter.rules = vec![armor; 12];
+    h.ui.windows.open(WindowId::FilterItems, -1.0);
+    h.frame(&state);
+    h.frame(&state);
+    let stops = |h: &Harness, w: f32| {
+        let mut r: Vec<Rect> = h
+            .input
+            .nav
+            .last
+            .targets
+            .iter()
+            .map(|t| t.rect)
+            .filter(|r| (r.w - w).abs() < 0.5 && (r.h - 26.0).abs() < 0.5)
+            .collect();
+        r.sort_by(|a, b| (a.y, a.x).partial_cmp(&(b.y, b.x)).unwrap());
+        r
+    };
+    let click = |h: &mut Harness, r: Rect| {
+        h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+        h.frame(&state);
+        h.press();
+        h.frame(&state);
+        h.release();
+        h.frame(&state);
+    };
+    let first = stops(&h, 170.0)[0];
+    click(&mut h, first);
+    let rows = stops(&h, 164.0);
+    assert!(rows.len() > 3, "{rows:?}");
+    // The test boxes, beside the list of what a rule reads.
+    let tests = stops(&h, 104.0);
+    h.move_to(rows[2].x + rows[2].w / 2.0, rows[2].y + rows[2].h / 2.0);
+    h.frame(&state);
+    for _ in 0..3 {
+        h.input.wheel = -1.0;
+        h.frame(&state);
+    }
+    h.frame(&state);
+    assert_eq!(stops(&h, 104.0), tests, "the rules stay put");
+    assert!(!stops(&h, 164.0).is_empty(), "the list stays open");
+    // The second rule's remove button, beside the list.
+    let gone = stops(&h, 26.0);
+    assert!(gone.len() >= 2, "{gone:?}");
+    click(&mut h, gone[1]);
+    assert!(stops(&h, 164.0).is_empty(), "the list closes");
+    assert_eq!(
+        h.ui.windows.pack_filter.rules.len(),
+        12,
+        "no rule is removed"
+    );
+}
