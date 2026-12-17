@@ -1,22 +1,26 @@
 //! The scene part of a report: the `@report` line, the player, and every object the world holds
-//! around them, each with its id, name, weenie class, setup, place and whether the visible sweep
-//! counts it in view, nearest first. With the same data files it is enough to set the scene up
-//! again without a picture. `@report` copies the nearest of the same object lines after its own
-//! line ([`nearby`](crate::bug_report::scene::nearby)).
+//! around them, each with its id, name, weenie class, setup, flag words, whether Pyreal selects
+//! it, place and whether the visible sweep counts it in view, nearest first. With the same data
+//! files it is enough to set the scene up again without a picture. `@report` copies the nearest
+//! of the same object lines after its own line ([`nearby`](crate::bug_report::scene::nearby)).
 //!
 //! ```text
-//! pyreal scene 1
+//! pyreal scene 2
 //! report dereth report 1; loc 0xA9B4002A [...]; ...
 //! player 0x50000001 "Tester" loc 0xA9B4002A [142.374573 31.550867 94.005005] -0.996720 0 0 -0.080924
 //! objects 2, nearest first
-//! 0x80001A2C "Drudge Slinker" wcid 940 setup 0x02000123 loc 0xA9B4002A [...] ...; 12.4 m; in view
-//! 0x80001A31 "Short Sword" wcid 351 setup 0x020001A2 held by 0x80001A2C at 1; 12.4 m; in view
+//! 0x80001A2C "Drudge Slinker" wcid 940 setup 0x02000123 flags 00000014/00000408/00000010/0000/00000000 selectable loc 0xA9B4002A [...] ...; 12.4 m; in view
+//! 0x80001A31 "Short Sword" wcid 351 setup 0x020001A2 flags 00000000/00000000/00000001/0000/00000000 selectable held by 0x80001A2C at 1; 12.4 m; in view
 //! ```
+//!
+//! `flags` is [`SceneFlags`](crate::bug_report::scene::SceneFlags) in this order: the object description bitfield (0x80 UI hidden), the
+//! physics state, the item type, the radar blip color and radar behaviour (two digits each), and
+//! the second header. A word the server never sent is 0. Then `selectable` or `unselectable`.
 
 use pyreal_primitives::{DataId, ObjectId, Position};
 
 /// The first line of the part, with its version.
-pub const HEADER: &str = "pyreal scene 1";
+pub const HEADER: &str = "pyreal scene 2";
 
 /// A landblock's side, meters.
 const BLOCK: f32 = 192.0;
@@ -35,6 +39,43 @@ pub struct SceneObject {
     pub held_by: Option<(ObjectId, u32)>,
     /// Whether the visible sweep counts it in view.
     pub in_view: bool,
+    /// The flag words the server sent for it.
+    pub flags: SceneFlags,
+    /// Whether Pyreal selects it on a click (`World::found_object_accepted`).
+    pub selectable: bool,
+}
+
+/// An object's flag words, as the server sent them; 0 for one it never sent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SceneFlags {
+    /// The object description bitfield (`ObjectDescriptionFlag`; 0x80 is UI hidden).
+    pub bitfield: u32,
+    /// The physics state word.
+    pub physics_state: u32,
+    /// `ITEM_TYPE`.
+    pub item_type: u32,
+    /// The radar blip color.
+    pub radar_blip: u8,
+    /// The radar behaviour (`RadarEnum`).
+    pub radar: u8,
+    /// The second header word.
+    pub header2: u32,
+}
+
+impl SceneFlags {
+    /// The words as fixed-width hex: `bitfield/physics/item type/blip radar/header2`.
+    #[must_use]
+    pub fn text(&self) -> String {
+        format!(
+            "{:08X}/{:08X}/{:08X}/{:02X}{:02X}/{:08X}",
+            self.bitfield,
+            self.physics_state,
+            self.item_type,
+            self.radar_blip,
+            self.radar,
+            self.header2
+        )
+    }
 }
 
 /// Where `p` is in the world, meters, from the landblock grid's south-west corner.
@@ -101,6 +142,12 @@ fn push_object(out: &mut String, d: f32, o: &SceneObject) {
     if let Some(s) = o.setup {
         out.push_str(&format!(" setup 0x{:08X}", s.0));
     }
+    out.push_str(&format!(" flags {}", o.flags.text()));
+    out.push_str(if o.selectable {
+        " selectable"
+    } else {
+        " unselectable"
+    });
     match (o.position, o.held_by) {
         (Some(p), _) => out.push_str(&format!(" loc {}", crate::report::loc_text(&p))),
         (None, Some((holder, at))) => {
@@ -172,9 +219,11 @@ pub struct Nearby {
 /// ```text
 /// dereth report 1; loc 0xA9B4002A [...] ...; build pyreal-client 0.4.4 1f1943a4
 /// nearby objects 2 within 50 m, nearest first
-/// 0x80001A2C "Drudge Slinker" wcid 940 setup 0x02000123 loc 0xA9B4002A [...] ...; 12.4 m; in view
-/// 0x80001A31 "Short Sword" wcid 351 setup 0x020001A2 held by 0x80001A2C at 1; 12.4 m; in view
+/// 0x80001A2C "Drudge Slinker" wcid 940 setup 0x02000123 flags 00000014/00000408/00000010/0000/00000000 selectable loc 0xA9B4002A [...] ...; 12.4 m; in view
+/// 0x80001A31 "Short Sword" wcid 351 setup 0x020001A2 flags 00000000/00000000/00000001/0000/00000000 selectable held by 0x80001A2C at 1; 12.4 m; in view
 /// ```
+///
+/// The `flags` field is the module note's.
 #[must_use]
 pub fn nearby(
     report_line: &str,
@@ -240,6 +289,8 @@ mod tests {
             position,
             held_by: None,
             in_view: true,
+            flags: SceneFlags::default(),
+            selectable: true,
         }
     }
 
@@ -276,7 +327,7 @@ mod tests {
         assert_eq!(lines[3], "objects 3, nearest first");
         assert!(
             lines[4]
-                .starts_with("0x80000003 \"Near Drudge\" wcid 940 setup 0x02000123 loc 0xA9B4002A"),
+                .starts_with("0x80000003 \"Near Drudge\" wcid 940 setup 0x02000123 flags 00000000/00000000/00000000/0000/00000000 selectable loc 0xA9B4002A"),
             "{text}"
         );
         assert!(lines[4].ends_with("; 5.0 m; in view"), "{text}");
@@ -306,7 +357,7 @@ mod tests {
             .lines()
             .find(|l| l.contains("Sword"))
             .expect("the sword");
-        assert_eq!(line, "0x80000003 \"Short 'Sword'\" wcid 940 setup 0x02000123 held by 0x80000002 at 1; 10.0 m");
+        assert_eq!(line, "0x80000003 \"Short 'Sword'\" wcid 940 setup 0x02000123 flags 00000000/00000000/00000000/0000/00000000 selectable held by 0x80000002 at 1; 10.0 m");
     }
 
     #[test]
@@ -327,7 +378,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.ends_with("0x80000009 \"Lost\" wcid 940 setup 0x02000123 nowhere; in view\n"),
+            text.ends_with("0x80000009 \"Lost\" wcid 940 setup 0x02000123 flags 00000000/00000000/00000000/0000/00000000 selectable nowhere; in view\n"),
             "{text}"
         );
     }
@@ -362,8 +413,8 @@ mod tests {
         assert_eq!(
             &lines[2..],
             [
-                "0x80000003 \"Near Drudge\" wcid 940 setup 0x02000123 loc 0xA9B4002A [103.000000 104.000000 10.000000] 1.000000 0.000000 0.000000 0.000000; 5.0 m; in view",
-                "0x80000005 \"Sword\" wcid 940 setup 0x02000123 held by 0x80000003 at 1; 5.0 m; in view",
+                "0x80000003 \"Near Drudge\" wcid 940 setup 0x02000123 flags 00000000/00000000/00000000/0000/00000000 selectable loc 0xA9B4002A [103.000000 104.000000 10.000000] 1.000000 0.000000 0.000000 0.000000; 5.0 m; in view",
+                "0x80000005 \"Sword\" wcid 940 setup 0x02000123 flags 00000000/00000000/00000000/0000/00000000 selectable held by 0x80000003 at 1; 5.0 m; in view",
             ]
         );
         assert!(!got.text.ends_with('\n'), "{}", got.text);
@@ -372,6 +423,33 @@ mod tests {
         let alone = nearby(line, Some((me, here)), &objects[..2]);
         assert_eq!((alone.text.as_str(), alone.named), (line, 0));
         assert_eq!(nearby(line, None, &objects).text, line);
+    }
+
+    #[test]
+    fn an_object_line_carries_its_flag_words_and_whether_it_is_selectable() {
+        let me = ObjectId(0x5000_0001);
+        let here = at(0x0007_0155, 75.0, -64.0);
+        let mut wall = object(0x7000_7EDC, "Wall", Some(at(0x0007_0156, 84.75, -70.0)));
+        wall.wcid = 1_001_088;
+        wall.setup = Some(DataId(0x0200_0C2E));
+        wall.flags = SceneFlags {
+            bitfield: 0x0000_0084,
+            physics_state: 0x0000_0018,
+            item_type: 0x0000_0080,
+            radar_blip: 0x0A,
+            radar: 0x01,
+            header2: 0x0000_0002,
+        };
+        wall.selectable = false;
+        let got = nearby("dereth report 1", Some((me, here)), &[wall]);
+        let line = got.text.lines().nth(2).expect("the wall");
+        assert!(
+            line.starts_with(
+                "0x70007EDC \"Wall\" wcid 1001088 setup 0x02000C2E \
+                 flags 00000084/00000018/00000080/0A01/00000002 unselectable loc 0x00070156 "
+            ),
+            "{line}"
+        );
     }
 
     #[test]

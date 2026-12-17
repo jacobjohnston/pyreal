@@ -30,6 +30,7 @@ members = [
     "core/plugin-package",
     "core/plugin-wasm",
     "core/plugin-host",
+    "core/plugin-immediate",
     "core/plugin-lua",
     # Automation: the run controller, the watchdog and the log, over a world it is given.
     "core/automation",
@@ -80,7 +81,7 @@ exclude = ["third_party/wgpu-hal"]
 
 [workspace.package]
 # Pyreal's release version, which every crate carries (RELEASING.md).
-version = "0.5.1"
+version = "0.5.2"
 edition = "2021"
 rust-version = "1.98"
 license = "MIT"
@@ -115,6 +116,7 @@ pyreal-physics = { path = "core/physics" }
 pyreal-plugin-api = { path = "core/plugin-api" }
 pyreal-automation = { path = "core/automation" }
 pyreal-plugin-host = { path = "core/plugin-host" }
+pyreal-plugin-immediate = { path = "core/plugin-immediate" }
 pyreal-plugin-lua = { path = "core/plugin-lua" }
 pyreal-plugin-package = { path = "core/plugin-package" }
 pyreal-plugin-ui = { path = "pyreal/client/crates/plugin-ui" }
@@ -148,6 +150,9 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["s
 # Shared versions; platform, optional and feature choices remain on each consumer.
 serde = { version = "1", features = ["derive"] }
 blake3 = { version = "1", default-features = false }
+# A pack's model arrays seen as bytes, and the file every client opening the pack maps them from.
+bytemuck = "1"
+memmap2 = "0.9"
 cpal = { version = "0.17.3", default-features = false }
 # The desktop host's pads; no other crate depends on it.
 gilrs = { version = "0.11", default-features = false }

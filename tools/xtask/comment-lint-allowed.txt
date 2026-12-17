@@ -14,3 +14,4 @@ core/primitives/src/text/cp1252.rs|work-item label|C1|the C1 control-code range 
 pyreal/client/crates/input/src/objname.rs|work-item label|C1|the ABNT C1 key's name on a Brazilian keyboard
 pyreal/client/crates/input/src/objname.rs|work-item label|C2|the ABNT C2 key's name on a Brazilian keyboard
 pyreal/client/crates/scene/src/textures.rs|work-item label|P8|the 8-bit palettised pixel format
+tools/engine-view/examples/lava_survey.rs|work-item label|P6|the binary PPM picture format's magic number

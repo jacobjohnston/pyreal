@@ -14,6 +14,7 @@ mod marks;
 mod menu;
 mod packs;
 mod paste;
+mod requirements;
 mod scrolls;
 mod sort;
 mod tidy;

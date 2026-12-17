@@ -2250,3 +2250,90 @@ fn the_allegiance_windows_background_refusals_print_nothing() {
     assert!(h.apply_events(&[line(missing)], &mut w).is_empty());
     assert_eq!(h.apply_events(&[line(missing)], &mut w).len(), 1);
 }
+
+#[test]
+fn an_items_arcane_lore_requirement_follows_the_skill_as_buffed_now() {
+    use pyreal_client_model::{StatKey, StatType, StatValue, Weenie, World};
+    use pyreal_protocol::types::qualities::{Enchantment, Skill, StatMod};
+    use pyreal_protocol::{archive::PackedHash, types::appraisal::AppraisalProfile};
+    use pyreal_rules::enchant::ench_type;
+    const ARCANE_LORE: u32 = 14;
+    const BUFF: u32 = 1234;
+    let player = ObjectId(0x5000_0001);
+    let item = ObjectId(0x8000_0010);
+    let mut world = World::new();
+    world.player = Some(player);
+    let mut row = Weenie::new(player);
+    let mut q = pyreal_client_model::Qualities::new();
+    q.set(
+        StatKey::new(StatType::Skill, ARCANE_LORE),
+        StatValue::Skill(Skill {
+            sac: 2,
+            init_level: 290,
+            ..Skill::default()
+        }),
+    );
+    row.qualities = Some(q);
+    world.tables.weenies.insert(player, row);
+    world.tables.weenies.insert(item, Weenie::new(item));
+    let mut profile = AppraisalProfile {
+        success_flag: 1,
+        ..AppraisalProfile::default()
+    };
+    profile.tables.ints = Some(PackedHash {
+        table_size: 8,
+        entries: vec![(0x6D, 300)],
+    });
+    world.appraisal.set(item, profile);
+    let mut hud = Hud::new();
+    hud.player_desc_received = true;
+    hud.skill_table = Some(pyreal_assets::tables::SkillTable {
+        id: DataId(0x0E00_0004),
+        buckets: 1,
+        skills: [(
+            ARCANE_LORE,
+            pyreal_assets::tables::SkillBase {
+                description: String::new(),
+                name: "Arcane Lore".into(),
+                icon: 0,
+                trained_cost: 0,
+                specialized_cost: 0,
+                category: 0,
+                chargen_use: 0,
+                min_level: 1,
+                formula: pyreal_assets::tables::SkillFormula {
+                    w: 0,
+                    x: 0,
+                    y: 0,
+                    z: 1,
+                    attr1: 0,
+                    attr2: 0,
+                },
+                upper_bound: 0.0,
+                lower_bound: 0.0,
+                learn_mod: 1.0,
+            },
+        )]
+        .into_iter()
+        .collect(),
+    });
+    let unmet = |hud: &Hud, world: &World| {
+        let p = HudView { hud, world }.appraisal(item).expect("assessed");
+        pyreal_presentation::equip::unmet(&p).activation[0]
+    };
+    assert!(unmet(&hud, &world), "290 is short of 300");
+    let buff = Enchantment {
+        id: BUFF,
+        duration: -1.0,
+        smod: StatMod {
+            kind: ench_type::SKILL | ench_type::ADDITIVE,
+            key: ARCANE_LORE,
+            value: 20.0,
+        },
+        ..Enchantment::default()
+    };
+    assert!(world.update_player_enchantment(&buff, pyreal_primitives::LocalTime(1.0)));
+    assert!(!unmet(&hud, &world), "310 with the buff");
+    world.remove_player_enchantment(BUFF);
+    assert!(unmet(&hud, &world), "290 again once it is gone");
+}
