@@ -327,7 +327,10 @@ fn faded_seen(in: VsOut, front: bool) -> Faded {
     let m = materials[in.material];
     let albedo = g.albedo.rgb * (1.0 - INSIDE_SHADE * inside_shade(in.shade));
     let n = oct_decode(g.normal);
-    var bits = u32(g.material.w * 255.0 + 0.5) & ~G_GLOWS;
+    var bits = u32(g.material.w * 255.0 + 0.5);
+    // A glow map's glow over its lit picture (as the lighting draws it).
+    let mapped = (bits & G_GLOWS) != 0u && glow_mapped(m);
+    bits &= ~G_GLOWS;
     // A face's metal channel carries its skin.
     let metal = select(g.material.y, 0.0, (m.flags & M_FACE) != 0u);
     let rough = g.material.x;
@@ -356,9 +359,15 @@ fn faded_seen(in: VsOut, front: bool) -> Faded {
     if (has(F_GI)) {
         bounce = probe_light(in.world, n);
     }
-    let lit = shade_lit(albedo, n, v, rough, metal, g.material.z, bits, sun_vis, 1.0, lamp.diffuse,
+    var glow = vec3<f32>(0.0);
+    var emissive = g.material.z;
+    if (mapped) {
+        glow = glow_map_light(albedo, emissive * GLOW_MAP_MOST);
+        emissive = 0.0;
+    }
+    let lit = shade_lit(albedo, n, v, rough, metal, emissive, bits, sun_vis, 1.0, lamp.diffuse,
                         bounce)
-        + lamp.specular + albedo * lamp.glow * (LAMP_GLOW / max(pre_exposure(), 1e-6));
+        + lamp.specular + albedo * lamp.glow * (LAMP_GLOW / max(pre_exposure(), 1e-6)) + glow;
     var out: Faded;
     out.colour = through_air(lit, in.world, dir, (bits & G_INDOOR) != 0u);
     out.motion = g.motion;

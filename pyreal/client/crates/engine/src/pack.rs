@@ -276,10 +276,17 @@ impl EnginePack {
             ("material", "surface") => Some((MaterialPart::Surface, false)),
             ("material", "metal") => Some((MaterialPart::Metal, false)),
             ("material", "clear") => Some((MaterialPart::Clear, false)),
+            ("material", "glow") => Some((MaterialPart::Glow, false)),
             _ => None,
         };
         if let Some((part, srgb)) = material {
             return image_pixels(&p.material_picture(i, part)?, srgb);
+        }
+        if (what, part) == ("material", "metalglow") {
+            return metal_glow_pixels(
+                &p.material_picture(i, MaterialPart::Metal)?,
+                &p.material_picture(i, MaterialPart::Glow)?,
+            );
         }
         if what == "image" {
             let image = p.images.get(i)?;
@@ -332,6 +339,35 @@ pub fn image_pixels(image: &Image, srgb: bool) -> Option<TexturePixels> {
         height: image.height,
         layout,
         levels: image.levels.iter().map(|l| l.as_ref().clone()).collect(),
+    })
+}
+
+/// A metal map and a glow map as one RGBA8 picture of the metal map's size and levels: the metal
+/// in red, the glow (nearest texel of its level of that number) in green.
+#[must_use]
+pub fn metal_glow_pixels(metal: &Image, glow: &Image) -> Option<TexturePixels> {
+    let mut levels = Vec::with_capacity(metal.levels.len());
+    for k in 0..metal.levels.len() {
+        let (w, h, m) = decoded(metal, k)?;
+        let (gw, gh, g) = decoded(glow, k.min(glow.levels.len().checked_sub(1)?))?;
+        let mut out = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            let gy = (y * gh / h) as usize;
+            for x in 0..w {
+                let gx = (x * gw / w) as usize;
+                let at = ((y * w + x) * 4) as usize;
+                out[at] = m[at];
+                out[at + 1] = g[(gy * gw as usize + gx) * 4];
+                out[at + 3] = 255;
+            }
+        }
+        levels.push(out);
+    }
+    (!levels.is_empty() && metal.width > 0 && metal.height > 0).then_some(TexturePixels {
+        width: metal.width,
+        height: metal.height,
+        layout: PixelLayout::Rgba8 { srgb: false },
+        levels,
     })
 }
 
@@ -531,11 +567,26 @@ pub fn maps_of(pack: &ArtPack, i: usize) -> PackMaps {
         height: surface.clone(),
         roughness_metal: surface.clone(),
         occlusion: surface.clone(),
-        metal: m.metal.as_ref().and_then(|_| key("metal")),
+        // A metal map with a glow map is one picture, metal in red and glow in green.
+        metal: m.metal.as_ref().and_then(|_| {
+            key(if m.glow.is_some() {
+                "metalglow"
+            } else {
+                "metal"
+            })
+        }),
         clear: m.clear.as_ref().and_then(|_| key("clear")),
+        glow: m.glow.as_ref().and_then(|_| {
+            key(if m.metal.is_some() {
+                "metalglow"
+            } else {
+                "glow"
+            })
+        }),
         kind: material_kind(pack, i),
         packed_surface: surface.is_some(),
         ice: m.ice,
+        void: m.void,
         matter: m.matter,
         projected: None,
     }
@@ -580,11 +631,13 @@ impl MaterialOverrides for PackOverrides {
             occlusion: surface.clone(),
             metal: None,
             clear: None,
+            glow: None,
             kind: material_kind(&self.0, i),
             packed_surface: surface.is_some(),
             ice: false,
             matter: m.matter,
             projected: Some(size),
+            void: None,
         }
     }
 }
@@ -595,8 +648,8 @@ impl MaterialOverrides for PackOverrides {
 /// nearest its middle where a plane through the middle of the band cuts its nearest level's solid
 /// parts, so a leaning or tapering trunk is followed and a grove's other trees are left out. A band
 /// the plane finds nothing in takes the band under it; a model with nothing solid and thicker than
-/// a stalk in its lowest band (a bush, a tuft of grass), or one the pack says has no trunk (a
-/// walkway), has none and keeps retail's collision.
+/// a stalk in its lowest band (a bush, a tuft of grass), or one the pack does not mark as growth
+/// (`trunk = true`), has none and keeps retail's collision.
 /// Measured once, when the pack is put in use; four short cylinders a tree, so collision stays cheap.
 #[must_use]
 pub fn drawn_trunks(
@@ -848,10 +901,10 @@ pub fn lod_mesh(lod: &PackLod) -> MeshData {
 pub const COVERAGE: u32 = 1 << 18;
 
 /// What a pack model's material asks of the engine's material record: the flags and the keys of
-/// its pictures (colour, normal, metal-roughness, occlusion, height). `foliage` marks a cut-out
-/// material of growth.
+/// its pictures (colour, normal, metal-roughness, occlusion, height, where it glows). `foliage`
+/// marks a cut-out material of growth.
 #[must_use]
-pub fn model_material(m: &PackMaterial, foliage: bool) -> (u32, [Option<TextureKey>; 5]) {
+pub fn model_material(m: &PackMaterial, foliage: bool) -> (u32, [Option<TextureKey>; 6]) {
     let image = |i: Option<u32>, colour: bool| {
         i.map(|i| {
             TextureKey::Pack(format!(
@@ -867,6 +920,7 @@ pub fn model_material(m: &PackMaterial, foliage: bool) -> (u32, [Option<TextureK
         image(m.metal_rough_image, false),
         image(m.occlusion_image, false),
         image(m.height_image, false),
+        image(m.emissive_image.filter(|_| m.emissive > 0.0), false),
     ];
     for (k, bit) in keys.iter().zip([
         flags::HAS_BASE,
@@ -1146,6 +1200,7 @@ pub(crate) mod tests {
                         alpha_cutoff: None,
                         double_sided: false,
                         emissive: 0.0,
+                        emissive_image: None,
                         brew: None,
                         blink: None,
                         scroll: None,
@@ -1173,19 +1228,19 @@ pub(crate) mod tests {
         }
     }
 
-    /// A model the pack says has no trunk (a walkway) gets none, beside one that does.
+    /// A model the pack does not mark as growth (a portal platform) gets no trunk, beside a tree.
     #[test]
-    fn a_model_marked_without_a_trunk_gets_no_drawn_trunk() {
+    fn a_model_not_marked_as_growth_gets_no_drawn_trunk() {
         let tree = leaning_trunk(0.0, 0.5);
-        let mut walkway = leaning_trunk(0.0, 0.5);
-        walkway.id = DataId(0x0200_0E58);
-        walkway.trunk = false;
+        let mut platform = leaning_trunk(0.0, 0.5);
+        platform.id = DataId(0x0200_19E3);
+        platform.trunk = false;
         let trunks = drawn_trunks(&ArtPack {
-            models: vec![tree.clone(), walkway],
+            models: vec![tree.clone(), platform],
             ..ArtPack::default()
         });
         assert!(trunks.contains_key(&tree.id.0));
-        assert!(!trunks.contains_key(&0x0200_0E58));
+        assert!(!trunks.contains_key(&0x0200_19E3));
     }
 
     /// A remade cell's model is never asked for caps, so its pieces are not made.
@@ -1263,5 +1318,35 @@ pub(crate) mod tests {
             x.abs() < 0.05 && y.abs() < 0.05 && r > 0.4 && r < 0.8,
             "{x} {y} {r}"
         );
+    }
+
+    /// A metal map and a glow map make one picture: the metal in red, the glow in green, at the
+    /// metal map's size whatever the glow map's.
+    #[test]
+    fn a_metal_map_and_a_glow_map_are_one_picture_metal_red_glow_green() {
+        use std::sync::Arc;
+        let image = |side: u32, texel: &dyn Fn(u32, u32) -> u8| super::Image {
+            width: side,
+            height: side,
+            srgb: false,
+            levels: vec![Arc::new(
+                (0..side * side)
+                    .flat_map(|i| {
+                        let v = texel(i % side, i / side);
+                        [v, v, v, 255]
+                    })
+                    .collect(),
+            )],
+            format: None,
+        };
+        let metal = image(4, &|x, _| if x < 2 { 255 } else { 0 });
+        let glow = image(2, &|_, y| if y == 1 { 200 } else { 0 });
+        let p = super::metal_glow_pixels(&metal, &glow).expect("made");
+        assert_eq!((p.width, p.height, p.levels.len()), (4, 4, 1));
+        let at = |x: usize, y: usize| &p.levels[0][(y * 4 + x) * 4..][..4];
+        assert_eq!(at(0, 0), [255, 0, 0, 255]);
+        assert_eq!(at(3, 0), [0, 0, 0, 255]);
+        assert_eq!(at(1, 3), [255, 200, 0, 255]);
+        assert_eq!(at(2, 2), [0, 200, 0, 255]);
     }
 }

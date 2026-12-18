@@ -536,11 +536,16 @@ fn lit_pixel(in: FsIn) -> vec4<f32> {
             }
         }
     }
-    // Molten rock: its heat glowing whatever the light, the light on it a dark crust's.
+    // Molten rock: its heat glowing whatever the light, the light on it a dark crust's. A glow
+    // map's glow keeps its picture lit as it is.
     var molten = vec3<f32>(0.0);
     if ((bits & G_GLOWS) != 0u) {
-        molten = molten_light(albedo, m.b);
-        albedo *= MOLTEN_CRUST;
+        if (glow_mapped(materials[textureLoad(g_ids, px, 0).r & ~ID_GROWTH])) {
+            molten = glow_map_light(albedo, m.b * GLOW_MAP_MOST);
+        } else {
+            molten = molten_light(albedo, m.b);
+            albedo *= MOLTEN_CRUST;
+        }
         m.b = 0.0;
         bits &= ~G_GLOWS;
     }

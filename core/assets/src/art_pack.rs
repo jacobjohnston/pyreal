@@ -17,7 +17,7 @@
 //! id = "0x02000258"          # a setup (0x02...) or a graphics object (0x01...)
 //! foliage = true             # its cut-out materials are growth: two-sided, lit through
 //! wind = 1.0                 # how much the wind moves it, 0 to 2; 1 for growth, otherwise 0
-//! trunk = false              # no collision with what is drawn: something walked on; true unless named
+//! trunk = true               # growth (a tree, a giant mushroom, a cactus): the player meets its drawn trunk
 //! fingerprint = "model 0123456789abcdef"  # the retail object it was made for (see below)
 //! draws_on = "matching"      # matching, any or none: which records it is drawn on
 //! author = "..."
@@ -51,6 +51,11 @@
 //! view, the model's own normal in its colour (each part -1..1 as 0..1) and, in its alpha, how
 //! far the surface stands along the view from the plane through the axis (0.5 on the plane, 0
 //! and 1 half the quad's width nearer and farther).
+//!
+//! A model's or a body's glTF material glows in its own colour by the largest part of its
+//! `emissiveFactor`, held to 1. With an `emissiveTexture` it glows only where that picture says, by
+//! its brightest of red, green and blue (white fully, black not at all), past white so it blooms,
+//! as a `[[material]]`'s `glow_map` does; there a material naming no factor glows fully.
 //!
 //! A model's or a body's glTF material may be a mirror (`extras.mirror`): `"tinted"` shows what
 //! stands round it in its base colour (gold), `"plain"` colourless at its base colour's brightness
@@ -123,6 +128,12 @@
 //! damp_floors = true         # wet on floors too, not only on walls
 //! slime = true               # a film lies on it in a room where it is damp, in pools and runs
 //! ice = true                 # glacier ice: deep blue, opaque, with light bent through it
+//! void_depth = 0.3           # metres below the surface its picture's near layer lies; its far
+//!                            # layers lie at no distance at all, as the sky does
+//! void_drift = 0.01          # repeats a second the void's layers drift, each its own way
+//! void_tile = 3.0            # metres one repeat of the void's picture covers; 3 unless named
+//! void_rect = [0, 0, 1, 0.9] # the part of the picture that opens onto the void, in parts of it
+//!                            # (left, top, width, height); the rest stays on the surface
 //! sheen = 0.6                # 0 to 1: how strongly it shines as silk or satin does, in soft bands
 //!                            # along the picture's height that sweep across its folds
 //! grit = "grit/stone.png"    # a small picture of fine surface many materials share: its bend
@@ -144,6 +155,10 @@
 //! clear_map = "materials/0x050026DB_clear.png"     # red: white as clear as `clear` says, black
 //!                            # not clear (a bottle's cork, a flask's band); green: of what is not
 //!                            # clear, white a metal (a foil, a gold band); with `clear`
+//! glow_map = "materials/0x05002355_glow.png"      # red: how brightly each texel glows in its
+//!                            # own colour, white fully and black not at all, past white so it
+//!                            # blooms by day and night (runes, embers); the rest stays lit as it
+//!                            # is; `glow` beside it scales a full texel (1 unnamed, at most 4)
 //! wet = 0.8                  # 0 to 1: a film of water lies on it, darker and as smooth as a puddle
 //! palettes = ["0x04000BA1"]  # drawn only where the picture is drawn in one of these palettes:
 //!                            # one picture several creatures wear, told apart by palette
@@ -961,12 +976,17 @@ pub struct ManifestMaterial {
     /// A picture of where a clear material ([`Matter::clear`]) is clear, in its red: white as clear as
     /// it says, black not clear at all; and in its green, where what is not clear is a metal.
     pub clear_map: Option<String>,
+    /// A picture of where it glows, in its red: white glows fully in its own colour, past white,
+    /// and black not at all. [`Matter::glow`] beside it scales a full texel's glow.
+    pub glow_map: Option<String>,
     /// Whether it is wet on floors too, not only on walls.
     pub damp_floors: bool,
     /// Whether a film of slime lies on it where it is damp.
     pub slime: bool,
     /// Whether it is glacier ice: deep blue, opaque, with light bent through it.
     pub ice: bool,
+    /// A void: its picture seen in layers far below the surface.
+    pub void: Option<Void>,
     /// How strongly it shines as silk or satin does, from 0 to 1.
     pub sheen: f32,
     /// A small picture of fine surface many materials may share, laid over its own: its bend in
@@ -1007,6 +1027,22 @@ pub struct Solid {
     /// How many metres one repeat of its pictures covers on the object at its own size, laid along
     /// the world's three axes.
     pub size: f32,
+}
+
+/// A material that opens onto a void: its picture seen in layers below a smooth surface, shifting
+/// as the eye moves and drifting slowly.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Void {
+    /// How far below the surface its near layer lies, metres (`void_depth`); its far layers lie at
+    /// no distance at all.
+    pub depth: f32,
+    /// How many repeats a second its layers drift, each its own way (`void_drift`).
+    pub drift: f32,
+    /// How many metres one repeat of its picture covers, laid along the world's axes (`void_tile`).
+    pub tile: f32,
+    /// The part of the picture that opens onto it, in parts of the picture: left, top, width,
+    /// height (`void_rect`); the rest stays on the surface.
+    pub rect: [f32; 4],
 }
 
 /// What a material is made of beyond its pictures: a metal, how smooth, or clear as ice or a gem.
@@ -1160,8 +1196,8 @@ pub struct ManifestModel {
     pub foliage: bool,
     /// How much the wind moves it: 0 not at all, 1 as much as growth of its height moves.
     pub wind: f32,
-    /// Whether a client may collide with its drawn trunk as well as the object's own collision
-    /// (`trunk`): false for something walked on, such as a walkway, whose posts are no trunk.
+    /// Whether it is growth whose drawn trunk the player meets as well as the object's own
+    /// collision (`trunk`): a tree, a giant mushroom or a cactus. False unless named.
     pub trunk: bool,
     /// The fingerprint of the retail object it was made for, where it names one.
     pub fingerprint: Option<Fingerprint>,
@@ -2287,9 +2323,20 @@ fn material_with(
         damp_map: picture("damp_map")?,
         metal_map: picture("metal_map")?,
         clear_map: picture("clear_map")?,
+        glow_map: picture("glow_map")?,
         damp_floors: flag("damp_floors")?,
         slime: flag("slime")?,
         ice: flag("ice")?,
+        void: number("void_depth", 0.05, 50.0)?
+            .map(|depth| {
+                Ok::<_, ManifestError>(Void {
+                    depth,
+                    drift: number("void_drift", 0.0, 1.0)?.unwrap_or(0.0),
+                    tile: number("void_tile", 0.1, 100.0)?.unwrap_or(3.0),
+                    rect: void_rect(t.get("void_rect"))?,
+                })
+            })
+            .transpose()?,
         sheen,
         grit: picture("grit")?,
         grit_repeat,
@@ -2306,6 +2353,32 @@ fn material_with(
             license: text(t, "license")?.to_owned(),
         },
     })
+}
+
+/// A void's `void_rect`: left, top, width and height within the picture, the whole of it unless
+/// named.
+#[allow(clippy::cast_possible_truncation)]
+fn void_rect(v: Option<&toml::Value>) -> Result<[f32; 4], ManifestError> {
+    let bad = || fail("void_rect is not [left, top, width, height] within the picture");
+    let Some(v) = v else {
+        return Ok([0.0, 0.0, 1.0, 1.0]);
+    };
+    let Some(a) = v.as_array().filter(|a| a.len() == 4) else {
+        return bad();
+    };
+    let mut r = [0.0f32; 4];
+    for (o, v) in r.iter_mut().zip(a) {
+        *o = match v {
+            toml::Value::Float(f) => *f as f32,
+            toml::Value::Integer(i) => *i as f32,
+            _ => return bad(),
+        };
+    }
+    let [x, y, w, h] = r;
+    if x < 0.0 || y < 0.0 || w <= 0.0 || h <= 0.0 || x + w > 1.0 + 1e-4 || y + h > 1.0 + 1e-4 {
+        return bad();
+    }
+    Ok(r)
 }
 
 /// A light a pack gives a retail object.
@@ -3128,7 +3201,7 @@ fn model_known_as(
         lods,
         foliage,
         wind,
-        trunk: flag(t, "trunk", true)?,
+        trunk: flag(t, "trunk", false)?,
         fingerprint: fingerprints_of(t.get("fingerprint"), 1)?.remove(0),
         draws_on: draws_on(t)?,
         alike: false,
@@ -3373,15 +3446,15 @@ distance = 40.0
     }
 
     #[test]
-    fn a_model_has_a_drawn_trunk_unless_it_says_it_has_none() {
+    fn a_model_has_a_drawn_trunk_only_when_it_says_it_is_growth() {
         let m = ArtPackManifest::parse(COVER).expect("reads");
-        assert!(m.models[0].trunk);
-        let walkway = COVER.replacen(
+        assert!(!m.models[0].trunk);
+        let tree = COVER.replacen(
             "id = \"0x02000258\"",
-            "id = \"0x02000258\"\ntrunk = false",
+            "id = \"0x02000258\"\ntrunk = true",
             1,
         );
-        assert!(!ArtPackManifest::parse(&walkway).expect("reads").models[0].trunk);
+        assert!(ArtPackManifest::parse(&tree).expect("reads").models[0].trunk);
         let bad = COVER.replacen("id = \"0x02000258\"", "id = \"0x02000258\"\ntrunk = 0", 1);
         assert!(ArtPackManifest::parse(&bad).is_err());
     }
@@ -4433,6 +4506,60 @@ license = \"CC0-1.0\"
         let m = plain.material(DataId(0x0500_0001)).expect("named");
         assert_eq!(m.clear_map, None);
         assert!(ArtPackManifest::parse(&wall_with("clear_map = \"../c.png\"")).is_err());
+    }
+
+    #[test]
+    fn a_glow_map_names_where_a_material_glows_and_glow_scales_it() {
+        let glows = |line: &str| {
+            ArtPackManifest::parse(&wall_with(line)).map(|p| {
+                let m = p.material(DataId(0x0500_0001)).expect("named");
+                (m.glow_map.clone(), m.matter.glow)
+            })
+        };
+        let map = Some("g.png".to_owned());
+        assert_eq!(
+            glows("glow_map = \"g.png\"\nglow = 2").expect("reads"),
+            (map.clone(), Some(2.0))
+        );
+        assert_eq!(glows("glow_map = \"g.png\"").expect("reads"), (map, None));
+        assert_eq!(glows("glow = 2").expect("reads"), (None, Some(2.0)));
+        assert!(glows("glow_map = \"../g.png\"").is_err());
+        assert!(glows("glow_map = 1").is_err());
+    }
+
+    #[test]
+    fn a_void_names_how_deep_its_picture_lies_and_how_fast_it_drifts() {
+        let void = |line: &str| {
+            ArtPackManifest::parse(&wall_with(line))
+                .map(|p| p.material(DataId(0x0500_0001)).expect("named").void)
+        };
+        assert_eq!(
+            void("void_depth = 15\nvoid_drift = 0.01\nvoid_tile = 2\nvoid_rect = [0, 0.2, 1, 0.8]")
+                .expect("reads"),
+            Some(Void {
+                depth: 15.0,
+                drift: 0.01,
+                tile: 2.0,
+                rect: [0.0, 0.2, 1.0, 0.8]
+            })
+        );
+        assert_eq!(
+            void("void_depth = 2.5").expect("reads"),
+            Some(Void {
+                depth: 2.5,
+                drift: 0.0,
+                tile: 3.0,
+                rect: [0.0, 0.0, 1.0, 1.0]
+            })
+        );
+        assert_eq!(void("").expect("reads"), None);
+        // A drift alone says nothing.
+        assert_eq!(void("void_drift = 0.01").expect("reads"), None);
+        assert!(void("void_depth = 0").is_err());
+        assert!(void("void_depth = 5\nvoid_drift = 2").is_err());
+        assert!(void("void_depth = 5\nvoid_tile = 0").is_err());
+        assert!(void("void_depth = 5\nvoid_rect = [0, 0.5, 1, 0.6]").is_err());
+        assert!(void("void_depth = 5\nvoid_rect = [0, 0, 1]").is_err());
     }
 
     #[test]

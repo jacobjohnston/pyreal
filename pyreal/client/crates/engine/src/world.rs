@@ -3269,8 +3269,14 @@ impl AssetLoader {
                 slot(&keys[4], flags::HAS_HEIGHT),
                 slot(&keys[2], flags::HAS_ROUGH_METAL),
                 slot(&keys[3], flags::HAS_OCCLUSION),
-                crate::asset::material::NO_TEXTURE,
+                // Where it glows, as a pack material's glow map (`VIEWS_GLOW_MAP`).
+                if lod.views.is_none() {
+                    slot(&keys[5], 0)
+                } else {
+                    crate::asset::material::NO_TEXTURE
+                },
             ];
+            let glow_map = textures[5] != crate::asset::material::NO_TEXTURE;
             let kind = if let Some(m) = p.material.mirror {
                 SurfaceKind::of_mirror(m)
             } else if f & flags::FOLIAGE != 0 {
@@ -3282,8 +3288,14 @@ impl AssetLoader {
                 f |= flags::IMPOSTOR;
                 v.count.min(255) | (v.columns.min(255) << 8)
             });
-            // A glowing material is drawn as a luminous surface is, self-lit in its own colour.
-            if p.material.emissive > 0.0 {
+            // A glowing material is drawn as a luminous surface is, self-lit in its own colour; with
+            // a picture of where it glows, past white there alone, and nowhere if that will not load.
+            let emissive = if p.material.emissive_image.is_some() && !glow_map {
+                0.0
+            } else {
+                p.material.emissive
+            };
+            if emissive > 0.0 && !glow_map {
                 f |= flags::LUMINOUS;
             }
             // Still water is drawn as a fountain's basin is.
@@ -3299,7 +3311,7 @@ impl AssetLoader {
             let blink = p
                 .material
                 .blink
-                .filter(|_| p.material.brew.is_none() && p.material.emissive > 0.0);
+                .filter(|_| p.material.brew.is_none() && emissive > 0.0);
             // A picture that runs on: its repeats a second across and down.
             let scroll = p
                 .material
@@ -3314,12 +3326,17 @@ impl AssetLoader {
                     crate::asset::material::VIEWS_SCROLL
                 } else {
                     0
+                }
+                | if glow_map {
+                    crate::asset::material::VIEWS_GLOW_MAP
+                } else {
+                    0
                 };
             let brew = blink.map_or(brew, |b| [b.period, b.phase, b.on]);
             let brew = scroll.map_or(brew, |[u, v]| [u, v, 0.0]);
             let record = MaterialRecord {
                 base_color: p.material.base_color,
-                emissive: [p.material.emissive, brew[0], brew[1], brew[2]],
+                emissive: [emissive, brew[0], brew[1], brew[2]],
                 textures,
                 flags: f,
                 kind: kind.index(),

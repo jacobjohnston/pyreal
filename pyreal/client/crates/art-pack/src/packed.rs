@@ -34,6 +34,7 @@
 //! - a grit picture: `grit` and its path;
 //! - a material's metal map: `metal` and its path;
 //! - a material's clear map: `clear` and its path;
+//! - a material's glow map: `glow` and its path;
 //! - a ground's detail grain: `detail` and its path;
 //! - a moon's picture: `moon` and its path;
 //! - a model's card's two, colour and normal: `card`, the cards' make ([`super::cards::MAKE`]) and
@@ -351,6 +352,12 @@ pub fn metal_key(path: &str) -> String {
 #[must_use]
 pub fn clear_key(path: &str) -> String {
     format!("clear:{path}")
+}
+
+/// What a packed pack keeps a material's glow map under, whichever materials share it.
+#[must_use]
+pub fn glow_key(path: &str) -> String {
+    format!("glow:{path}")
 }
 
 /// What a packed pack keeps a grit picture under, whichever materials share it.
@@ -1431,6 +1438,50 @@ license = "CC0-1.0"
         );
         assert!(hash(records, &key).is_some());
         assert_eq!(hash(records, &key), hash(&plain.contents().records, &key));
+    }
+
+    /// A material's glow map is packed once under its own key, its red alone in BC4, and is held
+    /// by its material as the pack opens, packed or not.
+    #[test]
+    fn a_glow_map_packs_under_its_own_key() {
+        let manifest = r#"
+[pack]
+name = "Runes"
+format = 1
+[[material]]
+texture = "0x05002355"
+base_color = "m/fallback.png"
+keep_retail_picture = true
+normal = "m/wall_n.png"
+glow_map = "m/glow.png"
+glow = 2
+author = "a"
+tool = "t"
+license = "CC0-1.0"
+"#;
+        let mut files = files();
+        files.insert(
+            "m/glow.png".to_owned(),
+            png_of(8, 8, &ramp(8, 8, [0, 0, 0, 255])),
+        );
+        let folder = ArtPack::open(manifest, &mut reader(&files)).expect("the folder opens");
+        assert!(folder.problems.is_empty(), "{:?}", folder.problems);
+        let glow = folder.materials[0].glow.as_ref().expect("a glow map");
+        assert_eq!(glow.format, Some(BlockFormat::Bc4));
+        assert_eq!(folder.materials[0].matter.glow, Some(2.0));
+        let packed = pack(manifest, &mut reader(&files), PLAIN).expect("the pack packs");
+        let file = PackedFile::from_storage("test.dat", Box::new(packed.bytes)).expect("opens");
+        assert!(file
+            .contents()
+            .records
+            .iter()
+            .any(|r| r.key == glow_key("m/glow.png")));
+        let opened = ArtPack::from_packed(&file).expect("the packed pack opens");
+        assert_eq!(opened.materials, folder.materials);
+        assert_eq!(
+            opened.material_picture(0, crate::MaterialPart::Glow),
+            Some(glow.clone())
+        );
     }
 
     #[test]

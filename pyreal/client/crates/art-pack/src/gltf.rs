@@ -61,8 +61,12 @@ pub struct Material {
     pub alpha_cutoff: Option<f32>,
     /// Whether both faces are drawn.
     pub double_sided: bool,
-    /// How brightly it glows in its own colour, 0 to 1: the largest part of glTF's `emissiveFactor`.
+    /// How brightly it glows in its own colour, 0 to 1: the largest part of glTF's `emissiveFactor`,
+    /// 1 where it names an `emissiveTexture` and no factor.
     pub emissive: f32,
+    /// Where it glows (`emissiveTexture`): its brightest of red, green and blue, white glowing by
+    /// all of [`Self::emissive`] and black not at all.
+    pub emissive_image: Option<String>,
     /// Drawn with the setup's own retail surface instead of its own pictures.
     pub retail: Option<RetailSurface>,
     /// A liquid that moves (`extras.brew`).
@@ -260,6 +264,7 @@ impl Default for Material {
             alpha_cutoff: None,
             double_sided: false,
             emissive: 0.0,
+            emissive_image: None,
             retail: None,
             brew: None,
             blink: None,
@@ -634,9 +639,15 @@ fn material(doc: &Value, at: &str, i: Option<usize>) -> Result<Material, Refusal
             .get("doubleSided")
             .and_then(Value::as_bool)
             .unwrap_or(false),
-        emissive: floats::<3>(m, "emissiveFactor").map_or(0.0, |e| {
-            e.into_iter().fold(0.0f32, f32::max).clamp(0.0, 1.0)
-        }),
+        emissive: floats::<3>(m, "emissiveFactor").map_or(
+            if m.get("emissiveTexture").is_some() {
+                1.0
+            } else {
+                0.0
+            },
+            |e| e.into_iter().fold(0.0f32, f32::max).clamp(0.0, 1.0),
+        ),
+        emissive_image: picture(doc, at, m.get("emissiveTexture"))?,
         retail: retail_of(m.get("extras")),
         brew: brew_of(m.get("extras")),
         blink: blink_of(m.get("extras")),
@@ -1483,6 +1494,29 @@ mod tests {
         ]});
         let glow = |i| material(&doc, "m.gltf", Some(i)).expect("reads").emissive;
         assert_eq!((glow(0), glow(1), glow(2)), (1.0, 1.0, 0.0));
+    }
+
+    /// An `emissiveTexture` names where a material glows, by its `emissiveFactor`, or fully where it
+    /// names none.
+    #[test]
+    fn an_emissive_texture_names_where_a_material_glows() {
+        let doc = serde_json::json!({
+            "images": [{"uri": "glow.png"}],
+            "textures": [{"source": 0}],
+            "materials": [
+                {"emissiveTexture": {"index": 0}, "emissiveFactor": [0.5, 0.2, 0.0]},
+                {"emissiveTexture": {"index": 0}},
+                {"emissiveFactor": [0.4, 0.0, 0.0]}
+            ]
+        });
+        let glow = |i| {
+            let m = material(&doc, "chest/m.gltf", Some(i)).expect("reads");
+            (m.emissive_image, m.emissive)
+        };
+        let map = Some("chest/glow.png".to_owned());
+        assert_eq!(glow(0), (map.clone(), 0.5));
+        assert_eq!(glow(1), (map, 1.0));
+        assert_eq!(glow(2), (None, 0.4));
     }
 
     /// A material's `extras.brew` makes it a liquid that moves, its swirl, boil and rainbow held

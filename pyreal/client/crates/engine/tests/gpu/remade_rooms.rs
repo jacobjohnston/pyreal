@@ -49,6 +49,7 @@ fn block(lo: Vec3, hi: Vec3) -> PackPrimitive {
             alpha_cutoff: None,
             double_sided: true,
             emissive: 0.0,
+            emissive_image: None,
             brew: None,
             blink: None,
             scroll: None,

@@ -223,10 +223,7 @@ fn material_textures(engine: &Engine, material: u32) -> Vec<u32> {
         .materials
         .material(material)
         .map_or_else(Vec::new, |r| {
-            r.textures
-                .iter()
-                .copied()
-                .filter(|&t| t != NO_TEXTURE)
+            r.slots()
                 .chain(r.face_slots().into_iter().flatten())
                 .collect()
         })
@@ -269,7 +266,7 @@ pub fn evict<'g>(
     // Textures, and their companions.
     for &m in &materials {
         if let Some(r) = engine.materials.material(m) {
-            textures.extend(r.textures.iter().copied().filter(|&t| t != NO_TEXTURE));
+            textures.extend(r.slots());
             // A face's maps ride in its views word.
             textures.extend(r.face_slots().into_iter().flatten());
         }

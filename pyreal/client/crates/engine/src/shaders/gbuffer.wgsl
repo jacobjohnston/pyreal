@@ -658,6 +658,106 @@ fn relief(m: Material, in: VsOut, n: vec3<f32>, wdx: vec3<f32>, wdy: vec3<f32>, 
     return r;
 }
 
+// A void's layers, nearest first: each one's share of the colour, the way it drifts (whole repeats
+// over the clock's wrap at a whole drift), and for the far ones the repeats across the span
+// looking straight down shows.
+const VOID_WEIGHT: vec3<f32> = vec3<f32>(0.6, 0.35, 0.25);
+const VOID_WAYS: array<vec2<f32>, 3> = array<vec2<f32>, 3>(
+    vec2<f32>(1.0, 0.0), vec2<f32>(0.0, -1.0), vec2<f32>(-1.0, 1.0));
+const VOID_FAR: vec3<f32> = vec3<f32>(0.0, 1.2, 0.7);
+// The flattest a void's near layer is seen at, as the dot of the view and its face: its shift
+// grows without bound nearer along it.
+const VOID_FLAT: f32 = 0.1;
+// Metres over a void the eye stands that its layers keep their size for.
+const VOID_EYE: f32 = 1.7;
+// Steps a radian of a wall's bearing is snapped to (quarter degrees).
+const VOID_SNAP: f32 = 229.18312;
+
+// A void's part of its picture (`void_rect_word`): left, top, width and height in parts of it.
+fn void_rect(m: Material) -> vec4<f32> {
+    let w = m.tex_metal;
+    return vec4<f32>(f32(w & 255u), f32((w >> 8u) & 255u), f32((w >> 16u) & 255u), f32(w >> 24u)) / 255.0;
+}
+
+// Whether the picture's place `uv` opens onto the void.
+fn in_void(m: Material, uv: vec2<f32>) -> bool {
+    let r = void_rect(m);
+    let p = fract(uv);
+    return all(p >= r.xy) && all(p <= r.xy + r.zw);
+}
+
+// Where a void (`VIEWS_VOID`) is seen at this pixel, in repeats of its picture. Its picture is laid
+// along the polygon's own flat face (not the mesh's smoothed normal), so tiles lying in one plane
+// are one surface over it, one repeat `emissive.w` metres across and up
+// it in the picture's own proportion. xy: its near layer, a plane `emissive.y` metres down, grown
+// by how much farther that lies than the surface from an eye `VOID_EYE` over it, so its clouds keep
+// their size. zw: the far layers, at no distance at all, by the way the eye looks through the
+// surface alone (its stereographic projection, which keeps shapes whole at every slant), one
+// repeat to the span looking straight down shows. Worked out for every pixel, so its change across
+// the pixel can be taken where it is drawn.
+fn void_place(m: Material, in: VsOut, bent: vec3<f32>, wdx: vec3<f32>, wdy: vec3<f32>) -> vec4<f32> {
+    let flat = normalize(cross(wdx, wdy));
+    let n = select(-flat, flat, dot(flat, bent) >= 0.0);
+    // A wall is laid along its own level bearing, snapped to quarter degrees so the pixels' noisy
+    // faces agree (a wall at 45 degrees ties the world's axes); a floor along the world's.
+    var ax = vec3<f32>(1.0, 0.0, 0.0);
+    var ay = vec3<f32>(0.0, 1.0, 0.0);
+    if (abs(n.z) < max(abs(n.x), abs(n.y))) {
+        let bearing = round(atan2(n.y, n.x) * VOID_SNAP) / VOID_SNAP;
+        ax = vec3<f32>(-sin(bearing), cos(bearing), 0.0);
+        ay = vec3<f32>(0.0, 0.0, 1.0);
+    }
+    // Every pixel works this out, a picture or none.
+    var side = vec2<f32>(1.0);
+    if ((m.views & VIEWS_VOID) != 0u && (m.flags & M_HAS_BASE) != 0u) {
+        side = vec2<f32>(textureDimensions(textures[m.tex_base]));
+    }
+    let shape = vec2<f32>(1.0, side.x / max(side.y, 1.0));
+    let per_m = shape / max(m.emissive.w, 0.1);
+    let to = normalize(frame.camera.xyz - in.world);
+    let seen = dot(to, n);
+    let d = m.emissive.y;
+    let slide = -(to - n * seen) / max(seen, VOID_FLAT);
+    let near = (vec2<f32>(dot(in.world, ax), dot(in.world, ay)) + vec2<f32>(dot(slide, ax), dot(slide, ay)) * d)
+        * per_m / (1.0 + d / VOID_EYE);
+    let far = -vec2<f32>(dot(to, ax), dot(to, ay)) / (1.0 + max(seen, 0.0)) * shape;
+    return vec4<f32>(near, far);
+}
+
+// A void's colour (`VIEWS_VOID`) from where it is seen (`void_place`, `at`) and that place's
+// change across the pixel (`gx`, `gy`): its near layer and its far ones, each drifting its own way
+// at `emissive.z` repeats a second, the farther the dimmer. A void in part of its picture repeats
+// that part mirrored, so its edges meet.
+fn void_colour(m: Material, at: vec4<f32>, gx: vec4<f32>, gy: vec4<f32>) -> vec4<f32> {
+    let r = void_rect(m);
+    let whole = all(r.zw > vec2<f32>(0.995));
+    let t = frame.shore.z;
+    var c = vec3<f32>(0.0);
+    var a = 1.0;
+    for (var k = 0; k < 3; k++) {
+        var q = at.xy;
+        var qx = gx.xy;
+        var qy = gy.xy;
+        if (k > 0) {
+            q = at.zw * VOID_FAR[k];
+            qx = gx.zw * VOID_FAR[k];
+            qy = gy.zw * VOID_FAR[k];
+        }
+        q += VOID_WAYS[k] * m.emissive.z * t;
+        if (!whole) {
+            q = r.xy + (1.0 - abs(1.0 - 2.0 * fract(q * 0.5))) * r.zw;
+            qx *= r.zw;
+            qy *= r.zw;
+        }
+        let p = pic_grad(m.tex_base, q, qx, qy, 0u);
+        c += p.rgb * VOID_WEIGHT[k];
+        if (k == 0) {
+            a = p.a;
+        }
+    }
+    return vec4<f32>(c, a);
+}
+
 @fragment
 fn fs_object(in: VsOut, @builtin(front_facing) front: bool) -> GOut {
     var g = object_surface(in, front, in.extra);
@@ -696,6 +796,11 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
         n = -n;
     }
     let face_n = n;
+    // Where a void is seen from and its change across the pixel, taken here where every pixel
+    // takes it (`void_place`); only a void's pixels use them.
+    let void_at = void_place(m, in, n, wdx, wdy);
+    let void_dx = dpdx(void_at);
+    let void_dy = dpdy(void_at);
     // Every picture is read where the view meets the height (the surface's own place without one).
     // A card's picture is its view's tile. Both are read at the one place below: with a place each, a
     // Radeon RX 6800 faulted on the cover's plants, under Direct3D 12 and Vulkan alike.
@@ -717,6 +822,9 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     if (brew) {
         uv = brew_flow(uv, m.emissive.z);
     }
+    // A face's edge slot shares these bits too.
+    let void_on = (m.views & VIEWS_VOID) != 0u && (m.flags & (M_IMPOSTOR | M_FACE | M_TINTED_ICE)) == 0u
+        && !card && !live && in_void(m, uv);
     var c = m.base_color;
     // An untextured surface's pack material, laid along the world's axes at the object's scale.
     let projected = HAS_PROJECTED && (m.flags & M_PROJECTED) != 0u;
@@ -727,6 +835,8 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     if ((m.flags & M_HAS_BASE) != 0u) {
         if (projected) {
             c *= tri_pic(m.tex_base, pp, pdx, pdy, m.alpha_cutoff, tw);
+        } else if (void_on) {
+            c *= void_colour(m, void_at, void_dx, void_dy);
         } else {
             c *= pic_grad(m.tex_base, uv, dx * tile.zw, dy * tile.zw, select(hold, 3u, card));
         }
@@ -843,6 +953,18 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     let windowed = night_lit(c.rgb, m.emissive.x, m.flags);
     c = vec4<f32>(windowed.rgb, c.a);
     var emissive = windowed.w;
+    // A glow map (a pack model's emissive picture too): its share of a full texel's glow where it
+    // says, by its brightest channel, glowing past white over the picture lit as it is
+    // (`glow_map_light`); nowhere else.
+    if (glow_mapped(m)) {
+        let g = textureSampleGrad(textures[m.tex_metal], samp_repeat, uv, dx * mip_scale(), dy * mip_scale()).rgb;
+        // Beside a metal map, in green (the metal is in red).
+        let k = select(max(g.r, max(g.g, g.b)), g.g, (m.flags & M_HAS_METAL) != 0u);
+        emissive = saturate(k * m.emissive.x / GLOW_MAP_MOST);
+        if (emissive > 0.0) {
+            bits |= G_GLOWS;
+        }
+    }
     // A glow that blinks, faintly lit between its blinks as a bulb's filament is.
     if ((m.views & VIEWS_BLINK) != 0u && (m.flags & (M_IMPOSTOR | M_FACE)) == 0u && m.emissive.y > 0.0) {
         let f = fract(frame.shore.z / m.emissive.y + m.emissive.z);

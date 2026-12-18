@@ -140,7 +140,8 @@ struct Frame {
     // lies, render space; z a cell's side, metres (0: none drawn); w the cells along a side.
     passing: vec4<f32>,
     // The colours (packed RGBA8) of floor, wading water, steep ground and water that stops a body;
-    // then x the rim's opacity (f32 bits).
+    // then x the rim's opacity and y the metres between its dots, 0 solid (f32 bits), z the trap
+    // zones' colour and w how many circles (low half) and hazard floors (high half) are laid.
     passing_colours: array<vec4<u32>, 2>,
     // Each cell's word (renderer.rs's `land_cell`), four to a row, east then north.
     passing_cells: array<vec4<u32>, 64>,
@@ -148,6 +149,12 @@ struct Frame {
     // roofs: x its picture's slot (u32 bits), y how much it darkens at its darkest (0: none), z the
     // metres between its stamps, w its flags (u32 bits, gbuffer.wgsl `WEATHER_*`).
     weathering: array<vec4<f32>, 4>,
+    // The land's trap zones (renderer.rs's `LandShade::traps`): each one's middle, render space,
+    // and w its radius, metres.
+    passing_traps: array<vec4<f32>, 64>,
+    // The hazard floors drawn as trap zones: each the box round a cell's floor, its low corner then
+    // its high one, render space.
+    passing_floors: array<vec4<f32>, 64>,
 }
 
 const F_PHYSICAL: u32 = 1u;
@@ -326,6 +333,13 @@ const VIEWS_SCROLL: u32 = 33554432u;
 const VIEWS_BLINK: u32 = 67108864u;
 // Retail's acid's or lava's lip (`VIEWS_LIP`, `ooze.rs`): drawn only while they are drawn live.
 const VIEWS_LIP: u32 = 134217728u;
+// A glow map in tex_metal (`VIEWS_GLOW_MAP`), in green beside a metal map: emissive.x a full
+// texel's glow, at most GLOW_MAP_MOST, of which the G-buffer's emissive holds the share.
+const VIEWS_GLOW_MAP: u32 = 268435456u;
+// A void (`VIEWS_VOID`): its picture seen in layers down to emissive.y metres below the surface,
+// drifting emissive.z repeats a second.
+const VIEWS_VOID: u32 = 536870912u;
+const GLOW_MAP_MOST: f32 = 4.0;
 // A visible entry's material word for a picture that scrolls (scene.rs `DRAW_SCROLLS`), above its
 // billboard mode.
 const DRAW_SCROLLS: u32 = 0x80000000u;
@@ -607,6 +621,24 @@ fn glow_of(albedo: vec3<f32>, emissive: f32) -> vec3<f32> {
 
 // A lit window's lamplight, linear: a candle's and a hearth's warm colour.
 const NIGHT_WARM: vec3<f32> = vec3<f32>(1.0, 0.58, 0.26);
+
+// What a glow map's full texel gives off per unit of its glow, scene units, and the least and the
+// most that shows on screen in multiples of its colour: past white by day and by night, for the
+// bloom, as molten rock's.
+const GLOW_MAP_UNITS: f32 = 1.2;
+const GLOW_MAP_SCREEN: vec2<f32> = vec2<f32>(6.0, 10.0);
+
+// Whether material `m` lays a glow map (`VIEWS_GLOW_MAP`).
+fn glow_mapped(m: Material) -> bool {
+    return (m.views & VIEWS_GLOW_MAP) != 0u && (m.flags & (M_IMPOSTOR | M_FACE)) == 0u;
+}
+
+// A glow map's light over its lit picture, scene units: `strength` (0 to GLOW_MAP_MOST) of its
+// picture's `colour`.
+fn glow_map_light(colour: vec3<f32>, strength: f32) -> vec3<f32> {
+    let e = max(pre_exposure(), 1e-6);
+    return colour * strength * clamp(GLOW_MAP_UNITS * e, GLOW_MAP_SCREEN.x, GLOW_MAP_SCREEN.y) / e;
+}
 
 // The colour and glow of a surface of `flags`: a lit window's (`M_NIGHT_GLOW`) from dusk to dawn
 // is its picture's brightness in lamplight, glowing by `emissive`; by day its own, unlit.

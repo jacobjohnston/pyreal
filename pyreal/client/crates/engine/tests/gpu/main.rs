@@ -7,6 +7,7 @@ mod cards;
 mod cover;
 mod frame;
 mod gates;
+mod glow_map;
 mod haze;
 mod landmarks;
 mod light;

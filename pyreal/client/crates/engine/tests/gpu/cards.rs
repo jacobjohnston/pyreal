@@ -152,6 +152,7 @@ pub(super) fn tree_pack(tree: DataId) -> pyreal_art_pack::ArtPack {
         alpha_cutoff: None,
         double_sided: false,
         emissive: 0.0,
+        emissive_image: None,
         brew: None,
         blink: None,
         scroll: None,

@@ -619,6 +619,7 @@ fn quad(half: f32, foot: f32, top: f32, roughness: f32) -> PackPrimitive {
             alpha_cutoff: Some(OPAQUE_CUT),
             double_sided: true,
             emissive: 0.0,
+            emissive_image: None,
             brew: None,
             blink: None,
             scroll: None,

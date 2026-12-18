@@ -7,7 +7,9 @@
 //! with the retail picture. Its smaller levels are still averaged in linear light, so it does not
 //! darken with distance.
 
-use pyreal_assets::art_pack::{Credit, DrawsOn, Fingerprint, ManifestMaterial, Matter, Solid};
+use pyreal_assets::art_pack::{
+    Credit, DrawsOn, Fingerprint, ManifestMaterial, Matter, Solid, Void,
+};
 use pyreal_primitives::DataId;
 
 use super::images::{self, BlockFormat, Image};
@@ -34,6 +36,9 @@ pub struct TextureMaterial {
     /// Where a clear material is clear, in red (white clear, black not), with its levels, in BC4:
     /// its clear map ([`ManifestMaterial::clear_map`]), if it names one.
     pub clear: Option<Image>,
+    /// How brightly it glows, in red (white fully, black not), with its levels, in BC4: its glow
+    /// map ([`ManifestMaterial::glow_map`]), if it names one.
+    pub glow: Option<Image>,
     /// How many times the grit repeats across one repeat of the retail picture.
     pub grit_repeat: [f32; 2],
     /// Whether it is wet on floors too, not only on walls.
@@ -42,6 +47,8 @@ pub struct TextureMaterial {
     pub slime: bool,
     /// Whether it is glacier ice: deep blue, opaque, with light bent through it.
     pub ice: bool,
+    /// Whether it opens onto a void ([`ManifestMaterial::void`]).
+    pub void: Option<Void>,
     /// How strongly it shines as silk or satin does, from 0 to 1.
     pub sheen: f32,
     /// What it is made of beyond its pictures: a metal, how smooth, or clear.
@@ -134,10 +141,12 @@ pub(super) fn with_pictures(
         grit: None,
         metal: None,
         clear: None,
+        glow: None,
         grit_repeat: entry.grit_repeat,
         damp_floors: entry.damp_floors,
         slime: entry.slime,
         ice: entry.ice,
+        void: entry.void,
         sheen: entry.sheen,
         matter: entry.matter,
         fingerprints: entry.fingerprints.clone(),
@@ -164,7 +173,7 @@ pub(super) fn grit(bytes: &[u8], path: &str) -> Result<Image, String> {
     ))
 }
 
-/// A material's metal or clear map from its file, its red with its levels, in BC4.
+/// A material's metal or glow map from its file, its red with its levels, in BC4.
 pub(super) fn metal(bytes: &[u8], path: &str) -> Result<Image, String> {
     let (w, h, mut rgba) = images::decode_png(bytes).map_err(|e| format!("{path}: {e}"))?;
     if w == 0 || h == 0 {
@@ -246,8 +255,8 @@ pub(super) fn material(
             let (w, h, first) = picture(bytes, path)?;
             images::to_whole_blocks(w, h, first)
         }
-        // One that only says what it is made of: one block of each map.
-        None if !entry.matter.is_plain() => (FLAT, FLAT, Vec::new()),
+        // One that only says what it is made of, or that it is a void: one block of each map.
+        None if !entry.matter.is_plain() || entry.void.is_some() => (FLAT, FLAT, Vec::new()),
         None => return Err("keeps the retail picture and names no picture of its own".to_owned()),
     };
     let base = files.base.is_some().then_some(first);

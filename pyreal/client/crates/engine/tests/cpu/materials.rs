@@ -5,6 +5,7 @@ use pyreal_assets::Surface;
 use pyreal_engine::asset::material::{
     describe_surface, flags, srgb_to_linear, untextured_colour, KindTable, MaterialRecord,
     PackMaps, SurfaceKind, TextureKey, MATERIAL_RECORD_SIZE, NO_TEXTURE, VIEWS_BREW,
+    VIEWS_GLOW_MAP,
 };
 use pyreal_engine::asset::mesh::Sides;
 use pyreal_engine::scene::PipelineKind;
@@ -348,10 +349,12 @@ fn pack() -> std::sync::Arc<pyreal_art_pack::ArtPack> {
         grit: None,
         metal: None,
         clear: None,
+        glow: None,
         grit_repeat: [1.0, 1.0],
         damp_floors: false,
         slime: false,
         ice: false,
+        void: None,
         sheen: 0.0,
         matter: Default::default(),
         fingerprints: Vec::new(),
@@ -581,6 +584,88 @@ fn a_metal_map_makes_a_metal_only_where_it_says() {
     assert_eq!(d.flags & flags::HAS_METAL, 0);
     let r = MaterialRecord::new(&d, |_| Some(7));
     assert_eq!((r.textures[5], r.emissive[3]), (NO_TEXTURE, 1.0));
+}
+
+/// A glow map rides in the metal map's slot with its bit in the views word, its material's `glow`
+/// (1 unnamed) the record's full texel and nothing luminous over the whole surface; a surface
+/// with a metal map, a blended one, or a map that will not load glows nowhere by it.
+#[test]
+fn a_glow_map_rides_in_the_metal_maps_slot_and_glows_nowhere_else() {
+    let runes = PackMaps {
+        glow: Some(TextureKey::Pack("material:0:glow".into())),
+        ..PackMaps::default()
+    };
+    let slot = |k: &TextureKey| match k {
+        TextureKey::Pack(_) => Some(9),
+        _ => Some(7),
+    };
+    let lit = |s: &Surface, pack: PackMaps| {
+        let d = describe_surface(s, false, None, &KindTable::default(), pack);
+        (d.flags, MaterialRecord::new(&d, slot))
+    };
+    let (f, r) = lit(&surface(IMAGE), runes.clone());
+    assert_eq!(f & flags::LUMINOUS, 0);
+    assert_ne!(r.pad & VIEWS_GLOW_MAP, 0);
+    assert_eq!((r.textures[5], r.emissive[0]), (9, 1.0));
+    // `glow` beside it scales a full texel, held to the most a texel glows.
+    let scaled = |glow| PackMaps {
+        matter: pyreal_assets::art_pack::Matter {
+            glow: Some(glow),
+            ..Default::default()
+        },
+        ..runes.clone()
+    };
+    assert_eq!(lit(&surface(IMAGE), scaled(2.0)).1.emissive[0], 2.0);
+    assert_eq!(lit(&surface(IMAGE), scaled(8.0)).1.emissive[0], 4.0);
+    // A dat surface's own luminosity does not glow over the map's black.
+    let mut bright = surface(IMAGE);
+    bright.luminosity = 0.8;
+    assert_eq!(lit(&bright, runes.clone()).1.emissive[0], 1.0);
+    // Without the map, `glow` lights the whole surface as before.
+    let (f, r) = lit(
+        &surface(IMAGE),
+        PackMaps {
+            glow: None,
+            ..scaled(2.0)
+        },
+    );
+    assert_ne!(f & flags::LUMINOUS, 0);
+    assert_eq!(
+        (r.pad & VIEWS_GLOW_MAP, r.textures[5], r.emissive[0]),
+        (0, NO_TEXTURE, 2.0)
+    );
+    // A metal map keeps the slot; a blended surface takes no glow map.
+    let metal = PackMaps {
+        metal: Some(TextureKey::Pack("material:0:metal".into())),
+        ..runes.clone()
+    };
+    assert_eq!(lit(&surface(IMAGE), metal).1.pad & VIEWS_GLOW_MAP, 0);
+    // A metal map with a glow map is one picture (metal red, glow green): it glows, a metal still.
+    let both = Some(TextureKey::Pack("material:0:metalglow".into()));
+    let (f, r) = lit(
+        &surface(IMAGE),
+        PackMaps {
+            metal: both.clone(),
+            glow: both,
+            ..runes.clone()
+        },
+    );
+    assert_eq!(f & flags::LUMINOUS, 0);
+    assert_ne!(r.flags & flags::HAS_METAL, 0);
+    assert_ne!(r.pad & VIEWS_GLOW_MAP, 0);
+    assert_eq!((r.textures[5], r.emissive[0]), (9, 1.0));
+    let (_, r) = lit(&surface(IMAGE | TRANSLUCENT), runes.clone());
+    assert_eq!((r.pad & VIEWS_GLOW_MAP, r.emissive[0]), (0, 0.0));
+    // A map that will not load glows nowhere.
+    let d = describe_surface(&surface(IMAGE), false, None, &KindTable::default(), runes);
+    let r = MaterialRecord::new(&d, |k| match k {
+        TextureKey::Pack(_) => None,
+        _ => Some(7),
+    });
+    assert_eq!(
+        (r.pad & VIEWS_GLOW_MAP, r.textures[5], r.emissive[0]),
+        (0, NO_TEXTURE, 0.0)
+    );
 }
 
 #[test]

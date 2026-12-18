@@ -100,6 +100,8 @@ pub struct PackMaterial {
     pub double_sided: bool,
     /// How brightly it glows in its own colour, 0 to 1 (glTF's `emissiveFactor`).
     pub emissive: f32,
+    /// Where it glows ([`gltf::Material::emissive_image`]).
+    pub emissive_image: Option<u32>,
     /// A liquid that moves ([`gltf::Brew`]).
     pub brew: Option<gltf::Brew>,
     /// A glow that blinks ([`gltf::Blink`]).
@@ -1001,6 +1003,8 @@ pub enum MaterialPart {
     Metal,
     /// Where it is clear ([`TextureMaterial::clear`]).
     Clear,
+    /// Where it glows ([`TextureMaterial::glow`]).
+    Glow,
 }
 
 /// How many materials' pictures [`MaterialSource`] keeps after reading them.
@@ -1455,6 +1459,7 @@ impl ArtPack {
                             alpha_cutoff: m.alpha_cutoff,
                             double_sided: m.double_sided,
                             emissive: m.emissive,
+                            emissive_image: picture(&m.emissive_image, false, None, views)?,
                             brew: m.brew,
                             blink: m.blink,
                             scroll: m.scroll,
@@ -1552,6 +1557,7 @@ impl ArtPack {
                         alpha_cutoff: m.alpha_cutoff,
                         double_sided: m.double_sided,
                         emissive: m.emissive,
+                        emissive_image: q(&m.emissive_image, false, None)?,
                         brew: m.brew,
                         blink: m.blink,
                         scroll: m.scroll,
@@ -1929,6 +1935,28 @@ impl ArtPack {
                     m.clear = Some(image);
                 }
                 Err(e) => problems.push(format!("clear map {path}: {e}")),
+            }
+        }
+        // The glow maps, each held by its material.
+        for (m, entry) in retextured.iter_mut().zip(&named) {
+            let Some(path) = entry.glow_map.as_deref() else {
+                continue;
+            };
+            let made = match pictures {
+                Pictures::Made => reader
+                    .for_picture(path)
+                    .and_then(|bytes| materials::metal(&bytes, path)),
+                Pictures::Packed(file) => file.picture(&packed::glow_key(path)),
+            };
+            match made {
+                Ok(image) => {
+                    if let Some(r) = recording.as_deref_mut() {
+                        r.pictures
+                            .insert(packed::glow_key(path), vec![image.clone()]);
+                    }
+                    m.glow = Some(image);
+                }
+                Err(e) => problems.push(format!("glow map {path}: {e}")),
             }
         }
         // The grit pictures, one each however many materials share it.
@@ -2498,6 +2526,7 @@ impl ArtPack {
             }
             // Always held: few and small.
             MaterialPart::Clear => return m.clear.clone(),
+            MaterialPart::Glow => return m.glow.clone(),
         };
         if !held.levels.is_empty() {
             return Some(held.clone());
@@ -2512,7 +2541,7 @@ impl ArtPack {
             (MaterialPart::Surface, true) => 2,
             (MaterialPart::Normal, false) => 0,
             (MaterialPart::Surface, false) => 1,
-            (MaterialPart::Metal | MaterialPart::Clear, _) => return None,
+            (MaterialPart::Metal | MaterialPart::Clear | MaterialPart::Glow, _) => return None,
         };
         pictures.get(at).cloned()
     }
@@ -3131,6 +3160,7 @@ mod tests {
                         alpha_cutoff: None,
                         double_sided: false,
                         emissive: 0.0,
+                        emissive_image: None,
                         brew: None,
                         blink: None,
                         scroll: None,
@@ -3168,10 +3198,12 @@ mod tests {
             grit,
             metal: None,
             clear: None,
+            glow: None,
             grit_repeat: [1.0; 2],
             damp_floors: false,
             slime: false,
             ice: false,
+            void: None,
             sheen: 0.0,
             matter: Default::default(),
             fingerprints: Vec::new(),
@@ -3282,10 +3314,12 @@ mod tests {
             grit: None,
             metal: None,
             clear: None,
+            glow: None,
             grit_repeat: [1.0; 2],
             damp_floors: false,
             slime: false,
             ice: false,
+            void: None,
             sheen: 0.0,
             matter: Default::default(),
             fingerprints: vec![print],
@@ -3378,10 +3412,12 @@ mod tests {
             grit: None,
             metal: None,
             clear: None,
+            glow: None,
             grit_repeat: [1.0; 2],
             damp_floors: false,
             slime: false,
             ice: false,
+            void: None,
             sheen: 0.0,
             matter: Default::default(),
             fingerprints: vec![print],
@@ -3465,10 +3501,12 @@ mod tests {
             grit: None,
             metal: None,
             clear: None,
+            glow: None,
             grit_repeat: [1.0; 2],
             damp_floors: false,
             slime: false,
             ice: false,
+            void: None,
             sheen: 0.0,
             matter: Default::default(),
             fingerprints: Vec::new(),
@@ -3811,6 +3849,17 @@ license = "CC0-1.0"
         let nothing = manifest.replace("normal = \"m/wall_n.png\"\n", "");
         let pack = ArtPack::open(&nothing, &mut |_| Err("missing".to_owned())).expect("opens");
         assert!(pack.materials.is_empty() && pack.problems.len() == 1);
+        // Unless it is a void: the retail picture is drawn deep below the surface.
+        let void = nothing.replace(
+            "damp = 1\n",
+            "damp = 1\nvoid_depth = 15\nvoid_drift = 0.005\n",
+        );
+        let pack = ArtPack::open(&void, &mut |_| Err("missing".to_owned())).expect("opens");
+        assert_eq!(pack.materials.len(), 1, "{:?}", pack.problems);
+        assert_eq!(
+            pack.materials[0].void.map(|v| [v.depth, v.drift, v.tile]),
+            Some([15.0, 0.005, 3.0])
+        );
     }
 
     #[test]

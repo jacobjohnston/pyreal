@@ -69,12 +69,14 @@ mod tests {
             occlusion: None,
             metal_map: None,
             clear_map: None,
+            glow_map: None,
             clear: [0.0; 2],
             brighten: 1.0,
             face: None,
             projected: None,
             water: None,
             scroll: None,
+            void: None,
         };
         polish(&mut d);
         assert_eq!(

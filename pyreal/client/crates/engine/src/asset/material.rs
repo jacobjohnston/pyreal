@@ -10,11 +10,11 @@
 //! | Roughness, metal | maps | one value per surface, from its kind, or a plain default |
 //! | Occlusion | map | none |
 //! | Metal | map: where a metal is | the whole surface, by its kind |
-//! | Emissive | none | the dat's luminous flag and colour |
+//! | Emissive | glow map: where it glows, past white | the dat's luminous flag and colour |
 
 use std::collections::HashMap;
 
-use pyreal_assets::art_pack::Matter;
+use pyreal_assets::art_pack::{Matter, Void};
 use pyreal_assets::fingerprint::Fingerprint;
 use pyreal_assets::Surface;
 use pyreal_codecs::surface::surface_type as st;
@@ -413,6 +413,8 @@ pub struct PackMaps {
     pub metal: Option<TextureKey>,
     /// Where a clear surface is clear, in red; the whole of it where there is none.
     pub clear: Option<TextureKey>,
+    /// Where the surface glows, in red; its `glow` over the whole of it where there is none.
+    pub glow: Option<TextureKey>,
     /// A kind for the surface, in place of the table's.
     pub kind: Option<SurfaceKind>,
     /// The roughness, occlusion and height maps are one picture holding them in red, green and
@@ -420,6 +422,8 @@ pub struct PackMaps {
     pub packed_surface: bool,
     /// Glacier ice: drawn as ice whatever the surface blends by.
     pub ice: bool,
+    /// Whether it opens onto a void ([`VIEWS_VOID`]).
+    pub void: Option<Void>,
     /// What it is made of: a metal, how smooth, or clear as ice in its own colour.
     pub matter: Matter,
     /// An untextured surface's material: the metres one repeat of its maps covers on the object at
@@ -482,6 +486,8 @@ pub struct MaterialDesc {
     pub metal_map: Option<TextureKey>,
     /// Where it is clear ([`flags::HAS_CLEAR`]).
     pub clear_map: Option<TextureKey>,
+    /// Where it glows ([`VIEWS_GLOW_MAP`]), `emissive` a full texel's glow.
+    pub glow_map: Option<TextureKey>,
     /// Clear ice in its own colour ([`flags::TINTED_ICE`]): the share of the world behind seen
     /// through it, and its index of refraction.
     pub clear: [f32; 2],
@@ -495,6 +501,8 @@ pub struct MaterialDesc {
     pub water: Option<u8>,
     /// Its picture's scroll, repeats a second across and down ([`VIEWS_SCROLL`]).
     pub scroll: Option<[f32; 2]>,
+    /// Whether it opens onto a void ([`VIEWS_VOID`]).
+    pub void: Option<Void>,
 }
 
 /// The solid colour (ARGB) of a surface drawn with no picture, `None` for one with a picture.
@@ -653,9 +661,18 @@ pub fn describe_surface(
         .luminosity
         .min(1.0)
         .max(pack.matter.glow.unwrap_or(0.0));
+    // A glow map shapes `glow` alone, on an opaque or cut-out surface whose slot holds no other map
+    // (a metal map with it holds both).
+    let shares = pack.metal.is_none() || pack.metal == pack.glow;
+    let glow_map = pack
+        .glow
+        .filter(|_| !blended && !ice && pack.matter.night_glow.is_none() && shares);
     if let Some(night) = pack.matter.night_glow {
         flags |= flags::NIGHT_GLOW;
         emissive = night;
+    } else if glow_map.is_some() {
+        // Not luminous: black in its map, it glows nowhere.
+        emissive = pack.matter.glow.unwrap_or(1.0).min(GLOW_MAP_MOST);
     } else if emissive > 0.0 {
         flags |= flags::LUMINOUS;
     }
@@ -673,6 +690,7 @@ pub fn describe_surface(
         occlusion: pack.occlusion,
         metal_map: pack.metal,
         clear_map,
+        glow_map,
         clear: [clear.unwrap_or(0.0), pack.matter.refraction],
         brighten: if flags & flags::HAS_METAL != 0 {
             brighten
@@ -683,6 +701,7 @@ pub fn describe_surface(
         projected: pack.projected.filter(|_| grain),
         water,
         scroll: None,
+        void: pack.void.filter(|_| texture.is_some() && !blended && !ice),
     }
 }
 
@@ -721,6 +740,36 @@ pub const VIEWS_BLINK: u32 = 1 << 26;
 /// and lava are drawn live. Never an impostor's or a face's.
 pub const VIEWS_LIP: u32 = 1 << 27;
 
+/// A glow map in the metal map's slot, in the views word (a pack material's `glow_map`, a pack
+/// model's `emissiveTexture`), read by its brightest channel, or by green beside a metal map
+/// ([`flags::HAS_METAL`]): the record's `emissive.x` is a full texel's glow, at most
+/// [`GLOW_MAP_MOST`]. Never an impostor's or a face's.
+pub const VIEWS_GLOW_MAP: u32 = 1 << 28;
+
+/// A void (a pack material's `void_depth`), in the views word: its picture is seen in a near layer
+/// `emissive.y` metres below the surface and far layers at no distance at all, drifting
+/// `emissive.z` repeats a second, laid along the world's axes one repeat `emissive.w` metres across,
+/// where the picture's part the metal map's slot holds ([`void_rect_word`]) says. Never an
+/// impostor's, a face's, a brew's, a scroll's, tinted ice's, a metal, clear or glow map's, a
+/// sparkle's or a sugar coating's.
+pub const VIEWS_VOID: u32 = 1 << 29;
+
+/// A void's part of its picture (left, top, width, height in parts of it) as the metal map's slot
+/// holds it: a byte each, in 255ths, left lowest.
+#[must_use]
+pub fn void_rect_word(rect: [f32; 4]) -> u32 {
+    rect.iter().enumerate().fold(0, |w, (i, v)| {
+        // Within 0 to 255 by the clamp.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let b = (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+        w | (b << (8 * i))
+    })
+}
+
+/// The most a glow map's full texel glows, as its material's `glow` (the G-buffer holds a share
+/// of it).
+pub const GLOW_MAP_MOST: f32 = 4.0;
+
 /// The bytes of one material record.
 pub const MATERIAL_RECORD_SIZE: u64 = 80;
 
@@ -731,6 +780,17 @@ impl MaterialRecord {
     /// Whether the shader draws this record as a brew: a face's edge slot fills the same bits.
     pub fn brews(&self) -> bool {
         self.pad & VIEWS_BREW != 0 && self.flags & (flags::IMPOSTOR | flags::FACE) == 0
+    }
+
+    /// The texture slots it draws with, but a void's part of its picture ([`VIEWS_VOID`]), which
+    /// the metal map's slot holds.
+    pub fn slots(&self) -> impl Iterator<Item = u32> + '_ {
+        let void = self.pad & VIEWS_VOID != 0 && self.flags & (flags::IMPOSTOR | flags::FACE) == 0;
+        self.textures
+            .iter()
+            .enumerate()
+            .filter(move |&(i, &t)| t != NO_TEXTURE && !(void && i == 5))
+            .map(|(_, &t)| t)
     }
 
     /// A face's face map and edge map slots, held in the views word ([`flags::FACE`]).
@@ -758,13 +818,20 @@ impl MaterialRecord {
             take(&desc.height, flags::HAS_HEIGHT),
             take(&desc.roughness_metal, flags::HAS_ROUGH_METAL),
             take(&desc.occlusion, flags::HAS_OCCLUSION),
-            // A clear map takes the metal map's slot, which a clear material has none for.
+            // A clear map or a glow map takes the metal map's slot, when it has none.
             if desc.metal_map.is_some() {
                 take(&desc.metal_map, flags::HAS_METAL)
-            } else {
+            } else if desc.clear_map.is_some() {
                 take(&desc.clear_map, flags::HAS_CLEAR)
+            } else {
+                take(&desc.glow_map, 0)
             },
         ];
+        let glow_map = desc.glow_map.is_some()
+            && (desc.metal_map.is_none() || desc.metal_map == desc.glow_map)
+            && desc.clear_map.is_none()
+            && textures[5] != NO_TEXTURE
+            && flags & (flags::IMPOSTOR | flags::FACE) == 0;
         // A face's two slots share the views word, which only an impostor reads otherwise.
         // The shared tile takes the metal map's slot, which a face has none for.
         // A model's water's type rides in the views word, which only an impostor and a face read.
@@ -788,7 +855,14 @@ impl MaterialRecord {
                 _ => flags &= !flags::FACE,
             }
         }
+        if glow_map && flags & flags::FACE == 0 {
+            pad |= VIEWS_GLOW_MAP;
+        }
         let mut emissive = [desc.emissive, desc.clear[0], desc.clear[1], desc.brighten];
+        // A glow map that will not load glows nowhere.
+        if desc.glow_map.is_some() && pad & VIEWS_GLOW_MAP == 0 {
+            emissive[0] = 0.0;
+        }
         if let Some([u, v]) = desc
             .scroll
             .filter(|_| flags & (flags::IMPOSTOR | flags::FACE | flags::TINTED_ICE) == 0)
@@ -796,6 +870,22 @@ impl MaterialRecord {
             pad |= VIEWS_SCROLL;
             emissive[1] = u;
             emissive[2] = v;
+        } else if let Some(v) = desc.void.filter(|_| {
+            textures[5] == NO_TEXTURE
+                && flags
+                    & (flags::IMPOSTOR
+                        | flags::FACE
+                        | flags::TINTED_ICE
+                        | flags::SPARKLE
+                        | flags::SUGAR)
+                    == 0
+        }) {
+            pad |= VIEWS_VOID;
+            emissive[1] = v.depth;
+            // Whole repeats over the shader clock's ten-minute wrap, so the drift never jumps.
+            emissive[2] = (v.drift * 600.0).round() / 600.0;
+            emissive[3] = v.tile;
+            textures[5] = void_rect_word(v.rect);
         }
         Self {
             base_color: desc.base_color,
@@ -941,12 +1031,14 @@ mod tests {
             occlusion: None,
             metal_map: None,
             clear_map: None,
+            glow_map: None,
             clear: [0.0; 2],
             brighten: 1.0,
             face: None,
             projected: None,
             water: None,
             scroll: None,
+            void: None,
         }
     }
 
@@ -963,5 +1055,32 @@ mod tests {
         let mut ice = plain_desc(flags::TINTED_ICE);
         ice.scroll = Some([0.0, 0.45]);
         assert_eq!(MaterialRecord::new(&ice, |_| None).pad & VIEWS_SCROLL, 0);
+    }
+
+    #[test]
+    fn a_void_carries_its_depth_and_a_drift_whole_over_the_clock() {
+        assert_eq!(
+            MaterialRecord::new(&plain_desc(0), |_| None).pad & VIEWS_VOID,
+            0
+        );
+        let mut desc = plain_desc(0);
+        desc.void = Some(Void {
+            depth: 15.0,
+            drift: 0.0051,
+            tile: 3.0,
+            rect: [0.0, 0.2, 1.0, 0.8],
+        });
+        let deep = MaterialRecord::new(&desc, |_| None);
+        assert_ne!(deep.pad & VIEWS_VOID, 0);
+        assert_eq!((deep.emissive[1], deep.emissive[3]), (15.0, 3.0));
+        // Its part of the picture rides in the metal map's slot, a byte each, which is no texture.
+        assert_eq!(deep.textures[5], 51 << 8 | 255 << 16 | 204 << 24);
+        assert_eq!(deep.slots().count(), 0);
+        // Three repeats over the shader clock's ten-minute wrap, so it never jumps.
+        assert!((deep.emissive[2] * 600.0 - 3.0).abs() < 1e-4);
+        // Tinted ice keeps its clearness and refraction in those words.
+        let mut ice = plain_desc(flags::TINTED_ICE);
+        ice.void = desc.void;
+        assert_eq!(MaterialRecord::new(&ice, |_| None).pad & VIEWS_VOID, 0);
     }
 }
