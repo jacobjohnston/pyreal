@@ -364,6 +364,8 @@ pub struct Item {
     pub appraised: Option<Appraised>,
     /// Its appraisal says Unenchantable: no spell can be cast on it.
     pub unenchantable: bool,
+    /// The slots it is worn in (the equip location bits); 0 when it is not worn.
+    pub worn: u32,
 }
 
 /// A mana stone or charge in the pack.

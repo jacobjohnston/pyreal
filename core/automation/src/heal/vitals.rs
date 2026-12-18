@@ -90,6 +90,9 @@ const HEALTH_TREND_WINDOW_MS: u64 = 4000;
 pub const STAMINA_USE_BLIND_MS: u64 = 3000;
 /// The fall's rate is never taken over less than this.
 const HEALTH_TREND_MIN_SPAN_MS: u64 = 1000;
+/// A cast in a fight: once begun it runs on the server, and a kit asked for meanwhile waits
+/// behind it.
+pub const CAST_AHEAD_MS: u64 = 3000;
 /// Nothing could heal first: the stamina uses go this long without asking again.
 const HEAL_FIRST_UNAVAILABLE: Duration = Duration::from_secs(3);
 /// One potion at most this often.
@@ -193,6 +196,8 @@ pub(super) struct Ctx<'a> {
     pub fight_hp_line: bool,
     /// Auto-Combat fights with a caster.
     pub magic_fighter: bool,
+    /// Auto-Combat is on with a monster within Monster Range: a cast may come next.
+    pub monster_near: bool,
     /// The caster from the pack a spell may hold.
     pub hold: Option<u32>,
     /// Combat has the turn because no heal landed: no stance change or peace switch now.
@@ -1138,6 +1143,26 @@ impl AutoHeal {
             .max(s.stamina_to_health_below)
     }
 
+    /// Health falling under `line` within a cast ([`CAST_AHEAD_MS`]) heals now, before the
+    /// next cast; none when nothing can heal.
+    fn heal_before_cast(&mut self, x: &Ctx<'_>, hp: u32, line: u32) -> Option<Got> {
+        if line == 0 || hp >= 100 {
+            return None;
+        }
+        let projected = projected_health_pct(&self.vit.samples, x.now, hp, CAST_AHEAD_MS);
+        if projected >= i64::from(line) {
+            return None;
+        }
+        let g = self.heal_chain(x, false).ok()?;
+        if self.say_every("heal before cast", x.now, SAY_EVERY) {
+            self.details.push(format!(
+                "Health is {hp} percent and falling to about {} percent within a cast, under the heal line of {line} percent. A heal goes before the next cast.",
+                projected.max(0)
+            ));
+        }
+        Some(g)
+    }
+
     /// HealBeforeStaminaUse: health falling to a heal line within a stamina use heals first.
     fn heal_before_stamina(&mut self, x: &Ctx<'_>, hp: u32) -> Option<Got> {
         if self.held.contains(&Vital::Health)
@@ -1289,6 +1314,18 @@ impl AutoHeal {
             &mut self.vit.restam_run,
             &mut self.vit.restam_casts,
         );
+        // Health falling under Heal At within a cast heals before the cast: one begun runs on
+        // the server, and a kit asked for while it runs waits behind it.
+        if !held(self, Vital::Health)
+            && x.fight_hp_line
+            && x.magic_fighter
+            && x.monster_near
+            && hp >= hp_line
+        {
+            if let Some(g) = self.heal_before_cast(x, hp, hp_line) {
+                return Some(outcome(Vital::Health, g));
+            }
+        }
         if !held(self, Vital::Health) && hp < hp_line {
             // In a fight with a Drain Health to cast, the drain tops health off over Heal At.
             let drains = self.drain.as_ref().is_some_and(|d| d.drains(x.now));

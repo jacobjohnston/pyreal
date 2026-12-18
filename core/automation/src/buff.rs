@@ -513,6 +513,21 @@ pub fn item_buff_types(name: &str) -> Option<u32> {
     })
 }
 
+/// Worn armor slots, chest to lower legs (the equip location bits).
+const ARMOR_SLOTS: u32 = 0x0000_7E00;
+
+/// Whether `it` takes an item buff for `types`. A spell cast on oneself for all armor also
+/// reaches clothing worn in an armor slot (a robe, a coat), as the server casts it.
+fn takes_type(it: &crate::character::Item, types: u32, all_armor: bool) -> bool {
+    const ARMOR: u32 = 0x0000_0002;
+    const CLOTHING: u32 = 0x0000_0004;
+    it.item_type & types != 0
+        || (all_armor
+            && types & ARMOR != 0
+            && it.item_type & CLOTHING != 0
+            && it.worn & ARMOR_SLOTS != 0)
+}
+
 /// The family names a skill's buff goes by, most likely first.
 pub(crate) fn skill_buff_names(skill: &str) -> Vec<String> {
     let fixed: &[&str] = match skill {
@@ -688,7 +703,7 @@ pub fn wanted(c: &Character, s: &BuffSettings) -> (Vec<Wanted>, Vec<String>) {
                                         .iter()
                                         .any(|f| same_buff(f, n) || same_buff(f, &name)))
                         });
-                        it.item_type & types != 0 && takes && !it.unenchantable
+                        takes_type(it, types, all_armor) && takes && !it.unenchantable
                     })
                     .map(|it| it.id)
                     .collect();
@@ -975,6 +990,63 @@ fn without_lent_caster(c: &Character, round: Option<Round>) -> Cow<'_, Character
     let mut after = c.clone();
     after.effects.retain(|e| !gives(e));
     Cow::Owned(after)
+}
+
+/// What the hands put away to hold a caster add to each skill (their spells, an attribute's share).
+/// The level a buff is cast at follows the skill held with the caster, so a level the hands alone
+/// reach is not counted as due: judging it at their skill swaps the two over and over.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct HandSkills {
+    /// The weapon and the off-hand item.
+    hands: (Option<u32>, Option<u32>),
+    /// Each skill with them in hand, as the caster was taken out.
+    before: BTreeMap<u32, u32>,
+    /// What they add to each skill, once the caster is held in their place.
+    gives: Option<BTreeMap<u32, i64>>,
+}
+
+impl HandSkills {
+    /// Learns what the hands add, once the caster is held and they are put away.
+    fn learn(&mut self, c: &Character) {
+        let away = self.hands.0.is_none_or(|w| c.weapon != Some(w))
+            && self.hands.1.is_none_or(|o| c.off_hand != Some(o));
+        if self.gives.is_some() || c.caster.is_none() || !away {
+            return;
+        }
+        let gives = self
+            .before
+            .iter()
+            .filter_map(|(id, was)| {
+                let now = c.skills.get(id)?.current;
+                let d = i64::from(*was) - i64::from(now);
+                (d != 0).then_some((*id, d))
+            })
+            .collect();
+        self.gives = Some(gives);
+    }
+
+    /// `c` with the skills it has with the caster in hand, while these hands are held, or some of
+    /// them while a round puts them back.
+    fn count<'a>(&self, c: Cow<'a, Character>, round: Option<Round>) -> Cow<'a, Character> {
+        let Some(gives) = self.gives.as_ref().filter(|g| !g.is_empty()) else {
+            return c;
+        };
+        let held = (c.weapon, c.off_hand);
+        let going_back = round.is_some_and(|r| r.putting_back)
+            && held != (None, None)
+            && held.0.is_none_or(|w| self.hands.0 == Some(w))
+            && held.1.is_none_or(|o| self.hands.1 == Some(o));
+        if c.caster.is_some() || (held != self.hands && !going_back) {
+            return c;
+        }
+        let mut c = c.into_owned();
+        for (id, d) in gives {
+            if let Some(s) = c.skills.get_mut(id) {
+                s.current = u32::try_from((i64::from(s.current) - d).max(0)).unwrap_or(0);
+            }
+        }
+        Cow::Owned(c)
+    }
 }
 
 /// A family's name as the row says it covered: "Strength Self" is "Strength".
@@ -1658,6 +1730,8 @@ pub struct AutoBuff {
     recharge_only: bool,
     /// Auto-Heal runs, as the controller last told.
     heal_running: bool,
+    /// What the weapon and shield put away for a caster add to each skill.
+    hand_skills: Option<HandSkills>,
     /// Stones that gave their mana, with the charge read then: a different read later is a newer
     /// appraisal and stands (`_stoneKnownEmpty`).
     stones_empty: BTreeMap<u32, Option<u32>>,
@@ -1760,6 +1834,7 @@ impl AutoBuff {
             ration_before: None,
             recharge_only: false,
             heal_running: false,
+            hand_skills: None,
             stones_empty: BTreeMap::new(),
             stones_charged: BTreeSet::new(),
             stones_asked: BTreeMap::new(),
@@ -1976,6 +2051,13 @@ impl AutoBuff {
             &held
         };
         let counted = without_lent_caster(c, self.round);
+        let counted = match self.hand_skills.as_mut() {
+            Some(h) if self.settings.swap_to_caster => {
+                h.learn(c);
+                h.count(counted, self.round)
+            }
+            _ => counted,
+        };
         let c: &Character = &counted;
         let mut entries = plan(c, &self.settings, now, idle, &self.items);
         self.watch_dispels(c, &entries, now);
@@ -3249,6 +3331,12 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                         if !c.items_ready {
                             return Step::Working;
                         }
+                        // Learned again at each swap: the hands' spells can change.
+                        self.hand_skills = Some(HandSkills {
+                            hands: (c.weapon, c.off_hand),
+                            before: c.skills.iter().map(|(k, s)| (*k, s.current)).collect(),
+                            gives: None,
+                        });
                         round.hands.take(&c);
                         round.putting_back = false;
                         round.failed = 0;

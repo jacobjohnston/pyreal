@@ -1863,6 +1863,7 @@ impl AutoHeal {
             fight_lines: in_combat || buffing,
             fight_hp_line: (in_combat && self.combat_on && !self.looting) || buffing,
             magic_fighter,
+            monster_near: self.in_range && self.combat_on,
             hold,
             heal_hold: self.heal_hold,
             buff_needs: self.buff_run.and_then(|r| r.waits_for),
@@ -3014,6 +3015,18 @@ impl<C: From<Command>> Activity<C> for AutoHeal {
 
     fn heal_at(&self) -> Option<u32> {
         Some(self.settings.health_below)
+    }
+
+    fn restores_health(&self) -> bool {
+        self.plans
+            .iter()
+            .filter(|p| p.vital == Vital::Health)
+            .any(|p| {
+                !p.usable.is_empty()
+                    || p.unusable
+                        .iter()
+                        .any(|(_, u)| matches!(u, Unusable::MagicStance))
+            })
     }
 
     fn vital_lines(&self) -> Option<VitalLines> {

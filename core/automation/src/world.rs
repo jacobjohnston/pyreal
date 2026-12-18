@@ -189,6 +189,9 @@ pub struct Observation {
     /// activity that heals (RynthAi's HealAt): buffs and Boost Loot weigh health against it. None
     /// where nothing heals, and nothing counts as under it then.
     pub heal_at: Option<u32>,
+    /// An activity switched on has a way to restore health now, filled by the controller each
+    /// tick.
+    pub heals_health: bool,
     /// Auto-Heal's lines, filled by the controller each tick from the activity that heals, for
     /// the ammunition top-off's wait for the vitals. None where nothing heals.
     pub vital_lines: Option<crate::heal::VitalLines>,
@@ -241,6 +244,7 @@ impl Default for Observation {
             looting: false,
             heal_at: None,
             vital_lines: None,
+            heals_health: false,
             turn: None,
             wall: None,
         }

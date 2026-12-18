@@ -25,6 +25,8 @@ const INDOOR_RISE: f32 = 2.5;
 /// Outdoors, a monster this much higher or lower, and steeper than [`FLOOR_SLOPE`], is on a ledge.
 const FLOOR_RISE: f32 = 3.0;
 const FLOOR_SLOPE: f32 = 0.75;
+/// Health under this percent of its most is very low: the heals keep the turn and Stay alive steps back.
+pub const LOW_HEALTH: u32 = 30;
 
 /// Whether a cell is inside a building or a dungeon.
 const fn indoors(cell: u32) -> bool {

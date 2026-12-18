@@ -2151,8 +2151,11 @@ fn an_emergency_potion_goes_while_a_heal_spell_lands_then_the_next_spell() {
     );
 }
 
+/// A buff cast under way when health falls under the line is not stopped: the server finishes it
+/// whatever the client does, and a kit asked for meanwhile would only wait behind it. The kit goes
+/// as soon as the cast answers.
 #[test]
-fn a_buff_cast_under_way_gives_way_to_a_heal_under_the_line() {
+fn a_buff_cast_under_way_finishes_and_the_heal_under_the_line_goes_next() {
     let mut c = with_kits();
     let mut r = Rig::new();
     r.auto.add(Box::new(AutoBuff::new(BuffSettings {
@@ -2179,6 +2182,41 @@ fn a_buff_cast_under_way_gives_way_to_a_heal_under_the_line() {
     c.health = HURT;
     set(&mut r, &c);
     r.after(0.5);
+    assert_eq!(r.world.count("cancel 1"), 0, "{:?}", r.world.calls);
+    assert_eq!(commands(&r).len(), 1, "the kit waits: {:?}", commands(&r));
+    r.world.answer_last(Ok(()));
+    r.after(0.5);
+    assert_eq!(commands(&r)[1], kit(GIFTED_KIT));
+}
+
+/// A cast that has had no answer for a while is stopped for a heal under the line: it may never
+/// answer.
+#[test]
+fn a_cast_with_no_answer_for_a_while_gives_way_to_a_heal_under_the_line() {
+    let mut c = with_kits();
+    let mut r = Rig::new();
+    r.auto.add(Box::new(AutoBuff::new(BuffSettings {
+        profiles: vec![Profile {
+            name: "Test".into(),
+            families: vec!["Strength Self".into()],
+        }],
+        profile: "Test".into(),
+        recharge: crate::Recharge {
+            on: false,
+            ..crate::Recharge::default()
+        },
+        ..BuffSettings::default()
+    })));
+    r.auto.add(Box::new(AutoHeal::new(HealSettings::default())));
+    set(&mut r, &c);
+    r.on(BotFeature::SelfBuff).expect("allowed");
+    r.on(BotFeature::Vitals).expect("allowed");
+    r.after(0.5);
+    assert!(commands(&r)[0].starts_with("Cast"), "{:?}", commands(&r));
+    c.fighting = true;
+    c.health = HURT;
+    set(&mut r, &c);
+    r.after(4.0);
     assert_eq!(r.world.count("cancel 1"), 1, "{:?}", r.world.calls);
     assert_eq!(commands(&r)[1], kit(GIFTED_KIT));
 }
@@ -2931,6 +2969,7 @@ fn wand_after_a_fight(s: HealSettings) -> (Character, Rig) {
         mana: None,
         appraised: None,
         unenchantable: false,
+        worn: 0,
     });
     c.health = (100, 400);
     set(&mut r, &c);
@@ -3671,4 +3710,34 @@ fn a_one_touch_heal_gives_up_after_8_seconds_of_a_busy_character() {
     set(&mut r, &c);
     r.run(2.0, 0.5);
     assert!(commands(&r).is_empty(), "given up: {:?}", commands(&r));
+}
+
+/// A war mage whose health is falling fast but still over Heal At uses a kit before the next
+/// cast when, at that rate, health would be under the line within a cast: a cast once begun runs
+/// on the server and a kit asked for meanwhile waits behind it. With no monster near, no cast is
+/// coming, and the kit waits for the line.
+#[test]
+fn health_falling_under_the_line_within_a_cast_heals_before_the_cast() {
+    let falling = |metres: Option<f32>| {
+        let mut c = with_kits();
+        c.stance = Stance::Magic;
+        c.caster = Some(WAND);
+        c.weapon = None;
+        let mut r = fighting(&c, HealSettings::default(), metres);
+        r.run(1.0, 0.5);
+        // 400, 340, 300 a second apart: 25 percent in two seconds, 75 percent now.
+        c.health = (340, 400);
+        set(&mut r, &c);
+        r.after(1.0);
+        c.health = (300, 400);
+        set(&mut r, &c);
+        r.after(0.5);
+        commands(&r)
+    };
+    assert_eq!(
+        falling(Some(5.0)),
+        [kit(GIFTED_KIT)],
+        "75 percent and falling to about 38 within a cast"
+    );
+    assert!(falling(None).is_empty(), "no monster near: no cast coming");
 }

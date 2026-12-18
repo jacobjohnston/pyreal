@@ -306,6 +306,40 @@ fn three_silent_bolts_leave_a_monster_for_half_a_minute() {
 }
 
 #[test]
+fn a_monster_hitting_you_that_no_bolt_reaches_is_walked_round_to_not_cast_at_for_ever() {
+    // The client sees it in sight, but the server's monster stands round a corner: each bolt
+    // strikes the wall, of which the server says nothing, while it hits the character.
+    let mut f = silent_wand();
+    f.field.monsters[0].distance = 3.0;
+    f.field.monsters[0].in_sight = Some(true);
+    let to = f.field.monsters[0].place.expect("placed");
+    first_bolt(&mut f);
+    let walk = Command::Walk { to, within: 1.0 };
+    let mut ticks = 0;
+    while count(&f, &walk) == 0 && ticks < 200 {
+        if ticks % 10 == 0 {
+            f.hit_by(1);
+        }
+        f.run(1);
+        ticks += 1;
+    }
+    assert_eq!(count(&f, &walk), 1, "{:?}", f.commands());
+    assert!(
+        (44..=75).contains(&ticks),
+        "walked {ticks} tenths of a second after the first bolt"
+    );
+    assert!(logged(
+        &f,
+        "Nothing sent at Drudge Skulker reaches it while it hits you, so it is walked round to."
+    ));
+    assert!(!logged(&f, "is left alone"));
+    // In sight as the client sees it, the walk is not let go at once.
+    let bolts = f.struck().len();
+    f.run(3);
+    assert_eq!(f.struck().len(), bolts, "cast again before the walk ended");
+}
+
+#[test]
 fn an_attack_the_server_never_answers_is_cancelled_and_sent_again_after_six_seconds() {
     let mut f = Fight::new(rules(vec![]), vec![monster(1, "Drudge Skulker", 3.0)]);
     on(&mut f);

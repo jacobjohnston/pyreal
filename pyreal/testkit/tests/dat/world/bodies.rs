@@ -992,6 +992,81 @@ pub fn a_nearby_correction_glides_the_body_over_the_following_frames() {
     );
 }
 
+/// A body that has wandered off the spot the shard keeps naming is glided back by the next
+/// report of it, though the report names the spot the last one did: each newer report is handled.
+/// A monster the client walked on round a corner, where the shard's own stood still, stayed there.
+pub fn a_newer_report_of_the_same_spot_brings_back_a_body_that_wandered_off() {
+    use pyreal_physics::math::V3 as _;
+    use pyreal_physics::pmanager::CLOSE_ENOUGH;
+    use pyreal_primitives::{LocalTime, ObjectId};
+
+    const VICTIM: ObjectId = ObjectId(0x8000_114C);
+
+    let store = store();
+    let (mut c, mut stream, mut t, destination) = glide_scene(&store, VICTIM, true);
+    let start = body_position(&c, VICTIM).expect("the body is in a cell");
+    let distance = start
+        .frame
+        .origin
+        .sub(destination.frame.origin)
+        .mag2()
+        .sqrt();
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let steps = (distance / STEP).ceil() as usize + 1;
+    let report = |stamp| {
+        position_event(
+            VICTIM,
+            destination.cell.raw(),
+            destination.frame.origin,
+            stamp,
+            0,
+            true,
+        )
+    };
+    let gap = |c: &pyreal_client_runtime::character::Character| {
+        body_origin(c, VICTIM)
+            .expect("the body is in a cell")
+            .sub(destination.frame.origin)
+            .mag2()
+            .sqrt()
+    };
+
+    stream.apply_event(&report(1), LocalTime(t));
+    stream.sync_physics(&store, &mut c.world);
+    for _ in 0..steps {
+        t += DT;
+        c.update(LocalTime(t));
+    }
+    let arrived = gap(&c) < CLOSE_ENOUGH;
+
+    // The body wanders off on its own, as the client's own walk of a monster can take it.
+    let h = c.world.by_object_id(VICTIM).expect("the body exists");
+    let moved_off = c.world.set_position(h, &start) && gap(&c) > 2.0;
+    let arms = stream.physics.stats.interpolate_arm;
+    // A frame that reads the same report again does nothing.
+    stream.sync_physics(&store, &mut c.world);
+    let reread_ignored = stream.physics.stats.interpolate_arm == arms;
+
+    stream.apply_event(&report(2), LocalTime(t));
+    stream.sync_physics(&store, &mut c.world);
+    let handled = stream.physics.stats.interpolate_arm == arms + 1;
+    for _ in 0..steps {
+        t += DT;
+        c.update(LocalTime(t));
+    }
+    let back = gap(&c);
+    println!(
+        "a newer report of the same spot: the body is {back:.6} m from it after {steps} sub-steps"
+    );
+    let brought_back = back < CLOSE_ENOUGH;
+
+    let mut client = HeadlessClient::model();
+    client.assert_behaviour(
+        "movement.correction.a-newer-report-of-the-same-spot-brings-back-a-body-that-wandered-off",
+        move |_| arrived && moved_off && reread_ignored && handled && brought_back,
+    );
+}
+
 /// A correction further than the body could have walked is taken in one step.
 pub fn a_correction_out_of_reach_is_taken_in_one_step() {
     use pyreal_physics::math::V3 as _;

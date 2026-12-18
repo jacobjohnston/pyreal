@@ -591,6 +591,105 @@ fn health_falling_fast_steps_back_and_the_fight_waits_to_recover_and_mana_spent_
         .any(|c| matches!(c, Command::MoveTo { .. })));
 }
 
+/// Whether a step back was sent.
+fn stepped_back(f: &Fight) -> bool {
+    f.commands()
+        .iter()
+        .any(|c| matches!(c, Command::MoveTo { .. }))
+}
+
+#[test]
+fn a_fast_fall_still_steps_back_once_the_action_before_it_has_finished() {
+    // The developer's death: the step back waited for a kit, and by then the fall had left the
+    // four seconds it is counted over.
+    let mut f = Fight::new(
+        CombatSettings::default(),
+        vec![monster(1, "Drudge Skulker", 3.0)],
+    );
+    f.ghosts = vec![1];
+    f.tough(1, 1_000_000);
+    f.blow = 1;
+    on(&mut f);
+    f.run(6);
+    // A swing out, not answered for longer than the fall is counted.
+    f.serving = false;
+    f.after(0.6);
+    assert!(f.engine.in_flight(), "a swing is out");
+    f.character.health = (140, 300);
+    // The swing times out after 21 seconds.
+    for _ in 0..50 {
+        f.after(0.5);
+    }
+    assert!(stepped_back(&f), "{:?}", f.commands());
+}
+
+/// A healer with a way to restore health that never needs a turn.
+struct Kits;
+
+impl crate::Activity<Command> for Kits {
+    fn id(&self) -> &str {
+        "kits"
+    }
+
+    fn name(&self) -> &str {
+        "Kits"
+    }
+
+    fn priority(&self) -> crate::Priority {
+        crate::Priority::Vitals
+    }
+
+    fn feature(&self) -> Option<BotFeature> {
+        Some(BotFeature::Vitals)
+    }
+
+    fn restores_health(&self) -> bool {
+        true
+    }
+
+    fn want(&mut self, _: &crate::View<'_>) -> Option<crate::Want> {
+        None
+    }
+
+    fn next(&mut self, _: &crate::View<'_>, _: &mut crate::Budget<'_>) -> crate::Step<Command> {
+        crate::Step::Done("nothing to do".into())
+    }
+
+    fn answered(&mut self, _: &crate::Answer, _: &crate::View<'_>) -> crate::After {
+        crate::After::Done("nothing to do".into())
+    }
+}
+
+#[test]
+fn a_slow_fall_under_thirty_percent_steps_back_when_health_can_be_healed() {
+    for heals in [true, false] {
+        let mut f = Fight::new(
+            CombatSettings::default(),
+            vec![monster(1, "Drudge Skulker", 3.0)],
+        );
+        f.ghosts = vec![1];
+        if heals {
+            f.engine.add(Box::new(Kits));
+            f.switch(BotFeature::Vitals, true).expect("allowed");
+        }
+        on(&mut f);
+        f.run(5);
+        // Ten health a second: never a quarter within four seconds.
+        for hp in (100..300).rev().step_by(10) {
+            f.character.health = (hp, 300);
+            f.run(10);
+        }
+        assert!(
+            !stepped_back(&f),
+            "heals {heals}: a third of health is no step back"
+        );
+        f.character.health = (80, 300);
+        f.run(3);
+        // With nothing to heal it, a step back only leaves the monster free to hit.
+        assert_eq!(stepped_back(&f), heals, "heals {heals}: {:?}", f.commands());
+    }
+}
+
 #[test]
 fn the_gate_refuses_on_switching_on_and_before_each_action() {
     let mut f = Fight::new(

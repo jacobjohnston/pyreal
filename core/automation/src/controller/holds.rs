@@ -184,7 +184,8 @@ pub(super) enum HealChange {
 }
 
 /// The heal hold: under a heal line in a fight with no heal landing for [`HEAL_GIVE_UP`], combat
-/// has the turn for [`HEAL_RELEASE`]; a heal that needs no stance change still goes.
+/// has the turn for [`HEAL_RELEASE`]; a heal that needs no stance change still goes. Never with
+/// health under [`fight::LOW_HEALTH`].
 #[derive(Debug, Default)]
 pub(super) struct HealHold {
     since: Option<Duration>,
@@ -221,6 +222,16 @@ impl HealHold {
         }
         if !fight {
             return self.reset("the fight is over");
+        }
+        // Very low, the heals keep the turn: a kit that failed is tried again before any attack.
+        if pct < fight::LOW_HEALTH {
+            self.since = Some(now);
+            self.low = pct;
+            return if self.until.take().is_some() {
+                HealChange::Ended("health is very low")
+            } else {
+                HealChange::None
+            };
         }
         if self.since.is_none() {
             self.since = Some(now);

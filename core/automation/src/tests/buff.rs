@@ -114,11 +114,12 @@ fn on_item(c: &mut Character, text: &str, spell: u32) {
     let Some(sp) = c.book.catalogue.spells.get(&spell).cloned() else {
         return;
     };
-    // An armor spell cast on oneself lands on every enchantable piece of armor worn, as ACE does.
+    // An armor spell cast on oneself lands on every enchantable piece of armor or clothing worn,
+    // as ACE does.
     let on_me = sp.on_all_armor && text.contains(&format!("target: Some({})", c.id));
     let worn = c.equipped.len();
     for (at, it) in c.equipped.iter_mut().chain(c.stowed.iter_mut()).enumerate() {
-        let armor = it.item_type & crate::sample::ARMOR_TYPE != 0 && !it.unenchantable;
+        let armor = it.item_type & (crate::sample::ARMOR_TYPE | 0x4) != 0 && !it.unenchantable;
         if text.contains(&format!("target: Some({})", it.id)) || (on_me && armor && at < worn) {
             let read = it.appraised.get_or_insert_with(crate::sample::read_now);
             read.spells.retain(|s| s.category != sp.family.category);
@@ -443,6 +444,7 @@ fn item_and_weapon_buffs_go_on_the_worn_items_and_again_before_they_end() {
         mana: None,
         appraised: Some(crate::sample::read_now()),
         unenchantable: false,
+        worn: 0,
     });
     let s = settings(&["Blood Drinker", "Impenetrability"]);
     let mut r = rig(&c, s);
@@ -2470,6 +2472,7 @@ fn armored(on_all_armor: bool) -> Character {
             mana: None,
             appraised: Some(crate::sample::read_now()),
             unenchantable,
+            worn: 0,
         });
     }
     c
@@ -2508,6 +2511,56 @@ fn end_of_retail_casts_an_armor_bane_on_oneself_once_for_all_the_armor() {
     for it in &mut c.equipped {
         it.unenchantable = true;
     }
+    let mut r = rig(&c, settings(&["Impenetrability"]));
+    r.run(30.0, 0.5);
+    assert!(r.world.sent.is_empty(), "{:?}", commands(&r));
+}
+
+#[test]
+fn a_robe_worn_as_armor_is_judged_with_the_armor_for_a_spell_on_all_armor() {
+    const GAUNTLETS: u32 = 0x5000_0052;
+    const ROBE: u32 = 0x5000_0053;
+    const CLOTHING: u32 = 0x0000_0004;
+    let with = |spell: u32, difficulty: u32| crate::Appraised {
+        spells: vec![crate::character::ItemSpell {
+            spell,
+            category: 160,
+            difficulty,
+        }],
+        ago: Duration::ZERO,
+    };
+    // Gauntlets already at the top level, and a robe worn in the chest-to-legs armor slots (or a
+    // shirt in the underwear slots) with its own lower one.
+    let dressed = |worn: u32| {
+        let mut c = armored(true);
+        c.equipped
+            .retain(|it| it.item_type != crate::sample::ARMOR_TYPE);
+        c.equipped.push(Item {
+            id: GAUNTLETS,
+            name: "Studded Leather Gauntlets".into(),
+            item_type: crate::sample::ARMOR_TYPE,
+            mana: None,
+            appraised: Some(with(67, 300)),
+            unenchantable: false,
+            worn: 0x20,
+        });
+        c.equipped.push(Item {
+            id: ROBE,
+            name: "Robe of the Tundra".into(),
+            item_type: CLOTHING,
+            mana: None,
+            appraised: Some(with(65, 200)),
+            unenchantable: false,
+            worn,
+        });
+        c
+    };
+    let mut c = dressed(0x7F01);
+    let mut r = rig(&c, settings(&["Impenetrability"]));
+    let sent = serve(&mut r, &mut c, 4);
+    assert_eq!(sent, [cast(67, Some(crate::sample::ME))], "for the robe");
+    // A shirt is no armor: the gauntlets alone are judged, and they have it.
+    let c = dressed(0x1E);
     let mut r = rig(&c, settings(&["Impenetrability"]));
     r.run(30.0, 0.5);
     assert!(r.world.sent.is_empty(), "{:?}", commands(&r));
@@ -2581,6 +2634,7 @@ fn two_handed_up(off: u32) -> Character {
         mana: None,
         appraised: Some(crate::sample::read_now()),
         unenchantable: false,
+        worn: 0,
     });
     c.caster = None;
     c.weapon = Some(SWORD);
@@ -3294,4 +3348,58 @@ fn in_a_fellowship_the_fellowship_version_is_cast_when_asked() {
         r.run(1.0, 0.5);
         assert_eq!(commands(r), [cast(spell, None)], "{asked} {in_one}");
     }
+}
+
+#[test]
+fn a_level_only_the_shields_skill_reaches_does_not_swap_the_wand_in_over_and_over() {
+    // The shield raises Item Enchantment to Impenetrability VII; with the wand in its place the
+    // character casts VI, already on the coat and the shield.
+    let mut c = two_handed_up(SHIELD);
+    let mut cat = catalogue(1800);
+    for sp in cat.spells.values_mut() {
+        if sp.name.starts_with("Impenetrability") {
+            sp.on_all_armor = true;
+        }
+    }
+    c.book = caster(cat, 300).book;
+    c.id = crate::sample::ME;
+    let item = crate::sample::ITEM;
+    let skill = |c: &mut Character, v: u32| c.skills.get_mut(&item).expect("item").current = v;
+    skill(&mut c, 340);
+    on_item(&mut c, &format!("target: Some({COAT})"), 66);
+    on_item(&mut c, &format!("target: Some({SHIELD})"), 66);
+    let mut r = rig(&c, settings(&["Impenetrability"]));
+    let mut done = 0;
+    for _ in 0..400 {
+        r.run(1.5, 0.5);
+        let sent = commands(&r);
+        if sent.len() == done {
+            continue;
+        }
+        let last = sent[done].clone();
+        done += 1;
+        if last == String::from(crate::Command::Wield(WAND)) {
+            takes_wand(&mut c);
+            skill(&mut c, 300);
+        } else if let Some(id) = [SWORD, SHIELD]
+            .into_iter()
+            .find(|&id| last == String::from(crate::Command::Wield(id)))
+        {
+            takes_up(&mut c, id);
+            if id == SHIELD {
+                skill(&mut c, 340);
+            }
+        }
+        set(&mut r, &c);
+        r.world.answer_last(Ok(()));
+    }
+    assert_eq!(
+        commands(&r),
+        [
+            String::from(crate::Command::Wield(WAND)),
+            String::from(crate::Command::Wield(SWORD)),
+            String::from(crate::Command::Wield(SHIELD)),
+        ],
+        "one look with the wand, then the hands stay as they are"
+    );
 }

@@ -193,6 +193,10 @@ struct Background {
     until: Duration,
 }
 
+/// How long a cast runs on the server once asked for: a heal waits this long for its answer
+/// before stopping it (one with no answer by then is stopped).
+const CAST_RUNS: Duration = Duration::from_millis(3500);
+
 /// Whether an action in flight can stop for a heal: walks, uses, pick-ups, attacks and casts.
 const fn interruptible(kind: ActionKind) -> bool {
     matches!(
@@ -960,6 +964,8 @@ impl<W: World> Automation<W> {
         if let Some(at) = self.slots.iter().find_map(|s| s.activity.heal_at()) {
             obs.heal_at = Some(at);
         }
+        obs.heals_health = (0..self.slots.len())
+            .any(|i| self.enabled(i) && self.slots[i].activity.restores_health());
         if let Some(lines) = self.slots.iter().find_map(|s| s.activity.vital_lines()) {
             obs.vital_lines = Some(lines);
         }
@@ -1331,7 +1337,10 @@ impl<W: World> Automation<W> {
         let (slot, id, kind, what) = (fl.slot, fl.id, fl.kind, fl.what.clone());
         let a = &self.slots[slot].activity;
         let p = a.priority();
-        let heals_first = a.gives_way_to_heals() && interruptible(kind);
+        // A cast just begun runs on the server whatever the client does: a heal waits for its
+        // answer rather than stopping it and queueing behind it.
+        let committed = kind == ActionKind::Cast && now.saturating_sub(fl.sent) < CAST_RUNS;
+        let heals_first = a.gives_way_to_heals() && interruptible(kind) && !committed;
         // Combat takes the turn from a loot walk or open at Monster Range (RynthAi's arbiter).
         // A turn given for starving gives way only to a monster close or striking.
         let fights_first = a.gives_way_to_fights()

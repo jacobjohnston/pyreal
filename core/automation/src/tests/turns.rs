@@ -566,6 +566,44 @@ fn combat_has_the_turn_for_5_seconds_after_6_seconds_of_heals_that_do_not_land()
     );
 }
 
+/// The character fighting with `health` of 300.
+fn hurt(r: &mut Rig, health: u32) {
+    r.world.obs.character = Some(std::sync::Arc::new(crate::Character {
+        health: (health, 300),
+        fighting: true,
+        ..crate::Character::default()
+    }));
+}
+
+#[test]
+fn combat_never_has_the_turn_from_the_heals_with_health_very_low() {
+    // The developer's death: two kits failed at 21 percent and combat cast in the next turn.
+    for kit in [false, true] {
+        let (mut r, _) = heals_and_fight(kit);
+        hurt(&mut r, 60);
+        served(&mut r, 15.0);
+        assert_eq!(
+            count(&r, "attacking"),
+            0,
+            "kit {kit}: {:?}",
+            r.world.whats()
+        );
+    }
+    // A turn under way ends when health falls under the line.
+    let (mut r, _) = heals_and_fight(false);
+    served(&mut r, 7.0);
+    assert!(routine(&r)
+        .iter()
+        .any(|l| l.starts_with("No heal has landed")));
+    hurt(&mut r, 60);
+    served(&mut r, 1.0);
+    let attacks = count(&r, "attacking");
+    served(&mut r, 4.0);
+    assert_eq!(count(&r, "attacking"), attacks, "{:?}", r.world.whats());
+    assert!(routine(&r)
+        .contains(&"The heals have the turn again because health is very low.".to_owned()));
+}
+
 #[test]
 fn a_heal_that_lands_or_no_fight_keeps_the_turn_with_the_heals() {
     // Health rises 3 percent every 5 seconds: heals land.

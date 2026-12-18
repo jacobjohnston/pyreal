@@ -425,6 +425,11 @@ pub trait Activity<C> {
     fn heal_at(&self) -> Option<u32> {
         None
     }
+    /// Whether it has a way to restore health now, for the activity that heals: Stay alive steps
+    /// back from a fight only to let it.
+    fn restores_health(&self) -> bool {
+        false
+    }
     /// Its lines for the vitals, for the activity that heals. The ammunition top-off waits while
     /// a vital is under one.
     fn vital_lines(&self) -> Option<crate::heal::VitalLines> {

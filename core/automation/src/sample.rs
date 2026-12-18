@@ -345,6 +345,7 @@ pub fn caster(cat: Catalogue, skill: u32) -> Character {
                 mana: None,
                 appraised: Some(read_now()),
                 unenchantable: false,
+                worn: 0,
             },
             Item {
                 id: COAT,
@@ -353,6 +354,7 @@ pub fn caster(cat: Catalogue, skill: u32) -> Character {
                 mana: None,
                 appraised: Some(read_now()),
                 unenchantable: false,
+                worn: 0,
             },
         ],
         caster: Some(WAND),

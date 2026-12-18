@@ -844,6 +844,8 @@ const BOUND_MARGIN: f32 = 5.0;
 /// How near a monster out of sight a walk round to it comes, metres, unless Approach Range
 /// says otherwise.
 pub const APPROACH: f32 = 2.0;
+/// How near a walk round to a monster that nothing sent reaches comes, metres.
+const BLOCKED_WITHIN: f32 = 1.0;
 /// After stepping back, the longest wait before fighting again.
 const RECOVER_FOR: Duration = Duration::from_secs(30);
 /// Attacking this long with no hit, miss or kill starts the stall ladder.
@@ -1302,6 +1304,10 @@ struct State {
     left: BTreeMap<u32, (Duration, String)>,
     /// Of those left, the ones nothing reached: until when one out of sight stays left.
     unreached: BTreeMap<u32, Duration>,
+    /// A monster hitting the character that nothing sent reaches, though the client sees it, to
+    /// walk round to once; and the one such walk is going to.
+    blocked: BTreeSet<u32>,
+    blocked_walk: Option<u32>,
     /// Debuffs on each monster, by id, until when.
     debuffed: BTreeMap<u32, BTreeMap<Debuff, Duration>>,
     /// Debuffs resisted or failed on each monster, to cast again.
@@ -1371,6 +1377,8 @@ struct State {
     calm: Option<Place>,
     /// Stepped back: fight again once recovered, or at this time.
     recovering: Option<Duration>,
+    /// Stay alive wants to step back, and keeps wanting while a heal goes first.
+    stepping_back: bool,
     retreats: u32,
     /// When the fight's target was last killed, so the row says so a moment.
     killed_at: Option<Duration>,
@@ -1511,6 +1519,8 @@ pub fn auto_combat<C: From<Command> + 'static>(
         dice: power::Dice::default(),
         left: BTreeMap::new(),
         unreached: BTreeMap::new(),
+        blocked: BTreeSet::new(),
+        blocked_walk: None,
         debuffed: BTreeMap::new(),
         retry: BTreeSet::new(),
         resisted: BTreeMap::new(),
@@ -1548,6 +1558,7 @@ pub fn auto_combat<C: From<Command> + 'static>(
         vitals: VecDeque::new(),
         calm: None,
         recovering: None,
+        stepping_back: false,
         retreats: 0,
         killed_at: None,
         last_spell: None,
@@ -5061,6 +5072,7 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
             .held()
             .is_some_and(|w| matches!(w.arm, Arm::Caster | Arm::Missile | Arm::Thrown));
         at_range
+            && s.blocked_walk != Some(id)
             && f.monster(id)
                 .is_some_and(|m| m.in_sight == Some(true) && m.distance <= s.settings.range)
     }
@@ -5354,11 +5366,11 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
         } else {
             BLANK_SWINGS
         };
-        if blank_attacks(&t.answered, now, s.settings.attack_settle) >= needed
+        let blank = blank_attacks(&t.answered, now, s.settings.attack_settle) >= needed
             && t.attacking
-                .is_some_and(|a| now.saturating_sub(a) >= UNREACHED_FOR)
-            && !s.hurting(m.id, now)
-        {
+                .is_some_and(|a| now.saturating_sub(a) >= UNREACHED_FOR);
+        let on_you = s.hurting(m.id, now) || s.attacking_you(&m);
+        if blank && !s.hurting(m.id, now) && !(flies && on_you) {
             let leave = s.settings.leave_unreached;
             s.leave_for(
                 m.id,
@@ -5370,19 +5382,42 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
             s.unreached.insert(m.id, now + LEAVE_FOR);
             return Step::Done("the monster can't be reached".into());
         }
+        // One hitting the character that nothing sent reaches stands out of sight where the
+        // client sees it in sight (round a corner the server's monster did not come round).
+        if blank && flies && on_you {
+            s.note_on(
+                m.id,
+                "blocked",
+                format!(
+                    "Nothing sent at {} reaches it while it hits you, so it is walked round to.",
+                    m.name
+                ),
+            );
+            s.blocked.insert(m.id);
+            if let Some(tt) = s.target.as_mut() {
+                tt.answered.clear();
+                tt.attacking = None;
+            }
+        }
+        let blocked = s.blocked.remove(&m.id);
         // A monster behind a wall is walked round to until it is in sight: a bolt or an arrow
         // would hit the wall, even one sent at a monster hitting the character through it.
-        if let (Some(false), Some(place), false) =
-            (m.in_sight, m.place, s.attacking_you(&m) && s.melee_for(&m))
-        {
+        if let (true, Some(place), false) = (
+            blocked || m.in_sight == Some(false),
+            m.place,
+            s.attacking_you(&m) && s.melee_for(&m),
+        ) {
             // Approach Range; within it already and still out of sight, nearer.
             let approach = s.settings.approach.max(0.5);
-            let within = if m.distance <= approach + 0.5 {
+            let within = if blocked {
+                BLOCKED_WITHIN
+            } else if m.distance <= approach + 0.5 {
                 approach.min(APPROACH)
             } else {
                 approach
             };
             s.sent = Some(Sent::Approach(m.id));
+            s.blocked_walk = blocked.then_some(m.id);
             s.say(format!("Going round to {}, out of sight.", m.name), false);
             return Step::Act(act(
                 ActionKind::Move,
@@ -6139,7 +6174,8 @@ fn share((cur, most): (u32, u32)) -> f32 {
     }
 }
 
-/// Stepping back when health falls fast, so Auto-Heal and Auto-Buff can do their work.
+/// Stepping back when health falls fast, or is very low with a way to heal it, so Auto-Heal and
+/// Auto-Buff can do their work.
 #[derive(Debug)]
 pub struct StayAlive {
     s: Shared,
@@ -6230,18 +6266,27 @@ impl<C: From<Command>> Activity<C> for StayAlive {
             }
         }
         if s.recovering.is_some() {
+            s.stepping_back = false;
             return None;
         }
         let top = s.vitals.iter().map(|v| v.1).fold(h, f32::max);
         let fell = top - h >= s.settings.retreat_drop && h < s.settings.retreat_under;
+        // The fall stays counted until health is back: it leaves the window while a heal goes first.
+        let kept = s.stepping_back && h < s.settings.resume_at;
+        #[allow(clippy::cast_precision_loss)]
+        let low = view.world.heals_health && h * 100.0 < crate::fight::LOW_HEALTH as f32;
         let fighting = field.monsters.iter().any(|m| m.distance <= CALM);
-        if !fell || !fighting || view.world.position.is_none() {
+        if !(fell || kept || low) || !fighting || view.world.position.is_none() {
+            s.stepping_back = false;
             return None;
         }
-        Some(Want::because(format!(
-            "Health fell fast, to {} percent.",
-            (h * 100.0).round()
-        )))
+        s.stepping_back = true;
+        let pct = (h * 100.0).round();
+        Some(Want::because(if !low || fell {
+            format!("Health fell fast, to {pct} percent.")
+        } else {
+            format!("Health is very low, at {pct} percent.")
+        }))
     }
 
     fn next(&mut self, view: &View<'_>, _budget: &mut Budget<'_>) -> Step<C> {
@@ -6255,6 +6300,7 @@ impl<C: From<Command>> Activity<C> for StayAlive {
         s.retreats += 1;
         s.target = None;
         s.recovering = Some(view.now + RECOVER_FOR);
+        s.stepping_back = false;
         s.vitals.clear();
         s.say("Stepping back to recover.".into(), true);
         s.note("Your health fell fast, so the fight stepped back to let you recover.".into());
