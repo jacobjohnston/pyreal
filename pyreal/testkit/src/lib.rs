@@ -65,6 +65,8 @@ pub mod player;
 pub mod plugin_reference;
 pub mod plugins;
 pub mod replay;
+// The real client with RynthSuite against the real server, headless on one virtual clock.
+pub mod rynth_sim;
 mod scenarios;
 pub mod scripted_fights;
 pub mod scripted_keys;

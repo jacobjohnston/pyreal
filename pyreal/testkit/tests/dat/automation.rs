@@ -361,6 +361,7 @@ fn auto_buff_timings_on_the_end_of_retail_tables() {
         mana: None,
         appraised: None,
         unenchantable: false,
+        worn: 0,
     }];
     let settings = BuffSettings::default();
     let n = 200;

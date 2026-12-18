@@ -130,6 +130,9 @@ Rules (each a row of `check` or `ci tier0`):
                             --write-coverage)
   sim --sim <scenario> [--speed N] [--headless --capture PICTURE.png --at SECONDS]
                             watch a scenario in the real client at N times real time
+  rynth-sim <scenario> [--minutes M] [--seed S] [--dereth DIR] [--pack FILE]
+                            the client with RynthSuite against the real Empyrean server, both
+                            headless on one virtual clock; results in target/rynth-sim/ (--list)
 
 Tests:
   build [ARGS]              cargo build of the workspace (ARGS go to cargo: `cargo xtask build
@@ -199,6 +202,77 @@ fn sim(args: &[String]) -> i32 {
     i32::from(!run(&workspace_root(), "cargo", &argv))
 }
 
+/// The first folder above the workspace (itself included) that holds `rel`.
+fn found_above(rel: &str) -> Option<std::path::PathBuf> {
+    workspace_root()
+        .ancestors()
+        .map(|a| a.join(rel))
+        .find(|p| p.exists())
+}
+
+/// rynth-sim, built optimised: `cargo xtask rynth-sim <scenario> [--minutes M] [--seed S]`. The
+/// server half is `empyrean-sim` from a Dereth checkout (`--dereth DIR`, else the `dereth` folder
+/// beside the workspace), built here first; the world pack is `--pack FILE`, else
+/// `EMPYREAN_TEST_WORLD_PACK`, else `Servers/test-packs/eor-v0.9.296.pack` beside the workspace.
+fn rynth_sim(args: &[String]) -> i32 {
+    let mut rest: Vec<String> = Vec::new();
+    let mut dereth = None;
+    let mut pack = std::env::var_os("EMPYREAN_TEST_WORLD_PACK").map(std::path::PathBuf::from);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--dereth" => dereth = it.next().map(std::path::PathBuf::from),
+            "--pack" => pack = it.next().map(std::path::PathBuf::from),
+            _ => rest.push(a.clone()),
+        }
+    }
+    let listing = rest.iter().any(|a| a == "--list");
+    if !listing {
+        let Some(dereth) = dereth.or_else(|| {
+            found_above("dereth/empyrean/sim").and_then(|p| {
+                p.parent()
+                    .and_then(|p| p.parent())
+                    .map(std::path::Path::to_path_buf)
+            })
+        }) else {
+            eprintln!(
+                "rynth-sim: no Dereth checkout with empyrean/sim found; name one with --dereth"
+            );
+            return 2;
+        };
+        let Some(pack) = pack.or_else(|| found_above("Servers/test-packs/eor-v0.9.296.pack"))
+        else {
+            eprintln!("rynth-sim: no world pack; name one with --pack or EMPYREAN_TEST_WORLD_PACK");
+            return 2;
+        };
+        if !run(
+            &dereth,
+            "cargo",
+            &["build", "--quiet", "--release", "-p", "empyrean-sim"],
+        ) {
+            return 1;
+        }
+        let target = std::env::var_os("CARGO_TARGET_DIR")
+            .map_or_else(|| dereth.join("target"), std::path::PathBuf::from);
+        rest.push("--server".into());
+        rest.push(target.join("release/empyrean-sim").display().to_string());
+        rest.push("--pack".into());
+        rest.push(pack.display().to_string());
+    }
+    let mut argv = vec![
+        "run",
+        "--quiet",
+        "--release",
+        "-p",
+        "pyreal-testkit",
+        "--bin",
+        "pyreal-rynth-sim",
+        "--",
+    ];
+    argv.extend(rest.iter().map(String::as_str));
+    i32::from(!run(&workspace_root(), "cargo", &argv))
+}
+
 fn main() {
     if let Some(rustdoc) = std::env::var_os(RUSTDOC_STAND_IN) {
         std::process::exit(rustdoc_stand_in(&rustdoc));
@@ -254,6 +328,7 @@ fn main() {
         },
         Some("changelog") => changelog::changelog(),
         Some("sim") => sim(&args[1..]),
+        Some("rynth-sim") => rynth_sim(&args[1..]),
         Some("cross-clippy") => cross_clippy::cross_clippy(),
         Some("lock") => guards::lock(&args[1..]),
         Some("bundle-macos") => bundle::bundle_macos(&args[1..]),

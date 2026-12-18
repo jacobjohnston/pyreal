@@ -4,6 +4,8 @@
 
 use pyreal_testkit::sim::{coverage, scenario, scenarios, Pace, Speed};
 
+mod rynth_sim;
+
 /// The seed the tier runs every scenario on.
 const SEED: u64 = 1;
 

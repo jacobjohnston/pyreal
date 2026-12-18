@@ -1,0 +1,25 @@
+name = "tusker-tunnels-patrol"
+about = "Ethangar from DreamWeave buffs up outside, goes into the Tusker Tunnels where its portal puts him and presses the Patrol key, as the developer did on 2026-12-18: Dungeon Patrol walked by Hunting a route, with Auto-Combat and Auto-Loot, and the tunnels' eight Tusker's Friend plates."
+character = "~/Developer/Asheron's Call/Sim Characters/Ethangar 2026-12-17.json"
+settings_world = "DreamWeave"
+settings_host = "play_acdreamweave_com_9000"
+at = "0xEA7B0001 9.452 23.534 54.044"
+minutes = 60
+
+[[step]]
+after = 3
+on = ["self_buff", "vitals"]
+say = "Buffs up outside."
+
+[[step]]
+until_log = "Auto-Buff finished"
+max_wait = 600
+# Where the live run of 2026-12-18 entered the tunnels.
+console = ["playtest-character teleloc {character} 0x5D450231 62.0466 -2.9796 0.005"]
+say = "Goes into the Tusker Tunnels."
+
+[[step]]
+after = 6
+on = ["combat", "loot"]
+patrol = true
+say = "Presses the Patrol key: fights, patrols the tunnels and loots."

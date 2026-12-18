@@ -1319,6 +1319,12 @@ impl<'a> HookFrame<'a> {
         self.printed.push(line);
     }
 
+    /// The local lines printed so far this frame.
+    #[must_use]
+    pub fn printed(&self) -> &[ChatMessage] {
+        &self.printed
+    }
+
     /// Queue a request for this frame's interaction step, as the UI would.
     pub fn request(&mut self, request: UiRequest) {
         self.request_marked(request, None);

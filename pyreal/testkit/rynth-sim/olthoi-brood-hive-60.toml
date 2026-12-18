@@ -1,0 +1,30 @@
+name = "olthoi-brood-hive-60"
+about = "Ethangar from DreamWeave buffs up outside the Olthoi Brood Hive (60+), goes through and patrols the dungeon with his own RynthSuite settings: its soldiers, nobles, eviscerators, warriors, guards and the adolescent matrons and queens."
+# His record of 2026-12-17, kept fixed so runs compare across days; his Pyreal backup changes as he plays.
+character = "~/Developer/Asheron's Call/Sim Characters/Ethangar 2026-12-17.json"
+settings_world = "DreamWeave"
+settings_host = "play_acdreamweave_com_9000"
+# Outside, by the hive's entrance at 51.8N 59.8E.
+at = "0xCAC0000A 36.0 36.0 10.5"
+minutes = 60
+
+# The area to hunt: the dungeon, from where its portal (24880) puts a character.
+[settings.hunt]
+centre = { cell = 0x5E48043D, x = 30.0, y = 0.0, z = 0.005 }
+
+[[step]]
+after = 3
+on = ["self_buff", "vitals"]
+say = "Buffs up outside the Olthoi Brood Hive."
+
+[[step]]
+until_log = "Auto-Buff finished"
+max_wait = 600
+# The teleport the portal makes: to where its destination puts a character, through portal space.
+console = ["playtest-character teleloc {character} 0x5E48043D 30 0 0.005"]
+say = "Goes through the portal into the Olthoi Brood Hive (60+)."
+
+[[step]]
+after = 6
+on = ["combat", "combat_roam", "loot"]
+say = "Fights, patrols the rooms and loots."

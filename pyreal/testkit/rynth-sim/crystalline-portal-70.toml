@@ -1,0 +1,31 @@
+name = "crystalline-portal-70"
+about = "Ethangar from DreamWeave buffs up in a quiet place, goes through the Crystalline Portal to the level 70 dungeon and patrols it with his own RynthSuite settings: its crystalline wisps, which cast war spells, and the pillars."
+# His record of 2026-12-17, kept fixed so runs compare across days; his Pyreal backup changes as he plays.
+character = "~/Developer/Asheron's Call/Sim Characters/Ethangar 2026-12-17.json"
+settings_world = "DreamWeave"
+settings_host = "play_acdreamweave_com_9000"
+# Monsters wander past the portal on the Crystalline Crag (17.0S 61.2W) and stop the buffing, so he buffs
+# beside the Tusker Holding's entrance, as tusker-holding does.
+at = "0xEA7B0001 9.452 23.534 54.044"
+minutes = 60
+
+# The area to hunt: the dungeon, from where its portal (40156) puts a character.
+[settings.hunt]
+centre = { cell = 0x00C703A5, x = 100.0, y = -160.0, z = 0.005 }
+
+[[step]]
+after = 3
+on = ["self_buff", "vitals"]
+say = "Buffs up in a quiet place."
+
+[[step]]
+until_log = "Auto-Buff finished"
+max_wait = 600
+# The teleport the portal makes: to where its destination puts a character, through portal space.
+console = ["playtest-character teleloc {character} 0x00C703A5 100 -160 0.005"]
+say = "Goes through the portal into the Crystalline Portal (70+)."
+
+[[step]]
+after = 6
+on = ["combat", "combat_roam", "loot"]
+say = "Fights, patrols the rooms and loots."

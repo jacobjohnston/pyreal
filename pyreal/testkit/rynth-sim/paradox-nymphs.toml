@@ -1,0 +1,24 @@
+name = "paradox-nymphs"
+about = "Ethangar from DreamWeave buffs up at the first point of his Paradox Nymphs route and hunts round it with his own RynthSuite settings: the Paradox-touched nymphs and grubs, with the level 160 camps and the Sentinels to the south."
+# His record of 2026-12-17, kept fixed so runs compare across days; his Pyreal backup changes as he plays.
+character = "~/Developer/Asheron's Call/Sim Characters/Ethangar 2026-12-17.json"
+settings_world = "DreamWeave"
+settings_host = "play_acdreamweave_com_9000"
+# The route's first point, 44.45N 55.80E, on the ground.
+at = "0xC5B70009 36.0 2.0 195.0"
+minutes = 60
+
+# His circular route of 9 points round the nymph camps, from his RynthSuite Nav folder.
+[settings.hunt]
+route = "Paradox Nymphs.nav"
+
+[[step]]
+after = 3
+on = ["self_buff", "vitals"]
+say = "Buffs up at the start of the route."
+
+[[step]]
+until_log = "Auto-Buff finished"
+max_wait = 600
+on = ["combat", "combat_route", "loot"]
+say = "Fights, hunts round the route and loots."
