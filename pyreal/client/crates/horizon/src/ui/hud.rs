@@ -640,6 +640,13 @@ impl Hud {
                 match a {
                     ShortcutAction::Use { slot, primary } => {
                         let Some(s) = state.shortcuts.iter().find(|s| s.index == slot) else {
+                            // A set there is put on.
+                            if let Some(set) = windows.bar_set(slot).filter(|_| primary) {
+                                if state.in_world && state.connected {
+                                    out.requests.push(UiRequest::EquipSet(set.request()));
+                                }
+                                continue;
+                            }
                             // A command button there sends its one line.
                             let button = windows.bar_button(slot);
                             if let Some(b) = button.filter(|_| primary) {
@@ -2416,9 +2423,29 @@ impl Hud {
                         })
                     })
                     .cloned();
+                // So does an equipment set.
+                let set = (bar == 1 && !state.shortcuts.iter().any(|s| s.index as usize == i))
+                    .then(|| windows.bar_set(slot_no))
+                    .flatten()
+                    .filter(|_| {
+                        !ctx.drag.as_ref().is_some_and(|d| {
+                            d.active && d.button.as_ref().and_then(|b| b.from_slot) == Some(slot_no)
+                        })
+                    })
+                    .cloned();
                 let (icon, name, action): (Option<Sprite>, Option<String>, Option<UiRequest>) =
                     if let Some(b) = &button {
                         (None, Some(b.shown().to_owned()), None)
+                    } else if let Some(set) = &set {
+                        let main = set.tile_items().0;
+                        (
+                            main.and_then(|id| {
+                                crate::ui::panels::equipment_sets::carried(state, id)
+                            })
+                            .and_then(|i| p.art.ac_item(i)),
+                            Some(set.shown_name().to_owned()),
+                            Some(UiRequest::EquipSet(set.request())),
+                        )
                     } else if bar == 1 {
                         match state.shortcuts.iter().find(|s| s.index as usize == i) {
                             Some(s) => (
@@ -2480,6 +2507,13 @@ impl Hud {
                     kit::PLAIN_SLOT
                 };
                 let pressed = kit::icon_slot_as(p, ctx, r, icon.as_ref(), tint, look);
+                if let Some(set) = &set {
+                    let corner = set
+                        .tile_items()
+                        .1
+                        .and_then(|id| crate::ui::panels::equipment_sets::carried(state, id));
+                    crate::ui::panels::equipment_sets::draw_set_marks(p, r, corner);
+                }
                 if let Some(b) = &button {
                     let tile = kit::icon_rect(r).inset(2.0 * k);
                     crate::ui::panels::command_buttons::draw_tile(
@@ -2554,6 +2588,8 @@ impl Hud {
                     if let Some(n) = &name {
                         let mut lines = vec![if button.is_some() {
                             "Command Button".into()
+                        } else if set.is_some() {
+                            "Equipment Set".into()
                         } else if bar == 1 {
                             "Shortcut".into()
                         } else {
@@ -2566,6 +2602,9 @@ impl Hud {
                             } else {
                                 format!("Sends {line}")
                             });
+                        }
+                        if let Some(set) = &set {
+                            lines.extend(crate::ui::panels::equipment_sets::tip_lines(set));
                         }
                         let mut colours = vec![0; lines.len()];
                         if let Some(why) = unready {
@@ -2594,7 +2633,20 @@ impl Hud {
                 let held_fast = self.bars_locked && !ctx.input.shift;
                 // A command button is picked up by the press, and sends its line on a release
                 // that did not drag it; held fast, the press sends it.
-                if let Some(b) = button.as_ref().filter(|_| pressed) {
+                if let Some(set) = set.as_ref().filter(|_| pressed) {
+                    // A set is picked up by the press, and put on by a release that did not
+                    // drag it; held fast, the press puts it on.
+                    if !held_fast {
+                        *ctx.drag = Some(crate::ui::panels::equipment_sets::set_in_hand(
+                            state,
+                            set,
+                            Some(slot_no),
+                            ctx.input.mouse,
+                        ));
+                    } else if state.in_world && state.connected {
+                        out.requests.push(UiRequest::EquipSet(set.request()));
+                    }
+                } else if let Some(b) = button.as_ref().filter(|_| pressed) {
                     let send = state.in_world && state.connected && !b.line.trim().is_empty();
                     if !held_fast {
                         *ctx.drag = Some(crate::ui::panels::command_buttons::button_in_hand(

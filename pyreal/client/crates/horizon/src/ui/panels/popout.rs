@@ -135,6 +135,7 @@ pub fn panel_of(n: u32) -> Option<WindowId> {
 #[derive(Debug, Default)]
 struct Over {
     item_hover: Option<item_tip::Hover>,
+    hover_rest: Option<crate::ui::appraisals::Resting>,
     item_details: Vec<item_tip::DetailPanel>,
     item_menu: Option<pad_items::ItemMenu>,
     sort_menu: Option<sort::SortMenu>,
@@ -281,6 +282,7 @@ impl Windows {
 
     fn swap_over(&mut self, over: &mut Over) {
         std::mem::swap(&mut self.item_hover, &mut over.item_hover);
+        std::mem::swap(&mut self.hover_rest, &mut over.hover_rest);
         std::mem::swap(&mut self.item_details, &mut over.item_details);
         std::mem::swap(&mut self.item_menu, &mut over.item_menu);
         std::mem::swap(&mut self.sort_menu, &mut over.sort_menu);

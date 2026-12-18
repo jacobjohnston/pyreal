@@ -21,6 +21,8 @@ pub mod creation;
 pub mod equip;
 pub mod inforegion;
 pub mod journal;
+pub mod loot_grade;
+mod loot_grade_tables;
 pub mod map;
 pub mod numfmt;
 pub mod spell;

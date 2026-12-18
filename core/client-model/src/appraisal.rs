@@ -201,6 +201,8 @@ pub struct AppraisalCache {
     pub clock: f64,
     /// When each item was last asked about, and whether that request has been answered.
     asks: BTreeMap<ObjectId, Ask>,
+    /// How many experience updates the server has sent for each item.
+    xp_updates: BTreeMap<ObjectId, u64>,
     /// The item the player selected, to be looked at on the next tick.
     pub look_pending: Option<ObjectId>,
 }
@@ -306,6 +308,23 @@ impl AppraisalCache {
                 answered: false,
             },
         );
+    }
+
+    /// The server sent `id`'s new item experience (int64 `ItemTotalXp`).
+    pub fn xp_updated(&mut self, id: ObjectId) {
+        *self.xp_updates.entry(id).or_default() += 1;
+    }
+
+    /// How many experience updates the server has sent for `id`.
+    #[must_use]
+    pub fn xp_updates(&self, id: ObjectId) -> u64 {
+        self.xp_updates.get(&id).copied().unwrap_or(0)
+    }
+
+    /// Seconds since the last request for `id` was sent, if one was.
+    #[must_use]
+    pub fn asked_ago(&self, id: ObjectId) -> Option<f64> {
+        self.asks.get(&id).map(|a| (self.clock - a.at).max(0.0))
     }
 
     /// A request for `id` is out and waited on at `now`.
@@ -950,6 +969,21 @@ mod tests {
         w.appraisal.clock = 100.0 + LOOK_GAP + LOOK_WAIT;
         assert!(w.look_at(&mut req, ring), "no answer came: asked again");
         assert_eq!(appraises(&req).len(), 3);
+    }
+
+    /// Every request sent for an item, from anything, starts the count the interface reads.
+    #[test]
+    fn the_time_since_the_last_request_counts_every_sender() {
+        let (mut w, ring, _, _) = a_world_with_things();
+        let mut req = crate::RecordingRequests::default();
+        assert_eq!(w.appraisal.asked_ago(ring), None);
+        w.appraisal.clock = 10.0;
+        w.attempt_appraise(&mut req, ring);
+        w.appraisal.clock = 11.5;
+        assert_eq!(w.appraisal.asked_ago(ring), Some(1.5));
+        w.appraisal.clock = 20.0;
+        assert!(w.look_at(&mut req, ring));
+        assert_eq!(w.appraisal.asked_ago(ring), Some(0.0));
     }
 
     /// Selecting an item asks about it on the next tick. A creature, a door and the same item

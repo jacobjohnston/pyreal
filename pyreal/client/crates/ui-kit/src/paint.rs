@@ -377,6 +377,42 @@ impl Painter<'_> {
         self.glyphs(&face, k, tracking, x, y, text, colour)
     }
 
+    /// `pieces` as one line of `style` from `(x, y)`, each in its own colour: placed, kerned and
+    /// edged exactly as [`Self::text`] places their joined text. Returns its width.
+    pub fn text_pieces(
+        &mut self,
+        style: &TextStyle,
+        x: f32,
+        y: f32,
+        pieces: &[(&str, Argb)],
+    ) -> f32 {
+        let Some(face) = self.face(style) else {
+            return 0.0;
+        };
+        let k = self.glyph_scale(&face, style);
+        let tracking = self.tracking_px(style, k);
+        let text: String = pieces.iter().map(|(t, _)| *t).collect();
+        if let Some(edge) = style.edge {
+            let o = (k * 1.0).max(1.0);
+            let edge = (edge & 0x00FF_FFFF) | ((edge >> 24) * 4 / 5) << 24;
+            for (dx, dy) in [(-o, 0.0), (o, 0.0), (0.0, -o), (0.0, o)] {
+                self.glyphs(&face, k, tracking, x + dx, y + dy, &text, edge);
+            }
+        }
+        let colours: Vec<Argb> = pieces
+            .iter()
+            .flat_map(|(t, c)| {
+                let c = if style.as_is {
+                    *c
+                } else {
+                    self.art.text_colour(*c)
+                };
+                t.chars().map(move |_| c)
+            })
+            .collect();
+        self.glyphs_by(&face, k, tracking, x, y, &text, &|i| colours[i])
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn glyphs(
         &mut self,
@@ -388,16 +424,31 @@ impl Painter<'_> {
         text: &str,
         colour: Argb,
     ) -> f32 {
-        let colour = self.a(colour);
+        self.glyphs_by(face, k, tracking, x, y, text, &|_| colour)
+    }
+
+    /// [`Self::glyphs`], the `i`th character in `colour_of(i)`.
+    #[allow(clippy::too_many_arguments)]
+    fn glyphs_by(
+        &mut self,
+        face: &Face,
+        k: f32,
+        tracking: f32,
+        x: f32,
+        y: f32,
+        text: &str,
+        colour_of: &dyn Fn(usize) -> Argb,
+    ) -> f32 {
         // Unscaled glyphs are put on whole pixels, each texel on one pixel.
         let native = (k - 1.0).abs() < f32::EPSILON;
         let place = |v: f32| if native { crate::draw::whole(v) } else { v };
         let mut pen = x;
         let mut prev = None;
-        for ch in text.chars() {
+        for (i, ch) in text.chars().enumerate() {
             let Some(g) = face.font.glyph(ch).or_else(|| face.font.glyph('?')) else {
                 continue;
             };
+            let colour = self.a(colour_of(i));
             if let Some(p) = prev {
                 #[allow(clippy::cast_precision_loss)]
                 let kern = face.font.kern(p, ch) as f32;

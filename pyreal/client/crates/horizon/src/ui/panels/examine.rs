@@ -43,8 +43,51 @@ fn run_colour(ctx: &Ctx<'_>, colour: u8) -> u32 {
         1 => 0xFF7C_E07C,
         2 => 0xFFF0_6A5A,
         3 => 0xFFF0_D060,
-        _ => ctx.colours.text(),
+        c => grade_colour(c).unwrap_or_else(|| ctx.colours.text()),
     }
+}
+
+/// A loot modifier's quality grade, for colour indices 6 Fine, 7 Superior, 8 Epic and
+/// 9 Legendary.
+pub(super) fn grade_colour(c: u8) -> Option<u32> {
+    const GRADES: [u32; 4] = [0xFF49_AF7E, 0xFF40_BEFD, 0xFFE0_93CF, 0xFFE7_8C08];
+    c.checked_sub(6)
+        .and_then(|i| GRADES.get(usize::from(i)))
+        .copied()
+}
+
+/// The coloured pieces of each of `wrapped`, the lines `para` wrapped to, when `pieces` holds
+/// pieces that make up `para`.
+pub(super) fn piece_lines(
+    para: &str,
+    wrapped: &[String],
+    pieces: &[Vec<(String, u8)>],
+) -> Option<Vec<Vec<(String, u8)>>> {
+    let found = pieces
+        .iter()
+        .find(|ps| ps.iter().map(|(t, _)| t.as_str()).collect::<String>() == para)?;
+    let colours: Vec<u8> = found
+        .iter()
+        .flat_map(|(t, c)| t.chars().map(move |_| *c))
+        .collect();
+    let chars: Vec<char> = para.chars().collect();
+    let mut from = 0;
+    let mut out = Vec::new();
+    for line in wrapped {
+        let lc: Vec<char> = line.chars().collect();
+        let start = (from..=chars.len().saturating_sub(lc.len()))
+            .find(|&s| chars[s..s + lc.len()] == lc[..])?;
+        let mut segs: Vec<(String, u8)> = Vec::new();
+        for (ch, c) in lc.iter().zip(&colours[start..]) {
+            match segs.last_mut() {
+                Some((t, last)) if last == c => t.push(*ch),
+                _ => segs.push((ch.to_string(), *c)),
+            }
+        }
+        out.push(segs);
+        from = start + lc.len();
+    }
+    Some(out)
 }
 
 impl Windows {
@@ -207,6 +250,8 @@ impl Windows {
         let text = TextStyle::new(Family::Body, 13.0, ctx.colours.text()).edge(ctx.colours.edge());
         let lh = p.line_height(&text);
         let mut lines: Vec<(String, u32, Option<String>)> = Vec::new();
+        // Lines drawn in coloured pieces, by their place in `lines`.
+        let mut pieced: Vec<(usize, Vec<(String, u32)>)> = Vec::new();
         match e.pane {
             ExaminePane::Item => {
                 // A scroll's known spell and untrained school first, right under the rule.
@@ -224,7 +269,16 @@ impl Windows {
                     for para in run.split('\n') {
                         // Wrapped clear of the scrollbar, which a long text brings.
                         let room = area.w - kit::scrollbar_width(p).map_or(12.0, |w| w + 6.0) * k;
-                        for l in p.wrap(&text, para, room) {
+                        let wrapped = p.wrap(&text, para, room);
+                        if let Some(segs) = piece_lines(para, &wrapped, &e.pieces) {
+                            for seg in segs {
+                                let seg = seg.into_iter().map(|(t, pc)| (t, run_colour(ctx, pc)));
+                                pieced.push((lines.len(), seg.collect()));
+                                lines.push((String::new(), c, None));
+                            }
+                            continue;
+                        }
+                        for l in wrapped {
                             lines.push((l, c, None));
                         }
                     }
@@ -275,10 +329,16 @@ impl Windows {
         };
         p.list.push_clip(area);
         let mut y = area.y - offset;
-        for (left, colour, right) in &lines {
+        for (i, (left, colour, right)) in lines.iter().enumerate() {
             if y + lh >= area.y && y <= area.bottom() {
                 let s = text.colour(*colour);
                 match right {
+                    None if pieced.iter().any(|(at, _)| *at == i) => {
+                        let segs = &pieced.iter().find(|(at, _)| *at == i).unwrap().1;
+                        let segs: Vec<(&str, u32)> =
+                            segs.iter().map(|(t, c)| (t.as_str(), *c)).collect();
+                        p.text_pieces(&s, area.x, y, &segs);
+                    }
                     None => {
                         p.text(&s, area.x, y, left);
                     }

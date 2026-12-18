@@ -1,7 +1,8 @@
 //! The shop and trade windows follow the game: each opens with the game's vendor or trade, and
 //! closing the window closes it in the game. A right-click on a row of the vendor's stock
-//! examines it; on a row of the shopping list or of the items to sell it takes it back off. The
-//! vendor's search narrows its stock by name, and its Clear button and Escape bring it all back.
+//! examines it; on a row of the shopping list or of the items to sell it takes it back off. A
+//! click on a row selects its item in the game, or gives it to the examine cursor, and the pointer
+//! resting on a row of the stock appraises its item. The vendor's search narrows its stock by name, and its Clear button and Escape bring it all back.
 
 use pyreal_client_contract::view::{ShopRow, ShopView, TradeView};
 use pyreal_client_contract::UiRequest;
@@ -358,4 +359,148 @@ fn the_trade_buttons_follow_the_offer_shown_rather_than_the_last_accept_message(
         0.0,
     );
     assert!(!empty.iter().any(accept), "two empty lists: {empty:?}");
+}
+
+/// A vendor whose stock is a loaf of bread and a sword, both with tiles.
+fn stocked() -> GameState {
+    let mut state = shopping(false, Vec::new(), Vec::new());
+    if let Some(shop) = state.shop.as_mut() {
+        shop.stock = vec![row(BREAD, "Bread"), row(SWORD, "Sword")];
+    }
+    state.looks = [BREAD, SWORD]
+        .into_iter()
+        .map(|id| pyreal_horizon::ui::game::Item {
+            id,
+            name: "Sword".into(),
+            ..Default::default()
+        })
+        .collect();
+    state
+}
+
+fn left_click(h: &mut Harness, state: &GameState, r: Rect) -> Vec<UiRequest> {
+    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    h.input.down[0] = true;
+    h.input.pressed[0] = true;
+    let out = h.frame(state);
+    h.input.down[0] = false;
+    h.input.released[0] = true;
+    h.frame(state);
+    out.requests
+}
+
+#[test]
+fn resting_on_a_row_of_the_vendors_stock_appraises_its_item() {
+    let state = stocked();
+    let mut h = Harness::new(Default::default());
+    h.frame(&state);
+    h.frame(&state);
+    let r = rows(&h)[1];
+    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    let mut asked = Vec::new();
+    for _ in 0..30 {
+        asked.extend(h.frame(&state).requests);
+    }
+    assert_eq!(
+        asked
+            .iter()
+            .filter(|r| **r == UiRequest::Appraise(SWORD))
+            .count(),
+        1,
+        "{asked:?}"
+    );
+}
+
+#[test]
+fn resting_on_a_row_of_a_trade_asks_about_its_item_once() {
+    use pyreal_client_contract::view::TradeRow;
+    let mut state = GameState {
+        in_world: true,
+        trade: Some(TradeView {
+            open: true,
+            partner_name: "Trader".into(),
+            partner_rows: vec![TradeRow {
+                item: SWORD,
+                name: "Sword".into(),
+                ..TradeRow::default()
+            }],
+            ..TradeView::default()
+        }),
+        ..GameState::default()
+    };
+    state.looks = vec![pyreal_horizon::ui::game::Item {
+        id: SWORD,
+        name: "Sword".into(),
+        ..Default::default()
+    }];
+    let mut h = Harness::new(pyreal_horizon::options::HorizonOptions {
+        assess_looted: false,
+        ..Default::default()
+    });
+    h.frame(&state);
+    h.frame(&state);
+    let window =
+        h.ui.windows
+            .rects(1.0)
+            .into_iter()
+            .find(|(w, _)| *w == WindowId::Trade)
+            .map(|(_, r)| r)
+            .expect("the trade window is open");
+    let row = h
+        .input
+        .nav
+        .last
+        .targets
+        .iter()
+        .map(|t| t.rect)
+        .find(|r| window.contains(r.x + 1.0, r.y + 1.0) && (r.h - 34.0).abs() < 0.5)
+        .expect("their offer's row");
+    h.move_to(row.x + row.w / 2.0, row.y + row.h / 2.0);
+    let asked: Vec<UiRequest> = (0..60).flat_map(|_| h.frame(&state).requests).collect();
+    assert_eq!(
+        asked
+            .iter()
+            .filter(|r| **r == UiRequest::Appraise(SWORD))
+            .count(),
+        1,
+        "{asked:?}"
+    );
+}
+
+#[test]
+fn a_click_on_a_row_of_the_vendors_stock_selects_its_item_in_the_game() {
+    let state = stocked();
+    let mut h = Harness::new(Default::default());
+    h.frame(&state);
+    h.frame(&state);
+    let r = rows(&h)[1];
+    let out = left_click(&mut h, &state, r);
+    assert!(out.contains(&UiRequest::Select(SWORD)), "{out:?}");
+}
+
+#[test]
+fn a_click_on_a_row_with_the_examine_cursor_examines_its_item() {
+    let mut state = stocked();
+    state.targeting = true;
+    let mut h = Harness::new(Default::default());
+    h.frame(&state);
+    h.frame(&state);
+    let r = rows(&h)[1];
+    let out = left_click(&mut h, &state, r);
+    assert!(
+        out.contains(&UiRequest::ExecuteTargetItem(SWORD)),
+        "{out:?}"
+    );
+    assert!(!out.contains(&UiRequest::Select(SWORD)), "{out:?}");
+}
+
+#[test]
+fn a_click_on_a_row_of_the_items_to_sell_selects_its_item() {
+    let state = shopping(true, Vec::new(), vec![row(SWORD, "Sword")]);
+    let mut h = Harness::new(Default::default());
+    h.frame(&state);
+    h.frame(&state);
+    let r = rows(&h)[0];
+    let out = left_click(&mut h, &state, r);
+    assert!(out.contains(&UiRequest::Select(SWORD)), "{out:?}");
 }

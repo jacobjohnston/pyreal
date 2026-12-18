@@ -3,10 +3,14 @@
 //! compare.
 //!
 //! The answers live in the game's appraisal cache, which keeps them between sessions; the runtime
-//! reads the ones the interface watches into [`GameState::appraised`]. A kept answer is shown at
-//! once and asked about again only when it may be out of date ([`Appraised::out_of_date`]). [`Appraisals`] keeps what was asked, so an item is asked
-//! about once, again only when it changes, and says plainly when an assess failed or no reply
-//! came. Anything that shows an item's details reads it through [`Appraisals::status`].
+//! reads the ones the interface watches into [`GameState::appraised`]. [`Appraisals::rest`] is the
+//! one rule for the pointer: an item whose details it rests on for [`HOVER_ASK_AFTER`] is asked
+//! about once in that hover, unless a request for it is already out, with the answer in hand
+//! shown until the new one comes, and again whenever it gains experience in the hover. Nothing
+//! whose answer is in hand is asked about within [`ASK_GAP`] of the last request for it.
+//! [`Appraisals::want`] asks about an item once, again only when it changes, for what reads
+//! details without a hover (Paste to Chat, Assess Looted Items, the pack filters). Both say plainly when an assess failed or no reply came. Anything
+//! that shows an item's details reads it through [`Appraisals::status`].
 
 use std::collections::BTreeMap;
 use std::hash::{Hash as _, Hasher as _};
@@ -19,14 +23,19 @@ use crate::ui::game::{Examined, GameState, Item};
 /// How long the pointer rests on an item before its details are shown, in seconds.
 pub const HOVER_DELAY: f64 = 0.35;
 
+/// How long the pointer rests on an item's details before it is asked about, in seconds.
+pub const HOVER_ASK_AFTER: f64 = 0.2;
+
+/// How long after any request for something whose answer is in hand the interface leaves it be,
+/// in seconds: the pointer passing back and forth over two items asks about each no more often
+/// than this.
+pub const ASK_GAP: f64 = 2.0;
+
 /// How long an appraisal is waited for before the item says no reply came, in seconds.
 pub const NO_REPLY_AFTER: f64 = 5.0;
 
 /// How long after a request that was not answered the item may be asked about again.
 pub const ASK_AGAIN_AFTER: f64 = 15.0;
-
-/// How old a worn item's answer may be while it is compared, in seconds: its spells run out.
-pub const WORN_ANSWER_LASTS: f64 = 60.0;
 
 /// How long after an inscription is sent the item is asked about again, in seconds.
 pub const AFTER_INSCRIBING: f64 = 1.0;
@@ -47,6 +56,10 @@ pub struct Appraised {
     pub summary: crate::ui::paste_item::Summary,
     /// The answer was kept from an earlier session and has not been asked about since.
     pub remembered: bool,
+    /// Seconds since the game last sent a request for it, whatever asked.
+    pub asked_ago: Option<f64>,
+    /// How many updates of its experience the server has sent.
+    pub xp_updates: u64,
     /// The item changed after the answer came.
     pub changed: bool,
     /// A kept answer the first look this session asks about again: it is old, or about spells
@@ -72,6 +85,8 @@ impl Appraised {
             stats: stats_of(view),
             summary: crate::ui::paste_item::Summary::of(view),
             remembered: view.remembered,
+            asked_ago: view.asked_ago,
+            xp_updates: view.xp_updates,
             changed: view.changed,
             ask_again: view.remembered && view.ask_again,
             spell_known: view.spell_known,
@@ -151,12 +166,28 @@ struct Entry {
     refreshing: bool,
 }
 
+/// What one window's pointer rests on, for [`Appraisals::rest`].
+#[derive(Debug, Clone, Default)]
+pub struct Resting {
+    id: ObjectId,
+    /// When the pointer came to it.
+    since: f64,
+    /// The last frame it was under the pointer.
+    seen_at: f64,
+    /// What this hover has asked about, with the count of experience updates it last asked at.
+    asked: Vec<(ObjectId, u64)>,
+}
+
 /// The appraisals the interface asked for, by object.
 #[derive(Debug, Clone, Default)]
 pub struct Appraisals {
     entries: BTreeMap<ObjectId, Entry>,
     /// Objects to ask about again, and when: an inscription was written on them.
     due: BTreeMap<ObjectId, f64>,
+    /// This frame's time and the last frame's, so a hover seen in either goes on.
+    frames: (f64, f64),
+    /// When this book last asked about each object.
+    last_ask: BTreeMap<ObjectId, f64>,
 }
 
 impl Appraisals {
@@ -164,31 +195,22 @@ impl Appraisals {
     /// is known and it was never asked, when it has changed since, or when a request went
     /// unanswered for [`ASK_AGAIN_AFTER`]. An item with an answer is not asked again.
     pub fn want(&mut self, item: &Item, known: Option<&Appraised>, now: f64) -> bool {
-        self.want_within(item, known, now, f64::INFINITY)
+        let ask = self.want_now(item, known, now);
+        if ask {
+            self.last_ask.insert(item.id, now);
+        }
+        ask
     }
 
-    /// [`Self::want`], and also when the answer is `max_age` seconds old. The old answer is shown
-    /// until the new one comes.
-    pub fn want_within(
-        &mut self,
-        item: &Item,
-        known: Option<&Appraised>,
-        now: f64,
-        max_age: f64,
-    ) -> bool {
+    /// [`Self::want`] without noting the request.
+    fn want_now(&mut self, item: &Item, known: Option<&Appraised>, now: f64) -> bool {
+        let soon = self.too_soon(item.id, known, now);
         let look = fingerprint(item);
-        // An answer older than the one seen belongs to another session's count: start afresh.
-        if known.is_some_and(|k| {
-            self.entries
-                .get(&item.id)
-                .is_some_and(|e| k.delivery < e.seen)
-        }) {
-            self.entries.remove(&item.id);
-        }
+        self.drop_older_count(item.id, known);
         let Some(e) = self.entries.get_mut(&item.id) else {
             let entry = match known {
                 // A kept or changed answer is shown at once and asked about once.
-                Some(k) if k.out_of_date() => {
+                Some(k) if k.out_of_date() && !soon => {
                     let mut e = Entry {
                         look,
                         asked: None,
@@ -225,6 +247,9 @@ impl Appraisals {
             return known.is_none();
         };
         if e.look != look {
+            if soon {
+                return false;
+            }
             *e = Entry {
                 look,
                 asked: Some(now),
@@ -245,7 +270,7 @@ impl Appraisals {
             }
             // The item changed after this answer: asked again, no sooner than an unanswered ask.
             let changed = k.out_of_date() && e.asked.is_none_or(|t| now - t >= ASK_AGAIN_AFTER);
-            if !changed && now - e.seen_at < max_age {
+            if !changed || soon {
                 return false;
             }
             e.ask_again(now);
@@ -260,6 +285,126 @@ impl Appraisals {
             _ => {
                 e.asked = Some(now);
                 true
+            }
+        }
+    }
+
+    /// Whether `id`, its answer in hand, was asked about within [`ASK_GAP`] by anything. Nothing in
+    /// hand may be asked about at once.
+    fn too_soon(&self, id: ObjectId, known: Option<&Appraised>, now: f64) -> bool {
+        let Some(k) = known else {
+            return false;
+        };
+        let mine = self.last_ask.get(&id).is_some_and(|t| now - t < ASK_GAP);
+        mine || k.asked_ago.is_some_and(|a| a < ASK_GAP)
+    }
+
+    /// An answer older than the one seen belongs to another session's count: `id` starts afresh.
+    fn drop_older_count(&mut self, id: ObjectId, known: Option<&Appraised>) {
+        if known.is_some_and(|k| self.entries.get(&id).is_some_and(|e| k.delivery < e.seen)) {
+            self.entries.remove(&id);
+        }
+    }
+
+    /// A window's pointer, whose hover is `resting`, rests on the details of item `on` at `now`,
+    /// and they show `shown`: it first, then the worn items compared with it, each with what is
+    /// known of it. Once `on` has rested [`HOVER_ASK_AFTER`], each of `shown` is asked
+    /// about once in the hover, unless its answer is in hand and anything asked about it within
+    /// [`ASK_GAP`], or a request for it is out and not answered (Assess Looted Items' own, say).
+    /// An item the server reports new experience for while it is hovered (Aetheria, a cloak) is
+    /// asked about again, as soon as those allow. The answer in hand is shown until the new one comes. Call it every frame the pointer is on something;
+    /// a frame without a call ends the hover. The objects to ask about now.
+    pub fn rest(
+        &mut self,
+        resting: &mut Option<Resting>,
+        on: ObjectId,
+        shown: &[Shown<'_>],
+        now: f64,
+    ) -> Vec<ObjectId> {
+        self.tick(now);
+        let last_frame = self.frames.1;
+        let r = match resting {
+            Some(r) if r.id == on && r.seen_at >= last_frame => r,
+            r => r.insert(Resting {
+                id: on,
+                since: now,
+                seen_at: now,
+                asked: Vec::new(),
+            }),
+        };
+        r.seen_at = now;
+        if on.0 == 0 || now - r.since < HOVER_ASK_AFTER {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for s in shown.iter().copied().filter(|s| s.item.id.0 != 0) {
+            let id = s.item.id;
+            let xp = s.known.map_or(0, |k| k.xp_updates);
+            let slot = match r.asked.iter().position(|(i, _)| *i == id) {
+                // An item that gained experience during the hover is asked about again, once
+                // the gap and any request out allow.
+                Some(i) if xp > r.asked[i].1 => i,
+                Some(_) => continue,
+                None => {
+                    r.asked.push((id, xp));
+                    r.asked.len() - 1
+                }
+            };
+            if self.too_soon(id, s.known, now) || self.waited_on(s, now) {
+                continue;
+            }
+            r.asked[slot].1 = xp;
+            self.last_ask.insert(id, now);
+            self.ask_now(s, now);
+            out.push(id);
+        }
+        out
+    }
+
+    /// Whether a request for `s` is out and its answer has not come: that answer is the fresh one.
+    fn waited_on(&self, s: Shown<'_>, now: f64) -> bool {
+        self.entries.get(&s.item.id).is_some_and(|e| {
+            !e.answered
+                && s.known.is_none_or(|k| k.delivery <= e.after)
+                && e.asked.is_some_and(|t| now - t < NO_REPLY_AFTER)
+        })
+    }
+
+    /// A frame began at `now`: a hover not seen in it or the last one is over.
+    pub fn tick(&mut self, now: f64) {
+        if now > self.frames.0 {
+            self.frames = (now, self.frames.0);
+            self.last_ask.retain(|_, t| now - *t < ASK_GAP);
+        }
+    }
+
+    /// `s` is asked about at `now`, with what is known of it shown until the answer comes.
+    fn ask_now(&mut self, s: Shown<'_>, now: f64) {
+        let id = s.item.id;
+        self.drop_older_count(id, s.known);
+        let look = fingerprint(s.item);
+        match self.entries.get_mut(&id) {
+            Some(e) => {
+                e.look = look;
+                if let Some(k) = s.known.filter(|k| k.delivery > e.seen) {
+                    e.seen = k.delivery;
+                    e.seen_at = now;
+                }
+                e.ask_again(now);
+            }
+            None => {
+                let seen = s.known.map_or(0, |k| k.delivery);
+                let mut e = Entry {
+                    look,
+                    asked: Some(now),
+                    after: seen,
+                    answered: false,
+                    seen,
+                    seen_at: now,
+                    refreshing: false,
+                };
+                e.ask_again(now);
+                self.entries.insert(id, e);
             }
         }
     }
@@ -309,11 +454,14 @@ impl Appraisals {
         let ids: Vec<ObjectId> = self
             .due
             .iter()
-            .filter(|(_, at)| **at <= now)
+            .filter(|(id, at)| {
+                **at <= now && self.last_ask.get(id).is_none_or(|t| now - t >= ASK_GAP)
+            })
             .map(|(id, _)| *id)
             .collect();
         for id in &ids {
             self.due.remove(id);
+            self.last_ask.insert(*id, now);
             if let Some(e) = self.entries.get_mut(id) {
                 e.ask_again(now);
             }
@@ -332,22 +480,30 @@ impl Entry {
     }
 }
 
+/// One item a hover's details show, for [`Appraisals::rest`].
+#[derive(Debug, Clone, Copy)]
+pub struct Shown<'a> {
+    pub item: &'a Item,
+    pub known: Option<&'a Appraised>,
+}
+
 /// The appraisal of `id` the runtime read into `state`, if any.
 #[must_use]
 pub fn known(state: &GameState, id: ObjectId) -> Option<&Appraised> {
     state.appraised.iter().find(|a| a.id == id)
 }
 
-/// What of an item's tile says it changed: everything but its cooldown and whether the game is
-/// busy with it.
+/// What of an item's tile says it changed: everything but its cooldown, whether the game is busy
+/// with it or has it selected, and what the appraisal itself tells (whether it is attuned).
 fn fingerprint(item: &Item) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     item.name.hash(&mut h);
     (item.ac_icon, item.underlay, item.overlay, item.stack).hash(&mut h);
-    (item.equip_locations, item.attuned, item.wcid).hash(&mut h);
+    (item.equip_locations, item.wcid).hash(&mut h);
     if let Some(d) = &item.decoration {
         let mut d = *d;
         d.waiting = false;
+        d.selected = false;
         format!("{d:?}").hash(&mut h);
     }
     h.finish()
@@ -1539,31 +1695,245 @@ mod tests {
         assert!(!c.totals && c.parts.is_empty());
     }
 
+    /// What a hover on `item` shows, with what is `known` of it.
+    fn shown<'a>(item: &'a Item, known: Option<&'a Appraised>) -> Shown<'a> {
+        Shown { item, known }
+    }
+
+    /// Rests on `item` frame by frame (60 a second) from `from` to `to`, and what was asked.
+    fn rest_on(
+        book: &mut Appraisals,
+        hover: &mut Option<Resting>,
+        item: &Item,
+        known: Option<&Appraised>,
+        from: f64,
+        to: f64,
+    ) -> Vec<ObjectId> {
+        let mut asked = Vec::new();
+        let mut t = from;
+        while t < to {
+            book.tick(t);
+            asked.extend(book.rest(hover, item.id, &[shown(item, known)], t));
+            t += 1.0 / 60.0;
+        }
+        asked
+    }
+
     #[test]
-    fn a_worn_answer_is_asked_for_again_after_a_minute_and_shown_meanwhile() {
+    fn resting_200_ms_asks_once_and_leaving_sooner_asks_nothing() {
         let mut book = Appraisals::default();
-        let cap = item(1, 1);
-        let a = answer(1, 3, true);
-        assert!(!book.want_within(&cap, Some(&a), 0.0, WORN_ANSWER_LASTS));
-        assert!(!book.want_within(&cap, Some(&a), 59.0, WORN_ANSWER_LASTS));
-        assert!(book.want_within(&cap, Some(&a), 60.0, WORN_ANSWER_LASTS));
-        assert!(
-            !book.want_within(&cap, Some(&a), 61.0, WORN_ANSWER_LASTS),
-            "once"
-        );
+        let mut hover = None;
+        let sword = item(1, 1);
+        assert!(rest_on(&mut book, &mut hover, &sword, None, 0.0, 0.19).is_empty());
+        // A frame off it ends the hover, so the next one starts its count again.
+        book.tick(0.2);
+        assert!(rest_on(&mut book, &mut hover, &sword, None, 0.21, 0.4).is_empty());
         assert_eq!(
-            book.status(cap.id, Some(&a), 70.0),
-            Status::Ready(&a),
-            "the old one meanwhile"
+            rest_on(&mut book, &mut hover, &sword, None, 0.4, 0.42),
+            [sword.id]
         );
-        let b = answer(1, 8, true);
-        assert!(!book.want_within(&cap, Some(&b), 71.0, WORN_ANSWER_LASTS));
-        assert_eq!(book.status(cap.id, Some(&b), 71.0), Status::Ready(&b));
-        assert!(!book.want_within(&cap, Some(&b), 130.0, WORN_ANSWER_LASTS));
         assert!(
-            book.want_within(&cap, Some(&b), 131.0, WORN_ANSWER_LASTS),
-            "a minute after the new one"
+            rest_on(&mut book, &mut hover, &sword, None, 0.42, 30.0).is_empty(),
+            "staying on it asks no more"
         );
+    }
+
+    #[test]
+    fn each_hover_asks_again_but_not_within_the_gap_of_the_last() {
+        let mut book = Appraisals::default();
+        let mut hover = None;
+        let sword = item(1, 1);
+        let a = answer(1, 3, true);
+        assert_eq!(
+            rest_on(&mut book, &mut hover, &sword, Some(&a), 0.0, 0.5),
+            [sword.id]
+        );
+        book.tick(0.6);
+        assert!(
+            rest_on(&mut book, &mut hover, &sword, Some(&a), 1.0, 1.5).is_empty(),
+            "back within the gap"
+        );
+        book.tick(1.6);
+        let b = answer(1, 4, true);
+        assert_eq!(
+            rest_on(&mut book, &mut hover, &sword, Some(&b), 2.5, 3.0),
+            [sword.id],
+            "a later hover asks again"
+        );
+    }
+
+    #[test]
+    fn a_hover_shows_the_answer_in_hand_until_the_fresh_one_comes() {
+        let mut book = Appraisals::default();
+        let mut hover = None;
+        let sword = item(1, 1);
+        let old = answer(1, 3, true);
+        assert_eq!(
+            rest_on(&mut book, &mut hover, &sword, Some(&old), 0.0, 0.5),
+            [sword.id]
+        );
+        assert_eq!(book.status(sword.id, Some(&old), 0.5), Status::Ready(&old));
+        let fresh = answer(1, 4, true);
+        assert_eq!(
+            book.status(sword.id, Some(&fresh), 0.6),
+            Status::Ready(&fresh)
+        );
+        assert!(!book.want(&sword, Some(&fresh), 0.7), "nothing more to ask");
+    }
+
+    #[test]
+    fn the_worn_items_a_hover_compares_are_asked_about_once_in_it() {
+        let mut book = Appraisals::default();
+        let helm = item(1, 1);
+        let cap = item(2, 1);
+        let mut hover = None;
+        let mut asked = Vec::new();
+        let mut t = 0.0;
+        while t < 1.0 {
+            book.tick(t);
+            // Shift held from half a second on: the cap joins the details then.
+            let worn = t >= 0.5;
+            let mut s = vec![shown(&helm, None)];
+            if worn {
+                s.push(shown(&cap, None));
+            }
+            asked.extend(book.rest(&mut hover, helm.id, &s, t));
+            t += 1.0 / 60.0;
+        }
+        assert_eq!(asked, [helm.id, cap.id]);
+        assert_eq!(book.status(cap.id, None, 1.0), Status::Waiting);
+    }
+
+    #[test]
+    fn a_hover_does_not_ask_while_another_request_for_it_is_out() {
+        let mut book = Appraisals::default();
+        let mut hover = None;
+        let sword = item(1, 1);
+        // Assess Looted Items asked a moment ago.
+        assert!(book.want(&sword, None, 0.0));
+        assert!(rest_on(&mut book, &mut hover, &sword, None, 0.1, 0.5).is_empty());
+        let a = answer(1, 3, true);
+        assert_eq!(book.status(sword.id, Some(&a), 0.6), Status::Ready(&a));
+    }
+
+    #[test]
+    fn an_answer_in_hand_is_not_asked_about_within_two_seconds_of_any_request() {
+        let mut book = Appraisals::default();
+        let mut hover = None;
+        let sword = item(1, 1);
+        // Selecting it asked a moment ago.
+        let a = Appraised {
+            asked_ago: Some(0.5),
+            ..answer(1, 3, true)
+        };
+        assert!(rest_on(&mut book, &mut hover, &sword, Some(&a), 0.0, 0.5).is_empty());
+        let changed = Appraised {
+            changed: true,
+            ..a.clone()
+        };
+        assert!(
+            !book.want(&sword, Some(&changed), 0.6),
+            "changed, but too soon"
+        );
+        let later = Appraised {
+            asked_ago: Some(2.5),
+            ..changed
+        };
+        assert!(book.want(&sword, Some(&later), 2.6));
+        // The book's own ask counts too.
+        book.tick(2.7);
+        let mut hover = None;
+        let b = answer(1, 4, true);
+        assert!(rest_on(&mut book, &mut hover, &sword, Some(&b), 3.0, 3.5).is_empty());
+        book.tick(3.6);
+        assert_eq!(
+            rest_on(&mut book, &mut hover, &sword, Some(&b), 4.7, 5.0),
+            [sword.id]
+        );
+    }
+
+    #[test]
+    fn an_item_that_gains_experience_while_hovered_is_asked_about_again() {
+        let mut book = Appraisals::default();
+        let mut hover = None;
+        let sigil = item(1, 1);
+        let a = answer(1, 3, true);
+        assert_eq!(
+            rest_on(&mut book, &mut hover, &sigil, Some(&a), 0.0, 0.5),
+            [sigil.id]
+        );
+        // The fresh answer came; nothing more while no experience comes.
+        let b = answer(1, 4, true);
+        assert!(rest_on(&mut book, &mut hover, &sigil, Some(&b), 0.5, 1.0).is_empty());
+        // A kill: asked again once the two seconds since the last request are up.
+        let gained = Appraised {
+            xp_updates: 1,
+            changed: true,
+            ..b.clone()
+        };
+        /// When `sigil` was asked about, resting on it from `from` to `to`.
+        fn asked(
+            book: &mut Appraisals,
+            hover: &mut Option<Resting>,
+            sigil: &Item,
+            known: &Appraised,
+            from: f64,
+            to: f64,
+        ) -> Vec<f64> {
+            let mut at = Vec::new();
+            let mut t = from;
+            while t < to {
+                book.tick(t);
+                if !book
+                    .rest(hover, sigil.id, &[shown(sigil, Some(known))], t)
+                    .is_empty()
+                {
+                    at.push(t);
+                }
+                t += 1.0 / 60.0;
+            }
+            at
+        }
+        let at = asked(&mut book, &mut hover, &sigil, &gained, 1.0, 3.0);
+        assert_eq!(at.len(), 1, "{at:?}");
+        assert!(at[0] >= 2.2, "{at:?}");
+        // More experience while that request is out waits for its answer.
+        let more = Appraised {
+            xp_updates: 2,
+            ..gained.clone()
+        };
+        assert!(asked(&mut book, &mut hover, &sigil, &more, 3.0, 4.0).is_empty());
+        let answered = Appraised {
+            delivery: 5,
+            changed: false,
+            ..more
+        };
+        assert_eq!(
+            asked(&mut book, &mut hover, &sigil, &answered, 4.5, 5.0).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn an_answer_that_shows_an_item_attuned_or_a_selection_does_not_ask_again() {
+        use pyreal_client_contract::view::SlotDecoration;
+        let mut book = Appraisals::default();
+        let ring = Item {
+            decoration: Some(SlotDecoration::default()),
+            ..item(1, 1)
+        };
+        assert!(book.want(&ring, None, 0.0));
+        let a = answer(1, 3, true);
+        assert!(!book.want(&ring, Some(&a), 0.5));
+        let attuned = Item {
+            attuned: true,
+            decoration: Some(SlotDecoration {
+                selected: true,
+                ..SlotDecoration::default()
+            }),
+            ..ring
+        };
+        assert!(!book.want(&attuned, Some(&a), 1.0), "the same item");
     }
 
     #[test]

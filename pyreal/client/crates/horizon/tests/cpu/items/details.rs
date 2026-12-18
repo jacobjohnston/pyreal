@@ -1,6 +1,7 @@
-//! Item details on hover: resting the pointer on an item in a pack asks the game to appraise it
-//! once, the tooltip shows what came back or says plainly that the appraisal failed, and with
-//! Shift held the item is shown beside what is worn in its place, its differences marked.
+//! Item details on hover: resting the pointer on an item in a pack for 200 ms asks the game to
+//! appraise it once in that hover, the tooltip shows what came back or says plainly that the
+//! appraisal failed, and with Shift held the item is shown beside what is worn in its place, its
+//! differences marked.
 
 use pyreal_client_contract::view::DropTarget;
 use pyreal_client_contract::UiRequest;
@@ -67,9 +68,8 @@ fn appraised(id: ObjectId, title: &str, success: bool, armor: f64) -> Appraised 
     }
 }
 
-/// The inventory open, the pointer resting on the first slot for half a second, and every
-/// request made while it did.
-fn rest_on_the_helm(h: &mut Harness, state: &GameState) -> Vec<UiRequest> {
+/// The inventory open, and the middle of its first slot.
+fn first_slot(h: &mut Harness, state: &GameState) -> (f32, f32) {
     h.ui.windows.open(WindowId::Inventory, -1.0);
     h.frame(state);
     let at = h
@@ -82,12 +82,20 @@ fn rest_on_the_helm(h: &mut Harness, state: &GameState) -> Vec<UiRequest> {
         })
         .map(|(r, _)| *r)
         .expect("the first slot is on screen");
-    h.move_to(at.x + at.w / 2.0, at.y + at.w / 2.0);
-    let mut requests = Vec::new();
-    for _ in 0..30 {
-        requests.extend(h.frame(state).requests);
-    }
-    requests
+    (at.x + at.w / 2.0, at.y + at.w / 2.0)
+}
+
+/// The requests of `frames` frames, 60 a second.
+fn frames(h: &mut Harness, state: &GameState, frames: usize) -> Vec<UiRequest> {
+    (0..frames).flat_map(|_| h.frame(state).requests).collect()
+}
+
+/// The inventory open, the pointer resting on the first slot for half a second, and every
+/// request made while it did.
+fn rest_on_the_helm(h: &mut Harness, state: &GameState) -> Vec<UiRequest> {
+    let (x, y) = first_slot(h, state);
+    h.move_to(x, y);
+    frames(h, state, 30)
 }
 
 fn appraisals_of(requests: &[UiRequest], id: ObjectId) -> usize {
@@ -382,18 +390,25 @@ fn a_buffed_worn_helm_is_compared_without_its_spells_and_asked_about_again() {
         ["The worn numbers leave out spells. With its spells the worn Armor Level is 440."]
     );
 
-    // A minute on, the worn cap is asked about again, and compared as before meanwhile.
+    // Staying on the helm asks no more.
     let mut asked = Vec::new();
-    for _ in 0..(60 * 61) {
+    for _ in 0..(60 * 3) {
+        h.input.shift = true;
+        asked.extend(h.frame(&state).requests);
+    }
+    asked.retain(|r| matches!(r, UiRequest::Appraise(_)));
+    assert!(asked.is_empty(), "{asked:?}");
+    // The next hover asks about both again, and compares as before meanwhile.
+    let (x, y) = h.input.mouse;
+    h.move_to(1.0, 1.0);
+    h.frame(&state);
+    h.move_to(x, y);
+    for _ in 0..30 {
         h.input.shift = true;
         asked.extend(h.frame(&state).requests);
     }
     assert_eq!(appraisals_of(&asked, OLD_HELM), 1, "the cap once");
-    assert_eq!(
-        appraisals_of(&asked, NEW_HELM),
-        0,
-        "the helm in the pack never"
-    );
+    assert_eq!(appraisals_of(&asked, NEW_HELM), 1, "the helm once");
     assert_eq!(h.ui.windows.item_details()[1].state, DetailState::Ready);
     assert_eq!(compared(&h).rows, c.rows);
     // The spell ran out: the new answer compares the same.
@@ -576,12 +591,103 @@ fn a_known_answer_shows_the_moment_the_pointer_reaches_the_item() {
     assert_eq!(shown.len(), 1, "drawn without the rest");
     assert_eq!(shown[0].state, DetailState::Ready);
     assert_eq!(shown[0].title, "Steel Helm");
+    assert_eq!(appraisals_of(&asked, NEW_HELM), 0, "not before it rests");
     for _ in 0..60 {
         asked.extend(h.frame(&state).requests);
     }
     assert_eq!(
         appraisals_of(&asked, NEW_HELM),
-        0,
-        "a trusted answer is not asked about"
+        1,
+        "then once, to refresh it"
     );
+    assert_eq!(h.ui.windows.item_details()[0].state, DetailState::Ready);
+}
+
+#[test]
+fn resting_200_ms_asks_once_and_leaving_sooner_asks_nothing() {
+    let mut h = Harness::new(pyreal_horizon::options::HorizonOptions {
+        assess_looted: false,
+        ..Default::default()
+    });
+    let state = carrying();
+    let (x, y) = first_slot(&mut h, &state);
+    // A tenth of a second on it, then off: nothing.
+    h.move_to(x, y);
+    let mut asked = frames(&mut h, &state, 6);
+    h.move_to(1.0, 1.0);
+    asked.extend(frames(&mut h, &state, 1));
+    h.move_to(x, y);
+    asked.extend(frames(&mut h, &state, 10));
+    assert_eq!(appraisals_of(&asked, NEW_HELM), 0, "{asked:?}");
+    // On it for a quarter of a second: one request, and no more for as long as it stays.
+    asked.extend(frames(&mut h, &state, 5));
+    assert_eq!(appraisals_of(&asked, NEW_HELM), 1, "{asked:?}");
+    asked.extend(frames(&mut h, &state, 60 * 5));
+    assert_eq!(appraisals_of(&asked, NEW_HELM), 1, "{asked:?}");
+}
+
+#[test]
+fn every_hover_refreshes_the_details_and_the_tooltip_shows_the_fresh_answer() {
+    let mut h = Harness::new(pyreal_horizon::options::HorizonOptions {
+        assess_looted: false,
+        ..Default::default()
+    });
+    let mut state = carrying();
+    state.appraised = vec![appraised(NEW_HELM, "Steel Helm", true, 120.0)];
+    let asked = rest_on_the_helm(&mut h, &state);
+    assert_eq!(appraisals_of(&asked, NEW_HELM), 1, "{asked:?}");
+    let lines = |h: &Harness| -> Vec<String> {
+        h.ui.windows.item_details()[0]
+            .lines
+            .iter()
+            .map(|(l, _)| l.clone())
+            .collect()
+    };
+    assert!(
+        lines(&h).contains(&"Value: 1,200".to_owned()),
+        "the old answer meanwhile"
+    );
+    // The fresh answer comes: the tooltip shows it at once.
+    let mut fresh = appraised(NEW_HELM, "Steel Helm", true, 120.0);
+    fresh.delivery = 2;
+    fresh.detail.runs[0].0 = "Value: 1,500".into();
+    state.appraised = vec![fresh];
+    h.frame(&state);
+    assert_eq!(h.ui.windows.item_details()[0].state, DetailState::Ready);
+    assert!(
+        lines(&h).contains(&"Value: 1,500".to_owned()),
+        "{:?}",
+        lines(&h)
+    );
+    // Off and back within two seconds: no second request.
+    let (x, y) = h.input.mouse;
+    h.move_to(1.0, 1.0);
+    h.frame(&state);
+    h.move_to(x, y);
+    let asked = frames(&mut h, &state, 30);
+    assert_eq!(appraisals_of(&asked, NEW_HELM), 0, "{asked:?}");
+    // A later hover asks again.
+    h.move_to(1.0, 1.0);
+    frames(&mut h, &state, 120);
+    h.move_to(x, y);
+    let asked = frames(&mut h, &state, 30);
+    assert_eq!(appraisals_of(&asked, NEW_HELM), 1, "{asked:?}");
+}
+
+#[test]
+fn an_item_gaining_experience_while_hovered_is_assessed_again() {
+    let mut h = Harness::new(pyreal_horizon::options::HorizonOptions {
+        assess_looted: false,
+        ..Default::default()
+    });
+    let mut state = carrying();
+    let asked = rest_on_the_helm(&mut h, &state);
+    assert_eq!(appraisals_of(&asked, NEW_HELM), 1, "{asked:?}");
+    state.appraised = vec![appraised(NEW_HELM, "Steel Helm", true, 120.0)];
+    let asked = frames(&mut h, &state, 60 * 3);
+    assert_eq!(appraisals_of(&asked, NEW_HELM), 0, "nothing new: {asked:?}");
+    // The server reports new experience for it.
+    state.appraised[0].xp_updates = 1;
+    let asked = frames(&mut h, &state, 60 * 3);
+    assert_eq!(appraisals_of(&asked, NEW_HELM), 1, "{asked:?}");
 }

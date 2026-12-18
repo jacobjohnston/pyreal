@@ -2,9 +2,9 @@
 //! stock, in a tooltip once the pointer has rested on it, and beside it what is worn in the same
 //! place while Shift is held or Compare With Worn Items is on.
 //!
-//! An item is asked about only from those three places ([`crate::ui::appraisals`] keeps what was
-//! asked), and only while Assess on Hover is on. A worn item's tile shows its details when they
-//! are already known.
+//! While Assess on Hover is on, an item whose details the pointer rests on is asked about by the
+//! one rule of [`crate::ui::appraisals::Appraisals::rest`]: an item tile in a pack, the
+//! equipment, a loot window or a side pack, or a row of a vendor's stock or a trade.
 
 use pyreal_client_contract::UiRequest;
 use pyreal_primitives::ObjectId;
@@ -28,9 +28,6 @@ pub(super) struct Hover {
     item: Item,
     /// When the pointer came to it.
     since: f64,
-    /// Whether the item may be appraised for this: it is in a pack, a loot window or a vendor's
-    /// stock.
-    may_ask: bool,
     /// The pointer was on it this frame.
     seen: bool,
 }
@@ -68,6 +65,8 @@ pub struct DetailPanel {
     pub lines: Vec<(String, u8)>,
     /// For the hovered item beside worn ones: how it compares with each.
     pub comparisons: Vec<Comparison>,
+    /// Lines drawn in coloured pieces, as [`Examined::pieces`].
+    pub pieces: Vec<Vec<(String, u8)>>,
     /// The item's tile, for its picture.
     look: Option<Item>,
 }
@@ -153,6 +152,9 @@ fn panel(item: &Item, status: Status<'_>, worn: bool, asking: bool) -> DetailPan
         state,
         lines,
         comparisons: Vec::new(),
+        pieces: appraised
+            .map(|a| a.detail.pieces.clone())
+            .unwrap_or_default(),
         look: Some(item.clone()),
     }
 }
@@ -225,23 +227,20 @@ pub fn spell_notes(c: &Compared) -> Vec<String> {
 }
 
 impl Windows {
-    /// The pointer is on `item` this frame. `may_ask`: it is in a pack, a loot window or a
-    /// vendor's stock, so it may be appraised.
-    pub(super) fn hover_item(&mut self, ctx: &Ctx<'_>, item: &Item, may_ask: bool) {
+    /// The pointer is on `item` this frame.
+    pub(super) fn hover_item(&mut self, ctx: &Ctx<'_>, item: &Item) {
         if ctx.drag.as_ref().is_some_and(|d| d.active) {
             return;
         }
         match &mut self.item_hover {
             Some(h) if h.item.id == item.id => {
                 h.item = item.clone();
-                h.may_ask = may_ask;
                 h.seen = true;
             }
             _ => {
                 self.item_hover = Some(Hover {
                     item: item.clone(),
                     since: ctx.time,
-                    may_ask,
                     seen: true,
                 });
             }
@@ -340,7 +339,36 @@ impl Windows {
             ctx.time,
             out,
         );
+        self.appraisals.tick(ctx.time);
         self.draw_hover_details(p, ctx, state, out)
+    }
+
+    /// The one rule for the item whose details the pointer rests on, with the `worn` items they
+    /// compare it with: asked about once in the hover, while Assess on Hover is on.
+    fn assess_resting(
+        &mut self,
+        state: &GameState,
+        item: &Item,
+        worn: &[Item],
+        now: f64,
+        out: &mut Outcome,
+    ) {
+        if !self.assess_on_hover {
+            return;
+        }
+        let all: Vec<appraisals::Shown<'_>> = std::iter::once(item)
+            .chain(worn)
+            .map(|item| appraisals::Shown {
+                item,
+                known: appraisals::known(state, item.id),
+            })
+            .collect();
+        for id in self
+            .appraisals
+            .rest(&mut self.hover_rest, item.id, &all, now)
+        {
+            out.requests.push(UiRequest::Appraise(id));
+        }
     }
 
     /// [`Self::draw_item_details`] without what runs once a frame: the details of the item this
@@ -368,7 +396,8 @@ impl Windows {
         };
         out.watch_appraisals.push(h.item.id);
         out.watch_appraisals.extend(worn.iter().map(|w| w.id));
-        // Known details show at once; the rest is only for asking the game.
+        self.assess_resting(state, &h.item, &worn, now, out);
+        // Known details show at once; the rest wait for the pointer to rest.
         let rested = now - h.since >= appraisals::HOVER_DELAY;
         let known_now = self
             .appraisals
@@ -378,18 +407,7 @@ impl Windows {
         if !rested && !known_now {
             return false;
         }
-        let asking = h.may_ask && self.assess_on_hover;
-        if asking && rested {
-            // A worn item's spells run out, so its answer is asked for again now and then.
-            let hovered = std::iter::once((&h.item, f64::INFINITY));
-            let worn_ones = worn.iter().map(|w| (w, appraisals::WORN_ANSWER_LASTS));
-            for (it, lasts) in hovered.chain(worn_ones) {
-                let known = appraisals::known(state, it.id);
-                if self.appraisals.want_within(it, known, now, lasts) {
-                    out.requests.push(UiRequest::Appraise(it.id));
-                }
-            }
-        }
+        let asking = self.assess_on_hover;
         let status = self.appraisals.lookup(state, h.item.id, now);
         // An item not asked about shows what is known, and its name alone while nothing is.
         if !asking && status == Status::Unknown {
@@ -429,6 +447,8 @@ impl Windows {
 /// One drawn row of a panel.
 enum Row {
     Text(String, u32),
+    /// A line in coloured pieces.
+    Pieces(Vec<(String, u32)>),
     /// A comparison row: the name, the item's number, and how it differs, in its colour.
     Stat(String, String, String, u32),
 }
@@ -442,7 +462,7 @@ fn colour(ctx: &Ctx<'_>, c: u8, plain: u32) -> u32 {
         3 => 0xFFF0_D060,
         4 => 0xFFE8_D8B0,
         5 => ctx.colours.dim(),
-        _ => plain,
+        c => super::examine::grade_colour(c).unwrap_or(plain),
     }
 }
 
@@ -459,7 +479,15 @@ fn rows(p: &Painter<'_>, ctx: &Ctx<'_>, panel: &DetailPanel, body: &TextStyle, w
             out.push(Row::Text(String::new(), plain));
             continue;
         }
-        for l in p.wrap(body, line, w) {
+        let wrapped = p.wrap(body, line, w);
+        if let Some(segs) = super::examine::piece_lines(line, &wrapped, &panel.pieces) {
+            for seg in segs {
+                let seg = seg.into_iter().map(|(t, pc)| (t, colour(ctx, pc, plain)));
+                out.push(Row::Pieces(seg.collect()));
+            }
+            continue;
+        }
+        for l in wrapped {
             out.push(Row::Text(l, colour(ctx, *c, plain)));
         }
     }
@@ -615,6 +643,11 @@ fn draw_panels(p: &mut Painter<'_>, ctx: &Ctx<'_>, panels: &[DetailPanel]) {
             match row {
                 Row::Text(t, c) => {
                     p.text(&body.colour(*c), left, ly, t);
+                }
+                Row::Pieces(segs) => {
+                    let segs: Vec<(&str, u32)> =
+                        segs.iter().map(|(t, c)| (t.as_str(), *c)).collect();
+                    p.text_pieces(&body, left, ly, &segs);
                 }
                 Row::Stat(name, value, by, c) => {
                     p.text(&body.colour(ctx.colours.dim()), left, ly, name);

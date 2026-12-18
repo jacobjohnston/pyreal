@@ -773,6 +773,20 @@ mod tests {
     }
 
     #[test]
+    fn each_update_of_an_item_s_experience_is_counted() {
+        let mut w = assessed_in(PLAYER);
+        let mut out = crate::RecordingSink::default();
+        assert_eq!(w.appraisal.xp_updates(SWORD), 0);
+        let total_xp = StatKey::new(StatType::Int64, 4);
+        assert!(w.apply_stat_update(SWORD, total_xp, StatValue::Int64(5_000), 1, &mut out));
+        assert!(w.apply_stat_update(SWORD, total_xp, StatValue::Int64(9_000), 2, &mut out));
+        assert_eq!(w.appraisal.xp_updates(SWORD), 2);
+        let other = StatKey::new(StatType::Int64, 5);
+        assert!(w.apply_stat_update(SWORD, other, StatValue::Int64(1), 3, &mut out));
+        assert_eq!(w.appraisal.xp_updates(SWORD), 2, "only the experience");
+    }
+
+    #[test]
     fn a_stack_change_a_new_description_and_a_spell_mark_the_answer_changed() {
         let mut w = assessed_in(PLAYER);
         let mut out = crate::RecordingSink::default();

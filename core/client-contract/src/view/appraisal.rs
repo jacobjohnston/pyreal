@@ -20,8 +20,38 @@
 /// Skill names, creature-type names and attribute labels cross as resolved strings
 /// because their dat sources (`SkillTable 0x0E000004`, `EnumMapper 0x2200000E`)
 /// are unavailable to this crate.
+/// How good each rolled modifier on a randomly generated loot item is, from 1 (Fine) to 4
+/// (Legendary); `None` leaves the line plain. Judged on the value alone against everything the
+/// world's loot generator rolls for that modifier on that kind of item.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LootGrades {
+    pub damage: Option<u8>,
+    pub variance: Option<u8>,
+    pub speed: Option<u8>,
+    pub offense: Option<u8>,
+    /// Melee, missile and magic defense, in [`AppraisalView::defense_mods`] order.
+    pub defense: [Option<u8>; 3],
+    /// A launcher's damage modifier.
+    pub damage_mod: Option<u8>,
+    /// A launcher's elemental damage bonus.
+    pub elemental_bonus: Option<u8>,
+    pub mana_conversion: Option<u8>,
+    /// A caster's elemental damage bonus.
+    pub caster_elemental: Option<u8>,
+    pub armor_level: Option<u8>,
+    /// Protection against each damage type, in [`AppraisalView::armor_mods`] slot order.
+    pub armor_mods: [Option<u8>; 8],
+    pub workmanship: Option<u8>,
+    pub ratings: Option<u8>,
+    pub item_level: Option<u8>,
+    /// Each graded spell's raw id and grade.
+    pub spells: Vec<(u32, u8)>,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct AppraisalView {
+    /// The grades of the item's rolled loot modifiers, filled when the item is random loot.
+    pub loot_grades: LootGrades,
     /// The world words an item's requirements as they read at Launch.
     pub launch_wording: bool,
     /// The item's type bits.
@@ -43,6 +73,10 @@ pub struct AppraisalView {
     /// A kept answer old enough, or about something that changes unseen, that the first look this
     /// session asks again.
     pub ask_again: bool,
+    /// Seconds since this client last asked the server about the object, whatever asked.
+    pub asked_ago: Option<f64>,
+    /// How many updates of the item's experience the server has sent.
+    pub xp_updates: u64,
     pub creature: bool,
     pub template: bool,
     pub character_title: bool,

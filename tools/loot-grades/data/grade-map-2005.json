@@ -1,0 +1,1057 @@
+{
+ "rule": "Grade map for the February 2005 (Infiltration) world, graded on the value alone, by rarity.\n\nEmpyrean's 2005 world (LootRules::Infiltration) rolls melee damage, attack and defense, missile damage, caster\nelemental damage and armor level with the Infiltration scripts (entity/mutations/scripts/*/Infiltration). Damage,\nattack, defense and armor level are added to the item's own values, so those are graded on what was added.\nMana conversion, caster and missile weapon defense, speed, burden, workmanship and element protection use the End of\nRetail rules. The scripts have six tiers (a higher tier rolls as tier 6), so tiers 1-6 count equally.\nSame grading rule as analyze_abs.py.\n",
+ "melee_damage_above_base": {
+  "axe": {
+   "range": [
+    0,
+    35
+   ],
+   "Fine": 23,
+   "Superior": 27,
+   "Epic": 31,
+   "Legendary": 34,
+   "share": {
+    "Legendary": 0.0083,
+    "Epic": 0.0283,
+    "Superior": 0.0967,
+    "Fine": 0.25,
+    "Plain": 0.6167
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "dagger": {
+   "range": [
+    0,
+    19
+   ],
+   "Fine": 11,
+   "Superior": 13,
+   "Epic": 17,
+   "Legendary": 19,
+   "share": {
+    "Legendary": 0.0083,
+    "Epic": 0.0283,
+    "Superior": 0.0967,
+    "Fine": 0.1617,
+    "Plain": 0.705
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "dagger_ms": {
+   "range": [
+    0,
+    3
+   ],
+   "share": {
+    "Plain": 1.0
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "mace": {
+   "range": [
+    0,
+    32
+   ],
+   "Fine": 22,
+   "Superior": 26,
+   "Epic": 28,
+   "Legendary": 31,
+   "share": {
+    "Legendary": 0.0083,
+    "Epic": 0.0333,
+    "Superior": 0.0917,
+    "Fine": 0.25,
+    "Plain": 0.6167
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "spear": {
+   "range": [
+    0,
+    30
+   ],
+   "Fine": 18,
+   "Superior": 21,
+   "Epic": 26,
+   "Legendary": 29,
+   "share": {
+    "Legendary": 0.0083,
+    "Epic": 0.0283,
+    "Superior": 0.1133,
+    "Fine": 0.145,
+    "Plain": 0.705
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "staff": {
+   "range": [
+    0,
+    19
+   ],
+   "Fine": 11,
+   "Superior": 13,
+   "Epic": 17,
+   "Legendary": 19,
+   "share": {
+    "Legendary": 0.0083,
+    "Epic": 0.0283,
+    "Superior": 0.0967,
+    "Fine": 0.1617,
+    "Plain": 0.705
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "sword": {
+   "range": [
+    0,
+    45
+   ],
+   "Fine": 27,
+   "Superior": 34,
+   "Epic": 39,
+   "Legendary": 43,
+   "share": {
+    "Legendary": 0.01,
+    "Epic": 0.0317,
+    "Superior": 0.0917,
+    "Fine": 0.2667,
+    "Plain": 0.6
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "sword_ms": {
+   "range": [
+    0,
+    5
+   ],
+   "Fine": 5,
+   "share": {
+    "Fine": 0.303,
+    "Plain": 0.697
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "unarmed": {
+   "range": [
+    0,
+    22
+   ],
+   "Fine": 11,
+   "Superior": 15,
+   "Epic": 18,
+   "Legendary": 21,
+   "share": {
+    "Legendary": 0.0083,
+    "Epic": 0.0333,
+    "Superior": 0.1083,
+    "Fine": 0.2167,
+    "Plain": 0.6333
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  }
+ },
+ "melee_variance_when_rolled": {
+  "axe": {
+   "range": [
+    0.4,
+    0.5
+   ],
+   "Fine": 0.425,
+   "Superior": 0.4,
+   "share": {
+    "Superior": 0.1,
+    "Fine": 0.2,
+    "Plain": 0.7
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "dagger": {
+   "range": [
+    0.3,
+    0.75
+   ],
+   "Fine": 0.4,
+   "Legendary": 0.3,
+   "share": {
+    "Legendary": 0.05,
+    "Fine": 0.15,
+    "Plain": 0.8
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "dagger_ms": {
+   "range": [
+    0.71,
+    0.75
+   ],
+   "Fine": 0.72,
+   "Superior": 0.71,
+   "share": {
+    "Superior": 0.12,
+    "Fine": 0.2,
+    "Plain": 0.68
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "mace": {
+   "range": [
+    0.25,
+    0.5
+   ],
+   "Fine": 0.3,
+   "Legendary": 0.25,
+   "share": {
+    "Legendary": 0.05,
+    "Fine": 0.15,
+    "Plain": 0.8
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "spear": {
+   "range": [
+    0.45,
+    0.75
+   ],
+   "Fine": 0.5,
+   "Legendary": 0.45,
+   "share": {
+    "Legendary": 0.05,
+    "Fine": 0.15,
+    "Plain": 0.8
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "staff": {
+   "range": [
+    0.25,
+    0.5
+   ],
+   "Fine": 0.3,
+   "Legendary": 0.25,
+   "share": {
+    "Legendary": 0.05,
+    "Fine": 0.15,
+    "Plain": 0.8
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "sword": {
+   "range": [
+    0.4,
+    0.5
+   ],
+   "Fine": 0.425,
+   "Superior": 0.4,
+   "share": {
+    "Superior": 0.1,
+    "Fine": 0.2,
+    "Plain": 0.7
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "sword_ms": {
+   "range": [
+    0.4,
+    0.5
+   ],
+   "Fine": 0.42,
+   "Superior": 0.4,
+   "share": {
+    "Superior": 0.12,
+    "Fine": 0.2,
+    "Plain": 0.68
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "unarmed": {
+   "range": [
+    0.5,
+    0.75
+   ],
+   "Fine": 0.55,
+   "Superior": 0.5,
+   "share": {
+    "Superior": 0.1,
+    "Fine": 0.2,
+    "Plain": 0.7
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  }
+ },
+ "melee_attack_above_base": {
+  "axe": {
+   "range": [
+    0.0,
+    0.15
+   ],
+   "Fine": 0.09,
+   "Superior": 0.12,
+   "Epic": 0.14,
+   "Legendary": 0.15,
+   "share": {
+    "Legendary": 0.0117,
+    "Epic": 0.0117,
+    "Superior": 0.075,
+    "Fine": 0.235,
+    "Plain": 0.6667
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "dagger": {
+   "range": [
+    0.0,
+    0.15
+   ],
+   "Fine": 0.09,
+   "Superior": 0.12,
+   "Epic": 0.14,
+   "Legendary": 0.15,
+   "share": {
+    "Legendary": 0.0117,
+    "Epic": 0.0117,
+    "Superior": 0.075,
+    "Fine": 0.235,
+    "Plain": 0.6667
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "mace": {
+   "range": [
+    0.0,
+    0.15
+   ],
+   "Fine": 0.09,
+   "Superior": 0.12,
+   "Epic": 0.14,
+   "Legendary": 0.15,
+   "share": {
+    "Legendary": 0.0117,
+    "Epic": 0.0117,
+    "Superior": 0.075,
+    "Fine": 0.235,
+    "Plain": 0.6667
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "spear": {
+   "range": [
+    0.0,
+    0.15
+   ],
+   "Fine": 0.09,
+   "Superior": 0.12,
+   "Epic": 0.14,
+   "Legendary": 0.15,
+   "share": {
+    "Legendary": 0.0117,
+    "Epic": 0.0117,
+    "Superior": 0.075,
+    "Fine": 0.235,
+    "Plain": 0.6667
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "staff": {
+   "range": [
+    0.0,
+    0.15
+   ],
+   "Fine": 0.09,
+   "Superior": 0.12,
+   "Epic": 0.14,
+   "Legendary": 0.15,
+   "share": {
+    "Legendary": 0.0117,
+    "Epic": 0.0117,
+    "Superior": 0.075,
+    "Fine": 0.235,
+    "Plain": 0.6667
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "sword": {
+   "range": [
+    0.0,
+    0.15
+   ],
+   "Fine": 0.09,
+   "Superior": 0.12,
+   "Epic": 0.14,
+   "Legendary": 0.15,
+   "share": {
+    "Legendary": 0.0117,
+    "Epic": 0.0117,
+    "Superior": 0.075,
+    "Fine": 0.235,
+    "Plain": 0.6667
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "unarmed": {
+   "range": [
+    0.0,
+    0.15
+   ],
+   "Fine": 0.09,
+   "Superior": 0.12,
+   "Epic": 0.14,
+   "Legendary": 0.15,
+   "share": {
+    "Legendary": 0.0117,
+    "Epic": 0.0117,
+    "Superior": 0.075,
+    "Fine": 0.235,
+    "Plain": 0.6667
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  }
+ },
+ "melee_defense_above_base": {
+  "axe": {
+   "range": [
+    0.0,
+    0.15
+   ],
+   "Fine": 0.09,
+   "Superior": 0.12,
+   "Epic": 0.14,
+   "Legendary": 0.15,
+   "share": {
+    "Legendary": 0.0117,
+    "Epic": 0.0117,
+    "Superior": 0.075,
+    "Fine": 0.235,
+    "Plain": 0.6667
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "dagger": {
+   "range": [
+    0.0,
+    0.15
+   ],
+   "Fine": 0.09,
+   "Superior": 0.12,
+   "Epic": 0.14,
+   "Legendary": 0.15,
+   "share": {
+    "Legendary": 0.0117,
+    "Epic": 0.0117,
+    "Superior": 0.075,
+    "Fine": 0.235,
+    "Plain": 0.6667
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "mace": {
+   "range": [
+    0.0,
+    0.15
+   ],
+   "Fine": 0.09,
+   "Superior": 0.12,
+   "Epic": 0.14,
+   "Legendary": 0.15,
+   "share": {
+    "Legendary": 0.0117,
+    "Epic": 0.0117,
+    "Superior": 0.075,
+    "Fine": 0.235,
+    "Plain": 0.6667
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "spear": {
+   "range": [
+    0.0,
+    0.15
+   ],
+   "Fine": 0.09,
+   "Superior": 0.12,
+   "Epic": 0.14,
+   "Legendary": 0.15,
+   "share": {
+    "Legendary": 0.0117,
+    "Epic": 0.0117,
+    "Superior": 0.075,
+    "Fine": 0.235,
+    "Plain": 0.6667
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "staff": {
+   "range": [
+    0.0,
+    0.15
+   ],
+   "Fine": 0.09,
+   "Superior": 0.12,
+   "Epic": 0.14,
+   "Legendary": 0.15,
+   "share": {
+    "Legendary": 0.0117,
+    "Epic": 0.0117,
+    "Superior": 0.075,
+    "Fine": 0.235,
+    "Plain": 0.6667
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "sword": {
+   "range": [
+    0.0,
+    0.15
+   ],
+   "Fine": 0.09,
+   "Superior": 0.12,
+   "Epic": 0.14,
+   "Legendary": 0.15,
+   "share": {
+    "Legendary": 0.0117,
+    "Epic": 0.0117,
+    "Superior": 0.075,
+    "Fine": 0.235,
+    "Plain": 0.6667
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "unarmed": {
+   "range": [
+    0.0,
+    0.15
+   ],
+   "Fine": 0.09,
+   "Superior": 0.12,
+   "Epic": 0.14,
+   "Legendary": 0.15,
+   "share": {
+    "Legendary": 0.0117,
+    "Epic": 0.0117,
+    "Superior": 0.075,
+    "Fine": 0.235,
+    "Plain": 0.6667
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  }
+ },
+ "melee_missile_magic_defense": {
+  "range": [
+   1.005,
+   1.025
+  ],
+  "Fine": 1.02,
+  "Superior": 1.025,
+  "share": {
+   "Superior": 0.1,
+   "Fine": 0.2,
+   "Plain": 0.7
+  },
+  "tiers": [
+   1,
+   6
+  ]
+ },
+ "missile_damage_mod": {
+  "atlatl_elemental": {
+   "range": [
+    2.43,
+    2.5
+   ],
+   "Superior": 2.5,
+   "share": {
+    "Superior": 0.15,
+    "Plain": 0.85
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "atlatl_non_elemental": {
+   "range": [
+    1.7,
+    2.5
+   ],
+   "Fine": 2.45,
+   "Superior": 2.5,
+   "share": {
+    "Superior": 0.0583,
+    "Fine": 0.2917,
+    "Plain": 0.65
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "atlatl_regular_non_elemental": {
+   "range": [
+    1.5,
+    2.3
+   ],
+   "Fine": 2.25,
+   "Superior": 2.3,
+   "share": {
+    "Superior": 0.0583,
+    "Fine": 0.2917,
+    "Plain": 0.65
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "bow_elemental": {
+   "range": [
+    2.23,
+    2.3
+   ],
+   "Superior": 2.3,
+   "share": {
+    "Superior": 0.15,
+    "Plain": 0.85
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "bow_non_elemental": {
+   "range": [
+    1.5,
+    2.3
+   ],
+   "Fine": 2.25,
+   "Superior": 2.3,
+   "share": {
+    "Superior": 0.0583,
+    "Fine": 0.2917,
+    "Plain": 0.65
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "bow_short_non_elemental": {
+   "range": [
+    1.1,
+    2.2
+   ],
+   "Fine": 1.8,
+   "Superior": 2.1,
+   "Legendary": 2.2,
+   "share": {
+    "Legendary": 0.0167,
+    "Superior": 0.05,
+    "Fine": 0.3,
+    "Plain": 0.6333
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "crossbow_elemental": {
+   "range": [
+    2.47,
+    2.55
+   ],
+   "Superior": 2.55,
+   "share": {
+    "Superior": 0.15,
+    "Plain": 0.85
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "crossbow_light_non_elemental": {
+   "range": [
+    1.5,
+    2.3
+   ],
+   "Fine": 2.25,
+   "Superior": 2.3,
+   "share": {
+    "Superior": 0.0583,
+    "Fine": 0.2917,
+    "Plain": 0.65
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "crossbow_non_elemental": {
+   "range": [
+    1.8,
+    2.55
+   ],
+   "Fine": 2.5,
+   "Superior": 2.55,
+   "share": {
+    "Superior": 0.0583,
+    "Fine": 0.2917,
+    "Plain": 0.65
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  }
+ },
+ "missile_elemental_bonus": {
+  "atlatl_elemental": {
+   "range": [
+    1,
+    10
+   ],
+   "Fine": 3,
+   "Superior": 4,
+   "Epic": 6,
+   "Legendary": 9,
+   "share": {
+    "Legendary": 0.0083,
+    "Epic": 0.0333,
+    "Superior": 0.0417,
+    "Fine": 0.275,
+    "Plain": 0.6417
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "bow_elemental": {
+   "range": [
+    1,
+    12
+   ],
+   "Fine": 4,
+   "Superior": 5,
+   "Epic": 8,
+   "Legendary": 11,
+   "share": {
+    "Legendary": 0.0083,
+    "Epic": 0.0283,
+    "Superior": 0.0467,
+    "Fine": 0.1333,
+    "Plain": 0.7833
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  },
+  "crossbow_elemental": {
+   "range": [
+    1,
+    12
+   ],
+   "Fine": 4,
+   "Superior": 5,
+   "Epic": 8,
+   "Legendary": 11,
+   "share": {
+    "Legendary": 0.0083,
+    "Epic": 0.0283,
+    "Superior": 0.0467,
+    "Fine": 0.1333,
+    "Plain": 0.7833
+   },
+   "tiers": [
+    1,
+    6
+   ]
+  }
+ },
+ "missile_defense": {
+  "range": [
+   1.0,
+   1.15
+  ],
+  "Fine": 1.09,
+  "Superior": 1.12,
+  "Epic": 1.13,
+  "Legendary": 1.15,
+  "share": {
+   "Legendary": 0.0083,
+   "Epic": 0.0417,
+   "Superior": 0.045,
+   "Fine": 0.235,
+   "Plain": 0.67
+  },
+  "tiers": [
+   1,
+   6
+  ]
+ },
+ "caster_mana_conversion": {
+  "range": [
+   0.0,
+   0.1
+  ],
+  "Fine": 0.06,
+  "Superior": 0.09,
+  "Legendary": 0.1,
+  "share": {
+   "Legendary": 0.025,
+   "Superior": 0.05,
+   "Fine": 0.2917,
+   "Plain": 0.6333
+  },
+  "tiers": [
+   1,
+   6
+  ]
+ },
+ "caster_elemental": {
+  "range": [
+   1.01,
+   1.1
+  ],
+  "Fine": 1.03,
+  "Superior": 1.04,
+  "Epic": 1.07,
+  "Legendary": 1.09,
+  "share": {
+   "Legendary": 0.01,
+   "Epic": 0.0383,
+   "Superior": 0.0967,
+   "Fine": 0.0583,
+   "Plain": 0.7967
+  },
+  "tiers": [
+   1,
+   6
+  ]
+ },
+ "caster_defense": {
+  "range": [
+   1.0,
+   1.15
+  ],
+  "Fine": 1.09,
+  "Superior": 1.12,
+  "Epic": 1.13,
+  "Legendary": 1.15,
+  "share": {
+   "Legendary": 0.0083,
+   "Epic": 0.0417,
+   "Superior": 0.045,
+   "Fine": 0.235,
+   "Plain": 0.67
+  },
+  "tiers": [
+   1,
+   6
+  ]
+ },
+ "armor_level_above_base": {
+  "range": [
+   5,
+   164
+  ],
+  "Fine": 117,
+  "Superior": 135,
+  "Epic": 147,
+  "Legendary": 159,
+  "share": {
+   "Legendary": 0.01,
+   "Epic": 0.04,
+   "Superior": 0.0917,
+   "Fine": 0.2483,
+   "Plain": 0.61
+  },
+  "tiers": [
+   1,
+   6
+  ]
+ },
+ "shield_level_above_base": {
+  "range": [
+   5,
+   124
+  ],
+  "Fine": 72,
+  "Superior": 90,
+  "Epic": 103,
+  "Legendary": 115,
+  "share": {
+   "Legendary": 0.0083,
+   "Epic": 0.0367,
+   "Superior": 0.1008,
+   "Fine": 0.2408,
+   "Plain": 0.6133
+  },
+  "tiers": [
+   1,
+   6
+  ]
+ },
+ "speed_pct_faster": {
+  "range": [
+   0.0,
+   25.0
+  ],
+  "Fine": 8.9,
+  "Superior": 14.7,
+  "Epic": 18.7,
+  "Legendary": 22.3
+ },
+ "burden_pct_lighter_weapon": {
+  "range": [
+   0.0,
+   37.5
+  ],
+  "Fine": 13.2,
+  "Superior": 22.5,
+  "Epic": 28.6,
+  "Legendary": 35.0
+ },
+ "burden_pct_lighter_armor": {
+  "range": [
+   0.0,
+   56.2
+  ],
+  "Fine": 19.8,
+  "Superior": 33.7,
+  "Epic": 42.7,
+  "Legendary": 52.3
+ },
+ "armor_vs_element_bonus": {
+  "range": [
+   0.0,
+   0.9
+  ],
+  "Epic": 0.55,
+  "Legendary": 0.73,
+  "chance_any": 0.1311
+ },
+ "workmanship": {
+  "range": [
+   1,
+   10
+  ],
+  "Fine": 7,
+  "Superior": 8,
+  "Epic": 9,
+  "Legendary": 10,
+  "share": {
+   "Legendary": 0.0083,
+   "Epic": 0.0333,
+   "Superior": 0.1,
+   "Fine": 0.2,
+   "Plain": 0.6583
+  }
+ },
+ "spell_level": {
+  "range": [
+   1,
+   6
+  ],
+  "Fine": 6,
+  "share": {
+   "Fine": 0.2,
+   "Plain": 0.8
+  }
+ }
+}

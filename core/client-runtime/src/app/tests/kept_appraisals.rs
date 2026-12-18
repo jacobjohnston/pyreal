@@ -84,3 +84,39 @@ fn an_assessed_item_is_known_at_once_when_the_character_comes_back() {
     );
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+/// A client with no interface still opens, stamps and writes the kept assessments in its frame:
+/// automation reads their ages.
+#[test]
+#[cfg_attr(
+    not(feature = "retail-dats"),
+    ignore = "reads the retail dats: --features retail-dats"
+)]
+fn a_client_with_no_interface_keeps_its_assessments() {
+    let folder = std::env::temp_dir().join(format!("kept-no-ui-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut app = app_over_profile(&folder.join("UserPreferences.ini"));
+    let mut shell = NullShell;
+    assert!(!shell.has_ui());
+    enter(&mut app, "Ardent", true);
+    assert!(app.frame(&mut shell));
+    let kept = &app.objects.world.appraisal.kept;
+    assert!(kept.file.is_some(), "the file was opened in the frame");
+    assert!(kept.wall > 0, "the frame stamped the wall clock");
+
+    let answer = AppraisalProfile {
+        success_flag: 1,
+        ..AppraisalProfile::default()
+    };
+    let mut out = pyreal_client_model::RecordingSink::default();
+    app.objects.world.set_appraise_info(SWORD, answer, &mut out);
+    app.objects.end_session();
+    assert!(app.frame(&mut shell));
+    let written = std::fs::read_dir(&folder)
+        .unwrap()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .any(|n| n.starts_with("assessments-") && n.ends_with("-Ardent.bin"));
+    assert!(written, "the frame wrote the file when the character left");
+    let _ = std::fs::remove_dir_all(&folder);
+}

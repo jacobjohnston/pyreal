@@ -2343,6 +2343,7 @@ impl GameView for HudView<'_> {
         let origin = self.world.appraisal.origin(id).unwrap_or_default();
 
         let mut view = pyreal_client_contract::AppraisalView {
+            loot_grades: pyreal_client_contract::LootGrades::default(),
             launch_wording: self.hud.era.era == pyreal_primitives::EraId::Launch,
             obj_type: w.map_or(0, |w| w.pwd.obj_type),
             // Something taken off keeps a zero wielder, which is nobody.
@@ -2352,6 +2353,8 @@ impl GameView for HudView<'_> {
             assessed_at: origin.assessed,
             changed: origin.changed,
             ask_again: origin.ask_again,
+            asked_ago: self.world.appraisal.asked_ago(id),
+            xp_updates: self.world.appraisal.xp_updates(id),
             creature: p.creature_profile.is_some(),
             template: am::inq::string(p, 5).is_some(),
             character_title: am::inq::int(p, 0x105).is_some(),
@@ -2590,6 +2593,36 @@ impl GameView for HudView<'_> {
         };
         if !view.creature {
             view.wielder = self.wielder_for(&view);
+            // Each item spell's level, I to VIII, from its power component as the spell bar shows it.
+            let levels: Vec<(u32, u32)> = p
+                .spell_book
+                .iter()
+                .flatten()
+                .filter_map(|raw| {
+                    let b = self
+                        .hud
+                        .spell_table
+                        .as_ref()?
+                        .spells
+                        .get(&(raw & 0x7FFF_FFFF))?;
+                    let power = pyreal_rules::magic::scarab_power_level(
+                        pyreal_client_contract::spellbook::power_component(
+                            b.raw_comps[0],
+                            b.comp_key,
+                        ),
+                    );
+                    Some((
+                        *raw,
+                        pyreal_rules::magic::spell_level_by_rough_heuristic(power),
+                    ))
+                })
+                .collect();
+            view.loot_grades = pyreal_presentation::loot_grade::grade_item(
+                &view,
+                self.hud.era.era,
+                w.map_or(0, |w| w.pwd.wcid),
+                &levels,
+            );
         }
         Some(view)
     }

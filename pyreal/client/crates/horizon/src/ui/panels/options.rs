@@ -133,7 +133,7 @@ const NAV_RADAR_NOTE: &str = "Puts an arrow on the radar's rim, with how far it 
 /// The caption of the assess on hover row, under the waypoints, and what it does.
 const ASSESS_ON_HOVER_CAPTION: &str = "Assess on Hover";
 const ASSESS_ON_HOVER_NOTE: &str =
-    "Assesses an item when the pointer rests on it in your packs, a loot window or a vendor's stock, and shows its details in the tooltip. With it off, the tooltip shows details only for items you have already assessed.";
+    "Assesses an item when the pointer rests on it in your packs, your equipment, a loot window, a vendor's stock or a trade, and shows its details in the tooltip. Each time you rest on an item its details are brought up to date. With it off, the tooltip shows details only for items you have already assessed.";
 
 /// The caption of the assess looted items row, under assess on hover, and what it does.
 const ASSESS_LOOTED_CAPTION: &str = "Assess Looted Items";

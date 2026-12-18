@@ -964,6 +964,7 @@ pub fn examined(
         icon: view.icon(id).map(|d| d.0),
         look: Some(item_of(view, id)),
         runs: Vec::new(),
+        pieces: Vec::new(),
         inscription: None,
         inscription_editable: false,
         inscription_value: String::new(),
@@ -1028,7 +1029,9 @@ pub fn examined(
                 spells: p.magic.spells.as_ref().is_some_and(|s| !s.is_empty()),
                 levels: p.item_level.is_some_and(|l| l.base_xp != 0),
             });
-            e.runs = ex::item_description_runs(&p)
+            let runs = ex::item_description_runs(&p);
+            e.pieces = runs.iter().flat_map(|r| r.pieces.iter().cloned()).collect();
+            e.runs = runs
                 .into_iter()
                 .map(|r| (r.text, r.same_line, r.color))
                 .collect();

@@ -33,6 +33,7 @@ pub mod component_watch;
 pub mod dreamweave;
 pub mod dungeon_window;
 mod enlighten;
+pub mod equipment_sets;
 mod examine;
 pub mod file_exchange;
 pub mod group;
@@ -300,7 +301,8 @@ impl WindowId {
     /// which keep their size whatever the title bar's.
     pub fn geometry(self) -> ((f32, f32), (f32, f32)) {
         let ((w, below), at) = match self {
-            Self::Character => ((800.0, 594.0), (240.0, 150.0)),
+            // Wide enough for its five tabs' names.
+            Self::Character => ((850.0, 594.0), (240.0, 150.0)),
             // Tall enough for the main pack and eight side packs: [`MOST_SIDE_PACKS`].
             Self::Inventory => ((540.0, 542.0), (1080.0, 220.0)),
             Self::Actions => ((570.0, 554.0), (420.0, 120.0)),
@@ -351,8 +353,8 @@ impl WindowId {
             Self::FilterItems => ((480.0, 300.0), (592.0, 220.0)),
             // A few rows of buttons, or their edit rows; at the RynthAi panel's size.
             Self::CommandButtons => ((520.0, 300.0), (560.0, 220.0)),
-            // The card's commands with their words beside them, at the RynthAi panel's size.
-            Self::DreamWeave => ((740.0, 620.0), (500.0, 110.0)),
+            // The card's commands with their words beside them, and room for its seven tabs.
+            Self::DreamWeave => ((820.0, 620.0), (500.0, 110.0)),
             // Sized by its nodes and placed in turn: [`Windows::geometry_of`].
             Self::Plugin(n) => {
                 #[allow(clippy::cast_precision_loss)]
@@ -786,8 +788,12 @@ pub struct Windows {
     tip_alert: Option<String>,
     /// The appraisals asked for as the pointer rests on items, for item details on hover.
     pub appraisals: crate::ui::appraisals::Appraisals,
+    /// The log-in [`Self::appraisals`] belongs to, as the player description's count names it.
+    appraisals_login: Option<u64>,
     /// The item the pointer rests on, and the details drawn for it this frame.
     item_hover: Option<item_tip::Hover>,
+    /// What this window's pointer rests on, for asking the game about it.
+    hover_rest: Option<crate::ui::appraisals::Resting>,
     item_details: Vec<item_tip::DetailPanel>,
     /// An item Paste to Chat waits on the assess of, and since when.
     paste_waiting: Option<(Item, f64)>,
@@ -849,6 +855,10 @@ pub struct Windows {
     /// The Command Buttons window's lists, whether it is editing, how far it is scrolled, and its
     /// open list and where that list was last drawn.
     pub command_buttons: command_buttons::CommandButtons,
+    /// The character's equipment sets and the Sets tab's state, and the name being typed for
+    /// the set being edited.
+    pub equipment_sets: equipment_sets::EquipmentSets,
+    set_name_typed: String,
     /// The DreamWeave window and what DreamWeave has said this login.
     pub dreamweave: dreamweave::DreamWeave,
     /// The session is on DreamWeave, in the world: its window is offered.
@@ -1417,6 +1427,12 @@ impl Windows {
     ) {
         // Before anything the game holds open asks for its window.
         self.world.features = state.in_world.then_some(state.world_services.features);
+        // The game's answers start over at each log-in, so what was asked starts over too.
+        if state.player_desc_serial.is_some() && state.player_desc_serial != self.appraisals_login {
+            self.appraisals = crate::ui::appraisals::Appraisals::default();
+            self.hover_rest = None;
+            self.appraisals_login = state.player_desc_serial;
+        }
         self.follow_examine(ctx, state, out);
         self.follow_loot(ctx, state, out);
         self.follow_container_selection(state, out);
@@ -1960,6 +1976,7 @@ impl Windows {
         let dragged = ctx
             .drag
             .as_ref()
+            .filter(|d| d.button.is_none())
             .and_then(|d| d.look.as_ref())
             .map_or(0, |i| i.equip_locations);
         for (r, (name, mask)) in tiles {
@@ -2046,6 +2063,11 @@ impl Windows {
         if self.titles_tab_shown(state) {
             labels.push("Titles");
         }
+        let sets_tab = labels.len();
+        labels.push("Sets");
+        if std::mem::take(&mut self.equipment_sets.show_tab) {
+            self.character_tab = sets_tab;
+        }
         self.character_tab = self.character_tab.min(labels.len() - 1);
         let margin = 12.0 * k;
         #[allow(clippy::cast_precision_loss)]
@@ -2094,6 +2116,7 @@ impl Windows {
                 ),
                 out,
             ),
+            t if t == sets_tab => self.sets_tab(p, ctx, state, tab_area, out),
             titles::TAB => self.titles_tab(p, ctx, state, tab_area, out),
             _ => {
                 row(p, y, "Experience", crate::ui::hud::grouped(state.total_xp));

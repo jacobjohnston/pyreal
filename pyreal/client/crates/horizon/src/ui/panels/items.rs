@@ -115,9 +115,7 @@ impl Windows {
         }
         let pressed = self.item_slot(p, ctx, r, item);
         if let Some(it) = item.filter(|_| ctx.input.hover(&r)) {
-            // A carried thing may be appraised as the pointer rests on it; a worn one shows what
-            // is known.
-            self.hover_item(ctx, it, it.worn == 0);
+            self.hover_item(ctx, it);
         }
         if let Some(it) = item {
             self.tile_marks(p, state, r, it, ctx.colours.edge());

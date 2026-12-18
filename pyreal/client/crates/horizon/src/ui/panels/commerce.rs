@@ -4,7 +4,9 @@
 //! The vendor: the stock under the vendor's own type filters, a quantity for the selected row,
 //! Buy (at once) or Add to List, the basket with Buy All and its clears; on the Sell tab, the
 //! items dropped there and Sell Item, Sell All and the clears. A right-click on a row of the
-//! stock examines its item; on a row of the basket or of the items to sell it takes it back off. Closing the window closes the vendor. The
+//! stock examines its item; on a row of the basket or of the items to sell it takes it back off.
+//! A click on a row selects its item in the game, or gives it to the examine or use cursor.
+//! Closing the window closes the vendor. The
 //! trade: what each side offers, an item dropped on your side offered, and Accept, Decline, Clear
 //! and Close.
 
@@ -108,6 +110,17 @@ struct Pressed {
     right: Option<usize>,
     /// The row the pointer is on.
     hovered: Option<usize>,
+}
+
+/// A click on a row's `item`: the examine or use cursor's target, or else the game's selection,
+/// as a pack's tile does. Whether the cursor took it.
+fn click_row(state: &GameState, item: ObjectId, out: &mut Outcome) -> bool {
+    if state.targeting {
+        out.requests.push(UiRequest::ExecuteTargetItem(item));
+        return true;
+    }
+    out.requests.push(UiRequest::Select(item));
+    false
 }
 
 /// A scrolling list of rows, the chosen one lit at the selection glow's breath, and what was done
@@ -460,7 +473,7 @@ impl Windows {
             if let Some(look) =
                 hovered.and_then(|i| state.looks.iter().find(|l| l.id == rows[i].item))
             {
-                self.hover_item(ctx, look, true);
+                self.hover_item(ctx, look);
             }
             // Alt-click puts the row's item on the chat line in place of choosing it.
             let (clicked, doubled) = match clicked.or(doubled) {
@@ -481,7 +494,7 @@ impl Windows {
                 out.requests.push(UiRequest::Select(rows[i].item));
                 out.requests.push(UiRequest::Examine(rows[i].item));
             }
-            if let Some(i) = clicked {
+            if let Some(i) = clicked.filter(|&i| !click_row(state, rows[i].item, out)) {
                 self.vendor_selected = Some(rows[i].item);
                 self.vendor_quantity = 1;
                 // With the pad, confirming on a row of the stock puts one on the shopping list.
@@ -606,7 +619,10 @@ impl Windows {
                 self.basket_selected.map(|id| (id, self.select_pulse)),
                 &mut self.basket_scroll,
             );
-            if let Some(i) = pressed.clicked {
+            if let Some(i) = pressed
+                .clicked
+                .filter(|&i| !click_row(state, basket[i].item, out))
+            {
                 self.basket_selected = Some(basket[i].item);
             }
             // A right-click takes a row back off the list.
@@ -679,7 +695,10 @@ impl Windows {
                 self.basket_selected.map(|id| (id, self.select_pulse)),
                 &mut self.basket_scroll,
             );
-            if let Some(i) = pressed.clicked {
+            if let Some(i) = pressed
+                .clicked
+                .filter(|&i| !click_row(state, rows[i].item, out))
+            {
                 self.basket_selected = Some(rows[i].item);
             }
             // A right-click takes a row back off the list.
@@ -806,7 +825,7 @@ impl Windows {
         ));
         let my_rows: Vec<Row> = t.self_rows.iter().map(trade_row).collect();
         let their_rows: Vec<Row> = t.partner_rows.iter().map(trade_row).collect();
-        let _ = list(
+        let mine_pressed = list(
             p,
             ctx,
             mine,
@@ -815,7 +834,7 @@ impl Windows {
             None,
             &mut self.trade_scroll.0,
         );
-        let _ = list(
+        let theirs_pressed = list(
             p,
             ctx,
             theirs,
@@ -824,6 +843,14 @@ impl Windows {
             None,
             &mut self.trade_scroll.1,
         );
+        // An offered item's details as the pointer rests on its row.
+        let hovered = mine_pressed
+            .hovered
+            .map(|i| my_rows[i].item)
+            .or(theirs_pressed.hovered.map(|i| their_rows[i].item));
+        if let Some(look) = hovered.and_then(|id| state.looks.iter().find(|l| l.id == id)) {
+            self.hover_item(ctx, look);
+        }
         // The lights and buttons follow the offer as shown: a change since an accept puts both
         // out.
         let controls = t.controls(t.self_rows.len(), t.partner_rows.len(), false);

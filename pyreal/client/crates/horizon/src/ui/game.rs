@@ -180,6 +180,9 @@ pub struct Examined {
     /// (rather than after a blank one), and its colour (0 plain, 1 raised by magic, 2 lowered,
     /// 3 unknown).
     pub runs: Vec<(String, bool, u8)>,
+    /// Lines of `runs` drawn in coloured pieces (the spell list's graded spells), each the pieces
+    /// that make up the line.
+    pub pieces: Vec<Vec<(String, u8)>>,
     /// The inscription and its signature line, as the game shows them.
     pub inscription: Option<(String, String)>,
     /// Whether the player may write on the item: it is inscribable, and theirs and unsigned or

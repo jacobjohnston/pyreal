@@ -620,7 +620,6 @@ impl<H: Host> Shell for ClientShell<H> {
         notices: UiNotices,
     ) {
         service_journal(cx);
-        cx.service_kept_appraisals();
         let backup = self
             .horizon
             .ui

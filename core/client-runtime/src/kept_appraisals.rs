@@ -30,7 +30,8 @@ impl<S: Shell> App<S> {
     /// Read, write and switch the kept assessments' file as the character comes and goes.
     /// `closing`: the client is shutting down, so what is owed is written now.
     pub(crate) fn service_kept_appraisals(&mut self, closing: bool) {
-        let wall = crate::platform::clock::system_unix_time().map_or(0, |d| d.as_secs());
+        // The client's own clock's: the system's, or a run's that keeps its own time.
+        let wall = self.clock.unix_time().map_or(0, |d| d.as_secs());
         let now = self.timer.local_time;
         let file = if closing {
             None

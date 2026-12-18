@@ -1,0 +1,178 @@
+Base weenie values of random-loot items
+
+eor     loot: $AC_ROOT/ACE-master/Source/ACE.Server/Factories/Tables/Wcids (Legacy/ excluded); weenies: ~/Library/Caches/Empyrean/world-database/ACE-World-Database-v0.9.296.sql
+2005    loot: $AC_ROOT/dereth/empyrean/crates/tables/src/era/infiltration/*_wcids*.rs; weenies: ~/Library/Caches/Empyrean/world-database/ACE-World-16PY-db-v0.8.8.sql
+launch  loot: $AC_ROOT/AC1999/Server/Bin/Data/Treasure/Pools/*.json; weenies: $AC_ROOT/AC1999/Server/Database/AC1999-World/3-Core/9 WeenieDefaults/SQL
+Property ids (from ACE enums): Damage=44, WeaponTime=49, EncumbranceVal=5, ArmorLevel=28, WeaponSkill=48, WeaponType=353, ValidLocations=9, DamageType=45, DamageMod=63, WeaponOffense=62, WeaponDefense=29, DamageVariance=22, ArmorModVsFire=17, ArmorModVsCold=16, ArmorModVsAcid=18, ArmorModVsElectric=19, ArmorModVsSlash=13, ArmorModVsPierce=14, ArmorModVsBludgeon=15
+
+== eor: 787 wcids
+   Alduressa          5
+   Amuli              2
+   Atlatl             16
+   Axe                55
+   Bow                21
+   Caster             28
+   Celdon             4
+   CelestialHand      9
+   Chainmail          18
+   Chiran             5
+   Cloak              11
+   Clothing           41
+   Covenant           10
+   Crossbow           17
+   Dagger             15
+   DaggerMS           25
+   Diforsa            13
+   EldrytchWeb        9
+   Haebrean           9
+   Jewelry            20
+   KnorrAcademy       9
+   Koujia             3
+   Leather            20
+   Lorica             6
+   Mace               50
+   MaceJitte          5
+   Nariyid            7
+   Olthoi             10
+   OlthoiAlduressa    5
+   OlthoiAmuli        5
+   OlthoiCeldon       7
+   OlthoiKoujia       6
+   Overrobe           5
+   Platemail          17
+   RadiantBlood       9
+   Scalemail          14
+   Sedgemail          6
+   Spear              35
+   Staff              25
+   StuddedLeather     17
+   Sword              75
+   SwordMS            15
+   Tenassa            3
+   TwoHandedAxe       5
+   TwoHandedMace      20
+   TwoHandedSpear     20
+   TwoHandedSword     15
+   Unarmed            30
+   Yoroi              10
+   missing (0):
+     none
+   wcids in more than one kind (first kept) (6):
+     57 Platemail Gauntlets: Platemail, Yoroi
+     75 Helmet: Platemail, Scalemail, Yoroi, Diforsa
+     95 Tower Shield: Platemail, Scalemail, Yoroi, Diforsa
+     107 Sollerets: Platemail, Scalemail, Yoroi, Diforsa
+     8488 Armet: Platemail, Scalemail, Yoroi, Diforsa
+     8489 Heaume: Platemail, Scalemail, Yoroi, Diforsa
+
+== 2005: 427 wcids
+   Amuli              2
+   Celdon             4
+   Chainmail          17
+   Chiran             5
+   Covenant           10
+   Koujia             3
+   Leather            20
+   Lorica             6
+   Nariyid            7
+   Platemail          17
+   Scalemail          15
+   StuddedLeather     17
+   Yoroi              10
+   atlatl             8
+   atlatl_regular     1
+   axe                35
+   bow                12
+   bow_short          1
+   caster             11
+   clothing           32
+   crossbow           8
+   crossbow_light     1
+   dagger             5
+   dagger_ms          20
+   jewelry            9
+   mace               40
+   spear              25
+   staff              15
+   sword              41
+   sword_ms           15
+   unarmed            15
+   missing (17):
+     wcid 31819 (caster) has no weenie
+     wcid 31820 (caster) has no weenie
+     wcid 31821 (caster) has no weenie
+     wcid 31822 (caster) has no weenie
+     wcid 31823 (caster) has no weenie
+     wcid 31824 (caster) has no weenie
+     wcid 31825 (caster) has no weenie
+     wcid 37219 (caster) has no weenie
+     wcid 37220 (caster) has no weenie
+     wcid 37221 (caster) has no weenie
+     wcid 37222 (caster) has no weenie
+     wcid 37223 (caster) has no weenie
+     wcid 37224 (caster) has no weenie
+     wcid 37225 (caster) has no weenie
+     wcid 43381 (caster) has no weenie
+     wcid 43382 (caster) has no weenie
+     wcid 43383 (caster) has no weenie
+   wcids in more than one kind (first kept) (6):
+     57 Platemail Gauntlets: Platemail, Yoroi
+     75 Helmet: Platemail, Scalemail, Yoroi
+     95 Tower Shield: Platemail, Scalemail, Yoroi
+     107 Sollerets: Platemail, Scalemail, Yoroi
+     8488 Armet: Platemail, Scalemail, Yoroi
+     8489 Heaume: Platemail, Scalemail, Yoroi
+
+== launch: 366 wcids
+   Bracelets          2
+   Footwear           4
+   Handwear           1
+   Headgear           7
+   Necklaces          4
+   Pants              11
+   Rings              2
+   Shirts             13
+   axes               35
+   bows               6
+   casters            4
+   chainmail          14
+   crossbows          2
+   daggers            20
+   leather            17
+   maces              35
+   platemail          15
+   scalemail          15
+   spears             15
+   staves             15
+   studdedLeather     14
+   swords             55
+   thrown             35
+   unarmed            15
+   yoroi              10
+   missing (0):
+     none
+   wcids in more than one kind (first kept) (4):
+     75 Helmet: platemail, scalemail, yoroi
+     76 Horned Helm: platemail, scalemail, yoroi
+     91 Kite Shield: chainmail, studdedLeather
+     93 Round Shield: chainmail, studdedLeather
+
+== spot checks
+Tachi                  eor    353: {"name": "Tachi", "kind": "Sword", "damage": 10, "weapon_time": 35, "burden": 450, "weapon_skill": 44, "weapon_type": 2, "valid_locations": 1048576, "damage_type": 3, "weapon_offense": 1.0, "weapon_defense": 1.0, "damage_variance": 0.5}
+Tachi                  2005   353: {"name": "Tachi", "kind": "sword", "damage": 10, "weapon_time": 35, "burden": 450, "weapon_skill": 11, "valid_locations": 1048576, "damage_type": 3, "weapon_offense": 1.0, "weapon_defense": 1.0, "damage_variance": 0.5}
+Tachi                  launch 353: {"name": "Tachi", "kind": "swords", "damage": 10, "weapon_time": 35, "burden": 450, "weapon_skill": 11, "valid_locations": 1048576, "damage_type": 3, "weapon_offense": 1.0, "weapon_defense": 1.0, "damage_variance": 0.75}
+Katar                  eor    326: {"name": "Katar", "kind": "Unarmed", "damage": 4, "weapon_time": 20, "burden": 135, "weapon_skill": 45, "weapon_type": 1, "valid_locations": 1048576, "damage_type": 3, "weapon_offense": 1.0, "weapon_defense": 1.05, "damage_variance": 0.75}
+Katar                  2005   326: {"name": "Katar", "kind": "unarmed", "damage": 4, "weapon_time": 20, "burden": 135, "weapon_skill": 13, "valid_locations": 1048576, "damage_type": 3, "weapon_offense": 1.0, "weapon_defense": 1.05, "damage_variance": 0.75}
+Katar                  launch 326: {"name": "Katar", "kind": "unarmed", "damage": 4, "weapon_time": 20, "burden": 135, "weapon_skill": 13, "valid_locations": 1048576, "damage_type": 2, "weapon_offense": 1.0, "weapon_defense": 1.04, "damage_variance": 0.75}
+Yumi                   eor    363: {"name": "Yumi", "kind": "Bow", "damage": 0, "weapon_time": 45, "burden": 980, "weapon_skill": 47, "weapon_type": 8, "valid_locations": 4194304, "damage_mod": 1.5, "weapon_offense": 1.0, "weapon_defense": 1.0, "damage_variance": 0.0}
+Yumi                   2005   363: {"name": "Yumi", "kind": "bow", "damage": 0, "weapon_time": 45, "burden": 980, "weapon_skill": 2, "valid_locations": 4194304, "damage_mod": 1.5, "weapon_offense": 1.0, "weapon_defense": 1.0}
+Yumi                   launch 363: {"name": "Yumi", "kind": "bows", "damage": 0, "weapon_time": 45, "burden": 980, "weapon_skill": 2, "valid_locations": 4194304, "damage_mod": 1.33, "weapon_offense": 1.0, "weapon_defense": 1.0}
+Leather coat/jerkin    eor    25639: {"name": "Leather Jerkin", "kind": "Leather", "burden": 810, "armor_level": 90, "valid_locations": 7680, "armor_mod_vs_fire": 0.5, "armor_mod_vs_cold": 0.5, "armor_mod_vs_acid": 0.3, "armor_mod_vs_electric": 0.6, "armor_mod_vs_slash": 1.0, "armor_mod_vs_pierce": 0.8, "armor_mod_vs_bludgeon": 1.0}
+Leather coat/jerkin    2005   25639: {"name": "Leather Jerkin", "kind": "Leather", "burden": 810, "armor_level": 20, "valid_locations": 7680, "armor_mod_vs_fire": 0.5, "armor_mod_vs_cold": 0.5, "armor_mod_vs_acid": 0.3, "armor_mod_vs_electric": 0.6, "armor_mod_vs_slash": 1.0, "armor_mod_vs_pierce": 0.8, "armor_mod_vs_bludgeon": 1.0}
+Leather coat/jerkin    launch 47: {"name": "Leather Coat", "kind": "leather", "burden": 810, "armor_level": 20, "valid_locations": 7680, "armor_mod_vs_fire": 0.5, "armor_mod_vs_cold": 0.5, "armor_mod_vs_acid": 0.3, "armor_mod_vs_electric": 0.6, "armor_mod_vs_slash": 1.0, "armor_mod_vs_pierce": 0.8, "armor_mod_vs_bludgeon": 1.0}
+Chainmail coat/hauberk eor    71: {"name": "Chainmail Hauberk", "kind": "Chainmail", "burden": 1515, "armor_level": 100, "valid_locations": 7680, "armor_mod_vs_fire": 0.6, "armor_mod_vs_cold": 0.6, "armor_mod_vs_acid": 0.5, "armor_mod_vs_electric": 0.4, "armor_mod_vs_slash": 1.2, "armor_mod_vs_pierce": 1.0, "armor_mod_vs_bludgeon": 0.8}
+Chainmail coat/hauberk 2005   71: {"name": "Chainmail Hauberk", "kind": "Chainmail", "burden": 1515, "armor_level": 50, "valid_locations": 7680, "armor_mod_vs_fire": 0.6, "armor_mod_vs_cold": 0.6, "armor_mod_vs_acid": 0.5, "armor_mod_vs_electric": 0.4, "armor_mod_vs_slash": 1.2, "armor_mod_vs_pierce": 1.0, "armor_mod_vs_bludgeon": 0.8}
+Chainmail coat/hauberk launch 71: {"name": "Chainmail Hauberk", "kind": "chainmail", "burden": 1515, "armor_level": 50, "valid_locations": 7680, "armor_mod_vs_fire": 0.6, "armor_mod_vs_cold": 0.6, "armor_mod_vs_acid": 0.5, "armor_mod_vs_electric": 0.4, "armor_mod_vs_slash": 1.2, "armor_mod_vs_pierce": 1.0, "armor_mod_vs_bludgeon": 0.8}
+Tower shield           eor    95: {"name": "Tower Shield", "kind": "Platemail", "burden": 2040, "armor_level": 60, "valid_locations": 2097152, "armor_mod_vs_fire": 0.6, "armor_mod_vs_cold": 0.6, "armor_mod_vs_acid": 1.0, "armor_mod_vs_electric": 0.6, "armor_mod_vs_slash": 1.0, "armor_mod_vs_pierce": 0.8, "armor_mod_vs_bludgeon": 1.2}
+Tower shield           2005   95: {"name": "Tower Shield", "kind": "Platemail", "burden": 2040, "armor_level": 60, "valid_locations": 2097152, "armor_mod_vs_fire": 0.6, "armor_mod_vs_cold": 0.6, "armor_mod_vs_acid": 1.0, "armor_mod_vs_electric": 0.6, "armor_mod_vs_slash": 1.0, "armor_mod_vs_pierce": 0.8, "armor_mod_vs_bludgeon": 1.2}
+Tower shield           launch 95: {"name": "Tower Shield", "kind": "platemail", "burden": 2040, "armor_level": 60, "valid_locations": 2097152, "armor_mod_vs_fire": 0.6, "armor_mod_vs_cold": 0.6, "armor_mod_vs_acid": 1.0, "armor_mod_vs_electric": 0.6, "armor_mod_vs_slash": 1.0, "armor_mod_vs_pierce": 0.8, "armor_mod_vs_bludgeon": 1.2}

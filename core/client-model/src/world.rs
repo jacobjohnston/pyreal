@@ -82,6 +82,8 @@ pub struct World {
     pub ground_object: Option<ObjectId>,
     /// The Loot All run over the ground container, while one is going.
     pub loot_all: Option<crate::inventory::loot_all::LootAll>,
+    /// The equipment set being put on.
+    pub equip_set: Option<crate::inventory::equip_set::SetRun>,
     /// What Loot All has left behind as once-only this session.
     pub loot_memory: crate::inventory::loot_all::LootMemory,
     /// The world takes a Loot All in one request (the Loot All extension).
@@ -352,6 +354,7 @@ impl World {
             pending_row: None,
             ground_object: None,
             loot_all: None,
+            equip_set: None,
             loot_memory: crate::inventory::loot_all::LootMemory::default(),
             loot_all_batch: false,
             item_run: None,
@@ -2084,6 +2087,7 @@ impl World {
             w.waiting = false;
         }
         self.note_loot_refusal(reason, true);
+        self.note_equip_set_refusal(reason);
         // The list handler refills and flushes its pending item when the failed id is either this list's
         // parent container or the item id of any row in it. The
         // provisional row is a row, so a refused move deletes it and the source un-ghosts above.
@@ -2251,6 +2255,10 @@ impl World {
         }
         if changes_answer {
             self.appraised_object_changed(id);
+        }
+        // Int64 4 is `ItemTotalXp`, sent to the owner each time the item gains experience.
+        if key.stat_type() == crate::qualities::StatType::Int64 && key.property() == 4 {
+            self.appraisal.xp_updated(id);
         }
         for n in QualityNotifications::fan_out(id, player, key, false) {
             match n.scope {

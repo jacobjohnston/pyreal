@@ -222,6 +222,9 @@ pub struct ItemInfo {
     pub text: String,
     pub same_line: bool,
     pub color: u8,
+    /// The coloured pieces some of its lines are drawn in, one list for each line (split at `\n`)
+    /// that names a graded spell; the rest of the text is drawn in `color`.
+    pub pieces: Vec<Vec<(String, u8)>>,
 }
 
 fn push_item_info(out: &mut Vec<ItemInfo>, text: String, same_line: bool, color: u8) {
@@ -229,6 +232,7 @@ fn push_item_info(out: &mut Vec<ItemInfo>, text: String, same_line: bool, color:
         text,
         same_line,
         color,
+        pieces: Vec::new(),
     });
 }
 
@@ -840,7 +844,10 @@ fn weapon_and_armor_lines_for(
                     .to_owned(),
                 0,
             ),
-            Some(n) => (format!("{label}: {n}"), mod_color(p, &[0x1c])),
+            Some(n) => (
+                format!("{label}: {n}"),
+                crate::loot_grade::graded_colour(mod_color(p, &[0x1c]), p.loot_grades.armor_level),
+            ),
         });
     } else if variant == crate::DisplayVariant::Classic {
         if loc & equip::SHIELD != 0 {
@@ -849,12 +856,18 @@ fn weapon_and_armor_lines_for(
                     || "Shield Level: Unknown".into(),
                     |n| format!("Shield Level: {n}"),
                 ),
-                mod_color(p, &[0x1c]),
+                crate::loot_grade::graded_colour(mod_color(p, &[0x1c]), p.loot_grades.armor_level),
             ));
         } else if loc & 0x1f00000 == 0 && loc & 0x7fff != 0 {
             match p.armor_level {
                 None => out.push(("Armor Level:  Unknown".into(), 0)),
-                Some(n) if n > 0 => out.push((format!("Armor Level:  {n}"), mod_color(p, &[0x1c]))),
+                Some(n) if n > 0 => out.push((
+                    format!("Armor Level:  {n}"),
+                    crate::loot_grade::graded_colour(
+                        mod_color(p, &[0x1c]),
+                        p.loot_grades.armor_level,
+                    ),
+                )),
                 _ => {}
             }
         }
@@ -900,7 +913,8 @@ fn weapon_and_armor_lines_for(
         };
         let damage = f64::from(w.weapon_damage);
         let low = (1.0 - w.damage_variance) * damage;
-        let color = mod_color(p, &[0x2C, 0x16]);
+        let color =
+            crate::loot_grade::graded_colour(mod_color(p, &[0x2C, 0x16]), p.loot_grades.damage);
         if damage - low > 0.000_199_999_994_947_575_03 {
             let sig = if low >= 10.0 { 4 } else { 3 };
             // A world whose rules print the low end whole rounds it to the nearest.
@@ -936,7 +950,7 @@ fn weapon_and_armor_lines_for(
         if p.success {
             out.push((
                 format!("Damage Modifier: {}.", modifier_to_string(w.damage_mod)),
-                mod_color(p, &[0x3F]),
+                crate::loot_grade::graded_colour(mod_color(p, &[0x3F]), p.loot_grades.damage_mod),
             ));
         } else {
             out.push(("Damage Modifier: Unknown".to_string(), 0));
@@ -959,7 +973,7 @@ fn weapon_and_armor_lines_for(
                     weapon_time_to_string(w.weapon_time),
                     w.weapon_time
                 ),
-                mod_color(p, &[0x31]),
+                crate::loot_grade::graded_colour(mod_color(p, &[0x31]), p.loot_grades.speed),
             ));
             if loc & equip::MISSILE_WEAPON != 0 {
                 let based = if w.max_velocity_estimated != 0 {
@@ -987,7 +1001,7 @@ fn weapon_and_armor_lines_for(
         let magnitude = ((1.0 - w.weapon_offense).abs() * 100.0 + 0.5) as i64;
         out.push((
             format!("Bonus to Attack Skill: {sign}{magnitude}%."),
-            mod_color(p, &[0x3E]),
+            crate::loot_grade::graded_colour(mod_color(p, &[0x3E]), p.loot_grades.offense),
         ));
     }
 
@@ -1058,10 +1072,19 @@ pub fn armor_mod_lines(p: &AppraisalView) -> Vec<(String, u8)> {
         return out;
     }
     // Int modifier `0x1C`, the armour level's own key.
-    out.push((format!("\nArmor Level: {level}"), mod_color(p, &[0x1C])));
+    out.push((
+        format!("\nArmor Level: {level}"),
+        crate::loot_grade::graded_colour(mod_color(p, &[0x1C]), p.loot_grades.armor_level),
+    ));
     for (damage_type, slot, key) in ARMOR_RESISTANCE_ROWS {
         if let Some(line) = resistance_line(damage_type, level, mods[slot]) {
-            out.push((line, mod_color(p, &[key])));
+            out.push((
+                line,
+                crate::loot_grade::graded_colour(
+                    mod_color(p, &[key]),
+                    p.loot_grades.armor_mods[slot],
+                ),
+            ));
         }
     }
     out
@@ -1709,7 +1732,12 @@ pub fn tinkering_lines(p: &AppraisalView) -> Vec<ItemInfo> {
         } else {
             format!("Workmanship: {} ({w})", workmanship_adjective(w))
         };
-        push_item_info(&mut out, text, true, 0);
+        let color = if p.num_items_in_material.is_some() {
+            0
+        } else {
+            crate::loot_grade::graded_colour(0, p.loot_grades.workmanship)
+        };
+        push_item_info(&mut out, text, true, color);
     }
     // The client: reached from both arms.
     push_item_info(&mut out, String::new(), true, 0);
@@ -1918,7 +1946,12 @@ pub fn ratings_lines(p: &AppraisalView) -> Vec<ItemInfo> {
     }
     let vitality = p.gear_ratings[GEAR_RATING_ROWS.len()].filter(|v| *v > 0);
     if !terms.is_empty() {
-        push_item_info(&mut out, format!("Ratings: {}.", terms.join(", ")), true, 0);
+        push_item_info(
+            &mut out,
+            format!("Ratings: {}.", terms.join(", ")),
+            true,
+            crate::loot_grade::graded_colour(0, p.loot_grades.ratings),
+        );
     }
     if let Some(v) = vitality {
         push_item_info(&mut out, format!("This item adds {v} Vitality."), true, 0);
@@ -1954,7 +1987,8 @@ pub fn defense_mod_lines(p: &AppraisalView) -> Vec<ItemInfo> {
         if (v - 1.0).abs() < f64::EPSILON {
             continue;
         }
-        let color = if i == 0 { mod_color(p, &[0x1D]) } else { 0 };
+        let enchanted = if i == 0 { mod_color(p, &[0x1D]) } else { 0 };
+        let color = crate::loot_grade::graded_colour(enchanted, p.loot_grades.defense[i]);
         push_item_info(
             &mut out,
             format!("{label}{}.", small_modifier_to_string(v)),
@@ -1990,11 +2024,12 @@ fn caster_data_lines_for(p: &AppraisalView, variant: crate::DisplayVariant) -> V
             &mut out,
             format!("Bonus to Mana Conversion: {}.", modifier_to_string(m + 1.0)),
             false,
-            mod_color(p, &[0x90]),
+            crate::loot_grade::graded_colour(mod_color(p, &[0x90]), p.loot_grades.mana_conversion),
         );
     }
     if let (Some(m), Some(dt)) = (p.elemental_damage_mod, p.caster_damage_type) {
-        let color = mod_color(p, &[0x98]);
+        let color =
+            crate::loot_grade::graded_colour(mod_color(p, &[0x98]), p.loot_grades.caster_elemental);
         let damage = damage_type_to_string(dt as u32);
         push_item_info(
             &mut out,
@@ -2265,7 +2300,7 @@ pub fn item_level_lines(p: &AppraisalView) -> Vec<ItemInfo> {
                 &mut out,
                 format!("Item Level: {level} / {}", l.max_level),
                 true,
-                0,
+                crate::loot_grade::graded_colour(0, p.loot_grades.item_level),
             );
             push_item_info(
                 &mut out,
@@ -2875,6 +2910,7 @@ pub fn lifespan_lines(p: &AppraisalView) -> Vec<ItemInfo> {
         text,
         same_line: true,
         color: 0,
+        pieces: Vec::new(),
     }]
 }
 
@@ -3168,7 +3204,79 @@ pub fn item_description_runs_for(
             Lifespan => out.extend(lifespan_lines(p)),
         }
     }
+    colour_spell_names(p, &mut out);
     out
+}
+
+/// Every graded spell's name, wherever the item's text names it, in its grade's colour.
+fn colour_spell_names(p: &AppraisalView, runs: &mut [ItemInfo]) {
+    let Some(spells) = p.magic.spells.as_ref() else {
+        return;
+    };
+    // Longest first, so a name inside a longer one never takes its place.
+    let mut graded: Vec<(&str, u8)> = p
+        .loot_grades
+        .spells
+        .iter()
+        .filter_map(|(id, g)| {
+            let s = spells
+                .iter()
+                .find(|s| s.raw_id == *id && !s.name.is_empty())?;
+            Some((
+                s.name.as_str(),
+                crate::loot_grade::graded_colour(0, Some(*g)),
+            ))
+        })
+        .collect();
+    if graded.is_empty() {
+        return;
+    }
+    graded.sort_by_key(|(n, _)| std::cmp::Reverse(n.len()));
+    for run in runs.iter_mut() {
+        for line in run.text.split('\n') {
+            let pieces = spell_name_pieces(line, &graded, run.color);
+            if pieces.len() > 1 {
+                run.pieces.push(pieces);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn spell_name_pieces_for_test(line: &str, graded: &[(&str, u8)]) -> Vec<(String, u8)> {
+    spell_name_pieces(line, graded, 0)
+}
+
+/// `line` cut into pieces at each whole graded spell name, the names in their colours and the
+/// rest in `plain`.
+fn spell_name_pieces(line: &str, graded: &[(&str, u8)], plain: u8) -> Vec<(String, u8)> {
+    let whole = |at: usize, len: usize| {
+        let before = line[..at].chars().next_back();
+        let after = line[at + len..].chars().next();
+        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+    };
+    let mut pieces: Vec<(String, u8)> = Vec::new();
+    let mut i = 0;
+    let mut text_start = 0;
+    while i < line.len() {
+        let found = graded
+            .iter()
+            .find(|(name, _)| line[i..].starts_with(*name) && whole(i, name.len()));
+        if let Some((name, c)) = found {
+            if text_start < i {
+                pieces.push((line[text_start..i].to_owned(), plain));
+            }
+            pieces.push(((*name).to_owned(), *c));
+            i += name.len();
+            text_start = i;
+        } else {
+            i += line[i..].chars().next().map_or(1, char::len_utf8);
+        }
+    }
+    if text_start < line.len() {
+        pieces.push((line[text_start..].to_owned(), plain));
+    }
+    pieces
 }
 
 /// The creature and character panes' rows —
