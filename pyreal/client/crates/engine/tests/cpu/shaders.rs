@@ -247,25 +247,37 @@ fn the_grass_carries_the_id_bit_the_navigation_marks_show_through() {
         lighting
             .matches("materials[textureLoad(g_ids, px, 0).r & ~ID_GROWTH]")
             .count(),
-        4
+        5
     );
     assert!(source::tonemap().contains("(textureLoad(t_ids, px, 0).r & ID_GROWTH) != 0u"));
 }
 
 /// The land's passability fills the frame rows the tone map reads: its grid's place, its colours
-/// and rim, and each cell's word as the shader takes it apart.
+/// and rim, each cell's word as the shader takes it apart, and the trap zones.
 #[test]
 fn the_land_shade_fills_the_frame_rows_the_tone_map_reads() {
-    use pyreal_engine::renderer::{land_cell, land_kind, LandShade, LAND_SIDE};
+    use pyreal_engine::renderer::{
+        land_cell, land_kind, LandShade, LAND_FLOORS, LAND_SIDE, LAND_TRAPS,
+    };
     let off = LandShade::default();
     assert_eq!(off.frame_rows().0[2], 0.0, "off draws nothing");
+    assert_eq!(off.frame_rows().1[7], 0, "and no trap zones");
     let mut shade = LandShade {
         origin: glam::Vec2::new(-24.0, 48.0),
         colours: [0x6020_FF20, 0, 0x6020_20FF, 0x60FF_6000],
         outline: 0.8,
+        dots: 1.5,
         on: true,
+        trap: 0x60FF_40B0,
+        trap_count: 2,
+        floor_count: 3,
         ..LandShade::default()
     };
+    shade.traps[1] = glam::Vec4::new(3.0, -4.0, -12.0, 1.87);
+    shade.floors[2] = (
+        glam::Vec3::new(10.0, -20.0, -6.0),
+        glam::Vec3::new(20.0, -10.0, -5.5),
+    );
     let word = land_cell(true, [land_kind::STEEP, land_kind::FLOOR], [0b101, 0b010]);
     assert_eq!(word, 1 | 3 << 1 | 1 << 4 | 0b101 << 7 | 0b010 << 10);
     shade.cells[5 * LAND_SIDE + 6] = word;
@@ -275,12 +287,38 @@ fn the_land_shade_fills_the_frame_rows_the_tone_map_reads() {
     assert_eq!(place, [-24.0, 48.0, 24.0, side]);
     assert_eq!(colours[2], 0x6020_20FF);
     assert_eq!(f32::from_bits(colours[4]), 0.8);
+    assert_eq!(f32::from_bits(colours[5]), 1.5);
+    assert_eq!((colours[6], colours[7]), (0x60FF_40B0, 2 | 3 << 16));
+    assert_eq!(shade.trap_rows()[1], [3.0, -4.0, -12.0, 1.87]);
+    let floors = shade.floor_rows();
+    assert_eq!(
+        (floors[4], floors[5]),
+        ([10.0, -20.0, -6.0, 0.0], [20.0, -10.0, -5.5, 0.0])
+    );
+    shade.trap_count = LAND_TRAPS + 5;
+    shade.floor_count = LAND_FLOORS + 5;
+    #[allow(clippy::cast_possible_truncation)]
+    let most = LAND_TRAPS as u32 | (LAND_FLOORS as u32) << 16;
+    assert_eq!(shade.frame_rows().1[7], most, "never past the rows laid");
     let i = 5 * LAND_SIDE + 6;
     assert_eq!(cells[i / 4][i % 4], word);
     let tonemap = source::tonemap();
     assert!(tonemap.contains("let kind = (word >> (1u + 3u * t)) & 7u;"));
     assert!(tonemap.contains("let walls = (word >> (7u + 3u * t)) & 7u;"));
+    assert!(tonemap.contains("let dots = bitcast<f32>(land_colour(5u));"));
     assert!(tonemap.contains(&format!("const LAND_STEEP: u32 = {}u;", land_kind::STEEP)));
+    assert!(tonemap.contains("let colour = land_colour(6u);"));
+    assert!(tonemap.contains(&format!(
+        "let circles = min(counts & 0xFFFFu, {LAND_TRAPS}u);"
+    )));
+    assert!(tonemap.contains(&format!(
+        "let n = circles + min(counts >> 16u, {LAND_FLOORS}u);"
+    )));
+    assert!(source::gbuffer().contains(&format!("passing_traps: array<vec4<f32>, {LAND_TRAPS}>")));
+    assert!(source::gbuffer().contains(&format!(
+        "passing_floors: array<vec4<f32>, {}>",
+        LAND_FLOORS * 2
+    )));
     assert!(source::gbuffer().contains(&format!(
         "passing_cells: array<vec4<u32>, {}>",
         LAND_SIDE * LAND_SIDE / 4

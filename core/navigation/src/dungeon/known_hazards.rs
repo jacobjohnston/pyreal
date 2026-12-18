@@ -144,6 +144,56 @@ pub fn floor_cells(world: HazardWorld, learned: &[KnownHazard], block: u16) -> B
         .collect()
 }
 
+/// A cell a spot covers, as the box round its upward floors in the landblock's space.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FloorBox {
+    pub cell: u32,
+    /// Its lowest south-west corner and its highest north-east one.
+    pub low: pyreal_primitives::Vec3,
+    pub high: pyreal_primitives::Vec3,
+}
+
+/// The [`floor_cells`] of `block` as boxes round their floors, each cell's collision geometry from
+/// `cell`. `None` while any of them has none; a cell with no upward floor is left out.
+pub fn floor_boxes(
+    world: HazardWorld,
+    learned: &[KnownHazard],
+    block: u16,
+    cell: impl Fn(
+        pyreal_primitives::CellId,
+    ) -> Option<std::sync::Arc<pyreal_physics::source::EnvCellGeometry>>,
+) -> Option<Vec<FloorBox>> {
+    use pyreal_primitives::Vec3;
+    let mut out = Vec::new();
+    for id in floor_cells(world, learned, block) {
+        let geometry = cell(pyreal_primitives::CellId(id))?;
+        let mut low = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
+        let mut high = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
+        for p in &geometry.physics_polygons {
+            let placed: Vec<Vec3> = p
+                .vertices
+                .iter()
+                .map(|&v| pyreal_primitives::frame::localtoglobal(&geometry.frame, v))
+                .collect();
+            if !super::geometry::is_upward_floor(&placed) {
+                continue;
+            }
+            for v in placed {
+                low = Vec3::new(low.x.min(v.x), low.y.min(v.y), low.z.min(v.z));
+                high = Vec3::new(high.x.max(v.x), high.y.max(v.y), high.z.max(v.z));
+            }
+        }
+        if low.x <= high.x {
+            out.push(FloorBox {
+                cell: id,
+                low,
+                high,
+            });
+        }
+    }
+    Some(out)
+}
+
 /// The smaller spots of `block`, each a circle the patrol keeps out of.
 #[must_use]
 pub fn spots(world: HazardWorld, learned: &[KnownHazard], block: u16) -> Vec<PatrolPortal> {
@@ -157,6 +207,7 @@ pub fn spots(world: HazardWorld, learned: &[KnownHazard], block: u16) -> Vec<Pat
             y: h.y,
             z: h.z,
             radius: h.radius + SPOT_CLEARANCE,
+            trap: true,
         })
         .collect()
 }

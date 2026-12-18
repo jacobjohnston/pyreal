@@ -411,6 +411,7 @@ impl<S: Shell> App<S> {
             pyreal_client_net::client_session::PositionReporter::new(self.timer.cur_time);
         self.last_jump_request = None;
         self.nav_spells = None;
+        self.land_floors = None;
         self.nav_academies = None;
         self.travel_fizzles = 0;
         self.travel.end_session();

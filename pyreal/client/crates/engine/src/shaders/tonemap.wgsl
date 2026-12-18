@@ -583,21 +583,146 @@ const LAND_CORNERS: array<vec2<f32>, 12> = array<vec2<f32>, 12>(
     vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0),
 );
 // The rim's width, metres, at the least.
-const LAND_RIM: f32 = 0.6;
+const LAND_RIM: f32 = 0.3;
 const LAND_STEEP: u32 = 3u;
 
 fn land_colour(i: u32) -> u32 {
     return frame.passing_colours[i / 4u][i % 4u];
 }
 
-// The land's colour over pixel `px` and how much of it shows (alpha); none off the land.
+// How far below and above a trap zone's middle it colours a surface, metres.
+const TRAP_BELOW: f32 = 1.0;
+const TRAP_ABOVE: f32 = 1.5;
+// The least a surface's normal points up for a trap zone to colour it (about 60 degrees of slope).
+const TRAP_FLOOR: f32 = 0.5;
+// How near another zone's edge counts as touching it, metres: neighbouring cells' floors meet
+// with no rim between them.
+const TRAP_TOUCH: f32 = 0.1;
+
+// How far inside trap zone `i` (the circles first, then the hazard floors' boxes) the level point
+// `q` at height `z` lies, metres; less than nothing outside it or away from its height.
+fn trap_inside(i: u32, circles: u32, q: vec2<f32>, z: f32) -> f32 {
+    if (i < circles) {
+        let t = frame.passing_traps[i];
+        if (z - t.z < -TRAP_BELOW || z - t.z > TRAP_ABOVE) {
+            return -1e9;
+        }
+        return t.w - length(q - t.xy);
+    }
+    let lo = frame.passing_floors[(i - circles) * 2u].xyz;
+    let hi = frame.passing_floors[(i - circles) * 2u + 1u].xyz;
+    if (z - lo.z < -TRAP_BELOW || z - hi.z > TRAP_ABOVE) {
+        return -1e9;
+    }
+    let d = min(q - lo.xy, hi.xy - q);
+    return min(d.x, d.y);
+}
+
+// The point of trap zone `i`'s edge nearest `q` inside it (xy), how far along that edge it lies
+// (z), and the edge's length round (w, 0 for a box's straight side).
+fn trap_edge(i: u32, circles: u32, q: vec2<f32>) -> vec4<f32> {
+    if (i < circles) {
+        let t = frame.passing_traps[i];
+        let v = q - t.xy;
+        let round_it = 6.2831853 * t.w;
+        let at = t.xy + v * (t.w / max(length(v), 1e-4));
+        return vec4<f32>(at, (atan2(v.y, v.x) / 6.2831853 + 0.5) * round_it, round_it);
+    }
+    let lo = frame.passing_floors[(i - circles) * 2u].xy;
+    let hi = frame.passing_floors[(i - circles) * 2u + 1u].xy;
+    let d = vec4<f32>(q.x - lo.x, hi.x - q.x, q.y - lo.y, hi.y - q.y);
+    let m = min(min(d.x, d.y), min(d.z, d.w));
+    if (m == d.x) {
+        return vec4<f32>(lo.x, q.y, q.y, 0.0);
+    }
+    if (m == d.y) {
+        return vec4<f32>(hi.x, q.y, q.y, 0.0);
+    }
+    if (m == d.z) {
+        return vec4<f32>(q.x, lo.y, q.x, 0.0);
+    }
+    return vec4<f32>(q.x, hi.y, q.x, 0.0);
+}
+
+// The trap zones' colour at world point `w` of pixel `px` and how much of it shows; none outside
+// them or on walls. Zones that overlap or touch are drawn as one, with the rim along their joined
+// edge.
+fn land_trap(px: vec2<i32>, p: vec2<f32>, w: vec3<f32>) -> vec4<f32> {
+    let colour = land_colour(6u);
+    let counts = land_colour(7u);
+    let circles = min(counts & 0xFFFFu, 64u);
+    let n = circles + min(counts >> 16u, 32u);
+    if (n == 0u || (colour >> 24u) == 0u) {
+        return vec4<f32>(0.0);
+    }
+    var inside = -1.0;
+    for (var i = 0u; i < n; i++) {
+        inside = max(inside, trap_inside(i, circles, w.xy, w.z));
+    }
+    if (inside < 0.0) {
+        return vec4<f32>(0.0);
+    }
+    // Only what faces up: the floor the trap lies on, not the walls round it.
+    let sx = surface_step(px, p, w, vec2<i32>(1, 0));
+    let sy = surface_step(px, p, w, vec2<i32>(0, 1));
+    let facing = cross(sx, sy);
+    if (abs(facing.z) < TRAP_FLOOR * length(facing)) {
+        return vec4<f32>(0.0);
+    }
+    var shown = unpack4x8unorm(colour);
+    // The rim: the passability's own band inside the edge, solid or dotted, along the stretches
+    // of each zone's edge no other zone covers.
+    let rim = bitcast<f32>(land_colour(4u));
+    let px_m = clamp(max(length(sx.xy), length(sy.xy)), 0.001, 2.0);
+    let width = max(LAND_RIM, px_m);
+    if (rim <= 0.0 || inside >= width + px_m) {
+        return shown;
+    }
+    var near = 1e9;
+    var edge = vec4<f32>(0.0);
+    for (var i = 0u; i < n; i++) {
+        let k = trap_inside(i, circles, w.xy, w.z);
+        if (k < 0.0 || k >= near) {
+            continue;
+        }
+        let e = trap_edge(i, circles, w.xy);
+        var covered = false;
+        for (var j = 0u; j < n; j++) {
+            if (j != i && trap_inside(j, circles, e.xy, w.z) > -TRAP_TOUCH) {
+                covered = true;
+                break;
+            }
+        }
+        if (!covered) {
+            near = k;
+            edge = e;
+        }
+    }
+    var band = 1.0 - smoothstep(width, width + px_m, near);
+    let dots = bitcast<f32>(land_colour(5u));
+    if (dots > 0.0 && near < 1e9) {
+        // Round a circle, a whole number of dots, so none is cut where it closes.
+        var gap = dots;
+        if (edge.w > 0.0) {
+            gap = edge.w / max(round(edge.w / dots), 1.0);
+        }
+        let r = 0.5 * width;
+        let s = (fract(edge.z / gap) - 0.5) * gap;
+        band = 1.0 - smoothstep(r, r + px_m, length(vec2<f32>(s, near - r)));
+    }
+    shown.a = mix(shown.a, max(shown.a, rim), band);
+    return shown;
+}
+
+// The land's colour over pixel `px` and how much of it shows (alpha); none off the land. A trap
+// zone is drawn over the grid: it marks a small hidden danger the ground's shape doesn't show.
 fn land_shade(px: vec2<i32>, p: vec2<f32>) -> vec4<f32> {
     let size = frame.passing.z;
-    if (size <= 0.0) {
+    if (size <= 0.0 && land_colour(7u) == 0u) {
         return vec4<f32>(0.0);
     }
     let bits = u32(textureLoad(t_surface, px, 0).a * 255.0 + 0.5);
-    if ((bits & (G_TERRAIN | G_WATER)) == 0u || (bits & G_MOVES) != 0u) {
+    if ((bits & G_MOVES) != 0u) {
         return vec4<f32>(0.0);
     }
     let d = textureLoad(t_depth, px, 0);
@@ -605,6 +730,13 @@ fn land_shade(px: vec2<i32>, p: vec2<f32>) -> vec4<f32> {
         return vec4<f32>(0.0);
     }
     let w = world_at(p, d);
+    let trap = land_trap(px, p, w);
+    if (trap.a > 0.0) {
+        return trap;
+    }
+    if (size <= 0.0 || (bits & (G_TERRAIN | G_WATER)) == 0u) {
+        return vec4<f32>(0.0);
+    }
     let q = (w.xy - frame.passing.xy) / size;
     let side = i32(frame.passing.w);
     let cell = vec2<i32>(floor(q));
@@ -625,17 +757,18 @@ fn land_shade(px: vec2<i32>, p: vec2<f32>) -> vec4<f32> {
     }
     var shown = unpack4x8unorm(land_colour(kind - 1u));
     // The rim: a band inside ground a body can't cross along each edge it shares with ground it
-    // can, a few pixels wide far off, in its own colour made more opaque.
+    // can, a pixel or two wide far off, in its own colour made more opaque.
     let walls = (word >> (7u + 3u * t)) & 7u;
     let rim = bitcast<f32>(land_colour(4u));
     if (walls != 0u && kind >= LAND_STEEP && rim > 0.0 && shown.a > 0.0) {
         let sx = surface_step(px, p, w, vec2<i32>(1, 0));
         let sy = surface_step(px, p, w, vec2<i32>(0, 1));
         let px_m = clamp(max(length(sx.xy), length(sy.xy)), 0.001, 2.0);
-        let width = max(LAND_RIM, 2.0 * px_m);
+        let width = max(LAND_RIM, px_m);
         let base = select(6u, 0u, cut) + 3u * t;
         let at = f * size;
         var near = 1e9;
+        var along = 0.0;
         for (var e = 0u; e < 3u; e++) {
             if ((walls & (1u << e)) == 0u) {
                 continue;
@@ -644,9 +777,20 @@ fn land_shade(px: vec2<i32>, p: vec2<f32>) -> vec4<f32> {
             let b = LAND_CORNERS[base + (e + 1u) % 3u] * size;
             let ab = b - a;
             let u = clamp(dot(at - a, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
-            near = min(near, length(at - (a + ab * u)));
+            let d = length(at - (a + ab * u));
+            if (d < near) {
+                near = d;
+                along = u * length(ab);
+            }
         }
-        let band = 1.0 - smoothstep(width, width + px_m, near);
+        var band = 1.0 - smoothstep(width, width + px_m, near);
+        // A dotted rim: round dots down the band's middle, `dots` metres apart along the edge.
+        let dots = bitcast<f32>(land_colour(5u));
+        if (dots > 0.0) {
+            let r = 0.5 * width;
+            let s = (fract(along / dots) - 0.5) * dots;
+            band = 1.0 - smoothstep(r, r + px_m, length(vec2<f32>(s, near - r)));
+        }
         shown.a = mix(shown.a, max(shown.a, rim), band);
     }
     return shown;

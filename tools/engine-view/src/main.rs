@@ -18,7 +18,7 @@
 //!             [--ev STOPS] [--retail] [--no-bloom] [--rain] [--storm] [--rained SECONDS] [--dried SECONDS] [--snow] [--blizzard] [--no-shadows] [--shadow-distance M] [--no-lamps] [--no-ao] [--clouds 0-3]
 //!             [--no-bounce] [--no-lamp-rays] [--god-rays 0-3] [--no-water] [--water-detail 0-2] [--no-cover] [--cover-reach 1.0] [--light-reach 1.5] [--tone neutral|aces|agx]
 //!             [--no-surfaces] [--no-relief] [--relief 0-3] [--no-height-blend] [--no-triplanar] [--no-detail]
-//!             [--no-macro] [--no-distant] [--fog-density 0.4] [--smoothing 0-3] [--land-shade terrain|mesh]
+//!             [--no-macro] [--no-distant] [--fog-density 0.4] [--smoothing 0-3] [--land-shade terrain|subtle|mesh]
 //!             [--day-group N] [--clock SECONDS] [--frames 8] [--fps 60] [--warm SECONDS] [--out place.png] [--window]
 //!             [--studio] [--grey-studio] [--roles] [--walk] [--no-cut] [--no-hiz] [--lod-bias 1.0] [--lod-pixels 0] [--no-caster-cull] [--particles-every-pixel] [--cards-from 1.0] [--far BLOCKS] [--fog-end METRES]
 //!             [--landmarks off|landmarks|buildings] [--flurries] [--day-name NAME] [--day-fog NEAR,FAR,RRGGBB]
@@ -168,8 +168,8 @@ struct Args {
     surfaces: pyreal_engine::renderer::Surfaces,
     fog_density: Option<f32>,
     smoothing: u8,
-    /// The land's passability coloured round the place: `Some(true)` with the walkable ground.
-    land_shade: Option<bool>,
+    /// The land's passability coloured round the place: with the walkable ground, and as Subtle.
+    land_shade: Option<(bool, bool)>,
     cover_reach: f32,
     /// How far lamps are lit, as a multiple of the renderer's distance (Light Draw Distance).
     light_reach: Option<f32>,
@@ -712,9 +712,10 @@ fn parse() -> Result<Args, String> {
             "--smoothing" => a.smoothing = val()?.parse().map_err(|_| "--smoothing")?,
             "--land-shade" => {
                 a.land_shade = Some(match val()?.as_str() {
-                    "terrain" => false,
-                    "mesh" => true,
-                    _ => return Err("--land-shade terrain|mesh".into()),
+                    "terrain" => (false, false),
+                    "subtle" => (false, true),
+                    "mesh" => (true, false),
+                    _ => return Err("--land-shade terrain|subtle|mesh".into()),
                 });
             }
             "--fog-density" => a.fog_density = Some(num(&val()?)?),
@@ -1191,10 +1192,10 @@ fn load(engine: &mut Engine, v: &View, a: &Args) -> Loaded {
         studio_floor(engine, v.camera.position, a.grey_studio);
     } else {
         load_area_smoothed(engine, &mut loader, &v.store, &v.region, area, a.smoothing);
-        if let Some(floor) = a.land_shade {
+        if let Some((floor, subtle)) = a.land_shade {
             let at = (a.block, (a.at.0, a.at.1));
             let shade = &mut engine.renderer.land_shade;
-            match passing::lay(shade, &v.store, &v.region, area, at, 150.0, floor) {
+            match passing::lay(shade, &v.store, &v.region, area, at, 150.0, (floor, subtle)) {
                 Ok(n) => println!("land shade: {n} triangles"),
                 Err(e) => eprintln!("land shade: {e}"),
             }

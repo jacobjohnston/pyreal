@@ -48,6 +48,12 @@ impl<'a, S: Shell> UiContext<'a, S> {
             .map(|since| (self.app.clock.monotonic_secs() - since).max(0.0))
     }
 
+    /// Leave Low-Power Mode: the card's Leave Low-Power Mode button
+    /// ([`crate::app::App::leave_low_power`]).
+    pub fn leave_low_power(&mut self) {
+        self.app.leave_low_power();
+    }
+
     /// Follow what automation runs this frame: the keep-awake hold, the Low-Power frame's rate,
     /// and Low-Power on by itself ([`crate::app::App::follow_automation`]).
     pub fn follow_automation(&mut self, running: crate::low_power::Running, switch: bool) {
@@ -154,12 +160,6 @@ impl<'a, S: Shell> UiContext<'a, S> {
                 pyreal_client_contract::feedback::Feedback::LOCAL,
             );
         }
-    }
-
-    /// The kept assessments' file, read when a character comes into the world and written once a
-    /// change has rested and when it leaves.
-    pub fn service_kept_appraisals(&mut self) {
-        self.app.service_kept_appraisals(false);
     }
 
     /// The character's backups: kept when `on`, the log-in record once the character has
@@ -429,6 +429,25 @@ impl<'a, S: Shell> UiContext<'a, S> {
     #[must_use]
     pub fn render_point(&self, pos: &pyreal_primitives::Position) -> Option<[f32; 3]> {
         self.app.render_point(pos)
+    }
+
+    /// The trap zones Show Terrain Passability colours round the character: the ones the travel's
+    /// routes go round.
+    #[must_use]
+    pub fn land_traps(
+        &self,
+    ) -> [Option<pyreal_client_contract::overlay::LandTrap>;
+           pyreal_client_contract::overlay::LAND_TRAPS] {
+        self.app.land_traps()
+    }
+
+    /// The lava and acid floors Show Terrain Passability colours round the character: the cells
+    /// the walks treat as hazard floors.
+    pub fn land_floors(
+        &mut self,
+    ) -> [Option<pyreal_client_contract::overlay::LandFloor>;
+           pyreal_client_contract::overlay::LAND_FLOORS] {
+        self.app.land_floors()
     }
 
     /// …writable.

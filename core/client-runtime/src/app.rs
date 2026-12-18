@@ -728,6 +728,13 @@ pub struct App<S: Shell> {
     /// How many journeys the interface has asked for: their ids are this with
     /// [`crate::travel::NATIVE_TRIP`] set, apart from the plugins'.
     native_trips: u64,
+    /// The lava and acid floors Show Terrain Passability colours, worked out for a landblock and
+    /// list once its cells are loaded.
+    land_floors: Option<(
+        u16,
+        pyreal_navigation::dungeon::known_hazards::HazardWorld,
+        Vec<pyreal_client_contract::overlay::LandFloor>,
+    )>,
     /// The spell table, read for the travel once a world is entered: which spells are recalls.
     nav_spells: Option<std::sync::Arc<pyreal_assets::tables::SpellTable>>,
     /// The Training Academy's landblocks, read for the travel once a world is entered.
@@ -1466,10 +1473,11 @@ fn nav_held(
         .find(|i| world.weenie(*i).is_some_and(|w| w.pwd.name == name))
 }
 
-/// The portals in sight, for the travel.
+/// The portals in sight, for the travel; an object of class `also` counts as one whatever its kind.
 fn nav_portals(
     world: &pyreal_client_model::world::World,
     character: Option<&crate::character::Character>,
+    also: Option<u32>,
 ) -> Vec<crate::travel::PortalSeen> {
     let Some(character) = character else {
         return Vec::new();
@@ -1478,20 +1486,19 @@ fn nav_portals(
         .tables
         .physics
         .iter()
-        .filter_map(|(id, _)| nav_portal(world, character, id))
+        .filter_map(|(id, _)| nav_portal(world, character, id, also))
         .collect()
 }
 
-/// Object `id` as a portal the character can see, when it is one.
+/// Object `id` as a portal the character can see, when it is one ([`counts_as_portal`]).
 fn nav_portal(
     world: &pyreal_client_model::world::World,
     character: &crate::character::Character,
     id: pyreal_primitives::ObjectId,
+    also: Option<u32>,
 ) -> Option<crate::travel::PortalSeen> {
-    /// `ObjectDescriptionFlag` bit 18: the object is a portal.
-    const PORTAL: u32 = 0x0004_0000;
     let w = world.weenie(id)?;
-    if w.pwd.bitfield & PORTAL == 0 {
+    if !counts_as_portal(w.pwd.bitfield, w.pwd.wcid, also) {
         return None;
     }
     let o = character
@@ -1506,6 +1513,93 @@ fn nav_portal(
             position: o.position,
         },
     })
+}
+
+/// The first object id the server's listed traps are given as obstacles: far above any the server
+/// hands out.
+const TRAP_IDS: u32 = 0xFE00_0000;
+
+/// The harmful spots the server of `world` places in the landblock the character stands in (the
+/// list the patrol keeps out of, [`pyreal_navigation::dungeon::known_hazards`]), as obstacles the
+/// travel's routes go round: the server never shows them, so they are not among the objects.
+fn nav_traps(
+    world: pyreal_navigation::dungeon::known_hazards::HazardWorld,
+    at: Option<&pyreal_primitives::Position>,
+) -> Vec<crate::travel::WorldObstacle> {
+    use pyreal_navigation::{Obstacle, ObstacleKind};
+    use pyreal_primitives::{CellId, Frame, ObjectId, Position, Quat, Vec3};
+    let Some(at) = at else { return Vec::new() };
+    let block = u16::try_from(at.cell.0 >> 16).unwrap_or(0);
+    pyreal_navigation::dungeon::known_hazards::spots(world, &[], block)
+        .into_iter()
+        .zip(0u32..)
+        .map(|(spot, i)| {
+            // A spot's listed radius is where the body's middle sets it off (the simulator saw a
+            // plate fire 1.86 m off its 1.87, never further); the planner adds the body's
+            // clearance round the column, and its sway round that.
+            let nav = pyreal_navigation::NavConfig::default();
+            let own = spot.radius - f64::from(nav.agent.radius + nav.margin);
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let reach = (own * 100.0).round().clamp(0.0, f64::from(u16::MAX)) as u16;
+            #[allow(clippy::cast_possible_truncation)]
+            let place = Vec3::new(spot.x as f32, spot.y as f32, spot.z as f32);
+            crate::travel::WorldObstacle {
+                obstacle: Obstacle {
+                    id: ObjectId(TRAP_IDS + i),
+                    position: Position::new(CellId(spot.cell), Frame::new(place, Quat::IDENTITY)),
+                    setup: std::sync::Arc::default(),
+                    scale: 1.0,
+                    kind: ObstacleKind::Trap(reach),
+                },
+                name: spot.name,
+            }
+        })
+        .collect()
+}
+
+/// The trap zones Show Terrain Passability colours: the traps [`nav_traps`] hands the travel,
+/// nearest `at` first, each as far round as the body's middle sets it off (its reach, and the
+/// clearance and sway the planner adds round it).
+fn land_traps(
+    world: pyreal_navigation::dungeon::known_hazards::HazardWorld,
+    at: Option<&pyreal_primitives::Position>,
+) -> [Option<pyreal_client_contract::overlay::LandTrap>; pyreal_client_contract::overlay::LAND_TRAPS]
+{
+    use pyreal_client_contract::overlay::LandTrap;
+    let mut out = [None; pyreal_client_contract::overlay::LAND_TRAPS];
+    let Some(here) = at else { return out };
+    let nav = pyreal_navigation::NavConfig::default();
+    let mut traps: Vec<LandTrap> = nav_traps(world, at)
+        .into_iter()
+        .filter_map(|t| {
+            let pyreal_navigation::ObstacleKind::Trap(reach) = t.obstacle.kind else {
+                return None;
+            };
+            Some(LandTrap {
+                at: t.obstacle.position,
+                radius: f32::from(reach) / 100.0 + nav.agent.radius + nav.margin,
+            })
+        })
+        .collect();
+    // The traps are all in the character's landblock, whose space their places share.
+    let far = |t: &LandTrap| {
+        let (a, b) = (t.at.frame.origin, here.frame.origin);
+        (a.x - b.x).powi(2) + (a.y - b.y).powi(2) + (a.z - b.z).powi(2)
+    };
+    traps.sort_by(|a, b| far(a).total_cmp(&far(b)));
+    for (slot, t) in out.iter_mut().zip(traps) {
+        *slot = Some(t);
+    }
+    out
+}
+
+/// Whether an object of description flags `bitfield` and class `wcid` is a portal to the travel:
+/// one the server marks as a portal, or one of class `also`, the portal a journey goes through,
+/// whatever its kind (an object that sends by a spell when used, such as the Resonant Portal).
+fn counts_as_portal(bitfield: u32, wcid: u32, also: Option<u32>) -> bool {
+    /// `ObjectDescriptionFlag` bit 18: the object is a portal.
+    const PORTAL: u32 = 0x0004_0000;
+    bitfield & PORTAL != 0 || also.is_some_and(|c| c != 0 && c == wcid)
 }
 
 /// The world's objects as `--nav-proof` obstacles: every door, open when its body is ethereal,
@@ -1571,3 +1665,63 @@ fn nav_obstacles(
 #[cfg(test)]
 #[path = "resolution_app_tests.rs"]
 mod resolution_app_tests;
+
+#[cfg(test)]
+mod nav_traps_tests {
+    use pyreal_navigation::dungeon::known_hazards::HazardWorld;
+    use pyreal_navigation::ObstacleKind;
+    use pyreal_primitives::{CellId, Frame, Position, Quat, Vec3};
+
+    fn in_cell(cell: u32) -> Position {
+        Position::new(
+            CellId(cell),
+            Frame::new(Vec3::new(326.0, -99.6, 0.0), Quat::IDENTITY),
+        )
+    }
+
+    /// In the Tusker Holding the travel is handed its 18 Tusker's Friend plates as traps, each its
+    /// own reach of 1.12 m and 0.1 m for the walk's sway; nowhere, or in a landblock with none,
+    /// nothing.
+    #[test]
+    fn the_travel_is_handed_the_listed_traps_of_the_characters_landblock() {
+        let traps = super::nav_traps(HazardWorld::Eor, Some(&in_cell(0x5B48_0384)));
+        assert_eq!(traps.len(), 18);
+        assert!(traps
+            .iter()
+            .all(|t| t.obstacle.kind == ObstacleKind::Trap(132) && t.name == "Tusker's Friend"));
+        assert!(traps.iter().all(|t| t.obstacle.id.0 >= super::TRAP_IDS));
+        assert!(super::nav_traps(HazardWorld::Eor, None).is_empty());
+        assert!(super::nav_traps(HazardWorld::Eor, Some(&in_cell(0xA9B4_0001))).is_empty());
+    }
+
+    /// Show Terrain Passability colours the same plates, nearest first, each as far round as the
+    /// simulator saw one fire (1.87 m); nowhere, or in a landblock with none, nothing.
+    #[test]
+    fn the_overlay_colours_the_traps_the_travel_is_handed_nearest_first() {
+        let here = in_cell(0x5B48_0384);
+        let traps = super::land_traps(HazardWorld::Eor, Some(&here));
+        let laid: Vec<_> = traps.iter().flatten().collect();
+        assert_eq!(laid.len(), 18);
+        let handed = super::nav_traps(HazardWorld::Eor, Some(&here));
+        for t in &laid {
+            assert!(handed.iter().any(|h| h.obstacle.position == t.at));
+            assert!((t.radius - 1.87).abs() < 0.01, "{}", t.radius);
+        }
+        let far: Vec<f32> = laid
+            .iter()
+            .map(|t| {
+                let (a, b) = (t.at.frame.origin, here.frame.origin);
+                (a.x - b.x).powi(2) + (a.y - b.y).powi(2) + (a.z - b.z).powi(2)
+            })
+            .collect();
+        assert!(far.windows(2).all(|w| w[0] <= w[1]), "{far:?}");
+        assert!(super::land_traps(HazardWorld::Eor, None)
+            .iter()
+            .all(Option::is_none));
+        assert!(
+            super::land_traps(HazardWorld::Eor, Some(&in_cell(0xA9B4_0001)))
+                .iter()
+                .all(Option::is_none)
+        );
+    }
+}

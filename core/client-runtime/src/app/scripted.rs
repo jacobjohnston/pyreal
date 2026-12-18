@@ -3,6 +3,92 @@
 use super::*;
 
 impl<S: Shell> App<S> {
+    /// The trap zones Show Terrain Passability colours round the character: the ones the travel's
+    /// routes go round.
+    pub(crate) fn land_traps(
+        &self,
+    ) -> [Option<pyreal_client_contract::overlay::LandTrap>;
+           pyreal_client_contract::overlay::LAND_TRAPS] {
+        let at = self
+            .world
+            .as_ref()
+            .and_then(|w| w.character.as_ref())
+            .filter(|_| self.playable_at.is_some())
+            .map(crate::character::Character::position);
+        land_traps(
+            pyreal_navigation::dungeon::known_hazards::HazardWorld::of(
+                self.hud.era.era,
+                self.interaction.wire_1999,
+            ),
+            at.as_ref(),
+        )
+    }
+
+    /// The lava and acid floors Show Terrain Passability colours round the character, nearest
+    /// first: the cells the server's list covers whole, which the walks treat as hazard floors.
+    pub(crate) fn land_floors(
+        &mut self,
+    ) -> [Option<pyreal_client_contract::overlay::LandFloor>;
+           pyreal_client_contract::overlay::LAND_FLOORS] {
+        let mut out = [None; pyreal_client_contract::overlay::LAND_FLOORS];
+        let world = pyreal_navigation::dungeon::known_hazards::HazardWorld::of(
+            self.hud.era.era,
+            self.interaction.wire_1999,
+        );
+        let Some(c) = self
+            .world
+            .as_ref()
+            .and_then(|w| w.character.as_ref())
+            .filter(|_| self.playable_at.is_some())
+        else {
+            return out;
+        };
+        let here = c.position();
+        let block = u16::try_from(here.cell.0 >> 16).unwrap_or(0);
+        if self
+            .land_floors
+            .as_ref()
+            .is_none_or(|(b, w, _)| *b != block || *w != world)
+        {
+            let land = c.land();
+            self.land_floors =
+                pyreal_navigation::dungeon::known_hazards::floor_boxes(world, &[], block, |cell| {
+                    pyreal_physics::source::LandSource::env_cell(&**land, cell)
+                })
+                .map(|boxes| {
+                    let at = |cell, v| {
+                        pyreal_primitives::Position::new(
+                            pyreal_primitives::CellId(cell),
+                            pyreal_primitives::Frame::new(v, pyreal_primitives::Quat::IDENTITY),
+                        )
+                    };
+                    let floors = boxes
+                        .into_iter()
+                        .map(|b| pyreal_client_contract::overlay::LandFloor {
+                            from: at(b.cell, b.low),
+                            to: at(b.cell, b.high),
+                        })
+                        .collect();
+                    (block, world, floors)
+                });
+        }
+        let Some((_, _, floors)) = self.land_floors.as_ref() else {
+            return out;
+        };
+        let far = |f: &pyreal_client_contract::overlay::LandFloor| {
+            let (a, b, h) = (f.from.frame.origin, f.to.frame.origin, here.frame.origin);
+            let (dx, dy) = ((a.x + b.x) * 0.5 - h.x, (a.y + b.y) * 0.5 - h.y);
+            let dz = (a.z + b.z) * 0.5 - h.z;
+            dx * dx + dy * dy + dz * dz
+        };
+        let mut near: Vec<_> = floors.iter().collect();
+        near.sort_by(|a, b| far(a).total_cmp(&far(b)));
+        for (slot, f) in out.iter_mut().zip(near) {
+            *slot = Some(*f);
+        }
+        out
+    }
+
     /// The world's identity for the travel's store: its name and the server's address, since two
     /// servers may share a name and hold different portals, and the account, as each account
     /// learns its own.
@@ -23,6 +109,124 @@ impl<S: Shell> App<S> {
         let idle = self.teleport.anim.state == crate::teleport::TeleportAnimState::Off;
         self.travel
             .watch_outside_use(at, idle, self.timer.local_time);
+    }
+
+    /// Teach the travel the recalls the player sets off by hand, the ties it casts, the lifestones
+    /// and portals it uses and the positions the server keeps for it, the body at `at`.
+    fn learn_player_recalls(&mut self, at: Option<&pyreal_primitives::Position>) {
+        use pyreal_client_model::Request as R;
+        let sent = std::mem::take(&mut self.interaction.sent_for_travel);
+        let world = &self.objects.world;
+        let name = world
+            .player
+            .and_then(|p| world.weenie(p))
+            .map(|w| w.pwd.name.clone())
+            .unwrap_or_default();
+        if name.is_empty() {
+            return;
+        }
+        let wall = self.timer.local_time;
+        let table = world
+            .magic
+            .spell_table
+            .as_deref()
+            .or(self.nav_spells.as_deref());
+        let recall_spell = |spell: u32| {
+            table
+                .and_then(|t| t.spells.get(&spell))
+                .is_some_and(|b| super::NAV_RECALL_KINDS.contains(&b.meta_spell_type))
+        };
+        let objects = &self.objects;
+        let place = |id: pyreal_primitives::ObjectId| objects.presence(id).and_then(|p| p.position);
+        // An item used from the pack, not one standing in the world, that casts a spell.
+        let item_spell = |id: pyreal_primitives::ObjectId| {
+            world
+                .weenie(id)
+                .and_then(|w| w.pwd.spell_id.map(u32::from))
+                .filter(|_| place(id).is_none())
+        };
+        let lifestone = |id: pyreal_primitives::ObjectId| {
+            world
+                .weenie(id)
+                .is_some_and(|w| w.pwd.obj_type & pyreal_rules::weenie::item_type::LIFESTONE != 0)
+        };
+        let character = self.world.as_ref().and_then(|w| w.character.as_ref());
+        let portal = |id| character.and_then(|c| super::nav_portal(world, c, id, None));
+        for r in &sent {
+            if let R::CastTargetedSpell(m) = r {
+                let target = if lifestone(m.target) {
+                    place(m.target).map(crate::travel::TieTarget::Lifestone)
+                } else {
+                    portal(m.target).map(|s| crate::travel::TieTarget::Portal(s.sighting))
+                };
+                if let Some(target) = target {
+                    self.travel.spell_cast_at(m.spell_id, &target, wall);
+                }
+                continue;
+            }
+            if let Some(recall) = crate::travel::recall_set_off(r, &recall_spell, &item_spell) {
+                self.travel.recall_used(recall, wall);
+                continue;
+            }
+            let R::UseEvent(u) = r else { continue };
+            if lifestone(u.object) {
+                if let Some(stone) = place(u.object) {
+                    self.travel.lifestone_used(stone, wall);
+                }
+            } else if let Some(seen) = portal(u.object) {
+                // A portal the player uses: Portal Recall goes where it sends.
+                self.travel.portal_used(seen, &name, wall);
+            }
+        }
+        if let Some(q) = world.player_qualities() {
+            let kept: Vec<(u32, pyreal_primitives::Position)> = q
+                .positions
+                .iter()
+                .flatten()
+                .map(|(k, p)| (*k, pyreal_primitives::Position::from(*p)))
+                .collect();
+            if !kept.is_empty() {
+                self.travel.recall_positions(&name, &kept);
+            }
+        }
+        if let Some(at) = at {
+            let portal_space = self.teleport.anim.state != crate::teleport::TeleportAnimState::Off;
+            self.travel.recall_landing(at, portal_space, wall, &name);
+        }
+    }
+
+    /// What the server said this frame (`events`, and the chat `lines` they made): a tie or a
+    /// lifestone that took teaches the travel the recall it sets.
+    pub(super) fn travel_recall_answers(
+        &mut self,
+        events: &[pyreal_client_net::client_session::SessionEvent],
+        lines: &[pyreal_client_contract::chat::interface::ChatMessage],
+    ) {
+        let world = &self.objects.world;
+        let name = world
+            .player
+            .and_then(|p| world.weenie(p))
+            .map(|w| w.pwd.name.clone())
+            .unwrap_or_default();
+        if name.is_empty() {
+            return;
+        }
+        let wall = self.timer.local_time;
+        let codes: Vec<u32> = crate::frame_hook::outcomes_of(events)
+            .into_iter()
+            .filter_map(|o| match o {
+                crate::frame_hook::Outcome::WeenieError { code } => Some(code),
+                _ => None,
+            })
+            .collect();
+        self.travel.server_errors(&codes, wall, &name);
+        let kinds: Vec<u8> = lines.iter().map(|l| l.ty).collect();
+        let body = self
+            .world
+            .as_ref()
+            .and_then(|w| w.character.as_ref())
+            .map(crate::character::Character::position);
+        self.travel.server_lines(&kinds, body.as_ref(), wall, &name);
     }
 
     /// The travel's frame, with `--nav-proof`'s before it: read where the player is and what
@@ -78,6 +282,7 @@ impl<S: Shell> App<S> {
                 .filter(|_| self.playable_at.is_some())
                 .map(crate::character::Character::position);
             self.travel.idle(at.as_ref());
+            self.learn_player_recalls(at.as_ref());
             self.watch_outside_portal_use(at.as_ref());
             self.travel_player_moves = self.player_moves;
             self.travel_status = crate::travel::TravelStatus {
@@ -92,10 +297,38 @@ impl<S: Shell> App<S> {
             .filter(|_| playable)
             .map(crate::character::Character::position);
         let land = character.map(|c| std::sync::Arc::clone(c.land()));
-        let obstacles = character.map(|c| nav_obstacles(&self.objects.world, c));
+        let obstacles = character.map(|c| {
+            let mut list = nav_obstacles(&self.objects.world, c);
+            // The traps the server places and never shows: routes go round them.
+            list.extend(nav_traps(
+                pyreal_navigation::dungeon::known_hazards::HazardWorld::of(
+                    self.hud.era.era,
+                    self.interaction.wire_1999,
+                ),
+                at.as_ref(),
+            ));
+            list
+        });
         // The cells a house's barrier would stop the character at: routes go round them.
         let fences = character.map(|c| c.world.fenced_cells(c.handle));
-        let portals = nav_portals(&self.objects.world, character);
+        // The listed lava and acid pools where the character is: walls for a trip off traps.
+        let pools = at.as_ref().map(|p| {
+            pyreal_navigation::dungeon::known_hazards::floor_cells(
+                pyreal_navigation::dungeon::known_hazards::HazardWorld::of(
+                    self.hud.era.era,
+                    self.interaction.wire_1999,
+                ),
+                &[],
+                u16::try_from(p.cell.0 >> 16).unwrap_or(0),
+            )
+            .into_iter()
+            .collect::<Vec<u32>>()
+        });
+        let portals = nav_portals(
+            &self.objects.world,
+            character,
+            self.travel.portal_class_on_the_way(),
+        );
         let idle = self.teleport.anim.state == crate::teleport::TeleportAnimState::Off;
         let world = self.travel_world();
         if self.nav_spells.is_none() && at.is_some() {
@@ -159,6 +392,9 @@ impl<S: Shell> App<S> {
         if let Some(cells) = fences {
             self.travel.set_fences(cells);
         }
+        if let Some(cells) = pools {
+            self.travel.set_pools(cells);
+        }
         // A door the server answered as locked is planned round; one only slow to open is not.
         for door in self.objects.take_lock_answers() {
             self.travel.door_answered_locked(door);
@@ -216,6 +452,7 @@ impl<S: Shell> App<S> {
                 .and_then(|w| w.character.as_ref())
                 .is_some_and(crate::character::Character::is_dead),
         });
+        self.learn_player_recalls(at.as_ref());
         self.watch_outside_portal_use(at.as_ref());
         self.travel_player_moves = self.player_moves;
         self.travel_status = crate::travel::TravelStatus {

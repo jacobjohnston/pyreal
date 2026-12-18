@@ -333,6 +333,7 @@ impl<S: Shell> App<S> {
             travel,
             travel_status: crate::travel::TravelStatus::default(),
             native_trips: 0,
+            land_floors: None,
             nav_spells: None,
             nav_academies: None,
             travel_fizzles: 0,

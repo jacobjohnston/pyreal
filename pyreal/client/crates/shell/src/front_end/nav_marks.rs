@@ -211,12 +211,20 @@ impl<H: Host> ClientShell<H> {
             }
         }
         cx.present_mut().set_nav_marks(&surface.marks);
-        // RynthSuite's colouring of the land a character can't cross.
+        // RynthSuite's colouring of the land a character can't cross, and the traps navigation
+        // goes round.
         let shade = self
             .horizon
             .ui
             .as_ref()
-            .and_then(|ui| ui.land_shade_shown());
+            .and_then(|ui| ui.land_shade_shown())
+            .map(|mut s| {
+                if s.trap >> 24 != 0 {
+                    s.traps = cx.land_traps();
+                    s.floors = cx.land_floors();
+                }
+                s
+            });
         cx.present_mut().set_land_shade(shade);
         let labels = surface
             .labels

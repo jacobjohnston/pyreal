@@ -1,11 +1,12 @@
 //! The land's passability laid on the drawn ground round the character
 //! ([`pyreal_client_contract::overlay::LandShade`]): worked out from the original land when the
 //! character steps into another land cell or the ask changes, and placed in render space each
-//! frame, so it stays on the ground as the world recentres.
+//! frame, so it stays on the ground as the world recentres. The trap zones are placed each frame,
+//! indoors too.
 
 use std::time::{Duration, Instant};
 
-use pyreal_client_contract::overlay::LandShade;
+use pyreal_client_contract::overlay::{LandShade, LAND_FLOORS, LAND_TRAPS};
 use pyreal_client_runtime::character::Character;
 use pyreal_engine::renderer::{land_cell, land_kind, LAND_SIDE};
 use pyreal_navigation::passability::{land_passability, Footing, CELL};
@@ -14,6 +15,9 @@ use pyreal_primitives::{CellId, Frame, Position, Quat, Vec3};
 /// How often the passability is worked out again while the character stays in one cell: landblocks
 /// arriving late are coloured soon after.
 const AGAIN: Duration = Duration::from_secs(2);
+
+const _: () = assert!(LAND_TRAPS == pyreal_engine::renderer::LAND_TRAPS);
+const _: () = assert!(LAND_FLOORS == pyreal_engine::renderer::LAND_FLOORS);
 
 /// The cells of the grid west and south of the character's own.
 #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
@@ -74,7 +78,7 @@ impl LandShadeState {
     }
 
     /// The engine's colouring for this frame round `character`, `offset` added to its render
-    /// space; off with no ask or no character, or indoors.
+    /// space; off with no ask or no character, and only the trap zones indoors.
     pub fn frame(
         &mut self,
         character: Option<&Character>,
@@ -85,10 +89,32 @@ impl LandShadeState {
             self.made = None;
             return out;
         };
+        out.outline = ask.outline;
+        out.dots = ask.dots;
+        if ask.trap >> 24 != 0 {
+            out.trap = crate::gpu::packed_rgba(ask.trap);
+            for (slot, t) in out.traps.iter_mut().zip(ask.traps.iter().flatten()) {
+                let at = crate::bridge::frame_point(&c.render_frame_of(t.at)) + offset;
+                *slot = at.extend(t.radius);
+                out.trap_count += 1;
+            }
+            for (slot, f) in out.floors.iter_mut().zip(ask.floors.iter().flatten()) {
+                let place = |p| crate::bridge::frame_point(&c.render_frame_of(p)) + offset;
+                *slot = (place(f.from), place(f.to));
+                out.floor_count += 1;
+            }
+        }
         let here = c.position();
         if !here.cell.is_outdoor() {
             return out;
         }
+        // The grid's own ask: the trap zones change as the character walks without changing it.
+        let ask = LandShade {
+            trap: 0,
+            traps: [None; LAND_TRAPS],
+            floors: [None; LAND_FLOORS],
+            ..ask
+        };
         let (x, y) = pyreal_navigation::passability::world_xy(&here);
         let cell = cell_at(x, y);
         let stale = self
@@ -104,7 +130,6 @@ impl LandShadeState {
         out.origin = at.truncate();
         out.cells.copy_from_slice(&self.cells);
         out.colours = [ask.floor, ask.wade, ask.steep, ask.water].map(crate::gpu::packed_rgba);
-        out.outline = ask.outline;
         out.on = true;
         out
     }

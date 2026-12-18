@@ -867,7 +867,7 @@ pub fn lamps_held(lamps: f32, own: f32, ceiling: f32) -> f32 {
 }
 
 /// The frame uniform's bytes.
-pub const FRAME_SIZE: u64 = 4656;
+pub const FRAME_SIZE: u64 = 6704;
 /// Where the waypoint's ring lies in the frame uniform: after the shadows' pools of darkness.
 const WAYPOINT_AT: usize = 1216;
 /// Where the navigation marks lie in the frame uniform: after the pictures' mip bias.
@@ -1263,9 +1263,27 @@ pub struct LandShade {
     /// How opaque the rim of ground a body can't cross is drawn in its own colour, 0 to 1; 0 for
     /// none.
     pub outline: f32,
-    /// Drawn at all.
+    /// Metres between the rim's dots along each edge; 0 for a solid rim.
+    pub dots: f32,
+    /// The grid drawn at all.
     pub on: bool,
+    /// The trap zones' colour, packed as the others; drawn over the grid, on any still surface.
+    pub trap: u32,
+    /// The trap zones: each one's middle, render space, and w its radius, metres.
+    pub traps: [glam::Vec4; LAND_TRAPS],
+    /// How many of `traps` are laid.
+    pub trap_count: usize,
+    /// The hazard floors coloured as trap zones: each the box round a cell's floor, its lowest
+    /// south-west corner and its highest north-east one, render space.
+    pub floors: [(glam::Vec3, glam::Vec3); LAND_FLOORS],
+    /// How many of `floors` are laid.
+    pub floor_count: usize,
 }
+
+/// The most trap zones a [`LandShade`] lays.
+pub const LAND_TRAPS: usize = 64;
+/// The most hazard floors a [`LandShade`] lays.
+pub const LAND_FLOORS: usize = 32;
 
 impl Default for LandShade {
     fn default() -> Self {
@@ -1274,7 +1292,13 @@ impl Default for LandShade {
             cells: [0; LAND_SIDE * LAND_SIDE],
             colours: [0; 4],
             outline: 0.0,
+            dots: 0.0,
             on: false,
+            trap: 0,
+            traps: [glam::Vec4::ZERO; LAND_TRAPS],
+            trap_count: 0,
+            floors: [(glam::Vec3::ZERO, glam::Vec3::ZERO); LAND_FLOORS],
+            floor_count: 0,
         }
     }
 }
@@ -1292,7 +1316,8 @@ pub fn land_cell(sw_to_ne: bool, kinds: [u32; 2], walls: [u8; 2]) -> u32 {
 
 impl LandShade {
     /// The frame uniform's rows for it: where the grid lies and its cell's side (0 while it is
-    /// off), the colours and the rim's opacity, then the cells four to a row.
+    /// off), the colours, the rim's opacity and its dots, the trap zones' colour and how many
+    /// circles (low half) and floors (high half) are laid, then the cells four to a row.
     #[must_use]
     #[allow(clippy::cast_precision_loss)] // a side of sixteen
     pub fn frame_rows(&self) -> ([f32; 4], [u32; 8], [[u32; 4]; LAND_SIDE * LAND_SIDE / 4]) {
@@ -1310,12 +1335,34 @@ impl LandShade {
                 c[2],
                 c[3],
                 self.outline.clamp(0.0, 1.0).to_bits(),
-                0,
-                0,
-                0,
+                self.dots.max(0.0).to_bits(),
+                self.trap,
+                // LINT-OK: at most LAND_TRAPS and LAND_FLOORS.
+                #[allow(clippy::cast_possible_truncation)]
+                {
+                    self.trap_count.min(LAND_TRAPS) as u32
+                        | (self.floor_count.min(LAND_FLOORS) as u32) << 16
+                },
             ],
             rows,
         )
+    }
+
+    /// The frame uniform's rows of the trap zones: each one's middle and radius.
+    #[must_use]
+    pub fn trap_rows(&self) -> [[f32; 4]; LAND_TRAPS] {
+        self.traps.map(|t| t.to_array())
+    }
+
+    /// The frame uniform's rows of the hazard floors: each one's low corner, then its high one.
+    #[must_use]
+    pub fn floor_rows(&self) -> [[f32; 4]; LAND_FLOORS * 2] {
+        let mut rows = [[0.0; 4]; LAND_FLOORS * 2];
+        for (i, (lo, hi)) in self.floors.iter().enumerate() {
+            rows[i * 2] = lo.extend(0.0).to_array();
+            rows[i * 2 + 1] = hi.extend(0.0).to_array();
+        }
+        rows
     }
 }
 
@@ -5772,6 +5819,13 @@ impl Renderer {
                     f32::from_bits(flags),
                 ],
             );
+        }
+        // The land's trap zones: each one's middle and radius, then the hazard floors' boxes.
+        for row in self.land_shade.trap_rows() {
+            f32s(&mut frame, &row);
+        }
+        for row in self.land_shade.floor_rows() {
+            f32s(&mut frame, &row);
         }
         frame.resize(usize::try_from(FRAME_SIZE).unwrap_or(0), 0);
         gpu.queue.write_buffer(&self.frame_buffer, 0, &frame);

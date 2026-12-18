@@ -524,7 +524,7 @@ fn read_client(w: &Windows, state: &GameState, port: &Port, c: Client) -> Read {
         Client::Land(f) => {
             let l = w.options_page.land_view;
             read.value = Some(match f {
-                LandField::Terrain => Val::Bool(l.terrain),
+                LandField::Terrain => Val::Pick(l.terrain.pick()),
                 LandField::Mesh => Val::Bool(l.mesh),
                 LandField::Floor => Val::Bool(l.floor),
                 LandField::Walls => Val::Bool(l.walls),
@@ -923,11 +923,11 @@ impl Windows {
             }
             Client::Land(field) => {
                 use crate::land_view::{
-                    DETAIL_KEY, FLOOR_KEY, MESH_KEY, RADIUS_KEY, TERRAIN_KEY, WALLS_KEY,
+                    Terrain, DETAIL_KEY, FLOOR_KEY, MESH_KEY, RADIUS_KEY, TERRAIN_KEY, WALLS_KEY,
                 };
                 let n = number(val);
                 let (key, value) = match field {
-                    LandField::Terrain => (TERRAIN_KEY, on.to_string()),
+                    LandField::Terrain => (TERRAIN_KEY, Terrain::from_pick(pick).word().to_owned()),
                     LandField::Mesh => (MESH_KEY, on.to_string()),
                     LandField::Floor => (FLOOR_KEY, on.to_string()),
                     LandField::Walls => (WALLS_KEY, on.to_string()),

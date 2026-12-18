@@ -345,6 +345,37 @@ pub struct LandShade {
     /// How opaque the rim of steep ground or water is drawn in its own colour where it meets
     /// ground a body walks, 0 to 1; 0 draws no rim.
     pub outline: f32,
+    /// Metres between the rim's dots along each edge; 0 draws it solid.
+    pub dots: f32,
+    /// A trap zone ([`LandTrap`]), drawn over the other kinds, indoors too, with the same rim.
+    pub trap: u32,
+    /// The trap zones to colour, the nearest first: whoever knows them fills them in.
+    pub traps: [Option<LandTrap>; LAND_TRAPS],
+    /// The hazard floors to colour as trap zones, the nearest first, likewise.
+    pub floors: [Option<LandFloor>; LAND_FLOORS],
+}
+
+/// The most trap zones a [`LandShade`] colours.
+pub const LAND_TRAPS: usize = 64;
+
+/// The most hazard floors a [`LandShade`] colours.
+pub const LAND_FLOORS: usize = 32;
+
+/// A dungeon cell whose whole floor is a hazard (a lava or acid sheet), as the walks treat it: the
+/// box round its floor, from its lowest south-west corner to its highest north-east one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LandFloor {
+    pub from: pyreal_primitives::Position,
+    pub to: pyreal_primitives::Position,
+}
+
+/// A harmful spot the server places and never shows (a trap plate, hot or foul air), as
+/// navigation keeps out of it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LandTrap {
+    pub at: pyreal_primitives::Position,
+    /// Metres level from `at` within which the body's middle sets it off.
+    pub radius: f32,
 }
 
 /// Where an administrator's teleport aims: the drawn surface under the pointer (the ground, a

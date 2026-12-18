@@ -320,12 +320,12 @@ fn the_tabs_and_their_rows_are_rynthais_in_its_order() {
     // Items panel's), the 5 for salvaging what you
     // carry, the 4 of route recording that RynthAi keeps out of its window, Record Spacing from
     // its Nav panel, Lines to Other Monsters, which RynthAi draws with Show Line of Sight, and
-    // Pyreal's own No melee on monsters in lava or acid; less the 102 rows that can never do
+    // Pyreal's own No melee on monsters in lava or acid and Traverse Known Traps; less the 102 rows that can never do
     // anything in Pyreal, that RynthAi never reads or that Pyreal does its own way. The Hotkeys
     // editor and Remember Open Windows and Positions were among those, and they work in Pyreal
     // now, so they are counted again. The 7 of RynthAi's Crafting tab's Ammo part sit under
     // Missile Ammo Crafting.
-    assert_eq!(rows, 362 + 14 + 5 + 4 + 1 + 1 + 1 - 102 + 2 + 7);
+    assert_eq!(rows, 362 + 14 + 5 + 4 + 1 + 1 + 1 + 1 - 102 + 2 + 7);
     let sections: usize = tabs
         .iter()
         .map(|t| {
@@ -1430,12 +1430,21 @@ fn the_land_rows_set_what_is_coloured_on_the_ground() {
         terrain,
         "navigation/nav-marker-display/show-terrain-passability"
     );
-    let out = set_row(&mut h, &state, terrain, &Val::Bool(true));
+    assert_eq!(h.ui.windows.rynth_live(&state)[terrain], Val::Pick(0));
+    let out = set_row(&mut h, &state, terrain, &Val::Pick(1));
     assert_eq!(
         out.settings,
-        [("rynth-terrain-passability".to_owned(), "true".to_owned())]
+        [("rynth-terrain-passability".to_owned(), "subtle".to_owned())]
     );
-    assert_eq!(h.ui.windows.rynth_live(&state)[terrain], Val::Bool(true));
+    assert_eq!(h.ui.windows.rynth_live(&state)[terrain], Val::Pick(1));
+    let subtle = h.ui.windows.options_page.land_view.shade().expect("on");
+    assert!(subtle.steep >> 24 < STEEP >> 24, "fainter");
+    let out = set_row(&mut h, &state, terrain, &Val::Pick(2));
+    assert_eq!(
+        out.settings,
+        [("rynth-terrain-passability".to_owned(), "visible".to_owned())]
+    );
+    assert_eq!(h.ui.windows.rynth_live(&state)[terrain], Val::Pick(2));
     let shade = h.ui.windows.options_page.land_view.shade().expect("on");
     assert_eq!((shade.steep, shade.water, shade.floor), (STEEP, WATER, 0));
 

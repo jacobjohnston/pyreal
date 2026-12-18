@@ -196,3 +196,43 @@ fn the_matron_hive_marks_acid_floors_and_only_floors() {
     println!("from {start:08X}: {reachable} of {joined} cells reached round the acid");
     assert!(!shut);
 }
+
+/// The acid pool of landblock 0x5774, four cells the End of Retail's list covers whole, is laid as
+/// four boxes round their floors that meet edge to edge, so the overlay draws one zone.
+#[test]
+fn a_pools_cells_are_boxes_round_their_floors_that_meet() {
+    use pyreal_navigation::dungeon::known_hazards::{floor_boxes, floor_cells, HazardWorld};
+    const POOL: u16 = 0x5774;
+    let store = store();
+    let region = pyreal_world_data::landblock::load_region(&store).expect("the region decodes");
+    let land = pyreal_world_data::land_source::DatLandSource::new(store, &region).expect("heights");
+    let src = pyreal_navigation::LandNavSource::new(&land, |_: pyreal_primitives::DataId| None);
+    assert!(
+        floor_boxes(HazardWorld::Eor, &[], POOL, |c| src.env_cell(c)).is_none(),
+        "nothing until its cells are loaded"
+    );
+    land.load_block_cells(pyreal_primitives::LandblockId(POOL));
+    let boxes = floor_boxes(HazardWorld::Eor, &[], POOL, |c| src.env_cell(c)).expect("loaded");
+    let cells: BTreeSet<u32> = boxes.iter().map(|b| b.cell).collect();
+    assert_eq!(cells, floor_cells(HazardWorld::Eor, &[], POOL));
+    // Each a 10 m cell's floor at the pool's bottom, the four together 20 m across.
+    for b in &boxes {
+        let (w, d) = (b.high.x - b.low.x, b.high.y - b.low.y);
+        assert!((w - 10.0).abs() < 0.01 && (d - 10.0).abs() < 0.01, "{b:?}");
+        assert!(
+            (b.low.z + 6.0).abs() < 0.01 && (b.high.z + 6.0).abs() < 0.01,
+            "{b:?}"
+        );
+    }
+    let side = |f: fn(&pyreal_navigation::dungeon::known_hazards::FloorBox) -> (f32, f32)| {
+        let (lo, hi) = boxes
+            .iter()
+            .map(f)
+            .fold((f32::MAX, f32::MIN), |(lo, hi), (a, b)| {
+                (lo.min(a), hi.max(b))
+            });
+        hi - lo
+    };
+    assert!((side(|b| (b.low.x, b.high.x)) - 20.0).abs() < 0.01);
+    assert!((side(|b| (b.low.y, b.high.y)) - 20.0).abs() < 0.01);
+}
