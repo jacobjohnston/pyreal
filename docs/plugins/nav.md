@@ -581,9 +581,11 @@ landblock, cell, area }`. `kind` is `outdoors`, `building` (a building's inside)
 `area` names the stretch of ground a walk from there reaches, by a name of the host's own: two places
 of the same `area` are joined by walking, as the outdoors and the buildings on it are, and a place
 walled off from them, or a dungeon, has another. `kind` and `area` are absent where the host cannot
-tell (an area on ground it has not loaded). It fails `no_world` or `no_target`. Pyreal has no table
-of the land's regions, so every place outdoors, and every building on the land, is in the area
-`outdoors`.
+tell (an area on ground it has not loaded). It fails `no_world` or `no_target`. Pyreal works out the
+land's areas from the terrain when it starts planning: a place outdoors, or in a building on the land,
+is in an area named `land:` and a number, and cliffs too steep to climb and the sea part one area
+from another. Walls, bridges and stairs are not counted. Until the areas are ready, every place
+outdoors is in the area `outdoors`.
 
 ### Shots and rooms
 

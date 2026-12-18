@@ -410,6 +410,9 @@ fn trace_request(world: &pyreal_client_model::World, r: &Request) {
     );
 }
 
+/// The most requests kept for the travel between its frames.
+const SENT_FOR_TRAVEL_KEPT: usize = 256;
+
 pub(super) fn flush_requests(
     inter: &mut Interaction,
     world: &pyreal_client_model::World,
@@ -422,6 +425,13 @@ pub(super) fn flush_requests(
         inter.last_sent.clear();
     }
     inter.last_sent.extend(outbox.iter().cloned());
+    inter.sent_for_travel.extend(outbox.iter().cloned());
+    // Kept short while no travel frame takes them (off the gameplay screen).
+    let over = inter
+        .sent_for_travel
+        .len()
+        .saturating_sub(SENT_FOR_TRAVEL_KEPT);
+    inter.sent_for_travel.drain(..over);
     inter.approach_requests_sent += outbox
         .iter()
         .filter(|r| approaches_the_world(world, r))

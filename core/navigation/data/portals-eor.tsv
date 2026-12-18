@@ -235,6 +235,7 @@ portal	hint	85002	Bookcase	0x005B0285 179.842 -24.810 0.000	0x934B01F7 98.827 31
 portal	hint	85002	Bookcase	0x005B02D8 90.069 -143.999 12.000	0x934B01F7 98.827 31.576 -19.595	0	0	0	-	-	-	-	stands-among-monsters 80 80
 portal	hint	73119	Surface	0x005C010A 30.000 -3.896 0.005	0x700A0032 156.000 37.376 4.890	0	0	0	-	-	-	-	-
 portal	hint	33247	Essence Chambers	0x005E0106 160.969 -29.050 -156.063	0x008C0121 70.000 -42.000 -5.995	0	0	0	-	-	-	-	stands-among-monsters 100 161;leads-among-monsters 425 425
+portal	hint	33246	Harbinger's Lair	0x005E010A 168.991 -29.089 -156.063	0x0070011D 10.000 -10.000 -5.503	0	0	0	-	-	-	-	stands-among-monsters 100 161;leads-among-monsters 115 999
 portal	hint	87341	Harraag's Lair	0x0060010F 134.303 -60.026 -60.063	0x006004BF 120.000 -20.000 0.000	0	0	0	-	-	-	-	stands-among-monsters 135 437;leads-among-monsters 135 437
 portal	hint	87342	Surface	0x00600147 168.606 -99.875 -60.063	0x1B340100 44.030 30.278 64.805	0	0	0	-	-	-	-	stands-among-monsters 135 437
 portal	hint	87342	Surface	0x00600421 118.768 -1.495 -12.063	0x1B340100 44.030 30.278 64.805	0	0	0	-	-	-	-	stands-among-monsters 135 437
@@ -525,6 +526,7 @@ portal	hint	87699	Chamber of Water	0x00C90145 140.000 0.205 -6.063	0x00C90174 27
 portal	hint	87703	Chamber of Air	0x00C90151 139.824 -179.712 -6.063	0x00C9010C 10.000 -70.000 -5.995	0	0	0	100	-	-	-	stands-among-monsters 115 135;leads-among-monsters 115 135
 portal	hint	87702	Surface	0x00C9016B 270.000 0.927 -6.063	0xCE3E001A 84.000 36.000 70.005	0	0	0	-	-	-	-	stands-among-monsters 115 135
 portal	hint	87702	Surface	0x00C901A3 80.000 -379.932 -0.063	0xCE3E001A 84.000 36.000 70.005	0	0	0	-	-	-	-	stands-among-monsters 115 135
+portal	hint	87704	Tanada Han-Tu	0x00C901A8 79.954 -526.972 0.005	0xE74E0027 96.466 157.033 32.005	0	0	0	-	-	-	-	stands-among-monsters 115 135
 portal	hint	40244	Surface	0x00CB0100 0.000 2.931 -30.210	0x73C80024 97.000 94.000 96.005	0	0	0	-	-	-	-	stands-among-monsters 160 220
 portal	hint	40245	Surface	0x00CB016E 160.000 -207.105 -30.210	0x71C80025 98.000 97.000 95.672	0	0	0	-	-	-	-	stands-among-monsters 160 220
 portal	hint	40246	Surface	0x00CB01DC 290.000 -7.203 -30.210	0x72CA0025 104.500 116.000 94.672	0	0	0	-	-	-	-	stands-among-monsters 160 220
@@ -533,6 +535,7 @@ portal	hint	87691	Surface	0x00CD0144 60.239 -70.163 -18.063	0xC6610022 108.000 3
 portal	hint	87691	Surface	0x00CD014B 55.914 -229.933 -18.063	0xC6610022 108.000 36.000 6.005	0	0	0	-	-	-	-	stands-among-monsters 115 135
 portal	hint	87691	Surface	0x00CD0198 210.012 0.426 -12.063	0xC6610022 108.000 36.000 6.005	0	0	0	-	-	-	-	stands-among-monsters 115 135
 portal	hint	87691	Surface	0x00CD01FC 194.696 -269.801 -0.063	0xC6610022 108.000 36.000 6.005	0	0	0	-	-	-	-	stands-among-monsters 115 135
+portal	hint	34948	Rock	0x00CE02AA 3.434 -119.989 0.600	0x00D40610 226.418 -86.950 -11.995	0	0	0	-	-	-	-	stands-among-monsters 160 185;leads-among-monsters 115 185
 portal	hint	35037	Temple of the Three	0x00CE0515 100.000 -105.000 41.790	0x00E50734 70.000 -300.000 0.005	0	0	0	-	-	-	-	stands-among-monsters 160 185;leads-among-monsters 115 220
 portal	hint	32845	Surface	0x00CF055E 70.139 -93.033 -0.063	0x29910017 61.112 160.014 30.005	0	0	0	-	-	-	-	stands-among-monsters 160 185
 portal	hint	1102	Bandit Castle Portal	0x00D0011E 87.937 -159.586 -6.063	0xBDD00006 16.900 120.500 115.100	0	0	0	-	-	-	-	stands-among-monsters 160 160
@@ -646,6 +649,12 @@ portal	hint	32043	Southern Courtyard	0x00F006B2 80.000 -80.000 53.937	0xD5DA0021
 portal	hint	32043	Southern Courtyard	0x00F006BF 80.313 -139.361 54.005	0xD5DA0021 108.054 14.889 116.005	0	0	0	130	-	-	-	stands-among-monsters 160 185
 portal	hint	70091	Eastern Courtyard	0x00F006E1 109.998 -109.905 54.005	0xD6DA0005 6.930 108.053 116.005	0	0	0	130	-	-	-	stands-among-monsters 160 185
 portal	hint	31420	Surface	0x00F1013F 100.000 -150.000 -72.063	0x0A0F0033 158.843 57.416 281.005	0	0	0	150	-	-	-	stands-among-monsters 8 160
+portal	hint	29727	Portal Device	0x00F30235 95.500 -110.000 0.005	0x00F304AF 50.000 -220.000 12.000	0	0	0	-	-	-	-	stands-among-monsters 100 999;leads-among-monsters 100 999
+portal	hint	29721	Guardian	0x00F90730 84.481 -154.897 6.005	0x016001DC 20.000 -100.000 0.005	0	0	0	-	-	-	-	stands-among-monsters 100 135
+portal	hint	29753	Portal Gateway	0x00FA06F4 90.000 -154.308 7.530	0x016001EB 50.000 -40.000 0.005	0	0	0	-	-	-	-	stands-among-monsters 100 135
+portal	hint	29747	Portal Gateway	0x00FB06DC 90.000 -154.308 7.530	0x0160027D 80.000 -50.000 0.005	0	0	0	-	-	-	-	stands-among-monsters 100 135
+portal	hint	29741	Portal Gateway	0x00FC06B7 90.000 -154.308 7.530	0x01600307 120.411 -36.550 0.005	0	0	0	-	-	-	-	stands-among-monsters 100 135
+portal	hint	29735	Portal Gateway	0x00FD06D4 90.000 -154.308 7.530	0x01600313 140.000 -90.000 0.005	0	0	0	-	-	-	-	stands-among-monsters 100 135
 portal	hint	7253	Surface Portal	0x01000115 40.000 -210.000 0.005	0xD349001C 82.300 83.300 36.100	0	0	0	-	-	-	-	stands-among-monsters 8 30
 portal	hint	7253	Surface Portal	0x01000465 10.000 -230.000 24.005	0xD349001C 82.300 83.300 36.100	0	0	0	-	-	-	-	stands-among-monsters 8 30
 portal	hint	7251	Surface Portal	0x01010115 40.000 -210.000 0.005	0x81A0002A 142.100 39.000 61.100	0	0	0	-	-	-	-	stands-among-monsters 8 30
@@ -807,6 +816,7 @@ portal	hint	4976	Surface Portal	0x015E0266 68.148 -27.999 18.005	0x828E001E 73.0
 portal	hint	4976	Surface Portal	0x015E0329 61.410 -39.941 24.005	0x828E001E 73.000 126.700 124.000	0	0	0	-	-	-	-	stands-among-monsters 40 60
 portal	hint	28715	Surface	0x015F0108 10.000 0.000 -30.063	0x22DC0029 133.755 17.400 8.005	0	0	0	-	-	-	account 1	stands-among-monsters 15 50
 portal	hint	28715	Surface	0x015F0220 80.000 -90.000 -0.063	0x22DC0029 133.755 17.400 8.005	0	0	0	-	-	-	account 1	stands-among-monsters 15 50
+portal	hint	29721	Guardian	0x01600103 20.000 -120.000 -23.995	0x016001DC 20.000 -100.000 0.005	0	0	0	-	-	-	-	-
 portal	hint	29789	Exit	0x0160010B 20.000 -140.000 -23.995	0x02D80454 20.000 -60.000 0.005	0	0	0	-	-	-	quest BloodPuzzleCompleted	leads-among-monsters 100 135
 portal	hint	29791	Exit	0x016001E4 40.000 -10.000 0.005	0x01F202B0 10.000 -20.000 0.005	0	0	0	-	-	-	-	leads-among-monsters 100 135
 portal	hint	29799	Exit	0x01600270 80.000 -10.000 0.005	0x016A02B0 10.000 -20.000 0.005	0	0	0	-	-	-	quest BagPuzzleSolved	leads-among-monsters 100 135
@@ -824,6 +834,17 @@ portal	hint	4930	Surface Portal	0x016701A8 110.000 -50.000 6.000	0x9257003E 187.
 portal	hint	4924	Surface Portal	0x01680183 50.003 -4.083 6.195	0xE33E0033 155.483 64.573 176.098	0	0	0	-	-	-	-	stands-among-monsters 80 80
 portal	hint	1102	Bandit Castle Portal	0x0169012D 20.255 -196.149 -12.000	0xBDD00006 16.900 120.500 115.100	0	0	0	-	-	-	-	stands-among-monsters 8 20
 portal	hint	4911	Surface Portal	0x0169017E 104.487 -3.041 0.445	0x94D10012 63.000 43.400 21.600	0	0	0	-	-	-	-	stands-among-monsters 8 20
+portal	hint	29746	Portal Gateway	0x016A0101 80.000 -170.000 -11.995	0x00F50153 30.000 -80.000 0.005	0	0	0	-	-	-	-	stands-among-monsters 100 135;leads-among-monsters 100 999
+portal	hint	29740	Portal Gateway	0x016B0271 250.000 -130.000 -17.995	0x00F60153 30.000 -80.000 0.005	0	0	0	-	-	-	-	stands-among-monsters 100 135;leads-among-monsters 100 999
+portal	hint	29041	Guardian	0x016D0101 60.000 -5.250 -5.995	0x017001FB 70.000 -80.000 0.005	0	0	0	100	9999	-	-	stands-among-monsters 100 100;leads-among-monsters 135 135
+portal	hint	29040	Guardian	0x016D010A 70.000 -5.250 -5.995	0x016F01FB 70.000 -80.000 0.005	0	0	0	80	109	-	-	stands-among-monsters 100 100;leads-among-monsters 115 135
+portal	hint	29039	Guardian	0x016D0122 80.000 -5.225 -5.995	0x016E01FB 70.000 -80.000 0.005	0	0	0	60	89	-	-	stands-among-monsters 100 100;leads-among-monsters 100 100
+portal	hint	29036	Guardian	0x016E0103 90.000 -51.774 -59.995	0x017102C1 70.000 -120.000 0.005	0	0	0	-	-	-	-	stands-among-monsters 100 100;leads-among-monsters 100 100
+portal	hint	29037	Guardian	0x016F0103 90.000 -51.774 -59.995	0x017202C1 70.000 -120.000 0.005	0	0	0	-	-	-	-	stands-among-monsters 115 135;leads-among-monsters 115 135
+portal	hint	29038	Guardian	0x01700103 90.000 -51.774 -59.995	0x017302C1 70.000 -120.000 0.005	0	0	0	-	-	-	-	stands-among-monsters 135 135;leads-among-monsters 135 160
+portal	hint	29057	Guardian	0x01710160 30.052 -60.853 -71.995	0x016D014A 160.000 -70.000 0.005	0	0	0	-	-	-	-	stands-among-monsters 100 100;leads-among-monsters 100 100
+portal	hint	29057	Guardian	0x01720160 30.000 -60.853 -71.995	0x016D014A 160.000 -70.000 0.005	0	0	0	-	-	-	-	stands-among-monsters 115 135;leads-among-monsters 100 100
+portal	hint	29057	Guardian	0x01730160 30.000 -60.853 -71.995	0x016D014A 160.000 -70.000 0.005	0	0	0	-	-	-	-	stands-among-monsters 135 160;leads-among-monsters 100 100
 portal	hint	29784	Surface	0x0175010D 70.000 -50.000 -77.995	0xEF0D0011 52.900 15.700 107.100	0	0	0	-	-	-	-	stands-among-monsters 80 135
 portal	hint	29782	Surface	0x0176010D 70.000 -50.000 -77.995	0xEF0D002B 124.500 59.600 107.600	0	0	0	-	-	-	-	stands-among-monsters 80 135
 portal	hint	28262	Exit to Surface	0x0177013F 9.910 -193.738 0.000	0xB86D003B 178.149 48.179 9.990	0	0	0	-	-	-	-	stands-among-monsters 40 40
@@ -1100,7 +1121,9 @@ portal	hint	3632	Old Mine	0x01EF0177 53.024 -140.000 -36.000	0x019001F3 18.000 -
 portal	hint	1089	Surface	0x01EF0187 60.038 -123.574 -36.000	0xC6A9002A 133.300 32.300 43.700	0	0	0	-	-	-	-	stands-among-monsters 8 80
 portal	hint	1339	Moss Chamber	0x01EF0199 66.583 -130.000 -36.000	0x01DB01DC 60.000 -60.000 0.000	0	0	0	-	-	-	-	stands-among-monsters 8 80;leads-among-monsters 67 90
 portal	hint	1089	Surface	0x01EF03DD 71.806 -70.268 0.299	0xC6A9002A 133.300 32.300 43.700	0	0	0	-	-	-	-	stands-among-monsters 8 80
+portal	hint	29734	Portal Gateway	0x01F00271 250.000 -130.000 -17.995	0x00F70153 30.000 -80.000 0.005	0	0	0	-	-	-	-	stands-among-monsters 100 135;leads-among-monsters 100 999
 portal	hint	1332	Surface	0x01F10101 7.411 -40.038 0.005	0xCD960004 20.000 76.000 30.300	0	0	0	-	-	-	-	stands-among-monsters 8 8
+portal	hint	29752	Portal Gateway	0x01F20101 80.000 -170.000 -11.995	0x00F40153 30.000 -80.000 0.005	0	0	0	-	-	-	-	stands-among-monsters 100 135;leads-among-monsters 100 999
 portal	hint	9189	Surface	0x01F30114 10.000 -70.000 0.005	0x8B680003 11.900 58.000 10.000	0	0	0	-	-	-	-	stands-among-monsters 1 50
 portal	hint	9189	Surface	0x01F301C6 140.000 -90.000 0.005	0x8B680003 11.900 58.000 10.000	0	0	0	-	-	-	-	stands-among-monsters 1 50
 portal	hint	9073	Surface Portal	0x01F4010E 40.072 -170.000 -17.881	0xBC110014 49.000 73.000 240.000	0	0	0	-	-	-	-	stands-among-monsters 40 115
@@ -1127,6 +1150,15 @@ portal	hint	1098	Surface	0x01FD0211 89.769 -82.800 0.000	0xC58C001B 72.200 71.10
 portal	hint	1098	Surface	0x01FD02EB 130.000 -70.000 12.000	0xC58C001B 72.200 71.100 30.000	0	0	0	-	-	-	-	stands-among-monsters 8 60
 portal	hint	28781	Surface	0x01FE0139 27.664 2.309 -24.063	0x22E30040 180.000 180.000 79.005	0	0	0	-	-	-	account 1	stands-among-monsters 40 80
 portal	hint	28781	Surface	0x01FE02CB 183.363 -183.643 -0.063	0x22E30040 180.000 180.000 79.005	0	0	0	-	-	-	account 1	stands-among-monsters 40 80
+portal	hint	28424	Guardian	0x0272012A 50.000 -170.000 0.005	0x027502C0 80.000 -110.000 0.005	0	0	0	100	9999	-	-	stands-among-monsters 100 100;leads-among-monsters 135 160
+portal	hint	28423	Guardian	0x02720158 60.000 -170.000 0.005	0x027402C0 80.000 -110.000 0.005	0	0	0	80	99	-	-	stands-among-monsters 100 100;leads-among-monsters 115 135
+portal	hint	28422	Guardian	0x02720173 70.000 -170.000 0.005	0x027302C0 80.000 -110.000 0.005	0	0	0	60	79	-	-	stands-among-monsters 100 100;leads-among-monsters 100 115
+portal	hint	28429	Conveyor of the Arena	0x0276027D 97.500 -70.000 -5.995	0x02760372 200.000 -110.000 0.005	0	0	0	-	-	-	-	stands-among-monsters 95 151;leads-among-monsters 95 151
+portal	hint	28429	Conveyor of the Arena	0x02760287 97.500 -110.000 -5.995	0x02760372 200.000 -110.000 0.005	0	0	0	-	-	-	-	stands-among-monsters 95 151;leads-among-monsters 95 151
+portal	hint	28429	Conveyor of the Arena	0x02760291 97.500 -150.000 -5.995	0x02760372 200.000 -110.000 0.005	0	0	0	-	-	-	-	stands-among-monsters 95 151;leads-among-monsters 95 151
+portal	hint	28427	Guardian of the Crypt	0x0277020E 30.000 -1.776 6.005	0x02720199 140.000 -100.000 0.000	0	0	0	-	-	-	-	stands-among-monsters 115 999;leads-among-monsters 100 100
+portal	hint	28427	Guardian of the Crypt	0x02770229 110.000 -1.776 6.005	0x02720199 140.000 -100.000 0.000	0	0	0	-	-	-	-	stands-among-monsters 115 999;leads-among-monsters 100 100
+portal	hint	28427	Guardian of the Crypt	0x02770244 190.000 -1.776 6.005	0x02720199 140.000 -100.000 0.000	0	0	0	-	-	-	-	stands-among-monsters 115 999;leads-among-monsters 100 100
 portal	hint	28480	Portal to Burun Fortress	0x02780109 10.421 -233.532 -53.995	0xB95F001D 78.000 96.700 6.005	0	0	0	-	-	-	-	stands-among-monsters 135 200
 portal	hint	28480	Portal to Burun Fortress	0x027A0122 90.000 -120.000 -42.000	0xB95F001D 78.000 96.700 6.005	0	0	0	-	-	-	-	stands-among-monsters 115 135
 portal	hint	28480	Portal to Burun Fortress	0x027B0130 141.450 -196.631 -29.995	0xB95F001D 78.000 96.700 6.005	0	0	0	-	-	-	-	stands-among-monsters 115 151
@@ -1457,6 +1489,8 @@ portal	hint	28787	Surface	0x02D602D1 9.906 -70.489 -0.063	0x27F5003C 177.984 94.
 portal	hint	7952	Surface Portal	0x02D70100 22.000 -52.000 -84.000	0x4E320007 2.100 162.000 0.200	0	0	0	-	-	-	-	stands-among-monsters 90 100
 portal	hint	7952	Surface Portal	0x02D7013E 0.000 -23.721 -71.995	0x4E320007 2.100 162.000 0.200	0	0	0	-	-	-	-	stands-among-monsters 90 100
 portal	hint	7952	Surface Portal	0x02D7024F 42.124 -59.065 -41.995	0x4E320007 2.100 162.000 0.200	0	0	0	-	-	-	-	stands-among-monsters 90 100
+portal	hint	29722	Guardian	0x02D80271 250.000 -130.000 -17.995	0x00F30238 110.000 -110.000 0.000	0	0	0	-	-	-	-	stands-among-monsters 100 135;leads-among-monsters 100 999
+portal	hint	29707	Portal Gateway	0x02D90101 80.000 -170.000 -11.995	0x00F80153 30.000 -80.000 0.005	0	0	0	-	-	-	-	stands-among-monsters 100 135;leads-among-monsters 100 999
 portal	hint	7944	Surface Portal	0x02DA0106 60.000 -420.000 -101.995	0xC4440028 103.800 171.100 248.800	0	0	0	-	-	-	-	stands-among-monsters 30 50
 portal	hint	7944	Surface Portal	0x02DA0232 60.000 0.000 -59.995	0xC4440028 103.800 171.100 248.800	0	0	0	-	-	-	-	stands-among-monsters 30 50
 portal	hint	7944	Surface Portal	0x02DA0333 223.640 -366.369 0.005	0xC4440028 103.800 171.100 248.800	0	0	0	-	-	-	-	stands-among-monsters 30 50
@@ -1669,6 +1703,7 @@ portal	hint	35597	Surface	0x1A730111 53.180 231.550 202.337	0x1A730009 31.903 22
 portal	hint	35847	Laboratory	0x1A730124 70.270 85.600 202.337	0x00A201DC 80.025 -105.993 0.005	0	0	0	-	-	-	event Monouga150PortalGenEvent off	spawned;stands-among-monsters 115 999;leads-among-monsters 160 999
 portal	hint	87346	Laboratory	0x1A73019D 101.241 30.959 202.405	0x00A001DC 80.025 -105.993 0.005	0	0	0	-	-	-	event Monouga80PortalGenEvent off	spawned;stands-among-monsters 115 999;leads-among-monsters 80 115
 portal	hint	87350	Laboratory	0x1A7301A7 113.340 44.315 202.405	0x00A101DC 80.025 -105.993 0.005	0	0	0	-	-	-	event Monouga120PortalGenEvent off	spawned;stands-among-monsters 115 999;leads-among-monsters 135 499
+portal	hint	30826	Shadow	0x1A8E0104 -351.004 -14.712 88.410	0x01C9022D 72.900 -30.200 0.000	0	0	0	-	-	-	-	leads-among-monsters 8 60
 portal	hint	30846	Inner Stronghold	0x1A8E028D -147.970 77.312 178.405	0x1A8E0262 -75.515 275.027 148.405	0	0	0	80	-	-	-	-
 portal	hint	4941	Banished Assembly	0x1B120101 181.447 133.686 2.005	0x001501CA 12.267 -59.989 12.005	0	0	0	100	-	-	-	leads-among-monsters 1 160
 portal	hint	7287	Sclavus Cathedral	0x1B550016 56.095 123.311 0.005	0x02F603FA 110.000 -320.000 0.000	0	0	0	-	-	-	-	leads-among-monsters 1 60
@@ -1720,6 +1755,7 @@ portal	hint	2356	Portal to Lighthouse	0x24840033 159.735 56.696 340.005	0x238400
 portal	hint	11442	Palenqual's Caverns	0x24BC0104 145.798 107.862 49.307	0x028E0330 90.000 -70.000 0.000	0	0	0	-	-	-	quest PortalPalenqualPermissionGiven	leads-among-monsters 8 100
 portal	hint	32104	Breached Hive	0x24BD0007 6.419 158.673 198.867	0x003E02F7 18.814 -12.695 0.005	0	0	0	50	-	-	-	leads-among-monsters 80 80
 portal	hint	11219	Tiny Hive Portal	0x24BD002F 120.711 155.017 127.712	0x028902A5 110.000 -20.000 -30.000	0	0	0	35	-	-	-	leads-among-monsters 60 90
+portal	hint	87827	Altar of T'thuun	0x24C0011F -23.919 23.000 94.400	0x3A11012B 84.045 108.378 32.814	0	0	0	-	-	-	-	-
 portal	hint	87831	Surface	0x24C00261 5.999 -17.000 106.337	0x24C00586 35.810 73.010 124.405	0	0	0	-	-	-	-	-
 portal	hint	87828	Roots of Skuld, Urd and Verdandi	0x24C00582 36.000 82.500 124.190	0x24C0067C -24.627 33.527 142.400	0	0	0	150	-	-	quest GuardianoftheDeruTrees_Flag	-
 portal	hint	87831	Surface	0x24C0067B -25.266 41.801 142.337	0x24C00586 35.810 73.010 124.405	0	0	0	-	-	-	-	-
@@ -1857,6 +1893,7 @@ portal	hint	8830	Chakron Gate Portal	0x313D0003 18.102 54.734 238.808	0x02AE02B3
 portal	hint	88218	Temple Exit	0x31500107 154.804 139.801 -101.810	0x3150041D 82.000 101.000 -41.500	0	0	0	150	-	-	-	stands-among-monsters 160 220;leads-among-monsters 160 220
 portal	hint	88218	Temple Exit	0x31500144 45.295 113.592 -83.810	0x3150041D 82.000 101.000 -41.500	0	0	0	150	-	-	-	stands-among-monsters 160 220;leads-among-monsters 160 220
 portal	hint	88218	Temple Exit	0x31500338 155.230 116.975 -53.810	0x3150041D 82.000 101.000 -41.500	0	0	0	150	-	-	-	stands-among-monsters 160 220;leads-among-monsters 160 220
+portal	hint	40104	Resonant Portal	0x316D002A 132.375 44.597 258.000	0x316D003A 170.867 36.066 290.005	0	0	0	50	999	-	-	-
 portal	hint	28713	Viamontian Torture Chamber	0x31D6000D 44.000 98.000 79.937	0x02EB022F 0.000 -20.000 0.005	0	0	0	-	-	-	account 1	leads-among-monsters 20 40
 portal	hint	33016	Rossu Morta Chapterhouse	0x31D60025 100.000 98.000 79.937	0x00800128 80.000 -10.000 0.005	0	0	0	-	-	-	quest RossuMortaChapterhouse_Flag	-
 portal	hint	32996	Dardante's Workshop	0x31D60154 13.500 81.500 80.037	0x007F02EB 10.000 -833.000 0.005	0	0	0	100	-	-	quest DardantesWorkshop_Flag	leads-among-monsters 135 135
@@ -1877,6 +1914,7 @@ portal	hint	7949	Shendolain Vestibule Portal	0x343C003A 181.641 38.750 232.371	0
 portal	hint	33776	Black Ferah's Vault	0x344E0015 69.354 118.521 19.541	0x0073045C 81.315 -77.948 0.005	0	0	0	151	-	-	quest blackferahsvault_start	leads-among-monsters 160 647
 portal	hint	20626	Precarious Sojourn Exit Portal	0x344F0007 12.148 145.202 89.776	0x7E82001B 77.523 66.741 154.115	0	0	0	-	-	-	-	-
 portal	hint	28784	Ruschk Iceberg	0x34F7001F 85.531 164.018 23.312	0x02DE02BE 160.005 -279.729 0.005	0	0	0	70	-	-	account 1	leads-among-monsters 100 100
+portal	hint	29217	Guardian	0x356F010A 155.000 76.000 13.805	0x016D0132 60.000 -70.000 0.005	0	0	0	60	9999	-	-	leads-among-monsters 100 100
 portal	hint	29102	Humid Hovel	0x35DB0100 85.094 76.103 16.737	0x02E4017E 133.337 -1.864 0.000	0	0	0	-	20	-	account 1	leads-among-monsters 8 8
 portal	hint	28804	Ruined Empyrean Vault	0x35EA002F 132.190 153.019 20.170	0x01940119 80.000 -40.000 0.005	0	0	0	70	-	-	account 1	leads-among-monsters 100 100
 portal	hint	32235	Mistress Halmera's Dig	0x368A000A 45.723 31.703 83.937	0x00410160 160.000 -10.000 0.005	0	0	0	60	79	-	quest FacesMukkirNotes1005	leads-among-monsters 100 115
@@ -1951,6 +1989,7 @@ portal	hint	30964	Egg Orchard	0x43F70016 59.826 132.720 100.137	0x002B0371 458.5
 portal	hint	31926	Egg Orchard East	0x43F7001E 76.191 129.422 99.937	0x00640371 458.535 -172.203 0.005	0	0	0	140	-	-	account 1	leads-among-monsters 115 185
 portal	hint	28808	Insatiable Vault	0x43F9001A 78.639 26.024 9.138	0x00960321 70.000 -40.000 0.005	0	0	0	125	-	-	account 1	leads-among-monsters 160 160
 portal	hint	25605	Elemental Caverns	0x44180002 3.076 45.085 164.005	0x5F470412 170.000 -139.985 0.076	0	0	0	-	-	-	quest EnterElementalCaverns	leads-among-monsters 100 100
+portal	hint	28430	Odd Looking Vine	0x444F010A 27.564 147.482 -22.195	0x02720136 60.000 -80.000 0.005	0	0	0	60	9999	-	-	leads-among-monsters 100 100
 portal	hint	6393	Incunabula Vault Portal	0x4452001D 77.816 119.002 20.005	0x011A03F9 50.000 -349.000 0.000	0	0	0	-	-	-	-	leads-among-monsters 100 100
 portal	hint	30061	Augmentation Realm Upper Level	0x44F60022 110.982 25.488 354.566	0x006D0413 30.000 -300.000 0.005	0	0	0	125	-	-	quest AugmentationProvingGroundAccess;account 1	leads-among-monsters 115 160
 portal	hint	7295	Halls of Metos	0x45320007 15.858 151.728 69.974	0x02F50297 100.000 -330.000 0.000	0	0	0	15	-	-	-	leads-among-monsters 1 60
@@ -3273,9 +3312,15 @@ portal	hint	22675	Surface	0x5C460105 103.095 -61.649 -23.995	0xEB730022 99.100 3
 portal	hint	22677	Surface	0x5C470100 93.635 0.216 -53.995	0xFA7E001B 89.200 60.625 1.200	0	0	0	-	-	-	-	stands-among-monsters 15 30
 portal	hint	22751	Surface	0x5C480174 80.038 -183.711 12.005	0xE97D002F 120.500 148.386 19.411	0	0	0	-	-	-	-	stands-among-monsters 80 100
 portal	hint	22695	Surface	0x5C490100 10.280 -72.130 -5.995	0xF97E0035 165.150 112.032 -0.095	0	0	0	-	-	-	-	stands-among-monsters 15 20
+portal	hint	22641	Tusker Shrine Statue	0x5C4A017F 199.987 3.057 -17.987	0xF6820033 145.700 49.855 58.005	0	0	0	-	-	-	-	stands-among-monsters 80 80
 portal	hint	24071	Exit	0x5C4B0311 250.000 -20.000 -11.995	0x5B4502DC 50.239 -69.648 -41.995	0	0	0	-	-	-	-	stands-among-monsters 60 100;leads-among-monsters 50 100
 portal	hint	24071	Exit	0x5C4B036C 59.973 -246.357 0.005	0x5B4502DC 50.239 -69.648 -41.995	0	0	0	-	-	-	-	stands-among-monsters 60 100;leads-among-monsters 50 100
+portal	hint	27952	Guardian	0x5C4C0112 135.039 -120.000 -53.995	0x5C4F0605 70.000 -73.036 0.005	0	0	0	100	9999	-	-	stands-among-monsters 100 145;leads-among-monsters 135 145
+portal	hint	27951	Guardian	0x5C4C01C1 100.000 -265.008 -41.995	0x5C4E0605 70.000 -73.036 0.005	0	0	0	80	99	-	-	stands-among-monsters 100 145;leads-among-monsters 125 125
+portal	hint	27950	Guardian	0x5C4C025F 225.028 -130.000 -29.995	0x5C4D0605 70.000 -73.036 0.005	0	0	0	60	79	-	-	stands-among-monsters 100 145;leads-among-monsters 100 110
 portal	hint	12161	Central Tuatara Plains Portal	0x5C9D001B 77.605 66.608 30.500	0x21C5001D 73.500 118.700 71.700	0	0	0	35	-	-	-	-
+portal	hint	22641	Tusker Shrine Statue	0x5D43017F 199.987 3.057 -17.987	0xF6820033 145.700 49.855 58.005	0	0	0	-	-	-	-	stands-among-monsters 30 40
+portal	hint	22641	Tusker Shrine Statue	0x5D44017F 199.987 3.057 -17.987	0xF6820033 145.700 49.855 58.005	0	0	0	-	-	-	-	stands-among-monsters 15 20
 portal	hint	22703	Surface	0x5D450100 70.037 -94.518 -41.995	0xEB7F0017 68.826 147.822 13.687	0	0	0	-	-	-	-	stands-among-monsters 100 100
 portal	hint	22707	Surface	0x5D46010C 75.740 -210.244 -17.995	0xF481001F 74.952 155.627 12.005	0	0	0	-	-	-	-	stands-among-monsters 80 80
 portal	hint	22707	Surface	0x5D460114 44.136 -10.134 -5.995	0xF481001F 74.952 155.627 12.005	0	0	0	-	-	-	-	stands-among-monsters 80 80
@@ -3323,6 +3368,7 @@ portal	hint	24634	Exit portal	0x5E4A0178 520.126 -322.118 -119.995	0xCAC00002 15
 portal	hint	24634	Exit portal	0x5E4A0446 39.893 -11.210 0.005	0xCAC00002 15.211 38.706 10.779	0	0	0	-	-	-	-	stands-among-monsters 19 115
 portal	hint	24636	Exit portal	0x5E4B0122 370.043 -223.720 -89.995	0xCAD8002D 127.124 96.307 52.035	0	0	0	-	-	-	-	stands-among-monsters 19 115
 portal	hint	24636	Exit portal	0x5E4B0420 0.050 -10.000 0.133	0xCAD8002D 127.124 96.307 52.035	0	0	0	-	-	-	-	stands-among-monsters 19 115
+portal	hint	25719	Graven Idol	0x5E4C0103 20.000 3.500 -35.995	0x5E4D01C4 166.970 -90.000 0.005	0	0	0	-	-	-	-	leads-among-monsters 8 15
 portal	hint	25727	Undisclosed Location	0x5E4D010E 23.224 -50.065 -5.995	0xC0810017 56.453 160.438 44.751	0	0	0	-	-	-	-	stands-among-monsters 8 15
 portal	hint	7200	Black Dominion Portal	0x5F100006 8.953 124.792 0.005	0x010A0223 0.000 -70.000 0.000	0	0	0	25	-	-	-	leads-among-monsters 30 100
 portal	hint	22684	Throne of the Tusker King	0x5F430100 10.000 -88.426 -41.995	0x5F4401A7 230.034 -136.066 0.005	0	0	0	80	-	-	-	stands-among-monsters 100 240
@@ -3345,6 +3391,30 @@ portal	hint	25606	Surface Portal	0x5F47010B 289.374 -90.027 -47.995	0x43170036 1
 portal	hint	25606	Surface Portal	0x5F47010F 339.499 -230.502 -47.995	0x43170036 167.003 142.251 120.005	0	0	0	-	-	-	-	stands-among-monsters 100 100
 portal	hint	25571	Exit to Surface	0x5F480110 345.997 -99.840 -35.995	0x2D500022 114.188 24.050 0.005	0	0	0	-	-	-	-	stands-among-monsters 160 160
 portal	hint	25571	Exit to Surface	0x5F480112 110.166 -153.033 -29.995	0x2D500022 114.188 24.050 0.005	0	0	0	-	-	-	-	stands-among-monsters 160 160
+portal	hint	27945	Eye of the Watcher	0x5F49059E 55.107 -58.654 -4.054	0x5F4905A9 80.000 -70.000 -5.995	0	0	0	-	-	-	-	stands-among-monsters 100 100;leads-among-monsters 100 100
+portal	hint	27945	Eye of the Watcher	0x5F4905BB 99.850 -39.993 -4.007	0x5F4905A9 80.000 -70.000 -5.995	0	0	0	-	-	-	-	stands-among-monsters 100 100;leads-among-monsters 100 100
+portal	hint	27945	Eye of the Watcher	0x5F4905BC 104.894 -51.030 -4.000	0x5F4905A9 80.000 -70.000 -5.995	0	0	0	-	-	-	-	stands-among-monsters 100 100;leads-among-monsters 100 100
+portal	hint	27945	Eye of the Watcher	0x5F4905C0 55.113 -51.716 0.424	0x5F4905A9 80.000 -70.000 -5.995	0	0	0	-	-	-	-	stands-among-monsters 100 100;leads-among-monsters 100 100
+portal	hint	27945	Eye of the Watcher	0x5F4905D4 104.889 -57.196 1.500	0x5F4905A9 80.000 -70.000 -5.995	0	0	0	-	-	-	-	stands-among-monsters 100 100;leads-among-monsters 100 100
+portal	hint	27945	Eye of the Watcher	0x5F4905DA 65.102 -29.429 7.826	0x5F4905A9 80.000 -70.000 -5.995	0	0	0	-	-	-	-	stands-among-monsters 100 100;leads-among-monsters 100 100
+portal	hint	27946	Eye of the Watcher	0x5F4A05BC 104.894 -51.030 -4.000	0x5F4A05A9 80.000 -70.000 -5.995	0	0	0	-	-	-	-	stands-among-monsters 125 125;leads-among-monsters 125 125
+portal	hint	27946	Eye of the Watcher	0x5F4A05BE 100.913 -68.945 -3.568	0x5F4A05A9 80.000 -70.000 -5.995	0	0	0	-	-	-	-	stands-among-monsters 125 125;leads-among-monsters 125 125
+portal	hint	27946	Eye of the Watcher	0x5F4A05BF 60.974 -39.171 2.454	0x5F4A05A9 80.000 -70.000 -5.995	0	0	0	-	-	-	-	stands-among-monsters 125 125;leads-among-monsters 125 125
+portal	hint	27946	Eye of the Watcher	0x5F4A05C0 55.113 -51.716 0.424	0x5F4A05A9 80.000 -70.000 -5.995	0	0	0	-	-	-	-	stands-among-monsters 125 125;leads-among-monsters 125 125
+portal	hint	27946	Eye of the Watcher	0x5F4A05C2 60.844 -70.699 0.407	0x5F4A05A9 80.000 -70.000 -5.995	0	0	0	-	-	-	-	stands-among-monsters 125 125;leads-among-monsters 125 125
+portal	hint	27946	Eye of the Watcher	0x5F4A05CD 94.899 -28.884 2.000	0x5F4A05A9 80.000 -70.000 -5.995	0	0	0	-	-	-	-	stands-among-monsters 125 125;leads-among-monsters 125 125
+portal	hint	27947	Eye of the Watcher	0x5F4B059E 55.107 -58.654 -4.054	0x5F4B05A9 80.000 -70.000 -5.995	0	0	0	-	-	-	-	stands-among-monsters 145 145;leads-among-monsters 145 145
+portal	hint	27947	Eye of the Watcher	0x5F4B05BB 99.850 -39.993 -4.007	0x5F4B05A9 80.000 -70.000 -5.995	0	0	0	-	-	-	-	stands-among-monsters 145 145;leads-among-monsters 145 145
+portal	hint	27947	Eye of the Watcher	0x5F4B05BE 100.913 -68.945 -3.568	0x5F4B05A9 80.000 -70.000 -5.995	0	0	0	-	-	-	-	stands-among-monsters 145 145;leads-among-monsters 145 145
+portal	hint	27947	Eye of the Watcher	0x5F4B05BF 60.974 -39.171 2.454	0x5F4B05A9 80.000 -70.000 -5.995	0	0	0	-	-	-	-	stands-among-monsters 145 145;leads-among-monsters 145 145
+portal	hint	27947	Eye of the Watcher	0x5F4B05C2 60.844 -70.699 0.407	0x5F4B05A9 80.000 -70.000 -5.995	0	0	0	-	-	-	-	stands-among-monsters 145 145;leads-among-monsters 145 145
+portal	hint	27947	Eye of the Watcher	0x5F4B05D4 104.889 -57.196 1.500	0x5F4B05A9 80.000 -70.000 -5.995	0	0	0	-	-	-	-	stands-among-monsters 145 145;leads-among-monsters 145 145
+portal	hint	27954	Guardian	0x5F4C0331 90.000 -3.750 36.005	0x5F4F01B1 70.000 -80.000 0.005	0	0	0	-	-	-	-	stands-among-monsters 100 115;leads-among-monsters 100 111
+portal	hint	27953	Guardian	0x5F4D0331 90.000 -3.750 36.005	0x5F5001B1 70.000 -80.000 0.005	0	0	0	-	-	-	-	stands-among-monsters 115 135;leads-among-monsters 125 130
+portal	hint	27959	Guardian	0x5F4E0331 90.000 -3.750 36.005	0x5F5101B1 70.000 -80.000 0.005	0	0	0	-	-	-	-	stands-among-monsters 135 160;leads-among-monsters 145 150
+portal	hint	27955	Guardian	0x5F4F027B 70.000 -14.875 6.005	0x5C4C03A9 150.000 -20.000 0.000	0	0	0	-	-	-	-	stands-among-monsters 100 111;leads-among-monsters 100 145
+portal	hint	27955	Guardian	0x5F50027B 70.000 -14.875 6.005	0x5C4C03A9 150.000 -20.000 0.000	0	0	0	-	-	-	-	stands-among-monsters 125 130;leads-among-monsters 100 145
+portal	hint	27955	Guardian	0x5F51027B 70.000 -14.875 6.005	0x5C4C03A9 150.000 -20.000 0.000	0	0	0	-	-	-	-	stands-among-monsters 145 150;leads-among-monsters 100 145
 portal	hint	46336	Serpent Burial Grounds	0x5FD30030 139.787 174.304 149.235	0x584E025C 129.980 -246.160 0.010	0	0	0	150	-	-	-	leads-among-monsters 30 425
 portal	hint	22671	Tusker Food Storage	0x60430192 191.157 -111.192 -41.995	0x5E440367 110.288 -147.132 0.005	0	0	0	80	-	-	-	stands-among-monsters 100 240;leads-among-monsters 1 240
 portal	hint	22704	Tusker Warrior's Lair	0x60440108 89.925 -93.643 -35.995	0x604304F5 40.000 -63.122 6.005	0	0	0	80	-	-	-	stands-among-monsters 100 240;leads-among-monsters 100 240
@@ -3402,6 +3472,18 @@ portal	hint	24953	Surface	0x6148015F 160.000 -126.000 0.005	0x34150037 155.800 1
 portal	hint	25511	Surface	0x61490124 140.000 -170.000 -53.995	0x95410037 151.758 166.452 40.005	0	0	0	-	-	-	-	stands-among-monsters 8 60
 portal	hint	25511	Surface	0x614902DE 30.080 -23.457 0.005	0x95410037 151.758 166.452 40.005	0	0	0	-	-	-	-	stands-among-monsters 8 60
 portal	hint	25512	Surface portal	0x614A045A 80.359 -110.429 0.133	0x808F001F 87.449 165.212 124.005	0	0	0	-	-	-	-	stands-among-monsters 19 161
+portal	hint	27239	Guardian	0x62430126 14.900 -20.000 -29.995	0x624407E4 40.000 -190.000 0.000	0	0	0	-	-	-	-	stands-among-monsters 35 95;leads-among-monsters 85 120
+portal	hint	27240	Guardian of the High Matriarch	0x6243016B 14.900 -200.000 -29.995	0x62440889 220.000 -210.000 0.000	0	0	0	-	-	-	-	stands-among-monsters 35 95;leads-among-monsters 85 120
+portal	hint	27241	Guardian	0x6243021A 254.900 -40.000 -29.995	0x624507E4 40.000 -190.000 0.000	0	0	0	-	-	-	-	stands-among-monsters 35 95;leads-among-monsters 120 135
+portal	hint	27238	Guardian	0x6243025F 255.000 -190.000 -29.995	0x62450889 220.000 -210.000 0.000	0	0	0	-	-	-	-	stands-among-monsters 35 95;leads-among-monsters 120 135
+portal	hint	27161	Guardian	0x624305A6 130.000 -34.947 -5.995	0x624407BF 40.000 -100.000 0.000	0	0	0	40	59	-	-	stands-among-monsters 35 95;leads-among-monsters 85 120
+portal	hint	27162	Guardian	0x624305B3 130.000 -45.133 -5.995	0x62440864 220.000 -110.000 0.000	0	0	0	60	79	-	-	stands-among-monsters 35 95;leads-among-monsters 85 120
+portal	hint	27163	Guardian	0x624305C0 150.000 -34.909 -5.995	0x624507BF 40.000 -100.000 0.000	0	0	0	80	99	-	-	stands-among-monsters 35 95;leads-among-monsters 120 135
+portal	hint	27164	Guardian	0x624305CD 150.000 -45.100 -5.995	0x62450864 220.000 -110.000 0.000	0	0	0	99	9999	-	-	stands-among-monsters 35 95;leads-among-monsters 120 135
+portal	hint	27165	Guardian	0x62440105 80.000 -143.945 -35.995	0x62430653 10.000 -110.000 0.000	0	0	0	-	-	-	-	stands-among-monsters 85 120;leads-among-monsters 35 95
+portal	hint	27166	Guardian of the High Matriarch	0x6244010E 260.000 -153.997 -35.995	0x6243065D 10.000 -290.000 0.000	0	0	0	-	-	-	-	stands-among-monsters 85 120;leads-among-monsters 35 95
+portal	hint	27167	Guardian	0x62450105 80.000 -143.900 -35.995	0x624306B7 250.000 -130.000 0.000	0	0	0	-	-	-	-	stands-among-monsters 120 135;leads-among-monsters 35 95
+portal	hint	27168	Guardian	0x6245010E 260.000 -153.900 -35.995	0x624306C1 250.000 -280.000 0.000	0	0	0	-	-	-	-	stands-among-monsters 120 135;leads-among-monsters 35 95
 portal	hint	27478	Portal to the Surface	0x62470106 81.211 -81.292 -53.995	0xC25D0001 17.000 5.000 5.905	0	0	0	-	-	-	-	stands-among-monsters 100 100
 portal	hint	27480	Portal to the Surface	0x624803E9 90.251 -197.805 0.005	0x2D5B001E 79.219 132.168 36.194	0	0	0	-	-	-	-	stands-among-monsters 2 999
 portal	hint	27693	Exit to Surface	0x624901DC 346.420 -49.955 -17.995	0xCE7C0035 155.595 115.499 17.697	0	0	0	-	-	-	-	stands-among-monsters 60 200
@@ -3486,6 +3568,13 @@ portal	hint	25976	Surface	0x644A0248 70.000 -80.000 -17.995	0x709D0108 37.500 85
 portal	hint	43065	Portal to Town Network	0x64D50013 71.740 62.396 78.198	0x00070143 70.000 -60.000 0.005	0	0	0	-	-	-	no-olthoi	-
 portal	hint	1900	Heartland	0x64D50035 146.924 111.837 77.518	0xAD9B003E 186.100 126.300 62.000	0	0	0	-	-	-	-	-
 portal	hint	19716	Mammet Foundry Portal	0x64D50130 84.968 96.048 72.805	0x5458025F 10.000 -110.000 6.005	0	0	0	-	-	-	-	leads-among-monsters 80 115
+portal	hint	26564	Guardian of the High Matriarch	0x65450243 210.000 -110.000 0.005	0x65450215 160.000 -80.000 0.000	0	0	0	40	69	-	-	stands-among-monsters 80 161;leads-among-monsters 80 161
+portal	hint	26562	Guardian of the Crypt	0x65470100 60.000 -170.000 0.005	0x6547036F 60.000 -150.000 30.000	0	0	0	40	69	-	-	stands-among-monsters 80 135;leads-among-monsters 80 135
+portal	hint	26558	Guardian of the Crypt	0x65470102 70.000 -170.000 0.005	0x65470373 70.000 -140.000 30.000	0	0	0	70	99	-	-	stands-among-monsters 80 135;leads-among-monsters 80 135
+portal	hint	26560	Guardian of the Crypt	0x65470104 80.000 -170.000 0.005	0x6547037A 80.000 -150.000 30.000	0	0	0	100	9999	-	-	stands-among-monsters 80 135;leads-among-monsters 80 135
+portal	hint	26563	Guardian of the Crypt	0x6547013C 70.000 -284.684 6.005	0x65450223 180.000 -210.000 0.000	0	0	0	-	-	-	-	stands-among-monsters 80 135;leads-among-monsters 80 161
+portal	hint	26561	Guardian of the Crypt	0x6547016C 155.881 -140.000 6.005	0x6546031B 180.000 -290.000 0.000	0	0	0	-	-	-	-	stands-among-monsters 80 135;leads-among-monsters 120 135
+portal	hint	26559	Guardian of the Crypt	0x65470231 160.000 -15.585 12.005	0x6546032B 200.000 -110.000 0.000	0	0	0	-	-	-	-	stands-among-monsters 80 135;leads-among-monsters 120 135
 portal	hint	27299	Exit	0x65480141 89.794 -153.643 -77.995	0x09040008 11.400 188.600 87.700	0	0	0	90	-	-	-	stands-among-monsters 8 160
 portal	hint	27697	Exit to Surface	0x65490142 90.000 -86.000 0.005	0x5BD8002E 130.024 132.473 174.005	0	0	0	-	-	-	-	stands-among-monsters 80 100
 portal	hint	27699	Exit to Surface	0x654A0142 90.000 -86.000 0.005	0x866A0032 159.979 25.192 11.906	0	0	0	-	-	-	-	stands-among-monsters 80 100
@@ -3501,6 +3590,7 @@ portal	hint	72529	Acid Pit Bypass	0x654D0169 192.876 -37.108 -47.995	0x654D0377 
 portal	hint	72527	Private Chambers	0x654D0358 109.981 -109.961 -18.157	0x654D04DA 90.000 -120.000 0.010	0	0	0	200	-	-	-	stands-among-monsters 1 999;leads-among-monsters 1 999
 portal	hint	72537	Surface	0x654D04A5 79.991 -19.992 -0.157	0x4CE20034 150.000 85.000 116.478	0	0	0	200	-	-	-	stands-among-monsters 1 999
 portal	hint	72537	Surface	0x654D04CE 89.984 -30.018 -0.157	0x4CE20034 150.000 85.000 116.478	0	0	0	200	-	-	-	stands-among-monsters 1 999
+portal	hint	72509	Spectre of Hoshino Kei	0x654D04D9 93.337 -106.614 0.055	0x25810034 153.300 80.900 770.000	0	0	0	-	-	-	event HoshinoPhase1 off	spawned;stands-among-monsters 1 999
 portal	hint	72536	Private Chambers	0x654D0571 140.000 -160.000 -0.157	0x654D04DA 90.000 -120.000 0.010	0	0	0	200	-	-	quest PrivateChambersShortcut	stands-among-monsters 1 999;leads-among-monsters 1 999
 portal	hint	72537	Surface	0x654D05B5 160.000 -160.000 -0.157	0x4CE20034 150.000 85.000 116.478	0	0	0	200	-	-	-	stands-among-monsters 1 999
 portal	hint	34540	Realaidain Western Vault	0x65C70101 84.000 177.000 201.937	0x00500173 30.000 -700.000 0.006	0	0	0	80	-	-	quest RealaidainWesternVault	leads-among-monsters 115 135
@@ -3992,6 +4082,7 @@ portal	hint	14503	Empyrean Lightning Propylaeum	0x8B120015 62.529 110.046 333.53
 portal	hint	9188	Tomb of The Dead	0x8B680102 12.305 98.579 4.805	0x01F301C6 130.000 -90.000 0.000	0	0	0	-	-	-	-	stands-among-monsters 20 20;leads-among-monsters 1 50
 portal	hint	21464	Haven Residential Halls Portal	0x8C000198 100.101 -109.943 0.005	0x56560140 40.000 -70.000 0.000	0	0	0	-	-	-	-	-
 portal	hint	72743	Gateway	0x8C03037E 97.500 -107.000 0.010	0x462F0021 109.000 13.000 228.810	0	0	0	125	-	-	temporary	spawned;stands-among-monsters 8 300
+portal	hint	42052	Exit to Mhoire Castle Courtyard	0x8C0307DD 210.000 0.000 23.790	0x452D0038 158.787 170.966 68.005	0	0	0	-	-	-	-	stands-among-monsters 8 300
 portal	hint	29340	Exit to Yaraq	0x8C040169 158.641 -149.516 -6.063	0x7D64000D 31.900 104.600 11.900	0	0	0	-	-	-	quest SentryTaskComplete	stands-among-monsters 1 2
 portal	hint	31061	Central Courtyard	0x8C040273 70.000 -40.000 -0.063	0x8C04021E 50.000 -54.000 1.000	0	0	0	-	-	-	quest AcademyTokenGiven	stands-among-monsters 1 2;leads-among-monsters 1 2
 portal	hint	29334	Outer Courtyard	0x8C040331 90.000 -60.000 11.937	0x8C0402C3 119.000 -141.000 0.005	0	0	0	-	-	-	-	stands-among-monsters 1 2;leads-among-monsters 1 2
@@ -4013,6 +4104,7 @@ portal	hint	21464	Haven Residential Halls Portal	0x8E000198 100.101 -109.943 0.0
 portal	hint	29340	Exit to Yaraq	0x8E020169 158.641 -149.516 -6.063	0x7D64000D 31.900 104.600 11.900	0	0	0	-	-	-	quest SentryTaskComplete	stands-among-monsters 1 2
 portal	hint	31061	Central Courtyard	0x8E020273 70.000 -40.000 -0.063	0x8E02021E 50.000 -54.000 1.000	0	0	0	-	-	-	quest AcademyTokenGiven	stands-among-monsters 1 2;leads-among-monsters 1 2
 portal	hint	29334	Outer Courtyard	0x8E020331 90.000 -60.000 11.937	0x8E0202C3 119.000 -141.000 0.005	0	0	0	-	-	-	-	stands-among-monsters 1 2;leads-among-monsters 1 2
+portal	hint	27174	Odd Looking Vine	0x8E4C0100 58.670 83.187 10.005	0x624306AD 140.000 -100.000 0.050	0	0	0	40	9999	-	-	leads-among-monsters 35 95
 portal	hint	7206	Nor's Folly Portal	0x8E560017 49.528 161.289 16.893	0x01070166 60.000 -30.000 0.000	0	0	0	-	-	-	-	leads-among-monsters 8 8
 portal	hint	441	Base of Mt. Syliph	0x8E8D002C 127.100 91.300 42.200	0x8E8D0038 150.400 182.500 110.000	0	0	0	-	-	-	-	-
 portal	hint	442	Mt. Syliph Plain	0x8E8D0038 148.300 171.500 110.000	0x8E8D002C 126.600 86.000 41.700	0	0	0	-	-	-	-	-
@@ -4434,6 +4526,7 @@ portal	hint	12506	Ishilai Inlet Settlement Portal	0xBB17002F 123.575 164.121 133
 portal	hint	12530	Norstead Portal	0xBB17002F 124.329 156.057 133.448	0xC0DD0030 127.758 182.846 4.293	0	0	0	-	-	-	-	-
 portal	hint	14637	Ikama Cottages Portal	0xBB17002F 122.146 149.782 132.720	0xAB340025 96.686 108.775 58.062	0	0	0	-	-	-	-	-
 portal	hint	2383	Swamp Temple	0xBB62011F 53.809 48.663 -14.795	0x01A2045D 70.000 -70.000 0.000	0	0	0	10	-	-	-	stands-among-monsters 15 20;leads-among-monsters 8 30
+portal	hint	26587	Odd Looking Vine	0xBB64010D 2.217 85.641 1.205	0x65450287 310.000 -190.000 10.000	0	0	0	40	9999	-	-	leads-among-monsters 80 161
 portal	hint	1127	ReedShark Lair Portal	0xBB700031 150.300 13.600 6.000	0x01FC0114 18.900 -58.900 0.000	0	0	0	4	-	-	-	leads-among-monsters 8 15
 portal	hint	4963	Ruined Cave Outpost Portal	0xBB820100 156.007 77.012 22.805	0x0152024B 58.700 -88.700 0.000	0	0	0	1	20	-	-	leads-among-monsters 8 8
 portal	hint	1105	River Bridge Portal	0xBBA30019 73.611 14.808 4.424	0xBAA1002B 122.000 69.000 3.700	0	0	0	-	-	-	-	-
@@ -4868,6 +4961,7 @@ portal	hint	8191	The Floating City	0xF45A0032 149.312 26.275 88.483	0x02D00118 0
 portal	hint	8193	The Floating City	0xF45A0032 149.312 26.275 88.483	0x02CE0140 10.000 -10.000 0.000	0	0	0	150	-	-	-	spawned;leads-among-monsters 185 200
 portal	hint	8195	The Floating City	0xF45A0032 149.312 26.275 88.483	0x02CD0232 10.000 -30.000 6.000	0	0	0	150	-	-	-	spawned;leads-among-monsters 185 200
 portal	hint	8198	The Floating City	0xF45A0032 149.312 26.275 88.483	0x02CB011F 10.000 -10.000 0.000	0	0	0	150	-	-	-	spawned;leads-among-monsters 135 200
+portal	hint	22641	Tusker Shrine Statue	0xF45A0032 152.434 25.770 88.483	0xF6820033 145.700 49.855 58.005	0	0	0	-	-	-	-	spawned
 portal	hint	22669	Tusker Encampments	0xF47A0014 54.447 84.506 60.995	0x5C440159 139.949 -86.208 0.005	0	0	0	30	-	-	-	leads-among-monsters 40 80
 portal	hint	22706	Vengeance Caverns	0xF481001F 93.688 148.679 12.005	0x5D4601E1 11.972 -109.085 0.005	0	0	0	45	-	-	-	leads-among-monsters 80 80
 portal	hint	22648	Chapel of Mowen	0xF483001B 87.217 63.850 12.005	0x594A0148 60.000 -181.555 0.005	0	0	0	50	-	-	-	leads-among-monsters 80 100

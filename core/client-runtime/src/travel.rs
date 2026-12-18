@@ -46,6 +46,9 @@ use pyreal_world_data::land_source::DatLandSource;
 
 use crate::planning::{Answer, Goal, Job, Planning};
 
+mod recalls;
+pub use recalls::{recall_set_off, TieTarget, LIFESTONE_RECALL, TIES};
+
 /// A setup resolver over the dat store, memoised.
 pub type Setups = Box<dyn Fn(DataId) -> Option<Arc<SetupGeometry>>>;
 
@@ -78,6 +81,9 @@ pub struct TravelAllow {
     /// get it unstuck. Its own jump, steps aside and re-plans at a stop are left out, and its
     /// re-plans round a stop have no limit.
     pub ends_when_stuck: bool,
+    /// The server's known traps are crossed where no way round is shorter by their cost; off,
+    /// never, and a goal past them is not reached ([`pyreal_navigation::NavConfig::traps_block`]).
+    pub cross_traps: bool,
 }
 
 impl Default for TravelAllow {
@@ -89,6 +95,7 @@ impl Default for TravelAllow {
             commands: true,
             fall_share: 0.0,
             ends_when_stuck: false,
+            cross_traps: true,
         }
     }
 }
@@ -312,12 +319,13 @@ impl TravelWhere {
         let outdoors = at.cell.0 & 0xFFFF < 0x0100;
         let kind = match (outdoors, realm) {
             (true, _) => Some(GroundKind::Outdoors),
-            (false, Some(Realm::Outdoors)) => Some(GroundKind::Building),
+            (false, Some(r)) if r.is_outdoors() => Some(GroundKind::Building),
             (false, Some(_)) => Some(GroundKind::Dungeon),
             (false, None) => None,
         };
         let area = realm.map(|r| match r {
             Realm::Outdoors => String::from("outdoors"),
+            Realm::Land(area) => format!("land:{area}"),
             Realm::Dungeon(block) => format!("dungeon:{block:04X}"),
             Realm::Part(cell) => format!("part:{:08X}", cell.0),
             Realm::Set { part, set } => format!("part:{:08X}:{set}", part.0),
@@ -990,11 +998,7 @@ fn block_of(cell: CellId) -> LandblockId {
 /// over; a long way apart, only those round `a`.
 pub fn preload(land: &DatLandSource, a: CellId, b: CellId) {
     for block in blocks_round(a, b) {
-        if block == block_of(a) || block == block_of(b) {
-            land.load_block_cells(block);
-        } else {
-            land.load_open_block_cells(block);
-        }
+        land.load_block_cells_for_planning(block, block == block_of(a) || block == block_of(b));
     }
 }
 
@@ -1168,6 +1172,8 @@ pub struct Travel {
     published_sendings: Vec<pyreal_navigation::Sending>,
     /// The server's published places, as it published them, for plugins that read them.
     published_places: Option<pyreal_navigation::PlaceStore>,
+    /// The recalls the player sets off, and the ties and lifestones that set their landings.
+    recall_watch: recalls::RecallWatch,
     planning: Option<Planning>,
     /// The planning's next job number.
     jobs: u64,
@@ -1189,6 +1195,12 @@ pub struct Travel {
     fences: Vec<CellId>,
     /// The fences last handed to the planning; `None` before any were.
     fences_sent: Option<Vec<CellId>>,
+    /// Whether the planning was last told traps are walls; `None` before it was told.
+    traps_sent: Option<bool>,
+    /// The cells the server's list floors with lava or acid where the character is, and those
+    /// last handed to the planning.
+    pools: Vec<u32>,
+    pools_sent: Option<Vec<u32>>,
     /// Where floors hurt the character this session, and how many the planning has been told.
     hazards: Vec<Position>,
     hazards_sent: usize,
@@ -1255,6 +1267,7 @@ impl Travel {
             server: None,
             published_sendings: Vec::new(),
             published_places: None,
+            recall_watch: recalls::RecallWatch::default(),
             planning: None,
             jobs: 0,
             routes_asked: BTreeMap::new(),
@@ -1266,6 +1279,9 @@ impl Travel {
             obstacles_sent: Vec::new(),
             fences: Vec::new(),
             fences_sent: None,
+            traps_sent: None,
+            pools: Vec::new(),
+            pools_sent: None,
             hazards: Vec::new(),
             hazards_sent: 0,
             prepared: None,
@@ -1572,6 +1588,9 @@ impl Travel {
                     self.send_obstacles();
                     self.fences_sent = None;
                     self.send_fences();
+                    self.traps_sent = None;
+                    self.pools_sent = None;
+                    self.send_pools();
                     self.hazards_sent = 0;
                     self.send_hazards();
                 }
@@ -1992,6 +2011,38 @@ impl Travel {
         self.hazards_sent = self.hazards.len();
     }
 
+    /// Tell the planner whether traps are walls, when that changes.
+    fn send_traps(&mut self, block: bool) {
+        if self.traps_sent == Some(block) {
+            return;
+        }
+        let Some(planning) = self.planning.as_mut() else {
+            return;
+        };
+        self.traps_sent = Some(block);
+        planning.ask(Job::TrapsBlock(block));
+    }
+
+    /// The cells the server's list floors with lava or acid where the character is: walls for a
+    /// trip that keeps off traps ([`TravelAllow::cross_traps`]).
+    pub fn set_pools(&mut self, mut cells: Vec<u32>) {
+        cells.sort_unstable();
+        cells.dedup();
+        self.pools = cells;
+        self.send_pools();
+    }
+
+    fn send_pools(&mut self) {
+        if self.pools_sent.as_ref() == Some(&self.pools) {
+            return;
+        }
+        let Some(planning) = self.planning.as_mut() else {
+            return;
+        };
+        self.pools_sent = Some(self.pools.clone());
+        planning.ask(Job::Pools(self.pools.clone()));
+    }
+
     fn send_fences(&mut self) {
         if self.fences_sent.as_ref() == Some(&self.fences) {
             return;
@@ -2166,6 +2217,7 @@ impl Travel {
         disabled: &BTreeSet<Recall>,
         reach: Option<f32>,
     ) -> Option<u64> {
+        self.send_traps(!allow.cross_traps);
         let teleports = self.teleports(allow, disabled);
         let unwalkable = self
             .trip
@@ -3845,6 +3897,17 @@ impl Travel {
             wielded: true,
             toggled: false,
         });
+    }
+
+    /// The class of the portal the journey's current leg goes through: an object of that class
+    /// is the portal whatever its kind, as one that sends by a spell when used is a creature.
+    #[must_use]
+    pub fn portal_class_on_the_way(&self) -> Option<u32> {
+        let t = self.trip.as_ref()?;
+        match t.journey.as_ref()?.legs.get(t.leg)? {
+            Leg::Portal { edge } => edge.wcid,
+            _ => None,
+        }
     }
 
     /// Use the portal standing at `portal`, or learn that none stands there.
@@ -5537,6 +5600,55 @@ mod tests {
     }
 
     #[test]
+    fn on_a_portal_leg_the_travel_asks_for_the_portals_class_whatever_its_kind() {
+        let at = |x: f32| {
+            Position::new(
+                CellId(0x316D_002A),
+                Frame::new(Vec3::new(x, 44.6, 258.0), Quat::IDENTITY),
+            )
+        };
+        let mut travel = Travel::new(StoreFiles::default());
+        assert_eq!(travel.portal_class_on_the_way(), None, "no journey");
+        let mut trip = Trip::new(
+            1,
+            Purpose::Go,
+            TravelTarget::Place(at(170.9)),
+            TravelAllow::default(),
+            0.0,
+            0.0,
+        );
+        // The Resonant Portal is a creature that sends by a spell when used.
+        trip.journey = Some(Journey {
+            legs: vec![
+                Leg::Portal {
+                    edge: pyreal_navigation::PortalEdge {
+                        source: EdgeSource::Hint,
+                        wcid: Some(40_104),
+                        name: String::from("Resonant Portal"),
+                        from: at(132.4),
+                        to: Some(at(170.9)),
+                        verified: 0,
+                        uses: 0,
+                        failures: 0,
+                        levels: (Some(50), Some(999)),
+                        retired: None,
+                        requires: Vec::new(),
+                        traits: Vec::new(),
+                    },
+                },
+                Leg::Walk { to: at(175.0) },
+            ],
+            seconds: 30.0,
+        });
+        travel.trip = Some(trip);
+        assert_eq!(travel.portal_class_on_the_way(), Some(40_104));
+        if let Some(t) = travel.trip.as_mut() {
+            t.leg = 1;
+        }
+        assert_eq!(travel.portal_class_on_the_way(), None, "walking on");
+    }
+
+    #[test]
     fn a_walk_with_no_route_and_no_door_shut_on_it_still_fails_as_no_route() {
         let mut walk = at_a_door::Walk::new();
         let t = walk.travel.trip.as_mut().expect("a journey");
@@ -6454,6 +6566,57 @@ mod tests {
         };
         assert_eq!(asked(PkStatus::Npk), ["Peaceful Gate"]);
         assert_eq!(asked(PkStatus::Pk), ["Killers' Gate"]);
+    }
+
+    /// The listed pools where the character is go to the planning, once while they stay the same.
+    #[test]
+    fn the_listed_pools_where_the_character_is_go_to_the_planning_once() {
+        let mut travel = Travel::new(StoreFiles::default());
+        travel.planning = Some(Planning::held());
+        travel.set_pools(vec![0x6678_0115, 0x6678_0114]);
+        assert!(matches!(
+            travel.planning.as_ref().and_then(Planning::last_asked),
+            Some(Job::Pools(c)) if c == &vec![0x6678_0114, 0x6678_0115]
+        ));
+        travel.planning = Some(Planning::held());
+        travel.set_pools(vec![0x6678_0114, 0x6678_0115]);
+        assert!(travel
+            .planning
+            .as_ref()
+            .and_then(Planning::last_asked)
+            .is_none());
+    }
+
+    /// A trip that keeps off traps tells the planning traps are walls before its journey is
+    /// planned, and one that crosses them tells it they are costs again.
+    #[test]
+    fn a_trip_that_keeps_off_traps_makes_them_walls_for_its_journey() {
+        let at = |cell: u32, x: f32, y: f32| {
+            Position::new(
+                CellId(cell),
+                Frame::new(Vec3::new(x, y, -23.995), Quat::IDENTITY),
+            )
+        };
+        let (north, south) = (at(0x5D45_013F, 70.0, -73.5), at(0x5D45_0144, 70.0, -82.0));
+        let mut travel = Travel::new(StoreFiles::default());
+        travel.planning = Some(Planning::held());
+        let mut walls = |cross_traps: bool| {
+            let allow = TravelAllow {
+                cross_traps,
+                ..TravelAllow::default()
+            };
+            let mut trip = Trip::new(1, Purpose::Go, TravelTarget::Place(south), allow, 0.0, 0.0);
+            trip.goal = Some(south);
+            travel.trip = Some(trip);
+            travel.plan_trip(&north, &mut Vec::new(), None);
+            assert!(matches!(
+                travel.planning.as_ref().and_then(Planning::last_asked),
+                Some(Job::Journey { .. })
+            ));
+            travel.traps_sent
+        };
+        assert_eq!(walls(false), Some(true));
+        assert_eq!(walls(true), Some(false));
     }
 
     /// A held planning's journey for a character jumping at `jump` with `health`, on a trip that

@@ -251,7 +251,7 @@ impl<S: Shell> App<S> {
         if let Some(c) = self.world.as_ref().and_then(|w| w.character.as_ref()) {
             for (r, _) in &requests {
                 if let pyreal_client_contract::UiRequest::Use(id) = r {
-                    if let Some(seen) = super::nav_portal(&self.objects.world, c, *id) {
+                    if let Some(seen) = super::nav_portal(&self.objects.world, c, *id, None) {
                         let name = self
                             .objects
                             .world

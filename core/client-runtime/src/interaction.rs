@@ -700,6 +700,9 @@ pub struct Interaction {
     /// the player sees go nowhere versus a line every stranger on a global channel reads. A test
     /// that asserts "something went out" is not a test of where it went.
     pub last_sent: Vec<Request>,
+    /// Every request handed to the wire since the travel last took them, for it to learn the
+    /// recalls, ties and portal uses the player sets off.
+    pub sent_for_travel: Vec<Request>,
     /// The last refusal `pyreal_client_model` printed, for the log line.
     pub last_refusal: Option<String>,
     /// The local body's physics position (cell and frame), as the location command reads it.

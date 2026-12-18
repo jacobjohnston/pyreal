@@ -1758,6 +1758,8 @@ impl<S: Shell> App<S> {
             // is what reads in retail.
             self.hud.now = now;
             let lines = self.apply_hud_events(shell, events);
+            // What a tie or a lifestone said took, for the travel to learn the recall it sets.
+            self.travel_recall_answers(events, &lines);
             self.gather_hook_chat(lines);
             // A spell that fizzled, for the travel to cast again.
             self.travel_fizzles += crate::frame_hook::outcomes_of(events)

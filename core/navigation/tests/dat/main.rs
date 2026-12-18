@@ -9,6 +9,7 @@ mod gaps;
 mod hazards;
 mod instruments;
 mod interiors;
+mod land_areas;
 mod obstacles;
 mod outdoors;
 mod parts;

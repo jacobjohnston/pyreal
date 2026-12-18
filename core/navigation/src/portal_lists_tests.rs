@@ -68,8 +68,8 @@ fn portals_of(journey: &crate::journey::Journey) -> Vec<&str> {
 fn each_servers_list_holds_its_every_portal_with_what_it_asks_and_what_it_is() {
     for (world, count) in [
         (PortalWorld::Launch, 643),
-        (PortalWorld::Infiltration, 3153),
-        (PortalWorld::Eor, 4967),
+        (PortalWorld::Infiltration, 3240),
+        (PortalWorld::Eor, 5061),
         (PortalWorld::Ac1999, 647),
     ] {
         let list = portal_list(world);
@@ -149,6 +149,46 @@ fn from_arwic_the_way_to_far_claw_villas_goes_through_its_settlement_portal() {
         journey.seconds,
         walk.seconds
     );
+}
+
+#[test]
+fn the_resonant_portal_takes_a_level_50_character_up_onto_the_crystalline_crag() {
+    // It sends by a spell its use casts once the character's level passes, and carries no
+    // destination of its own.
+    let resonant = portal_list(PortalWorld::Eor)
+        .iter()
+        .find(|e| e.name == "Resonant Portal")
+        .expect("the Resonant Portal");
+    assert_eq!(resonant.from.cell, CellId(0x316D_002A));
+    assert_eq!(resonant.to.map(|t| t.cell), Some(CellId(0x316D_003A)));
+    assert!(resonant.admits(Some(50)) && !resonant.admits(Some(49)));
+    // The plateau stands apart from the land below, as the cliffs make it.
+    let crag = |p: &Position| {
+        let gx = f32::from(u8::try_from(p.cell.0 >> 24).unwrap_or(0)) * 192.0 + p.frame.origin.x;
+        let gy =
+            f32::from(u8::try_from(p.cell.0 >> 16 & 0xFF).unwrap_or(0)) * 192.0 + p.frame.origin.y;
+        let (ew, ns) = (gx / 240.0 - 101.95, gy / 240.0 - 101.95);
+        land_realm(p.cell).is_some() && (-62.1..-60.5).contains(&ew) && (-17.5..-14.0).contains(&ns)
+    };
+    let split = |p: &Position| {
+        if crag(p) {
+            Some(Realm::Part(CellId(0x316D_003A)))
+        } else {
+            realm(p)
+        }
+    };
+    let (foot, crystalline) = (map(-14.5, -62.5), map(-17.0, -61.2));
+    let config = JourneyConfig::default();
+    let way = |level: i32| {
+        let edges: Vec<&PortalEdge> = portal_list(PortalWorld::Eor)
+            .iter()
+            .filter(|e| e.admits(Some(level)) && !e.shut())
+            .collect();
+        plan_journey(&foot, &crystalline, &edges, &[], &split, &config)
+    };
+    let up = way(50).expect("a way up");
+    assert_eq!(portals_of(&up), ["Resonant Portal"], "{up:?}");
+    assert!(way(49).is_none_or(|j| !portals_of(&j).contains(&"Resonant Portal")));
 }
 
 #[test]

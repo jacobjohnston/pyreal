@@ -1762,8 +1762,9 @@ impl super::Native {
     /// # Errors
     /// Why it was not done.
     pub fn nav_try(&mut self, ask: NavAsk) -> Result<String, String> {
-        // The step walked to next, by its number, to keep it through the edit.
-        let next = if self.nav_is_hunts() {
+        // The step walked to next, by its number, to keep it through the edit; Navigate's new
+        // plan starts at its own first step.
+        let next = if self.nav_is_hunts() && !matches!(ask, NavAsk::NewRoute { .. }) {
             self.hunt
                 .next_point()
                 .and_then(|i| self.route_edit.ids().get(i).copied().map(|id| (i, id)))

@@ -60,6 +60,7 @@ mod export;
 mod follow;
 mod gridhash;
 mod journey;
+mod land_areas;
 mod mesh;
 pub mod passability;
 mod path;
@@ -86,6 +87,7 @@ pub use journey::{
     DropLink, FallCost, HandBack, Journey, JourneyConfig, Leg, Realm, Teleport, WalkLength,
     FALL_POINT_SECONDS, HARMLESS_LANDING, LEAST_FALL_DAMAGE, LEAST_JUMP_RISE,
 };
+pub use land_areas::{LandAreaBuild, LandAreas, LEAST_AREA};
 pub use path::{global, global_distance};
 pub use path::{End, NavPath, NoPath, Waypoint, WaypointAction};
 pub use places::{

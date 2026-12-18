@@ -748,6 +748,88 @@ fn no_route_chosen_drops_the_route_to_the_waypoint() {
     assert!(n.route_edit.dirty);
 }
 
+/// The developer's journey of 2026-12-18 to 46.2S 71.8W: the server refused the Obsidian Rim
+/// Portal at step 10 of 11, and Navigate asked again from the Northwest Direlands drop. The new
+/// plan, the portal and then the walk, starts at the portal, not at the old plan's step 10.
+#[test]
+fn a_new_plan_to_the_waypoint_starts_at_its_first_step_not_where_the_last_one_was() {
+    use super::{NavAsk, PlannedStep, Spot};
+    use pyreal_automation::hunt::Waypoint;
+    let s = Scratch::new("to-waypoint-again");
+    let mut n = crate::automation::Native::open(Some(&s.0), "DreamWeave", "Ethangar");
+    let land = |ns: f64, ew: f64| {
+        let (east, north, up) = places::global(&at(ns, ew));
+        Spot {
+            east,
+            north,
+            up,
+            cell: None,
+        }
+    };
+    let network = |x: f64, y: f64, cell: u32| Spot {
+        east: x,
+        north: 7.0 * 192.0 + y,
+        up: 0.005,
+        cell: Some(cell),
+    };
+    let portal = |name: &str, exit: Spot| PlannedStep::Portal {
+        name: name.into(),
+        exit,
+    };
+    let (drop, rim, waypoint) = (land(5.53, -87.51), land(5.5, -87.52), land(-46.2, -71.8));
+    let obsidian_rim = || portal("Obsidian Rim Portal", land(-48.0, -65.0));
+    stand(&mut n, &at(-41.87, 15.81));
+    let stonehold = network(79.939, -3.349, 0x0007_0150);
+    n.nav_ask(NavAsk::NewRoute {
+        steps: vec![
+            (PlannedStep::Point, land(-41.87, 15.81)),
+            (
+                portal("Portal to Town Network", network(60.0, -70.0, 0x0007_0133)),
+                land(-41.87, 15.81),
+            ),
+            (PlannedStep::Point, stonehold),
+            (portal("Stonehold Portal", land(68.66, -21.83)), stonehold),
+            (PlannedStep::Point, land(69.7, -20.2)),
+            (
+                portal("Dires' Door Estates Portal", land(78.1, -16.89)),
+                land(69.7, -20.2),
+            ),
+            (PlannedStep::Point, land(79.93, -15.22)),
+            (
+                portal("Northwest Direlands Portal", drop),
+                land(79.93, -15.22),
+            ),
+            (PlannedStep::Point, rim),
+            (obsidian_rim(), rim),
+            (PlannedStep::Point, waypoint),
+        ],
+        said: "To 46.2S 71.8W: 11 steps.".into(),
+        to_waypoint: true,
+    });
+    // Out at the drop, the hunt is on step 10 when the server refuses the portal.
+    stand(&mut n, &at(5.53, -87.51));
+    n.hunt.set_next(Some(9));
+    assert_eq!(n.hunt.next_point(), Some(9));
+
+    n.nav_ask(NavAsk::NewRoute {
+        steps: vec![(obsidian_rim(), rim), (PlannedStep::Point, waypoint)],
+        said: "To 46.2S 71.8W: 2 steps.".into(),
+        to_waypoint: true,
+    });
+    let route = n
+        .hunt
+        .route()
+        .expect("Hunting a route follows the new plan");
+    assert_eq!(route.points.len(), 2);
+    assert!(
+        matches!(&route.points[0], Waypoint::Portal { name, .. } if name == "Obsidian Rim Portal"),
+        "{:?}",
+        route.points[0]
+    );
+    // No step kept: a route walked once starts at its first point, the portal.
+    assert_eq!(n.hunt.next_point(), None, "not the old plan's step 10");
+}
+
 /// Navigate's route through the Town Network: its points there are read in the dungeon's cell,
 /// so the area check finds them where the character is, though their map coordinates fall in the
 /// landblock beside it.

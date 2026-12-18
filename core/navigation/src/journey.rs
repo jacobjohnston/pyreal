@@ -4,8 +4,8 @@
 //! The nodes are the start, the goal, every known portal's two ends and every recall's
 //! destination. The edges are:
 //!
-//! * **walking**, between any two nodes in the same realm (the outdoors, or one part of a
-//!   dungeon), costed by distance at the character's pace: outdoors a little longer than the
+//! * **walking**, between any two nodes in the same realm (one area of the land, or one part of
+//!   a dungeon), costed by distance at the character's pace: outdoors a little longer than the
 //!   straight line, in a dungeon the way through its cells, or far longer than the straight line
 //!   where that is not known;
 //! * **portals**, from where a portal stands to where it sends, costed by the trip through portal
@@ -34,8 +34,11 @@ use crate::requirement::PkStatus;
 /// Where a body can walk: the outdoors (with the buildings it opens onto) or a dungeon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Realm {
-    /// The land and the insides of its buildings.
+    /// The land and the insides of its buildings, taken whole: its areas are not known.
     Outdoors,
+    /// One area of the land, with the insides of its buildings ([`crate::LandAreas`]): what a
+    /// walk outdoors joins. Cliffs and the sea part one area from another.
+    Land(u32),
     /// The dungeon in this landblock, taken whole: its cells are not at hand to tell its parts
     /// apart.
     Dungeon(u16),
@@ -395,6 +398,14 @@ impl Default for JourneyConfig {
     }
 }
 
+impl Realm {
+    /// Whether it is the land: the outdoors whole, or one of its areas.
+    #[must_use]
+    pub const fn is_outdoors(self) -> bool {
+        matches!(self, Self::Outdoors | Self::Land(_))
+    }
+}
+
 /// What a node of the search is.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Node {
@@ -531,7 +542,7 @@ fn walk_seconds(
     config: &JourneyConfig,
 ) -> f32 {
     let straight = global_distance(a, b);
-    let metres = if realm == Realm::Outdoors {
+    let metres = if realm.is_outdoors() {
         straight * config.detour
     } else {
         length(a, b).unwrap_or(straight * config.dungeon_detour)
@@ -1417,6 +1428,38 @@ mod tests {
         }
         assert_eq!(compared, 2000);
         assert!(found > 500, "only {found} journeys found");
+    }
+
+    /// Behaviour: plugins.nav.a-journey-never-walks-up-cliffs-onto-closed-land
+    /// Two areas of the land side by side, a plateau (landblock `0xAAB4`) above the land round it:
+    /// no walk joins them, so a portal up is taken, and without one there is no journey; a walk
+    /// within an area is a walk.
+    #[test]
+    fn a_journey_onto_land_no_walk_reaches_takes_the_portal_up_or_finds_none() {
+        let areas = |p: &Position| Some(Realm::Land(u32::from(p.cell.0 >> 16 == 0xAAB4)));
+        let (below, top) = (at(0xA9B4_0011, 150.0, 50.0), at(0xAAB4_0011, 20.0, 50.0));
+        let mut up = portal_to_dungeon(EdgeSource::Learned);
+        (up.from, up.to) = (
+            at(0xA9B4_0011, 60.0, 50.0),
+            Some(at(0xAAB4_0011, 90.0, 50.0)),
+        );
+        let config = JourneyConfig::default();
+        let j = plan_journey(&below, &top, &[&up], &[], &areas, &config).expect("up");
+        assert!(
+            matches!(
+                j.legs.as_slice(),
+                [Leg::Walk { .. }, Leg::Portal { .. }, Leg::Walk { .. }]
+            ),
+            "{:?}",
+            j.legs
+        );
+        assert!(plan_journey(&below, &top, &[], &[], &areas, &config).is_none());
+        let near = at(0xA9B4_0011, 10.0, 50.0);
+        let j = plan_journey(&below, &near, &[&up], &[], &areas, &config).expect("a walk");
+        assert!(j.legs.iter().all(|l| matches!(l, Leg::Walk { .. })));
+        // A walk outdoors is costed as one, area or not.
+        let seconds = |r: Realm| walk_seconds(&below, &near, r, &unmeasured, &config);
+        assert_eq!(seconds(Realm::Land(0)), seconds(Realm::Outdoors));
     }
 
     #[test]
