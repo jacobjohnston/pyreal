@@ -1625,10 +1625,10 @@ fn the_interface_s_trips_go_to_the_travel_under_ids_of_their_own() {
 
 /// Low-Power Mode in the frame: no world drawn while it shows (counted at the device), the card
 /// once a second, frames at the running feature's rate (twice a second for a buff bot, ten for
-/// combat), a datagram waking a slowed frame without ending it, and the full view back within two
-/// frames of the focus, a click or a key. It turns on by itself with the switch ticked and the
-/// window in the background, and the keep-awake hold follows automation running, given back the
-/// moment it stops.
+/// combat), a datagram waking a slowed frame without ending it, the focus, a click or a key leaving
+/// it on, and the full view back on the frame after the player leaves it. It turns on by itself
+/// with the switch ticked and the window in the background, and the keep-awake hold follows
+/// automation running, given back the moment it stops.
 #[test]
 #[cfg_attr(
     not(feature = "retail-dats"),
@@ -1819,31 +1819,46 @@ fn low_power_draws_no_world_and_ticks_at_the_running_features_rate() {
     assert!(app.low_power.showing());
     assert_eq!(world_draws(&app), 4);
 
-    // The window takes the focus: the next frame draws the world.
+    // The window takes the focus: Low-Power stays on until the player leaves it, and the next
+    // frame draws the world.
     app.handle_window_event(&mut shell, &focus, 0);
+    assert!(app.frame(&mut shell));
+    assert!(app.low_power.showing(), "the focus leaves it on");
+    assert_eq!(world_draws(&app), 4);
+    app.leave_low_power();
     assert!(app.frame(&mut shell));
     assert!(!app.low_power.showing());
     assert_eq!(
         world_draws(&app),
         5,
-        "back on the first frame after the focus"
+        "back on the first frame after leaving"
     );
     assert!(app
         .events
         .frame_steps()
         .contains(&crate::frame::FrameStep::DrawWorld));
 
-    // In the background again it comes back by itself; a click wakes the wait and the window
-    // takes the focus with it, so the world is drawn within two frames.
+    // In the background again it begins by itself; a click wakes the wait and draws the card at
+    // once, and the window taking the focus with it leaves it on.
     app.handle_window_event(&mut shell, &unfocus, 0);
     assert!(app.frame(&mut shell));
     assert!(app.low_power.showing());
+    let cards = app.low_power.counters.card_draws;
     wakes.borrow_mut().push_back(Woken::Window);
     assert!(app.frame(&mut shell));
     assert_eq!(app.low_power.counters.woken_by_window, 1);
     app.handle_window_event(&mut shell, &focus, 0);
     assert!(app.frame(&mut shell));
-    assert_eq!(world_draws(&app), 6, "the world is back within two frames");
+    assert!(app.low_power.showing(), "a click leaves it on");
+    assert_eq!(
+        app.low_power.counters.card_draws,
+        cards + 1,
+        "the card is drawn at once"
+    );
+    assert_eq!(world_draws(&app), 5);
+    app.leave_low_power();
+    assert!(app.frame(&mut shell));
+    assert_eq!(world_draws(&app), 6, "the world is back after leaving");
 
     // The switch with nothing running: once a second in the background, at a mover's rate while the
     // run lock walks.
@@ -1857,10 +1872,11 @@ fn low_power_draws_no_world_and_ticks_at_the_running_features_rate() {
     app.char_input.auto_run = false;
     assert_eq!(*told.borrow(), ["1000", "100"]);
     app.handle_window_event(&mut shell, &focus, 0);
+    app.leave_low_power();
     assert!(app.frame(&mut shell));
     assert_eq!(world_draws(&app), 7);
 
-    // By hand, with the window active, a key wakes the wait and ends it.
+    // By hand, with the window active, a key wakes the wait and leaves it on; leaving ends it.
     app.follow_automation(Running::default(), true);
     app.low_power.set_by_hand(true);
     assert!(app.frame(&mut shell));
@@ -1868,15 +1884,31 @@ fn low_power_draws_no_world_and_ticks_at_the_running_features_rate() {
     assert_eq!(world_draws(&app), 7);
     wakes.borrow_mut().push_back(Woken::Window);
     assert!(app.frame(&mut shell));
-    assert!(!app.low_power.by_hand());
+    assert!(app.low_power.by_hand(), "a key leaves it on");
+    assert!(app.frame(&mut shell));
+    assert_eq!(world_draws(&app), 7);
+    app.leave_low_power();
     assert!(app.frame(&mut shell));
     assert_eq!(
         world_draws(&app),
         8,
-        "a key brings the world back on the next frame"
+        "leaving brings the world back on the next frame"
     );
 
     // Nothing runs: the hold was given back the moment automation stopped.
     assert_eq!(*held.0.lock().unwrap(), ["hold", "release"]);
     pyreal_client_contract::options::store::clear();
+}
+
+#[test]
+fn an_object_counts_as_a_portal_when_marked_one_or_of_the_class_a_journey_goes_through() {
+    const PORTAL: u32 = 0x0004_0000;
+    // A portal is one whatever the journey asks.
+    assert!(counts_as_portal(PORTAL, 1000, None));
+    assert!(counts_as_portal(PORTAL | 0x10, 1000, Some(40_104)));
+    // The Resonant Portal, a creature, is one only while a journey goes through its class.
+    assert!(!counts_as_portal(0x10, 40_104, None));
+    assert!(counts_as_portal(0x10, 40_104, Some(40_104)));
+    assert!(!counts_as_portal(0x10, 40_105, Some(40_104)));
+    assert!(!counts_as_portal(0x10, 0, Some(0)));
 }

@@ -18,7 +18,7 @@ pub const INTRO: &str = "Every Pyreal running on this computer.";
 pub const SWITCH: &str = "Low-Power Mode for every client that isn't the active window.";
 /// The Low-Power button's tip.
 pub const LOW_POWER_TIP: &str =
-    "Puts this client in Low-Power Mode until you come back to its window.";
+    "Puts this client in Low-Power Mode until you press Leave Low-Power Mode in its window.";
 /// The height of a row, unscaled.
 pub const ROW_H: f32 = 46.0;
 /// The height of the column names, unscaled.

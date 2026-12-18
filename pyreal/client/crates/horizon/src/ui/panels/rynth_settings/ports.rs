@@ -227,7 +227,7 @@ pub static PORTS: &[Port] = &[
     port("interface/window-layout/remember-open-windows-and-positions", Bind::Client(Client::RememberWindows), "Kept on this PC. Popped-out windows and the RynthAi dashboard keep their own places."),
     port("interface/window-layout/bring-windows-back", Bind::Press(Press::DockAll), "Docks every popped-out panel back into the game window."),
     // Game Client.
-    port("game-client/performance/low-power-background-mode", Bind::Client(Client::LowPower), ""),
+    port("game-client/performance/low-power-background-mode", Bind::Client(Client::LowPower), "The card stays until you press its Leave Low-Power Mode button."),
     // Hotkeys.
     port("hotkeys/top/hotkeys", Bind::Hotkeys, "Kept in hotkeys.txt in Pyreal's settings folder for every character on this PC, in RynthCore's own format, so a copy of RynthCore's file works here. The actions Pyreal can't do are kept in the file and never fire, and RynthCore's one-touch heal keys on F6, F7 and F8 are not added."),
     // General.
@@ -441,6 +441,11 @@ pub static PORTS: &[Port] = &[
         "The floor pictures are listed in HazardTextures.txt in Pyreal's RynthSuite folder, as RynthAi lists them. /ra hazard learnhere adds one.",
     ),
     port(
+        "navigation/dungeon-patrol/traverse-known-traps",
+        Bind::Engine("hunt.traverse_traps", Code::Flag),
+        "",
+    ),
+    port(
         "navigation/dungeon-patrol/distance-from-walls-yd",
         Bind::Engine("hunt.wall_metres", Code::Num),
         "Kept in metres.",
@@ -498,7 +503,7 @@ pub static PORTS: &[Port] = &[
     port(
         "navigation/nav-marker-display/show-terrain-passability",
         Bind::Client(Client::Land(LandField::Terrain)),
-        "Steep ground in red and water that stops a character in blue, judged on the original land as the server judges it. It starts off in Pyreal.",
+        "Steep ground in red and water that stops a character in blue, judged on the original land as the server judges it. It starts off in Pyreal. RynthAi's own setting is on or off, and Pyreal adds Subtle.",
     ),
     port(
         "navigation/navmesh-view/show-navmesh",

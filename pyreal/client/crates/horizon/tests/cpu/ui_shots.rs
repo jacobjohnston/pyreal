@@ -9876,7 +9876,8 @@ fn draw_the_components_tab_for_a_person_to_look_at() {
     );
 }
 
-/// Low-Power Mode's card: Keep Hunting While I Am Away with a tell waiting, and nothing running.
+/// Low-Power Mode's card: Keep Hunting While I Am Away with a tell waiting and the session's XP an
+/// hour, the pointer over Leave Low-Power Mode, nothing running, and the last level.
 #[test]
 #[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
 #[allow(clippy::too_many_lines)]
@@ -9957,12 +9958,25 @@ fn draw_low_power_for_a_person_to_look_at() {
         ..base.clone()
     };
     h.frame(&told);
+    // An hour and twelve minutes of hunting at 1,850,000 XP an hour: level 42, half through 43.
+    h.ui.time += 4_320.0;
     let card = GameState {
         low_power_for: Some(3_600.0),
+        level: 43,
+        total_xp: base.total_xp + 2_220_000,
+        xp_this: Some(705_000),
+        xp_next: Some(1_410_000),
         ..base.clone()
     };
     settle(&mut h, &card);
     write(&dir.join("low-power-card-keep-hunting.png"), &h, &art);
+
+    // The pointer over Leave Low-Power Mode.
+    let leave = h.ui.low_power.leave.expect("the button");
+    h.move_to(leave.x + leave.w / 2.0, leave.y + leave.h / 2.0);
+    settle(&mut h, &card);
+    write(&dir.join("low-power-card-leave-hover.png"), &h, &art);
+    h.move_to(0.0, 0.0);
 
     // The same in its first minute, before the rest frees the graphics memory.
     let first_minute = GameState {
@@ -9988,6 +10002,22 @@ fn draw_low_power_for_a_person_to_look_at() {
         },
     );
     write(&dir.join("low-power-card-nothing-running.png"), &h, &art);
+
+    // At the last level, ten minutes into the session with nothing gained.
+    let mut h = new_harness();
+    let capped = GameState {
+        low_power_for: Some(600.0),
+        level: 275,
+        total_xp: 191_226_310_247,
+        xp_this: Some(0),
+        xp_next: Some(0),
+        xp_capped: true,
+        ..base.clone()
+    };
+    h.frame(&capped);
+    h.ui.time += 600.0;
+    settle(&mut h, &capped);
+    write(&dir.join("low-power-card-level-cap.png"), &h, &art);
 }
 
 /// The world list with a world selected at 1920x1080 and 800x600 (the second with a newer release),
@@ -11605,5 +11635,495 @@ fn draw_dreamweave_s_earned_stamp_lines_for_a_person_to_look_at() {
             &art,
             Some(part),
         );
+    }
+}
+
+/// The Character window's Sets tab, a set being edited with its off-hand Dagger missing, the
+/// Attributes tab with all five tabs, and two sets on the shortcut bar with one's tooltip, into
+/// `<PYREAL_UI_SHOTS>/sets-*.png`. Set `PYREAL_MAP_DATS` to the retail data files for the items'
+/// pictures.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_equipment_sets_for_a_person_to_look_at() {
+    use pyreal_client_contract::view::{CharacterTitles, SlotDecoration};
+    use pyreal_horizon::art::AcArt as _;
+    use pyreal_horizon::ui::game::Item;
+    use pyreal_horizon::ui::panels::equipment_sets::{Choice, EquipmentSet, Held, SetSlot};
+    use pyreal_primitives::ObjectId;
+    use pyreal_rules::slots::loc;
+    use pyreal_rules::weenie::item_type as t;
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    store::init();
+    let art = Arc::new(Art::new(Arc::new(
+        pyreal_horizon::pieces::Pieces::built_in(),
+    )));
+    if let Some(dats) = std::env::var_os("PYREAL_MAP_DATS").map(std::path::PathBuf::from) {
+        let store = pyreal_dat::RetailDatStore::open_dir(&dats).expect("the data files open");
+        art.set_ac_store(Arc::new(store));
+    }
+    let item = |i: u32, name: &str, kind: u32, icon: u32, valid: u32, worn: u32| Item {
+        id: ObjectId(0x8000_0600 + i),
+        name: name.into(),
+        ac_icon: Some(icon),
+        stack: Some(1),
+        worn,
+        equip_locations: valid,
+        decoration: Some(SlotDecoration {
+            obj_type: kind,
+            icon_id: icon,
+            ..SlotDecoration::default()
+        }),
+        ..Item::default()
+    };
+    let sword = item(
+        0,
+        "Long Sword",
+        t::MELEE_WEAPON,
+        0x0600_10DA,
+        loc::MELEE_WEAPON,
+        loc::MELEE_WEAPON,
+    );
+    let shield = item(
+        1,
+        "Kite Shield",
+        t::ARMOR,
+        0x0600_12F7,
+        loc::SHIELD,
+        loc::SHIELD,
+    );
+    let dagger = item(
+        2,
+        "Dagger",
+        t::MELEE_WEAPON,
+        0x0600_15CB,
+        loc::MELEE_WEAPON,
+        0,
+    );
+    let bow = item(
+        3,
+        "Shortbow",
+        t::MISSILE_WEAPON,
+        0x0600_1599,
+        loc::MISSILE_WEAPON,
+        0,
+    );
+    let arrow = item(
+        4,
+        "Arrow",
+        t::MISSILE_WEAPON,
+        0x0600_10E6,
+        loc::MISSILE_AMMO,
+        0,
+    );
+    let state = GameState {
+        in_world: true,
+        connected: true,
+        name: "Tester".into(),
+        address: "127.0.0.1:9000".into(),
+        player_id: Some(ObjectId(0x5000_0001)),
+        equipped: vec![sword.clone(), shield.clone()],
+        pack: vec![dagger.clone(), bow.clone(), arrow.clone()],
+        pack_capacity: Some(102),
+        // A title, so the window has its Titles tab as well.
+        titles: CharacterTitles {
+            display: 1,
+            titles: vec![(1, "Adventurer".into())],
+        },
+        ..GameState::default()
+    };
+    let wear = |i: &Item, location: u32| SetSlot {
+        location,
+        choice: Choice::Wear,
+        item: Some(i.id),
+        name: i.name.clone(),
+    };
+    let mut h = Harness {
+        ui: HorizonUi::new(Arc::clone(&art), Default::default()),
+        list: DrawList::default(),
+        input: InputFrame::default(),
+        screen: (W as f32, H as f32),
+    };
+    h.frame(&state);
+    let sets = &mut h.ui.windows.equipment_sets;
+    sets.add(EquipmentSet::from_worn(
+        0x51,
+        "Sword and Board",
+        &state.equipped,
+    ));
+    // The second Dagger has been sold: the set still names it.
+    let lost = item(
+        9,
+        "Dagger",
+        t::MELEE_WEAPON,
+        0x0600_15CB,
+        loc::MELEE_WEAPON,
+        0,
+    );
+    sets.add(EquipmentSet {
+        id: 0x52,
+        name: "Dual Daggers".into(),
+        slots: vec![
+            wear(&dagger, loc::MELEE_WEAPON),
+            wear(&lost, loc::SHIELD),
+            SetSlot {
+                location: loc::MISSILE_AMMO,
+                choice: Choice::TakeOff,
+                item: None,
+                name: String::new(),
+            },
+        ],
+    });
+    let mut archer = EquipmentSet {
+        id: 0x53,
+        name: "Archer".into(),
+        slots: vec![
+            wear(&bow, loc::MISSILE_WEAPON),
+            wear(&arrow, loc::MISSILE_AMMO),
+        ],
+    };
+    archer.choose_held(Held::OffHand, Choice::TakeOff);
+    sets.add(archer);
+    let ids = sets.ids();
+    h.ui.windows.command_buttons.know_sets(&ids);
+    h.ui.windows.show_sets(0.0);
+    settle(&mut h, &state);
+    let character = |h: &Harness| {
+        h.ui.windows
+            .rects(1.0)
+            .into_iter()
+            .find(|(w, _)| *w == WindowId::Character)
+            .map(|(_, r)| r)
+            .expect("the Character window")
+    };
+    let r = character(&h);
+    h.ui.windows.equipment_sets.chosen = Some(0x51);
+    settle(&mut h, &state);
+    write_part(&dir.join("sets-tab.png"), &h, &art, Some(r));
+    h.ui.windows.equipment_sets.chosen = Some(0x52);
+    h.ui.windows.equipment_sets.editing = Some(0x52);
+    settle(&mut h, &state);
+    write_part(&dir.join("sets-editor.png"), &h, &art, Some(r));
+    // Round from the last tab to the first.
+    h.ui.windows.equipment_sets.editing = None;
+    settle(&mut h, &state);
+    let snap = h.input.nav.last.clone();
+    let bar = snap.tabs_in(snap.layers.len()).expect("the tabs are noted");
+    h.input.pad.tab_step = Some((bar, 1));
+    settle(&mut h, &state);
+    write_part(&dir.join("sets-attributes.png"), &h, &art, Some(r));
+    // On the bar, slots 3 and 4, with the first's tooltip.
+    h.ui.windows.close(WindowId::Character);
+    h.ui.windows
+        .place_command_button(&state, 0x51, None, Some(2), &mut Vec::new());
+    h.ui.windows
+        .place_command_button(&state, 0x52, None, Some(3), &mut Vec::new());
+    settle(&mut h, &state);
+    let slot =
+        h.ui.hud
+            .drop_slots
+            .iter()
+            .find(|(_, s)| *s == 2)
+            .map(|(r, _)| *r)
+            .expect("slot 3");
+    h.move_to(slot.x + slot.w / 2.0, slot.y + slot.h / 2.0);
+    settle(&mut h, &state);
+    let around = pyreal_horizon::draw::Rect::new(slot.x - 160.0, slot.y - 260.0, 720.0, 330.0);
+    write_part(&dir.join("sets-bar.png"), &h, &art, Some(around));
+    write(&dir.join("sets-screen.png"), &h, &art);
+}
+
+/// Prototype instrument: three looted items with quality-graded modifier lines (colour indices
+/// 6 to 9), in the examine window and the hover tooltip, in the Horizon and Throne of Destiny
+/// looks, into `<PYREAL_UI_SHOTS>/examine-<item>-<scheme>.png` and `tooltip-<item>-<scheme>.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_loot_modifier_grades_for_a_person_to_look_at() {
+    use pyreal_client_contract::view::DropTarget;
+    use pyreal_horizon::draw::Rect;
+    use pyreal_horizon::ui::appraisals::Appraised;
+    use pyreal_horizon::ui::game::{ExaminePane, Examined, Item, Target};
+    use pyreal_horizon::ui::kit::Drop;
+    use pyreal_horizon::ui::scheme::ColourScheme;
+    use pyreal_primitives::ObjectId;
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    const ME: ObjectId = ObjectId(0x5000_0001);
+    const ITEM: ObjectId = ObjectId(0x8000_0040);
+    // (text, starts a new block, colour index)
+    type Spec = &'static [(&'static str, bool, u8)];
+    // The spell line's pieces and their grades.
+    type Pieces = &'static [(&'static str, u8)];
+    let spells: [Pieces; 3] = [
+        &[
+            ("Spells: ", 0),
+            ("Blood Drinker VII", 6),
+            (", ", 0),
+            ("Legendary Heavy Weapon Aptitude", 9),
+            (", ", 0),
+            ("Major Strength", 7),
+        ],
+        &[
+            ("Spells: ", 0),
+            ("Impenetrability VII", 6),
+            (", ", 0),
+            ("Epic Invulnerability", 8),
+        ],
+        &[
+            ("Spells: ", 0),
+            ("Strength Self VI", 0),
+            (", ", 0),
+            ("Minor Focus", 6),
+        ],
+    ];
+    // `PYREAL_GRADES=plain`: every grade left out, as the panels look today.
+    let plain = std::env::var("PYREAL_GRADES").is_ok_and(|v| v == "plain");
+    // `PYREAL_QUAD_DUMP`: a folder for each picture's quads, where and what they draw.
+    let dump = std::env::var_os("PYREAL_QUAD_DUMP").map(std::path::PathBuf::from);
+    let dump_quads = |h: &Harness, name: &str, part: Option<Rect>| {
+        let Some(d) = &dump else { return };
+        std::fs::create_dir_all(d).expect("the dump folder");
+        let lines: String = h
+            .list
+            .quads
+            .iter()
+            .filter(|q| part.is_none_or(|r| r.contains(q.dst.x, q.dst.y)))
+            .map(|q| {
+                format!(
+                    "{} {} {} {} {} {} {:08X}\n",
+                    q.dst.x, q.dst.y, q.dst.w, q.dst.h, q.src.x, q.src.y, q.colour
+                )
+            })
+            .collect();
+        std::fs::write(d.join(format!("{name}.quads.txt")), lines).expect("the dump");
+    };
+    let items: [(&str, &str, Spec); 3] = [
+        (
+            "tachi",
+            "Fire Tachi",
+            &[
+                ("Value: 9,850", true, 0),
+                ("Burden: 120", false, 0),
+                ("Skill: Heavy Weapons", true, 0),
+                ("Damage: 33 - 66, Fire", false, 7),
+                ("Speed: Fast (31)", false, 6),
+                ("Bonus to Attack Skill: +18%", false, 8),
+                ("Bonus to Melee Defense: +20%", false, 9),
+                ("Bonus to Missile Defense: +3%", false, 7),
+                ("Wield requirement: Heavy Weapons 420", true, 0),
+                (
+                    "Spells: Blood Drinker VII, Legendary Heavy Weapon Aptitude, Major Strength",
+                    true,
+                    0,
+                ),
+                ("Spellcraft: 324", true, 0),
+                ("Mana: 1,600 / 1,600", false, 0),
+                ("Workmanship: Superb (9)", true, 7),
+            ],
+        ),
+        (
+            "sedgemail",
+            "Sedgemail Leather Coat",
+            &[
+                ("Armor Level: 304", true, 9),
+                ("Slashing: Above Average (1.4)", false, 0),
+                ("Fire: Excellent (1.92)", false, 8),
+                ("Cold: Average (1.0)", false, 0),
+                ("Set: Defender's Set", true, 0),
+                ("Crit Damage Resist Rating: 2", true, 9),
+                ("Wield requirement: Level 180", true, 0),
+                ("Spells: Impenetrability VII, Epic Invulnerability", true, 0),
+                ("Workmanship: Fine (7)", true, 0),
+            ],
+        ),
+        (
+            "wand",
+            "Silver Wand",
+            &[
+                ("Bonus to Mana Conversion: +8%", true, 6),
+                ("Damage bonus for War Magic: +5%", false, 0),
+                ("Bonus to Melee Defense: +11%", false, 6),
+                ("Wield requirement: War Magic 310", true, 0),
+                ("Spells: Strength Self VI, Minor Focus", true, 0),
+            ],
+        ),
+    ];
+    for scheme in [ColourScheme::Horizon, ColourScheme::ThroneOfDestiny] {
+        for ((word, title, spec), pieces) in items.iter().zip(spells) {
+            let detail = Examined {
+                id: ITEM,
+                pane: ExaminePane::Item,
+                title: (*title).into(),
+                runs: spec
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (t, new, c))| {
+                        ((*t).into(), i == 0 || !new, if plain { 0 } else { *c })
+                    })
+                    .collect(),
+                pieces: if plain {
+                    Vec::new()
+                } else {
+                    vec![pieces.iter().map(|(t, c)| ((*t).into(), *c)).collect()]
+                },
+                ..Examined::default()
+            };
+            let item = Item {
+                id: ITEM,
+                name: (*title).into(),
+                stack: Some(1),
+                ..Item::default()
+            };
+            let fresh = || {
+                let art = Arc::new(
+                    Art::new(Arc::new(pyreal_horizon::pieces::Pieces::built_in()))
+                        .with_scheme(scheme.scheme()),
+                );
+                let options = pyreal_horizon::options::HorizonOptions {
+                    colour_scheme: scheme,
+                    ..Default::default()
+                };
+                let h = Harness {
+                    ui: HorizonUi::new(Arc::clone(&art), options),
+                    list: DrawList::default(),
+                    input: InputFrame::default(),
+                    screen: (W as f32, H as f32),
+                };
+                (h, art)
+            };
+            // The examine window.
+            let (mut h, art) = fresh();
+            let mut state = GameState {
+                in_world: true,
+                name: "Tester".into(),
+                player_id: Some(ME),
+                target: Some(Target {
+                    id: ITEM,
+                    name: (*title).into(),
+                    ..Target::default()
+                }),
+                examined: Some(detail.clone()),
+                examine_opened: true,
+                ..GameState::default()
+            };
+            h.frame(&state);
+            state.examine_opened = false;
+            settle(&mut h, &state);
+            let window =
+                h.ui.windows
+                    .rects(1.0)
+                    .into_iter()
+                    .find(|(w, _)| *w == WindowId::Examine)
+                    .map(|(_, r)| r);
+            assert!(window.is_some(), "the examine window is open");
+            write_part(
+                &dir.join(format!("examine-{word}-{}.png", scheme.word())),
+                &h,
+                &art,
+                window,
+            );
+            dump_quads(&h, &format!("examine-{word}-{}", scheme.word()), window);
+            // The same scrolled to its foot, for a list taller than the window.
+            if let Some(r) = window.filter(|_| *word == "tachi") {
+                h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+                for _ in 0..10 {
+                    h.input.wheel = -10.0;
+                    h.frame(&state);
+                }
+                settle(&mut h, &state);
+                write_part(
+                    &dir.join(format!("examine-{word}-{}-scrolled.png", scheme.word())),
+                    &h,
+                    &art,
+                    window,
+                );
+                dump_quads(
+                    &h,
+                    &format!("examine-{word}-{}-scrolled", scheme.word()),
+                    window,
+                );
+            }
+            // The tooltip over the inventory's first slot.
+            let (mut h, art) = fresh();
+            let state = GameState {
+                in_world: true,
+                name: "Tester".into(),
+                player_id: Some(ME),
+                pack: vec![item.clone()],
+                appraised: vec![Appraised {
+                    id: ITEM,
+                    delivery: 1,
+                    success: true,
+                    detail: detail.clone(),
+                    ..Appraised::default()
+                }],
+                ..GameState::default()
+            };
+            h.ui.windows.open(WindowId::Inventory, -1.0);
+            h.frame(&state);
+            let at: Rect = h
+                .ui
+                .drops
+                .iter()
+                .rev()
+                .find(|(_, t)| {
+                    matches!(t, Some(Drop::Target(DropTarget::ItemListSlot { index: 0, container, .. })) if *container == ME)
+                })
+                .map(|(r, _)| *r)
+                .expect("the first slot is on screen");
+            let (mx, my) = (at.x + at.w / 2.0, at.y + at.w / 2.0);
+            h.move_to(mx, my);
+            settle(&mut h, &state);
+            assert!(!h.ui.windows.item_details().is_empty(), "the tooltip shows");
+            let with = pixels(&h, &art);
+            h.move_to(0.0, 0.0);
+            settle(&mut h, &state);
+            let without = pixels(&h, &art);
+            // The tooltip's bounds: what changed, away from the slot itself.
+            let (mut x0, mut y0, mut x1, mut y1) = (W, H, 0usize, 0usize);
+            for y in 0..H {
+                for x in 0..W {
+                    #[allow(clippy::cast_precision_loss)]
+                    let (fx, fy) = (x as f32, y as f32);
+                    if fx >= at.x - 4.0
+                        && fx <= at.x + at.w + 4.0
+                        && fy >= at.y - 4.0
+                        && fy <= at.y + at.h + 4.0
+                    {
+                        continue;
+                    }
+                    let (a, b) = (with[y * W + x], without[y * W + x]);
+                    if (0..3).any(|i| (a[i] - b[i]).abs() > 0.5) {
+                        x0 = x0.min(x);
+                        y0 = y0.min(y);
+                        x1 = x1.max(x);
+                        y1 = y1.max(y);
+                    }
+                }
+            }
+            assert!(x1 > x0 && y1 > y0, "the tooltip changed the picture");
+            h.move_to(mx, my);
+            settle(&mut h, &state);
+            #[allow(clippy::cast_precision_loss)]
+            let part = Rect::new(
+                x0.saturating_sub(6) as f32,
+                y0.saturating_sub(6) as f32,
+                (x1 - x0 + 13) as f32,
+                (y1 - y0 + 13) as f32,
+            );
+            write_part(
+                &dir.join(format!("tooltip-{word}-{}.png", scheme.word())),
+                &h,
+                &art,
+                Some(part),
+            );
+            dump_quads(&h, &format!("tooltip-{word}-{}", scheme.word()), Some(part));
+        }
     }
 }

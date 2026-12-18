@@ -23,14 +23,19 @@ impl<S: Shell> App<S> {
         self.low_power.set_in_background(on);
     }
 
-    /// Low-Power now, until the player comes back to the window: the Clients list's Low-Power.
+    /// Low-Power now, until the player leaves it: the Clients list's Low-Power.
     pub fn low_power_now(&mut self) {
         self.low_power.set_by_hand(true);
     }
 
-    /// Bring the window to the front, out of Low-Power on by hand: the Clients list's Show.
+    /// Leave Low-Power: the card's Leave Low-Power Mode button.
+    pub fn leave_low_power(&mut self) {
+        self.low_power.leave();
+    }
+
+    /// Bring the window to the front, out of Low-Power: the Clients list's Show.
     pub fn bring_to_front(&mut self) {
-        self.low_power.player_came_back();
+        self.low_power.leave();
         self.window.bring_to_front();
     }
 
@@ -103,14 +108,6 @@ impl<S: Shell> App<S> {
         }
     }
 
-    /// A window event while Low-Power shows: the focus coming back is the player coming back. A
-    /// key or a click wakes the frame's wait ([`Self::pace_low_power_frame`]).
-    pub(super) fn low_power_window_event(&mut self, event: &HostEvent) {
-        if self.low_power.showing() && matches!(event, HostEvent::Focused(true)) {
-            self.low_power.player_came_back();
-        }
-    }
-
     /// Pace a Low-Power frame at its rate, quicker while a teleport is `arriving`, and count what
     /// woke it. A Travel trip or the run lock walks with nothing automated, at a mover's rate.
     pub(super) fn pace_low_power_frame(&mut self, arriving: bool) {
@@ -125,8 +122,9 @@ impl<S: Shell> App<S> {
             arriving,
         );
         self.low_power.counters.woke(woken);
+        // A press or a key leaves it on; the card is drawn at once, so the press on it shows.
         if woken == Woken::Window {
-            self.low_power.player_came_back();
+            self.low_power.draw_card_now();
         }
     }
 

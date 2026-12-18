@@ -146,6 +146,8 @@ pub struct Outcome {
     pub chat: Vec<String>,
     /// The client should close.
     pub quit: bool,
+    /// Leave Low-Power Mode: its card's button was pressed.
+    pub leave_low_power: bool,
     /// Log the character off.
     pub log_off: bool,
     /// End the session, back to the world list.
@@ -536,6 +538,17 @@ impl HorizonUi {
     ) -> Outcome {
         self.time += dt;
         list.clear();
+        // While Low-Power's card shows, the interface hidden under it has no input: the card's
+        // button alone reads the pointer.
+        let card_input = state.low_power_for.is_some().then(|| {
+            std::mem::replace(
+                input,
+                input::InputFrame {
+                    mouse: (-1.0e6, -1.0e6),
+                    ..input::InputFrame::default()
+                },
+            )
+        });
         crate::ui::waypoint::use_units(self.options.distance_units);
         // With no server to reach, a start on the game screen shows the HUD over a sample player.
         let preview;
@@ -619,6 +632,8 @@ impl HorizonUi {
                 .load_for(dir, &state.address, &state.name);
             self.windows
                 .follow_automation(dir, &state.address, &state.name);
+            self.windows
+                .follow_equipment_sets(dir, &state.address, &state.name);
             self.windows
                 .follow_command_buttons(dir, &state.address, &state.name);
             // Only where windows can be popped out: elsewhere the file is left as it is.
@@ -1240,8 +1255,10 @@ impl HorizonUi {
                         .place_command_button(state, id, from, to, &mut out.requests);
                 }
                 // A command button kept off the bar while RynthSuite is off stays where it was.
-                if let Some((to, from)) = out.item_on_bar.take().filter(|_| self.windows.rynthsuite)
-                {
+                // A set there moves or leaves the same way, whether RynthSuite is on or not.
+                if let Some((to, from)) = out.item_on_bar.take().filter(|(to, _)| {
+                    self.windows.rynthsuite || self.windows.bar_set(*to).is_some()
+                }) {
                     self.windows.command_buttons.item_dropped_on_bar(to, from);
                 }
                 if let Some((spell, from, to)) = out.spell_place.take() {
@@ -1336,14 +1353,25 @@ impl HorizonUi {
         // The hotkeys fired since the last frame are carried out, and `/rc hotkey` answered.
         self.windows.follow_hotkeys(state, self.time, &mut out);
         // Low-Power Mode draws its card alone, in place of the world and the interface.
-        if world.low_power_for.is_some() {
+        self.low_power.showing = card_input.is_some();
+        if let Some(real) = card_input {
             // The previews placed in the list it clears go with it, or they draw over the card.
             self.windows.doll = None;
             self.pregame.doll = None;
             if let Some(c) = self.pregame.creation.as_mut() {
                 c.preview = None;
             }
-            low_power::draw_card(
+            // The card takes every press, and its button reads the pointer clear of the popups
+            // and windows the interface had before.
+            let mut card = input::InputFrame {
+                mouse: real.mouse,
+                down: real.down,
+                pressed: real.pressed,
+                released: real.released,
+                ..input::InputFrame::default()
+            };
+            let rates = self.windows.session_rates(world, self.time);
+            out.leave_low_power = low_power::draw_card(
                 p.list,
                 &art,
                 &self.colours,
@@ -1351,8 +1379,12 @@ impl HorizonUi {
                 screen,
                 world,
                 &self.windows.automation.view,
+                rates.as_ref(),
                 &mut self.low_power,
+                &mut card,
             );
+            *input = real;
+            self.pointer_over_ui = true;
         }
         out
     }

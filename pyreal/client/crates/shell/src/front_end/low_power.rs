@@ -139,7 +139,8 @@ mod tests {
 
     /// Low-Power Background Mode on: another window being active turns Low-Power on, whether or not
     /// anything runs, at the pace of what runs, so automation keeps its own rate. The window coming
-    /// back and the row turned off end it; a pending log-out keeps its rate until it goes.
+    /// back leaves it on; leaving it and the row turned off end it; a pending log-out keeps its
+    /// rate until it goes.
     #[test]
     fn rynthsuites_switch_follows_the_focus_and_paces_to_the_run() {
         use pyreal_client_runtime::low_power::{
@@ -172,6 +173,8 @@ mod tests {
             "nothing runs"
         );
         assert_eq!(lp.tick_ms(), IDLE_TICK_MS);
+        assert_eq!(frame(&mut lp, &n.status(), true, true), None, "in front");
+        lp.leave();
         assert_eq!(frame(&mut lp, &n.status(), true, true), Some(Change::Ended));
 
         // Auto-Combat alone, in the background: Low-Power at the fight's own pace.
@@ -186,7 +189,9 @@ mod tests {
         assert_eq!(lp.tick_ms(), COMBAT_TICK_MS);
         assert_eq!(lp.running_tick_ms(), Some(COMBAT_TICK_MS));
 
-        // The window comes back and goes again; the row turned off and on.
+        // The window comes back and is left; it goes again; the row turned off and on.
+        assert_eq!(frame(&mut lp, &n.status(), true, true), None);
+        lp.leave();
         assert_eq!(frame(&mut lp, &n.status(), true, true), Some(Change::Ended));
         assert_eq!(
             frame(&mut lp, &n.status(), true, false),

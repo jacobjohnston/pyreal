@@ -289,14 +289,19 @@ pub fn tooltip_line(r: &Rates, next_level: u32) -> Option<String> {
     let rate = r.xp_per_hour.filter(|x| *x > 0.0)?;
     let mut line = format!("This session: {} XP an hour.", short(rate));
     if let Some(t) = r.level_in {
-        let when = if t < 60.0 {
-            "in under a minute".to_owned()
-        } else {
-            format!("in about {}", words(t))
-        };
-        line.push_str(&format!(" Level {next_level} {when}."));
+        line.push_str(&format!(" Level {next_level} {}.", level_in_words(t)));
     }
     Some(line)
+}
+
+/// When the next level comes, `t` seconds on: "in under a minute", "in about 2 hours".
+#[must_use]
+pub fn level_in_words(t: f64) -> String {
+    if t < 60.0 {
+        "in under a minute".to_owned()
+    } else {
+        format!("in about {}", words(t))
+    }
 }
 
 /// Seconds in words, for a sentence: 3 minutes, 2 hours and 31 minutes, 4 days.

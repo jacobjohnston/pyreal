@@ -405,8 +405,8 @@ fn an_item_buff_goes_on_the_worn_armour_through_the_clients_targeted_cast() {
 
 /// Low-Power Mode follows the running engine as the shell does each frame: with RynthSuite's
 /// Low-Power Background Mode on and the window in the background it is on with nothing running, at
-/// once a second, and at a buff bot's rate once Auto-Buff runs; it goes off when the window is
-/// active again or with the switch unticked. The keep-awake hold is taken while Auto-Buff runs,
+/// once a second, and at a buff bot's rate once Auto-Buff runs; it goes off when the player leaves
+/// it or with the switch unticked, and the window coming to the front leaves it on. The keep-awake hold is taken while Auto-Buff runs,
 /// paused too, and given back the moment it stops.
 #[test]
 fn low_power_turns_on_and_off_with_the_running_engine() {
@@ -429,7 +429,8 @@ fn low_power_turns_on_and_off_with_the_running_engine() {
     let mut run = caster_run();
     let held = Held::default();
     let mut kept = KeptAwake::new(Box::new(held.clone()));
-    let mut lp = LowPower::default();
+    // Shared with the closure, so the player can leave it between seconds.
+    let lp = std::cell::RefCell::new(LowPower::default());
     let mut now = 0.0;
     // A second of the client, as the shell follows it: what changed, the rate, whether it shows.
     let mut second = |run: &mut PluginRun, switch: bool, active: bool| {
@@ -438,6 +439,7 @@ fn low_power_turns_on_and_off_with_the_running_engine() {
         let status = run.host().automation().expect("engine").status();
         let r = running(&status);
         kept.follow(r.any(), now);
+        let mut lp = lp.borrow_mut();
         lp.set_automatic(switch, r);
         let change = lp.follow(active, now);
         (change, lp.tick_ms(), lp.showing())
@@ -459,7 +461,10 @@ fn low_power_turns_on_and_off_with_the_running_engine() {
         assert_eq!(second(&mut run, true, false).0, None);
     }
 
-    // The window comes to the front and goes back.
+    // The window comes to the front: still on, until the player leaves it. In the background
+    // again it begins again.
+    assert_eq!(second(&mut run, true, true).0, None);
+    lp.borrow_mut().leave();
     assert_eq!(second(&mut run, true, true).0, Some(Change::Ended));
     assert_eq!(second(&mut run, true, false).0, Some(Change::Began));
 

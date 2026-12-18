@@ -1,5 +1,5 @@
-//! Low-Power Mode's card: drawn alone with the character, their vitals, what runs, the last tell,
-//! and the client's use; the Low-Power switch kept for the character; and every line held to the
+//! Low-Power Mode's card: drawn alone with the character, their vitals, their experience and its
+//! rate, what runs, the last tell, and the client's use; the Low-Power switch kept for the character; and every line held to the
 //! text rules.
 
 use pyreal_client_contract::overlay::{OverlayItem, PreviewSpace};
@@ -7,7 +7,7 @@ use pyreal_client_runtime::monitor::Figures;
 use pyreal_client_runtime::present::NullPresentation;
 use pyreal_horizon::draw::{Overlay, Rect};
 use pyreal_horizon::ui::game::{ChatLine, GameState, Vital};
-use pyreal_horizon::ui::low_power::FOOT;
+use pyreal_horizon::ui::low_power::{FOOT, LEAVE};
 use pyreal_horizon::ui::panels::automation::{self, FeatureView, RunState};
 use pyreal_horizon::ui::panels::WindowId;
 use pyreal_plugin_api::BotFeature;
@@ -127,9 +127,10 @@ fn the_card_shows_the_character_what_runs_the_last_tell_and_the_clients_use_alon
             "{want:?} not on the card: {texts:?}"
         );
     }
+    // Every glyph is a few quads, so the card's lines count: well under the full interface.
     let quads = &h.list.quads;
     assert!(
-        quads.len() < full / 2,
+        quads.len() < full * 3 / 5,
         "the card is small: {} quads against {full}",
         quads.len()
     );
@@ -347,6 +348,156 @@ fn the_low_power_switch_is_kept_for_the_character() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Aldric halfway through level 60, as the level table gives it.
+fn levelling() -> GameState {
+    GameState {
+        level: 60,
+        total_xp: 1_000_000,
+        xp_this: Some(50_000),
+        xp_next: Some(100_000),
+        low_power_for: Some(60.0),
+        ..in_world()
+    }
+}
+
+/// The card's line that starts with `start`.
+fn line_from(h: &Harness, start: &str) -> String {
+    let texts = &h.ui.low_power.texts;
+    texts
+        .iter()
+        .find(|t| t.starts_with(start))
+        .cloned()
+        .unwrap_or_else(|| panic!("no line starting {start:?}: {texts:?}"))
+}
+
+/// The meter under the vitals is filled to the level's share: half of level 60, its gold fill
+/// half the track's width, with the figures grouped as the HUD's EXP bar groups them.
+#[test]
+fn the_card_fills_the_xp_meter_to_the_levels_share() {
+    let mut h = Harness::with_built_in_art();
+    h.frame(&levelling());
+    let texts = h.ui.low_power.texts.clone();
+    assert!(texts.iter().any(|t| t == "Level 60"), "{texts:?}");
+    assert!(
+        texts.iter().any(|t| t == "50,000 / 100,000 XP"),
+        "{texts:?}"
+    );
+    let (track, fill) = h.ui.low_power.xp_meter.expect("the meter");
+    assert!(
+        (fill.w - track.w / 2.0).abs() < 0.01,
+        "{fill:?} of {track:?}"
+    );
+    let (_, _, health) = h.ui.low_power.vitals[0];
+    assert!(track.y > health.bottom(), "under the vitals");
+    let card = card_rect(&h);
+    assert!(track.x >= card.x && track.right() <= card.right());
+    let leave = h.ui.low_power.leave.expect("the button");
+    assert!(leave.y > track.bottom(), "above the button");
+}
+
+/// Over a known gain and time the card gives the session's XP an hour: 100,000 XP in half an
+/// hour reads 200,000 XP an hour, with the next level's time at that rate.
+#[test]
+fn the_card_gives_the_sessions_xp_an_hour() {
+    let mut h = Harness::with_built_in_art();
+    let mut state = levelling();
+    h.frame(&state);
+    let began = h.ui.time;
+    assert_eq!(
+        line_from(&h, "XP an hour"),
+        "XP an hour shows after the first minute."
+    );
+    // Half an hour on, a gain of 100,000 takes the character into level 61, 50,000 into it.
+    h.ui.time = began + 1_800.0 - 1.0 / 60.0;
+    state.total_xp += 100_000;
+    state.level = 61;
+    state.xp_this = Some(50_000);
+    state.xp_next = Some(150_000);
+    h.frame(&state);
+    let rates =
+        h.ui.windows
+            .session_rates(&state, h.ui.time)
+            .expect("rates");
+    assert!((rates.elapsed - 1_800.0).abs() < 1e-6, "{}", rates.elapsed);
+    assert_eq!(
+        line_from(&h, "200,000"),
+        "200,000 XP an hour. Level 62 in about 30 minutes."
+    );
+    // A minute more and nothing gained, the session's rate falls with the time.
+    h.ui.time = began + 2_400.0 - 1.0 / 60.0;
+    h.frame(&state);
+    assert_eq!(
+        line_from(&h, "150,000"),
+        "150,000 XP an hour. Level 62 in about 40 minutes."
+    );
+}
+
+/// With no experience gained the card says so, once the session has run a minute.
+#[test]
+fn the_card_says_when_no_xp_has_come() {
+    let mut h = Harness::with_built_in_art();
+    let state = levelling();
+    h.frame(&state);
+    h.ui.time += 600.0;
+    h.frame(&state);
+    let texts = h.ui.low_power.texts.clone();
+    assert!(texts.iter().any(|t| t == "No XP gained yet."), "{texts:?}");
+    assert!(!texts.iter().any(|t| t.contains("an hour")), "{texts:?}");
+}
+
+/// At the last level the meter is full and says the character is at the highest level, and the
+/// rate names no next level.
+#[test]
+fn the_card_at_the_level_cap_has_a_full_meter_and_no_next_level() {
+    let mut h = Harness::with_built_in_art();
+    let mut state = GameState {
+        level: 275,
+        total_xp: 191_226_310_247,
+        xp_this: Some(0),
+        xp_next: Some(0),
+        xp_capped: true,
+        ..levelling()
+    };
+    h.frame(&state);
+    let began = h.ui.time;
+    h.ui.time = began + 3_600.0 - 1.0 / 60.0;
+    state.total_xp += 4_000_000;
+    h.frame(&state);
+    let texts = h.ui.low_power.texts.clone();
+    assert!(texts.iter().any(|t| t == "Level 275"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Highest level"), "{texts:?}");
+    assert!(
+        texts.iter().any(|t| t == "4,000,000 XP an hour."),
+        "{texts:?}"
+    );
+    assert!(!texts.iter().any(|t| t.contains("Level 276")), "{texts:?}");
+    let (track, fill) = h.ui.low_power.xp_meter.expect("the meter");
+    assert!(
+        (fill.w - track.w).abs() < 0.01,
+        "full: {fill:?} of {track:?}"
+    );
+}
+
+/// A world that turns the Experience Tracker off gives the card no rate; the meter stays.
+#[test]
+fn a_world_without_the_tracker_gives_the_card_no_rate() {
+    use pyreal_plugin_api::{FeatureRule, WorldPolicy};
+    let mut policy = WorldPolicy::published(std::collections::BTreeMap::new());
+    policy.features.insert("tracker".into(), FeatureRule::Deny);
+    let state = GameState {
+        world_policy: std::sync::Arc::new(policy),
+        ..levelling()
+    };
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    h.ui.time += 600.0;
+    h.frame(&state);
+    let texts = h.ui.low_power.texts.clone();
+    assert!(texts.iter().any(|t| t == "Level 60"), "{texts:?}");
+    assert!(!texts.iter().any(|t| t.contains("XP an hour")), "{texts:?}");
+    assert!(!texts.iter().any(|t| t.contains("No XP")), "{texts:?}");
+}
+
 /// Why `text` breaks the interface's text rules: an em-dash or en-dash, or contrast framing.
 /// Figures read as figures ("2% of one core", "610 MB"), as the mockup shows them.
 fn breaks_text_rules(text: &str) -> Option<&'static str> {
@@ -439,7 +590,15 @@ fn no_name_on_the_card_runs_under_its_value_at_either_scale() {
             (1280.0 * scale, 900.0 * scale),
             state,
             &view,
+            None,
             &mut memory,
+            &mut pyreal_horizon::ui::input::InputFrame::default(),
+        );
+        let leave = memory.leave.expect("the button");
+        let card = list.quads[1].dst;
+        assert!(
+            leave.x >= card.x && leave.right() <= card.right() && leave.bottom() <= card.bottom(),
+            "at {scale}x the button is inside the card: {leave:?} {card:?}"
         );
         let names: Vec<&str> = memory.vitals.iter().map(|(n, ..)| n.as_str()).collect();
         assert_eq!(names, ["Health", "Mana", "Stamina"]);
@@ -484,5 +643,153 @@ fn no_name_on_the_card_runs_under_its_value_at_either_scale() {
             assert!(name.y >= foot - 0.01, "at {scale}x rows overlap");
             foot = name.bottom().max(value.bottom());
         }
+        assert!(leave.y >= foot, "at {scale}x the button is under the rows");
     }
+}
+
+/// A click anywhere but Leave Low-Power Mode, on the card or off it, over where the hidden
+/// windows stand, keeps the card up and reaches nothing under it.
+#[test]
+fn a_click_off_the_button_keeps_the_card_and_reaches_nothing_under_it() {
+    let mut h = Harness::with_built_in_art();
+    let plain = in_world();
+    h.frame(&plain);
+    for id in [WindowId::Character, WindowId::Inventory, WindowId::Options] {
+        h.ui.windows.open(id, 0.0);
+    }
+    h.frame(&plain);
+    h.frame(&plain);
+    let state = keep_hunting(&mut h);
+    h.frame(&state);
+    let leave = h.ui.low_power.leave.expect("the button");
+    let card = card_rect(&h);
+    let windows = h.ui.windows.rects(h.ui.layout_scale(h.screen));
+    assert!(windows.len() >= 3, "{windows:?}");
+    // Every window's corners and middle, the card's, and a grid over the screen.
+    let mut spots: Vec<(f32, f32)> = Vec::new();
+    for r in windows.iter().map(|(_, r)| *r).chain([card]) {
+        for (fx, fy) in [(0.5, 0.5), (0.97, 0.02), (0.03, 0.03), (0.5, 0.97)] {
+            spots.push((r.x + r.w * fx, r.y + r.h * fy));
+        }
+    }
+    for i in 0..12_u8 {
+        for j in 0..8_u8 {
+            spots.push((40.0 + 160.0 * f32::from(i), 40.0 + 130.0 * f32::from(j)));
+        }
+    }
+    spots.retain(|(x, y)| !leave.contains(*x, *y));
+    for (x, y) in spots {
+        h.move_to(x, y);
+        h.press();
+        let pressed = h.frame(&state);
+        h.release();
+        let released = h.frame(&state);
+        for out in [&pressed, &released] {
+            assert!(!out.leave_low_power, "a click at {x},{y} left Low-Power");
+            assert!(
+                out.requests.is_empty()
+                    && out.actions.is_empty()
+                    && out.settings.is_empty()
+                    && !out.quit
+                    && !out.log_off,
+                "a click at {x},{y} reached the interface: {out:?}"
+            );
+        }
+        assert!(
+            h.ui.low_power.texts.iter().any(|t| t == "Low-Power Mode"),
+            "the card is still drawn after a click at {x},{y}"
+        );
+    }
+    for id in [WindowId::Character, WindowId::Inventory, WindowId::Options] {
+        assert!(
+            h.ui.windows.is_open(id),
+            "{id:?} stayed open under the card"
+        );
+    }
+}
+
+/// The Leave Low-Power Mode button is on the card, in the interface's own button, and a press on
+/// it asks to leave Low-Power Mode.
+#[test]
+fn the_leave_button_leaves_low_power() {
+    let mut h = Harness::with_built_in_art();
+    h.frame(&in_world());
+    let state = keep_hunting(&mut h);
+    h.frame(&state);
+    assert!(h.ui.low_power.texts.iter().any(|t| t == LEAVE));
+    assert_eq!(LEAVE, "Leave Low-Power Mode");
+    let leave = h.ui.low_power.leave.expect("the button");
+    h.move_to(leave.x + leave.w / 2.0, leave.y + leave.h / 2.0);
+    assert!(!h.frame(&state).leave_low_power, "a hover leaves it on");
+    h.press();
+    assert!(
+        h.frame(&state).leave_low_power,
+        "a press on the button leaves"
+    );
+    h.release();
+    assert!(!h.frame(&state).leave_low_power, "once");
+    // With the card gone, the interface has the pointer back.
+    h.frame(&in_world());
+    assert!(!h.ui.low_power.showing);
+}
+
+/// While the card shows, a press, the wheel and a key reach nothing of the hidden game, and a
+/// release still goes on so nothing stays held; with the card gone they go on again.
+#[test]
+fn the_card_keeps_presses_and_keys_from_the_game() {
+    use pyreal_horizon::runtime::HorizonFrontEnd;
+    use pyreal_input::host::HostEvent;
+    use pyreal_input::keys::{Key, MouseButton};
+    let mut h = Harness::with_built_in_art();
+    let plain = in_world();
+    h.frame(&plain);
+    let routed = |h: &mut Harness, events: &[HostEvent]| -> Vec<bool> {
+        let mut front = HorizonFrontEnd::new(
+            std::sync::Arc::new(pyreal_horizon::art::Art::empty()),
+            Default::default(),
+            None,
+        );
+        std::mem::swap(&mut front.ui, &mut h.ui);
+        let went = events
+            .iter()
+            .map(|e| front.host_event(e, 0).forward)
+            .collect();
+        std::mem::swap(&mut front.ui, &mut h.ui);
+        went
+    };
+    let click = |pressed| HostEvent::MouseInput {
+        button: MouseButton::Left,
+        pressed,
+    };
+    let w = |pressed| HostEvent::KeyboardInput {
+        key: Key::new(0x57, 0x11),
+        pressed,
+        text: Some("w".into()),
+    };
+    let events = [
+        HostEvent::CursorMoved { x: 300.0, y: 300.0 },
+        click(true),
+        click(false),
+        HostEvent::MouseWheel { notches: 1.0 },
+        w(true),
+        w(false),
+    ];
+    let state = keep_hunting(&mut h);
+    h.frame(&state);
+    assert!(h.ui.low_power.showing);
+    assert_eq!(
+        routed(&mut h, &events),
+        [true, false, false, false, false, true],
+        "the card keeps the press, the wheel and the key; the key's release goes on"
+    );
+    // The pointer over the middle of the world.
+    h.move_to(960.0, 380.0);
+    h.frame(&plain);
+    h.frame(&plain);
+    assert!(!h.ui.low_power.showing);
+    assert_eq!(
+        routed(&mut h, &events),
+        [true, true, true, true, true, true],
+        "over the world, with the card gone, they go on"
+    );
 }

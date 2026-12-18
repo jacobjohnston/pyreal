@@ -795,6 +795,9 @@ impl HorizonFrontEnd {
                 .takes_key(key.virtual_key, self.frame_input.ctrl),
             _ => None,
         };
+        // Low-Power's card takes the presses, the wheel and the keys: nothing reaches the hidden
+        // game but a release.
+        let card = self.ui.low_power.showing;
         let f = &mut self.frame_input;
         let mut forward = true;
         match event {
@@ -825,7 +828,7 @@ impl HorizonFrontEnd {
                     // went.
                     if i < 2 {
                         if *pressed {
-                            self.world_press[i] = !self.ui.pointer_over_ui && !laying_out;
+                            self.world_press[i] = !self.ui.pointer_over_ui && !laying_out && !card;
                             self.player_input.pressed = true;
                         }
                         forward = self.world_press[i];
@@ -836,7 +839,7 @@ impl HorizonFrontEnd {
                 f.wheel += notches;
                 // Over the world it goes on to the key map, which binds it to the camera's zoom;
                 // over a window it scrolls that window.
-                forward = !self.ui.pointer_over_ui && !laying_out;
+                forward = !self.ui.pointer_over_ui && !laying_out && !card;
             }
             HostEvent::ModifiersChanged { alt } => f.alt = *alt,
             HostEvent::KeyboardInput { key, pressed, text } => {
@@ -868,7 +871,7 @@ impl HorizonFrontEnd {
                 // it, and never on to the world; a release is still forwarded so no action stays
                 // held.
                 let kept = self.ui.text_focus || self.ui.windows.keeps_key(key.virtual_key, f.ctrl);
-                if (kept || laying_out || pane.is_some()) && *pressed && !switch {
+                if (kept || laying_out || card || pane.is_some()) && *pressed && !switch {
                     forward = false;
                 }
                 // Control-C or Control-Insert copying the log's selection is the interface's: the
@@ -1682,6 +1685,9 @@ impl HorizonFrontEnd {
 
     /// What the player asked for this frame, handed to the runtime.
     fn carry_out<S: Shell>(&mut self, cx: &mut Cx<'_, S>, mut out: crate::ui::Outcome) {
+        if out.leave_low_power {
+            cx.leave_low_power();
+        }
         if let Some(reply) = out.host_reply {
             self.host_reply = Some(reply);
         }

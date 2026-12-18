@@ -1,11 +1,13 @@
 //! Low-Power Mode: while nobody watches, the world isn't drawn. A small card is drawn once a
 //! second in its place, frames tick at the rate of what runs (once a second for nothing), a datagram
-//! wakes a slowed frame, and sound stops. The window taking the focus or a click brings the full
-//! view back on the next frame.
+//! wakes a slowed frame, and sound stops. Only the card's Leave Low-Power Mode button
+//! ([`crate::low_power::LowPower::leave`]) brings the full view back, on the next frame: a click
+//! on the window, a key or the window taking the focus leaves it on.
 //!
-//! On by hand ([`crate::low_power::LowPower::set_by_hand`]) it lasts until the player comes back. On by itself
-//! ([`crate::low_power::LowPower::set_automatic`], which the host sets from RynthSuite's switch)
-//! it shows only while the window isn't the active one.
+//! On by hand ([`crate::low_power::LowPower::set_by_hand`]) it lasts until the player leaves it.
+//! On by itself ([`crate::low_power::LowPower::set_automatic`], which the host sets from
+//! RynthSuite's switch) it begins when the window stops being the active one and lasts until the
+//! player leaves it or the switch goes off.
 
 /// The frame a buff bot or a shop ticks at: about twice a second, enough to answer a tell and
 /// start a cast.
@@ -107,6 +109,9 @@ pub struct LowPower {
     automatic: bool,
     /// On while the window isn't the active one, whatever runs.
     background: bool,
+    /// The player left it: on by itself, it begins again only once the window has been the
+    /// active one.
+    left: bool,
     tick_ms: Option<u32>,
     /// Something runs ([`Running::any`]).
     running: bool,
@@ -126,7 +131,7 @@ impl LowPower {
         self.by_hand = on;
     }
 
-    /// Hold it on at `tick_ms` whatever the window's focus and the player's return:
+    /// Hold it on at `tick_ms` whatever the window's focus, until the player leaves it:
     /// `--low-power`, for the power runs. A faster rate for what runs still wins.
     pub fn set_held(&mut self, tick_ms: Option<u32>) {
         self.held = tick_ms;
@@ -180,12 +185,15 @@ impl LowPower {
         }
     }
 
-    /// Whether it shows for a window that is or isn't the active one.
+    /// Whether it shows for a window that is or isn't the active one. On by itself, it begins
+    /// with another window active and, once showing, stays whatever the focus does.
     #[must_use]
     pub const fn wanted(&self, window_active: bool) -> bool {
         self.held.is_some()
             || self.by_hand
-            || ((self.automatic || self.background) && !window_active)
+            || ((self.automatic || self.background)
+                && !self.left
+                && (self.showing || !window_active))
     }
 
     /// Whether it showed this frame.
@@ -200,15 +208,25 @@ impl LowPower {
         self.since
     }
 
-    /// The player came back: the window took the focus, or had a key or a click. On by hand, it
-    /// ends.
-    pub fn player_came_back(&mut self) {
+    /// The player left it: the card's Leave Low-Power Mode button, or the Clients list's Show.
+    /// It ends, held or by hand; on by itself, it begins again once another window is active.
+    pub fn leave(&mut self) {
         self.by_hand = false;
+        self.held = None;
+        self.left = true;
+    }
+
+    /// Draw the card on the next frame, so a press on it shows at once.
+    pub fn draw_card_now(&mut self) {
+        self.card_at = None;
     }
 
     /// Settle whether it shows this frame, at `now` on the frame clock. Answers a change.
     pub fn follow(&mut self, window_active: bool, now: f64) -> Option<Change> {
         let showing = self.wanted(window_active);
+        if window_active && !showing {
+            self.left = false;
+        }
         if showing == self.showing {
             return None;
         }
@@ -258,7 +276,7 @@ mod tests {
         assert!(!low.take_rest(10.0 + REST_AFTER_SECS - 1.0));
         assert!(low.take_rest(10.0 + REST_AFTER_SECS));
         assert!(!low.take_rest(10.0 + REST_AFTER_SECS + 5.0), "once");
-        low.player_came_back();
+        low.leave();
         assert_eq!(low.follow(true, 200.0), Some(Change::Ended));
         assert!(!low.take_rest(400.0), "not while it isn't shown");
         low.set_by_hand(true);
@@ -301,7 +319,8 @@ mod tests {
     }
 
     /// Play Several's switch: every background window goes Low-Power whatever runs, at the rate
-    /// of what runs, and comes back with the focus; off, a background window draws on.
+    /// of what runs, and stays so with the focus back until the player leaves it; off, a
+    /// background window draws on.
     #[test]
     fn the_background_switch_shows_it_whenever_the_window_is_not_active() {
         let mut lp = LowPower::default();
@@ -324,20 +343,21 @@ mod tests {
             },
         );
         assert_eq!(lp.tick_ms(), BUFF_TICK_MS, "a buff bot keeps its rate");
-        assert_eq!(lp.follow(true, 3.0), Some(Change::Ended));
-        assert_eq!(lp.follow(false, 4.0), Some(Change::Began));
-        // Coming back by a key or a click leaves the switch as it was.
-        lp.player_came_back();
-        assert!(lp.in_background());
-        assert_eq!(lp.follow(false, 5.0), None);
+        assert_eq!(lp.follow(true, 3.0), None, "the focus back leaves it on");
+        lp.leave();
+        assert!(lp.in_background(), "leaving keeps the switch");
+        assert_eq!(lp.follow(true, 4.0), Some(Change::Ended));
+        assert_eq!(lp.follow(true, 5.0), None);
+        assert_eq!(lp.follow(false, 6.0), Some(Change::Began));
         lp.set_in_background(false);
-        assert_eq!(lp.follow(false, 6.0), Some(Change::Ended));
+        assert_eq!(lp.follow(false, 7.0), Some(Change::Ended));
     }
 
-    /// On by itself it shows while the window is in the background, whatever runs, and comes back
-    /// with it. On by hand it lasts until the player comes back.
+    /// On by itself it begins while the window is in the background, whatever runs, and lasts
+    /// until the player leaves it or the switch goes off. On by hand it lasts until the player
+    /// leaves it.
     #[test]
-    fn it_shows_in_the_background_and_by_hand_until_the_player_comes_back() {
+    fn it_shows_in_the_background_and_by_hand_until_the_player_leaves_it() {
         let mut lp = LowPower::default();
         assert_eq!(lp.follow(false, 0.0), None);
         lp.set_automatic(true, Running::default());
@@ -352,22 +372,24 @@ mod tests {
         lp.set_automatic(true, buff);
         assert_eq!(lp.follow(false, 2.0), None);
         assert_eq!(lp.tick_ms(), BUFF_TICK_MS);
-        assert_eq!(lp.follow(true, 3.0), Some(Change::Ended));
+        assert_eq!(lp.follow(true, 3.0), None, "the focus back leaves it on");
+        lp.leave();
+        assert_eq!(lp.follow(true, 3.5), Some(Change::Ended));
         assert_eq!(lp.follow(false, 4.0), Some(Change::Began));
         lp.set_automatic(false, Running::default());
-        assert_eq!(lp.follow(false, 5.0), Some(Change::Ended));
+        assert_eq!(lp.follow(true, 5.0), Some(Change::Ended), "the switch off");
 
         lp.set_by_hand(true);
         assert_eq!(lp.follow(true, 6.0), Some(Change::Began));
-        lp.player_came_back();
+        assert_eq!(lp.follow(true, 6.5), None, "the active window stays");
+        lp.leave();
         assert_eq!(lp.follow(true, 7.0), Some(Change::Ended));
         assert!(!lp.by_hand());
 
-        // Held for a power run, it stays through the focus and the player, at its rate unless
-        // what runs needs a faster one.
+        // Held for a power run, it stays through the focus at its rate unless what runs needs a
+        // faster one, until the player leaves it.
         lp.set_held(Some(BUFF_TICK_MS));
         assert_eq!(lp.follow(true, 8.0), Some(Change::Began));
-        lp.player_came_back();
         assert_eq!(lp.follow(true, 9.0), None);
         assert_eq!(lp.tick_ms(), BUFF_TICK_MS);
         lp.set_automatic(false, Running::default());
@@ -380,6 +402,23 @@ mod tests {
             },
         );
         assert_eq!(lp.tick_ms(), COMBAT_TICK_MS);
+        lp.leave();
+        assert_eq!(lp.follow(true, 10.0), Some(Change::Ended));
+        assert_eq!(lp.held_ms(), None);
+    }
+
+    /// Left with another window active, on by itself it waits for the window to be the active
+    /// one and lose it again before it begins again.
+    #[test]
+    fn left_in_the_background_it_begins_again_only_after_the_window_was_active() {
+        let mut lp = LowPower::default();
+        lp.set_automatic(true, Running::default());
+        assert_eq!(lp.follow(false, 0.0), Some(Change::Began));
+        lp.leave();
+        assert_eq!(lp.follow(false, 1.0), Some(Change::Ended));
+        assert_eq!(lp.follow(false, 2.0), None, "still in the background");
+        assert_eq!(lp.follow(true, 3.0), None);
+        assert_eq!(lp.follow(false, 4.0), Some(Change::Began));
     }
 
     /// The card is drawn on the first frame and then once a second, at whatever rate frames run.
@@ -394,10 +433,14 @@ mod tests {
         assert_eq!(drawn.iter().filter(|d| **d).count(), 4, "{drawn:?}");
         assert!(drawn[0] && drawn[10] && drawn[20] && drawn[30]);
         // Begun again, it draws at once.
-        lp.player_came_back();
+        lp.leave();
         lp.follow(false, 20.0);
         lp.set_by_hand(true);
         lp.follow(false, 20.05);
         assert!(lp.card_due(20.05));
+        // A press on the window draws it on the next frame.
+        assert!(!lp.card_due(20.2));
+        lp.draw_card_now();
+        assert!(lp.card_due(20.3));
     }
 }
