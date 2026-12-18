@@ -412,6 +412,7 @@ fn draw_the_dreamweave_window_for_a_person_to_look_at() {
         "quests",
         "abilities",
         "bank",
+        "mule",
         "leaderboards",
         "server",
     ]
@@ -484,9 +485,16 @@ fn draw_the_dreamweave_window_reading_for_a_person_to_look_at() {
     let art = h.ui.art.clone();
     h.frame(&state);
     h.ui.windows.open(WindowId::DreamWeave, 0.0);
-    for (page, name) in ["overview", "quests", "abilities", "bank", "leaderboards"]
-        .iter()
-        .enumerate()
+    for (page, name) in [
+        "overview",
+        "quests",
+        "abilities",
+        "bank",
+        "mule",
+        "leaderboards",
+    ]
+    .iter()
+    .enumerate()
     {
         h.ui.windows.dreamweave.page = page;
         h.ui.windows.dreamweave.page_shown(page);

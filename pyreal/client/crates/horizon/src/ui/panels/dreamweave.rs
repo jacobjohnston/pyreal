@@ -1,7 +1,8 @@
 //! The DreamWeave window, begun as a port of RynthSuite's `RynthCore.Plugin.RynthDreamWeave`
 //! (RynthServers 2026.11.28.1) and now apart from RynthSuite, in the client's own look, shown only
 //! on DreamWeave whether RynthSuite is on or not: an overview, the quests,
-//! the class abilities, the bank, the leaderboards and the server's commands ([`native`]). Each
+//! the class abilities, the bank, the account vault ([`mule`]), the leaderboards and the
+//! server's commands ([`native`]). Each
 //! is read from what DreamWeave sends: its chat lines as they come, and a command's reply asked
 //! for quietly (on a timer, when a page opens, or after something that changes it).
 //!
@@ -16,6 +17,7 @@ pub mod cache;
 pub mod catalog;
 pub mod guide;
 pub mod links;
+pub mod mule;
 pub mod native;
 pub mod quests;
 pub mod server;
@@ -143,6 +145,8 @@ struct Due {
 #[derive(Debug, Default)]
 pub struct DreamWeave {
     pub bank: bank::Bank,
+    /// The account vault, its sharing and its activity.
+    pub mule: mule::Mule,
     pub bonus: xp_bonus::XpBonus,
     pub boards: boards::Boards,
     pub abilities: abilities::Abilities,
@@ -312,13 +316,26 @@ impl DreamWeave {
         if busy || self.last_sent.is_some_and(|t| now - t < GAP) {
             return None;
         }
-        let ask = self.wanted.pop_front().or_else(|| self.timed(now))?;
+        // A `/mule` read waits for DreamWeave's wait and the player's own `/mule` commands.
+        let mule_ready = self.mule.ready(now) && self.mule.queue.is_empty();
+        let at = self.wanted.iter().position(|a| mule_ready || !a.is_mule());
+        let ask = at
+            .and_then(|i| self.wanted.remove(i))
+            .or_else(|| self.timed(now))?;
         self.last_sent = Some(now);
+        if ask.is_mule() {
+            self.mule.last = Some(now);
+        }
         let command = match ask {
             Ask::AbilityInfo => format!(
                 "/abilities info {}",
                 self.info_for.clone().unwrap_or_default()
             ),
+            Ask::MuleSearch => self
+                .mule
+                .search_command
+                .clone()
+                .unwrap_or_else(|| "/mule search".to_owned()),
             a => a.command().to_owned(),
         };
         Some((ask, command))
@@ -370,6 +387,13 @@ impl DreamWeave {
     /// The player typed `text` at `now`.
     pub fn typed(&mut self, text: &str, now: f64) {
         self.boards.expect(text, now);
+        let t = text.trim_start();
+        let word = t
+            .get(..5)
+            .filter(|w| w.eq_ignore_ascii_case("/mule") || w.eq_ignore_ascii_case("@mule"));
+        if word.is_some() && t[5..].chars().next().is_none_or(char::is_whitespace) {
+            self.mule.last = Some(now);
+        }
     }
 
     /// Read every board, one every few seconds.
@@ -489,7 +513,9 @@ impl DreamWeave {
         for line in lines.iter().filter(|l| from_server(l.chat_type)) {
             let text = crate::ui::hud::chat_links(&line.text).0;
             self.boards.hear(&text, now);
+            self.mule.vendor_line(&text);
             for part in text.lines() {
+                self.mule.hear(part, now);
                 self.catalog.hear(part);
                 self.hear_line(part.trim(), now, world, out);
             }
@@ -556,6 +582,9 @@ impl Windows {
             self.dreamweave.vendor_opened(vendor);
         }
         self.dreamweave.vendor_open = state.shop.is_some();
+        if state.shop.is_none() {
+            self.dreamweave.mule.open = None;
+        }
         // Opened, the page shown is read again.
         let open = self.is_open(WindowId::DreamWeave);
         if open && !self.dreamweave.was_open && self.on_dreamweave {
@@ -570,6 +599,12 @@ impl Windows {
         self.dreamweave
             .hear(&state.new_chat, now, state.world.as_deref(), out);
         let dw = &mut self.dreamweave;
+        // The player's `/mule` commands go one at a time, DreamWeave's wait apart.
+        if state.in_world && !state.teleporting {
+            if let Some(c) = dw.mule.next_said(now) {
+                out.chat.push(c);
+            }
+        }
         // The quest tracker and the route feed are subscribed to once a session, in the world.
         let standing =
             state.in_world && !state.teleporting && !state.entering && state.player_id.is_some();
@@ -609,14 +644,30 @@ impl Windows {
         }
     }
 
-    /// The question before everything carried goes into the bank, over everything else as the
-    /// windows' other questions are.
+    /// The question before everything carried goes into the bank, or before a character stops
+    /// sharing the vault, over everything else as the windows' other questions are.
     pub(super) fn dreamweave_question(
         &mut self,
         p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
         out: &mut Outcome,
     ) {
+        if let Some(name) = self.dreamweave.mule.removing.clone() {
+            let text = format!(
+                "Stop sharing your vault with {name}? They will no longer be able to store or take out anything."
+            );
+            let buttons = ["Stop Sharing", "Cancel"];
+            if let Some(b) =
+                crate::ui::pregame::dialog_box(p, ctx, "Vault", &text, &buttons, true, 0)
+            {
+                self.dreamweave.mule.removing = None;
+                if b == 0 {
+                    let revoke = format!("/mule revoke {}", mule::arg(&name));
+                    self.dreamweave.mule.say(revoke);
+                }
+            }
+            return;
+        }
         if !self.dreamweave.deposit_asked {
             return;
         }

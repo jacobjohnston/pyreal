@@ -1,15 +1,15 @@
 //! What DreamWeave said, kept in the settings folder for the next login: the class abilities and
-//! what each does, the points, the bank and the boards per character ([`file_name`]), and the
-//! quest catalog per world ([`catalog_file_name`]). They show at once on the next login and are
-//! read from DreamWeave again as usual. A kept bank never counts toward Lum/hr, and the buttons
-//! that spend or refund points wait for this login's readings.
+//! what each does, the points, the bank, the vault and the boards per character ([`file_name`]),
+//! and the quest catalog per world ([`catalog_file_name`]). They show at once on the next login
+//! and are read from DreamWeave again as usual. A kept bank never counts toward Lum/hr, and the
+//! buttons that spend or refund points wait for this login's readings.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::{abilities, boards, catalog, DreamWeave};
+use super::{abilities, boards, catalog, mule, DreamWeave};
 
 /// How often what changed is written, in seconds.
 pub const EVERY: u64 = 5;
@@ -51,6 +51,17 @@ pub struct Bank {
     pub alt_bonus: Option<String>,
 }
 
+/// The account vault: its room, its setting and its sharing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Vault {
+    pub used: Option<u32>,
+    pub cap: Option<u32>,
+    pub salvage: Option<bool>,
+    pub access: Option<Vec<mule::Share>>,
+    pub shared: Vec<mule::Share>,
+}
+
 /// One character's readings.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -61,6 +72,7 @@ pub struct Saved {
     pub points: Option<Points>,
     pub bank: Option<Bank>,
     pub boards: BTreeMap<String, boards::Reading>,
+    pub vault: Option<Vault>,
 }
 
 /// A world's quest catalog: its hash, the version its entries were read in, and the entries as
@@ -157,6 +169,17 @@ impl DreamWeave {
                 alt_bonus: b.alt_bonus.clone(),
             }),
             boards,
+            vault: {
+                let m = &self.mule;
+                let v = Vault {
+                    used: m.used,
+                    cap: m.cap,
+                    salvage: m.salvage,
+                    access: m.access.clone(),
+                    shared: m.shared.clone(),
+                };
+                (v != Vault::default()).then_some(v)
+            },
         }
     }
 
@@ -176,6 +199,14 @@ impl DreamWeave {
             self.bank.luminance = b.luminance;
             self.bank.alt_bonus = b.alt_bonus;
             self.bank.saved = true;
+        }
+        if let Some(v) = s.vault {
+            let m = &mut self.mule;
+            m.used = v.used;
+            m.cap = v.cap;
+            m.salvage = v.salvage;
+            m.access = v.access;
+            m.shared = v.shared;
         }
         self.boards.saved = s
             .boards
@@ -287,6 +318,9 @@ mod tests {
                 "[BANK] Luminance: 8,904,758",
                 "[BANK] Type /bank for the full list of commands.",
                 "=== Level Leaderboard (Top 20) ===\n1. Alpha - 344\n2. Me - 300",
+                "Vault: 72 of 1000 entries. A whole stack of one item counts as a single entry, however many units it holds.",
+                "Your vault is shared with:",
+                "  Ethangar (deposit and withdraw)",
             ],
             1.0,
         );
@@ -301,6 +335,8 @@ mod tests {
         assert_eq!(next.abilities.available, Some(12));
         assert_eq!(next.bank.luminance, Some(8_904_758));
         assert_eq!(next.boards.standing("level", "Me"), "#2");
+        assert_eq!((next.mule.used, next.mule.cap), (Some(72), Some(1000)));
+        assert_eq!(next.mule.access.as_ref().map(Vec::len), Some(1));
         // Kept readings are not this login's: no Lum/hr, no refunds, info read again.
         assert_eq!(next.bank.earned_luminance(), None);
         assert!(!next.catalog.fresh && next.abilities.read_at.is_none());

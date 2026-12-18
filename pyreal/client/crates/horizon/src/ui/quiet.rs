@@ -47,9 +47,18 @@ pub enum Ask {
     Realm,
     /// A code that signs in to DreamWeave's website, with `/weblogin`.
     WebLogin,
+    /// Who may use DreamWeave's account vault, with `/mule access`.
+    MuleAccess,
+    /// The vault's recent activity, with `/mule log`.
+    MuleLog,
+    /// Whether the vault combines partial salvage, with `/mule autosalvage`.
+    MuleSalvage,
+    /// A search of the vaults, with `/mule search all|mine|<owner> <words>`: the words are in the
+    /// command sent ([`QuietAsks::ask_as`]).
+    MuleSearch,
 }
 
-use crate::ui::panels::dreamweave::{abilities, bank, boards, catalog, web, xp_bonus};
+use crate::ui::panels::dreamweave::{abilities, bank, boards, catalog, mule, web, xp_bonus};
 
 impl Ask {
     /// The command sent.
@@ -66,7 +75,20 @@ impl Ask {
             Self::AbilityInfo => "/abilities info",
             Self::Realm => "/realm",
             Self::WebLogin => web::COMMAND,
+            Self::MuleAccess => "/mule access",
+            Self::MuleLog => "/mule log",
+            Self::MuleSalvage => "/mule autosalvage",
+            Self::MuleSearch => "/mule search",
         }
+    }
+
+    /// Whether it is one of the `/mule` commands, which share DreamWeave's wait.
+    #[must_use]
+    pub const fn is_mule(self) -> bool {
+        matches!(
+            self,
+            Self::MuleAccess | Self::MuleLog | Self::MuleSalvage | Self::MuleSearch
+        )
     }
 
     /// How long it waits for its answer.
@@ -75,6 +97,7 @@ impl Ask {
         match self {
             Self::WebLogin => WEB_GIVE_UP,
             Self::Board(_) => boards::REPLY_SECONDS,
+            Self::MuleSearch => mule::SEARCH_GIVE_UP,
             _ => GIVE_UP,
         }
     }
@@ -112,6 +135,11 @@ impl Ask {
                 .split_whitespace()
                 .next()
                 .is_some_and(|w| w.eq_ignore_ascii_case("offlinebonus")),
+            Self::MuleSearch => {
+                let mut w = t.split_whitespace();
+                w.next().is_some_and(|w| w.eq_ignore_ascii_case("mule"))
+                    && w.next().is_some_and(|w| w.eq_ignore_ascii_case("search"))
+            }
             _ => same(self.command()),
         }
     }
@@ -143,6 +171,10 @@ impl Ask {
             Self::AbilityInfo => catalog::info_reply_line(text),
             Self::Realm => crate::ui::panels::dreamweave::realm_line(text).map(|_| true),
             Self::WebLogin => web::reply(text).map(|_| true),
+            Self::MuleAccess => mule::access_reply(text),
+            Self::MuleLog => mule::log_reply(text),
+            Self::MuleSalvage => mule::salvage_reply(text),
+            Self::MuleSearch => mule::search_reply(text),
             Self::Quests => {
                 if quest_line(text).is_some() {
                     Some(false)

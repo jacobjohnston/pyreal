@@ -1,8 +1,9 @@
 //! The DreamWeave window in the client's own look: a header with the character and when it was
-//! read, and five pages (Overview, Bank, Leaderboards, Abilities, Server) of cards, lists and
-//! buttons that act, each sending DreamWeave's own command.
+//! read, and seven pages (Overview, Quests, Abilities, Bank, Mule, Leaderboards, Server) of cards,
+//! lists and buttons that act, each sending DreamWeave's own command.
 
 pub mod guide_page;
+pub mod mule_page;
 
 use super::{abilities, boards, guide, quests, server, web, xp_bonus, DreamWeave};
 use crate::art::Family;
@@ -14,21 +15,23 @@ use crate::ui::quiet::Ask;
 use crate::ui::Outcome;
 
 /// The pages, in their tabs' order.
-pub const PAGES: [&str; 6] = [
+pub const PAGES: [&str; 7] = [
     "Overview",
     "Quests",
     "Abilities",
     "Bank",
+    "Mule",
     "Leaderboards",
     "Server",
 ];
 
 /// Each page's mark on its tab: one of the interface's own pieces.
-const PAGE_MARKS: [&str; 6] = [
+const PAGE_MARKS: [&str; 7] = [
     "menu.character",
     "menu.journal",
     "menu.spellbook",
     "icon.coins",
+    "icon.chest",
     "menu.allegiance",
     "menu.settings",
 ];
@@ -37,8 +40,10 @@ const PAGE_MARKS: [&str; 6] = [
 /// this landblock in realm 1).
 pub const MARKETPLACE: u32 = 0x01F5;
 
-/// The Quests page's place among the pages.
+/// The Quests, Mule and Leaderboards pages' places among the pages.
 pub const QUESTS_PAGE: usize = 1;
+pub const MULE_PAGE: usize = 4;
+pub const BOARDS_PAGE: usize = 5;
 
 /// The Bank page's amount and character boxes.
 pub const AMOUNT_FIELD: u32 = 0x0D57_0001;
@@ -125,6 +130,10 @@ impl DreamWeave {
             Ask::Realm => "Reading where you are".to_owned(),
             Ask::WebLogin => "Asking for a website sign-in code".to_owned(),
             Ask::Quests => "Reading your quests".to_owned(),
+            Ask::MuleAccess => "Reading who can use your vault".to_owned(),
+            Ask::MuleLog => "Reading your vault's activity".to_owned(),
+            Ask::MuleSalvage => "Reading your vault's setting".to_owned(),
+            Ask::MuleSearch => "Searching the vaults".to_owned(),
         }
     }
 
@@ -206,7 +215,8 @@ impl DreamWeave {
             1 => self.quests_page(p, ctx, inner, &pg, &st, out),
             2 => self.abilities_page(p, ctx, inner, &mut pg, &st, out),
             3 => self.bank_page(p, ctx, inner, pg, &st, out),
-            4 => self.boards_page(p, ctx, inner, &pg, &st),
+            MULE_PAGE => self.mule_page(p, ctx, inner, &mut pg, &st),
+            BOARDS_PAGE => self.boards_page(p, ctx, inner, &pg, &st),
             _ => self.server_page(p, ctx, inner, &st, out),
         }
     }
@@ -227,7 +237,8 @@ impl DreamWeave {
                 self.want(Ask::Bank);
             }
             3 => self.want(Ask::Bank),
-            4 => self.want(Ask::Board(self.board)),
+            MULE_PAGE => self.mule_shown(),
+            BOARDS_PAGE => self.want(Ask::Board(self.board)),
             _ => {}
         }
     }
@@ -388,7 +399,7 @@ impl DreamWeave {
         let mule = Rect::new(b.x - 128.0 * k, b.y, 120.0 * k, b.h);
         let here = mule_allowed(pg.state.cell, self.realm.as_ref());
         if kit::button(p, ctx, mule, "Summon Mule", here) {
-            out.chat.push("/mule".to_owned());
+            self.mule.say("/mule".to_owned());
         }
         if !here && ctx.over(&mule) {
             self.tip = Some((
@@ -483,8 +494,8 @@ impl DreamWeave {
             24.0 * k,
         );
         if kit::button(p, ctx, b, "All Boards", true) {
-            self.page = 4;
-            self.page_shown(4);
+            self.page = BOARDS_PAGE;
+            self.page_shown(BOARDS_PAGE);
         }
         // Experience.
         let c = pad(cards[4], k);
