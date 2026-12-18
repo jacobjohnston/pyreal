@@ -1455,6 +1455,8 @@ mod tests {
         place(&mut w, b, Vec3::new(x, y, ground));
         {
             let o = w.get_mut(b).expect("live");
+            // The player's body, which meets the drawn trunks.
+            o.meets_drawn_shapes = true;
             o.set_motion(Box::new(ScriptedMotion::new(
                 vec![Frame::new(step, Quat::IDENTITY); 300],
                 true,
@@ -1605,6 +1607,9 @@ mod tests {
         }
         w.calc_cross_cells_static(t);
         let me = w.create(ObjectId(1), Arc::new(SetupGeometry::default()), true);
+        if let Some(o) = w.get_mut(me) {
+            o.meets_drawn_shapes = true;
+        }
         let cell = cell_of(from);
         w.enter_cell(me, cell);
         let (a, b) = (

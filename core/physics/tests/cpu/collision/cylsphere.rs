@@ -61,6 +61,8 @@ fn spawn(w: &mut PhysicsWorld, at: Vec3, per_substep: Vec3) -> PhysHandle {
     {
         let o = w.get_mut(h).expect("live");
         o.position = Position::new(cell, Frame::new(at, Quat::IDENTITY));
+        // The player's body, which meets the drawn shapes a host adds.
+        o.meets_drawn_shapes = true;
         o.set_motion(Box::new(pyreal_physics::ScriptedMotion::new(
             vec![Frame::new(per_substep, Quat::IDENTITY); 400],
             true,
@@ -135,8 +137,23 @@ fn probe(
     from: Vec3,
     by: Vec3,
 ) -> (TransitionState, u32) {
+    probe_by(g, pillar, scale, from, by, true)
+}
+
+/// [`probe`], by the player's body (`player`) or by a body the server moves.
+fn probe_by(
+    g: Arc<SetupGeometry>,
+    pillar: Vec3,
+    scale: f32,
+    from: Vec3,
+    by: Vec3,
+    player: bool,
+) -> (TransitionState, u32) {
     let mut w = flat_world();
     let mover = spawn(&mut w, from, Vec3::ZERO);
+    if let Some(o) = w.get_mut(mover) {
+        o.meets_drawn_shapes = player;
+    }
     let cell = cell_at(pillar);
     let h = w.create(ObjectId(9), g, false);
     w.enter_cell(h, cell);
@@ -676,6 +693,101 @@ fn an_added_cylinder_registers_its_static_in_the_cell_it_reaches() {
         both.contains(&west) && both.contains(&east),
         "the trunk at 97 m reaches over the line: {both:?}"
     );
+}
+
+/// A cell a static reaches only by its added cylinder is one only the player's body meets it in: a
+/// body the server moves there does not test the static at all, as in retail, where the static is
+/// not registered in that cell.
+#[test]
+fn a_cell_only_an_added_cylinder_reaches_holds_the_static_for_the_player_alone() {
+    let at = Vec3::new(95.0, 100.0, GROUND);
+    let (west, east) = (cell_at(at), cell_at(Vec3::new(97.0, 100.0, GROUND)));
+    let tested = |player: bool| {
+        let mut w = flat_world();
+        let h = w.create(ObjectId(0), pillar_with(vec![TRUNK]), false);
+        w.enter_cell(h, west);
+        if let Some(o) = w.get_mut(h) {
+            let frame = Frame::new(at, Quat::IDENTITY);
+            o.set_frame(frame);
+            o.position = Position::new(west, frame);
+        }
+        w.calc_cross_cells_static(h);
+        assert_eq!(w.get(h).expect("live").drawn_only_cells, vec![east]);
+        let from = Vec3::new(98.0, 100.0, GROUND);
+        let mover = spawn(&mut w, from, Vec3::ZERO);
+        if let Some(o) = w.get_mut(mover) {
+            o.meets_drawn_shapes = player;
+        }
+        let mut t = Transition::default();
+        t.sphere_path
+            .init_sphere(&[Sphere::new(Vec3::new(0.0, 0.0, 0.5), 0.5)], 1.0);
+        let start = Position::new(east, Frame::new(from, Quat::IDENTITY));
+        t.sphere_path
+            .init_path(Some(start.cell), Some(start), &start);
+        t.sphere_path.set_check_pos(&start, Some(start.cell));
+        t.object_info.object = Some(mover);
+        let ctx = w.transition_ctx(Some(mover));
+        let _ = collide::cell_find_obj_collisions(&ctx, &mut t, east);
+        t.counters.objects_tested
+    };
+    assert_eq!(tested(false), 0, "a body the server moves does not test it");
+    assert_eq!(tested(true), 1, "the player's body does");
+}
+
+/// An object the server puts down inside a cylinder added to a static, as Holtburg's Town Network
+/// portal stands in the trunk measured from its platform's drawn disc, stays where it was put:
+/// where the server places an object is decided by retail's shapes alone. The player's own body,
+/// put down there by the server, stays as well.
+#[test]
+fn an_object_put_down_inside_an_added_cylinder_stays_where_it_was_put() {
+    // The platform's measured trunk: 2.78 m round and 0.6 m tall, and nothing of its own.
+    let disc = Arc::new(SetupGeometry {
+        added_cyl_spheres: vec![CylSphere {
+            low_pt: Vec3::ZERO,
+            height: 0.6,
+            radius: 2.78,
+        }],
+        sorting_sphere: Sphere::new(Vec3::new(0.0, 0.0, 0.3), 2.8),
+        ..SetupGeometry::default()
+    });
+    // The portal's one sphere.
+    let portal = Arc::new(SetupGeometry {
+        spheres: vec![Sphere::new(Vec3::new(0.0, 0.0, 1.42), 1.357)],
+        sorting_sphere: Sphere::new(Vec3::new(0.0, 0.0, 1.42), 1.357),
+        ..SetupGeometry::default()
+    });
+    let at = Vec3::new(100.0, 100.0, GROUND);
+    for player in [false, true] {
+        let mut w = flat_world();
+        register(&mut w, at, Arc::clone(&disc));
+        let h = w.create(ObjectId(2), Arc::clone(&portal), true);
+        if let Some(o) = w.get_mut(h) {
+            o.meets_drawn_shapes = player;
+        }
+        let sent = Position::new(cell_at(at), Frame::new(at, Quat::IDENTITY));
+        assert!(w.enter_world(h, &sent), "player {player}: placed");
+        let stood = w.get(h).expect("live").position.frame.origin;
+        assert!(
+            (stood.x - at.x).abs() < 1e-3 && (stood.y - at.y).abs() < 1e-3,
+            "player {player}: moved off where it was put: {stood:?}"
+        );
+    }
+}
+
+/// A body the server moves, such as a creature walking, passes through a cylinder added to an
+/// object and is still stopped by the object's own shape; the player's body is stopped by both.
+#[test]
+fn a_body_the_server_moves_meets_the_objects_own_shape_alone() {
+    let pillar = Vec3::new(101.0, 100.0, GROUND);
+    let west = (Vec3::new(99.95, 100.0, GROUND), Vec3::new(0.4, 0.0, 0.0));
+    let east = (Vec3::new(104.05, 100.0, GROUND), Vec3::new(-0.4, 0.0, 0.0));
+    let g = || pillar_with(vec![TRUNK]);
+    let (own, _) = probe_by(g(), pillar, 1.0, west.0, west.1, false);
+    assert_ne!(own, TransitionState::Ok, "the pillar blocks it");
+    let (added, _) = probe_by(g(), pillar, 1.0, east.0, east.1, false);
+    assert_eq!(added, TransitionState::Ok, "the trunk does not");
+    let (player, _) = probe_by(g(), pillar, 1.0, east.0, east.1, true);
+    assert_ne!(player, TransitionState::Ok, "the trunk blocks the player");
 }
 
 // ---------------------------------------------------------------------------------------------

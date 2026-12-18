@@ -627,6 +627,7 @@ impl PhysicsWorld {
         }
         if let Some(o) = self.objects.get_mut(h) {
             o.shadow_objects.clear();
+            o.drawn_only_cells.clear();
         }
     }
 
@@ -735,7 +736,7 @@ impl PhysicsWorld {
         self.remove_shadows_from_cells(h);
         let Some(o) = self.objects.get(h) else { return };
         let mut arr = crate::cell::CellArray::new();
-        {
+        let drawn_only = {
             let frames = o.part_frames.as_deref().map(Vec::as_slice);
             let resolver = CellResolver::new(&*self.land);
             resolver.find_static_cell_list(
@@ -743,9 +744,12 @@ impl PhysicsWorld {
                 &o.geometry,
                 (o.state.has_physics_bsp(), o.scale, frames),
                 &mut arr,
-            );
-        }
+            )
+        };
         self.store_shadow_set(h, &arr);
+        if let Some(o) = self.objects.get_mut(h) {
+            o.drawn_only_cells = drawn_only;
+        }
     }
 
     /// A `PARTICLE_EMITTER_PS` object is registered by a single "particle shadow" in its own cell,

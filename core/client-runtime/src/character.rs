@@ -1492,6 +1492,8 @@ impl Character {
             let o = world.get_mut(handle).expect("just created");
             o.position = Position::new(cell, Frame::new(origin, Quat::IDENTITY));
             o.scale = ALUVIAN_MALE_SCALE;
+            // The player's own moves meet the drawn trees; what the server places never does.
+            o.meets_drawn_shapes = true;
             o.set_motion(Box::new(SharedMotion {
                 driver: Rc::clone(&driver),
                 edges: Rc::clone(&edges),

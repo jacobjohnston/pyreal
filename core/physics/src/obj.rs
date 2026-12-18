@@ -408,6 +408,12 @@ pub struct PhysicsObj {
     /// The cell containing the object's origin. `None` means not in the world / lost.
     pub cell: Option<CellId>,
     pub shadow_objects: Vec<ShadowObj>,
+    /// The cells a static is registered in only because cylinders a host added reach them
+    /// ([`crate::SetupGeometry::added_cyl_spheres`]); only a body that meets those finds it there.
+    pub drawn_only_cells: Vec<CellId>,
+    /// The local player's body: its own moves meet the cylinders a host added to objects. Nothing
+    /// the server positions does, so a server object is placed as retail places it.
+    pub meets_drawn_shapes: bool,
     pub state: PhysicsState,
     pub transient_state: TransientState,
     /// Default `0.05`, clamped to `[0, 0.1]` by the elasticity setter.
@@ -632,6 +638,8 @@ impl PhysicsObj {
             position: Position::new(CellId(0), Frame::new(Vec3::ZERO, Quat::IDENTITY)),
             cell: None,
             shadow_objects: Vec::new(),
+            drawn_only_cells: Vec::new(),
+            meets_drawn_shapes: false,
             state,
             transient_state: TransientState::default(),
             elasticity: globals::DEFAULT_ELASTICITY,

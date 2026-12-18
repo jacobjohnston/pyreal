@@ -933,14 +933,15 @@ impl<'a> CellResolver<'a> {
     /// placement). `part_scale` is the scale the parts were posed at, which for a static being
     /// added to its cell is 1: generated scenery takes its scale only after it has been added and
     /// registered. The cylinder spheres take no scale at all ([`cylinder_cell_spheres`]). A host's
-    /// added and camera-only cylinders register it in the cells they reach as well. The search never loads a cell.
+    /// added and camera-only cylinders register it in the cells they reach as well, and those of
+    /// them its own shape does not reach are returned. The search never loads a cell.
     pub fn find_static_cell_list(
         &self,
         pos: &Position,
         geometry: &SetupGeometry,
         (has_physics_bsp, part_scale, part_frames): (bool, f32, Option<&[Frame]>),
         arr: &mut CellArray,
-    ) {
+    ) -> Vec<CellId> {
         arr.do_not_load_cells = true;
         if !has_physics_bsp && !geometry.cyl_spheres.is_empty() {
             let spheres = cylinder_cell_spheres(geometry, pos);
@@ -952,6 +953,8 @@ impl<'a> CellResolver<'a> {
                 .collect();
             self.find_bbox_cell_list(pos, &parts, arr);
         }
+        let own: Vec<CellId> = arr.cells.iter().map(|c| c.cell_id).collect();
+        let mut drawn_only = Vec::new();
         for cyls in [&geometry.added_cyl_spheres, &geometry.camera_cyl_spheres] {
             if cyls.is_empty() {
                 continue;
@@ -967,9 +970,13 @@ impl<'a> CellResolver<'a> {
                 &mut interior,
             );
             for c in more.cells {
+                if !own.contains(&c.cell_id) && !drawn_only.contains(&c.cell_id) {
+                    drawn_only.push(c.cell_id);
+                }
                 arr.add_cell(c.cell_id, c.cell);
             }
         }
+        drawn_only
     }
 
     /// The single entry point.

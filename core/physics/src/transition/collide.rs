@@ -1826,7 +1826,7 @@ fn object_geometry_with(
             }
         }
     }
-    if r == TransitionState::Ok {
+    if r == TransitionState::Ok && meets_drawn_shapes(ctx, t) {
         if let ObjGeometry::Setup(g, _) = other_geom {
             for c in &g.added_cyl_spheres {
                 t.counters.object_cylspheres_tested += 1;
@@ -1925,6 +1925,19 @@ pub trait ObjectCollisions: Send + Sync {
     ) -> TransitionState;
 }
 
+/// Whether this transition meets what a host added to objects from the drawn models: the camera's
+/// sweeps, and the local player's body's own moves. A placement and anything the server moves
+/// never do, so where a server object stands is decided by retail's shapes alone.
+fn meets_drawn_shapes(ctx: &TransitionCtx<'_>, t: &Transition) -> bool {
+    t.object_info.camera
+        || (t.sphere_path.insert_type != InsertType::Placement
+            && t.object_info
+                .object
+                .or(ctx.mover)
+                .and_then(|h| ctx.objects.get(h))
+                .is_some_and(|o| o.meets_drawn_shapes))
+}
+
 /// Walk the cell's **shadow** list.
 ///
 /// Skipped entirely for [`InsertType::InitialPlacement`], which is why an object being placed for
@@ -1954,6 +1967,9 @@ pub fn cell_find_obj_collisions(
         };
         if o.parent.is_some() {
             t.counters.skipped_parented += 1;
+            continue;
+        }
+        if o.drawn_only_cells.contains(&cell_id) && !meets_drawn_shapes(ctx, t) {
             continue;
         }
         // Geometry dispatch is entered unconditionally; an object with

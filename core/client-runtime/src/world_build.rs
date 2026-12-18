@@ -1935,4 +1935,108 @@ mod tests {
         frames(&mut ws, &mut stream, 40);
         assert_eq!(portal(&ws), Some(stood), "the portal moved on the way back");
     }
+
+    /// Holtburg's Town Network portal, sent while the player is away and the travel planner has
+    /// pulled Holtburg's cells to plan over, waits for the window to build the block, and then
+    /// stands where the server put it, inside its platform's pillars. Put down at once, it lands
+    /// on the ground under the missing platform, and the next placement pushes it 4 m out of the
+    /// platform.
+    ///
+    /// Behaviour: world.landblock-arrival.an-object-sent-before-the-block-is-whole-waits-and-stands-on-its-statics
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn a_portal_sent_into_a_block_the_planner_pulled_waits_and_stands_on_its_platform() {
+        use pyreal_physics::LandSource as _;
+        use pyreal_primitives::{Frame, LandblockId, LocalTime, Position, Quat};
+
+        const PORTAL: ObjectId = ObjectId(0x7A9B_4080);
+        const HOLTBURG: LandblockId = LandblockId(0xA9B4);
+        let at = |cell: u32, x: f32, y: f32, z: f32| {
+            Position::new(CellId(cell), Frame::new(Vec3::new(x, y, z), Quat::IDENTITY))
+        };
+        // Where the server puts the portal: the middle of the platform (0x020019E3).
+        let sent = at(0xA9B4_0003, 14.3926, 55.6124, 78.198);
+        let redoubt = at(0x0163_0136, 48.75, -23.0, -12.0);
+
+        let store = retail_store();
+        let cfg = SceneConfig {
+            landblock: 0xA9B4,
+            character: true,
+            ..SceneConfig::default()
+        };
+        let (mut ws, mut residency) = load(&store, &cfg).expect("the world loads");
+        let mut stream = crate::objects::ObjectStream::new();
+        let mut counters = crate::world_objects::ObjectCounters::default();
+        let now = std::cell::Cell::new(2.0);
+        let mut frames = |ws: &mut WorldState, stream: &mut crate::objects::ObjectStream, n| {
+            for _ in 0..n {
+                now.set(now.get() + 1.0 / 20.0);
+                crate::world_objects::sync_objects(
+                    ws,
+                    &store,
+                    &cfg,
+                    stream,
+                    &mut counters,
+                    &mut crate::world_objects::NoAppearance,
+                )
+                .expect("the objects synchronise");
+                let c = ws.character.as_mut().expect("a body");
+                stream.sync_physics_at(&store, &mut c.world, LocalTime(now.get()));
+                c.update(LocalTime(now.get()));
+            }
+        };
+        let teleport = |ws: &mut WorldState, residency: &mut BlockResidency, to: Position| {
+            let c = ws.character.as_mut().expect("a body");
+            crate::app::complete_player_teleport_at(
+                to,
+                c,
+                &mut crate::character::MovementCommands::default(),
+                &mut crate::character::CharacterInput::default(),
+                |_| {},
+            );
+            let _ = residency.release_for_teleport(ws, &cfg, to.cell.landblock());
+            residency.stream(ws, &store, &cfg);
+        };
+        let portal = |ws: &WorldState| {
+            let c = ws.character.as_ref().expect("a body");
+            let o = c.world.get(c.world.by_object_id(PORTAL)?)?;
+            o.cell.map(|_| o.position.frame.origin)
+        };
+
+        // Away in the Redoubt, the planner pulls Holtburg's cells for a journey there.
+        teleport(&mut ws, &mut residency, redoubt);
+        let land = std::sync::Arc::clone(ws.character.as_ref().expect("a body").land());
+        crate::travel::preload(&land, sent.cell, sent.cell);
+        assert!(
+            land.landblock_resident(HOLTBURG) && land.cells_loaded_ahead(HOLTBURG),
+            "the planner's pull leaves Holtburg loaded ahead of its statics"
+        );
+        stream.apply_event(&portal_created_at(PORTAL, sent), LocalTime(now.get()));
+        frames(&mut ws, &mut stream, 40);
+        assert_eq!(
+            portal(&ws),
+            None,
+            "the portal entered Holtburg while its platform has no body"
+        );
+
+        // Back in Holtburg the window builds the block, and the portal stands in its platform.
+        let ground = land.ground_height(HOLTBURG, 8.0, 40.0).expect("the ground");
+        teleport(
+            &mut ws,
+            &mut residency,
+            at(0xA9B4_0002, 8.0, 40.0, ground + 0.5),
+        );
+        frames(&mut ws, &mut stream, 60);
+        let stood = portal(&ws).expect("the portal stands in Holtburg");
+        let want = sent.frame.origin;
+        assert!(
+            (stood.x - want.x).abs() < 0.01
+                && (stood.y - want.y).abs() < 0.01
+                && (stood.z - want.z).abs() < 0.05,
+            "the portal stands at {stood:?}, not where the server put it, {want:?}"
+        );
+    }
 }

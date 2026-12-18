@@ -129,7 +129,8 @@ pub struct DatLandSource {
     /// The resident blocks whose static objects are still to come: pulled for the local body's
     /// arrival before the window built them ([`Self::load_block_cells_ahead`]), or held by the
     /// window without them, while they are made or where it grows none
-    /// ([`Self::load_block_cells_before_statics`]). Each leaves the set when the window builds it
+    /// ([`Self::load_block_cells_before_statics`]), or pulled by the travel planner
+    /// ([`Self::load_block_cells_for_planning`]). Each leaves the set when the window builds it
     /// with its statics, or releases it.
     ahead: Mutex<std::collections::BTreeSet<u16>>,
     /// **The run-time cache miss.** Cell-dat records this source asked for and the
@@ -284,6 +285,29 @@ impl DatLandSource {
             }
         }
         self.load_block_cells(block);
+    }
+
+    /// [`Self::load_block_cells`], or [`Self::load_open_block_cells`] when not `whole`, for the
+    /// travel planner: a block the window has not built is loaded ahead of its static objects, so
+    /// the server's objects wait for the window rather than stand on the ground under a dais.
+    pub fn load_block_cells_for_planning(&self, block: LandblockId, whole: bool) {
+        let built = || self.built.lock().is_ok_and(|b| b.contains(&block.0));
+        if !built() {
+            if let Ok(mut ahead) = self.ahead.lock() {
+                ahead.insert(block.0);
+            }
+            // The window, on another thread, may have built it in between.
+            if built() {
+                if let Ok(mut ahead) = self.ahead.lock() {
+                    ahead.remove(&block.0);
+                }
+            }
+        }
+        if whole {
+            self.load_block_cells(block);
+        } else {
+            self.load_open_block_cells(block);
+        }
     }
 
     /// [`Self::load_block_cells`] for a block the window holds without drawing its static objects,
@@ -717,11 +741,25 @@ impl DatLandSource {
     /// does not have it"; every other error means the record *is* there and is bad, which the
     /// server cannot fix by sending it again, so only `NotFound` is reported.
     fn build(&self, id: LandblockId) -> Option<Arc<LandblockCollision>> {
+        self.build_from_data(id, true)
+    }
+
+    /// A landblock's collision geometry read from the data files, neither kept nor, where the
+    /// files lack it, asked of the server: for a pass over the whole world, which would otherwise
+    /// keep every block it reads.
+    #[must_use]
+    pub fn landblock_unkept(&self, id: LandblockId) -> Option<Arc<LandblockCollision>> {
+        self.build_from_data(id, false)
+    }
+
+    fn build_from_data(&self, id: LandblockId, ask: bool) -> Option<Arc<LandblockCollision>> {
         let did = crate::landblock::landblock_did(id.0);
         let bytes = match self.store().read_typed(DbType::LandBlock, did) {
             Ok(bytes) => bytes,
             Err(pyreal_dat::DatError::NotFound(_)) => {
-                self.note_missing(DbType::LandBlock, did);
+                if ask {
+                    self.note_missing(DbType::LandBlock, did);
+                }
                 return None;
             }
             Err(_) => return None,
