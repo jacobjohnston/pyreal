@@ -389,9 +389,7 @@ impl super::Native {
         if s.cmd.walk_only {
             self.begin_walk_trip(Arc::clone(&route), s.landblock, label);
         }
-        self.route_trouble = None;
-        self.hunt.set_route(Some(route));
-        self.hunt.set_next(Some(0));
+        self.install_walk(route, 0);
         // Hunting an area and Hunting a route are not on together.
         if self.engine.is_on(BotFeature::CombatRoam) {
             self.asks

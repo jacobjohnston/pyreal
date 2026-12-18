@@ -98,6 +98,9 @@ pub struct WhereToHunt {
     /// The RynthAi patrol keeps out of the lava and acid floors `HazardTextures.txt` lists
     /// (RynthAi's Avoid Lava/Acid Floors).
     pub avoid_floors: bool,
+    /// Walks cross a known trap where there is no other way on; off, never, and the patrol ends
+    /// before one that closes the way. Pyreal's own.
+    pub traverse_traps: bool,
     /// How far the RynthAi patrol's points keep from walls, metres (RynthAi's Distance From
     /// Walls, whose yards are the game's metres).
     pub wall_distance: f32,
@@ -129,6 +132,7 @@ impl Default for WhereToHunt {
             look_in: HuntSettings::default().look_in,
             sight: HuntSettings::default().sight,
             avoid_floors: HuntSettings::default().avoid_floors,
+            traverse_traps: false,
             wall_distance: HuntSettings::default().wall_distance,
         }
     }
@@ -279,6 +283,7 @@ pub fn where_to_hunt(text: &str) -> (WhereToHunt, Option<String>) {
         ("doors_on_path", &mut w.doors_on_path),
         ("unlock_doors", &mut w.unlock_doors),
         ("avoid_floors", &mut w.avoid_floors),
+        ("traverse_traps", &mut w.traverse_traps),
     ] {
         if let Some(on) = doc.get(key).and_then(toml::Value::as_bool) {
             *field = on;
@@ -390,6 +395,7 @@ pub fn where_to_hunt_toml(w: &WhereToHunt) -> String {
         ("doors_on_path", w.doors_on_path, usual.doors_on_path),
         ("unlock_doors", w.unlock_doors, usual.unlock_doors),
         ("avoid_floors", w.avoid_floors, usual.avoid_floors),
+        ("traverse_traps", w.traverse_traps, usual.traverse_traps),
     ] {
         if on != was {
             doc.insert(key.into(), on.into());
@@ -897,6 +903,7 @@ mod tests {
             look_in: 25.0,
             sight: 45.0,
             avoid_floors: false,
+            traverse_traps: true,
             wall_distance: 1.75,
         };
         let (back, why) = where_to_hunt(&where_to_hunt_toml(&w));

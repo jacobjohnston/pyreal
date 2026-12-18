@@ -246,6 +246,20 @@ pub struct NavConfig {
     pub door_cost: f32,
     /// The extra cost, in metres, of passing through where a creature stands.
     pub creature_cost: f32,
+    /// The extra cost, in metres, of crossing a harmful spot the server places
+    /// ([`crate::ObstacleKind::Trap`]): any way round shorter by this is taken.
+    pub trap_cost: f32,
+    /// How far past where a trap fires its keep-out reaches, metres: a body steered along a route
+    /// sways off it by about this. Passing within it costs by the metre only.
+    pub trap_sway: f32,
+    /// The extra cost of each metre walked over a trap's middle, falling to a quarter of it where
+    /// the trap fires and to none at the sway's edge: a route that cannot keep out passes as far
+    /// off as it can.
+    pub trap_depth_cost: f32,
+    /// Whether a trap is a wall where it fires and half its sway past that, rather than a cost: no
+    /// route crosses it, and the rest of its sway is charged by the metre. The listed lava and
+    /// acid pools' cells are walls too ([`crate::NavWorld::set_pools`]).
+    pub traps_block: bool,
     /// Whether the static objects baked into the cells are obstacles. Always true outside of a
     /// test that measures what they change.
     pub statics: bool,
@@ -279,6 +293,10 @@ impl NavConfig {
             max_drop: max_rise,
             door_cost: 4.0,
             creature_cost: 30.0,
+            trap_cost: 60.0,
+            trap_sway: 0.6,
+            trap_depth_cost: 40.0,
+            traps_block: false,
             statics: true,
             wade: true,
             wade_cost: 1.0,

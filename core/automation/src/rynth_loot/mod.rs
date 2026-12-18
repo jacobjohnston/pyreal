@@ -152,6 +152,8 @@ struct Claim {
     walks: u32,
     /// Walks to it cut short, each sent again.
     cut_short: u32,
+    /// A walk to it went out, whether or not it was cut short.
+    walked: bool,
     peace_at: Option<Duration>,
     used_at: Option<Duration>,
     refusals: u32,
@@ -182,6 +184,7 @@ impl Claim {
             last_turn: None,
             walks: 0,
             cut_short: 0,
+            walked: false,
             peace_at: None,
             used_at: None,
             refusals: 0,
@@ -738,6 +741,7 @@ impl RynthLoot {
         if claim.walks < MOST_WALKS {
             if let Some(leg) = walk_leg(c, self.settings.range_min(), &self.hurt) {
                 claim.walks += 1;
+                claim.walked = true;
                 let what = format!("walking to the {at}");
                 return self.act(
                     Sent::Walk,
@@ -984,6 +988,12 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
     }
 
     fn see(&mut self, view: &View<'_>) {
+        // A trap set off on the way to the corpse goes off again on every walk there.
+        if let Some(hit) = view.world.hazard_hits.iter().find(|h| h.set_off()) {
+            if self.claim.as_ref().is_some_and(|c| c.walked && !c.opened) {
+                self.leave_trapped(&hit.what, view.now);
+            }
+        }
         if !view.world.hazard_hits.is_empty() {
             if let Some(here) = view.world.position {
                 if !self.hurt.iter().any(|h| h.distance(&here) < 1.0) {

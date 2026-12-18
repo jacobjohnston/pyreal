@@ -132,6 +132,7 @@ pub fn build_explore_route(
             start_at,
             o.wall_clearance,
             false,
+            !o.traverse_traps,
             log,
             &mut |g, log| {
                 let (r, p) = lay_explore(

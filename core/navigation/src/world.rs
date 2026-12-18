@@ -63,11 +63,20 @@ pub enum ObstacleKind {
     /// A portal the walk is not taking: never passed, and kept [`PORTAL_CLEARANCE`] metres further
     /// off than a solid object, since touching it takes the body away.
     Portal,
+    /// A harmful spot the server places and never shows, a trap's pressure plate: the route goes
+    /// round it where it can and over it only where there is no way round. Its own reach, in
+    /// centimetres from where it stands; the body's clearance is added as for any obstacle, and
+    /// [`crate::NavConfig::trap_sway`] round that.
+    Trap(u16),
 }
 
 /// How much further than a solid object's a portal the walk is not taking is kept off, metres:
 /// room for the body's steering to swing without touching it.
 pub const PORTAL_CLEARANCE: f32 = 1.0;
+
+/// How far under a trap's place its keep-out begins, metres; it stands four times that high, over
+/// a body's height.
+const TRAP_HEIGHT: f32 = 0.5;
 
 /// How far a portal whose body has no collision shapes is kept off, metres from its place.
 const PORTAL_BODY: f32 = 1.0;
@@ -274,6 +283,9 @@ pub struct NavWorld<S> {
     /// The floor surfaces known to hurt (lava, acid), by landblock: the dungeon cells floored
     /// with one are kept out of routes.
     hazards: BTreeMap<u16, BTreeSet<u32>>,
+    /// The cells the server's list floors with lava or acid, kept out of routes while traps are
+    /// walls ([`NavConfig::traps_block`]).
+    pools: BTreeSet<u32>,
     /// Routes found to have no way since anything changed, by their ends to two metres at the
     /// start and half a metre at the goal: a walk asking again each step is answered at once.
     pub(crate) failed: HashMap<crate::task::FailKey, NoPath>,
@@ -290,6 +302,8 @@ pub struct NavWorld<S> {
     /// How far each cell of a dungeon is walked to from a cell asked about, by that cell
     /// ([`Self::dungeon_walk`]).
     walks: std::cell::RefCell<HashMap<u32, Arc<HashMap<u32, f32>>>>,
+    /// The land's areas, once worked out: which outdoor places a walk joins.
+    land_areas: Option<Arc<crate::LandAreas>>,
 }
 
 impl<S: NavSource> NavWorld<S> {
@@ -302,13 +316,36 @@ impl<S: NavSource> NavWorld<S> {
             obstacles: BTreeMap::new(),
             fenced: BTreeSet::new(),
             hazards: BTreeMap::new(),
+            pools: BTreeSet::new(),
             failed: HashMap::new(),
             blocked: false,
             serial: 0,
             sets: std::cell::RefCell::new(HashMap::new()),
             ledges: std::cell::RefCell::new(HashMap::new()),
             walks: std::cell::RefCell::new(HashMap::new()),
+            land_areas: None,
         }
+    }
+
+    /// Hand over the land's areas: from now on a place outdoors is in its area's realm
+    /// ([`crate::journey::Realm::Land`]) rather than the one outdoors.
+    pub fn set_land_areas(&mut self, areas: Arc<crate::LandAreas>) {
+        self.land_areas = Some(areas);
+    }
+
+    /// The land's areas, once handed over.
+    #[must_use]
+    pub fn land_areas(&self) -> Option<&Arc<crate::LandAreas>> {
+        self.land_areas.as_ref()
+    }
+
+    /// The outdoor realm of `p`, on the land or in a building on it: its area once the areas are
+    /// known and one is near, else the outdoors whole.
+    fn outdoor_realm(&self, p: &Position) -> crate::journey::Realm {
+        self.land_areas
+            .as_ref()
+            .and_then(|a| a.area_at(p))
+            .map_or(crate::journey::Realm::Outdoors, crate::journey::Realm::Land)
     }
 
     /// The configuration.
@@ -529,15 +566,16 @@ impl<S: NavSource> NavWorld<S> {
         self.joined(cell).map(|j| j == Joined::Outdoors)
     }
 
-    /// Where a body standing at `p` can walk: the outdoors (land and the buildings it opens onto),
-    /// or the part of a dungeon its cells join, which is not always the whole dungeon. `None` for
-    /// a cell the source cannot supply.
+    /// Where a body standing at `p` can walk: the area of the land it is on (with the buildings
+    /// there), or the outdoors whole where the areas are not known, or the part of a dungeon its
+    /// cells join, which is not always the whole dungeon. `None` for a cell the source cannot
+    /// supply.
     pub fn realm(&self, p: &Position) -> Option<crate::journey::Realm> {
         if p.cell.0 & 0xFFFF < 0x0100 {
-            return Some(crate::journey::Realm::Outdoors);
+            return Some(self.outdoor_realm(p));
         }
         Some(match self.joined(p.cell)? {
-            Joined::Outdoors => crate::journey::Realm::Outdoors,
+            Joined::Outdoors => self.outdoor_realm(p),
             Joined::Part(lowest) => crate::journey::Realm::Part(CellId(lowest)),
         })
     }
@@ -555,6 +593,7 @@ impl<S: NavSource> NavWorld<S> {
         self.obstacles.is_empty()
             && self.fenced.is_empty()
             && self.hazards.is_empty()
+            && (self.pools.is_empty() || !self.config.traps_block)
             && !self.blocked
     }
 
@@ -979,6 +1018,23 @@ impl<S: NavSource> NavWorld<S> {
             .collect()
     }
 
+    /// Set the cells the server's list floors with lava or acid, replacing the last.
+    pub fn set_pools(&mut self, cells: impl IntoIterator<Item = u32>) {
+        let cells: BTreeSet<u32> = cells.into_iter().collect();
+        if cells != self.pools {
+            self.pools = cells;
+            self.failed.clear();
+        }
+    }
+
+    /// Make traps walls where they fire, or costs again ([`NavConfig::traps_block`]).
+    pub fn set_traps_block(&mut self, on: bool) {
+        if self.config.traps_block != on {
+            self.config.traps_block = on;
+            self.failed.clear();
+        }
+    }
+
     pub fn set_fenced_cells(&mut self, cells: impl IntoIterator<Item = CellId>) {
         self.failed.clear();
         let fenced: BTreeSet<u32> = cells.into_iter().map(|c| c.0).collect();
@@ -1016,7 +1072,8 @@ impl<S: NavSource> NavWorld<S> {
     }
 
     /// The places each object stands on, with what passing it costs; and every place on a floor
-    /// that hurts ([`Self::learn_hazard`]), but in the cell `spare` (where the route starts).
+    /// that hurts ([`Self::learn_hazard`]), or in a listed pool while traps are walls, but in the
+    /// cell `spare` (where the route starts).
     pub(crate) fn gates(
         &self,
         region: &Region,
@@ -1024,6 +1081,14 @@ impl<S: NavSource> NavWorld<S> {
     ) -> (HashMap<u32, Gate>, Vec<ObjectId>) {
         let mut gates = HashMap::new();
         let mut hurt = self.hazard_cells(region);
+        if self.config.traps_block {
+            hurt.extend(
+                region
+                    .cells()
+                    .map(|c| c.0)
+                    .filter(|c| self.pools.contains(c)),
+            );
+        }
         if let Some(c) = spare {
             hurt.remove(&c.0);
         }
@@ -1037,6 +1102,7 @@ impl<S: NavSource> NavWorld<S> {
         let mut ids = Vec::new();
         let agent = &self.config.agent;
         let clear = agent.radius + self.config.margin;
+        let body = clear;
         let heights = agent.test_heights(self.config.step_allowance);
         let s = region.spacing;
         for o in self.obstacles.values() {
@@ -1048,7 +1114,8 @@ impl<S: NavSource> NavWorld<S> {
                 ObstacleKind::Solid
                 | ObstacleKind::Door(DoorState::Locked)
                 | ObstacleKind::Portal => Gate::Blocked,
-                ObstacleKind::Creature => Gate::Penalty(self.config.creature_cost),
+                ObstacleKind::Creature => Gate::Penalty(self.config.creature_cost, 0.0),
+                ObstacleKind::Trap(_) => Gate::Penalty(self.config.trap_cost, 0.0),
                 ObstacleKind::Door(DoorState::Closed | DoorState::Unknown) => {
                     let idx = u16::try_from(ids.len()).unwrap_or(u16::MAX);
                     ids.push(o.id);
@@ -1070,9 +1137,19 @@ impl<S: NavSource> NavWorld<S> {
                     });
                 }
                 clear + PORTAL_CLEARANCE
+            } else if let ObstacleKind::Trap(reach) = o.kind {
+                // A plate has no body: an upright column of its reach round where it stands.
+                shapes.clear();
+                shapes.push(Shape::Cylinder {
+                    low: Vec3::new(frame.origin.x, frame.origin.y, frame.origin.z - TRAP_HEIGHT),
+                    radius: f32::from(reach) / 100.0,
+                    height: 4.0 * TRAP_HEIGHT,
+                });
+                clear + self.config.trap_sway
             } else {
                 clear
             };
+            let trap = matches!(o.kind, ObstacleKind::Trap(_));
             for shape in &shapes {
                 let (min, max) = shape.bounds();
                 let x0 = floor_to_i32((min.x - clear) / s);
@@ -1083,11 +1160,31 @@ impl<S: NavSource> NavWorld<S> {
                     for iy in y0..=y1 {
                         for i in region.column(ix, iy) {
                             let p = region.node_point(i);
-                            let hits = heights.iter().any(|h| {
-                                shape.dist_sq(Vec3::new(p.x, p.y, p.z + h)) < clear * clear
-                            });
-                            if hits && gates.get(&i).is_none_or(|g| *g != Gate::Blocked) {
-                                gates.insert(i, gate);
+                            let near = heights
+                                .iter()
+                                .map(|h| shape.dist_sq(Vec3::new(p.x, p.y, p.z + h)))
+                                .fold(f32::MAX, f32::min);
+                            if near >= clear * clear {
+                                continue;
+                            }
+                            let gate = if trap {
+                                let r = pyreal_primitives::num::math::hypotf(
+                                    p.x - frame.origin.x,
+                                    p.y - frame.origin.y,
+                                );
+                                self.trap_gate(near.sqrt(), r, body, (max.x - min.x) / 2.0)
+                            } else {
+                                gate
+                            };
+                            match (gates.get(&i).copied(), gate) {
+                                (Some(Gate::Blocked), _) => {}
+                                // Where two keep-outs meet, the dearer of each.
+                                (Some(Gate::Penalty(c0, w0)), Gate::Penalty(c, w)) => {
+                                    gates.insert(i, Gate::Penalty(c0.max(c), w0.max(w)));
+                                }
+                                _ => {
+                                    gates.insert(i, gate);
+                                }
                             }
                         }
                     }
@@ -1095,6 +1192,25 @@ impl<S: NavSource> NavWorld<S> {
             }
         }
         (gates, ids)
+    }
+
+    /// The gate of a place `off` metres from a trap's column of `reach` and `r` level from its
+    /// middle, the body's clearance `body` round it: within that, where the plate fires, it costs
+    /// [`NavConfig::trap_cost`] to enter; in the sway round it only by the metre. Each metre is
+    /// dearer the nearer the middle, so a way that cannot keep out passes as far off as it can.
+    /// With [`NavConfig::traps_block`] it is a wall to half its sway.
+    fn trap_gate(&self, off: f32, r: f32, body: f32, reach: f32) -> Gate {
+        let c = &self.config;
+        let band = c.trap_depth_cost / 4.0;
+        if off < body + c.trap_sway / 2.0 && c.traps_block {
+            Gate::Blocked
+        } else if off < body {
+            let depth = (1.0 - r / (reach + body)).clamp(0.0, 1.0);
+            Gate::Penalty(c.trap_cost, band + (c.trap_depth_cost - band) * depth)
+        } else {
+            let t = (1.0 - (off - body) / c.trap_sway.max(0.01)).clamp(0.0, 1.0);
+            Gate::Penalty(0.0, band * t)
+        }
     }
 
     /// Plan a route from `from` to `to`: inside one dungeon, or outdoors across a window of

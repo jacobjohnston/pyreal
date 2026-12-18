@@ -16,8 +16,9 @@ pub(crate) enum Gate {
     Free,
     /// A door the route has to open: its index among the region's doors, and the extra cost.
     Door(u16, f32),
-    /// Something the route would rather go round, at this extra cost: a creature standing there.
-    Penalty(f32),
+    /// Something the route would rather go round, at this extra cost on entering and this much
+    /// more for each metre walked onto it: a creature standing there, or a trap's keep-out.
+    Penalty(f32, f32),
     /// Something the route cannot pass.
     Blocked,
 }
@@ -291,8 +292,13 @@ impl Search {
                 }
                 match gate(next) {
                     Gate::Door(d, c) if gate(node) != Gate::Door(d, c) => g += c,
-                    Gate::Penalty(c) if !matches!(gate(node), Gate::Penalty(_)) => g += c,
+                    Gate::Penalty(c, _) if !matches!(gate(node), Gate::Penalty(c0, _) if c0 == c) => {
+                        g += c
+                    }
                     _ => {}
+                }
+                if let Gate::Penalty(_, w) = gate(next) {
+                    g += step * w;
                 }
                 if g < self.book.cost(next) {
                     self.book.set(next, g, node);

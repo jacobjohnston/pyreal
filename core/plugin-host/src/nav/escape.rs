@@ -226,6 +226,7 @@ pub const fn on_foot() -> TravelAllow {
         commands: false,
         fall_share: 0.0,
         ends_when_stuck: false,
+        cross_traps: true,
     }
 }
 
@@ -306,6 +307,100 @@ fn segment_distance(a: (f64, f64), b: (f64, f64), p: (f64, f64)) -> f64 {
         (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0)
     };
     ((a.0 + dx * t - p.0).powi(2) + (a.1 + dy * t - p.1).powi(2)).sqrt()
+}
+
+/// The harmful spots of the landblock the character stands in that walks keep off: those
+/// `world`'s server places (a trap's pressure plate, a gas vent), which it never shows, and those
+/// `learned`, each with its reach and room for the body.
+#[must_use]
+pub fn traps(
+    frame: &HookFrame<'_>,
+    world: pyreal_navigation::dungeon::known_hazards::HazardWorld,
+    learned: &[pyreal_navigation::dungeon::known_hazards::KnownHazard],
+) -> Vec<(Position, f64)> {
+    let Some(me) = frame.places.player() else {
+        return Vec::new();
+    };
+    let block = u16::try_from(me.cell.0 >> 16).unwrap_or(0);
+    pyreal_navigation::dungeon::known_hazards::spots(world, learned, block)
+        .into_iter()
+        .map(|s| {
+            #[allow(clippy::cast_possible_truncation)]
+            let at = pyreal_primitives::Vec3::new(s.x as f32, s.y as f32, s.z as f32);
+            let place = Position::new(
+                pyreal_primitives::CellId(s.cell),
+                pyreal_primitives::Frame::new(at, pyreal_primitives::Quat::IDENTITY),
+            );
+            (place, s.radius)
+        })
+        .collect()
+}
+
+/// How much further than its reach a straight walk keeps off a trap, metres: the body sways off
+/// the line by about this.
+pub const TRAP_SWAY: f64 = 0.3;
+
+/// Whether the walk `a`–`b` passes within the reach of one of `traps` on its level, or within
+/// [`TRAP_SWAY`] of it.
+#[must_use]
+pub fn crosses_trap(traps: &[(Position, f64)], a: &Position, b: &Position) -> bool {
+    traps.iter().any(|(p, reach)| {
+        (places::global(p).2 - places::global(a).2).abs() < PORTAL_LEVEL
+            && off_segment(p, a, b) < *reach + TRAP_SWAY
+    })
+}
+
+/// How much further than a trap's reach and sway a thing lies that is not walked to or used with
+/// traps never crossed, metres: the server walks the body this near to use it.
+pub const USE_BY_TRAP: f64 = 1.0;
+
+/// Whether `at` lies within the reach of one of `traps` on its level, with its sway and
+/// [`USE_BY_TRAP`].
+#[must_use]
+pub fn by_trap(traps: &[(Position, f64)], at: &Position) -> bool {
+    let (x, y, z) = places::global(at);
+    traps.iter().any(|(p, reach)| {
+        let (px, py, pz) = places::global(p);
+        (pz - z).abs() < PORTAL_LEVEL
+            && pyreal_primitives::num::math::hypot(px - x, py - y) < reach + TRAP_SWAY + USE_BY_TRAP
+    })
+}
+
+/// How far outside a trap's reach and sway a walk aimed into them stops, metres: the body runs on
+/// a little past where it is sent.
+pub const SHORT_OF_TRAP: f64 = 0.5;
+
+/// Where a walk from `here` to `target` stops when `target` lies within a trap's reach or
+/// [`TRAP_SWAY`] on its level: just outside it, on the side toward `here`, so the walk does not
+/// end on the plate (a patrol laid over a plate it has no way round puts its points there).
+/// `None` when no trap is that near `target`, or `here` stands within it already.
+#[must_use]
+pub fn short_of_trap(
+    traps: &[(Position, f64)],
+    here: &Position,
+    target: &Position,
+) -> Option<Position> {
+    let (tx, ty, tz) = places::global(target);
+    let (hx, hy, _) = places::global(here);
+    let (p, reach) = traps.iter().find(|(p, reach)| {
+        let (px, py, pz) = places::global(p);
+        (pz - tz).abs() < PORTAL_LEVEL
+            && pyreal_primitives::num::math::hypot(tx - px, ty - py) < reach + TRAP_SWAY
+    })?;
+    let (px, py, _) = places::global(p);
+    let keep = reach + TRAP_SWAY;
+    let from = pyreal_primitives::num::math::hypot(hx - px, hy - py);
+    if from < keep {
+        return None;
+    }
+    let scale = (keep + SHORT_OF_TRAP) / from;
+    let mut out = *target;
+    #[allow(clippy::cast_possible_truncation)]
+    {
+        out.frame.origin.x += ((px + (hx - px) * scale) - tx) as f32;
+        out.frame.origin.y += ((py + (hy - py) * scale) - ty) as f32;
+    }
+    Some(out)
 }
 
 /// Whether the walk `a`–`b` comes within `PORTAL_KEEP_OUT` of a portal on its level.

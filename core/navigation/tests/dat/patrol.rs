@@ -815,3 +815,116 @@ fn the_patrol_walks_round_the_spell_traps_on_the_servers_list() {
     assert!(before > 0, "the plain patrol crosses a trap");
     assert_eq!(after, 0, "none crosses one");
 }
+
+// The Tusker Tunnels from where its portal puts a character: the pair of plates in 0x5D450143
+// closes the only way to the south part. With traps crossed the patrol goes there over them; with
+// Traverse Known Traps off it ends before them, and no leg passes over either.
+#[test]
+fn a_patrol_that_never_crosses_traps_ends_before_the_tusker_tunnels_plate_pair() {
+    use pyreal_navigation::dungeon::known_hazards::{spots, HazardWorld};
+    const BLOCK: u16 = 0x5D45;
+    let traps = spots(HazardWorld::Eor, &[], BLOCK);
+    let pair: Vec<PatrolPortal> = traps
+        .iter()
+        .filter(|t| t.cell == 0x5D45_0143)
+        .cloned()
+        .collect();
+    assert_eq!(pair.len(), 2);
+    let src = cells_source();
+    let map = map_of(&src, BLOCK);
+    let build = |traverse: bool| {
+        let mut ask = PatrolAsk::new(0x5D45_0231, 62.0466, -2.9796, 0.005);
+        ask.hazard_spots = traps.clone();
+        ask.options.traverse_traps = traverse;
+        whole_build(&map, &ask, None)
+    };
+    let over = |r: &LaidRoute| {
+        let n = r.points.len();
+        (0..n)
+            .filter(|&i| {
+                let (a, b) = (&r.points[i], &r.points[(i + 1) % n]);
+                pair.iter()
+                    .any(|t| leg_off(a, b, t).is_some_and(|d| d < t.radius))
+            })
+            .count()
+    };
+    let south = |r: &LaidRoute| {
+        r.points
+            .iter()
+            .filter(|p| p.y < -80.5 && p.z < -17.0)
+            .count()
+    };
+    let (on, off) = (build(true), build(false));
+    println!(
+        "5D45: traps crossed {} points, {} legs over the pair, {} past it; never crossed {} points, {} over, {} past",
+        on.route.points.len(),
+        over(&on.route),
+        south(&on.route),
+        off.route.points.len(),
+        over(&off.route),
+        south(&off.route)
+    );
+    assert!(
+        over(&on.route) > 0 && south(&on.route) > 0,
+        "crossed, the patrol goes past the pair"
+    );
+    assert_eq!(
+        over(&off.route),
+        0,
+        "never crossed, no leg passes over the pair"
+    );
+    assert_eq!(south(&off.route), 0, "and the patrol ends before it");
+    assert!(
+        off.route.points.len() * 4 >= on.route.points.len() * 3,
+        "the rest of the tunnels is still patrolled"
+    );
+}
+
+// The Olthoi Warrior Nest from where its portal puts a character: going round its two listed
+// acid pools leaves under three quarters of the patrol, so with traps crossed it is laid over
+// them; with Traverse Known Traps off it keeps out of them however short that leaves it.
+#[test]
+fn a_patrol_that_never_crosses_traps_keeps_out_of_the_olthoi_warrior_nests_acid_pools() {
+    use pyreal_navigation::dungeon::known_hazards::{floor_cells, HazardWorld};
+    const BLOCK: u16 = 0x6678;
+    let pools = floor_cells(HazardWorld::Eor, &[], BLOCK);
+    assert_eq!(pools.len(), 11, "the nest's 11 acid cells are listed");
+    let src = cells_source();
+    let map = map_of(&src, BLOCK);
+    let build = |traverse: bool| {
+        let mut ask = PatrolAsk::new(0x6678_01DC, 30.02, -75.71, 0.005);
+        ask.sheet_cells = pools.clone();
+        ask.options.traverse_traps = traverse;
+        try_build_dun_patrol(&ask, Some(&map), None)
+    };
+    let in_pools = |o: &pyreal_navigation::dungeon::PatrolOutcome| {
+        o.cells.iter().filter(|c| pools.contains(c)).count()
+    };
+    let points = |o: &pyreal_navigation::dungeon::PatrolOutcome| {
+        o.result.as_ref().map_or(0, |b| b.route.points.len())
+    };
+    let (on, off) = (build(true), build(false));
+    println!(
+        "6678: traps crossed {} points, {} in the acid; never crossed {} points, {} in the acid",
+        points(&on),
+        in_pools(&on),
+        points(&off),
+        in_pools(&off)
+    );
+    assert!(
+        on.log
+            .iter()
+            .any(|l| l.contains("walked over them this time")),
+        "crossed, the patrol is laid over the acid"
+    );
+    assert!(in_pools(&on) > 0);
+    assert!(
+        !off.log.iter().any(|l| l.contains("walked over them")),
+        "never crossed, it is not"
+    );
+    assert_eq!(in_pools(&off), 0, "no point stands in the acid");
+    assert!(
+        points(&off) > 100,
+        "the rest of the nest is still patrolled"
+    );
+}

@@ -11,6 +11,7 @@
 
 use std::sync::Arc;
 
+use pyreal_navigation::dungeon::known_hazards;
 use pyreal_navigation::{
     DoorState, NavConfig, NoPath, Obstacle, ObstacleKind, SegmentCheck, WaypointAction,
 };
@@ -753,5 +754,346 @@ fn a_barrier_that_comes_or_goes_builds_again_only_the_windows_it_reaches() {
         serial(&mut d),
         opened,
         "a barrier across the window's edge builds it again"
+    );
+}
+
+/// The planar distance from `p` to the plate at `plate`, metres.
+fn off_plate(p: &Position, plate: &Position) -> f32 {
+    let (g, m) = (
+        pyreal_navigation::global(p),
+        pyreal_navigation::global(plate),
+    );
+    pyreal_primitives::num::math::hypotf(g.x - m.x, g.y - m.y)
+}
+
+/// How close the route's legs pass `plate`, metres level.
+fn nearest_pass(route: &[Position], plate: &Position) -> f32 {
+    let m = pyreal_navigation::global(plate);
+    let flat = |q: &Position| {
+        let g = pyreal_navigation::global(q);
+        (g.x - m.x, g.y - m.y)
+    };
+    let mut best = route.first().map_or(f32::MAX, |q| off_plate(q, plate));
+    for w in route.windows(2) {
+        let ((ax, ay), (bx, by)) = (flat(&w[0]), flat(&w[1]));
+        let (dx, dy) = (bx - ax, by - ay);
+        let len = dx * dx + dy * dy;
+        let t = if len > 0.0 {
+            (-(ax * dx + ay * dy) / len).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        best = best.min(pyreal_primitives::num::math::hypotf(
+            ax + dx * t,
+            ay + dy * t,
+        ));
+    }
+    best
+}
+
+/// The plates the end of retail's server places in landblock `block`, as trap obstacles.
+fn listed_traps(block: u16) -> Vec<Obstacle> {
+    use pyreal_navigation::dungeon::known_hazards::{spots, HazardWorld};
+    spots(HazardWorld::Eor, &[], block)
+        .into_iter()
+        .zip(0u32..)
+        .map(|(s, i)| {
+            #[allow(clippy::cast_possible_truncation)]
+            let place = Vec3::new(s.x as f32, s.y as f32, s.z as f32);
+            // As the client gives them: where the body's middle sets it off, less its clearance.
+            let nav = pyreal_navigation::NavConfig::default();
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let reach =
+                ((s.radius - f64::from(nav.agent.radius + nav.margin)) * 100.0).round() as u16;
+            Obstacle {
+                id: ObjectId(0xFE00_0000 + i),
+                position: Position::new(
+                    pyreal_primitives::CellId(s.cell),
+                    Frame::new(place, Quat::IDENTITY),
+                ),
+                setup: Arc::new(SetupGeometry::default()),
+                scale: 1.0,
+                kind: ObstacleKind::Trap(reach),
+            }
+        })
+        .collect()
+}
+
+/// Places of `plate`'s floor 3.5 to 5.5 m from it, in pairs on opposite sides whose plain route
+/// passes over it.
+fn pairs_over(d: &mut Dungeon, plate: &Position, reach: f32) -> Vec<(Position, Position)> {
+    let region = d
+        .nav
+        .region(plate.cell)
+        .expect("the plate's cell is loaded");
+    let p = pyreal_navigation::global(plate);
+    let ring: Vec<Position> = region
+        .places()
+        .map(|i| region.position(i))
+        .filter(|q| {
+            let g = pyreal_navigation::global(q);
+            (g.z - p.z).abs() < 1.0 && (3.5..5.5).contains(&off_plate(q, plate))
+        })
+        .step_by(7)
+        .collect();
+    let mut out = Vec::new();
+    for (i, a) in ring.iter().enumerate() {
+        for b in &ring[i + 1..] {
+            let (ga, gb) = (pyreal_navigation::global(a), pyreal_navigation::global(b));
+            let opposite = (ga.x - p.x) * (gb.x - p.x) + (ga.y - p.y) * (gb.y - p.y)
+                < -0.9 * off_plate(a, plate) * off_plate(b, plate);
+            if !opposite {
+                continue;
+            }
+            let Ok(route) = d.nav.plan(a, b) else {
+                continue;
+            };
+            let legs: Vec<Position> = route.legs.iter().flatten().copied().collect();
+            if nearest_pass(&legs, plate) < reach {
+                out.push((*a, *b));
+            }
+            if out.len() >= 6 {
+                return out;
+            }
+        }
+    }
+    out
+}
+
+/// In the Tusker Holding, a route past one of the "Tusker's Friend" plates the server places (and
+/// never shows) walks over it while the planner does not know it, and round it once it is a trap:
+/// any way round up to the trap's cost is taken, along the edge of a corridor too. Where a row of
+/// them fills the way, the route still crosses.
+#[test]
+fn a_listed_trap_plate_is_walked_round_and_crossed_only_where_there_is_no_way_round() {
+    let mut d = dungeon(0x5B48);
+    let traps = listed_traps(0x5B48);
+    assert_eq!(traps.len(), 18, "the Tusker Holding's 18 plates are listed");
+    // The lone plate at (283.29, -69.61), which plates fired most in the simulator's runs.
+    let lone = traps
+        .iter()
+        .find(|t| t.position.cell.0 == 0x5B48_0369)
+        .expect("the lone plate")
+        .clone();
+    // The plate fires when the body's middle comes within its listed radius and the body's
+    // clearance (the simulator saw it fire 1.86 m off, and never further).
+    #[allow(clippy::cast_possible_truncation)]
+    let reach =
+        (known_hazards::spots(known_hazards::HazardWorld::Eor, &[], 0x5B48)[0].radius) as f32;
+    let pairs = pairs_over(&mut d, &lone.position, reach);
+    assert!(!pairs.is_empty(), "some plain routes pass over the plate");
+    for t in &traps {
+        d.nav.set_obstacle(t.clone());
+    }
+    for (a, b) in &pairs {
+        let route = d.nav.plan(a, b).expect("a route with the plates known");
+        let legs: Vec<Position> = route.legs.iter().flatten().copied().collect();
+        let near = nearest_pass(&legs, &lone.position);
+        // Walls 2 m off to its north and south-west leave no more room than this.
+        assert!(
+            near >= reach + 0.05,
+            "every route goes round the lone plate as far off as it can: {near:.2} m"
+        );
+    }
+    // The plate in the middle of the 4.4 m corridor 0x5B480388: passed along its edge.
+    for t in &traps {
+        d.nav.remove_obstacle(t.id);
+    }
+    let corridor = traps
+        .iter()
+        .find(|t| t.position.cell.0 == 0x5B48_0388)
+        .expect("the corridor's plate")
+        .clone();
+    let pairs = pairs_over(&mut d, &corridor.position, reach);
+    assert!(!pairs.is_empty(), "plain routes walk the corridor's middle");
+    for t in &traps {
+        d.nav.set_obstacle(t.clone());
+    }
+    for (a, b) in &pairs {
+        let route = d.nav.plan(a, b).expect("a route along the corridor");
+        let legs: Vec<Position> = route.legs.iter().flatten().copied().collect();
+        let near = nearest_pass(&legs, &corridor.position);
+        assert!(
+            near >= reach - 0.1,
+            "the corridor's plate is passed along its edge: {near:.2} m"
+        );
+    }
+    // The row of six plates in cell 0x5B480351: a route across them still exists.
+    let row: Vec<&Obstacle> = traps
+        .iter()
+        .filter(|t| t.position.cell.0 == 0x5B48_0351)
+        .collect();
+    assert_eq!(row.len(), 6);
+    let region = d
+        .nav
+        .region(row[0].position.cell)
+        .expect("the row's cell is loaded");
+    let cells: Vec<Position> = region
+        .places()
+        .map(|i| region.position(i))
+        .filter(|q| q.cell.0 == 0x5B48_0351)
+        .collect();
+    let (first, last) = (cells.first().copied(), cells.last().copied());
+    if let (Some(a), Some(b)) = (first, last) {
+        assert!(
+            d.nav.plan(&a, &b).is_ok(),
+            "the plates price a way, they never close it"
+        );
+    }
+}
+
+/// In the Tusker Tunnels two "Tusker's Friend" plates side by side fill the corridor
+/// 0x5D450143, the only way to the tunnels' south part. Priced, a route south crosses them; with
+/// traps walls there is none. The lone plate in the junction above is gone round by every route,
+/// to half its sway.
+#[test]
+fn traps_as_walls_close_the_tusker_tunnels_plate_pair_and_are_gone_round_where_there_is_room() {
+    let mut d = dungeon(0x5D45);
+    let traps = listed_traps(0x5D45);
+    assert_eq!(traps.len(), 8, "the Tusker Tunnels' 8 plates are listed");
+    #[allow(clippy::cast_possible_truncation)]
+    let reach =
+        (known_hazards::spots(known_hazards::HazardWorld::Eor, &[], 0x5D45)[0].radius) as f32;
+    let pair: Vec<Position> = traps
+        .iter()
+        .filter(|t| t.position.cell.0 == 0x5D45_0143)
+        .map(|t| t.position)
+        .collect();
+    assert_eq!(pair.len(), 2);
+    let region = d
+        .nav
+        .region(pair[0].cell)
+        .expect("the pair's cell is loaded");
+    let mid = pyreal_navigation::global(&pair[0]);
+    // A place on the corridor's floor level, 4 m to the north or south of the pair's middle.
+    let place = |dy: f32| {
+        region
+            .places()
+            .map(|i| region.position(i))
+            .min_by(|a, b| {
+                let off = |q: &Position| {
+                    let g = pyreal_navigation::global(q);
+                    (g.x - mid.x - 1.14).abs() + (g.y - mid.y - dy).abs() + (g.z - mid.z).abs()
+                };
+                off(a).total_cmp(&off(b))
+            })
+            .expect("a place by the pair")
+    };
+    let (north, south) = (place(4.0), place(-4.5));
+    for t in &traps {
+        d.nav.set_obstacle(t.clone());
+    }
+    let route = d
+        .nav
+        .plan(&north, &south)
+        .expect("a route over the priced pair");
+    let legs: Vec<Position> = route.legs.iter().flatten().copied().collect();
+    assert!(
+        pair.iter().any(|p| nearest_pass(&legs, p) < reach),
+        "priced, the route south crosses the pair"
+    );
+    d.nav.set_traps_block(true);
+    assert!(
+        d.nav.plan(&north, &south).is_err(),
+        "with traps walls, nothing gets past the pair"
+    );
+    let lone = traps
+        .iter()
+        .find(|t| t.position.cell.0 == 0x5D45_013F)
+        .expect("the junction's plate")
+        .position;
+    d.nav.set_traps_block(false);
+    for t in &traps {
+        d.nav.remove_obstacle(t.id);
+    }
+    let pairs = pairs_over(&mut d, &lone, reach);
+    assert!(!pairs.is_empty(), "plain routes cross the junction's plate");
+    for t in &traps {
+        d.nav.set_obstacle(t.clone());
+    }
+    d.nav.set_traps_block(true);
+    let mut planned = 0;
+    for (a, b) in &pairs {
+        let Ok(route) = d.nav.plan(a, b) else {
+            continue;
+        };
+        planned += 1;
+        let legs: Vec<Position> = route.legs.iter().flatten().copied().collect();
+        let near = nearest_pass(&legs, &lone);
+        assert!(
+            near >= reach + 0.25,
+            "every route goes round the junction's plate: {near:.2} m"
+        );
+    }
+    assert!(planned > 0, "routes past the junction's plate are found");
+}
+
+/// In the Olthoi Warrior Nest, a route from one side of the west acid pool to the other crosses
+/// it while traps are costs, and there is none once traps and the listed pools are walls.
+#[test]
+fn traps_as_walls_keep_routes_out_of_the_olthoi_warrior_nests_listed_acid() {
+    use known_hazards::{floor_cells, HazardWorld};
+    let mut d = dungeon(0x6678);
+    let pools = floor_cells(HazardWorld::Eor, &[], 0x6678);
+    let region = d
+        .nav
+        .region(pyreal_primitives::CellId(0x6678_0114))
+        .expect("the pool's cell is loaded");
+    // In the landblock's own metres.
+    let local = |q: &Position| {
+        let g = pyreal_navigation::global(q);
+        Vec3::new(g.x - 102.0 * 192.0, g.y - 120.0 * 192.0, g.z)
+    };
+    let near = |x: f32, y: f32| {
+        region
+            .places()
+            .map(|i| region.position(i))
+            .filter(|q| !pools.contains(&q.cell.0))
+            .min_by(|a, b| {
+                let off = |q: &Position| {
+                    let g = local(q);
+                    (g.x - x).abs() + (g.y - y).abs() + (g.z + 12.0).abs()
+                };
+                off(a).total_cmp(&off(b))
+            })
+            .expect("a dry place")
+    };
+    // Due west of the pool and due east of it, on its floor.
+    let (west, east) = (near(20.0, -95.0), near(50.0, -95.0));
+    // The metres of the route over the west pool's four cells (x 25 to 45, y -85 to -105).
+    let wet = |r: &pyreal_navigation::NavPath| {
+        let pts: Vec<Vec3> = r.legs.iter().flatten().map(local).collect();
+        let mut over = 0.0f32;
+        for w in pts.windows(2) {
+            for k in 0..20 {
+                #[allow(clippy::cast_precision_loss)]
+                let t = (k as f32 + 0.5) / 20.0;
+                let (x, y) = (
+                    w[0].x + (w[1].x - w[0].x) * t,
+                    w[0].y + (w[1].y - w[0].y) * t,
+                );
+                if (25.5..44.5).contains(&x) && (-104.5..-85.5).contains(&y) {
+                    over += pyreal_primitives::num::math::hypotf(w[1].x - w[0].x, w[1].y - w[0].y)
+                        / 20.0;
+                }
+            }
+        }
+        over
+    };
+    let plain = d.nav.plan(&west, &east).expect("a route across the pool");
+    assert!(
+        wet(&plain) > 5.0,
+        "with nothing told, the route crosses the acid"
+    );
+    d.nav.set_pools(pools.iter().copied());
+    let costs = d.nav.plan(&west, &east).expect("the same route");
+    assert!(
+        wet(&costs) > 5.0,
+        "the pools are kept off only while traps are walls"
+    );
+    d.nav.set_traps_block(true);
+    assert!(
+        d.nav.plan(&west, &east).is_err(),
+        "with the pool a wall, nothing crosses it, and there is no other way on its floor"
     );
 }

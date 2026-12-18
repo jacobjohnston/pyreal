@@ -635,6 +635,7 @@ pub(crate) fn spell_levels(doc: &toml::Table) -> Option<pyreal_automation::Spell
 /// earlier session counts as old. None before it was appraised.
 fn appraised_of(
     view: &dyn pyreal_client_contract::GameView,
+    world: &pyreal_client_model::World,
     table: &SpellTable,
     id: ObjectId,
     worn: bool,
@@ -656,9 +657,8 @@ fn appraised_of(
             })
         })
         .collect();
-    let wall = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
+    // The appraisals' own clock, which stamped `assessed_at`.
+    let wall = world.appraisal.kept.wall;
     let ago = if a.remembered || a.assessed_at == 0 {
         // Old enough to be read again before an item buff goes on.
         Duration::from_secs(24 * 3600)
@@ -1211,6 +1211,44 @@ const PLAYER_CAST_SECS: f64 = 4.0;
 const ROOMS_TOO_LONG: f64 = 120.0;
 
 impl Native {
+    /// A trap the server lists and never shows going off on the character: a chat line of one
+    /// of this landblock's listed spots casting on it, with the character within reach of that
+    /// spot. Told to Escape Hazards as a hurt of nothing.
+    fn trap_fired(&self, frame: &HookFrame<'_>) -> Option<pyreal_automation::hazard::HazardHit> {
+        let me = frame.places.player()?;
+        let block = u16::try_from(me.cell.0 >> 16).ok()?;
+        let world = dun_patrol::hazard_world_of(frame);
+        let spots = pyreal_navigation::dungeon::known_hazards::spots(
+            world,
+            self.dun_patrol.learned.rows(),
+            block,
+        );
+        let (mx, my, mz) = crate::places::global(&me);
+        let near = |s: &pyreal_navigation::dungeon::portals::PatrolPortal| {
+            #[allow(clippy::cast_possible_truncation)]
+            let at = Position::new(
+                CellId(s.cell),
+                Frame::new(
+                    Vec3::new(s.x as f32, s.y as f32, s.z as f32),
+                    Quat::IDENTITY,
+                ),
+            );
+            let (x, y, z) = crate::places::global(&at);
+            (z - mz).abs() < 3.0
+                && pyreal_primitives::num::math::hypot(x - mx, y - my)
+                    < s.radius + crate::nav::TRAP_SWAY + 1.0
+        };
+        let spot = frame.chat.iter().find_map(|l| {
+            spots.iter().find(|s| {
+                !s.name.is_empty() && l.body.starts_with(&format!("{} cast", s.name)) && near(s)
+            })
+        })?;
+        Some(pyreal_automation::hazard::HazardHit {
+            amount: 0,
+            what: spot.name.clone(),
+        })
+    }
+
     /// The engine for `character` on `world`, its log in `dir`'s `automation` folder and its
     /// settings in the suite folder `RynthSuite` inside `dir` (in memory with none, and the
     /// defaults). The suite's folders are made, and the files of the earlier `automation` folder
@@ -1569,6 +1607,8 @@ impl Native {
             } else {
                 self.dun_patrol.want_start();
             }
+        } else if !w.patrol && self.where_to_hunt.patrol {
+            self.dun_patrol.cancel_start();
         }
         self.apply_where_to_hunt(w);
     }
@@ -3098,6 +3138,22 @@ impl Native {
                 actions.settle_later(s);
             }
         }
+        // The harmful spots of this landblock the server places and never shows, with those
+        // learned: walks go round them.
+        let traps = crate::nav::traps(
+            frame,
+            dun_patrol::hazard_world_of(frame),
+            self.dun_patrol.learned.rows(),
+        );
+        nav.keep_off_traps = !self.where_to_hunt.traverse_traps;
+        // And the cells the list floors with lava or acid, kept off with them.
+        let pools = frame.places.player().map_or_else(Default::default, |me| {
+            pyreal_navigation::dungeon::known_hazards::floor_cells(
+                dun_patrol::hazard_world_of(frame),
+                self.dun_patrol.learned.rows(),
+                u16::try_from(me.cell.0 >> 16).unwrap_or(0),
+            )
+        });
         for (id, action) in std::mem::take(&mut self.world.outbox) {
             let cmd = match action.body {
                 Body::Command(c) => c,
@@ -3190,9 +3246,17 @@ impl Native {
                 let here = frame.places.player();
                 let sealed = here.and_then(|h| frame.places.sealed(h.cell)) == Some(true);
                 let target = hunt::walk_target(here.as_ref(), &to, sealed);
+                // A point on a plate is stopped short of; the next leg passes it as far off as it can.
+                let target = here
+                    .as_ref()
+                    .and_then(|h| crate::nav::short_of_trap(&traps, h, &target))
+                    .unwrap_or(target);
                 let host_id = actions.allocate();
                 self.in_flight.insert(host_id, id);
-                let straight = here.is_some_and(|h| nav.goes_straight(frame, &h, &target, now));
+                let straight = here.is_some_and(|h| {
+                    nav.goes_straight(frame, &h, &target, now)
+                        && !crate::nav::crosses_trap(&traps, &h, &target)
+                });
                 // A route's leg is RynthAi's walk to its waypoint: where it can't go straight it
                 // goes round by a journey that ends when stuck, and the walk's ladder takes over
                 // from there (`NavigationEngine`'s watchdog and detours).
@@ -3200,7 +3264,8 @@ impl Native {
                     self.leg_walk = Some((host_id, id));
                 }
                 if straight || leg.is_some() {
-                    let portals = crate::nav::portals(frame);
+                    let mut portals = crate::nav::portals(frame);
+                    portals.extend(traps.iter().map(|(p, _)| *p));
                     let range = f64::from(within);
                     let settled = nav.start_walk(NATIVE, host_id, target, range, portals, now);
                     if let Some(leg) = leg {
@@ -3281,6 +3346,37 @@ impl Native {
                 }
                 c => c,
             };
+            // With Traverse Known Traps off, nothing by a trap or in a listed pool is walked to or
+            // used, nor used across a trap: the server walks the body to it straight.
+            let object = match &cmd {
+                Command::Use(o) | Command::WalkTo { object: o, .. } => Some(*o),
+                Command::MoveTo {
+                    object: Some(o), ..
+                } => Some(*o),
+                _ => None,
+            };
+            let across = |at: &Position| {
+                matches!(cmd, Command::Use(_))
+                    && frame
+                        .places
+                        .player()
+                        .is_some_and(|me| crate::nav::crosses_trap(&traps, &me, at))
+            };
+            if nav.keep_off_traps
+                && object
+                    .and_then(|o| frame.places.object(ObjectId(o)))
+                    .is_some_and(|at| {
+                        crate::nav::by_trap(&traps, &at)
+                            || across(&at)
+                            || pools.contains(&at.cell.0)
+                    })
+            {
+                self.world
+                    .obs
+                    .answers
+                    .push((id, Err("it lies by a trap".into())));
+                continue;
+            }
             // A patrol's rooms in turn, without stopping between them: the travel's.
             if let Command::WalkThrough(points) = &cmd {
                 if nav.trip_under_way() || points.is_empty() {
@@ -3289,7 +3385,20 @@ impl Native {
                 }
                 let host_id = actions.allocate();
                 self.in_flight.insert(host_id, id);
-                let places = points.iter().map(inventory::position_of).collect();
+                // A room's point on a plate is stopped short of, from the point before it.
+                let mut before = frame.places.player();
+                let places = points
+                    .iter()
+                    .map(|p| {
+                        let at = inventory::position_of(p);
+                        let at = before
+                            .as_ref()
+                            .and_then(|b| crate::nav::short_of_trap(&traps, b, &at))
+                            .unwrap_or(at);
+                        before = Some(at);
+                        at
+                    })
+                    .collect();
                 for s in nav.start_through(NATIVE, host_id, places, crate::nav::on_foot()) {
                     actions.settle_later(s);
                 }
@@ -3331,6 +3440,27 @@ impl Native {
                 }
                 let host_id = actions.allocate();
                 self.in_flight.insert(host_id, id);
+                // A move whose straight line crosses a harmful spot goes round it by a journey on
+                // foot to where it was going.
+                let over_trap = match (&cmd, frame.places.player()) {
+                    (Command::Follow { .. }, _) | (_, None) => None,
+                    (_, Some(here)) => {
+                        let to = match target {
+                            crate::overlay::Anchor::Place(p) => Some(p),
+                            crate::overlay::Anchor::Object(o) => frame.places.object(o),
+                        };
+                        to.filter(|to| crate::nav::crosses_trap(&traps, &here, to))
+                    }
+                };
+                if let Some(to) = over_trap {
+                    let target = pyreal_client_runtime::travel::TravelTarget::Place(to);
+                    for s in
+                        nav.start_journey(NATIVE, host_id, target, crate::nav::on_foot(), false)
+                    {
+                        actions.settle_later(s);
+                    }
+                    continue;
+                }
                 let goal = match (&cmd, target) {
                     (Command::Follow { .. }, crate::overlay::Anchor::Object(object)) => {
                         crate::nav::Goal::Follow {
@@ -3480,6 +3610,10 @@ impl Native {
                     .iter()
                     .filter_map(|l| pyreal_automation::hazard::HazardHit::read(&l.body)),
             );
+            // A listed trap the character stands by casting on it: walked back out of as well.
+            if let Some(hit) = self.trap_fired(frame) {
+                self.world.obs.hazard_hits.push(hit);
+            }
             // The game's line for a kit used on the character: Auto-Heal settles the kit by it.
             self.world.obs.kit_results.extend(
                 frame
@@ -3857,8 +3991,9 @@ impl Native {
                     name: w.pwd.name.clone(),
                     item_type: t,
                     mana,
-                    appraised: appraised_of(view, table, id, true),
+                    appraised: appraised_of(view, world, table, id, true),
                     unenchantable: unenchantable(world, id),
+                    worn: w.pwd.location.unwrap_or(0),
                 });
                 let at = w.pwd.location.unwrap_or(0);
                 if t & item_type::CASTER != 0 {
@@ -3893,8 +4028,9 @@ impl Native {
                         name: w.pwd.name.clone(),
                         item_type: t,
                         mana: mana_of(world, id),
-                        appraised: appraised_of(view, table, id, false),
+                        appraised: appraised_of(view, world, table, id, false),
                         unenchantable: unenchantable(world, id),
+                        worn: 0,
                     });
                 }
                 if t & item_type::WEAPON != 0

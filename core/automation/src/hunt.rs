@@ -1259,6 +1259,19 @@ impl HuntHandle {
         }
     }
 
+    /// A route laid for the hunt (a patrol, a walk): set as [`Self::set_route`] sets it, and kept
+    /// as this very route when it has the points already walked, so its maker knows it for its
+    /// own (RynthAi installs by reference).
+    pub fn install_route(&self, route: Arc<Route>) {
+        let mut s = self.s.borrow_mut();
+        if s.route.as_ref().is_some_and(|r| **r == *route) {
+            s.route = Some(route);
+            return;
+        }
+        drop(s);
+        self.set_route(Some(route));
+    }
+
     /// A route loaded by a chat point's line or `/vt nav load`: a new route, starting where a
     /// new one starts, even when it is the route already followed (RynthAi takes a loaded route
     /// as another route, whatever it holds).

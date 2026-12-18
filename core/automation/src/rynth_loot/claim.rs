@@ -399,6 +399,19 @@ impl RynthLoot {
         }
     }
 
+    /// Leave the claimed corpse for good: the way to it set off a trap, which goes off again on
+    /// every walk there.
+    pub(super) fn leave_trapped(&mut self, what: &str, now: Duration) {
+        let Some(claim) = self.claim.take() else {
+            return;
+        };
+        self.done.insert(claim.id, now);
+        self.notes.push(format!(
+            "The {} was left because the way to it set off the {what}.",
+            claim.name
+        ));
+    }
+
     /// Give the claimed corpse up for now, or for good.
     pub(super) fn abandon(&mut self, inv: &Inventory, why: &str, now: Duration) {
         let Some(claim) = self.claim.take() else {

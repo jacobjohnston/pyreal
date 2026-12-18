@@ -89,6 +89,8 @@ impl<S: Shell> App<S> {
         // search from inside `dispatch` below, and it must be measured against
         // the rectangle `<SBOX>` occupies *this* frame.
         self.note_game_viewport(shell);
+        // Automation reads the kept assessments' ages, with or without an interface.
+        self.service_kept_appraisals(false);
         if !shell.has_ui() {
             // An absent local UI/module consumer has no replay history for placement calls, and
             // with no UI there is no request queue for any to be waiting in.
@@ -188,6 +190,7 @@ impl<S: Shell> App<S> {
                     commands: recalls,
                     fall_share: 0.0,
                     ends_when_stuck: false,
+                    cross_traps: true,
                 };
                 self.travel.request(if go {
                     TravelRequest::Go { id, target, allow }

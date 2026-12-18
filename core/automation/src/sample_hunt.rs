@@ -149,6 +149,10 @@ pub struct Beat {
     /// Pools of lava, each a middle and a radius: standing in one hurts every second.
     pub lava: Vec<(Place, f32)>,
     burnt_at: Duration,
+    /// Trap plates, each a middle and a reach: one goes off on a body within its reach, at most
+    /// once in two seconds, and the host tells it as a hurt of nothing.
+    pub plates: Vec<(Place, f32)>,
+    plate_at: Option<Duration>,
 }
 
 /// What a use does once it finishes.
@@ -235,6 +239,8 @@ impl Beat {
             said: Vec::new(),
             lava: Vec::new(),
             burnt_at: Duration::ZERO,
+            plates: Vec::new(),
+            plate_at: None,
         };
         b.set();
         b
@@ -532,6 +538,21 @@ impl Beat {
                 .push(crate::hazard::HazardHit {
                     amount: 12,
                     what: "lava".into(),
+                });
+        }
+        if self.plates.iter().any(|(c, r)| here.across(c) < *r)
+            && self
+                .plate_at
+                .is_none_or(|t| now.saturating_sub(t) >= Duration::from_secs(2))
+        {
+            self.plate_at = Some(now);
+            self.fight
+                .world
+                .obs
+                .hazard_hits
+                .push(crate::hazard::HazardHit {
+                    amount: 0,
+                    what: "Tusker's Friend".into(),
                 });
         }
         // A search for the rooms runs in the background, whatever the engine does meanwhile.

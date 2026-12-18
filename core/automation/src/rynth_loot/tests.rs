@@ -144,6 +144,59 @@ fn a_walk_to_a_corpse_cut_short_goes_again_and_the_corpse_is_not_given_up() {
     );
 }
 
+/// A corpse whose walk is cut short by a hurt on the way, then the rest of the looting.
+fn hurt_on_the_way(amount: u32, what: &str) -> Errands {
+    let mut inv = inventory(20);
+    let mut c = corpse(CORPSE, "Corpse of Rampager", 5.0);
+    c.place = Some(crate::Place {
+        cell: 0xA9B4_0021,
+        x: 65.0,
+        y: 60.0,
+        z: 0.0,
+    });
+    add_corpse(&mut inv, c, vec![keep(SWORD, "Sword", CORPSE)]);
+    let mut e = errands(inv);
+    e.walks_cut = 1;
+    for _ in 0..60 {
+        e.run(1);
+        if e.commands()
+            .iter()
+            .any(|c| matches!(c, Command::Walk { .. }))
+        {
+            break;
+        }
+    }
+    e.world.obs.hazard_hits = vec![crate::hazard::HazardHit {
+        amount,
+        what: what.into(),
+    }];
+    e.run(80);
+    e
+}
+
+#[test]
+fn a_corpse_whose_way_set_off_a_trap_is_left_and_one_past_lava_is_still_looted() {
+    let e = hurt_on_the_way(0, "Tusker's Friend");
+    let walks = e
+        .commands()
+        .iter()
+        .filter(|c| matches!(c, Command::Walk { .. }))
+        .count();
+    assert_eq!(walks, 1, "{:?}", e.commands());
+    assert!(opened(&e).is_empty(), "{:?}", e.commands());
+    assert!(
+        notes(&e)
+            .iter()
+            .any(|n| n.ends_with("was left because the way to it set off the Tusker's Friend.")),
+        "{:?}",
+        notes(&e)
+    );
+    // Lava on the way is walked across, as RynthAi's looter walks straight to the corpse.
+    let e = hurt_on_the_way(12, "lava");
+    assert_eq!(opened(&e), [CORPSE], "{:?}", e.commands());
+    assert_eq!(taken(&e), [SWORD]);
+}
+
 #[test]
 fn only_the_looted_salvage_is_salvaged_never_what_was_already_carried() {
     let mut inv = tooled();

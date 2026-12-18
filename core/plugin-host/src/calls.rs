@@ -320,6 +320,7 @@ fn journey_allow(opts: &Value, may_buff: bool) -> Result<(TravelAllow, bool), Ca
             }
         },
         ends_when_stuck: false,
+        cross_traps: true,
     };
     Ok((allow, show))
 }

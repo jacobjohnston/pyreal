@@ -148,6 +148,7 @@ pub fn patrol_options_from(w: &WhereToHunt) -> DungeonPatrolOptions {
         max_dead_end_cells: i32::try_from(w.dead_ends).unwrap_or(i32::MAX),
         look_in_room_meters: f64::from(w.look_in),
         avoid_hazard_floors: w.avoid_floors,
+        traverse_traps: w.traverse_traps,
         wall_clearance: f64::from(w.wall_distance),
         sight_meters: f64::from(w.sight),
     }
@@ -424,6 +425,17 @@ impl DunPatrol {
         self.start_wanted = true;
         self.retries = 0;
         self.retry_at = None;
+    }
+
+    /// The Patrol key was turned off before the travel answered its start: the start is dropped
+    /// and its answer not installed (RynthAi lays it at once, so there is nothing to drop).
+    pub fn cancel_start(&mut self) {
+        self.start_wanted = false;
+        self.retry_at = None;
+        self.retries = 0;
+        if self.pending.is_some_and(|p| p.why == Why::Start) {
+            self.pending = None;
+        }
     }
 
     /// The travel took the ask just made under `id`.
@@ -1345,6 +1357,15 @@ impl super::Native {
         self.hunt.set_keep_point(self.dun_patrol.is_active());
     }
 
+    /// A route laid for the hunt walked from point `start`. Hunting a route holds this very
+    /// route, even when it has the points already walked, so the patrol, the explore and a walk
+    /// know it for theirs.
+    pub(super) fn install_walk(&mut self, route: Arc<Route>, start: usize) {
+        self.route_trouble = None;
+        self.hunt.install_route(route);
+        self.hunt.set_next(Some(start));
+    }
+
     /// What the patrol or the explore asked for, carried out.
     fn patrol_do(
         &mut self,
@@ -1383,11 +1404,7 @@ impl super::Native {
                         tracing::info!(target: "automation", "DunNav-Explore: the lever 0x{id:08X} could not be used: {why}");
                     }
                 }
-                Do::Install { route, start } => {
-                    self.route_trouble = None;
-                    self.hunt.set_route(Some(route));
-                    self.hunt.set_next(Some(start));
-                }
+                Do::Install { route, start } => self.install_walk(route, start),
                 Do::TurnOn => {
                     // Hunting an area and Hunting a route are not on together.
                     if self.engine.is_on(BotFeature::CombatRoam) {
@@ -1510,7 +1527,7 @@ impl super::Native {
 const LEARNED_HAZARDS: &str = "LearnedHazards.tsv";
 
 /// Which server list of harmful spots the frame's world plays.
-fn hazard_world_of(frame: &HookFrame<'_>) -> HazardWorld {
+pub(crate) fn hazard_world_of(frame: &HookFrame<'_>) -> HazardWorld {
     frame
         .view
         .era()

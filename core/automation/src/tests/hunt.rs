@@ -57,6 +57,28 @@ fn struck(b: &Beat) -> Vec<u32> {
     b.fight.struck()
 }
 
+/// A route laid again with the same points is taken as the very route handed in, the walk
+/// going on where it was; other points start it over.
+#[test]
+fn a_route_laid_again_with_the_same_points_is_the_one_handed_in() {
+    let b = Beat::new(vec![]);
+    let r = square(RouteKind::Circular);
+    b.hunt.set_route(Some(Arc::clone(&r)));
+    b.hunt.set_next(Some(2));
+    let again = Arc::new((*r).clone());
+    b.hunt.set_route(Some(Arc::clone(&again)));
+    let held = b.hunt.route().expect("a route");
+    assert!(Arc::ptr_eq(&held, &r), "set_route keeps the old one");
+    b.hunt.install_route(Arc::clone(&again));
+    let held = b.hunt.route().expect("a route");
+    assert!(Arc::ptr_eq(&held, &again));
+    assert_eq!(b.hunt.next_point(), Some(2), "the walk goes on");
+    let other = square(RouteKind::Linear);
+    b.hunt.install_route(Arc::clone(&other));
+    assert!(Arc::ptr_eq(&b.hunt.route().expect("a route"), &other));
+    assert_eq!(b.hunt.next_point(), None, "another route starts over");
+}
+
 #[test]
 fn a_circular_route_is_followed_point_by_point_from_the_nearest_and_starts_over() {
     let mut b = Beat::new(vec![]);
@@ -2321,6 +2343,44 @@ fn the_servers_line_for_lava_or_acid_is_read() {
     assert_eq!(
         hit("The Drudge Skulker hits you for 12 points of damage."),
         None
+    );
+}
+
+/// A trap plate going off is walked back out of as lava is, and the walk back ends off the plate:
+/// standing on it, it goes off again each time it resets.
+#[test]
+fn a_trap_plate_set_off_is_walked_back_out_of() {
+    let route = Arc::new(Route {
+        name: "Plate".into(),
+        kind: RouteKind::Once,
+        points: vec![
+            Waypoint::Walk(Beat::off(5.0, 0.0)),
+            Waypoint::Walk(Beat::off(30.0, 0.0)),
+        ],
+    });
+    let plate = Beat::off(15.0, 0.0);
+    let mut b = Beat::new(vec![]);
+    b.plates.push((plate, 1.9));
+    route_on(&mut b, route);
+    assert!(
+        b.run_until(30.0, |b| b.log().iter().any(
+            |l| l.contains("Set off the Tusker's Friend: walking back out of it.")
+        )),
+        "{:?}",
+        b.log()
+    );
+    assert!(
+        b.run_until(30.0, |b| b
+            .log()
+            .iter()
+            .any(|l| l.contains("Out of the Tusker's Friend."))),
+        "{:?}",
+        b.log()
+    );
+    assert!(
+        b.here().across(&plate) >= 1.9,
+        "off the plate: {} m",
+        b.here().across(&plate)
     );
 }
 

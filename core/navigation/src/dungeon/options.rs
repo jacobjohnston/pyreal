@@ -47,6 +47,9 @@ pub struct DungeonPatrolOptions {
     /// Lava and acid floor cells, known by their floor pictures, are kept out of the patrol.
     /// Cells marked by hand or sighted as pools are kept out either way.
     pub avoid_hazard_floors: bool,
+    /// The known traps and listed lava and acid pools are walked over where there is no other way
+    /// on; off, never, and the patrol ends before one that closes the way. Pyreal's own.
+    pub traverse_traps: bool,
     /// Every point laid keeps at least this far from walls where there is room, in metres.
     pub wall_clearance: f64,
     /// A room at least this big across its cell centres, in metres, that the patrol only skirts
@@ -76,6 +79,7 @@ impl DungeonPatrolOptions {
         coverage: PatrolCoverage::WholeDungeon,
         max_dead_end_cells: Self::MAX_DEAD_END_CELLS_DEFAULT,
         avoid_hazard_floors: true,
+        traverse_traps: false,
         wall_clearance: Self::WALL_CLEARANCE_DEFAULT,
         look_in_room_meters: Self::LOOK_IN_ROOM_DEFAULT,
         sight_meters: Self::SIGHT_DEFAULT,
@@ -93,6 +97,7 @@ impl DungeonPatrolOptions {
                 .max_dead_end_cells
                 .clamp(Self::MAX_DEAD_END_CELLS_MIN, Self::MAX_DEAD_END_CELLS_MAX),
             avoid_hazard_floors: self.avoid_hazard_floors,
+            traverse_traps: self.traverse_traps,
             wall_clearance: clamp(
                 self.wall_clearance,
                 Self::WALL_CLEARANCE_MIN,
@@ -167,6 +172,7 @@ impl PartialEq for DungeonPatrolOptions {
         self.coverage == o.coverage
             && self.max_dead_end_cells == o.max_dead_end_cells
             && self.avoid_hazard_floors == o.avoid_hazard_floors
+            && self.traverse_traps == o.traverse_traps
             && same(self.wall_clearance, o.wall_clearance)
             && same(self.look_in_room_meters, o.look_in_room_meters)
             && same(self.sight_meters, o.sight_meters)
@@ -251,6 +257,7 @@ mod tests {
             coverage: PatrolCoverage::Sweep,
             max_dead_end_cells: 99,
             avoid_hazard_floors: false,
+            traverse_traps: true,
             wall_clearance: 9.0,
             look_in_room_meters: -4.0,
             sight_meters: 200.0,

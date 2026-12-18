@@ -634,6 +634,67 @@ fn no_route_chosen_drops_the_patrols_route_and_ends_the_patrol() {
     assert!(n.hunt.route().is_none());
 }
 
+/// A re-lay with the very points walked (a hazard re-lay just after a portal one, the Patrol key
+/// pressed again where the patrol stands) is still the patrol's route: it goes on, and the Patrol
+/// key stays on so it can be turned off.
+#[test]
+fn a_relay_with_the_points_already_walked_stays_the_patrols_route() {
+    let world = Scripted::default();
+    let store = Kept::default();
+    let (mut p, route) = running(&world, &store);
+    let mut n = crate::automation::Native::open(None, "DreamWeave", "Mira");
+    n.install_walk(Arc::clone(&route), 2);
+    p.hazards
+        .maybe_register_hazard(0x7000_0009, "Pool of Lava", Some(PATROL_CELL + 2), &store);
+    assert_eq!(
+        asks(&p.tick(&facts(&world, 100, Some(&route)), &store)).len(),
+        1
+    );
+    p.asked_as(9);
+    let dos = p.answered(
+        9,
+        &built(build(0x5756, Vec::new())),
+        &facts(&world, 200, Some(&route)),
+    );
+    let (again, start) = installed(&dos).expect("installed");
+    assert!(
+        !Arc::ptr_eq(&again, &route) && *again == *route,
+        "the same points"
+    );
+    n.install_walk(Arc::clone(&again), start);
+    let held = n.hunt.route();
+    assert!(held.as_ref().is_some_and(|r| Arc::ptr_eq(r, &again)));
+    let dos = p.tick(&facts(&world, 300, held.as_ref()), &store);
+    assert!(said(&dos).is_empty(), "{dos:?}");
+    assert!(!dos.contains(&Do::Flag(false)), "{dos:?}");
+    assert!(p.is_active());
+}
+
+/// The Patrol key turned off while the travel lays its start: the answer is not walked, and
+/// nothing is turned back on.
+#[test]
+fn the_patrol_key_off_before_the_start_is_laid_drops_it() {
+    let world = Scripted::default();
+    let store = Kept::default();
+    let mut n = crate::automation::Native::open(None, "DreamWeave", "Mira");
+    let mut w = n.where_to_hunt.clone();
+    w.patrol = true;
+    n.set_where_to_hunt(w.clone());
+    let dos = n.dun_patrol.tick(&facts(&world, 0, None), &store);
+    assert_eq!(asks(&dos).len(), 1, "{dos:?}");
+    n.dun_patrol.asked_as(7);
+    w.patrol = false;
+    n.set_where_to_hunt(w);
+    let mut f = facts(&world, 10, None);
+    f.flag = false;
+    let dos = n
+        .dun_patrol
+        .answered(7, &built(build(0x5756, Vec::new())), &f);
+    assert!(dos.is_empty(), "{dos:?}");
+    assert!(!n.dun_patrol.is_active() && !n.dun_patrol.is_starting());
+    assert!(n.dun_patrol.tick(&f, &store).is_empty(), "not asked again");
+}
+
 #[test]
 fn with_the_run_or_the_route_walk_off_the_patrol_waits_and_goes_on_after() {
     let world = Scripted::default();
@@ -991,4 +1052,66 @@ fn a_hurt_is_learned_into_the_worlds_own_file() {
     elsewhere.see_hazards(&quiet, &NoStore);
     assert!(elsewhere.dun_patrol.learned.rows().is_empty());
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A listed trap casting on the character standing by it is told to Escape Hazards as a hurt of
+/// nothing; the same line far from the plate, or another caster's, is not.
+#[test]
+fn a_listed_trap_casting_on_the_character_by_it_is_a_hurt() {
+    use pyreal_automation::{Clock, FakeClock, Log, WallTime};
+    use pyreal_client_contract::chat::interface::ChatMessage;
+    use pyreal_client_contract::GameView;
+    use pyreal_client_runtime::frame_hook::Places;
+    use pyreal_primitives::{CellId, Frame, ObjectId, Position, Quat, Vec3};
+
+    #[derive(Debug)]
+    struct NoView;
+    impl GameView for NoView {}
+    struct At(Position);
+    impl Places for At {
+        fn player(&self) -> Option<Position> {
+            Some(self.0)
+        }
+        fn object(&self, _id: ObjectId) -> Option<Position> {
+            None
+        }
+        fn autorun(&self) -> bool {
+            false
+        }
+    }
+    let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(WallTime {
+        unix_ms: 0,
+        utc_offset_secs: 0,
+    }));
+    let n = super::super::Native::with(clock, Log::in_memory(), "Mira", None);
+    let (view, model, table) = (
+        NoView,
+        pyreal_client_model::World::new(),
+        pyreal_client_model::cmd::CommandInterp::new(),
+    );
+    // The Tusker Holding's corridor plate at (340.05, -70.59).
+    let at = |y: f32| {
+        At(Position::new(
+            CellId(0x5B48_0388),
+            Frame::new(Vec3::new(340.0, y, 0.0), Quat::IDENTITY),
+        ))
+    };
+    let line = |body: &str| {
+        [ChatMessage {
+            body: body.to_owned(),
+            ..ChatMessage::default()
+        }]
+    };
+    let cast =
+        line("Tusker's Friend casts Nullify All Magic Other on you and dispels: Focus Self VI");
+    let by = at(-68.6);
+    let frame = HookFrame::new(&view, &model, &table, 1.0, 1.0, &cast, &[]).with_places(&by);
+    let hit = n.trap_fired(&frame).expect("a hurt");
+    assert_eq!((hit.amount, hit.what.as_str()), (0, "Tusker's Friend"));
+    let far = at(-50.0);
+    let frame = HookFrame::new(&view, &model, &table, 1.0, 1.0, &cast, &[]).with_places(&far);
+    assert!(n.trap_fired(&frame).is_none(), "20 m off");
+    let other = line("Tusker Guard casts Vulnerability Other on you");
+    let frame = HookFrame::new(&view, &model, &table, 1.0, 1.0, &other, &[]).with_places(&by);
+    assert!(n.trap_fired(&frame).is_none(), "a monster's cast");
 }

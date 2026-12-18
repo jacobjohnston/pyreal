@@ -19,8 +19,8 @@ use pyreal_navigation::dungeon::{
     dungeon_map, try_build_dun_patrol, DunBuildRefusal, DungeonMap, PatrolAsk, PatrolOutcome,
 };
 use pyreal_navigation::{
-    plan_journey_or_drop, Done, FallCost, HandBack, Journey, JourneyConfig, NavPath, NoPath,
-    Obstacle, PortalEdge, Realm, RoomBuild, RoomGraph, Task, Teleport,
+    plan_journey_or_drop, Done, FallCost, HandBack, Journey, JourneyConfig, LandAreas, NavPath,
+    NoPath, Obstacle, PortalEdge, Realm, RoomBuild, RoomGraph, Task, Teleport,
 };
 use pyreal_primitives::{CellId, ObjectId, Position};
 use pyreal_world_data::land_source::DatLandSource;
@@ -77,6 +77,10 @@ pub enum Job {
     Obstacles(Vec<Obstacle>),
     /// The cells a house's barrier keeps the character out of now, replacing the last.
     Fences(Vec<CellId>),
+    /// Whether the known traps are walls where they fire from now on, or costs.
+    TrapsBlock(bool),
+    /// The cells the server's list floors with lava or acid now, replacing the last.
+    Pools(Vec<u32>),
     /// Take out the places just ahead of where a walk stopped.
     Block { at: Position, toward: Position },
     /// Put back every place a stopped walk took out.
@@ -238,12 +242,15 @@ struct Worker {
     /// The lava and acid floor pictures last asked about, and the floor cells they mark, kept for
     /// the last landblock.
     hazard_surfaces: Option<(Vec<u32>, DungeonHazardSurfaces)>,
+    /// The land's areas, while they are being worked out on a thread of their own.
+    areas: Option<std::sync::mpsc::Receiver<Arc<LandAreas>>>,
 }
 
 impl Worker {
     fn new(land: Arc<DatLandSource>, store: &Arc<RetailDatStore>) -> Result<Self, String> {
         let nav = planner(&land, store)?;
         Ok(Self {
+            areas: None,
             land,
             nav,
             queue: VecDeque::new(),
@@ -254,6 +261,26 @@ impl Worker {
             dungeon_map: None,
             hazard_surfaces: None,
         })
+    }
+
+    /// Take the land's areas once they are worked out; with `wait`, wait for them. A journey waits:
+    /// planned without them, it would walk up a cliff onto land no walk reaches.
+    fn take_areas(&mut self, wait: bool) {
+        let Some(rx) = &self.areas else { return };
+        let got = if wait {
+            rx.recv()
+                .map_err(|_| std::sync::mpsc::TryRecvError::Disconnected)
+        } else {
+            rx.try_recv()
+        };
+        match got {
+            Ok(areas) => {
+                self.nav.set_land_areas(areas);
+                self.areas = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.areas = None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
     }
 
     /// Where a body standing at `p` can walk: the stretch of floor a walk joins where the dungeon's
@@ -292,6 +319,8 @@ impl Worker {
             // A dungeon's cells for its map are read off disk by the build itself.
             Job::Obstacles(_)
             | Job::Fences(_)
+            | Job::TrapsBlock(_)
+            | Job::Pools(_)
             | Job::Block { .. }
             | Job::Unblock
             | Job::Hazard(_)
@@ -316,6 +345,8 @@ impl Worker {
                 }
             }
             Job::Fences(cells) => self.nav.set_fenced_cells(cells),
+            Job::TrapsBlock(on) => self.nav.set_traps_block(on),
+            Job::Pools(cells) => self.nav.set_pools(cells),
             Job::Hazard(at) => {
                 let learned = self.nav.learn_hazard(&at);
                 if !learned.is_empty() {
@@ -342,10 +373,13 @@ impl Worker {
                     ms: clock.elapsed().as_secs_f64() * 1000.0,
                 });
             }
-            Job::Where { id, at } => out.push(Answer::Where {
-                id,
-                realm: self.realm_of(&at),
-            }),
+            Job::Where { id, at } => {
+                self.take_areas(true);
+                out.push(Answer::Where {
+                    id,
+                    realm: self.realm_of(&at),
+                });
+            }
             Job::Cells { id, at } => out.push(Answer::Cells {
                 id,
                 cells: self.nav.cells(&at),
@@ -412,6 +446,7 @@ impl Worker {
                 falls,
                 pk,
             } => {
+                self.take_areas(true);
                 let Some(to) = self.place_of(to) else {
                     out.push(Answer::Journey {
                         id,
@@ -464,7 +499,7 @@ impl Worker {
                     pyreal_primitives::Quat::IDENTITY,
                 ),
             );
-            if self.nav.realm(&at) == Some(Realm::Outdoors) {
+            if self.nav.realm(&at).is_some_and(Realm::is_outdoors) {
                 return PatrolOutcome::refused(DunBuildRefusal::Building, "a building");
             }
         }
@@ -766,13 +801,10 @@ impl Worker {
     /// Work through the jobs: all of them, or until `deadline` passes.
     fn work(&mut self, deadline: Option<std::time::Instant>) -> Vec<Answer> {
         let mut out = Vec::new();
+        self.take_areas(false);
         loop {
             if let Some((block, end)) = self.loading.pop_front() {
-                if end {
-                    self.land.load_block_cells(block);
-                } else {
-                    self.land.load_open_block_cells(block);
-                }
+                self.land.load_block_cells_for_planning(block, end);
             } else if let Some(job) = self.loaded_for.take() {
                 self.start(job, &mut out);
                 continue;
@@ -793,6 +825,34 @@ impl Worker {
         }
         out
     }
+}
+
+/// The land's areas, worked out from `land`'s data files on a thread of their own: what a journey
+/// walks between outdoors.
+///
+/// # Errors
+/// The thread does not start.
+fn land_areas(
+    land: &Arc<DatLandSource>,
+) -> Result<std::sync::mpsc::Receiver<Arc<LandAreas>>, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let land = Arc::clone(land);
+    std::thread::Builder::new()
+        .name(String::from("land areas"))
+        .spawn(move || {
+            let clock = std::time::Instant::now();
+            let wade = pyreal_navigation::NavConfig::default().wade;
+            let areas = LandAreas::build(&mut |id| land.landblock_unkept(id), wade);
+            tracing::info!(
+                target: "travel",
+                "the land's areas: {} in {:.0} ms",
+                areas.count(),
+                clock.elapsed().as_secs_f64() * 1000.0
+            );
+            let _ = tx.send(Arc::new(areas));
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(rx)
 }
 
 /// Where the planning runs.
@@ -837,17 +897,19 @@ impl Planning {
         Self::threaded(land, store)
     }
 
-    /// The planning on a thread of its own.
+    /// The planning on a thread of its own, and the land's areas worked out on another.
     fn threaded(land: &Arc<DatLandSource>, store: &Arc<RetailDatStore>) -> Result<Self, String> {
         let (jobs, inbox) = std::sync::mpsc::channel::<Job>();
         let (outbox, answers) = std::sync::mpsc::channel::<Answer>();
         let (ready, built) = std::sync::mpsc::channel::<Result<(), String>>();
+        let areas = land_areas(land)?;
         let (land, store) = (Arc::clone(land), Arc::clone(store));
         std::thread::Builder::new()
             .name(String::from("travel planning"))
             .spawn(move || {
                 let mut worker = match Worker::new(land, &store) {
-                    Ok(w) => {
+                    Ok(mut w) => {
+                        w.areas = Some(areas);
                         let _ = ready.send(Ok(()));
                         w
                     }
@@ -879,7 +941,8 @@ impl Planning {
         })
     }
 
-    /// The planning in the frame's own thread, a slice of each frame.
+    /// The planning in the frame's own thread, a slice of each frame. The land's areas are not
+    /// worked out: every place outdoors is one realm.
     ///
     /// # Errors
     /// The region's data does not read.
@@ -1050,5 +1113,64 @@ mod drop_tests {
             "{j:?}"
         );
         assert!(ask(0.0).is_none(), "no point to spend on the fall");
+    }
+
+    /// Behaviour: plugins.nav.a-journey-never-walks-up-cliffs-onto-closed-land
+    /// From the Crystalline Crag's foot to the Crystalline Portal on its top, closed by cliffs: the
+    /// planning on its own thread, with the land's areas worked out beside it, finds no walk up,
+    /// and takes a portal up where it knows one.
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn a_journey_onto_the_crystalline_crag_is_never_a_walk_up_its_cliffs() {
+        let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+        let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+        let land = Arc::new(DatLandSource::new(Arc::clone(&store), &region).expect("the land"));
+        // 14.6S 62.2W, where the Resonant Portal stands, and the Crystalline Portal.
+        let foot = at(0x316D_002A, 132.0, 36.0, 258.0);
+        let top = at(0x326A_0032, 164.486, 35.906, 299.937);
+        let mut planning = Planning::new(&land, &store).expect("a planner");
+        let mut ask = |portals: Vec<PortalEdge>| {
+            planning.ask(Job::Journey {
+                id: 1,
+                from: foot,
+                to: Goal::Place(top),
+                portals,
+                teleports: Vec::new(),
+                hand_backs: Vec::new(),
+                reach: None,
+                highest_drop: 0.0,
+                falls: None,
+                pk: None,
+            });
+            match planning.answers_waited().as_slice() {
+                [Answer::Journey { journey, .. }] => journey.as_ref().map(|(j, _)| j.clone()),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(ask(Vec::new()), None, "no walk up the cliffs");
+        let up = PortalEdge {
+            source: pyreal_navigation::EdgeSource::Published,
+            wcid: None,
+            name: String::from("Resonant Portal"),
+            from: foot,
+            to: Some(at(0x326A_0032, 150.0, 30.0, 300.0)),
+            verified: 0,
+            uses: 0,
+            failures: 0,
+            levels: (Some(50), None),
+            retired: None,
+            requires: Vec::new(),
+            traits: Vec::new(),
+        };
+        let j = ask(vec![up]).expect("up by the portal");
+        assert!(
+            j.legs
+                .iter()
+                .any(|l| matches!(l, pyreal_navigation::Leg::Portal { .. })),
+            "{j:?}"
+        );
     }
 }

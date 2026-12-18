@@ -798,3 +798,134 @@ fn a_walk_waits_while_the_server_has_control_and_goes_on_after() {
     assert_eq!(ended.result.map(|_| ()), Ok(()), "it arrives");
     assert!(now < 35.0, "{now:.1} s");
 }
+
+/// A walk whose line passes within a trap's reach crosses it; one that passes farther off, or
+/// on another floor, does not.
+#[test]
+fn a_walk_crosses_a_trap_only_within_its_reach_and_sway_and_on_its_floor() {
+    use pyreal_primitives::{CellId, Frame, Position, Quat, Vec3};
+    let at = |x: f32, y: f32, z: f32| {
+        Position::new(
+            CellId(0x5B48_0369),
+            Frame::new(Vec3::new(x, y, z), Quat::IDENTITY),
+        )
+    };
+    let traps = vec![(at(10.0, 0.0, 0.0), 1.87)];
+    let (a, b) = (at(0.0, 0.0, 0.0), at(20.0, 0.0, 0.0));
+    assert!(crate::nav::crosses_trap(&traps, &a, &b), "straight over it");
+    let (g, h) = (at(0.0, 2.0, 0.0), at(20.0, 2.0, 0.0));
+    assert!(
+        crate::nav::crosses_trap(&traps, &g, &h),
+        "2 m to its side: the body sways that far"
+    );
+    let (c, d) = (at(0.0, 2.5, 0.0), at(20.0, 2.5, 0.0));
+    assert!(
+        !crate::nav::crosses_trap(&traps, &c, &d),
+        "2.5 m to its side"
+    );
+    let (e, f) = (at(0.0, 0.0, 6.0), at(20.0, 0.0, 6.0));
+    assert!(
+        !crate::nav::crosses_trap(&traps, &e, &f),
+        "a floor above it"
+    );
+}
+
+/// A walk aimed at a point within a trap's reach or sway stops outside them, on the side it comes
+/// from; one aimed elsewhere, or from on the plate, is left alone.
+#[test]
+fn a_walk_aimed_onto_a_trap_stops_short_of_it_on_its_own_side() {
+    use pyreal_primitives::{CellId, Frame, Position, Quat, Vec3};
+    let at = |x: f32, y: f32| {
+        Position::new(
+            CellId(0x5B48_0388),
+            Frame::new(Vec3::new(x, y, 0.0), Quat::IDENTITY),
+        )
+    };
+    // The corridor's plate, and the patrol's point for its room 2.1 m short of it.
+    let traps = vec![(at(340.05, -70.59), 1.87)];
+    let here = at(340.0, -55.0);
+    let short = crate::nav::short_of_trap(&traps, &here, &at(340.0, -68.5)).expect("moved");
+    let off = f64::from((short.frame.origin.y - -70.59).abs());
+    let keep = 1.87 + crate::nav::TRAP_SWAY;
+    assert!(
+        off >= keep && short.frame.origin.y > -70.59,
+        "stopped {off:.2} m short, on the way in"
+    );
+    assert!(crate::nav::short_of_trap(&traps, &here, &at(340.0, -60.0)).is_none());
+    assert!(crate::nav::short_of_trap(&traps, &at(340.0, -69.5), &at(340.0, -68.5)).is_none());
+}
+
+/// A thing lying within a trap's reach, sway and a use's reach on its floor is by the trap.
+#[test]
+fn a_thing_within_a_traps_reach_sway_and_a_use_is_by_it() {
+    use pyreal_primitives::{CellId, Frame, Position, Quat, Vec3};
+    let at = |x: f32, y: f32, z: f32| {
+        Position::new(
+            CellId(0x5D45_0143),
+            Frame::new(Vec3::new(x, y, z), Quat::IDENTITY),
+        )
+    };
+    let traps = vec![(at(68.87, -77.31, -24.0), 1.87)];
+    assert!(
+        crate::nav::by_trap(&traps, &at(68.87, -80.0, -24.0)),
+        "2.7 m off"
+    );
+    assert!(
+        !crate::nav::by_trap(&traps, &at(68.87, -81.0, -24.0)),
+        "3.7 m off"
+    );
+    assert!(
+        !crate::nav::by_trap(&traps, &at(68.87, -77.31, -18.0)),
+        "a floor above"
+    );
+}
+
+/// With traps never crossed, the native automation's journeys and walks through ask the travel
+/// to keep off them; another plugin's journey is as it asked.
+#[test]
+fn the_native_automations_journeys_keep_off_traps_when_told() {
+    use pyreal_client_runtime::travel::TravelTarget;
+    use pyreal_primitives::{CellId, Frame, Quat, Vec3};
+    let to = Position::new(
+        CellId(0x5D45_0144),
+        Frame::new(Vec3::new(70.0, -82.0, -24.0), Quat::IDENTITY),
+    );
+    let crossing = |nav: &mut Nav| match nav.travel_out.last() {
+        Some(TravelRequest::Go { allow, .. } | TravelRequest::Through { allow, .. }) => {
+            allow.cross_traps
+        }
+        other => panic!("{other:?}"),
+    };
+    let native = crate::automation::NATIVE;
+    let mut nav = Nav::default();
+    nav.start_journey(
+        native,
+        1,
+        TravelTarget::Place(to),
+        crate::nav::on_foot(),
+        false,
+    );
+    assert!(
+        crossing(&mut nav),
+        "crossed where there is no other way, by default"
+    );
+    nav.keep_off_traps = true;
+    nav.start_journey(
+        native,
+        2,
+        TravelTarget::Place(to),
+        crate::nav::escape::detour(),
+        false,
+    );
+    assert!(!crossing(&mut nav), "a detour keeps off them");
+    nav.start_through(native, 3, vec![to, to], crate::nav::on_foot());
+    assert!(!crossing(&mut nav), "so does a walk through rooms");
+    nav.start_journey(
+        "another",
+        4,
+        TravelTarget::Place(to),
+        crate::nav::on_foot(),
+        false,
+    );
+    assert!(crossing(&mut nav), "another plugin's journey is its own");
+}

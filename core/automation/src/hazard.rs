@@ -33,6 +33,12 @@ pub struct HazardHit {
 }
 
 impl HazardHit {
+    /// Whether it was a trap set off, told by the trap's own cast: it does no damage itself.
+    #[must_use]
+    pub fn set_off(&self) -> bool {
+        self.amount == 0
+    }
+
     /// The hurt a chat line tells, if it tells one: "You suffer N (points of) damage from (the)
     /// X", whatever comes between.
     #[must_use]
@@ -244,10 +250,14 @@ impl<C: From<Command>> Activity<C> for HazardEscape {
                     }
                 }
                 None => {
-                    s.notes.push(format!(
-                        "Hurt by the {} for {}: walking back out of it.",
-                        hit.what, hit.amount
-                    ));
+                    s.notes.push(if hit.set_off() {
+                        format!("Set off the {}: walking back out of it.", hit.what)
+                    } else {
+                        format!(
+                            "Hurt by the {} for {}: walking back out of it.",
+                            hit.what, hit.amount
+                        )
+                    });
                     s.escape = Some(Escape {
                         began: now,
                         first_hit: now,

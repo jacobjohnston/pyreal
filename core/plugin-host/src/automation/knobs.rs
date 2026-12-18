@@ -844,6 +844,7 @@ pub static KNOBS: &[Knob] = &[
         },
     ),
     flags!("hunt.avoid_floors", Hunt, hunt.avoid_floors),
+    flags!("hunt.traverse_traps", Hunt, hunt.traverse_traps),
     reals!(
         "hunt.wall_metres",
         Hunt,

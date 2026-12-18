@@ -420,7 +420,9 @@ pub fn try_get_dun_world<'a>(
 /// A patrol going round the sheets and spots of [`PatrolAsk::sheet_cells`] and
 /// [`PatrolAsk::hazard_spots`] that keeps under three quarters of the points it has without them
 /// is laid again round the sheets alone, then round neither, and the log says so. A spot in a
-/// narrow passage leaves no way past it, and walking over it beats patrolling two rooms.
+/// narrow passage leaves no way past it, and walking over it beats patrolling two rooms. With
+/// [`DungeonPatrolOptions::traverse_traps`] off neither is ever walked over, and a patrol they
+/// cut short stays short.
 #[must_use]
 pub fn try_build_dun_patrol(
     ask: &PatrolAsk,
@@ -434,6 +436,9 @@ pub fn try_build_dun_patrol(
         return build_dun_patrol_once(ask, map, surface_hazards);
     }
     let full = build_dun_patrol_once(ask, map, surface_hazards);
+    if !ask.options.traverse_traps {
+        return full;
+    }
     let mut bare = ask.clone();
     bare.sheet_cells.clear();
     bare.hazard_spots.clear();

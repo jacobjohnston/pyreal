@@ -52,6 +52,12 @@ const OPENING_SIDE_MARGIN: f64 = 0.5;
 const PORTAL_CORNER_CLEAR_MIN: f64 = 0.5;
 pub(crate) const PORTAL_LEG_WALK_MIN: f64 = 0.25;
 const PORTAL_EPS: f64 = 0.01;
+/// A trap is a wall within this of its keep-out once the patrol never crosses traps: the walk's
+/// sway past it.
+const TRAP_WALL_OUT: f64 = 0.3;
+/// The floor round a trap is looked at this far past its keep-out, and in squares this wide.
+const TRAP_SEAL_LOOK: f64 = 3.0;
+const TRAP_SEAL_STEP: f64 = 0.25;
 /// The free floor is this much bigger than the keep-out (`PortalFreeOut`).
 const PORTAL_FREE_OUT: f64 = 0.3;
 /// A body this wide fits on a free spot (`PortalBodyMeters`).
@@ -78,6 +84,8 @@ pub struct PatrolPortal {
     pub z: f64,
     /// Points and legs stay at least this far away, level.
     pub radius: f64,
+    /// A trap the server places ([`super::known_hazards::spots`]), not a portal.
+    pub trap: bool,
 }
 
 impl PatrolPortal {
@@ -92,6 +100,7 @@ impl PatrolPortal {
             y,
             z,
             radius: PORTAL_KEEP_OUT_DEFAULT,
+            trap: false,
         }
     }
 }
@@ -239,6 +248,7 @@ pub(crate) fn build_patrol_route_around_portals(
         start_at,
         o.wall_clearance,
         true,
+        !o.traverse_traps,
         log,
         &mut |g, log| build_patrol_route(g, start, hazards, geo, Some(&o), &[], None, log),
     )
@@ -248,7 +258,9 @@ pub(crate) fn build_patrol_route_around_portals(
 /// left out of the graph `lay` is given, the laid points and legs kept out of the circles, and the
 /// cells where a leg could not be bent round cut off for another round. `loop_` is a patrol, a
 /// walk that goes round. The reports go in the log. The portals are taken as copies, their radius
-/// and cell filled in where not given.
+/// and cell filled in where not given. With `trap_walls`, a trap no leg is bent round cuts the
+/// walk only where it and the traps beside it close the floor from side to side, and then the
+/// openings past its cell too; elsewhere the leg is left for the walk to go round it.
 #[allow(clippy::too_many_arguments)]
 pub fn lay_around_portals(
     graph: &Graph,
@@ -259,6 +271,7 @@ pub fn lay_around_portals(
     start_at: Option<(f64, f64, f64)>,
     wall: f64,
     loop_: bool,
+    trap_walls: bool,
     log: &mut PatrolLog,
     lay: &mut dyn FnMut(&Graph, &mut PatrolLog) -> LaidRoute,
 ) -> LaidRoute {
@@ -333,12 +346,27 @@ pub fn lay_around_portals(
             } else {
                 0
             };
+            let walled = trap_walls && portals[k].trap;
+            if walled && !geo.is_some_and(|g| trap_seals(g, &portals, k)) {
+                continue;
+            }
             let Some(node) = graph.get(&cut).filter(|_| cut != 0) else {
                 continue;
             };
             let mut any = false;
             for &nb in &node.neighbors {
                 any |= closed.insert(edge_key(cut, nb));
+            }
+            // A trap closing the way: the cells round its cell that open into each other past it
+            // are parted too.
+            if walled {
+                for &a in &node.neighbors {
+                    for &b in graph.get(&a).map_or(&[][..], |n| &n.neighbors[..]) {
+                        if b != cut && node.neighbors.contains(&b) && a != start_cell {
+                            any |= closed.insert(edge_key(a, b));
+                        }
+                    }
+                }
             }
             if any && !reports[k].cut_cells.contains(&cut) {
                 reports[k].cut_cells.push(cut);
@@ -359,6 +387,75 @@ pub fn lay_around_portals(
     log.last_portal_avoidance = Some(reports);
     log.end_holes();
     route
+}
+
+/// Whether trap `k`, with the traps beside it, closes the floor round it from side to side: the
+/// free floor in a square round it, each place clear of every trap's keep-out and sway and a body's
+/// width from a wall, falls into two or more parts that reach the square's edge.
+fn trap_seals(geo: &DungeonGeometry, portals: &[PatrolPortal], k: usize) -> bool {
+    let p = &portals[k];
+    let half = p.radius + TRAP_SEAL_LOOK;
+    let n = to_i32_f64((2.0 * half / TRAP_SEAL_STEP).ceil()).max(1);
+    let size = usize::try_from(n).unwrap_or(1);
+    let near: Vec<&PatrolPortal> = portals
+        .iter()
+        .filter(|q| q.trap && (q.z - p.z).abs() < PORTAL_LEVEL_BAND)
+        .collect();
+    let at = |i: i32, j: i32| {
+        (
+            p.x - half + (f64::from(i) + 0.5) * TRAP_SEAL_STEP,
+            p.y - half + (f64::from(j) + 0.5) * TRAP_SEAL_STEP,
+        )
+    };
+    let floor = |x: f64, y: f64| geo.try_floor_height(x, y, p.z, 1.0).is_some();
+    let free = |x: f64, y: f64| {
+        near.iter()
+            .all(|q| dist(x, y, q.x, q.y) >= q.radius + TRAP_WALL_OUT)
+            && floor(x, y)
+            && (0..8).all(|d| {
+                let a = f64::from(d) * std::f64::consts::FRAC_PI_4;
+                floor(
+                    x + PORTAL_BODY_METERS * cos(a),
+                    y + PORTAL_BODY_METERS * sin(a),
+                )
+            })
+    };
+    let mut open = vec![false; size * size];
+    for j in 0..n {
+        for i in 0..n {
+            let (x, y) = at(i, j);
+            open[usize::try_from(j * n + i).unwrap_or(0)] = free(x, y);
+        }
+    }
+    let mut part = vec![0u32; size * size];
+    let mut parts = 0;
+    for start in 0..size * size {
+        if !open[start] || part[start] != 0 {
+            continue;
+        }
+        let label = u32::try_from(start + 1).unwrap_or(u32::MAX);
+        part[start] = label;
+        let mut edge = false;
+        let mut queue = VecDeque::from([start]);
+        while let Some(c) = queue.pop_front() {
+            let (i, j) = (c % size, c / size);
+            edge |= i == 0 || j == 0 || i + 1 == size || j + 1 == size;
+            let steps = [
+                (i > 0).then(|| c - 1),
+                (i + 1 < size).then(|| c + 1),
+                (j > 0).then(|| c - size),
+                (j + 1 < size).then(|| c + size),
+            ];
+            for m in steps.into_iter().flatten() {
+                if open[m] && part[m] == 0 {
+                    part[m] = label;
+                    queue.push_back(m);
+                }
+            }
+        }
+        parts += usize::from(edge);
+    }
+    parts >= 2
 }
 
 /// The doorways the walk must not use because of the portals (`PortalClosedOpenings`). Each room a

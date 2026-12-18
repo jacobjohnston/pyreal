@@ -269,8 +269,13 @@ impl MeshSearch {
             }
             match gate(next) {
                 Gate::Door(d, c) if gate(u) != Gate::Door(d, c) => cost += c,
-                Gate::Penalty(c) if !matches!(gate(u), Gate::Penalty(_)) => cost += c,
+                Gate::Penalty(c, _) if !matches!(gate(u), Gate::Penalty(c0, _) if c0 == c) => {
+                    cost += c
+                }
                 _ => {}
+            }
+            if let Gate::Penalty(_, w) = gate(next) {
+                cost += step * w;
             }
             let Some(to) = self.node_of(region, next) else {
                 continue;
@@ -341,7 +346,8 @@ impl MeshSearch {
                     g += step * region.wade_cost;
                 }
                 match gate(b) {
-                    Gate::Door(_, c) | Gate::Penalty(c) => g += c,
+                    Gate::Door(_, c) => g += c,
+                    Gate::Penalty(c, w) => g += c + step * w,
                     _ => {}
                 }
                 let Some(to) = self.node_of(region, b) else {
