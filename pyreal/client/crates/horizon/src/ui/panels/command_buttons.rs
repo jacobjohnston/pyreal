@@ -148,6 +148,8 @@ pub struct CommandButtons {
     bar: BTreeMap<u32, u32>,
     /// Slots given to a button whose item shortcut the server has yet to drop.
     displacing: HashMap<u32, ObjectId>,
+    /// The ids of the character's equipment sets, which stand in bar slots as buttons do.
+    sets: Vec<u32>,
 }
 
 /// The files, in the settings folder, the lists are kept in: by world address and character
@@ -253,8 +255,8 @@ pub fn to_text(file: &ButtonsFile) -> String {
     text
 }
 
-/// A new button id: never `0`, and none of `taken`.
-fn new_id(taken: &[u32]) -> u32 {
+/// A new button or set id: never `0`, and none of `taken`.
+pub(crate) fn new_id(taken: &[u32]) -> u32 {
     use std::sync::atomic::{AtomicU32, Ordering};
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let seed = std::time::SystemTime::now()
@@ -311,9 +313,53 @@ impl CommandButtons {
         true
     }
 
-    /// Every button's id.
+    /// Every button's and set's id.
     fn ids(&self) -> Vec<u32> {
-        self.lists.iter().flatten().map(|b| b.id).collect()
+        self.lists
+            .iter()
+            .flatten()
+            .map(|b| b.id)
+            .chain(self.sets.iter().copied())
+            .collect()
+    }
+
+    /// The character's equipment sets are those with ids `ids`; a slot holding one that is gone
+    /// leaves the bar.
+    pub fn know_sets(&mut self, ids: &[u32]) {
+        let gone = self.sets.iter().any(|id| !ids.contains(id));
+        self.sets = ids.to_vec();
+        if gone && self.loaded_for.is_some() {
+            self.drop_lost_slots();
+        }
+    }
+
+    /// The character's sets were read: their ids, with no slot dropped, as the character's own
+    /// bar is read next.
+    pub fn sets_loaded(&mut self, ids: &[u32]) {
+        self.sets = ids.to_vec();
+    }
+
+    /// Whether `id` is a button's or a set's.
+    fn known(&self, id: u32) -> bool {
+        self.find(id).is_some() || (id != 0 && self.sets.contains(&id))
+    }
+
+    /// The set in shortcut bar slot `slot`, by its id.
+    #[must_use]
+    pub fn set_on_bar(&self, slot: u32) -> Option<u32> {
+        self.bar
+            .get(&slot)
+            .copied()
+            .filter(|id| self.sets.contains(id))
+    }
+
+    /// The bar slots holding a set, as a mask of slot numbers.
+    #[must_use]
+    pub fn set_slots(&self) -> u32 {
+        self.bar
+            .iter()
+            .filter(|(_, id)| self.sets.contains(id))
+            .fold(0, |m, (s, _)| m | 1 << s)
     }
 
     /// The buttons kept for `scope`.
@@ -410,7 +456,7 @@ impl CommandButtons {
         from: Option<u32>,
         displaced: Option<ObjectId>,
     ) {
-        if slot >= BAR_SLOTS || self.find(id).is_none() {
+        if slot >= BAR_SLOTS || !self.known(id) {
             return;
         }
         let there = self.bar.remove(&slot);
@@ -478,7 +524,7 @@ impl CommandButtons {
         let lost: Vec<u32> = self
             .bar
             .iter()
-            .filter(|(_, id)| self.find(**id).is_none())
+            .filter(|(_, id)| !self.known(**id))
             .map(|(slot, _)| *slot)
             .collect();
         for slot in lost {
@@ -517,6 +563,8 @@ pub struct ButtonDrag {
     pub line: String,
     pub from_slot: Option<u32>,
     pub send: bool,
+    /// An equipment set rather than a button.
+    pub set: bool,
     /// Its tile, which follows the pointer.
     pub colour: u32,
     pub letter: char,
@@ -1098,6 +1146,7 @@ pub fn button_in_hand(
             send,
             colour: b.tile_colour(),
             letter: b.letter(),
+            set: false,
         }),
     }
 }
@@ -1112,13 +1161,14 @@ impl Windows {
             .filter(|_| self.rynthsuite)
     }
 
-    /// The bar slots holding a command button, as a mask; none while RynthSuite is off.
+    /// The bar slots holding a command button or a set, as a mask; only the sets' while
+    /// RynthSuite is off.
     #[must_use]
     pub fn bar_button_slots(&self) -> u32 {
         if self.rynthsuite {
             self.command_buttons.held_slots()
         } else {
-            0
+            self.command_buttons.set_slots()
         }
     }
 

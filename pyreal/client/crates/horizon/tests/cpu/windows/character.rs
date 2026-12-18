@@ -393,3 +393,49 @@ fn the_raise_by_ten_tooltip_says_how_many_it_buys_near_the_cap() {
     let tip = tip_over(&mut h, &state, ten).expect("a tooltip");
     assert_eq!(tip.0, "Raise Run by 3");
 }
+
+/// Every tab of the window at its default size shows its whole name, with the five tabs the
+/// Titles tab makes.
+#[test]
+fn no_tab_label_is_cut_at_the_default_width() {
+    use pyreal_client_contract::view::CharacterTitles;
+    use pyreal_horizon::art::Family;
+    use pyreal_horizon::draw::DrawList;
+    use pyreal_horizon::ui::paint::{Painter, TextStyle};
+    let mut state = character();
+    state.titles = CharacterTitles {
+        display: 1,
+        titles: vec![(1, "Swordsman".into())],
+    };
+    let mut h = Harness::with_built_in_art();
+    h.ui.windows.open(WindowId::Character, -1.0);
+    h.frame(&state);
+    h.frame(&state);
+    let snap = h.input.nav.last.clone();
+    let bar = snap.tabs_in(snap.layers.len()).expect("the tabs are noted");
+    let window =
+        h.ui.windows
+            .rects(1.0)
+            .into_iter()
+            .find(|(w, _)| *w == WindowId::Character)
+            .map(|(_, r)| r)
+            .expect("the Character window");
+    let k = window.w / WindowId::Character.geometry().0 .0;
+    let art = Art::new(Arc::new(Pieces::built_in()));
+    let mut list = DrawList::default();
+    let p = Painter {
+        list: &mut list,
+        art: &art,
+        scale: k,
+        screen: (1920.0, 1080.0),
+        fade: 1.0,
+    };
+    let style = TextStyle::new(Family::Body, 12.0, 0xFFFF_FFFF);
+    let labels = ["Attributes", "Skills", "Profile", "Titles", "Sets"];
+    // The tabs share the row, each a fifth of it and its name kept 8 units from both sides.
+    let share = bar.w / 5.0;
+    for l in labels {
+        let need = p.measure(&style, l) + 16.0 * k;
+        assert!(need <= share, "{l} needs {need} of the {share} its tab has");
+    }
+}

@@ -584,6 +584,7 @@ pub fn apply_events_at_boundary(
                 };
                 if let Ok(code) = code {
                     game.note_loot_refusal(code, false);
+                    game.note_equip_set_refusal(code);
                     game.note_read_refusal(code);
                 }
             }

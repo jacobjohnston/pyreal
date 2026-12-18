@@ -1073,6 +1073,28 @@ pub enum UiRequest {
     Appraise(ObjectId),
     /// One inventory operation, named rather than reached through a drag.
     Inventory(InventoryIntent),
+    /// Put on an equipment set: what is in the way comes off, then the set's items go on, one
+    /// request at a time.
+    EquipSet(EquipSet),
+}
+
+/// An equipment set as the interface asks for it (see [`UiRequest::EquipSet`]). A slot it does
+/// not list is left as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EquipSet {
+    pub name: String,
+    pub slots: Vec<EquipSetSlot>,
+}
+
+/// One slot of an [`EquipSet`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EquipSetSlot {
+    /// Where the item goes, as the equipment location the server put it at.
+    pub location: u32,
+    /// The item to put on there, or `None` to take off what is there.
+    pub item: Option<ObjectId>,
+    /// The item's name when the set was made, for the line saying it is missing.
+    pub name: String,
 }
 
 /// An inventory operation a plugin asks for (see [`UiRequest::Inventory`]). Each is the game

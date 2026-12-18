@@ -1494,6 +1494,11 @@ feedback,channel: 0x1A, text},
                         self.stats.requests_refused += 1;
                     }
                 }
+                UiRequest::EquipSet(set) => {
+                    if !game.start_equip_set(&set, &mut out) {
+                        self.stats.requests_refused += 1;
+                    }
+                }
                 // ---- the chess window's three gestures ---------------------------
                 //
                 // The chess panel's two element-message paths and its resign-dialog answer
@@ -1558,6 +1563,8 @@ feedback,channel: 0x1A, text},
         self.behalf_uses.clear();
         // The Loot All run sends its next move once the last one is answered.
         game.loot_all_step(&mut req, &mut out, now);
+        // An equipment set sends its next step once the last one is answered.
+        game.equip_set_step(&mut req, &mut out, now);
         self.follow_health_watch(game, &mut req);
         // So does an item run.
         game.item_run_step(&mut req, &mut out, now);

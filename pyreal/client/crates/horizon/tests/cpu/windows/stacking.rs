@@ -331,8 +331,9 @@ fn a_settings_list_hanging_past_its_window_takes_the_press_from_the_window_under
     let s = state();
     let mut h = character_under(&s, WindowId::Options);
     let settings = window(&h, WindowId::Options);
-    // A list open from a box at the foot of the window, hanging past its bottom edge.
-    let anchor = Rect::new(settings.x + 40.0, settings.bottom() - 40.0, 220.0, 24.0);
+    // A list open from a box at the foot of the window, hanging past its bottom edge, far enough
+    // in that a skill's "+1" can be put under it.
+    let anchor = Rect::new(settings.x + 100.0, settings.bottom() - 40.0, 220.0, 24.0);
     h.ui.windows.options_page.menu = Some(OpenMenu {
         key: "Test".into(),
         anchor,
