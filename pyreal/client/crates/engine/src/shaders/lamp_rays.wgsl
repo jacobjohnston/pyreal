@@ -24,6 +24,20 @@ fn hash(p: vec2<u32>) -> f32 {
     return f32((h ^ (h >> 16u)) & 0xffffu) / 65535.0;
 }
 
+// Whether a ray reaches `reach` past everything but the lamp's own object. A query of its own each
+// ray: Direct3D 12 never traces a query started a second time (gfx-rs/wgpu#11156).
+fn clear_to(origin: vec3<f32>, dir: vec3<f32>, reach: f32, own: u32) -> bool {
+    var rq: ray_query;
+    rayQueryInitialize(&rq, world_rays, RayDesc(0x4u, 0xFFu, 0.0, reach, origin, dir));
+    while (rayQueryProceed(&rq)) {
+        let c = rayQueryGetCandidateIntersection(&rq);
+        if (c.instance_custom_data != own) {
+            rayQueryConfirmIntersection(&rq);
+        }
+    }
+    return rayQueryGetCommittedIntersection(&rq).kind == RAY_QUERY_INTERSECTION_NONE;
+}
+
 @compute @workgroup_size(8, 8)
 fn trace(@builtin(global_invocation_id) id: vec3<u32>) {
     let size = textureDimensions(shadow_out);
@@ -33,7 +47,6 @@ fn trace(@builtin(global_invocation_id) id: vec3<u32>) {
     let px = min(id.xy * 2u, vec2<u32>(frame.params.zw) - 1u);
     let d = textureLoad(g_depth, vec2<i32>(px), 0);
     var vis = vec4<f32>(1.0);
-    var rq: ray_query;
     if (d > 0.0) {
         let p = vec2<f32>(px) + 0.5;
         let world = unproject_px(p, d);
@@ -65,15 +78,7 @@ fn trace(@builtin(global_invocation_id) id: vec3<u32>) {
                     lit += 0.5;
                     continue;
                 }
-                rayQueryInitialize(&rq, world_rays, RayDesc(0x4u, 0xFFu, 0.0, reach, origin, to / len));
-                while (rayQueryProceed(&rq)) {
-                    let c = rayQueryGetCandidateIntersection(&rq);
-                    if (c.instance_custom_data != own) {
-                        rayQueryConfirmIntersection(&rq);
-                    }
-                }
-                let hit = rayQueryGetCommittedIntersection(&rq);
-                if (hit.kind == RAY_QUERY_INTERSECTION_NONE) {
+                if (clear_to(origin, to / len, reach, own)) {
                     lit += 0.5;
                 }
             }
