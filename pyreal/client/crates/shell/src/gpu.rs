@@ -123,6 +123,10 @@ mod imp {
             self.device.end_frame().map_err(err)
         }
 
+        fn lost_in_panic(&mut self, message: &str) -> bool {
+            self.device.lost_in_panic(message)
+        }
+
         fn window_hidden(&self) -> bool {
             self.device.window_hidden()
         }

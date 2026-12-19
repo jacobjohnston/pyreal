@@ -210,6 +210,12 @@ pub trait Presentation: std::fmt::Debug {
     /// Low-Power has drawn no world for a while: give back what drawing it holds (the world,
     /// its pools and pictures, the screen's frames). The next world drawn brings them back.
     fn rest(&mut self) {}
+    /// A frame panicked with `message`: whether that was the device being lost under it (a driver
+    /// reset met inside a call that cannot report one), now kept as the loss it was. The frame
+    /// loop then ends as it does for any loss; any other panic goes on unwinding.
+    fn lost_in_panic(&mut self, _message: &str) -> bool {
+        false
+    }
     /// The last release of the shutdown sequence.
     fn wait_idle(&mut self) -> Result<(), PresentError>;
 

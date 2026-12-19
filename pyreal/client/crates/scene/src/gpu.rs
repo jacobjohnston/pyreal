@@ -173,6 +173,14 @@ pub fn device_lost() -> Option<&'static str> {
     DEVICE_LOST.get().map(String::as_str)
 }
 
+/// Whether a panic's message is wgpu unwrapping its device lost: `hal::DeviceError::Lost`, as
+/// `Result::unwrap` words it (wgpu-core 31's `PendingWrites::activate`, and its other unwraps of
+/// a device call).
+#[must_use]
+pub fn is_device_lost_panic(message: &str) -> bool {
+    message.ends_with("`Err` value: Lost")
+}
+
 impl From<pyreal_engine::EngineError> for DeviceError {
     fn from(e: pyreal_engine::EngineError) -> Self {
         Self(e.to_string())
@@ -2594,6 +2602,24 @@ impl SceneRenderer {
         t
     }
 
+    /// A frame panicked with `message`: whether it was wgpu meeting the device lost, now kept and
+    /// reported as the loss [`end_frame`](Self::end_frame) would have seen. A driver reset first met
+    /// by a buffer write is unwrapped inside wgpu-core (`PendingWrites::activate` opening its
+    /// command list) before the device-lost callback has run, and so never reaches that check.
+    pub fn lost_in_panic(&mut self, message: &str) -> bool {
+        if !is_device_lost_panic(message) {
+            return false;
+        }
+        tracing::error!("the graphics device was lost: wgpu panicked with {message:?}");
+        let _ = DEVICE_LOST.set("Device is lost (met inside wgpu, which panicked)".to_owned());
+        if let Some(why) = device_lost() {
+            if !LOSS_REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                self.report_loss(why);
+            }
+        }
+        true
+    }
+
     /// The UI's picture drawn, the world under it, and the frame to the window.
     ///
     /// # Errors
@@ -4105,6 +4131,22 @@ mod tests {
         SurfaceCapabilities, SurfaceColorSpaces as Cs, SurfaceFormatCapabilities,
         TextureFormat as F,
     };
+
+    /// wgpu-core's unwrap of a lost device is known as the loss; no other panic is.
+    #[test]
+    fn only_wgpu_unwrapping_a_lost_device_is_a_loss() {
+        use super::is_device_lost_panic as lost;
+        // The panic a Radeon RX 6800's reset at the Castle of Baron Nuvillus ended the run with.
+        assert!(lost("called `Result::unwrap()` on an `Err` value: Lost"));
+        assert!(!lost(
+            "called `Result::unwrap()` on an `Err` value: OutOfMemory"
+        ));
+        assert!(!lost("called `Option::unwrap()` on a `None` value"));
+        assert!(!lost(
+            "index out of bounds: the len is 3 but the index is 5"
+        ));
+        assert!(!lost(""));
+    }
 
     /// The world is drawn unseen only once the landing is in and placed, and only now and then.
     #[test]
