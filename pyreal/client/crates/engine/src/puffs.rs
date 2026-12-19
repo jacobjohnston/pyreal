@@ -53,8 +53,9 @@ pub const WISP: u8 = 11;
 /// and thinning as they go, laid over what is behind them. `shaders/smoke.wgsl` marches it.
 pub const CROWN: u8 = 12;
 /// The kinds each marched by a pipeline of their own (`puffs.wgsl`'s `PUFF_ONLY`), the others'
-/// code left out of it; the rest share one.
-pub const MARCHED_ALONE: [u8; 4] = [STEAM, SMOKE, HAZE, GAS];
+/// code left out of it; the rest share one. A grate's fume marched by the shared pipeline hung
+/// Radeon RX 6800 cards the moment it came into view (the Castle of Baron Nuvillus's grates).
+pub const MARCHED_ALONE: [u8; 5] = [STEAM, SMOKE, HAZE, GAS, FUME];
 
 /// Which of [`MARCHED_ALONE`]'s pipelines marches `kind`, if one does.
 #[must_use]

@@ -740,11 +740,12 @@ pub struct View<'a> {
 const SLIM_OBJECTS: &[(&str, f64)] = &[("HAS_FACE", 0.0), ("HAS_PROJECTED", 0.0)];
 /// `puffs.wgsl`'s `PUFF_ONLY` for each of [`crate::puffs::MARCHED_ALONE`].
 #[allow(clippy::cast_lossless)] // a kind's number, in a const
-const PUFF_ALONE: [&[(&str, f64)]; 4] = [
+const PUFF_ALONE: [&[(&str, f64)]; 5] = [
     &[("PUFF_ONLY", crate::puffs::MARCHED_ALONE[0] as f64)],
     &[("PUFF_ONLY", crate::puffs::MARCHED_ALONE[1] as f64)],
     &[("PUFF_ONLY", crate::puffs::MARCHED_ALONE[2] as f64)],
     &[("PUFF_ONLY", crate::puffs::MARCHED_ALONE[3] as f64)],
+    &[("PUFF_ONLY", crate::puffs::MARCHED_ALONE[4] as f64)],
 ];
 
 /// The drawn pixels a level's mean triangle edge must cover before it gives way to the next: the
