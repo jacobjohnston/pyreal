@@ -1130,25 +1130,70 @@ fn a_right_click_on_the_buffing_key_opens_settings_on_its_buffing_tab() {
 }
 
 #[test]
-fn a_right_click_on_the_meta_key_opens_and_shuts_the_loaded_files_drawer() {
-    use pyreal_rynthai_panel::Drawer;
+fn a_right_click_on_the_meta_key_opens_the_meta_window_with_its_rules() {
+    use pyreal_horizon::ui::panels::automation::{MetaEditView, MetaRuleDto, MetasView};
     let state = in_world();
     let mut h = harness(ColourScheme::Horizon);
-    open(&mut h, &state);
-    let files_open = |h: &Harness| {
-        let p = &h.ui.windows.rynthai.state.prefs;
-        p.left == Some(Drawer::Files) || p.right == Some(Drawer::Files)
+    let rule = |state: &str, condition: i32, action: i32, data: &str| MetaRuleDto {
+        state: state.into(),
+        condition,
+        action,
+        action_data: data.into(),
+        ..MetaRuleDto::default()
     };
-    assert!(!files_open(&h));
-    for opened in [true, false] {
-        let r = control(&h, "key Meta (the macro rules)");
-        h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
-        h.frame(&state);
-        h.input.pressed[1] = true;
-        h.frame(&state);
-        h.input.pressed[1] = false;
-        h.frame(&state);
-        assert_eq!(files_open(&h), opened);
+    h.ui.windows.automation.view.metas = Some(MetasView {
+        files: vec![("4Hives.met".into(), "4Hives".into(), 2)],
+        chosen: Some("4Hives.met".into()),
+        on: true,
+        seconds: Some(42),
+        edit: Some(MetaEditView {
+            current_state: "Hunt".into(),
+            current_path: r"C:\Metas\4Hives.met".into(),
+            rules: vec![
+                rule("Hunt", 5, 2, "Sell"),
+                rule("Sell", 1, 1, "/say selling"),
+            ],
+            files: vec![
+                (String::new(), "-- None --".into()),
+                ("4Hives.met".into(), "[met] 4Hives".into()),
+            ],
+            states: vec!["Default".into(), "Hunt".into(), "Sell".into()],
+            seconds_in_state: 42,
+            ..MetaEditView::default()
+        }),
+        ..MetasView::default()
+    });
+    open(&mut h, &state);
+    let r = control(&h, "key Meta (the macro rules)");
+    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    h.frame(&state);
+    h.input.pressed[1] = true;
+    h.frame(&state);
+    h.input.pressed[1] = false;
+    h.frame(&state);
+    h.frame(&state);
+    assert!(h.ui.windows.is_open(WindowId::Meta));
+    let names: Vec<&str> =
+        h.ui.windows
+            .meta_controls
+            .iter()
+            .map(|(n, _)| n.as_str())
+            .collect();
+    for want in [
+        "file",
+        "refresh",
+        "reload",
+        "save as",
+        "mode visual",
+        "meta on",
+        "state Hunt",
+        "state Sell",
+        "rule 0",
+        "rule 1",
+        "current state",
+        "new rule",
+    ] {
+        assert!(names.contains(&want), "{want} in {names:?}");
     }
 }
 
@@ -1287,7 +1332,8 @@ fn the_patrol_drawers_floor_and_wall_rows_set_what_the_settings_window_sets() {
         [AutomationRequest::Knob("hunt.wall_metres", w), ..] => w.parse::<f32>().expect("a number"),
         _ => panic!("{asked:?}"),
     };
-    assert!(metres > 1.0 && metres <= 2.0, "{metres}");
+    // Up to 4 m since the floor map (2026-12-14); it was 2 m.
+    assert!(metres > 1.0 && metres <= 4.0, "{metres}");
     assert_eq!(
         h.ui.windows.automation.view.knobs["hunt.wall_metres"],
         asked

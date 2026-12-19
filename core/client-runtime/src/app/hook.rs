@@ -126,6 +126,7 @@ impl<S: Shell> App<S> {
             );
         }
         let typed = self.interaction.take_extension_commands();
+        let sent = self.interaction.take_player_sent();
         let locked = self.objects.take_hook_lock_answers();
         let account = self
             .link
@@ -174,6 +175,7 @@ impl<S: Shell> App<S> {
                 &chat,
                 &typed,
             )
+            .with_sent(&sent)
             .with_outcomes(&outcomes)
             .with_locked(&locked)
             .with_messages(&messages)

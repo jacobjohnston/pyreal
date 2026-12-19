@@ -49,7 +49,15 @@ from RynthCore's `SettingsData.cs`, the dashboard redraws RynthAi's `InstrumentD
 the meta harness's conformance table comes from `ExpressionTests.cs`. The readers of RynthAi's
 settings and monster files, of metas written as Metaf text (`.af`) and of RynthSuite's damage seed
 (`core/plugin-host/src/automation/files/`) follow RynthSuite's source; the formats are described in
-[../automation-files.md](../automation-files.md). Both are under the MIT licence:
+[../automation-files.md](../automation-files.md). The Meta window
+(`pyreal/client/crates/horizon/src/ui/panels/meta_face/`) is a port of RynthCore's MetaFace, and
+the meta readers, writer and commands (`core/plugin-host/src/automation/meta_edit/`,
+`meta_cmds.rs`) and the Meta Manager (`meta_schedule/`) are ports of RynthAi's `AfFileParser`,
+`MetFileParser`, `AfFileWriter` and `MetaScheduler`. The dungeon floor map, the dungeon hunt
+(`core/navigation/src/dungeon/floor_map.rs`, `hunt.rs`), the walker's slide
+(`core/plugin-host/src/nav/slide.rs`) and Attack Through Doors
+(`core/plugin-host/src/automation/through_doors.rs`) are ports of RynthAi's `DungeonFloorMap`,
+`DungeonHunt`, `NavigationEngine.Slide.cs` and its door handling. Both are under the MIT licence:
 
 ```text
 Copyright (c) 2025 tombohar (RynthSuite)

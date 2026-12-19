@@ -19,10 +19,13 @@
 //! each control does; and it keeps nothing in globals, all of its state being the [`State`] its
 //! host holds.
 //!
+//! [`code`] is the coloured source editor the Meta panel's Source view uses.
+//!
 //! [`icons`] holds the keys' icons, [`glyphs`] the small line icons, [`theme`] the colours,
 //! [`flat`] the look every RynthSuite view shares, [`dash`] the panel, [`drawers`] its drawers, [`menus`] its popups and [`hunt`] the Outdoor
 //! Hunt window.
 
+pub mod code;
 pub mod dash;
 pub mod drawers;
 pub mod flat;

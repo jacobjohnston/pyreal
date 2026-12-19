@@ -22,7 +22,10 @@ pub use combat::{
     SafeChoice, SafeView, WeaponPick,
 };
 pub use loot::{LootAsk, LootView};
-pub use metas::{MetaRequest, MetaState, MetasView};
+pub use metas::{
+    MetaCmd, MetaEditView, MetaRequest, MetaResult, MetaRule, MetaRuleDto, MetaScheduleCmd,
+    MetaScheduleRule, MetaScheduleView, MetaState, MetasView,
+};
 
 impl Windows {
     /// Ask the run controller to do one of the `/ra` words, as if it were typed.

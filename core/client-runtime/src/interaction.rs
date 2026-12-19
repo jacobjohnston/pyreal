@@ -301,6 +301,8 @@ pub struct Interaction {
     extension_verbs: Vec<String>,
     /// Typed lines whose verb is claimed, waiting for the frame hook's next step.
     extension_typed: Vec<crate::frame_hook::ExtensionCommand>,
+    /// Typed lines no hook claimed, waiting for the frame hook's next step.
+    player_sent: Vec<String>,
     /// A requested combat-mode toggle awaiting the host's world borrow. The toolbar
     /// element handler cannot borrow the mutable world during UI dispatch.
     pending_combat_toggle: bool,

@@ -73,6 +73,21 @@ pub enum Glyph {
     Pin,
     /// A turned-back arrow: Undo.
     Undo,
+    /// A tick: Saved, OK.
+    Check,
+    FloppyDisk,
+    PencilSimple,
+    /// A box with a tick, and an empty box: a thing on and off.
+    CheckSquare,
+    Square,
+    ArrowUp,
+    ArrowDown,
+    /// Two columns of three dots: a row's handle to drag it by.
+    DotsSixVertical,
+    /// Two letters A: a name.
+    TextAa,
+    Play,
+    Stop,
     /// A flight of steps: the Navigation map's Dungeon.
     Stairs,
     /// A ring with four ticks and a dot in it: the Navigation map's Here.
@@ -550,6 +565,74 @@ pub fn glyph(c: &mut Canvas, g: Glyph, min: Pt, size: Pt, px: f32, colour: Argb)
             arc(c, 10.0, 9.5, 3.5, -PI * 0.5, PI * 0.5);
             line(c, (10.0, 13.0), (7.0, 13.0));
         }
+        Glyph::Check => {
+            poly(c, &[(2.5, 8.5), (6.0, 12.0), (13.5, 4.0)], false);
+        }
+        Glyph::FloppyDisk => {
+            poly(
+                c,
+                &[
+                    (2.0, 2.0),
+                    (11.5, 2.0),
+                    (14.0, 4.5),
+                    (14.0, 14.0),
+                    (2.0, 14.0),
+                ],
+                true,
+            );
+            poly(
+                c,
+                &[(5.0, 2.0), (5.0, 5.5), (10.5, 5.5), (10.5, 2.0)],
+                false,
+            );
+            rect(c, 4.5, 9.0, 11.5, 14.0, 0.5);
+        }
+        Glyph::PencilSimple => {
+            poly(
+                c,
+                &[
+                    (2.5, 13.5),
+                    (2.5, 10.5),
+                    (10.5, 2.5),
+                    (13.5, 5.5),
+                    (5.5, 13.5),
+                ],
+                true,
+            );
+            line(c, (8.5, 4.5), (11.5, 7.5));
+        }
+        Glyph::CheckSquare | Glyph::Square => {
+            rect(c, 2.0, 2.0, 14.0, 14.0, 1.5);
+            if g == Glyph::CheckSquare {
+                poly(c, &[(4.8, 8.3), (7.0, 10.5), (11.2, 5.8)], false);
+            }
+        }
+        Glyph::ArrowUp => {
+            line(c, (8.0, 2.5), (8.0, 13.5));
+            poly(c, &[(3.5, 7.0), (8.0, 2.5), (12.5, 7.0)], false);
+        }
+        Glyph::ArrowDown => {
+            line(c, (8.0, 2.5), (8.0, 13.5));
+            poly(c, &[(3.5, 9.0), (8.0, 13.5), (12.5, 9.0)], false);
+        }
+        Glyph::DotsSixVertical => {
+            for y in [3.5, 8.0, 12.5] {
+                dot(c, 5.8, y, 1.2);
+                dot(c, 10.2, y, 1.2);
+            }
+        }
+        Glyph::TextAa => {
+            poly(c, &[(1.0, 13.0), (4.75, 3.0), (8.5, 13.0)], false);
+            line(c, (2.4, 9.5), (7.1, 9.5));
+            ring(c, 12.0, 10.5, 2.5);
+            line(c, (14.5, 7.5), (14.5, 13.0));
+        }
+        Glyph::Play => {
+            fill(c, &[(4.0, 2.5), (13.0, 8.0), (4.0, 13.5)]);
+        }
+        Glyph::Stop => {
+            fill(c, &[(3.5, 3.5), (12.5, 3.5), (12.5, 12.5), (3.5, 12.5)]);
+        }
         Glyph::Stairs => {
             poly(
                 c,
@@ -592,6 +675,17 @@ mod tests {
             Glyph::Desktop,
             Glyph::Undo,
             Glyph::ArrowClockwise,
+            Glyph::Check,
+            Glyph::FloppyDisk,
+            Glyph::PencilSimple,
+            Glyph::CheckSquare,
+            Glyph::Square,
+            Glyph::ArrowUp,
+            Glyph::ArrowDown,
+            Glyph::DotsSixVertical,
+            Glyph::TextAa,
+            Glyph::Play,
+            Glyph::Stop,
             Glyph::Stairs,
             Glyph::Locate,
         ] {

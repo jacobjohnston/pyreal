@@ -25,6 +25,8 @@ pub enum Face {
     /// Cascadia Mono 10 and 9: the activity line and the numbers.
     Dash10,
     Dash9,
+    /// Cascadia Mono 12: source text, as RynthCore's code font.
+    Code12,
 }
 
 impl Face {
@@ -37,6 +39,7 @@ impl Face {
             Self::Narrow9 => (Family::Body, 9.0),
             Self::Dash10 => (Family::Numerals, 10.0),
             Self::Dash9 => (Family::Numerals, 9.0),
+            Self::Code12 => (Family::Numerals, 12.0),
         }
     }
 }

@@ -11,6 +11,7 @@
 //! - [`hazards`]: RynthAi's lava and acid floor pictures and each dungeon's hazard cells.
 //! - [`bundle`]: what a file brings, in the engine's terms; [`import`] turns it into a report and
 //!   applies it as one undo step.
+//! - [`listing`]: the windows' lists of files, looked at again once a second.
 //! - [`named`]: the RynthAi panel's Loaded files: named settings profiles and layouts, and the
 //!   file menu's Save As, New, Rename and Move to Deleted for them and for routes, loot profiles
 //!   and metas.
@@ -22,6 +23,7 @@ pub mod bundle;
 pub mod hazards;
 pub mod import;
 pub mod layout;
+pub mod listing;
 pub mod metaf;
 pub mod named;
 pub mod nav;

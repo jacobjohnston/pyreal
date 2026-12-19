@@ -1,0 +1,27 @@
+STATE: {} ~~ {
+	IF:	Expr getvar[started]==0
+		DO:	DoAll
+					DoExpr {setvar[started,1]}
+					SetOpt {EnableCombat} {false}
+					CreateView {Remote} {<?xml version="1.0"?>
+<view width="160" height="60" title="Remote">
+<control type="layout">
+<control type="button" name="Go" left="6" top="6" width="70" height="15" text="Go" setstate="Clicked" actionexpr="echo[`clicked`,1]" />
+<control type="button" name="Stop" left="80" top="6" width="70" height="15" text="Stop" setstate="Done" />
+<control type="checkbox" name="Loot" left="6" top="26" width="70" height="15" text="Loot" />
+</control>
+</view>s
+Defau}
+	IF:	Never
+		DO:	None
+	IF:	Never
+		DO:	None
+	IF:	Never
+		DO:	None
+	IF:	Never
+		DO:	None
+	IF:	Never
+		DO:	None
+	IF:	Never
+		DO:	None
+~~ }

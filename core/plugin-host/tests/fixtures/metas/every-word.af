@@ -1,0 +1,101 @@
+~~ Every condition and action RynthAi writes, by hand.
+STATE: {Default} ~~ {
+	~~ @name First rule
+	IF:	Always
+		DO:	Chat {/say hello}
+	~~ @disabled
+	IF:	Never
+		DO:	None
+	IF:	All
+				ChatMatch {^You say, "(.*)"$}
+				MainSlotsLE 4
+				SecsInStateGE 10
+				Not Death
+				Any
+					VendorOpen
+					VendorClosed
+					Not All
+						ItemCountLE 5 {Mana Stone}
+						ItemCountGE 2 {Prismatic Taper}
+		DO:	DoAll
+					SetState {Hunt}
+					CallState {Buff} {Default}
+					Return
+					DoExpr {setvar[a,1]}
+					ChatExpr {`hi`}
+					SetWatchdog 10 60 {Default}
+					ClearWatchdog
+					GetOpt {OpenDoors} {doors}
+					SetOpt {EnableCombat} {true}
+					CreateView {Remote} {<view/>}
+					DestroyView {Remote}
+					DestroyAllViews
+	IF:	MobsInDist_Name 3 5.5 {Drudge, Sneaker}
+		DO:	EmbedNav route1 {[None]}
+	IF:	MobsInDist_Priority 2 20
+		DO:	EmbedNav missing {[None]}
+	IF:	NeedToBuff
+		DO:	EmbedNav [None] {x}
+~~ }
+STATE: {Hunt} ~~ {
+	IF:	NoMobsInDist 20
+		DO:	SetState {Default}
+	IF:	BlockE A9B40000
+		DO:	SetState {zeta}
+	IF:	CellE A9B4001C
+		DO:	None
+	IF:	IntoPortal
+		DO:	None
+	IF:	ExitPortal
+		DO:	None
+	IF:	PSecsInStateGE 30
+		DO:	None
+	IF:	SecsOnSpellGE 2293 30
+		DO:	None
+	IF:	SecsOnSpellLE 2293 60
+		DO:	None
+	IF:	BuPercentGE 150
+		DO:	None
+	IF:	DistToRteGE 10
+		DO:	None
+	IF:	Expr {getcharintprop[25]<30 ~~ inside}
+		DO:	None
+	IF:	ChatCapture {(?<who>.*) tells you} {2;4}
+		DO:	None
+	IF:	NavEmpty
+		DO:	None
+	IF:	MainHealthLE 100
+		DO:	None
+	IF:	MainHealthPHE 50
+		DO:	None
+	IF:	MainManaLE 100
+		DO:	None
+	IF:	MainManaPHE 40
+		DO:	None
+	IF:	MainStamLE 30
+		DO:	None
+	IF:	VitaePHE 5
+		DO:	None
+	IF:	NoKillsInMins 2.5
+		DO:	None
+	IF:	Bogus 1
+		DO:	Mystery {x}
+~~ }
+STATE: {apple} ~~ {
+	IF:	Always
+		DO:	None
+~~ }
+STATE: {Empty} ~~ {
+~~ }
+NAV: route1 circular ~~ {
+	pnt 33.8 42.2 0
+	rcl 33.8 42.2 0 {Lifestone Recall}
+	pau 33.9 42.3 0 1500
+	cht 34 42.4 0 {/say hi}
+	ptl 1 2 3 4 5 6 14 {Portal to Town}
+	tlk 1 2 3 4 5 6 37 {Some NPC}
+	vnd 1 2 3 12345 {Vendor Bob}
+	chk 1 2 3
+~~ }
+NAV: emptyroute linear ~~ {
+~~ }

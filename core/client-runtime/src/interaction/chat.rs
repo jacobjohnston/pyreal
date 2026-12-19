@@ -13,6 +13,11 @@ impl Interaction {
         std::mem::take(&mut self.extension_typed)
     }
 
+    /// The lines the player typed since the last call that no hook claimed.
+    pub fn take_player_sent(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.player_sent)
+    }
+
     /// The client's own command table.
     #[must_use]
     pub fn command_table(&self) -> &pyreal_client_model::cmd::CommandInterp {

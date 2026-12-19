@@ -626,6 +626,10 @@ impl super::super::Native {
             .files
             .clone()
             .ok_or("There is no RynthSuite folder to keep files in.")?;
+        // A route saved, renamed or moved out, in a subfolder too, is listed at once.
+        if matches!(kind, Kind::Nav) {
+            self.route_listing.forget();
+        }
         match kind {
             Kind::Profile => self.profile_act(&f, act),
             Kind::Layout => self.layout_act(&f, act, layout_now),
@@ -1062,13 +1066,13 @@ impl super::super::Native {
             Act::Save => Err(match kind {
                 Kind::Nav => "Routes are kept as they are recorded: there is nothing unsaved.",
                 Kind::Loot => "Pyreal has no loot editor yet: a loot profile is saved by the tool that made it.",
-                _ => "Pyreal doesn't edit metas: a meta is saved by the tool that made it.",
+                _ => "The meta saves on its own after every change in the Meta window.",
             }
             .into()),
             Act::New(_) => Err(match kind {
                 Kind::Nav => "Record a route in the Navigation window to make a new one.",
                 Kind::Loot => "Pyreal has no loot editor yet: make a loot profile in VTClassic or RynthAi and put it in the Loot folder.",
-                _ => "Pyreal doesn't edit metas: make one in RynthScript or VTank and put it in the Meta folder.",
+                _ => "Make a new meta in the Meta window. Pick -- None -- in its file list and Save As a new name.",
             }
             .into()),
         }

@@ -26,7 +26,8 @@ Each is drawn, greyed, and its tooltip says "Not in Pyreal yet". Clicking it ask
 | Options | Fight selected monster first, Debuff monsters first | No such Auto-Combat switches. |
 | Options | Active gear, Timed commands, Dirty Fighting heights, Clear busy | Not in Pyreal. |
 | Options | Command buttons | Backed: it opens the Command Buttons window. |
-| Options, Launchers | Trade shop, Buffing, Meta, Rates | No such windows in Pyreal. |
+| Options, Launchers | Trade shop, Buffing, Rates | No such windows in Pyreal. |
+| Options, Launchers | Meta | Backed: it opens the Meta window, RynthCore's Meta panel. |
 | Character menu | Crafting, Global Inventory | No such windows. The Crafting window's Ammo part is on the Settings window's Combat tab. |
 | Character menu | Quest Timers | Backed: it opens the Journal on its Timers tab. |
 | Character menu | Pets | Backed: it opens the Items window at its Pets section, as `/ra pets` does. |
@@ -37,7 +38,7 @@ Each is drawn, greyed, and its tooltip says "Not in Pyreal yet". Clicking it ask
 | Ranges | Approach range | Backed: Auto-Combat's Approach Range, how near the walk round to a monster out of sight comes (RynthAi's combat yards are the game's metres). |
 | Loaded files | Profile, Layout rows | Backed: named profiles in `RynthSuite/<ServerName>/Character/Profiles/`, named layouts (HUD and panel) in `RynthSuite/<ServerName>/Layout/`, the one in use kept per character. Greyed only with no character in the world. |
 | Loaded files | Loot mode star | No rares-only loot mode. |
-| Loaded files | Save, New (Nav, Loot, Meta) | Routes are kept as recorded; Pyreal has no loot or meta editor. Save As, Rename and Move to Deleted are backed. |
+| Loaded files | Save, New (Nav, Loot, Meta) | Routes are kept as recorded. A loot profile is made and saved in the Loot Editor and a meta in the Meta window, where every change saves on its own. Save As, Rename and Move to Deleted are backed. |
 | Loaded files | Save, Save As, New, Rename, Move to Deleted (Buffs) | Buff profiles are entries of a list, not files. Open folder (the row's own folder under `RynthSuite/<ServerName>/`: `Nav`, `Loot`, `Meta`, `Buffs`, `Layout`, `Character/Profiles`) and Reload are backed for every row. |
 | Patrol | Avoid lava/acid floors, distance from walls, hazard cells, recorded hazards | Pyreal learns a floor that hurts when it hurts, and its planner keeps its own distance from walls. |
 | Mini Remote | Translate | Not in Pyreal. |
@@ -61,13 +62,21 @@ maps and the Mini Remote's item slots are not drawn.
 - **Keys.** Navigation is Auto-Combat's route (Follow a Route). Hunt is Roam an Area. Meta is the
   meta's switch. Sort is the Loot Sorting setting.
 - **Right-clicks.** Combat opens the Monsters window, Navigation the Navigation window and
-  Looting the Loot Editor. Buffing and Meta have no window in Pyreal, so their right-click does
-  nothing.
+  Looting the Loot Editor and Meta the Meta window. Buffing has no window in Pyreal, so its
+  right-click does nothing.
 - **Nav and Loot priority looks.** The green-trail and gold-chest looks are never shown. Pyreal
   has no "boost priority" switches.
 - **File lists.** The Nav, Loot and Meta lists (and the Mini Remote's Loot list) open on a search
   box, which has the keyboard, over the files in alphabetical order with "(none)" first. Typing
   cuts the list, Enter picks the first left, Escape closes it. RynthAi's lists have no search.
+- **Meta window.** It is RynthCore's Meta panel with its List, Editor, Source and Schedule views
+  and the Edit Meta Rule window, laid out and worded as RynthCore's. It is drawn in Pyreal's
+  RynthSuite look, with the theme's colours, keys, boxes, lists, table rows and window frame in
+  place of RynthCore's own palette and chrome. Refresh asks for nothing, as the host reads the folder again every
+  second. The host keeps the file as it was in its `.bak` itself. Spell names come from the
+  character's spellbook. The list's split and its folded rules are kept while Pyreal runs and
+  not saved per character. Nothing in Pyreal opens the Edit Meta Rule window yet, as the Classic
+  look's Meta tab that opens it in RynthCore isn't in Pyreal.
 - **Popups.** An open list or menu is over everything of the panel. Under it, nothing lights,
   shows a tooltip, takes a click or scrolls, and while it is open only its own tooltips show.
 - **Drawers at the screen's edge.** The dashboard never moves when a drawer opens. Against the

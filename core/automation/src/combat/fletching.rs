@@ -1817,6 +1817,12 @@ impl super::CombatHandle {
         self.s.borrow().ammo_asked()
     }
 
+    /// A craft is under way (RynthAi's `IsCrafting`), which a meta switch waits for.
+    #[must_use]
+    pub fn crafting(&self) -> bool {
+        self.s.borrow().fletcher.crafting()
+    }
+
     /// `/ra ammo status` says what the pack holds and makes, and what Make ammo when low is doing.
     /// `macro_on` is the run going with Auto-Combat on.
     #[must_use]

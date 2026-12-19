@@ -601,6 +601,9 @@ feedback,channel: 0x1A, text},
                         self.stats.ui_requests_handled += 1;
                         continue;
                     }
+                    if player_typed {
+                        self.player_sent.push(text.clone());
+                    }
                     let focus =
                         pyreal_client_model::cmd::TalkFocus::from_raw(game.chat.talk_focus as u32)
                             .unwrap_or(pyreal_client_model::cmd::TalkFocus::Say);

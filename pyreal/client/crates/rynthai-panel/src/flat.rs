@@ -331,7 +331,7 @@ fn hit(
 }
 
 /// A key's face over `r` for `look`; the colour its words take.
-fn key_face(ui: &mut Ui<'_, '_, '_>, r: Rect, look: Look<'_>, over: bool, down: bool) -> Argb {
+pub fn key_face(ui: &mut Ui<'_, '_, '_>, r: Rect, look: Look<'_>, over: bool, down: bool) -> Argb {
     let t = ui.t;
     let (ground, rim, words) = match look {
         Look::Plain => (
@@ -440,7 +440,7 @@ pub const CARET_W: f32 = 18.0;
 /// `label` in spaced capitals across `r`, after `g` where given and before a caret where `caret`,
 /// the whole centred.
 #[allow(clippy::too_many_arguments)]
-fn key_words(
+pub fn key_words(
     ui: &mut Ui<'_, '_, '_>,
     r: Rect,
     g: Option<Glyph>,
@@ -464,6 +464,14 @@ fn key_words(
         let at = Rect::new(x + lead + w + ui.px(4.0), r.y, ui.px(10.0), r.h);
         icon(ui, Glyph::CaretDown, at, 9.0, colour);
     }
+}
+
+/// How wide a key must be for `label` in its spaced capitals, after `g` where given.
+#[must_use]
+pub fn key_width(ui: &Ui<'_, '_, '_>, g: Option<Glyph>, label: &str) -> f32 {
+    let style = ui.style(Face::NarrowBold11, WHITE, CAPS_TRACK);
+    let lead = if g.is_some() { ui.px(16.0) } else { 0.0 };
+    ui.measure(&style, &caps(label)) + lead + ui.px(10.0)
 }
 
 /// A key with `g` before its label where given and a caret after it where `caret` (it opens a
@@ -1667,6 +1675,23 @@ mod tests {
     use pyreal_ui_kit::input::InputFrame;
 
     use super::*;
+
+    #[test]
+    fn a_key_s_width_takes_its_capitals_and_its_glyph() {
+        drawn((0.0, 0.0), false, |ui| {
+            let bare = key_width(ui, None, "Save");
+            let longer = key_width(ui, None, "Save As");
+            let glyphed = key_width(ui, Some(Glyph::Plus), "Save");
+            assert!(longer >= bare, "{longer} {bare}");
+            assert!(bare >= ui.px(10.0), "room either side of the words");
+            assert!((glyphed - bare - ui.px(16.0)).abs() < 0.01);
+            assert_eq!(
+                key_width(ui, None, "save"),
+                bare,
+                "spaced capitals either way"
+            );
+        });
+    }
 
     /// `f` drawn once with the pointer at `at`, pressed there when `press`.
     fn drawn<R>(at: (f32, f32), press: bool, f: impl FnOnce(&mut Ui<'_, '_, '_>) -> R) -> R {

@@ -483,3 +483,39 @@ fn with_rynthsuite_off_the_bots_start_words_say_so_and_start_nothing() {
         .any(|l| l.contains("Automation is stopped until /ra start.")));
     assert!(talk(&run).is_empty(), "{:?}", talk(&run));
 }
+
+/// A place in a dungeon's cell, `x` metres along its room.
+fn in_dungeon(x: f32) -> pyreal_primitives::Position {
+    use pyreal_primitives::{CellId, Frame, Position, Quat, Vec3};
+    Position::new(
+        CellId(0x01E3_0100),
+        Frame::new(Vec3::new(x, -20.0, 0.0), Quat::IDENTITY),
+    )
+}
+
+#[test]
+fn a_metas_watchdog_counts_walking_in_a_dungeon_and_calls_its_state_when_still() {
+    // RynthAi measures between the places in their cells, so walking indoors, where there are no
+    // map coordinates, is moving. Still, the watchdog calls its state, and a return there comes
+    // back.
+    let main = r#"
+local meta = require("dereth.meta")
+local af = "STATE: {Walking} ~~ {\n\tIF:\tAlways\n\t\tDO:\tSetWatchdog 5 3 {Stuck}\n~~ }\n" ..
+	"STATE: {Stuck} ~~ {\n\tIF:\tAlways\n\t\tDO:\tReturn\n~~ }\n"
+local m = meta.load_met(af)
+m:on_state(function(new) print("state", new) end)
+on("session.login", function() m:start() end)
+"#;
+    let mut run = meta_run(main, Vec::new());
+    run.place_player_at(in_dungeon(20.0));
+    run.advance(1.0);
+    for k in 1..=4_u8 {
+        run.place_player_at(in_dungeon(20.0 + 10.0 * f32::from(k)));
+        run.advance(2.0);
+    }
+    let out = run.console(ID);
+    assert!(states(&run).is_empty(), "walking is moving: {out:?}");
+    run.advance(4.0);
+    let out = run.console(ID);
+    assert_eq!(states(&run)[..2], ["Stuck", "Walking"], "{out:?}");
+}

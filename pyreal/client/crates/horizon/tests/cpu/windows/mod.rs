@@ -26,6 +26,7 @@ mod loot_editor;
 mod low_power;
 mod map;
 mod map_date_time;
+mod meta;
 mod monster_rules;
 mod monsters;
 mod navigation;

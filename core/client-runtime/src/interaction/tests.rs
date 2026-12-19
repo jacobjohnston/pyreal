@@ -1914,6 +1914,34 @@ fn a_line_sent_on_the_players_behalf_is_never_an_extensions_command_and_stays_ou
 }
 
 #[test]
+fn a_typed_line_no_hook_claims_is_handed_to_the_hook_as_sent_and_a_line_on_behalf_is_not() {
+    let mut game = pyreal_client_model::World::new();
+    let mut inter = Interaction::new();
+    inter.set_extension_verbs(vec!["go".to_owned()]);
+    inter.queue(
+        Vec::new(),
+        vec![
+            UiRequest::ChatLine {
+                window: 1,
+                text: "/myquests".into(),
+            },
+            UiRequest::ChatLine {
+                window: 1,
+                text: "/go now".into(),
+            },
+            UiRequest::ChatLineOnBehalf {
+                window: 1,
+                text: "/myquests".into(),
+            },
+        ],
+    );
+    inter.run_ui_requests(&mut game, false, ServerTime(1.0));
+    assert_eq!(inter.take_player_sent(), ["/myquests"]);
+    assert_eq!(inter.take_extension_commands().len(), 1, "the claimed line");
+    assert!(inter.take_player_sent().is_empty(), "taken once");
+}
+
+#[test]
 fn endurance_help_never_advertises_later_benefits_on_launch() {
     use pyreal_primitives::EraId;
     for era in EraId::ALL {

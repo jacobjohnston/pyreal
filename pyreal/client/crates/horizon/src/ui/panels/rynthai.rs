@@ -78,8 +78,8 @@ pub fn file_verbs(k: FileKind, in_use: bool) -> Vec<(FileVerb, Option<String>)> 
                     "A new loot profile is made with New in the Loot Editor.",
                 ),
                 _ => (
-                    "Pyreal doesn't edit metas: a meta is saved by the tool that made it.",
-                    "Pyreal doesn't edit metas: make one in RynthScript or VTank and put it in the Meta folder.",
+                    "A meta is edited in the Meta window, which saves every change on its own.",
+                    "A new meta is made with Save As in the Meta window.",
                 ),
             };
             vec![
@@ -159,6 +159,7 @@ pub fn flat_glyph(id: WindowId) -> Option<pyreal_rynthai_panel::glyphs::Glyph> {
         WindowId::LootEditor => Glyph::TreasureChest,
         WindowId::RynthSettings => Glyph::Gear,
         WindowId::CommandButtons => Glyph::SquaresFour,
+        WindowId::Meta | WindowId::MetaRule => Glyph::FileCode,
         _ => return None,
     })
 }
@@ -181,6 +182,8 @@ pub const fn follows_size(id: WindowId) -> bool {
             | WindowId::LootEditor
             | WindowId::RynthSettings
             | WindowId::CommandButtons
+            | WindowId::Meta
+            | WindowId::MetaRule
     )
 }
 
@@ -262,10 +265,11 @@ const fn place(w: Window) -> Option<WindowId> {
         Window::DirtyFighting | Window::Buffing => WindowId::RynthSettings,
         Window::Fellowship => WindowId::Social,
         Window::ReportProblem => WindowId::BugReport,
-        // Meta and Trade shop opened the Automation window, which is gone. Item Counts, the
+        // RynthSuite's Meta panel.
+        Window::Meta => WindowId::Meta,
+        // Trade shop opened the Automation window, which is gone. Item Counts, the
         // Experience Tracker and the plugin panel are answered apart (`rynthai_has`).
-        Window::Meta
-        | Window::TradeShop
+        Window::TradeShop
         | Window::ExperienceTracker
         | Window::Plugins
         | Window::ItemCounts
@@ -768,8 +772,8 @@ impl Windows {
             }
             // The Lua button opens the plugin panel, which is always there.
             Window::Plugins => true,
-            // Only on DreamWeave.
-            Window::DreamWeave => state.in_world && super::dreamweave::on_dreamweave(state),
+            // Only on DreamWeave, while Server-Specific Interfaces is on.
+            Window::DreamWeave => state.in_world && self.dreamweave_shown(state),
             _ => place(w).is_some_and(|id| self.offers(id)),
         }
     }

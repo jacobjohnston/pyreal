@@ -98,7 +98,7 @@ impl Native {
                     }
                 }
                 "list" => {
-                    let names = self.route_names();
+                    let names = self.route_names_now();
                     Ok(if names.is_empty() {
                         "There are no routes in the Nav folder.".into()
                     } else {

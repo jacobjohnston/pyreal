@@ -1,0 +1,16 @@
+STATE: {Default} ~~ {
+	IF:	Always
+		DO:	EmbedNav r2 {[None]}
+~~ }
+NAVDATA: r2 9 ~~ {
+uTank2 NAV 1.2
+2
+1
+0
+1.5
+2.5
+0
+0
+~~ }
+extra
+~~ }

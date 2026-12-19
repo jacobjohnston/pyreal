@@ -8,9 +8,9 @@ use pyreal_automation::{ActivityState, Held, Phase, Status};
 use pyreal_horizon::ui::panels::automation::combat::Tune;
 use pyreal_horizon::ui::panels::automation::{
     AutomationRequest, AutomationView, BuffsView, CombatPage, CombatRequest, FeatureView, HuntAsk,
-    HuntView, LootAsk, LootView, MetaRequest, MetaState, MetasView, NamedAct, NamedKind, NamedRow,
-    PetOutView, PetRemoteView, PetsAsk, ReachAsk, ReachView, RechargeAsk, RechargeView, RuleView,
-    RunState, SafeChoice, SafeView, WeaponPick,
+    HuntView, LootAsk, LootView, MetaRequest, MetaRule, MetaState, MetasView, NamedAct, NamedKind,
+    NamedRow, PetOutView, PetRemoteView, PetsAsk, ReachAsk, ReachView, RechargeAsk, RechargeView,
+    RuleView, RunState, SafeChoice, SafeView, WeaponPick,
 };
 use pyreal_horizon::ui::panels::away_report::AwayReportView;
 use pyreal_horizon::ui::panels::item_rules::{
@@ -47,6 +47,9 @@ pub(crate) struct AutomationSurface {
     settings: Option<(u64, std::time::Instant, LootView, Knobs)>,
     /// The named profiles and layouts, listed with the loot folder.
     named: (Option<NamedRow>, Option<NamedRow>),
+    /// The Meta window's data, and whether that window is open.
+    meta_edit: super::meta_edit::EditCache,
+    meta_shown: bool,
 }
 
 /// The profiles or layouts to choose from, and the one in use.
@@ -71,8 +74,9 @@ pub(crate) const fn named_file(k: NamedKind) -> NamedFile {
 /// The engine's settings by name, as the window reads them.
 type Knobs = std::collections::BTreeMap<&'static str, String>;
 
-/// How long the loot folder's listing serves before it is read again.
-const PROFILES_FRESH: Duration = Duration::from_secs(2);
+/// How long the loot, settings profile and layout folders' lists serve before they are read
+/// again: the once a second every list of files in RynthSuite's windows is looked at.
+const PROFILES_FRESH: Duration = pyreal_plugin_host::automation::files::listing::LOOK_EVERY;
 
 /// A request of the window's as the engine takes it: a request, or a feature's setting.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,6 +90,8 @@ pub(crate) enum ToEngine {
     BuffProfile(String),
     /// A request of the Metas tab's.
     Meta(MetaAsk),
+    /// A command of the Meta panel's Schedule view.
+    MetaSchedule(pyreal_horizon::ui::panels::automation::MetaScheduleCmd),
     /// Open the metas folder in the system's file window.
     MetasFolder,
     /// A Loaded files row's file menu or list.
@@ -152,6 +158,9 @@ pub(crate) fn ask_of(r: AutomationRequest) -> ToEngine {
                 MetaRequest::Switch(on) => ToEngine::Meta(MetaAsk::Switch(on)),
                 MetaRequest::Reload => ToEngine::Meta(MetaAsk::Reload),
                 MetaRequest::OpenFolder => ToEngine::MetasFolder,
+                MetaRequest::GoTo(s) => ToEngine::Meta(MetaAsk::GoTo(s)),
+                MetaRequest::Cmd(c) => ToEngine::Meta(MetaAsk::Cmd(super::meta_edit::host_cmd(c))),
+                MetaRequest::Schedule(c) => ToEngine::MetaSchedule(c),
             }
         }
         AutomationRequest::Items(a) => return ToEngine::Items(items_change(a)),
@@ -819,7 +828,15 @@ pub(crate) fn hunt_view(n: &Native) -> HuntView {
     }
 }
 
-/// The meta as the RynthAi panel shows it.
+/// Whole seconds in the meta's state: the window counts them, and a view is handed over only when
+/// it changes.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // LINT-OK: clamped seconds.
+fn whole_seconds(s: Option<f64>) -> Option<u32> {
+    s.filter(|s| s.is_finite() && *s >= 0.0)
+        .map(|s| s.min(f64::from(u32::MAX)).floor() as u32)
+}
+
+/// The meta as the RynthAi panel and the Meta window show it.
 #[must_use]
 pub(crate) fn metas_view(m: &MetaView) -> MetasView {
     MetasView {
@@ -836,9 +853,30 @@ pub(crate) fn metas_view(m: &MetaView) -> MetasView {
             .map(|s| MetaState {
                 name: s.name.clone(),
                 now: s.now,
+                rules: s.rules,
             })
             .collect(),
+        rules: m
+            .rules
+            .iter()
+            .map(|r| MetaRule {
+                state: r.state.clone(),
+                place: r.place,
+                condition: r.condition.clone(),
+                action: r.action.clone(),
+                disabled: r.disabled,
+                cannot: r.cannot,
+                ran: r.ran,
+                reading: r.reading.clone(),
+            })
+            .collect(),
+        seconds: whole_seconds(m.seconds_in_state),
+        last_change: m.last_change.clone(),
+        report: m.report.clone(),
+        error: m.error.clone(),
+        changed: m.changed,
         folder: m.folder.clone(),
+        edit: None,
     }
 }
 
@@ -1042,6 +1080,11 @@ impl AutomationSurface {
         true
     }
 
+    /// Whether the Meta window or the Edit Meta Rule window is open, for the next view.
+    pub(crate) fn set_meta_shown(&mut self, shown: bool) {
+        self.meta_shown = shown;
+    }
+
     /// Whether a view was handed over since it was made.
     pub(crate) fn has_shown(&self) -> bool {
         self.last.is_some()
@@ -1061,7 +1104,9 @@ impl AutomationSurface {
         let status = native.status();
         let mut view = self.view_of(&status);
         view.combat = combat_page(native);
-        view.metas = Some(metas_view(&native.meta_view()));
+        let mut metas = metas_view(&native.meta_view());
+        metas.edit = Some(self.meta_edit.view(native, self.meta_shown).clone());
+        view.metas = Some(metas);
         view.recharge = Some(recharge_view(native));
         let (profiles, chosen) = native.buff_profiles();
         view.buffs = Some(BuffsView { profiles, chosen });
@@ -1367,6 +1412,67 @@ mod tests {
             Native::with(dyn_clock, Log::in_memory(), "Alba", None),
             clock,
         )
+    }
+
+    /// The Meta window's data is written out again only when the meta open for editing changed,
+    /// and its folders are read and its clocks taken only while the window is open.
+    #[test]
+    fn the_meta_window_s_data_follows_the_folder_and_the_clock_only_while_it_is_open() {
+        use pyreal_plugin_host::automation::meta_cmds::MetaCmd;
+        use pyreal_plugin_host::automation::metas::MetaAsk;
+        let dir = std::env::temp_dir().join(format!("pyreal-shell-meta-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let hunt = "STATE: {Default} ~~ {\n\tIF:\tAlways\n\t\tDO:\tChat {/say hi}\n~~ }\n";
+        std::fs::write(dir.join("Hunt.af"), hunt).expect("a meta");
+        let (mut n, clock) = native();
+        n.metas.dir = Some(dir.clone());
+        n.metas.routes = Some(dir.clone());
+        n.meta_ask(MetaAsk::Choose("Hunt.af".into()))
+            .expect("chosen");
+        let mut surface = AutomationSurface::default();
+        let edit = |s: &mut AutomationSurface, n: &Native| {
+            let v = s.view(n).or_else(|| s.last.clone()).expect("a view");
+            v.metas
+                .and_then(|m| m.edit)
+                .expect("the Meta window's data")
+        };
+        let shown = |v: &pyreal_horizon::ui::panels::automation::MetaEditView| {
+            v.files.iter().map(|f| f.1.clone()).collect::<Vec<_>>()
+        };
+        let first = edit(&mut surface, &n);
+        assert_eq!(shown(&first), ["-- None --", "[af]  Hunt"]);
+        assert!(first.source_text.contains("Chat {/say hi}"));
+
+        // Shut: a file put in the folder and the clock going on hand nothing over.
+        std::fs::write(dir.join("Farm.af"), hunt).expect("a meta");
+        std::thread::sleep(super::PROFILES_FRESH + Duration::from_millis(100));
+        clock.advance(Duration::from_secs(5));
+        assert!(surface.view(&n).is_none(), "nothing is handed over");
+        // Rules changed behind the host's back show that the source is not written out again.
+        n.metas.edit.rules[0].action_data = "/say changed".into();
+        assert_eq!(edit(&mut surface, &n), first);
+
+        // Open: the folder is read at once, and the source is still the one written out.
+        surface.set_meta_shown(true);
+        let open = edit(&mut surface, &n);
+        assert_eq!(shown(&open), ["-- None --", "[af]  Farm", "[af]  Hunt"]);
+        assert_eq!(open.source_text, first.source_text);
+        // Only the clock moving is the view the window has.
+        clock.advance(Duration::from_millis(16));
+        assert!(
+            surface.view(&n).is_none(),
+            "the clock alone hands nothing over"
+        );
+
+        // The player's edit counts a result, and the rules and source are written out again.
+        n.meta_ask(MetaAsk::Cmd(MetaCmd::SetRuleEnabled(0, false)))
+            .expect("edited");
+        let edited = edit(&mut surface, &n);
+        assert!(!edited.rules[0].enabled);
+        assert!(edited.source_text.contains("/say changed"));
+        assert_ne!(edited.source_text, first.source_text);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2080,6 +2186,57 @@ mod tests {
             .load()
             .feature_text("follow.toml");
         assert!(kept.contains("range = 1.5"), "{kept}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The route and loot profile dropdowns follow their folders: a file put in or taken out is
+    /// in the window's lists within a second, with no relog.
+    #[test]
+    fn the_route_and_loot_profile_lists_follow_their_folders_with_no_relog() {
+        use pyreal_plugin_host::automation::files::layout::Files;
+        let root = std::env::temp_dir().join(format!("pyreal-shell-lists-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let auto = root.join("automation");
+        let files = Files::new(&auto, "Thistledown", "Alba");
+        let (nav, loot) = (files.routes_dir(), files.loot_dir());
+        std::fs::create_dir_all(&nav).expect("the Nav folder");
+        std::fs::create_dir_all(&loot).expect("the Loot folder");
+        std::fs::write(nav.join("Square.nav"), "uTank2 NAV 1.2\n1\n0\n").expect("a route");
+        std::fs::write(loot.join("Mage.utl"), "").expect("a loot profile");
+        let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(WallTime {
+            unix_ms: 1_796_040_000_000,
+            utc_offset_secs: 0,
+        }));
+        let n = Native::with(clock, Log::in_memory(), "Alba", Some(files));
+        let mut surface = AutomationSurface::default();
+        let lists = |s: &mut AutomationSurface| {
+            let v = s.view(&n).expect("a changed view");
+            (
+                v.combat.hunt.routes,
+                v.loot.expect("the loot view").profiles,
+            )
+        };
+        assert_eq!(
+            lists(&mut surface),
+            (vec!["Square.nav".to_owned()], vec!["Mage.utl".to_owned()])
+        );
+        std::fs::write(nav.join("Hives.nav"), "uTank2 NAV 1.2\n1\n0\n").expect("a route");
+        std::fs::write(loot.join("Archer.utl"), "").expect("a loot profile");
+        std::thread::sleep(super::PROFILES_FRESH + Duration::from_millis(100));
+        assert_eq!(
+            lists(&mut surface),
+            (
+                vec!["Hives.nav".to_owned(), "Square.nav".to_owned()],
+                vec!["Archer.utl".to_owned(), "Mage.utl".to_owned()]
+            )
+        );
+        std::fs::remove_file(nav.join("Square.nav")).expect("taken out");
+        std::fs::remove_file(loot.join("Mage.utl")).expect("taken out");
+        std::thread::sleep(super::PROFILES_FRESH + Duration::from_millis(100));
+        assert_eq!(
+            lists(&mut surface),
+            (vec!["Hives.nav".to_owned()], vec!["Archer.utl".to_owned()])
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

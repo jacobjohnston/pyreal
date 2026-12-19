@@ -2361,12 +2361,13 @@ builtin["dereth.meta"] = function()
 			ctx.meta.route = nil
 		end
 	end
-	-- If the character has not moved `metres` within `seconds`, enter `state` (re-entering it
-	-- when it is the current one). The watchdog lasts until cleared, fired, or the state changes.
+	-- If the character has not moved `metres` within `seconds`, call `state` (re-entering it
+	-- when it is the current one), as VTank calls it, so a return there comes back. The watchdog
+	-- lasts until cleared, fired, or the state changes, and setting it while one runs does nothing
+	-- (RynthAi's `SetWatchdog`).
 	function M.watchdog_set(state, metres, seconds)
 		return function(ctx)
-			local w = ctx.meta.watchdog
-			if w ~= nil and w.state == state and w.metres == metres and w.seconds == seconds then
+			if ctx.meta.watchdog ~= nil then
 				return
 			end
 			local p = api.game.player.position
@@ -2553,21 +2554,28 @@ builtin["dereth.meta"] = function()
 		table.insert(self.option_listeners, fn)
 	end
 
-	-- The watchdog: moved far enough (it starts over from here) or out of time (it fires).
+	-- The watchdog: moved far enough (it starts over from here) or out of time (it fires). The
+	-- distance is the one RynthAi measures, between the places in their cells, so it counts
+	-- indoors too, where there are no map coordinates. Nothing is looked at while there is no
+	-- place to read.
 	function meta_methods:watch()
 		local w = self.watchdog
 		if w == nil then
 			return
 		end
 		local p = api.game.player.position
-		local moved = 0
-		if p ~= nil and w.at ~= nil and p.ns ~= nil and w.at.ns ~= nil then
-			moved = math.sqrt(((p.ns - w.at.ns) * 240) ^ 2 + ((p.ew - w.at.ew) * 240) ^ 2)
+		if p == nil or p.x == nil then
+			return
 		end
+		local at = w.at or { x = 0, y = 0, z = 0 }
+		local moved = math.sqrt((p.x - at.x) ^ 2 + (p.y - at.y) ^ 2 + (p.z - at.z) ^ 2)
 		local now = api.os.clock()
 		if moved >= w.metres then
 			w.at, w.since = p, now
 		elseif now - w.since >= w.seconds then
+			table.insert(self.stack, self.state)
+			-- No rule sent it there, whatever ran last.
+			self.last_rule = nil
 			self:set_state(w.state, true)
 		end
 	end
@@ -3711,11 +3719,13 @@ builtin["pyreal.metas_runner"] = function()
 	local loaded -- its file name
 	local err -- why the chosen meta did not load
 	local visits = {} -- state -> when it was last left
+	local fired = {} -- the rules that ran, by place in the file -> when
+	local seen_last -- the last rule that ran, as last seen
 	local polls = 0
 
 	-- `given`: the meta as the host read it, with the routes it walks from the routes folder.
 	local function load(name, text, given)
-		m, file, loaded, err, visits, noted = nil, nil, nil, nil, {}, {}
+		m, file, loaded, err, visits, noted, fired, seen_last = nil, nil, nil, nil, {}, {}, {}, nil
 		local ok, parsed = true, given
 		if parsed == nil then
 			ok, parsed = pcall(metalib.read_met, text)
@@ -3813,6 +3823,15 @@ builtin["pyreal.metas_runner"] = function()
 				v[s] = now - t
 			end
 			view.visits = v
+			local f = {}
+			for id, t in pairs(fired) do
+				f[tostring(id)] = now - t
+			end
+			view.fired = f
+			local w = m.watchdog
+			if w ~= nil then
+				view.watchdog = { state = w.state, left = math.max(0, w.seconds - (now - w.since)) }
+			end
 		end
 		hostcall("automation.metas_publish", view)
 	end
@@ -3832,6 +3851,43 @@ builtin["pyreal.metas_runner"] = function()
 			return
 		elseif a.kind == "goto" and m.states[a.state] ~= nil then
 			m:set_state(a.state, true)
+		elseif a.kind == "rules" then
+			-- The Meta panel edited the rules. The state, its clocks and the watchdog stay, and a
+			-- rule that ran in this stay stays ran (`keep`: each new place in the file, the old).
+			local ok, meta = pcall(metalib.load_met, a.meta, { engine = engine, start = m.state })
+			if not ok then
+				err = tostring(meta)
+				return
+			end
+			local had = {}
+			for i, id in ipairs(m.rule_ids[m.state] or {}) do
+				if m.ran[i] then
+					had[id] = true
+				end
+			end
+			local old_fired = fired
+			fired = {}
+			for new_id, old_id in pairs(a.keep or {}) do
+				local n = tonumber(new_id)
+				if n ~= nil and old_fired[old_id] ~= nil then
+					fired[n] = old_fired[old_id]
+				end
+			end
+			m.states, m.rule_ids, m.unsupported = meta.states, meta.rule_ids, meta.unsupported
+			m.start_state = meta.start_state
+			local ran = {}
+			for i, id in ipairs(m.rule_ids[m.state] or {}) do
+				local was = (a.keep or {})[tostring(id)]
+				if was ~= nil and had[was] then
+					ran[i] = true
+				end
+			end
+			m.ran = ran
+			m.last_rule = nil
+			file, err = a.meta, nil
+			if a.reset then
+				m:set_state(m.state, true)
+			end
 		end
 	end
 
@@ -3850,6 +3906,15 @@ builtin["pyreal.metas_runner"] = function()
 				m:check()
 			elseif not p.on and m:running() then
 				m:stop()
+			end
+		end
+		-- The rule that ran last, kept with when, for the Meta panel's lit rows and Meta Debug.
+		local r = m ~= nil and m.last_rule or nil
+		if r ~= nil and r ~= seen_last then
+			seen_last = r
+			local id = m.rule_ids[r.state] and m.rule_ids[r.state][r.index]
+			if id ~= nil then
+				fired[id] = r.at
 			end
 		end
 		polls = polls + 1

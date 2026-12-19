@@ -1247,6 +1247,24 @@ impl PluginHost {
         r
     }
 
+    /// A command of the Meta panel's Schedule view, RynthAi's `mm_*` ops.
+    ///
+    /// # Errors
+    /// No character is in the world, or the Meta Manager's refusal.
+    pub fn meta_schedule_cmd(
+        &mut self,
+        c: automation::meta_schedule::ScheduleCmd,
+    ) -> Result<(), String> {
+        let r = match self.shared.automation.as_mut() {
+            Some(n) => n.meta_schedule_cmd(c),
+            None => Err("Metas start once you are in the world.".into()),
+        };
+        if let Err(why) = &r {
+            self.tell(why);
+        }
+        r
+    }
+
     /// What the Metas tab shows, while a character is in the world.
     #[must_use]
     pub fn meta_view(&self) -> Option<automation::metas::MetaView> {
@@ -3722,6 +3740,12 @@ impl PluginHost {
         for words in std::mem::take(&mut self.window_words) {
             self.bot_command("ra", &words, frame);
         }
+        // The Meta Manager hears the lines the player typed, as RynthAi's chat bar does.
+        if let Some(n) = self.shared.automation.as_mut() {
+            for line in frame.sent {
+                n.meta_schedule_note_sent(line);
+            }
+        }
         let mut typed: Vec<_> = frame.typed.to_vec();
         // A route's chat lines, as typed: another extension's command runs as one typed would,
         // and anything else goes where a typed line goes (the game's own commands run, the rest
@@ -3989,6 +4013,10 @@ impl PluginHost {
             std::mem::take(&mut self.shared.chat_out)
         };
         for text in said {
+            // The Meta Manager hears every line sent, as RynthAi's chat bar does.
+            if let Some(n) = self.shared.automation.as_mut() {
+                n.meta_schedule_note_sent(&text);
+            }
             // Sent on the player's behalf: the client never takes it for a line they typed.
             frame.request(pyreal_client_contract::UiRequest::ChatLineOnBehalf { text, window: 0 });
         }

@@ -469,3 +469,17 @@ fn the_hotkeys_words_follow_the_text_rules() {
         assert_eq!(breaks_text_rules(&t), None, "{t}");
     }
 }
+
+#[test]
+fn the_meta_editor_hotkey_opens_and_shuts_the_meta_window() {
+    let state = world();
+    let mut h = in_game(&state);
+    add(&mut h, "F4", "panel:Meta", "");
+    assert!(!h.ui.windows.is_open(WindowId::Meta));
+    assert!(!tap(&mut h, F4), "the hotkey's press");
+    h.frame(&state);
+    assert!(h.ui.windows.is_open(WindowId::Meta));
+    tap(&mut h, F4);
+    h.frame(&state);
+    assert!(!h.ui.windows.is_open(WindowId::Meta));
+}

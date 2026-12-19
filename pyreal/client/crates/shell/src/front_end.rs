@@ -16,6 +16,7 @@ mod horizon;
 mod horizon_keys;
 mod loot_editor;
 pub mod low_power;
+mod meta_edit;
 mod nav_marks;
 mod navigation;
 mod plugin_bindings;

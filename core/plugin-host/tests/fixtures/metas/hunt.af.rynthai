@@ -1,0 +1,40 @@
+STATE: {Default} ~~ {
+	IF:	All
+				MobsInDist_Name 3 5.5 {Drudge}
+				Not NoMobsInDist 10
+		DO:	DoAll
+					Chat {/say ready ~~ not a comment}
+					SetState {Fight}
+	IF:	ItemCountLE 2 {Mana Stone}
+		DO:	CallState {Restock} {Default}
+	IF:	BlockE 8B37
+		DO:	EmbedNav route1 {[none]}
+~~ }
+STATE: {Fight} ~~ {
+	IF:	Any
+				Death
+				SecsInStateGE 60
+		DO:	SetOpt {EnableCombat} {False}
+~~ }
+NAVDATA: route1 20 ~~ {
+uTank2 NAV 1.2
+2
+3
+0
+33.8
+42.2
+0
+0
+3
+33.9
+42.3
+0
+0
+1500
+4
+34
+42.4
+0
+0
+/say hi
+~~ }

@@ -120,6 +120,9 @@ pub struct HookFrame<'a> {
     pub chat: &'a [ChatMessage],
     /// The extension commands typed since the last step, in order.
     pub typed: &'a [ExtensionCommand],
+    /// The other lines the player typed since the last step, in order, as they went to the game's
+    /// own commands or were said.
+    pub sent: &'a [String],
     /// What the server said this frame about the player's own requests, in order.
     pub outcomes: &'a [Outcome],
     /// The world's name, as the server gave it at login, once known.
@@ -1069,6 +1072,7 @@ impl std::fmt::Debug for HookFrame<'_> {
             .field("server_time", &self.server_time)
             .field("chat", &self.chat.len())
             .field("typed", &self.typed)
+            .field("sent", &self.sent)
             .finish_non_exhaustive()
     }
 }
@@ -1133,6 +1137,7 @@ impl<'a> HookFrame<'a> {
             local_time,
             chat,
             typed,
+            sent: &[],
             outcomes: &[],
             world_name: None,
             account: None,
@@ -1290,6 +1295,13 @@ impl<'a> HookFrame<'a> {
     /// Ask a pre-game operation.
     pub fn session_request(&mut self, request: SessionRequest) {
         self.session_requests.push(request);
+    }
+
+    /// The same frame, with the lines the player typed that went to the game.
+    #[must_use]
+    pub fn with_sent(mut self, sent: &'a [String]) -> Self {
+        self.sent = sent;
+        self
     }
 
     /// The same frame, with this frame's outcomes.

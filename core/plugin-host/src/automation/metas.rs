@@ -727,6 +727,8 @@ pub enum MetaAsk {
     Reload,
     /// To this state (`/vt setmetastate`).
     GoTo(String),
+    /// A command of the Meta panel's.
+    Cmd(super::meta_cmds::MetaCmd),
 }
 
 /// One rule of the current state, as Waiting On lists it.
@@ -752,6 +754,76 @@ pub struct StateView {
     pub last_here: Option<f64>,
 }
 
+/// One rule as the Meta panel lists it, under its state: its condition and its action, a line
+/// for each part of an All or Any and each action of a Do All.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetaRuleRow {
+    pub state: String,
+    /// Its place in its state, from 1: the order the meta checks its state's rules.
+    pub place: usize,
+    /// Its place in the file, from 1.
+    pub id: usize,
+    /// The condition's lines: the first, then each further part led by "and" or "or".
+    pub condition: Vec<String>,
+    /// The action's lines.
+    pub action: Vec<String>,
+    pub disabled: bool,
+    /// Its condition is one Pyreal can't read.
+    pub cannot: bool,
+    /// It has run in this stay in the current state.
+    pub ran: bool,
+    /// What its condition reads now, for a rule of the current state: "Now 41."
+    pub reading: Option<String>,
+}
+
+/// `s` with its first letter a capital.
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
+}
+
+/// A condition as the Meta panel's lines: an All's or Any's parts each on a line, led by "and" or
+/// "or" after the first. Whether Pyreal can read it.
+#[must_use]
+pub fn condition_lines(c: &Value) -> (Vec<String>, bool) {
+    let kind = c.get("kind").as_str().unwrap_or_default();
+    let parts = c.get("data").as_list().unwrap_or_default();
+    if matches!(kind, "all" | "any") && parts.len() > 1 {
+        let word = if kind == "all" { "and" } else { "or" };
+        let mut ok = true;
+        let lines = parts
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let (w, o) = condition_words(p);
+                ok &= o;
+                if i == 0 {
+                    capital(&w)
+                } else {
+                    format!("{word} {w}")
+                }
+            })
+            .collect();
+        return (lines, ok);
+    }
+    let (w, ok) = condition_words(c);
+    (vec![capital(&w)], ok)
+}
+
+/// An action as the Meta panel's lines: a Do All's actions each on a line.
+#[must_use]
+pub fn action_lines(a: &Value) -> Vec<String> {
+    if a.get("kind").as_str() == Some("multiple") {
+        let parts = a.get("data").as_list().unwrap_or_default();
+        if !parts.is_empty() {
+            return parts.iter().map(|p| capital(&action_words(p))).collect();
+        }
+    }
+    vec![capital(&action_words(a))]
+}
+
 /// The Metas tab's content.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MetaView {
@@ -769,6 +841,8 @@ pub struct MetaView {
     pub last_rule: Option<(String, f64)>,
     pub waiting: Vec<RuleView>,
     pub states: Vec<StateView>,
+    /// Every rule, by state in the order the file first names them: the Meta panel's list.
+    pub rules: Vec<MetaRuleRow>,
     /// Read before it runs: shown in place of the states until it is turned on.
     pub report: Vec<String>,
     /// Why it can't run or doesn't read.
@@ -799,14 +873,80 @@ pub struct Metas {
     pub seen: Value,
     /// Turn the meta on once the runner has it (a login with its switch kept on).
     pub want_on: bool,
+    /// The Meta Manager asked for that, so turning it on is not the player's input.
+    pub want_by_timer: bool,
+    /// What did not read in the chosen meta was said in chat.
+    pub warned: bool,
     /// The last state change's words.
     pub last_change: Option<String>,
+    /// The folder as it was when it was last listed: each meta file's name, size and time.
+    listed: Option<Vec<FolderEntry>>,
+    /// When the folder was last looked at for a change.
+    looked_at: Option<std::time::Instant>,
+    /// The chosen meta open for editing, in RynthAi's shape.
+    pub edit: super::meta_cmds::MetaEditing,
+    /// Meta Debug as it was last written to the character's `[metas]` table.
+    pub debug_kept: bool,
+}
+
+/// A meta file of the folder as [`Metas::refresh`] compares it: name, size and time written.
+type FolderEntry = (String, u64, Option<std::time::SystemTime>);
+
+/// How often [`Metas::refresh`] looks at the folder.
+pub const REFRESH_EVERY: std::time::Duration = super::files::listing::LOOK_EVERY;
+
+/// The meta files of `dir` with their size and time written, by name: what changes when a file is
+/// added, written or removed. Nothing is read.
+fn folder_entries(dir: &Path) -> Vec<FolderEntry> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out: Vec<FolderEntry> = rd
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let file = e.file_name().to_str()?.to_owned();
+            if !is_meta_file(&file) {
+                return None;
+            }
+            let md = e.metadata().ok();
+            let len = md.as_ref().map_or(0, std::fs::Metadata::len);
+            let at = md.and_then(|m| m.modified().ok());
+            Some((file, len, at))
+        })
+        .collect();
+    out.sort();
+    out
 }
 
 impl Metas {
     /// The folder's metas read again.
     pub fn relist(&mut self) {
+        self.listed = self.dir.as_deref().map(folder_entries);
         self.files = self.dir.as_deref().map(list).unwrap_or_default();
+    }
+
+    /// Read the folder's metas again if a meta file was added, written or removed since they were
+    /// last read, looking at most once a [`REFRESH_EVERY`]. Whether the list was read again.
+    pub fn refresh(&mut self) -> bool {
+        let now = std::time::Instant::now();
+        if self
+            .looked_at
+            .is_some_and(|at| now.duration_since(at) < REFRESH_EVERY)
+        {
+            return false;
+        }
+        self.looked_at = Some(now);
+        self.refresh_now()
+    }
+
+    /// [`Self::refresh`] without waiting: look at the folder now.
+    pub fn refresh_now(&mut self) -> bool {
+        let entries = self.dir.as_deref().map(folder_entries);
+        if entries == self.listed {
+            return false;
+        }
+        self.relist();
+        true
     }
 
     /// Choose `file`: read it and hand it to the runner.
@@ -816,28 +956,109 @@ impl Metas {
     pub fn choose(&mut self, file: &str) -> Result<(), String> {
         let dir = self.dir.clone().ok_or("There is no metas folder.")?;
         let path = dir.join(file);
-        let text = read(&path)?;
-        let mut parsed = parse(&text).map_err(|e| format!("{file} doesn't read as a meta: {e}"))?;
-        let from_files = fill_routes(&mut parsed, self.routes.as_deref());
-        if !from_files.is_empty() {
-            tracing::info!(
-                "{file} walks routes from the routes folder: {}",
-                from_files.join(", ")
-            );
-        }
-        self.chosen = Some(file.to_owned());
+        read(&path)?;
+        self.open_for_editing(&path)
+            .map_err(|e| format!("{file} doesn't read as a meta. {e}"))?;
+        let (text, parsed) = self
+            .written_meta()
+            .map_err(|e| format!("{file} doesn't read as a meta: {e}"))?;
+        self.edit.runner_uids = super::meta_cmds::file_order(&self.edit.rules)
+            .iter()
+            .map(|i| self.edit.uids[*i])
+            .collect();
+        self.chosen = Some(
+            Path::new(&self.edit.path)
+                .file_name()
+                .map_or_else(|| file.to_owned(), |f| f.to_string_lossy().into_owned()),
+        );
         self.parsed = Some(parsed.clone());
         self.read_at = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         self.loaded = None;
         self.last_change = None;
+        self.warned = false;
         self.to_runner.push_back(
             Value::map()
                 .with("kind", "choose")
-                .with("name", file)
+                .with("name", self.chosen.clone().unwrap_or_default())
                 .with("text", text)
                 .with("meta", parsed),
         );
         Ok(())
+    }
+
+    /// What did not read in the chosen meta, in one line for chat: the first three warnings and
+    /// how many more there are. None when it read cleanly.
+    #[must_use]
+    pub fn warning_line(&self) -> Option<String> {
+        const SHOWN: usize = 3;
+        let w = &self.edit.warnings;
+        let file = self.chosen.as_deref()?;
+        if w.is_empty() {
+            return None;
+        }
+        let mut line = format!(
+            "{file} did not read cleanly. {}",
+            w[..w.len().min(SHOWN)].join(" ")
+        );
+        match w.len().saturating_sub(SHOWN) {
+            0 => {}
+            1 => line.push_str(" There is 1 more warning."),
+            n => line.push_str(&format!(" There are {n} more warnings.")),
+        }
+        Some(line)
+    }
+
+    /// No meta: the rules cleared, as RynthAi's Load of no file clears them.
+    pub fn clear(&mut self) {
+        self.chosen = None;
+        self.parsed = None;
+        self.loaded = None;
+        self.last_change = None;
+        let e = &mut self.edit;
+        e.rules.clear();
+        e.navs = super::meta_edit::Navs::default();
+        e.uids.clear();
+        e.runner_uids.clear();
+        e.warnings.clear();
+        e.path.clear();
+        e.saver.note("Macro cleared.", "");
+        self.to_runner.push_back(Value::map().with("kind", "clear"));
+    }
+
+    /// The rules the runner says ran, kept by their own number for the panel. With Meta Debug on,
+    /// each that ran since the runner last told gets a line in chat.
+    pub fn note_fired(&mut self, fired: &Value) -> Vec<String> {
+        let Some(map) = fired.as_map() else {
+            return Vec::new();
+        };
+        let mut said = Vec::new();
+        let mut now: Vec<(u64, f64)> = Vec::new();
+        for (id, ago) in map {
+            let (Ok(id), Some(ago)) = (id.parse::<usize>(), ago.as_f64()) else {
+                continue;
+            };
+            let Some(place) = id.checked_sub(1) else {
+                continue;
+            };
+            let Some(&uid) = self.edit.runner_uids.get(place) else {
+                continue;
+            };
+            let before = self.edit.fired.iter().find(|f| f.0 == uid).map(|f| f.1);
+            let again = before.is_none_or(|b| ago + 0.05 < b);
+            if again && self.edit.debug {
+                if let Some(r) = self.edit.rule_of_runner(place).map(|i| &self.edit.rules[i]) {
+                    said.push(format!(
+                        "[Meta] {} | {} → {}",
+                        r.state,
+                        described(r.condition.label(), &r.condition_data),
+                        described(r.action.label(), &r.action_data)
+                    ));
+                }
+            }
+            now.push((uid, ago));
+        }
+        self.edit.fired = now;
+        said
     }
 
     /// Whether the chosen file changed on disk since it was read.
@@ -910,6 +1131,28 @@ impl Metas {
         let all = rules(parsed);
         for (name, ids) in states_of(parsed) {
             let now = state.as_deref() == Some(name.as_str());
+            for (k, i) in ids.iter().enumerate() {
+                let r = &all[i - 1];
+                let (condition, ok) = condition_lines(r.get("condition"));
+                v.rules.push(MetaRuleRow {
+                    state: name.clone(),
+                    place: k + 1,
+                    id: *i,
+                    condition,
+                    action: action_lines(r.get("action")),
+                    disabled: r.get("disabled").as_bool() == Some(true),
+                    cannot: !ok,
+                    ran: now && ran.contains(i),
+                    reading: if now {
+                        readings
+                            .get(&i.to_string())
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    } else {
+                        None
+                    },
+                });
+            }
             if now {
                 for i in &ids {
                     let r = &all[i - 1];
@@ -944,6 +1187,15 @@ impl Metas {
         }
         v.state = state;
         v
+    }
+}
+
+/// A rule part for Meta Debug's line: its label, and its data when it has some.
+fn described(label: &str, data: &str) -> String {
+    if data.is_empty() {
+        label.to_owned()
+    } else {
+        format!("{label} {data}")
     }
 }
 
@@ -998,10 +1250,27 @@ impl super::Native {
     /// # Errors
     /// What to tell the player: the file doesn't read, no meta is chosen, the world refuses it.
     pub fn meta_ask(&mut self, a: MetaAsk) -> Result<(), String> {
+        self.meta_ask_by(a, true)
+    }
+
+    /// The engine's meta switch, as the player's input or as the Meta Manager's timer.
+    fn engine_meta(&mut self, name: &str, on: bool, players: bool) -> Result<(), String> {
+        if players {
+            self.engine.set_meta(&mut self.world, name, on)
+        } else {
+            self.engine.set_meta_by_timer(&mut self.world, name, on)
+        }
+    }
+
+    /// [`Self::meta_ask`] by the player, or by the Meta Manager, whose switch is not input.
+    ///
+    /// # Errors
+    /// As [`Self::meta_ask`].
+    pub(super) fn meta_ask_by(&mut self, a: MetaAsk, players: bool) -> Result<(), String> {
         match a {
             MetaAsk::Choose(file) => {
                 if self.engine.meta().is_some() {
-                    self.engine.set_meta(&mut self.world, "", false)?;
+                    self.engine_meta("", false, players)?;
                 }
                 self.metas.relist();
                 self.metas.choose(&file)?;
@@ -1009,31 +1278,86 @@ impl super::Native {
             MetaAsk::Switch(on) => {
                 if !on {
                     self.metas.want_on = false;
-                    return self.engine.set_meta(&mut self.world, "", false);
+                    self.metas.want_by_timer = false;
+                    return self.engine_meta("", false, players);
                 }
                 let Some(file) = self.metas.chosen.clone() else {
                     return Err("Choose a meta first.".into());
                 };
                 if self.metas.loaded.as_deref() != Some(file.as_str()) {
                     self.metas.want_on = true;
+                    self.metas.want_by_timer = !players;
                     return Ok(());
                 }
                 if let Some(e) = self.metas.seen.get("error").as_str() {
                     return Err(format!("{file} can't run: {e}"));
                 }
-                self.engine
-                    .set_meta(&mut self.world, name_of(&file), true)?;
+                self.engine_meta(name_of(&file), true, players)?;
             }
             MetaAsk::Reload => {
-                let Some(file) = self.metas.chosen.clone() else {
-                    return Err("Choose a meta first.".into());
-                };
-                self.metas.choose(&file)?;
+                // The folder's list first, so a file put there since shows with no meta chosen.
+                self.metas.relist();
+                if let Some(file) = self.metas.chosen.clone() {
+                    self.metas.choose(&file)?;
+                }
             }
             MetaAsk::GoTo(s) => self
                 .metas
                 .to_runner
                 .push_back(Value::map().with("kind", "goto").with("state", s)),
+            MetaAsk::Cmd(c) => return self.meta_cmd(c),
+        }
+        Ok(())
+    }
+
+    /// A command of the Meta panel's, applied as RynthAi applies it.
+    ///
+    /// # Errors
+    /// A meta that does not load.
+    pub fn meta_cmd(&mut self, c: super::meta_cmds::MetaCmd) -> Result<(), String> {
+        use super::meta_cmds::MetaCmd;
+        match c {
+            MetaCmd::LoadFile(f) => {
+                if f.is_empty() {
+                    if self.engine.meta().is_some() {
+                        self.engine.set_meta(&mut self.world, "", false)?;
+                    }
+                    self.metas.clear();
+                    return Ok(());
+                }
+                self.meta_ask(MetaAsk::Choose(f.clone()))?;
+                let e = &self.metas.edit;
+                let n = e.rules.len();
+                let mut line =
+                    format!("Loaded {n} rule{} from {f}.", if n == 1 { "" } else { "s" });
+                if let Some(w) = e.warnings.first() {
+                    line += &format!(
+                        " It had {} warning{}. {w}",
+                        e.warnings.len(),
+                        if e.warnings.len() == 1 { "" } else { "s" }
+                    );
+                    // Said here, so not again when the runner has it.
+                    self.metas.warned = true;
+                }
+                self.world.told.push(line);
+            }
+            MetaCmd::SaveFile(f) => {
+                if !self.metas.save_as(&f) {
+                    let why = format!("Meta {}", self.metas.edit.saver.last.text);
+                    let a = &mut self.metas.edit.apply;
+                    a.seq += 1;
+                    a.ok = false;
+                    a.text.clone_from(&why);
+                    self.world.told.push(why);
+                }
+            }
+            other => {
+                let said = self.metas.apply(other);
+                self.world.told.extend(said);
+            }
+        }
+        for line in self.metas.edit.saver.log.drain(..) {
+            tracing::info!("{line}");
         }
         Ok(())
     }
@@ -1084,7 +1408,9 @@ impl super::Native {
     }
 
     /// The runner reads what was asked of it and whether the meta's switch is on.
+    /// The folder's list follows the files put in, changed or taken out of it.
     pub(crate) fn metas_poll(&mut self) -> Value {
+        self.metas.refresh();
         let asks: Vec<Value> = self.metas.to_runner.drain(..).collect();
         Value::map()
             .with("asks", Value::List(asks))
@@ -1103,13 +1429,23 @@ impl super::Native {
             }
         }
         self.metas.loaded = loaded;
+        let said = self.metas.note_fired(v.get("fired"));
+        self.world.told.extend(said);
         self.metas.seen = v;
-        if self.metas.want_on
-            && self.metas.loaded.is_some()
-            && self.metas.loaded == self.metas.chosen
-        {
+        let has_chosen = self.metas.loaded.is_some() && self.metas.loaded == self.metas.chosen;
+        // What did not read is said once, when the runner has the chosen meta.
+        if has_chosen && !self.metas.warned {
+            self.metas.warned = true;
+            self.world.told.extend(self.metas.warning_line());
+        }
+        if self.metas.want_on && has_chosen {
             self.metas.want_on = false;
-            if let Err(why) = self.meta_ask(MetaAsk::Switch(true)) {
+            let players = !std::mem::take(&mut self.metas.want_by_timer);
+            // The Meta Manager turns nothing on where it is held now.
+            if !players && self.meta_schedule_hold().is_some() {
+                return;
+            }
+            if let Err(why) = self.meta_ask_by(MetaAsk::Switch(true), players) {
                 self.world.told.push(why);
             }
         }
@@ -1150,9 +1486,11 @@ impl super::Native {
     /// changed; a meta turned off gives Auto-Combat back the player's route.
     pub(super) fn keep_metas(&mut self) {
         let now = (self.metas.chosen.clone(), self.engine.meta().is_some());
-        if now == self.metas_kept {
+        let debug = self.metas.edit.debug;
+        if now == self.metas_kept && debug == self.metas.debug_kept {
             return;
         }
+        self.metas.debug_kept = debug;
         if self.metas_kept.1 && !now.1 {
             let route = match (&self.where_to_hunt.route, &self.files) {
                 (Some(name), Some(f)) => super::hunt::load_route(&f.routes_dir(), name).ok(),
@@ -1171,6 +1509,9 @@ impl super::Native {
             t.insert("chosen".into(), c.as_str().into());
         }
         t.insert("on".into(), on.into());
+        if debug {
+            t.insert("debug".into(), true.into());
+        }
         self.doc.set_section("metas", t);
         if let Err(e) = self.save() {
             tracing::warn!("The chosen meta was not kept: {e}");
@@ -1325,6 +1666,132 @@ STATE: {Sell}\n\
             Some("Colier Mines Hunt.af")
         );
         assert!(find(&files, "Lugian Citadl").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_meta_panel_lists_every_rule_under_its_state_a_line_a_part() {
+        let m = Metas {
+            chosen: Some("Hunt.af".into()),
+            parsed: Some(parse(HUNT).expect("reads")),
+            seen: Value::map()
+                .with("state", "Hunt")
+                .with("ran", Value::List(vec![Value::from(3_i64)]))
+                .with("readings", Value::map().with("2", "Now 5.")),
+            ..Metas::default()
+        };
+        let v = m.view(true, None);
+        let rows: Vec<(&str, usize, usize)> = v
+            .rules
+            .iter()
+            .map(|r| (r.state.as_str(), r.place, r.id))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("Default", 1, 1),
+                ("Hunt", 1, 2),
+                ("Hunt", 2, 3),
+                ("Sell", 1, 4),
+                ("Sell", 2, 5)
+            ]
+        );
+        assert_eq!(v.rules[1].condition, ["Pack slots are at most 3"]);
+        assert_eq!(v.rules[1].action, ["Go to state Sell"]);
+        assert_eq!(v.rules[1].reading.as_deref(), Some("Now 5."));
+        assert!(v.rules[2].ran && !v.rules[1].ran);
+        assert_eq!(v.rules[2].action, ["Let Auto-Combat work"]);
+        assert!(v.rules[3].disabled && !v.rules[4].disabled);
+        // Only the current state's rules have run or read anything.
+        assert!(v
+            .rules
+            .iter()
+            .filter(|r| r.state != "Hunt")
+            .all(|r| !r.ran && r.reading.is_none()));
+
+        let part = |kind: &str, data: Value| Value::map().with("kind", kind).with("data", data);
+        let all = part(
+            "all",
+            Value::List(vec![
+                part("pack_slots_le", Value::from(3_i64)),
+                part("died", Value::Nil),
+            ]),
+        );
+        assert_eq!(
+            condition_lines(&all),
+            (
+                vec![
+                    "Pack slots are at most 3".to_owned(),
+                    "and you die".to_owned()
+                ],
+                true
+            )
+        );
+        let some = part(
+            "any",
+            Value::List(vec![
+                part("died", Value::Nil),
+                part("dialog_popup", Value::Nil),
+            ]),
+        );
+        assert_eq!(
+            condition_lines(&some).0,
+            ["You die", "or a Yes or No window opens"]
+        );
+        assert!(!condition_lines(&some).1, "a part Pyreal can't read");
+        let both = part(
+            "multiple",
+            Value::List(vec![
+                part("set_state", Value::from("Sell")),
+                part("chat", Value::from("/say hi")),
+            ]),
+        );
+        assert_eq!(action_lines(&both), ["Go to state Sell", "Type /say hi"]);
+    }
+
+    #[test]
+    fn the_list_follows_metas_put_in_changed_or_taken_out_of_the_folder() {
+        let dir = std::env::temp_dir().join(format!("pyreal-metas-follow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Hunt.af"), HUNT).unwrap();
+        let mut m = Metas {
+            dir: Some(dir.clone()),
+            ..Metas::default()
+        };
+        m.relist();
+        let names = |m: &Metas| m.files.iter().map(|f| f.file.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&m), ["Hunt.af"]);
+        assert!(!m.refresh_now(), "nothing changed, nothing is read");
+
+        // Put in.
+        std::fs::write(dir.join("4Hives.af"), HUNT).unwrap();
+        // Not a meta: the list is not read again for it.
+        std::fs::write(dir.join("notes.txt"), "x").unwrap();
+        assert!(m.refresh_now());
+        assert_eq!(names(&m), ["4Hives.af", "Hunt.af"]);
+        assert!(!m.refresh_now());
+
+        // Changed: a file that no longer reads is listed with why.
+        std::fs::write(
+            dir.join("4Hives.af"),
+            "not a meta at all, and longer than before",
+        )
+        .unwrap();
+        assert!(m.refresh_now());
+        assert!(m.files[0].error.is_some() || m.files[0].states != 3);
+
+        // Taken out.
+        std::fs::remove_file(dir.join("4Hives.af")).unwrap();
+        assert!(m.refresh_now());
+        assert_eq!(names(&m), ["Hunt.af"]);
+
+        // Looked at once a second at most.
+        std::fs::write(dir.join("Late.af"), HUNT).unwrap();
+        assert!(m.refresh());
+        std::fs::remove_file(dir.join("Late.af")).unwrap();
+        assert!(!m.refresh(), "within the second: not looked at");
+        assert_eq!(names(&m), ["Hunt.af", "Late.af"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

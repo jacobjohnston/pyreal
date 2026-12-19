@@ -500,10 +500,10 @@ pub static BUILT_INS: [HotkeyAction; 49] = [
         "Open/close Chat",
         "Pyreal's chat is part of the HUD and has no window to open or close.",
     ),
-    lacks(
+    act(
         "panel:Meta",
         "Open/close the Meta editor",
-        "Pyreal has no Meta editor window.",
+        Does::Window(WindowId::Meta),
     ),
     act(
         "panel:Nav",

@@ -344,6 +344,9 @@ pub fn asker(word: &Word) -> Asker {
         Word::PetElement(Some(_)) => BotFeature::Combat,
         Word::Ammo(args) if super::ammo_words::only_reads(args) => return Asker::Anyone,
         Word::Ammo(_) => BotFeature::Combat,
+        // The status reads; the rest choose which meta runs.
+        Word::MetaMgr(args) if super::meta_schedule::word_only_reads(args) => return Asker::Anyone,
+        Word::MetaMgr(_) => return Asker::Runner,
         Word::Set(f, _) => *f,
         Word::Hunt(..) => BotFeature::CombatRoam,
         Word::NavLoad(_) => BotFeature::CombatRoute,
@@ -358,6 +361,14 @@ pub fn asker(word: &Word) -> Asker {
             return Asker::Anyone
         }
         Word::DunNav { .. } => BotFeature::CombatRoute,
+        Word::DunHunt(args)
+            if args
+                .first()
+                .is_some_and(|a| a.eq_ignore_ascii_case("status")) =>
+        {
+            return Asker::Anyone
+        }
+        Word::DunHunt(_) => BotFeature::CombatRoute,
         // The lists read; the rest change what the patrol keeps out of.
         Word::Hazard(args) if super::hazard_words::only_reads(args) => return Asker::Anyone,
         Word::Hazard(_) => BotFeature::CombatRoute,
@@ -464,6 +475,9 @@ impl Native {
             ) || matches!(&word, Word::Vendor(w) if w.acts())
                 || matches!(&word, Word::DunNav { args, .. } if !args.first().is_some_and(|a| {
                     ["stop", "status", "done"].iter().any(|w| a.eq_ignore_ascii_case(w))
+                }))
+                || matches!(&word, Word::DunHunt(args) if !args.first().is_some_and(|a| {
+                    ["stop", "off", "status"].iter().any(|w| a.eq_ignore_ascii_case(w))
                 })))
         {
             return Err(pyreal_automation::AUTOMATIONS_OFF.to_owned());
@@ -517,9 +531,10 @@ impl Native {
             Word::AutoTrade(args) => self.trade_command(&args, !by_meta),
             Word::DunNav { explore: true, args } => Ok(self.dun_explore_word(&args)),
             Word::DunNav { explore: false, .. } => {
-                self.dun_patrol.want_start();
+                self.want_patrol();
                 Ok(String::new())
             }
+            Word::DunHunt(args) => Ok(self.dun_hunt_word(&args)),
             Word::Hazard(args) => self.hazard_word(&args, None, None),
             Word::DunRoute { patrol_save, args } => self.dun_route_word(patrol_save, &args),
             Word::DunNavTo(args) => self.dun_nav_to_word(&args),
@@ -527,6 +542,7 @@ impl Native {
             Word::NoRecharge { vitals, on } => self.no_recharge(vitals, on),
             Word::PetElement(arg) => self.pet_element_word(arg.as_deref()),
             Word::Ammo(args) => self.ammo_word(&args),
+            Word::MetaMgr(args) => self.meta_manager_word(&args),
             // The window opens or closes, which says it.
             Word::PetsWindow(how) => {
                 self.pets_window = Some(how);
@@ -980,7 +996,7 @@ impl Native {
     /// # Errors
     /// No route of that name, or it doesn't read.
     pub fn nav_load(&mut self, name: &str) -> Result<String, String> {
-        let names = self.route_names();
+        let names = self.route_names_now();
         // A route in a subfolder is found by its own name when only one subfolder has it
         // (RynthAi's NavFileList.Find).
         let file = match super::files::navs::find(&names, name) {

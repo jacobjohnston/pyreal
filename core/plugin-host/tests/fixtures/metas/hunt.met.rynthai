@@ -1,0 +1,16 @@
+STATE: {Default} ~~ {
+	IF:	All
+				MobsInDist_Name 3 5.5 {Drudge}
+				Not NoMobsInDist 10
+		DO:	DoAll
+					Chat {/say ready ~~ not a comment}
+					SetState {Fight}
+	IF:	ItemCountLE 2 {Mana Stone}
+		DO:	CallState {Restock} {Default}
+~~ }
+STATE: {Fight} ~~ {
+	IF:	Any
+				Death
+				SecsInStateGE 60
+		DO:	SetOpt {EnableCombat} {False}
+~~ }
