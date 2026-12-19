@@ -451,7 +451,7 @@ impl World {
         // The busy cursor goes up for the first outstanding examine only; a second look before
         // the first is answered replaces the id it waits for.
         if self.appraisal.awaiting_answer.is_none() {
-            self.magic.busy_count += 1;
+            self.magic.raise_busy();
         }
         self.appraisal.awaiting_answer = Some(id);
         if send {

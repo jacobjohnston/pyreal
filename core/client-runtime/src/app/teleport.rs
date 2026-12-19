@@ -36,6 +36,7 @@ impl<S: Shell> App<S> {
                 busy.saturating_sub(1)
             };
         }
+        self.end_overdue_busy(teleporting);
         // A report line per state change: an animation that is *absent* on a live run must be
         // visible in the log, and a run that plays it must be able to say so.
         let after = self.teleport.anim.state;
@@ -126,6 +127,34 @@ impl<S: Shell> App<S> {
                     audio.play_ui_sound(pyreal_audio::UiSoundRef::Table { table, stype });
                 }
             }
+        }
+    }
+
+    /// Ends a busy state whose answer is overdue (`pyreal_client_model::magic::BusyWatch`),
+    /// leaving the teleport's own share.
+    fn end_overdue_busy(&mut self, teleporting: bool) {
+        let now = pyreal_primitives::LocalTime(self.timer.cur_time);
+        let retakes = self.movement.control_retakes_from_commands;
+        let Some(end) = self
+            .objects
+            .world
+            .end_overdue_busy(now, u32::from(teleporting), retakes)
+        else {
+            return;
+        };
+        if end.walked_away {
+            tracing::info!(
+                "busy: gave up on {} unanswered action(s) {:.1} s after the last change: the \
+                 player walked away from the server's approach",
+                end.ended,
+                end.waited
+            );
+        } else {
+            tracing::info!(
+                "busy: gave up on {} unanswered action(s) {:.1} s after the last change: no answer",
+                end.ended,
+                end.waited
+            );
         }
     }
 

@@ -1784,7 +1784,7 @@ impl World {
         // The swing is outstanding until the attack-done answer: the busy cursor goes up, once
         // per swing, since one attack-done ends it.
         if !already_swinging {
-            self.magic.busy_count += 1;
+            self.magic.raise_busy();
         }
     }
 

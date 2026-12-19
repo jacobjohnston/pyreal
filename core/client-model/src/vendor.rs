@@ -2001,7 +2001,7 @@ impl crate::world::World {
             now,
         );
         // The shop's answer ends with the use-done acknowledgement, which lowers it again.
-        self.magic.busy_count += 1;
+        self.magic.raise_busy();
     }
 
     fn refuse_shop(&mut self, out: &mut dyn crate::NoticeSink, text: &str) {

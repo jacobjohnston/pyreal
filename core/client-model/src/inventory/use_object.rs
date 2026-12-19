@@ -705,7 +705,7 @@ impl World {
                     return UseOutcome::TargetIncompatible;
                 }
                 self.attempt_use_with_target(req, item, target);
-                self.magic.busy_count += 1;
+                self.raise_busy_for_use();
                 self.using_item(req, out, item, tail, split, now);
                 return UseOutcome::UseWithTargetSent;
             }
@@ -735,7 +735,7 @@ impl World {
                 return UseOutcome::Confirming(kind);
             }
             self.attempt_use(req, item);
-            self.magic.busy_count += 1;
+            self.raise_busy_for_use();
             self.using_item(req, out, item, tail, split, now);
             // The use announcement.
             // It is *after* `using_item` because the client's is: the tail of `using_item` can
@@ -884,7 +884,7 @@ impl World {
         now: ServerTime,
     ) {
         self.attempt_use(req, item);
-        self.magic.busy_count += 1;
+        self.raise_busy_for_use();
         let result = self.determine_use_result(item);
         self.using_item(req, out, item, result, split, now);
     }

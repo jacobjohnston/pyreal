@@ -175,7 +175,7 @@ an item went:
 | `0x00C8` appraise | an id, client to server |
 | `0x0195` no longer viewing contents | an id, client to server |
 | `0x01CB` appraise done | one dword the client ignores |
-| `0x01C7` use done | a failure code; zero means success. The **universal "action finished" acknowledgement**: it also ends spell casts, crafting and salvaging, and a server that omits it leaves the client busy for ever |
+| `0x01C7` use done | a failure code; zero means success. The **universal "action finished" acknowledgement**: it also ends spell casts, crafting and salvaging, and a server that omits it leaves the retail client busy for ever. Pyreal gives up after 20 s with no answer, or 2 s after the player walks away from the server's approach to a use (`pyreal_client_model::magic::BusyWatch`) |
 | `0x00A0` server says attempt failed | an object id and a failure code. Seven codes do not produce the generic failure text, because the client has already printed a message naming the object: `0x01E`, `0x02B`, `0x3EF`, `0x43E`, `0x46A`, `0x4CE`, `0x4CF` |
 
 The appraisal profile's property-flag bits are **not** the same as the quality system's: the 64-bit

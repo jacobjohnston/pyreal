@@ -358,7 +358,7 @@ impl World {
             return;
         }
         self.attempt_use_with_target(req, source, target);
-        self.magic.busy_count += 1;
+        self.raise_busy_for_use();
         let result = self.determine_use_result(source);
         self.using_item(req, out, source, result, split, now);
     }

@@ -304,3 +304,63 @@ fn app_accepted_interpreted_replacement_cancels_before_installing_the_new_motion
     }
     app.shutdown();
 }
+
+/// The busy count of a use whose answer the server walks the player to first.
+fn busy(app: &App) -> u32 {
+    app.objects().world.magic.busy_count
+}
+
+fn use_with_approach(app: &mut App, metres: f32) {
+    app.probe_mut().objects_mut().world.raise_busy_for_use();
+    approach(app, metres);
+    assert_eq!(busy(app), 1);
+}
+
+// Frames are a thirtieth of a second in the headless simulation.
+const SECOND: usize = 30;
+
+#[test]
+fn app_running_away_from_a_portal_mid_use_ends_the_busy_state() {
+    let mut app = setup();
+    use_with_approach(&mut app, 30.0);
+    frames(&mut app, 15);
+    // The player runs off; the server (a PK character's, on ACE) holds its answer until they stop.
+    forward(&mut app, true);
+    assert!(!app.probe().movement_commands().lists.controlled_by_server);
+    frames(&mut app, SECOND);
+    assert_eq!(busy(&app), 1, "the server gets a moment to answer");
+    frames(&mut app, SECOND + 5);
+    assert_eq!(busy(&app), 0, "given up on while still running");
+    forward(&mut app, false);
+    // The late answer floors at nothing.
+    app.probe_mut().objects_mut().world.use_done(0);
+    assert_eq!(busy(&app), 0);
+    app.shutdown();
+}
+
+#[test]
+fn app_a_use_the_server_never_answers_ends_after_the_timeout() {
+    let mut app = setup();
+    use_with_approach(&mut app, 3.0);
+    frames(&mut app, 19 * SECOND);
+    assert_eq!(busy(&app), 1, "not before the timeout");
+    frames(&mut app, 2 * SECOND);
+    assert_eq!(busy(&app), 0);
+    app.shutdown();
+}
+
+#[test]
+fn app_a_use_answered_after_a_long_approach_is_not_cut_short() {
+    let mut app = setup();
+    use_with_approach(&mut app, 30.0);
+    // The server walks the player the whole way, with no key pressed.
+    frames(&mut app, 15 * SECOND);
+    assert_eq!(busy(&app), 1);
+    app.probe_mut().objects_mut().world.use_done(0);
+    assert_eq!(busy(&app), 0);
+    // The next use waits its own answer from the start.
+    use_with_approach(&mut app, 3.0);
+    frames(&mut app, 10 * SECOND);
+    assert_eq!(busy(&app), 1);
+    app.shutdown();
+}

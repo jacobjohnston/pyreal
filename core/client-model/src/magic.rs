@@ -14,6 +14,9 @@ use pyreal_protocol::combat::{MagicCastTargetedSpell, MagicCastUntargetedSpell};
 use pyreal_rules::weenie::item_type;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod busy;
+pub use busy::{BusyEnd, BusyWatch, BUSY_TIMEOUT, WALKED_AWAY_GRACE};
+
 /// Spell-index flags. These are the **client's own** names, rather than names inferred from the server
 /// implementation.
 pub mod spell_index {
@@ -1163,7 +1166,7 @@ impl World {
                 target,
             },
         ));
-        self.magic.busy_count += 1;
+        self.magic.raise_busy();
         Ok(())
     }
 
@@ -1278,7 +1281,7 @@ impl World {
             })),
         }
         self.departure = Some(crate::world::Departure::Cast(spell_id));
-        self.magic.busy_count += 1;
+        self.magic.raise_busy();
         self.magic.casts_unanswered += 1;
         self.magic.casting = true;
         self.magic.cast_seen = None;
@@ -1301,7 +1304,8 @@ impl World {
     /// by a swing the server commenced, by an examine, by an allegiance request and by a teleport.
     /// Retail's count wraps below zero, so an acknowledgement nobody asked for leaves the busy
     /// cursor up until enough raises bring it back round to zero; this one floors at zero instead,
-    /// so a stray acknowledgement never leaves the cursor stuck.
+    /// so a stray acknowledgement never leaves the cursor stuck, and one that never comes is given
+    /// up on by [`World::end_overdue_busy`].
     pub fn use_done(&mut self, error: u32) -> u32 {
         // A matching shop refresh can precede its independently ordered inventory delivery.
         self.vendor_use_done(error);
@@ -1601,6 +1605,8 @@ pub struct MagicState {
     /// The busy count: how many actions the player asked for are still waiting on their answer.
     /// While it is not zero the pointer is the hourglass.
     pub busy_count: u32,
+    /// How long the busy count has gone unanswered ([`World::end_overdue_busy`]).
+    pub busy_watch: BusyWatch,
     /// A spell the player cast is still being cast: asked for, and neither it nor any cast asked
     /// for after it yet answered by the acknowledgement that ends an action, nor given up on
     /// ([`MagicState::still_casting`]).
