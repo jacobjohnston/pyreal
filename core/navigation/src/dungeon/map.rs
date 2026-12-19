@@ -18,6 +18,7 @@ use pyreal_primitives::num::math::{cos, sin};
 use pyreal_primitives::{DataId, Frame, LandblockId, Vec3};
 
 use super::blocked::{add_placed_objects_to, close_map_blocks_of};
+use super::floor_map::FloorInput;
 use super::geometry::DungeonGeometry;
 use super::graph::{build_graph, Graph};
 use crate::source::NavSource;
@@ -79,12 +80,29 @@ pub fn dungeon_map<S: NavSource + ?Sized>(source: &S, block: u16) -> Option<Dung
         return None;
     }
     let mut graph = build_graph(block, &cells);
+    // The openings from the dat, for the floor map: the graph has its ledges closed below.
+    let openings: Vec<(u32, u32)> = graph
+        .values()
+        .flat_map(|n| n.neighbors.iter().map(move |&nb| (n.cell, nb)))
+        .collect();
     let (portals, walls) = dungeon_map_polygons(&cells);
     let floors = dungeon_map_floor_polygons(&cells);
     let mut geometry = DungeonGeometry::build(&graph, &portals, &floors, &walls);
     let statics = dungeon_static_meshes(source, block, &cells, &floors);
     let placed_note = add_placed_objects_to(&mut geometry, &statics);
     let (blocked_note, ledge_note) = close_map_blocks_of(&mut graph, &geometry, &statics);
+    // The floor map, from the collision polygons of the cells and of what they place, built when
+    // first asked for (`BuildFloorMap`).
+    geometry.set_floor_input(FloorInput {
+        polys: dungeon_collision_polygons(&cells),
+        objects: statics
+            .iter()
+            .filter(|s| s.triangles.len() >= 3)
+            .map(|s| (s.cell_id, s.triangles.clone()))
+            .collect(),
+        openings,
+    });
+    geometry.set_whole_graph(&graph);
     Some(DungeonMap {
         graph,
         geometry,
@@ -125,6 +143,18 @@ pub fn dungeon_map_polygons(
 /// it, and [`DungeonGeometry::build`] keeps only what faces up.
 #[must_use]
 pub fn dungeon_map_floor_polygons(cells: &[DungeonCell]) -> Vec<(u32, Vec<Vec3>)> {
+    map_polygons(cells, true)
+}
+
+/// Every collision polygon of the cells placed in the landblock, whichever way it faces, each
+/// with its cell, the drawn ones for a cell with none, portals left out
+/// (`GetDungeonCollisionPolygons`): what the floor map is built from.
+#[must_use]
+pub fn dungeon_collision_polygons(cells: &[DungeonCell]) -> Vec<(u32, Vec<Vec3>)> {
+    map_polygons(cells, false)
+}
+
+fn map_polygons(cells: &[DungeonCell], floors_only: bool) -> Vec<(u32, Vec<Vec3>)> {
     let mut out = Vec::new();
     for c in cells {
         let polys: Vec<(&[Vec3], bool)> = if c.physics.is_empty() {
@@ -150,7 +180,7 @@ pub fn dungeon_map_floor_polygons(cells: &[DungeonCell]) -> Vec<(u32, Vec<Vec3>)
                 nz += (a.x - b.x) * (a.y + b.y);
             }
             let len = (nx * nx + ny * ny + nz * nz).sqrt();
-            if len < 0.0001 || nz.abs() / len < MAP_FLOOR_NZ {
+            if len < 0.0001 || (floors_only && nz.abs() / len < MAP_FLOOR_NZ) {
                 continue;
             }
             out.push((c.id.0, w));

@@ -2,7 +2,7 @@
 
 Written by the `rynth_settings` window's audit from the tables the window draws from, so it matches the window: do not edit it by hand. A row is ported when it is bound to a Pyreal setting that the window reads and writes live. Every other row is drawn greyed with Not ported yet, and the sentence below says what Pyreal is missing. Stable releases, built without the `rynth-unported` feature, leave those rows and the counts out (RELEASING.md).
 
-280 of 296 settings are ported; 16 are not.
+282 of 298 settings are ported; 16 are not.
 
 | Tab | Ported | Settings |
 | --- | --- | --- |
@@ -14,7 +14,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Combat | 51 | 59 |
 | Spell Combat | 23 | 23 |
 | Ranges | 6 | 6 |
-| Navigation | 40 | 40 |
+| Navigation | 42 | 42 |
 | Buffing | 37 | 37 |
 | Looting | 40 | 43 |
 | Inventory | 14 | 15 |
@@ -204,7 +204,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Corpse Acquisition (Yards): Corpse Max (yd) | Number 0.5 to 50, default 10 | yes | the dashboard's corpse-range. Kept in yards, as RynthAi does. |
 | Corpse Acquisition (Yards): Corpse Min (yd) | Number 0.5 to 20, default 2 | yes | The Rynth looter (rynth.range_min_yards). How near the looter walks to a corpse, never farther than Corpse Max. |
 
-## Navigation (40 of 40 ported)
+## Navigation (42 of 42 ported)
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
@@ -230,13 +230,15 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Doors: Door Detection Range (yd) | Number 0.1 to 70, default 5 | yes | Where to Hunt: door range |
 | Doors: Only Doors On My Path | On/off, default off | yes | Where to Hunt: only doors on my path |
 | Doors: Auto-Unlock Doors | On/off, default off | yes | Where to Hunt: unlock doors. The keys carried are tried, then a lockpick. On unless turned off. |
+| Doors: Attack Through Doors | On/off, default on | yes | Where to Hunt (hunt.attack_through_doors). A locked door gets no key or lockpick from it. Those are tried when a route's walk fails at the door. |
 | Getting Back On Route: Go To Closest Waypoint | On/off, default on | yes | Where to Hunt: go to closest waypoint. A route started again still begins as Pyreal begins one. |
 | Dungeon Patrol: Coverage | Choice of Whole dungeon, Loops only, Everything, Sweep (by sight), default Whole dungeon | yes | Where to Hunt (hunt.coverage). Dead ends are counted over Pyreal's rooms. Once through, then stop is Pyreal's own. |
 | Dungeon Patrol: Sight Distance (yd) | Number 5 to 60, default 20 | yes | Where to Hunt: sight distance |
 | Dungeon Patrol: Skip Dead Ends Up To (cells) | Whole number 0 to 30, default 10 | yes | Where to Hunt: skip dead ends |
+| Dungeon Patrol: Patrol Follows Monsters | On/off, default on | yes | Where to Hunt (hunt.follows_monsters). It runs the dungeon hunt's rounds (/ra dunhunt rounds) under the name Dungeon Patrol. Explore chosen under Coverage still explores. |
 | Dungeon Patrol: Avoid Lava/Acid Floors | On/off, default on | yes | Where to Hunt (hunt.avoid_floors). The floor pictures are listed in HazardTextures.txt in Pyreal's RynthSuite folder, as RynthAi lists them. /ra hazard learnhere adds one. |
 | Dungeon Patrol: Traverse Known Traps | On/off, default off | yes | Where to Hunt (hunt.traverse_traps) |
-| Dungeon Patrol: Distance From Walls (yd) | Number 0.5 to 2, default 1 | yes | Where to Hunt (hunt.wall_metres). Kept in metres. |
+| Dungeon Patrol: Distance From Walls (yd) | Number 0.5 to 4, default 2.5 | yes | Where to Hunt (hunt.wall_metres). Kept in metres. |
 | Dungeon Patrol: Walk Into Rooms From (yd) | Number 3 to 40, default 10 | yes | Where to Hunt: walk into rooms from. A room this big across is never skipped as a dead end. |
 | Outdoor Hunt: Hunt Range (yd) | Number 10 to 2000, default 60 | yes | Where to Hunt: range. Where to Hunt's range, whole metres (RynthAi's yards are the game's metres). |
 | Outdoor Hunt: Hunt Radius (yd) | Number 0 to 2000, default 0 | yes | Where to Hunt: radius. Where to Hunt's radius, whole metres; 0 is anywhere. |

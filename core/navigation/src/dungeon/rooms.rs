@@ -42,7 +42,8 @@ const DOORWAY_STANDOFF_SHORTEST: f64 = 1.0;
 const DOORWAY_STANDOFF_STEP: f64 = 0.25;
 
 /// The wall distance a walk to somewhere and a detour always keep (`WallClearance`).
-pub const WALL_CLEARANCE: f64 = DungeonPatrolOptions::WALL_CLEARANCE_DEFAULT;
+/// The patrol's own default is 2.5 m since 2026-12-14 ([`DungeonPatrolOptions`]); this stays.
+pub const WALL_CLEARANCE: f64 = 1.0;
 // How far a point may be pushed off where its rule put it to get that clearance
 // (`DoorwayPushMax`, `CornerPushMax`, `MiddlePushMax`).
 const DOORWAY_PUSH_MAX: f64 = 2.0;
@@ -179,6 +180,32 @@ pub(crate) fn build_room_patrol(
     log: &mut PatrolLog,
 ) -> Option<LaidRoute> {
     let rooms = build_rooms(graph, geo, hazards, true);
+    let walk = room_walk(graph, start_cell, main_route, hazards, &rooms)?;
+    let steps: Vec<Step> = walk
+        .iter()
+        .map(|e| Step {
+            from: e.from,
+            to: e.to,
+            key: e.key,
+        })
+        .collect();
+    let mut route = LaidRoute::new(RouteShape::Circular);
+    let (pts, _) = emit_steps(
+        graph, geo, &rooms, steps, true, None, 0, None, 0, o, false, log,
+    );
+    route.points = pts;
+    Some(route)
+}
+
+/// The closed walk over `rooms` taking every doorway between the main route's rooms once, as
+/// doorway steps (`RoomWalk`); `None` when there is nothing to walk.
+pub(crate) fn room_walk(
+    graph: &Graph,
+    start_cell: u32,
+    main_route: &CellSet,
+    hazards: Hazards<'_>,
+    rooms: &DungeonRooms,
+) -> Option<Vec<RoomEdge>> {
     let mut patrol_rooms: NetSet<usize> = NetSet::new();
     for c in main_route.iter() {
         if let Some(&r) = rooms.room_of.get(&c) {
@@ -187,7 +214,7 @@ pub(crate) fn build_room_patrol(
     }
     // ORDER-OK: the doorways are counted and looked up only.
     let (adj, edges): (NetMap<usize, Vec<RoomEdge>>, HashSet<u64>) =
-        room_edges(graph, &rooms, &patrol_rooms, hazards);
+        room_edges(graph, rooms, &patrol_rooms, hazards);
     if edges.is_empty() {
         return None;
     }
@@ -249,23 +276,7 @@ pub(crate) fn build_room_patrol(
             walk.extend(back);
         }
     }
-    if walk.is_empty() {
-        return None;
-    }
-    let steps: Vec<Step> = walk
-        .iter()
-        .map(|e| Step {
-            from: e.from,
-            to: e.to,
-            key: e.key,
-        })
-        .collect();
-    let mut route = LaidRoute::new(RouteShape::Circular);
-    let (pts, _) = emit_steps(
-        graph, geo, &rooms, steps, true, None, 0, None, 0, o, false, log,
-    );
-    route.points = pts;
-    Some(route)
+    (!walk.is_empty()).then_some(walk)
 }
 
 /// The doorways between `among`'s rooms both ways round, none into or out of a hazard and none
@@ -1713,7 +1724,7 @@ pub(crate) fn append(pts: &mut Vec<PatrolPoint>, p: PatrolPoint) {
 
 /// Drops the points within 0.25 m of the straight line through their neighbours, over and over
 /// (`DropCollinear`).
-fn drop_collinear(pts: &mut Vec<PatrolPoint>, closed: bool) {
+pub(crate) fn drop_collinear(pts: &mut Vec<PatrolPoint>, closed: bool) {
     let mut changed = true;
     while changed && pts.len() > 2 {
         changed = false;

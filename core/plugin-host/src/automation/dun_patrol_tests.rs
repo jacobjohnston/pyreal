@@ -16,6 +16,7 @@ const OUTDOOR_CELL: u32 = 0xC4B6_0002;
 #[derive(Debug, Default)]
 struct Scripted {
     portals: RefCell<Vec<PatrolPortal>>,
+    doors: RefCell<Vec<DoorSighting>>,
     textures: Vec<u32>,
     hazard_world: HazardWorld,
 }
@@ -29,6 +30,9 @@ impl PatrolWorld for Scripted {
     }
     fn textures(&self) -> Vec<u32> {
         self.textures.clone()
+    }
+    fn doors(&self) -> Vec<DoorSighting> {
+        self.doors.borrow().clone()
     }
     fn hazard_world(&self) -> HazardWorld {
         self.hazard_world
@@ -124,6 +128,7 @@ fn build(landblock: u16, portals: Vec<PatrolPortal>) -> DunPatrolBuild {
         cells: 3,
         mapped: true,
         plan: None,
+        shut_openings: BTreeSet::new(),
     }
 }
 
@@ -268,7 +273,8 @@ fn where_to_hunts_settings_are_the_patrols_in_range_and_a_fresh_one_is_the_defau
     assert!((o.look_in_room_meters - 3.0).abs() < 1e-9);
     assert!((o.sight_meters - 60.0).abs() < 1e-9);
     assert!(!o.avoid_hazard_floors, "floors off");
-    assert!((o.wall_clearance - 2.0).abs() < 1e-9, "walls 9 to 2 m");
+    // The most is 4 m since the floor map (2026-12-14); it was 2 m.
+    assert!((o.wall_clearance - 4.0).abs() < 1e-9, "walls 9 to 4 m");
     // In range, every value passes through (`OptionsFromSettings`).
     let w = WhereToHunt {
         coverage: Coverage::Loops,
@@ -545,7 +551,8 @@ fn a_portal_coming_into_view_lays_the_patrol_again_round_it() {
     let world = Scripted::default();
     let store = Kept::default();
     let (mut p, route) = running(&world, &store);
-    let mut portal = PatrolPortal::new(0x7000_0005, "Summoned Portal", 80.0, -80.0, 0.0);
+    // On the lap, between its points.
+    let mut portal = PatrolPortal::new(0x7000_0005, "Summoned Portal", 72.0, -80.0, 0.0);
     portal.cell = PATROL_CELL;
     world.portals.borrow_mut().push(portal.clone());
     // Looked for once a second after the build.
@@ -677,6 +684,9 @@ fn the_patrol_key_off_before_the_start_is_laid_drops_it() {
     let world = Scripted::default();
     let store = Kept::default();
     let mut n = crate::automation::Native::open(None, "DreamWeave", "Mira");
+    // The lap's start: with Patrol Follows Monsters on the key starts the rounds instead
+    // (`dun_hunt_tests`, the same rule).
+    n.where_to_hunt.follows_monsters = false;
     let mut w = n.where_to_hunt.clone();
     w.patrol = true;
     n.set_where_to_hunt(w.clone());
@@ -1114,4 +1124,206 @@ fn a_listed_trap_casting_on_the_character_by_it_is_a_hurt() {
     let other = line("Tusker Guard casts Vulnerability Other on you");
     let frame = HookFrame::new(&view, &model, &table, 1.0, 1.0, &other, &[]).with_places(&by);
     assert!(n.trap_fired(&frame).is_none(), "a monster's cast");
+}
+
+// RynthAiPlugin.PatrolPortals (Tusker Cave, 2026-12-15): a portal the lap as laid keeps clear of
+// already is only noted, with no new lap, which may go round the other way from where it stands.
+#[test]
+fn a_portal_the_lap_keeps_clear_of_already_lays_nothing_again() {
+    let world = Scripted::default();
+    let store = Kept::default();
+    let (mut p, route) = running(&world, &store);
+    // 10 m past the lap's end, its radius 3 m.
+    let mut portal = PatrolPortal::new(0x7000_0006, "Portal to Town", 85.0, -80.0, 0.0);
+    portal.cell = PATROL_CELL;
+    world.portals.borrow_mut().push(portal);
+    let dos = p.tick(&facts(&world, 1100, Some(&route)), &store);
+    assert!(asks(&dos).is_empty(), "{dos:?}");
+    assert!(dos.iter().any(|d| matches!(d, Do::Log(l)
+        if l.contains("0x70000006 'Portal to Town' came into view; the lap keeps clear of it already"))));
+    // Noted: not said again.
+    let dos = p.tick(&facts(&world, 2200, Some(&route)), &store);
+    assert!(dos.is_empty(), "{dos:?}");
+}
+
+fn door(id: u32, x: f64, y: f64, usable: i32) -> DoorSighting {
+    DoorSighting {
+        id,
+        name: "Iron Door".into(),
+        cell: PATROL_CELL,
+        x,
+        y,
+        z: 0.0,
+        open: false,
+        puzzle: false,
+        usable,
+    }
+}
+
+// RynthAiPlugin.PatrolDoors (2026-12-15): a door the opener gives up on (locked, no key) had the
+// patrol run at it every lap until it counted as stuck for good. Its openings are closed and the
+// lap laid again at once; seen open, its way is back on the lap.
+#[test]
+fn a_door_the_opener_gives_up_on_is_patrolled_round_and_back_on_the_lap_once_seen_open() {
+    let world = Scripted::default();
+    let store = Kept::default();
+    let (mut p, route) = running(&world, &store);
+    world
+        .doors
+        .borrow_mut()
+        .push(door(0x7A00_0001, 65.0, -80.0, 0x20));
+    assert!(asks(&p.tick(&facts(&world, 100, Some(&route)), &store)).is_empty());
+    p.note_door_refused(0x7A00_0001, "is locked");
+    let dos = p.tick(&facts(&world, 200, Some(&route)), &store);
+    let a = asks(&dos);
+    assert_eq!(a.len(), 1, "laid again at once: {dos:?}");
+    assert_eq!(
+        a[0].shut_doors.iter().map(|d| d.id).collect::<Vec<_>>(),
+        [0x7A00_0001]
+    );
+    assert_eq!(
+        said(&dos),
+        ["DunNav-Patrol: Iron Door is locked → patrolling round it."]
+    );
+    p.asked_as(60);
+    let mut b = build(0x5756, Vec::new());
+    b.shut_openings = BTreeSet::from([0x0124_0125_u64]);
+    let dos = p.answered(60, &built(b), &facts(&world, 300, Some(&route)));
+    assert!(dos
+        .iter()
+        .any(|d| matches!(d, Do::Log(l) if l.contains("laid again round 1 shut door(s), 1 opening(s) closed"))));
+    let (route, _) = installed(&dos).expect("installed");
+    assert_eq!(
+        p.shut_openings(0x5756),
+        BTreeSet::from([0x0124_0125_u64]),
+        "the ways back on the floor map keep out of it"
+    );
+    assert!(
+        p.shut_openings(0x0083).is_empty(),
+        "only in the patrol's dungeon"
+    );
+    // Given up on again: nothing more.
+    p.note_door_refused(0x7A00_0001, "is locked");
+    assert!(asks(&p.tick(&facts(&world, 400, Some(&route)), &store)).is_empty());
+    // A door of another dungeon is nothing to this one.
+    world.doors.borrow_mut().push(DoorSighting {
+        cell: OTHER_DUNGEON_CELL,
+        ..door(0x7A00_0002, 65.0, -80.0, 0x20)
+    });
+    p.note_door_refused(0x7A00_0002, "is locked");
+    assert!(asks(&p.tick(&facts(&world, 500, Some(&route)), &store)).is_empty());
+    // Seen open: its openings back on the lap.
+    world.doors.borrow_mut()[0].open = true;
+    let dos = p.tick(&facts(&world, 1600, Some(&route)), &store);
+    let a = asks(&dos);
+    assert_eq!(a.len(), 1, "{dos:?}");
+    assert!(a[0].shut_doors.is_empty());
+    assert!(dos
+        .iter()
+        .any(|d| matches!(d, Do::Log(l) if l.contains("Iron Door 0x7A000001 is open now"))));
+    p.asked_as(61);
+    let dos = p.answered(
+        61,
+        &built(build(0x5756, Vec::new())),
+        &facts(&world, 1700, Some(&route)),
+    );
+    let (route, _) = installed(&dos).expect("installed");
+    assert!(p.shut_openings(0x5756).is_empty());
+    // The route walk's own give-up (its keys and lockpicks tried) counts once.
+    world.doors.borrow_mut()[0].open = false;
+    p.note_doors_given_up(&BTreeSet::from([0x7A00_0001]));
+    let dos = p.tick(&facts(&world, 1800, Some(&route)), &store);
+    assert_eq!(
+        said(&dos),
+        ["DunNav-Patrol: Iron Door won't open → patrolling round it."]
+    );
+    p.asked_as(62);
+    let _ = p.answered(
+        62,
+        &built(build(0x5756, Vec::new())),
+        &facts(&world, 1900, Some(&route)),
+    );
+    p.note_doors_given_up(&BTreeSet::from([0x7A00_0001]));
+    assert!(
+        p.door_refused.is_empty(),
+        "the same give-up is not noted twice"
+    );
+    // A new landblock forgets them with the other stuck openings.
+    p.forget_stuck(0x0083);
+    assert!(p.shut_doors.is_empty() && p.shut_openings.is_empty());
+}
+
+// RynthAiPlugin.PatrolDoors' LeverDoorOnTheLap: a shut door no one can use (a lever opens it) is
+// closed for the lap as soon as it is seen; the lap is laid again only when it comes within 2 m.
+#[test]
+fn a_lever_door_is_closed_for_the_lap_and_laid_round_when_the_lap_comes_by_it() {
+    let world = Scripted::default();
+    let store = Kept::default();
+    let (mut p, route) = running(&world, &store);
+    // 10 m off the lap.
+    world
+        .doors
+        .borrow_mut()
+        .push(door(0x7A00_0003, 67.0, -70.0, 0x1));
+    // A door used from afar is the opener's, not this.
+    world
+        .doors
+        .borrow_mut()
+        .push(door(0x7A00_0004, 68.0, -80.0, 0x20));
+    assert!(asks(&p.tick(&facts(&world, 100, Some(&route)), &store)).is_empty());
+    // On the lap.
+    world
+        .doors
+        .borrow_mut()
+        .push(door(0x7A00_0005, 68.0, -80.5, 0x1));
+    assert!(
+        asks(&p.tick(&facts(&world, 600, Some(&route)), &store)).is_empty(),
+        "looked at once a second"
+    );
+    let dos = p.tick(&facts(&world, 1200, Some(&route)), &store);
+    let a = asks(&dos);
+    assert_eq!(a.len(), 1, "{dos:?}");
+    assert_eq!(
+        a[0].shut_doors.iter().map(|d| d.id).collect::<Vec<_>>(),
+        [0x7A00_0003, 0x7A00_0005],
+        "both lever doors closed, the one off the lap too"
+    );
+    assert_eq!(
+        said(&dos),
+        ["DunNav-Patrol: a door ahead opens only from elsewhere (a lever) → patrolling round it."]
+    );
+}
+
+// The lap's follow into the next dungeon is armed only while the lap runs, and a running lap
+// shows its key: there is no follow waiting behind a key that shows off.
+#[test]
+fn the_laps_follow_is_armed_only_while_its_key_shows_on() {
+    let world = Scripted::default();
+    let store = Kept::default();
+    let (mut p, route) = running(&world, &store);
+    let f = |now, cell, on: bool, flag| Facts {
+        here: Some(at(cell)),
+        running: on,
+        route_on: on,
+        flag,
+        ..facts(&world, now, Some(&route))
+    };
+    assert!(p.tick(&f(100, PATROL_CELL, true, true), &store).is_empty());
+    // Out on the landscape with the lap running: the key is shown on.
+    let dos = p.tick(&f(200, OUTDOOR_CELL, true, false), &store);
+    assert!(dos.contains(&Do::Flag(true)), "{dos:?}");
+    // Stopped out there (the key off, Stop All): nothing is shown or asked, and the follow is
+    // forgotten, so the next dungeon is not followed into.
+    let dos = p.tick(&f(300, OUTDOOR_CELL, false, false), &store);
+    assert!(dos.is_empty(), "{dos:?}");
+    let dos = p.tick(&f(400, OTHER_DUNGEON_CELL, false, false), &store);
+    assert!(dos.is_empty(), "{dos:?}");
+    let dos = p.tick(&f(500, OTHER_DUNGEON_CELL, true, false), &store);
+    assert!(asks(&dos).is_empty(), "not followed: {dos:?}");
+    assert!(
+        said(&dos)
+            .iter()
+            .any(|l| l.contains("Press Patrol to patrol here")),
+        "{dos:?}"
+    );
 }

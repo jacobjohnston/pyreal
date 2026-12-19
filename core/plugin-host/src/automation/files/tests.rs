@@ -920,6 +920,43 @@ fn metaf_reads_an_unbraced_text_argument_to_the_end_of_its_line() {
 }
 
 #[test]
+fn metaf_reads_a_view_s_xml_over_several_lines_and_still_refuses_other_open_braces() {
+    let text = "STATE: {S} ~~ {\r\n\tIF:\tAlways\r\n\t\tDO:\tDoAll\r\n\t\t\t\t\tCreateView {Remote} {<view>\r\n<a b=\"{c}\" />\n</view>}\r\n\t\t\t\t\tSetState {T}\r\n\tIF:\tNever\r\n\t\tDO:\tCreateView {One} {<view/>}\r\n~~ }\r\n";
+    let m = metaf::parse(text).expect("reads");
+    let rules = m.get("rules").as_list().expect("rules");
+    assert_eq!(rules.len(), 2);
+    let acts = rules[0].get("action").get("data").as_list().expect("two");
+    assert_eq!(acts.len(), 2);
+    assert_eq!(acts[0].get("data").get("n").as_str(), Some("Remote"));
+    assert_eq!(
+        acts[0].get("data").get("x").as_str(),
+        Some("<view>\r\n<a b=\"{c}\" />\n</view>")
+    );
+    assert_eq!(acts[1].get("data").as_str(), Some("T"));
+    assert_eq!(
+        rules[1].get("action").get("data").get("x").as_str(),
+        Some("<view/>")
+    );
+    // A view that is never closed, and an open brace in any other line, stop the reading.
+    let e = metaf::parse("STATE: {S} ~~ {\n\tIF:\tAlways\n\t\tDO:\tCreateView {V} {<view>\n")
+        .expect_err("never closed");
+    assert!(
+        e.starts_with("line 3:") && e.contains("never closed"),
+        "{e}"
+    );
+    let e = metaf::parse("STATE: {S} ~~ {\n\tIF:\tAlways\n\t\tDO:\tChat {a\nb}\n~~ }\n")
+        .expect_err("a chat line is one line");
+    assert!(
+        e.starts_with("line 3:") && e.contains("never closed"),
+        "{e}"
+    );
+    // The line a later mistake is on is counted past the view's lines.
+    let e = metaf::parse("STATE: {S} ~~ {\n\tIF:\tAlways\n\t\tDO:\tCreateView {V} {<v>\n</v>}\n\tIF:\tItemCountLE x {y}\n\t\tDO:\tNone\n~~ }\n")
+        .expect_err("bad");
+    assert!(e.starts_with("line 5:"), "{e}");
+}
+
+#[test]
 fn metaf_keeps_braces_whole_and_says_the_line_where_it_stopped() {
     let m = metaf::parse("STATE: {S} ~~ {\n\tIF:\tExpr {a{b}c ~~ d}\n\t\tDO:\tChat {x}\n~~ }\n")
         .expect("reads");
@@ -2875,14 +2912,67 @@ fn rynthai_navigation_settings_come_into_the_hunts_file() {
     assert_eq!((w.dead_ends, w.look_in, w.sight), (4, 15.0, 60.0));
     assert!(!w.avoid_floors, "Avoid Lava/Acid Floors off");
     assert_eq!(w.wall_distance, 1.25);
-    // Distance From Walls out of RynthAi's 0.5 to 2, and the floors left on.
+    // Distance From Walls out of RynthAi's 0.5 to 4 (2 before the floor map, 2026-12-14), and
+    // the floors left on.
     let (kind, v) = rynth::read(r#"{"DunPatrolAvoidFloors": true, "DunPatrolWallDistance": 9}"#)
         .expect("reads");
     let b = rynth::bundle(kind, &v, &dereth());
     let t = b.sections.get("hunt").cloned().expect("a hunt section");
     let (w, _) = crate::automation::hunt::where_to_hunt(&toml::to_string(&t).expect("text"));
     assert!(w.avoid_floors);
-    assert_eq!(w.wall_distance, 2.0);
+    assert_eq!(w.wall_distance, 4.0);
+    assert!(
+        w.follows_monsters,
+        "Patrol Follows Monsters on when not said"
+    );
+    // Patrol Follows Monsters off: the fixed lap.
+    let (kind, v) = rynth::read(r#"{"PatrolFollowsMonsters": false}"#).expect("reads");
+    let b = rynth::bundle(kind, &v, &dereth());
+    let t = b.sections.get("hunt").cloned().expect("a hunt section");
+    let (w, _) = crate::automation::hunt::where_to_hunt(&toml::to_string(&t).expect("text"));
+    assert!(!w.follows_monsters);
+    // Attack Through Doors: on when not said, as RynthAi's older profiles leave it.
+    assert!(w.attack_through_doors);
+    let (kind, v) = rynth::read(r#"{"AttackThroughDoors": false}"#).expect("reads");
+    let b = rynth::bundle(kind, &v, &dereth());
+    let t = b.sections.get("hunt").cloned().expect("a hunt section");
+    let (w, _) = crate::automation::hunt::where_to_hunt(&toml::to_string(&t).expect("text"));
+    assert!(!w.attack_through_doors);
+}
+
+// PatrolSettingsTests.OldWallDistanceMovesOnce: RynthAi's old default wall distance, 1.0 m, comes
+// in as the new one, 2.5 m; a 1.0 m its window marks as chosen, and any other value, stay.
+#[test]
+fn rynthais_old_wall_distance_comes_in_as_the_new_default() {
+    let walls = |json: &str| {
+        let (kind, v) = rynth::read(json).expect("reads");
+        let b = rynth::bundle(kind, &v, &dereth());
+        let t = b.sections.get("hunt").cloned().expect("a hunt section");
+        let (w, why) = crate::automation::hunt::where_to_hunt(&toml::to_string(&t).expect("text"));
+        assert_eq!(why, None, "{json}");
+        assert!(
+            !b.left_out.iter().any(|l| l.name == "DunPatrolWallOneMetre"),
+            "{json}: {:?}",
+            b.left_out
+        );
+        w.wall_distance
+    };
+    assert_eq!(
+        walls(r#"{"DunPatrolWallDistance": 1.0}"#),
+        2.5,
+        "the old default"
+    );
+    assert_eq!(walls(r#"{"DunPatrolWallDistance": 1.4}"#), 1.4, "chosen");
+    assert_eq!(walls(r#"{"DunPatrolWallDistance": 0}"#), 2.5, "nonsense");
+    assert_eq!(
+        walls(r#"{"DunPatrolWallDistance": 1.0, "DunPatrolWallOneMetre": true}"#),
+        1.0,
+        "1.0 m chosen in the window"
+    );
+    assert_eq!(
+        walls(r#"{"DunPatrolWallDistance": 1.0, "DunPatrolWallOneMetre": false}"#),
+        2.5
+    );
 }
 
 #[test]

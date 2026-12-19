@@ -88,6 +88,9 @@ pub struct WhereToHunt {
     pub doors_on_path: bool,
     /// A locked door is tried with keys and a lockpick (RynthAi's Auto-Unlock Doors).
     pub unlock_doors: bool,
+    /// Stuck 3 s at a closed door in a fight or on a walk, the door is opened, Open Doors on or
+    /// not (RynthAi's Attack Through Doors, the owner 2026-12-11).
+    pub attack_through_doors: bool,
     /// Dead ends of this many dungeon cells or fewer are not patrolled.
     pub dead_ends: u32,
     /// A room this many metres across is never left out as a dead end (RynthAi's window calls
@@ -104,6 +107,10 @@ pub struct WhereToHunt {
     /// How far the RynthAi patrol's points keep from walls, metres (RynthAi's Distance From
     /// Walls, whose yards are the game's metres).
     pub wall_distance: f32,
+    /// The Patrol key in a dungeon follows the monsters (RynthAi's Patrol Follows Monsters): the
+    /// dungeon hunt making its rounds, to the monsters and back to where they were found as they
+    /// come due. Off, the fixed lap through every room.
+    pub follows_monsters: bool,
 }
 
 impl Default for WhereToHunt {
@@ -128,12 +135,14 @@ impl Default for WhereToHunt {
             door_range: 5.0,
             doors_on_path: false,
             unlock_doors: true,
+            attack_through_doors: true,
             dead_ends: HuntSettings::default().dead_ends,
             look_in: HuntSettings::default().look_in,
             sight: HuntSettings::default().sight,
             avoid_floors: HuntSettings::default().avoid_floors,
             traverse_traps: false,
             wall_distance: HuntSettings::default().wall_distance,
+            follows_monsters: true,
         }
     }
 }
@@ -194,7 +203,8 @@ pub const DOOR_RANGE: (f32, f32) = (0.1, 70.0);
 pub const DEAD_ENDS_MOST: u32 = 30;
 pub const LOOK_IN: (f32, f32) = (3.0, 40.0);
 pub const SIGHT: (f32, f32) = (5.0, 60.0);
-pub const WALL_DISTANCE: (f32, f32) = (0.5, 2.0);
+/// Up to 4 m since the floor map (2026-12-14); it was 2 m.
+pub const WALL_DISTANCE: (f32, f32) = (0.5, 4.0);
 
 /// The bounds of the wait after a portal, seconds.
 pub const POST_PORTAL: (f32, f32) = (0.0, 30.0);
@@ -282,8 +292,10 @@ pub fn where_to_hunt(text: &str) -> (WhereToHunt, Option<String>) {
         ("open_doors", &mut w.open_doors),
         ("doors_on_path", &mut w.doors_on_path),
         ("unlock_doors", &mut w.unlock_doors),
+        ("attack_through_doors", &mut w.attack_through_doors),
         ("avoid_floors", &mut w.avoid_floors),
         ("traverse_traps", &mut w.traverse_traps),
+        ("follows_monsters", &mut w.follows_monsters),
     ] {
         if let Some(on) = doc.get(key).and_then(toml::Value::as_bool) {
             *field = on;
@@ -394,8 +406,18 @@ pub fn where_to_hunt_toml(w: &WhereToHunt) -> String {
         ("open_doors", w.open_doors, usual.open_doors),
         ("doors_on_path", w.doors_on_path, usual.doors_on_path),
         ("unlock_doors", w.unlock_doors, usual.unlock_doors),
+        (
+            "attack_through_doors",
+            w.attack_through_doors,
+            usual.attack_through_doors,
+        ),
         ("avoid_floors", w.avoid_floors, usual.avoid_floors),
         ("traverse_traps", w.traverse_traps, usual.traverse_traps),
+        (
+            "follows_monsters",
+            w.follows_monsters,
+            usual.follows_monsters,
+        ),
     ] {
         if on != was {
             doc.insert(key.into(), on.into());
@@ -899,16 +921,26 @@ mod tests {
             door_range: 12.5,
             doors_on_path: true,
             unlock_doors: false,
+            attack_through_doors: false,
             dead_ends: 3,
             look_in: 25.0,
             sight: 45.0,
             avoid_floors: false,
             traverse_traps: true,
             wall_distance: 1.75,
+            follows_monsters: false,
         };
         let (back, why) = where_to_hunt(&where_to_hunt_toml(&w));
         assert_eq!(why, None);
         assert_eq!(back, w);
+        assert!(
+            where_to_hunt("").0.follows_monsters,
+            "Patrol Follows Monsters starts on"
+        );
+        assert!(
+            where_to_hunt("").0.attack_through_doors,
+            "Attack Through Doors starts on"
+        );
         assert!(!where_to_hunt("").0.on_login, "Hunt On Login starts off");
         assert!(
             !where_to_hunt("").0.patrol_on_login,
@@ -970,7 +1002,8 @@ post_portal = 99
         // RynthAi's defaults, and nothing written for them.
         let usual = WhereToHunt::default();
         assert!(usual.avoid_floors);
-        assert!((usual.wall_distance - 1.0).abs() < f32::EPSILON);
+        // 2.5 m since the floor map (2026-12-14); it was 1.0 m.
+        assert!((usual.wall_distance - 2.5).abs() < f32::EPSILON);
         let text = where_to_hunt_toml(&usual);
         assert!(
             !text.contains("avoid_floors") && !text.contains("wall_distance"),
@@ -990,15 +1023,26 @@ post_portal = 99
         assert_eq!(back, w);
         assert!(!back.settings().avoid_floors);
         assert!((back.settings().wall_distance - 0.75).abs() < f32::EPSILON);
-        // Out of RynthAi's 0.5 to 2 metres, it is brought into them.
+        // Out of RynthAi's 0.5 to 4 metres (2 before the floor map, 2026-12-14), it is brought
+        // into them.
         let walls = |text: &str| where_to_hunt(text).0.wall_distance;
         for (text, held) in [
-            ("wall_distance = 9", 2.0),
+            ("wall_distance = 9", 4.0),
             ("wall_distance = 0.1", 0.5),
             ("wall_distance = 1", 1.0),
+            ("", 2.5),
         ] {
             assert!((walls(text) - held).abs() < f32::EPSILON, "{text}");
         }
+        // The old default, 1.0 m, was never written, so a file that kept it comes in at the new
+        // one; 1.0 m chosen since is written, and stays (RynthAi's `DunPatrolWallOneMetre`).
+        let one = WhereToHunt {
+            wall_distance: 1.0,
+            ..WhereToHunt::default()
+        };
+        let text = where_to_hunt_toml(&one);
+        assert!(text.contains("wall_distance = 1"), "{text}");
+        assert!((walls(&text) - 1.0).abs() < f32::EPSILON, "{text}");
     }
 
     #[test]

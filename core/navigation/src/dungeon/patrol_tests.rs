@@ -30,6 +30,7 @@ fn node(cell: u32, x: f64, y: f64, z: f32) -> Node {
         z,
         neighbors: Vec::new(),
         visible: None,
+        on_floor: false,
     }
 }
 
@@ -1044,8 +1045,15 @@ fn doorways_a_doorway_point_near_a_far_wall_moves_back_along_the_centre_line() {
     let pts = path(&d, Some(&geo), (2.0, 5.0), (12.3, -8.0), &[room, corr]);
     let exit = *pts.iter().find(|p| p.x > 10.0).unwrap();
     near(exit.y, 5.0, 1e-3, "on the centre line");
-    near(exit.x, 13.5, 0.13, "3.5 m beyond");
-    assert!(clear_at(&geo, &exit) >= 0.98);
+    // 2026-12-14: with the wall distance at 2.5 m (it was 1) a corridor narrower than twice it
+    // gets its middle (x 12.0 here), not a point 1 m off the far wall (x 13.5, as before).
+    assert!(
+        (11.8..=12.8).contains(&exit.x),
+        "in the corridor's middle, not by its far wall (x {:.2})",
+        exit.x
+    );
+    let clear = clear_at(&geo, &exit);
+    assert!(clear >= 1.95, "2 m or more from the walls ({clear:.2})");
     assert!(exit.doorway);
     near(pts[0].x, 6.0, 1e-3, "the approach keeps its 4 m");
 }

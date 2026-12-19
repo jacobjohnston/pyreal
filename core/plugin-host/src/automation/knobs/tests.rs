@@ -238,7 +238,8 @@ fn a_value_out_of_range_is_brought_into_it_and_a_wrong_one_is_refused() {
         ("heal.stamina_kit_min_chance", "250", "100"),
         ("combat.switch_wait_ms", "9000", "3000"),
         ("combat.melee_power", "49.6", "50"),
-        ("hunt.wall_metres", "9", "2"),
+        // The most is 4 m since the floor map (2026-12-14); it was 2 m.
+        ("hunt.wall_metres", "9", "4"),
         ("hunt.wall_metres", "0.1", "0.5"),
     ] {
         n.set_knob(key, written).expect("taken");

@@ -71,6 +71,7 @@ impl Sample {
                 z: 0.0,
                 neighbors: Vec::new(),
                 visible: None,
+                on_floor: false,
             },
         );
         self.floors.push((id, rect(x0, y0, x1, y1)));
@@ -456,6 +457,47 @@ fn stuck_for_good_in_an_opening_closes_it_and_the_patrol_is_laid_round_it() {
     assert!(
         !after.route.points.iter().any(|p| in_cell(&map, p, d.side)),
         "its lap keeps out of the side room"
+    );
+}
+
+// RynthAiPlugin.PatrolDoors (2026-12-15): a door the patrol can't open, standing in the doorway
+// into the side room, has its opening closed and the lap laid round it.
+#[test]
+fn a_shut_door_closes_its_opening_and_the_lap_is_laid_round_it() {
+    let d = Sample::new();
+    let map = d.map();
+    let o = try_build_dun_patrol(&ask_at(d.start(), 15.0, 15.0), Some(&map), None);
+    assert!(
+        built(&o).shut_openings.is_empty(),
+        "no door, nothing closed"
+    );
+    let dw = map
+        .geometry
+        .try_get_doorway(d.e1, d.side)
+        .expect("a doorway");
+    let mut ask = ask_at(d.start(), 15.0, 15.0);
+    ask.shut_doors = vec![super::super::explore_run::DoorSighting {
+        id: 0x7A00_0001,
+        name: "Door".to_owned(),
+        cell: d.e1,
+        x: dw.x,
+        y: dw.y,
+        z: 0.0,
+        open: false,
+        puzzle: false,
+        usable: -1,
+    }];
+    let o = try_build_dun_patrol(&ask, Some(&map), None);
+    let after = built(&o);
+    assert!(after.shut_openings.contains(&edge_key(d.e1, d.side)));
+    assert!(
+        !after.route.points.iter().any(|p| in_cell(&map, p, d.side)),
+        "its lap keeps out of the side room"
+    );
+    assert!(
+        o.log.iter().any(|l| l.contains("of 1 shut door(s) closed")),
+        "{:?}",
+        o.log
     );
 }
 

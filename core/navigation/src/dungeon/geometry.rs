@@ -21,6 +21,7 @@ use pyreal_primitives::num::math::{cos, sin};
 use pyreal_primitives::num::to_i32_f64;
 use pyreal_primitives::Vec3;
 
+use super::floor_map::{FloorInput, FloorMap};
 use super::graph::{Graph, Node};
 
 pub use placed::{
@@ -244,6 +245,23 @@ pub struct DungeonGeometry {
     // ORDER-OK: lookup only.
     clearance_memo: Mutex<HashMap<(i64, i64, i64, i64), f64>>,
     models: Mutex<solid::ModelCache>,
+    /// Where a character can stand ([`FloorMap`]), built when first asked for
+    /// (`FloorMapSource`, `FloorMap`).
+    floor_map: Mutex<FloorSlot>,
+    /// Each cell's neighbours in the dungeon's own graph, its ledges and blocked doorways closed
+    /// (`_cachedGraph`): what a patrol's graph has closed besides is told from it.
+    // ORDER-OK: lookup only.
+    whole_graph: HashMap<u32, Vec<u32>>,
+}
+
+/// The floor map of a geometry: none to build, what to build it from, or built (`None` when the
+/// dungeon gave none).
+#[derive(Debug, Default)]
+enum FloorSlot {
+    #[default]
+    Absent,
+    Pending(Box<FloorInput>),
+    Built(Option<Arc<FloorMap>>),
 }
 
 /// The order-free key of the cells `a` and `b` (`EdgeKey`).
@@ -331,6 +349,61 @@ impl DungeonGeometry {
             }
         }
         g
+    }
+
+    /// What the floor map is built from when it is first asked for (`FloorMapSource`).
+    pub fn set_floor_input(&mut self, input: FloorInput) {
+        *self
+            .floor_map
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            FloorSlot::Pending(Box::new(input));
+    }
+
+    /// Remembers the dungeon's own graph, for [`whole_neighbors`](Self::whole_neighbors).
+    pub fn set_whole_graph(&mut self, graph: &Graph) {
+        self.whole_graph = graph
+            .values()
+            .map(|n| (n.cell, n.neighbors.clone()))
+            .collect();
+    }
+
+    /// The dungeon's own graph as each cell's neighbours, empty when none was given.
+    // ORDER-OK: lookup only.
+    #[must_use]
+    pub fn whole_neighbors(&self) -> &HashMap<u32, Vec<u32>> {
+        &self.whole_graph
+    }
+
+    /// Sets the floor map outright, `None` for a geometry without one.
+    pub fn set_floor_map(&mut self, map: Option<FloorMap>) {
+        *self
+            .floor_map
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            FloorSlot::Built(map.map(Arc::new));
+    }
+
+    /// The floor map of the landblock, built the first time it is asked for, about half a second
+    /// for a big dungeon; `None` without one (`FloorMap`).
+    #[must_use]
+    pub fn floor_map(&self) -> Option<Arc<FloorMap>> {
+        let mut slot = self
+            .floor_map
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let FloorSlot::Pending(input) = &*slot {
+            let map = FloorMap::build(
+                input.polys.iter().map(|(c, v)| (*c, v.as_slice())),
+                input.objects.iter().map(|(c, v)| (*c, v.as_slice())),
+                input.openings.iter().copied(),
+            );
+            *slot = FloorSlot::Built(map.map(Arc::new));
+        }
+        match &*slot {
+            FloorSlot::Built(m) => m.clone(),
+            _ => None,
+        }
     }
 
     /// How many openings were paired (`DoorwayCount`).

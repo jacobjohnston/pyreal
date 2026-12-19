@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::floor_patrol::floor_way;
 use super::geometry::DungeonGeometry;
 use super::graph::{build_graph, is_drop_edge, nearest_cell, Graph};
 use super::map::DungeonMap;
@@ -301,6 +302,9 @@ pub enum RouteAsk {
         dest: (f64, f64, f64),
         by_cell: bool,
     },
+    /// The dungeon hunt's map work ([`super::hunt_travel`]): the doors and things placed, the
+    /// walking distances, and the walk to a goal.
+    Hunt(super::hunt_travel::HuntAsk),
 }
 
 /// What the route maker answers, in a [`PatrolOutcome`]. With it the outcome's `result` holds
@@ -317,6 +321,8 @@ pub enum RouteAnswer {
         covered: usize,
     },
     NavTo(NavToAnswer),
+    /// The dungeon hunt's answer.
+    Hunt(Box<super::hunt_travel::HuntAnswer>),
 }
 
 /// What the walk of `/ra dunnav-to` came to.
@@ -611,6 +617,18 @@ fn cell_of_portal(graph: &Graph, geo: Option<&DungeonGeometry>, p: &PatrolPortal
 /// the walkable openings, no drop and no hazard cell, origin to origin with the climbs counted.
 #[must_use]
 pub fn walk_distances(graph: &Graph, start: u32, hazards: Hazards<'_>) -> BTreeMap<u32, f64> {
+    walk_distances_from(graph, start, hazards, None)
+}
+
+/// [`walk_distances`], with each cell's first hop when `first_hop` is given: the cell next to
+/// `start` the walk to it starts through (`WalkDistances`' `firstHop`, for the dungeon hunt).
+#[must_use]
+pub fn walk_distances_from(
+    graph: &Graph,
+    start: u32,
+    hazards: Hazards<'_>,
+    mut first_hop: Option<&mut BTreeMap<u32, u32>>,
+) -> BTreeMap<u32, f64> {
     let mut dist = BTreeMap::from([(start, 0.0)]);
     let mut pq = NetHeap::new();
     pq.enqueue(start, 0.0);
@@ -636,6 +654,14 @@ pub fn walk_distances(graph: &Graph, start: u32, hazards: Hazards<'_>) -> BTreeM
                 continue;
             }
             dist.insert(nb, nd);
+            if let Some(hops) = first_hop.as_deref_mut() {
+                let hop = if c == start {
+                    nb
+                } else {
+                    hops.get(&c).copied().unwrap_or(nb)
+                };
+                hops.insert(nb, hop);
+            }
             pq.enqueue(nb, nd);
         }
     }
@@ -818,6 +844,29 @@ pub fn try_build_route(w: &RouteWorld<'_>, t: &DunTarget) -> Result<DunRouteBuil
     if !graph.contains_key(&goal) {
         return Err("the target isn't on the dungeon map".into());
     }
+    // The portals it isn't going to are kept out of, as the patrol keeps out of them: a portal
+    // fires at a touch.
+    let others: Vec<PatrolPortal> =
+        w.w.portals
+            .iter()
+            .filter(|p| b.portal.as_ref().is_none_or(|q| q.id != p.id))
+            .cloned()
+            .collect();
+
+    // Over the floor map when it has a way there ([`super::floor_patrol`]); over the cells, below,
+    // when not.
+    let floor_way = floor_way(
+        graph,
+        w.w.start_cell,
+        hazards,
+        geo,
+        w.w.wall,
+        &others,
+        (w.w.x, w.w.y, w.w.z),
+        b.goal,
+        w.w.traverse_traps,
+        &mut log,
+    );
 
     // The cell path: no drop and no hazard cell, though the goal may be one.
     let path = if goal == w.w.start_cell {
@@ -825,7 +874,7 @@ pub fn try_build_route(w: &RouteWorld<'_>, t: &DunTarget) -> Result<DunRouteBuil
     } else {
         find_path(w.w.start_cell, goal, graph, hazards)
     };
-    if path.is_empty() {
+    if path.is_empty() && floor_way.is_none() {
         let via_hazard = hazards.is_some_and(|h| !h.is_empty())
             && !find_path(w.w.start_cell, goal, graph, None).is_empty();
         return Err(format!(
@@ -843,8 +892,17 @@ pub fn try_build_route(w: &RouteWorld<'_>, t: &DunTarget) -> Result<DunRouteBuil
     // The points every dungeon path is laid with (`BuildPathPoints`, `BuildNavRoute`).
     let (gx, gy, gz) = b.goal;
     let mut pts = vec![log.point(w.w.x, w.w.y, w.w.z, false)];
-    match geo.filter(|g| g.doorway_count() > 0) {
-        Some(g) => {
+    match (floor_way.as_ref(), geo.filter(|g| g.doorway_count() > 0)) {
+        (Some(way), _) => {
+            for &p in way {
+                append(&mut pts, p);
+            }
+            let end = log.point(gx, gy, gz, false);
+            append(&mut pts, end);
+            b.doorways =
+                i32::try_from(way.iter().filter(|p| p.doorway).count()).unwrap_or(i32::MAX);
+        }
+        (None, Some(g)) => {
             let (laid, doorways) = build_path_points(
                 &path,
                 graph,
@@ -862,7 +920,7 @@ pub fn try_build_route(w: &RouteWorld<'_>, t: &DunTarget) -> Result<DunRouteBuil
             let end = log.point(gx, gy, gz, false);
             append(&mut pts, end);
         }
-        None => {
+        (None, None) => {
             let mut cell_route =
                 build_nav_route(&path, graph, gx, gy, None, None, None, 0.0, 0.0, &mut log);
             // The cell walk leaves the end's height out.
@@ -894,15 +952,7 @@ pub fn try_build_route(w: &RouteWorld<'_>, t: &DunTarget) -> Result<DunRouteBuil
         });
     }
 
-    // The portals it isn't going to are kept out of, as the patrol keeps out of them: a portal
-    // fires at a touch.
-    let others: Vec<PatrolPortal> =
-        w.w.portals
-            .iter()
-            .filter(|p| b.portal.as_ref().is_none_or(|q| q.id != p.id))
-            .cloned()
-            .collect();
-    if !others.is_empty() {
+    if !others.is_empty() && floor_way.is_none() {
         let mut reports: Vec<PortalAvoidance> =
             others.iter().cloned().map(PortalAvoidance::new).collect();
         let unresolved = keep_out_of_portals(
@@ -1495,6 +1545,7 @@ pub fn route_outcome(
             RouteAnswer::NavTo(nav_to(ask, map, *goal_cell, *dest, *by_cell)),
             log,
         ),
+        RouteAsk::Hunt(h) => super::hunt_travel::hunt_outcome(ask, h, map, surface_hazards),
         // The travel answers info with the cells of any landblock: [`info_outcome`].
         RouteAsk::Info { points, circular } => answered(
             RouteAnswer::Info(describe_route(

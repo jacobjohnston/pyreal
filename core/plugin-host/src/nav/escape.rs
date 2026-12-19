@@ -3,8 +3,9 @@
 //! check, the detours of `NavRecovery` and the off-track check).
 //!
 //! The engine's walk goes straight only where the body walks the line (the frame's body test:
-//! clear at its width from its knees to its head, with floor the whole way), the line keeps
-//! [`PORTAL_KEEP_OUT`] from every portal, and it passes no spot where walks keep snagging; else a
+//! clear at its width from its knees to its head, with floor the whole way) and it passes no spot
+//! where walks keep snagging. A hunt's walk also needs the line to keep [`PORTAL_KEEP_OUT`] from
+//! every portal. A route's leg doesn't, as RynthAi's route walks straight past portals. Else a
 //! route's leg goes round by a journey on foot that ends when it is stuck, and the walk then goes
 //! on straight from wherever that journey stopped.
 //!
@@ -105,6 +106,12 @@ const SNAG_REPEATS: u32 = 2;
 /// A parked walk's journey that arrives farther than this past the walk's reach stopped short,
 /// metres: as the route walker's `ENDED_SHORT`.
 const ARRIVED_SHORT: f64 = 2.0;
+/// How often a route's leg in a dungeon looks whether the straight walk on to its point is still
+/// clear, seconds (RynthAi's 200 ms straight look while walking, 2026-12-15).
+const STRAIGHT_LOOK_SECS: f64 = 0.2;
+/// The dungeon patrol's own point this near when the ladder would begin is passed as blocked,
+/// metres (`PatrolBlockedYd`, 4 yards).
+pub const PATROL_BLOCKED: f64 = 3.66;
 
 /// What a straight walk's ladder is doing.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -133,6 +140,8 @@ pub(super) struct Escape {
     /// A rung to take at once, with no detour in it: a detour ended stuck, or found no way, and
     /// the watchdog's window is the ladder's.
     due: bool,
+    /// The dungeon patrol's own route: a plain point it is stuck near is passed as blocked.
+    patrol: bool,
 }
 
 impl Escape {
@@ -193,6 +202,10 @@ pub(super) struct Recovery {
     /// Where the body was last seen, and the frame clock then.
     seen: Option<Position>,
     pub(super) clock: f64,
+    /// When the straight walk to the point is next looked at, and whether a detour for this point
+    /// was already started for it not being clear.
+    look_at: f64,
+    looked_round: bool,
 }
 
 /// What a frame of a straight walk's getting unstuck says to do.
@@ -205,6 +218,8 @@ pub(super) enum Recovered {
     Journey,
     /// The walk gives up.
     Failed(String),
+    /// The dungeon patrol's point is passed as blocked: the walk has arrived.
+    Passed,
 }
 
 /// A spot where a straight walk stopped getting closer.
@@ -366,6 +381,20 @@ pub fn by_trap(traps: &[(Position, f64)], at: &Position) -> bool {
     })
 }
 
+/// How much further than a trap's reach the native automation walks where it would run, metres.
+pub const WALK_BY_TRAP: f64 = 4.0;
+
+/// Whether `at` lies within [`WALK_BY_TRAP`] of the reach of one of `traps` on its level.
+#[must_use]
+pub fn near_trap(traps: &[(Position, f64)], at: &Position) -> bool {
+    let (x, y, z) = places::global(at);
+    traps.iter().any(|(p, reach)| {
+        let (px, py, pz) = places::global(p);
+        (pz - z).abs() < PORTAL_LEVEL
+            && pyreal_primitives::num::math::hypot(px - x, py - y) < reach + WALK_BY_TRAP
+    })
+}
+
 /// How far outside a trap's reach and sway a walk aimed into them stops, metres: the body runs on
 /// a little past where it is sent.
 pub const SHORT_OF_TRAP: f64 = 0.5;
@@ -380,12 +409,39 @@ pub fn short_of_trap(
     here: &Position,
     target: &Position,
 ) -> Option<Position> {
+    short_of_trap_by(traps, here, target, 0.0)
+}
+
+/// How much further out than [`SHORT_OF_TRAP`] a walk that stops at its end keeps from a trap,
+/// metres: the body runs on about a metre past where it stops, and a walk to a point just outside
+/// a trap's reach ended inside it.
+pub const STOP_BY_TRAP: f64 = 0.5;
+
+/// [`short_of_trap`] for a walk that stops at `target`: it stops short when `target` lies within
+/// [`SHORT_OF_TRAP`] and [`STOP_BY_TRAP`] of the trap's reach and sway too, and that far out.
+#[must_use]
+pub fn stop_short_of_trap(
+    traps: &[(Position, f64)],
+    here: &Position,
+    target: &Position,
+) -> Option<Position> {
+    short_of_trap_by(traps, here, target, SHORT_OF_TRAP + STOP_BY_TRAP)
+}
+
+/// [`short_of_trap`], for a `target` up to `extra` past a trap's reach and sway, stopping at
+/// [`SHORT_OF_TRAP`] or `extra` past them, whichever is further.
+fn short_of_trap_by(
+    traps: &[(Position, f64)],
+    here: &Position,
+    target: &Position,
+    extra: f64,
+) -> Option<Position> {
     let (tx, ty, tz) = places::global(target);
     let (hx, hy, _) = places::global(here);
     let (p, reach) = traps.iter().find(|(p, reach)| {
         let (px, py, pz) = places::global(p);
         (pz - tz).abs() < PORTAL_LEVEL
-            && pyreal_primitives::num::math::hypot(tx - px, ty - py) < reach + TRAP_SWAY
+            && pyreal_primitives::num::math::hypot(tx - px, ty - py) < reach + TRAP_SWAY + extra
     })?;
     let (px, py, _) = places::global(p);
     let keep = reach + TRAP_SWAY;
@@ -393,7 +449,7 @@ pub fn short_of_trap(
     if from < keep {
         return None;
     }
-    let scale = (keep + SHORT_OF_TRAP) / from;
+    let scale = (keep + SHORT_OF_TRAP.max(extra)) / from;
     let mut out = *target;
     #[allow(clippy::cast_possible_truncation)]
     {
@@ -401,6 +457,30 @@ pub fn short_of_trap(
         out.frame.origin.y += ((py + (hy - py) * scale) - ty) as f32;
     }
     Some(out)
+}
+
+/// Whether `at` stands within the reach and [`TRAP_SWAY`] of one of `traps` on its level.
+#[must_use]
+pub fn in_trap(traps: &[(Position, f64)], at: &Position) -> bool {
+    let (x, y, z) = places::global(at);
+    traps.iter().any(|(p, reach)| {
+        let (px, py, pz) = places::global(p);
+        (pz - z).abs() < PORTAL_LEVEL
+            && pyreal_primitives::num::math::hypot(px - x, py - y) < reach + TRAP_SWAY
+    })
+}
+
+/// Where a route's leg to `to` runs on to without stopping, from its point `next`: nowhere when
+/// its point was stopped short of a trap (`shortened`) or the way on crosses one, since the run
+/// carries the body straight on, onto the plate.
+#[must_use]
+pub fn runs_on_to(
+    traps: &[(Position, f64)],
+    shortened: bool,
+    to: &Position,
+    next: Position,
+) -> Option<Position> {
+    (!shortened && !crosses_trap(traps, to, &next)).then_some(next)
 }
 
 /// Whether the walk `a`–`b` comes within `PORTAL_KEEP_OUT` of a portal on its level.
@@ -560,9 +640,9 @@ impl Recovery {
     /// A walk to `target` begins: a new point has a fresh set of detours, and a detour for
     /// another is called off. The stucks in a row and the stuck spot carry on, as RynthAi's do
     /// when it reaches a waypoint (`Advance`).
-    fn aim_at(&mut self, target: &Position) {
+    fn aim_at(&mut self, target: &Position) -> bool {
         if self.target.is_some_and(|t| same_point(&t, target)) {
-            return;
+            return false;
         }
         if let Some(d) = self.detour.take() {
             tracing::info!(
@@ -575,6 +655,8 @@ impl Recovery {
         self.detours = 0;
         self.said_gave_up = false;
         self.for_good = None;
+        self.looked_round = false;
+        true
     }
 
     /// A stuck at `here`: the latest stuck spot's count (`NoteStuckSpot`).
@@ -635,13 +717,34 @@ impl Nav {
         to: &Position,
         now: f64,
     ) -> bool {
+        self.walks_line(frame, here, to, now) && !near_portal(&portals(frame), here, to)
+    }
+
+    /// Whether a route's leg from `here` to `to` goes straight. It is [`Self::goes_straight`]
+    /// with no look at the portals. RynthAi steers a route's leg straight at its point whatever
+    /// portals stand by and keeps off them only when it gets unstuck. A point beside a portal, as
+    /// the Town Network's routes have, is then walked to and reached. Gone round, the journey
+    /// can't end inside the portal's ring, the walk counts as stuck, and its steps can carry the
+    /// body through the portal.
+    #[must_use]
+    pub fn leg_goes_straight(
+        &self,
+        frame: &HookFrame<'_>,
+        here: &Position,
+        to: &Position,
+        now: f64,
+    ) -> bool {
+        self.walks_line(frame, here, to, now)
+    }
+
+    /// Whether the body walks the line from `here` to `to` and it passes no spot where walks keep
+    /// snagging.
+    fn walks_line(&self, frame: &HookFrame<'_>, here: &Position, to: &Position, now: f64) -> bool {
         let walks = frame.places.walkable(here, to).or_else(|| {
             let eye = |p: &Position| places::raised(p, places::SIGHT_HEIGHT);
             frame.places.sight(&eye(here), &eye(to))
         });
-        walks == Some(true)
-            && !near_portal(&portals(frame), here, to)
-            && !self.snagged(here, to, now)
+        walks == Some(true) && !self.snagged(here, to, now)
     }
 
     /// Whether a spot where walks keep stopping lies near the line `a`–`b`.
@@ -691,7 +794,11 @@ impl Nav {
             range,
         };
         let replaced = self.start(plugin, id, goal, now);
-        self.recovery.aim_at(&target);
+        if self.recovery.aim_at(&target) {
+            // The straight look waits for the slide past the point before to end (RynthAi's
+            // `_straightLookAt`): from inside it the walk on looks blocked.
+            self.recovery.look_at = now + self.slide.look_after();
+        }
         if let Some(r) = self.running.as_mut() {
             r.walk = Some(Escape {
                 portals,
@@ -708,6 +815,33 @@ impl Nav {
         if let Some(e) = r.walk.as_mut() {
             e.route = true;
             e.fresh = fresh;
+        }
+    }
+
+    /// What a walk on dungeon `block`'s floor map keeps out of besides the floors known to hurt:
+    /// the cells a known hazard covers and the smaller spots, each `(x, y, z, radius)`. The ways
+    /// back and the detours planned on it go round them as the patrol's own do.
+    pub fn floor_hazards(
+        &mut self,
+        block: u16,
+        cells: std::collections::BTreeSet<u32>,
+        circles: Vec<(f64, f64, f64, f64)>,
+        openings: std::collections::BTreeSet<u64>,
+    ) {
+        self.travel_out.push(TravelRequest::FloorHazards {
+            block,
+            cells,
+            circles,
+            openings,
+        });
+    }
+
+    /// The route's leg just started is the dungeon patrol's own: a plain point it is stuck within
+    /// [`PATROL_BLOCKED`] of is passed as blocked rather than climbed for with the ladder
+    /// (RynthAi's `PatrolBlockedYd`, 2026-12-15). The player's own routes keep every point.
+    pub fn pass_blocked_points(&mut self) {
+        if let Some(e) = self.running.as_mut().and_then(|r| r.walk.as_mut()) {
+            e.patrol = true;
         }
     }
 
@@ -743,6 +877,11 @@ impl Nav {
     /// walk is taken up again when the journey ends without arriving.
     fn park(&mut self, r: Running, to: Position) -> Vec<crate::actions::Settled> {
         let (plugin, id) = (r.plugin.clone(), r.id);
+        // The walk's run is let go: the journey runs by its own keys, and stops to turn.
+        if let Some(owner) = self.run_owner.clone() {
+            self.let_go(&owner);
+        }
+        self.drop_held();
         let out = self.start_journey(&plugin, id, TravelTarget::Place(to), detour(), false);
         if let Some(j) = self.journey.as_ref() {
             self.parked = Some((j.travel, Box::new(r)));
@@ -929,11 +1068,49 @@ impl Nav {
         }
         if off_track {
             let why = format!("off track, {off:.0} m from its point for {OFF_TRACK_SECS:.0} s");
-            if self.start_detour(r, frame, me, at, why, now) {
+            if self.start_detour(r, frame, me, at, why, true, now) {
+                return Recovered::Journey;
+            }
+        }
+        if self.straight_blocked(r, frame, me, at, now) {
+            let why = "the straight walk to the point isn't clear".to_owned();
+            if self.start_detour(r, frame, me, at, why, false, now) {
                 return Recovered::Journey;
             }
         }
         Recovered::Steer
+    }
+
+    /// Whether a route's leg in a dungeon, looked at every [`STRAIGHT_LOOK_SECS`], finds its
+    /// straight walk on to the point not clear, and is to go round at once rather than wait to be
+    /// stuck (RynthAi, Crystalline on Mattekar, 2026-12-15: it ran into the wall beside a corner
+    /// for the watchdog's 3 s and more). Once a point, and never the last detour, which is left to
+    /// the ladder; a walk the frame can't tell about goes on.
+    fn straight_blocked(
+        &mut self,
+        r: &Running,
+        frame: &HookFrame<'_>,
+        me: &Position,
+        at: &Position,
+        now: f64,
+    ) -> bool {
+        let rec = &mut self.recovery;
+        if !r.walk.as_ref().is_some_and(|e| e.route)
+            || now < rec.look_at
+            || rec.looked_round
+            || rec.detour.is_some()
+            || rec.detours + 1 >= DETOURS
+            || places::outdoors(me.cell)
+            || frame.places.sealed(me.cell) != Some(true)
+        {
+            return false;
+        }
+        rec.look_at = now + STRAIGHT_LOOK_SECS;
+        if frame.places.walkable(me, at) != Some(false) {
+            return false;
+        }
+        rec.looked_round = true;
+        true
     }
 
     /// The next rung of the ladder (`BeginRecovery`); `detour` when this rung may plan one.
@@ -958,6 +1135,20 @@ impl Nav {
         }
         if let Some(e) = r.walk.as_mut() {
             e.doing = None;
+        }
+        // The dungeon patrol's own plain point, a few metres off: passed as blocked.
+        let d = places::ground_distance(me, at);
+        if route
+            && r.walk.as_ref().is_some_and(|e| e.patrol)
+            && !r.leg.as_ref().is_some_and(RouteLeg::tight)
+            && d <= PATROL_BLOCKED
+        {
+            tracing::info!(
+                target: "nav",
+                "patrol waypoint is blocked {d:.1} m away, so it is passed | {where_}"
+            );
+            self.recovery.stuck = 0;
+            return Recovered::Passed;
         }
         if self.recovery.stuck >= RESTART_AFTER {
             if !route {
@@ -988,7 +1179,7 @@ impl Nav {
             } else {
                 "stuck, the jump didn't free it".to_owned()
             };
-            if self.start_detour(r, frame, me, at, why, now) {
+            if self.start_detour(r, frame, me, at, why, true, now) {
                 tracing::info!(target: "nav", "stuck x{count}: detour | {where_}");
                 return Recovered::Journey;
             }
@@ -1066,7 +1257,9 @@ impl Nav {
     }
 
     /// A detour back to the route for the walk `r` (`TryStartDetour`): `true` when one is
-    /// under way, the walk parked until it ends.
+    /// under way, the walk parked until it ends. It may rejoin at the point after when
+    /// `skip_ahead`.
+    #[allow(clippy::too_many_arguments)]
     fn start_detour(
         &mut self,
         r: &Running,
@@ -1074,6 +1267,7 @@ impl Nav {
         me: &Position,
         at: &Position,
         reason: String,
+        skip_ahead: bool,
         now: f64,
     ) -> bool {
         if self.recovery.detours >= DETOURS {
@@ -1087,7 +1281,7 @@ impl Nav {
         let next = r
             .leg
             .as_ref()
-            .filter(|l| l.runs_on())
+            .filter(|l| skip_ahead && l.runs_on())
             .and_then(RouteLeg::next)
             .filter(|n| places::ground_distance(at, n) <= REJOIN_AHEAD)
             .filter(|n| {

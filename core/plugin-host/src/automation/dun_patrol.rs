@@ -12,7 +12,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use pyreal_automation::{Place, Route, RouteKind, Waypoint};
-use pyreal_navigation::dungeon::explore_run::{is_door_object, is_puzzle_gate_wcid, DoorSighting};
+use pyreal_navigation::dungeon::explore_run::{
+    is_door_object, is_puzzle_gate_wcid, shut_door_why, DoorSighting,
+};
 use pyreal_navigation::dungeon::hazards::{DungeonHazardSurfaces, HazardSet, HazardStore};
 use pyreal_navigation::dungeon::known_hazards::{
     HazardWorld, KnownHazard, LearnedHazards, FLOOR_REACH, HURT_REACH,
@@ -22,8 +24,8 @@ use pyreal_navigation::dungeon::options::{
 };
 use pyreal_navigation::dungeon::stuck::may_close_stuck_opening;
 use pyreal_navigation::dungeon::{
-    portal_keep_out_radius, DoorwayThing, DunBuildRefusal, DunPatrolBuild, LaidRoute, PatrolAsk,
-    PatrolOutcome, PatrolPortal, StuckAsk,
+    nearest_approach, portal_keep_out_radius, DoorwayThing, DunBuildRefusal, DunPatrolBuild,
+    LaidRoute, PatrolAsk, PatrolOutcome, PatrolPortal, StuckAsk,
 };
 
 use pyreal_client_runtime::frame_hook::HookFrame;
@@ -40,6 +42,14 @@ pub const PATROL_FOLLOW_DEATH_MS: i64 = 120_000;
 
 /// A running patrol looks for portals it doesn't know this often (`PatrolPortalCheckMs`).
 pub const PATROL_PORTAL_CHECK_MS: i64 = 1000;
+
+/// A running patrol looks at the doors in view this often: a lever's door shut, a shut one open
+/// (`TickPatrolDoors`).
+pub const PATROL_DOORS_LOOK_MS: i64 = 1000;
+
+/// A lever's door the lap comes this near, metres, is one the lap goes through
+/// (`LeverDoorOnTheLap`).
+pub const PATROL_DOOR_NEAR: f64 = 2.0;
 
 /// A remembered portal whose cell the character stands in, this close across the ground
 /// (`PatrolPortalGoneMeters`) ...
@@ -311,6 +321,8 @@ enum Why {
     Settings,
     /// A portal came into view.
     Portal,
+    /// A door shut to the patrol (locked, or a lever's) or one of those seen open again.
+    Door,
     /// The walk got stuck for good, and the opening or spot it was stuck at is closed.
     Stuck,
     /// The character went into dungeon `to` from the patrol's dungeon `was`, and a death this
@@ -363,6 +375,20 @@ pub struct DunPatrol {
     stuck_spots: Vec<PatrolPortal>,
     stuck_openings: usize,
     stuck_lb: Option<u16>,
+    /// The shut doors the lap keeps out of in `stuck_lb`, by id (`_dunPatrolShutDoors`): one the
+    /// door opener gave up on (locked, no key) or one only a lever opens. Each is back on the
+    /// lap once seen open (RynthAi's `RynthAiPlugin.PatrolDoors`, 2026-12-15: the patrol ran at
+    /// a locked door every lap until it counted as stuck for good).
+    shut_doors: BTreeMap<u32, DoorSighting>,
+    /// The doors the opener gave up on since the patrol last looked, and what is said of each.
+    door_refused: Vec<(u32, String)>,
+    /// The route walk's doors given up on that were noted already.
+    hunt_shut_seen: BTreeSet<u32>,
+    /// When to look at the doors in view next.
+    doors_look_at: i64,
+    /// The openings the last build closed for the shut doors, for the ways back on the floor
+    /// map.
+    shut_openings: BTreeSet<u64>,
     /// The hazard cells sighted, kept and seeded (`WorldObjectCache`'s hazard cells).
     pub hazards: HazardSet,
     /// The spots this world taught the player, and the file they were read from.
@@ -533,6 +559,9 @@ impl DunPatrol {
                 }
             }
         }
+        if self.tick_doors(f, store, &mut out) {
+            return out;
+        }
         let settings_changed = self.settings.should_rebuild(&f.options, f.now_ms);
         let hazards_changed = self.hazards.hazard_version() != self.hazard_version;
         let portal_appeared = self.portal_appeared(f, &mut out);
@@ -636,6 +665,8 @@ impl DunPatrol {
         self.stuck_edges.clear();
         self.stuck_spots.clear();
         self.stuck_openings = 0;
+        self.shut_doors.clear();
+        self.shut_openings.clear();
         self.stuck_lb = Some(lb);
     }
 
@@ -665,6 +696,7 @@ impl DunPatrol {
         let mut ask = self.base_ask(here, f, store, out);
         ask.stuck_edges.clone_from(&self.stuck_edges);
         ask.stuck_spots.clone_from(&self.stuck_spots);
+        ask.shut_doors = self.shut_doors.values().cloned().collect();
         ask.stuck = stuck;
         ask.follow = matches!(why, Why::Followed { .. });
         self.pending = Some(Pending {
@@ -850,6 +882,7 @@ impl DunPatrol {
         self.route = Some(route);
         self.laid = Some(b.route.clone());
         self.landblock = b.landblock;
+        self.shut_openings.clone_from(&b.shut_openings);
         self.follow_tried = None;
         self.retries = 0;
         self.settings.mark_built(b.options);
@@ -901,6 +934,11 @@ impl DunPatrol {
                 "DunNav-Patrol: laid again round {} opening(s) it couldn't get through, {n} waypoints",
                 self.stuck_openings
             ))),
+            Why::Door => out.push(Do::Log(format!(
+                "DunNav-Patrol: laid again round {} shut door(s), {} opening(s) closed, {n} waypoints",
+                self.shut_doors.len(),
+                b.shut_openings.len()
+            ))),
             Why::Hazard => out.push(Do::Say(format!(
                 "DunNav-Patrol: new hazard sighted → rerouted around it ({hazard_count} hazard cell(s) avoided)."
             ))),
@@ -924,6 +962,146 @@ impl DunPatrol {
                 )));
             }
         }
+    }
+
+    // ── Doors (`RynthAiPlugin.PatrolDoors`) ──────────────────────────────────────────────────
+
+    /// The door opener gave up on door `id` (`NotePatrolDoorRefused`): `why` is said of it ("is
+    /// locked"). Taken up at the patrol's next look while it runs.
+    pub fn note_door_refused(&mut self, id: u32, why: &str) {
+        if !self.active || self.shut_doors.contains_key(&id) {
+            return;
+        }
+        self.door_refused.push((id, why.to_owned()));
+    }
+
+    /// The doors the route walk gave up on, after its keys and lockpicks: each new one is a door
+    /// refused.
+    pub fn note_doors_given_up(&mut self, given_up: &BTreeSet<u32>) {
+        let new: Vec<u32> = given_up.difference(&self.hunt_shut_seen).copied().collect();
+        for id in new {
+            self.note_door_refused(id, "won't open");
+        }
+        self.hunt_shut_seen.clone_from(given_up);
+    }
+
+    /// What the ways back on dungeon `block`'s floor map keep out of besides its hazards: the
+    /// openings the walk couldn't get through and the shut doors' (`PatrolShutOpenings`). Empty
+    /// unless the patrol runs there.
+    #[must_use]
+    pub fn shut_openings(&self, block: u16) -> BTreeSet<u64> {
+        if !self.active || self.landblock != block || self.stuck_lb != Some(block) {
+            return BTreeSet::new();
+        }
+        self.stuck_edges
+            .union(&self.shut_openings)
+            .copied()
+            .collect()
+    }
+
+    /// The lap as laid stays out of `p`'s circle (`PatrolKeepsClearOf`).
+    fn keeps_clear_of(&self, p: &PatrolPortal) -> bool {
+        self.laid
+            .as_ref()
+            .is_some_and(|l| l.points.len() > 1 && nearest_approach(&l.points, true, p) >= p.radius)
+    }
+
+    /// The doors shut to the patrol (`TickPatrolDoors`): a door the opener gave up on closes its
+    /// openings and the lap is laid again at once; once a second, a shut door only a lever opens
+    /// closes its openings, the lap laid again if it goes through one; a shut door of those seen
+    /// open has its openings back. True when the lap is being laid again.
+    fn tick_doors(&mut self, f: &Facts<'_>, store: &dyn HazardStore, out: &mut Vec<Do>) -> bool {
+        let lb = self.landblock;
+        if f.here.is_none_or(|h| landblock_of(h.cell) != lb) {
+            self.door_refused.clear();
+            return false;
+        }
+        if self.stuck_lb != Some(lb) {
+            self.forget_stuck(lb);
+        }
+        let here = |d: &DoorSighting| landblock_of(d.cell) == lb && d.cell & 0xFFFF >= 0x0100;
+        let refused = std::mem::take(&mut self.door_refused);
+        if !refused.is_empty() {
+            let doors = f.world.doors();
+            let mut shut = false;
+            for (id, why) in refused {
+                if self.shut_doors.contains_key(&id) {
+                    continue;
+                }
+                let Some(d) = doors.iter().find(|d| d.id == id && here(d) && !d.open) else {
+                    continue;
+                };
+                out.push(Do::Say(format!(
+                    "DunNav-Patrol: {} {why} → patrolling round it.",
+                    d.name
+                )));
+                self.shut_doors.insert(id, d.clone());
+                shut = true;
+            }
+            if shut {
+                self.ask(Why::Door, None, f, store, out);
+                return true;
+            }
+        }
+        if f.now_ms < self.doors_look_at {
+            return false;
+        }
+        self.doors_look_at = f.now_ms + PATROL_DOORS_LOOK_MS;
+        let doors = f.world.doors();
+        // A door that can't be used at all (a lever opens it) is closed for the lap as soon as it
+        // is seen, by the explore's and the hunt's test; the lap is laid again only when it comes
+        // by the door.
+        let mut on_lap = false;
+        let levers: Vec<&DoorSighting> = doors
+            .iter()
+            .filter(|d| {
+                here(d)
+                    && !d.open
+                    && !self.shut_doors.contains_key(&d.id)
+                    && shut_door_why(d.puzzle, d.usable, None).is_some()
+            })
+            .collect();
+        for d in levers {
+            self.shut_doors.insert(d.id, d.clone());
+            let circle = PatrolPortal {
+                id: d.id,
+                name: d.name.clone(),
+                cell: d.cell,
+                x: d.x,
+                y: d.y,
+                z: d.z,
+                radius: PATROL_DOOR_NEAR,
+                trap: false,
+            };
+            on_lap |= !self.keeps_clear_of(&circle);
+        }
+        if on_lap {
+            out.push(Do::Say(
+                "DunNav-Patrol: a door ahead opens only from elsewhere (a lever) → patrolling round it."
+                    .to_owned(),
+            ));
+            self.ask(Why::Door, None, f, store, out);
+            return true;
+        }
+        let open: Vec<u32> = self
+            .shut_doors
+            .keys()
+            .copied()
+            .filter(|id| doors.iter().any(|d| d.id == *id && d.open))
+            .collect();
+        if open.is_empty() {
+            return false;
+        }
+        for id in open {
+            if let Some(d) = self.shut_doors.remove(&id) {
+                out.push(Do::Log(format!(
+                    "DunNav-Patrol: {} 0x{id:08X} is open now → its way is back on the lap",
+                    d.name
+                )));
+            }
+        }
+        self.ask(Why::Door, None, f, store, out);
+        true
     }
 
     // ── Portals (`RynthAiPlugin.PatrolPortals`) ──────────────────────────────────────────────
@@ -996,6 +1174,16 @@ impl DunPatrol {
         self.portal_check_at = f.now_ms + PATROL_PORTAL_CHECK_MS;
         for p in self.portals_in(self.landblock, f, out) {
             if self.portal_ids.contains(&p.id) {
+                continue;
+            }
+            // The lap as it is keeps clear of it: no new one, which may go round the other way
+            // from here (RynthAi's `PatrolPortalAppeared`, Tusker Cave, 2026-12-15).
+            if self.keeps_clear_of(&p) {
+                self.portal_ids.insert(p.id);
+                out.push(Do::Log(format!(
+                    "DunNav-Patrol: portal 0x{:08X} '{}' came into view; the lap keeps clear of it already",
+                    p.id, p.name
+                )));
                 continue;
             }
             out.push(Do::Log(format!(
@@ -1223,11 +1411,7 @@ impl super::Native {
             indoors,
         );
         if start == super::hunt::LoginStart::Patrol {
-            if self.where_to_hunt.coverage == pyreal_automation::Coverage::Explore {
-                self.dun_explore.want_key();
-            } else {
-                self.dun_patrol.want_start();
-            }
+            self.want_patrol();
             return;
         }
         if start == super::hunt::LoginStart::Nothing {
@@ -1310,7 +1494,11 @@ impl super::Native {
                 continue;
             }
             let f = self.patrol_facts(frame, Vec::new(), &world);
-            let dos = if self.dun_explore.owns(id) {
+            let dos = if self.dun_hunt.owns(id) {
+                let x = self.hunt_facts(frame);
+                self.dun_hunt
+                    .answered(id, &outcome, &f, &x, &mut self.dun_patrol, store.as_ref())
+            } else if self.dun_explore.owns(id) {
                 let x = self.explore_facts();
                 self.dun_explore.answered(
                     id,
@@ -1324,6 +1512,18 @@ impl super::Native {
                 self.dun_patrol.answered(id, &outcome, &f)
             };
             self.patrol_do(dos, nav, frame, actions);
+            // The dungeon hunt took over: an explore under way ends, its route left to the hunt.
+            if self.dun_hunt.take_started() && self.dun_explore.is_active() {
+                let mut dos = Vec::new();
+                self.dun_explore.end(
+                    pyreal_navigation::dungeon::DunExploreState::Stopped,
+                    "the dungeon hunt took over",
+                    false,
+                    f.running,
+                    &mut dos,
+                );
+                self.patrol_do(dos, nav, frame, actions);
+            }
         }
         let mut given_up = self.hunt.take_given_up();
         // Every detour for the point used up and stuck there again: RynthAi's patrol takes it as
@@ -1332,7 +1532,7 @@ impl super::Native {
             if let Some(i) = self
                 .hunt
                 .next_point()
-                .filter(|_| self.dun_patrol.is_active())
+                .filter(|_| self.dun_patrol.is_active() || self.dun_hunt.is_active())
             {
                 given_up.push((i, why));
             }
@@ -1343,6 +1543,17 @@ impl super::Native {
             .dun_explore
             .tick(&f, &x, &mut self.dun_patrol, store.as_ref());
         self.patrol_do(dos, nav, frame, actions);
+        let f = self.patrol_facts(frame, given_up.clone(), &world);
+        let x = self.hunt_facts(frame);
+        let dos = self
+            .dun_hunt
+            .tick(&f, &x, &mut self.dun_patrol, store.as_ref());
+        self.patrol_do(dos, nav, frame, actions);
+        // The doors the opener gave up on: the patrol lays its lap round them, and the dungeon
+        // hunt its walks.
+        self.doors_refused(&nav.take_door_refusals());
+        self.dun_patrol
+            .note_doors_given_up(&self.hunt.doors_given_up());
         let f = self.patrol_facts(frame, given_up, &world);
         let dos = self.dun_patrol.tick(&f, store.as_ref());
         self.patrol_do(dos, nav, frame, actions);
@@ -1355,6 +1566,15 @@ impl super::Native {
         }
         // The patrol keeps the point it walks to after a fight (`KeepWaypointAfterPause`).
         self.hunt.set_keep_point(self.dun_patrol.is_active());
+    }
+
+    /// The doors the opener gave up on as locked, told to the lap and to the dungeon hunt: each
+    /// keeps them only while it runs.
+    pub(super) fn doors_refused(&mut self, doors: &[pyreal_primitives::ObjectId]) {
+        for door in doors {
+            self.dun_patrol.note_door_refused(door.0, "is locked");
+            self.dun_hunt.note_door_refused(door.0, "is locked");
+        }
     }
 
     /// A route laid for the hunt walked from point `start`. Hunting a route holds this very
@@ -1378,8 +1598,14 @@ impl super::Native {
             match d {
                 Do::Ask(ask) => {
                     let explore = ask.explore.is_some();
+                    let hunt = matches!(
+                        ask.route,
+                        Some(pyreal_navigation::dungeon::RouteAsk::Hunt(_))
+                    );
                     let id = nav.ask_patrol(*ask);
-                    if explore {
+                    if hunt {
+                        self.dun_hunt.asked_as(id);
+                    } else if explore {
                         self.dun_explore.asked_as(id);
                     } else {
                         self.dun_patrol.asked_as(id);

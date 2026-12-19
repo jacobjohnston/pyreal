@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, VecDeque};
 // ORDER-OK: lookup only, every set and map here is asked, never walked.
 use std::collections::{HashMap, HashSet};
 
+use super::floor_patrol::{build_floor_patrol, route_z};
 use super::geometry::{edge_key, DungeonGeometry};
 use super::graph::{is_drop_edge, nearest_cell, Graph, Node};
 use super::holes::{HOLE_SAMPLE, HOLE_START_BAND, HOLE_STEP};
@@ -146,6 +147,9 @@ pub struct PatrolLog {
     pub close_stacked_steps: bool,
     /// How long the explore waits at a room middle it walks to, 0 for no waits (`ExploreScanMs`).
     pub explore_scan_ms: i32,
+    /// Off, the patrol and the walks to somewhere are laid on the cells and their openings as
+    /// before the floor map, for tests that compare the two (`FloorPatrolEnabled`).
+    pub floor_patrol_enabled: bool,
 }
 
 impl Default for PatrolLog {
@@ -173,6 +177,7 @@ impl PatrolLog {
             straighten_enabled: true,
             close_stacked_steps: true,
             explore_scan_ms: 2000,
+            floor_patrol_enabled: true,
         }
     }
 
@@ -937,8 +942,35 @@ pub fn build_patrol_route(
     // One build: every walk round of it counts, and the notes say so.
     log.begin_holes();
     let outermost = log.hole_depth() == 1;
-    let route =
+    // On the floor map ([`super::floor_patrol`]); on the cells and their openings, below, only
+    // without one.
+    if let Some(g) = geo.filter(|_| outermost) {
+        log.last_portal_avoidance = None;
+        let o = options
+            .copied()
+            .unwrap_or(DungeonPatrolOptions::DEFAULT)
+            .clamped();
+        if let Some(route) =
+            build_floor_patrol(graph, start, hazards, g, &o, portals, start_at, log)
+        {
+            log.end_holes();
+            return route;
+        }
+    }
+    let mut route =
         build_patrol_route_core(graph, start, hazards, geo, options, portals, start_at, log);
+    // The cells' heights are guesses, halfway between two origins, and a point off its level is
+    // never reached: the floor's own height under each.
+    if let Some(floor) = geo
+        .filter(|_| outermost)
+        .and_then(DungeonGeometry::floor_map)
+    {
+        for p in &mut route.points {
+            if let Some(spot) = floor.spot_near(p.x, p.y, p.z) {
+                p.z = route_z(floor.at(spot).2);
+            }
+        }
+    }
     if outermost && (log.holes_walked_round > 0 || log.holes_left > 0) {
         let mut note = log
             .main_route_note

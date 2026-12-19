@@ -276,6 +276,7 @@ fn laid(rooms: u32, walk: &[u32], answer: ExploreAnswer) -> PatrolOutcome {
             cells: rooms as usize,
             mapped: true,
             plan: Some(p),
+            shut_openings: BTreeSet::new(),
         }),
         log: Vec::new(),
         cells,

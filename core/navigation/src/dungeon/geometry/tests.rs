@@ -60,6 +60,7 @@ pub(crate) fn node(cell: u32, x: f64, y: f64, z: f32) -> Node {
         z,
         neighbors: Vec::new(),
         visible: None,
+        on_floor: false,
     }
 }
 

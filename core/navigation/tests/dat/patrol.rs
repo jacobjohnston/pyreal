@@ -78,7 +78,54 @@ fn tiny_hive_patrol_is_355_points_and_keeps_out_of_the_surface_portal() {
     let mut p = PatrolPortal::new(0x7028_905D, "Surface Portal", 110.0, -3.77927, -23.995);
     p.cell = NOOK;
 
+    // The patrol as shipped (over the floor map, since 2026-12-14): out of the portal, the rest
+    // still walked: 350 points at 2.5 m from walls (264 at 1.0 m without the portal).
     let mut log = PatrolLog::new();
+    let floor = build_patrol_route(
+        &map.graph,
+        START,
+        None,
+        Some(&map.geometry),
+        Some(&opt),
+        std::slice::from_ref(&p),
+        None,
+        &mut log,
+    );
+    let r = &log.last_portal_avoidance.as_ref().expect("a report")[0];
+    println!(
+        "0289 on the floor map with the portal: {} points; {}; {}",
+        floor.points.len(),
+        r.describe(),
+        log.main_route_note.as_deref().unwrap_or("")
+    );
+    assert!(
+        log.main_route_note
+            .as_deref()
+            .is_some_and(|n| n.starts_with("floor map: ")),
+        "the floor map's lap"
+    );
+    let (point, leg) = (
+        nearest_point(&floor, p.x, p.y),
+        nearest_leg(&floor, p.x, p.y),
+    );
+    assert!(
+        point >= r.portal.radius - 0.02,
+        "floor map: nearest point {point:.2}"
+    );
+    assert!(
+        leg >= r.portal.radius - 0.02,
+        "floor map: nearest leg {leg:.2}"
+    );
+    assert!(
+        floor.points.len() > 220,
+        "floor map: the rest of the dungeon still patrolled ({} points)",
+        floor.points.len()
+    );
+
+    // The cell walk (the fallback), at the wall distance its numbers below were taken at.
+    opt.wall_clearance = 1.0;
+    let mut log = PatrolLog::new();
+    log.floor_patrol_enabled = false;
     let before = build_patrol_route(
         &map.graph,
         START,
@@ -111,6 +158,7 @@ fn tiny_hive_patrol_is_355_points_and_keeps_out_of_the_surface_portal() {
     assert!(on < 0.1, "its waypoint 1 sat on the portal ({on:.2} m)");
 
     let mut log = PatrolLog::new();
+    log.floor_patrol_enabled = false;
     let route = build_patrol_route(
         &map.graph,
         START,
@@ -203,36 +251,50 @@ fn thread_0169s_cell_walk_goes_round_its_posts_and_pillars() {
         map.geometry.placed_count() > 0,
         "the posts and pillars are on the map"
     );
-    let mut log = PatrolLog::new();
     let start = (u32::from(BLOCK) << 16) | 0x016A;
-    let route = build_patrol_route(
-        &map.graph,
-        start,
-        None,
-        Some(&map.geometry),
-        Some(&everything()),
-        &[],
-        None,
-        &mut log,
-    );
-    let cell_walk = log
-        .infos_of(&route.points)
-        .iter()
-        .any(|i| i.kind == "cell-walk");
-    let (inside, through) = placed_hits(&map, &route);
-    println!(
-        "0169 patrol: {} points, {inside} inside an object, {through} leg(s) through one; {} walked round, {} with no way round",
-        route.points.len(),
-        log.holes_walked_round,
-        log.holes_left
-    );
-    assert!(
-        cell_walk,
-        "the patrol from 016A is the cell walk ({} points)",
-        route.points.len()
-    );
-    assert_eq!(inside, 0, "no patrol point inside a placed object");
-    assert_eq!(through, 0, "no patrol leg through one");
+    // Over the floor map (as shipped since 2026-12-14) and on the cell walk, its fallback, at the
+    // wall distance the cell walk was measured at: neither goes into a post or a pillar.
+    for floor_map in [true, false] {
+        let mut o = everything();
+        if !floor_map {
+            o.wall_clearance = 1.0;
+        }
+        let mut log = PatrolLog::new();
+        log.floor_patrol_enabled = floor_map;
+        let route = build_patrol_route(
+            &map.graph,
+            start,
+            None,
+            Some(&map.geometry),
+            Some(&o),
+            &[],
+            None,
+            &mut log,
+        );
+        let cell_walk = log
+            .infos_of(&route.points)
+            .iter()
+            .any(|i| i.kind == "cell-walk");
+        let (inside, through) = placed_hits(&map, &route);
+        println!(
+            "0169 patrol (floor map {floor_map}): {} points, {inside} inside an object, {through} leg(s) through one; {} walked round, {} with no way round",
+            route.points.len(),
+            log.holes_walked_round,
+            log.holes_left
+        );
+        if !floor_map {
+            assert!(
+                cell_walk,
+                "the patrol from 016A is the cell walk ({} points)",
+                route.points.len()
+            );
+        }
+        assert_eq!(
+            inside, 0,
+            "no patrol point inside a placed object ({floor_map})"
+        );
+        assert_eq!(through, 0, "no patrol leg through one ({floor_map})");
+    }
 }
 
 // PlacedObjectTests.RealDats, the patrol half.
@@ -396,13 +458,56 @@ fn drift_network_patrol_is_the_one_rynthai_logged() {
     ];
     let src = cells_source();
     let map = map_of(&src, BLOCK);
+
+    // Over the floor map (as shipped since 2026-12-14): a lap of its own, out of both portals.
+    // 73 points at walls 1.0 m and 82 at 2.5 m; the log below is of the cell walk.
     let mut log = PatrolLog::new();
-    let route = build_patrol_route(
+    let floor = build_patrol_route(
         &map.graph,
         0x02E7_027E,
         None,
         Some(&map.geometry),
         Some(&DungeonPatrolOptions::DEFAULT),
+        &portals,
+        None,
+        &mut log,
+    );
+    let note = log.main_route_note.clone().unwrap_or_default();
+    println!(
+        "02E7 on the floor map: {} points; {note}",
+        floor.points.len()
+    );
+    assert!(note.starts_with("floor map: "), "{note}");
+    assert!(
+        floor.points.len() > DRIFT_LOG.len(),
+        "{}",
+        floor.points.len()
+    );
+    for (r, t) in log
+        .last_portal_avoidance
+        .unwrap_or_default()
+        .iter()
+        .zip(&portals)
+    {
+        println!("  {}", r.describe());
+        assert!(
+            nearest_leg(&floor, t.x, t.y) >= r.portal.radius - 0.02,
+            "{}",
+            r.describe()
+        );
+    }
+
+    // The cell walk (the fallback), at the wall distance the game's log was taken at.
+    let mut o = DungeonPatrolOptions::DEFAULT;
+    o.wall_clearance = 1.0;
+    let mut log = PatrolLog::new();
+    log.floor_patrol_enabled = false;
+    let route = build_patrol_route(
+        &map.graph,
+        0x02E7_027E,
+        None,
+        Some(&map.geometry),
+        Some(&o),
         &portals,
         None,
         &mut log,
@@ -578,7 +683,8 @@ fn matron_hive_whole_build_starts_in_sight_and_out_of_the_acid() {
 }
 
 // The whole build in 0x02E7 from 02E7027E with its two Drift Network portals: the lap is the
-// patrol RynthAi logged there, started at a point in sight.
+// floor map's patrol from there, started at a point in sight. (Before the floor map, 2026-12-14,
+// it was the 47-point cell walk RynthAi logged there, which the test above still checks.)
 #[test]
 fn drift_network_whole_build_starts_in_sight_and_laps_the_logged_patrol() {
     const BLOCK: u16 = 0x02E7;
@@ -599,30 +705,54 @@ fn drift_network_whole_build_starts_in_sight_and_laps_the_logged_patrol() {
     let b = whole_build(&map, &ask, None);
     assert!(b.walk_out.is_none() && !b.evacuated);
     first_in_sight(&map, &b, at);
-    assert_eq!(b.lap.len(), DRIFT_LOG.len(), "the logged lap's 47 points");
-    let k = DRIFT_LOG
+    let mut log = PatrolLog::new();
+    let floor = build_patrol_route(
+        &map.graph,
+        START,
+        None,
+        Some(&map.geometry),
+        Some(&ask.options),
+        &ask.portals,
+        Some(at),
+        &mut log,
+    );
+    assert!(
+        log.main_route_note
+            .as_deref()
+            .is_some_and(|n| n.starts_with("floor map: ")),
+        "the floor map's patrol"
+    );
+    assert_eq!(b.lap.len(), floor.points.len(), "the floor map's lap");
+    let k = floor
+        .points
         .iter()
-        .position(|&(x, y, _)| ((b.lap[0].x - x).powi(2) + (b.lap[0].y - y).powi(2)).sqrt() < 0.15)
-        .expect("the lap starts at one of the logged points");
+        .position(|q| ((b.lap[0].x - q.x).powi(2) + (b.lap[0].y - q.y).powi(2)).sqrt() < 0.01)
+        .expect("the lap starts at one of its points");
     for (i, p) in b.lap.iter().enumerate() {
-        let (x, y, z) = DRIFT_LOG[(k + i) % DRIFT_LOG.len()];
-        let off = ((p.x - x).powi(2) + (p.y - y).powi(2)).sqrt();
+        let q = floor.points[(k + i) % floor.points.len()];
+        let off = ((p.x - q.x).powi(2) + (p.y - q.y).powi(2)).sqrt();
         assert!(
-            off < 0.15 && (p.z - z).abs() < 0.06,
-            "lap point {i} at ({:.2}, {:.2}, {:.2}), the log has ({x}, {y}, {z})",
+            off < 0.01 && (p.z - q.z).abs() < 0.01,
+            "lap point {i} at ({:.2}, {:.2}, {:.2}), the patrol's at ({:.2}, {:.2}, {:.2})",
             p.x,
             p.y,
-            p.z
+            p.z,
+            q.x,
+            q.y,
+            q.z
         );
     }
-    println!("  the lap starts at logged waypoint {k}");
+    println!("  {} lap points, from the patrol's point {k}", b.lap.len());
     let report = b.portal_report.as_ref().expect("a report");
     assert_eq!(report.len(), 2);
 }
 
 // The whole build in the portal hub 0x018A from the walkway over the portal room, where a report
 // had the patrol walk into the railing: no point is off walkable floor, none in the air over the
-// room or on the railing's top, and the walkway is still patrolled.
+// room or on the railing's top, and the walkway is still patrolled. Since the floor map
+// (2026-12-14) a point may stand on a placed object's top, as on the ramps (setup 0x010000D6)
+// in 018A0203 and 018A0113, which the cells' floors alone don't have: such a point is on a spot
+// of the floor map.
 #[test]
 fn portal_hub_whole_build_lays_no_point_off_the_floor() {
     const BLOCK: u16 = 0x018A;
@@ -642,13 +772,33 @@ fn portal_hub_whole_build_lays_no_point_off_the_floor() {
     let ask = PatrolAsk::new(START, AT.0, AT.1, AT.2);
     println!("018A from {START:08X}:");
     let b = whole_build(&map, &ask, None);
+    let floor = map.geometry.floor_map().expect("the floor map");
+    let on_floor_map = |p: &pyreal_navigation::dungeon::pathfinder::PatrolPoint| {
+        // A spot it fits on within half a metre and 0.3 m of its height.
+        floor.stand(p.x, p.y, p.z, 0.5, 0.3).is_some()
+    };
     let off: Vec<String> = b
         .route
         .points
         .iter()
-        .filter(|p| !map.geometry.on_walkable_floor(p.x, p.y, p.z))
+        .filter(|p| !map.geometry.on_walkable_floor(p.x, p.y, p.z) && !on_floor_map(p))
         .map(|p| format!("({:.1}, {:.1}, {:.1})", p.x, p.y, p.z))
         .collect();
+    let in_air: Vec<u32> = b
+        .route
+        .points
+        .iter()
+        .filter_map(|p| {
+            floor
+                .stand(p.x, p.y, p.z, 0.5, 0.3)
+                .map(|s| floor.cell_of(s))
+        })
+        .filter(|c| *c == AIR || *c == RAIL)
+        .collect();
+    assert!(
+        in_air.is_empty(),
+        "points in the air or on the railing: {in_air:08X?}"
+    );
     assert!(
         off.is_empty(),
         "{} points off the floor: {}",
@@ -662,6 +812,48 @@ fn portal_hub_whole_build_lays_no_point_off_the_floor() {
     );
     let walkway = nearest_leg(&b.route, 130.0, -50.0);
     assert!(walkway < 1.0, "the walkway walked ({walkway:.1} m)");
+}
+
+// The way back on the portal hub's floor map (RynthAi's `PlanOnFloor`, 2026-12-15), from the
+// walkway over the portal room to each of a few points of its patrol far off: found, every corner
+// on the floor map, none in the air over the room or on the railing, and none a metre or more off
+// the floor of the cell it is in.
+#[test]
+fn portal_hub_way_back_on_the_floor_map_keeps_to_the_floor() {
+    use pyreal_navigation::dungeon::{way_on_floor, Avoid, FloorWay};
+    const BLOCK: u16 = 0x018A;
+    const START: u32 = 0x018A_03C3;
+    const AT: (f64, f64, f64) = (128.962_708, -51.117_722, 6.105);
+    const AIR: u32 = 0x018A_03C7;
+    const RAIL: u32 = 0x018A_03C9;
+    let d = dungeon(BLOCK);
+    let map = dungeon_map(d.nav.source(), BLOCK).expect("the dungeon's map");
+    let b = whole_build(&map, &PatrolAsk::new(START, AT.0, AT.1, AT.2), None);
+    let floor = map.geometry.floor_map().expect("the floor map");
+    let far: Vec<_> = b
+        .route
+        .points
+        .iter()
+        .filter(|p| ((p.x - AT.0).powi(2) + (p.y - AT.1).powi(2)).sqrt() > 30.0)
+        .step_by(40)
+        .take(5)
+        .collect();
+    assert!(!far.is_empty());
+    let mut ways = 0;
+    for p in far {
+        let way = way_on_floor(&floor, AT, (p.x, p.y, p.z), &Avoid::default());
+        println!("  to ({:.1}, {:.1}, {:.1}): {way:?}", p.x, p.y, p.z);
+        let Ok(FloorWay::Way(steps)) = way else {
+            continue;
+        };
+        ways += 1;
+        for s in steps {
+            let spot = floor.stand(s.x, s.y, s.z, 0.5, 1.0);
+            assert!(spot.is_some(), "off the floor map: {s:?}");
+            assert!(s.cell != AIR && s.cell != RAIL, "in the air: {s:?}");
+        }
+    }
+    assert!(ways > 0, "no way back found");
 }
 
 /// The cells of Matron Hive North (0x6347) where the End of Retail world database puts the
@@ -755,9 +947,13 @@ fn lava_sheets_that_would_shut_the_patrol_in_are_walked() {
         b.hazards.as_ref().is_none_or(|h| h.is_disjoint(&sheets)),
         "walked this time"
     );
+    // 9 points since the floor map at 2.5 m from walls (2026-12-14): a straighter lap over the
+    // same 13 floored cells (the 6 more the cell walk counted share their floors' places); it was
+    // 12 on the cell walk at 1.0 m, and 10 on the floor map at 1.0 m.
     assert!(
-        b.route.points.len() >= 10,
-        "a patrol through the lava rooms"
+        b.route.points.len() >= 8,
+        "a patrol through the lava rooms ({})",
+        b.route.points.len()
     );
 }
 
@@ -911,13 +1107,32 @@ fn a_patrol_that_never_crosses_traps_keeps_out_of_the_olthoi_warrior_nests_acid_
         points(&off),
         in_pools(&off)
     );
-    assert!(
-        on.log
-            .iter()
-            .any(|l| l.contains("walked over them this time")),
-        "crossed, the patrol is laid over the acid"
-    );
-    assert!(in_pools(&on) > 0);
+    // Crossed: over the acid where going round costs more than a quarter of the patrol, else
+    // round it (`try_build_dun_patrol`). The floor map's lap (2026-12-18) goes round the nest's
+    // pools keeping 204 of the 262 points it has with none listed, where the cells' lap crossed.
+    let bare = {
+        let mut ask = PatrolAsk::new(0x6678_01DC, 30.02, -75.71, 0.005);
+        ask.options.traverse_traps = true;
+        try_build_dun_patrol(&ask, Some(&map), None)
+    };
+    println!("6678: with no acid listed {} points", points(&bare));
+    let crossed = on
+        .log
+        .iter()
+        .any(|l| l.contains("walked over them this time"));
+    if crossed {
+        assert!(
+            in_pools(&on) > 0,
+            "crossed, the patrol is laid over the acid"
+        );
+    } else {
+        assert!(
+            points(&on) * 4 >= points(&bare) * 3,
+            "round the acid, it keeps three quarters of the patrol ({} of {})",
+            points(&on),
+            points(&bare)
+        );
+    }
     assert!(
         !off.log.iter().any(|l| l.contains("walked over them")),
         "never crossed, it is not"
@@ -927,4 +1142,90 @@ fn a_patrol_that_never_crosses_traps_keeps_out_of_the_olthoi_warrior_nests_acid_
         points(&off) > 100,
         "the rest of the nest is still patrolled"
     );
+}
+
+/// The least level distance from one of `traps` to a leg of `route` on its level, with the trap.
+fn nearest_trap_leg(route: &LaidRoute, traps: &[PatrolPortal]) -> Option<(f64, u32)> {
+    let n = route.points.len();
+    let mut best: Option<(f64, u32)> = None;
+    for t in traps {
+        for i in 0..n {
+            let (a, b) = (&route.points[i], &route.points[(i + 1) % n]);
+            if let Some(d) = leg_off(a, b, t) {
+                if best.is_none_or(|(least, _)| d - t.radius < least) {
+                    best = Some((d - t.radius, t.cell));
+                }
+            }
+        }
+    }
+    best
+}
+
+// The Tusker Tunnels' single plates stand in the middle of junctions the lap has to pass. A plate
+// fires at its circle's edge, and a leg that close is walked as a journey hugging the circle: the
+// simulator saw 26 firings in 8 hours. So every leg keeps at least a walk's sway outside each
+// circle, and the lap still reaches the tunnels on both sides of them.
+#[test]
+fn the_tusker_tunnels_lap_keeps_a_berth_from_every_plate() {
+    use pyreal_navigation::dungeon::known_hazards::{spots, HazardWorld};
+    const BLOCK: u16 = 0x5D45;
+    let traps = spots(HazardWorld::Eor, &[], BLOCK);
+    assert_eq!(traps.len(), 8);
+    let src = cells_source();
+    let map = map_of(&src, BLOCK);
+    let mut ask = PatrolAsk::new(0x5D45_0231, 62.0466, -2.9796, 0.005);
+    ask.hazard_spots = traps.clone();
+    let b = whole_build(&map, &ask, None);
+    let (off, cell) = nearest_trap_leg(&b.route, &traps).expect("legs by the plates");
+    println!(
+        "5D45: {} points, the nearest leg {off:.2} m outside a plate's circle ({cell:08X})",
+        b.route.points.len()
+    );
+    assert!(off >= 0.35, "a leg {off:.2} m outside {cell:08X}'s circle");
+    // Both sides of the junction plates at (70, -30) and (70, -10).
+    for (x, y) in [(70.0, -22.0), (70.0, -38.0), (62.0, -10.0), (78.0, -10.0)] {
+        assert!(
+            nearest_point(&b.route, x, y) < 6.0,
+            "the lap comes by ({x}, {y})"
+        );
+    }
+}
+
+// With traps crossed, the lap walks over the plate pair it has no way round and into no other
+// plate's circle. The plate in the corridor before the pair (0x5D45013F) leaves no room for a
+// berth; every other plate keeps its own.
+#[test]
+fn a_lap_that_crosses_the_plate_pair_still_goes_round_the_other_plates() {
+    use pyreal_navigation::dungeon::known_hazards::{spots, HazardWorld};
+    const BLOCK: u16 = 0x5D45;
+    let traps = spots(HazardWorld::Eor, &[], BLOCK);
+    let of = |cells: &[u32]| -> Vec<PatrolPortal> {
+        traps
+            .iter()
+            .filter(|t| cells.contains(&t.cell))
+            .cloned()
+            .collect()
+    };
+    let pair = of(&[0x5D45_0143]);
+    let before = of(&[0x5D45_013F]);
+    let rest: Vec<PatrolPortal> = traps
+        .iter()
+        .filter(|t| ![0x5D45_0143, 0x5D45_013F].contains(&t.cell))
+        .cloned()
+        .collect();
+    let src = cells_source();
+    let map = map_of(&src, BLOCK);
+    let mut ask = PatrolAsk::new(0x5D45_0231, 62.0466, -2.9796, 0.005);
+    ask.hazard_spots = traps.clone();
+    ask.options.traverse_traps = true;
+    let b = whole_build(&map, &ask, None);
+    let (over, _) = nearest_trap_leg(&b.route, &pair).expect("legs by the pair");
+    let (tight, _) = nearest_trap_leg(&b.route, &before).expect("legs by the plate before it");
+    let (off, cell) = nearest_trap_leg(&b.route, &rest).expect("legs by the other plates");
+    println!(
+        "5D45, traps crossed: the pair {over:.2} m, the one before {tight:.2} m, the rest {off:.2} m ({cell:08X})"
+    );
+    assert!(over < 0.0, "the pair is walked over");
+    assert!(tight >= 0.0, "the plate before it is not");
+    assert!(off >= 0.35, "a leg {off:.2} m outside {cell:08X}'s circle");
 }

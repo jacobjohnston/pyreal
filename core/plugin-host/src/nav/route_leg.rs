@@ -32,6 +32,11 @@ const RUN_AGAIN_SECS: f64 = 0.5;
 const LONGEST_FRAME: f64 = 0.1;
 /// The first frame's length, taken as RynthAi's own tick.
 const FIRST_FRAME: f64 = 1.0 / 30.0;
+/// Indoors, a point more than this above or below the character is on another level, metres
+/// (`LevelReachM`).
+pub const OTHER_LEVEL: f64 = 2.5;
+/// Nearer its point than this, the way it comes at it says nothing of a turn, metres.
+const SLIDE_LEAST: f64 = 0.05;
 
 /// What a frame of a leg does: whether it runs, the heading it takes, and whether the run is
 /// asked for again this frame.
@@ -70,6 +75,19 @@ fn xy(p: &Position) -> (f64, f64) {
 
 fn apart(a: (f64, f64), b: (f64, f64)) -> f64 {
     ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt()
+}
+
+/// Whether the point `at` is on another level than the character at `me` (RynthAi's
+/// `OtherLevel`, Tusker Cave 0x5B46 on Mattekar, 2026-12-14): arrival, passing a point and the
+/// sweep-pass judged across the ground, so a point on the floor 10 m overhead counted as reached
+/// by standing under it. Indoors only, and only for a point whose height was recorded (exactly 0
+/// is a route file's "not recorded").
+#[must_use]
+#[allow(clippy::float_cmp)]
+pub fn other_level(me: &Position, at: &Position) -> bool {
+    at.frame.origin.z != 0.0
+        && !places::outdoors(me.cell)
+        && (places::global(at).2 - places::global(me).2).abs() > OTHER_LEVEL
 }
 
 impl RouteLeg {
@@ -121,6 +139,56 @@ impl RouteLeg {
         self.next.is_some()
     }
 
+    /// Whether its point is to be reached closely (a doorway, a jump's edge).
+    #[must_use]
+    pub const fn tight(&self) -> bool {
+        self.tight
+    }
+
+    /// The turn it stands for, degrees (`TurnEnterNow`).
+    fn stop_turn(&self) -> f64 {
+        let stop = f64::from(self.steering.stop_turn).max(5.0);
+        if self.tight {
+            stop.min(TIGHT_STOP_TURN)
+        } else {
+            stop
+        }
+    }
+
+    /// Where the character at `here` would stand if the run were let go now, `run_on` metres on
+    /// toward `point`, when the turn onto the next point is sharp enough to stand for; else `here`
+    /// (RynthAi's `DistWithSlide`, Crystalline on Mattekar, 2026-12-15: it ran on 0.7 to 1.6 m past
+    /// its corners, into the wall). Leaving a point is judged from there, the steering from where
+    /// it is.
+    #[must_use]
+    pub fn slid(&self, here: (f64, f64), point: (f64, f64), run_on: f64) -> (f64, f64) {
+        let d = apart(here, point);
+        let Some(next) = self
+            .next
+            .filter(|_| !self.walk && run_on > 0.0 && d >= SLIDE_LEAST)
+        else {
+            return here;
+        };
+        let next = xy(&next);
+        if apart(next, point) < 0.01 {
+            return here;
+        }
+        let on = math::atan2(next.0 - point.0, next.1 - point.1);
+        let come = math::atan2(point.0 - here.0, point.1 - here.1);
+        let mut turn = (on - come).to_degrees().abs();
+        if turn > 180.0 {
+            turn = 360.0 - turn;
+        }
+        if turn <= self.stop_turn() {
+            return here;
+        }
+        let t = (run_on / d).min(1.0);
+        (
+            here.0 + (point.0 - here.0) * t,
+            here.1 + (point.1 - here.1) * t,
+        )
+    }
+
     fn reach(&self, range: f64) -> f64 {
         if self.tight {
             range.min(TIGHT_REACH)
@@ -158,22 +226,29 @@ impl RouteLeg {
     /// Whether the point `at` is reached from `me`: nearer than `range`, gone by, or come near
     /// and going away again (RynthAi's arrival, pass-through and sweep-pass checks, in its order).
     /// A route's corner is never held for a straight walk to the point after it: RynthAi gates
-    /// only its own planner's walks, never a saved route.
-    pub fn arrived(&mut self, me: &Position, at: &Position, range: f64) -> bool {
-        let (here, point) = (xy(me), xy(at));
+    /// only its own planner's walks, never a saved route. A route's point is judged from where the
+    /// character would stand after `run_on` metres of slide ([`Self::slid`]), and never reached,
+    /// passed or come near from another level ([`other_level`]).
+    pub fn arrived(&mut self, me: &Position, at: &Position, range: f64, run_on: f64) -> bool {
+        let point = xy(at);
+        let here = self.slid(xy(me), point, run_on);
         let d = apart(here, point);
-        if d < self.reach(range) {
+        let other = !self.walk && other_level(me, at);
+        if d < self.reach(range) && !other {
             return true;
         }
         // The first frame on the point: where the approach starts, for the pass-through rule.
         self.from.get_or_insert(here);
         if !self.walk
+            && !other
             && (self.passed(here, point, range)
                 || (self.closest < self.sweep(range) && d > self.closest + SWEEP_SLACK))
         {
             return true;
         }
-        self.closest = self.closest.min(d);
+        if !other {
+            self.closest = self.closest.min(d);
+        }
         false
     }
 
@@ -237,5 +312,91 @@ impl RouteLeg {
                 .then(|| (heading + error.clamp(-most, most)).rem_euclid(360.0) as f32),
             run_again,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pyreal_primitives::{CellId, Frame, Quat, Vec3};
+
+    #[allow(clippy::cast_possible_truncation)]
+    fn at(cell: u32, x: f64, y: f64, z: f64) -> Position {
+        Position::new(
+            CellId(cell),
+            Frame::new(Vec3::new(x as f32, y as f32, z as f32), Quat::IDENTITY),
+        )
+    }
+
+    const INSIDE: u32 = 0x5B46_0114;
+    const LAND: u32 = 0xA9B4_0021;
+
+    fn leg(next: Option<Position>) -> RouteLeg {
+        RouteLeg::new(Steering::default(), next, true, false)
+    }
+
+    #[test]
+    fn a_point_on_another_level_is_never_reached_passed_or_swept_from_under_it() {
+        // Tusker Cave on Mattekar (RynthAi, 2026-12-14): two points of the room overhead were
+        // "arrived" at by standing under them.
+        let above = at(INSIDE, 10.3, 10.0, 10.0);
+        let mut l = leg(None);
+        assert!(!l.arrived(&at(INSIDE, 10.0, 10.0, 0.0), &above, 1.5, 0.0));
+        // Walked straight under and past it: neither passed through nor swept by.
+        for k in 0..40 {
+            let x = 5.0 + f64::from(k) * 0.25;
+            assert!(
+                !l.arrived(&at(INSIDE, x, 10.0, 0.0), &above, 1.5, 0.0),
+                "{x}"
+            );
+        }
+        assert!(
+            (l.closest - f64::MAX).abs() < f64::EPSILON,
+            "no closest approach kept from another level"
+        );
+        // On its own level, or with its height not recorded, or outdoors: across the ground.
+        let mut l = leg(None);
+        assert!(l.arrived(&at(INSIDE, 10.0, 10.0, 8.5), &above, 1.5, 0.0));
+        let unrecorded = at(INSIDE, 10.3, 10.0, 0.0);
+        assert!(leg(None).arrived(&at(INSIDE, 10.0, 10.0, 6.0), &unrecorded, 1.5, 0.0));
+        let hill = at(LAND, 10.3, 10.0, 10.0);
+        assert!(leg(None).arrived(&at(LAND, 10.0, 10.0, 0.0), &hill, 1.5, 0.0));
+        // Automation's own walks (to a corpse, a monster) are as they were.
+        let mut walk = RouteLeg::walk(Steering::default());
+        assert!(walk.arrived(&at(INSIDE, 10.0, 10.0, 0.0), &above, 1.5, 0.0));
+        assert!(other_level(&at(INSIDE, 10.0, 10.0, 0.0), &above));
+        assert!(!other_level(&at(INSIDE, 10.0, 10.0, 8.0), &above));
+    }
+
+    #[test]
+    fn a_point_before_a_sharp_turn_is_left_as_far_sooner_as_the_slide_runs_on() {
+        // Crystalline on Mattekar (RynthAi, 2026-12-15): the character ran on past its corners.
+        let point = at(INSIDE, 10.0, 0.0, 0.0);
+        let me = at(INSIDE, 8.0, 0.0, 0.0);
+        let right_angle = Some(at(INSIDE, 10.0, 10.0, 0.0));
+        let ahead = Some(at(INSIDE, 20.0, 0.0, 0.0));
+        // The slide's end: 1.2 m on toward the point, 0.8 m short of it.
+        let (h, p) = (xy(&me), xy(&point));
+        let l = leg(right_angle);
+        let (x, y) = l.slid(h, p, 1.2);
+        assert!(
+            (x - (h.0 + 1.2)).abs() < 1e-6 && (y - h.1).abs() < 1e-6,
+            "({x},{y})"
+        );
+        // Never past the point itself.
+        let (x, _) = l.slid(h, p, 5.0);
+        assert!((x - p.0).abs() < 1e-6);
+        // Reached within a metre from 2 m off, sliding 1.2 m; not with no slide.
+        assert!(leg(right_angle).arrived(&me, &point, 1.0, 1.2));
+        assert!(!leg(right_angle).arrived(&me, &point, 1.0, 0.0));
+        // Straight on, or the last point, it runs through as before.
+        assert!(!leg(ahead).arrived(&me, &point, 1.0, 1.2));
+        assert!(!leg(None).arrived(&me, &point, 1.0, 1.2));
+        // A turn within the stop-turn angle (20 degrees) is run through.
+        let gentle = Some(at(INSIDE, 20.0, 3.0, 0.0));
+        assert_eq!(leg(gentle).slid(h, p, 1.2), h);
+        // Automation's own walks never slide early.
+        let walk = RouteLeg::walk(Steering::default());
+        assert_eq!(walk.slid(h, p, 1.2), h);
     }
 }

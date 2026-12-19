@@ -31,6 +31,7 @@ pub mod away;
 pub mod combat;
 mod deaths;
 pub mod dun_explore;
+pub mod dun_hunt;
 mod dun_nav_to;
 pub mod dun_patrol;
 pub mod dun_routes;
@@ -44,6 +45,9 @@ pub mod items;
 pub mod kept;
 pub mod knobs;
 pub mod loot_edit;
+pub mod meta_cmds;
+pub mod meta_edit;
+pub mod meta_schedule;
 pub mod metas;
 pub mod metawords;
 pub mod navwords;
@@ -53,6 +57,7 @@ pub mod recall;
 pub mod route_edit;
 pub mod scribe;
 pub mod shop;
+pub mod through_doors;
 mod walks;
 pub mod weakness;
 
@@ -1114,6 +1119,8 @@ pub struct Native {
     fielded: Option<f64>,
     /// Where the character's settings are kept, and what they hold.
     files: Option<files::layout::Files>,
+    /// The `Nav/` folder's routes as the windows list them, looked at once a second.
+    route_listing: files::listing::Listing,
     doc: files::layout::Doc,
     /// What the last Test button said, for the window.
     pub tested: Vec<String>,
@@ -1145,8 +1152,13 @@ pub struct Native {
     routing: bool,
     /// RynthAi's Dungeon Patrol: the patrol laid by the travel and walked as Hunting a route.
     pub dun_patrol: dun_patrol::DunPatrol,
+    /// RynthAi's Attack Through Doors: a fight or a walk stuck at a closed door opens it.
+    through_doors: through_doors::ThroughDoors,
     /// RynthAi's Dungeon Explore: every room walked once, laid by the travel.
     pub dun_explore: dun_explore::DunExplore,
+    /// RynthAi's dungeon hunt, and the Dungeon Patrol that follows the monsters (Patrol Follows
+    /// Monsters): its walks laid by the travel.
+    pub dun_hunt: dun_hunt::DunHunt,
     /// Hunt On Login (RynthAi's Patrol On Login with it) waits for the character's place, which
     /// says whether it patrols a dungeon or hunts outdoors.
     login_start: bool,
@@ -1190,6 +1202,8 @@ pub struct Native {
     pub metas: metas::Metas,
     /// The chosen meta and its switch as the character's `[metas]` table holds them.
     metas_kept: (Option<String>, bool),
+    /// RynthAi's Meta Manager, kept in the character's `[meta_schedule]` table.
+    meta_schedule: meta_schedule::MetaSchedule,
 }
 
 impl std::fmt::Debug for Native {
@@ -1477,12 +1491,15 @@ impl Native {
             .and_then(toml::Value::as_str)
             .map(str::to_owned);
         let meta_on = mt.get("on").and_then(toml::Value::as_bool) == Some(true);
+        metas_host.edit.debug = mt.get("debug").and_then(toml::Value::as_bool) == Some(true);
+        metas_host.debug_kept = metas_host.edit.debug;
         if let Some(c) = &chosen {
             match metas_host.choose(c) {
                 Ok(()) => metas_host.want_on = meta_on,
                 Err(e) => tracing::warn!("{e}"),
             }
         }
+        let kept_schedule = meta_schedule::MetaSchedule::read(&doc.section(meta_schedule::SECTION));
         let mut native = Self {
             engine,
             world: ClientWorld {
@@ -1533,6 +1550,7 @@ impl Native {
             weakness: tables,
             fielded: None,
             files,
+            route_listing: files::listing::Listing::default(),
             doc,
             tested: Vec::new(),
             page_shown: false,
@@ -1551,7 +1569,9 @@ impl Native {
             downed: false,
             routing: false,
             dun_patrol: dun_patrol::DunPatrol::default(),
+            through_doors: through_doors::ThroughDoors::default(),
             dun_explore: dun_explore::DunExplore::default(),
+            dun_hunt: dun_hunt::DunHunt::default(),
             login_start,
             hazards_seen_at: None,
             away,
@@ -1575,6 +1595,7 @@ impl Native {
             pause_why,
             metas: metas_host,
             metas_kept: (chosen, meta_on),
+            meta_schedule: kept_schedule,
         };
         // The Navigation window opens on the route Hunting a route follows.
         native.nav_settings_read();
@@ -1587,30 +1608,62 @@ impl Native {
         native
     }
 
-    /// The route files in the server's `Nav/` folder, by name.
+    /// The route files in the server's `Nav/` folder, by name, as the windows list them: the
+    /// folder is looked at again once a second, so a route added, renamed or taken out shows
+    /// within a second.
     #[must_use]
     pub fn route_names(&self) -> Vec<String> {
         self.files
             .as_ref()
-            .map(|f| hunt::route_names(&f.routes_dir()))
+            .map(|f| self.route_listing.get(&f.routes_dir(), hunt::route_names))
             .unwrap_or_default()
+    }
+
+    /// The route files in `Nav/` as they are this moment, for a command that names one.
+    #[must_use]
+    pub fn route_names_now(&self) -> Vec<String> {
+        self.route_listing.forget();
+        self.route_names()
     }
 
     /// Where to Hunt changed in the window: the route read, the area and the revisit time set,
     /// and all of it kept.
     pub fn set_where_to_hunt(&mut self, w: hunt::WhereToHunt) {
-        // The Patrol key lays the patrol afresh from where the character stands, or with Explore
-        // chosen starts the explore.
-        if w.patrol && !self.where_to_hunt.patrol {
-            if w.coverage == pyreal_automation::Coverage::Explore {
-                self.dun_explore.want_key();
-            } else {
-                self.dun_patrol.want_start();
-            }
-        } else if !w.patrol && self.where_to_hunt.patrol {
-            self.dun_patrol.cancel_start();
-        }
+        // The Patrol key lays the patrol afresh from where the character stands, with Explore
+        // chosen starts the explore, and with Patrol Follows Monsters on starts the hunt's
+        // rounds. Turned off, the patrol following the monsters ends, and so does its wait for
+        // the next dungeon.
+        let pressed = w.patrol && !self.where_to_hunt.patrol;
+        let released = !w.patrol && self.where_to_hunt.patrol;
         self.apply_where_to_hunt(w);
+        if pressed {
+            self.want_patrol();
+        } else if released {
+            self.dun_patrol.cancel_start();
+            self.dun_hunt.cancel_patrol_start();
+            if self.dun_hunt.is_patrol() || self.dun_hunt.follows() {
+                let dos = self
+                    .dun_hunt
+                    .end("the Patrol key was turned off", true, true);
+                let said = self.said_of(dos);
+                if !said.is_empty() {
+                    self.world.told.push(said);
+                }
+            }
+        }
+    }
+
+    /// The run was stopped (Stop All, the panic key, RynthSuite off, the watchdog): a patrol being
+    /// laid is dropped, the dungeon hunt ends with its wait for the next dungeon, and the Patrol
+    /// key shows off, so nothing of theirs turns the run back on.
+    fn stop_patrols(&mut self, why: &str) {
+        self.dun_patrol.cancel_start();
+        let dos = self.dun_hunt.halt(why);
+        let said = self.said_of(dos);
+        if !said.is_empty() {
+            self.world.told.push(said);
+        }
+        self.set_patrol_flag(false);
     }
 
     /// Show the Patrol key on or off, kept as the rest of Where to Hunt is, with no start.
@@ -2723,6 +2776,9 @@ impl Native {
                 .iter()
                 .any(|f| self.engine.lease(*f).is_some());
         self.engine.set_allowed(&mut self.world, allowed);
+        if !allowed {
+            self.stop_patrols("RynthSuite was turned off");
+        }
         // A run that ends here keeps nothing to start again; a login with the switch off keeps
         // what was kept.
         if !allowed && ran {
@@ -2803,6 +2859,7 @@ impl Native {
             .filter(|(h, _)| self.in_flight.contains_key(h) && nav.works_on(NATIVE, *h));
         self.world.obs.working = self.leg_walk.map(|(_, id)| id);
         self.engine.tick(&mut self.world);
+        self.attack_through_doors(frame, nav);
         // A death or a safety stop ends a visit to a vendor and a trade under way. Both are
         // looked at again once the player starts them.
         let dead = frame
@@ -2816,14 +2873,22 @@ impl Native {
             self.stop_trading();
         }
         self.downed = downed;
+        let routing = self.engine.is_on(BotFeature::CombatRoute);
+        // A run that ended under the route walk, however it was stopped, ends the dungeon hunt.
+        if self.routing
+            && !routing
+            && matches!(self.engine.phase(), pyreal_automation::Phase::Stopped(_))
+        {
+            self.stop_patrols("automation was stopped");
+        }
         // The Patrol key goes off when Hunting a route does, whatever turned it off, unless the
         // patrol is being started. The patrol keeps its route and goes on when it is on again.
-        let routing = self.engine.is_on(BotFeature::CombatRoute);
         if self.routing
             && !routing
             && self.where_to_hunt.patrol
             && !self.dun_patrol.is_starting()
             && !self.dun_explore.is_active()
+            && !self.dun_hunt.is_starting()
         {
             self.set_patrol_flag(false);
         }
@@ -2853,10 +2918,77 @@ impl Native {
         self.scribe_look(frame);
         self.tell_server(frame);
         self.keep_automation();
+        self.meta_schedule_step(frame, chat_out, hidden);
         self.keep_metas();
         self.browse(frame, chat_out);
         let browsing = self.browsing.as_ref().map(|b| b.browse.shop.clone());
         hidden.extend(shop::hidden(frame, browsing.as_deref()));
+    }
+
+    /// Attack Through Doors, after the tick has given the turn (RynthAi runs it after the
+    /// arbiter's decision): stuck at a closed door in a fight or on a walk, the door is asked for,
+    /// and Auto-Combat holds while it is opened.
+    fn attack_through_doors(&mut self, frame: &mut HookFrame<'_>, nav: &mut crate::nav::Nav) {
+        let target = self.combat.target();
+        let watch = through_doors::Watch {
+            on: self.where_to_hunt.attack_through_doors,
+            // Not while the player has the controls: nothing is walked or used then.
+            running: self.engine.is_allowed()
+                && self.engine.phase() == pyreal_automation::Phase::Running
+                && !self.engine.player_has_controls(),
+            fighting: self.engine.current() == Some("auto-combat") && target.is_some(),
+            walking: nav.holds_forward(NATIVE),
+            target: target.map(pyreal_primitives::ObjectId),
+            since_landed: self
+                .combat
+                .since_landed(self.clock.now())
+                .map(|d| d.as_secs_f64()),
+        };
+        if let Some(line) = self.through_doors.tick(watch, nav, frame) {
+            self.world.told.push(line);
+        }
+        if self.through_doors.holds(frame.local_time) && self.pressed_at_door(frame) {
+            self.through_doors.let_go(frame.local_time);
+        }
+        let holds = self.through_doors.holds(frame.local_time);
+        if holds != self.combat.door_hold_asked() {
+            self.combat.hold_for_door(holds);
+        }
+    }
+
+    /// Whether the fight can't wait for the door it is held for ([`through_doors::pressed`]): a
+    /// monster struck at the character a moment ago, or one it would fight stands at hand.
+    fn pressed_at_door(&self, frame: &HookFrame<'_>) -> bool {
+        let xy = |p: Position| {
+            let (x, y, _) = crate::places::global(&p);
+            (x, y)
+        };
+        let door = self.through_doors.door();
+        let (Some(me), Some(door)) = (
+            frame.places.player(),
+            door.and_then(|d| frame.places.object(d)),
+        ) else {
+            return false;
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        let at_hand = through_doors::AT_HAND as f32;
+        let monsters: Vec<(f64, f64)> = self
+            .world
+            .obs
+            .field
+            .as_deref()
+            .map(|f| {
+                f.monsters
+                    .iter()
+                    .filter(|m| m.health != Some(0.0) && m.distance <= at_hand)
+                    .filter(|m| self.combat.hunt_priority(m).is_some())
+                    .filter_map(|m| frame.places.object(ObjectId(m.id)))
+                    .map(xy)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let struck = self.combat.struck_lately(self.clock.now());
+        through_doors::pressed(xy(me), xy(door), struck, &monsters)
     }
 
     /// One request of a window's or a key's, with what it changed kept in the character's file.
@@ -2906,10 +3038,12 @@ impl Native {
             Ask::StopAll => {
                 self.scribe_abort("everything was stopped");
                 self.engine.stop_all(&mut self.world);
+                self.stop_patrols("everything was stopped");
             }
             Ask::Panic => {
                 self.scribe_abort("everything was stopped");
                 self.engine.panic(&mut self.world);
+                self.stop_patrols("everything was stopped");
             }
             Ask::Switch(f, on) => {
                 // A route walked to its end starts over at step 1 when turned on again.
@@ -2920,6 +3054,20 @@ impl Native {
                 let was_stopped =
                     matches!(self.engine.phase(), pyreal_automation::Phase::Stopped(_));
                 let r = self.engine.set_feature(&mut self.world, f, on);
+                // Hunting a route switched off ends the dungeon hunt and its wait for the next
+                // dungeon. The hunt's own switch comes after it has ended.
+                if f == BotFeature::CombatRoute
+                    && !on
+                    && (self.dun_hunt.is_active() || self.dun_hunt.follows())
+                {
+                    let dos = self
+                        .dun_hunt
+                        .end("Hunting a route was turned off", true, true);
+                    let said = self.said_of(dos);
+                    if !said.is_empty() {
+                        self.world.told.push(said);
+                    }
+                }
                 if was_stopped && on && r.is_ok() {
                     // A new run after a stop: what was kept of the stopped one goes.
                     self.kept.begun(self.kept_on());
@@ -3146,6 +3294,7 @@ impl Native {
             self.dun_patrol.learned.rows(),
         );
         nav.keep_off_traps = !self.where_to_hunt.traverse_traps;
+        nav.walk_by.clone_from(&traps);
         // And the cells the list floors with lava or acid, kept off with them.
         let pools = frame.places.player().map_or_else(Default::default, |me| {
             pyreal_navigation::dungeon::known_hazards::floor_cells(
@@ -3247,21 +3396,60 @@ impl Native {
                 let sealed = here.and_then(|h| frame.places.sealed(h.cell)) == Some(true);
                 let target = hunt::walk_target(here.as_ref(), &to, sealed);
                 // A point on a plate is stopped short of; the next leg passes it as far off as it can.
-                let target = here
-                    .as_ref()
-                    .and_then(|h| crate::nav::short_of_trap(&traps, h, &target))
-                    .unwrap_or(target);
+                // A walk that stops at its point stops further off: the body runs on past it.
+                let stops = leg.is_none_or(|l| l.next.is_none());
+                let short = here.as_ref().and_then(|h| {
+                    if stops {
+                        crate::nav::stop_short_of_trap(&traps, h, &target)
+                    } else {
+                        crate::nav::short_of_trap(&traps, h, &target)
+                    }
+                });
+                let shortened = short.is_some();
+                let target = short.unwrap_or(target);
                 let host_id = actions.allocate();
                 self.in_flight.insert(host_id, id);
                 let straight = here.is_some_and(|h| {
-                    nav.goes_straight(frame, &h, &target, now)
-                        && !crate::nav::crosses_trap(&traps, &h, &target)
+                    (if leg.is_some() {
+                        nav.leg_goes_straight(frame, &h, &target, now)
+                    } else {
+                        nav.goes_straight(frame, &h, &target, now)
+                    }) && !crate::nav::crosses_trap(&traps, &h, &target)
                 });
                 // A route's leg is RynthAi's walk to its waypoint: where it can't go straight it
                 // goes round by a journey that ends when stuck, and the walk's ladder takes over
                 // from there (`NavigationEngine`'s watchdog and detours).
                 if leg.is_some() {
                     self.leg_walk = Some((host_id, id));
+                }
+                if leg.is_some() && sealed {
+                    // The ways back on the dungeon's floor map keep out of the hazards the patrol
+                    // keeps out of (RynthAi's `PlanOnFloor` takes the patrol's avoid set).
+                    if let Some(h) = here {
+                        let block = u16::try_from(h.cell.0 >> 16).unwrap_or(0);
+                        let world = frame.view.era().map_or_else(Default::default, |e| {
+                            pyreal_navigation::dungeon::known_hazards::HazardWorld::of(
+                                e.era,
+                                e.wire_1999,
+                            )
+                        });
+                        let learned = self.dun_patrol.learned.rows();
+                        let mut cells = self.dun_patrol.hazards.get_hazard_cells();
+                        cells.extend(self.dun_patrol.hazards.sheet_cells());
+                        cells.extend(pyreal_navigation::dungeon::known_hazards::floor_cells(
+                            world, learned, block,
+                        ));
+                        let circles = if self.where_to_hunt.avoid_floors {
+                            pyreal_navigation::dungeon::known_hazards::spots(world, learned, block)
+                                .iter()
+                                .map(|s| (s.x, s.y, s.z, s.radius))
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                        let openings = self.dun_patrol.shut_openings(block);
+                        nav.floor_hazards(block, cells, circles, openings);
+                    }
                 }
                 if straight || leg.is_some() {
                     let mut portals = crate::nav::portals(frame);
@@ -3271,7 +3459,8 @@ impl Native {
                     if let Some(leg) = leg {
                         let next = leg
                             .next
-                            .map(|n| hunt::walk_target(Some(&target), &n, sealed));
+                            .map(|n| hunt::walk_target(Some(&target), &n, sealed))
+                            .and_then(|n| crate::nav::runs_on_to(&traps, shortened, &target, n));
                         nav.steer_as_route(
                             leg.steering,
                             next,
@@ -3279,10 +3468,28 @@ impl Native {
                             leg.tight,
                             leg.turn_first,
                         );
+                        // The dungeon patrol's own route passes a plain point it is stuck beside
+                        // (RynthAi's `PatrolBlockedYd`); the player's routes keep every point.
+                        let patrol = self.dun_patrol.is_active()
+                            && matches!(
+                                (self.dun_patrol.route(), self.hunt.route().as_ref()),
+                                (Some(a), Some(b)) if Arc::ptr_eq(a, b)
+                            );
+                        if patrol {
+                            nav.pass_blocked_points();
+                        }
                     } else {
                         nav.steer_as_walk(self.where_to_hunt.steering);
                     }
-                    if let Some(doors) = self.where_to_hunt.opens_doors() {
+                    // The dungeon hunt's walks open a closed door near on their way, Open Doors on
+                    // or not (`AskForDoorAhead`).
+                    let hunt_walk = self.dun_hunt.walks(self.hunt.route().as_ref()).then_some(
+                        crate::nav::OpensDoors {
+                            range: dun_hunt::DOOR_AHEAD_M,
+                            on_path: true,
+                        },
+                    );
+                    if let Some(doors) = self.where_to_hunt.opens_doors().or(hunt_walk) {
                         nav.open_doors_on_walk(doors);
                     }
                     if let Some(s) = settled {

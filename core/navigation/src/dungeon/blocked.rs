@@ -401,6 +401,7 @@ mod tests {
                     z: 0.0,
                     neighbors: vec![if c == ROOM { CORR } else { ROOM }],
                     visible: None,
+                    on_floor: false,
                 },
             );
         }

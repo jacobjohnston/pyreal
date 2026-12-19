@@ -3151,3 +3151,86 @@ fn the_patrol_goes_round_a_portal_and_leaves_out_a_room_it_stands_in() {
         "no walk ends at the portal: {after:?}"
     );
 }
+
+/// A place indoors on the landblock the tests stand on, `z` metres up.
+fn inside(east: f32, z: f32) -> Place {
+    Place {
+        cell: 0xA9B4_0105,
+        x: 60.0 + east,
+        y: 60.0,
+        z,
+    }
+}
+
+#[test]
+fn a_point_on_another_level_is_neither_passed_over_nor_reached_from_under_it() {
+    // RynthAi's `OtherLevel` (Tusker Cave on Mattekar, 2026-12-14): the walk "arrived" at points
+    // of the room overhead by standing under them.
+    let r = Arc::new(Route {
+        name: "Levels".into(),
+        kind: RouteKind::Once,
+        points: vec![
+            Waypoint::Walk(inside(0.2, 0.5)),
+            Waypoint::Walk(inside(0.4, 6.5)),
+            Waypoint::Walk(inside(30.0, 0.5)),
+        ],
+    });
+    let mut b = Beat::new(vec![]);
+    b.stand(inside(0.0, 0.5));
+    route_on(&mut b, Arc::clone(&r));
+    assert!(b.run_until(5.0, |b| b.hunt.next_point().is_some_and(|i| i > 0)));
+    assert_eq!(
+        b.hunt.next_point(),
+        Some(1),
+        "the dense skip stops under it: {:?}",
+        b.log()
+    );
+    // The walk there ends at once where it began, under the point: not reached.
+    b.run(3);
+    assert_eq!(b.hunt.next_point(), Some(1), "{:?}", b.log());
+    // A point with no height recorded is judged across the ground, as before.
+    let flat = Arc::new(Route {
+        name: "Flat".into(),
+        kind: RouteKind::Once,
+        points: vec![
+            Waypoint::Walk(inside(0.2, 0.5)),
+            Waypoint::Walk(inside(0.4, 0.0)),
+            Waypoint::Walk(inside(30.0, 0.5)),
+        ],
+    });
+    let mut b = Beat::new(vec![]);
+    b.stand(inside(0.0, 0.5));
+    route_on(&mut b, flat);
+    assert!(b.run_until(5.0, |b| b.hunt.next_point().is_some_and(|i| i > 0)));
+    assert_eq!(b.hunt.next_point(), Some(2));
+}
+
+#[test]
+fn the_patrols_point_passed_as_blocked_a_few_metres_off_counts_as_reached() {
+    // RynthAi's `PatrolBlockedYd`: the host passes a patrol's walk point it is stuck within
+    // 4 yards of; the hunt takes the walk's end there as the point reached.
+    let blocked = |patrol: bool| {
+        let settings = HuntSettings {
+            arrive: 1.0,
+            ..HuntSettings::default()
+        };
+        let mut b = Beat::with(CombatSettings::default(), settings, vec![]);
+        let point = Beat::off(20.0, 0.0);
+        let r = Arc::new(Route {
+            name: "the dungeon patrol".into(),
+            kind: RouteKind::Once,
+            points: vec![Waypoint::Walk(point), Waypoint::Walk(Beat::off(20.0, 30.0))],
+        });
+        b.short.push((point, 3.5));
+        b.hunt.set_keep_point(patrol);
+        route_on(&mut b, r);
+        b.run_for(10.0);
+        b.hunt.next_point()
+    };
+    assert_eq!(blocked(true), Some(1));
+    assert_eq!(
+        blocked(false),
+        Some(0),
+        "a player's route never passes it so"
+    );
+}

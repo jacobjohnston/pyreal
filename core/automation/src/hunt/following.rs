@@ -10,7 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::{
-    off_leg, reached, Route, RouteKind, Sent, State, WalkSearch, Walked, WalksWanted, Waypoint,
+    off_leg, other_level, reached, Route, RouteKind, Sent, State, WalkSearch, Walked, WalksWanted,
+    Waypoint,
 };
 use crate::action::{Action, ActionKind};
 use crate::activity::Step;
@@ -43,12 +44,16 @@ const WALK_CANDIDATES: usize = 5;
 /// those not answered.
 const LOOK_WAIT: Duration = Duration::from_secs(5);
 /// The route in sight after a pause (`RejoinInSight`): legs into the point looked along back
-/// along the route, and at most this much route behind it, metres.
-const IN_SIGHT_LEGS_BACK: usize = 8;
-const IN_SIGHT_BACK: f32 = 80.0;
+/// along the route, and at most this much route behind it, metres. Only the legs next to the
+/// point (RynthAi, Tusker Cave 0x5B46, 2026-12-14): 8 legs and 80 m back, 3 and 45 m on, was
+/// often a few metres away in a straight line where a patrol goes in and out of a hub's side
+/// rooms, so after each fight the character walked back onto an earlier leg and ran the loop of
+/// side rooms again. RynthAi's 15 and 20 yards, in metres.
+const IN_SIGHT_LEGS_BACK: usize = 2;
+const IN_SIGHT_BACK: f32 = 13.7;
 /// Legs out of the point looked along, passing over at most this much route before one starts.
-const IN_SIGHT_LEGS_AHEAD: usize = 3;
-const IN_SIGHT_AHEAD: f32 = 45.0;
+const IN_SIGHT_LEGS_AHEAD: usize = 2;
+const IN_SIGHT_AHEAD: f32 = 18.3;
 /// A spot ahead costs this much of the route it passes over.
 const IN_SIGHT_SKIP_COST: f32 = 0.5;
 /// Spots along a leg this far apart, metres (and the one nearest the character).
@@ -908,7 +913,8 @@ impl State {
                 Some(Waypoint::Doorway(p)) => (p, self.settings.arrive.min(1.0)),
                 _ => break,
             };
-            if reach.0.across(&here) >= reach.1 {
+            // Right above or below on another floor: still to be walked to (`OtherLevel`).
+            if reach.0.across(&here) >= reach.1 || other_level(&here, reach.0) {
                 break;
             }
             if !self.step_on(route) || self.next == Some(i) {

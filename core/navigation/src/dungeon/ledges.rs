@@ -349,6 +349,7 @@ mod tests {
                     z: z as f32,
                     neighbors: Vec::new(),
                     visible: None,
+                    on_floor: false,
                 },
             );
             self.floors.push((

@@ -21,6 +21,9 @@ pub struct Node {
     /// The cells seen from this one, full ids, this one left out; `None` for a graph built by
     /// hand. What the server sends the client from this cell, never walked.
     pub visible: Option<Vec<u32>>,
+    /// A cell of the floor map's graph ([`super::floor_patrol`]): its neighbours are the cells its
+    /// floor joins, so none of them is a drop, whatever the two origins' heights say (`OnFloor`).
+    pub on_floor: bool,
 }
 
 /// A landblock's cells by id. Ordered, so every walk over it goes in cell order as RynthAi's
@@ -62,6 +65,7 @@ pub fn build_graph(block: u16, cells: &[DungeonCell]) -> Graph {
                 z: c.frame.origin.z,
                 neighbors,
                 visible: Some(visible),
+                on_floor: false,
             },
         );
     }
@@ -75,6 +79,9 @@ const DROP_ANGLE_DEG: f64 = 45.0;
 /// metre and more that is near straight down, or steeper than 45 degrees.
 #[must_use]
 pub fn is_drop_edge(a: &Node, b: &Node) -> bool {
+    if a.on_floor && b.on_floor {
+        return false; // the floor map joined them
+    }
     let dz = f64::from((b.z - a.z).abs());
     if dz < 0.5 {
         return false;

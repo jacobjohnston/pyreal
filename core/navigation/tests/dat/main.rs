@@ -7,6 +7,7 @@ mod drops;
 mod explore;
 mod gaps;
 mod hazards;
+mod hunt;
 mod instruments;
 mod interiors;
 mod land_areas;

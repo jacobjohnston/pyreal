@@ -612,3 +612,45 @@ fn a_route_walked_once_walks_again_when_turned_on_again() {
     assert_eq!(starts(&mut run), 2, "{:#?}", log(&mut run));
     dir.cleanup().expect("cleaned up");
 }
+
+#[test]
+fn a_route_point_beside_a_portal_is_walked_to_straight_and_reached() {
+    // The Town Network's routes stop a few metres short of the portal they take next. RynthAi
+    // walks a route's leg straight at its point whatever portals stand by, so this one does too.
+    let end = (HERE.0, HERE.1 + STEP);
+    let portal = ScriptedObject {
+        id: 0x8000_0901,
+        name: "Portal to Nanto".into(),
+        obj_type: item_type::PORTAL,
+        bitfield: bitfield::STUCK,
+        place: Some((end.0 + 3.0 / 240.0, end.1)),
+        ..ScriptedObject::default()
+    };
+    let points = [(HERE.0, HERE.1 + STEP / 2.0), end];
+    let (mut run, mut dir) = rig(
+        "hunt-route-portal",
+        &[("Net.nav", nav(4, &points))],
+        vec![portal],
+    );
+    choose(
+        &mut run,
+        WhereToHunt {
+            route: Some("Net.nav".into()),
+            ..WhereToHunt::default()
+        },
+    );
+    switch(&mut run, BotFeature::CombatRoute, true);
+    let mut alive = Vec::new();
+    let (trail, _) = hunt_for(&mut run, 30, &mut alive);
+    assert!(
+        trail.iter().any(|t| metres(*t, end) <= 4.0),
+        "the point beside the portal was never reached: {:#?}",
+        log(&mut run)
+    );
+    assert!(
+        !run.moves().iter().any(|m| m.starts_with("travel")),
+        "a leg went round the portal: {:?}",
+        run.moves()
+    );
+    dir.cleanup().expect("cleaned up");
+}

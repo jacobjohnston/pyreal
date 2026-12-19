@@ -22,7 +22,7 @@ use pyreal_primitives::num::to_i32_f64;
 /// Cells whose floors differ more than this are on different levels (`SweepMaxRise`).
 pub const SWEEP_MAX_RISE: f64 = 3.0;
 
-type Pos = (f64, f64, f64);
+pub(crate) type Pos = (f64, f64, f64);
 
 fn dist(a: Pos, b: Pos) -> f64 {
     let (dx, dy) = (a.0 - b.0, a.1 - b.1);
@@ -31,7 +31,6 @@ fn dist(a: Pos, b: Pos) -> f64 {
 
 /// The sweep patrol over `main_route` (`BuildSweepPatrol`), `None` when there is none. Notes the
 /// stops, cells and cells seen in the log.
-#[allow(clippy::too_many_lines)]
 pub(crate) fn build_sweep_patrol(
     graph: &Graph,
     start_cell: u32,
@@ -60,6 +59,66 @@ pub(crate) fn build_sweep_patrol(
     if pos.len() < 2 {
         return None;
     }
+    let start = if pos.contains_key(&start_cell) {
+        start_cell
+    } else {
+        nearest_of(&pos, graph, start_cell)
+    };
+    if start == 0 {
+        return None;
+    }
+    let tour = sweep_tour(graph, &pos, start, geo, sight, true, log)?;
+    let adj = sweep_joins(graph, &pos);
+    let mut path = vec![start];
+    for k in 0..tour.len() {
+        let (from, to) = (tour[k], tour[(k + 1) % tour.len()]);
+        if from == to {
+            continue;
+        }
+        let Some(leg) = walk_to_nearest(&adj, &pos, from, to) else {
+            continue;
+        };
+        path.extend_from_slice(&leg[1..]);
+    }
+
+    // 4. Points, through every doorway the tour takes.
+    let rooms = build_rooms(graph, geo, hazards, true);
+    let mut steps = Vec::new();
+    for w in path.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        match (rooms.room_of.get(&a), rooms.room_of.get(&b)) {
+            (Some(ra), Some(rb)) if ra != rb => steps.push(Step {
+                from: a,
+                to: b,
+                key: edge_key(a, b),
+            }),
+            _ => {}
+        }
+    }
+    if steps.is_empty() {
+        return None;
+    }
+    let note = format!(
+        "; sweep: {} stops see {} of {} cells within {} m, tour {} cells, {} doorway steps",
+        log.last_sweep_stops,
+        log.last_sweep_seen,
+        log.last_sweep_cells,
+        decimals(sight, 0, 1),
+        path.len(),
+        steps.len()
+    );
+    log.main_route_note = Some(log.main_route_note.take().unwrap_or_default() + &note);
+    let mut route = LaidRoute::new(RouteShape::Circular);
+    route.points = emit_steps(
+        graph, geo, &rooms, steps, true, None, 0, None, 0, o, false, log,
+    )
+    .0;
+    Some(route)
+}
+
+/// The walkable neighbours within the patrol's cells, the nearest first (`SweepJoins`).
+// ORDER-OK: lookup only.
+fn sweep_joins(graph: &Graph, pos: &NetMap<u32, Pos>) -> HashMap<u32, Vec<u32>> {
     let at = |c: &u32| pos.get(c).copied().unwrap_or((0.0, 0.0, 0.0));
     // ORDER-OK: lookup only.
     let mut adj: HashMap<u32, Vec<u32>> = HashMap::new();
@@ -84,15 +143,27 @@ pub(crate) fn build_sweep_patrol(
         });
         adj.insert(c, list);
     }
+    adj
+}
 
-    let start = if pos.contains_key(&start_cell) {
-        start_cell
-    } else {
-        nearest_of(&pos, graph, start_cell)
-    };
-    if start == 0 {
-        return None;
-    }
+/// The sweep's stops over the cells of `pos` (where each is stood in), in the order they are
+/// walked (steps 1 to 3), from `start`, a stop of its own when `with_start` (`SweepTour`). `None`
+/// with fewer than two stops. Notes the stops, cells and cells seen in the log.
+#[allow(clippy::too_many_lines)]
+pub(crate) fn sweep_tour(
+    graph: &Graph,
+    pos: &NetMap<u32, Pos>,
+    start: u32,
+    geo: &DungeonGeometry,
+    sight: f64,
+    with_start: bool,
+    log: &mut PatrolLog,
+) -> Option<Vec<u32>> {
+    log.last_sweep_stops = 0;
+    log.last_sweep_cells = 0;
+    log.last_sweep_seen = 0;
+    let at = |c: &u32| pos.get(c).copied().unwrap_or((0.0, 0.0, 0.0));
+    let adj = sweep_joins(graph, pos);
 
     // 1. Sight, worked out on demand, the cells in buckets of the sight distance.
     let bucket = |v: f64| to_i32_f64((v / sight).floor());
@@ -182,12 +253,15 @@ pub(crate) fn build_sweep_patrol(
 
     // 3. The tour: the start, then the nearest stop not yet visited by walking distance, then
     //    2-opt, each leg the shortest walk.
-    let mut tour_cells = vec![start];
+    let mut tour_cells = Vec::with_capacity(stops.len() + 1);
+    if with_start || stops.contains(&start) {
+        tour_cells.push(start);
+    }
     tour_cells.extend(stops.iter().copied().filter(|&s| s != start));
     let stop_count = tour_cells.len();
     let mut walk = vec![vec![f64::INFINITY; stop_count]; stop_count];
     for (i, row) in walk.iter_mut().enumerate() {
-        let d = walk_distances(&adj, &pos, tour_cells[i]);
+        let d = walk_distances(&adj, pos, tour_cells[i]);
         for (j, v) in row.iter_mut().enumerate() {
             *v = d.get(&tour_cells[j]).copied().unwrap_or(f64::INFINITY);
         }
@@ -212,52 +286,7 @@ pub(crate) fn build_sweep_patrol(
         left.remove(&next);
     }
     two_opt(&mut tour, &walk);
-
-    let mut path = vec![start];
-    for k in 0..tour.len() {
-        let (from, to) = (tour_cells[tour[k]], tour_cells[tour[(k + 1) % tour.len()]]);
-        if from == to {
-            continue;
-        }
-        let Some(leg) = walk_to_nearest(&adj, &pos, from, to) else {
-            continue;
-        };
-        path.extend_from_slice(&leg[1..]);
-    }
-
-    // 4. Points, through every doorway the tour takes.
-    let rooms = build_rooms(graph, geo, hazards, true);
-    let mut steps = Vec::new();
-    for w in path.windows(2) {
-        let (a, b) = (w[0], w[1]);
-        match (rooms.room_of.get(&a), rooms.room_of.get(&b)) {
-            (Some(ra), Some(rb)) if ra != rb => steps.push(Step {
-                from: a,
-                to: b,
-                key: edge_key(a, b),
-            }),
-            _ => {}
-        }
-    }
-    if steps.is_empty() {
-        return None;
-    }
-    let note = format!(
-        "; sweep: {} stops see {} of {} cells within {} m, tour {} cells, {} doorway steps",
-        stops.len(),
-        covered.len(),
-        order.len(),
-        decimals(sight, 0, 1),
-        path.len(),
-        steps.len()
-    );
-    log.main_route_note = Some(log.main_route_note.take().unwrap_or_default() + &note);
-    let mut route = LaidRoute::new(RouteShape::Circular);
-    route.points = emit_steps(
-        graph, geo, &rooms, steps, true, None, 0, None, 0, o, false, log,
-    )
-    .0;
-    Some(route)
+    Some(tour.iter().map(|&i| tour_cells[i]).collect())
 }
 
 /// The patrol cell nearest `cell`'s origin, a difference in height counting as distance

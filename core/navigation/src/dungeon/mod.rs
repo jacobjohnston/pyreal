@@ -12,10 +12,15 @@ pub mod explore_run;
 #[cfg(test)]
 mod explore_tests;
 pub mod explore_travel;
+pub mod floor_map;
+pub mod floor_patrol;
+pub mod floor_way;
 pub mod geometry;
 pub mod graph;
 pub mod hazards;
 pub mod holes;
+pub mod hunt;
+pub mod hunt_travel;
 pub mod known_hazards;
 pub mod ledges;
 pub mod map;
@@ -42,10 +47,15 @@ pub use explore_travel::{
     explore_outcome, walk_to_spot, BlockerCandidate, BlockerDoorway, DoorCandidate, ExploreAnswer,
     WalkTo,
 };
+pub use floor_map::{Avoid, CellFloor, FloorInput, FloorMap};
+pub use floor_patrol::route_z;
+pub use floor_way::{walk_on_floor, way_on_floor, FloorStep, FloorWay};
 pub use geometry::{
     Doorway, DungeonGeometry, Opening, PlacedClass, PlacedInfo, PlacedObjectOptions, WallNear,
 };
 pub use graph::{build_graph, is_drop_edge, nearest_cell, Graph, Node};
+pub use hunt::{DungeonHunt, HuntMonster};
+pub use hunt_travel::{hunt_outcome, HuntAnswer, HuntAsk, HuntWalk};
 pub use ledges::{close_ledges, find_ledges, DungeonLedge};
 pub use map::{dungeon_map, DungeonMap, StaticMesh};
 pub use pathfinder::{
@@ -57,7 +67,8 @@ pub use patrol::{
     StuckAsk,
 };
 pub use portals::{
-    portal_keep_out_radius, portal_lead_in, portal_walk_out, PatrolPortal, PortalAvoidance,
+    nearest_approach, portal_keep_out_radius, portal_lead_in, portal_walk_out, PatrolPortal,
+    PortalAvoidance,
 };
 pub use rooms::{build_path_points, build_rooms, describe_patrol, DungeonRooms};
 pub use route_maker::{

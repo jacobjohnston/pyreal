@@ -65,8 +65,12 @@ impl DungeonPatrolOptions {
     pub const MAX_DEAD_END_CELLS_MAX: i32 = 30;
     pub const MAX_DEAD_END_CELLS_DEFAULT: i32 = 10;
     pub const WALL_CLEARANCE_MIN: f64 = 0.5;
-    pub const WALL_CLEARANCE_MAX: f64 = 2.0;
-    pub const WALL_CLEARANCE_DEFAULT: f64 = 1.0;
+    // 2026-12-14: 1.0 and 2.0 before. "At least this far from walls where there is room": a
+    // bigger distance centres the walk in a corridor narrower than twice it and keeps it well off
+    // the walls in open rooms. 2.5 m is about what a hand-made route through Crystalline (0x00C7,
+    // the tightest corridors around) keeps, and it never cost a corridor.
+    pub const WALL_CLEARANCE_MAX: f64 = 4.0;
+    pub const WALL_CLEARANCE_DEFAULT: f64 = 2.5;
     pub const LOOK_IN_ROOM_MIN: f64 = 3.0;
     pub const LOOK_IN_ROOM_MAX: f64 = 40.0;
     pub const LOOK_IN_ROOM_DEFAULT: f64 = 10.0;
@@ -264,14 +268,16 @@ mod tests {
         }
         .clamped();
         assert_eq!(wild.max_dead_end_cells, 30);
-        assert!((wild.wall_clearance - 2.0).abs() < 1e-9);
+        // The most is 4 m since the floor map (2026-12-14); it was 2 m.
+        assert!((wild.wall_clearance - 4.0).abs() < 1e-9);
         assert!((wild.look_in_room_meters - 3.0).abs() < 1e-9);
         assert!((wild.sight_meters - 60.0).abs() < 1e-9);
         let nan = DungeonPatrolOptions {
             wall_clearance: f64::NAN,
             ..DungeonPatrolOptions::DEFAULT
         };
-        assert!((nan.clamped().wall_clearance - 1.0).abs() < 1e-9);
+        // The default is 2.5 m since the floor map (2026-12-14); it was 1.0 m.
+        assert!((nan.clamped().wall_clearance - 2.5).abs() < 1e-9);
         assert_eq!(
             nan, nan,
             "a not-a-number equals itself as the record compares it"
@@ -282,9 +288,10 @@ mod tests {
 
     #[test]
     fn describe_reads_as_the_original() {
+        // The default walls are 2.5 m since the floor map (2026-12-14); they read "walls 1.0 m".
         assert_eq!(
             DungeonPatrolOptions::DEFAULT.describe(),
-            "coverage whole dungeon, skip dead ends <= 10, lava/acid floors avoided, walls 1.0 m, look into rooms >= 10 m"
+            "coverage whole dungeon, skip dead ends <= 10, lava/acid floors avoided, walls 2.5 m, look into rooms >= 10 m"
         );
         let s = DungeonPatrolOptions {
             coverage: PatrolCoverage::Sweep,

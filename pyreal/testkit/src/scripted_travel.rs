@@ -1029,6 +1029,8 @@ impl ScriptedTravel {
                         g.0.hazard(&at);
                     }
                 }
+                // The scripted walks plan on no dungeon's floor map.
+                TravelRequest::FloorHazards { .. } => {}
                 TravelRequest::LearnRecalls { id } => events.push(TravelEvent::Failed {
                     id,
                     reason: String::from("no_recalls"),

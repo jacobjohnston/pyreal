@@ -534,7 +534,7 @@ enum Conv {
     Fellows,
 }
 
-const OPTIONS: [(&str, &str, &str, Conv); 96] = [
+const OPTIONS: [(&str, &str, &str, Conv); 98] = [
     (
         "PeaceModeWhenIdle",
         "auto_combat",
@@ -930,6 +930,12 @@ const OPTIONS: [(&str, &str, &str, Conv); 96] = [
         Conv::Number(10, 7000),
     ),
     ("OpenDoorsOnPathOnly", "hunt", "doors_on_path", Conv::Bool),
+    (
+        "AttackThroughDoors",
+        "hunt",
+        "attack_through_doors",
+        Conv::Bool,
+    ),
     ("AutoUnlockDoors", "hunt", "unlock_doors", Conv::Bool),
     ("DunPatrolCoverage", "hunt", "coverage", Conv::Coverage),
     (
@@ -947,10 +953,16 @@ const OPTIONS: [(&str, &str, &str, Conv); 96] = [
     ("DunPatrolSightYd", "hunt", "sight", Conv::Number(500, 6000)),
     ("DunPatrolAvoidFloors", "hunt", "avoid_floors", Conv::Bool),
     (
+        "PatrolFollowsMonsters",
+        "hunt",
+        "follows_monsters",
+        Conv::Bool,
+    ),
+    (
         "DunPatrolWallDistance",
         "hunt",
         "wall_distance",
-        Conv::Number(50, 200),
+        Conv::Number(50, 400),
     ),
 ];
 
@@ -964,7 +976,8 @@ const SWITCHES: [&str; 5] = [
 ];
 
 /// RynthAi's lists that come in, besides the monster rules, and the settings read with others.
-const LISTS: [&str; 27] = [
+const LISTS: [&str; 28] = [
+    "DunPatrolWallOneMetre",
     "EnableRaycasting",
     "UseArcs",
     "BowArcVelocity",
@@ -1061,6 +1074,24 @@ fn idle_rebuff(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
     };
     b.set("auto_buff", "idle_minutes", toml::Value::Integer(minutes));
     b.options.push("RebuffWhenIdle".into());
+}
+
+/// A RynthAi Distance From Walls of 1.0 m, its old default (before 2026-12-14, when the patrol
+/// hugged corners at ramps and steps), is taken as never set and comes in as the new default,
+/// 2.5 m, unless `DunPatrolWallOneMetre` says 1.0 m was chosen in its window; nothing above 0 is
+/// the default too (`MigrateDunPatrolWallDistance`).
+fn old_wall_distance(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
+    let Some(walls) = field(o, "DunPatrolWallDistance")
+        .and_then(num)
+        .filter(|n| n.is_finite())
+    else {
+        return;
+    };
+    let chosen = field(o, "DunPatrolWallOneMetre").and_then(boolean) == Some(true);
+    if walls <= 0.0 || ((walls - 1.0).abs() <= 0.001 && !chosen) {
+        let new = pyreal_navigation::dungeon::options::DungeonPatrolOptions::WALL_CLEARANCE_DEFAULT;
+        b.set("hunt", "wall_distance", toml::Value::Float(hundredths(new)));
+    }
 }
 
 /// RynthAi's Spell Difficulty rows: its fighting numbers are Auto-Combat's `level_skills`, its
@@ -1566,6 +1597,7 @@ pub fn bundle(kind: Kind, v: &Json, names: &dyn WorldNames) -> Bundle {
             spell_difficulty(&mut b, o);
             pets_and_kite(&mut b, o);
             sight(&mut b, o);
+            old_wall_distance(&mut b, o);
             // RynthAi's one nav reach is its follow distance and its route points' both.
             if let Some(reach) = b.sections.get("follow").and_then(|t| t.get("range")) {
                 let reach = reach.clone();

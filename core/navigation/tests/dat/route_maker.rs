@@ -117,8 +117,13 @@ fn tiny_hive_routes_to_the_exit_and_the_far_end() {
         far.meters
     );
 
-    // The patrol's lap, as dunpatrol-save saves it, and what it leaves out.
-    let o = try_build_dun_patrol(&ask(RouteAsk::PatrolSave), Some(&map), None);
+    // The patrol's lap, as dunpatrol-save saves it, and what it leaves out. At 1.0 m from walls:
+    // since the floor map (2026-12-14) a lap point is a doorway's where the floor round it is
+    // tighter than 1.2 m, and the lap pulled 2.5 m from walls (the default now) keeps clear of
+    // every such spot in the Tiny Hive, so it has none (213 lap points at 1.0 m, 292 before).
+    let mut save = ask(RouteAsk::PatrolSave);
+    save.options.wall_clearance = 1.0;
+    let o = try_build_dun_patrol(&save, Some(&map), None);
     let RouteAnswer::PatrolSave {
         cells,
         reachable,

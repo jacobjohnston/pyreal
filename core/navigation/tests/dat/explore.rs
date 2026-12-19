@@ -54,12 +54,33 @@ fn explore(
     start_at: Option<(f64, f64, f64)>,
     log: &mut PatrolLog,
 ) -> (LaidRoute, ExplorePlan) {
+    explore_walls(map, graph, start, portals, start_at, log, None)
+}
+
+/// The walls these cases were recorded at, before the floor map's 2.5 m (2026-12-18). There the walk
+/// as laid, a safeguard off, still makes the mistake the safeguard is for; 2.5 m off the walls
+/// often keeps it clear by itself, so the "as laid" half of a case has nothing to show.
+const WALLS_AS_RECORDED: f64 = 1.0;
+
+fn explore_walls(
+    map: &DungeonMap,
+    graph: &Graph,
+    start: u32,
+    portals: &[PatrolPortal],
+    start_at: Option<(f64, f64, f64)>,
+    log: &mut PatrolLog,
+    walls: Option<f64>,
+) -> (LaidRoute, ExplorePlan) {
+    let options = walls.map(|w| DungeonPatrolOptions {
+        wall_clearance: w,
+        ..DungeonPatrolOptions::DEFAULT
+    });
     build_explore_route(
         graph,
         start,
         None,
         Some(&map.geometry),
-        None,
+        options.as_ref(),
         portals,
         start_at,
         None,
@@ -279,16 +300,22 @@ fn thread_039b_explore_walks_round_the_walkways_two_pits() {
     );
     let mut exit = PatrolPortal::new(0x7039_B3EB, "Thread Exit", 89.9, -70.3, -6.1);
     exit.cell = cell(BLOCK, 0x015E);
-    for holes in [false, true] {
+    // At the walls it was recorded at, off then on; then on at today's default.
+    for (holes, walls) in [
+        (false, Some(WALLS_AS_RECORDED)),
+        (true, Some(WALLS_AS_RECORDED)),
+        (true, None),
+    ] {
         let mut log = PatrolLog::new();
         log.holes_enabled = holes;
-        let (route, _) = explore(
+        let (route, _) = explore_walls(
             &map,
             &map.graph,
             cell(BLOCK, 0x0177),
             std::slice::from_ref(&exit),
             Some((30.0, -40.0, 6.0)),
             &mut log,
+            walls,
         );
         let pts = &route.points;
         let mut over = 0;
@@ -314,7 +341,7 @@ fn thread_039b_explore_walks_round_the_walkways_two_pits() {
             }
         }
         println!(
-            "  holes {}: {} points, {over} walkway leg(s) over missing floor; {}",
+            "  holes {}, walls {walls:?}: {} points, {over} walkway leg(s) over missing floor; {}",
             if holes { "on" } else { "off" },
             pts.len(),
             log.main_route_note.as_deref().unwrap_or("")
@@ -368,64 +395,74 @@ fn thread_00ed_explore_is_straightened_every_leg_walkable_every_room_still_cross
     let mut exit = PatrolPortal::new(0x700E_D032, "Thread Exit", 180.0, -344.0, -0.1);
     exit.cell = cell(BLOCK, 0x0351);
     let at = Some((180.0, -330.0, 0.0));
-    let mut log = PatrolLog::new();
-    log.straighten_enabled = false;
-    let (laid, _) = explore(
-        &map,
-        &map.graph,
-        start,
-        std::slice::from_ref(&exit),
-        at,
-        &mut log,
-    );
-    let mut log = PatrolLog::new();
-    let (route, plan) = explore(
-        &map,
-        &map.graph,
-        start,
-        std::slice::from_ref(&exit),
-        at,
-        &mut log,
-    );
-    let pts = &route.points;
-    println!(
-        "00ED: {} points straightened, {} as laid, {} rooms in order; {}",
-        pts.len(),
-        laid.points.len(),
-        plan.order.len(),
-        log.main_route_note.as_deref().unwrap_or("")
-    );
-    #[allow(clippy::cast_precision_loss)]
-    let fewer = (pts.len() as f64) < laid.points.len() as f64 * 0.85;
-    assert!(
-        pts.len() > 50 && fewer,
-        "far fewer points ({}, {} as laid)",
-        pts.len(),
-        laid.points.len()
-    );
-    let geo = &map.geometry;
-    let bad = pts
-        .windows(2)
-        .filter(|w| {
-            let (a, b) = (w[0], w[1]);
-            geo.leg_clearance(a.x, a.y, a.z, b.x, b.y, b.z, 1.0, 0.5).0 < 0.2
-        })
-        .count();
-    assert_eq!(bad, 0, "every leg on walkable floor, off the walls");
-    let before = crossed(&laid.points, &map, &plan);
-    let after = crossed(pts, &map, &plan);
-    let laid_missed = plan.order.iter().filter(|r| !before.contains(r)).count();
-    let missed: Vec<usize> = plan
-        .order
-        .iter()
-        .copied()
-        .filter(|r| !after.contains(r) && before.contains(r))
-        .collect();
-    println!("  as laid, rooms not crossed {laid_missed}");
-    assert!(
-        missed.is_empty(),
-        "no room the laid walk crossed is left out: {missed:?}"
-    );
+    // At the walls it was recorded at, then at today's default: there the walk as laid is already
+    // much straighter, so only "still straightened" is asked of it.
+    for walls in [Some(WALLS_AS_RECORDED), None] {
+        let mut log = PatrolLog::new();
+        log.straighten_enabled = false;
+        let (laid, _) = explore_walls(
+            &map,
+            &map.graph,
+            start,
+            std::slice::from_ref(&exit),
+            at,
+            &mut log,
+            walls,
+        );
+        let mut log = PatrolLog::new();
+        let (route, plan) = explore_walls(
+            &map,
+            &map.graph,
+            start,
+            std::slice::from_ref(&exit),
+            at,
+            &mut log,
+            walls,
+        );
+        let pts = &route.points;
+        println!(
+            "00ED, walls {walls:?}: {} points straightened, {} as laid, {} rooms in order; {}",
+            pts.len(),
+            laid.points.len(),
+            plan.order.len(),
+            log.main_route_note.as_deref().unwrap_or("")
+        );
+        #[allow(clippy::cast_precision_loss)]
+        let fewer = if walls.is_some() {
+            (pts.len() as f64) < laid.points.len() as f64 * 0.85
+        } else {
+            pts.len() < laid.points.len()
+        };
+        assert!(
+            pts.len() > 50 && fewer,
+            "far fewer points ({}, {} as laid, walls {walls:?})",
+            pts.len(),
+            laid.points.len()
+        );
+        let geo = &map.geometry;
+        let bad = pts
+            .windows(2)
+            .filter(|w| {
+                let (a, b) = (w[0], w[1]);
+                geo.leg_clearance(a.x, a.y, a.z, b.x, b.y, b.z, 1.0, 0.5).0 < 0.2
+            })
+            .count();
+        assert_eq!(bad, 0, "every leg on walkable floor, off the walls");
+        let before = crossed(&laid.points, &map, &plan);
+        let after = crossed(pts, &map, &plan);
+        let laid_missed = plan.order.iter().filter(|r| !before.contains(r)).count();
+        let missed: Vec<usize> = plan
+            .order
+            .iter()
+            .copied()
+            .filter(|r| !after.contains(r) && before.contains(r))
+            .collect();
+        println!("  as laid, rooms not crossed {laid_missed}");
+        assert!(
+            missed.is_empty(),
+            "no room the laid walk crossed is left out: {missed:?}"
+        );
+    }
 }
 
 fn key(a: &PatrolPoint, b: &PatrolPoint) -> String {
@@ -498,10 +535,18 @@ fn thread_0278s_step_6_m_up_in_1_m_is_closed_and_the_stairs_of_00b5_and_0185_kep
     let start = cell(BLOCK, 0x0369);
     let mut log = PatrolLog::new();
     log.close_stacked_steps = false;
-    let (old, old_plan) = explore(&map, &map.graph, start, &[], None, &mut log);
+    let walls = Some(WALLS_AS_RECORDED);
+    let (old, old_plan) = explore_walls(&map, &map.graph, start, &[], None, &mut log, walls);
     let (keys, old_stacked) = stacked_step_openings(&old.points, &map.graph, geo);
     let mut log = PatrolLog::new();
-    let (route, plan) = explore(&map, &map.graph, start, &[], None, &mut log);
+    let (route, plan) = explore_walls(&map, &map.graph, start, &[], None, &mut log, walls);
+    // Today's default walls: no step 6 m up either.
+    let (now, _) = explore(&map, &map.graph, start, &[], None, &mut PatrolLog::new());
+    assert_eq!(
+        stacked_step_openings(&now.points, &map.graph, geo).1,
+        0,
+        "at the default walls, none either"
+    );
     let note = log.main_route_note.clone().unwrap_or_default();
     println!(
         "0278: as laid {} points, {old_stacked} stacked, {} rooms; now {} points, {} rooms; {note}",

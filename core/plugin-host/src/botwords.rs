@@ -60,6 +60,9 @@ pub enum Word {
     AutoTrade(String),
     /// RynthAi's `/ra dunnav-explore` with what follows it (`explore`), or `/ra dunnav-patrol`.
     DunNav { explore: bool, args: Vec<String> },
+    /// RynthAi's `/ra dunhunt` with what follows it: read by
+    /// [`crate::automation::dun_hunt`].
+    DunHunt(Vec<String>),
     /// RynthAi's `/ra hazard` with what follows it: read by
     /// [`crate::automation::hazard_words`].
     Hazard(Vec<String>),
@@ -85,6 +88,9 @@ pub enum Word {
     Ammo(Vec<String>),
     /// RynthAi's `/ra pets [show|hide|toggle]`: the Items window at its Pets section.
     PetsWindow(String),
+    /// RynthAi's `/ra metamgr` with the words after it, which the Meta Manager in
+    /// [`crate::automation::meta_schedule`] reads.
+    MetaMgr(Vec<String>),
     /// A word Auto-Heal answers by its own setting `key` with `value`, saying later what came of
     /// it: RynthAi's `/ra recharge` and its one-touch `/ra heal`, `/ra stam` and `/ra mana`.
     Vitals {
@@ -321,6 +327,7 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
             explore: false,
             args: Vec::new(),
         }),
+        ("ra", "dunhunt") => Ok(Word::DunHunt(words.get(1..).unwrap_or_default().to_vec())),
         ("ra", "hazard") => Ok(Word::Hazard(words.get(1..).unwrap_or_default().to_vec())),
         ("ra", "dunroute" | "dunpatrol-save") => Ok(Word::DunRoute {
             patrol_save: w(0) == "dunpatrol-save",
@@ -336,6 +343,7 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
         ("ra", "buff") if w(1) == "skipped" => Ok(Word::BuffsLeftOut),
         ("ra", "norecharge" | "rechargehold") => no_recharge(words),
         ("ra", "ammo") => Ok(Word::Ammo(words.get(1..).unwrap_or_default().to_vec())),
+        ("ra", "metamgr") => Ok(Word::MetaMgr(words.get(1..).unwrap_or_default().to_vec())),
         ("ra", "petelement") => Ok(Word::PetElement(
             Some(w(1)).filter(|a| !a.is_empty() && a != "status"),
         )),
@@ -471,7 +479,8 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
              stop and pause, /ra panic, /ra hunt fence, /vt opt set and get, /vt meta load, \
              /vt setmetastate, /vt nav load, /vt loot load, /vt forcebuff, /vt cancelforcebuff, \
              /vt setattackbar, /ra recharge, /ra norecharge, /ra heal, /ra stam, /ra mana, \
-             /ra petelement, /ra pets, /ra ammo, /ub autovendor, /ub vendor and /ub autotrade.",
+             /ra petelement, /ra pets, /ra ammo, /ra metamgr, /ub autovendor, /ub vendor and \
+             /ub autotrade.",
             words.join(" ")
         )
         .replace(" . It", ". It")),

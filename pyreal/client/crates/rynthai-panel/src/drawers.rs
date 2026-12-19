@@ -571,7 +571,7 @@ pub const fn spec(s: Setting) -> (&'static str, Kind, &'static str) {
             "Distance from walls",
             Kind::Range {
                 lo: 0.5,
-                hi: 2.0,
+                hi: 4.0,
                 step: 0.25,
             },
             "How far from the walls it walks.",

@@ -324,8 +324,9 @@ fn the_tabs_and_their_rows_are_rynthais_in_its_order() {
     // anything in Pyreal, that RynthAi never reads or that Pyreal does its own way. The Hotkeys
     // editor and Remember Open Windows and Positions were among those, and they work in Pyreal
     // now, so they are counted again. The 7 of RynthAi's Crafting tab's Ammo part sit under
-    // Missile Ammo Crafting.
-    assert_eq!(rows, 362 + 14 + 5 + 4 + 1 + 1 + 1 + 1 - 102 + 2 + 7);
+    // Missile Ammo Crafting. RynthAi's Patrol Follows Monsters and Attack Through Doors (both
+    // 2026-12-11) came after the 362.
+    assert_eq!(rows, 362 + 14 + 5 + 4 + 1 + 1 + 1 + 1 - 102 + 2 + 7 + 1 + 1);
     let sections: usize = tabs
         .iter()
         .map(|t| {

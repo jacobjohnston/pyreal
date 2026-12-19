@@ -81,6 +81,7 @@ impl Sample {
                 z: 0.0,
                 neighbors: Vec::new(),
                 visible: None,
+                on_floor: false,
             },
         );
         self.floors.push((id, rect(x0, y0, x1, y1)));
@@ -408,6 +409,7 @@ fn a_closet_next_door_is_entered_before_moving_on() {
                 z: 0.0,
                 neighbors: Vec::new(),
                 visible: None,
+                on_floor: false,
             });
         }
         g.get_mut(&a).unwrap().neighbors.push(b);

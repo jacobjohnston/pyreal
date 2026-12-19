@@ -463,6 +463,24 @@ impl Fence {
 /// such a walk is not sent again.
 const ENDED_SHORT: f32 = 2.0;
 
+/// Indoors, a point more than this above or below the character is on another level, metres
+/// (RynthAi's `LevelReachM`).
+pub const OTHER_LEVEL: f32 = 2.5;
+
+/// How near a dungeon patrol's own walk point the stuck ladder passes it rather than climbing,
+/// metres: RynthAi's 4 yards (`PatrolBlockedYd`). The host passes it; the hunt takes it as reached.
+pub const PATROL_BLOCKED: f32 = 3.66;
+
+/// Whether the point `p` is on another level than `here` (RynthAi's `OtherLevel`, Tusker Cave
+/// 0x5B46 on Mattekar, 2026-12-14): arrival judged across the ground counted a point on the floor
+/// 10 m overhead as reached by standing under it. Indoors only, and only for a point whose height
+/// was recorded (0 is a route file's "not recorded").
+#[must_use]
+#[allow(clippy::float_cmp)] // exactly 0 is the file's "not recorded"
+pub fn other_level(here: &Place, p: &Place) -> bool {
+    p.z != 0.0 && here.indoors() && (here.z - p.z).abs() > OTHER_LEVEL
+}
+
 /// How long a roaming place a walk stopped short of is left out, and how near it another is
 /// left out with it, metres (RynthAi leaves out its 40-yard square for ten minutes).
 const ROAM_SKIP: Duration = Duration::from_secs(600);
@@ -929,7 +947,8 @@ impl Default for HuntSettings {
             look_in: 10.0,
             sight: SWEEP_SIGHT,
             avoid_floors: true,
-            wall_distance: 1.0,
+            // 2.5 m since the floor map (2026-12-14); it was 1.0 m.
+            wall_distance: 2.5,
             unlock: true,
             pick: HuntPick::Nearest,
             range: HUNT_RANGE,
@@ -3158,11 +3177,18 @@ impl<C: From<Command>> Activity<C> for RouteHunt {
             // as near as it could get.
             // A jump is made only from its own point.
             (Some(Sent::Leg(to)), Answer::Done) => {
+                // A point on another level is not reached from under or over it (`OtherLevel`).
+                let other = view.world.position.is_some_and(|h| other_level(&h, &to));
                 let there = if s.leg_to_walk_point(to) {
-                    let near = s.settings.arrive * s.settings.steering.sweep.max(1.0);
-                    view.world
-                        .position
-                        .is_some_and(|h| h.across(&to) <= near.max(s.settings.arrive + ENDED_SHORT))
+                    let mut near = s.settings.arrive * s.settings.steering.sweep.max(1.0);
+                    // The patrol's own walk point the host passed as blocked (`PatrolBlockedYd`).
+                    if s.keep_point {
+                        near = near.max(PATROL_BLOCKED);
+                    }
+                    !other
+                        && view.world.position.is_some_and(|h| {
+                            h.across(&to) <= near.max(s.settings.arrive + ENDED_SHORT)
+                        })
                 } else {
                     let within = s.walk_goal.map_or(JUMP_REACH, |(_, within)| within);
                     reached(&to, view.world.position.as_ref(), within)
@@ -3172,11 +3198,17 @@ impl<C: From<Command>> Activity<C> for RouteHunt {
                 let rejoined = s.leg_to_walk_point(to)
                     && s.point_after().is_some_and(|(n, _)| {
                         let near = s.settings.arrive.max(1.0) + ENDED_SHORT;
-                        view.world.position.is_some_and(|h| h.across(&n) <= near)
+                        view.world
+                            .position
+                            .is_some_and(|h| h.across(&n) <= near && !other_level(&h, &n))
                     });
                 if there || rejoined {
                     s.walk_goal = None;
                     s.reached_leg(to);
+                } else if other {
+                    // Ended under or over its point: not the same walk again as if it got there.
+                    s.walk_goal = None;
+                    s.walk_failed("ended on another level", view.world);
                 } else if s.ended_short(view.world) {
                     s.walk_failed("ended short", view.world);
                 }

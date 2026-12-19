@@ -385,6 +385,7 @@ fn graph(links: &[(u32, u32)]) -> Graph {
                 z: 0.0,
                 neighbors: Vec::new(),
                 visible: None,
+                on_floor: false,
             });
         }
         g.get_mut(&a).expect("added").neighbors.push(b);

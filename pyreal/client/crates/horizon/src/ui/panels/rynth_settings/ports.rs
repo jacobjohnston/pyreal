@@ -412,6 +412,11 @@ pub static PORTS: &[Port] = &[
         "The keys carried are tried, then a lockpick. On unless turned off.",
     ),
     port(
+        "navigation/doors/attack-through-doors",
+        Bind::Engine("hunt.attack_through_doors", Code::Flag),
+        "A locked door gets no key or lockpick from it. Those are tried when a route's walk fails at the door.",
+    ),
+    port(
         "navigation/dungeon-patrol/coverage",
         Bind::Engine(
             "hunt.coverage",
@@ -434,6 +439,11 @@ pub static PORTS: &[Port] = &[
         "navigation/dungeon-patrol/walk-into-rooms-from-yd",
         Bind::Hunt(HuntField::Walking(Tune::LookIn)),
         "A room this big across is never skipped as a dead end.",
+    ),
+    port(
+        "navigation/dungeon-patrol/patrol-follows-monsters",
+        Bind::Engine("hunt.follows_monsters", Code::Flag),
+        "It runs the dungeon hunt's rounds (/ra dunhunt rounds) under the name Dungeon Patrol. Explore chosen under Coverage still explores.",
     ),
     port(
         "navigation/dungeon-patrol/avoid-lava-acid-floors",

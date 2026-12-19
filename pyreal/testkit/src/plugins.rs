@@ -2341,7 +2341,10 @@ fn insert_objects(w: &mut pyreal_client_model::World, player: u32, objects: &[Sc
         if o.door.is_some() {
             // A door stands where it is: used, it opens rather than being picked up.
             it.pwd.bitfield |= DOOR_FLAG | pyreal_rules::weenie::bitfield::STUCK;
-            // Closed: not ethereal.
+        }
+        if o.door.is_some() || o.obj_type & item_type::PORTAL != 0 {
+            // A door closed is not ethereal. A portal is in the world's physics as the game's
+            // portals are, where the walks look for the portals to keep off.
             w.tables.physics.insert(
                 id,
                 pyreal_client_model::objects::PhysicsPresence {

@@ -51,6 +51,19 @@ pub enum Job {
         reach: Option<f32>,
         snap: Option<f32>,
         from_snap: Option<f32>,
+        /// In a dungeon with a floor map, planned on it first, and as before where it has no
+        /// way (RynthAi's `PlanOnFloor`): the engine's ways back to its route.
+        floor: bool,
+    },
+    /// What a walk on a dungeon's floor map keeps out of besides the floors known to hurt: the
+    /// cells of landblock `block` a hazard covers and the smaller spots, each a circle
+    /// `(x, y, z, radius)`, and the openings the dungeon patrol keeps shut (RynthAi's
+    /// `ShutOpenings`), replacing the last.
+    FloorHazards {
+        block: u16,
+        cells: std::collections::BTreeSet<u32>,
+        circles: Vec<(f64, f64, f64, f64)>,
+        openings: std::collections::BTreeSet<u64>,
     },
     /// A journey from `from` to `to` over walking and these portals, teleports and hand-backs:
     /// `to` taken to the nearest place to stand first, and the first walk's route planned too,
@@ -153,6 +166,38 @@ const SLICE: u64 = 1024;
 /// How near the start of a patrol a place to stand is looked for, metres.
 const ROOMS_REACH: f32 = 4.0;
 
+/// What a walk on a dungeon's floor map keeps out of besides the floors known to hurt: the
+/// landblock, the cells a known hazard covers, the smaller spots, each `(x, y, z, radius)`, and
+/// the openings the dungeon patrol keeps shut.
+pub type FloorHazards = (
+    u16,
+    std::collections::BTreeSet<u32>,
+    Vec<(f64, f64, f64, f64)>,
+    std::collections::BTreeSet<u64>,
+);
+
+/// How far a walk on a dungeon's floor map keeps from a portal it isn't taking, metres: its
+/// touch and room to spare (`PortalKeepOutDefault`).
+const FLOOR_PORTAL_KEEP: f64 = pyreal_navigation::dungeon::portals::PORTAL_KEEP_OUT_DEFAULT;
+/// A shut door or something solid this near a way on the floor map, metres across and within
+/// [`FLOOR_LEVEL_BAND`] of its height, stands in it.
+const FLOOR_DOOR_NEAR: f64 = 1.5;
+/// How much further than where a trap fires a way on the floor map goes round it, metres.
+const FLOOR_BERTH: [f64; 2] = pyreal_navigation::dungeon::known_hazards::FLOOR_BERTH;
+const FLOOR_LEVEL_BAND: f64 = 3.0;
+
+/// The least distance from `p` to the segment `a`-`b`.
+fn off_segment(a: (f64, f64), b: (f64, f64), p: (f64, f64)) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 < 1e-12 {
+        0.0
+    } else {
+        (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0)
+    };
+    ((a.0 + dx * t - p.0).powi(2) + (a.1 + dy * t - p.1).powi(2)).sqrt()
+}
+
 /// The milliseconds of a frame the planning takes where it shares the frame's thread.
 const FRAME_SHARE_MS: f64 = 4.0;
 
@@ -244,6 +289,8 @@ struct Worker {
     hazard_surfaces: Option<(Vec<u32>, DungeonHazardSurfaces)>,
     /// The land's areas, while they are being worked out on a thread of their own.
     areas: Option<std::sync::mpsc::Receiver<Arc<LandAreas>>>,
+    /// The hazards a walk on a dungeon's floor map keeps out of ([`Job::FloorHazards`]).
+    floor_hazards: Option<FloorHazards>,
 }
 
 impl Worker {
@@ -260,6 +307,7 @@ impl Worker {
             obstacles: Vec::new(),
             dungeon_map: None,
             hazard_surfaces: None,
+            floor_hazards: None,
         })
     }
 
@@ -324,6 +372,7 @@ impl Worker {
             | Job::Block { .. }
             | Job::Unblock
             | Job::Hazard(_)
+            | Job::FloorHazards { .. }
             | Job::DungeonPatrol { .. } => (Vec::new(), Vec::new()),
         };
         blocks
@@ -360,6 +409,12 @@ impl Worker {
             Job::Block { at, toward } => {
                 self.nav.block_ahead(&at, &toward);
             }
+            Job::FloorHazards {
+                block,
+                cells,
+                circles,
+                openings,
+            } => self.floor_hazards = Some((block, cells, circles, openings)),
             Job::Unblock => out.push(Answer::Unblocked(self.nav.unblock())),
             Job::Prepare(at) => {
                 self.running = Some(Running::Prepare(Box::new(Task::place(at, 0.0))));
@@ -407,6 +462,7 @@ impl Worker {
                 reach,
                 snap,
                 from_snap,
+                floor,
             } => {
                 let clock = std::time::Instant::now();
                 let Some(to) = self.place_of(to) else {
@@ -418,6 +474,17 @@ impl Worker {
                     });
                     return;
                 };
+                if floor {
+                    if let Some(path) = self.floor_route(&from, &to) {
+                        out.push(Answer::Route {
+                            id,
+                            to: Some(to),
+                            route: Ok((path, true)),
+                            ms: clock.elapsed().as_secs_f64() * 1000.0,
+                        });
+                        return;
+                    }
+                }
                 self.running = Some(match from_snap {
                     Some(r) => Running::Start {
                         id,
@@ -528,6 +595,155 @@ impl Worker {
                 .unwrap_or_default()
         });
         try_build_dun_patrol(ask, map, surface.as_ref())
+    }
+
+    /// The walk from `from` to `to` on the floor map of the dungeon both stand in (RynthAi's
+    /// `PlanOnFloor`, 2026-12-15): kept [`WAY_BACK_ROOM`](pyreal_navigation::dungeon::floor_way::WAY_BACK_ROOM)
+    /// from walls where there is room, out of the floors that hurt, the hazards the host told
+    /// ([`Job::FloorHazards`]) and the portals, and a character beside the floor a body fits on
+    /// stepped back onto it first. `None` where it can't be planned so: outdoors, in a building,
+    /// with no map or no way on it, or with a shut door or something solid by the way, which the
+    /// floor map doesn't know and the regions' planner walks round or opens.
+    fn floor_route(&mut self, from: &Position, to: &Position) -> Option<NavPath> {
+        use pyreal_navigation::dungeon::{way_on_floor, Avoid, FloorWay};
+        use pyreal_navigation::{DoorState, ObstacleKind};
+        let indoors = |p: &Position| p.cell.0 & 0xFFFF >= 0x0100;
+        if !indoors(from) || !indoors(to) || from.cell.0 >> 16 != to.cell.0 >> 16 {
+            return None;
+        }
+        if self.nav.realm(from) == Some(Realm::Outdoors) {
+            return None;
+        }
+        let block = u16::try_from(from.cell.0 >> 16).ok()?;
+        if self.dungeon_map.as_ref().is_none_or(|(b, _)| *b != block) {
+            self.dungeon_map = Some((block, dungeon_map(self.nav.source(), block)));
+        }
+        let dm = self.dungeon_map.as_ref().and_then(|(_, m)| m.as_ref())?;
+        let map = dm.geometry.floor_map()?;
+        let mut cells = self.nav.hurting_cells(block, dm.graph.keys().copied());
+        let mut circles = Vec::new();
+        // The traps and harmful spots, each where it fires.
+        let mut spots = Vec::new();
+        // ORDER-OK: lookup only.
+        let mut openings = std::collections::HashSet::new();
+        if let Some((_, c, told, shut)) = self.floor_hazards.as_ref().filter(|(b, ..)| *b == block)
+        {
+            cells.extend(c.iter().copied());
+            spots.extend(told.iter().copied());
+            openings.extend(shut.iter().copied());
+        }
+        // Pyreal's traps: with traps walls the listed pools are kept out of too. Where the floor
+        // map leaves no way round a plate, the regions' planner walls it off or crosses at a cost.
+        let (traps_block, _) = self.nav.trap_rule();
+        if traps_block {
+            cells.extend(self.nav.pools_in(block));
+        }
+        let mut shut = Vec::new();
+        for (p, kind) in self.nav.obstacles_in(block) {
+            let o = p.frame.origin;
+            let at = (f64::from(o.x), f64::from(o.y), f64::from(o.z));
+            match kind {
+                ObstacleKind::Portal => circles.push((at.0, at.1, at.2, FLOOR_PORTAL_KEEP)),
+                ObstacleKind::Trap(cm) => {
+                    spots.push((
+                        at.0,
+                        at.1,
+                        at.2,
+                        f64::from(cm) / 100.0 + self.nav.trap_body(),
+                    ));
+                }
+                ObstacleKind::Solid | ObstacleKind::Door(DoorState::Closed | DoorState::Locked) => {
+                    shut.push(at);
+                }
+                _ => {}
+            }
+        }
+        let xyz = |p: &Position| {
+            let o = p.frame.origin;
+            (f64::from(o.x), f64::from(o.y), f64::from(o.z))
+        };
+        // Wide of the traps where there is room, by the least berth where there is less.
+        let berths = if spots.is_empty() {
+            &FLOOR_BERTH[..1]
+        } else {
+            &FLOOR_BERTH[..]
+        };
+        let mut found = Err("no walkable way on the dungeon's floor map");
+        for berth in berths {
+            let mut round = circles.clone();
+            // A berth never takes in where the character stands: the way out of it is walked.
+            let me = xyz(from);
+            round.extend(spots.iter().map(|&(x, y, z, r)| {
+                let off = if (me.2 - z).abs() <= FLOOR_LEVEL_BAND {
+                    pyreal_primitives::num::math::hypot(me.0 - x, me.1 - y)
+                } else {
+                    f64::MAX
+                };
+                (x, y, z, (r + berth).min((off - 0.1).max(r)))
+            }));
+            let avoid = Avoid {
+                cells: (!cells.is_empty()).then_some(&cells),
+                circles: round,
+                openings: (!openings.is_empty()).then(|| openings.clone()),
+            };
+            found = way_on_floor(&map, xyz(from), xyz(to), &avoid);
+            if found.is_ok() {
+                break;
+            }
+        }
+        let steps = match found {
+            Ok(FloorWay::Straight) => Vec::new(),
+            Ok(FloorWay::Way(steps)) => steps,
+            Err(why) => {
+                tracing::info!(target: "travel", "the floor map has no way back: {why}");
+                return None;
+            }
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        let corners: Vec<Position> = std::iter::once(*from)
+            .chain(steps.iter().map(|s| {
+                Position::new(
+                    CellId(s.cell),
+                    pyreal_primitives::Frame::new(
+                        pyreal_primitives::Vec3::new(s.x as f32, s.y as f32, s.z as f32),
+                        pyreal_primitives::Quat::IDENTITY,
+                    ),
+                )
+            }))
+            .chain(std::iter::once(*to))
+            .collect();
+        let by_the_way = corners.windows(2).any(|w| {
+            let (a, b) = (xyz(&w[0]), xyz(&w[1]));
+            shut.iter().any(|&p| {
+                (p.2 - a.2).abs() < FLOOR_LEVEL_BAND
+                    && off_segment((a.0, a.1), (b.0, b.1), (p.0, p.1)) < FLOOR_DOOR_NEAR
+            })
+        });
+        if by_the_way {
+            tracing::info!(
+                target: "travel",
+                "the floor map's way passes a shut door or something solid: planned as before"
+            );
+            return None;
+        }
+        tracing::info!(
+            target: "travel",
+            "the way on the dungeon's floor map: {} corners",
+            steps.len()
+        );
+        let n = corners.len();
+        Some(NavPath {
+            waypoints: corners
+                .into_iter()
+                .map(|position| pyreal_navigation::Waypoint {
+                    position,
+                    action: None,
+                })
+                .collect(),
+            legs: vec![Vec::new(); n - 1],
+            goal_offset: 0.0,
+            cuts: vec![0.0; n],
+        })
     }
 
     /// The journey from `from` to `to`, and how long it took to plan.
