@@ -597,6 +597,22 @@ const SETTINGS: &[&str] = &[
     "Fidelity.RenderScale",
     "Fidelity.Upscaler",
     "Fidelity.NoHighResTextures",
+    // The effect switches: a GPU reset or a slowdown often follows one turned back on, and the
+    // log says so only if they are named here (a fume that hung the device came in with
+    // `NoVolumetricSmoke`, which no line showed).
+    "Fidelity.NoVolumetricSmoke",
+    "Fidelity.NoEnhancedLighting",
+    "Fidelity.NoEnhancedAssets",
+    "Fidelity.NoEnhancedSpellEffects",
+    "Fidelity.NoLivingFlames",
+    "Fidelity.NoAnimatedMagma",
+    "Fidelity.NoFlameFlicker",
+    "Fidelity.NoLightBeams",
+    "Fidelity.NoFlowingWaterfalls",
+    "Fidelity.NoFlowingFountains",
+    "Fidelity.NoSilkCobwebs",
+    "Fidelity.NoWearPatterns",
+    "Fidelity.NoWind",
     "Sound.SoundStyle",
 ];
 

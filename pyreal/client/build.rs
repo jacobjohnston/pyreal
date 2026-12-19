@@ -45,7 +45,25 @@ fn main() {
         .manifest_optional()
         .expect("the icon resource must compile");
         version_resource();
+        main_stack();
     }
+}
+
+/// The main thread's stack, bytes: what Linux and macOS give a program's main thread.
+///
+/// Windows gives it 1 MB, which 0.5.3's start-up outgrew on a Radeon RX 6800 with Direct3D's
+/// removal record on (a reset that week): "thread 'main' has overflowed its stack" before the
+/// first frame, while 1.5 MB was already enough.
+const MAIN_STACK: u32 = 8 << 20;
+
+/// [`MAIN_STACK`] for the client's executable, under either Windows linker.
+fn main_stack() {
+    let arg = if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        format!("/STACK:{MAIN_STACK}")
+    } else {
+        format!("-Wl,--stack,{MAIN_STACK}")
+    };
+    println!("cargo:rustc-link-arg-bin=pyreal={arg}");
 }
 
 /// The version resource, written into `OUT_DIR` from the package version and the licence's
