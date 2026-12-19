@@ -66,6 +66,7 @@ impl Sample {
                 z: z as f32,
                 neighbors: Vec::new(),
                 visible: None,
+                on_floor: false,
             },
         );
         self.floors.push((id, rect(x0, y0, x1, y1, z)));
@@ -187,6 +188,7 @@ fn world<'a>(
             all_hazards: BTreeSet::new(),
             portals,
             wall: WALL_CLEARANCE,
+            traverse_traps: false,
         },
         extras: RouteExtras::default(),
     }
@@ -720,6 +722,7 @@ fn info_says_points_length_cells_landblock_and_whether_it_is_this_dungeons() {
             z: 0.0,
             neighbors: Vec::new(),
             visible: None,
+            on_floor: false,
         },
     )]
     .into_iter()

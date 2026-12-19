@@ -75,6 +75,15 @@ pub struct Step {
     /// Press the Patrol key as the RynthAi panel does: off when it shows on, else on.
     #[serde(default)]
     pub patrol_key: bool,
+    /// Stop All, as the RynthAi panel's button.
+    #[serde(default)]
+    pub stop_all: bool,
+    /// The panic key.
+    #[serde(default)]
+    pub panic: bool,
+    /// Words run as `/ra` typed (`["dunnav-patrol"]`).
+    #[serde(default)]
+    pub ra: Vec<String>,
     /// What the step is, for the run's events.
     #[serde(default)]
     pub say: String,

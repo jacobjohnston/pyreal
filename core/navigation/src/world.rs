@@ -1000,6 +1000,53 @@ impl<S: NavSource> NavWorld<S> {
         self.hazards.entry(block).or_default().extend(surfaces);
     }
 
+    /// The cells among `cells`, interior cells of landblock `block`, floored with a surface known
+    /// to hurt ([`Self::learn_hazard`]): what a walk on a dungeon's floor map keeps out of.
+    pub fn hurting_cells(&self, block: u16, cells: impl IntoIterator<Item = u32>) -> BTreeSet<u32> {
+        let Some(h) = self.hazards.get(&block).filter(|h| !h.is_empty()) else {
+            return BTreeSet::new();
+        };
+        cells
+            .into_iter()
+            .filter(|&c| {
+                self.source
+                    .floor_surfaces(CellId(c))
+                    .iter()
+                    .any(|s| h.contains(s))
+            })
+            .collect()
+    }
+
+    /// The objects set, in landblock `block`, where each stands and what it is: what a walk
+    /// planned without the regions (a dungeon's floor map) must still keep off.
+    /// Whether the known traps are walls ([`NavConfig::traps_block`]), and the trap's sway
+    /// round its reach, for a walk planned outside the regions (the dungeon's floor map).
+    #[must_use]
+    pub fn trap_rule(&self) -> (bool, f32) {
+        (self.config.traps_block, self.config.trap_sway)
+    }
+
+    /// How much further than a trap obstacle's reach the body's middle sets it off, metres.
+    #[must_use]
+    pub fn trap_body(&self) -> f64 {
+        f64::from(self.config.agent.radius + self.config.margin)
+    }
+
+    /// The cells of landblock `block` the server's list floors with lava or acid.
+    pub fn pools_in(&self, block: u16) -> impl Iterator<Item = u32> + '_ {
+        self.pools
+            .iter()
+            .copied()
+            .filter(move |c| c >> 16 == u32::from(block))
+    }
+
+    pub fn obstacles_in(&self, block: u16) -> impl Iterator<Item = (&Position, ObstacleKind)> {
+        self.obstacles
+            .values()
+            .filter(move |o| o.position.cell.0 >> 16 == u32::from(block))
+            .map(|o| (&o.position, o.kind))
+    }
+
     /// The cells of `region` floored with a surface known to hurt.
     fn hazard_cells(&self, region: &Region) -> BTreeSet<u32> {
         if self.hazards.is_empty() {

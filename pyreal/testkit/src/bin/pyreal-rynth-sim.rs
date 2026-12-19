@@ -16,6 +16,7 @@ const USAGE: &str = "usage: pyreal-rynth-sim <scenario or file.toml> --server <e
 | --analyse <events.jsonl> [<analysis.json>]";
 
 fn main() -> ExitCode {
+    pyreal_testkit::rynth_sim::trace::install();
     let mut name = None;
     let mut server = None;
     let mut pack = None;

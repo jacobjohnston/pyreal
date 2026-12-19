@@ -27,6 +27,11 @@ pub const FLOOR_REACH: f64 = 3.0;
 /// How much wider than a spot's own reach its keep-out circle is: the body and some slack.
 pub const SPOT_CLEARANCE: f64 = 0.75;
 
+/// How much further than a spot's keep-out circle a walk on the floor map goes round it, metres:
+/// with room, and where there is less. The circle's edge is where a plate fires, and a leg pulled
+/// straight over the map's spots can lie a third of a metre inside what its spots keep out of.
+pub const FLOOR_BERTH: [f64; 2] = [1.0, 0.7];
+
 /// How far a hurt learned at the character's place reaches, metres.
 pub const HURT_REACH: f64 = 1.0;
 

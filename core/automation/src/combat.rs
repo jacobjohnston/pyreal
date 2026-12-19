@@ -1455,6 +1455,13 @@ struct State {
     bounds: Option<(Place, f32)>,
     /// What the rules' match expressions are read against besides the monster.
     matching: Matching,
+    /// Attack Through Doors (RynthAi's `CombatManager.DoorHold`, the owner 2026-12-11: a fight
+    /// stuck at a closed door): the door opener has the fight's turn, and nothing is attacked;
+    /// whether the hold was taken up (the server's attack let go) yet.
+    door_hold: bool,
+    door_held: bool,
+    /// When a swing, shot or cast of the character's last hit or missed (`MsSinceSwingEvidence`).
+    landed: Option<Duration>,
     /// The pull under way, and the monsters already pulled, which are fought in place.
     kite: Option<kite::Kite>,
     kited: BTreeSet<u32>,
@@ -1598,6 +1605,9 @@ pub fn auto_combat<C: From<Command> + 'static>(
         deaths: DeathWait::default(),
         bounds: None,
         matching: Matching::default(),
+        door_hold: false,
+        door_held: false,
+        landed: None,
         kite: None,
         kited: BTreeSet::new(),
         summons: pets::Summoner::default(),
@@ -1635,6 +1645,40 @@ impl CombatHandle {
     pub fn kept_range(&self) -> f32 {
         let s = &self.s.borrow().settings;
         s.range + s.kept_past()
+    }
+
+    /// Attack Through Doors: while `on`, the door opener has the fight's turn: nothing is
+    /// attacked, and the server's attack is let go of once (`CombatManager.DoorHold`).
+    pub fn hold_for_door(&self, on: bool) {
+        self.s.borrow_mut().door_hold = on;
+    }
+
+    /// Whether a hold for a door is asked for.
+    #[must_use]
+    pub fn door_hold_asked(&self) -> bool {
+        self.s.borrow().door_hold
+    }
+
+    /// Whether the fight is holding for a door.
+    #[must_use]
+    pub fn door_held(&self) -> bool {
+        self.s.borrow().door_held
+    }
+
+    /// Whether a monster struck at the character within [`HURT_WITHIN`] of `now`, hit or not.
+    #[must_use]
+    pub fn struck_lately(&self, now: Duration) -> bool {
+        let s = self.s.borrow();
+        s.attackers
+            .values()
+            .any(|t| now.saturating_sub(*t) < HURT_WITHIN)
+    }
+
+    /// How long since a swing, shot or cast of the character's hit or missed, at `now`; `None`
+    /// when none has yet (`MsSinceSwingEvidence`).
+    #[must_use]
+    pub fn since_landed(&self, now: Duration) -> Option<Duration> {
+        self.s.borrow().landed.map(|t| now.saturating_sub(t))
     }
 
     /// The player changed the rules.
@@ -1969,6 +2013,9 @@ impl State {
         }
         for e in &w.combat {
             let (named, word) = heard_of(e);
+            if word {
+                self.landed = Some(now);
+            }
             if let Some(id) = named {
                 self.ghosts.remove(&id);
                 if let Some(t) = self.target.as_mut().filter(|t| t.id == id) {
@@ -5248,6 +5295,29 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                 None => Step::Working,
             };
         }
+        // Attack Through Doors: the door opener has the turn. Nothing is attacked until it is done,
+        // and the server's own attack is let go of once, or it keeps walking the character into
+        // the door under the opener's use (RynthAi's `CombatManager.DoorHold`).
+        if s.door_hold {
+            if !s.door_held {
+                s.door_held = true;
+                s.say(
+                    "Holding while a door is opened (Attack Through Doors).".into(),
+                    false,
+                );
+                if s.swung.take().is_some() {
+                    s.sent = Some(Sent::Cancel);
+                    return Step::Act(act(
+                        ActionKind::Attack,
+                        AutoDomain::Combat,
+                        Command::CancelAttack,
+                        "letting go of the attack while a door is opened (Attack Through Doors)",
+                    ));
+                }
+            }
+            return Step::Working;
+        }
+        s.door_held = false;
         let c = view.world.character.clone();
         let c = c.as_deref();
         // What was just taken up shows held a moment later: until then nothing is decided on it.

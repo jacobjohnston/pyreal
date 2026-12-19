@@ -355,6 +355,21 @@ fn the_status_says_when_the_player_last_acted_so_the_hold_shows_it_starting_agai
 }
 
 #[test]
+fn the_engine_says_the_player_has_the_controls_until_the_hold_ends() {
+    let mut r = Rig::new();
+    r.on(BotFeature::Macros).unwrap();
+    assert!(!r.auto.player_has_controls());
+    r.auto.note_input(InputKind::Camera);
+    r.tick();
+    assert!(!r.auto.player_has_controls(), "the camera takes nothing");
+    r.auto.note_input(InputKind::Movement);
+    r.tick();
+    assert!(r.auto.player_has_controls(), "with no action waiting on it");
+    r.after(crate::player_yield().as_secs_f64() + 0.1);
+    assert!(!r.auto.player_has_controls(), "the hold is over");
+}
+
+#[test]
 fn the_status_says_how_much_of_the_hold_is_left_and_nothing_waits_once_it_ends() {
     let mut r = Rig::new();
     r.add(

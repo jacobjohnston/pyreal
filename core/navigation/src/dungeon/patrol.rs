@@ -13,7 +13,7 @@ use std::collections::HashSet;
 
 use pyreal_primitives::Vec3;
 
-use super::explore::{build_explore_route, ExplorePlan};
+use super::explore::{build_explore_route, door_openings, ExplorePlan};
 use super::explore_run::ExploreDoor;
 use super::explore_travel::{explore_outcome, BlockerCandidate, DoorCandidate, ExploreAnswer};
 use super::geometry::{inside_polygon_2d, DungeonGeometry, PlacedClass};
@@ -121,6 +121,10 @@ pub struct PatrolAsk {
     pub stuck_edges: BTreeSet<u64>,
     /// The spots in a room the walk got stuck at for good, walked round like a portal's circle.
     pub stuck_spots: Vec<PatrolPortal>,
+    /// The shut doors the lap keeps out of (RynthAi's `_dunPatrolShutDoors`, 2026-12-15): one the
+    /// door opener gave up on (locked, no key) or one only a lever opens. Their openings are found
+    /// on the map and closed, as [`Self::stuck_edges`] are.
+    pub shut_doors: Vec<super::explore_run::DoorSighting>,
     /// An explore instead of the patrol.
     pub explore: Option<ExploreAsk>,
     /// The server's owners asked for no dungeon patrol here (`ServerPolicy.PatrolOff`).
@@ -171,6 +175,7 @@ impl PatrolAsk {
             portals: Vec::new(),
             stuck_edges: BTreeSet::new(),
             stuck_spots: Vec::new(),
+            shut_doors: Vec::new(),
             explore: None,
             patrol_off: false,
             stuck: None,
@@ -225,6 +230,8 @@ pub struct DunRouteWorld<'a> {
     pub all_hazards: BTreeSet<u32>,
     pub portals: Vec<PatrolPortal>,
     pub wall: f64,
+    /// A trap with no way round is walked over ([`DungeonPatrolOptions::traverse_traps`]).
+    pub traverse_traps: bool,
 }
 
 /// A patrol laid from where the character stands (`DunPatrolBuild`). The route is walked from
@@ -259,6 +266,9 @@ pub struct DunPatrolBuild {
     pub mapped: bool,
     /// The explore's plan of rooms, with an explore (`Plan`).
     pub plan: Option<ExplorePlan>,
+    /// The openings of [`PatrolAsk::shut_doors`] found on the map and closed for it, for the
+    /// ways back on the floor map (RynthAi's `PatrolShutOpenings`).
+    pub shut_openings: BTreeSet<u64>,
 }
 
 /// A build and the lines it writes to the log, each starting with `DunNav-Patrol` or
@@ -405,6 +415,7 @@ pub fn try_get_dun_world<'a>(
         all_hazards: all,
         portals: ask.portals.clone(),
         wall: options.wall_clearance,
+        traverse_traps: options.traverse_traps,
     })
 }
 
@@ -595,6 +606,20 @@ pub(super) fn build_dun_patrol(
     // Openings it couldn't get through, things in a doorway the map lacks and the explore's shut
     // doors are closed.
     let mut graph = closed(Cow::Borrowed(w.graph), &ask.stuck_edges, w.start_cell);
+    // The doors the patrol keeps out of: each one's opening (RynthAi's `OpeningsOfDoor`).
+    let shut_openings: BTreeSet<u64> = ask
+        .shut_doors
+        .iter()
+        .flat_map(|d| door_openings(w.graph, w.geo, d.cell, d.x, d.y, d.z))
+        .collect();
+    if !shut_openings.is_empty() {
+        log.push(format!(
+            "{label}: {} opening(s) of {} shut door(s) closed",
+            shut_openings.len(),
+            ask.shut_doors.len()
+        ));
+    }
+    graph = closed(graph, &shut_openings, w.start_cell);
     if let Some(e) = explore {
         graph = closed(graph, &e.blocked_edges, w.start_cell);
         graph = closed(graph, &e.door_edges, w.start_cell);
@@ -797,6 +822,7 @@ pub(super) fn build_dun_patrol(
         cells: w.graph.len(),
         mapped: w.geo.is_some(),
         plan,
+        shut_openings,
     })
 }
 

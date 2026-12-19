@@ -188,6 +188,22 @@ fn heal_refused_mid_run_stops_combat_and_the_meta_with_it() {
 }
 
 #[test]
+fn a_meta_switched_by_a_timer_does_not_count_as_input() {
+    let day = std::time::Duration::from_secs(86_400);
+    let mut r = rig();
+    r.auto
+        .set_meta_by_timer(&mut r.world, "Hunt", true)
+        .unwrap();
+    assert!(r.auto.meta().is_some());
+    r.auto
+        .set_meta_by_timer(&mut r.world, "Hunt", false)
+        .unwrap();
+    assert!(!r.auto.input_within(day), "the timer's switch is not input");
+    r.auto.set_meta(&mut r.world, "Hunt", true).unwrap();
+    assert!(r.auto.input_within(day), "the player's switch is");
+}
+
+#[test]
 fn a_meta_switches_nothing_by_itself_and_locks_nothing() {
     let mut r = rig();
     r.on(B).unwrap();

@@ -199,6 +199,9 @@ pub fn run(
     let mut ends_at = end;
     let mut inbox: Vec<(u8, Vec<u8>)> = Vec::new();
     let mut outbox: Vec<(u8, Vec<u8>)> = Vec::new();
+    // The client's own place over the last 3 s (time, x, y, z, heading, move-to-states and
+    // position reports sent so far), put beside the server's trail on a trap.
+    let mut client_trail: std::collections::VecDeque<[f64; 7]> = std::collections::VecDeque::new();
     let mut t = 0.0_f64;
     let mut next_note = 60.0;
     loop {
@@ -215,6 +218,21 @@ pub fn run(
             rec.note(t, "client", "The client shut itself down.");
             break;
         }
+        if let Some(c) = app.world.as_ref().and_then(|w| w.character.as_ref()) {
+            let p = c.position();
+            client_trail.push_back([
+                t,
+                f64::from(p.frame.origin.x),
+                f64::from(p.frame.origin.y),
+                f64::from(p.frame.origin.z),
+                f64::from(pyreal_primitives::frame::get_heading(&p.frame)),
+                app.position.stats.movement_events as f64,
+                app.position.stats.position_events as f64,
+            ]);
+            while client_trail.front().is_some_and(|f| t - f[0] > 3.0) {
+                client_trail.pop_front();
+            }
+        }
         outbox = app
             .network_mut()
             .map(|n| n.take_outgoing())
@@ -222,6 +240,13 @@ pub fn run(
             .into_iter()
             .map(|(bytes, to)| (u8::from(to.port() == SIM_PORT + 1), bytes))
             .collect();
+        for line in trace::LINES
+            .lock()
+            .map(|mut l| std::mem::take(&mut *l))
+            .unwrap_or_default()
+        {
+            rec.note(t, "trace", &line);
+        }
         for line in chat_lines.borrow_mut().drain(..) {
             rec.chat(t, &line);
         }
@@ -248,6 +273,7 @@ pub fn run(
                 });
                 let mut f = f.clone();
                 f["client_knew"] = serde_json::Value::Bool(knew);
+                f["client_trail"] = serde_json::json!(client_trail.iter().collect::<Vec<_>>());
                 rec.fact(&f);
             } else {
                 rec.fact(f);
@@ -272,6 +298,19 @@ pub fn run(
                 if let Some(why) = step_due(&mut app, step, step_from, t - step_from) {
                     let mut why = why;
                     if let Some(host) = pyreal_client::plugins::host_mut(&mut app) {
+                        why = format!("{why}; before: {}", key_state(host));
+                        if step.stop_all {
+                            host.ask_automation(Ask::StopAll);
+                            why = format!("{why}; Stop All");
+                        }
+                        if step.panic {
+                            host.ask_automation(Ask::Panic);
+                            why = format!("{why}; the panic key");
+                        }
+                        if !step.ra.is_empty() {
+                            host.automation_word(step.ra.clone());
+                            why = format!("{why}; /ra {}", step.ra.join(" "));
+                        }
                         if step.patrol_key {
                             why = format!("{why}; {}", press_patrol_key(host));
                         }
@@ -333,8 +372,29 @@ pub fn run(
     rec.finish(t, wall_secs)
 }
 
-/// Whether `step` is due, `waited` seconds after the step before began at `from`; why, when it
-/// is.
+/// What the Patrol key shows, and the switches and flag behind it, for a step's note.
+fn key_state(host: &mut pyreal_plugin_host::PluginHost) -> String {
+    let Some(n) = host.automation() else {
+        return "no RynthSuite".to_owned();
+    };
+    let route = n.engine.is_on(BotFeature::CombatRoute);
+    format!(
+        "Patrol key shows {}, Hunting a route {}, Auto-Combat {}, Patrol flag {}",
+        if n.where_to_hunt.patrol && route {
+            "on"
+        } else {
+            "off"
+        },
+        if route { "on" } else { "off" },
+        if n.engine.is_on(BotFeature::Combat) {
+            "on"
+        } else {
+            "off"
+        },
+        n.where_to_hunt.patrol
+    )
+}
+
 /// The Patrol key pressed as the RynthAi panel presses it (Horizon's `rynthai_patrol`): it shows
 /// on while the patrol is the mode and Hunting a route is on. Says what it showed.
 fn press_patrol_key(host: &mut pyreal_plugin_host::PluginHost) -> String {
@@ -355,6 +415,8 @@ fn press_patrol_key(host: &mut pyreal_plugin_host::PluginHost) -> String {
     }
 }
 
+/// Whether `step` is due, `waited` seconds after the step before began at `from`; why, when it
+/// is.
 fn step_due(app: &mut App, step: &scenario::Step, from: f64, waited: f64) -> Option<String> {
     if waited < step.after {
         return None;
@@ -475,4 +537,43 @@ fn build_app(
         host.set_automation_wall(Some(clock::START_UNIX_MS));
     }
     Ok(app)
+}
+
+/// The client's log lines, taken into the run's events when `PYREAL_SIM_TRACE` is set.
+pub mod trace {
+    use std::sync::Mutex;
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+    /// The lines taken since the last frame.
+    pub static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    struct Capture;
+    struct Msg(String);
+    impl tracing::field::Visit for Msg {
+        fn record_debug(&mut self, f: &tracing::field::Field, v: &dyn std::fmt::Debug) {
+            use std::fmt::Write;
+            if f.name() == "message" {
+                let _ = write!(self.0, "{v:?}");
+            } else {
+                let _ = write!(self.0, " {}={v:?}", f.name());
+            }
+        }
+    }
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Capture {
+        fn on_event(&self, e: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+            if *e.metadata().level() > tracing::Level::INFO {
+                return;
+            }
+            let mut m = Msg(format!("[{}] ", e.metadata().target()));
+            e.record(&mut m);
+            if let Ok(mut l) = LINES.lock() {
+                l.push(m.0);
+            }
+        }
+    }
+    /// Takes the client's log lines from here on, when `PYREAL_SIM_TRACE` is set.
+    pub fn install() {
+        if std::env::var_os("PYREAL_SIM_TRACE").is_some() {
+            let _ = tracing_subscriber::registry().with(Capture).try_init();
+        }
+    }
 }

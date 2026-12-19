@@ -468,6 +468,9 @@ impl<H: Host> ClientShell<H> {
                 super::automation::ToEngine::Meta(a) => {
                     let _ = host.meta_ask(a);
                 }
+                super::automation::ToEngine::MetaSchedule(c) => {
+                    let _ = host.meta_schedule_cmd(super::meta_edit::schedule_cmd(c));
+                }
                 super::automation::ToEngine::Items(c) => host.set_item_lists(c),
                 super::automation::ToEngine::Word(words) => host.automation_word(words),
                 super::automation::ToEngine::PluginPanel => host.show_panel(),
@@ -566,6 +569,7 @@ impl<H: Host> ClientShell<H> {
         if !moved.is_empty() {
             ui.note_automation_moved(&moved);
         }
+        self.automation.set_meta_shown(ui.meta_shown());
         match host.automation() {
             Some(n) => {
                 if let Some(v) = self.automation.view(n) {

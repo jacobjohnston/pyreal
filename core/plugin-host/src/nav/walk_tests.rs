@@ -63,6 +63,8 @@ struct Scene {
     at: Vec<(f64, f64)>,
     /// Where the world's objects stand.
     objects: std::collections::BTreeMap<ObjectId, Position>,
+    /// In a dungeon's cell, its map sealed.
+    indoor: bool,
 }
 
 impl Places for Scene {
@@ -82,6 +84,10 @@ impl Places for Scene {
         let (a, b) = (xy(from), xy(to));
         Some(!self.walls.iter().any(|&(c, d)| crosses(a, b, c, d)))
     }
+
+    fn sealed(&self, _cell: pyreal_primitives::CellId) -> Option<bool> {
+        self.indoor.then_some(true)
+    }
 }
 
 impl Scene {
@@ -95,6 +101,15 @@ impl Scene {
             jumps: 0,
             at: Vec::new(),
             objects: std::collections::BTreeMap::new(),
+            indoor: false,
+        }
+    }
+
+    /// The body at `(x, y)` facing `heading`, in a dungeon's cell when the scene is indoors.
+    fn put(&mut self, x: f64, y: f64, heading: f64) {
+        self.me = place(x, y, heading);
+        if self.indoor {
+            self.me.cell = pyreal_primitives::CellId(self.me.cell.0 & 0xFFFF_0000 | 0x0100);
         }
     }
 
@@ -128,7 +143,7 @@ impl Scene {
                 (x, y)
             };
         }
-        self.me = place(nx, ny, h.rem_euclid(360.0));
+        self.put(nx, ny, h.rem_euclid(360.0));
         self.at.push((nx, ny));
     }
 
@@ -138,7 +153,7 @@ impl Scene {
                 NavRequest::Face(h) => self.turning_to = Some(f64::from(h)),
                 NavRequest::Heading(h) => {
                     let (x, y) = xy(&self.me);
-                    self.me = place(x, y, f64::from(h));
+                    self.put(x, y, f64::from(h));
                 }
                 NavRequest::Autorun(on) => self.autorun = on,
                 NavRequest::Hold(key, down) => {
@@ -204,6 +219,22 @@ fn walk_from(
     route: bool,
     round: bool,
 ) -> Walked {
+    walk_set(scene, nav, to, portals, secs, travel, route, round, |_| {})
+}
+
+/// [`walk_from`], with `set` done to the walk just started.
+#[allow(clippy::too_many_arguments)]
+fn walk_set(
+    scene: &mut Scene,
+    nav: &mut Nav,
+    to: (f64, f64),
+    portals: Vec<Position>,
+    secs: f64,
+    travel: Travel,
+    route: bool,
+    round: bool,
+    set: impl FnOnce(&mut Nav),
+) -> Walked {
     let (view, world, table) = (NoView, World::new(), CommandInterp::new());
     let dt = 1.0 / 30.0;
     let mut now = 0.0;
@@ -219,6 +250,7 @@ fn walk_from(
             false,
         );
     }
+    set(nav);
     if round {
         assert!(nav.go_round().is_empty());
     }
@@ -855,6 +887,140 @@ fn a_walk_aimed_onto_a_trap_stops_short_of_it_on_its_own_side() {
     assert!(crate::nav::short_of_trap(&traps, &at(340.0, -69.5), &at(340.0, -68.5)).is_none());
 }
 
+/// A walk that stops at its point stops further off a trap, for a point just outside its reach
+/// and sway too, which the body ran on past into the plate in the simulator.
+#[test]
+fn a_walk_that_stops_by_a_trap_stops_further_off_it() {
+    use pyreal_primitives::{CellId, Frame, Position, Quat, Vec3};
+    let at = |x: f32, y: f32| {
+        Position::new(
+            CellId(0x5D45_0229),
+            Frame::new(Vec3::new(x, y, 0.0), Quat::IDENTITY),
+        )
+    };
+    let traps = vec![(at(50.0, -40.0), 1.87)];
+    let here = at(50.0, -30.0);
+    // 2.4 m from the plate's middle: outside its reach and sway.
+    let to = at(50.0, -37.6);
+    assert!(crate::nav::short_of_trap(&traps, &here, &to).is_none());
+    let short = crate::nav::stop_short_of_trap(&traps, &here, &to).expect("moved");
+    let off = f64::from(short.frame.origin.y - -40.0);
+    let keep =
+        1.87 + crate::nav::TRAP_SWAY + super::escape::SHORT_OF_TRAP + super::escape::STOP_BY_TRAP;
+    assert!((off - keep).abs() < 0.01, "stopped {off:.2} m off");
+    assert!(crate::nav::stop_short_of_trap(&traps, &here, &at(50.0, -36.0)).is_none());
+}
+
+/// A route's leg runs on to its next point only when its own point was not stopped short of a
+/// trap and the way on crosses none.
+#[test]
+fn a_leg_stopped_short_of_a_trap_does_not_run_on() {
+    use pyreal_primitives::{CellId, Frame, Position, Quat, Vec3};
+    let at = |x: f32, y: f32| {
+        Position::new(
+            CellId(0x5D45_0229),
+            Frame::new(Vec3::new(x, y, 0.0), Quat::IDENTITY),
+        )
+    };
+    let traps = vec![(at(50.0, -40.0), 1.87)];
+    let to = at(50.0, -43.0);
+    assert!(crate::nav::runs_on_to(&traps, false, &to, at(55.0, -43.0)).is_some());
+    assert!(crate::nav::runs_on_to(&traps, true, &to, at(55.0, -43.0)).is_none());
+    assert!(
+        crate::nav::runs_on_to(&traps, false, &to, at(50.0, -35.0)).is_none(),
+        "over the plate"
+    );
+}
+
+/// The walk key held by a trap is let go of once the body has stood still a moment, not with the
+/// movement's own keys: let go together, the run cycle carried the body metres on (the
+/// simulator, onto the plate). Inside a trap's reach it is not held, and the player's own
+/// movement takes it at once.
+#[test]
+fn the_walk_key_by_a_trap_is_let_go_of_once_the_body_stands_still() {
+    let (view, table) = (NoView, CommandInterp::new());
+    let world = World::new();
+    let mut scene = Scene::new(Vec::new());
+    let mut nav = Nav {
+        walk_by: vec![(place(5.0, 0.0, 0.0), 1.87)],
+        ..Nav::default()
+    };
+    assert!(nav
+        .start_walk(
+            crate::automation::NATIVE,
+            1,
+            place(20.0, 0.0, 0.0),
+            1.0,
+            Vec::new(),
+            0.0
+        )
+        .is_none());
+    let walk = |nav: &mut Nav, scene: &Scene, now: f64, player: bool| {
+        let mut frame =
+            HookFrame::new(&view, &world, &table, now, now, &[], &[]).with_places(scene);
+        frame.player_input = player;
+        nav.pace_by_traps(&mut frame);
+        frame.into_output().nav.iter().find_map(|r| match r {
+            NavRequest::Hold(NavKey::Walk, down) => Some(*down),
+            _ => None,
+        })
+    };
+    assert_eq!(
+        walk(&mut nav, &scene, 0.0, false),
+        Some(true),
+        "walked by the trap"
+    );
+    // The movement ends with the body still going.
+    nav.running = None;
+    let mut now = 0.0;
+    for i in 0..10 {
+        now += 1.0 / 30.0;
+        scene.put(0.0, 0.2 * f64::from(i), 0.0);
+        assert_eq!(
+            walk(&mut nav, &scene, now, false),
+            None,
+            "held while it moves"
+        );
+    }
+    let mut let_go = None;
+    for _ in 0..30 {
+        now += 1.0 / 30.0;
+        if walk(&mut nav, &scene, now, false) == Some(false) {
+            let_go = Some(now);
+            break;
+        }
+    }
+    let at = let_go.expect("let go of");
+    assert!(
+        at - 1.0 / 3.0 >= super::STILL_FOR - 0.05,
+        "after standing still {at:.2}"
+    );
+    // Inside the trap's reach, and with the player moving, it is not held.
+    assert!(nav
+        .start_walk(
+            crate::automation::NATIVE,
+            2,
+            place(20.0, 0.0, 0.0),
+            1.0,
+            Vec::new(),
+            now
+        )
+        .is_none());
+    scene.put(4.0, 0.0, 0.0);
+    assert_eq!(
+        walk(&mut nav, &scene, now + 0.1, false),
+        None,
+        "inside its reach"
+    );
+    scene.put(2.0, 0.0, 0.0);
+    assert_eq!(walk(&mut nav, &scene, now + 0.2, false), Some(true));
+    assert_eq!(
+        walk(&mut nav, &scene, now + 0.3, true),
+        Some(false),
+        "the player's"
+    );
+}
+
 /// A thing lying within a trap's reach, sway and a use's reach on its floor is by the trap.
 #[test]
 fn a_thing_within_a_traps_reach_sway_and_a_use_is_by_it() {
@@ -928,4 +1094,146 @@ fn the_native_automations_journeys_keep_off_traps_when_told() {
         false,
     );
     assert!(crossing(&mut nav), "another plugin's journey is its own");
+}
+
+/// In a dungeon, a route's leg whose straight walk on to its point is no longer clear goes round
+/// at the first look, a fifth of a second in, rather than running into the wall until the
+/// watchdog's second look finds it stuck (RynthAi, Crystalline on Mattekar, 2026-12-15). Once a
+/// point: its detours stay three in all, the last left to the ladder. Outdoors it waits as ever.
+#[test]
+fn a_routes_leg_in_a_dungeon_goes_round_at_once_when_its_straight_walk_is_not_clear() {
+    let wall = |indoor: bool| {
+        let mut s = Scene::new(vec![((-40.0, 5.0), (40.0, 5.0))]);
+        s.indoor = indoor;
+        s.put(0.0, 0.0, 0.0);
+        s
+    };
+    let mut scene = wall(true);
+    let mut nav = Nav::default();
+    let w = walk(
+        &mut scene,
+        &mut nav,
+        (0.0, 20.0),
+        Vec::new(),
+        4.0,
+        Travel::Ask,
+        true,
+    );
+    assert_eq!(w.journeys, 1, "a detour at once");
+    assert!(w.secs < 0.5, "{:.2} s", w.secs);
+
+    let mut scene = wall(false);
+    let mut nav = Nav::default();
+    let w = walk(
+        &mut scene,
+        &mut nav,
+        (0.0, 20.0),
+        Vec::new(),
+        4.0,
+        Travel::Ask,
+        true,
+    );
+    assert_eq!(w.journeys, 0, "outdoors, the ladder's own time");
+
+    let mut scene = wall(true);
+    let mut nav = Nav::default();
+    let w = walk(
+        &mut scene,
+        &mut nav,
+        (0.0, 20.0),
+        Vec::new(),
+        240.0,
+        Travel::NoWay,
+        true,
+    );
+    assert_eq!(w.result, None);
+    assert_eq!(
+        w.journeys,
+        super::escape::DETOURS,
+        "no more detours than ever"
+    );
+}
+
+/// The dungeon patrol's own route, stuck 2.6 m short of a plain point behind a wall: the point is
+/// passed as blocked at the first stuck (RynthAi's `PatrolBlockedYd`). The player's own route
+/// keeps it and climbs the ladder; a point farther off is kept by the patrol too.
+#[test]
+fn the_patrols_own_plain_point_a_few_metres_past_a_wall_is_passed_as_blocked() {
+    let run = |to: (f64, f64), patrol: bool| {
+        let mut scene = Scene::new(vec![((-40.0, 5.0), (40.0, 5.0))]);
+        let mut nav = Nav::default();
+        walk_set(
+            &mut scene,
+            &mut nav,
+            to,
+            Vec::new(),
+            60.0,
+            Travel::NoWay,
+            true,
+            false,
+            |n| {
+                if patrol {
+                    n.pass_blocked_points();
+                }
+            },
+        )
+    };
+    let w = run((0.0, 7.5), true);
+    assert_eq!(w.result, Some(Ok(())), "passed");
+    assert_eq!(w.journeys, 0, "with no detour");
+    assert!(w.secs < 11.0, "at the first stuck: {:.1} s", w.secs);
+    assert_eq!(
+        run((0.0, 7.5), false).result,
+        None,
+        "the player's route keeps it"
+    );
+    assert_eq!(run((0.0, 12.0), true).result, None, "too far to pass");
+}
+
+/// The native automation walks where it would run while a plate is within four metres of its
+/// reach on its floor.
+#[test]
+fn a_plate_near_by_is_walked_past() {
+    use pyreal_primitives::{CellId, Frame, Position, Quat, Vec3};
+    let at = |x: f32, y: f32, z: f32| {
+        Position::new(
+            CellId(0x5D45_0229),
+            Frame::new(Vec3::new(x, y, z), Quat::IDENTITY),
+        )
+    };
+    let traps = vec![(at(50.0, -40.0, 0.0), 1.87)];
+    assert!(
+        super::escape::near_trap(&traps, &at(45.0, -40.0, 0.0)),
+        "5 m off"
+    );
+    assert!(
+        !super::escape::near_trap(&traps, &at(43.5, -40.0, 0.0)),
+        "6.5 m off"
+    );
+    assert!(
+        !super::escape::near_trap(&traps, &at(48.0, -40.0, 6.0)),
+        "the floor above"
+    );
+}
+
+/// A leg gone round by a journey lets go of the run the walk held: the journey stops to turn,
+/// which a run left on carried in a wide arc at full speed (the simulator, onto a plate).
+#[test]
+fn a_leg_gone_round_by_a_journey_lets_go_of_the_walks_run() {
+    let mut nav = Nav::default();
+    assert!(nav
+        .start_walk(PLUGIN, 1, place(10.0, 0.0, 0.0), 1.0, Vec::new(), 0.0)
+        .is_none());
+    nav.run_owner = Some(PLUGIN.to_owned());
+    nav.held.push(NavKey::Forward);
+    assert!(nav.go_round().is_empty());
+    assert!(nav.parked.is_some(), "the walk is put aside");
+    assert!(
+        nav.run_owner.is_none() && nav.release,
+        "the run lock is let go"
+    );
+    assert!(
+        nav.held.is_empty() && nav.unheld.contains(&NavKey::Forward),
+        "and the forward key"
+    );
 }

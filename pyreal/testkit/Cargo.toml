@@ -73,6 +73,8 @@ toml.workspace = true
 # rynth-sim: its scenarios, the sim server's facts and results, and the character backup's zip.
 serde.workspace = true
 serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
 zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 # The bot simulator's dungeons from the retail data: their cells, as the client loads them.
 pyreal-world-data.workspace = true

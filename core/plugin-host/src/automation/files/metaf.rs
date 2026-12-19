@@ -19,7 +19,7 @@
 //!
 //! Indentation is tabs (shown here as spaces). A condition's children (of `All`, `Any`, `Not`) are the lines indented
 //! deeper under it; `DoAll`'s likewise under its `DO:`. A text argument is in braces, which may
-//! nest; numbers are bare. `EmbedNav <tag>` names a `NAV:` (or RynthAi's `NAVDATA:`) block. The
+//! nest; numbers are bare. A `CreateView`'s XML may run over several lines inside its braces. `EmbedNav <tag>` names a `NAV:` (or RynthAi's `NAVDATA:`) block. The
 //! grammar follows RynthSuite's MIT-licensed reader; no code of it is used.
 
 use pyreal_plugin_api::Value;
@@ -552,24 +552,75 @@ fn nav_text(kind: &str, points: &[(usize, &str)]) -> Result<String, String> {
     ))
 }
 
+/// How many braces `text` leaves open, a trailing comment apart.
+fn open_braces(text: &str) -> i32 {
+    uncomment(text).bytes().fold(0, |d, b| match b {
+        b'{' => d + 1,
+        b'}' => d - 1,
+        _ => d,
+    })
+}
+
+/// Whether a line is a `CreateView`, whose XML may run over several lines.
+fn is_view(text: &str) -> bool {
+    let (kw, rest) = keyword(text.trim());
+    let kw = if kw.eq_ignore_ascii_case("DO:") {
+        keyword(rest).0
+    } else {
+        kw
+    };
+    kw.eq_ignore_ascii_case("CreateView")
+}
+
+/// The lines of `text`. A `CreateView` whose XML runs over several lines is one line, up to
+/// the brace that closes it, with the XML's own line ends kept.
+fn lines_of(text: &str) -> Vec<Line<'_>> {
+    let mut spans = Vec::new();
+    let mut at = 0;
+    for piece in text.split_inclusive('\n') {
+        let end = at + piece.len();
+        spans.push((at, end - usize::from(piece.ends_with('\n'))));
+        at = end;
+    }
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < spans.len() {
+        let (start, mut end) = spans[i];
+        let mut next = i + 1;
+        let mut depth = open_braces(&text[start..end]);
+        if depth > 0 && is_view(&text[start..end]) {
+            for (k, &(s, e)) in spans.iter().enumerate().skip(i + 1) {
+                depth += text[s..e].bytes().fold(0, |d, b| match b {
+                    b'{' => d + 1,
+                    b'}' => d - 1,
+                    _ => d,
+                });
+                if depth <= 0 {
+                    end = e;
+                    next = k + 1;
+                    break;
+                }
+            }
+        }
+        let l = &text[start..end];
+        let tabs = l.bytes().take_while(|b| *b == b'\t').count();
+        out.push(Line {
+            no: i + 1,
+            tabs,
+            text: l[tabs..].trim_end_matches('\r'),
+        });
+        i = next;
+    }
+    out
+}
+
 /// Read a meta's Metaf text into `{ rules = { { state, condition, action }, … } }`.
 ///
 /// # Errors
 /// Not a meta; the error says the line where it stopped making sense.
 pub fn parse(text: &str) -> Result<Value, String> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let all: Vec<Line<'_>> = text
-        .lines()
-        .enumerate()
-        .map(|(i, l)| {
-            let tabs = l.bytes().take_while(|b| *b == b'\t').count();
-            Line {
-                no: i + 1,
-                tabs,
-                text: l[tabs..].trim_end_matches('\r'),
-            }
-        })
-        .collect();
+    let all = lines_of(text);
     // The routes first, so a rule may name one written after it.
     let mut navs = std::collections::BTreeMap::new();
     let mut i = 0;

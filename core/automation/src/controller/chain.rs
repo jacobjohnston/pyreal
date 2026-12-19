@@ -147,6 +147,15 @@ impl<W: World> Automation<W> {
     /// Why the meta can't be turned on here.
     pub fn set_meta(&mut self, world: &mut W, name: &str, on: bool) -> Result<(), String> {
         self.last_input = Some(self.clock.now());
+        self.set_meta_by_timer(world, name, on)
+    }
+
+    /// [`Self::set_meta`] by the client's own timer (the Meta Manager). It does not count as
+    /// input.
+    ///
+    /// # Errors
+    /// Why the meta can't be turned on here.
+    pub fn set_meta_by_timer(&mut self, world: &mut W, name: &str, on: bool) -> Result<(), String> {
         if !on {
             self.meta_off(world, None);
             return Ok(());

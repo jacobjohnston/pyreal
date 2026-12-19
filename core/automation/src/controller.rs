@@ -2625,6 +2625,12 @@ impl<W: World> Automation<W> {
         self.hold
     }
 
+    /// Whether the player has the controls: movement, casts and uses wait ([`player_yield`]).
+    #[must_use]
+    pub const fn player_has_controls(&self) -> bool {
+        self.controls_at.is_some()
+    }
+
     /// Whether an action is waiting for the server.
     #[must_use]
     pub fn in_flight(&self) -> bool {
