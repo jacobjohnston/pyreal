@@ -92,7 +92,7 @@ The Release workflow then:
 - once the checks and every package pass, publishes a GitHub Release named `Pyreal 0.2.0` with every file, `SHA256SUMS`, `MANIFEST.txt`,
   `release.json`, and the version's CHANGELOG.md section as its notes.
 
-Each client checks for a newer release once a day when it opens. It reads the website's copy of
+Each client checks for a newer release every time it opens. It reads the website's copy of
 the latest index, https://pyrealclient.app/release.json, named by `PYREAL_BUILD_UPDATE_URL`. When
 the site does not answer with a Pyreal index, it reads `release.json` from `releases/latest/download/`
 in the repository its build names (`PYREAL_BUILD_SOURCE_URL`). It reads the `product`, `version`,
@@ -110,7 +110,7 @@ To see the notice from a checkout, build with an older `PYREAL_CHECK_AS_VERSION`
 and `PYREAL_BUILD_UPDATE_URL=https://pyrealclient.app/release.json`, or
 `PYREAL_BUILD_SOURCE_URL=https://github.com/jacobjohnston/pyreal` for GitHub's copy.
 `PYREAL_BUILD_UPDATE_URL` can also name a local file served with `python3 -m http.server`. The
-answer is kept a day in `update-check.json` in the settings folder; delete it to check again.
+latest answer is kept in `update-check.json` in the settings folder and shown until the next read finishes.
 
 ## What runs where
 

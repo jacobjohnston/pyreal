@@ -1,6 +1,6 @@
 //! Whether a newer Pyreal is out: the latest release's `release.json` read from the website or
 //! the repository ([`Feed`]), compared by SemVer's precedence ([`is_offered`]), and the answer
-//! kept a day in the settings folder ([`UpdateCache`]). The client reads the file off
+//! kept in the settings folder ([`UpdateCache`]). The client reads the file off
 //! the frame thread; nothing here touches the network.
 
 use std::io;
@@ -11,9 +11,6 @@ use serde::{Deserialize, Serialize};
 
 /// The file the last answer is kept in, in the settings folder.
 pub const CACHE_FILE: &str = "update-check.json";
-
-/// How long an answer stands before the release is read again: a day.
-pub const MAX_AGE_SECS: u64 = 24 * 60 * 60;
 
 /// The most of a `release.json` that is read.
 pub const MAX_RELEASE_BYTES: usize = 256 * 1024;
@@ -177,22 +174,15 @@ pub fn is_offered(latest: &Release, current: &str) -> bool {
     new.is_newer_than(&now)
 }
 
-/// The last check's answer, kept in [`CACHE_FILE`].
+/// The last check's answer, kept in [`CACHE_FILE`]. A file from an older build may still hold a
+/// last-check time; it is ignored and dropped on the next save.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateCache {
-    /// When the release was last asked for, in seconds since the epoch, answered or not.
-    pub checked_at: u64,
     /// The latest release as last read.
     pub latest: Option<Release>,
 }
 
 impl UpdateCache {
-    /// Whether the last check is less than a day old at `now`. One from the future is not.
-    #[must_use]
-    pub fn is_fresh(&self, now: u64) -> bool {
-        self.checked_at != 0 && now >= self.checked_at && now - self.checked_at < MAX_AGE_SECS
-    }
-
     /// The release to tell a build of version `current` about, when it is offered.
     #[must_use]
     pub fn notice(&self, current: &str) -> Option<&Release> {
@@ -346,22 +336,23 @@ mod tests {
     }
 
     #[test]
-    fn the_answer_is_kept_a_day() {
-        let c = UpdateCache {
-            checked_at: 1000,
-            ..UpdateCache::default()
-        };
-        assert!(c.is_fresh(1000));
-        assert!(c.is_fresh(1000 + MAX_AGE_SECS - 1));
-        assert!(!c.is_fresh(1000 + MAX_AGE_SECS));
-        assert!(!c.is_fresh(999), "a check from the future is not fresh");
-        assert!(!UpdateCache::default().is_fresh(5), "never checked");
+    fn a_file_with_the_old_last_check_time_loads_and_drops_it() {
+        let dir = std::env::temp_dir().join(format!("pyreal-update-old-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = r#"{"checked_at":1700000000,"latest":{"version":"0.1.3","url":"https://x/y","prerelease":false}}"#;
+        std::fs::write(dir.join(CACHE_FILE), old).unwrap();
+        let c = UpdateCache::load(&dir);
+        assert_eq!(c.latest.as_ref().map(|r| r.version.as_str()), Some("0.1.3"));
+        c.save(&dir).unwrap();
+        let saved = std::fs::read_to_string(dir.join(CACHE_FILE)).unwrap();
+        assert!(!saved.contains("checked_at"), "{saved}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn the_notice_names_the_newer_release() {
         let c = UpdateCache {
-            checked_at: 1,
             latest: Some(release("0.1.3")),
         };
         assert_eq!(c.notice("0.1.2").map(|r| r.version.as_str()), Some("0.1.3"));
@@ -375,7 +366,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(UpdateCache::load(&dir), UpdateCache::default());
         let c = UpdateCache {
-            checked_at: 7,
             latest: Some(release("0.1.3")),
         };
         c.save(&dir).unwrap();

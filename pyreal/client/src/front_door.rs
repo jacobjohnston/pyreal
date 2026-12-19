@@ -482,7 +482,7 @@ impl FrontDoor {
         self.follow_several(&running, at);
         self.follow_clients(app);
         self.directory.poll();
-        self.updates.start(now());
+        self.updates.start();
         self.updates.poll();
         self.collect_pings();
         self.preparing = app.preparing_shaders();

@@ -1,6 +1,6 @@
 //! Whether a newer Pyreal is out: once a run, off the frame thread, the latest release's
 //! `release.json` read from the website the build names ([`UPDATE_URL`]), or from its repository
-//! ([`SOURCE_URL`]) when the site does not answer, at most once a day ([`pyreal_launch::update`]).
+//! ([`SOURCE_URL`]) when the site does not answer ([`pyreal_launch::update`]).
 //! A build that names neither never checks. A read that fails is only logged.
 
 use std::path::{Path, PathBuf};
@@ -42,7 +42,7 @@ pub struct UpdateCheck {
     current: String,
     cache: UpdateCache,
     reading: Option<mpsc::Receiver<Result<Release, String>>>,
-    /// Whether this run has checked, or found the last answer fresh.
+    /// Whether this run has checked.
     asked: bool,
 }
 
@@ -61,27 +61,20 @@ impl UpdateCheck {
         }
     }
 
-    /// Check once this run, unless the last check is less than a day old.
-    pub fn start(&mut self, now: u64) {
-        self.start_using(now, download);
+    /// Check once this run.
+    pub fn start(&mut self) {
+        self.start_using(download);
     }
 
     /// [`Self::start`], with `fetch` reading an address on the reading thread.
     pub fn start_using(
         &mut self,
-        now: u64,
         mut fetch: impl FnMut(&str) -> Result<Vec<u8>, String> + Send + 'static,
     ) {
         if self.feeds.is_empty() || self.asked {
             return;
         }
         self.asked = true;
-        if self.cache.is_fresh(now) {
-            return;
-        }
-        // The attempt counts, answered or not: at most one a day.
-        self.cache.checked_at = now;
-        self.save();
         let feeds = self.feeds.clone();
         let (tx, rx) = mpsc::channel();
         let spawned = std::thread::Builder::new()
@@ -235,30 +228,48 @@ mod tests {
     }
 
     #[test]
-    fn a_newer_release_is_noticed_and_checked_once_a_day() {
-        let d = tmp("daily");
+    fn a_newer_release_is_noticed_and_checked_at_every_start() {
+        let d = tmp("every-start");
         let reads = Arc::new(AtomicUsize::new(0));
         let mut check = UpdateCheck::open(&d, Some(SITE), Some(REPO), "0.1.2");
-        check.start_using(1000, answer("0.1.3", &reads));
+        check.start_using(answer("0.1.3", &reads));
         check.wait();
         assert_eq!(check.notice().unwrap().version, "0.1.3");
         assert_eq!(check.page(), Some(SITE_PAGE));
         // Once a run.
-        check.start_using(1001, |_| panic!("checked twice in a run"));
+        check.start_using(|_| panic!("checked twice in a run"));
         assert!(check.reading.is_none());
-        // A later run within the day reads nothing, and keeps the answer.
-        let mut later = UpdateCheck::open(&d, Some(SITE), Some(REPO), "0.1.2");
-        later.start_using(1000 + update::MAX_AGE_SECS - 1, |_| {
-            panic!("checked twice in a day")
-        });
-        assert!(later.reading.is_none());
-        assert_eq!(later.notice().unwrap().version, "0.1.3");
-        // A day on, it reads again.
+        // Each later start reads again, however soon, and shows the kept answer meanwhile.
         let mut next = UpdateCheck::open(&d, Some(SITE), Some(REPO), "0.1.2");
-        next.start_using(1000 + update::MAX_AGE_SECS, answer("0.1.4", &reads));
+        assert_eq!(next.notice().unwrap().version, "0.1.3");
+        next.start_using(answer("0.1.4", &reads));
+        assert!(next.reading.is_some());
         next.wait();
         assert_eq!(next.notice().unwrap().version, "0.1.4");
-        assert_eq!(reads.load(Ordering::SeqCst), 2);
+        let mut third = UpdateCheck::open(&d, Some(SITE), Some(REPO), "0.1.2");
+        third.start_using(answer("0.1.5", &reads));
+        third.wait();
+        assert_eq!(third.notice().unwrap().version, "0.1.5");
+        assert_eq!(reads.load(Ordering::SeqCst), 3);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_settings_file_with_the_old_last_check_time_does_not_stop_a_check() {
+        let d = tmp("old-file");
+        std::fs::create_dir_all(&d).unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let old = format!(r#"{{"checked_at":{now},"latest":null}}"#);
+        std::fs::write(d.join(update::CACHE_FILE), old).unwrap();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let mut check = UpdateCheck::open(&d, Some(SITE), Some(REPO), "0.1.2");
+        check.start_using(answer("0.1.3", &reads));
+        check.wait();
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        assert_eq!(check.notice().unwrap().version, "0.1.3");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -267,17 +278,15 @@ mod tests {
         let d = tmp("same");
         let reads = Arc::new(AtomicUsize::new(0));
         let mut check = UpdateCheck::open(&d, Some(SITE), Some(REPO), "0.1.3");
-        check.start_using(10, answer("0.1.3", &reads));
+        check.start_using(answer("0.1.3", &reads));
         check.wait();
         assert!(check.notice().is_none());
         let mut offline = UpdateCheck::open(&d, Some(SITE), Some(REPO), "0.1.2");
-        offline.start_using(10 + update::MAX_AGE_SECS, |_| Err("offline".into()));
+        offline.start_using(|_| Err("offline".into()));
         offline.wait();
         assert_eq!(offline.notice().unwrap().version, "0.1.3");
         let mut garbage = UpdateCheck::open(&d, Some(SITE), Some(REPO), "0.1.2");
-        garbage.start_using(10 + 2 * update::MAX_AGE_SECS, |_| {
-            Ok(b"<html>rate limited</html>".to_vec())
-        });
+        garbage.start_using(|_| Ok(b"<html>rate limited</html>".to_vec()));
         garbage.wait();
         assert_eq!(garbage.notice().unwrap().version, "0.1.3");
         let _ = std::fs::remove_dir_all(&d);
@@ -290,7 +299,7 @@ mod tests {
             let d = tmp(&format!("fallback-{name}"));
             let read = Arc::new(std::sync::Mutex::new(Vec::new()));
             let mut check = UpdateCheck::open(&d, Some(SITE), Some(REPO), "0.2.0");
-            check.start_using(1, network(site, "0.2.1", &read));
+            check.start_using(network(site, "0.2.1", &read));
             check.wait();
             assert_eq!(check.notice().unwrap().version, "0.2.1", "{name}");
             assert_eq!(
@@ -309,7 +318,7 @@ mod tests {
         let read = Arc::new(std::sync::Mutex::new(Vec::new()));
         let same: &[u8] = br#"{"product":"pyreal","version":"0.2.0","tag":"v0.2.0"}"#;
         let mut check = UpdateCheck::open(&d, Some(SITE), Some(REPO), "0.2.0");
-        check.start_using(1, network(Ok(same), "0.2.1", &read));
+        check.start_using(network(Ok(same), "0.2.1", &read));
         check.wait();
         assert!(check.notice().is_none());
         assert_eq!(*read.lock().unwrap(), [SITE]);
@@ -322,7 +331,7 @@ mod tests {
         let read = Arc::new(std::sync::Mutex::new(Vec::new()));
         let pre: &[u8] = br#"{"product":"pyreal","version":"0.3.0-rc.1","prerelease":true}"#;
         let mut check = UpdateCheck::open(&d, Some(SITE), Some(REPO), "0.2.0");
-        check.start_using(1, network(Ok(pre), "0.2.0", &read));
+        check.start_using(network(Ok(pre), "0.2.0", &read));
         check.wait();
         assert!(check.notice().is_none());
         assert!(check.page().is_none());
@@ -335,7 +344,7 @@ mod tests {
         let d = tmp("repo-only");
         let read = Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut check = UpdateCheck::open(&d, None, Some(REPO), "0.2.0");
-        check.start_using(1, network(Err("unused"), "0.2.1", &read));
+        check.start_using(network(Err("unused"), "0.2.1", &read));
         check.wait();
         assert_eq!(check.notice().unwrap().version, "0.2.1");
         assert_eq!(read.lock().unwrap().len(), 1);
@@ -344,7 +353,7 @@ mod tests {
         let d = tmp("site-alone");
         let read = Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut check = UpdateCheck::open(&d, Some(SITE), None, "0.2.0");
-        check.start_using(1, network(Err("offline"), "0.2.1", &read));
+        check.start_using(network(Err("offline"), "0.2.1", &read));
         check.wait();
         assert!(check.notice().is_none());
         assert_eq!(*read.lock().unwrap(), [SITE]);
@@ -387,7 +396,7 @@ mod tests {
         let site = format!("{base}/release.json");
         let repo = format!("{base}/repo");
         let mut check = UpdateCheck::open(&d, Some(&site), Some(&repo), "0.2.0");
-        check.start_using(1, download);
+        check.start_using(download);
         check.wait();
         assert_eq!(check.notice().unwrap().version, "0.2.1");
         assert_eq!(check.page(), Some(&*format!("{repo}/releases/tag/v0.2.1")));
@@ -404,7 +413,7 @@ mod tests {
         let d = tmp("http-site");
         let site = format!("{base}/release.json");
         let mut check = UpdateCheck::open(&d, Some(&site), None, "0.2.0");
-        check.start_using(1, download);
+        check.start_using(download);
         check.wait();
         assert_eq!(check.notice().unwrap().version, "0.2.1");
         assert_eq!(check.page(), Some(&*format!("{base}/")));
@@ -415,7 +424,7 @@ mod tests {
     fn a_build_with_no_source_url_never_checks() {
         let d = tmp("local");
         let mut check = UpdateCheck::open(&d, None, None, "0.1.2");
-        check.start_using(1, |_| panic!("a local build checked"));
+        check.start_using(|_| panic!("a local build checked"));
         assert!(check.reading.is_none());
         assert!(check.notice().is_none());
         assert!(!d.join(update::CACHE_FILE).exists());

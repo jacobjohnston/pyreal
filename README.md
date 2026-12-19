@@ -171,7 +171,7 @@ walk you through it.
 ### Updates
 
 When Pyreal opens, it checks pyrealclient.app for a newer release, and GitHub when the site does not
-answer, at most once a day. The world list tells you when one is out. The check is a plain request
+answer. The world list tells you when one is out. The check is a plain request
 that sends only Pyreal's name and version, and nothing about you or your computer.
 
 ## Privacy
@@ -179,7 +179,7 @@ that sends only Pyreal's name and version, and nothing about you or your compute
 Pyreal sends nothing about you or your computer unless you ask it to. It connects only to these:
 
 - The world you choose to play on.
-- pyrealclient.app, or GitHub when the site does not answer, at most once a day to see whether a
+- pyrealclient.app, or GitHub when the site does not answer, each time Pyreal opens, to see whether a
   newer Pyreal is out. The request carries only Pyreal's name and version.
 - The Dereth Network hub at hub.dereth.network, or the community's world list on GitHub when the
   hub does not answer, at most once a day for the list of worlds.
