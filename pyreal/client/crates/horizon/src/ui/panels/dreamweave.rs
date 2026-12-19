@@ -67,7 +67,8 @@ pub const SWEEP_GAP: f64 = 6.0;
 /// How long the quest tracker's first answer and the quest log are waited for, in seconds.
 pub const QUEST_GIVE_UP: f64 = 20.0;
 
-/// Whether the session is on DreamWeave.
+/// Whether the session is on DreamWeave, whether its window is shown or not
+/// ([`Windows::dreamweave_shown`]).
 #[must_use]
 pub fn on_dreamweave(state: &GameState) -> bool {
     state.server_id.as_deref() == Some(ID)
@@ -243,7 +244,13 @@ impl DreamWeave {
     /// Follow the session: readings are dropped when the character changes or leaves DreamWeave,
     /// and those kept in `dir` for the new character are loaded.
     pub fn follow(&mut self, state: &GameState, dir: Option<&std::path::Path>) {
-        let who = if state.in_world && on_dreamweave(state) {
+        self.follow_shown(state, dir, true);
+    }
+
+    /// [`Self::follow`], with the window `shown` (Server-Specific Interfaces): not shown, it
+    /// leaves DreamWeave as if the session had.
+    pub fn follow_shown(&mut self, state: &GameState, dir: Option<&std::path::Path>, shown: bool) {
+        let who = if state.in_world && shown && on_dreamweave(state) {
             format!("{}|{}", state.address, state.name)
         } else {
             String::new()
@@ -566,11 +573,20 @@ impl DreamWeave {
 }
 
 impl Windows {
-    /// The DreamWeave window: offered and open only on DreamWeave.
+    /// Whether the session is on DreamWeave and Server-Specific Interfaces shows what Pyreal
+    /// makes for it: the window, its asks and its readings of the chat.
+    #[must_use]
+    pub fn dreamweave_shown(&self, state: &GameState) -> bool {
+        self.server_interfaces && on_dreamweave(state)
+    }
+
+    /// The DreamWeave window: offered and open only on DreamWeave, while Server-Specific
+    /// Interfaces is on.
     pub fn follow_dreamweave(&mut self, state: &GameState, dir: Option<&std::path::Path>) {
-        self.dreamweave.follow(state, dir);
-        self.on_dreamweave = state.in_world && on_dreamweave(state);
-        if state.in_world && !on_dreamweave(state) && self.is_open(WindowId::DreamWeave) {
+        let shown = self.server_interfaces;
+        self.dreamweave.follow_shown(state, dir, shown);
+        self.on_dreamweave = state.in_world && shown && on_dreamweave(state);
+        if state.in_world && !self.on_dreamweave && self.is_open(WindowId::DreamWeave) {
             self.close(WindowId::DreamWeave);
         }
         let vendor = state
@@ -654,11 +670,11 @@ impl Windows {
     ) {
         if let Some(name) = self.dreamweave.mule.removing.clone() {
             let text = format!(
-                "Stop sharing your vault with {name}? They will no longer be able to store or take out anything."
+                "Stop sharing your mule with {name}? They will no longer be able to store or take out anything."
             );
             let buttons = ["Stop Sharing", "Cancel"];
             if let Some(b) =
-                crate::ui::pregame::dialog_box(p, ctx, "Vault", &text, &buttons, true, 0)
+                crate::ui::pregame::dialog_box(p, ctx, "Mule", &text, &buttons, true, 0)
             {
                 self.dreamweave.mule.removing = None;
                 if b == 0 {
@@ -692,7 +708,7 @@ impl Windows {
         body: Rect,
         out: &mut Outcome,
     ) {
-        if !(state.in_world && on_dreamweave(state)) {
+        if !(state.in_world && self.on_dreamweave) {
             return;
         }
         let luminance = self

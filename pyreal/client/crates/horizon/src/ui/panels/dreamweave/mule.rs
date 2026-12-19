@@ -1,12 +1,14 @@
-//! DreamWeave's account vault (its "mule"), read from the System lines that answer `/mule` and its
-//! subcommands: the entries used, who it is shared with, its recent activity, whether partial
-//! salvage is combined, a search across vaults and the vaults others share with the character.
+//! DreamWeave's account mule (its storage is the "vault" of DreamWeave's own lines), read from the
+//! System lines that answer `/mule` and its subcommands: the slots used, who it is shared with,
+//! its recent activity, whether partial salvage is combined, a search across mules and the mules
+//! others share with the character.
 //! Every `/mule` command shares one five-second wait on DreamWeave, so the window sends them
 //! [`GAP`] apart, the player's own first ([`Mule::say`]).
 
 use std::collections::VecDeque;
 use std::sync::LazyLock;
 
+use pyreal_primitives::ObjectId;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
@@ -16,8 +18,22 @@ pub const GAP: f64 = 5.5;
 /// How long a search of every vault waits for its answer, in seconds.
 pub const SEARCH_GIVE_UP: f64 = 10.0;
 
-/// What the vault's own lines say the area is when the window has not heard it.
-pub const SUMMON_AREA: &str = "the Marketplace";
+/// Where the mule opens its storage, as DreamWeave's own refusal names it, when the window has
+/// not heard it.
+pub const SUMMON_AREA: &str =
+    "the Marketplace, the Town Network, the Drift Network or a housing settlement";
+
+/// The Summon Mule button's tooltip, with the storage's area as DreamWeave last named it.
+#[must_use]
+pub fn summon_tip(area: Option<&str>) -> Vec<String> {
+    let area = area.unwrap_or(SUMMON_AREA);
+    vec![
+        "Brings your mule to you.".to_owned(),
+        format!("In {area} it opens its storage."),
+        "Anywhere else it follows you and fights. Arenas, battlegrounds and trials refuse it."
+            .to_owned(),
+    ]
+}
 
 fn re(pattern: &str) -> Regex {
     Regex::new(pattern).expect("a valid pattern")
@@ -92,6 +108,16 @@ const SHARED_REFUSALS: [&str; 2] = ["You are too busy.", "You can't do that whil
 
 /// How long after a `/mule` command a refusal the game shares with other commands is the vault's.
 const SHARED_REFUSAL_SECONDS: f64 = 3.0;
+
+/// Words that make a mule line not read before (the fighting mule's) a refusal.
+const REFUSING: [&str; 6] = [
+    "cannot",
+    "can't",
+    "can only",
+    "not allowed",
+    "too recently",
+    "must wait",
+];
 
 /// A number the server writes with thousands' commas.
 fn number(text: &str) -> Option<u32> {
@@ -446,6 +472,14 @@ impl Mule {
             self.said = Some((text.to_owned(), true));
             return true;
         }
+        // The fighting mule's answers (`/mule` outside town, `/mule dismiss`) are not known word
+        // for word: a line about the mule just after a `/mule` command is shown as said.
+        let lower = text.to_lowercase();
+        if just_sent && lower.contains("mule") && !lower.contains("/mule") {
+            let refused = REFUSING.iter().any(|w| lower.contains(w));
+            self.said = Some((text.to_owned(), refused));
+            return true;
+        }
         false
     }
 
@@ -536,6 +570,103 @@ impl Mule {
     pub fn waiting(&self, now: f64) -> bool {
         !self.queue.is_empty() || !self.ready(now)
     }
+}
+
+/// The name every Beast Effigy starts with: blank it is just this, attuned it is
+/// `Beast Effigy (Tusker)`, and full `Beast Effigy of the Tusker`.
+pub const EFFIGY: &str = "Beast Effigy";
+
+/// Where a Beast Effigy stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum EffigyState {
+    /// Full: worn, it gives the mule its monster's body.
+    Full,
+    /// Attuned to a kind of monster and filling with its kills.
+    Filling,
+    /// Not attuned yet: used on a monster, it takes that kind.
+    Blank,
+}
+
+/// A Beast Effigy the character carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Effigy {
+    pub id: ObjectId,
+    /// The kind of monster it is attuned to.
+    pub monster: Option<String>,
+    /// The kills it holds and the most it holds, as its structure says.
+    pub slain: Option<(u32, u32)>,
+    pub state: EffigyState,
+}
+
+impl Effigy {
+    /// The item `id` named `name` with structure `slain`, when it is a Beast Effigy.
+    #[must_use]
+    pub fn of(id: ObjectId, name: &str, slain: Option<(u32, u32)>) -> Option<Self> {
+        let rest = name.trim().strip_prefix(EFFIGY)?;
+        let slain = slain.filter(|(_, most)| *most > 0);
+        let filled = slain.is_some_and(|(n, most)| n >= most);
+        let (monster, state) = if rest.is_empty() {
+            (None, EffigyState::Blank)
+        } else if let Some(m) = rest.strip_prefix(" of the ") {
+            (Some(m), EffigyState::Full)
+        } else {
+            let m = rest.strip_prefix(" (").and_then(|r| r.strip_suffix(')'))?;
+            let state = if filled {
+                EffigyState::Full
+            } else {
+                EffigyState::Filling
+            };
+            (Some(m), state)
+        };
+        Some(Self {
+            id,
+            monster: monster.map(str::to_owned),
+            slain,
+            state,
+        })
+    }
+
+    /// What it says on the Form view: "12 of 50 slain", "Full" or "Blank".
+    #[must_use]
+    pub fn status(&self) -> String {
+        match (self.state, self.slain) {
+            (EffigyState::Full, _) => "Full".to_owned(),
+            (EffigyState::Blank, _) => "Blank".to_owned(),
+            (EffigyState::Filling, Some((n, most))) => format!("{n} of {most} slain"),
+            (EffigyState::Filling, None) => "Filling".to_owned(),
+        }
+    }
+
+    /// How full it is, 0 to 1.
+    #[must_use]
+    pub fn share(&self) -> f32 {
+        match (self.state, self.slain) {
+            (EffigyState::Full, _) => 1.0,
+            #[allow(clippy::cast_precision_loss)]
+            (_, Some((n, most))) => (n as f32 / most as f32).clamp(0.0, 1.0),
+            _ => 0.0,
+        }
+    }
+}
+
+/// The Beast Effigies among `items`: full first, then the fullest filling, then blank.
+pub fn effigies<'a>(items: impl Iterator<Item = &'a crate::ui::game::Item>) -> Vec<Effigy> {
+    let mut found: Vec<Effigy> = items
+        .filter_map(|i| {
+            let slain = i
+                .decoration
+                .as_ref()
+                .map(|d| (d.structure, d.max_structure));
+            Effigy::of(i.id, &i.name, slain)
+        })
+        .collect();
+    found.sort_by(|a, b| {
+        a.state
+            .cmp(&b.state)
+            .then(b.share().total_cmp(&a.share()))
+            .then(a.monster.cmp(&b.monster))
+    });
+    found
 }
 
 /// A `/mule log` row, as sent.
@@ -831,6 +962,51 @@ mod tests {
         };
         m.hear("You are too busy.", 1.0);
         assert!(m.said.is_some());
+    }
+
+    #[test]
+    fn beast_effigies_are_known_by_name_and_say_how_full_they_are() {
+        let id = ObjectId(7);
+        let blank = Effigy::of(id, "Beast Effigy", Some((0, 50))).unwrap();
+        assert_eq!(
+            (blank.state, blank.monster.as_deref(), blank.status()),
+            (EffigyState::Blank, None, "Blank".into())
+        );
+        let filling = Effigy::of(id, "Beast Effigy (Tusker Guard)", Some((12, 50))).unwrap();
+        assert_eq!(filling.state, EffigyState::Filling);
+        assert_eq!(filling.monster.as_deref(), Some("Tusker Guard"));
+        assert_eq!(filling.status(), "12 of 50 slain");
+        assert!((filling.share() - 0.24).abs() < 1e-6);
+        let full = Effigy::of(id, "Beast Effigy of the Bokrok Lugian", Some((0, 0))).unwrap();
+        assert_eq!(
+            (full.state, full.monster.as_deref()),
+            (EffigyState::Full, Some("Bokrok Lugian"))
+        );
+        // Full by its count before its new name comes.
+        let counted = Effigy::of(id, "Beast Effigy (Tusker)", Some((50, 50))).unwrap();
+        assert_eq!(counted.state, EffigyState::Full);
+        for other in ["Beast Effigyx", "Mana Stone", "Beast Effigy Fragment"] {
+            assert_eq!(Effigy::of(id, other, None), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_line_about_the_mule_just_after_a_mule_command_is_shown_as_said() {
+        let mut m = Mule {
+            last: Some(0.0),
+            ..Mule::default()
+        };
+        assert!(m.hear("Your mule cannot come here.", 1.0));
+        assert_eq!(m.said, Some(("Your mule cannot come here.".into(), true)));
+        assert!(m.hear("Your mule trots off.", 2.0));
+        assert_eq!(m.said, Some(("Your mule trots off.".into(), false)));
+        // The help hint is not an answer, and nothing is long after the command.
+        assert!(!m.hear("Type /mule help for sharing, access and log options.", 2.5));
+        assert!(!m.hear("Someone's mule waves.", 10.0));
+        assert_eq!(
+            m.said.as_ref().map(|s| s.0.as_str()),
+            Some("Your mule trots off.")
+        );
     }
 
     #[test]

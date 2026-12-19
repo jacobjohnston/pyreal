@@ -49,7 +49,7 @@ const fn board(
 }
 
 /// Every board, in the order the window lists them.
-pub const BOARDS: [Board; 17] = [
+pub const BOARDS: [Board; 19] = [
     board(
         "level",
         "Level",
@@ -185,6 +185,22 @@ pub const BOARDS: [Board; 17] = [
         Kind::Arena,
         "Battleground",
         "The battleground ladder, by rating.",
+    ),
+    board(
+        "mule",
+        "Mule level",
+        "/top mule",
+        Kind::Standard,
+        "",
+        "The highest mule levels.",
+    ),
+    board(
+        "mulepvp",
+        "Mule duels",
+        "/top mulepvp",
+        Kind::Standard,
+        "",
+        "The mules that do best in duels with other households' mules.",
     ),
 ];
 
@@ -348,8 +364,10 @@ pub fn read(text: &str, expected: Option<&'static str>) -> Option<(&'static str,
         ("winners", "Speed Trial Winners".to_owned())
     } else if let Some(c) = HEADER.captures(first) {
         let title = c[1].to_owned();
-        // Any other title is the speed trial's season, when /top speed was just asked.
-        let key = titled(&title, Kind::Standard).or(expected.filter(|k| *k == "speed"))?;
+        // Any other title answers a board whose title isn't known (the speed trial's season, the
+        // mule boards) when that board was just asked for.
+        let untitled = |k: &&str| BOARDS.iter().any(|b| b.key == *k && b.title.is_empty());
+        let key = titled(&title, Kind::Standard).or(expected.filter(untitled))?;
         (key, title)
     } else if let Some(c) = ARENA.captures(first) {
         (titled(&c[1], Kind::Arena)?, c[1].to_owned())
@@ -543,6 +561,29 @@ mod tests {
         assert_eq!(b.hear(refusal, 1.0), Some("stamp"));
         b.expect("/top stamps", 0.0);
         assert_eq!(b.hear(refusal, 7.0), None, "too late to be the board's");
+    }
+
+    #[test]
+    fn a_mule_board_takes_the_header_that_answers_its_own_command() {
+        let reply = "=== Mule Leaderboard (Top 20) ===\n1. Ethangar - 42\n2. Borin - 30";
+        let mut b = Boards::default();
+        assert_eq!(b.hear(reply, 0.0), None, "not asked for");
+        b.expect("/top mule", 1.0);
+        assert_eq!(b.hear(reply, 2.0), Some("mule"));
+        let r = b.shown("mule").expect("the board");
+        assert_eq!((r.title.as_str(), r.rows.len()), ("Mule", 2));
+        assert_eq!(b.standing("mule", "Borin"), "#2");
+        b.expect("/top mulepvp", 3.0);
+        assert_eq!(
+            b.hear("=== Mule Duel Leaderboard (Top 20) ===\n1. Borin - 7", 4.0),
+            Some("mulepvp")
+        );
+        // A known board's header is still its own.
+        b.expect("/top mule", 5.0);
+        assert_eq!(
+            b.hear("=== Level Leaderboard (Top 20) ===\n1. Alpha - 344", 6.0),
+            Some("level")
+        );
     }
 
     #[test]

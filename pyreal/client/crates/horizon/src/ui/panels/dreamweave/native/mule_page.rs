@@ -1,18 +1,23 @@
-//! The Mule page: DreamWeave's account vault, in four views (Vault, Search, Sharing, Activity).
-//! Every control sends one of DreamWeave's own `/mule` commands; what DreamWeave answers is read
-//! from the chat ([`mule`]), the lists quietly.
+//! The Mule page: DreamWeave's account mule, in five views (Items, Search, Sharing, Activity,
+//! Form). Every control sends one of DreamWeave's own `/mule` commands, or uses a Beast Effigy;
+//! what DreamWeave answers is read from the chat ([`mule`]), the lists quietly.
+
+use pyreal_client_contract::UiRequest;
 
 use super::{scroll_room, titled, Mark, Page, Styles, BLUE, GOLD, GREEN};
 use crate::draw::Rect;
+use crate::ui::game::Relation;
 use crate::ui::kit::{self, Ctx};
 use crate::ui::paint::{Align, Painter};
-use crate::ui::panels::dreamweave::mule::{self, arg, pattern, Level, Scope};
+use crate::ui::panels::dreamweave::mule::{self, arg, pattern, EffigyState, Level, Scope};
 use crate::ui::panels::dreamweave::DreamWeave;
 use crate::ui::panels::item_counts::thousands as grouped;
+use crate::ui::panels::marks::carried;
 use crate::ui::quiet::Ask;
+use crate::ui::Outcome;
 
 /// The page's views, in their tabs' order.
-pub const VIEWS: [&str; 4] = ["Vault", "Search", "Sharing", "Activity"];
+pub const VIEWS: [&str; 5] = ["Items", "Search", "Sharing", "Activity", "Form"];
 
 /// The page's text boxes.
 pub const FILTER_FIELD: u32 = 0x0D57_0003;
@@ -59,7 +64,7 @@ impl DreamWeave {
         self.want(Ask::MuleSearch);
     }
 
-    /// Share the vault with the form's character.
+    /// Share the mule with the form's character.
     pub fn mule_share(&mut self) {
         let name = arg(&self.mule.share_name);
         if name.is_empty() {
@@ -98,19 +103,20 @@ impl DreamWeave {
         r: Rect,
         pg: &mut Page<'_>,
         st: &Styles,
+        out: &mut Outcome,
     ) {
         let k = p.scale;
         self.mule.controls.clear();
-        // The vault, how full it is and whether one is open, beside the summon.
-        let title = format!("{}'s Vault", pg.state.name);
+        // The mule, how full it is and whether one is open, beside the summon.
+        let title = format!("{}'s Mule", pg.state.name);
         titled(p, &st.head, r.x, r.y, Mark::Piece("icon.chest"), &title);
         let room = match (self.mule.used, self.mule.cap) {
-            (Some(u), Some(c)) => format!("{} of {} entries", grouped(u), grouped(c)),
-            _ => "Summon the vault to see how full it is.".to_owned(),
+            (Some(u), Some(c)) => format!("{} of {} slots", grouped(u), grouped(c)),
+            _ => "Summon your mule to see how full it is.".to_owned(),
         };
         let open = match self.mule.open.as_deref() {
             Some(o) if o.eq_ignore_ascii_case(&pg.state.name) => "  ·  Open now".to_owned(),
-            Some(o) => format!("  ·  {o}'s vault is open"),
+            Some(o) => format!("  ·  {o}'s mule is open"),
             None => String::new(),
         };
         p.text(
@@ -120,22 +126,24 @@ impl DreamWeave {
             &format!("{room}{open}"),
         );
         let b = Rect::new(r.right() - 130.0 * k, r.y, 130.0 * k, 26.0 * k);
-        let here = super::mule_allowed(pg.state.cell, self.realm.as_ref());
-        if self.mule_button(p, ctx, b, "Summon Vault", "Summon Vault", here) {
+        if self.mule_button(p, ctx, b, "Summon Mule", "Summon Mule", true) {
             self.mule.say("/mule".to_owned());
         }
         if ctx.over(&b) {
-            let area = self.mule.area.as_deref().unwrap_or(mule::SUMMON_AREA);
-            let tip = if here {
-                "Calls your vault's vendor to you.".to_owned()
-            } else {
-                format!("Your vault's vendor can be summoned only in {area}.")
-            };
-            self.tip = Some(("Summon Vault".to_owned(), vec![tip]));
+            let tip = mule::summon_tip(self.mule.area.as_deref());
+            self.tip = Some(("Summon Mule".to_owned(), tip));
+        }
+        let d = Rect::new(b.x - 128.0 * k, b.y, 120.0 * k, b.h);
+        if self.mule_button(p, ctx, d, "Dismiss Mule", "Dismiss Mule", true) {
+            self.mule.say("/mule dismiss".to_owned());
+        }
+        if ctx.over(&d) {
+            let tip = vec!["Sends your fighting mule away.".to_owned()];
+            self.tip = Some(("Dismiss Mule".to_owned(), tip));
         }
         if self.mule.waiting(pg.now) && !self.mule.queue.is_empty() {
-            let at = Rect::new(b.x - 210.0 * k, b.y, 200.0 * k, b.h);
-            let tip = "DreamWeave takes one vault command every five seconds.".to_owned();
+            let at = Rect::new(d.x - 210.0 * k, b.y, 200.0 * k, b.h);
+            let tip = "DreamWeave takes one mule command every five seconds.".to_owned();
             self.busy_at(p, ctx, &st.dim, at, Align::Right, "Sending", tip);
         }
         // The views.
@@ -149,10 +157,11 @@ impl DreamWeave {
         }
         let body = Rect::new(r.x, page.y + 10.0 * k, r.w, page.h - 10.0 * k);
         match self.mule.view {
-            0 => self.vault_view(p, ctx, body, pg, st),
+            0 => self.items_view(p, ctx, body, pg, st),
             1 => self.search_view(p, ctx, body, pg, st),
             2 => self.sharing_view(p, ctx, body, pg, st),
-            _ => self.activity_view(p, ctx, body, pg, st),
+            3 => self.activity_view(p, ctx, body, pg, st),
+            _ => self.form_view(p, ctx, body, pg, st, out),
         }
         // DreamWeave's last answer to the page.
         if let Some((text, refused)) = &self.mule.said {
@@ -164,7 +173,7 @@ impl DreamWeave {
         }
     }
 
-    fn vault_view(
+    fn items_view(
         &mut self,
         p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
@@ -181,7 +190,7 @@ impl DreamWeave {
         let x = well.x + 10.0 * k;
         let w = well.w - 20.0 * k;
         let mut y = well.y + 8.0 * k;
-        p.text(&st.text, x, y, "Entries used");
+        p.text(&st.text, x, y, "Slots used");
         let used = match (self.mule.used, self.mule.cap) {
             (Some(u), Some(c)) => format!("{} of {}", grouped(u), grouped(c)),
             _ => "Not read yet".to_owned(),
@@ -200,26 +209,19 @@ impl DreamWeave {
         y += 16.0 * k;
         for line in p.wrap(
             &st.dim,
-            "A whole stack of one item counts as one entry, however many it holds.",
+            "A whole stack of one item takes one slot, however many it holds.",
             w,
         ) {
             p.text(&st.dim, x, y, &line);
             y += 15.0 * k;
         }
         let b = Rect::new(x, well.bottom() - 34.0 * k, 170.0 * k, 26.0 * k);
-        if self.mule_button(
-            p,
-            ctx,
-            b,
-            "Buy 100 More Entries",
-            "Buy 100 More Entries",
-            true,
-        ) {
+        if self.mule_button(p, ctx, b, "Buy 100 More Slots", "Buy 100 More Slots", true) {
             self.mule.say("/mule upgrade".to_owned());
         }
         if ctx.over(&b) {
             self.tip = Some((
-                "Buy 100 More Entries".to_owned(),
+                "Buy 100 More Slots".to_owned(),
                 vec!["DreamWeave shows the price and asks you to confirm before it takes anything from your bank. The price rises with each one.".to_owned()],
             ));
         }
@@ -252,7 +254,7 @@ impl DreamWeave {
                 vec!["Partial salvage bags you store are combined into full bags.".to_owned()],
             ));
         }
-        // The open vault's filter.
+        // The open mule's filter.
         let fx = r.x + lw + 16.0 * k;
         let fw = r.right() - fx;
         titled(
@@ -261,7 +263,7 @@ impl DreamWeave {
             fx,
             r.y,
             Mark::Piece("icon.lens"),
-            "Show in the Open Vault",
+            "Show in the Open Mule",
         );
         let open = self.mule.open.is_some();
         let bw = 70.0 * k;
@@ -295,13 +297,13 @@ impl DreamWeave {
         }
         let note = match (&self.mule.filter, open) {
             (Some((_, shown, total)), true) => {
-                format!("{shown} of {total} entries shown.")
+                format!("{shown} of {total} slots shown.")
             }
             (None, true) => "Matches item names, spells and sets.".to_owned(),
-            (_, false) => "Summon the vault to choose what it shows.".to_owned(),
+            (_, false) => "Summon your mule to choose what it shows.".to_owned(),
         };
         p.text(&st.dim, fx, boxr.bottom() + 6.0 * k, &note);
-        // Vaults shared with this character.
+        // Mules shared with this character.
         let ty = boxr.bottom() + 36.0 * k;
         titled(
             p,
@@ -309,7 +311,7 @@ impl DreamWeave {
             fx,
             ty,
             Mark::Piece("icon.players"),
-            "Vaults Shared With You",
+            "Mules Shared With You",
         );
         let list = Rect::new(fx, ty + 24.0 * k, fw, r.bottom() - ty - 24.0 * k);
         kit::well(p, list);
@@ -317,7 +319,7 @@ impl DreamWeave {
             let mut y = list.y + 10.0 * k;
             for line in p.wrap(
                 &st.dim,
-                "A vault shows here when someone shares theirs with you or a search finds one.",
+                "A mule shows here when someone shares theirs with you or a search finds one.",
                 list.w - 20.0 * k,
             ) {
                 p.text(&st.dim, list.x + 10.0 * k, y, &line);
@@ -335,11 +337,11 @@ impl DreamWeave {
             }
             let b = Rect::new(list.right() - 66.0 * k, y + 2.0 * k, 58.0 * k, 22.0 * k);
             let name_w = b.x - list.x - 20.0 * k;
-            let name = p.fit(&st.text, &format!("{}'s vault", s.name), name_w);
+            let name = p.fit(&st.text, &format!("{}'s mule", s.name), name_w);
             p.text(&st.text, list.x + 10.0 * k, y + 3.0 * k, &name);
             if ctx.over(&Rect::new(list.x, y, b.x - list.x, row_h)) {
                 let level = s.level.map_or("Shared with you", Level::words);
-                self.tip = Some((format!("{}'s vault", s.name), vec![level.to_owned()]));
+                self.tip = Some((format!("{}'s mule", s.name), vec![level.to_owned()]));
             }
             if self.mule_button(p, ctx, b, &format!("Open {}", s.name), "Open", true) {
                 self.mule.say(format!("/mule {}", arg(&s.name)));
@@ -372,7 +374,7 @@ impl DreamWeave {
         if (self.mule_button(p, ctx, b, "Search", "Search", can) || entered) && can {
             self.mule_search();
         }
-        let scopes = ["Every vault", "Your vault", "One vault"];
+        let scopes = ["Every mule", "Your mule", "One mule"];
         let at = match self.mule.scope {
             Scope::Every => 0,
             Scope::Mine => 1,
@@ -422,11 +424,11 @@ impl DreamWeave {
         kit::well(p, list);
         let Some(search) = self.mule.search.clone() else {
             if self.reading(Ask::MuleSearch) {
-                let tip = "Searching the vaults".to_owned();
+                let tip = "Searching the mules".to_owned();
                 self.busy_at(p, ctx, &st.dim, list, Align::Centre, "Searching", tip);
             } else {
                 let note = if self.mule.scope == Scope::One {
-                    "Opens that vault showing only what matches."
+                    "Opens that mule showing only what matches."
                 } else {
                     "Finds items by name, spells or set."
                 };
@@ -441,18 +443,10 @@ impl DreamWeave {
             list.h - 8.0 * k,
         );
         let line_h = 22.0 * k;
-        // The rows: each vault's heading, its items, and what more it holds.
+        // The rows: each mule's heading, its items, and what more it holds.
         let mut rows: Vec<Row> = Vec::new();
         for v in &search.vaults {
-            let label = v.owner().map_or_else(
-                || v.label.replace("mule", "vault"),
-                |o| format!("{o}'s vault"),
-            );
-            let label = if v.label == "Your mule" {
-                "Your vault".to_owned()
-            } else {
-                label
-            };
+            let label = v.label.clone();
             if v.loading {
                 rows.push(Row::Head(format!(
                     "{label}  ·  still loading, try again in a moment"
@@ -472,7 +466,7 @@ impl DreamWeave {
         if rows.is_empty() {
             if let Some((_, shown, total)) = &self.mule.filter {
                 rows.push(Row::Note(format!(
-                    "The vault opened showing {shown} of {total} entries."
+                    "The mule opened showing {shown} of {total} slots."
                 )));
             }
         }
@@ -524,8 +518,8 @@ impl DreamWeave {
                             p,
                             ctx,
                             b,
-                            &format!("Show in Vault {o}"),
-                            "Show in Vault",
+                            &format!("Show in Mule {o}"),
+                            "Show in Mule",
                             true,
                         ) && in_list
                         {
@@ -542,7 +536,7 @@ impl DreamWeave {
         if let Some(sum) = &search.summary {
             let sum = sum
                 .replace("match(es)", "matches")
-                .replace("mule(s)", "vaults");
+                .replace("mule(s)", "mules");
             p.text(&st.dim, r.x, list.bottom() + 4.0 * k, &sum);
         }
     }
@@ -570,7 +564,7 @@ impl DreamWeave {
             r.x,
             r.y,
             Mark::Piece("icon.players"),
-            "Who Can Use Your Vault",
+            "Who Can Use Your Mule",
         );
         let list = Rect::new(r.x, r.y + 24.0 * k, r.w, r.h - 150.0 * k);
         kit::well(p, list);
@@ -582,7 +576,7 @@ impl DreamWeave {
                 p.text_in(&st.dim, list, Align::Centre, "Not read yet.");
             }
             Some(a) if a.is_empty() => {
-                let none = "You have not shared your vault with anyone.";
+                let none = "You have not shared your mule with anyone.";
                 p.text_in(&st.dim, list, Align::Centre, none);
             }
             Some(a) => {
@@ -672,7 +666,7 @@ impl DreamWeave {
             &st.dim,
             r.x,
             row.bottom() + 6.0 * k,
-            "They can see everything in your vault. Sharing covers that one character only.",
+            "They can see everything in your mule. Sharing covers that one character only.",
         );
     }
 
@@ -721,7 +715,7 @@ impl DreamWeave {
                 &st.dim,
                 list,
                 Align::Centre,
-                "There is no recent activity on your vault.",
+                "There is no recent activity on your mule.",
             );
             return;
         }
@@ -794,6 +788,173 @@ impl DreamWeave {
             );
         }
         p.list.pop_clip();
+    }
+}
+
+/// The Form view's words on how a mule takes a monster's body.
+pub const FORM_HOW: [&str; 4] = [
+    "Vardo the Effigist in the Marketplace sells Beast Effigies.",
+    "Use a blank effigy on a monster to attune it to that kind of monster.",
+    "Land the killing blow on that kind until the effigy is full. Your pets' kills count too.",
+    "Wear a full effigy and your mule takes that monster's body on every character of your account. The effigy stays with you, so you can wear it again later.",
+];
+
+/// The Form view's words on the fighting mule.
+pub const FORM_FIGHTING: &str = "Outside town your mule follows you and fights. Each mule it defeats in a duel pays Marks of the Hopeslayer.";
+
+impl DreamWeave {
+    fn form_view(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        r: Rect,
+        pg: &mut Page<'_>,
+        st: &Styles,
+        out: &mut Outcome,
+    ) {
+        let k = p.scale;
+        let lw = r.w * 0.52;
+        titled(
+            p,
+            &st.card,
+            r.x,
+            r.y,
+            Mark::Piece("menu.character"),
+            "Beast Effigies You Carry",
+        );
+        let list = Rect::new(r.x, r.y + 24.0 * k, lw, r.h - 24.0 * k);
+        kit::well(p, list);
+        let effigies = mule::effigies(carried(pg.state));
+        // A monster selected is what a blank effigy can be attuned to.
+        let monster = pg
+            .state
+            .target
+            .as_ref()
+            .filter(|t| matches!(t.relation, Relation::Hostile | Relation::Engaged));
+        if effigies.is_empty() {
+            let mut y = list.y + 10.0 * k;
+            let none =
+                "You carry no Beast Effigy. Vardo the Effigist in the Marketplace sells them.";
+            for line in p.wrap(&st.dim, none, list.w - 20.0 * k) {
+                p.text(&st.dim, list.x + 10.0 * k, y, &line);
+                y += 15.0 * k;
+            }
+        }
+        let row_h = 46.0 * k;
+        for (i, e) in effigies.iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let y = list.y + 4.0 * k + row_h * i as f32;
+            if y + row_h > list.bottom() {
+                break;
+            }
+            let x = list.x + 10.0 * k;
+            let b = Rect::new(list.right() - 86.0 * k, y + 10.0 * k, 78.0 * k, 24.0 * k);
+            let w = b.x - x - 10.0 * k;
+            let name = e.monster.as_deref().unwrap_or("Blank effigy");
+            let shown = p.fit(&st.text, name, w);
+            p.text(&st.text, x, y + 4.0 * k, &shown);
+            let mut ss = st.dim;
+            ss.colour = match e.state {
+                EffigyState::Full => GREEN,
+                EffigyState::Filling => GOLD,
+                EffigyState::Blank => st.dim.colour,
+            };
+            p.text_in(
+                &ss,
+                Rect::new(x, y + 4.0 * k, w, 16.0 * k),
+                Align::Right,
+                &e.status(),
+            );
+            let bar = Rect::new(x, y + 26.0 * k, w, 6.0 * k);
+            p.fill(bar, 0xFF0C_1014);
+            p.fill(
+                Rect::new(bar.x, bar.y, bar.w * e.share(), bar.h),
+                0xFF6A_A857,
+            );
+            let key = format!("{} {}", e.monster.as_deref().unwrap_or("Blank"), e.id.0);
+            match e.state {
+                EffigyState::Full => {
+                    if self.mule_button(p, ctx, b, &format!("Wear {key}"), "Wear", true) {
+                        out.requests.push(UiRequest::Use(e.id));
+                    }
+                    if ctx.over(&b) {
+                        self.tip = Some((
+                            format!("Wear the {name}"),
+                            vec![
+                                "Your mule takes this body on every character of your account, and comes to you.".to_owned(),
+                            ],
+                        ));
+                    }
+                }
+                EffigyState::Blank => {
+                    let can = monster.is_some();
+                    if self.mule_button(p, ctx, b, &format!("Attune {key}"), "Attune", can) {
+                        if let Some(t) = monster {
+                            out.requests.push(UiRequest::UseOn {
+                                item: e.id,
+                                target: t.id,
+                                equipped: false,
+                            });
+                        }
+                    }
+                    if ctx.over(&b) {
+                        let tip = monster.map_or_else(
+                            || {
+                                "Select a monster first. The effigy takes that kind of monster."
+                                    .to_owned()
+                            },
+                            |t| format!("Attunes this effigy to {}.", t.name),
+                        );
+                        self.tip = Some(("Attune".to_owned(), vec![tip]));
+                    }
+                }
+                EffigyState::Filling => {}
+            }
+        }
+        // How forms work, and the fighting mule.
+        let fx = r.x + lw + 16.0 * k;
+        let fw = r.right() - fx;
+        titled(
+            p,
+            &st.card,
+            fx,
+            r.y,
+            Mark::Piece("icon.note"),
+            "How Forms Work",
+        );
+        let mut y = r.y + 26.0 * k;
+        for para in FORM_HOW {
+            for line in p.wrap(&st.dim, para, fw) {
+                p.text(&st.dim, fx, y, &line);
+                y += 15.0 * k;
+            }
+            y += 6.0 * k;
+        }
+        y += 10.0 * k;
+        titled(
+            p,
+            &st.card,
+            fx,
+            y,
+            Mark::Piece("icon.swords"),
+            "Fighting Mule",
+        );
+        y += 26.0 * k;
+        let marks = self
+            .bank
+            .balances
+            .iter()
+            .find(|(n, _)| n.starts_with("Marks of the Hopeslayer"))
+            .map_or("Not read yet", |(_, v)| v.as_str());
+        p.text(&st.text, fx, y, "Marks of the Hopeslayer");
+        let mut gs = st.text;
+        gs.colour = GREEN;
+        p.text_in(&gs, Rect::new(fx, y, fw, 16.0 * k), Align::Right, marks);
+        y += 22.0 * k;
+        for line in p.wrap(&st.dim, FORM_FIGHTING, fw) {
+            p.text(&st.dim, fx, y, &line);
+            y += 15.0 * k;
+        }
     }
 }
 

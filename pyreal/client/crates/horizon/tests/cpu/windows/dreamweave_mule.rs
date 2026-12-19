@@ -2,18 +2,20 @@
 //! seconds apart; the lists are read quietly and what DreamWeave answers shows on the page; and
 //! the page is only there on DreamWeave.
 
+use pyreal_client_contract::view::SlotDecoration;
 use pyreal_client_contract::UiRequest;
 use pyreal_horizon::draw::Rect;
-use pyreal_horizon::ui::game::{ChatLine, GameState};
+use pyreal_horizon::ui::game::{ChatLine, GameState, Item, Relation, Target};
 use pyreal_horizon::ui::panels::dreamweave::mule::{Level, Scope};
 use pyreal_horizon::ui::panels::dreamweave::native::MULE_PAGE;
 use pyreal_horizon::ui::panels::WindowId;
 use pyreal_horizon::ui::quiet::Ask;
 use pyreal_horizon::ui::Outcome;
+use pyreal_primitives::ObjectId;
 
 use crate::Harness;
 
-/// The Marketplace, where DreamWeave lets the vault be summoned.
+/// The Marketplace, where DreamWeave's mule opens its storage.
 const MARKETPLACE_CELL: u32 = 0x01F5_0021;
 
 fn on(server: Option<&str>) -> GameState {
@@ -112,9 +114,9 @@ fn press(h: &mut Harness, state: &GameState, key: &str) -> Vec<String> {
 #[test]
 fn the_vault_view_s_controls_send_their_commands_five_seconds_apart() {
     let (mut h, state) = mule_page(0);
-    assert_eq!(press(&mut h, &state, "Summon Vault"), ["/mule"]);
+    assert_eq!(press(&mut h, &state, "Summon Mule"), ["/mule"]);
     // DreamWeave takes one vault command every five seconds: the next waits.
-    let r = control(&h, "Buy 100 More Entries");
+    let r = control(&h, "Buy 100 More Slots");
     h.move_to(r.x + 4.0, r.y + 4.0);
     h.press();
     let soon = sent(&h.frame(&state));
@@ -173,12 +175,36 @@ fn the_vault_view_s_controls_send_their_commands_five_seconds_apart() {
 }
 
 #[test]
-fn summoning_is_offered_only_in_the_marketplace() {
+fn the_mule_is_summoned_anywhere_dismissed_and_its_tooltip_says_where_it_opens_its_storage() {
     let (mut h, mut state) = mule_page(0);
+    // Holtburg: DreamWeave sends the fighting mule there, so the button is offered.
     state.cell = Some(0xA9B4_0021);
     h.frame(&state);
-    let got = press(&mut h, &state, "Summon Vault");
-    assert!(got.is_empty(), "{got:?}");
+    assert_eq!(press(&mut h, &state, "Summon Mule"), ["/mule"]);
+    let r = control(&h, "Summon Mule");
+    h.move_to(r.x + 4.0, r.y + 4.0);
+    h.frame(&state);
+    let (title, lines) = h.ui.windows.tip().cloned().expect("the tooltip");
+    assert_eq!(title, "Summon Mule");
+    assert!(
+        lines[1].contains("the Town Network, the Drift Network or a housing settlement"),
+        "{lines:?}"
+    );
+    // A refusal that names the area is what the tooltip says next.
+    h.frame(&says(
+        &state,
+        &["You can only summon your vault vendor in the Marketplace."],
+    ));
+    h.frame(&state);
+    let (_, lines) = h.ui.windows.tip().cloned().expect("the tooltip");
+    assert_eq!(lines[1], "In the Marketplace it opens its storage.");
+    // Dismiss sends the fighting mule away, and its answer shows on the page.
+    assert_eq!(press(&mut h, &state, "Dismiss Mule"), ["/mule dismiss"]);
+    h.frame(&says(&state, &["Your mule returns to its stable."]));
+    assert_eq!(
+        h.ui.windows.dreamweave.mule.said,
+        Some(("Your mule returns to its stable.".into(), false))
+    );
 }
 
 #[test]
@@ -223,10 +249,10 @@ fn the_search_view_asks_quietly_and_reads_the_answer_into_its_list() {
         .any(|l| l.text.contains("match(es)")));
     // Another vault's rest opens that vault filtered to the words; the other scopes say so.
     assert_eq!(
-        press(&mut h, &state, "Show in Vault Dark Anarchy"),
+        press(&mut h, &state, "Show in Mule Dark Anarchy"),
         ["/mule search \"Dark Anarchy\" armoredillo"]
     );
-    press(&mut h, &state, "Your vault");
+    press(&mut h, &state, "Your mule");
     assert_eq!(h.ui.windows.dreamweave.mule.scope, Scope::Mine);
     assert_eq!(
         press(&mut h, &state, "Search"),
@@ -236,7 +262,7 @@ fn the_search_view_asks_quietly_and_reads_the_answer_into_its_list() {
         &state,
         &["No matches for \"armoredillo\" in 1 mule(s)."],
     ));
-    press(&mut h, &state, "One vault");
+    press(&mut h, &state, "One mule");
     h.ui.windows.dreamweave.mule.owner_text = "Borin".into();
     h.frame(&state);
     assert_eq!(
@@ -344,6 +370,92 @@ fn the_activity_view_reads_the_log_quietly_and_again_when_asked() {
     assert_eq!(press(&mut h, &state, "Read Again"), ["/mule log"]);
 }
 
+/// A Beast Effigy in the pack: `name`, with `slain` of `most` kills.
+fn effigy(id: u32, name: &str, slain: u32, most: u32) -> Item {
+    Item {
+        id: ObjectId(id),
+        name: name.into(),
+        decoration: Some(SlotDecoration {
+            structure: slain,
+            max_structure: most,
+            ..SlotDecoration::default()
+        }),
+        ..Item::default()
+    }
+}
+
+/// Click the control `key`; the requests it made.
+fn click(h: &mut Harness, state: &GameState, key: &str) -> Vec<UiRequest> {
+    let r = control(h, key);
+    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    let mut got = h.frame(state).requests;
+    h.press();
+    got.extend(h.frame(state).requests);
+    h.release();
+    got.extend(h.frame(state).requests);
+    h.move_to(0.0, 0.0);
+    got.retain(|r| matches!(r, UiRequest::Use(_) | UiRequest::UseOn { .. }));
+    got
+}
+
+#[test]
+fn the_form_view_lists_the_effigies_carried_and_wears_or_attunes_them() {
+    let (mut h, mut state) = mule_page(4);
+    state.pack = vec![
+        Item {
+            id: ObjectId(0x8000_0001),
+            name: "Mana Stone".into(),
+            ..Item::default()
+        },
+        effigy(0x8000_0002, "Beast Effigy", 0, 50),
+        effigy(0x8000_0003, "Beast Effigy (Tusker Guard)", 12, 50),
+        effigy(0x8000_0004, "Beast Effigy of the Bokrok Lugian", 50, 50),
+    ];
+    h.frame(&state);
+    let keys: Vec<String> =
+        h.ui.windows
+            .dreamweave
+            .mule
+            .controls
+            .iter()
+            .map(|(k, _)| k.clone())
+            .collect();
+    // Full first; a filling effigy has nothing to press.
+    assert_eq!(
+        keys,
+        [
+            "Summon Mule",
+            "Dismiss Mule",
+            "Wear Bokrok Lugian 2147483652",
+            "Attune Blank 2147483650"
+        ]
+    );
+    assert_eq!(
+        click(&mut h, &state, "Wear Bokrok Lugian 2147483652"),
+        [UiRequest::Use(ObjectId(0x8000_0004))]
+    );
+    // A blank effigy is attuned to the monster selected, and to nothing else.
+    assert!(click(&mut h, &state, "Attune Blank 2147483650").is_empty());
+    state.target = Some(Target {
+        id: ObjectId(0x8000_00AA),
+        name: "Tusker Guard".into(),
+        relation: Relation::Hostile,
+        ..Target::default()
+    });
+    h.frame(&state);
+    assert_eq!(
+        click(&mut h, &state, "Attune Blank 2147483650"),
+        [UiRequest::UseOn {
+            item: ObjectId(0x8000_0002),
+            target: ObjectId(0x8000_00AA),
+            equipped: false
+        }]
+    );
+    state.target.as_mut().unwrap().relation = Relation::Npc;
+    h.frame(&state);
+    assert!(click(&mut h, &state, "Attune Blank 2147483650").is_empty());
+}
+
 #[test]
 fn the_mule_page_and_its_reading_are_only_on_dreamweave() {
     let mut h = Harness::with_built_in_art();
@@ -366,8 +478,8 @@ fn the_mule_page_and_its_reading_are_only_on_dreamweave() {
     );
 }
 
-/// An instrument: the Mule page's four views with sample answers, into
-/// `<PYREAL_UI_SHOTS>/dreamweave-mule-{vault,search,sharing,activity}.png`.
+/// An instrument: the Mule page's five views with sample answers, into
+/// `<PYREAL_UI_SHOTS>/dreamweave-mule-{items,search,sharing,activity,form}.png`.
 #[test]
 #[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
 fn draw_the_mule_page_for_a_person_to_look_at() {
@@ -425,8 +537,15 @@ fn draw_the_mule_page_for_a_person_to_look_at() {
         m.search_text = "armoredillo".into();
         m.queue.clear();
     }
+    quiet.pack = vec![
+        effigy(0x8000_0002, "Beast Effigy", 0, 50),
+        effigy(0x8000_0003, "Beast Effigy (Tusker Guard)", 12, 50),
+        effigy(0x8000_0005, "Beast Effigy (Mite Scion)", 41, 50),
+        effigy(0x8000_0004, "Beast Effigy of the Bokrok Lugian", 50, 50),
+    ];
+    h.ui.windows.dreamweave.bank.balances = vec![("Marks of the Hopeslayer".into(), "14".into())];
     h.ui.windows.dreamweave.wanted.clear();
-    for (view, name) in ["vault", "search", "sharing", "activity"]
+    for (view, name) in ["items", "search", "sharing", "activity", "form"]
         .iter()
         .enumerate()
     {

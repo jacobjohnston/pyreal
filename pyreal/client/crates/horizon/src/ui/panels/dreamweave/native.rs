@@ -5,7 +5,7 @@
 pub mod guide_page;
 pub mod mule_page;
 
-use super::{abilities, boards, guide, quests, server, web, xp_bonus, DreamWeave};
+use super::{abilities, boards, guide, mule, quests, server, web, xp_bonus, DreamWeave};
 use crate::art::Family;
 use crate::draw::Rect;
 use crate::ui::game::GameState;
@@ -35,10 +35,6 @@ const PAGE_MARKS: [&str; 7] = [
     "menu.allegiance",
     "menu.settings",
 ];
-
-/// The Marketplace, where DreamWeave lets the vault's vendor be summoned (its default allowlist:
-/// this landblock in realm 1).
-pub const MARKETPLACE: u32 = 0x01F5;
 
 /// The Quests, Mule and Leaderboards pages' places among the pages.
 pub const QUESTS_PAGE: usize = 1;
@@ -130,10 +126,10 @@ impl DreamWeave {
             Ask::Realm => "Reading where you are".to_owned(),
             Ask::WebLogin => "Asking for a website sign-in code".to_owned(),
             Ask::Quests => "Reading your quests".to_owned(),
-            Ask::MuleAccess => "Reading who can use your vault".to_owned(),
-            Ask::MuleLog => "Reading your vault's activity".to_owned(),
-            Ask::MuleSalvage => "Reading your vault's setting".to_owned(),
-            Ask::MuleSearch => "Searching the vaults".to_owned(),
+            Ask::MuleAccess => "Reading who can use your mule".to_owned(),
+            Ask::MuleLog => "Reading your mule's activity".to_owned(),
+            Ask::MuleSalvage => "Reading your mule's setting".to_owned(),
+            Ask::MuleSearch => "Searching the mules".to_owned(),
         }
     }
 
@@ -215,7 +211,7 @@ impl DreamWeave {
             1 => self.quests_page(p, ctx, inner, &pg, &st, out),
             2 => self.abilities_page(p, ctx, inner, &mut pg, &st, out),
             3 => self.bank_page(p, ctx, inner, pg, &st, out),
-            MULE_PAGE => self.mule_page(p, ctx, inner, &mut pg, &st),
+            MULE_PAGE => self.mule_page(p, ctx, inner, &mut pg, &st, out),
             BOARDS_PAGE => self.boards_page(p, ctx, inner, &pg, &st),
             _ => self.server_page(p, ctx, inner, &st, out),
         }
@@ -395,17 +391,14 @@ impl DreamWeave {
         if kit::button(p, ctx, b, "Deposit", true) {
             self.deposit_asked = true;
         }
-        // The vault's vendor comes only where DreamWeave lets it: the Marketplace.
+        // DreamWeave says where the mule may come: its storage in town, a fighter elsewhere.
         let mule = Rect::new(b.x - 128.0 * k, b.y, 120.0 * k, b.h);
-        let here = mule_allowed(pg.state.cell, self.realm.as_ref());
-        if kit::button(p, ctx, mule, "Summon Mule", here) {
+        if kit::button(p, ctx, mule, "Summon Mule", true) {
             self.mule.say("/mule".to_owned());
         }
-        if !here && ctx.over(&mule) {
-            self.tip = Some((
-                "Summon Mule".to_owned(),
-                vec!["Your vault's vendor can be summoned only in the Marketplace.".to_owned()],
-            ));
+        if ctx.over(&mule) {
+            let tip = mule::summon_tip(self.mule.area.as_deref());
+            self.tip = Some(("Summon Mule".to_owned(), tip));
         }
         // Class ability points.
         let c = pad(cards[2], k);
@@ -2680,11 +2673,6 @@ fn pad(r: Rect, k: f32) -> Rect {
         r.w - 28.0 * k,
         r.h - 24.0 * k,
     )
-}
-
-/// Whether the vault's vendor may be summoned at `cell` in `realm`: the Marketplace of realm 1.
-fn mule_allowed(cell: Option<u32>, realm: Option<&super::Realm>) -> bool {
-    cell.is_some_and(|c| c >> 16 == MARKETPLACE) && realm.is_none_or(|r| r.id == 1)
 }
 
 /// Your place on board `key`.
