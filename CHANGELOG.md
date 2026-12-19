@@ -7,6 +7,13 @@ and the versions follow [Semantic Versioning](https://semver.org/). While the ve
 
 ## [Unreleased]
 
+### Fixed
+
+- Turning on Volumetric Smoke no longer stops a Radeon RX 6800 graphics card at the floor grates in the courtyard of the Castle of Baron Nuvillus. Their rising fumes made the card stop responding the moment they came into view, so Windows reset it and the game closed. The fumes look as they did.
+- The game starts again on Windows on a computer whose graphics card was reset that week. Before, 0.5.3 closed at once with "thread 'main' has overflowed its stack", before its window opened.
+- When the graphics card stops responding and Windows resets it, the game closes saying so and keeps its reset record in your settings folder, as it does for any reset. Before, a reset first noticed while the game was sending data to the card closed the game with a program fault and kept no record.
+- The log and bug reports name the effect switches, such as Volumetric Smoke, Living Flames and Animated Magma & Acid, at start and whenever one is changed, so a slowdown or a reset that follows one can be traced to it.
+
 ## [0.5.3] - 2026-12-18
 
 ### Added
