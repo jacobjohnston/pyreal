@@ -106,7 +106,8 @@ fn a_run_that_panics_leaves_the_panic_in_its_crash_log() {
 ///
 /// A run that fails -- here, given a dat folder with no dats in it -- exits with code 1 and keeps
 /// its log, ending in the exit record. The run's settings folder is named by
-/// `PYREAL_SETTINGS_DIR`, so the log is there and nothing at all is written under the home folder.
+/// `PYREAL_SETTINGS_DIR`, so the log is there and nothing of the client's is written under the
+/// home folder.
 #[test]
 fn a_run_that_fails_keeps_its_crash_log_in_the_named_settings_folder() {
     let scratch =
@@ -144,10 +145,38 @@ fn a_run_that_fails_keeps_its_crash_log_in_the_named_settings_folder() {
         text.contains("[EXIT]") && text.contains("code=1"),
         "the failure's exit is recorded:\n{text}"
     );
-    assert_eq!(
-        std::fs::read_dir(&home).expect("listed").count(),
-        0,
-        "nothing was written under the home folder"
+    let written = written_under(&home);
+    assert!(
+        written.is_empty(),
+        "nothing was written under the home folder: {written:?}"
     );
     let _ = std::fs::remove_dir_all(&scratch);
+}
+
+/// Graphics drivers' shader caches under a home folder: AMD's Windows driver writes
+/// `.cache\AMD` there in any process that loads it, Mesa and NVIDIA's Linux drivers theirs.
+const DRIVER_CACHES: &[&str] = &["AMD", "mesa_shader_cache", "mesa_shader_cache_db", "nvidia"];
+
+/// What is in `home`, but for [`DRIVER_CACHES`] in its `.cache` folder.
+fn written_under(home: &Path) -> Vec<PathBuf> {
+    let listed = |dir: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .expect("listed")
+            .flatten()
+            .map(|e| e.path())
+            .collect()
+    };
+    let mut written = Vec::new();
+    for path in listed(home) {
+        if path.file_name().is_some_and(|n| n == ".cache") && path.is_dir() {
+            written.extend(listed(&path).into_iter().filter(|p| {
+                !p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| DRIVER_CACHES.contains(&n))
+            }));
+        } else {
+            written.push(path);
+        }
+    }
+    written
 }

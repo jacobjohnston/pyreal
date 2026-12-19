@@ -557,7 +557,8 @@ pub(crate) fn os_name() -> String {
     .clone()
 }
 
-/// The graphics settings a report names, never the whole preferences file.
+/// The graphics settings a report names, never the whole preferences file; the Interface tab's
+/// follow them ([`interface_settings`]).
 const SETTINGS: &[&str] = &[
     "Display.FullScreen",
     "Display.Resolution",
@@ -597,8 +598,35 @@ const SETTINGS: &[&str] = &[
     "Fidelity.RenderScale",
     "Fidelity.Upscaler",
     "Fidelity.NoHighResTextures",
+    // The effect switches: a GPU reset or a slowdown often follows one turned back on, and the
+    // log says so only if they are named here (a fume that hung the device came in with
+    // `NoVolumetricSmoke`, which no line showed).
+    "Fidelity.NoVolumetricSmoke",
+    "Fidelity.NoEnhancedLighting",
+    "Fidelity.NoEnhancedAssets",
+    "Fidelity.NoEnhancedSpellEffects",
+    "Fidelity.NoLivingFlames",
+    "Fidelity.NoAnimatedMagma",
+    "Fidelity.NoFlameFlicker",
+    "Fidelity.NoLightBeams",
+    "Fidelity.NoFlowingWaterfalls",
+    "Fidelity.NoFlowingFountains",
+    "Fidelity.NoSilkCobwebs",
+    "Fidelity.NoWearPatterns",
+    "Fidelity.NoWind",
     "Sound.SoundStyle",
 ];
+
+/// The Interface tab's settings in `options`, each named `Interface.<key>` by its settings file key.
+fn interface_settings(
+    options: &pyreal_horizon::options::HorizonOptions,
+) -> Vec<(String, serde_json::Value)> {
+    options
+        .interface_settings()
+        .into_iter()
+        .map(|(key, value)| (format!("Interface.{key}"), serde_json::Value::String(value)))
+        .collect()
+}
 
 pub(crate) fn settings() -> Vec<(String, serde_json::Value)> {
     use pyreal_client_contract::options::store;
@@ -1143,7 +1171,15 @@ impl BugReports {
                 gpu_driver: s.scrub(&gpu_driver),
                 backend,
                 dat_set,
-                settings: settings(),
+                settings: settings()
+                    .into_iter()
+                    .chain(
+                        app.shell()
+                            .horizon()
+                            .map(|h| interface_settings(&h.ui.options))
+                            .unwrap_or_default(),
+                    )
+                    .collect(),
                 place,
                 world,
                 title: s.scrub(draft.title.trim()),
@@ -1165,6 +1201,42 @@ impl BugReports {
 mod tests {
     use super::*;
     use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+
+    /// Every graphics option, the effect switches among them, is in the log's and reports' list.
+    /// Every setting of the Interface tab is in a report, by its settings file key.
+    #[test]
+    fn every_interface_option_is_named_in_the_report_s_settings() {
+        use pyreal_horizon::options::{HorizonOptions, INTERFACE_KEYS};
+        use pyreal_horizon::ui::{awareness, combat_numbers};
+        let named: Vec<String> = interface_settings(&HorizonOptions::default())
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        for key in INTERFACE_KEYS
+            .iter()
+            .chain(&combat_numbers::KEYS)
+            .chain(&awareness::KEYS)
+        {
+            let want = format!("Interface.{key}");
+            assert!(named.contains(&want), "{want} is not in {named:?}");
+        }
+        // A switch the player turned off is sent as off.
+        let off = HorizonOptions {
+            rarity_colours: false,
+            ..HorizonOptions::default()
+        };
+        assert!(interface_settings(&off).contains(&(
+            "Interface.rarity-colours".to_owned(),
+            serde_json::Value::String("false".to_owned())
+        )));
+    }
+
+    #[test]
+    fn every_graphics_option_is_named_in_the_settings_lines() {
+        for name in pyreal_client_contract::options::names::fidelity::NAMES {
+            assert!(SETTINGS.contains(name), "{name} is not in SETTINGS");
+        }
+    }
 
     fn report() -> Report {
         let mut r = Report {

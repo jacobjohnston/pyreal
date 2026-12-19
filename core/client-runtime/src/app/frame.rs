@@ -26,8 +26,35 @@ impl<S: Shell> App<S> {
 
     /// Advance the session and scene, optionally presenting the frame. A host can keep a
     /// connected world current while another view owns the display.
-    #[allow(clippy::too_many_lines)]
+    ///
+    /// A panic out of the frame that the presentation knows as its device being lost (wgpu
+    /// unwraps a driver reset met while it opens a command list for a buffer write) ends the
+    /// loop as any loss does, with its report and the player told why; any other goes on.
     pub fn frame_with_drawing(&mut self, shell: &mut S, draw: bool) -> bool {
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.frame_steps(shell, draw)
+        }));
+        match ran {
+            Ok(go_on) => go_on,
+            Err(payload) => {
+                let message = payload
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| payload.downcast_ref::<&str>().copied())
+                    .unwrap_or("");
+                if !self.present.lost_in_panic(message) {
+                    std::panic::resume_unwind(payload);
+                }
+                tracing::error!("finishing a frame failed: the graphics device was lost");
+                self.state = AppState::ShuttingDown;
+                false
+            }
+        }
+    }
+
+    /// [`Self::frame_with_drawing`]'s steps, in the documented order.
+    #[allow(clippy::too_many_lines)]
+    fn frame_steps(&mut self, shell: &mut S, draw: bool) -> bool {
         // The frame's spans: the frame and, as each step starts, that step. See
         // `crate::frame::FrameSpans`.
         let mut spans = crate::frame::FrameSpans::begin(self.frames_drawn() + 1);
