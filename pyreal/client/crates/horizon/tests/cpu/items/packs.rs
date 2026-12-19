@@ -533,19 +533,13 @@ fn a_filled_slot_names_the_slot_and_what_is_in_it() {
         ..item(HELM, "Iron Helm")
     }];
     let mut h = open(&state, &[WindowId::Character]);
-    let character = window(&h, WindowId::Character);
-    // The head slot is over the figure, in the middle of the figure's column: found going down
-    // that column from the top of the window's body.
-    let body = Rect::new(
-        character.x + 12.0,
-        character.y + 46.0,
-        character.w - 24.0,
-        character.h - 56.0,
-    );
+    // The head slot is over the figure, in the middle of the figure and its slots: found going
+    // down their middle from their top.
+    let gear = zones(&h, |t| *t == DropTarget::EquipCanvas)[0];
     let head = Some(("Head".to_owned(), vec!["Iron Helm".to_owned()]));
-    let found = (0..80).any(|step| {
+    let found = (0..30).any(|step| {
         #[allow(clippy::cast_precision_loss)]
-        h.move_to(body.x + 192.0, body.y + 4.0 * step as f32);
+        h.move_to(gear.x + gear.w / 2.0, gear.y + 4.0 * step as f32);
         h.frame(&state);
         h.ui.windows.tip() == head.as_ref()
     });

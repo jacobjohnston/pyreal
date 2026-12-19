@@ -31,6 +31,12 @@ const MAIN: u32 = loc::MELEE_WEAPON | loc::MISSILE_WEAPON | loc::HELD | loc::TWO
 const GOLD: u32 = 0xFFFF_CF6A;
 /// The red of an item that is not in the packs.
 const MISSING: u32 = 0xFFF0_6A5A;
+/// The width of a picture button, in layout units.
+const ICON_W: f32 = 34.0;
+/// The width of a slot's choice button and its gap, in layout units.
+const CHIP_W: f32 = 30.0;
+/// The width of a slot row's include box, in layout units.
+const CHECK_W: f32 = 26.0;
 
 /// What a set does with a slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,13 +50,32 @@ pub enum Choice {
 }
 
 impl Choice {
-    const ALL: [Self; 3] = [Self::Wear, Self::Leave, Self::TakeOff];
+    /// The choices a slot included in the set has, as its row's buttons.
+    const SHOWN: [Self; 2] = [Self::Wear, Self::TakeOff];
 
     const fn label(self) -> &'static str {
         match self {
             Self::Wear => "Wear",
             Self::Leave => "Leave",
             Self::TakeOff => "Take Off",
+        }
+    }
+
+    /// The choice's button picture.
+    const fn icon(self) -> &'static str {
+        match self {
+            Self::Wear => "icon.cuirass",
+            Self::Leave => "",
+            Self::TakeOff => "icon.bag",
+        }
+    }
+
+    /// What the choice's button does, for its tooltip.
+    const fn tip(self) -> &'static str {
+        match self {
+            Self::Wear => "Puts this item on.",
+            Self::Leave => "Leaves this slot as it is.",
+            Self::TakeOff => "Takes off what is in this slot and puts it in your inventory.",
         }
     }
 
@@ -460,6 +485,8 @@ pub struct EquipmentSets {
     worn_open: bool,
     /// The set whose name the name box holds.
     name_for: Option<u32>,
+    /// The set the player asked to delete, until they answer the question.
+    pub delete_asked: Option<u32>,
     /// The tab's controls this frame by name, for tests.
     pub controls: Vec<(String, Rect)>,
     /// The Character window is to show the Sets tab.
@@ -556,6 +583,56 @@ fn wrapped(p: &mut Painter<'_>, style: &TextStyle, r: Rect, text: &str) {
         }
         p.text_in(style, Rect::new(r.x, y, r.w, lh), Align::Left, &line);
         y += lh;
+    }
+}
+
+/// A button showing the piece `icon`, lit while `lit`; `true` when clicked. The picture is dimmed
+/// by `dim` when not lit, and further when not `enabled`.
+fn icon_button(
+    p: &mut Painter<'_>,
+    ctx: &mut Ctx<'_>,
+    r: Rect,
+    icon: &str,
+    enabled: bool,
+    lit: bool,
+    dim: f32,
+) -> bool {
+    let clicked = kit::button_lit(p, ctx, r, "", enabled, lit);
+    button_picture(p, ctx, r, icon, enabled, lit, dim);
+    clicked
+}
+
+/// The piece `icon` drawn in the middle of button `r`.
+fn button_picture(
+    p: &mut Painter<'_>,
+    ctx: &Ctx<'_>,
+    r: Rect,
+    icon: &str,
+    enabled: bool,
+    lit: bool,
+    dim: f32,
+) {
+    if let Some(s) = p.piece(icon) {
+        let side = (r.h - 6.0 * p.scale).min(r.w).max(0.0);
+        let pressed = if enabled && ctx.input.hover(&r) && ctx.input.down[0] {
+            1.0
+        } else {
+            0.0
+        };
+        let at = Rect::new(
+            r.x + (r.w - side) / 2.0,
+            r.y + (r.h - side) / 2.0 + pressed,
+            side,
+            side,
+        );
+        let fade = p.fade;
+        if !enabled {
+            p.fade *= 0.35;
+        } else if !lit {
+            p.fade *= dim;
+        }
+        p.sprite(&s, at, crate::draw::WHITE);
+        p.fade = fade;
     }
 }
 
@@ -682,11 +759,12 @@ impl Windows {
         self.equipment_sets.show_tab = true;
     }
 
-    /// The set in shortcut bar slot `slot`.
+    /// The set in shortcut bar slot `slot`; none while Equipment Sets is off.
     #[must_use]
     pub fn bar_set(&self, slot: u32) -> Option<&EquipmentSet> {
         self.command_buttons
             .set_on_bar(slot)
+            .filter(|_| self.sets_shown)
             .and_then(|id| self.equipment_sets.find(id))
     }
 
@@ -727,24 +805,32 @@ impl Windows {
         let (il, _, ir, _) = kit::panel_inset(p);
         let x = area.x + il.max(14.0 * k);
         let right = area.right() - ir.max(14.0 * k);
-        let rule = super::stats::footer_top(p, area);
         let foot = super::stats::frame_foot(p, area);
-        let note_h = 2.0 * p.line_height(&small) + 6.0 * k;
-        let list = Rect::new(x, area.y, right - x, (rule - note_h - area.y).max(0.0));
+        let n = self.equipment_sets.sets.len();
+        // At the top: how to use a set, or how to make one, over a rule.
+        let note_h = 2.0 * p.line_height(&small) + 4.0 * k;
+        wrapped(
+            p,
+            &small,
+            Rect::new(x, area.y, right - x, note_h),
+            if n == 0 {
+                "No sets yet. Put on what a set should hold and wear, then click New."
+            } else {
+                "Drag a set onto the shortcut bar to equip it with one key. Double-click a set to equip it."
+            },
+        );
+        let rule = area.y + note_h + 2.0 * k;
+        p.fill(Rect::new(x, rule, right - x, 1.0 * k), 0x60C8_B27A);
+        let top = rule + 6.0 * k;
+        let list = Rect::new(x, top, right - x, (foot - top).max(0.0));
         let live = state.in_world && state.connected;
         let row_h = 50.0 * k;
-        let n = self.equipment_sets.sets.len();
-        if n == 0 {
-            wrapped(
-                p,
-                &small,
-                Rect::new(x, area.y + 8.0 * k, right - x, 60.0 * k),
-                "No sets yet. Put on what a set should hold and wear, then click Save Current Equipment.",
-            );
-        }
+        // The sets, then the New button under the last.
         let scroll =
-            kit::ScrollList::begin(p, ctx, list, n, row_h, &mut self.equipment_sets.scroll);
+            kit::ScrollList::begin(p, ctx, list, n + 1, row_h, &mut self.equipment_sets.scroll);
         let mut equip: Option<u32> = None;
+        let mut edit: Option<u32> = None;
+        let mut delete: Option<u32> = None;
         let mut picked: Option<u32> = None;
         for i in 0..n {
             let Some(r) = scroll.row(i, row_h) else {
@@ -775,13 +861,12 @@ impl Windows {
             let controls = &mut self.equipment_sets.controls;
             controls.push((format!("tile {}", set.shown_name()), tile));
             controls.push((format!("row {}", set.shown_name()), r));
-            let bw = kit::button_label_width(p, "Equip") + 20.0 * k;
-            let button = Rect::new(
-                r.right() - bw - 4.0 * k,
-                r.y + (r.h - 24.0 * k) / 2.0,
-                bw,
-                24.0 * k,
-            );
+            // Equip, Edit and Delete, at the row's right.
+            let (bw, bh, gap) = (ICON_W * k, 26.0 * k, 4.0 * k);
+            let by = r.y + (r.h - bh) / 2.0;
+            let first = r.right() - 4.0 * k - 3.0 * bw - 2.0 * gap;
+            let at = |n: f32| Rect::new(first + n * (bw + gap), by, bw, bh);
+            let (button, edit_r, delete_r) = (at(0.0), at(1.0), at(2.0));
             let tx = tile.right() + 10.0 * k;
             let tw = (button.x - 8.0 * k - tx).max(0.0);
             let name = set.shown_name();
@@ -809,11 +894,42 @@ impl Windows {
                 Align::Left,
                 &summary,
             );
-            self.equipment_sets
-                .controls
-                .push((format!("Equip {}", set.shown_name()), button));
-            if kit::button(p, ctx, button, "Equip", live) {
+            let shown = set.shown_name();
+            let controls = &mut self.equipment_sets.controls;
+            controls.push((format!("Equip {shown}"), button));
+            controls.push((format!("Edit {shown}"), edit_r));
+            controls.push((format!("Delete {shown}"), delete_r));
+            let tips = [
+                (
+                    button,
+                    "Equip",
+                    if live {
+                        format!("Puts on {shown}.")
+                    } else {
+                        "Sets can be put on in the world.".into()
+                    },
+                ),
+                (
+                    edit_r,
+                    "Edit",
+                    format!("Changes the name and slots of {shown}."),
+                ),
+                (delete_r, "Delete", format!("Deletes {shown}.")),
+            ];
+            for (b, title, line) in tips {
+                if ctx.input.hover(&b) {
+                    self.tip = Some((title.into(), vec![line]));
+                }
+            }
+            let equip_hit = icon_button(p, ctx, button, "icon.cuirass", live, false, 1.0);
+            let edit_hit = icon_button(p, ctx, edit_r, "icon.quill", true, false, 1.0);
+            let delete_hit = icon_button(p, ctx, delete_r, "icon.bin-red", true, false, 1.0);
+            if equip_hit {
                 equip = Some(set.id);
+            } else if edit_hit {
+                edit = Some(set.id);
+            } else if delete_hit {
+                delete = Some(set.id);
             } else if ctx.over(&r) && ctx.input.double_clicked(&r) {
                 self.equipment_sets.chosen = Some(set.id);
                 equip = live.then_some(set.id);
@@ -821,6 +937,20 @@ impl Windows {
                 self.equipment_sets.chosen = Some(set.id);
             }
         }
+        let mut new_r = None;
+        if let Some(r) = scroll.row(n, row_h) {
+            let label = "New";
+            let h = 28.0 * k;
+            let b = Rect::new(
+                r.x + 4.0 * k,
+                r.y + (r.h - h) / 2.0,
+                kit::button_label_width(p, label) + 52.0 * k,
+                h,
+            );
+            new_r = Some(b);
+        }
+        let has_any = state.equipped.iter().any(|i| i.worn != 0);
+        let new = new_r.is_some_and(|b| self.new_button(p, ctx, b, has_any));
         scroll.end(p, ctx);
         if let Some(id) = picked {
             self.equipment_sets.chosen = Some(id);
@@ -831,30 +961,7 @@ impl Windows {
         if let Some(set) = equip.and_then(|id| self.equipment_sets.find(id)) {
             out.requests.push(UiRequest::EquipSet(set.request()));
         }
-        // The footer: how to use a set, and the buttons.
-        wrapped(
-            p,
-            &small,
-            Rect::new(x, rule - note_h, right - x, note_h),
-            "Drag a set onto the shortcut bar to equip it with one key. Double-click a set to equip it.",
-        );
-        p.fill(Rect::new(x, rule, right - x, 1.0 * k), 0x60C8_B27A);
-        let h = 24.0 * k;
-        let y = rule + ((foot - rule - h) / 2.0).max(0.0);
-        let mut bx = x;
-        let mut controls = std::mem::take(&mut self.equipment_sets.controls);
-        let mut button = |p: &mut Painter<'_>, ctx: &mut Ctx<'_>, label: &str, on: bool| {
-            let w = kit::button_label_width(p, label) + 20.0 * k;
-            let r = Rect::new(bx, y, w, h);
-            bx += w + 6.0 * k;
-            controls.push((label.to_owned(), r));
-            kit::button(p, ctx, r, label, on)
-        };
-        let has_any = state.equipped.iter().any(|i| i.worn != 0);
-        let chosen = self.equipment_sets.chosen;
-        let save = button(p, ctx, "Save Current Equipment", has_any);
-        let edit = button(p, ctx, "Edit", chosen.is_some());
-        if save {
+        if new {
             let taken: Vec<u32> = self
                 .equipment_sets
                 .ids()
@@ -870,14 +977,82 @@ impl Windows {
             self.equipment_sets.chosen = Some(id);
             self.equipment_sets.editing = Some(id);
         }
-        if edit {
-            self.equipment_sets.editing = chosen;
+        if let Some(id) = edit {
+            self.equipment_sets.chosen = Some(id);
+            self.equipment_sets.editing = Some(id);
         }
-        let delete = button(p, ctx, "Delete", chosen.is_some());
-        self.equipment_sets.controls.extend(controls);
-        if let Some(id) = chosen.filter(|_| delete) {
-            self.equipment_sets.remove(id);
-            self.command_buttons.know_sets(&self.equipment_sets.ids());
+        if delete.is_some() {
+            self.equipment_sets.delete_asked = delete;
+        }
+    }
+
+    /// The "+ New" button over `r`: the plus picture and the word; `true` when clicked.
+    fn new_button(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>, r: Rect, on: bool) -> bool {
+        let k = p.scale;
+        let label = "New";
+        self.equipment_sets.controls.push((label.to_owned(), r));
+        if ctx.input.hover(&r) {
+            let line = if on {
+                "Makes a new set of what you hold and wear now."
+            } else {
+                "Put something on to save it as a set."
+            };
+            self.tip = Some(("New Set".into(), vec![line.into()]));
+        }
+        let clicked = kit::button(p, ctx, r, "", on);
+        let pal = *p.art.palette();
+        let colour = if on { pal.label } else { pal.label_disabled };
+        let style = TextStyle::new(Family::Body, 14.0, colour).edge(pal.edge);
+        let side = r.h - 10.0 * k;
+        let tw = p.measure(&style, label);
+        let gap = 5.0 * k;
+        let left = r.x + (r.w - side - gap - tw) / 2.0;
+        button_picture(
+            p,
+            ctx,
+            Rect::new(left, r.y + 5.0 * k, side, side),
+            "icon.plus",
+            on,
+            true,
+            1.0,
+        );
+        p.text_in(
+            &style,
+            Rect::new(left + side + gap, r.y, tw + 2.0 * k, r.h),
+            Align::Left,
+            label,
+        );
+        clicked
+    }
+
+    /// The question before a set is deleted.
+    pub(super) fn set_delete_question(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>) {
+        let Some(id) = self.equipment_sets.delete_asked else {
+            return;
+        };
+        let Some(name) = self
+            .equipment_sets
+            .find(id)
+            .map(|s| s.shown_name().to_owned())
+        else {
+            self.equipment_sets.delete_asked = None;
+            return;
+        };
+        let text = format!("Delete {name}? This can't be undone.");
+        if let Some(b) = crate::ui::pregame::dialog_box(
+            p,
+            ctx,
+            "Delete Set",
+            &text,
+            &["Delete", "Keep"],
+            true,
+            0,
+        ) {
+            self.equipment_sets.delete_asked = None;
+            if b == 0 {
+                self.equipment_sets.remove(id);
+                self.command_buttons.know_sets(&self.equipment_sets.ids());
+            }
         }
     }
 
@@ -900,7 +1075,6 @@ impl Windows {
         let x = area.x + il.max(14.0 * k);
         let right = area.right() - ir.max(14.0 * k);
         let w = right - x;
-        let rule = super::stats::footer_top(p, area);
         let foot = super::stats::frame_foot(p, area);
         let Some(mut set) = self.equipment_sets.find(id).cloned() else {
             return;
@@ -910,7 +1084,19 @@ impl Windows {
             self.equipment_sets.name_for = Some(id);
             self.set_name_typed = set.name.clone();
         }
-        let mut y = area.y;
+        // At the top: the hint over a rule.
+        p.text_in(
+            &small,
+            Rect::new(x, area.y, w, 18.0 * k),
+            Align::Left,
+            "Drop an item on a row to put it in the set.",
+        );
+        p.fill(Rect::new(x, area.y + 20.0 * k, w, 1.0 * k), 0x60C8_B27A);
+        // Done at the bottom right.
+        let h = 24.0 * k;
+        let dw = kit::button_label_width(p, "Done") + 28.0 * k;
+        let done_r = Rect::new(right - dw, foot - h - 6.0 * k, dw, h);
+        let mut y = area.y + 28.0 * k;
         let field = Rect::new(x, y, w, 26.0 * k);
         let entered = kit::text_box(
             p,
@@ -936,21 +1122,49 @@ impl Windows {
             .as_ref()
             .filter(|d| d.active && released && d.button.is_none() && d.spell.is_none())
             .and_then(|d| d.look.clone());
-        p.text_in(&head, Rect::new(x, y, w, 16.0 * k), Align::Left, "HELD");
-        y += 18.0 * k;
         let row_h = 44.0 * k;
         let mut chips: Vec<(String, Rect)> = vec![("name".into(), field)];
         let tip = &mut self.tip;
-        // One row: the item's picture, the slot's name over the item's, and the three choices.
+        // One row: whether the set includes the slot, the item's picture, the slot's name over
+        // the item's, and Wear or Take Off. Leave is a row not included.
         let mut row = |p: &mut Painter<'_>,
                        ctx: &mut Ctx<'_>,
                        r: Rect,
                        label: &str,
                        slot: Option<&SetSlot>|
          -> Option<Choice> {
-            let side = r.h - 6.0 * k;
-            let icon_r = Rect::new(r.x, r.y + 3.0 * k, side, side);
+            let now = slot.map_or(Choice::Leave, |s| s.choice);
             let item = slot.and_then(|s| s.item);
+            let mut picked = None;
+            let check_r = Rect::new(r.x, r.y, CHECK_W * k, r.h);
+            chips.push((format!("{label} include"), check_r));
+            if ctx.input.hover(&check_r) {
+                *tip = Some((
+                    "Include This Slot".into(),
+                    vec![
+                        "A checked slot is worn or emptied when the set goes on.".into(),
+                        "Unchecked slots are ignored.".into(),
+                    ],
+                ));
+            }
+            match kit::checkbox(p, ctx, check_r, now != Choice::Leave) {
+                Some(true) => {
+                    picked = Some(if item.is_some() {
+                        Choice::Wear
+                    } else {
+                        Choice::TakeOff
+                    });
+                }
+                Some(false) => picked = Some(Choice::Leave),
+                None => {}
+            }
+            // The rest of an unchecked row is dimmed.
+            let fade = p.fade;
+            if now == Choice::Leave {
+                p.fade *= 0.45;
+            }
+            let side = r.h - 6.0 * k;
+            let icon_r = Rect::new(check_r.right() + 6.0 * k, r.y + 3.0 * k, side, side);
             let have = item.and_then(|i| carried(state, i));
             let sprite = have.and_then(|i| p.art.ac_item(i));
             kit::icon_slot_as(
@@ -961,10 +1175,7 @@ impl Windows {
                 crate::draw::WHITE,
                 kit::PLAIN_SLOT,
             );
-            let widths: Vec<f32> = Choice::ALL
-                .iter()
-                .map(|c| kit::button_label_width(p, c.label()) + 12.0 * k)
-                .collect();
+            let widths = [CHIP_W * k; 2];
             let chips_x = r.right() - widths.iter().sum::<f32>();
             let tx = icon_r.right() + 8.0 * k;
             let tw = (chips_x - 6.0 * k - tx).max(0.0);
@@ -983,7 +1194,7 @@ impl Windows {
                     let name = slot.map_or("", |s| s.name.as_str());
                     let n = fit(p, &red, name);
                     p.text_in(&red, under, Align::Left, &n);
-                    if ctx.input.hover(&r) {
+                    if ctx.input.hover(&r) && !ctx.input.hover(&check_r) {
                         *tip = Some((
                             name.to_owned(),
                             vec!["This item is not in your packs.".into()],
@@ -994,18 +1205,25 @@ impl Windows {
                     p.text_in(&small, under, Align::Left, "Nothing");
                 }
             }
-            let now = slot.map_or(Choice::Leave, |s| s.choice);
-            let mut picked = None;
             let mut cx = chips_x;
-            for (c, cw) in Choice::ALL.into_iter().zip(widths) {
-                let cr = Rect::new(cx, r.y + (r.h - 22.0 * k) / 2.0, cw - 2.0 * k, 22.0 * k);
+            for (c, cw) in Choice::SHOWN.into_iter().zip(widths) {
+                let cr = Rect::new(cx, r.y + (r.h - 24.0 * k) / 2.0, cw - 2.0 * k, 24.0 * k);
                 cx += cw;
                 let can = c != Choice::Wear || item.is_some();
                 chips.push((format!("{label} {}", c.label()), cr));
-                if kit::button_lit(p, ctx, cr, c.label(), can, now == c) && now != c {
+                if ctx.input.hover(&cr) {
+                    let line = if can {
+                        c.tip()
+                    } else {
+                        "Drop an item on this row to wear it here."
+                    };
+                    *tip = Some((c.label().to_owned(), vec![line.to_owned()]));
+                }
+                if icon_button(p, ctx, cr, c.icon(), can, now == c, 0.55) && now != c {
                     picked = Some(c);
                 }
             }
+            p.fade = fade;
             picked
         };
         for h in Held::ALL {
@@ -1020,26 +1238,52 @@ impl Windows {
             ctx.drops.push((r, None));
             y += row_h + 2.0 * k;
         }
-        // Armor, clothing and jewelry, behind a button until opened.
+        // Armor, clothing and jewelry: a heading with how many the set includes, its rows shown
+        // by the expand button.
         y += 6.0 * k;
         let others: Vec<(usize, SetSlot)> = set.worn_slots().map(|(i, s)| (i, s.clone())).collect();
+        let open = self.equipment_sets.worn_open;
+        let fold = Rect::new(x, y, 26.0 * k, 22.0 * k);
         let caption = "Armor, Clothing and Jewelry";
-        let fw = kit::button_label_width(p, caption) + 20.0 * k;
-        let fold = Rect::new(x, y, fw, 24.0 * k);
         self.equipment_sets
             .controls
             .push((caption.to_owned(), fold));
-        let open = self.equipment_sets.worn_open;
-        if kit::button_lit(p, ctx, fold, caption, true, open) {
+        // Set once the rows, which hold the tooltip, are drawn.
+        let fold_tip = ctx.input.hover(&fold).then(|| {
+            let what = if open { "Hides" } else { "Shows" };
+            (
+                caption.to_owned(),
+                vec![format!(
+                    "{what} the armor, clothing and jewelry this set remembers."
+                )],
+            )
+        });
+        if kit::button_lit(p, ctx, fold, "", true, open) {
             self.equipment_sets.worn_open = !open;
         }
-        let count = match others.len() {
-            0 => "None yet".to_owned(),
-            1 => "1 item".to_owned(),
-            n => format!("{n} items"),
+        let a = 8.0 * k;
+        let (cx, cy) = (fold.x + fold.w / 2.0, fold.y + fold.h / 2.0);
+        if open {
+            kit::down_arrow(p, Rect::new(cx - a / 2.0, cy - a / 3.0, a, a * 0.66), GOLD);
+        } else {
+            kit::side_arrow(
+                p,
+                Rect::new(cx - a / 3.0, cy - a / 2.0, a * 0.66, a),
+                false,
+                GOLD,
+            );
+        }
+        let count = match others
+            .iter()
+            .filter(|(_, s)| s.choice != Choice::Leave)
+            .count()
+        {
+            0 => "NONE SELECTED".to_owned(),
+            1 => "1 ITEM".to_owned(),
+            n => format!("{n} ITEMS"),
         };
         p.text_in(
-            &small,
+            &head,
             Rect::new(
                 fold.right() + 8.0 * k,
                 y,
@@ -1047,10 +1291,10 @@ impl Windows {
                 fold.h,
             ),
             Align::Left,
-            &count,
+            &format!("ARMOR, CLOTHING AND JEWELRY ({count})"),
         );
-        y += 30.0 * k;
-        let zone = Rect::new(x, y, w, (rule - 22.0 * k - y).max(0.0));
+        y += 28.0 * k;
+        let zone = Rect::new(x, y, w, (done_r.y - 4.0 * k - y).max(0.0));
         if self.equipment_sets.worn_open {
             let mut ry = y;
             for (i, s) in &others {
@@ -1070,33 +1314,14 @@ impl Windows {
         if let Some(item) = dropped.as_ref().filter(|_| ctx.input.hover(&zone)) {
             changed |= set.put_worn(item);
         }
+        if fold_tip.is_some() {
+            self.tip = fold_tip;
+        }
         ctx.drops.push((zone, None));
         self.equipment_sets.controls.extend(chips);
-        // The footer: the hint and the buttons.
-        p.text_in(
-            &small,
-            Rect::new(x, rule - 20.0 * k, w, 18.0 * k),
-            Align::Left,
-            "Drop an item on a row to put it in the set.",
-        );
-        p.fill(Rect::new(x, rule, w, 1.0 * k), 0x60C8_B27A);
-        let h = 24.0 * k;
-        let by = rule + ((foot - rule - h) / 2.0).max(0.0);
-        let mut bx = x;
         let mut controls = std::mem::take(&mut self.equipment_sets.controls);
-        let mut button = |p: &mut Painter<'_>, ctx: &mut Ctx<'_>, label: &str, on: bool| {
-            let bw = kit::button_label_width(p, label) + 20.0 * k;
-            let r = Rect::new(bx, by, bw, h);
-            bx += bw + 6.0 * k;
-            controls.push((label.to_owned(), r));
-            kit::button(p, ctx, r, label, on)
-        };
-        let done = button(p, ctx, "Done", true) || entered;
-        if button(p, ctx, "Take From Current Equipment", true) {
-            let fresh = EquipmentSet::from_worn(set.id, &set.name, &state.equipped);
-            set.slots = fresh.slots;
-            changed = true;
-        }
+        controls.push(("Done".to_owned(), done_r));
+        let done = kit::button(p, ctx, done_r, "Done", true) || entered;
         self.equipment_sets.controls = controls;
         if changed {
             if let Some(s) = self.equipment_sets.find_mut(id) {

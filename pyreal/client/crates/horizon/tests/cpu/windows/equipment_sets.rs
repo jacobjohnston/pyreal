@@ -1,5 +1,5 @@
-//! Equipment sets, the Character window's Sets tab: Save Current Equipment makes a set of what
-//! is held and worn, Equip puts it on, and a set dragged to the shortcut bar is put on by a click
+//! Equipment sets, the Character window's Sets tab: New makes a set of what is held and worn,
+//! Equip puts it on, and a set dragged to the shortcut bar is put on by a click
 //! or its key, with RynthSuite on or off. Sets and their bar slots are kept per character.
 
 use pyreal_client_contract::view::{EquipSet, EquipSetSlot};
@@ -141,7 +141,7 @@ fn saved(mut h: Harness, state: &GameState) -> Harness {
     h.ui.windows.show_sets(0.0);
     h.frame(state);
     h.frame(state);
-    click(&mut h, state, "Save Current Equipment");
+    click(&mut h, state, "New");
     assert_eq!(h.ui.windows.equipment_sets.sets.len(), 1);
     assert!(
         h.ui.windows.equipment_sets.editing.is_some(),
@@ -179,8 +179,7 @@ fn saving_what_is_worn_makes_a_set_and_equip_asks_for_it() {
 fn an_edited_set_takes_a_dagger_for_the_off_hand_and_can_empty_a_slot() {
     let state = armed();
     let mut h = saved(Harness::with_built_in_art(), &state);
-    click(&mut h, &state, "row Sword and Board");
-    click(&mut h, &state, "Edit");
+    click(&mut h, &state, "Edit Sword and Board");
     // The shield's row taken off, then the ammunition slot emptied.
     click(&mut h, &state, "Off Hand Take Off");
     click(&mut h, &state, "Ammunition Take Off");
@@ -197,6 +196,15 @@ fn an_edited_set_takes_a_dagger_for_the_off_hand_and_can_empty_a_slot() {
             (None, loc::MISSILE_AMMO)
         ]
     );
+    // The weapon's row unchecked is left alone; checked again, it wears the sword.
+    click(&mut h, &state, "Edit Sword and Board");
+    click(&mut h, &state, "Weapon include");
+    let set = &h.ui.windows.equipment_sets.sets[0];
+    assert!(set.request().slots.iter().all(|s| s.item != Some(SWORD)));
+    click(&mut h, &state, "Weapon include");
+    click(&mut h, &state, "Done");
+    let set = &h.ui.windows.equipment_sets.sets[0];
+    assert!(set.request().slots.iter().any(|s| s.item == Some(SWORD)));
     // The dagger put in the off hand by the set's own rule.
     let mut set = set.clone();
     assert!(set.put_held(
@@ -252,6 +260,59 @@ fn a_set_on_the_bar_is_put_on_by_click_and_key_with_rynthsuite_off() {
     assert_eq!(h.ui.windows.equipment_sets.sets.len(), 1);
 }
 
+/// Equipment Sets off: the Sets tab is left out, a set on the bar is neither drawn nor put on by
+/// a click or its key, and the runtime may use its slot; the sets are kept and come back on.
+#[test]
+fn equipment_sets_off_leaves_out_the_sets_tab_and_the_sets_on_the_bar() {
+    let state = armed();
+    let mut h = saved(Harness::with_built_in_art(), &state);
+    let from = control(&h, "tile Sword and Board");
+    let to = slot_rect(&h, 3);
+    drag(&mut h, &state, from, to);
+    assert!(h.ui.windows.bar_set(3).is_some(), "on by default");
+    assert_ne!(h.ui.windows.bar_button_slots() & 1 << 3, 0);
+    h.ui.options.equipment_sets = false;
+    h.frame(&state);
+    assert!(h.ui.windows.bar_set(3).is_none());
+    assert_eq!(
+        h.ui.windows.bar_button_slots() & 1 << 3,
+        0,
+        "the slot is free"
+    );
+    // The Sets tab is not drawn, even when asked for.
+    h.ui.windows.show_sets(0.0);
+    h.ui.windows.equipment_sets.controls.clear();
+    h.frame(&state);
+    h.frame(&state);
+    assert!(h.ui.windows.equipment_sets.controls.is_empty());
+    // A click on the slot and its key put nothing on; the slot shows no set's name.
+    let slot = slot_rect(&h, 3);
+    let mut asked = click_at(&mut h, &state, slot);
+    h.input.actions.push(SLOT_KEY + 3);
+    asked.extend(h.frame(&state).requests);
+    asked.extend(h.frame(&state).requests);
+    assert!(equips(&asked).is_empty(), "{asked:?}");
+    h.move_to(slot.x + slot.w / 2.0, slot.y + slot.h / 2.0);
+    for _ in 0..40 {
+        h.frame(&state);
+    }
+    assert!(
+        h.ui.hud
+            .shown_tip()
+            .is_none_or(|(t, _)| t != "Sword and Board"),
+        "no set tooltip"
+    );
+    // On again, the set and its slot are back.
+    assert_eq!(h.ui.windows.equipment_sets.sets.len(), 1);
+    h.ui.options.equipment_sets = true;
+    h.frame(&state);
+    assert!(h.ui.windows.bar_set(3).is_some());
+    h.input.actions.push(SLOT_KEY + 3);
+    let mut asked = h.frame(&state).requests;
+    asked.extend(h.frame(&state).requests);
+    assert_eq!(equips(&asked), [sword_and_board()]);
+}
+
 #[test]
 fn sets_and_their_bar_slots_are_kept_per_character() {
     let dir = std::env::temp_dir().join(format!("pyreal-equipment-sets-{}", std::process::id()));
@@ -287,4 +348,84 @@ fn sets_and_their_bar_slots_are_kept_per_character() {
     assert!(theirs.ui.windows.equipment_sets.sets.is_empty());
     assert!(theirs.ui.windows.bar_set(5).is_none());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The tooltip's title over `label`'s control, and whether the pad's focus can land on it.
+fn tip_and_focus(h: &mut Harness, state: &GameState, label: &str) -> (Option<String>, bool) {
+    let r = control(h, label);
+    let (x, y) = centre(r);
+    h.move_to(x, y);
+    h.frame(state);
+    h.frame(state);
+    let title = h.ui.windows.tip().map(|(t, _)| t.clone());
+    let focus = h.input.nav.last.targets.iter().any(|t| {
+        let (cx, cy) = centre(t.rect);
+        r.contains(cx, cy)
+    });
+    h.move_to(0.0, 0.0);
+    h.frame(state);
+    (title, focus)
+}
+
+/// The Sets tab's buttons show tooltips naming them, and the pad's focus can land on them, in the
+/// list and in the editor.
+#[test]
+fn the_sets_tab_s_buttons_have_tooltips_and_take_the_pad_s_focus() {
+    let state = armed();
+    let mut h = saved(Harness::with_built_in_art(), &state);
+    for (label, title) in [
+        ("Equip Sword and Board", "Equip"),
+        ("Edit Sword and Board", "Edit"),
+        ("Delete Sword and Board", "Delete"),
+        ("New", "New Set"),
+    ] {
+        let (tip, focus) = tip_and_focus(&mut h, &state, label);
+        assert_eq!(tip.as_deref(), Some(title), "{label}'s tooltip");
+        assert!(focus, "the pad's focus reaches {label}");
+    }
+    click(&mut h, &state, "Edit Sword and Board");
+    for (label, title) in [
+        ("Weapon Wear", "Wear"),
+        ("Off Hand include", "Include This Slot"),
+        ("Ammunition Take Off", "Take Off"),
+        ("Armor, Clothing and Jewelry", "Armor, Clothing and Jewelry"),
+    ] {
+        let (tip, focus) = tip_and_focus(&mut h, &state, label);
+        assert_eq!(tip.as_deref(), Some(title), "{label}'s tooltip");
+        assert!(focus, "the pad's focus reaches {label}");
+    }
+}
+
+/// A set's red Delete asks first: Keep leaves the set, and Delete takes it away with the other
+/// sets left as they were.
+#[test]
+fn a_set_s_row_deletes_it_after_asking() {
+    use pyreal_horizon::ui::input::vk;
+    let state = armed();
+    let mut h = saved(Harness::with_built_in_art(), &state);
+    click(&mut h, &state, "New");
+    click(&mut h, &state, "Done");
+    let names = |h: &Harness| -> Vec<String> {
+        h.ui.windows
+            .equipment_sets
+            .sets
+            .iter()
+            .map(|s| s.name.clone())
+            .collect()
+    };
+    assert_eq!(names(&h), ["Sword and Board", "Set 1"]);
+    // Escape answers Keep.
+    click(&mut h, &state, "Delete Sword and Board");
+    assert!(h.ui.windows.questions_open(), "Delete asks first");
+    h.input.keys.push(vk::ESCAPE);
+    h.frame(&state);
+    h.frame(&state);
+    assert!(!h.ui.windows.questions_open());
+    assert_eq!(names(&h), ["Sword and Board", "Set 1"]);
+    // Enter answers Delete.
+    click(&mut h, &state, "Delete Sword and Board");
+    h.input.keys.push(vk::ENTER);
+    h.frame(&state);
+    h.frame(&state);
+    assert_eq!(names(&h), ["Set 1"]);
 }

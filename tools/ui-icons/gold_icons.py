@@ -13,6 +13,9 @@ gold, the one the menu icons were matched by:
 4. Grit: a slight, fine grain and faint mottling, added after the tone so it stays small.
 5. A dark brown rim round the shape; then 96, 64 and 32 px with a light sharpen.
 
+An icon whose name ends in `-red` is for a step that cannot be taken back: the same light, coloured
+from near-black up through the red of the interface's danger buttons.
+
 With `--no-pack` the icons are only written to the work folder. Otherwise each is put in
 `pyreal/client/crates/horizon/pieces/` at its manifest place (or below the last piece of each
 atlas when it is new) as `icon.<name>`, 32 layout units square.
@@ -317,12 +320,73 @@ def pin():
     return body, detail
 
 
+def cuirass():
+    edge = ("M128 52 Q160 92 192 92 Q224 92 256 52 L318 78 Q330 140 300 176 Q288 250 300 320 "
+            "Q192 360 84 320 Q96 250 84 176 Q54 140 66 78 Z")
+    body = f'<path d="{edge}" {W}/>'
+    # The ridge down the middle, the chest's curve and the waist bands bow down as the front rounds.
+    detail = (f'<path d="{edge}" fill="none" stroke="white" stroke-width="6"/>' + line(192, 96, 192, 334, 6)
+              + '<path d="M96 168 Q144 214 192 200 Q240 214 288 168" fill="none" stroke="white" stroke-width="6"/>'
+              + ellipse_arc(192, 252, 106, 26, 0, math.pi, 5) + ellipse_arc(192, 286, 108, 28, 0, math.pi, 5))
+    return body, detail
+
+
+def quill():
+    # The feather from the upper right down to the nib at the lower left.
+    vane = "M338 28 Q368 136 266 214 Q204 262 134 276 Q146 208 194 146 Q256 66 338 28 Z"
+    body = (f'<path d="{vane}" {W}/>'
+            f'<polygon points="{bar(80, 320, 170, 232, 30)}" {W}/>'
+            '<polygon points="48,354 62,292 112,336" fill="white"/>')
+    detail = (f'<path d="M326 46 Q266 150 150 262" fill="none" stroke="white" stroke-width="7"/>'
+              + "".join(line(x, y, x - 40, y - 4, 4) for x, y in ((290, 104), (262, 140), (232, 176), (204, 208)))
+              + "".join(line(x, y, x + 4, y + 40, 4) for x, y in ((290, 104), (262, 140), (232, 176)))
+              + line(68, 330, 90, 308, 4))
+    return body, detail
+
+
+def waste_bin():
+    body = (f'<path d="M86 112 L298 112 L272 348 L112 348 Z" {W}/>'
+            f'<rect x="64" y="80" width="256" height="36" rx="10" {W}/>'
+            f'<rect x="152" y="44" width="80" height="44" rx="12" {W}/>')
+    # The ribs lean in toward the narrower foot.
+    detail = (line(64, 118, 320, 118, 7)
+              + '<rect x="168" y="58" width="48" height="22" rx="6" fill="black"/>'
+              + "".join(line(192 + d, 146, 192 + d * 0.78, 322, 8) for d in (-64, 0, 64)))
+    return body, detail
+
+
+def plus():
+    body = (f'<polygon points="152,40 232,40 232,152 344,152 344,232 232,232 232,344 152,344 152,232 40,232 '
+            f'40,152 152,152" {W}/>')
+    detail = ('<polygon points="174,62 210,62 210,174 322,174 322,210 210,210 210,322 174,322 174,210 62,210 '
+              '62,174 174,174" fill="none" stroke="white" stroke-width="6"/>')
+    return body, detail
+
+
+def bag():
+    # A drawstring sack: the flared mouth, the neck tied, and the body full and round below it.
+    body = ('<path d="M150 70 Q192 92 234 70 L262 52 Q270 96 230 128 L226 140 Q330 190 324 272 '
+            'Q318 346 192 350 Q66 346 60 272 Q54 190 158 140 L154 128 Q114 96 122 52 Z" fill="white"/>')
+    # The cord bows round the neck, and the folds curve with the body's front.
+    detail = (ellipse_arc(192, 134, 46, 12, 0, math.pi, 10)
+              + '<circle cx="246" cy="150" r="11" fill="white"/>'
+              + line(246, 158, 262, 196, 6)
+              + '<path d="M150 178 Q120 236 132 300" fill="none" stroke="white" stroke-width="5"/>'
+              + '<path d="M234 178 Q264 236 252 300" fill="none" stroke="white" stroke-width="5"/>'
+              + ellipse_arc(192, 70, 42, 10, 0, math.pi, 5))
+    return body, detail
+
+
 ICONS = {"coins": coins, "hourglass": hourglass, "luminance": luminance, "stamp": stamp,
          "key": key, "note": note, "swords": swords,
          # The Admin window's pages and cards.
          "wand": wand, "players": players, "compass": compass, "target": target, "chest": chest,
          "globe": globe, "scroll": scroll, "portal": portal, "shield": shield, "crown": crown,
-         "horn": horn, "cloud": cloud, "flag": flag, "lens": lens, "pin": pin}
+         "horn": horn, "cloud": cloud, "flag": flag, "lens": lens, "pin": pin,
+         # The Character window's Sets tab.
+         "cuirass": cuirass, "quill": quill, "bag": bag, "plus": plus,
+         # In red, for a step that cannot be taken back.
+         "bin-red": waste_bin}
 
 
 def gold_ramp(manifest, out):
@@ -342,6 +406,24 @@ def gold_ramp(manifest, out):
     for q in range(256):
         seg = pixels[q * n // 256:max(q * n // 256 + 1, (q + 1) * n // 256)]
         ramp.append(tuple(round(sum(p[k] for p in seg) / len(seg)) for k in (1, 2, 3)))
+    with open(out, "wb") as f:
+        f.write(b"P6 256 1 255\n" + bytes(v for c in ramp for v in c))
+
+
+def red_ramp(gold, out):
+    """The gold ramp's light carried over to the danger buttons' red."""
+    with open(gold, "rb") as f:
+        raw = f.read()[len(b"P6 256 1 255\n"):]
+    stops = [(0.0, (34, 8, 6)), (0.45, (0xA0, 0x30, 0x24)), (0.85, (0xFF, 0x80, 0x70)), (1.0, (255, 196, 182))]
+    ramp = []
+    for q in range(256):
+        r, g, b = raw[q * 3:q * 3 + 3]
+        t = (0.299 * r + 0.587 * g + 0.114 * b) / 255
+        for (t0, c0), (t1, c1) in zip(stops, stops[1:]):
+            if t <= t1:
+                u = (t - t0) / (t1 - t0)
+                ramp.append(tuple(round(a + (b2 - a) * u) for a, b2 in zip(c0, c1)))
+                break
     with open(out, "wb") as f:
         f.write(b"P6 256 1 255\n" + bytes(v for c in ramp for v in c))
 
@@ -429,8 +511,10 @@ def main():
         manifest = json.load(f)
     ramp = f"{WORK}/gold.ppm"
     gold_ramp(manifest, ramp)
+    red = f"{WORK}/red.ppm"
+    red_ramp(ramp, red)
     for name in names:
-        make(name, ramp)
+        make(name, red if name.endswith("-red") else ramp)
     if a.preview:
         menu = []
         for m in MENU:

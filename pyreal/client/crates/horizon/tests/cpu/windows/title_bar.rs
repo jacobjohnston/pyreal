@@ -161,11 +161,6 @@ const CHARACTER_CONTENTS: f32 = 584.0;
 /// units.
 const PLAIN_FOOT: f32 = 10.0;
 
-/// How far in from the left of the frame drawn with no art of its own a window's contents start,
-/// and the width of the character window's column for the figure, in layout units.
-const PLAIN_SIDE: f32 = 12.0;
-const DOLL_COLUMN: f32 = 384.0;
-
 #[test]
 fn a_window_opens_as_tall_as_its_contents_with_its_title_bar_over_them_and_its_frame_under_them() {
     for (scale, screen) in SCALES {
@@ -197,6 +192,19 @@ fn a_window_opens_as_tall_as_its_contents_with_its_title_bar_over_them_and_its_f
         );
         // The contents fill the room between the two: the figure's column, its slots from the
         // row over the figure to what is held at its foot, stands in the middle of that room.
+        let gear =
+            h.ui.drops
+                .iter()
+                .find(|(_, t)| {
+                    matches!(
+                        t,
+                        Some(pyreal_horizon::ui::kit::Drop::Target(
+                            pyreal_client_contract::view::DropTarget::EquipCanvas
+                        ))
+                    )
+                })
+                .map(|(r, _)| *r)
+                .expect("the figure and its slots");
         let slots: Vec<Rect> = h
             .input
             .nav
@@ -205,8 +213,8 @@ fn a_window_opens_as_tall_as_its_contents_with_its_title_bar_over_them_and_its_f
             .iter()
             .map(|t| t.rect)
             .filter(|r| {
-                r.x >= rect.x
-                    && r.right() <= rect.x + (PLAIN_SIDE + DOLL_COLUMN) * scale
+                r.x >= gear.x - 0.01
+                    && r.right() <= gear.right() + 0.01
                     && r.y >= rect.y + TITLE_BAR * scale
                     && r.bottom() <= rect.bottom()
             })

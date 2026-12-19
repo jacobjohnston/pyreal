@@ -1185,6 +1185,7 @@ pub fn tab_rects(p: &Painter<'_>, r: Rect, labels: &[&str]) -> Vec<Rect> {
 
 /// Each tab's width in a row of tabs over `r`, `selected` the one shown: each as wide as its name
 /// needs, unless they do not fit, when the selected keeps its width and the others share the rest.
+/// A filled row shares `r` as [`filled_widths`] does.
 fn tab_widths(p: &Painter<'_>, r: Rect, labels: &[&str], selected: usize, fill: bool) -> Vec<f32> {
     tab_widths_marked(p, r, labels, selected, fill, 0.0)
 }
@@ -1201,22 +1202,22 @@ fn tab_widths_marked(
     let k = p.scale;
     let style =
         TextStyle::new(Family::Body, 12.0, p.art.palette().label).edge(p.art.palette().edge);
-    #[allow(clippy::cast_precision_loss)]
-    let share = r.w / labels.len().max(1) as f32;
+    if fill {
+        return filled_widths(
+            r.w,
+            labels
+                .iter()
+                .map(|l| p.measure(&style, l) + room + 16.0 * k),
+        );
+    }
     let mut widths: Vec<f32> = labels
         .iter()
-        .map(|l| {
-            if fill {
-                share
-            } else {
-                (p.measure(&style, l) + room + 34.0 * k).max(70.0 * k)
-            }
-        })
+        .map(|l| (p.measure(&style, l) + room + 34.0 * k).max(70.0 * k))
         .collect();
     #[allow(clippy::cast_precision_loss)]
     let overlap = 4.0 * k * (labels.len().saturating_sub(1)) as f32;
     let total: f32 = widths.iter().sum::<f32>() - overlap;
-    if !fill && total > r.w && labels.len() > 1 {
+    if total > r.w && labels.len() > 1 {
         let keep = widths.get(selected).copied().unwrap_or(0.0).min(r.w * 0.5);
         #[allow(clippy::cast_precision_loss)]
         let rest = ((r.w + overlap - keep) / (labels.len() - 1) as f32).max(28.0 * k);
@@ -1225,6 +1226,39 @@ fn tab_widths_marked(
         }
     }
     widths
+}
+
+/// Tabs sharing `row` alike while every name fits its share, else each its name's `needs` and the
+/// rest shared alike; all made smaller alike where even the names do not fit.
+fn filled_widths(row: f32, needs: impl Iterator<Item = f32>) -> Vec<f32> {
+    let needs: Vec<f32> = needs.collect();
+    #[allow(clippy::cast_precision_loss)]
+    let n = needs.len().max(1) as f32;
+    let share = row / n;
+    let total: f32 = needs.iter().sum();
+    if needs.iter().all(|w| *w <= share) {
+        vec![share; needs.len()]
+    } else if total <= row {
+        let more = (row - total) / n;
+        needs.iter().map(|w| w + more).collect()
+    } else {
+        needs.iter().map(|w| w * row / total).collect()
+    }
+}
+
+/// Where [`tabs_filling`] draws each tab across `r`.
+#[must_use]
+pub fn filled_tab_rects(p: &Painter<'_>, r: Rect, labels: &[&str]) -> Vec<Rect> {
+    let k = p.scale;
+    let mut x = r.x;
+    tab_widths(p, r, labels, 0, true)
+        .into_iter()
+        .map(|w| {
+            let tr = Rect::new(x, r.y, w, r.h);
+            x += w - 4.0 * k;
+            tr
+        })
+        .collect()
 }
 
 /// Where [`tabs`] draws each tab when `selected` is shown.

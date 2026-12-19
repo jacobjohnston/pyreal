@@ -394,48 +394,79 @@ fn the_raise_by_ten_tooltip_says_how_many_it_buys_near_the_cap() {
     assert_eq!(tip.0, "Raise Run by 3");
 }
 
-/// Every tab of the window at its default size shows its whole name, with the five tabs the
-/// Titles tab makes.
+/// At its default size and interface scales 1, 1.5 and 2, every tab of the window shows its
+/// whole name, with the five tabs the Titles tab makes, and the sheet stands close beside the
+/// figure's slots.
 #[test]
-fn no_tab_label_is_cut_at_the_default_width() {
-    use pyreal_client_contract::view::CharacterTitles;
+fn no_tab_label_is_cut_and_the_sheet_stands_by_the_slots_at_each_scale() {
+    use pyreal_client_contract::view::{CharacterTitles, DropTarget};
     use pyreal_horizon::art::Family;
     use pyreal_horizon::draw::DrawList;
+    use pyreal_horizon::ui::kit::{self, Drop};
     use pyreal_horizon::ui::paint::{Painter, TextStyle};
-    let mut state = character();
-    state.titles = CharacterTitles {
-        display: 1,
-        titles: vec![(1, "Swordsman".into())],
-    };
-    let mut h = Harness::with_built_in_art();
-    h.ui.windows.open(WindowId::Character, -1.0);
-    h.frame(&state);
-    h.frame(&state);
-    let snap = h.input.nav.last.clone();
-    let bar = snap.tabs_in(snap.layers.len()).expect("the tabs are noted");
-    let window =
-        h.ui.windows
-            .rects(1.0)
-            .into_iter()
-            .find(|(w, _)| *w == WindowId::Character)
-            .map(|(_, r)| r)
-            .expect("the Character window");
-    let k = window.w / WindowId::Character.geometry().0 .0;
     let art = Art::new(Arc::new(Pieces::built_in()));
-    let mut list = DrawList::default();
-    let p = Painter {
-        list: &mut list,
-        art: &art,
-        scale: k,
-        screen: (1920.0, 1080.0),
-        fade: 1.0,
-    };
-    let style = TextStyle::new(Family::Body, 12.0, 0xFFFF_FFFF);
-    let labels = ["Attributes", "Skills", "Profile", "Titles", "Sets"];
-    // The tabs share the row, each a fifth of it and its name kept 8 units from both sides.
-    let share = bar.w / 5.0;
-    for l in labels {
-        let need = p.measure(&style, l) + 16.0 * k;
-        assert!(need <= share, "{l} needs {need} of the {share} its tab has");
+    for step in [1.0_f32, 1.5, 2.0] {
+        let mut state = character();
+        state.titles = CharacterTitles {
+            display: 1,
+            titles: vec![(1, "Swordsman".into())],
+        };
+        let mut h = Harness::with_built_in_art();
+        h.screen = (1920.0 * step, 1080.0 * step);
+        h.ui.options.scale = Some(step);
+        h.ui.windows.open(WindowId::Character, -1.0);
+        h.frame(&state);
+        h.frame(&state);
+        let window =
+            h.ui.windows
+                .rects(step)
+                .into_iter()
+                .find(|(w, _)| *w == WindowId::Character)
+                .map(|(_, r)| r)
+                .expect("the Character window");
+        let k = window.w / WindowId::Character.geometry().0 .0;
+        assert!(
+            (k - step).abs() < 1e-3,
+            "the window keeps its size at {step}"
+        );
+        let snap = h.input.nav.last.clone();
+        let bar = snap.tabs_in(snap.layers.len()).expect("the tabs are noted");
+        let mut list = DrawList::default();
+        let p = Painter {
+            list: &mut list,
+            art: &art,
+            scale: k,
+            screen: h.screen,
+            fade: 1.0,
+        };
+        let style = TextStyle::new(Family::Body, 12.0, 0xFFFF_FFFF);
+        let labels = ["Attributes", "Skills", "Profile", "Titles", "Sets"];
+        let tabs = kit::filled_tab_rects(&p, bar, &labels);
+        // Each name is kept 8 units from both sides of its tab, as the tabs draw it.
+        for (l, t) in labels.iter().zip(&tabs) {
+            let need = p.measure(&style, l) + 16.0 * k;
+            assert!(
+                need <= t.w + 0.01,
+                "{l} needs {need} of the {} its tab has at {step}",
+                t.w
+            );
+        }
+        let last = tabs.last().expect("the tabs");
+        assert!(
+            last.right() <= bar.right() + 0.01,
+            "the tabs stay in their row at {step}"
+        );
+        // The tabs start 12 units into the sheet, the sheet 12 units past the slots.
+        let gear =
+            h.ui.drops
+                .iter()
+                .find(|(_, t)| matches!(t, Some(Drop::Target(DropTarget::EquipCanvas))))
+                .map(|(r, _)| *r)
+                .expect("the figure and its slots");
+        let gap = bar.x - gear.right();
+        assert!(
+            gap <= 26.0 * k,
+            "the tabs stand {gap} past the slots at {step}"
+        );
     }
 }

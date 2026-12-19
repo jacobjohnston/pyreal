@@ -11641,7 +11641,7 @@ fn draw_dreamweave_s_earned_stamp_lines_for_a_person_to_look_at() {
 /// The Character window's Sets tab, a set being edited with its off-hand Dagger missing, the
 /// Attributes tab with all five tabs, and two sets on the shortcut bar with one's tooltip, into
 /// `<PYREAL_UI_SHOTS>/sets-*.png`. Set `PYREAL_MAP_DATS` to the retail data files for the items'
-/// pictures.
+/// pictures and `PYREAL_UI_SCALE` to an interface scale.
 #[test]
 #[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
 fn draw_equipment_sets_for_a_person_to_look_at() {
@@ -11719,6 +11719,22 @@ fn draw_equipment_sets_for_a_person_to_look_at() {
         loc::MISSILE_AMMO,
         0,
     );
+    let hauberk = item(
+        5,
+        "Chainmail Hauberk",
+        t::ARMOR,
+        0x0600_0FC7,
+        loc::CHEST_ARMOR,
+        0,
+    );
+    let ring = item(
+        6,
+        "Copper Ring",
+        t::JEWELRY,
+        0x0600_10B2,
+        loc::FINGER_WEAR,
+        0,
+    );
     let state = GameState {
         in_world: true,
         connected: true,
@@ -11726,7 +11742,13 @@ fn draw_equipment_sets_for_a_person_to_look_at() {
         address: "127.0.0.1:9000".into(),
         player_id: Some(ObjectId(0x5000_0001)),
         equipped: vec![sword.clone(), shield.clone()],
-        pack: vec![dagger.clone(), bow.clone(), arrow.clone()],
+        pack: vec![
+            dagger.clone(),
+            bow.clone(),
+            arrow.clone(),
+            hauberk.clone(),
+            ring.clone(),
+        ],
         pack_capacity: Some(102),
         // A title, so the window has its Titles tab as well.
         titles: CharacterTitles {
@@ -11741,12 +11763,17 @@ fn draw_equipment_sets_for_a_person_to_look_at() {
         item: Some(i.id),
         name: i.name.clone(),
     };
+    let step: f32 = std::env::var("PYREAL_UI_SCALE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1.0);
     let mut h = Harness {
         ui: HorizonUi::new(Arc::clone(&art), Default::default()),
         list: DrawList::default(),
         input: InputFrame::default(),
-        screen: (W as f32, H as f32),
+        screen: (W as f32 * step, H as f32 * step),
     };
+    h.ui.options.scale = Some(step);
     h.frame(&state);
     let sets = &mut h.ui.windows.equipment_sets;
     sets.add(EquipmentSet::from_worn(
@@ -11775,6 +11802,11 @@ fn draw_equipment_sets_for_a_person_to_look_at() {
                 item: None,
                 name: String::new(),
             },
+            wear(&hauberk, loc::CHEST_ARMOR),
+            SetSlot {
+                choice: Choice::Leave,
+                ..wear(&ring, loc::FINGER_WEAR_LEFT)
+            },
         ],
     });
     let mut archer = EquipmentSet {
@@ -11793,7 +11825,7 @@ fn draw_equipment_sets_for_a_person_to_look_at() {
     settle(&mut h, &state);
     let character = |h: &Harness| {
         h.ui.windows
-            .rects(1.0)
+            .rects(step)
             .into_iter()
             .find(|(w, _)| *w == WindowId::Character)
             .map(|(_, r)| r)
@@ -11803,10 +11835,55 @@ fn draw_equipment_sets_for_a_person_to_look_at() {
     h.ui.windows.equipment_sets.chosen = Some(0x51);
     settle(&mut h, &state);
     write_part(&dir.join("sets-tab.png"), &h, &art, Some(r));
+    // The question a set's Delete asks, answered Keep.
+    h.ui.windows.equipment_sets.delete_asked = Some(0x53);
+    settle(&mut h, &state);
+    write_part(
+        &dir.join("sets-delete.png"),
+        &h,
+        &art,
+        Some(pyreal_horizon::draw::Rect::new(
+            0.0,
+            0.0,
+            W as f32 * step,
+            H as f32 * step,
+        )),
+    );
+    h.ui.windows.equipment_sets.delete_asked = None;
+    settle(&mut h, &state);
+    // A control's tooltip, the pointer resting on it.
+    let hover = |h: &mut Harness, name: &str| {
+        let c =
+            h.ui.windows
+                .equipment_sets
+                .controls
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, c)| *c)
+                .expect("the control");
+        h.move_to(c.x + c.w / 2.0, c.y + c.h / 2.0);
+        settle(h, &state);
+    };
+    // Room right of the window for a tooltip that runs past it.
+    let wide = pyreal_horizon::draw::Rect::new(r.x, r.y, r.w + 280.0 * step, r.h + 70.0 * step);
+    hover(&mut h, "New");
+    write_part(&dir.join("sets-tab-tip.png"), &h, &art, Some(wide));
+    h.move_to(0.0, 0.0);
     h.ui.windows.equipment_sets.chosen = Some(0x52);
     h.ui.windows.equipment_sets.editing = Some(0x52);
     settle(&mut h, &state);
     write_part(&dir.join("sets-editor.png"), &h, &art, Some(r));
+    // The armor, clothing and jewelry rows opened.
+    hover(&mut h, "Armor, Clothing and Jewelry");
+    h.press();
+    h.frame(&state);
+    h.release();
+    h.move_to(0.0, 0.0);
+    settle(&mut h, &state);
+    write_part(&dir.join("sets-editor-open.png"), &h, &art, Some(r));
+    hover(&mut h, "Off Hand include");
+    write_part(&dir.join("sets-editor-tip.png"), &h, &art, Some(wide));
+    h.move_to(0.0, 0.0);
     // Round from the last tab to the first.
     h.ui.windows.equipment_sets.editing = None;
     settle(&mut h, &state);
@@ -12125,5 +12202,518 @@ fn draw_loot_modifier_grades_for_a_person_to_look_at() {
             );
             dump_quads(&h, &format!("tooltip-{word}-{}", scheme.word()), Some(part));
         }
+    }
+}
+
+/// The Character window's Attributes tab with all five tabs at its default size, at interface
+/// scales 1, 1.25, 1.5, 1.75 and 2 (or `PYREAL_UI_SCALE` alone), into
+/// `<PYREAL_UI_SHOTS>/character-attributes-<scale>.png`. Set `PYREAL_MAP_DATS` to the retail
+/// data files for the items' pictures.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_character_window_at_each_scale_for_a_person_to_look_at() {
+    use pyreal_client_contract::view::{CharacterTitles, SlotDecoration};
+    use pyreal_horizon::art::AcArt as _;
+    use pyreal_horizon::ui::game::{Item, Modifiers, StatRow};
+    use pyreal_primitives::ObjectId;
+    use pyreal_rules::slots::loc;
+    use pyreal_rules::weenie::item_type as t;
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    store::init();
+    let art = Arc::new(Art::new(Arc::new(
+        pyreal_horizon::pieces::Pieces::built_in(),
+    )));
+    if let Some(dats) = std::env::var_os("PYREAL_MAP_DATS").map(std::path::PathBuf::from) {
+        let store = pyreal_dat::RetailDatStore::open_dir(&dats).expect("the data files open");
+        art.set_ac_store(Arc::new(store));
+    }
+    let item = |i: u32, name: &str, kind: u32, icon: u32, worn: u32| Item {
+        id: ObjectId(0x8000_0700 + i),
+        name: name.into(),
+        ac_icon: Some(icon),
+        stack: Some(1),
+        worn,
+        equip_locations: worn,
+        decoration: Some(SlotDecoration {
+            obj_type: kind,
+            icon_id: icon,
+            ..SlotDecoration::default()
+        }),
+        ..Item::default()
+    };
+    let stat = |name: &str, wire: u32, value: i32, vital: bool, shown: String| StatRow {
+        name: name.into(),
+        wire,
+        vital,
+        shown,
+        modifiers: Modifiers::of(value, value, 0),
+        ..StatRow::default()
+    };
+    let mut stats: Vec<StatRow> = [
+        ("Strength", 173),
+        ("Endurance", 263),
+        ("Coordination", 173),
+        ("Quickness", 173),
+        ("Focus", 300),
+        ("Self", 300),
+    ]
+    .iter()
+    .zip(1..)
+    .map(|((n, v), w)| stat(n, w, *v, false, v.to_string()))
+    .collect();
+    for (w, (n, now, most)) in [
+        ("Health", 254, 254),
+        ("Stamina", 280, 362),
+        ("Mana", 393, 398),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let w = u32::try_from(w).unwrap_or(0) * 2 + 1;
+        stats.push(stat(n, w, most, true, format!("{now} / {most}")));
+    }
+    let state = GameState {
+        in_world: true,
+        connected: true,
+        name: "Ethangar".into(),
+        title: "Adventurer".into(),
+        heritage: "Male Aluvian".into(),
+        level: 90,
+        unassigned_xp: 22_278_077,
+        skill_credits: 6,
+        player_id: Some(ObjectId(0x5000_0001)),
+        stats,
+        equipped: vec![
+            item(
+                0,
+                "Long Sword",
+                t::MELEE_WEAPON,
+                0x0600_10DA,
+                loc::MELEE_WEAPON,
+            ),
+            item(
+                1,
+                "Copper Ring",
+                t::JEWELRY,
+                0x0600_10B2,
+                loc::FINGER_WEAR_LEFT,
+            ),
+        ],
+        titles: CharacterTitles {
+            display: 1,
+            titles: vec![(1, "Adventurer".into())],
+        },
+        ..GameState::default()
+    };
+    let steps: Vec<f32> = std::env::var("PYREAL_UI_SCALE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map_or_else(|| vec![1.0, 1.25, 1.5, 1.75, 2.0], |s| vec![s]);
+    for step in steps {
+        let mut h = Harness {
+            ui: HorizonUi::new(Arc::clone(&art), Default::default()),
+            list: DrawList::default(),
+            input: InputFrame::default(),
+            screen: (W as f32 * step, H as f32 * step),
+        };
+        h.ui.options.scale = Some(step);
+        h.ui.windows.open(WindowId::Character, -1.0);
+        settle(&mut h, &state);
+        let r =
+            h.ui.windows
+                .rects(step)
+                .into_iter()
+                .find(|(w, _)| *w == WindowId::Character)
+                .map(|(_, r)| r);
+        write_part(
+            &dir.join(format!("character-attributes-{step:.2}.png")),
+            &h,
+            &art,
+            r,
+        );
+    }
+}
+
+/// The Interface tab's three feature switches and each feature with its switch on and off, into
+/// `<PYREAL_UI_SHOTS>`: `interface-switches.png` and `-tip.png`; `rarity-{examine,tooltip}-{on,off}`;
+/// `sets-{on,off}` (the Character window and the bar); `dreamweave-{on,off}` (the whole screen).
+/// Set `PYREAL_MAP_DATS` to the retail data files for the items' pictures.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_interface_feature_switches_for_a_person_to_look_at() {
+    use pyreal_client_contract::view::{DropTarget, SlotDecoration};
+    use pyreal_horizon::art::AcArt as _;
+    use pyreal_horizon::draw::Rect;
+    use pyreal_horizon::ui::appraisals::Appraised;
+    use pyreal_horizon::ui::game::{ExaminePane, Examined, Item, Target};
+    use pyreal_horizon::ui::kit::Drop;
+    use pyreal_horizon::ui::panels::equipment_sets::EquipmentSet;
+    use pyreal_horizon::ui::panels::options::SERVER_INTERFACES_CAPTION;
+    use pyreal_primitives::ObjectId;
+    use pyreal_rules::slots::loc;
+    use pyreal_rules::weenie::item_type as t;
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    store::init();
+    let art = Arc::new(Art::new(Arc::new(
+        pyreal_horizon::pieces::Pieces::built_in(),
+    )));
+    if let Some(dats) = std::env::var_os("PYREAL_MAP_DATS").map(std::path::PathBuf::from) {
+        let store = pyreal_dat::RetailDatStore::open_dir(&dats).expect("the data files open");
+        art.set_ac_store(Arc::new(store));
+    }
+    let fresh = || Harness {
+        ui: HorizonUi::new(Arc::clone(&art), Default::default()),
+        list: DrawList::default(),
+        input: InputFrame::default(),
+        screen: (W as f32, H as f32),
+    };
+    let window = |h: &Harness, id: WindowId| {
+        h.ui.windows
+            .rects(1.0)
+            .into_iter()
+            .find(|(w, _)| *w == id)
+            .map(|(_, r)| r)
+    };
+    const ME: ObjectId = ObjectId(0x5000_0001);
+    const TAB: usize = pyreal_horizon::ui::panels::options::tab::INTERFACE;
+    let world = GameState {
+        in_world: true,
+        connected: true,
+        name: "Tester".into(),
+        address: "127.0.0.1:9000".into(),
+        player_id: Some(ME),
+        ..GameState::default()
+    };
+
+    // The Interface tab, scrolled to the switches, and one switch's tooltip.
+    let mut h = fresh();
+    h.frame(&world);
+    h.ui.windows.open(WindowId::Options, 0.0);
+    h.ui.windows.options_page.tab = TAB;
+    settle(&mut h, &world);
+    for _ in 0..200 {
+        let page = &h.ui.windows.options_page;
+        let (Some(list), Some(r)) = (
+            page.control("list"),
+            page.control(SERVER_INTERFACES_CAPTION),
+        ) else {
+            h.ui.windows.options_page.scroll[TAB] += 20.0;
+            h.frame(&world);
+            continue;
+        };
+        if r.bottom() <= list.bottom() - 10.0 {
+            break;
+        }
+        h.ui.windows.options_page.scroll[TAB] += 20.0;
+        h.frame(&world);
+    }
+    settle(&mut h, &world);
+    let options = window(&h, WindowId::Options).expect("the Options window");
+    write_part(&dir.join("interface-switches.png"), &h, &art, Some(options));
+    let r =
+        h.ui.windows
+            .options_page
+            .control(SERVER_INTERFACES_CAPTION)
+            .expect("the server row");
+    let list = h.ui.windows.options_page.control("list").expect("the list");
+    h.move_to(list.x + 30.0, r.y + r.h / 2.0);
+    settle(&mut h, &world);
+    let wide = Rect::new(options.x, options.y, options.w + 300.0, options.h + 160.0);
+    write_part(
+        &dir.join("interface-switches-tip.png"),
+        &h,
+        &art,
+        Some(wide),
+    );
+
+    // Color Items by Rarity: an item graded on several lines, in the Examine window and its
+    // tooltip.
+    const ITEM: ObjectId = ObjectId(0x8000_0040);
+    let runs: [(&str, bool, u8); 10] = [
+        ("Value: 9,850", true, 0),
+        ("Burden: 120", false, 0),
+        ("Skill: Heavy Weapons", true, 0),
+        ("Damage: 33 - 66, Fire", false, 7),
+        ("Speed: Fast (31)", false, 6),
+        ("Bonus to Attack Skill: +18%", false, 8),
+        ("Bonus to Melee Defense: +20%", false, 9),
+        ("Wield requirement: Heavy Weapons 420", true, 0),
+        (
+            "Spells: Blood Drinker VII, Legendary Heavy Weapon Aptitude",
+            true,
+            0,
+        ),
+        ("Workmanship: Superb (9)", true, 7),
+    ];
+    let detail = Examined {
+        id: ITEM,
+        pane: ExaminePane::Item,
+        title: "Fire Tachi".into(),
+        runs: runs
+            .iter()
+            .enumerate()
+            .map(|(i, (t, new, c))| ((*t).into(), i == 0 || !new, *c))
+            .collect(),
+        pieces: vec![vec![
+            ("Spells: ".into(), 0),
+            ("Blood Drinker VII".into(), 6),
+            (", ".into(), 0),
+            ("Legendary Heavy Weapon Aptitude".into(), 9),
+        ]],
+        ..Examined::default()
+    };
+    for on in [true, false] {
+        let word = if on { "on" } else { "off" };
+        let mut h = fresh();
+        h.ui.options.rarity_colours = on;
+        let mut state = GameState {
+            target: Some(Target {
+                id: ITEM,
+                name: "Fire Tachi".into(),
+                ..Target::default()
+            }),
+            examined: Some(detail.clone()),
+            examine_opened: true,
+            ..world.clone()
+        };
+        h.frame(&state);
+        state.examine_opened = false;
+        settle(&mut h, &state);
+        let r = window(&h, WindowId::Examine);
+        write_part(&dir.join(format!("rarity-examine-{word}.png")), &h, &art, r);
+        let mut h = fresh();
+        h.ui.options.rarity_colours = on;
+        let state = GameState {
+            pack: vec![Item {
+                id: ITEM,
+                name: "Fire Tachi".into(),
+                stack: Some(1),
+                ..Item::default()
+            }],
+            appraised: vec![Appraised {
+                id: ITEM,
+                delivery: 1,
+                success: true,
+                detail: detail.clone(),
+                ..Appraised::default()
+            }],
+            ..world.clone()
+        };
+        h.ui.windows.open(WindowId::Inventory, -1.0);
+        h.frame(&state);
+        let at: Rect = h
+            .ui
+            .drops
+            .iter()
+            .rev()
+            .find(|(_, t)| {
+                matches!(t, Some(Drop::Target(DropTarget::ItemListSlot { index: 0, container, .. })) if *container == ME)
+            })
+            .map(|(r, _)| *r)
+            .expect("the first slot is on screen");
+        h.move_to(at.x + at.w / 2.0, at.y + at.w / 2.0);
+        settle(&mut h, &state);
+        assert!(!h.ui.windows.item_details().is_empty(), "the tooltip shows");
+        let part = Rect::new(at.x - 40.0, at.y - 20.0, 600.0, 520.0);
+        write_part(
+            &dir.join(format!("rarity-tooltip-{word}.png")),
+            &h,
+            &art,
+            Some(part),
+        );
+    }
+
+    // Equipment Sets: the Character window on its Sets tab and two sets on the bar.
+    let item = |i: u32, name: &str, kind: u32, icon: u32, valid: u32, worn: u32| Item {
+        id: ObjectId(0x8000_0600 + i),
+        name: name.into(),
+        ac_icon: Some(icon),
+        stack: Some(1),
+        worn,
+        equip_locations: valid,
+        decoration: Some(SlotDecoration {
+            obj_type: kind,
+            icon_id: icon,
+            ..SlotDecoration::default()
+        }),
+        ..Item::default()
+    };
+    let armed = GameState {
+        equipped: vec![
+            item(
+                0,
+                "Long Sword",
+                t::MELEE_WEAPON,
+                0x0600_10DA,
+                loc::MELEE_WEAPON,
+                loc::MELEE_WEAPON,
+            ),
+            item(
+                1,
+                "Kite Shield",
+                t::ARMOR,
+                0x0600_12F7,
+                loc::SHIELD,
+                loc::SHIELD,
+            ),
+        ],
+        pack: vec![item(
+            2,
+            "Shortbow",
+            t::MISSILE_WEAPON,
+            0x0600_1599,
+            loc::MISSILE_WEAPON,
+            0,
+        )],
+        ..world.clone()
+    };
+    let mut h = fresh();
+    h.frame(&armed);
+    let sets = &mut h.ui.windows.equipment_sets;
+    sets.add(EquipmentSet::from_worn(
+        0x51,
+        "Sword and Board",
+        &armed.equipped,
+    ));
+    let bow = Item {
+        worn: loc::MISSILE_WEAPON,
+        ..armed.pack[0].clone()
+    };
+    sets.add(EquipmentSet::from_worn(0x52, "Archer", &[bow]));
+    let ids = sets.ids();
+    h.ui.windows.command_buttons.know_sets(&ids);
+    h.ui.windows
+        .place_command_button(&armed, 0x51, None, Some(2), &mut Vec::new());
+    h.ui.windows
+        .place_command_button(&armed, 0x52, None, Some(3), &mut Vec::new());
+    h.ui.windows.show_sets(0.0);
+    settle(&mut h, &armed);
+    write(&dir.join("sets-on.png"), &h, &art);
+    h.ui.options.equipment_sets = false;
+    settle(&mut h, &armed);
+    write(&dir.join("sets-off.png"), &h, &art);
+
+    // Server-Specific Interfaces: the DreamWeave window open on DreamWeave.
+    let dreamweave = GameState {
+        host: "play.acdreamweave.com".into(),
+        address: "play.acdreamweave.com:9000".into(),
+        world: Some("DreamWeave".into()),
+        server_id: Some("dreamweave".into()),
+        ..world.clone()
+    };
+    let mut h = fresh();
+    h.frame(&dreamweave);
+    h.ui.windows.open(WindowId::DreamWeave, 0.0);
+    settle(&mut h, &dreamweave);
+    write(&dir.join("dreamweave-on.png"), &h, &art);
+    // The Character medallion's menu, which lists the window.
+    let menu = |h: &mut Harness, name: &str| {
+        h.move_to(1666.0, 1041.0);
+        h.press();
+        h.frame(&dreamweave);
+        h.release();
+        settle(h, &dreamweave);
+        let part = Rect::new(1380.0, 760.0, 540.0, 320.0);
+        write_part(&dir.join(name), h, &art, Some(part));
+        // A second click shuts it.
+        h.press();
+        h.frame(&dreamweave);
+        h.release();
+        h.move_to(0.0, 0.0);
+        settle(h, &dreamweave);
+    };
+    menu(&mut h, "dreamweave-menu-on.png");
+    h.ui.options.server_interfaces = false;
+    settle(&mut h, &dreamweave);
+    write(&dir.join("dreamweave-off.png"), &h, &art);
+    menu(&mut h, "dreamweave-menu-off.png");
+
+    // Announce Discovered Places, under Navigation.
+    let mut h = fresh();
+    h.frame(&world);
+    h.ui.windows.open(WindowId::Options, 0.0);
+    h.ui.windows.options_page.tab = TAB;
+    settle(&mut h, &world);
+    let announce = pyreal_horizon::ui::panels::options::ANNOUNCE_PLACES_CAPTION;
+    for _ in 0..400 {
+        let page = &h.ui.windows.options_page;
+        if let (Some(list), Some(r)) = (page.control("list"), page.control(announce)) {
+            if r.bottom() <= list.bottom() - 120.0 {
+                break;
+            }
+        }
+        h.ui.windows.options_page.scroll[TAB] += 20.0;
+        h.frame(&world);
+    }
+    settle(&mut h, &world);
+    let options = window(&h, WindowId::Options).expect("the Options window");
+    write_part(
+        &dir.join("interface-navigation.png"),
+        &h,
+        &art,
+        Some(options),
+    );
+
+    // Show Vendor Terms: the Vendor window's top.
+    let shop = GameState {
+        shop: Some(pyreal_client_contract::view::ShopView {
+            open: true,
+            sell_rate_bits: 1.4f32.to_bits(),
+            buy_rate_bits: 0.9f32.to_bits(),
+            buy_max_value: Some(25_000),
+            buys: vec!["Weapons", "Armor"],
+            ..Default::default()
+        }),
+        ..world.clone()
+    };
+    for on in [true, false] {
+        let mut h = fresh();
+        h.ui.options.vendor_terms = on;
+        settle(&mut h, &shop);
+        let r = window(&h, WindowId::Vendor).expect("the Vendor window");
+        let top = Rect::new(r.x, r.y, r.w, 140.0);
+        let word = if on { "on" } else { "off" };
+        write_part(
+            &dir.join(format!("vendor-terms-{word}.png")),
+            &h,
+            &art,
+            Some(top),
+        );
+    }
+
+    // Show Monster Weaknesses: the target bar's tooltip.
+    let prowler = ObjectId(0x8000_0101);
+    let facing = GameState {
+        target: Some(Target {
+            id: prowler,
+            name: "Drudge Prowler".into(),
+            relation: pyreal_horizon::ui::game::Relation::Hostile,
+            health: Some(0.5),
+            ..Target::default()
+        }),
+        ..world.clone()
+    };
+    for on in [true, false] {
+        let mut h = fresh();
+        h.ui.options.monster_weaknesses = on;
+        h.ui.hud.target_weakness = Some((prowler, "Weak to fire and acid.".into()));
+        h.move_to(1000.0, 70.0);
+        settle(&mut h, &facing);
+        let word = if on { "on" } else { "off" };
+        let part = Rect::new(560.0, 0.0, 800.0, 200.0);
+        write_part(
+            &dir.join(format!("weakness-{word}.png")),
+            &h,
+            &art,
+            Some(part),
+        );
     }
 }
