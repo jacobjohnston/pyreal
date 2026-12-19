@@ -135,7 +135,7 @@ pub struct Details {
     pub gpu_driver: String,
     pub backend: String,
     pub dat_set: DatSet,
-    /// Graphics settings, in the order shown.
+    /// Graphics settings, then the Interface tab's, in the order shown.
     pub settings: Vec<(String, Value)>,
     /// The `@report` line, or none before the world.
     pub place: Option<String>,

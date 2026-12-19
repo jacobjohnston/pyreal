@@ -37,9 +37,10 @@ const TELL_H: f32 = 28.0;
 const INSCRIPTION_MAX: usize = 300;
 
 /// The colours of the description's blocks: plain, raised by magic (green), lowered (red), and
-/// unknown (yellow), as the game's own pane colours them.
-fn run_colour(ctx: &Ctx<'_>, colour: u8) -> u32 {
+/// unknown (yellow), as the game's own pane colours them; a rarity grade only while `graded`.
+fn run_colour(ctx: &Ctx<'_>, colour: u8, graded: bool) -> u32 {
     match colour {
+        6..=9 if !graded => ctx.colours.text(),
         1 => 0xFF7C_E07C,
         2 => 0xFFF0_6A5A,
         3 => 0xFFF0_D060,
@@ -54,6 +55,13 @@ pub(super) fn grade_colour(c: u8) -> Option<u32> {
     c.checked_sub(6)
         .and_then(|i| GRADES.get(usize::from(i)))
         .copied()
+}
+
+/// Each rarity grade among `colours` made plain, for Color Items by Rarity turned off.
+pub(super) fn ungrade<'a>(colours: impl Iterator<Item = &'a mut u8>) {
+    for c in colours.filter(|c| grade_colour(**c).is_some()) {
+        *c = 0;
+    }
 }
 
 /// The coloured pieces of each of `wrapped`, the lines `para` wrapped to, when `pieces` holds
@@ -256,7 +264,7 @@ impl Windows {
             ExaminePane::Item => {
                 // A scroll's known spell and untrained school first, right under the rule.
                 for (note, c) in &e.notes {
-                    lines.push((note.clone(), run_colour(ctx, *c), None));
+                    lines.push((note.clone(), run_colour(ctx, *c, self.rarity_colours), None));
                 }
                 if !e.notes.is_empty() {
                     lines.push((String::new(), 0, None));
@@ -265,14 +273,16 @@ impl Windows {
                     if i > 0 && !same_line {
                         lines.push((String::new(), 0, None));
                     }
-                    let c = run_colour(ctx, *colour);
+                    let c = run_colour(ctx, *colour, self.rarity_colours);
                     for para in run.split('\n') {
                         // Wrapped clear of the scrollbar, which a long text brings.
                         let room = area.w - kit::scrollbar_width(p).map_or(12.0, |w| w + 6.0) * k;
                         let wrapped = p.wrap(&text, para, room);
                         if let Some(segs) = piece_lines(para, &wrapped, &e.pieces) {
                             for seg in segs {
-                                let seg = seg.into_iter().map(|(t, pc)| (t, run_colour(ctx, pc)));
+                                let seg = seg
+                                    .into_iter()
+                                    .map(|(t, pc)| (t, run_colour(ctx, pc, self.rarity_colours)));
                                 pieced.push((lines.len(), seg.collect()));
                                 lines.push((String::new(), c, None));
                             }
@@ -314,7 +324,11 @@ impl Windows {
                     lines.push((String::new(), 0, None));
                 }
                 for (label, value, colour) in e.rows.iter().chain(e.misc.iter()) {
-                    lines.push((label.clone(), run_colour(ctx, *colour), Some(value.clone())));
+                    lines.push((
+                        label.clone(),
+                        run_colour(ctx, *colour, self.rarity_colours),
+                        Some(value.clone()),
+                    ));
                 }
             }
         }

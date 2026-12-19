@@ -83,6 +83,18 @@ pub struct HorizonOptions {
     pub compare_worn: bool,
     /// A skill's tooltip shows how attributes make its base.
     pub skill_formulas: bool,
+    /// Item details color a modifier, a spell or an effect by how rare its roll is.
+    pub rarity_colours: bool,
+    /// The Character window's Sets tab and the sets on the shortcut bar are shown.
+    pub equipment_sets: bool,
+    /// The windows, pages and chat readings only one server has, such as DreamWeave's, are shown.
+    pub server_interfaces: bool,
+    /// The chat tells of a notable place joining the map.
+    pub announce_places: bool,
+    /// The Vendor window shows the vendor's terms beside its tabs.
+    pub vendor_terms: bool,
+    /// The selected monster's bar and the Journal's Spawns tab say what gets through to it.
+    pub monster_weaknesses: bool,
     /// Item Counts shows on the HUD.
     pub item_counts: bool,
     /// New loot goes into the packs its rules name.
@@ -169,6 +181,12 @@ impl Default for HorizonOptions {
             quest_notices_all: false,
             compare_worn: false,
             skill_formulas: false,
+            rarity_colours: true,
+            equipment_sets: true,
+            server_interfaces: true,
+            announce_places: true,
+            vendor_terms: true,
+            monster_weaknesses: true,
             item_counts: false,
             sort_loot: false,
             effects_ending: crate::ui::hud::effects_ending::EndingSoon::OneMinute,
@@ -352,6 +370,12 @@ impl HorizonOptions {
                 }
                 "compare-worn" => o.compare_worn = parse_switch(value),
                 SKILL_FORMULAS_KEY => o.skill_formulas = parse_switch(value),
+                RARITY_COLOURS_KEY => o.rarity_colours = parse_switch(value),
+                EQUIPMENT_SETS_KEY => o.equipment_sets = parse_switch(value),
+                SERVER_INTERFACES_KEY => o.server_interfaces = parse_switch(value),
+                ANNOUNCE_PLACES_KEY => o.announce_places = parse_switch(value),
+                VENDOR_TERMS_KEY => o.vendor_terms = parse_switch(value),
+                MONSTER_WEAKNESSES_KEY => o.monster_weaknesses = parse_switch(value),
                 "item-counts" => o.item_counts = parse_switch(value),
                 "sort-loot" => o.sort_loot = parse_switch(value),
                 "effects-ending" => {
@@ -478,6 +502,12 @@ experience-tracker-hidden={}
 quest-notices-all={}
 compare-worn={}
 {SKILL_FORMULAS_KEY}={}
+{RARITY_COLOURS_KEY}={}
+{EQUIPMENT_SETS_KEY}={}
+{SERVER_INTERFACES_KEY}={}
+{ANNOUNCE_PLACES_KEY}={}
+{VENDOR_TERMS_KEY}={}
+{MONSTER_WEAKNESSES_KEY}={}
 item-counts={}
 sort-loot={}
 effects-ending={}
@@ -524,6 +554,12 @@ key-layout={}
             self.quest_notices_all,
             self.compare_worn,
             self.skill_formulas,
+            self.rarity_colours,
+            self.equipment_sets,
+            self.server_interfaces,
+            self.announce_places,
+            self.vendor_terms,
+            self.monster_weaknesses,
             self.item_counts,
             self.sort_loot,
             self.effects_ending.word(),
@@ -586,8 +622,14 @@ key-layout={}
     /// its Defaults button sets.
     #[must_use]
     pub fn interface_defaults() -> Vec<(String, String)> {
-        Self::default()
-            .to_text()
+        Self::default().interface_settings()
+    }
+
+    /// The Interface tab's own settings as the settings file writes them, in its order: what a bug
+    /// report names.
+    #[must_use]
+    pub fn interface_settings(&self) -> Vec<(String, String)> {
+        self.to_text()
             .lines()
             .filter_map(|line| line.split_once('='))
             .filter(|(key, _)| {
@@ -663,6 +705,24 @@ pub const REMEMBER_WINDOWS_KEY: &str = "remember-windows";
 /// The Show Skill Formulas switch's key.
 pub const SKILL_FORMULAS_KEY: &str = "skill-formulas";
 
+/// The Color Items by Rarity switch's key.
+pub const RARITY_COLOURS_KEY: &str = "rarity-colours";
+
+/// The Equipment Sets switch's key.
+pub const EQUIPMENT_SETS_KEY: &str = "equipment-sets";
+
+/// The Server-Specific Interfaces switch's key.
+pub const SERVER_INTERFACES_KEY: &str = "server-interfaces";
+
+/// The Announce Discovered Places switch's key.
+pub const ANNOUNCE_PLACES_KEY: &str = "announce-places";
+
+/// The Show Vendor Terms switch's key.
+pub const VENDOR_TERMS_KEY: &str = "vendor-terms";
+
+/// The Show Monster Weaknesses switch's key.
+pub const MONSTER_WEAKNESSES_KEY: &str = "monster-weaknesses";
+
 /// The Character Backup switch's key.
 pub const CHARACTER_BACKUP_KEY: &str = "character-backup";
 
@@ -677,7 +737,7 @@ pub const RYNTHSUITE_KEY: &str = "rynthsuite";
 
 /// The settings file's keys the Interface tab shows, but the combat numbers'
 /// ([`crate::ui::combat_numbers::KEYS`]) and the radar's ([`crate::ui::awareness::KEYS`]).
-pub const INTERFACE_KEYS: [&str; 24] = [
+pub const INTERFACE_KEYS: [&str; 30] = [
     "scale",
     CURSOR_SIZE_KEY,
     "colour-scheme",
@@ -690,6 +750,12 @@ pub const INTERFACE_KEYS: [&str; 24] = [
     crate::ui::panels::xp_tracker::HIDDEN_KEY,
     "compare-worn",
     SKILL_FORMULAS_KEY,
+    RARITY_COLOURS_KEY,
+    EQUIPMENT_SETS_KEY,
+    SERVER_INTERFACES_KEY,
+    ANNOUNCE_PLACES_KEY,
+    VENDOR_TERMS_KEY,
+    MONSTER_WEAKNESSES_KEY,
     "item-counts",
     "sort-loot",
     "effects-ending",
@@ -851,6 +917,67 @@ mod tests {
         assert!(!HorizonOptions::parse(&off.to_text()).rynthsuite);
         // The old key's "off" is a saved choice too.
         assert!(!HorizonOptions::parse("automation-menu=false\n").rynthsuite);
+    }
+
+    #[test]
+    fn the_three_feature_switches_start_on_and_an_older_file_keeps_them_on() {
+        let on = |o: &HorizonOptions| (o.rarity_colours, o.equipment_sets, o.server_interfaces);
+        assert_eq!(on(&HorizonOptions::default()), (true, true, true));
+        // A file from before the switches has none of their keys.
+        let old = HorizonOptions::parse("rynthsuite=true\ncompare-worn=true\nsettings-version=2\n");
+        assert_eq!(on(&old), (true, true, true));
+        for key in [
+            RARITY_COLOURS_KEY,
+            EQUIPMENT_SETS_KEY,
+            SERVER_INTERFACES_KEY,
+        ] {
+            assert!(INTERFACE_KEYS.contains(&key));
+            assert!(old.to_text().contains(&format!("{key}=true\n")));
+            assert!(
+                HorizonOptions::interface_defaults().contains(&(key.to_owned(), "true".to_owned()))
+            );
+        }
+    }
+
+    #[test]
+    fn the_places_terms_and_weakness_switches_start_on_and_each_saved_off_stays_off() {
+        let on = |o: &HorizonOptions| (o.announce_places, o.vendor_terms, o.monster_weaknesses);
+        assert_eq!(on(&HorizonOptions::default()), (true, true, true));
+        let old = HorizonOptions::parse("rynthsuite=true\nsettings-version=2\n");
+        assert_eq!(on(&old), (true, true, true));
+        for key in [
+            ANNOUNCE_PLACES_KEY,
+            VENDOR_TERMS_KEY,
+            MONSTER_WEAKNESSES_KEY,
+        ] {
+            assert!(INTERFACE_KEYS.contains(&key));
+            assert!(
+                HorizonOptions::interface_defaults().contains(&(key.to_owned(), "true".to_owned()))
+            );
+        }
+        let places = HorizonOptions::parse("announce-places=false\n");
+        let terms = HorizonOptions::parse("vendor-terms=false\n");
+        let weak = HorizonOptions::parse("monster-weaknesses=false\n");
+        assert_eq!(on(&places), (false, true, true));
+        assert_eq!(on(&terms), (true, false, true));
+        assert_eq!(on(&weak), (true, true, false));
+        for o in [places, terms, weak] {
+            assert_eq!(on(&HorizonOptions::parse(&o.to_text())), on(&o));
+        }
+    }
+
+    #[test]
+    fn each_feature_switch_saved_off_stays_off() {
+        let on = |o: &HorizonOptions| (o.rarity_colours, o.equipment_sets, o.server_interfaces);
+        let rarity = HorizonOptions::parse("rarity-colours=false\n");
+        let sets = HorizonOptions::parse("equipment-sets=false\n");
+        let server = HorizonOptions::parse("server-interfaces=false\n");
+        assert_eq!(on(&rarity), (false, true, true));
+        assert_eq!(on(&sets), (true, false, true));
+        assert_eq!(on(&server), (true, true, false));
+        for o in [rarity, sets, server] {
+            assert_eq!(on(&HorizonOptions::parse(&o.to_text())), on(&o));
+        }
     }
 
     #[test]

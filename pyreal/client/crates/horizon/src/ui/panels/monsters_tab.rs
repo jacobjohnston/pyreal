@@ -720,7 +720,7 @@ impl Windows {
             .monsters_view
             .weakness
             .as_ref()
-            .filter(|(n, _)| m.name.eq_ignore_ascii_case(n))
+            .filter(|(n, _)| self.monster_weaknesses && m.name.eq_ignore_ascii_case(n))
             .map(|(_, w)| w.clone());
         if let Some(w) = &weak {
             p.text(&text, area.x, y, &p.fit(&text, w, area.w));

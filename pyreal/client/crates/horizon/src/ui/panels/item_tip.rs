@@ -438,6 +438,12 @@ impl Windows {
                 .map(|(w, ws)| panel(w, *ws, true, asking)),
         );
         panels.insert(0, first);
+        if !self.rarity_colours {
+            for panel in &mut panels {
+                super::examine::ungrade(panel.lines.iter_mut().map(|(_, c)| c));
+                super::examine::ungrade(panel.pieces.iter_mut().flatten().map(|(_, c)| c));
+            }
+        }
         draw_panels(p, ctx, &panels);
         self.item_details = panels;
         true

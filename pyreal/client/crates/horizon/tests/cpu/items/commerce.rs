@@ -504,3 +504,50 @@ fn a_click_on_a_row_of_the_items_to_sell_selects_its_item() {
     let out = left_click(&mut h, &state, r);
     assert!(out.contains(&UiRequest::Select(SWORD)), "{out:?}");
 }
+
+/// Show Vendor Terms, on by default, puts the vendor's terms beside the tabs with a tooltip; off,
+/// neither the line nor its tooltip is there.
+#[test]
+fn show_vendor_terms_off_leaves_the_terms_line_out() {
+    let mut h = Harness::with_built_in_art();
+    let mut state = in_world();
+    state.shop = Some(ShopView {
+        open: true,
+        sell_rate_bits: 1.4f32.to_bits(),
+        buy_rate_bits: 1.0f32.to_bits(),
+        ..ShopView::default()
+    });
+    h.frame(&state);
+    let w =
+        h.ui.windows
+            .rects(h.ui.layout_scale(h.screen))
+            .into_iter()
+            .find(|(id, _)| *id == WindowId::Vendor)
+            .map(|(_, r)| r)
+            .expect("the Vendor window");
+    // The tooltip's title, wherever the pointer finds it along the window's top.
+    let terms_tip = |h: &mut Harness, state: &GameState| {
+        for dy in (20..110).step_by(6) {
+            for dx in (150..420).step_by(15) {
+                #[allow(clippy::cast_precision_loss)]
+                h.move_to(w.x + dx as f32, w.y + dy as f32);
+                h.frame(state);
+                if h.ui
+                    .windows
+                    .tip()
+                    .is_some_and(|(t, _)| t == "Vendor's Terms")
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    };
+    assert!(terms_tip(&mut h, &state), "on by default");
+    h.ui.options.vendor_terms = false;
+    h.frame(&state);
+    assert!(!terms_tip(&mut h, &state));
+    h.ui.options.vendor_terms = true;
+    h.frame(&state);
+    assert!(terms_tip(&mut h, &state));
+}

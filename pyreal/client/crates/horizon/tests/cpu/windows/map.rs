@@ -2083,3 +2083,37 @@ fn a_world_s_portals_in_a_dungeon_are_left_off_the_world_map() {
     art.set_ac_store(Arc::new(pyreal_dat::testing::open_store_or_fail()));
     assert_eq!(portals(&art), 1, "the hub's portal is underground");
 }
+
+/// Announce Discovered Places off: a place come across joins the map with no chat line.
+#[test]
+fn announce_discovered_places_off_adds_the_place_without_a_chat_line() {
+    let art = built_in();
+    let mut state = player();
+    state.address = "127.0.0.1:9000".into();
+    let (mut h, _) = opened(&art, &state);
+    h.ui.options.announce_places = false;
+    h.frame(&state);
+    h.ui.windows.map_view.zoom = 12.0;
+    h.ui.windows.map_view.centre = map_pixel(42.2, 33.8);
+    h.frame(&state);
+    assert_eq!(kind_marks(&h, PlaceKind::Lifestone), 0);
+    state.here = Some((42.1, 33.6));
+    let mut told = Vec::new();
+    for _ in 0..3 {
+        told.extend(
+            h.frame(&state)
+                .requests
+                .into_iter()
+                .filter_map(|r| match r {
+                    UiRequest::DisplayChatText { text, .. } => Some(text),
+                    _ => None,
+                }),
+        );
+    }
+    assert!(told.is_empty(), "{told:?}");
+    assert_eq!(
+        kind_marks(&h, PlaceKind::Lifestone),
+        1,
+        "on the map all the same"
+    );
+}

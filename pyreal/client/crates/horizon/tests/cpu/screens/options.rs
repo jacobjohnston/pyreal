@@ -455,6 +455,88 @@ fn the_rynthsuite_box_is_ticked_by_default_and_unticking_it_saves_it_off() {
     assert!(h.ui.windows.is_open(WindowId::Monsters));
 }
 
+/// Color Items by Rarity, Show Vendor Terms, Show Monster Weaknesses, Equipment Sets,
+/// Server-Specific Interfaces and Announce Discovered Places are boxes on the Interface tab,
+/// ticked by default, each with a tooltip; unticking one saves its key off.
+#[test]
+fn the_interface_tab_s_feature_boxes_are_ticked_with_tooltips_and_untick_to_off() {
+    use pyreal_horizon::ui::panels::options::{
+        ANNOUNCE_PLACES_CAPTION, EQUIPMENT_SETS_CAPTION, MONSTER_WEAKNESSES_CAPTION,
+        RARITY_COLOURS_CAPTION, SERVER_INTERFACES_CAPTION, VENDOR_TERMS_CAPTION,
+    };
+    let state = in_world();
+    let mut h = options_on("Interface", &state);
+    let page = &h.ui.windows.options_page;
+    assert!(page.rarity_colours && page.equipment_sets && page.server_interfaces);
+    assert!(page.announce_places && page.vendor_terms && page.monster_weaknesses);
+    for (caption, key, tip) in [
+        (
+            RARITY_COLOURS_CAPTION,
+            "rarity-colours",
+            "Colors the numbers, spells and effects in an item's details and tooltips by how rare each roll is. Green is a good roll, then blue and purple, and orange is the rarest.",
+        ),
+        (
+            EQUIPMENT_SETS_CAPTION,
+            "equipment-sets",
+            "Shows the Sets tab in the Character window and the sets on the shortcut bar. Turning it off keeps your sets, and each keeps its place on the bar until an item is put there.",
+        ),
+        (
+            SERVER_INTERFACES_CAPTION,
+            "server-interfaces",
+            "Shows the windows and readings Pyreal makes for one server's own features, such as the DreamWeave window with its quests, bank, mule vault and leaderboards. Turning it off closes them, and Pyreal stops asking that server for them.",
+        ),
+        (
+            ANNOUNCE_PLACES_CAPTION,
+            "announce-places",
+            "Says in the chat when a landmark, dungeon, portal, life stone or bind stone you come across joins your map. Places join your map whether this is on or not.",
+        ),
+        (
+            VENDOR_TERMS_CAPTION,
+            "vendor-terms",
+            "Shows beside the Shop window's Buy and Sell tabs what the vendor charges, what it buys and the most it pays for an item. Point at the line to see all of its terms.",
+        ),
+        (
+            MONSTER_WEAKNESSES_CAPTION,
+            "monster-weaknesses",
+            "Says which kinds of damage hurt a monster most when you point at its bar at the top of the screen, and on the Journal's Spawns tab, where a weakness table knows it.",
+        ),
+    ] {
+        scroll_to(&mut h, &state, caption);
+        let r = control(&h, caption);
+        let list = control(&h, "list");
+        h.move_to(list.x + 30.0, r.y + r.h / 2.0);
+        h.frame(&state);
+        assert_eq!(
+            h.ui.windows.tip().map(|(t, l)| (t.as_str(), l.clone())),
+            Some((caption, vec![tip.to_owned()])),
+            "{caption}'s tooltip"
+        );
+        let out = click_at(&mut h, &state, r.x + 10.0, r.y + r.h / 2.0);
+        assert_eq!(out.settings, [(key.to_owned(), "false".to_owned())]);
+    }
+    assert_eq!(RARITY_COLOURS_CAPTION, "Color Items by Rarity");
+    assert_eq!(EQUIPMENT_SETS_CAPTION, "Equipment Sets");
+    assert_eq!(SERVER_INTERFACES_CAPTION, "Server-Specific Interfaces");
+    assert_eq!(ANNOUNCE_PLACES_CAPTION, "Announce Discovered Places");
+    assert_eq!(VENDOR_TERMS_CAPTION, "Show Vendor Terms");
+    assert_eq!(MONSTER_WEAKNESSES_CAPTION, "Show Monster Weaknesses");
+}
+
+/// A saved off unticks each feature's box.
+#[test]
+fn saved_feature_switches_off_show_their_boxes_unticked() {
+    let state = in_world();
+    let mut h = Harness::new(HorizonOptions::parse(
+        "rarity-colours=false\nequipment-sets=false\nserver-interfaces=false\nannounce-places=false\nvendor-terms=false\nmonster-weaknesses=false\n",
+    ));
+    h.frame(&state);
+    h.ui.windows.open(WindowId::Options, -1.0);
+    h.frame(&state);
+    let page = &h.ui.windows.options_page;
+    assert!(!page.rarity_colours && !page.equipment_sets && !page.server_interfaces);
+    assert!(!page.announce_places && !page.vendor_terms && !page.monster_weaknesses);
+}
+
 /// A saved off starts RynthSuite off, its windows not offered.
 #[test]
 fn a_saved_rynthsuite_off_starts_with_its_windows_not_offered() {

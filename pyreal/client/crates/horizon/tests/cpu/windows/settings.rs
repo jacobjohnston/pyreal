@@ -491,7 +491,7 @@ fn the_client_page_is_an_interface_tab_a_graphics_tab_and_a_sound_tab() {
         "Interface Scale",
         "Color Scheme",
         BLUR_CAPTION,
-        "Status Bar Style",
+        "Color Items by Rarity",
         "Assess Looted Items",
     ] {
         assert!(has(&interface, row), "{row}");

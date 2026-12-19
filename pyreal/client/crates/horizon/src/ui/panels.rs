@@ -53,6 +53,7 @@ pub mod loot_editor;
 pub mod map;
 mod map_spawns;
 pub mod marks;
+pub mod meta_face;
 pub mod monster_rules;
 pub mod monsters_tab;
 mod navigate;
@@ -150,13 +151,17 @@ pub enum WindowId {
     CommandButtons,
     /// The DreamWeave window, only on DreamWeave, whether RynthSuite is on or not.
     DreamWeave,
+    /// RynthSuite's Meta panel: the meta chosen, its switch, and its rules by state.
+    Meta,
+    /// RynthSuite's Edit Meta Rule window: the Meta panel's rule editor on its own.
+    MetaRule,
     /// A plugin's window, by its number in the plugins' seat
     /// ([`crate::ui::plugins::PluginSeat::number_of`]).
     Plugin(u32),
 }
 
 impl WindowId {
-    pub const ALL: [Self; 39] = [
+    pub const ALL: [Self; 41] = [
         Self::Character,
         Self::Inventory,
         Self::Actions,
@@ -196,6 +201,9 @@ impl WindowId {
         Self::DungeonMap,
         Self::CommandButtons,
         Self::DreamWeave,
+        // Last, so the pop-out windows kept by number keep theirs.
+        Self::Meta,
+        Self::MetaRule,
     ];
 
     /// RynthSuite's windows, which the Enable RynthSuite switch shows and hides.
@@ -211,6 +219,8 @@ impl WindowId {
                 | Self::RynthSettings
                 | Self::DungeonMap
                 | Self::CommandButtons
+                | Self::Meta
+                | Self::MetaRule
         )
     }
 
@@ -246,6 +256,8 @@ impl WindowId {
             "scribe" | "scrolls" => Self::Scribe,
             "filter-items" | "filter" => Self::FilterItems,
             "command-buttons" | "buttons" => Self::CommandButtons,
+            "meta" | "metas" => Self::Meta,
+            "meta-rule" => Self::MetaRule,
             "dreamweave" => Self::DreamWeave,
             _ => return None,
         })
@@ -291,6 +303,8 @@ impl WindowId {
             Self::RynthSettings => "RynthSuite Settings",
             Self::Scribe => "Level VIII Scrolls",
             Self::CommandButtons => "Command Buttons",
+            Self::Meta => "Meta",
+            Self::MetaRule => "Edit Meta Rule",
             Self::DreamWeave => "DreamWeave",
             Self::Plugin(_) => "Plugin",
         }
@@ -353,6 +367,10 @@ impl WindowId {
             Self::FilterItems => ((480.0, 300.0), (592.0, 220.0)),
             // A few rows of buttons, or their edit rows; at the RynthAi panel's size.
             Self::CommandButtons => ((520.0, 300.0), (560.0, 220.0)),
+            // RynthSuite's Meta panel's size: the file bar, and room for a condition and its action.
+            Self::Meta => ((560.0, 560.0), (600.0, 120.0)),
+            // RynthSuite's Edit Meta Rule window's size, beside the Meta panel.
+            Self::MetaRule => ((480.0, 420.0), (640.0, 180.0)),
             // The card's commands with their words beside them, and room for its seven tabs.
             Self::DreamWeave => ((820.0, 620.0), (500.0, 110.0)),
             // Sized by its nodes and placed in turn: [`Windows::geometry_of`].
@@ -485,9 +503,8 @@ pub fn slot_drop(mask: u32, places: u32) -> Option<pyreal_client_contract::view:
     Some(pyreal_client_contract::view::DropTarget::EquipLocation { mask, side })
 }
 
-/// The width of the Character window's column for the figure and its slots, which stand centred
-/// in it, the sheet beside it.
-const DOLL_COLUMN: f32 = 384.0;
+/// The space between the Character window's figure and its slots and the sheet beside them.
+const DOLL_GAP: f32 = 12.0;
 
 /// What is held, in a row of its own at the foot.
 const HELD_SLOTS: [(&str, u32); 3] = {
@@ -806,6 +823,16 @@ pub struct Windows {
     pub compare_worn: bool,
     /// A skill's tooltip shows how attributes make its base.
     pub skill_formulas: bool,
+    /// Color Items by Rarity: item details color what they grade.
+    pub rarity_colours: bool,
+    /// Equipment Sets: the Sets tab and the sets on the shortcut bar are shown.
+    pub sets_shown: bool,
+    /// Server-Specific Interfaces: a server's own window and readings, such as DreamWeave's.
+    pub server_interfaces: bool,
+    /// Show Vendor Terms: the Vendor window's line of the vendor's terms.
+    pub vendor_terms: bool,
+    /// Show Monster Weaknesses: the target bar's and the Spawns tab's weakness line.
+    pub monster_weaknesses: bool,
     /// The items on Item Counts, whether the setting shows it, and where the Quest Tracker's
     /// foot was last drawn, which it stands under.
     pub item_counts: item_counts::ItemCounts,
@@ -871,6 +898,14 @@ pub struct Windows {
     pub buttons_picking: Option<(command_buttons::Scope, usize)>,
     /// The Command Buttons window's controls this frame by name, for tests.
     pub buttons_controls: Vec<(String, Rect)>,
+    /// The Meta panel, RynthCore's MetaFace, and the Edit Meta Rule window, a second one that
+    /// only shows its rule editor.
+    meta_face: meta_face::MetaFace,
+    meta_rule: meta_face::MetaFace,
+    /// The Meta window's controls this frame by name, for tests.
+    pub meta_controls: Vec<(String, Rect)>,
+    /// The Edit Meta Rule window's controls this frame by name, for tests.
+    pub meta_rule_controls: Vec<(String, Rect)>,
     pub sorter: sort::Sorter,
     pub sort_loot: bool,
     pub sort_menu: Option<sort::SortMenu>,
@@ -1234,6 +1269,8 @@ impl Windows {
             || (self.is_open(WindowId::LootEditor) && self.loot_editor.typing())
             || (self.is_open(WindowId::RynthSettings) && self.rynth_settings.typing())
             || (self.is_open(WindowId::RynthAi) && self.dash_typing)
+            || (self.is_open(WindowId::Meta) && self.meta_face.typing())
+            || (self.is_open(WindowId::MetaRule) && self.meta_rule.typing())
     }
 
     /// Escape taken by what stands over every window: a key the key bindings page is waiting
@@ -1246,6 +1283,7 @@ impl Windows {
             || self.options_page.menu.is_some()
             || self.filter_list.is_some()
             || self.buttons_list_open()
+            || self.meta_list_open()
     }
 
     /// Whether window `id` takes Escape itself, for a list, menu, question or box open in it,
@@ -1260,6 +1298,8 @@ impl Windows {
             WindowId::Items => self.item_rules.takes_escape(),
             WindowId::LootEditor => self.loot_editor.takes_escape(),
             WindowId::RynthSettings => self.rynth_settings.takes_escape(),
+            WindowId::Meta => self.meta_face.takes_escape(),
+            WindowId::MetaRule => self.meta_rule.takes_escape(),
             WindowId::Map => self.map_view.menu.is_some() || self.map_view.route_ask.is_some(),
             _ => false,
         }
@@ -1435,6 +1475,7 @@ impl Windows {
         }
         self.follow_examine(ctx, state, out);
         self.follow_loot(ctx, state, out);
+        self.follow_meta();
         self.follow_container_selection(state, out);
         self.follow_split(state, out);
         self.follow_picks(state);
@@ -1752,6 +1793,8 @@ impl Windows {
             WindowId::RynthSettings => self.rynth_settings_window(p, ctx, state, body, out),
             WindowId::Scribe => self.scribe_window(p, ctx, body),
             WindowId::CommandButtons => self.command_buttons_window(p, ctx, state, body),
+            WindowId::Meta => self.meta_window(p, ctx, state, body),
+            WindowId::MetaRule => self.meta_rule_window(p, ctx, state, body),
             WindowId::DreamWeave => self.dreamweave_window(p, ctx, state, body, out),
             WindowId::Plugin(n) => self.plugin_window(p, ctx, n, body),
         }
@@ -1858,8 +1901,8 @@ impl Windows {
         let k = p.scale;
         // The figure with its slots around it; the character's sheet on
         // the right.
-        // The figure's column, narrower than its share of the window and centred in it; the
-        // whole of it stood in the middle of the window's height, made smaller to fit there.
+        // The figure's column at the window's left edge, the sheet taking the rest; the whole of
+        // it stood in the middle of the window's height, made smaller to fit there.
         // Each sigil the character has unlocked; with none, no row is kept for them.
         let sigils: Vec<&(&str, u32)> = SIGIL_SLOTS
             .iter()
@@ -1882,7 +1925,7 @@ impl Windows {
         let sigil_row = sigil_units * u;
         let tall = units * u;
         let gear = Rect::new(
-            body.x + (DOLL_COLUMN * k - gear_w) / 2.0,
+            body.x,
             body.y + ((body.h - tall) / 2.0).max(0.0),
             gear_w,
             tall,
@@ -2024,8 +2067,8 @@ impl Windows {
                 self.tip = Some(((*name).to_owned(), vec![what]));
             }
         }
-        // The character's sheet beside the figure's column.
-        let sheet_x = body.x + (DOLL_COLUMN + 12.0) * k;
+        // The character's sheet beside the figure's column, taking the rest of the width.
+        let sheet_x = gear.right() + DOLL_GAP * k;
         let mid = Rect::new(sheet_x, body.y, body.right() - sheet_x, body.h);
         kit::panel(p, mid, 0.5);
         let head =
@@ -2063,10 +2106,15 @@ impl Windows {
         if self.titles_tab_shown(state) {
             labels.push("Titles");
         }
-        let sets_tab = labels.len();
-        labels.push("Sets");
-        if std::mem::take(&mut self.equipment_sets.show_tab) {
-            self.character_tab = sets_tab;
+        // Equipment Sets turned off leaves the Sets tab out.
+        let sets_tab = self.sets_shown.then_some(labels.len());
+        if let Some(t) = sets_tab {
+            labels.push("Sets");
+            if std::mem::take(&mut self.equipment_sets.show_tab) {
+                self.character_tab = t;
+            }
+        } else {
+            self.equipment_sets.show_tab = false;
         }
         self.character_tab = self.character_tab.min(labels.len() - 1);
         let margin = 12.0 * k;
@@ -2116,7 +2164,7 @@ impl Windows {
                 ),
                 out,
             ),
-            t if t == sets_tab => self.sets_tab(p, ctx, state, tab_area, out),
+            t if Some(t) == sets_tab => self.sets_tab(p, ctx, state, tab_area, out),
             titles::TAB => self.titles_tab(p, ctx, state, tab_area, out),
             _ => {
                 row(p, y, "Experience", crate::ui::hud::grouped(state.total_xp));

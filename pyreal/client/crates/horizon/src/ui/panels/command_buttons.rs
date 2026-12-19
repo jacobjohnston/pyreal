@@ -1161,15 +1161,13 @@ impl Windows {
             .filter(|_| self.rynthsuite)
     }
 
-    /// The bar slots holding a command button or a set, as a mask; only the sets' while
-    /// RynthSuite is off.
+    /// The bar slots holding a command button or a set, as a mask; the buttons' only while
+    /// RynthSuite is on, and the sets' only while Equipment Sets is on.
     #[must_use]
     pub fn bar_button_slots(&self) -> u32 {
-        if self.rynthsuite {
-            self.command_buttons.held_slots()
-        } else {
-            self.command_buttons.set_slots()
-        }
+        let sets = self.command_buttons.set_slots();
+        let buttons = self.command_buttons.held_slots() & !sets;
+        (if self.rynthsuite { buttons } else { 0 }) | (if self.sets_shown { sets } else { 0 })
     }
 
     /// A command button dropped by a drag: on bar slot `to`, taking off the item shortcut there,

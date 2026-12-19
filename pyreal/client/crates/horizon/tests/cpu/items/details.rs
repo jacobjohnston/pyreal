@@ -691,3 +691,49 @@ fn an_item_gaining_experience_while_hovered_is_assessed_again() {
     let asked = frames(&mut h, &state, 60 * 3);
     assert_eq!(appraisals_of(&asked, NEW_HELM), 1, "{asked:?}");
 }
+
+/// Color Items by Rarity: on by default, a graded line and a graded spell keep their rarity
+/// colors (6 to 9); off, both are plain and nothing else changes; on again, they are back.
+#[test]
+fn an_item_s_rarity_colors_follow_color_items_by_rarity() {
+    let mut h = Harness::new(Default::default());
+    let mut state = carrying();
+    let mut a = appraised(NEW_HELM, "Steel Helm", true, 120.0);
+    a.detail.runs[0] = ("Armor Level: 290".into(), false, 9);
+    a.detail.runs[3] = ("Spells: Impenetrability II".into(), false, 6);
+    a.detail.pieces = vec![vec![
+        ("Spells: ".into(), 0),
+        ("Impenetrability II".into(), 6),
+    ]];
+    state.appraised = vec![a];
+    rest_on_the_helm(&mut h, &state);
+    let colours = |h: &Harness| -> (Vec<u8>, Vec<u8>) {
+        let shown = &h.ui.windows.item_details()[0];
+        (
+            shown.lines.iter().map(|(_, c)| *c).collect(),
+            shown.pieces.iter().flatten().map(|(_, c)| *c).collect(),
+        )
+    };
+    let graded = colours(&h);
+    assert!(graded.0.contains(&9) && graded.0.contains(&6), "{graded:?}");
+    assert_eq!(graded.1, [0, 6]);
+    let texts: Vec<String> = h.ui.windows.item_details()[0]
+        .lines
+        .iter()
+        .map(|(t, _)| t.clone())
+        .collect();
+    h.ui.options.rarity_colours = false;
+    frames(&mut h, &state, 2);
+    let plain = colours(&h);
+    assert!(plain.0.iter().all(|c| !(6..=9).contains(c)), "{plain:?}");
+    assert_eq!(plain.1, [0, 0]);
+    let same: Vec<String> = h.ui.windows.item_details()[0]
+        .lines
+        .iter()
+        .map(|(t, _)| t.clone())
+        .collect();
+    assert_eq!(same, texts, "the same lines, plain");
+    h.ui.options.rarity_colours = true;
+    frames(&mut h, &state, 2);
+    assert_eq!(colours(&h), graded);
+}

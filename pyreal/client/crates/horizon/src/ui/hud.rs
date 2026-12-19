@@ -1039,7 +1039,7 @@ impl Hud {
             }
         }
         // The DreamWeave window's asks go one at a time, while the character stands in the world.
-        let dreamweave = crate::ui::panels::dreamweave::on_dreamweave(state);
+        let dreamweave = windows.dreamweave_shown(state);
         let dw_open = |q: &crate::ui::quiet::QuietAsks| {
             q.open_asks().any(|a| a != crate::ui::quiet::Ask::Quests)
         };
@@ -1081,10 +1081,10 @@ impl Hud {
                 line.chat_type != FEEDBACK_CHAT_TYPE
                     && !taken(line)
                     && !crate::ui::panels::dreamweave::secret(state, line)
-                    && !crate::ui::panels::dreamweave::realm_notice(state, line)
+                    && !(dreamweave && crate::ui::panels::dreamweave::realm_notice(state, line))
                     && !crate::ui::panels::commerce::vendor_notice(line)
             },
-            |line| dw.retold(state, line),
+            |line| dw.retold(state, line).filter(|_| dreamweave),
         );
         out.requests.extend(alert);
         if let Some(text) = self.ending.step(&state.effects, ctx.time) {
@@ -1194,7 +1194,9 @@ impl Hud {
         for r in &out.requests[sent_from..] {
             if let UiRequest::ChatLine { text, .. } = r {
                 self.quiet.typed(text);
-                windows.dreamweave.typed(text, ctx.time);
+                if windows.dreamweave_shown(state) {
+                    windows.dreamweave.typed(text, ctx.time);
+                }
             }
         }
         self.log.dock = self.layout.map_rect("chat", self.log.dock, p.scale);
@@ -2891,7 +2893,7 @@ impl Hud {
             let weak = self
                 .target_weakness
                 .as_ref()
-                .filter(|(id, _)| *id == t.id)
+                .filter(|(id, _)| *id == t.id && windows.monster_weaknesses)
                 .map(|(_, w)| w.clone());
             if let Some(w) = weak {
                 self.tip(t.name.clone(), vec![w]);

@@ -170,6 +170,36 @@ const SKILL_FORMULAS_CAPTION: &str = "Show Skill Formulas";
 const SKILL_FORMULAS_NOTE: &str =
     "Shows how a skill's base comes from your attributes when you point at its name in the character window, such as (Strength + Coordination) / 3, and what your attributes give it now.";
 
+/// The caption of the rarity colors' row, under the worn-item comparison, and what it does.
+pub const RARITY_COLOURS_CAPTION: &str = "Color Items by Rarity";
+const RARITY_COLOURS_NOTE: &str =
+    "Colors the numbers, spells and effects in an item's details and tooltips by how rare each roll is. Green is a good roll, then blue and purple, and orange is the rarest.";
+
+/// The caption of the equipment sets' row, under the skill formulas, and what it does.
+pub const EQUIPMENT_SETS_CAPTION: &str = "Equipment Sets";
+const EQUIPMENT_SETS_NOTE: &str =
+    "Shows the Sets tab in the Character window and the sets on the shortcut bar. Turning it off keeps your sets, and each keeps its place on the bar until an item is put there.";
+
+/// The caption of the server interfaces' row, under the death recap, and what it does.
+pub const SERVER_INTERFACES_CAPTION: &str = "Server-Specific Interfaces";
+const SERVER_INTERFACES_NOTE: &str =
+    "Shows the windows and readings Pyreal makes for one server's own features, such as the DreamWeave window with its quests, bank, mule vault and leaderboards. Turning it off closes them, and Pyreal stops asking that server for them.";
+
+/// The caption of the discovered places' row, under the distance units, and what it does.
+pub const ANNOUNCE_PLACES_CAPTION: &str = "Announce Discovered Places";
+const ANNOUNCE_PLACES_NOTE: &str =
+    "Says in the chat when a landmark, dungeon, portal, life stone or bind stone you come across joins your map. Places join your map whether this is on or not.";
+
+/// The caption of the vendor terms' row, under the rarity colors, and what it does.
+pub const VENDOR_TERMS_CAPTION: &str = "Show Vendor Terms";
+const VENDOR_TERMS_NOTE: &str =
+    "Shows beside the Shop window's Buy and Sell tabs what the vendor charges, what it buys and the most it pays for an item. Point at the line to see all of its terms.";
+
+/// The caption of the monster weaknesses' row, under the skill formulas, and what it does.
+pub const MONSTER_WEAKNESSES_CAPTION: &str = "Show Monster Weaknesses";
+const MONSTER_WEAKNESSES_NOTE: &str =
+    "Says which kinds of damage hurt a monster most when you point at its bar at the top of the screen, and on the Journal's Spawns tab, where a weakness table knows it.";
+
 /// The caption of the spell dimming row, under loot sorting, and what it does.
 const SPELL_DIMMING_CAPTION: &str = "Dim Unready Spells";
 const SPELL_DIMMING_NOTE: &str =
@@ -287,6 +317,18 @@ pub struct OptionsState {
     pub compare_worn: bool,
     /// Whether a skill's tooltip shows how attributes make its base.
     pub skill_formulas: bool,
+    /// Whether item details color what they grade by rarity.
+    pub rarity_colours: bool,
+    /// Whether the Sets tab and the sets on the bar are shown.
+    pub equipment_sets: bool,
+    /// Whether a server's own windows and readings are shown.
+    pub server_interfaces: bool,
+    /// Whether the chat tells of a notable place joining the map.
+    pub announce_places: bool,
+    /// Whether the Vendor window shows the vendor's terms.
+    pub vendor_terms: bool,
+    /// Whether monsters' weaknesses are shown.
+    pub monster_weaknesses: bool,
     /// Whether windows can be popped out, and whether the host offers it at all.
     pub allow_popouts: bool,
     pub popouts_host: bool,
@@ -2678,6 +2720,68 @@ Press Escape to leave it as it is.",
                                 .push((crate::options::SKILL_FORMULAS_KEY.into(), on.to_string()));
                         }
                     }
+                    Line::RarityColours
+                    | Line::EquipmentSets
+                    | Line::ServerInterfaces
+                    | Line::AnnouncePlaces
+                    | Line::VendorTerms
+                    | Line::MonsterWeaknesses => {
+                        let page = &self.options_page;
+                        let (caption, note, key, was) = match line {
+                            Line::RarityColours => (
+                                RARITY_COLOURS_CAPTION,
+                                RARITY_COLOURS_NOTE,
+                                crate::options::RARITY_COLOURS_KEY,
+                                page.rarity_colours,
+                            ),
+                            Line::EquipmentSets => (
+                                EQUIPMENT_SETS_CAPTION,
+                                EQUIPMENT_SETS_NOTE,
+                                crate::options::EQUIPMENT_SETS_KEY,
+                                page.equipment_sets,
+                            ),
+                            Line::AnnouncePlaces => (
+                                ANNOUNCE_PLACES_CAPTION,
+                                ANNOUNCE_PLACES_NOTE,
+                                crate::options::ANNOUNCE_PLACES_KEY,
+                                page.announce_places,
+                            ),
+                            Line::VendorTerms => (
+                                VENDOR_TERMS_CAPTION,
+                                VENDOR_TERMS_NOTE,
+                                crate::options::VENDOR_TERMS_KEY,
+                                page.vendor_terms,
+                            ),
+                            Line::MonsterWeaknesses => (
+                                MONSTER_WEAKNESSES_CAPTION,
+                                MONSTER_WEAKNESSES_NOTE,
+                                crate::options::MONSTER_WEAKNESSES_KEY,
+                                page.monster_weaknesses,
+                            ),
+                            _ => (
+                                SERVER_INTERFACES_CAPTION,
+                                SERVER_INTERFACES_NOTE,
+                                crate::options::SERVER_INTERFACES_KEY,
+                                page.server_interfaces,
+                            ),
+                        };
+                        self.caption(
+                            p,
+                            ctx,
+                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
+                            list,
+                            caption,
+                            Some(note),
+                            None,
+                            None,
+                        );
+                        let control =
+                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
+                        self.mark(caption, control);
+                        if let Some(on) = kit::checkbox(p, ctx, control, was) {
+                            out.settings.push((key.into(), on.to_string()));
+                        }
+                    }
                     Line::EffectsEnding => {
                         use crate::ui::hud::effects_ending::EndingSoon;
                         self.caption(
@@ -3489,6 +3593,18 @@ enum Line {
     CompareWorn,
     /// Whether a skill's tooltip shows its formula.
     SkillFormulas,
+    /// Whether item details color what they grade by rarity.
+    RarityColours,
+    /// Whether the Sets tab and the sets on the bar are shown.
+    EquipmentSets,
+    /// Whether a server's own windows and readings are shown.
+    ServerInterfaces,
+    /// Whether the chat tells of a notable place joining the map.
+    AnnouncePlaces,
+    /// Whether the Vendor window shows the vendor's terms.
+    VendorTerms,
+    /// Whether monsters' weaknesses are shown.
+    MonsterWeaknesses,
     /// Whether spell bar slots dim when a spell cannot be cast.
     SpellDimming,
     /// Whether the ammunition slot shows over the stance button.
@@ -3862,8 +3978,13 @@ fn sheet_lines(page: PageId, state: &GameState) -> Vec<(usize, Line)> {
                 Line::AssessLooted,
                 Line::CharacterBackup,
                 Line::CompareWorn,
+                Line::RarityColours,
+                Line::VendorTerms,
                 Line::SkillFormulas,
+                Line::MonsterWeaknesses,
+                Line::EquipmentSets,
                 Line::DeathRecap,
+                Line::ServerInterfaces,
                 Line::Heading(HUD_HEADING),
                 Line::StatusStyle,
                 Line::ExperienceTracker,
@@ -3898,6 +4019,7 @@ fn sheet_lines(page: PageId, state: &GameState) -> Vec<(usize, Line)> {
                 Line::NavOnCharacter,
                 Line::NavOnRadar,
                 Line::DistanceUnits,
+                Line::AnnouncePlaces,
             ] {
                 push(line);
             }

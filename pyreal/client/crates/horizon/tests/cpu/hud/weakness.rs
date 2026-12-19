@@ -149,3 +149,31 @@ fn every_sentence_a_row_can_give_follows_the_text_rules() {
     assert!(said.contains(&"Weak to nether.".to_owned()));
     assert!(said.contains(&"Weak to slashing. Judged from others of its kind.".to_owned()));
 }
+
+/// Show Monster Weaknesses off: neither the target bar's tooltip nor the Spawns tab says what gets
+/// through; on again, both do.
+#[test]
+fn show_monster_weaknesses_off_leaves_the_weakness_out_of_the_tooltip_and_the_spawns_tab() {
+    let mut h = Harness::with_built_in_art();
+    let state = facing_a_prowler();
+    over_the_target_bar(&mut h);
+    h.ui.hud.target_weakness = Some((PROWLER, "Weak to fire and acid.".into()));
+    h.frame(&state);
+    assert!(h.ui.hud.shown_tip().is_some(), "on by default");
+    h.ui.options.monster_weaknesses = false;
+    h.frame(&state);
+    h.frame(&state);
+    assert_eq!(h.ui.hud.shown_tip(), None);
+    h.move_to(400.0, 600.0);
+    h.ui.windows.open(WindowId::Journal, 0.0);
+    h.ui.windows.show_journal_tab(JournalTab::Spawns);
+    h.ui.windows.choose_monster("Drudge Prowler");
+    h.ui.windows
+        .set_monster_weakness("Drudge Prowler", Some("Weak to fire.".into()));
+    h.frame(&state);
+    assert_eq!(h.ui.windows.monster_weakness_drawn(), None);
+    h.ui.options.monster_weaknesses = true;
+    h.frame(&state);
+    h.frame(&state);
+    assert_eq!(h.ui.windows.monster_weakness_drawn(), Some("Weak to fire."));
+}

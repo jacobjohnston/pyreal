@@ -717,3 +717,57 @@ fn an_items_appraisal_tells_the_commands_what_it_is() {
     let w = facts(wand);
     assert!(w.carried && w.mana && !w.locked && !w.door && !w.spells);
 }
+
+/// The Examine window draws a graded run in its rarity color while Color Items by Rarity is on,
+/// the default, and in the plain text color with the same glyphs while it is off.
+#[test]
+fn the_examine_window_s_rarity_colors_follow_color_items_by_rarity() {
+    use pyreal_horizon::ui::game::{ExaminePane, Examined};
+    /// Superior's and Legendary's colors, without their alpha.
+    const SUPERIOR: u32 = 0x0040_BEFD;
+    const LEGENDARY: u32 = 0x00E7_8C08;
+    let mut h = Harness::with_built_in_art();
+    let mut state = selecting(0x8000_0001);
+    state.examine_opened = true;
+    state.examined = Some(Examined {
+        id: ObjectId(0x8000_0001),
+        pane: ExaminePane::Item,
+        title: "Tachi".into(),
+        runs: vec![
+            ("Damage: 70, Slash".into(), false, 9),
+            ("Value: 1,200".into(), false, 0),
+            ("Spells: Blood Drinker VII".into(), false, 7),
+        ],
+        pieces: vec![vec![
+            ("Spells: ".into(), 0),
+            ("Blood Drinker VII".into(), 7),
+        ]],
+        ..Examined::default()
+    });
+    let drawn = |h: &Harness, rgb: u32| {
+        h.list
+            .quads
+            .iter()
+            .filter(|q| q.tex.is_some() && q.colour & 0x00FF_FFFF == rgb)
+            .count()
+    };
+    let glyphs = |h: &Harness| h.list.quads.iter().filter(|q| q.tex.is_some()).count();
+    for _ in 0..30 {
+        h.frame(&state);
+    }
+    state.examine_opened = false;
+    h.frame(&state);
+    assert!(h.ui.windows.is_open(WindowId::Examine));
+    assert!(
+        drawn(&h, LEGENDARY) > 0 && drawn(&h, SUPERIOR) > 0,
+        "on by default"
+    );
+    let all = glyphs(&h);
+    h.ui.options.rarity_colours = false;
+    h.frame(&state);
+    assert_eq!((drawn(&h, LEGENDARY), drawn(&h, SUPERIOR)), (0, 0));
+    assert_eq!(glyphs(&h), all, "the same glyphs, plain");
+    h.ui.options.rarity_colours = true;
+    h.frame(&state);
+    assert!(drawn(&h, LEGENDARY) > 0 && drawn(&h, SUPERIOR) > 0);
+}

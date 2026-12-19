@@ -45,6 +45,89 @@ fn the_dreamweave_window_stays_with_rynthsuite_off() {
     assert!(h.ui.windows.is_open(WindowId::DreamWeave));
 }
 
+/// Server-Specific Interfaces off: on DreamWeave its window is not offered and shuts, nothing is
+/// asked of the server, and its lines read as the server says them; a sign-in code stays hidden.
+/// On again, all of it comes back.
+#[test]
+fn server_specific_interfaces_off_leaves_dreamweave_as_any_other_server() {
+    let mut state = on(Some("dreamweave"));
+    state.player_id = Some(pyreal_primitives::ObjectId(0x5000_0001));
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    h.ui.windows.open(WindowId::DreamWeave, 0.0);
+    h.frame(&state);
+    assert!(h.ui.windows.is_open(WindowId::DreamWeave), "on by default");
+    h.ui.options.server_interfaces = false;
+    let mut chat = Vec::new();
+    let mut messages = 0;
+    for _ in 0..1200 {
+        let out = h.frame(&state);
+        chat.extend(sent(&out.requests));
+        messages += out
+            .requests
+            .iter()
+            .filter(|r| matches!(r, UiRequest::DreamWeaveMessage(_)))
+            .count();
+    }
+    assert!(!h.ui.windows.offers(WindowId::DreamWeave));
+    assert!(!h.ui.windows.is_open(WindowId::DreamWeave));
+    h.ui.windows.open(WindowId::DreamWeave, 0.0);
+    h.frame(&state);
+    assert!(!h.ui.windows.is_open(WindowId::DreamWeave), "kept shut");
+    // The quest timers' read is every server's, not DreamWeave's.
+    chat.retain(|c| c != "/myquests");
+    assert_eq!(chat, Vec::<String>::new(), "nothing asked of DreamWeave");
+    assert_eq!(messages, 0, "no DreamWeave message sent");
+    // Its lines are left as the server says them; a sign-in code is still never shown.
+    let mut said = state.clone();
+    said.new_chat = [
+        "[REALM] id=1 inst=0 eph=0 name=Dereth",
+        "You've earned a quest stamp: OlthoiHunting2. (Account total: 186)",
+        "[WEB] Launch code: ABCD-1234",
+    ]
+    .into_iter()
+    .map(|t| ChatLine {
+        chat_type: 0,
+        text: t.into(),
+        window: 0,
+    })
+    .collect();
+    h.frame(&said);
+    let log: Vec<String> =
+        h.ui.hud
+            .log
+            .lines()
+            .iter()
+            .map(|l| l.text.clone())
+            .collect();
+    assert!(
+        log.iter()
+            .any(|l| l == "[REALM] id=1 inst=0 eph=0 name=Dereth"),
+        "{log:?}"
+    );
+    assert!(log
+        .iter()
+        .any(|l| l.starts_with("You've earned a quest stamp: OlthoiHunting2")));
+    assert!(!log.iter().any(|l| l.contains("Launch code")));
+    // On again, the window is offered and its reads and the quest tracker start.
+    h.ui.options.server_interfaces = true;
+    let mut chat = Vec::new();
+    let mut messages = 0;
+    for _ in 0..600 {
+        let out = h.frame(&state);
+        chat.extend(sent(&out.requests));
+        messages += out
+            .requests
+            .iter()
+            .filter(|r| matches!(r, UiRequest::DreamWeaveMessage(_)))
+            .count();
+    }
+    assert!(h.ui.windows.offers(WindowId::DreamWeave));
+    chat.retain(|c| c != "/myquests");
+    assert_eq!(chat.first().map(String::as_str), Some("/realm"));
+    assert_eq!(messages, 2, "the quest tracker and the route feed");
+}
+
 #[test]
 fn the_dreamweave_window_is_offered_only_there_reads_on_opening_and_draws_every_page() {
     let state = on(Some("dreamweave"));

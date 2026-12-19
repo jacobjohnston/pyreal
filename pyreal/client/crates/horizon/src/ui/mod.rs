@@ -340,7 +340,9 @@ impl HorizonUi {
             return;
         };
         for place in self.windows.discovery.follow(&places, here) {
-            if state.is_admin || !discovery::announced(place.kind) {
+            // Announce Discovered Places off: the place joins the map unannounced.
+            if state.is_admin || !self.options.announce_places || !discovery::announced(place.kind)
+            {
                 continue;
             }
             out.requests.push(UiRequest::DisplayChatText {
@@ -460,6 +462,11 @@ impl HorizonUi {
         };
         let mut windows = panels::Windows::default();
         windows.rynthsuite = options.rynthsuite;
+        windows.rarity_colours = options.rarity_colours;
+        windows.sets_shown = options.equipment_sets;
+        windows.server_interfaces = options.server_interfaces;
+        windows.vendor_terms = options.vendor_terms;
+        windows.monster_weaknesses = options.monster_weaknesses;
         for w in &options.open {
             windows.open_by_name(w);
         }
@@ -1063,6 +1070,17 @@ impl HorizonUi {
                 self.windows.options_page.compare_worn = self.options.compare_worn;
                 self.windows.skill_formulas = self.options.skill_formulas;
                 self.windows.options_page.skill_formulas = self.options.skill_formulas;
+                self.windows.rarity_colours = self.options.rarity_colours;
+                self.windows.options_page.rarity_colours = self.options.rarity_colours;
+                self.windows.sets_shown = self.options.equipment_sets;
+                self.windows.options_page.equipment_sets = self.options.equipment_sets;
+                self.windows.server_interfaces = self.options.server_interfaces;
+                self.windows.options_page.server_interfaces = self.options.server_interfaces;
+                self.windows.vendor_terms = self.options.vendor_terms;
+                self.windows.options_page.vendor_terms = self.options.vendor_terms;
+                self.windows.monster_weaknesses = self.options.monster_weaknesses;
+                self.windows.options_page.monster_weaknesses = self.options.monster_weaknesses;
+                self.windows.options_page.announce_places = self.options.announce_places;
                 self.windows.show_item_counts = self.options.item_counts;
                 self.windows.sort_loot = self.options.sort_loot;
                 self.windows.options_page.sort_loot = self.options.sort_loot;
@@ -1254,10 +1272,13 @@ impl HorizonUi {
                     self.windows
                         .place_command_button(state, id, from, to, &mut out.requests);
                 }
-                // A command button kept off the bar while RynthSuite is off stays where it was.
-                // A set there moves or leaves the same way, whether RynthSuite is on or not.
+                // A command button kept off the bar while RynthSuite is off stays where it was, and
+                // so does a set while Equipment Sets is off. A shown set there moves or leaves the
+                // same way, whether RynthSuite is on or not.
                 if let Some((to, from)) = out.item_on_bar.take().filter(|(to, _)| {
-                    self.windows.rynthsuite || self.windows.bar_set(*to).is_some()
+                    let w = &self.windows;
+                    let hidden_set = !w.sets_shown && w.command_buttons.set_on_bar(*to).is_some();
+                    (w.rynthsuite && !hidden_set) || w.bar_set(*to).is_some()
                 }) {
                     self.windows.command_buttons.item_dropped_on_bar(to, from);
                 }

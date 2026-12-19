@@ -1879,6 +1879,16 @@ impl HorizonFrontEnd {
                 }
                 "compare-worn" => options.compare_worn = value == "true",
                 crate::options::SKILL_FORMULAS_KEY => options.skill_formulas = value == "true",
+                crate::options::RARITY_COLOURS_KEY => options.rarity_colours = value == "true",
+                crate::options::EQUIPMENT_SETS_KEY => options.equipment_sets = value == "true",
+                crate::options::SERVER_INTERFACES_KEY => {
+                    options.server_interfaces = value == "true";
+                }
+                crate::options::ANNOUNCE_PLACES_KEY => options.announce_places = value == "true",
+                crate::options::VENDOR_TERMS_KEY => options.vendor_terms = value == "true",
+                crate::options::MONSTER_WEAKNESSES_KEY => {
+                    options.monster_weaknesses = value == "true";
+                }
                 crate::options::POPOUTS_KEY => options.allow_popouts = value == "true",
                 crate::options::REMEMBER_WINDOWS_KEY => {
                     options.remember_windows = value == "true";
@@ -2606,6 +2616,15 @@ impl HorizonFrontEnd {
         use crate::ui::panels::WindowId;
         let windows = &self.ui.windows;
         windows.is_open(WindowId::Navigation) || windows.is_open(WindowId::DungeonMap)
+    }
+
+    /// Whether the Meta window or the Edit Meta Rule window is open, which read the meta open
+    /// for editing.
+    #[must_use]
+    pub fn meta_shown(&self) -> bool {
+        use crate::ui::panels::WindowId;
+        let windows = &self.ui.windows;
+        windows.is_open(WindowId::Meta) || windows.is_open(WindowId::MetaRule)
     }
 
     /// The route open in the Navigation window, as the client holds it.

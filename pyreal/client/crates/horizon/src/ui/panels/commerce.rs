@@ -323,14 +323,16 @@ impl Windows {
             &purse,
         );
         // The vendor's terms between the tabs and the purse, cut short where they would reach it;
-        // all of them are in its tooltip.
-        let terms_x = body.x + 170.0 * k;
-        let room = body.right() - 6.0 * k - p.measure(&dim, &purse) - 16.0 * k - terms_x;
-        let terms = terms_in(p, &dim, shop, self.vendor_tab == 1, room);
-        let terms_r = Rect::new(terms_x, body.y, p.measure(&dim, &terms), 26.0 * k);
-        p.text_in(&dim, terms_r, Align::Left, &terms);
-        if ctx.input.hover(&terms_r) {
-            self.tip = Some(("Vendor's Terms".into(), retail::terms_tip(shop)));
+        // all of them are in its tooltip. Show Vendor Terms off leaves them out.
+        if self.vendor_terms {
+            let terms_x = body.x + 170.0 * k;
+            let room = body.right() - 6.0 * k - p.measure(&dim, &purse) - 16.0 * k - terms_x;
+            let terms = terms_in(p, &dim, shop, self.vendor_tab == 1, room);
+            let terms_r = Rect::new(terms_x, body.y, p.measure(&dim, &terms), 26.0 * k);
+            p.text_in(&dim, terms_r, Align::Left, &terms);
+            if ctx.input.hover(&terms_r) {
+                self.tip = Some(("Vendor's Terms".into(), retail::terms_tip(shop)));
+            }
         }
         let top = body.y + 34.0 * k;
         let foot = body.bottom() - 34.0 * k;
