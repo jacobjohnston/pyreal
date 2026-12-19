@@ -7,6 +7,49 @@ and the versions follow [Semantic Versioning](https://semver.org/). While the ve
 
 ## [Unreleased]
 
+## [0.5.4] - 2026-12-19
+
+### Added
+
+- RynthSuite's Meta window is back on the dashboard's Meta key. It shows the chosen meta with its switch, the state it is in and every state's rules, with the rule that last ran lit. The List view groups the rules by state, with a filter and with move, duplicate and delete on each row. The Editor view edits one rule's state, name, conditions and actions, with All, Any and Not groups. The Source view shows the meta as text with completion on Ctrl+Space, and the Schedule view is the Meta Manager. Each change is saved to the meta's file as RynthAi saves it. A .met you edit is saved as a .af beside it, and the first save of a file in a session keeps the old one as a .bak. Choosing a meta never changes its file. An edit is saved through a temporary file, is not written over a file that changed on disk since it was loaded, and a .met is saved under a free name when an .af of its name is already there.
+- RynthAi's Meta Manager, in the Meta window's Schedule view and under /ra metamgr. It loads another meta when a quest's timer in /myquests runs out, after a number of minutes on the current meta, every so many minutes, or when a countdown you start ends. It waits for a fight, looting, buffing, a portal, a vendor, a trade or crafting to finish before it switches. Its rules are kept for each character. It sends nothing and switches nothing while RynthSuite is off, during a pause or after Stop All, and its own switches do not count as you being at the keyboard.
+- RynthAi's dungeon hunt, under /ra dunhunt. It walks to the next monster Auto-Combat would fight, and with none in view to the place that shows the most rooms not seen yet. Its rounds remember where monsters were found and how long they take to come back, and go to the place worth the most monsters for the walk.
+- Patrol Follows Monsters in the Dungeon Patrol settings, on by default. With it on, the Patrol key, Patrol On Login and /ra dunnav-patrol run the dungeon hunt's rounds as the Dungeon Patrol. Turn it off for the fixed lap through every room. When your character leaves a dungeon with Patrol on, the Patrol key stays lit and the patrol starts again in the next dungeon you enter. Turning the key off, Stop All or the panic key ends that wait.
+- On the DreamWeave server, the Mule page has a Dismiss Mule button that sends your fighting mule away, and it shows what DreamWeave answers about your mule. The Leaderboards page has the Mule level and Mule duels boards.
+- On the DreamWeave server, the Mule page has a Form view. It lists the Beast Effigies you carry with how many kills each holds. Wear gives your mule a full effigy's body, and Attune ties a blank effigy to the monster you have selected. Beside the list it says how forms work and shows your Marks of the Hopeslayer.
+- Attack Through Doors in the Navigation settings, on by default. When a fight or a walk has kept your character against a closed door for 3 seconds, the door is opened and the fight goes on. It does nothing while you have the controls, and the fight is not held for the door while a monster is hitting your character.
+- Six switches on the Interface page of Options, all on by default. Color Items by Rarity colors the numbers, spells and effects in item details and tooltips by how rare each roll is. Show Vendor Terms shows what a vendor charges and pays beside the Shop window's Buy and Sell tabs. Show Monster Weaknesses says which kinds of damage hurt the selected monster most, on its bar's tooltip and on the Journal's Spawns tab. Equipment Sets shows the Character window's Sets tab and the sets on the shortcut bar, and turned off it keeps your sets. Server-Specific Interfaces shows the windows Pyreal makes for one server's own features, such as the DreamWeave window, and turned off Pyreal asks that server for nothing of its own. Announce Discovered Places, under Navigation, says in the chat when a notable place joins your map.
+
+### Changed
+
+- Pyreal checks for a newer version every time it opens. The check still sends only Pyreal's name and version.
+- On the DreamWeave server, Summon Mule works everywhere, since DreamWeave's mule now fights beside you outside town. Its tooltip says where the mule opens its storage: the Marketplace, the Town Network, the Drift Network or a housing settlement. The Mule page speaks of your mule and its slots, as DreamWeave's players do.
+- A bug report lists your settings from the Interface page of Options as well as your graphics settings.
+- The Sets tab is simpler to use. A set's row has its own buttons to put it on, edit it and delete it, and Delete asks before it removes the set. New, under the last set, makes a set of what you wear. When you edit a set, a box beside each slot says whether the set includes it, and unchecked slots are ignored. An included slot either wears its item or takes off what is there and puts it in your inventory. Armor, clothing and jewelry sit under a heading that says how many the set includes, with a button to show them. The buttons are gold pictures with tooltips that name them.
+- The Dungeon Patrol's fixed lap is laid on the floor your character can stand on. It runs down the middle of corridors and wide round corners, and it takes ramps, stairs and bridges as floor. Distance From Walls is 2.5 by default and goes up to 4.
+- With Traverse Known Traps on, the Dungeon Patrol's lap goes round a trap wherever there is a way round and crosses one only to reach what lies past it. In the Olthoi Warrior Nest the lap now goes round the acid pools. A leg that has to cross a trap crosses only that trap and still goes round the others.
+- The Dungeon Patrol's lap, the walks back to it and the dungeon hunt's walks pass a known trap about a meter outside where it fires wherever there is room. With Traverse Known Traps off, the dungeon hunt never walks over a pressure plate to reach a monster.
+- Automation walks where it would run while a known trap is close, so a turn beside a pressure plate no longer carries your character onto it.
+- Routes, loot profiles, settings profiles, layouts and metas you put into, rename in or take out of their folders show in RynthSuite's lists within a second, with no need to log in again.
+- After a fight, a route goes on from a point close to where the fight left you. It looks 2 legs back and 2 legs on.
+- The log and bug reports say how much of its stack the game used to start, on Windows and Linux. When a run stops without recording why, the next start says so in the log and names the last step that run's start reached.
+
+### Fixed
+
+- Automation walking beside a known trap keeps walking until your character has stopped, so the end of a walk no longer sets your character running for a moment onto a pressure plate. Inside a trap's reach it runs out of it. A walk that ends beside a trap stops a little further from it, and a route's walk that has to stop short of a trap no longer runs on past its point.
+- The Character window's tabs show their whole names at every interface scale. The figure and its slots stand at the window's left edge, and the sheet with the tabs takes the width they left. The window keeps its size.
+- A walk that has to go round something stops running before it turns, so it no longer swings wide at full speed onto pressure plates such as those in the Tusker Tunnels.
+- The Dungeon Patrol lays its lap round a door it can't open, such as a locked door you have no key for or a door only a lever opens, and takes the door's way back when it sees the door open.
+- A route's point with a sharp turn after it is taken from where your character will slide to a stop, so the walk no longer overruns corners in dungeons. A point recorded on another level is no longer counted as reached from the floor under or over it. In a dungeon, a route's leg whose straight walk becomes blocked goes round at once.
+- A meta's watchdog counts walking in dungeons, so a meta walking through the Town Network no longer goes to its stuck state after 30 seconds.
+- A route's leg walks straight to its point when a portal stands near the line, so a route that stops a few steps short of the portal it takes next, as the Town Network's routes do, is no longer sent round the portal and carried through it by its own unsticking steps.
+- Lamps cast their full shadows on Windows with Direct3D 12.
+- The busy hourglass ends when the server never answers something you asked for. It goes 20 seconds after the last answer came, or two seconds after you walk or run away while your character is being walked to something you used, such as a portal, a door or a person.
+- The fumes rising from floor grates, such as those in the courtyard of the Castle of Baron Nuvillus, no longer make a Radeon RX 6800 stop responding when Volumetric Smoke is on. The fumes look the same.
+- The game starts on Windows again, where 0.5.3 could close at once with "thread 'main' has overflowed its stack".
+- When Windows resets a graphics card that stopped responding while the game was sending it data, the game closes saying the card stopped responding and keeps the reset record in your settings folder, as it does for any reset.
+- The log and bug reports name the effect switches, such as Volumetric Smoke, Living Flames and Animated Magma & Acid, at start and whenever one changes.
+
 ## [0.5.3] - 2026-12-18
 
 ### Added

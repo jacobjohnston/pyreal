@@ -178,14 +178,19 @@ fn the_create_spell_component_list_shows_its_first_slot_s_frame_whole() {
 fn no_window_s_grid_cuts_off_its_slots_frames() {
     let state = carrying();
     let mut checked = Vec::new();
-    for (what, h) in [
-        ("the inventory", open(&state, &[WindowId::Inventory])),
-        ("the character", open(&state, &[WindowId::Character])),
-        ("a chest", open(&state, &[WindowId::Loot])),
-        ("the salvage window", open(&state, &[WindowId::Salvage])),
-        ("the HUD's bars", open(&state, &[])),
-        ("Create Spell", create_spell(&state)),
-    ] {
+    // Each harness is built in its turn, not all six held at once: they are big enough together
+    // to overflow a test thread's stack in a debug build.
+    type Make = fn(&GameState) -> Harness;
+    let cases: [(&str, Make); 6] = [
+        ("the inventory", |s| open(s, &[WindowId::Inventory])),
+        ("the character", |s| open(s, &[WindowId::Character])),
+        ("a chest", |s| open(s, &[WindowId::Loot])),
+        ("the salvage window", |s| open(s, &[WindowId::Salvage])),
+        ("the HUD's bars", |s| open(s, &[])),
+        ("Create Spell", create_spell),
+    ];
+    for (what, make) in cases {
+        let h = make(&state);
         let drawn = frames(&h);
         assert!(!drawn.is_empty(), "{what}: slots drawn");
         let cut: Vec<_> = drawn.iter().filter(|(f, c)| !whole(*f, *c)).collect();

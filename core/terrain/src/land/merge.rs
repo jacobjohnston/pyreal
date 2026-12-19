@@ -485,11 +485,11 @@ pub fn ground_plan(tm: &TexMerge, key: MergeKey) -> GroundPlan {
             });
         }
         if let Some(rd) = road_tex {
-            for k in 0..2 {
-                if road.codes[k] == 0 {
+            for &code in &road.codes {
+                if code == 0 {
                     break;
                 }
-                let Some(map) = find_road_alpha(tm, road.codes[k], key) else {
+                let Some(map) = find_road_alpha(tm, code, key) else {
                     continue;
                 };
                 plan.overlays.push(GroundOverlay {

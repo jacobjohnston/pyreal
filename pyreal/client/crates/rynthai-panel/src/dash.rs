@@ -916,11 +916,12 @@ fn controls(
                 Key::Buffing => Some(Window::Buffing),
                 Key::Navigation => Some(Window::Routes),
                 Key::Looting => Some(Window::LootRules),
-                // The meta is picked in the Loaded files drawer; there is no Meta window.
-                _ => None,
+                _ => Some(Window::Meta),
             };
             match window {
                 Some(w) if view.has(w) => out.requests.push(Request::Toggle(w)),
+                // Where the host has no Meta window, the meta is picked in the Loaded files drawer.
+                Some(Window::Meta) => crate::drawers::toggle(state, Drawer::Files, out),
                 Some(_) => {}
                 None => crate::drawers::toggle(state, Drawer::Files, out),
             }

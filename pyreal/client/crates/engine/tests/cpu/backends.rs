@@ -64,6 +64,66 @@ fn an_object_and_its_card_read_their_picture_at_one_place() {
     assert_eq!(surface.matches("textures[m.tex_base]").count(), 0);
 }
 
+/// Each ray query is started once, outside any loop: Direct3D 12 never traces a query started a
+/// second time (gfx-rs/wgpu#11156), so lamp shadows went missing there.
+#[test]
+fn no_ray_query_is_started_twice() {
+    use naga::{Block, Expression, Function, RayQueryFunction, Statement};
+    fn walk(f: &Function, block: &Block, in_loop: bool, starts: &mut Vec<(String, bool)>) {
+        for s in block.iter() {
+            match s {
+                Statement::Block(b) => walk(f, b, in_loop, starts),
+                Statement::If { accept, reject, .. } => {
+                    walk(f, accept, in_loop, starts);
+                    walk(f, reject, in_loop, starts);
+                }
+                Statement::Switch { cases, .. } => {
+                    for c in cases {
+                        walk(f, &c.body, in_loop, starts);
+                    }
+                }
+                Statement::Loop {
+                    body, continuing, ..
+                } => {
+                    walk(f, body, true, starts);
+                    walk(f, continuing, true, starts);
+                }
+                Statement::RayQuery {
+                    query,
+                    fun: RayQueryFunction::Initialize { .. },
+                } => {
+                    let name = match f.expressions[*query] {
+                        Expression::LocalVariable(v) => f.local_variables[v].name.clone(),
+                        _ => None,
+                    };
+                    starts.push((name.unwrap_or_else(|| "?".into()), in_loop));
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut failures = Vec::new();
+    for (name, wgsl) in modules() {
+        let module = naga::front::wgsl::parse_str(&wgsl).expect(name);
+        let functions = module.functions.iter().map(|(_, f)| f);
+        for f in functions.chain(module.entry_points.iter().map(|e| &e.function)) {
+            let mut starts = Vec::new();
+            walk(f, &f.body, false, &mut starts);
+            let fname = f.name.as_deref().unwrap_or("?");
+            for (q, in_loop) in &starts {
+                if *in_loop || starts.iter().filter(|(o, _)| o == q).count() > 1 {
+                    failures.push(format!("{name}: {fname}: `{q}`"));
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "started more than once:\n{}",
+        failures.join("\n")
+    );
+}
+
 #[test]
 fn every_module_translates_for_vulkan_and_dx12() {
     use naga::back::{hlsl, spv};
