@@ -37,7 +37,7 @@ mod imp {
     #[derive(Debug)]
     pub struct Renderer {
         /// The device, the drawn world and the preview spaces. The renderer dereferences to it.
-        device: SceneRenderer,
+        device: Box<SceneRenderer>,
     }
 
     impl std::ops::Deref for Renderer {
@@ -88,7 +88,7 @@ mod imp {
 
         /// The renderer over `device`.
         #[must_use]
-        pub fn around(device: SceneRenderer) -> Self {
+        pub fn around(device: Box<SceneRenderer>) -> Self {
             Self { device }
         }
     }
@@ -121,6 +121,10 @@ mod imp {
 
         fn end_frame(&mut self) -> Result<(), PresentError> {
             self.device.end_frame().map_err(err)
+        }
+
+        fn lost_in_panic(&mut self, message: &str) -> bool {
+            self.device.lost_in_panic(message)
         }
 
         fn window_hidden(&self) -> bool {

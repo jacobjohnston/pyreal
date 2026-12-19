@@ -157,6 +157,37 @@ pub fn caret_blink_millis() -> u32 {
     }
 }
 
+/// The calling thread's stack, bytes: the most it has used and its size. Windows reads the
+/// committed pages; Linux the main thread's stack (`VmStk` and the stack limit), so call it there
+/// from the main thread; `None` elsewhere.
+#[must_use]
+pub fn stack_use() -> Option<(usize, usize)> {
+    #[cfg(windows)]
+    {
+        desktop_queries::stack_use()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let kib = |text: &str, key: &str| -> Option<usize> {
+            let line = text.lines().find(|l| l.starts_with(key))?;
+            line.split_whitespace().nth(1)?.parse::<usize>().ok()
+        };
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let used = kib(&status, "VmStk:")? * 1024;
+        let limits = std::fs::read_to_string("/proc/self/limits").ok()?;
+        let size = limits
+            .lines()
+            .find(|l| l.starts_with("Max stack size"))
+            .and_then(|l| l.split_whitespace().nth(3))
+            .and_then(|v| v.parse::<usize>().ok())?;
+        Some((used, size))
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        None
+    }
+}
+
 /// The usable monitor rectangle, without owning the supplied opaque handle.
 #[must_use]
 pub fn monitor_work_area(handle: isize) -> Option<(i32, i32, i32, i32)> {
@@ -241,5 +272,20 @@ pub fn attach() -> Console {
         // was started with, which on a Unix shell is the terminal, so there is nothing to do and
         // nothing is lost.
         Console::None
+    }
+}
+
+#[cfg(test)]
+mod stack_tests {
+    /// The stack read where it can be: some used, never more than the whole.
+    #[test]
+    fn the_stack_used_is_within_its_size() {
+        let read = super::stack_use();
+        if cfg!(any(windows, target_os = "linux")) {
+            let (used, size) = read.expect("read on Windows and Linux");
+            assert!(used > 0 && used <= size, "{used} of {size}");
+        } else {
+            assert_eq!(read, None);
+        }
     }
 }

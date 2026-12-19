@@ -31,6 +31,10 @@ impl<P: Product> Host for Desktop<P> {
         crate::launch::open_platform::<P>(cfg, events)
     }
 
+    fn start_up_stage(stage: &str) {
+        crate::crashlog::append::<P>("STAGE", stage);
+    }
+
     fn local_utc_offset_secs(unix_secs: i64) -> i32 {
         crate::platform::local_utc_offset_secs(unix_secs)
     }

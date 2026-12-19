@@ -147,11 +147,30 @@ impl Diagnostics {
                 .unwrap_or("unknown"),
             if r.engine.gpu.rays() { "on" } else { "off" },
         );
+        // Called on the main thread after start-up: the deepest the start went.
+        let system = match pyreal_console::stack_use() {
+            Some((used, size)) => {
+                if used > size / 2 {
+                    tracing::warn!(
+                        "start-up used {} KiB of the main thread's {} KiB stack",
+                        used / 1024,
+                        size / 1024
+                    );
+                }
+                format!(
+                    "{system}; main stack {} of {} KiB used",
+                    used / 1024,
+                    size / 1024
+                )
+            }
+            None => system,
+        };
         let s: Vec<String> = settings().iter().map(|(n, v)| format!("{n}={v}")).collect();
         let graphics = format!("graphics settings: {}", s.join(", "));
         tracing::info!("{system}");
         tracing::info!("{graphics}");
         let _ = HEADER.set(vec![system, graphics]);
+        pyreal_desktop::crashlog::append::<crate::Pyreal>("STAGE", "started");
         pyreal_scene::trail::note("started");
     }
 

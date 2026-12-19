@@ -173,6 +173,14 @@ pub fn device_lost() -> Option<&'static str> {
     DEVICE_LOST.get().map(String::as_str)
 }
 
+/// Whether a panic's message is wgpu unwrapping its device lost: `hal::DeviceError::Lost`, as
+/// `Result::unwrap` words it (wgpu-core 31's `PendingWrites::activate`, and its other unwraps of
+/// a device call).
+#[must_use]
+pub fn is_device_lost_panic(message: &str) -> bool {
+    message.ends_with("`Err` value: Lost")
+}
+
 impl From<pyreal_engine::EngineError> for DeviceError {
     fn from(e: pyreal_engine::EngineError) -> Self {
         Self(e.to_string())
@@ -627,7 +635,8 @@ pub struct SceneRenderer {
     presenting: Arc<std::sync::Mutex<()>>,
     config: Option<wgpu::SurfaceConfiguration>,
     format: wgpu::TextureFormat,
-    pub engine: Engine,
+    /// Boxed, as is this renderer: start-up's frames on the main thread would hold copies of it.
+    pub engine: Box<Engine>,
     /// Bumped whenever the engine is made again (another set of dats), which the preview spaces'
     /// meshes are made in.
     generation: u64,
@@ -708,7 +717,7 @@ pub struct SceneRenderer {
     /// The navigation marks asked for, laid on the ground each frame.
     nav_marks: Vec<pyreal_client_contract::overlay::NavMark>,
     /// The land's passability asked for, coloured on the ground each frame.
-    land_shade: crate::land_shade::LandShadeState,
+    land_shade: Box<crate::land_shade::LandShadeState>,
     pub look: Look,
     /// Thunder on its way: when it is heard (the engine's clock), which peal and how loud.
     thunder_due: Vec<(f64, u32, f32)>,
@@ -925,8 +934,8 @@ fn engine_on(
     gpu: &Gpu,
     format: wgpu::TextureFormat,
     sizes: PoolSizes,
-) -> Result<Engine, DeviceError> {
-    let mut engine = Engine::new(gpu.clone(), sizes, format)?;
+) -> Result<Box<Engine>, DeviceError> {
+    let mut engine = Box::new(Engine::new(gpu.clone(), sizes, format)?);
     // Only server objects are picked on their translucent surfaces; a static's leaves the pick
     // to what is behind it, as retail's ray never tests one.
     engine.renderer.pick_from = crate::bridge::SERVER_NUMBERS;
@@ -1024,7 +1033,7 @@ impl SceneRenderer {
         window: Option<WindowHandles>,
         width: u32,
         height: u32,
-    ) -> Result<Self, DeviceError> {
+    ) -> Result<Box<Self>, DeviceError> {
         Self::new_waiting(window, width, height, None, None)
     }
 
@@ -1045,7 +1054,7 @@ impl SceneRenderer {
         height: u32,
         splash: Option<&[u8]>,
         wait: Option<&dyn Fn() -> (u32, u32)>,
-    ) -> Result<Self, DeviceError> {
+    ) -> Result<Box<Self>, DeviceError> {
         #[cfg(not(windows))]
         let (splash, wait) = {
             let _ = (splash, wait);
@@ -1233,7 +1242,7 @@ impl SceneRenderer {
             .map_err(|e| tracing::warn!("portal space keeps the frame's thread: {e}"))
             .ok()
         });
-        let mut r = Self {
+        let mut r = Box::new(Self {
             gpu,
             surface,
             presenting,
@@ -1291,7 +1300,7 @@ impl SceneRenderer {
             world_bands: Vec::new(),
             waypoint_ring: None,
             nav_marks: Vec::new(),
-            land_shade: crate::land_shade::LandShadeState::default(),
+            land_shade: Box::default(),
             look: Look::default(),
             thunder_due: Vec::new(),
             last_flash: 0.0,
@@ -1328,7 +1337,7 @@ impl SceneRenderer {
             }),
             unsettled: std::env::var_os("PYREAL_UNSETTLED").is_some_and(|v| v == "1"),
             warm_up,
-        };
+        });
         r.configure();
         r.apply_settings();
         if r.surface.is_none() {
@@ -2592,6 +2601,24 @@ impl SceneRenderer {
         });
         self.back = Some(t.clone());
         t
+    }
+
+    /// A frame panicked with `message`: whether it was wgpu meeting the device lost, now kept and
+    /// reported as the loss [`end_frame`](Self::end_frame) would have seen. A driver reset first met
+    /// by a buffer write is unwrapped inside wgpu-core (`PendingWrites::activate` opening its
+    /// command list) before the device-lost callback has run, and so never reaches that check.
+    pub fn lost_in_panic(&mut self, message: &str) -> bool {
+        if !is_device_lost_panic(message) {
+            return false;
+        }
+        tracing::error!("the graphics device was lost: wgpu panicked with {message:?}");
+        let _ = DEVICE_LOST.set("Device is lost (met inside wgpu, which panicked)".to_owned());
+        if let Some(why) = device_lost() {
+            if !LOSS_REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                self.report_loss(why);
+            }
+        }
+        true
     }
 
     /// The UI's picture drawn, the world under it, and the frame to the window.
@@ -4105,6 +4132,22 @@ mod tests {
         SurfaceCapabilities, SurfaceColorSpaces as Cs, SurfaceFormatCapabilities,
         TextureFormat as F,
     };
+
+    /// wgpu-core's unwrap of a lost device is known as the loss; no other panic is.
+    #[test]
+    fn only_wgpu_unwrapping_a_lost_device_is_a_loss() {
+        use super::is_device_lost_panic as lost;
+        // The panic a Radeon RX 6800's reset at the Castle of Baron Nuvillus ended the run with.
+        assert!(lost("called `Result::unwrap()` on an `Err` value: Lost"));
+        assert!(!lost(
+            "called `Result::unwrap()` on an `Err` value: OutOfMemory"
+        ));
+        assert!(!lost("called `Option::unwrap()` on a `None` value"));
+        assert!(!lost(
+            "index out of bounds: the len is 3 but the index is 5"
+        ));
+        assert!(!lost(""));
+    }
 
     /// The world is drawn unseen only once the landing is in and placed, and only now and then.
     #[test]

@@ -24,8 +24,9 @@ pub type CoreApp<H> = pyreal_client_runtime::app::App<ClientShell<H>>;
 /// The application: the runtime's, beside the front end its frames hand the UI steps to, on
 /// host `H`.
 pub struct App<H: Host> {
-    core: CoreApp<H>,
-    shell: ClientShell<H>,
+    // Boxed: start-up's frames on the main thread would hold copies of each.
+    core: Box<CoreApp<H>>,
+    shell: Box<ClientShell<H>>,
 }
 
 impl<H: Host> std::ops::Deref for App<H> {
@@ -154,11 +155,16 @@ impl<H: Host> App<H> {
             &Config,
         ) -> Result<Box<dyn ClientPresentation>, StartupError>,
     ) -> Result<Self, StartupError> {
-        let mut core = CoreApp::<H>::bring_up_with_store(cfg, store, platform, present)?;
+        let mut core = Box::new(CoreApp::<H>::bring_up_with_store(
+            cfg, store, platform, present,
+        )?);
         core.interaction.client_build_id = H::BUILD_ID;
         core.build_commit = H::BUILD_COMMIT;
         core.build_hash = H::BUILD_HASH;
-        let shell = ClientShell::with_window_events(core.window.raw_handle(), window_events);
+        let shell = Box::new(ClientShell::with_window_events(
+            core.window.raw_handle(),
+            window_events,
+        ));
         Ok(Self { core, shell })
     }
 
@@ -399,7 +405,9 @@ impl<H: Host> App<H> {
         let handles = window.render_handles();
         // The window kept alive, the splash on it, while the device's pipelines are made.
         let wait = || window.keep_responding();
+        H::start_up_stage("the window is open; making the graphics device and its pipelines");
         let mut renderer = Self::make_device(handles, client_w, client_h, H::SPLASH_PNG, &wait)?;
+        H::start_up_stage("the graphics device and its pipelines are made");
         // `Render.ScreenBrightness`: the exposure's compensation.
         renderer.set_brightness(cfg.render.screen_brightness);
         // `false`: the client starts windowed whatever the preference says, and

@@ -67,6 +67,10 @@ pub trait Host: 'static {
         Box::new(crate::pointer::NoPointerHold)
     }
 
+    /// Notes how far start-up has gone where a run that dies without a word still leaves it (the
+    /// desktop's crash log). Nothing by default.
+    fn start_up_stage(_stage: &str) {}
+
     /// The host's pad, for one front end's life, asked for only when the front end has a window;
     /// a host with none reads nothing.
     fn gamepad() -> Box<dyn crate::gamepad::HostGamepad> {

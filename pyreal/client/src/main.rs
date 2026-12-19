@@ -85,6 +85,13 @@ fn run() -> Result<(), String> {
     let live = input_live::LiveInput::load(&mut argv)?;
     // The log's writer is held to the end of the run, and drained when it goes.
     let (cfg, _log) = pyreal_desktop::start::<Pyreal>(&argv)?;
+    for end in crashlog::silent_ends() {
+        tracing::warn!(
+            "an earlier run stopped without recording why, at the stage {:?}; its crash log is {}",
+            end.stage.as_deref().unwrap_or("before start-up"),
+            end.log.display()
+        );
+    }
     let ran = run_with(cfg, replay, live, join);
     // A device loss logged its events with its report.
     #[cfg(gpu)]
@@ -272,6 +279,7 @@ fn run_with(
 
     let nav_published = cfg.nav_published.clone();
     // initialize the client application and its presentation.
+    crashlog::append::<Pyreal>("STAGE", "opening the window");
     let mut app = pyreal_client::app::App::new(cfg).map_err(fatal)?;
     // The Admin window's weenie list is fetched the same way, when first wanted.
     app.weenie_lists.fetch = Some(std::sync::Arc::new(|url: &str| {

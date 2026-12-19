@@ -27,3 +27,15 @@ pub fn open_platform(
 ) -> Result<Platform, StartupError> {
     pyreal_desktop::launch::open_platform::<crate::Pyreal>(cfg, events)
 }
+
+#[cfg(test)]
+mod tests {
+    /// Start-up moves these through its frames on the main thread by value, two or three copies a
+    /// frame: unboxed, they took 0.5.3's start past Windows' 1 MB main stack.
+    #[test]
+    fn start_up_moves_the_app_and_its_renderer_as_pointers() {
+        let word = std::mem::size_of::<usize>();
+        assert!(std::mem::size_of::<super::App>() <= 2 * word);
+        assert!(std::mem::size_of::<pyreal_client_shell::gpu::Renderer>() <= word);
+    }
+}
