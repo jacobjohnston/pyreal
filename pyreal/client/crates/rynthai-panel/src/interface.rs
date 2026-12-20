@@ -119,10 +119,11 @@ pub enum Window {
     Fellowship,
     Skills,
     ItemCounts,
-    Characters,
     ReportProblem,
     CommandButtons,
     TradeShop,
+    TimedCommands,
+    Crafting,
     /// Pyreal's Experience Tracker on the HUD: open while it shows.
     ExperienceTracker,
     /// The Journal on its Timers tab.
@@ -436,6 +437,8 @@ pub enum Request {
     Open(Window),
     /// Say why the bot is doing what it does.
     Why,
+    /// Clear the client's busy state when it sticks.
+    ClearBusy,
     /// Choose a file of a Loaded files row, by its place in the row's list.
     Choose(FileKind, usize),
     OpenFolder(FileKind),

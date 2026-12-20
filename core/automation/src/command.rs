@@ -66,6 +66,8 @@ pub enum Command {
     /// Use one item on another (a mana stone on a worn item, a healing kit on oneself, one
     /// salvage bag on another).
     UseOn { item: u32, target: u32 },
+    /// Answer the server's chance question about one of the character's own combines.
+    Confirm { question: u32, yes: bool },
     /// Ask the server to appraise an object.
     Appraise(u32),
     /// Wield an item from the pack.
@@ -140,6 +142,9 @@ pub enum Command {
         hold: f32,
         walk: bool,
     },
+    /// A jump in place with no charge, answered as the character leaves the ground: a pickup sent
+    /// next goes while it is in the air (Jump When Looting).
+    TapJump,
     /// Turn at once to face this heading, degrees clockwise from north.
     Face(f32),
     /// Stop the character where it stands: the walk under way and the run lock let go, as after

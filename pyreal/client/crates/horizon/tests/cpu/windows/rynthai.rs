@@ -1252,6 +1252,49 @@ fn active_gear_in_the_options_menu_opens_the_items_window() {
 }
 
 #[test]
+fn timed_commands_in_the_options_menu_opens_its_window() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    assert!(!h.ui.windows.is_open(WindowId::TimedCommands));
+    options_row(&mut h, &state, "Timed Commands");
+    assert!(h.ui.windows.is_open(WindowId::TimedCommands));
+}
+
+#[test]
+fn crafting_in_the_char_menu_opens_its_window() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    assert!(!h.ui.windows.is_open(WindowId::Crafting));
+    char_menu(&mut h, &state);
+    let item = control(&h, "menu Crafting");
+    click(&mut h, &state, item);
+    assert!(h.ui.windows.is_open(WindowId::Crafting));
+}
+
+#[test]
+fn clear_busy_in_the_options_menu_asks_the_client_to_clear_its_busy_state() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    let r = control(&h, "options");
+    click(&mut h, &state, r);
+    let item = control(&h, "menu Clear Busy");
+    h.move_to(item.x + item.w / 2.0, item.y + item.h / 2.0);
+    h.frame(&state);
+    h.press();
+    let mut asked = h.frame(&state).requests;
+    h.release();
+    asked.extend(h.frame(&state).requests);
+    let clears = asked
+        .iter()
+        .filter(|r| matches!(r, pyreal_client_contract::UiRequest::ClearBusy))
+        .count();
+    assert_eq!(clears, 1, "{asked:?}");
+}
+
+#[test]
 fn dirty_fighting_heights_opens_the_settings_window_on_its_combat_tab() {
     use pyreal_horizon::ui::panels::rynth_settings;
     let state = in_world();
@@ -1437,14 +1480,8 @@ fn the_options_menu_opens_and_its_switches_change_what_shows() {
 }
 
 /// The menu items and keys with nothing behind them in Pyreal.
-const UNPORTED_OPTIONS: [&str; 5] = [
-    "Find a Feature",
-    "Classic Look",
-    "Timed Commands",
-    "Trade Shop",
-    "Clear Busy",
-];
-const UNPORTED_CHAR: [&str; 3] = ["Crafting", "Global Inventory", "Characters"];
+const UNPORTED_OPTIONS: [&str; 2] = ["Find a Feature", "Trade Shop"];
+const UNPORTED_CHAR: [&str; 1] = ["Global Inventory"];
 
 #[test]
 fn the_dashboard_leaves_out_what_isnt_ported_without_rynth_unported() {

@@ -203,7 +203,7 @@ pub const UNAVAILABLE: [(&str, &str); 8] = [
     ),
     (
         "stopmacroondeath",
-        "what happens after a death is set in Staying Safe (Import carries VTank's setting there)",
+        "what happens after a death is set by Stop Macro On Death in the RynthSuite Settings window",
     ),
     (
         "inventorymanager.treatstackassingleitem",
@@ -335,7 +335,9 @@ pub fn asker(word: &Word) -> Asker {
             return Asker::Anyone
         }
         Word::AutoTrade(_) => return Asker::Runner,
-        Word::Loot(LootWord::SalvageState | LootWord::SalvageMainOnly) => return Asker::Anyone,
+        Word::Loot(LootWord::SalvageState | LootWord::SalvageMainOnly | LootWord::Today(None)) => {
+            return Asker::Anyone
+        }
         // These destroy the player's items, or widen which: the player and the meta runner.
         Word::Loot(
             LootWord::SalvageCarried(true) | LootWord::Set("rynth_salvage_main_only", _),
@@ -347,6 +349,15 @@ pub fn asker(word: &Word) -> Asker {
         // The status reads; the rest choose which meta runs.
         Word::MetaMgr(args) if super::meta_schedule::word_only_reads(args) => return Asker::Anyone,
         Word::MetaMgr(_) => return Asker::Runner,
+        // The lists read; the rest change the player's commands or send one.
+        Word::Timed(args) if super::timed::word_only_reads(args) => return Asker::Anyone,
+        Word::Timed(_) => return Asker::Runner,
+        Word::Kits(args) if super::crafting::kits_only_reads(args) => return Asker::Anyone,
+        Word::Kits(_) => BotFeature::Macros,
+        Word::AutoConfirm(args) if super::crafting::autoconfirm_only_reads(args) => {
+            return Asker::Anyone
+        }
+        Word::AutoConfirm(_) => return Asker::Runner,
         Word::Set(f, _) => *f,
         Word::Hunt(..) => BotFeature::CombatRoam,
         Word::NavLoad(_) => BotFeature::CombatRoute,
@@ -543,6 +554,9 @@ impl Native {
             Word::PetElement(arg) => self.pet_element_word(arg.as_deref()),
             Word::Ammo(args) => self.ammo_word(&args),
             Word::MetaMgr(args) => self.meta_manager_word(&args),
+            Word::Timed(args) => self.timed_word(&args),
+            Word::Kits(args) => self.kits_word(&args),
+            Word::AutoConfirm(args) => self.autoconfirm_word(&args),
             // The window opens or closes, which says it.
             Word::PetsWindow(how) => {
                 self.pets_window = Some(how);
@@ -795,6 +809,7 @@ impl Native {
                 Ok("Looking your packs over for salvage.".to_owned())
             }
             LootWord::SalvageState => Ok(self.salvage_seen().lines().join("\n")),
+            LootWord::Today(clear) => Ok(self.loot_today(clear)),
             LootWord::SalvageMainOnly => Ok(format!(
                 "AutoSalvage.OnlyFromMainPack is {}.",
                 settings.salvage_main_only
@@ -1040,7 +1055,7 @@ impl Native {
         if same {
             self.hunt.load_route(route);
         }
-        Ok(format!("Where to Hunt's route is {file}."))
+        Ok(format!("The hunt's route is {file}."))
     }
 
     /// `/vt loot load <name>`: Auto-Loot's profile, the `.utl` file of that name in `loot/`.

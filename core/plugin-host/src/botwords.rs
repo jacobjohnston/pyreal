@@ -91,6 +91,13 @@ pub enum Word {
     /// RynthAi's `/ra metamgr` with the words after it, which the Meta Manager in
     /// [`crate::automation::meta_schedule`] reads.
     MetaMgr(Vec<String>),
+    /// RynthAi's `/ra timed` with the words after it: Timed Commands
+    /// ([`crate::automation::timed`]).
+    Timed(Vec<String>),
+    /// RynthAi's `/ra kits` with the words after it: Make kits and Make kits when low.
+    Kits(Vec<String>),
+    /// RynthAi's `/ra autoconfirm` with the words after it: Auto-confirm crafting.
+    AutoConfirm(Vec<String>),
     /// A word Auto-Heal answers by its own setting `key` with `value`, saying later what came of
     /// it: RynthAi's `/ra recharge` and its one-touch `/ra heal`, `/ra stam` and `/ra mana`.
     Vitals {
@@ -228,6 +235,8 @@ pub enum LootWord {
     SalvageState,
     /// `/ub opt get AutoSalvage.OnlyFromMainPack`.
     SalvageMainOnly,
+    /// `/ra loot today`: Keep # per day's counts; with `clear`, a rule's name or none for all.
+    Today(Option<Option<String>>),
 }
 
 /// RynthAi's pause with no time, and its limits.
@@ -344,6 +353,15 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
         ("ra", "norecharge" | "rechargehold") => no_recharge(words),
         ("ra", "ammo") => Ok(Word::Ammo(words.get(1..).unwrap_or_default().to_vec())),
         ("ra", "metamgr") => Ok(Word::MetaMgr(words.get(1..).unwrap_or_default().to_vec())),
+        ("ra", "timed") => Ok(Word::Timed(words.get(1..).unwrap_or_default().to_vec())),
+        // The chat box answers it as it is typed, from the Journal's Spawns tab.
+        ("ra", "mobwhere") => Err(
+            "Type /ra mobwhere yourself: the Journal's Spawns tab answers it in the chat.".into(),
+        ),
+        ("ra", "kits") => Ok(Word::Kits(words.get(1..).unwrap_or_default().to_vec())),
+        ("ra", "autoconfirm") => Ok(Word::AutoConfirm(
+            words.get(1..).unwrap_or_default().to_vec(),
+        )),
         ("ra", "petelement") => Ok(Word::PetElement(
             Some(w(1)).filter(|a| !a.is_empty() && a != "status"),
         )),
@@ -504,10 +522,18 @@ fn loot_word(words: &[String]) -> Result<LootWord, String> {
     let set = |key, value: String| Ok(LootWord::Set(key, value));
     match (w(0).as_str(), w(1).as_str()) {
         ("loot", "why") => Ok(LootWord::Why),
+        ("loot", "today") => match w(2).as_str() {
+            "" => Ok(LootWord::Today(None)),
+            "clear" if w(3) == "all" && words.len() == 4 => Ok(LootWord::Today(Some(None))),
+            "clear" if !rest(3).trim().is_empty() => {
+                Ok(LootWord::Today(Some(Some(rest(3).trim().to_owned()))))
+            }
+            _ => Err("/ra loot today, or /ra loot today clear with a rule's name or all.".into()),
+        },
         ("loot", "mode") if matches!(w(2).as_str(), "profile" | "rares") => {
             set("rynth_loot_mode", w(2))
         }
-        ("loot", _) => Err("/ra loot why, or /ra loot mode profile|rares.".into()),
+        ("loot", _) => Err("/ra loot why, /ra loot today, or /ra loot mode profile|rares.".into()),
         ("groundloot", v) => {
             let v = onoff(v, "/ra groundloot on, or /ra groundloot off.")?;
             set("rynth_ground_loot", v)

@@ -91,6 +91,21 @@ pub struct Facts {
     pub idle_why: String,
     /// The launcher's kind, for the count in words.
     pub kind: Kind,
+    /// What another instance counts ("kit" for "3 kits"), none for the launcher's kind (RynthAi's
+    /// `CountText`).
+    pub noun: Option<&'static str>,
+}
+
+impl Facts {
+    /// `n` of what is counted, in words.
+    #[must_use]
+    pub fn counted(&self, n: u32) -> String {
+        match self.noun {
+            Some(noun) if n == 1 => format!("1 {noun}"),
+            Some(noun) => format!("{n} {noun}s"),
+            None => self.kind.count(n),
+        }
+    }
 }
 
 impl Default for Facts {
@@ -111,6 +126,7 @@ impl Default for Facts {
             busy_why: String::new(),
             idle_why: String::new(),
             kind: Kind::Bow,
+            noun: None,
         }
     }
 }
@@ -152,7 +168,7 @@ pub fn blocker(f: &Facts) -> (Block, String) {
     }
     let below = f.below.clamp(1, f.below_max.max(1));
     if f.carried >= below {
-        let n = f.kind.count(f.carried);
+        let n = f.counted(f.carried);
         let are = if f.carried == 1 { "is" } else { "are" };
         return (
             Block::Enough,
@@ -205,11 +221,27 @@ pub struct WhenLow {
     status: String,
     /// Lines for the chat, said once each.
     pub lines: Vec<String>,
+    /// The feature's name in its lines, what a run does, and what a run is called (RynthAi's
+    /// `Name` and `Doing`).
+    name: &'static str,
+    doing: &'static str,
+    run: &'static str,
 }
 
 impl Default for WhenLow {
     fn default() -> Self {
+        Self::named(NAME, "make ammo", "top-off")
+    }
+}
+
+impl WhenLow {
+    /// Another instance of the rules, as RynthAi's Make kits when low is.
+    #[must_use]
+    pub fn named(name: &'static str, doing: &'static str, run: &'static str) -> Self {
         Self {
+            name,
+            doing,
+            run,
             next_check_at: Duration::ZERO,
             wait_why: String::new(),
             ready_since: None,
@@ -220,9 +252,7 @@ impl Default for WhenLow {
             lines: Vec::new(),
         }
     }
-}
 
-impl WhenLow {
     /// What it is doing, as a sentence.
     #[must_use]
     pub fn status(&self) -> &str {
@@ -278,9 +308,10 @@ impl WhenLow {
                     // the skills come late after a login.
                     if self.said != why && !why.starts_with("can't read") {
                         self.said.clone_from(&why);
-                        let n = f.kind.count(f.carried);
+                        let n = f.counted(f.carried);
                         self.lines.push(format!(
-                            "{NAME} has {n} left, and none can be made now because {why}."
+                            "{} has {n} left, and none can be made now because {why}.",
+                            self.name
                         ));
                     }
                     self.wait(now, PACK_CHECK, &why);
@@ -331,7 +362,7 @@ impl WhenLow {
         }
         if f.moving {
             self.still_since = None;
-            self.status = "Stopping to make ammo.".into();
+            self.status = format!("Stopping to {}.", self.doing);
             return Step::Hold;
         }
         let still = *self.still_since.get_or_insert(now);
@@ -380,19 +411,23 @@ impl WhenLow {
                 if made > 0 {
                     self.said.clear();
                 }
-                self.wait(now, COOLDOWN, "the last top-off was stopped");
+                let why = format!("the last {} was stopped", self.run);
+                self.wait(now, COOLDOWN, &why);
                 format!(" Next try in {} s at the earliest.", COOLDOWN.as_secs())
             }
             StopKind::User => {
-                self.wait(now, BACKOFF, "you stopped the last top-off");
+                let why = format!("you stopped the last {}", self.run);
+                self.wait(now, BACKOFF, &why);
                 format!(
-                    " Next try in {} min. Turn {NAME} off to stop it for good.",
-                    BACKOFF.as_secs() / 60
+                    " Next try in {} min. Turn {} off to stop it for good.",
+                    BACKOFF.as_secs() / 60,
+                    self.name
                 )
             }
             StopKind::Finished | StopKind::Refused => {
                 if made == 0 {
-                    self.wait(now, BACKOFF, "the last top-off made nothing");
+                    let why = format!("the last {} made nothing", self.run);
+                    self.wait(now, BACKOFF, &why);
                     return format!(" Next try in {} min.", BACKOFF.as_secs() / 60);
                 }
                 self.said.clear();

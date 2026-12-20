@@ -53,6 +53,10 @@ pub struct Crafting {
     pub last_use: Option<(ObjectId, ObjectId)>,
     /// How many combines the client has sent, so a frame can tell that one went.
     pub uses_sent: u32,
+    /// How many of the player's craft questions Auto-confirm crafting said Yes to, and the last
+    /// one's chance in percent.
+    pub auto_yes: u32,
+    pub auto_yes_percent: u8,
 }
 
 impl Crafting {

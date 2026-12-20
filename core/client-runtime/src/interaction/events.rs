@@ -943,6 +943,20 @@ pub fn apply_events_at_boundary(
                         inter.stats.confirmations_raised += 1;
                         continue;
                     }
+                    // The player's own combine, said Yes to while Auto-confirm crafting holds
+                    // and the chance is high enough. A lower or unread chance shows the dialog.
+                    let percent = pyreal_client_model::crafting::chance_in(&m.text).and_then(|c| {
+                        u8::try_from(pyreal_primitives::num::to_i32((c * 100.0).round())).ok()
+                    });
+                    if let (Some((at_least, until)), Some(p)) = (inter.craft_yes, percent) {
+                        if now <= until && p >= at_least {
+                            inter.confirm_server_confirmation(5, m.context_id, true);
+                            game.crafting.auto_yes += 1;
+                            game.crafting.auto_yes_percent = p;
+                            inter.stats.confirmations_raised += 1;
+                            continue;
+                        }
+                    }
                 }
                 // **Types 6 and 7**, using an augmentation and a plain Yes/No, that follow a give
                 // or a use the interface for plugins sent: the plugin's to answer, so nothing is

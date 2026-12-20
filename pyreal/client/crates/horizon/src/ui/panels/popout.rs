@@ -77,6 +77,8 @@ pub const fn kept_name(id: WindowId) -> Option<&'static str> {
         WindowId::RynthSettings => "rynth-settings",
         WindowId::Scribe => "scribe",
         WindowId::CommandButtons => "command-buttons",
+        WindowId::TimedCommands => "timed-commands",
+        WindowId::Crafting => "crafting",
         WindowId::Meta => "meta",
         WindowId::MetaRule => "meta-rule",
         WindowId::DreamWeave => "dreamweave",
@@ -110,6 +112,8 @@ pub(super) const fn reopens(id: WindowId) -> bool {
             | WindowId::RynthSettings
             | WindowId::Scribe
             | WindowId::CommandButtons
+            | WindowId::TimedCommands
+            | WindowId::Crafting
             | WindowId::Meta
             | WindowId::RynthAi
     )

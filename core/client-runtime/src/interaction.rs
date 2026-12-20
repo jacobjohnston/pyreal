@@ -729,6 +729,9 @@ pub struct Interaction {
     /// The clock a plugin's questions (craft questions, and those after its give or use) are timed
     /// by: the frame's time, as the UI requests last ran.
     pub craft_clock: f64,
+    /// The player's craft questions said Yes to: the lowest chance in percent, and until when by
+    /// [`Self::craft_clock`].
+    pub craft_yes: Option<(u8, f64)>,
     pub stats: InteractionStats,
     /// The magic notices [`Self::handle_magic_action`] raised and the UI has not been handed yet.
     /// Interaction holds no `UiSystem`, so it queues them here and its owner moves them into the
@@ -1028,6 +1031,7 @@ impl Interaction {
         Self {
             client_build_id: CLIENT_BUILD_ID,
             craft_clock: 0.0,
+            craft_yes: None,
             era_features: pyreal_primitives::era::EraId::default().features(),
             wire_1999: false,
             pick: WorldPicker::new(),

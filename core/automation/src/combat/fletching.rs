@@ -1553,7 +1553,7 @@ pub fn safe_radius(range: f32) -> f64 {
 }
 
 /// The nearest live monster about, in metres.
-fn nearest_monster(world: &Observation) -> Option<f64> {
+pub(in crate::combat) fn nearest_monster(world: &Observation) -> Option<f64> {
     world
         .field
         .as_deref()?
@@ -1565,7 +1565,7 @@ fn nearest_monster(world: &Observation) -> Option<f64> {
 }
 
 /// Why a vital is under its line, empty when none is (RynthAi's `KitVitalsWhy`).
-fn vitals_why(world: &Observation) -> String {
+pub(in crate::combat) fn vitals_why(world: &Observation) -> String {
     let (Some(c), Some(l)) = (world.character.as_deref(), world.vital_lines) else {
         return String::new();
     };
@@ -1611,7 +1611,7 @@ impl super::State {
     }
 
     /// What else has the character, empty for nothing (RynthAi's `AmmoBusyWhy`).
-    fn ammo_busy_why(
+    pub(in crate::combat) fn ammo_busy_why(
         &self,
         world: &Observation,
         scene: &Scene,

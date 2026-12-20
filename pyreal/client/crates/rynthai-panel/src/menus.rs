@@ -178,8 +178,9 @@ fn item_row(ui: &mut Ui<'_, '_, '_>, c: &mut Canvas, it: &Item, x: f32, y: f32, 
                 ui.tip_text(&it.tip);
             }
         } else {
-            let mut lines: Vec<&str> = it.tip.split('\n').collect();
-            let head = lines.remove(0);
+            let (head, rest) = it.tip.split_once('\n').unwrap_or((&it.tip, ""));
+            let mut lines: Vec<&str> = vec![rest];
+            lines.retain(|l| !l.is_empty());
             lines.push(match &it.act {
                 Act::Not(why) => why,
                 _ => NOT_YET,
@@ -368,13 +369,6 @@ fn options_items(view: &View, state: &State) -> (Vec<Item>, Vec<Item>) {
             "Find a feature: search every setting and window by name.",
             Act::Unported,
         ),
-        Item::new(
-            Glyph::Code,
-            "Classic Look",
-            "",
-            "The Classic look: RynthAi's tabbed window.",
-            Act::Unported,
-        ),
         pop_out_item(view),
         Item::new(
             Glyph::Info,
@@ -398,8 +392,8 @@ fn options_items(view: &View, state: &State) -> (Vec<Item>, Vec<Item>) {
             Glyph::Hourglass,
             "Timed Commands",
             "",
-            "Commands said on a timer.",
-            Act::Unported,
+            "Opens the Timed Commands window: chat commands said every so many seconds.",
+            open_or_unported(Window::TimedCommands),
         ),
         Item::new(
             Glyph::SquaresFour,
@@ -430,8 +424,8 @@ fn options_items(view: &View, state: &State) -> (Vec<Item>, Vec<Item>) {
             Glyph::X,
             "Clear Busy",
             "",
-            "Clear the client's busy state when it sticks.",
-            Act::Unported,
+            "Clears the client's busy state when it sticks and stops your character.",
+            Act::Ask(Request::ClearBusy),
         ),
         Item::new(
             Glyph::Warning,
@@ -667,8 +661,6 @@ fn char_items(view: &View) -> Vec<Item> {
     let win = |icon, label: &str, w: Window| {
         let act = if view.has(w) {
             Act::Ask(Request::Toggle(w))
-        } else if w == Window::Characters {
-            Act::Unported
         } else {
             Act::None
         };
@@ -716,9 +708,13 @@ fn char_items(view: &View) -> Vec<Item> {
         Item::new(
             Glyph::Flask,
             "Crafting",
-            "",
-            "Recipes and what you can make.",
-            Act::Unported,
+            "/ra kits",
+            "Opens the Crafting window: Auto-confirm crafting, and Make Kits for Plentiful Healing Kits.",
+            if view.has(Window::Crafting) {
+                Act::Ask(Request::Toggle(Window::Crafting))
+            } else {
+                Act::Unported
+            },
         ),
         win(Glyph::User, "Fellowship", Window::Fellowship),
         win(Glyph::Star, "Skills", Window::Skills),
@@ -741,7 +737,6 @@ fn char_items(view: &View) -> Vec<Item> {
             "Every character's items.",
             Act::Unported,
         ),
-        win(Glyph::User, "Characters", Window::Characters),
     ];
     // A server's own window shows only on its server.
     if view.has(Window::DreamWeave) {

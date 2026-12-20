@@ -154,6 +154,10 @@ pub struct Observation {
     /// Every chat line since the last tick, for the ammunition crafter, which reads the server's
     /// line for each combine from the chat as RynthAi's does.
     pub craft_lines: Vec<String>,
+    /// What Make kits uses and makes, as carried and not worn, while it is wanted.
+    pub kit_pack: Vec<crate::kits::Stack>,
+    /// The craft questions about the character's own combines the server asked.
+    pub craft_questions: Vec<crate::kits::Question>,
     /// Journeys the world finished since the last tick, with the answer to their action.
     pub journeys: Vec<Journey>,
     /// The rooms of the dungeon the character is in, once the world has found them.
@@ -161,6 +165,8 @@ pub struct Observation {
     /// The character is in portal space: from the server's teleport until the client has placed
     /// it at its destination.
     pub portal_space: bool,
+    /// The character is off the ground: in a jump, or falling.
+    pub airborne: bool,
     /// The client is recalling the character after a death: nothing new starts until it lands.
     pub recalling: bool,
     /// The player's own trip from the interface's Travel is under way: automation waits until a
@@ -230,9 +236,12 @@ impl Default for Observation {
             kit_results: Vec::new(),
             pet_lines: Vec::new(),
             craft_lines: Vec::new(),
+            kit_pack: Vec::new(),
+            craft_questions: Vec::new(),
             journeys: Vec::new(),
             rooms: None,
             portal_space: false,
+            airborne: false,
             recalling: false,
             travelling: false,
             fight: Fight::None,

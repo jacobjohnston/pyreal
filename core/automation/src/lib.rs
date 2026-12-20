@@ -47,6 +47,7 @@ pub mod hazard;
 pub mod heal;
 pub mod hunt;
 pub mod inventory;
+pub mod kits;
 pub mod levels;
 pub mod log;
 pub mod loot;
@@ -76,8 +77,9 @@ mod tests;
 
 pub use action::{Action, ActionId, ActionKind, Body, RateLimits};
 pub use activity::{
-    Activity, ActivityState, After, Answer, BuffRun, Fight, IdleActivity, Priority, Report, Signal,
-    Step, Toggle, View, Want, FIGHT_RANGE, GAVE_WAY, LET_GO, PLAYER_TOOK_OVER, TRAVELLING,
+    Activity, ActivityState, After, Answer, BuffRun, Fight, IdleActivity, Priority, Report,
+    Routine, Signal, Step, Toggle, View, Want, FIGHT_RANGE, GAVE_WAY, LET_GO, PLAYER_TOOK_OVER,
+    TRAVELLING,
 };
 pub use auto_vendor::{AutoVendor, VendorSettings};
 pub use away::{keep_hunting, AwayHandle, AwaySettings, Recovering};

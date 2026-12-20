@@ -275,6 +275,12 @@ feedback,channel: 0x1A, text},
                     self.stats.ui_requests_handled += 1;
                     continue;
                 }
+                UiRequest::CraftYesAtLeast { percent, seconds } => {
+                    self.craft_yes =
+                        (seconds > 0.0).then(|| (percent.min(100), now.0 + f64::from(seconds)));
+                    self.stats.ui_requests_handled += 1;
+                    continue;
+                }
                 UiRequest::PluginGives(target) => {
                     game.plugin_questions.plugin_act =
                         Some((pyreal_client_model::questions::Act::Give, target, now.0));
@@ -1208,6 +1214,21 @@ feedback,channel: 0x1A, text},
                 // The escape key's abort of an automatic attack, without its stop of the body, and
                 // a swing still charging dropped.
                 UiRequest::CombatAbortAttack => game.stop_attack(&mut req),
+                // RynthAi's Clear Busy: the busy state ended, the body stopped, and the count said.
+                UiRequest::ClearBusy => {
+                    let was = game.clear_busy();
+                    self.stop_completely_requested = true;
+                    pending.push_front((
+                        UiRequest::DisplayChatText {
+                            feedback: pyreal_client_contract::feedback::Feedback::LOCAL,
+                            channel: 0x1A,
+                            text: format!(
+                                "RynthSuite: the busy state was cleared ({was} before, 0 now)."
+                            ),
+                        },
+                        from,
+                    ));
+                }
                 // ---- the option wire's three ends ---------------------------------------------
                 //
                 // The option-change path applies `(option, current)` to the player module.

@@ -2556,3 +2556,22 @@ fn a_click_in_the_world_selects_as_the_mouse_and_the_object_going_away_clears_as
     assert_eq!(game.selected, None);
     assert_eq!(game.selection_source, SelectionSource::Client);
 }
+
+/// RynthSuite's Clear Busy: the busy state ends, the body is stopped, and the count is said.
+#[test]
+fn clear_busy_ends_the_busy_state_stops_the_body_and_says_the_count() {
+    let mut game = pyreal_client_model::World::new();
+    game.raise_busy_for_use();
+    let mut inter = Interaction::new();
+    inter.queue(vec![], vec![UiRequest::ClearBusy]);
+    assert!(inter
+        .run_ui_requests(&mut game, false, ServerTime(1.0))
+        .is_empty());
+    assert_eq!(game.magic.busy_count, 0);
+    assert!(inter.take_stop_completely(), "the body is stopped");
+    let lines: Vec<String> = game.scroll.drain().into_iter().map(|l| l.body).collect();
+    assert_eq!(
+        lines,
+        ["RynthSuite: the busy state was cleared (1 before, 0 now)."]
+    );
+}

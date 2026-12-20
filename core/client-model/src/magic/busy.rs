@@ -49,6 +49,23 @@ impl BusyWatch {
     }
 }
 
+impl crate::World {
+    /// End the busy state at once, as RynthAi's Clear Busy does when it sticks: every action
+    /// still awaited is given up on. The count it had.
+    pub fn clear_busy(&mut self) -> u32 {
+        let count = self.magic.busy_count;
+        let raises = self.magic.busy_watch.raises;
+        let retakes = self.magic.busy_watch.retakes;
+        self.magic.busy_count = 0;
+        self.magic.casts_unanswered = 0;
+        self.magic.casting = false;
+        self.magic.cast_seen = None;
+        let done = self.magic.uses_done;
+        self.magic.busy_watch.reset((0, raises, done), retakes);
+        count
+    }
+}
+
 /// A busy state the client gave up on.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BusyEnd {
@@ -141,6 +158,20 @@ mod tests {
             t += 0.1;
         }
         None
+    }
+
+    #[test]
+    fn clear_busy_ends_the_busy_state_at_once_and_says_what_it_was() {
+        let mut w = World::default();
+        w.raise_busy_for_use();
+        w.raise_busy_for_use();
+        w.magic.casting = true;
+        assert_eq!(w.clear_busy(), 2);
+        assert_eq!(w.magic.busy_count, 0);
+        assert!(!w.magic.casting);
+        // Nothing is waited on, so the watch has nothing to end later.
+        assert!(run(&mut w, 0.0, BUSY_TIMEOUT + 1.0, 0, 0).is_none());
+        assert_eq!(w.clear_busy(), 0);
     }
 
     #[test]

@@ -421,3 +421,93 @@ fn other_automation_is_paused_while_scrolls_are_made_and_resumes_after() {
         run.printed()
     );
 }
+
+/// A line from the server in the chat, as a craft's result is said.
+fn server_line(run: &mut PluginRun, text: &str) {
+    run.server_says(&[pyreal_testkit::plugins::ui_event(
+        &pyreal_protocol::comms::CommunicationTextboxString {
+            text: text.into(),
+            text_type: 0,
+        },
+    )]);
+}
+
+fn printed(run: &PluginRun, line: &str) -> bool {
+    run.printed().iter().any(|l| l.contains(line))
+}
+
+#[test]
+fn auto_confirm_crafting_says_yes_to_the_players_own_combine_at_its_percent_or_better() {
+    let mut run = world(&[]);
+    let at = |n: u32| format!("You determine that you have a {n} percent chance to succeed.");
+    run.type_line("/ra autoconfirm 80");
+    run.advance(0.5);
+    run.ask_craft(0x81, &at(85));
+    run.advance(0.5);
+    assert!(sent(&run, "confirm 5 0x81 yes"), "{:?}", run.sent());
+    assert!(
+        printed(&run, "Auto-confirm crafting said Yes to a 85% chance."),
+        "{:#?}",
+        run.printed()
+    );
+    // A lower chance is left to the player, and so is every one once it is off.
+    run.ask_craft(0x82, &at(60));
+    run.advance(2.0);
+    assert!(!run.sent().iter().any(|s| s.starts_with("confirm 5 0x82")));
+    run.type_line("/ra autoconfirm off");
+    run.advance(0.5);
+    run.ask_craft(0x83, &at(95));
+    run.advance(2.0);
+    assert!(!run.sent().iter().any(|s| s.starts_with("confirm 5 0x83")));
+}
+
+#[test]
+fn a_kit_is_made_by_hand_in_two_combines_through_the_client() {
+    use pyreal_automation::kits::{
+        COMBINED_HERBS, PLENTIFUL_HEALING_KIT, RECIPES, SOFT_BANDAGES, TREATED_HYSSOP,
+        TREATED_MANDRAKE,
+    };
+    const BANDAGES: u32 = 0x8000_0F21;
+    const HYSSOP: u32 = 0x8000_0F22;
+    const MANDRAKE: u32 = 0x8000_0F23;
+    const HERBS: u32 = 0x8000_0F24;
+    const KIT: u32 = 0x8000_0F25;
+    let mut run = world(&[]);
+    run.spawn(vec![
+        item(BANDAGES, SOFT_BANDAGES.name),
+        item(HYSSOP, TREATED_HYSSOP.name),
+        item(MANDRAKE, TREATED_MANDRAKE.name),
+    ]);
+    run.advance(1.5);
+    // The scripted character's skills are not read, so the floor is set to go without them.
+    run.type_line("/ra kits floor 0");
+    run.type_line("/ra kits make 1");
+    run.advance(1.0);
+    assert!(
+        used_on(&run, MANDRAKE, HYSSOP),
+        "{:?} {:#?}",
+        run.sent(),
+        run.printed()
+    );
+    let steps = RECIPES[0].steps;
+    run.remove(MANDRAKE);
+    run.remove(HYSSOP);
+    run.spawn(vec![item(HERBS, COMBINED_HERBS.name)]);
+    server_line(&mut run, steps[0].success);
+    run.advance(2.0);
+    assert!(used_on(&run, HERBS, BANDAGES), "{:?}", run.sent());
+    run.remove(HERBS);
+    run.remove(BANDAGES);
+    run.spawn(vec![item(KIT, PLENTIFUL_HEALING_KIT.name)]);
+    server_line(&mut run, steps[1].success);
+    run.advance(2.0);
+    assert!(
+        printed(
+            &run,
+            "Make kits: Made 1 Plentiful Healing Kit, no combine failed. It stopped because it \
+             made the 1 asked for."
+        ),
+        "{:#?}",
+        run.printed()
+    );
+}

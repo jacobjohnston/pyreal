@@ -159,6 +159,8 @@ pub fn flat_glyph(id: WindowId) -> Option<pyreal_rynthai_panel::glyphs::Glyph> {
         WindowId::LootEditor => Glyph::TreasureChest,
         WindowId::RynthSettings => Glyph::Gear,
         WindowId::CommandButtons => Glyph::SquaresFour,
+        WindowId::TimedCommands => Glyph::Hourglass,
+        WindowId::Crafting => Glyph::Flask,
         WindowId::Meta | WindowId::MetaRule => Glyph::FileCode,
         _ => return None,
     })
@@ -182,6 +184,8 @@ pub const fn follows_size(id: WindowId) -> bool {
             | WindowId::LootEditor
             | WindowId::RynthSettings
             | WindowId::CommandButtons
+            | WindowId::TimedCommands
+            | WindowId::Crafting
             | WindowId::Meta
             | WindowId::MetaRule
     )
@@ -252,6 +256,8 @@ const fn place(w: Window) -> Option<WindowId> {
         Window::Routes => WindowId::Navigation,
         Window::LootRules => WindowId::LootEditor,
         Window::CommandButtons => WindowId::CommandButtons,
+        Window::TimedCommands => WindowId::TimedCommands,
+        Window::Crafting => WindowId::Crafting,
         Window::DreamWeave => WindowId::DreamWeave,
         Window::Sorting => WindowId::LootSorting,
         Window::Settings => WindowId::RynthSettings,
@@ -269,15 +275,13 @@ const fn place(w: Window) -> Option<WindowId> {
         Window::Meta => WindowId::Meta,
         // Trade shop opened the Automation window, which is gone. Item Counts, the
         // Experience Tracker and the plugin panel are answered apart (`rynthai_has`).
-        Window::TradeShop
-        | Window::ExperienceTracker
-        | Window::Plugins
-        | Window::ItemCounts
-        | Window::Characters => return None,
+        Window::TradeShop | Window::ExperienceTracker | Window::Plugins | Window::ItemCounts => {
+            return None
+        }
     })
 }
 
-const ALL_WINDOWS: [Window; 27] = [
+const ALL_WINDOWS: [Window; 28] = [
     Window::Monsters,
     Window::Buffing,
     Window::Routes,
@@ -296,9 +300,10 @@ const ALL_WINDOWS: [Window; 27] = [
     Window::Fellowship,
     Window::Skills,
     Window::ItemCounts,
-    Window::Characters,
     Window::ReportProblem,
     Window::CommandButtons,
+    Window::TimedCommands,
+    Window::Crafting,
     Window::TradeShop,
     Window::ExperienceTracker,
     Window::QuestTimers,
@@ -1304,6 +1309,9 @@ impl Windows {
                     self.open(id, now);
                 }
             }
+            Request::ClearBusy => out
+                .requests
+                .push(pyreal_client_contract::UiRequest::ClearBusy),
             Request::Why => {
                 let line = if self.automation.view.run_line.trim().is_empty() {
                     "RynthAi: nothing is running.".to_owned()

@@ -86,6 +86,53 @@ impl RunState {
     }
 }
 
+/// One timed command as the Timed Commands window shows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TimedRow {
+    pub command: String,
+    pub seconds: u32,
+    pub first_after: u32,
+    pub enabled: bool,
+    pub macro_only: bool,
+    /// When it runs next, in words.
+    pub next: String,
+}
+
+/// One kit as the Crafting window's table shows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KitRow {
+    pub name: String,
+    pub can_make: u32,
+    /// What the pack holds for it, in words.
+    pub parts: String,
+    /// Each combine's chance in words, and whether it is under the floor.
+    pub chances: Vec<(String, bool)>,
+    /// Why no combine can go now, empty when one can.
+    pub blocked: String,
+}
+
+/// RynthSuite's Crafting window: Auto-confirm crafting and Make Kits.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CraftingView {
+    pub auto_confirm: bool,
+    pub percent: u32,
+    /// What Auto-confirm crafting is doing, and how many it said Yes to this session.
+    pub confirm_status: String,
+    pub confirmed: u32,
+    pub floor: u32,
+    pub count: u32,
+    pub kits: Vec<KitRow>,
+    pub running: bool,
+    pub status: String,
+    pub last: String,
+    /// The run is going, so kits are not made by hand.
+    pub run_on: bool,
+    pub when_low: bool,
+    pub below: u32,
+    pub up_to: u32,
+    pub auto_status: String,
+}
+
 /// What the run controller hands the windows each frame. The gate is not here: each window reads
 /// it from the world's policy with [`AutomationView::gate_context`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -121,6 +168,10 @@ pub struct AutomationView {
     pub knobs: BTreeMap<&'static str, String>,
     /// The Mini Remote's pet line, while a character is in the world.
     pub pet: Option<PetRemoteView>,
+    /// RynthSuite's Timed Commands: this character's list, this server's and every character's.
+    pub timed: [Vec<TimedRow>; 3],
+    /// RynthSuite's Crafting window, once a character is in the world.
+    pub crafting: Option<CraftingView>,
 }
 
 /// The Mini Remote's pet line.

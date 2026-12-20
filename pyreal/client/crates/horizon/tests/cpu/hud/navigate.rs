@@ -193,9 +193,14 @@ fn navigate_asks_the_way_from_the_card_its_key_and_the_travel_command() {
     to_shoushi(&click(&mut h, &state, middle(r)));
     let pending = h.ui.windows.navigate.pending.clone().expect("waiting");
     assert_eq!(pending.to.name, "Shoushi");
-    // 41 with RynthSuite's Edit Meta Rule window, the last added.
-    assert_eq!(WindowId::ALL.len(), 41, "no Travel window");
-    assert_eq!(WindowId::ALL.last(), Some(&WindowId::MetaRule));
+    // Navigate asks the way itself: there is no Travel window.
+    assert!(
+        WindowId::ALL
+            .iter()
+            .all(|w| !format!("{w:?}").contains("Travel")),
+        "no Travel window"
+    );
+    assert_eq!(WindowId::from_name("travel"), None);
 
     h.ui.windows.navigate.pending = None;
     h.input
