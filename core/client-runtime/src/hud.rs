@@ -21,6 +21,7 @@ pub use chat::{pk_death_filter, PkDeathLine, PK_DEATH_TAG};
 pub use placement::{decode_chat_filters, decode_chat_opacity, decode_placements};
 use tables::{
     component_categories, component_row, contract_coords, contract_location, contract_of, level_xp,
+    world_component_categories,
 };
 
 use pyreal_assets::tables::{Attribute2ndTable, SkillTable, SpellTable};
@@ -919,6 +920,9 @@ mod tests;
 
 #[cfg(test)]
 mod spell_unready_tests;
+
+#[cfg(test)]
+mod component_order_tests;
 
 #[cfg(test)]
 mod spell_charge_tests {

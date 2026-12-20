@@ -510,7 +510,41 @@ impl ComponentCatalogue {
         self.inq_spell_component_base(self.wcid_to_scid(wcid))
             .map_or("", |b| b.name.as_str())
     }
+
+    /// Where a component stands in its category, lowest first: the spell-component table's own
+    /// order, which runs the scarabs Lead to Pyreal, Diamond, Platinum, Dark and Mana and the
+    /// tapers through the rainbow. A pea follows its component's kind and place. `u32::MAX` for
+    /// a component the table does not know.
+    #[must_use]
+    pub fn tier(&self, wcid: u32) -> u32 {
+        let scid = self.wcid_to_scid(wcid);
+        let Some(base) = self.inq_spell_component_base(scid) else {
+            return u32::MAX;
+        };
+        let of = |scid: u32, b: &ComponentBase| (b.category << 16) | (scid & 0xFFFF);
+        if base.category == component_category::PEA {
+            let split = base.name.strip_suffix(" Pea");
+            if let Some((s, b)) = split.and_then(|n| self.bases.iter().find(|(_, b)| b.name == n)) {
+                return of(*s, b);
+            }
+        }
+        of(scid, base)
+    }
+
+    /// The component classes a player can hold in this table's world: each entry with a class,
+    /// less [`NEVER_HELD`], in table order.
+    pub fn holdable(&self) -> impl Iterator<Item = u32> + '_ {
+        self.bases
+            .keys()
+            .filter(|scid| !NEVER_HELD.contains(scid))
+            .map(|scid| self.scid_to_wcid(*scid))
+            .filter(|wcid| *wcid != 0)
+    }
 }
+
+/// Table entries no player could hold, by SCID: Moo Juice (187), a part of a monster's spell
+/// formula, and the five Void components the game never put in the world (194 to 198).
+pub const NEVER_HELD: [u32; 6] = [187, 194, 195, 196, 197, 198];
 
 /// One component **class**, and every object of that class the player holds. The original
 /// `ComponentData` layout occupies `0x8C` bytes; this Rust type models its behavior rather than

@@ -362,8 +362,8 @@ impl Windows {
     /// The spell components: each category's components under column labels, with how many are
     /// carried, the count to warn at and the count wanted. Both counts are typed into their box
     /// (set when the box lets the keyboard go, Escape dropping it) or stepped with the arrows
-    /// beside it (by ten with Shift). A component with a warning or a wanted count stays listed
-    /// when none is carried.
+    /// beside it (by ten with Shift). The world's components are listed, at 0 for none carried;
+    /// with the Tracked Components box ticked, only those with a warning or a wanted count.
     pub(super) fn components(
         &mut self,
         p: &mut Painter<'_>,
@@ -377,6 +377,7 @@ impl Windows {
         let dim = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
         let low =
             TextStyle::new(Family::Body, 13.0, item_counts::NONE_LEFT).edge(ctx.colours.edge());
+        let faint = TextStyle::new(Family::Body, 13.0, ctx.colours.dim()).edge(ctx.colours.edge());
         // The rows keep clear of the scrollbar, there or not, so they do not move when it comes.
         let bar = kit::scrollbar_width(p).unwrap_or(4.0) * k + 6.0 * k;
         let head = component_columns(body, k, bar, 0, 0.0);
@@ -398,7 +399,41 @@ impl Windows {
             }
         }
         let area = component_list_rect(body, k);
-        let listed = component_watch::with_kept(&state.components, &state.components_kept);
+        let whole = component_watch::listed(
+            &state.components,
+            &state.components_in_world,
+            &state.components_kept,
+        );
+        let any_tracked = whole
+            .iter()
+            .flat_map(|c| c.rows.iter())
+            .any(|r| component_watch::is_tracked(r, &self.component_watch));
+        let tracked_only = self.component_watch.tracked_only(any_tracked);
+        let foot = component_filter_rect(body, k);
+        let boxed = kit::checkbox(
+            p,
+            ctx,
+            Rect::new(foot.x + 8.0 * k, foot.y, 20.0 * k, foot.h),
+            tracked_only,
+        );
+        p.text(&dim, foot.x + 32.0 * k, foot.y + 2.0 * k, TRACKED);
+        let label = Rect::new(
+            foot.x + 30.0 * k,
+            foot.y,
+            p.measure(&dim, TRACKED) + 4.0 * k,
+            foot.h,
+        );
+        // The label answers the pointer, but its box is the one stop for the pad.
+        let labelled = ctx.over_quiet(&label) && ctx.input.clicked(&label);
+        if boxed.is_some() || labelled {
+            self.component_watch.set_tracked_only(!tracked_only);
+            self.components_scroll = 0.0;
+        }
+        let listed = if tracked_only {
+            component_watch::tracked(&whole, &self.component_watch)
+        } else {
+            whole
+        };
         let rows: Vec<&pyreal_client_contract::view::ComponentRow> =
             listed.iter().flat_map(|c| c.rows.iter()).collect();
         let row_h = COMPONENT_ROW * k;
@@ -407,30 +442,44 @@ impl Windows {
         let offset = kit::scroll(p, ctx, area, content, &mut self.components_scroll);
         p.list.push_clip(area);
         if rows.is_empty() {
-            p.text(
-                &dim,
-                area.x + 8.0 * k,
-                area.y + 4.0 * k,
-                "No components known.",
-            );
+            let empty = if tracked_only {
+                "No components are tracked. Clear Tracked Components and set a Warn At or Wanted \
+                 count to track one."
+            } else {
+                "No components known."
+            };
+            p.text(&dim, area.x + 8.0 * k, area.y + 4.0 * k, empty);
         }
         for (i, c) in rows.iter().enumerate() {
             let r = component_columns(body, k, bar, i, offset);
             if r.row.bottom() < area.y || r.row.y > area.bottom() {
                 continue;
             }
+            // A component carried none of is drawn faint, its count 0.
+            let none = c.owned <= 0;
             if let Some(icon) = c.icon.and_then(|d| p.art.ac_component(d.0)) {
                 p.sprite(
                     &icon,
                     Rect::new(r.row.x + 6.0 * k, r.row.y + 4.0 * k, 32.0 * k, 32.0 * k),
-                    WHITE,
+                    if none {
+                        crate::draw::with_alpha(WHITE, NONE_CARRIED_ALPHA)
+                    } else {
+                        WHITE
+                    },
                 );
             }
-            p.text_in(&name, r.name, Align::Left, &c.name);
+            p.text_in(
+                if none { &faint } else { &name },
+                r.name,
+                Align::Left,
+                &c.name,
+            );
             let warn = self.component_watch.warn_at(c.wcid);
             let carried = u32::try_from(c.owned.max(0)).unwrap_or(u32::MAX);
             let style = if warn > 0 && c.owned <= i64::from(warn) {
                 &low
+            } else if none {
+                &faint
             } else {
                 &name
             };
@@ -553,6 +602,7 @@ impl Windows {
         let held = state
             .components
             .iter()
+            .chain(&state.components_in_world)
             .flat_map(|c| c.rows.iter())
             .chain(state.components_kept.iter().map(|(_, r)| r))
             .find(|r| r.wcid == wcid)
@@ -573,6 +623,12 @@ impl Windows {
         self.set_typed_count(state, out);
     }
 }
+
+/// How strongly the picture of a component carried none of is drawn.
+const NONE_CARRIED_ALPHA: f32 = 0.4;
+
+/// The Components tab's filter: the components with a Warn At or Wanted count.
+const TRACKED: &str = "Tracked Components";
 
 /// The Warn At label's tooltip.
 const WARN_TIP: &str = "When you carry this many or fewer, the component's picture shows beside \
@@ -604,12 +660,19 @@ pub struct ComponentColumns {
     pub wanted_label: Rect,
 }
 
-/// The rows' area of the components tab in the window's `body`: under the tabs and the column
-/// labels.
+/// The rows' area of the components tab in the window's `body`: under the tabs, the Tracked
+/// Components box and the column labels.
 #[must_use]
 pub fn component_list_rect(body: Rect, k: f32) -> Rect {
-    let top = body.y + 34.0 * k + COMPONENT_LABELS * k;
+    let top = component_filter_rect(body, k).bottom() + 6.0 * k + COMPONENT_LABELS * k;
     Rect::new(body.x, top, body.w, body.bottom() - 4.0 * k - top)
+}
+
+/// The Tracked Components box's row in the components tab in `body`: under the tabs, over
+/// the column labels.
+#[must_use]
+pub fn component_filter_rect(body: Rect, k: f32) -> Rect {
+    Rect::new(body.x, body.y + 34.0 * k, body.w, 18.0 * k)
 }
 
 /// The column labels' height, in layout units.

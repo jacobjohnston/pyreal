@@ -19,7 +19,7 @@ use pyreal_horizon::ui::panels::item_rules::{
 use pyreal_horizon::ui::panels::monster_rules::{
     model::OFF_HANDS, FightView, HealthFrom, MonsterFact, MonsterFacts, PetsView,
 };
-use pyreal_horizon::ui::panels::scribe::{ScribeRow, ScribeView};
+use pyreal_horizon::ui::panels::scribe::{ScribeRow, ScribeSpell, ScribeView};
 use pyreal_horizon::ui::panels::shop::{Coin, PlayerShopRow, PlayerShopStage, PlayerShopView};
 use pyreal_plugin_api::BotFeature;
 use pyreal_plugin_host::automation::away::{AfterDeath, StaySafe};
@@ -373,6 +373,50 @@ pub(crate) fn loot_view(n: &Native) -> LootView {
     }
 }
 
+/// RynthSuite's Crafting window, as the run controller has it.
+fn crafting_view(
+    n: &pyreal_plugin_host::automation::Native,
+) -> pyreal_horizon::ui::panels::automation::CraftingView {
+    use pyreal_horizon::ui::panels::automation::{CraftingView, KitRow};
+    let s = n.craft_settings();
+    let seen = n.kits_seen();
+    CraftingView {
+        auto_confirm: s.auto_confirm,
+        percent: s.percent(),
+        confirm_status: n.auto_confirm.status().to_owned(),
+        confirmed: n.auto_confirm.accepted,
+        floor: s.kit_floor,
+        count: s.kit_count,
+        kits: seen
+            .rows
+            .iter()
+            .map(|r| KitRow {
+                name: r.recipe.name.to_owned(),
+                can_make: r.can_make,
+                parts: pyreal_automation::kits::parts_text(r),
+                chances: r
+                    .chances
+                    .iter()
+                    .map(|c| {
+                        let p = c
+                            .percent
+                            .map_or_else(|| "?".to_owned(), |p| format!("{p}%"));
+                        (format!("{} {p}", c.label), c.under_floor)
+                    })
+                    .collect(),
+                blocked: r.blocked.clone(),
+            })
+            .collect(),
+        running: seen.view.running,
+        status: seen.view.status,
+        last: seen.view.last,
+        run_on: seen.run_on,
+        when_low: s.kits_when_low,
+        below: s.kits_below,
+        up_to: s.kits_up_to,
+        auto_status: n.kits_auto_doing(),
+    }
+}
 /// The scroll window's lists from the engine's.
 fn scribe_view(n: &Native) -> Option<ScribeView> {
     let seen = n.scribe_seen()?;
@@ -404,6 +448,23 @@ fn scribe_view(n: &Native) -> Option<ScribeView> {
         step: seen.step.clone(),
         last: seen.last.clone(),
         confirm: seen.confirm.clone(),
+        spells: seen
+            .spells
+            .iter()
+            .map(|s| ScribeSpell {
+                name: s.name.clone(),
+                spell: s.spell,
+                spell_name: s.spell_name.clone(),
+                school: s.school,
+                spell_icon: s.spell_icon,
+                known: s.known,
+                make: s.make,
+                scrolls: s.scrolls,
+                missing: s.missing.clone(),
+                parts: s.parts.clone(),
+                icons: s.icons.clone(),
+            })
+            .collect(),
     })
 }
 
@@ -1129,6 +1190,19 @@ impl AutomationSurface {
         }
         view.scribe = scribe_view(native);
         view.pet = Some(pet_remote_view(native));
+        view.crafting = Some(crafting_view(native));
+        view.timed = native.timed_rows().map(|list| {
+            list.into_iter()
+                .map(|r| pyreal_horizon::ui::panels::automation::TimedRow {
+                    command: r.command,
+                    seconds: r.seconds,
+                    first_after: r.first_after,
+                    enabled: r.enabled,
+                    macro_only: r.macro_only,
+                    next: r.next,
+                })
+                .collect()
+        });
         view.profiles.clone_from(&self.named.0);
         view.layouts.clone_from(&self.named.1);
         if let Some((_, _, loot, knobs)) = &self.settings {
@@ -1284,6 +1358,8 @@ mod tests {
                     .filter(|w| !w.is_empty())
                     .map(|w| (*w).to_owned())
                     .collect(),
+                // The trace levels are categories with a level each, as RynthAi writes them.
+                Code::Text if key == "diag.trace" => vec!["Combat=1,Doors=2".into()],
                 Code::Text => vec!["Lugian Orb".into()],
                 Code::Num | Code::Seconds | Code::Yards => {
                     let (lo, hi) = ends.expect("a number row");

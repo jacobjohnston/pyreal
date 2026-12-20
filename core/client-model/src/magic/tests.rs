@@ -496,6 +496,66 @@ fn catalogue() -> ComponentCatalogue {
     )
 }
 
+/// A component's tier is its table number within its kind; a pea takes its component's place
+/// after every unsplit kind, and a class the table does not know goes last.
+#[test]
+fn a_component_s_tier_follows_the_table_and_a_pea_its_component() {
+    let base = |name: &str, category: u32| ComponentBase {
+        name: name.into(),
+        category,
+        icon: 0,
+        burn: 10_000,
+    };
+    let c = ComponentCatalogue::new(
+        [
+            (1, 100),
+            (2, 200),
+            (63, 630),
+            (113, 1130),
+            (189, 1890),
+            (190, 1900),
+        ],
+        [
+            (1, base("Lead Scarab", 0)),
+            (2, base("Iron Scarab", 0)),
+            (63, base("Red Taper", 5)),
+            (113, base("Lead Scarab Pea", 6)),
+            (189, base("Prismatic Taper Pea", 6)),
+            (190, base("Red Taper Pea", 6)),
+        ],
+    );
+    assert!(c.tier(100) < c.tier(200), "Lead before Iron");
+    assert!(
+        c.tier(1130) < c.tier(1900),
+        "the scarab's pea before the taper's"
+    );
+    assert!(
+        c.tier(1900) < c.tier(1890),
+        "a pea with no component after those with one"
+    );
+    assert_eq!(c.tier(999), u32::MAX);
+}
+
+#[test]
+fn a_table_entry_no_player_could_hold_or_with_no_class_is_left_out_of_the_holdable() {
+    let base = |name: &str, category: u32| ComponentBase {
+        name: name.into(),
+        category,
+        icon: 0,
+        burn: 10_000,
+    };
+    let c = ComponentCatalogue::new(
+        [(1, 691), (187, 9148), (197, 43351)],
+        [
+            (1, base("Lead Scarab", 0)),
+            (2, base("Iron Scarab", 0)),
+            (187, base("Moo Juice", 3)),
+            (197, base("Bottled Rage", 3)),
+        ],
+    );
+    assert_eq!(c.holdable().collect::<Vec<_>>(), [691]);
+}
+
 /// Oracle: ownership tests **presence**, never count, which is why the client sends casts the
 /// server refuses. Quantity lives on the component-data row.
 #[test]

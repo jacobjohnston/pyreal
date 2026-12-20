@@ -9,6 +9,7 @@
 //! job stops.
 
 mod data;
+mod icons;
 #[cfg(test)]
 mod tests;
 
@@ -42,6 +43,9 @@ pub struct Recipe {
     pub spells: &'static [u32],
 }
 
+/// The Mana Scarab's weenie class: the scarab a quill is infused on.
+pub const SCARAB: u32 = data::SCARAB;
+
 static RECIPES: LazyLock<Vec<Recipe>> = LazyLock::new(|| {
     data::SCROLLS
         .iter()
@@ -74,6 +78,15 @@ pub fn name_of(class: u32) -> &'static str {
     data::NAMES
         .binary_search_by_key(&class, |r| r.0)
         .map_or("?", |i| data::NAMES[i].1)
+}
+
+/// The picture of the recipes' item of this weenie class: its icon, underlay and overlay.
+#[must_use]
+pub fn icon_of(class: u32) -> Option<(u32, Option<u32>, Option<u32>)> {
+    let i = icons::ICONS.binary_search_by_key(&class, |r| r.0).ok()?;
+    let (_, icon, under, over) = icons::ICONS[i];
+    let some = |v: u32| (v != 0).then_some(v);
+    Some((icon, some(under), some(over)))
 }
 
 /// The recipes' class for an item: its own, else the one its name has.

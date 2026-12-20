@@ -632,8 +632,9 @@ pub(super) fn better_component_mapper(
     candidate.0 > 0 && best.is_none_or(|b| candidate > b)
 }
 
-/// Seven component categories in their defined order, each already sorted by display name and
-/// joined to the desired component level for each `wcid`.
+/// Seven component categories in their defined order, each sorted by tier (the spell-component
+/// table's order, so Lead Scarab before Copper) and then name, and joined to the desired component
+/// level for each `wcid`.
 ///
 /// The `Undef` bucket (8) is **not** included: the component-panel loop iterates categories 0
 /// through 6, so a
@@ -671,10 +672,52 @@ pub(super) fn component_categories(
                     owned: d.num_items(),
                     desired: world.player_system.desired_comp_level(d.class_id),
                     object: d.first_object_id(),
+                    tier: world.magic.catalogue.tier(d.class_id),
                 })
                 .collect(),
         })
+        .map(|mut c| {
+            c.rows
+                .sort_by(|a, b| a.tier.cmp(&b.tier).then_with(|| a.name.cmp(&b.name)));
+            c
+        })
         .collect()
+}
+
+/// The world's spell components as the Components tab lists them: [`component_categories`] with
+/// each other component a player can hold in the world's table (`ComponentCatalogue::holdable`)
+/// added at none carried, all seven categories in order and each sorted by tier then name.
+pub(super) fn world_component_categories(
+    world: &pyreal_client_model::World,
+) -> Vec<pyreal_client_contract::ComponentCategory> {
+    use pyreal_client_contract::ComponentCategory;
+    let mut out: Vec<ComponentCategory> = (0..pyreal_client_model::magic::component_category::NUM)
+        .map(|category| ComponentCategory {
+            category,
+            rows: Vec::new(),
+        })
+        .collect();
+    let carried = component_categories(world);
+    for c in carried {
+        if let Some(at) = out.iter_mut().find(|o| o.category == c.category) {
+            at.rows.extend(c.rows);
+        }
+    }
+    let held: Vec<u32> = world.magic.catalogue.holdable().collect();
+    for wcid in held {
+        if out.iter().any(|c| c.rows.iter().any(|r| r.wcid == wcid)) {
+            continue;
+        }
+        let category = world.magic.catalogue.determine_component_category(wcid);
+        if let Some(at) = out.iter_mut().find(|o| o.category == category) {
+            at.rows.push(uncarried_row(world, wcid));
+        }
+    }
+    for c in &mut out {
+        c.rows
+            .sort_by(|a, b| a.tier.cmp(&b.tier).then_with(|| a.name.cmp(&b.name)));
+    }
+    out
 }
 
 /// The row of component class `wcid` with its category, carried or not: the tracker's row when
@@ -683,7 +726,6 @@ pub(super) fn component_row(
     world: &pyreal_client_model::World,
     wcid: u32,
 ) -> Option<(u32, pyreal_client_contract::ComponentRow)> {
-    use pyreal_client_contract::ComponentRow;
     let category = world.magic.catalogue.determine_component_category(wcid);
     if category >= pyreal_client_model::magic::component_category::NUM {
         return None;
@@ -692,7 +734,16 @@ pub(super) fn component_row(
         .into_iter()
         .find(|c| c.category == category)
         .and_then(|c| c.rows.into_iter().find(|r| r.wcid == wcid));
-    let row = carried.unwrap_or_else(|| ComponentRow {
+    let row = carried.unwrap_or_else(|| uncarried_row(world, wcid));
+    Some((category, row))
+}
+
+/// Component class `wcid`'s row at none carried: the spell-component table's name and icon.
+fn uncarried_row(
+    world: &pyreal_client_model::World,
+    wcid: u32,
+) -> pyreal_client_contract::ComponentRow {
+    pyreal_client_contract::ComponentRow {
         wcid,
         name: world.magic.catalogue.comp_name_from_wcid(wcid).to_owned(),
         icon: pyreal_client_contract::panels::spellcomponent::row_icon(
@@ -701,8 +752,8 @@ pub(super) fn component_row(
         owned: 0,
         desired: world.player_system.desired_comp_level(wcid),
         object: None,
-    });
-    Some((category, row))
+        tier: world.magic.catalogue.tier(wcid),
+    }
 }
 
 /// One skill's three row values from the player's qualities as they are now: its raw level, its

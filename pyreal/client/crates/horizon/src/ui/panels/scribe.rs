@@ -1,17 +1,21 @@
-//! The Level VIII Scrolls window, as the scroll-scribe script's: what can be made now, the
-//! scrolls carried to read, what each unknown spell still lacks and the pieces carried, with
-//! Make, Make One of Each (asked first), Read, Read All and Stop. It opens from Auto-Loot's row.
+//! The Spellbook's Research tab, on worlds with level VIII spells: the level VIII spells a scroll
+//! can be made for, with Search and the Unknown and school filters, and the chosen spell's steps
+//! from components to scroll, what to do next, and Research and Read, Research or Read.
 //!
 //! Horizon only draws: the run controller hands over a [`ScribeView`], and each button goes back
 //! as its `/ra scribe` word.
 
+use pyreal_presentation::spell as words;
+
 use super::Windows;
 use crate::art::Family;
-use crate::draw::Rect;
+use crate::draw::{Rect, WHITE};
+use crate::ui::game::GameState;
 use crate::ui::kit::{self, Ctx};
 use crate::ui::paint::{Align, Painter, TextStyle};
+use crate::ui::Outcome;
 
-/// A scroll the window lists.
+/// A scroll the run controller lists.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScribeRow {
     /// The spell's name.
@@ -23,7 +27,32 @@ pub struct ScribeRow {
     pub uses: String,
 }
 
-/// Scroll crafting as the window shows it.
+/// A level VIII spell as the Research tab shows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScribeSpell {
+    /// The recipe's name, as `/ra scribe make` takes it.
+    pub name: String,
+    pub spell: u32,
+    pub spell_name: String,
+    /// 1 War, 2 Life, 3 Item, 4 Creature, 5 Void; 0 when the spell table doesn't say.
+    pub school: u32,
+    /// The spell's icon, power and bitfield, as the spellbook composes its picture; 0 for none.
+    pub spell_icon: [u32; 3],
+    pub known: bool,
+    /// How many scrolls what is carried makes.
+    pub make: u32,
+    /// The scrolls of it carried.
+    pub scrolls: u32,
+    /// What one more scroll still needs.
+    pub missing: Vec<String>,
+    /// The quill, the Mana Scarab, the Infused Quill, the ink, the enchanted quill, the glyph and
+    /// the scroll, each by name with how many are carried.
+    pub parts: Vec<(String, u32)>,
+    /// The pictures of [`Self::parts`], in their order: icon, underlay and overlay (0 for none).
+    pub icons: Vec<[u32; 3]>,
+}
+
+/// Scroll crafting as the run controller shows it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScribeView {
     /// What can be made now.
@@ -32,7 +61,7 @@ pub struct ScribeView {
     pub read: Vec<ScribeRow>,
     /// Unknown spells that can't be made yet, and what each lacks.
     pub missing: Vec<(String, String)>,
-    /// The pieces carried, by kind.
+    /// The components carried, by kind.
     pub carried: Vec<(String, Vec<(String, u32)>)>,
     pub read_after: bool,
     pub hide_known: bool,
@@ -42,162 +71,317 @@ pub struct ScribeView {
     pub last: Option<String>,
     /// What Make One of Each would make, while it waits for the answer.
     pub confirm: Option<String>,
+    /// The spells the Research tab lists.
+    pub spells: Vec<ScribeSpell>,
 }
 
-/// The window's pages, in order.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Page {
-    #[default]
-    Make,
-    Read,
-    Missing,
-    Carry,
+/// Where a spell stands, in the order the list gives them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Stands {
+    /// A scroll of it is carried and the spell is not known.
+    InPack,
+    /// Its scroll can be researched now and the spell is not known.
+    Ready,
+    /// One more scroll needs this many components.
+    Needs(usize),
+    Known,
 }
 
-impl Page {
-    pub const ALL: [Self; 4] = [Self::Make, Self::Read, Self::Missing, Self::Carry];
-
+impl Stands {
     #[must_use]
-    pub const fn title(self) -> &'static str {
+    pub fn of(s: &ScribeSpell) -> Self {
+        if s.known {
+            Self::Known
+        } else if s.scrolls > 0 {
+            Self::InPack
+        } else if s.make > 0 {
+            Self::Ready
+        } else {
+            Self::Needs(s.missing.len())
+        }
+    }
+
+    /// The tag's colour, as the Journal's timers colour Ready and the time left.
+    #[must_use]
+    pub const fn colour(self) -> Option<u32> {
         match self {
-            Self::Make => "Make",
-            Self::Read => "Read",
-            Self::Missing => "Missing",
-            Self::Carry => "What You Carry",
+            Self::InPack | Self::Ready => Some(super::notebook::READY_COLOUR),
+            Self::Needs(1) => Some(super::notebook::RUNNING_COLOUR),
+            Self::Needs(_) => Some(NEEDS_MORE_COLOUR),
+            Self::Known => None,
+        }
+    }
+
+    /// The tag at the end of the spell's row.
+    #[must_use]
+    pub fn tag(self) -> String {
+        match self {
+            Self::InPack => "In your pack".to_owned(),
+            Self::Ready => "Ready".to_owned(),
+            Self::Needs(n) => format!("Needs {n}"),
+            Self::Known => "Known".to_owned(),
         }
     }
 }
 
-/// What the window keeps of its own.
-#[derive(Debug, Default)]
+/// The Journal's timer colours, which the tags share.
+pub use super::notebook::{READY_COLOUR, RUNNING_COLOUR};
+
+/// The colour of a spell that needs two components or more.
+pub const NEEDS_MORE_COLOUR: u32 = 0xFFF0_9A72;
+
+/// The filters over the list: Unknown, then the schools as the game numbers them.
+pub const FILTERS: [(&str, u32); 6] = [
+    ("Unknown", 0),
+    ("Creature", 4),
+    ("Item", 3),
+    ("Life", 2),
+    ("War", 1),
+    ("Void", 5),
+];
+
+/// What the tab keeps of its own.
+#[derive(Debug)]
 pub struct ScribePanel {
-    pub page: Page,
     /// Part of a spell's name to look for.
     pub find: String,
+    /// Only the spells not known are listed.
+    pub unknown_only: bool,
+    /// The schools switched on, by the game's number as a bit; none on lists them all.
+    pub schools: u32,
+    /// The chosen spell's recipe name.
+    pub chosen: Option<String>,
     scroll: f32,
     /// The controls this frame by name, for tests.
     pub controls: Vec<(String, Rect)>,
-    /// Every line the window showed this frame, for tests.
+    /// Every line the tab showed this frame, for tests.
     pub texts: Vec<String>,
 }
 
-pub const NO_CHARACTER: &str = "Needs a character in the world.";
-pub const NOTHING_TO_MAKE: &str = "Nothing can be made from what you carry.";
-pub const NOTHING_TO_READ: &str = "You carry no level VIII scrolls.";
-pub const NOTHING_MISSING: &str = "No spell you don't know is waiting for pieces.";
-pub const NOTHING_CARRIED: &str =
-    "You carry no quills, inks, glyphs, Mana Scarabs or level VIII scrolls.";
-pub const READ_AFTER: &str = "Read it after making.";
-pub const HIDE_KNOWN: &str = "Hide spells you know.";
-pub const MAKE_ALL: &str = "Make One of Each I Don't Know";
-pub const READ_ALL: &str = "Read All I Don't Know";
-pub const FIND_HINT: &str = "Find a spell";
-/// The Find box's text-box id.
+impl Default for ScribePanel {
+    fn default() -> Self {
+        Self {
+            find: String::new(),
+            unknown_only: true,
+            schools: 0,
+            chosen: None,
+            scroll: 0.0,
+            controls: Vec::new(),
+            texts: Vec::new(),
+        }
+    }
+}
+
+pub const TAB_TEXT: &str = "Research";
+pub const SEARCH_HINT: &str = "Search";
+pub const NOTHING_SHOWN: &str = "No spells shown.";
+pub const CHOOSE: &str = "Choose a spell.";
+pub const RESEARCH: &str = "Research";
+pub const RESEARCH_AND_READ: &str = "Research and Read";
+pub const READ: &str = "Read";
+pub const STOP: &str = "Stop";
+/// Where quills, inks and glyphs come from.
+pub const DROPS: &str = "Quills, inks and glyphs drop in Mana Forge and stronghold chests.";
+/// Where Mana Scarabs come from.
+pub const SCARABS: &str =
+    "Gilly in Candeth Keep and the archmages in the strongholds sell Mana Scarabs.";
+/// The Component Exchanger.
+pub const EXCHANGER: &str =
+    "The Component Exchanger at a Mana Forge trades a component and an MMD note for a random one.";
+/// The Search box's text-box id.
 const FIND_FIELD: u32 = 0x0C4A_7900;
 
-/// A row of the list: its text, whether it is dimmed, and its button's name, caption and words.
-struct Line {
-    text: String,
-    under: String,
-    dim: bool,
-    button: Option<(String, &'static str, Vec<String>)>,
+/// The line over the list: how many spells not known can be researched now.
+#[must_use]
+pub fn ready_line(view: &ScribeView) -> String {
+    let n = view
+        .spells
+        .iter()
+        .filter(|s| !s.known && s.make > 0)
+        .count();
+    match n {
+        0 => "You don't have the components to research a spell you don't know.".to_owned(),
+        1 => "You have the components to research 1 spell.".to_owned(),
+        n => format!("You have the components to research {n} spells."),
+    }
 }
 
-/// The `/ra scribe` words for `rest`.
-fn words(rest: &[&str]) -> Vec<String> {
-    std::iter::once("scribe")
-        .chain(rest.iter().copied())
-        .map(str::to_owned)
-        .collect()
+/// The spells listed under `panel`'s Search and filters, readiest first.
+#[must_use]
+pub fn listed<'a>(view: &'a ScribeView, panel: &ScribePanel) -> Vec<&'a ScribeSpell> {
+    let find = panel.find.trim().to_lowercase();
+    let mut out: Vec<&ScribeSpell> = view
+        .spells
+        .iter()
+        .filter(|s| !(panel.unknown_only && s.known))
+        .filter(|s| panel.schools == 0 || panel.schools & (1 << s.school) != 0)
+        .filter(|s| s.spell_name.to_lowercase().contains(&find))
+        .collect();
+    out.sort_by(|a, b| {
+        Stands::of(a)
+            .cmp(&Stands::of(b))
+            .then(a.spell_name.cmp(&b.spell_name))
+    });
+    out
 }
 
-/// A verb's words for the spell `name`, as typing it would split them.
+/// "a" or "an" before `name`.
+fn a(name: &str) -> String {
+    let vowel = name
+        .chars()
+        .next()
+        .is_some_and(|c| "AEIOUaeiou".contains(c));
+    format!("{} {name}", if vowel { "an" } else { "a" })
+}
+
+/// Names joined as a sentence lists them.
+fn joined(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// What to do next with `s`, and the buttons that do it.
+#[must_use]
+pub fn next(s: &ScribeSpell) -> (String, Vec<&'static str>) {
+    let scroll = s.parts.get(6).map_or("", |p| p.0.as_str());
+    match Stands::of(s) {
+        Stands::Known if s.make > 0 => (
+            "You know this spell. You have the components to research its scroll.".to_owned(),
+            vec![RESEARCH],
+        ),
+        Stands::Known => ("You know this spell.".to_owned(), Vec::new()),
+        Stands::InPack => (format!("Read the {scroll} in your pack."), vec![READ]),
+        Stands::Ready => (
+            "Research it. You have all of the required components.".to_owned(),
+            vec![RESEARCH_AND_READ, RESEARCH],
+        ),
+        Stands::Needs(_) => (format!("You need {}.", joined(&s.missing)), Vec::new()),
+    }
+}
+
+/// A step: its title, how it is done, where it stands, and the parts it uses by their place in
+/// [`ScribeSpell::parts`].
+pub type Step = (String, String, String, Vec<usize>);
+
+/// The steps from components to the spell: each one's title, how it is done and where it stands:
+/// Done, Ready (its components are at hand), Needs and the components missing, or After the step
+/// before it.
+#[must_use]
+pub fn steps(s: &ScribeSpell) -> Vec<Step> {
+    let part = |i: usize| s.parts.get(i).cloned().unwrap_or_default();
+    let (base, scarab, infused, ink, quill, glyph, scroll) = (
+        part(0),
+        part(1),
+        part(2),
+        part(3),
+        part(4),
+        part(5),
+        part(6),
+    );
+    let stands = |n: usize, done: bool, short: Vec<&(String, u32)>, at_hand: bool| {
+        let short: Vec<String> = short
+            .into_iter()
+            .filter(|p| p.1 == 0)
+            .map(|p| p.0.clone())
+            .collect();
+        if done {
+            "Done".to_owned()
+        } else if !short.is_empty() {
+            format!("Needs {}", joined(&short))
+        } else if at_hand {
+            "Ready".to_owned()
+        } else {
+            format!("After step {}", n - 1)
+        }
+    };
+    let made = scroll.1 > 0;
+    vec![
+        (
+            "Infuse the quill".to_owned(),
+            format!("Use {} on a Mana Scarab.", a(&base.0)),
+            stands(
+                1,
+                infused.1 > 0 || quill.1 > 0 || made,
+                vec![&base, &scarab],
+                true,
+            ),
+            vec![0, 1],
+        ),
+        (
+            "Dip it in ink".to_owned(),
+            format!("Use the {} on {}.", infused.0, a(&ink.0)),
+            stands(2, quill.1 > 0 || made, vec![&ink], infused.1 > 0),
+            vec![3],
+        ),
+        (
+            "Make the scroll".to_owned(),
+            format!("Use the {} on {}.", quill.0, a(&glyph.0)),
+            stands(3, made, vec![&glyph], quill.1 > 0),
+            vec![5],
+        ),
+        (
+            "Read it".to_owned(),
+            format!("Read the {} to learn the spell.", scroll.0),
+            stands(4, s.known, Vec::new(), made),
+            vec![6],
+        ),
+        (
+            "Cast it".to_owned(),
+            "A cast uses one Mana Scarab.".to_owned(),
+            String::new(),
+            vec![1],
+        ),
+    ]
+}
+
+/// Where the components `s` still needs come from, while it needs one.
+#[must_use]
+pub fn where_from(s: &ScribeSpell) -> String {
+    if !matches!(Stands::of(s), Stands::Needs(_)) {
+        return String::new();
+    }
+    let scarab = s.missing.iter().any(|m| m == "Mana Scarab");
+    let other = s.missing.iter().any(|m| m != "Mana Scarab");
+    let mut out: Vec<&str> = Vec::new();
+    if other {
+        out.push(DROPS);
+    }
+    if scarab {
+        out.push(SCARABS);
+    }
+    if other {
+        out.push(EXCHANGER);
+    }
+    out.join(" ")
+}
+
+/// A spell's picture in `r`, as the spellbook composes it, faded for a spell already known.
+fn spell_picture(p: &mut Painter<'_>, [icon, power, bitfield]: &[u32; 3], r: Rect, faded: bool) {
+    use crate::art::AcArt as _;
+    if *icon == 0 {
+        return;
+    }
+    if let Some(sprite) = p
+        .art
+        .ac_spell(*icon, *power, *bitfield)
+        .or_else(|| p.art.ac_icon(*icon))
+    {
+        p.sprite(&sprite, r, if faded { 0x90FF_FFFF } else { WHITE });
+    }
+}
+
+/// The `/ra scribe` words for `verb` and the recipe `name`, as typing it would split them.
 fn named(verb: &str, name: &str) -> Vec<String> {
-    let mut w = words(&[verb]);
+    let mut w = vec!["scribe".to_owned(), verb.to_owned()];
     w.extend(name.split_whitespace().map(str::to_owned));
     w
 }
 
-/// The page's rows under what is looked for.
-fn lines(view: &ScribeView, page: Page, find: &str) -> Vec<Line> {
-    let find = find.trim().to_lowercase();
-    let wanted = |name: &str| name.to_lowercase().contains(&find);
-    let busy = view.step.is_some();
-    match page {
-        Page::Make => view
-            .make
-            .iter()
-            .filter(|r| wanted(&r.name) && !(view.hide_known && r.known))
-            .map(|r| Line {
-                text: format!(
-                    "{} x{}{}",
-                    r.name,
-                    r.count,
-                    if r.known { " (known)" } else { "" }
-                ),
-                under: r.uses.clone(),
-                dim: r.known,
-                button: (!busy).then(|| {
-                    (
-                        format!("scribe make {}", r.name),
-                        "Make",
-                        named("make", &r.name),
-                    )
-                }),
-            })
-            .collect(),
-        Page::Read => view
-            .read
-            .iter()
-            .filter(|r| wanted(&r.name))
-            .map(|r| Line {
-                text: format!(
-                    "{} x{}{}",
-                    r.name,
-                    r.count,
-                    if r.known { " (you know it)" } else { "" }
-                ),
-                under: String::new(),
-                dim: r.known,
-                button: (!busy && !r.known).then(|| {
-                    (
-                        format!("scribe read {}", r.name),
-                        "Read",
-                        named("read", &r.name),
-                    )
-                }),
-            })
-            .collect(),
-        Page::Missing => view
-            .missing
-            .iter()
-            .filter(|(n, _)| wanted(n))
-            .map(|(n, needs)| Line {
-                text: n.clone(),
-                under: format!("Needs {needs}"),
-                dim: false,
-                button: None,
-            })
-            .collect(),
-        Page::Carry => view
-            .carried
-            .iter()
-            .flat_map(|(group, rows)| {
-                rows.iter()
-                    .filter(|(n, _)| wanted(n))
-                    .map(move |(n, c)| Line {
-                        text: format!("{c} {n}"),
-                        under: group.clone(),
-                        dim: false,
-                        button: None,
-                    })
-            })
-            .collect(),
-    }
-}
-
 impl Windows {
-    /// A button of the window: whether it was pressed.
+    /// A button of the tab: whether it was pressed.
     fn scribe_button(
         &mut self,
         p: &mut Painter<'_>,
@@ -212,52 +396,95 @@ impl Windows {
         kit::button_lit(p, ctx, r, label, enabled, lit)
     }
 
-    /// The Level VIII Scrolls window over `body`.
-    #[allow(clippy::too_many_lines)]
-    pub(super) fn scribe_window(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>, body: Rect) {
+    /// The picture of `s`'s part `i` in `r`, faded while none is carried, with how many are
+    /// carried in its corner and its name and count under the pointer.
+    fn scribe_part(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        s: &ScribeSpell,
+        i: usize,
+        r: Rect,
+    ) {
+        use crate::art::AcArt as _;
+        let Some((name, count)) = s.parts.get(i) else {
+            return;
+        };
+        let [icon, under, over] = s.icons.get(i).copied().unwrap_or_default();
+        let some = |v: u32| (v != 0).then_some(v);
+        let item = crate::ui::game::Item {
+            ac_icon: some(icon),
+            underlay: some(under),
+            overlay: some(over),
+            ..crate::ui::game::Item::default()
+        };
+        let shade = if *count > 0 { WHITE } else { 0x70FF_FFFF };
+        if let Some(sprite) = p.art.ac_item(&item).or_else(|| p.art.ac_icon(icon)) {
+            p.sprite(&sprite, r, shade);
+        } else {
+            kit::panel(p, r, 0.4);
+        }
         let k = p.scale;
-        let text = TextStyle::new(Family::Body, 14.0, ctx.colours.text()).edge(ctx.colours.edge());
-        let small = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
-        let left = body.x + 10.0 * k;
-        let width = body.w - 20.0 * k;
-        let mut y = body.y + 4.0 * k;
+        let small = TextStyle::new(
+            Family::Body,
+            11.0,
+            if *count > 0 {
+                0xFFFF_FFFF
+            } else {
+                super::notebook::RUNNING_COLOUR
+            },
+        )
+        .edge(ctx.colours.edge());
+        let n = count.to_string();
+        let nw = p.measure(&small, &n);
+        p.text(&small, r.right() - nw - 1.0 * k, r.bottom() - 13.0 * k, &n);
+        self.scribe.texts.push(format!("{name} x{count}"));
+        self.scribe
+            .controls
+            .push((format!("scribe part {name}"), r));
+        if ctx.over(&r) {
+            let have = if *count == 1 {
+                "You carry 1.".to_owned()
+            } else {
+                format!("You carry {count}.")
+            };
+            self.tip = Some((name.clone(), vec![have]));
+        }
+    }
+
+    /// A line of text the tab shows, kept for tests.
+    fn scribe_text(&mut self, p: &mut Painter<'_>, style: &TextStyle, x: f32, y: f32, t: &str) {
+        p.text(style, x, y, t);
+        self.scribe.texts.push(t.to_owned());
+    }
+
+    /// The Research tab under the Spellbook's tabs, in `body`.
+    #[allow(clippy::too_many_lines)]
+    pub(super) fn research_tab(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+        body: Rect,
+        out: &mut Outcome,
+    ) {
+        let k = p.scale;
+        let text = TextStyle::new(Family::Body, 13.0, ctx.colours.text()).edge(ctx.colours.edge());
+        let dim = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
+        let gold =
+            TextStyle::new(Family::Body, 12.0, ctx.colours.heading()).edge(ctx.colours.edge());
         self.scribe.controls.clear();
         self.scribe.texts.clear();
         let Some(view) = self.automation.view.scribe.clone() else {
-            p.text(&text, left, y, NO_CHARACTER);
-            self.scribe.texts.push(NO_CHARACTER.to_owned());
             return;
         };
-        // The pages, each with its count.
-        let unread = view.read.iter().filter(|r| !r.known).count();
-        let unknown = view.make.iter().filter(|r| !r.known).count();
-        let counts = [
-            if view.hide_known {
-                unknown
-            } else {
-                view.make.len()
-            },
-            unread,
-            view.missing.len(),
-            view.carried.iter().map(|(_, r)| r.len()).sum(),
-        ];
-        let mut bx = left;
-        for (page, count) in Page::ALL.into_iter().zip(counts) {
-            let label = format!("{} ({count})", page.title());
-            let bw = kit::button_label_width(p, &label) + 20.0 * k;
-            let r = Rect::new(bx, y, bw, 24.0 * k);
-            let name = format!("scribe tab {}", page.title());
-            let lit = self.scribe.page == page;
-            if self.scribe_button(p, ctx, r, &name, &label, (true, lit)) && !lit {
-                self.scribe.page = page;
-                self.scribe.scroll = 0.0;
-            }
-            bx += bw + 6.0 * k;
-        }
-        y += 30.0 * k;
-        // Find.
-        let fr = Rect::new(left, y, (260.0 * k).min(width), 22.0 * k);
-        self.scribe.controls.push(("scribe find".to_owned(), fr));
+        let mut y = body.y + 32.0 * k;
+        self.scribe_text(p, &text, body.x + 4.0 * k, y, &ready_line(&view));
+        y += 22.0 * k;
+        // The list's column: Search, the filters and the spells.
+        let col = Rect::new(body.x, y, body.w * 0.42, body.bottom() - y - 4.0 * k);
+        let fr = Rect::new(col.x, y, col.w, 30.0 * k);
+        self.scribe.controls.push(("scribe search".to_owned(), fr));
         let mut find = std::mem::take(&mut self.scribe.find);
         let _ = kit::filter_box(
             p,
@@ -266,182 +493,324 @@ impl Windows {
             &mut find,
             &mut self.typing_field,
             FIND_FIELD,
-            FIND_HINT,
+            SEARCH_HINT,
         );
         self.scribe.find = find;
-        y += 28.0 * k;
-        // The two options.
-        let mut ox = left;
-        for (name, label, on, word) in [
-            (
-                "scribe read after",
-                READ_AFTER,
-                view.read_after,
-                "readafter",
-            ),
-            (
-                "scribe hide known",
-                HIDE_KNOWN,
-                view.hide_known,
-                "hideknown",
-            ),
-        ] {
-            let cb = Rect::new(ox, y, 20.0 * k, 18.0 * k);
-            self.scribe.controls.push((name.to_owned(), cb));
-            self.scribe.texts.push(label.to_owned());
-            p.text(
-                &small.colour(ctx.colours.text()),
-                ox + 26.0 * k,
-                y + 1.0 * k,
+        y += 36.0 * k;
+        let mut fx = col.x;
+        let void = view.spells.iter().any(|s| s.school == 5);
+        for (label, school) in FILTERS {
+            if school == 5 && !void {
+                continue;
+            }
+            let bw = kit::button_label_width(p, label) + 18.0 * k;
+            if fx + bw > col.right() {
+                fx = col.x;
+                y += 28.0 * k;
+            }
+            let r = Rect::new(fx, y, bw, 24.0 * k);
+            let lit = if school == 0 {
+                self.scribe.unknown_only
+            } else {
+                self.scribe.schools & (1 << school) != 0
+            };
+            if self.scribe_button(
+                p,
+                ctx,
+                r,
+                &format!("scribe filter {label}"),
                 label,
+                (true, lit),
+            ) {
+                if school == 0 {
+                    self.scribe.unknown_only = !lit;
+                } else {
+                    self.scribe.schools ^= 1 << school;
+                }
+                self.scribe.scroll = 0.0;
+            }
+            fx += bw + 5.0 * k;
+        }
+        y += 30.0 * k;
+        let area = Rect::new(col.x, y, col.w, (col.bottom() - y).max(0.0));
+        let rows = listed(&view, &self.scribe);
+        if self
+            .scribe
+            .chosen
+            .as_ref()
+            .is_none_or(|c| !rows.iter().any(|s| &s.name == c))
+        {
+            self.scribe.chosen = rows.first().map(|s| s.name.clone());
+        }
+        let row_h = 28.0 * k;
+        #[allow(clippy::cast_precision_loss)]
+        let content = row_h * rows.len() as f32;
+        let mut scroll = self.scribe.scroll;
+        let offset = kit::scroll(p, ctx, area, content, &mut scroll);
+        self.scribe.scroll = scroll;
+        let bar = if content > area.h {
+            kit::scrollbar_width(p).map_or(8.0 * k, |w| (w + 4.0) * k)
+        } else {
+            4.0 * k
+        };
+        if rows.is_empty() {
+            self.scribe_text(p, &dim, area.x + 6.0 * k, area.y + 4.0 * k, NOTHING_SHOWN);
+        }
+        p.list.push_clip(area);
+        for (i, s) in rows.iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let row = Rect::new(
+                area.x,
+                area.y + i as f32 * row_h - offset,
+                area.w - bar,
+                row_h - 2.0 * k,
             );
-            if let Some(now) = kit::checkbox(p, ctx, cb, on) {
-                self.automation_word(&["scribe", word, if now { "on" } else { "off" }]);
-                if let Some(v) = self.automation.view.scribe.as_mut() {
-                    if word == "readafter" {
-                        v.read_after = now;
-                    } else {
-                        v.hide_known = now;
+            if row.bottom() < area.y || row.y > area.bottom() {
+                continue;
+            }
+            let on = self.scribe.chosen.as_deref() == Some(s.name.as_str());
+            if on || ctx.input.hover(&row) {
+                kit::list_highlight(p, row, on);
+            }
+            let stands = Stands::of(s);
+            let tag = stands.tag();
+            let tag_style = stands.colour().map_or(dim, |c| dim.colour(c));
+            let tag_w = p.measure(&tag_style, &tag);
+            p.text(
+                &tag_style,
+                row.right() - tag_w - 6.0 * k,
+                row.y + 6.0 * k,
+                &tag,
+            );
+            let name_style = if stands == Stands::Known { dim } else { text };
+            let icon_r = Rect::new(row.x + 3.0 * k, row.y + 1.0 * k, 24.0 * k, 24.0 * k);
+            spell_picture(p, &s.spell_icon, icon_r, stands == Stands::Known);
+            let name_x = icon_r.right() + 6.0 * k;
+            let shown = p.fit(
+                &name_style,
+                &s.name,
+                row.right() - tag_w - 12.0 * k - name_x,
+            );
+            p.text(&name_style, name_x, row.y + 5.0 * k, &shown);
+            // A name cut short is given whole under the pointer.
+            if shown != s.name && ctx.over(&row) {
+                self.tip = Some((s.spell_name.clone(), Vec::new()));
+            }
+            self.scribe.texts.push(format!("{} | {tag}", s.name));
+            self.scribe
+                .controls
+                .push((format!("scribe spell {}", s.name), row));
+            if ctx.over(&row) && ctx.input.clicked(&row) && row.y >= area.y {
+                self.scribe.chosen = Some(s.name.clone());
+            }
+        }
+        p.list.pop_clip();
+        // The chosen spell beside the list.
+        let pane = Rect::new(
+            col.right() + 12.0 * k,
+            body.y + 54.0 * k,
+            body.right() - col.right() - 12.0 * k,
+            body.bottom() - body.y - 58.0 * k,
+        );
+        kit::panel(p, pane, 0.5);
+        let Some(s) = self
+            .scribe
+            .chosen
+            .as_ref()
+            .and_then(|c| view.spells.iter().find(|s| &s.name == c))
+            .cloned()
+        else {
+            p.text_in(&dim, pane, Align::Centre, CHOOSE);
+            self.scribe.texts.push(CHOOSE.to_owned());
+            return;
+        };
+        out.examine_spell = Some(s.spell);
+        let (left, top, right, bottom) = kit::panel_inset(p);
+        let x = pane.x + left;
+        let w = pane.w - left - right;
+        let mut y = pane.y + top;
+        let head = TextStyle::new(Family::Body, 15.0, 0xFFFF_FFFF).edge(ctx.colours.edge());
+        // The spell's picture, and its name whole beside it, on two lines where it needs them.
+        let pic = Rect::new(x, y, 40.0 * k, 40.0 * k);
+        spell_picture(p, &s.spell_icon, pic, false);
+        self.scribe.texts.push(s.spell_name.clone());
+        let top = y;
+        for l in p
+            .wrap(&head, &s.spell_name, w - 50.0 * k)
+            .into_iter()
+            .take(2)
+        {
+            p.text(&head, x + 50.0 * k, y, &l);
+            y += 20.0 * k;
+        }
+        let about = format!(
+            "{}. {}",
+            words::school_name(s.school),
+            if s.known {
+                "You know it."
+            } else {
+                "You don't know it yet."
+            }
+        );
+        self.scribe.texts.push(about.clone());
+        for l in p.wrap(&dim, &about, w - 50.0 * k) {
+            p.text(&dim, x + 50.0 * k, y, &l);
+            y += 16.0 * k;
+        }
+        y = y.max(top + 42.0 * k) + 4.0 * k;
+        if let Some((_, d)) = state.spell_detail.as_ref().filter(|(id, _)| *id == s.spell) {
+            for l in p.wrap(&dim, &d.description, w).into_iter().take(3) {
+                self.scribe_text(p, &dim, x, y, &l);
+                y += 16.0 * k;
+            }
+        }
+        y += 6.0 * k;
+        // Next: what to do, where components come from while one is missing, and its buttons.
+        let busy = view.step.is_some();
+        let (say, buttons) = next(&s);
+        let inner = w - 16.0 * k;
+        let said = p.wrap(&text, &say, inner);
+        let from = where_from(&s);
+        let whence = if from.is_empty() {
+            Vec::new()
+        } else {
+            p.wrap(&dim, &from, inner)
+        };
+        // The buttons, a row each while two don't fit side by side.
+        let widths: Vec<f32> = buttons
+            .iter()
+            .map(|l| kit::button_label_width(p, l) + 24.0 * k)
+            .collect();
+        let one_row =
+            widths.iter().sum::<f32>() + 8.0 * k * widths.len().saturating_sub(1) as f32 <= inner;
+        let button_rows = if buttons.is_empty() {
+            0.0
+        } else if one_row {
+            1.0
+        } else {
+            #[allow(clippy::cast_precision_loss)]
+            let n = buttons.len() as f32;
+            n
+        };
+        #[allow(clippy::cast_precision_loss)]
+        let box_h = 26.0 * k
+            + said.len() as f32 * 17.0 * k
+            + whence.len() as f32 * 15.0 * k
+            + if whence.is_empty() { 0.0 } else { 4.0 * k }
+            + button_rows * 32.0 * k
+            + 6.0 * k;
+        let next_box = Rect::new(x, y, w, box_h);
+        p.outline(next_box, 1.0 * k, ctx.colours.heading());
+        self.scribe_text(p, &gold, x + 8.0 * k, y + 5.0 * k, "Next");
+        let mut ny = y + 22.0 * k;
+        self.scribe.texts.push(say.clone());
+        for l in said {
+            p.text(&text, x + 8.0 * k, ny, &l);
+            ny += 17.0 * k;
+        }
+        if !whence.is_empty() {
+            self.scribe.texts.push(from.clone());
+            ny += 4.0 * k;
+            for l in whence {
+                p.text(&dim, x + 8.0 * k, ny, &l);
+                ny += 15.0 * k;
+            }
+        }
+        let mut bx = x + 8.0 * k;
+        for (label, bw) in buttons.into_iter().zip(widths) {
+            let r = Rect::new(bx, ny + 6.0 * k, bw, 26.0 * k);
+            if self.scribe_button(p, ctx, r, &format!("scribe {label}"), label, (!busy, false)) {
+                let words = match label {
+                    RESEARCH_AND_READ | RESEARCH => {
+                        let after = if label == RESEARCH { "off" } else { "on" };
+                        self.automation_word(&["scribe", "readafter", after]);
+                        named("make", &s.name)
                     }
+                    _ => named("read", &s.name),
+                };
+                self.automation
+                    .request(super::automation::AutomationRequest::Word(words));
+            }
+            if one_row {
+                bx += bw + 8.0 * k;
+            } else {
+                ny += 32.0 * k;
+            }
+        }
+        y += box_h + 10.0 * k;
+        // The steps: a status beside its title or under it where it doesn't fit, and the
+        // pictures of the components it uses beside how it is done, with how many you carry.
+        let foot = pane.bottom() - bottom;
+        let icon = 28.0 * k;
+        for (n, (title, how, status, uses)) in steps(&s).into_iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let icons_w = uses.len() as f32 * (icon + 4.0 * k);
+            let how_x = x + 20.0 * k + icons_w + 4.0 * k;
+            let hows = p.wrap(&dim, &how, x + w - how_x);
+            let title_w = p.measure(&text, &title);
+            let colour = match status.split(' ').next() {
+                Some("Ready") => super::notebook::READY_COLOUR,
+                Some("Needs") => super::notebook::RUNNING_COLOUR,
+                _ => ctx.colours.dim(),
+            };
+            let ring = dim.colour(colour);
+            let status_w = p.measure(&ring, &status);
+            let beside = title_w + status_w + 30.0 * k <= w;
+            #[allow(clippy::cast_precision_loss)]
+            let need = 22.0 * k
+                + if beside || status.is_empty() {
+                    0.0
+                } else {
+                    15.0 * k
+                }
+                + (hows.len() as f32 * 15.0 * k).max(icon + 2.0 * k);
+            let room = if busy { foot - 32.0 * k } else { foot };
+            if y + need > room {
+                break;
+            }
+            p.text(&ring, x + 2.0 * k, y + 1.0 * k, &format!("{}", n + 1));
+            self.scribe_text(p, &text, x + 20.0 * k, y, &title);
+            if !status.is_empty() {
+                self.scribe.texts.push(format!("{title} | {status}"));
+                if beside {
+                    p.text(&ring, x + w - status_w, y + 1.0 * k, &status);
+                } else {
+                    y += 17.0 * k;
+                    let fitted = p.fit(&ring, &status, w - 20.0 * k);
+                    p.text(&ring, x + 20.0 * k, y - 1.0 * k, &fitted);
+                    y -= 2.0 * k;
                 }
             }
-            ox += 40.0 * k + p.measure(&small, label) + 24.0 * k;
+            y += 22.0 * k;
+            let mut ix = x + 20.0 * k;
+            for i in uses {
+                let r = Rect::new(ix, y, icon, icon);
+                self.scribe_part(p, ctx, &s, i, r);
+                ix += icon + 4.0 * k;
+            }
+            let mut hy = y;
+            for l in &hows {
+                self.scribe_text(p, &dim, how_x, hy, l);
+                hy += 15.0 * k;
+            }
+            y += (hy - y).max(icon + 2.0 * k) + 6.0 * k;
         }
-        y += 26.0 * k;
-        // The step running, or how the last job went.
-        let stop_w = kit::button_label_width(p, "Stop") + 24.0 * k;
+        // The step running, with Stop.
         if let Some(step) = &view.step {
-            let sr = Rect::new(left + width - stop_w, y, stop_w, 24.0 * k);
+            let stop_w = kit::button_label_width(p, STOP) + 24.0 * k;
+            let sr = Rect::new(x + w - stop_w, foot - 26.0 * k, stop_w, 26.0 * k);
             let line = format!("Now: {step}.");
-            let fitted = p.fit(&text, &line, width - stop_w - 8.0 * k);
+            let fitted = p.fit(&text, &line, w - stop_w - 8.0 * k);
             p.text_in(
                 &text,
-                Rect::new(left, y, width - stop_w, 24.0 * k),
+                Rect::new(x, sr.y, w - stop_w, sr.h),
                 Align::Left,
                 &fitted,
             );
             self.scribe.texts.push(line);
-            if self.scribe_button(p, ctx, sr, "scribe stop", "Stop", (true, false)) {
+            if self.scribe_button(p, ctx, sr, "scribe stop", STOP, (true, false)) {
                 self.automation_word(&["scribe", "stop"]);
             }
-            y += 28.0 * k;
-        } else if let Some(last) = &view.last {
-            for l in p.wrap(&small, &format!("Last: {last}"), width) {
-                p.text(&small, left, y, &l);
-                y += 16.0 * k;
-            }
-            self.scribe.texts.push(format!("Last: {last}"));
-            y += 4.0 * k;
         }
-        // Make One of Each, or its question; Read All.
-        let busy = view.step.is_some();
-        match (self.scribe.page, &view.confirm) {
-            (Page::Make, Some(question)) => {
-                for l in p.wrap(&text, question, width).into_iter().take(4) {
-                    p.text(&text, left, y, &l);
-                    y += 18.0 * k;
-                }
-                self.scribe.texts.push(question.clone());
-                let yes_w = kit::button_label_width(p, "Yes") + 36.0 * k;
-                let no_w = kit::button_label_width(p, "Cancel") + 24.0 * k;
-                let yr = Rect::new(left, y + 2.0 * k, yes_w, 24.0 * k);
-                let nr = Rect::new(yr.right() + 8.0 * k, y + 2.0 * k, no_w, 24.0 * k);
-                let mut answered = None;
-                if self.scribe_button(p, ctx, yr, "scribe yes", "Yes", (true, false)) {
-                    answered = Some("yes");
-                }
-                if self.scribe_button(p, ctx, nr, "scribe no", "Cancel", (true, false)) {
-                    answered = Some("no");
-                }
-                if let Some(a) = answered {
-                    self.automation_word(&["scribe", a]);
-                    if let Some(v) = self.automation.view.scribe.as_mut() {
-                        v.confirm = None;
-                    }
-                }
-                y += 32.0 * k;
-            }
-            (Page::Make, None) => {
-                let bw = kit::button_label_width(p, MAKE_ALL) + 24.0 * k;
-                let r = Rect::new(left, y, bw, 24.0 * k);
-                let can = !busy && unknown > 0;
-                if self.scribe_button(p, ctx, r, "scribe make all", MAKE_ALL, (can, false)) {
-                    self.automation_word(&["scribe", "make", "all"]);
-                }
-                y += 30.0 * k;
-            }
-            (Page::Read, _) => {
-                let bw = kit::button_label_width(p, READ_ALL) + 24.0 * k;
-                let r = Rect::new(left, y, bw, 24.0 * k);
-                let can = !busy && unread > 0;
-                if self.scribe_button(p, ctx, r, "scribe read all", READ_ALL, (can, false)) {
-                    self.automation_word(&["scribe", "read", "all"]);
-                }
-                y += 30.0 * k;
-            }
-            _ => {}
-        }
-        // The list.
-        let area = Rect::new(left, y, width, (body.bottom() - 6.0 * k - y).max(0.0));
-        let rows = lines(&view, self.scribe.page, &self.scribe.find);
-        if rows.is_empty() {
-            let none = match self.scribe.page {
-                Page::Make => NOTHING_TO_MAKE,
-                Page::Read => NOTHING_TO_READ,
-                Page::Missing => NOTHING_MISSING,
-                Page::Carry => NOTHING_CARRIED,
-            };
-            for l in p.wrap(&small, none, width) {
-                p.text(&small, left, y, &l);
-                y += 16.0 * k;
-            }
-            self.scribe.texts.push(none.to_owned());
-            return;
-        }
-        let row_h = 36.0 * k;
-        p.list.push_clip(area);
-        let offset = self.scribe.scroll;
-        let button_w = kit::button_label_width(p, "Make") + 28.0 * k;
-        for (n, line) in rows.iter().enumerate() {
-            #[allow(clippy::cast_precision_loss)]
-            let top = area.y - offset + row_h * n as f32;
-            // Only whole rows are drawn, so nothing out of sight takes a press.
-            if top < area.y - 1.0 || top + row_h > area.bottom() + 1.0 {
-                continue;
-            }
-            // Clear of the scroll bar at the right.
-            let text_w = width - button_w - 24.0 * k;
-            let style = if line.dim {
-                text.colour(ctx.colours.dim())
-            } else {
-                text
-            };
-            let fitted = p.fit(&style, &line.text, text_w);
-            p.text(&style, left, top + 2.0 * k, &fitted);
-            self.scribe.texts.push(line.text.clone());
-            if !line.under.is_empty() {
-                let fitted = p.fit(&small, &line.under, text_w);
-                p.text(&small, left + 10.0 * k, top + 20.0 * k, &fitted);
-                self.scribe.texts.push(line.under.clone());
-            }
-            if let Some((name, caption, say)) = &line.button {
-                let r = Rect::new(
-                    left + width - button_w - 16.0 * k,
-                    top + 5.0 * k,
-                    button_w,
-                    24.0 * k,
-                );
-                if self.scribe_button(p, ctx, r, name, caption, (true, false)) {
-                    self.automation
-                        .request(super::automation::AutomationRequest::Word(say.clone()));
-                }
-            }
-        }
-        p.list.pop_clip();
-        #[allow(clippy::cast_precision_loss)]
-        let content = row_h * rows.len() as f32;
-        let mut scroll = self.scribe.scroll;
-        kit::scroll(p, ctx, area, content, &mut scroll);
-        self.scribe.scroll = scroll;
     }
 }

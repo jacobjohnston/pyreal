@@ -78,6 +78,7 @@ fn carrying() -> GameState {
                     owned: 3,
                     desired: 0,
                     object: Some(ObjectId(0x8000_0500 + n)),
+                    tier: n,
                 })
                 .collect(),
         }],

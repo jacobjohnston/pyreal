@@ -1799,6 +1799,9 @@ pub struct ComponentRow {
     /// The first object id for the component, used by the component region — the
     /// object the element-message handler's selection arm selects.
     pub object: Option<ObjectId>,
+    /// Where the row stands in its category, lowest first: the spell-component table's order
+    /// (`ComponentCatalogue::tier`), which Pyreal lists rows by; the retail panel sorted by name.
+    pub tier: u32,
 }
 
 /// One of the seven spell-component category buckets, with its rows.

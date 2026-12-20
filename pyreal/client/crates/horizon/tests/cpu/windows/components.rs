@@ -9,7 +9,7 @@ use pyreal_horizon::draw::Rect;
 use pyreal_horizon::ui::game::GameState;
 use pyreal_horizon::ui::kit::BODY_TOP;
 use pyreal_horizon::ui::panels::component_watch::LowComponent;
-use pyreal_horizon::ui::panels::{component_columns, WindowId};
+use pyreal_horizon::ui::panels::{component_columns, component_filter_rect, WindowId};
 
 use crate::Harness;
 
@@ -34,6 +34,7 @@ fn row(wcid: u32, name: &str, owned: i64, desired: i32) -> ComponentRow {
         owned,
         desired,
         object: None,
+        tier: 0,
     }
 }
 
@@ -152,12 +153,22 @@ fn a_warning_typed_or_stepped_is_kept_with_the_character() {
     );
 }
 
+/// Clicks the Tracked Components box.
+fn flip_the_box(h: &mut Harness, state: &GameState) {
+    let foot = component_filter_rect(body(h), 1.0);
+    click(h, state, (foot.x + 18.0, foot.y + foot.h / 2.0));
+}
+
 #[test]
 fn a_component_carried_none_of_stays_listed_when_kept() {
     let dir = settings_folder("kept");
     let mut state = caster();
     state.components_kept = vec![(5, row(PRISMATIC_TAPER, "Prismatic Taper", 0, 250))];
     let mut h = on_components(&dir, &state);
+    assert!(
+        h.ui.windows.component_watch.tracked_only(false),
+        "listed with the box ticked"
+    );
     // The second row is the taper's: its wanted count can still be changed.
     let c = columns(&h, 1);
     assert!(
@@ -390,4 +401,73 @@ fn a_count_typed_is_set_when_a_box_drawn_after_it_takes_the_keyboard() {
             wcid: LEAD_SCARAB,
             level: 80
         }));
+}
+
+/// A caster whose world lists the Lead Scarab carried with `wanted`, and the Iron Scarab and the
+/// Prismatic Taper carried none of.
+fn in_a_world(wanted: i32) -> GameState {
+    let mut state = caster();
+    state.components[0].rows[0].desired = wanted;
+    state.components_in_world = vec![
+        ComponentCategory {
+            category: 0,
+            rows: vec![
+                row(LEAD_SCARAB, "Lead Scarab", 3, wanted),
+                row(IRON_SCARAB, "Iron Scarab", 0, 0),
+            ],
+        },
+        ComponentCategory {
+            category: 5,
+            rows: vec![row(PRISMATIC_TAPER, "Prismatic Taper", 0, 0)],
+        },
+    ];
+    state
+}
+
+#[test]
+fn the_box_ticked_lists_the_tracked_components_and_is_kept_with_the_character() {
+    let dir = settings_folder("box");
+    let state = in_a_world(10);
+    let mut h = on_components(&dir, &state);
+    let watch = &mut h.ui.windows.component_watch;
+    assert!(watch.tracked_only(false), "ticked with a component tracked");
+    assert_eq!(watch.tracked_choice(), None, "nothing set by the player");
+    // Ticked, the Lead Scarab with its wanted count is the one row.
+    let (second, third) = (centre(columns(&h, 1).up), centre(columns(&h, 2).up));
+    assert!(click(&mut h, &state, second).is_empty());
+    flip_the_box(&mut h, &state);
+    assert_eq!(h.ui.windows.component_watch.tracked_choice(), Some(false));
+    // Clear, the Iron Scarab carried none of is the second row and its wanted count can be set.
+    assert!(
+        click(&mut h, &state, second).contains(&UiRequest::SetDesiredComponentLevel {
+            wcid: IRON_SCARAB,
+            level: 1
+        })
+    );
+    assert!(
+        click(&mut h, &state, third).contains(&UiRequest::SetDesiredComponentLevel {
+            wcid: PRISMATIC_TAPER,
+            level: 1
+        })
+    );
+    // Kept with the character: a new client for the same character starts clear.
+    let mut h = on_components(&dir, &state);
+    assert!(!h.ui.windows.component_watch.tracked_only(true));
+}
+
+#[test]
+fn the_box_starts_clear_when_nothing_is_tracked() {
+    let dir = settings_folder("untracked");
+    let state = in_a_world(0);
+    let mut h = on_components(&dir, &state);
+    assert!(!h.ui.windows.component_watch.tracked_only(true));
+    assert_eq!(h.ui.windows.component_watch.tracked_choice(), None);
+    let second = centre(columns(&h, 1).up);
+    assert!(
+        click(&mut h, &state, second).contains(&UiRequest::SetDesiredComponentLevel {
+            wcid: IRON_SCARAB,
+            level: 1
+        }),
+        "the world's components are listed"
+    );
 }

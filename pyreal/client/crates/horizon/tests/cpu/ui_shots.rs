@@ -1119,6 +1119,7 @@ fn draw_the_hud_with_vitals_and_a_fellowship_for_a_person_to_look_at() {
             ew,
             in_dungeon: false,
             cell: None,
+            z: None,
         };
         h.ui.windows.waypoints.corpse.mark(at, 0.0);
     }
@@ -1541,6 +1542,7 @@ fn draw_the_map_and_its_places_for_a_person_to_look_at() {
             ew,
             in_dungeon: false,
             cell: None,
+            z: None,
         };
         h.ui.windows.waypoints.corpse.mark(at, 0.0);
     }
@@ -1659,6 +1661,111 @@ fn spawn_regions(h: &mut Harness, (ns, ew): (f64, f64)) {
     ] {
         picks.add(name, thing).expect("room");
     }
+}
+
+/// Not a claim: an instrument that draws the Skills tab's two skill credit tooltips into
+/// `<PYREAL_UI_SHOTS>/`: over Train with too few credits (`skill-credit-train-tip.png`) and over
+/// the footer's Skill Credits (`skill-credit-footer-tip.png`). Set `PYREAL_MAP_DATS` for the
+/// skills' icons.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_skill_credit_tooltips_for_a_person_to_look_at() {
+    use pyreal_horizon::art::AcArt as _;
+    use pyreal_horizon::draw::Rect;
+    use pyreal_horizon::ui::game::{Modifiers, NextSkillCredit, Skill};
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    store::init();
+    let art = Arc::new(Art::new(Arc::new(
+        pyreal_horizon::pieces::Pieces::built_in(),
+    )));
+    if let Some(dats) = std::env::var_os("PYREAL_MAP_DATS").map(std::path::PathBuf::from) {
+        let store = pyreal_dat::RetailDatStore::open_dir(&dats).expect("the data files open");
+        art.set_ac_store(Arc::new(store));
+    }
+    let skill = |id, name: &str, training, cost| Skill {
+        name: name.into(),
+        value: 10,
+        modifiers: Modifiers::of(10, 10, 0),
+        training,
+        id,
+        cost,
+        cost_10: cost * 10,
+        ..Skill::default()
+    };
+    // Level 30 on the end of retail's table: its next credit comes at level 32.
+    let state = GameState {
+        in_world: true,
+        name: "Tester".into(),
+        level: 30,
+        skills: vec![
+            skill(6, "Melee Defense", 3, 1_000),
+            skill(15, "Magic Defense", 2, 800),
+            skill(34, "Alchemy", 1, 6),
+            skill(35, "Cooking", 1, 4),
+        ],
+        skill_credits: 3,
+        next_skill_credit: NextSkillCredit::At {
+            level: 32,
+            credits: 1,
+        },
+        unassigned_xp: 50_000,
+        ..GameState::default()
+    };
+    let mut h = Harness {
+        ui: HorizonUi::new(Arc::clone(&art), Default::default()),
+        list: DrawList::default(),
+        input: InputFrame::default(),
+        screen: (W as f32, H as f32),
+    };
+    h.ui.windows.open(WindowId::Character, -1.0);
+    h.frame(&state);
+    h.frame(&state);
+    let snap = h.input.nav.last.clone();
+    let bar = snap
+        .tabs_in(snap.layers.len())
+        .expect("the character window's tabs are noted");
+    h.input.pad.tab_step = Some((bar, 1));
+    settle(&mut h, &state);
+    let window =
+        h.ui.windows
+            .rects(1.0)
+            .into_iter()
+            .find(|(w, _)| *w == WindowId::Character)
+            .map(|(_, r)| Rect::new(r.x, r.y, r.w + 320.0, r.h + 120.0));
+    let train = h
+        .input
+        .nav
+        .last
+        .targets
+        .iter()
+        .map(|t| t.rect)
+        .find(|r| (r.w - 76.0).abs() < 0.5 && (r.h - 22.0).abs() < 0.5)
+        .expect("a Train button");
+    h.move_to(train.x + train.w / 2.0, train.y + train.h / 2.0);
+    settle(&mut h, &state);
+    write_part(&dir.join("skill-credit-train-tip.png"), &h, &art, window);
+    // The footer's Skill Credits stand at the right of its rule.
+    let rule = h
+        .list
+        .quads
+        .iter()
+        .find(|q| q.tex.is_none() && q.colour == 0x60C8_B27A && q.dst.h <= 2.0)
+        .map(|q| q.dst)
+        .expect("the footer's rule");
+    for dy in (2..60).step_by(3) {
+        #[allow(clippy::cast_precision_loss)]
+        h.move_to(rule.right() - 30.0, rule.y + dy as f32);
+        h.frame(&state);
+        if h.ui.windows.tip().is_some() {
+            break;
+        }
+    }
+    settle(&mut h, &state);
+    write_part(&dir.join("skill-credit-footer-tip.png"), &h, &art, window);
 }
 
 /// Not a claim: an instrument that draws the game windows' questions and lights, with the
@@ -6163,6 +6270,146 @@ fn draw_two_namesakes_with_one_debuffed_for_a_person_to_look_at() {
     write(&dir.join("namesake-debuffs.png"), &h, &art);
 }
 
+/// Not a claim: a Drudge Ravener selected with none, four and many of the player's debuffs on it,
+/// under the target bar and over its name, at interface scales 1, 1.5 and 2 (or `PYREAL_UI_SCALE`
+/// alone), into `<PYREAL_UI_SHOTS>/target-debuffs-<count>-<scale>.png`, and the tooltip over the
+/// third of four, `target-debuffs-tip-<scale>.png`. `PYREAL_MAP_DATS` names the data files the
+/// spells come from.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS and PYREAL_MAP_DATS"]
+fn draw_the_target_bar_s_debuffs_for_a_person_to_look_at() {
+    use pyreal_client_model::chat::text_type;
+    use pyreal_horizon::art::AcArt as _;
+    use pyreal_horizon::draw::{Rect, Spot};
+    use pyreal_horizon::ui::game::{BlipKind, ChatLine, Nameplate, Relation, Target};
+    use pyreal_primitives::ObjectId;
+    const SPELLS: [&str; 28] = [
+        "Fire Vulnerability Other VI",
+        "Imperil Other VI",
+        "Slowness Other VI",
+        "Clumsiness Other VI",
+        "Feeblemind Other VI",
+        "Weakness Other VI",
+        "Frailty Other VI",
+        "Acid Vulnerability Other VI",
+        "Cold Vulnerability Other VI",
+        "Lightning Vulnerability Other VI",
+        "Blade Vulnerability Other VI",
+        "Bludgeoning Vulnerability Other VI",
+        "Piercing Vulnerability Other VI",
+        "Magic Yield Other VI",
+        "Vulnerability Other VI",
+        "Defenselessness Other VI",
+        "Bafflement Other VI",
+        "Magic Resistance Other VI",
+        "Fester Other VI",
+        "Mana Depletion Other VI",
+        "Light Weapon Ineptitude Other VI",
+        "Heavy Weapon Ineptitude Other VI",
+        "Finesse Weapon Ineptitude Other VI",
+        "Missile Weapon Ineptitude Other VI",
+        "Creature Enchantment Ineptitude Other VI",
+        "Life Magic Ineptitude Other VI",
+        "War Magic Ineptitude Other VI",
+        "Item Enchantment Ineptitude Other VI",
+    ];
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let (Some(dir), Some(dats)) = (env("PYREAL_UI_SHOTS"), env("PYREAL_MAP_DATS")) else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let store = pyreal_dat::RetailDatStore::open_dir(std::path::Path::new(&dats))
+        .expect("the data files open");
+    let art = Arc::new(Art::new(Arc::new(
+        pyreal_horizon::pieces::Pieces::built_in(),
+    )));
+    art.set_ac_store(Arc::new(store));
+    let steps: Vec<f32> = env("PYREAL_UI_SCALE")
+        .and_then(|v| v.parse().ok())
+        .map_or_else(|| vec![1.0, 1.5, 2.0], |s| vec![s]);
+    let ravener = ObjectId(0x8300_0811);
+    let cast = |h: &mut Harness, state: &mut GameState, spells: &[&str]| {
+        state.new_chat = spells
+            .iter()
+            .map(|name| ChatLine {
+                chat_type: u8::try_from(text_type::MAGIC).expect("a chat type"),
+                text: format!("You cast {name} on Drudge Ravener"),
+                window: 0,
+            })
+            .collect();
+        h.frame(state);
+        state.new_chat.clear();
+    };
+    for step in steps {
+        for (count, tip) in [(0, false), (4, false), (SPELLS.len(), false), (4, true)] {
+            let mut h = Harness {
+                ui: HorizonUi::new(Arc::clone(&art), Default::default()),
+                list: DrawList::default(),
+                input: InputFrame::default(),
+                screen: (W as f32 * step, H as f32 * step),
+            };
+            h.ui.options.scale = Some(step);
+            let mid = h.screen.0 / 2.0;
+            let mut state = GameState {
+                in_world: true,
+                connected: true,
+                name: "Tester".into(),
+                radar_range: 75.0,
+                target: Some(Target {
+                    id: ravener,
+                    name: "Drudge Ravener".into(),
+                    relation: Relation::Engaged,
+                    level: Some(30),
+                    health: Some(0.6),
+                    ..Target::default()
+                }),
+                nameplates: vec![Nameplate {
+                    id: ravener,
+                    name: "Drudge Ravener".into(),
+                    x: mid,
+                    y: 330.0 * step,
+                    kind: BlipKind::Selected,
+                    selected: true,
+                    bounds: Rect::new(mid - 40.0 * step, 330.0 * step, 80.0 * step, 200.0),
+                    distance: Some(12.0),
+                    nearness: 1.0,
+                }],
+                ..GameState::default()
+            };
+            h.move_to(-100.0, -100.0);
+            settle(&mut h, &state);
+            // Half cast a minute and a half before the rest, so the timers differ.
+            let (early, late) = SPELLS[..count].split_at(count / 2);
+            cast(&mut h, &mut state, early);
+            for _ in 0..5400 {
+                h.frame(&state);
+            }
+            cast(&mut h, &mut state, late);
+            settle(&mut h, &state);
+            let shown =
+                h.ui.hud
+                    .plates
+                    .debuffs_on(ravener, &state, h.ui.hud.awareness, h.ui.time);
+            eprintln!("{count} cast at scale {step}: {} shown", shown.len());
+            let name = if tip {
+                let r = h.ui.hud.target_debuff_rects(shown.len(), step, h.screen)[2];
+                h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+                settle(&mut h, &state);
+                format!("target-debuffs-tip-{step:.2}.png")
+            } else {
+                format!("target-debuffs-{count}-{step:.2}.png")
+            };
+            h.list.follow(|id, _| {
+                let p = state.nameplates.iter().find(|p| p.id == id)?;
+                Some(Spot::at(p.x, p.y))
+            });
+            let part = Rect::new(mid - 330.0 * step, 10.0 * step, 660.0 * step, 360.0 * step);
+            write_part(&dir.join(name), &h, &art, Some(part));
+        }
+    }
+}
+
 /// Not a claim: Holtburg Dungeon on the Map's Dungeon tab and under the radar, from the data files
 /// `PYREAL_MAP_DATS` names, into `<PYREAL_UI_SHOTS>/dungeon-map.png` (half the rooms of its third
 /// level walked through, drudges on it and the levels beside it, one above selected), the same
@@ -6375,6 +6622,152 @@ fn draw_the_dungeon_map_for_a_person_to_look_at() {
         h.frame(&state);
     }
     write_part(&dir.join("dungeon-map-turned.png"), &h, &art, map(&h));
+}
+
+/// Not a claim: the player's corpse in Holtburg Dungeon on the Map's Dungeon tab and the Dungeon
+/// Map, from the data files `PYREAL_MAP_DATS` names, into
+/// `<PYREAL_UI_SHOTS>/dungeon-corpse-{below,in-view}-{map,window}.png`: lying a level below out of
+/// sight, then in sight on the player's level, the pointer on it in the Dungeon Map.
+/// `PYREAL_UI_SCALE` sets the interface scale (default 1.25).
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS and PYREAL_MAP_DATS"]
+fn draw_the_player_s_corpse_on_the_dungeon_maps_for_a_person_to_look_at() {
+    use pyreal_horizon::art::AcArt as _;
+    use pyreal_horizon::draw::Rect;
+    use pyreal_horizon::ui::game::{Blip, BlipKind};
+    use pyreal_horizon::ui::panels::map::spot_in;
+    use pyreal_primitives::ObjectId;
+    const BLOCK: u32 = 0x01F6_0000;
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let (Some(dir), Some(dats)) = (env("PYREAL_UI_SHOTS"), env("PYREAL_MAP_DATS")) else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let store = Arc::new(
+        pyreal_dat::RetailDatStore::open_dir(std::path::Path::new(&dats))
+            .expect("the data files open"),
+    );
+    let floors = pyreal_horizon::ui::dungeon::read_floors(&store, 0x01F6, 0x0100)
+        .expect("Holtburg Dungeon's rooms");
+    let scale: f32 = env("PYREAL_UI_SCALE")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1.25);
+    // The rooms of a level, each with a spot on its floor that is of that level.
+    let on = |l: usize| -> Vec<(u16, (f32, f32, f32))> {
+        floors
+            .rooms_on(l)
+            .into_iter()
+            .filter_map(|r| floors.spot_in(r).map(|s| (r, s)))
+            .filter(|(_, s)| floors.level_at((s.0, s.1), s.2 + 0.3) == l)
+            .collect()
+    };
+    let level = 1;
+    let (me_room, me) = on(level)[0];
+    let apart = |s: &(f32, f32, f32), from: f32, to: f32| {
+        let d = pyreal_primitives::num::math::hypotf(s.0 - me.0, s.1 - me.1);
+        (from..=to).contains(&d)
+    };
+    let below = on(level - 1)
+        .into_iter()
+        .find(|(_, s)| apart(s, 25.0, 70.0))
+        .expect("a room a level down");
+    let beside = on(level)
+        .into_iter()
+        .find(|(_, s)| apart(s, 12.0, 40.0))
+        .expect("a room on the player's level");
+    for (name, (room, at), in_view) in [("below", below, false), ("in-view", beside, true)] {
+        for window in [WindowId::Map, WindowId::DungeonMap] {
+            let art = Arc::new(Art::new(Arc::new(
+                pyreal_horizon::pieces::Pieces::built_in(),
+            )));
+            art.set_ac_store(Arc::clone(&store));
+            let mut h = Harness {
+                ui: HorizonUi::new(
+                    Arc::clone(&art),
+                    pyreal_horizon::options::HorizonOptions {
+                        scale: Some(scale),
+                        rynthsuite: true,
+                        ..Default::default()
+                    },
+                ),
+                list: DrawList::default(),
+                input: InputFrame::default(),
+                screen: (1920.0, 1080.0),
+            };
+            let cell = BLOCK | u32::from(me_room);
+            let mut state = GameState {
+                in_world: true,
+                name: "Tester".into(),
+                address: "test:1".into(),
+                in_dungeon: true,
+                radar_range: 75.0,
+                cell: Some(cell),
+                local: Some((me.0, me.1, me.2 + 0.5)),
+                here: Some(spot_in(cell, me.0, me.1)),
+                ..GameState::default()
+            };
+            let corpse_cell = BLOCK | u32::from(room);
+            if in_view {
+                let id = ObjectId(0x8000_0100);
+                state.targets = vec![Blip {
+                    id,
+                    dx: at.0 - me.0,
+                    dy: at.1 - me.1,
+                    kind: BlipKind::Item,
+                    colour: 0,
+                    shape: 0,
+                    name: "Corpse of Tester".into(),
+                }];
+                state.blip_bits.insert(id, 0x2000);
+                state.heights.insert(id, at.2 - (me.2 + 0.5));
+            }
+            let (ns, ew) = spot_in(corpse_cell, at.0, at.1);
+            let corpse = pyreal_horizon::ui::corpse::parse(&format!(
+                "ns={ns}\new={ew}\ndungeon=1\ncell={corpse_cell:08X}\nz={}\n",
+                at.2
+            ))
+            .expect("the corpse's lines");
+            let start = std::time::Instant::now();
+            while h.ui.windows.dungeon.floors.is_none() && start.elapsed().as_secs() < 60 {
+                h.frame(&state);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            // Marked once logged in, which reads the character's marker anew.
+            h.ui.windows.waypoints.corpse.mark(corpse, h.ui.time);
+            h.ui.windows.open(window, 0.0);
+            for _ in 0..30 {
+                h.frame(&state);
+            }
+            let r =
+                h.ui.windows
+                    .rects(scale)
+                    .into_iter()
+                    .find(|(id, _)| *id == window)
+                    .map(|(_, r)| r)
+                    .expect("the window is open");
+            let tag = if window == WindowId::Map {
+                "map"
+            } else {
+                // The pointer on the corpse's place, over its stone where one is drawn.
+                if let Some(v) = h.ui.windows.dungeon_window.view {
+                    let p = v.on((at.0, at.1));
+                    h.move_to(p.0, p.1 - 8.0 * scale);
+                }
+                for _ in 0..5 {
+                    h.frame(&state);
+                }
+                "window"
+            };
+            let part = Rect::new(r.x - 20.0, r.y - 20.0, r.w + 300.0, r.h + 40.0);
+            write_part(
+                &dir.join(format!("dungeon-corpse-{name}-{tag}.png")),
+                &h,
+                &art,
+                Some(part),
+            );
+        }
+    }
 }
 
 /// Not a claim: the Journal's Sense tab with four names, three of them on, and what they found, into
@@ -8711,6 +9104,7 @@ fn promo_radar(
         ew: here.1 - 0.35,
         in_dungeon: false,
         cell: None,
+        z: None,
     };
     h.ui.windows.waypoints.corpse.mark(corpse, 0.0);
     for _ in 0..10 {
@@ -9733,6 +10127,7 @@ fn draw_the_components_tab_for_a_person_to_look_at() {
         owned,
         desired,
         object: None,
+        tier: 0,
     };
     let mut state = GameState {
         in_world: true,
@@ -12715,5 +13110,574 @@ fn draw_the_interface_feature_switches_for_a_person_to_look_at() {
             &art,
             Some(part),
         );
+    }
+}
+
+/// Not a claim: the menu bar and each of its menus open, on DreamWeave with Server-Specific
+/// Interfaces on and as an administrator so every entry shows, into
+/// `<PYREAL_UI_SHOTS>/menu-bar-<scale>.png` and `menu-<button>-<scale>.png`. `PYREAL_UI_SCALE` is
+/// the interface scale (default 1), on a window 1920 by 1080 times it.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_every_menu_of_the_menu_bar_for_a_person_to_look_at() {
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let k: f32 = std::env::var("PYREAL_UI_SCALE")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1.0);
+    // A window that offers the scale: 1920 by 1080 at 100%, 3840 by 2160 at 200%.
+    let (sw, sh) = (W as f32 * k, H as f32 * k);
+    let state = GameState {
+        in_world: true,
+        connected: true,
+        is_admin: true,
+        name: "Tester".into(),
+        host: "play.acdreamweave.com".into(),
+        address: "play.acdreamweave.com:9000".into(),
+        world: Some("DreamWeave".into()),
+        server_id: Some("dreamweave".into()),
+        ..GameState::default()
+    };
+    let art = Arc::new(Art::new(Arc::new(
+        pyreal_horizon::pieces::Pieces::built_in(),
+    )));
+    let mut h = Harness {
+        ui: HorizonUi::new(
+            Arc::clone(&art),
+            pyreal_horizon::options::HorizonOptions {
+                rynthsuite: true,
+                server_interfaces: true,
+                scale: Some(k),
+                ..Default::default()
+            },
+        ),
+        list: DrawList::default(),
+        input: InputFrame::default(),
+        screen: (sw, sh),
+    };
+    settle(&mut h, &state);
+    let corner =
+        pyreal_horizon::draw::Rect::new(sw - 560.0 * k, sh - 420.0 * k, 560.0 * k, 420.0 * k);
+    let tag = format!("{:.0}", k * 100.0);
+    h.move_to(0.0, 0.0);
+    settle(&mut h, &state);
+    write_part(
+        &dir.join(format!("menu-bar-{tag}.png")),
+        &h,
+        &art,
+        Some(corner),
+    );
+    // Each menu, opened from its button, found by its tooltip along the bar.
+    let bar_y = sh - (14.0 + 7.0 + 17.0) * k;
+    for button in ["Character", "Travel", "System"] {
+        let mut x = sw - 600.0 * k;
+        let mut found = false;
+        while x < sw {
+            h.move_to(x, bar_y);
+            h.frame(&state);
+            h.frame(&state);
+            if h.ui
+                .hud
+                .shown_tip()
+                .is_some_and(|(t, _)| t.starts_with(button))
+            {
+                found = true;
+                break;
+            }
+            x += 4.0;
+        }
+        assert!(found, "the {button} button");
+        h.move_to(x + 4.0 * k, bar_y);
+        h.press();
+        h.frame(&state);
+        h.release();
+        h.frame(&state);
+        // The pointer off the menu, so no tooltip covers it.
+        h.move_to(40.0, 40.0);
+        settle(&mut h, &state);
+        let file = format!("menu-{}-{tag}.png", button.to_lowercase());
+        write_part(&dir.join(file), &h, &art, Some(corner));
+        h.move_to(0.0, 0.0);
+        h.press();
+        h.frame(&state);
+        h.release();
+        settle(&mut h, &state);
+    }
+}
+
+/// The Components tab as the game's view lists a mage's components, over the data files at
+/// `PYREAL_MAP_DATS`: every scarab, a few tapers, herbs and peas, in the order the tab draws
+/// them. A few have a Warn At count, so the Tracked Components box starts ticked: writes
+/// `components-tracked.png`; then, the box cleared, `components-world.png`,
+/// `components-world-herbs.png` a little down and `components-world-foot.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder and PYREAL_MAP_DATS to the data files"]
+fn draw_the_components_tab_in_order_for_a_person_to_look_at() {
+    use pyreal_client_contract::view::GameView as _;
+    use pyreal_horizon::art::AcArt as _;
+    use pyreal_primitives::ObjectId;
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let (Some(dir), Some(dats)) = (env("PYREAL_UI_SHOTS"), env("PYREAL_MAP_DATS")) else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    store::init();
+    let art = Arc::new(Art::new(Arc::new(
+        pyreal_horizon::pieces::Pieces::built_in(),
+    )));
+    let dats = pyreal_dat::RetailDatStore::open_dir(std::path::Path::new(&dats))
+        .expect("the data files open");
+    // A player carrying these, read back through the game's own view of them.
+    const PLAYER: ObjectId = ObjectId(0x5000_0001);
+    let mut world = pyreal_client_model::World::new();
+    world.player = Some(PLAYER);
+    let mut me = pyreal_client_model::Weenie::new(PLAYER);
+    me.pwd.obj_type = pyreal_rules::weenie::item_type::CREATURE;
+    world.tables.weenies.insert(PLAYER, me);
+    let mut hud = pyreal_client_runtime::hud::Hud::new();
+    hud.load_tables(&dats, &world);
+    assert!(world.install_component_catalogue(&hud.component_catalogue));
+    let carried = [
+        "Platinum Scarab",
+        "Lead Scarab",
+        "Mana Scarab",
+        "Copper Scarab",
+        "Diamond Scarab",
+        "Gold Scarab",
+        "Iron Scarab",
+        "Dark Scarab",
+        "Pyreal Scarab",
+        "Silver Scarab",
+        "Hyssop",
+        "Amaranth",
+        "Yarrow",
+        "Powdered Agate",
+        "Brimstone",
+        "Ebony Talisman",
+        "Prismatic Taper",
+        "Blue Taper",
+        "Red Taper",
+        "Grey Taper",
+        "Yellow Taper",
+        "Gold Scarab Pea",
+        "Lead Scarab Pea",
+    ];
+    let mut inv = pyreal_client_model::objects::ObjectInventory::new(PLAYER);
+    for (i, name) in carried.iter().enumerate() {
+        let scid = (1..=0xFFFF)
+            .find(|s| {
+                world
+                    .magic
+                    .catalogue
+                    .inq_spell_component_base(*s)
+                    .is_some_and(|b| b.name == *name)
+            })
+            .expect("a component of the table");
+        let id = ObjectId(0x6000_0000 + u32::try_from(i).unwrap());
+        let mut w = pyreal_client_model::Weenie::new(id);
+        w.pwd.wcid = world.magic.catalogue.scid_to_wcid(scid);
+        w.pwd.name = (*name).to_owned();
+        w.pwd.obj_type = pyreal_rules::weenie::item_type::SPELL_COMPONENTS;
+        w.pwd.stack_size = Some(u16::try_from(10 + 7 * i).unwrap());
+        w.pwd.container_id = Some(PLAYER);
+        world.tables.weenies.insert(id, w);
+        inv.items.push(id);
+    }
+    world.tables.inventories.insert(PLAYER, inv);
+    world.initialize_spell_components();
+    let view = pyreal_client_runtime::hud::HudView {
+        hud: &hud,
+        world: &world,
+    };
+    let components = view.spell_components();
+    let components_in_world = view.spell_components_in_world();
+    art.set_ac_store(Arc::new(dats));
+    let mut state = GameState {
+        in_world: true,
+        name: "Tester".into(),
+        address: "127.0.0.1:9000".into(),
+        combat_mode: pyreal_client_contract::combat_mode::MAGIC,
+        components,
+        components_in_world,
+        ..GameState::default()
+    };
+    state.world_services.era_ui.void_magic = true;
+    let mut h = Harness {
+        ui: HorizonUi::new(Arc::clone(&art), Default::default()),
+        list: DrawList::default(),
+        input: InputFrame::default(),
+        screen: (W as f32, H as f32),
+    };
+    h.frame(&state);
+    // Warnings on two carried and one carried none of: the Lead Scarab, the Prismatic Taper and
+    // the Mandrake.
+    for (wcid, warn) in [(691, 10), (20631, 50), (775, 5)] {
+        h.ui.windows.component_watch.set_warn(wcid, warn);
+    }
+    h.ui.windows
+        .ask(pyreal_horizon::ui::panels::info::Ask::Components, 0.0);
+    let mut s = h.ui.windows.state(WindowId::Actions);
+    s.pos = Some((200.0, 120.0));
+    h.ui.windows.set_state(WindowId::Actions, s);
+    h.move_to(1.0, 1.0);
+    settle(&mut h, &state);
+    let book =
+        h.ui.windows
+            .rects(1.0)
+            .into_iter()
+            .find(|(w, _)| *w == WindowId::Actions)
+            .map(|(_, r)| r)
+            .expect("the spellbook");
+    let around = Some(pyreal_horizon::draw::Rect::new(
+        book.x - 20.0,
+        book.y - 20.0,
+        book.w + 40.0,
+        book.h + 40.0,
+    ));
+    write_part(&dir.join("components-tracked.png"), &h, &art, around);
+    // The box cleared: the world's components, at 0 for none carried.
+    let ((_, wh), _) = WindowId::Actions.geometry();
+    let body = pyreal_horizon::draw::Rect::new(
+        book.x + 12.0,
+        book.y + pyreal_horizon::ui::kit::BODY_TOP,
+        book.w - 24.0,
+        wh - pyreal_horizon::ui::kit::BODY_TOP - 10.0,
+    );
+    let foot = pyreal_horizon::ui::panels::component_filter_rect(body, 1.0);
+    h.move_to(foot.x + 18.0, foot.y + foot.h / 2.0);
+    h.press();
+    h.frame(&state);
+    h.release();
+    h.frame(&state);
+    assert_eq!(
+        h.ui.windows.component_watch.tracked_choice(),
+        Some(false),
+        "the box cleared"
+    );
+    h.move_to(1.0, 1.0);
+    settle(&mut h, &state);
+    write_part(&dir.join("components-world.png"), &h, &art, around);
+    // Down among the herbs, where carried and none carried sit together.
+    h.move_to(book.x + book.w / 2.0, book.y + book.h / 2.0);
+    h.input.wheel = -10.0;
+    h.frame(&state);
+    h.move_to(1.0, 1.0);
+    settle(&mut h, &state);
+    write_part(&dir.join("components-world-herbs.png"), &h, &art, around);
+    h.move_to(book.x + book.w / 2.0, book.y + book.h / 2.0);
+    for _ in 0..40 {
+        h.input.wheel = -10.0;
+        h.frame(&state);
+    }
+    h.move_to(1.0, 1.0);
+    settle(&mut h, &state);
+    write_part(&dir.join("components-world-foot.png"), &h, &art, around);
+}
+
+/// Not a claim: the Spellbook's Research tab of level VIII scrolls with a spell ready to research
+/// (`research-ready.png`), one short of a component (`research-needs.png`) and the Unknown filter
+/// off (`research-known.png`), into `<PYREAL_UI_SHOTS>/`. With `PYREAL_TEST_DAT_DIR` the game's own
+/// pictures are drawn too.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_research_tab_for_a_person_to_look_at() {
+    use pyreal_assets::Decode as _;
+    use pyreal_horizon::art::AcArt as _;
+    use pyreal_horizon::ui::panels::scribe::{ScribeSpell, ScribeView};
+    use pyreal_primitives::AssetSource as _;
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let Some(dir) = env("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let art = Arc::new(Art::new(Arc::new(
+        pyreal_horizon::pieces::Pieces::built_in(),
+    )));
+    // The spell table, for the spells' own names, schools and pictures.
+    let mut table = None;
+    if let Some(store) = pyreal_dat::testing::open_store() {
+        let id = pyreal_primitives::DataId(0x0E00_000E);
+        table = store
+            .read(id)
+            .ok()
+            .and_then(|bytes| pyreal_assets::tables::SpellTable::decode_payload(id, &bytes).ok());
+        art.set_ac_store(Arc::new(store));
+    }
+    let mut state = panes::common::in_world();
+    state.world_services.features.spell_research = false;
+    state.world_services.era_ui.spell_level_eight = true;
+    // (name, school, known, make, scrolls carried, missing, ink, glyph, carried counts)
+    let spell = |id: u32,
+                 name: &str,
+                 school: u32,
+                 (known, make, scrolls): (bool, u32, u32),
+                 missing: &[&str],
+                 (ink, glyph): (&str, &str),
+                 n: [u32; 7]| {
+        let quill = if name.ends_with("Other") {
+            "Infliction"
+        } else {
+            "Introspection"
+        };
+        let names = [
+            format!("Quill of {quill}"),
+            "Mana Scarab".to_owned(),
+            format!("Infused Quill of {quill}"),
+            ink.to_owned(),
+            format!(
+                "{} Quill of {}",
+                if quill == "Infliction" {
+                    "Inflictive"
+                } else {
+                    "Introspective"
+                },
+                ink.trim_start_matches("Ink of ")
+            ),
+            glyph.to_owned(),
+            format!("Inscription of {name}"),
+        ];
+        ScribeSpell {
+            name: name.to_owned(),
+            spell: id,
+            spell_name: format!("Incantation of {name}"),
+            school,
+            known,
+            make,
+            scrolls,
+            missing: missing.iter().map(|m| (*m).to_owned()).collect(),
+            parts: names.into_iter().zip(n).collect(),
+            icons: Vec::new(),
+            spell_icon: [0; 3],
+        }
+    };
+    // The names and pictures of the real recipe's parts where there is one.
+    let spell = |id, name: &str, school, state, missing: &[&str], inks, n: [u32; 7]| {
+        use pyreal_automation::scribe as craft;
+        let mut s = spell(id, name, school, state, missing, inks, n);
+        if let Some(r) = craft::recipes().iter().find(|r| r.name == name) {
+            let sid = r.spells.first().copied().unwrap_or(0);
+            if let Some(b) = table.as_ref().and_then(|t| t.spells.get(&sid)) {
+                s.spell = sid;
+                s.spell_name = b.name.clone();
+                s.school = b.school;
+                s.spell_icon = [
+                    b.icon,
+                    pyreal_rules::magic::scarab_power_level(
+                        pyreal_client_contract::spellbook::power_component(
+                            b.raw_comps[0],
+                            b.comp_key,
+                        ),
+                    ),
+                    b.bitfield,
+                ];
+            }
+            let classes = [
+                r.base,
+                craft::SCARAB,
+                r.infused,
+                r.ink,
+                r.quill,
+                r.glyph,
+                r.scroll,
+            ];
+            s.parts = classes
+                .iter()
+                .zip(n)
+                .map(|(c, n)| (craft::name_of(*c).to_owned(), n))
+                .collect();
+            s.icons = classes
+                .iter()
+                .map(|c| {
+                    craft::icon_of(*c)
+                        .map_or([0; 3], |(i, u, o)| [i, u.unwrap_or(0), o.unwrap_or(0)])
+                })
+                .collect();
+        }
+        s
+    };
+    let life = ("Ink of Formation", "Glyph of Health");
+    let view = ScribeView {
+        spells: vec![
+            spell(
+                4310,
+                "Heal Self",
+                2,
+                (false, 1, 0),
+                &[],
+                life,
+                [2, 3, 0, 2, 0, 1, 0],
+            ),
+            spell(
+                4314,
+                "Regeneration Self",
+                2,
+                (false, 0, 1),
+                &["Glyph of Regeneration"],
+                ("Ink of Formation", "Glyph of Regeneration"),
+                [2, 3, 0, 2, 0, 0, 1],
+            ),
+            spell(
+                4316,
+                "Harm Other",
+                2,
+                (false, 0, 0),
+                &["Ink of Conveyance"],
+                ("Ink of Conveyance", "Glyph of Health"),
+                [1, 3, 0, 0, 0, 1, 0],
+            ),
+            spell(
+                4317,
+                "Drain Health Other",
+                2,
+                (false, 0, 0),
+                &["Ink of Conveyance", "Quill of Extraction"],
+                ("Ink of Conveyance", "Glyph of Health"),
+                [0, 3, 0, 0, 0, 1, 0],
+            ),
+            spell(
+                4318,
+                "Fire Protection Self",
+                2,
+                (false, 0, 0),
+                &["Glyph of Flame"],
+                ("Ink of Formation", "Glyph of Flame"),
+                [2, 3, 0, 2, 0, 0, 0],
+            ),
+            spell(
+                4319,
+                "Acid Protection Self",
+                2,
+                (false, 0, 0),
+                &["Glyph of Corrosion"],
+                ("Ink of Formation", "Glyph of Corrosion"),
+                [2, 3, 0, 2, 0, 0, 0],
+            ),
+            spell(
+                4320,
+                "Revitalize Self",
+                2,
+                (false, 0, 0),
+                &["Glyph of Stamina", "Ink of Formation"],
+                ("Ink of Formation", "Glyph of Stamina"),
+                [2, 3, 0, 0, 0, 0, 0],
+            ),
+            spell(
+                4321,
+                "Armor Self",
+                2,
+                (true, 0, 0),
+                &["Glyph of Armor"],
+                ("Ink of Formation", "Glyph of Armor"),
+                [2, 3, 0, 2, 0, 0, 0],
+            ),
+            spell(
+                4322,
+                "Focus Self",
+                4,
+                (false, 1, 0),
+                &[],
+                ("Ink of Formation", "Glyph of Focus"),
+                [2, 3, 0, 2, 0, 1, 0],
+            ),
+            spell(
+                4323,
+                "Lightning Bolt",
+                1,
+                (false, 0, 0),
+                &["Ink of Direction", "Glyph of Lightning"],
+                ("Ink of Direction", "Glyph of Lightning"),
+                [1, 3, 0, 0, 0, 0, 0],
+            ),
+            spell(
+                4324,
+                "Mana Renewal Self",
+                2,
+                (true, 0, 0),
+                &["Glyph of Mana"],
+                ("Ink of Formation", "Glyph of Mana"),
+                [2, 3, 0, 2, 0, 0, 0],
+            ),
+        ],
+        ..ScribeView::default()
+    };
+    let detail = |id: u32, name: &str, school: u32, description: &str| {
+        Some((
+            id,
+            pyreal_client_contract::view::SpellExamineView {
+                name: name.into(),
+                description: description.into(),
+                school,
+                ..Default::default()
+            },
+        ))
+    };
+    let mut h = Harness {
+        ui: HorizonUi::new(
+            Arc::clone(&art),
+            pyreal_horizon::options::HorizonOptions {
+                rynthsuite: true,
+                ..Default::default()
+            },
+        ),
+        list: DrawList::default(),
+        input: InputFrame::default(),
+        screen: (W as f32, H as f32),
+    };
+    h.ui.windows.automation.view.scribe = Some(view);
+    h.frame(&state);
+    h.ui.windows.open(WindowId::Scribe, 0.0);
+    let shots: [(&str, &str, u32, &str, bool); 3] = [
+        (
+            "research-ready.png",
+            "Heal Self",
+            4310,
+            "Restores 90-180 points of the caster's Health.",
+            true,
+        ),
+        (
+            "research-needs.png",
+            "Harm Other",
+            4316,
+            "Drains 48-90 points of the target's Health.",
+            true,
+        ),
+        (
+            "research-known.png",
+            "Heal Self",
+            4310,
+            "Restores 90-180 points of the caster's Health.",
+            false,
+        ),
+    ];
+    for (file, chosen, _, description, unknown_only) in shots {
+        let id =
+            h.ui.windows
+                .automation
+                .view
+                .scribe
+                .as_ref()
+                .and_then(|v| v.spells.iter().find(|s| s.name == chosen))
+                .map_or(0, |s| s.spell);
+        h.ui.windows.scribe.chosen = Some(chosen.to_owned());
+        h.ui.windows.scribe.unknown_only = unknown_only;
+        state.spell_detail = detail(id, &format!("Incantation of {chosen}"), 2, description);
+        for _ in 0..30 {
+            h.frame(&state);
+        }
+        h.move_to(1.0, 1.0);
+        h.frame(&state);
+        let r =
+            h.ui.windows
+                .rects(1.0)
+                .into_iter()
+                .find(|(id, _)| *id == WindowId::Actions)
+                .map(|(_, r)| r);
+        write_part(&dir.join(file), &h, &art, r);
     }
 }

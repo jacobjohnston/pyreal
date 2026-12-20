@@ -53,6 +53,33 @@ pub struct Seen {
     pub last: Option<String>,
     /// What "make one of each" would make, while it waits for its yes.
     pub confirm: Option<String>,
+    /// Every level VIII spell a scroll can be made for, for the Spellbook's Research tab.
+    pub spells: Vec<SeenSpell>,
+}
+
+/// A level VIII spell as the Research tab shows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SeenSpell {
+    /// The recipe's name, as `/ra scribe make` takes it.
+    pub name: String,
+    /// The spell, its name and its school (1 War, 2 Life, 3 Item, 4 Creature, 5 Void; 0 unknown).
+    pub spell: u32,
+    pub spell_name: String,
+    pub school: u32,
+    /// The spell's icon as the spellbook composes it: icon, power and bitfield (0 when unknown).
+    pub spell_icon: [u32; 3],
+    pub known: bool,
+    /// How many scrolls what is carried makes.
+    pub make: u32,
+    /// The scrolls of it carried.
+    pub scrolls: u32,
+    /// What one more scroll still needs.
+    pub missing: Vec<String>,
+    /// The quill, the Mana Scarab, the Infused Quill, the ink, the enchanted quill, the glyph and
+    /// the scroll, each by name with how many are carried.
+    pub parts: Vec<(String, u32)>,
+    /// The pictures of [`Self::parts`], in their order: icon, underlay and overlay (0 for none).
+    pub icons: Vec<[u32; 3]>,
 }
 
 /// What the host keeps of scroll crafting.
@@ -102,6 +129,52 @@ fn uses(r: &Recipe, pack: &Pack) -> String {
         .collect();
     names.extend(steps.iter().map(|c| craft::name_of(c.onto)));
     names.join(" + ")
+}
+
+/// A recipe as the Research tab shows it.
+fn seen_spell(
+    r: &Recipe,
+    pack: &Pack,
+    knows: &dyn Fn(u32) -> bool,
+    frame: &HookFrame<'_>,
+) -> SeenSpell {
+    let spell = r.spells.first().copied().unwrap_or(0);
+    let entry = frame.view.spell(spell);
+    let part = |class: u32| (craft::name_of(class).to_owned(), pack.count(class));
+    let classes = [
+        r.base,
+        craft::SCARAB,
+        r.infused,
+        r.ink,
+        r.quill,
+        r.glyph,
+        r.scroll,
+    ];
+    SeenSpell {
+        name: r.name.to_owned(),
+        spell,
+        spell_name: entry
+            .as_ref()
+            .map_or_else(|| format!("Incantation of {}", r.name), |e| e.name.clone()),
+        school: entry.as_ref().map_or(0, |e| e.school),
+        spell_icon: entry.as_ref().map_or([0; 3], |e| {
+            [e.icon.map_or(0, |i| i.0), e.icon_power, e.bitfield]
+        }),
+        known: craft::known(r, knows),
+        make: craft::can_make(r, pack),
+        scrolls: pack.count(r.scroll),
+        missing: craft::missing(r, pack)
+            .iter()
+            .map(|c| craft::name_of(*c).to_owned())
+            .collect(),
+        parts: classes.iter().map(|c| part(*c)).collect(),
+        icons: classes
+            .iter()
+            .map(|c| {
+                craft::icon_of(*c).map_or([0; 3], |(i, u, o)| [i, u.unwrap_or(0), o.unwrap_or(0)])
+            })
+            .collect(),
+    }
 }
 
 /// The first [`ROWS`] of `lines` under `title`.
@@ -176,7 +249,7 @@ impl Native {
                 let unknown = lists.make.iter().filter(|r| !r.known).count();
                 let mut out = format!(
                     "Level VIII scrolls: {} can be made ({unknown} you don't know), {} carried \
-                     to read, {} spells missing pieces.",
+                     to read, {} spells missing components.",
                     lists.make.len(),
                     lists.unknown_scrolls().len(),
                     lists.missing.len()
@@ -414,6 +487,10 @@ impl Native {
             step: self.scribe.job.as_ref().map(|j| j.line().to_owned()),
             last: self.scribe.last.clone(),
             confirm,
+            spells: craft::recipes()
+                .iter()
+                .map(|r| seen_spell(r, &pack, &knows, frame))
+                .collect(),
         };
         self.scribe.seen = Some((now, seen));
     }

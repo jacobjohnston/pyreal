@@ -4,8 +4,9 @@
 //! bar does the same, as the game's spellbook does), or forget it after a question.
 //!
 //! The spellbook's level filter is the game's, kept by the server: a level switched off hides its
-//! spells, on worlds whose spellbook has a filter. The tabs follow the world's era: Void magic only where the world has it, and a Create
-//! Spell tab where it has spell research.
+//! spells, on worlds whose spellbook has a filter. The tabs follow the world's era: Void magic only where the world has it, a Create
+//! Spell tab where it has spell research, and a Research tab of level VIII scrolls where it has
+//! level VIII spells.
 
 use crate::art::AcArt as _;
 use pyreal_client_contract::UiRequest;
@@ -34,12 +35,15 @@ enum Tab {
     School(usize),
     Components,
     Research,
+    /// Level VIII scrolls from components, where the world has level VIII spells.
+    Scrolls,
     /// The plugins' commands, while they have any.
     Plugins,
 }
 
-/// The tabs this world offers, in order.
-fn tabs(state: &GameState) -> Vec<(&'static str, Tab)> {
+/// The tabs this world offers, in order; `scrolls` while the run controller lists level VIII
+/// scrolls.
+fn tabs(state: &GameState, scrolls: bool) -> Vec<(&'static str, Tab)> {
     let w = &state.world_services;
     let void = !state.in_world || w.era_ui.void_magic;
     let mut out: Vec<(&'static str, Tab)> = SCHOOLS
@@ -51,6 +55,8 @@ fn tabs(state: &GameState) -> Vec<(&'static str, Tab)> {
     out.push(("Components", Tab::Components));
     if w.features.spell_research && state.in_world {
         out.push((pyreal_ui_logic::panels::research::TAB_TEXT, Tab::Research));
+    } else if scrolls && state.in_world && w.era_ui.spell_level_eight {
+        out.push((super::scribe::TAB_TEXT, Tab::Scrolls));
     }
     out
 }
@@ -217,9 +223,11 @@ impl Windows {
                 .collect();
             if let Some(spell) = learned.last().filter(|_| learned.len() <= LEARNED_AT_ONCE) {
                 let school = SCHOOLS.iter().position(|(_, n)| *n == spell.school);
-                if let Some(tab) =
-                    school.and_then(|i| tabs(state).iter().position(|(_, t)| *t == Tab::School(i)))
-                {
+                if let Some(tab) = school.and_then(|i| {
+                    tabs(state, self.automation.view.scribe.is_some())
+                        .iter()
+                        .position(|(_, t)| *t == Tab::School(i))
+                }) {
                     self.actions_tab = tab;
                     self.actions_selected = Some(spell.id);
                     self.spell_search.clear();
@@ -242,12 +250,17 @@ impl Windows {
         out: &mut Outcome,
     ) {
         let k = p.scale;
-        let mut offered = tabs(state);
+        let mut offered = tabs(state, self.automation.view.scribe.is_some());
         if !self.plugins.frame.commands.is_empty() {
             offered.push(("Plugins", Tab::Plugins));
         }
         if std::mem::take(&mut self.actions_to_components) {
             if let Some(i) = offered.iter().position(|(_, t)| *t == Tab::Components) {
+                self.actions_tab = i;
+            }
+        }
+        if std::mem::take(&mut self.actions_to_research) {
+            if let Some(i) = offered.iter().position(|(_, t)| *t == Tab::Scrolls) {
                 self.actions_tab = i;
             }
         }
@@ -272,6 +285,10 @@ impl Windows {
             }
             Tab::Research => {
                 self.research(p, ctx, state, body, out);
+                return;
+            }
+            Tab::Scrolls => {
+                self.research_tab(p, ctx, state, body, out);
                 return;
             }
             Tab::Plugins => {
@@ -881,7 +898,12 @@ mod tests {
 
     #[test]
     fn create_spell_is_offered_only_where_the_world_has_research_and_void_only_with_void_magic() {
-        let names = |s: &GameState| tabs(s).into_iter().map(|(n, _)| n).collect::<Vec<_>>();
+        let names = |s: &GameState| {
+            tabs(s, false)
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect::<Vec<_>>()
+        };
         let eor = names(&world(false, true));
         assert!(eor.contains(&"Void"));
         assert!(!eor.contains(&"Create Spell"));
@@ -892,5 +914,32 @@ mod tests {
             ["Components", "Create Spell"],
             "Create Spell after the schools and Components; no page of the stance's controls"
         );
+    }
+
+    #[test]
+    fn research_is_offered_where_the_world_has_level_viii_spells_and_scrolls_are_listed() {
+        let names = |s: &GameState, scrolls: bool| {
+            tabs(s, scrolls)
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect::<Vec<_>>()
+        };
+        let mut eor = world(false, true);
+        eor.world_services.era_ui.spell_level_eight = true;
+        assert_eq!(names(&eor, true).last(), Some(&"Research"));
+        assert!(
+            !names(&eor, false).contains(&"Research"),
+            "not while the run controller lists no scrolls"
+        );
+        let mut early = world(false, false);
+        early.world_services.era_ui.spell_level_eight = false;
+        assert!(
+            !names(&early, true).contains(&"Research"),
+            "February 2005 has no level VIII"
+        );
+        let mut launch = world(true, false);
+        launch.world_services.era_ui.spell_level_eight = false;
+        let launch = names(&launch, true);
+        assert!(launch.contains(&"Create Spell") && !launch.contains(&"Research"));
     }
 }

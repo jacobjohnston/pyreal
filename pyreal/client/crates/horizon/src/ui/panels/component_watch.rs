@@ -1,6 +1,7 @@
 //! Spell component warnings, and the wanted counts on a world whose server keeps none: both kept
 //! per world and character in a small text file in the client's settings folder ([`file_name`]),
-//! one line per component class, `691 20 50` (class, warn at, wanted).
+//! one line per component class, `691 20 50` (class, warn at, wanted), and [`TRACKED`] with `1` or
+//! `0` once the player has ticked or cleared the Components tab's Tracked Components box.
 //!
 //! A component carried at or below its warning shows on the HUD's status row. A world speaking
 //! the 1999 protocol keeps no wanted counts, so they are given back to the game after each player
@@ -11,6 +12,9 @@ use std::path::{Path, PathBuf};
 
 use pyreal_client_contract::view::{ComponentCategory, ComponentRow};
 use pyreal_client_contract::UiRequest;
+
+/// The file's word for the Tracked Components box, followed by `1` (ticked) or `0`.
+pub const TRACKED: &str = "tracked";
 
 /// The highest warning, the same bound as a wanted count.
 pub const MOST_WARN: i32 = 5000;
@@ -44,6 +48,10 @@ pub struct ComponentWatch {
     restored_after: Option<u64>,
     /// The game's wanted counts when last looked at.
     seen: Vec<(u32, i32)>,
+    /// The Tracked Components box as the player last set it; `None` before they have.
+    tracked_choice: Option<bool>,
+    /// The box's state until the player sets it, settled when the tab first draws.
+    tracked_default: Option<bool>,
 }
 
 impl ComponentWatch {
@@ -61,6 +69,29 @@ impl ComponentWatch {
         }
         self.entries.entry(wcid).or_default().warn = warn;
         self.tidy();
+        self.save();
+    }
+
+    /// Whether the Components tab lists only the tracked components (its Tracked Components
+    /// box). Until the player sets the box it is ticked when `any_tracked` the first time this
+    /// is asked for the character, and stays so.
+    pub fn tracked_only(&mut self, any_tracked: bool) -> bool {
+        self.tracked_choice
+            .unwrap_or_else(|| *self.tracked_default.get_or_insert(any_tracked))
+    }
+
+    /// The Tracked Components box as the player last set it, if they have.
+    #[must_use]
+    pub fn tracked_choice(&self) -> Option<bool> {
+        self.tracked_choice
+    }
+
+    /// Tick or clear the Tracked Components box, kept with the character.
+    pub fn set_tracked_only(&mut self, on: bool) {
+        if self.tracked_choice == Some(on) {
+            return;
+        }
+        self.tracked_choice = Some(on);
         self.save();
     }
 
@@ -93,12 +124,20 @@ impl ComponentWatch {
             return;
         }
         self.path = dir.map(|d| d.join(file_name(address, name)));
-        self.entries = self
+        let text = self
             .path
             .as_ref()
             .and_then(|p| std::fs::read_to_string(p).ok())
-            .map(|t| parse(&t))
             .unwrap_or_default();
+        self.entries = parse(&text);
+        self.tracked_choice =
+            text.lines()
+                .find_map(|l| match l.trim().strip_prefix(TRACKED)?.trim() {
+                    "1" => Some(true),
+                    "0" => Some(false),
+                    _ => None,
+                });
+        self.tracked_default = None;
         self.loaded_for = Some(key);
         self.restored_after = None;
         self.seen.clear();
@@ -149,7 +188,13 @@ impl ComponentWatch {
         let written = path
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(path, to_text(&self.entries)));
+            .and_then(|()| {
+                let mut text = to_text(&self.entries);
+                if let Some(on) = self.tracked_choice {
+                    text.push_str(&format!("{TRACKED} {}\n", u8::from(on)));
+                }
+                std::fs::write(path, text)
+            });
         if let Err(e) = written {
             tracing::warn!("the component warnings were not kept: {e}");
         }
@@ -190,7 +235,7 @@ pub fn parse(text: &str) -> BTreeMap<u32, Watch> {
 }
 
 /// The components list with the rows of classes carried none of added: each in its category,
-/// in name order among the carried rows.
+/// in tier order (then name) among the carried rows.
 #[must_use]
 pub fn with_kept(
     carried: &[ComponentCategory],
@@ -220,11 +265,49 @@ pub fn with_kept(
         let rows = &mut out[at].rows;
         let i = rows
             .iter()
-            .position(|r| r.name.as_str() > row.name.as_str())
+            .position(|r| (r.tier, r.name.as_str()) > (row.tier, row.name.as_str()))
             .unwrap_or(rows.len());
         rows.insert(i, row.clone());
     }
     out
+}
+
+/// The world's components (`in_world`) as the Components tab lists them, with any carried or kept
+/// row it lacks added.
+#[must_use]
+pub fn listed(
+    carried: &[ComponentCategory],
+    in_world: &[ComponentCategory],
+    kept: &[(u32, ComponentRow)],
+) -> Vec<ComponentCategory> {
+    let mut extra: Vec<(u32, ComponentRow)> = carried
+        .iter()
+        .flat_map(|c| c.rows.iter().map(|r| (c.category, r.clone())))
+        .collect();
+    extra.extend(kept.iter().cloned());
+    with_kept(in_world, &extra)
+}
+
+/// Whether a row is tracked: it has a warning or a wanted count.
+#[must_use]
+pub fn is_tracked(row: &ComponentRow, watch: &ComponentWatch) -> bool {
+    row.desired > 0 || watch.warn_at(row.wcid) > 0
+}
+
+/// `list` narrowed to its tracked rows, carried or not.
+#[must_use]
+pub fn tracked(list: &[ComponentCategory], watch: &ComponentWatch) -> Vec<ComponentCategory> {
+    list.iter()
+        .map(|c| ComponentCategory {
+            category: c.category,
+            rows: c
+                .rows
+                .iter()
+                .filter(|r| is_tracked(r, watch))
+                .cloned()
+                .collect(),
+        })
+        .collect()
 }
 
 /// The components carried at or below their warning, in the list's order.
@@ -257,7 +340,105 @@ mod tests {
             owned,
             desired: 0,
             object: None,
+            tier: 0,
         }
+    }
+
+    #[test]
+    fn the_box_ticked_lists_the_tracked_components_carried_or_not() {
+        let carried = vec![ComponentCategory {
+            category: 0,
+            rows: vec![
+                ComponentRow {
+                    tier: 2,
+                    ..row(689, "Iron Scarab", 4)
+                },
+                ComponentRow {
+                    tier: 3,
+                    ..row(686, "Copper Scarab", 9)
+                },
+            ],
+        }];
+        let in_world = vec![ComponentCategory {
+            category: 0,
+            rows: vec![
+                ComponentRow {
+                    tier: 1,
+                    desired: 20,
+                    ..row(691, "Lead Scarab", 0)
+                },
+                ComponentRow {
+                    tier: 2,
+                    ..row(689, "Iron Scarab", 4)
+                },
+                ComponentRow {
+                    tier: 3,
+                    ..row(686, "Copper Scarab", 9)
+                },
+            ],
+        }];
+        let mut watch = ComponentWatch::default();
+        watch.set_warn(689, 2);
+        let names = |list: &[ComponentCategory]| -> Vec<(String, i64)> {
+            list.iter()
+                .flat_map(|c| c.rows.iter())
+                .map(|r| (r.name.clone(), r.owned))
+                .collect()
+        };
+        let list = listed(&carried, &in_world, &[]);
+        assert_eq!(
+            names(&list),
+            [
+                ("Lead Scarab".to_owned(), 0),
+                ("Iron Scarab".to_owned(), 4),
+                ("Copper Scarab".to_owned(), 9)
+            ]
+        );
+        assert_eq!(
+            names(&tracked(&list, &watch)),
+            [("Lead Scarab".to_owned(), 0), ("Iron Scarab".to_owned(), 4)],
+            "a wanted count or a warning, carried or not; the Copper Scarab carried has neither"
+        );
+        assert_eq!(
+            names(&listed(&carried, &[], &[])),
+            [
+                ("Iron Scarab".to_owned(), 4),
+                ("Copper Scarab".to_owned(), 9)
+            ],
+            "carried rows stay when the world's list is not in"
+        );
+    }
+
+    #[test]
+    fn the_box_starts_ticked_only_with_something_tracked_and_is_kept_once_set() {
+        let dir = std::env::temp_dir().join(format!("pyreal-component-box-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut w = ComponentWatch::default();
+        w.load_for(Some(&dir), "127.0.0.1:9000", "Tester");
+        assert!(!w.tracked_only(false), "off with nothing tracked");
+        assert!(
+            !w.tracked_only(true),
+            "settled when first asked: a count set meanwhile leaves it"
+        );
+        let mut tracking = ComponentWatch::default();
+        tracking.load_for(Some(&dir), "127.0.0.1:9000", "Tracker");
+        assert!(tracking.tracked_only(true), "on with something tracked");
+        w.set_warn(691, 5);
+        w.set_tracked_only(true);
+        let path = dir.join(file_name("127.0.0.1:9000", "Tester"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.lines().any(|l| l == "tracked 1"), "{text}");
+        assert_eq!(parse(&text).len(), 1, "the line is no component's");
+        let mut again = ComponentWatch::default();
+        again.load_for(Some(&dir), "127.0.0.1:9000", "Tester");
+        assert_eq!(again.tracked_choice(), Some(true));
+        assert!(again.tracked_only(false), "the choice beats the default");
+        assert_eq!(again.warn_at(691), 5);
+        again.set_tracked_only(false);
+        let mut cleared = ComponentWatch::default();
+        cleared.load_for(Some(&dir), "127.0.0.1:9000", "Tester");
+        assert!(!cleared.tracked_only(true));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -311,15 +492,23 @@ mod tests {
     }
 
     #[test]
-    fn a_kept_class_carried_none_of_joins_its_category_in_name_order() {
+    fn a_kept_class_carried_none_of_joins_its_category_in_tier_order() {
+        let ranked = |wcid: u32, name: &str, owned: i64, tier: u32| ComponentRow {
+            tier,
+            ..row(wcid, name, owned)
+        };
         let carried = vec![ComponentCategory {
             category: 0,
-            rows: vec![row(1, "Iron Scarab", 3), row(3, "Pyreal Scarab", 1)],
+            rows: vec![
+                ranked(2, "Iron Scarab", 3, 2),
+                ranked(3, "Pyreal Scarab", 1, 6),
+            ],
         }];
         let kept = vec![
-            (0, row(2, "Lead Scarab", 0)),
-            (5, row(188, "Prismatic Taper", 0)),
-            (0, row(1, "Iron Scarab", 0)),
+            (0, ranked(1, "Lead Scarab", 0, 1)),
+            (0, ranked(4, "Copper Scarab", 0, 3)),
+            (5, ranked(188, "Prismatic Taper", 0, (5 << 16) | 188)),
+            (0, ranked(2, "Iron Scarab", 0, 2)),
         ];
         let out = with_kept(&carried, &kept);
         let names: Vec<Vec<&str>> = out
@@ -329,11 +518,16 @@ mod tests {
         assert_eq!(
             names,
             vec![
-                vec!["Iron Scarab", "Lead Scarab", "Pyreal Scarab"],
+                vec![
+                    "Lead Scarab",
+                    "Iron Scarab",
+                    "Copper Scarab",
+                    "Pyreal Scarab"
+                ],
                 vec!["Prismatic Taper"]
             ]
         );
-        assert_eq!(out[0].rows[0].owned, 3, "a carried row is not replaced");
+        assert_eq!(out[0].rows[1].owned, 3, "a carried row is not replaced");
     }
 
     #[test]

@@ -30,6 +30,7 @@ pub mod bug_report;
 pub mod command_buttons;
 pub(crate) mod commerce;
 pub mod component_watch;
+pub mod crafting;
 pub mod dreamweave;
 pub mod dungeon_window;
 mod enlighten;
@@ -44,10 +45,13 @@ pub mod item_rules;
 pub mod item_tip;
 mod items;
 pub mod shop;
+pub mod timed_commands;
 pub use items::loot_all_request;
 mod journal;
 pub use journal::{timer_rows, timer_rows_with, JournalTab, TimerAction, TimerRow};
-pub use reading::{component_columns, component_list_rect, ComponentColumns};
+pub use reading::{
+    component_columns, component_filter_rect, component_list_rect, ComponentColumns,
+};
 pub use spells::{spell_level_row, spell_list_rect};
 pub mod loot_editor;
 pub mod map;
@@ -143,7 +147,7 @@ pub enum WindowId {
     /// RynthAi's Settings, with a row for everything it has: ported rows work, the rest say they
     /// are not ported yet.
     RynthSettings,
-    /// Level VIII scroll crafting.
+    /// Level VIII scroll crafting: kept for its number, it opens the Spellbook's Research tab.
     Scribe,
     /// RynthAi's dungeon map and its route editor.
     DungeonMap,
@@ -155,13 +159,17 @@ pub enum WindowId {
     Meta,
     /// RynthSuite's Edit Meta Rule window: the Meta panel's rule editor on its own.
     MetaRule,
+    /// RynthSuite's Timed Commands: chat commands said every so many seconds.
+    TimedCommands,
+    /// RynthSuite's Crafting window: Auto-confirm crafting and Make Kits.
+    Crafting,
     /// A plugin's window, by its number in the plugins' seat
     /// ([`crate::ui::plugins::PluginSeat::number_of`]).
     Plugin(u32),
 }
 
 impl WindowId {
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 43] = [
         Self::Character,
         Self::Inventory,
         Self::Actions,
@@ -204,6 +212,8 @@ impl WindowId {
         // Last, so the pop-out windows kept by number keep theirs.
         Self::Meta,
         Self::MetaRule,
+        Self::TimedCommands,
+        Self::Crafting,
     ];
 
     /// RynthSuite's windows, which the Enable RynthSuite switch shows and hides.
@@ -221,6 +231,8 @@ impl WindowId {
                 | Self::CommandButtons
                 | Self::Meta
                 | Self::MetaRule
+                | Self::TimedCommands
+                | Self::Crafting
         )
     }
 
@@ -258,6 +270,8 @@ impl WindowId {
             "command-buttons" | "buttons" => Self::CommandButtons,
             "meta" | "metas" => Self::Meta,
             "meta-rule" => Self::MetaRule,
+            "timed-commands" | "timed" => Self::TimedCommands,
+            "crafting" | "kits" => Self::Crafting,
             "dreamweave" => Self::DreamWeave,
             _ => return None,
         })
@@ -305,6 +319,8 @@ impl WindowId {
             Self::CommandButtons => "Command Buttons",
             Self::Meta => "Meta",
             Self::MetaRule => "Edit Meta Rule",
+            Self::TimedCommands => "Timed Commands",
+            Self::Crafting => "Crafting",
             Self::DreamWeave => "DreamWeave",
             Self::Plugin(_) => "Plugin",
         }
@@ -319,7 +335,8 @@ impl WindowId {
             Self::Character => ((850.0, 594.0), (240.0, 150.0)),
             // Tall enough for the main pack and eight side packs: [`MOST_SIDE_PACKS`].
             Self::Inventory => ((540.0, 542.0), (1080.0, 220.0)),
-            Self::Actions => ((570.0, 554.0), (420.0, 120.0)),
+            // Wide enough for the Research tab's list beside the chosen spell's steps.
+            Self::Actions => ((855.0, 554.0), (420.0, 120.0)),
             Self::Social => ((600.0, 454.0), (560.0, 200.0)),
             Self::Allegiance => ((520.0, 474.0), (640.0, 160.0)),
             Self::Map => ((562.0, 594.0), (680.0, 120.0)),
@@ -367,6 +384,10 @@ impl WindowId {
             Self::FilterItems => ((480.0, 300.0), (592.0, 220.0)),
             // A few rows of buttons, or their edit rows; at the RynthAi panel's size.
             Self::CommandButtons => ((520.0, 300.0), (560.0, 220.0)),
+            // A few rows of commands, at the RynthAi panel's size.
+            Self::TimedCommands => ((640.0, 300.0), (540.0, 240.0)),
+            // Auto-confirm, the kits table and Make kits when low, at the RynthAi panel's size.
+            Self::Crafting => ((620.0, 400.0), (520.0, 260.0)),
             // RynthSuite's Meta panel's size: the file bar, and room for a condition and its action.
             Self::Meta => ((560.0, 560.0), (600.0, 120.0)),
             // RynthSuite's Edit Meta Rule window's size, beside the Meta panel.
@@ -736,6 +757,8 @@ pub struct Windows {
     component_typing: Option<(u32, bool)>,
     /// The Spellbook turns to its Components tab when next drawn.
     actions_to_components: bool,
+    /// The Spellbook turns to its Research tab of level VIII scrolls when next drawn.
+    actions_to_research: bool,
     /// The Journal's chosen contract, the one whose abandoning is being asked, and the titles'
     /// scroll.
     contract_selected: Option<u32>,
@@ -812,6 +835,8 @@ pub struct Windows {
     /// What this window's pointer rests on, for asking the game about it.
     hover_rest: Option<crate::ui::appraisals::Resting>,
     item_details: Vec<item_tip::DetailPanel>,
+    /// Details kept from an earlier assessment of an item not in view, to draw this frame.
+    kept_detail: Option<item_tip::DetailPanel>,
     /// An item Paste to Chat waits on the assess of, and since when.
     paste_waiting: Option<(Item, f64)>,
     /// Resting the pointer on an item asks the game to assess it.
@@ -869,7 +894,7 @@ pub struct Windows {
     pub rynth_unported: pyreal_rynthai_panel::Unported,
     /// The player's hotkeys, which the Settings window's Hotkeys tab edits.
     pub hotkeys: crate::ui::hotkeys::Hotkeys,
-    /// The Level VIII Scrolls window.
+    /// The Spellbook's Research tab of level VIII scrolls.
     pub scribe: scribe::ScribePanel,
     /// The buyer's Player Shop window: what the host handed over, what the player asked of it,
     /// how far it is scrolled, the item chosen and how many, and what it drew, for tests.
@@ -898,6 +923,17 @@ pub struct Windows {
     pub buttons_picking: Option<(command_buttons::Scope, usize)>,
     /// The Command Buttons window's controls this frame by name, for tests.
     pub buttons_controls: Vec<(String, Rect)>,
+    /// The Timed Commands window: the list shown, how far it is scrolled, the box being typed
+    /// into, and its controls this frame by name, for tests.
+    pub timed_tab: usize,
+    timed_scroll: f32,
+    timed_typing: Option<timed_commands::TimedTyping>,
+    pub timed_controls: Vec<(String, Rect)>,
+    /// The Crafting window: the number box being typed into, Make Kits waiting for its second
+    /// press, and its controls this frame by name, for tests.
+    crafting_typing: Option<crafting::CraftTyping>,
+    pub crafting_confirm: bool,
+    pub crafting_controls: Vec<(String, Rect)>,
     /// The Meta panel, RynthCore's MetaFace, and the Edit Meta Rule window, a second one that
     /// only shows its rule editor.
     meta_face: meta_face::MetaFace,
@@ -1014,6 +1050,11 @@ impl Windows {
     /// Open window `id`. A window of a system the world lacks stays shut, whichever key, button
     /// or notice from the game asks.
     pub fn open(&mut self, id: WindowId, now: f64) {
+        // The Level VIII Scrolls window is the Spellbook's Research tab now.
+        if id == WindowId::Scribe {
+            self.actions_to_research = true;
+            return self.open(WindowId::Actions, now);
+        }
         if !self.offers(id) {
             return;
         }
@@ -1791,8 +1832,11 @@ impl Windows {
             WindowId::Items => self.item_rules_window(p, ctx, state, body, out),
             WindowId::LootEditor => self.loot_editor_window(p, ctx, state, body),
             WindowId::RynthSettings => self.rynth_settings_window(p, ctx, state, body, out),
-            WindowId::Scribe => self.scribe_window(p, ctx, body),
+            // Never open: [`Windows::open`] turns to the Spellbook's Research tab.
+            WindowId::Scribe => {}
             WindowId::CommandButtons => self.command_buttons_window(p, ctx, state, body),
+            WindowId::TimedCommands => self.timed_commands_window(p, ctx, body),
+            WindowId::Crafting => self.crafting_window(p, ctx, body),
             WindowId::Meta => self.meta_window(p, ctx, state, body),
             WindowId::MetaRule => self.meta_rule_window(p, ctx, state, body),
             WindowId::DreamWeave => self.dreamweave_window(p, ctx, state, body, out),

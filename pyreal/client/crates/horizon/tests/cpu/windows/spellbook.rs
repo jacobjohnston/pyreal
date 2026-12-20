@@ -534,6 +534,7 @@ fn open_on_components() -> (Harness, GameState) {
             owned: 3,
             desired: 10,
             object: None,
+            tier: 1,
         }],
     }];
     let mut h = Harness::new(Default::default());
