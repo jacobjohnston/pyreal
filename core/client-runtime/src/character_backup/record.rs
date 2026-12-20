@@ -613,28 +613,48 @@ fn carried(world: &World, player: ObjectId) -> Vec<Carried> {
 /// it; without one, its name and where it is.
 fn item(world: &World, c: &Carried) -> Option<Value> {
     let w = world.weenie(c.id)?;
-    let profile = world.appraisal.get(c.id);
-    let origin = world.appraisal.origin(c.id);
     let mut out = Map::new();
     out.insert("id".into(), json!(c.id.0));
     out.insert("name".into(), json!(w.pwd.name));
     out.insert("place".into(), json!(c.place));
     out.insert("container".into(), json!(c.container.map(|c| c.0)));
     out.insert("placement".into(), json!(c.placement));
+    details(world, c.id, Some(w), &mut out);
+    Some(Value::Object(out))
+}
+
+/// What the client knows of the item `id` beyond its name, into `out`: with an assessment,
+/// everything it has (the public description only while `w`, the item, is in the world).
+fn details(world: &World, id: ObjectId, w: Option<&Weenie>, out: &mut Map<String, Value>) {
+    // An item of the account's storage not in view has the answer kept for the account.
+    let stored = world.appraisal.account.entries.get(&id);
+    let profile = world
+        .appraisal
+        .get(id)
+        .or_else(|| stored.map(|k| &k.profile));
+    let origin = world.appraisal.origin(id).or_else(|| {
+        stored.map(|k| pyreal_client_model::appraisal::Origin {
+            remembered: true,
+            assessed: k.assessed,
+            ..Default::default()
+        })
+    });
     let Some(p) = profile.filter(|p| p.success_flag != 0) else {
         let state = if profile.is_some() { "failed" } else { "none" };
         out.insert("assessment".into(), json!({ "state": state }));
-        return Some(Value::Object(out));
+        return;
     };
     let mut props = Props::default();
     props.add_tables(&p.tables);
-    props.add_description(&w.pwd);
-    if let Some(q) = &w.qualities {
-        props.add_qualities(q);
+    if let Some(w) = w {
+        props.add_description(&w.pwd);
+        if let Some(q) = &w.qualities {
+            props.add_qualities(q);
+        }
+        out.insert("weenie_class_id".into(), json!(w.pwd.wcid));
+        out.insert("wielder".into(), json!(w.pwd.wielder_id.map(|x| x.0)));
+        out.insert("equipped_location".into(), json!(w.pwd.location));
     }
-    out.insert("weenie_class_id".into(), json!(w.pwd.wcid));
-    out.insert("wielder".into(), json!(w.pwd.wielder_id.map(|x| x.0)));
-    out.insert("equipped_location".into(), json!(w.pwd.location));
     out.insert(
         "assessment".into(),
         json!({
@@ -644,7 +664,9 @@ fn item(world: &World, c: &Carried) -> Option<Value> {
             "changed_since": origin.map(|o| o.changed),
         }),
     );
-    out.insert("description".into(), description(&w.pwd));
+    if let Some(w) = w {
+        out.insert("description".into(), description(&w.pwd));
+    }
     out.insert("properties".into(), props.to_json());
     if let Some(book) = &p.spell_book {
         out.insert(
@@ -708,7 +730,29 @@ fn item(world: &World, c: &Carried) -> Option<Value> {
             "resist": p.resist_enchantment,
         }),
     );
-    Some(Value::Object(out))
+}
+
+/// `parts` into `record` under `server_data`, each item a part lists by `id` (in its `items`)
+/// with what the client knows of it, as a carried item is.
+pub fn add_parts(record: &mut Value, world: &World, parts: &BTreeMap<String, Value>) {
+    if parts.is_empty() {
+        return;
+    }
+    let mut data = Map::new();
+    for (name, part) in parts {
+        let mut part = part.clone();
+        if let Some(items) = part.get_mut("items").and_then(Value::as_array_mut) {
+            for i in items.iter_mut().filter_map(Value::as_object_mut) {
+                let Some(id) = i.get("id").and_then(Value::as_u64) else {
+                    continue;
+                };
+                let id = ObjectId(u32::try_from(id).unwrap_or(0));
+                details(world, id, world.weenie(id), i);
+            }
+        }
+        data.insert(name.clone(), part);
+    }
+    record["server_data"] = Value::Object(data);
 }
 
 /// The public description every item has, assessed or not.

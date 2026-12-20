@@ -1,6 +1,7 @@
 //! What DreamWeave said, kept in the settings folder for the next login: the class abilities and
-//! what each does, the points, the bank, the vault and the boards per character ([`file_name`]),
-//! and the quest catalog per world ([`catalog_file_name`]). They show at once on the next login
+//! what each does, the points, the bank, the boards and the mules shared with the character per
+//! character ([`file_name`]), the account's mule per account ([`mule_file_name`]), and the quest
+//! catalog per world ([`catalog_file_name`]). They show at once on the next login
 //! and are read from DreamWeave again as usual. A kept bank never counts toward Lum/hr, and the
 //! buttons that spend or refund points wait for this login's readings.
 
@@ -25,6 +26,22 @@ fn safe(t: &str) -> String {
 pub fn file_name(address: &str, name: &str) -> String {
     format!("horizon-dreamweave-{}-{}.json", safe(address), safe(name))
 }
+
+/// The file an account's mule is kept in: DreamWeave keeps one mule per account.
+#[must_use]
+pub fn mule_file_name(address: &str, account: &str) -> String {
+    format!(
+        "horizon-dreamweave-mule-{}-{}.json",
+        safe(address),
+        safe(account)
+    )
+}
+
+/// The layout of the mule's file this build writes.
+pub const MULE_VERSION: u32 = 1;
+
+/// The name the mule is kept under in the character's backup.
+pub const BACKUP_PART: &str = "dreamweave_mule";
 
 /// The file a world's quest catalog is kept in.
 #[must_use]
@@ -51,15 +68,54 @@ pub struct Bank {
     pub alt_bonus: Option<String>,
 }
 
-/// The account vault: its room, its setting and its sharing.
+/// The mules shared with the character. Files before the account's mule had a file of its own
+/// kept its room, setting and sharing here too, and those are still read.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Vault {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub used: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cap: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub salvage: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access: Option<Vec<mule::Share>>,
+    pub shared: Vec<mule::Share>,
+}
+
+/// The account's mule: what it holds, its room, its setting, its sharing, its activity and its
+/// form.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedMule {
+    pub version: u32,
+    /// When it was written, in seconds since 1970.
+    pub saved_at: u64,
+    /// When the mule's storage last showed what it holds.
+    pub seen_at: Option<u64>,
+    pub items: Option<Vec<mule::Stored>>,
     pub used: Option<u32>,
     pub cap: Option<u32>,
     pub salvage: Option<bool>,
     pub access: Option<Vec<mule::Share>>,
-    pub shared: Vec<mule::Share>,
+    pub log: Option<Vec<mule::Activity>>,
+    pub form: Option<String>,
+    pub area: Option<String>,
+    /// What `/mule status` last said, and when.
+    pub status: Option<mule::Status>,
+    pub status_seen: Option<u64>,
+    /// What each row's assessment showed, by its id.
+    pub details: BTreeMap<u32, mule::Detail>,
+}
+
+/// The character's backup's part: the account's mule and the mules shared with the character.
+#[derive(Debug, Clone, Serialize)]
+struct BackupPart<'a> {
+    #[serde(flatten)]
+    mule: &'a SavedMule,
+    character: &'a str,
+    shared_with_character: &'a [mule::Share],
 }
 
 /// One character's readings.
@@ -121,11 +177,20 @@ fn write<T: Serialize>(path: &Path, what: &T) {
 #[derive(Debug, Clone, Default)]
 pub struct Cache {
     path: Option<PathBuf>,
+    mule_path: Option<PathBuf>,
     catalog_path: Option<PathBuf>,
     /// What was last read or written, its time left out.
     last: Saved,
+    last_mule: SavedMule,
+    /// Who the readings are for, as the backup names them.
+    character: String,
+    /// The mule is due to go to the character's backup; it went there this login.
+    pub part_due: bool,
+    pub part_sent: bool,
     last_catalog: Option<[u8; 8]>,
     checked: u64,
+    /// When the mule's file was last written.
+    mule_saved_at: u64,
     /// When the readings loaded at sign-in were written.
     pub loaded_from: Option<u64>,
 }
@@ -169,18 +234,74 @@ impl DreamWeave {
                 alt_bonus: b.alt_bonus.clone(),
             }),
             boards,
-            vault: {
-                let m = &self.mule;
-                let v = Vault {
-                    used: m.used,
-                    cap: m.cap,
-                    salvage: m.salvage,
-                    access: m.access.clone(),
-                    shared: m.shared.clone(),
-                };
-                (v != Vault::default()).then_some(v)
-            },
+            vault: (!self.mule.shared.is_empty()).then(|| Vault {
+                shared: self.mule.shared.clone(),
+                ..Vault::default()
+            }),
         }
+    }
+
+    /// The account's mule as the window holds it now, to keep.
+    #[must_use]
+    pub fn to_saved_mule(&self) -> SavedMule {
+        let m = &self.mule;
+        SavedMule {
+            version: MULE_VERSION,
+            saved_at: 0,
+            seen_at: m.seen_at,
+            items: m.items.clone(),
+            used: m.used,
+            cap: m.cap,
+            salvage: m.salvage,
+            access: m.access.clone(),
+            log: m.log.clone(),
+            form: m.form.clone(),
+            area: m.area.clone(),
+            status: m.status.clone(),
+            status_seen: m.status_seen,
+            details: m.details.clone(),
+        }
+    }
+
+    /// The account's mule kept from an earlier login, shown until this login's readings come.
+    pub fn restore_mule(&mut self, s: SavedMule) {
+        let m = &mut self.mule;
+        m.seen_at = s.seen_at;
+        m.items = s.items;
+        m.used = s.used;
+        m.cap = s.cap;
+        m.salvage = s.salvage;
+        m.access = s.access;
+        m.log = s.log;
+        m.form = s.form;
+        m.area = s.area;
+        m.status = s.status;
+        m.status_seen = s.status_seen;
+        m.details = s.details;
+    }
+
+    /// The mule as the character's backup keeps it.
+    fn backup_part(&self, mule: &SavedMule) -> String {
+        let part = BackupPart {
+            mule,
+            character: &self.cache.character,
+            shared_with_character: &self.mule.shared,
+        };
+        serde_json::to_string(&part).unwrap_or_default()
+    }
+
+    /// The mule for the character's backup, when it changed or was loaded since it last went.
+    pub fn take_backup_part(&mut self) -> Option<String> {
+        if !self.cache.part_due {
+            return None;
+        }
+        self.cache.part_due = false;
+        self.cache.part_sent = true;
+        let mut mule = self.cache.last_mule.clone();
+        mule.saved_at = self.cache.mule_saved_at;
+        // The backup has the items' assessments whole.
+        mule.details.clear();
+        Some(self.backup_part(&mule))
     }
 
     /// Readings kept from an earlier login, shown until this login's come.
@@ -202,10 +323,10 @@ impl DreamWeave {
         }
         if let Some(v) = s.vault {
             let m = &mut self.mule;
-            m.used = v.used;
-            m.cap = v.cap;
-            m.salvage = v.salvage;
-            m.access = v.access;
+            m.used = v.used.or(m.used);
+            m.cap = v.cap.or(m.cap);
+            m.salvage = v.salvage.or(m.salvage);
+            m.access = v.access.or(m.access.take());
             m.shared = v.shared;
         }
         self.boards.saved = s
@@ -215,14 +336,40 @@ impl DreamWeave {
             .collect();
     }
 
-    /// The readings kept for the character `name` on the world at `address`, from `dir`.
-    pub fn load_cache(&mut self, dir: Option<&Path>, address: &str, name: &str) {
+    /// The readings kept for the character `name` of `account` on the world at `address`, from
+    /// `dir`. With no account name the mule is kept with the character.
+    pub fn load_cache(&mut self, dir: Option<&Path>, address: &str, name: &str, account: &str) {
         let path = dir.map(|d| d.join(file_name(address, name)));
+        let owner = if account.is_empty() {
+            format!("character {name}")
+        } else {
+            account.to_owned()
+        };
+        let mule_path = dir.map(|d| d.join(mule_file_name(address, &owner)));
         let catalog_path = dir.map(|d| d.join(catalog_file_name(address)));
+        let mut older = false;
         if let Some(s) = path.as_deref().and_then(read::<Saved>) {
             self.cache.loaded_from = Some(s.saved_at);
+            older = s.vault.as_ref().is_some_and(|v| {
+                v.used.is_some() || v.cap.is_some() || v.salvage.is_some() || v.access.is_some()
+            });
             self.restore(s);
         }
+        let kept_mule = mule_path.as_deref().and_then(read::<SavedMule>);
+        let empty = SavedMule {
+            version: MULE_VERSION,
+            ..SavedMule::default()
+        };
+        // An older character file's mule is written to the account's at the first keep.
+        self.cache.last_mule = empty.clone();
+        if let Some(s) = kept_mule {
+            self.cache.mule_saved_at = s.saved_at;
+            self.restore_mule(s);
+            self.cache.last_mule = self.to_saved_mule();
+        }
+        self.cache.mule_path = mule_path;
+        self.cache.character = name.to_owned();
+        self.cache.part_due = self.to_saved_mule() != empty;
         if let Some(c) = catalog_path.as_deref().and_then(read::<SavedCatalog>) {
             let hash = unhex(&c.hash).and_then(|h| <[u8; 8]>::try_from(h).ok());
             if let (Some(hash), Some(raw)) = (hash, unhex(&c.entries)) {
@@ -231,7 +378,12 @@ impl DreamWeave {
                 }
             }
         }
-        self.cache.last = self.to_saved();
+        // An older file is written again without the mule's room, setting and sharing.
+        self.cache.last = if older {
+            Saved::default()
+        } else {
+            self.to_saved()
+        };
         self.cache.path = path;
         self.cache.catalog_path = catalog_path;
     }
@@ -252,7 +404,24 @@ impl DreamWeave {
                         ..s.clone()
                     },
                 );
+                // The mules shared with the character go in its backup too.
+                self.cache.part_due |= s.vault != self.cache.last.vault;
                 self.cache.last = s;
+            }
+        }
+        if let Some(path) = self.cache.mule_path.clone() {
+            let s = self.to_saved_mule();
+            if s != self.cache.last_mule {
+                write(
+                    &path,
+                    &SavedMule {
+                        saved_at: wall,
+                        ..s.clone()
+                    },
+                );
+                self.cache.last_mule = s;
+                self.cache.mule_saved_at = wall;
+                self.cache.part_due = true;
             }
         }
         let c = &self.quests.catalog;
@@ -365,6 +534,59 @@ mod tests {
         next.follow(&alt, Some(&dir));
         assert!(next.catalog.abilities.is_empty() && next.bank.luminance.is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_from_before_the_mule_had_its_own_is_read_and_its_mule_kept_with_the_account() {
+        let dir = std::env::temp_dir().join(format!("pyreal-dw-old-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let address = "play.acdreamweave.com:9000";
+        let old = r#"{"saved_at":500,"vault":{"used":72,"cap":1000,"salvage":false,
+            "access":[{"name":"Ethangar","level":"Withdraw"}],
+            "shared":[{"name":"Borin","level":"DepositOnly"}]}}"#;
+        std::fs::write(dir.join(super::file_name(address, "Me")), old).unwrap();
+        let mut state = on();
+        state.account = "acct".into();
+        let mut dw = DreamWeave::default();
+        dw.follow(&state, Some(&dir));
+        let m = &dw.mule;
+        assert_eq!(
+            (m.used, m.cap, m.salvage),
+            (Some(72), Some(1000), Some(false))
+        );
+        assert_eq!(m.access.as_ref().map(Vec::len), Some(1));
+        assert_eq!(m.shared.len(), 1);
+        assert_eq!(m.items, None);
+        assert!(dw.take_backup_part().is_some_and(|p| p.contains("Borin")));
+        // Kept again: the mule goes to the account's file, the character keeps who shares with it.
+        dw.keep(1_000, true);
+        let mule =
+            std::fs::read_to_string(dir.join(super::mule_file_name(address, "acct"))).unwrap();
+        assert!(mule.contains("\"used\":72") && mule.contains("Ethangar"));
+        let own = std::fs::read_to_string(dir.join(super::file_name(address, "Me"))).unwrap();
+        assert!(own.contains("Borin") && !own.contains("\"used\"") && !own.contains("Ethangar"));
+        // A later build's file: what this one knows of it is read.
+        let later = r#"{"version":9,"used":5,"cap":1145,"future":[1,2],"items":[{"id":7,"name":"Shadow Pearl","count":3,"colour":1}]}"#;
+        std::fs::write(dir.join(super::mule_file_name(address, "acct")), later).unwrap();
+        let mut next = DreamWeave::default();
+        next.follow(&state, Some(&dir));
+        assert_eq!((next.mule.used, next.mule.cap), (Some(5), Some(1145)));
+        let items = next.mule.items.clone().unwrap();
+        assert_eq!(
+            (items[0].name.as_str(), items[0].count),
+            ("Shadow Pearl", 3)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn last_seen_is_said_plainly() {
+        use crate::ui::panels::dreamweave::native::mule_page::seen_words;
+        assert_eq!(seen_words(5), "Last seen just now.");
+        assert_eq!(seen_words(60), "Last seen 1 minute ago.");
+        assert_eq!(seen_words(7_300), "Last seen 2 hours ago.");
+        assert_eq!(seen_words(86_400), "Last seen 1 day ago.");
     }
 
     #[test]

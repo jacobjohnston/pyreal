@@ -48,6 +48,8 @@ The server tells the client an item's full properties only when it is assessed
 (`Item_SetAppraiseInfo`): every property it shows, its spells, and its armor, weapon and hook
 profiles. Pyreal keeps assessments between sessions (the `assessments-…bin` files beside the
 settings), and a record uses those and the ones made this session. It asks the server for none.
+The items of an account's own storage on a server whose window keeps them (DreamWeave's mule)
+have their assessments kept for the whole account, in `assessments-account-<world>-<account>.bin`.
 
 An item with an assessment is recorded whole. An item without one is recorded by its name and
 where it is, with none of its details. Each item's `assessment.state` says which:
@@ -77,9 +79,13 @@ client does not know is `null`. A reader should ignore fields it does not know: 
   "account": "player",
   "character": { "…": "below" },
   "counts": { "items": 212, "assessed": 208, "name_only": 4 },
-  "items": [ { "…": "below" } ]
+  "items": [ { "…": "below" } ],
+  "server_data": { "dreamweave_mule": { "…": "below" } }
 }
 ```
+
+`server_data` is there only on a server whose own window keeps something of the character, and
+only while Server-Specific Interfaces is on.
 
 `occasion.left_by` (log-out only) is one of `logged-off`, `character-select`, `disconnected`,
 `next-character`, `session-ended` and `exit`. `world.era` is `launch`, `infiltration` or `eor`;
@@ -150,6 +156,32 @@ server sent the client since. For the character they are the description and the
 character's own description (`PlayerDescription`), which hold every property the server shows its
 player.
 
+### `server_data`
+
+What a server's own window in Pyreal keeps of the character, by name. Each item a part lists by
+`id` in its `items` also has `assessment` and, when the client has them, the fields of a carried
+item above. An item no longer in the world has its kept assessment's properties, from the
+account's storage's file, with no `description`.
+
+`dreamweave_mule` is DreamWeave's mule, as the DreamWeave window's Mule page keeps it. DreamWeave
+keeps one mule per account, so every character of the account has the same mule here, as it was
+when the record was made.
+
+| Field | What it holds |
+|---|---|
+| `version` | The layout of Pyreal's mule file, `1` |
+| `saved_at`, `seen_at` | When the mule was last kept, and when its storage last showed what it holds, in Unix seconds |
+| `items` | `{ id, name, plural_name, count, icon, obj_type }` for each row the storage showed, in its order; `null` until it is opened once |
+| `used`, `cap` | Slots used and slots the mule has, as DreamWeave last said |
+| `salvage` | Whether partial salvage bags are combined (`/mule autosalvage`) |
+| `access` | `{ name, level }` for each character the mule is shared with; `level` is `DepositOnly` or `Withdraw` |
+| `log` | `/mule log`'s rows: `at` (Unix seconds), `who`, `action`, `what`, `count` |
+| `form` | The monster whose body the mule wears, from the last Beast Effigy worn in Pyreal |
+| `area` | Where DreamWeave lets the mule open its storage, once it has said |
+| `status`, `status_seen` | What `/mule status` last said, and when: `form` (`Mule Vendor` with no form), `level`, `to_next`, `next_level`, `bonus_slots`, `bonus_listings`, `highest_level`, `kills`, `duel_wins` |
+| `character` | The character the record is of |
+| `shared_with_character` | `{ name, level }` for each mule another account shares with this character |
+
 ## What a record cannot hold
 
 - **Quests and their timers.** The server never sends them.
@@ -158,7 +190,8 @@ player.
   8000s and 9000s have no name unless the client is sent them.
 - **The details of unassessed items.** They are recorded by name only, even though the client has
   their public description.
-- **Items not carried.** House storage, chests and other characters' items are left out.
+- **Items not carried.** House storage, chests and other characters' items are left out. A
+  DreamWeave mule's items are in `server_data` as its storage last showed them.
 - **Ids from the world.** Object ids belong to the world that gave them; a server reading a record
   gives the character and its items ids of its own, as Empyrean's character files do.
 - **The 1999 wire.** A server speaking it sends less: fewer properties, no spell bars or options as

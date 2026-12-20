@@ -195,6 +195,13 @@ pub enum UiRequest {
         context: u32,
         yes: bool,
     },
+    /// Say Yes, with no dialog, to the craft questions about the player's own combines whose
+    /// chance is at least `percent`, for the next `seconds`; zero seconds ends it (RynthAi's
+    /// Auto-confirm crafting).
+    CraftYesAtLeast {
+        percent: u8,
+        seconds: f32,
+    },
     /// The interface for plugins is giving an item to `0`: a Yes/No question that follows the
     /// give is the plugin's to answer. Sent just before the give itself.
     PluginGives(ObjectId),
@@ -548,6 +555,18 @@ pub enum UiRequest {
     /// One of DreamWeave's own messages (`0x4457xxxx`), its opcode first: its quest tracker's
     /// subscription and requests. Sent only while the world is DreamWeave.
     DreamWeaveMessage(Vec<u8>),
+    /// What a server's own window keeps of the character, as JSON, for the character's backup
+    /// under `server_data.<name>`; empty `json` takes it out.
+    CharacterBackupPart {
+        name: String,
+        json: String,
+    },
+    /// A server's own window keeps the answers about the account's own storage for every
+    /// character of the account (`kept`), and the vendor open now is that storage (`open`).
+    AccountStorage {
+        kept: bool,
+        open: Option<ObjectId>,
+    },
     /// The player opened (`true`) or closed (`false`) character creation: the one game phase a UI
     /// enters by asking (`crate::pregame::GamePhase::CharacterCreation`).
     CharacterCreation(bool),
@@ -826,6 +845,10 @@ pub enum UiRequest {
     /// Stop attacking: cancel an attack sent or repeated, as the escape key does, and drop a swing
     /// still charging, asked for by something with no key (the frame's extension hook).
     CombatAbortAttack,
+
+    /// End a busy state that sticks: every action the client still awaits is given up on and the
+    /// character stops where it stands (RynthAi's Clear Busy).
+    ClearBusy,
 
     // -----------------------------------------------------------------------------------------
     // Secure trade. The panel carries the clicks; the rules beneath

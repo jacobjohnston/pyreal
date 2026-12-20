@@ -129,6 +129,7 @@ impl DreamWeave {
             Ask::MuleAccess => "Reading who can use your mule".to_owned(),
             Ask::MuleLog => "Reading your mule's activity".to_owned(),
             Ask::MuleSalvage => "Reading your mule's setting".to_owned(),
+            Ask::MuleStatus => "Reading your mule's level".to_owned(),
             Ask::MuleSearch => "Searching the mules".to_owned(),
         }
     }

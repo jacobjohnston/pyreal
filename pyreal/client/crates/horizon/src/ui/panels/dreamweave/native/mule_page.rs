@@ -5,6 +5,7 @@
 use pyreal_client_contract::UiRequest;
 
 use super::{scroll_room, titled, Mark, Page, Styles, BLUE, GOLD, GREEN};
+use crate::art::AcArt;
 use crate::draw::Rect;
 use crate::ui::game::Relation;
 use crate::ui::kit::{self, Ctx};
@@ -30,6 +31,19 @@ const ACCESS_FRESH: f64 = 120.0;
 
 const RED: u32 = 0xFFE8_8A7A;
 
+/// When the mule's storage last showed what it holds, `ago` seconds back.
+#[must_use]
+pub fn seen_words(ago: u64) -> String {
+    let (n, unit) = match ago {
+        0..=59 => return "Last seen just now.".to_owned(),
+        60..=3599 => (ago / 60, "minute"),
+        3600..=86_399 => (ago / 3600, "hour"),
+        _ => (ago / 86_400, "day"),
+    };
+    let s = if n == 1 { "" } else { "s" };
+    format!("Last seen {n} {unit}{s} ago.")
+}
+
 impl DreamWeave {
     /// The Mule page or one of its views shown: what it shows is read.
     pub fn mule_shown(&mut self) {
@@ -37,6 +51,7 @@ impl DreamWeave {
             0 if self.mule.salvage.is_none() => self.want(Ask::MuleSalvage),
             2 => self.want(Ask::MuleAccess),
             3 => self.want(Ask::MuleLog),
+            4 if !self.mule.status_live => self.want(Ask::MuleStatus),
             _ => {}
         }
     }
@@ -114,17 +129,19 @@ impl DreamWeave {
             (Some(u), Some(c)) => format!("{} of {} slots", grouped(u), grouped(c)),
             _ => "Summon your mule to see how full it is.".to_owned(),
         };
-        let open = match self.mule.open.as_deref() {
-            Some(o) if o.eq_ignore_ascii_case(&pg.state.name) => "  ·  Open now".to_owned(),
-            Some(o) => format!("  ·  {o}'s mule is open"),
-            None => String::new(),
+        let open = match (self.mule.open.as_deref(), self.mule.seen_at) {
+            (Some(o), _) if o.eq_ignore_ascii_case(&pg.state.name) => "  ·  Open now".to_owned(),
+            (Some(o), _) => format!("  ·  {o}'s mule is open"),
+            (None, Some(at)) => format!("  ·  {}", seen_words(pg.state.wall.saturating_sub(at))),
+            (None, None) => String::new(),
         };
-        p.text(
-            &st.dim,
-            r.x + 24.0 * k,
-            r.y + 22.0 * k,
-            &format!("{room}{open}"),
-        );
+        let level = self
+            .mule
+            .status
+            .as_ref()
+            .map_or_else(String::new, |s| format!("  ·  Level {}", s.level));
+        self.mule.header = format!("{room}{level}{open}");
+        p.text(&st.dim, r.x + 24.0 * k, r.y + 22.0 * k, &self.mule.header);
         let b = Rect::new(r.right() - 130.0 * k, r.y, 130.0 * k, 26.0 * k);
         if self.mule_button(p, ctx, b, "Summon Mule", "Summon Mule", true) {
             self.mule.say("/mule".to_owned());
@@ -207,11 +224,16 @@ impl DreamWeave {
             p.fill(Rect::new(bar.x, bar.y, bar.w * f, bar.h), 0xFF6A_A857);
         }
         y += 16.0 * k;
-        for line in p.wrap(
-            &st.dim,
-            "A whole stack of one item takes one slot, however many it holds.",
-            w,
-        ) {
+        let mut about =
+            "A whole stack of one item takes one slot, however many it holds.".to_owned();
+        if let Some(s) = self.mule.status.as_ref() {
+            if let (Some(slots), Some(listings)) = (s.bonus_slots, s.bonus_listings) {
+                about.push_str(&format!(
+                    " Mule levels add {slots} slots and {listings} market listings to your account."
+                ));
+            }
+        }
+        for line in p.wrap(&st.dim, &about, w) {
             p.text(&st.dim, x, y, &line);
             y += 15.0 * k;
         }
@@ -254,6 +276,18 @@ impl DreamWeave {
                 vec!["Partial salvage bags you store are combined into full bags.".to_owned()],
             ));
         }
+        // Mules shared with this character.
+        let ty = row.bottom() + 16.0 * k;
+        titled(
+            p,
+            &st.card,
+            r.x,
+            ty,
+            Mark::Piece("icon.players"),
+            "Mules Shared With You",
+        );
+        let list = Rect::new(r.x, ty + 24.0 * k, lw, r.bottom() - ty - 24.0 * k);
+        self.shared_list(p, ctx, list, st);
         // The open mule's filter.
         let fx = r.x + lw + 16.0 * k;
         let fw = r.right() - fx;
@@ -303,17 +337,32 @@ impl DreamWeave {
             (_, false) => "Summon your mule to choose what it shows.".to_owned(),
         };
         p.text(&st.dim, fx, boxr.bottom() + 6.0 * k, &note);
-        // Mules shared with this character.
-        let ty = boxr.bottom() + 36.0 * k;
+        // What the mule holds.
+        let hy = boxr.bottom() + 32.0 * k;
         titled(
             p,
             &st.card,
             fx,
-            ty,
-            Mark::Piece("icon.players"),
-            "Mules Shared With You",
+            hy,
+            Mark::Piece("icon.chest"),
+            "Mule Inventory",
         );
-        let list = Rect::new(fx, ty + 24.0 * k, fw, r.bottom() - ty - 24.0 * k);
+        if let Some(at) = self.mule.seen_at {
+            let offset = i64::from(pg.state.utc_offset);
+            let now = i64::try_from(pg.state.wall).unwrap_or(0);
+            let at = i64::try_from(at).unwrap_or(0);
+            let text = format!("Last updated {}.", mule::when_words(at, now, offset));
+            let row = Rect::new(fx, hy + 2.0 * k, fw, 16.0 * k);
+            p.text_in(&st.dim, row, Align::Right, &text);
+            self.mule.updated = text;
+        }
+        let list = Rect::new(fx, hy + 24.0 * k, fw, r.bottom() - hy - 24.0 * k);
+        self.held_list(p, ctx, list, pg, st);
+    }
+
+    /// The mules others share with the character, each with its Open button.
+    fn shared_list(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>, list: Rect, st: &Styles) {
+        let k = p.scale;
         kit::well(p, list);
         if self.mule.shared.is_empty() {
             let mut y = list.y + 10.0 * k;
@@ -347,6 +396,86 @@ impl DreamWeave {
                 self.mule.say(format!("/mule {}", arg(&s.name)));
             }
         }
+    }
+
+    /// What the mule holds, as its storage last showed it: kept from an earlier login until it
+    /// is opened again.
+    fn held_list(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        list: Rect,
+        pg: &Page<'_>,
+        st: &Styles,
+    ) {
+        let k = p.scale;
+        kit::well(p, list);
+        let Some(items) = self.mule.items.clone() else {
+            let mut y = list.y + 10.0 * k;
+            for line in p.wrap(
+                &st.dim,
+                "What your mule holds shows here once you open its storage.",
+                list.w - 20.0 * k,
+            ) {
+                p.text(&st.dim, list.x + 10.0 * k, y, &line);
+                y += 15.0 * k;
+            }
+            return;
+        };
+        if items.is_empty() {
+            p.text_in(&st.dim, list, Align::Centre, "Your mule holds nothing.");
+            return;
+        }
+        let rows = Rect::new(
+            list.x + 4.0 * k,
+            list.y + 4.0 * k,
+            list.w - 8.0 * k,
+            list.h - 8.0 * k,
+        );
+        let row_h = 26.0 * k;
+        #[allow(clippy::cast_precision_loss)]
+        let content = row_h * items.len() as f32;
+        let offset = kit::scroll(p, ctx, rows, content, &mut self.mule.items_scroll);
+        let bar = scroll_room(p, rows, content);
+        let kept = !self.mule.live;
+        p.list.push_clip(rows);
+        for (i, it) in items.iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let y = rows.y - offset + row_h * i as f32;
+            if y + row_h < rows.y || y > rows.bottom() {
+                continue;
+            }
+            let icon_r = Rect::new(rows.x + 4.0 * k, y + 2.0 * k, 22.0 * k, 22.0 * k);
+            if let Some(icon) = it.icon.and_then(|d| p.art.ac_icon(d)) {
+                p.sprite(&icon, icon_r, 0xFFFF_FFFF);
+            }
+            let cw = 64.0 * k;
+            let count = Rect::new(rows.right() - bar - cw - 8.0 * k, y + 5.0 * k, cw, 16.0 * k);
+            if it.count > 1 {
+                p.text_in(&st.dim, count, Align::Right, &grouped(it.count));
+            }
+            let name_x = icon_r.right() + 8.0 * k;
+            let name = p.fit(&st.text, &it.name, count.x - name_x - 6.0 * k);
+            p.text(&st.text, name_x, y + 5.0 * k, &name);
+            let rr = Rect::new(rows.x, y, rows.w - bar, row_h);
+            self.mule.controls.push((format!("Item {}", it.id), rr));
+            if ctx.over(&rr) && ctx.over(&rows) {
+                if self.mule.detail(it.id).is_some() {
+                    // Drawn by the windows as an item's details.
+                    self.mule.hovered = Some(it.id);
+                } else {
+                    let mut tip =
+                        vec!["Not assessed yet. Open your mule and it is assessed.".to_owned()];
+                    if kept {
+                        if let Some(at) = self.mule.seen_at {
+                            tip.push(seen_words(pg.state.wall.saturating_sub(at)));
+                        }
+                    }
+                    self.tip = Some((it.label(), tip));
+                }
+            }
+        }
+        p.list.pop_clip();
     }
 
     fn search_view(
@@ -876,6 +1005,12 @@ impl DreamWeave {
                 EffigyState::Full => {
                     if self.mule_button(p, ctx, b, &format!("Wear {key}"), "Wear", true) {
                         out.requests.push(UiRequest::Use(e.id));
+                        self.mule.form.clone_from(&e.monster);
+                        // The level is the form's own: read again when the view next shows.
+                        if let (Some(s), Some(m)) = (self.mule.status.as_mut(), &e.monster) {
+                            s.form.clone_from(m);
+                        }
+                        self.mule.status_live = false;
                     }
                     if ctx.over(&b) {
                         self.tip = Some((
@@ -940,6 +1075,34 @@ impl DreamWeave {
             "Fighting Mule",
         );
         y += 26.0 * k;
+        let mut gs = st.text;
+        gs.colour = GREEN;
+        let status = self.mule.status.clone();
+        let number = |n: Option<u32>| n.map_or_else(|| "Not read yet".to_owned(), grouped);
+        let rows = [
+            ("Level", status.as_ref().map(|s| s.level)),
+            ("Monster kills", status.as_ref().and_then(|s| s.kills)),
+            ("Duel wins", status.as_ref().and_then(|s| s.duel_wins)),
+        ];
+        for (label, value) in rows {
+            let row = Rect::new(fx, y, fw, 16.0 * k);
+            p.text(&st.text, fx, y, label);
+            if label == "Level" && value.is_none() && self.reading(Ask::MuleStatus) {
+                self.value_busy(p, ctx, &st.dim, row, Align::Right, Ask::MuleStatus);
+            } else {
+                p.text_in(&gs, row, Align::Right, &number(value));
+            }
+            if label == "Level" && ctx.over(&row) {
+                if let Some((to, next)) = status.as_ref().and_then(|s| s.to_next.zip(s.next_level))
+                {
+                    let tip = format!("{} experience to level {next}.", grouped(to));
+                    let more =
+                        "Each form levels on its own, from its share of the damage in kills.";
+                    self.tip = Some(("Level".to_owned(), vec![tip, more.to_owned()]));
+                }
+            }
+            y += 22.0 * k;
+        }
         let marks = self
             .bank
             .balances
@@ -947,9 +1110,14 @@ impl DreamWeave {
             .find(|(n, _)| n.starts_with("Marks of the Hopeslayer"))
             .map_or("Not read yet", |(_, v)| v.as_str());
         p.text(&st.text, fx, y, "Marks of the Hopeslayer");
-        let mut gs = st.text;
-        gs.colour = GREEN;
         p.text_in(&gs, Rect::new(fx, y, fw, 16.0 * k), Align::Right, marks);
+        y += 22.0 * k;
+        p.text(&st.text, fx, y, "Form worn");
+        let worn = status.as_ref().map_or_else(
+            || self.mule.form.as_deref().unwrap_or("Not known yet"),
+            mule::Status::form_words,
+        );
+        p.text_in(&gs, Rect::new(fx, y, fw, 16.0 * k), Align::Right, worn);
         y += 22.0 * k;
         for line in p.wrap(&st.dim, FORM_FIGHTING, fw) {
             p.text(&st.dim, fx, y, &line);

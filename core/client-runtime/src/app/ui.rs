@@ -213,6 +213,16 @@ impl<S: Shell> App<S> {
                 }
                 Vec::new()
             }
+            UiRequest::AccountStorage { kept, open } => {
+                let world = &mut self.objects.world;
+                world.appraisal.account_kept = kept;
+                world.set_account_storage(open.filter(|_| kept));
+                Vec::new()
+            }
+            UiRequest::CharacterBackupPart { name, json } => {
+                self.objects.backup.set_part(&name, &json);
+                Vec::new()
+            }
             UiRequest::ChatAlert => {
                 if let Some(audio) = self.audio.as_mut() {
                     audio.play_alert();

@@ -280,6 +280,22 @@ pub fn file_name(address: &str, character: &str) -> String {
     format!("assessments-{}-{}.bin", safe(address), safe(character))
 }
 
+/// The file, in the settings folder, the answers about an account's own storage are in (a
+/// server's account-wide vault, open as a vendor): by its world's address and the account.
+#[must_use]
+pub fn account_file_name(address: &str, account: &str) -> String {
+    let safe = |t: &str| -> String {
+        t.chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect()
+    };
+    format!(
+        "assessments-account-{}-{}.bin",
+        safe(address),
+        safe(account)
+    )
+}
+
 impl AppraisalStore {
     /// Keep `profile` for `id`, whose description is `stamp`. A failed answer, a creature's and one
     /// with no file to go to are not kept.
@@ -580,6 +596,81 @@ mod tests {
         answer(&mut w, SWORD, full_answer());
         w.close_kept_appraisals();
         w.appraisal.kept.pending.take().expect("owed a write").1
+    }
+
+    const VAULT: ObjectId = ObjectId(0x800D_A672);
+    const GEM: ObjectId = ObjectId(0x8000_0201);
+
+    /// The account's storage open as the vendor `VAULT`, its stock `items`.
+    fn open_storage(w: &mut World, items: &[ObjectId]) {
+        w.shop.vendor_id = Some(VAULT);
+        w.shop.stock = items
+            .iter()
+            .map(|id| crate::vendor::ItemProfile {
+                amount: 1,
+                iid: *id,
+                pwd: PublicWeenieDesc::default(),
+            })
+            .collect();
+        w.set_account_storage(Some(VAULT));
+    }
+
+    fn with_account(wall: u64, bytes: Option<&[u8]>) -> World {
+        let mut w = world_at(wall, None);
+        w.appraisal.account_kept = true;
+        w.load_account_appraisals("assessments-account-test.bin".into(), bytes, wall, 0.0);
+        w
+    }
+
+    #[test]
+    fn the_account_s_storage_keeps_its_answers_for_every_character_of_the_account() {
+        let mut w = with_account(1000 * DAY, None);
+        add(&mut w, SWORD, sword_desc(ObjectId(0)));
+        open_storage(&mut w, &[SWORD]);
+        answer(&mut w, SWORD, full_answer());
+        assert!(w.appraisal.account.entries.contains_key(&SWORD));
+        assert!(
+            !w.appraisal.kept.entries.contains_key(&SWORD),
+            "not the character's, as passing vendor stock"
+        );
+        // A gem assessed in the pack and then stored: its answer goes with the account's.
+        let mut gem = sword_desc(PLAYER);
+        gem.name = "Black Opal".into();
+        add(&mut w, GEM, gem.clone());
+        answer(&mut w, GEM, full_answer());
+        gem.container_id = None;
+        add(&mut w, GEM, gem);
+        w.appraised_object_moved(GEM, PLAYER);
+        open_storage(&mut w, &[SWORD, GEM]);
+        w.close_account_appraisals();
+        let bytes = w.appraisal.account.pending.take().expect("owed a write").1;
+        let kept = AppraisalStore::parse(&bytes);
+        assert!(kept.contains_key(&SWORD) && kept.contains_key(&GEM));
+
+        // Another character of the account, ten days on: the sword's answer is there at once,
+        // and is asked about again once.
+        let mut w = with_account(1010 * DAY, Some(&bytes));
+        add(&mut w, SWORD, sword_desc(ObjectId(0)));
+        w.follow_appraisal_desc(SWORD);
+        assert_eq!(w.appraisal.get(SWORD), Some(&full_answer()));
+        let o = w.appraisal.origin(SWORD).unwrap();
+        assert!(o.remembered && o.ask_again);
+
+        // With no interface keeping them, nothing is kept for the account.
+        let mut w = world_at(1000 * DAY, None);
+        add(&mut w, SWORD, sword_desc(ObjectId(0)));
+        open_storage(&mut w, &[SWORD]);
+        answer(&mut w, SWORD, full_answer());
+        assert!(w.appraisal.account.entries.is_empty());
+        assert!(w.appraisal.kept.entries.contains_key(&SWORD));
+    }
+
+    #[test]
+    fn the_account_s_file_is_named_by_world_and_account() {
+        assert_eq!(
+            account_file_name("play.acdreamweave.com:9000", "ethan acct"),
+            "assessments-account-play_acdreamweave_com_9000-ethan_acct.bin"
+        );
     }
 
     #[test]

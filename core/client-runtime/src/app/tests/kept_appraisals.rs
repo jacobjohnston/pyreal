@@ -120,3 +120,65 @@ fn a_client_with_no_interface_keeps_its_assessments() {
     assert!(written, "the frame wrote the file when the character left");
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+#[test]
+#[cfg_attr(
+    not(feature = "retail-dats"),
+    ignore = "reads the retail dats: --features retail-dats"
+)]
+fn the_account_s_storage_s_answers_are_known_to_its_next_character() {
+    const VAULT: ObjectId = ObjectId(0x800D_A672);
+    let folder = std::env::temp_dir().join(format!("kept-account-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut app = app_over_profile(&folder.join("UserPreferences.ini"));
+    app.cfg.account = "ethanacct".into();
+    let stored = |app: &mut App<NullShell>| {
+        enter(app, "Ardent", true);
+        let world = &mut app.objects.world;
+        if let Some(w) = world.tables.weenies.get_mut(SWORD) {
+            w.pwd.container_id = None;
+        }
+        world.shop.vendor_id = Some(VAULT);
+        world.shop.stock = vec![pyreal_client_model::vendor::ItemProfile {
+            amount: 1,
+            iid: SWORD,
+            pwd: PublicWeenieDesc::default(),
+        }];
+    };
+    // Nothing is kept for the account until an interface asks.
+    stored(&mut app);
+    app.service_kept_appraisals(false);
+    assert!(app.objects.world.appraisal.account.file.is_none());
+    let _ = app.run_request(
+        pyreal_client_contract::UiRequest::AccountStorage {
+            kept: true,
+            open: Some(VAULT),
+        },
+        pyreal_primitives::LocalTime(0.0),
+        &mut |_| {},
+    );
+    app.service_kept_appraisals(false);
+    let answer = AppraisalProfile {
+        success_flag: 1,
+        ..AppraisalProfile::default()
+    };
+    let mut out = pyreal_client_model::RecordingSink::default();
+    app.objects
+        .world
+        .set_appraise_info(SWORD, answer.clone(), &mut out);
+    app.objects.end_session();
+    app.service_kept_appraisals(false);
+    let file = folder.join(pyreal_client_model::appraisal_store::account_file_name(
+        &format!("{}:{}", app.cfg.host, app.cfg.port),
+        "ethanacct",
+    ));
+    assert!(file.exists(), "written as the character left");
+
+    // The account's next character: the stored sword's answer is there as it is seen.
+    stored(&mut app);
+    app.host_state.entered_character = Some("Bram".to_owned());
+    app.service_kept_appraisals(false);
+    assert_eq!(app.objects.world.appraisal.get(SWORD), Some(&answer));
+    let _ = std::fs::remove_dir_all(&folder);
+}

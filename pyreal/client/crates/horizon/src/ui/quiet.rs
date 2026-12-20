@@ -53,6 +53,8 @@ pub enum Ask {
     MuleLog,
     /// Whether the vault combines partial salvage, with `/mule autosalvage`.
     MuleSalvage,
+    /// The mule's form, level and record, and the account's bonus, with `/mule status`.
+    MuleStatus,
     /// A search of the vaults, with `/mule search all|mine|<owner> <words>`: the words are in the
     /// command sent ([`QuietAsks::ask_as`]).
     MuleSearch,
@@ -79,6 +81,7 @@ impl Ask {
             Self::MuleLog => "/mule log",
             Self::MuleSalvage => "/mule autosalvage",
             Self::MuleSearch => "/mule search",
+            Self::MuleStatus => "/mule status",
         }
     }
 
@@ -87,7 +90,11 @@ impl Ask {
     pub const fn is_mule(self) -> bool {
         matches!(
             self,
-            Self::MuleAccess | Self::MuleLog | Self::MuleSalvage | Self::MuleSearch
+            Self::MuleAccess
+                | Self::MuleLog
+                | Self::MuleSalvage
+                | Self::MuleSearch
+                | Self::MuleStatus
         )
     }
 
@@ -175,6 +182,7 @@ impl Ask {
             Self::MuleLog => mule::log_reply(text),
             Self::MuleSalvage => mule::salvage_reply(text),
             Self::MuleSearch => mule::search_reply(text),
+            Self::MuleStatus => mule::status_reply(text),
             Self::Quests => {
                 if quest_line(text).is_some() {
                     Some(false)

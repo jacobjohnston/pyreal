@@ -3162,6 +3162,9 @@ impl ObjectStream {
         // The kept assessments are written by the runtime once the character has gone.
         self.world.close_kept_appraisals();
         fresh.appraisal.kept = std::mem::take(&mut self.world.appraisal.kept);
+        // The account's storage's answers go on for the account's next character.
+        fresh.appraisal.account = std::mem::take(&mut self.world.appraisal.account);
+        fresh.appraisal.account_kept = self.world.appraisal.account_kept;
         // Deliveries count on across characters, so an interface that remembers one never takes a
         // later answer for an older one.
         fresh.appraisal.delivered = self.world.appraisal.delivered;

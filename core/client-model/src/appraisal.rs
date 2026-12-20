@@ -197,6 +197,12 @@ pub struct AppraisalCache {
     stamps: BTreeMap<ObjectId, crate::appraisal_store::Stamp>,
     /// The answers kept between sessions.
     pub kept: crate::appraisal_store::AppraisalStore,
+    /// The answers about the account's own storage, kept for every character of the account
+    /// while an interface asks ([`Self::account_storage`]).
+    pub account: crate::appraisal_store::AppraisalStore,
+    /// An interface keeps the account's storage's answers, and the vendor open now that is it.
+    pub account_kept: bool,
+    pub account_storage: Option<ObjectId>,
     /// The local clock, in seconds, as of the last world tick: what the look limit is timed by.
     pub clock: f64,
     /// When each item was last asked about, and whether that request has been answered.
@@ -261,25 +267,33 @@ impl AppraisalCache {
     /// A kept answer for `id`, whose description is now `stamp`: cached as a delivery of its own
     /// when it is about this same item, and dropped when it is not. Each id is offered once a
     /// session, and never over an answer that came this session. Whether it was cached.
+    /// An answer about the account's storage is asked again at its first look each session.
     pub fn offer_kept(&mut self, id: ObjectId, stamp: &crate::appraisal_store::Stamp) -> bool {
-        if self.profiles.contains_key(&id) || !self.kept.entries.contains_key(&id) {
+        let account = !self.kept.entries.contains_key(&id);
+        let store = if account { &self.account } else { &self.kept };
+        if self.profiles.contains_key(&id) || !store.entries.contains_key(&id) {
             return false;
         }
         if !self.offered.insert(id) {
             return false;
         }
-        let Some(k) = self.kept.entries.get(&id) else {
+        let store = if account {
+            &mut self.account
+        } else {
+            &mut self.kept
+        };
+        let Some(k) = store.entries.get(&id) else {
             return false;
         };
         if k.stamp != *stamp {
-            self.kept.forget(id);
+            store.forget(id);
             return false;
         }
         let origin = Origin {
             remembered: true,
             assessed: k.assessed,
             changed: false,
-            ask_again: k.worth_asking_again(self.kept.wall),
+            ask_again: account || k.worth_asking_again(store.wall),
         };
         let p = k.profile.clone();
         self.stamps.insert(id, stamp.clone());
@@ -297,6 +311,7 @@ impl AppraisalCache {
             o.changed = true;
         }
         self.kept.forget(id);
+        self.account.forget(id);
     }
 
     /// A request for `id` was sent at `now`.
@@ -529,8 +544,13 @@ impl World {
             .get(id)
             .map(|w| crate::appraisal_store::Stamp::of(&w.pwd));
         if let Some(stamp) = &stamp {
-            let place = self.keeping_place(id);
-            self.appraisal.kept.keep(id, stamp.clone(), place, &p);
+            if self.in_account_storage(id) {
+                let place = crate::appraisal_store::Place::Carried;
+                self.appraisal.account.keep(id, stamp.clone(), place, &p);
+            } else {
+                let place = self.keeping_place(id);
+                self.appraisal.kept.keep(id, stamp.clone(), place, &p);
+            }
         }
         // An answer with nothing in it is how the server says it has no such object.
         if p.flags == 0 && p.success_flag == 0 && stamp.is_some() && self.player != Some(id) {
@@ -573,6 +593,117 @@ impl World {
         for (id, stamp) in known {
             self.appraisal.offer_kept(id, &stamp);
         }
+    }
+
+    /// Whether `id` is in the stock of the account's own storage, open now as a vendor.
+    #[must_use]
+    pub fn in_account_storage(&self, id: ObjectId) -> bool {
+        self.appraisal.account_kept
+            && self.appraisal.account_storage.is_some()
+            && self.appraisal.account_storage == self.shop.vendor_id
+            && self.shop.stock.iter().any(|s| s.iid == id)
+    }
+
+    /// The account's storage open now as the vendor `vendor`, or none: its items' answers are
+    /// kept with the account's, and the ones kept are offered to it at once.
+    pub fn set_account_storage(&mut self, vendor: Option<ObjectId>) {
+        self.appraisal.account_storage = vendor;
+        if vendor.is_some() {
+            self.offer_account_answers();
+            self.gather_account_answers();
+        }
+    }
+
+    /// This session's answers about the storage's stock (one stored since it came, say) kept
+    /// with the account's.
+    fn gather_account_answers(&mut self) {
+        if self.appraisal.account.file.is_none() {
+            return;
+        }
+        let ids: Vec<ObjectId> = self
+            .shop
+            .stock
+            .iter()
+            .map(|s| s.iid)
+            .filter(|id| self.in_account_storage(*id))
+            .collect();
+        for id in ids {
+            if self.appraisal.account.entries.contains_key(&id) {
+                continue;
+            }
+            let (Some(p), Some(w)) = (self.appraisal.get(id), self.tables.weenies.get(id)) else {
+                continue;
+            };
+            let (p, stamp) = (p.clone(), crate::appraisal_store::Stamp::of(&w.pwd));
+            let place = crate::appraisal_store::Place::Carried;
+            self.appraisal.account.keep(id, stamp, place, &p);
+        }
+    }
+
+    fn offer_account_answers(&mut self) {
+        let known: Vec<(ObjectId, crate::appraisal_store::Stamp)> = self
+            .tables
+            .weenies
+            .iter()
+            .filter(|(id, _)| self.appraisal.account.entries.contains_key(id))
+            .map(|(id, w)| (id, crate::appraisal_store::Stamp::of(&w.pwd)))
+            .collect();
+        for (id, stamp) in known {
+            self.appraisal.offer_kept(id, &stamp);
+        }
+    }
+
+    /// The answers about the account's storage from its file's `bytes` (`None` for no file yet),
+    /// to be written back to `file`; each is offered to the objects already known.
+    pub fn load_account_appraisals(
+        &mut self,
+        file: std::path::PathBuf,
+        bytes: Option<&[u8]>,
+        wall: u64,
+        now: f64,
+    ) {
+        let kept = &mut self.appraisal.account;
+        kept.file = Some(file);
+        kept.wall = wall;
+        kept.now = now;
+        kept.entries = bytes
+            .map(crate::appraisal_store::AppraisalStore::parse)
+            .unwrap_or_default();
+        kept.unsaved_since = None;
+        if kept.prune(wall) {
+            kept.unsaved_since = Some(now);
+        }
+        self.offer_account_answers();
+    }
+
+    /// The account's storage's answers' file bytes, the objects in view marked seen.
+    pub fn account_appraisals_bytes(&mut self) -> Vec<u8> {
+        self.gather_account_answers();
+        let wall = self.appraisal.account.wall;
+        let ids: Vec<ObjectId> = self.appraisal.account.entries.keys().copied().collect();
+        for id in ids {
+            if !self.tables.weenies.contains_key(id) {
+                continue;
+            }
+            if let Some(k) = self.appraisal.account.entries.get_mut(&id) {
+                k.seen = wall;
+            }
+        }
+        self.appraisal.account.prune(wall);
+        self.appraisal.account.unsaved_since = None;
+        self.appraisal.account.to_bytes()
+    }
+
+    /// The account's storage's answers are no longer kept: left to be written.
+    pub fn close_account_appraisals(&mut self) {
+        let Some(file) = self.appraisal.account.file.clone() else {
+            return;
+        };
+        let bytes = self.account_appraisals_bytes();
+        let kept = &mut self.appraisal.account;
+        kept.pending = Some((file, bytes));
+        kept.file = None;
+        kept.entries.clear();
     }
 
     /// The kept answers' file bytes, once the objects in view are marked seen and the answers past

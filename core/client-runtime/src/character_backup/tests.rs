@@ -305,3 +305,76 @@ fn every_name_table_is_in_order() {
     }
     assert_eq!(names::name(names::STRING, 13), Some(concat!("Key", "Code")));
 }
+
+#[test]
+fn a_server_window_s_part_goes_in_the_record_with_what_is_known_of_its_items() {
+    const STORED: ObjectId = ObjectId(0x8000_0099);
+    const GONE: ObjectId = ObjectId(0x8000_00AA);
+    let dir = temp("part");
+    let mut world = character();
+    add(&mut world, STORED, "Shadow Pearl", 9000, None);
+    let mut writer = Writer {
+        target: Some(target(&dir)),
+        ..Writer::default()
+    };
+    // Nothing kept: no `server_data` at all.
+    assert!(writer.write(&world, Occasion::LogIn));
+    writer.finish();
+    assert!(read_record(&dir).1.get("server_data").is_none());
+
+    // A part names items by id: the one in the world is recorded as a carried item is, the
+    // assessed sword with its properties, and one the client no longer holds by name only.
+    let part = format!(
+        r#"{{"used":72,"items":[{{"id":{},"name":"Shadow Pearl","count":20}},{{"id":{},"name":"Silver Sword","count":1}},{{"id":{},"name":"Gone","count":1}}]}}"#,
+        STORED.0, SWORD.0, GONE.0
+    );
+    writer.set_part("dreamweave_mule", &part);
+    // A stored item out of view has the answer kept for the account's storage.
+    const KEPT: ObjectId = ObjectId(0x8000_00BB);
+    let answer = world.appraisal.get(SWORD).cloned().unwrap();
+    world.appraisal.account.entries.insert(
+        KEPT,
+        pyreal_client_model::appraisal_store::Kept {
+            stamp: pyreal_client_model::appraisal_store::Stamp::default(),
+            assessed: 1_700_000_000,
+            seen: 1_700_000_000,
+            place: pyreal_client_model::appraisal_store::Place::Carried,
+            profile: answer,
+        },
+    );
+    let part = part.replace(
+        r#"]}"#,
+        &format!(r#",{{"id":{},"name":"Kept Sword","count":1}}]}}"#, KEPT.0),
+    );
+    writer.set_part("dreamweave_mule", &part);
+    assert!(writer.write(&world, Occasion::LogIn));
+    writer.finish();
+    let out = read_record(&dir).1;
+    let mule = &out["server_data"]["dreamweave_mule"];
+    assert_eq!(mule["used"], 72);
+    let pearl = entry(&mule["items"], STORED.0);
+    assert_eq!(
+        (pearl["count"].as_u64(), pearl["name"].as_str()),
+        (Some(20), Some("Shadow Pearl"))
+    );
+    assert_eq!(pearl["assessment"]["state"], "none");
+    let sword = entry(&mule["items"], SWORD.0);
+    assert_eq!(sword["assessment"]["state"], "full");
+    assert_eq!(sword["weenie_class_id"], 351);
+    assert_eq!(entry(&mule["items"], GONE.0)["assessment"]["state"], "none");
+    let kept = entry(&mule["items"], KEPT.0);
+    assert_eq!(kept["assessment"]["state"], "full");
+    assert_eq!(kept["assessment"]["from_earlier_visit"], true);
+    assert!(kept["properties"].is_object() && kept.get("description").is_none());
+    // The carried items are as they were.
+    assert_eq!(out["counts"]["items"], 5);
+
+    // Taken out, and gone when the character leaves.
+    writer.set_part("dreamweave_mule", "");
+    assert!(writer.parts.is_empty());
+    writer.set_part("dreamweave_mule", &part);
+    writer.leave(&world, Left::LoggedOff);
+    writer.finish();
+    assert!(writer.parts.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}

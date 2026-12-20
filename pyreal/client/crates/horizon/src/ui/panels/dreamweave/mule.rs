@@ -15,6 +15,10 @@ use serde::{Deserialize, Serialize};
 /// The shortest time between two `/mule` commands, in seconds: DreamWeave's wait and a little.
 pub const GAP: f64 = 5.5;
 
+/// How long the storage's rows hold before they are kept, in seconds: a filter's line can come
+/// just after the rows it filters.
+pub const SETTLE: f64 = 0.5;
+
 /// How long a search of every vault waits for its answer, in seconds.
 pub const SEARCH_GIVE_UP: f64 = 10.0;
 
@@ -40,6 +44,16 @@ fn re(pattern: &str) -> Regex {
 }
 
 static ENTRIES: LazyLock<Regex> = LazyLock::new(|| re(r"^Vault: ([\d,]+) of ([\d,]+) entries\."));
+static STATUS_LEVEL: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"^Your (.+?) mule is level ([\d,]+)(?: \(([\d,]+) XP to level ([\d,]+)\))?\.?$")
+});
+static STATUS_BONUS: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"^Mule bonus for your account: \+([\d,]+) vault entries, \+([\d,]+) market listings(?: \(highest mule level ([\d,]+)\))?\.?$",
+    )
+});
+static STATUS_RECORD: LazyLock<Regex> =
+    LazyLock::new(|| re(r"^Monster kills: ([\d,]+)\. Mule duel wins: ([\d,]+)\.?$"));
 static UPGRADED: LazyLock<Regex> = LazyLock::new(|| {
     re(r"^\[MULE\] Upgrade #\d+ purchased\. Your account vault now holds up to ([\d,]+) entries\.")
 });
@@ -191,7 +205,7 @@ pub struct Share {
 }
 
 /// One row of `/mule log`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Activity {
     /// When, in seconds since 1970.
     pub at: i64,
@@ -251,6 +265,149 @@ pub struct Search {
     pub notes: Vec<String>,
 }
 
+/// What an assessment of a row of the mule showed, kept to show while the mule is closed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Detail {
+    /// The row's name when it was assessed: the details show only for that name.
+    pub name: String,
+    pub title: String,
+    /// The details panel's lines and coloured pieces, in the examine window's colours.
+    pub lines: Vec<(String, u8)>,
+    pub pieces: Vec<Vec<(String, u8)>>,
+    /// When, in seconds since 1970.
+    pub assessed_at: u64,
+}
+
+/// How long a row asked about is watched for its answer, in seconds.
+const REFRESH_WAIT: f64 = 6.0;
+
+/// How many of the storage's next rows are watched ahead, so their known answers are in hand.
+const REFRESH_AHEAD: usize = 6;
+
+/// The open storage's rows assessed again once a login, one every
+/// [`crate::ui::auto_assess::SPACING`] seconds, so what is kept of them is fresh.
+#[derive(Debug, Clone, Default)]
+pub struct Refresh {
+    queued: VecDeque<ObjectId>,
+    /// The rows asked about, or passed over with an answer of this login.
+    done: std::collections::BTreeSet<ObjectId>,
+    /// The rows asked about and watched for their answers, and when.
+    awaiting: std::collections::BTreeMap<ObjectId, f64>,
+    watched: std::collections::BTreeSet<ObjectId>,
+    next_at: f64,
+}
+
+impl Refresh {
+    /// The storage open with `stock` (none when it is not the account's or not open) at `now`:
+    /// the next row with no answer this login is asked about.
+    pub fn step(
+        &mut self,
+        stock: &[ObjectId],
+        state: &crate::ui::game::GameState,
+        appraisals: &mut crate::ui::appraisals::Appraisals,
+        now: f64,
+        out: &mut crate::ui::Outcome,
+    ) {
+        for id in stock {
+            if !self.done.contains(id) && !self.queued.contains(id) {
+                self.queued.push_back(*id);
+            }
+        }
+        self.queued.retain(|id| stock.contains(id));
+        if now >= self.next_at {
+            while let Some(id) = self.queued.front().copied() {
+                // Its known answer, if any, comes the frame after it is first watched.
+                if !self.watched.contains(&id) {
+                    break;
+                }
+                self.queued.pop_front();
+                self.done.insert(id);
+                let Some(item) = state.looks.iter().find(|l| l.id == id) else {
+                    continue;
+                };
+                let known = crate::ui::appraisals::known(state, id);
+                if appraisals.want(item, known, now) {
+                    out.requests
+                        .push(pyreal_client_contract::UiRequest::Appraise(id));
+                    self.awaiting.insert(id, now);
+                    self.next_at = now + crate::ui::auto_assess::SPACING;
+                    break;
+                }
+            }
+        }
+        self.awaiting
+            .retain(|id, at| now - *at < REFRESH_WAIT && stock.contains(id));
+        self.watched = self.queued.iter().take(REFRESH_AHEAD).copied().collect();
+        self.watched.extend(self.awaiting.keys().copied());
+        out.watch_appraisals.extend(self.watched.iter().copied());
+    }
+
+    /// How many rows wait to be assessed.
+    #[must_use]
+    pub fn waiting(&self) -> usize {
+        self.queued.len()
+    }
+}
+
+/// The name `/mule status` gives the mule wearing no Beast Effigy's form.
+pub const PLAIN_FORM: &str = "Mule Vendor";
+
+/// What `/mule status` says: the form the mule wears and its level, and the account's bonus.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Status {
+    /// The form, as DreamWeave names it ([`PLAIN_FORM`] with none).
+    pub form: String,
+    /// That form's level, and the experience to the next.
+    pub level: u32,
+    pub to_next: Option<u32>,
+    pub next_level: Option<u32>,
+    /// The slots and market listings the account's highest mule level adds, and that level.
+    pub bonus_slots: Option<u32>,
+    pub bonus_listings: Option<u32>,
+    pub highest_level: Option<u32>,
+    pub kills: Option<u32>,
+    pub duel_wins: Option<u32>,
+}
+
+impl Status {
+    /// The form in plain words.
+    #[must_use]
+    pub fn form_words(&self) -> &str {
+        if self.form.eq_ignore_ascii_case(PLAIN_FORM) {
+            "Plain mule"
+        } else {
+            &self.form
+        }
+    }
+}
+
+/// One row of what the mule holds, as its storage last showed it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Stored {
+    /// The item's id while the storage was open.
+    pub id: u32,
+    pub name: String,
+    pub plural_name: String,
+    pub count: u32,
+    pub icon: Option<u32>,
+    pub obj_type: u32,
+}
+
+impl Stored {
+    /// The name with its count: "Pyreal Mote x6".
+    #[must_use]
+    pub fn label(&self) -> String {
+        if self.count > 1 {
+            format!("{} x{}", self.name, self.count)
+        } else {
+            self.name.clone()
+        }
+    }
+}
+
 /// Which answer the lines coming now belong to.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Reading {
@@ -285,8 +442,31 @@ pub struct Mule {
     pub search: Option<Search>,
     /// The open vault's filter and what it shows: `(words, shown, total)`.
     pub filter: Option<(String, u32, u32)>,
-    /// The owner of the vault vendor open now.
+    /// The owner of the vault vendor open now, and the vendor.
     pub open: Option<String>,
+    pub open_id: Option<u32>,
+    /// What the mule holds, as its storage last showed it; `None` until seen.
+    pub items: Option<Vec<Stored>>,
+    /// When the storage last showed it, in seconds since 1970.
+    pub seen_at: Option<u64>,
+    /// What the mule holds was seen this login, not kept from an earlier one.
+    pub live: bool,
+    /// The monster whose body the mule wears, as the last effigy worn here said.
+    pub form: Option<String>,
+    /// What `/mule status` last said, when (in seconds since 1970), and whether this login.
+    pub status: Option<Status>,
+    pub status_seen: Option<u64>,
+    pub status_live: bool,
+    /// A line of `/mule status` was heard since the window last kept it.
+    pub status_heard: bool,
+    /// The open storage's rows assessed again this login.
+    pub refresh: Refresh,
+    /// What each row's assessment showed, by its id.
+    pub details: std::collections::BTreeMap<u32, Detail>,
+    /// The row of the inventory whose kept details the pointer is on this frame.
+    pub hovered: Option<u32>,
+    /// The storage's rows waiting to hold for [`SETTLE`], and since when.
+    pending: Option<(Vec<Stored>, f64)>,
     /// Where DreamWeave lets the vault be summoned, once a refusal named it.
     pub area: Option<String>,
     /// DreamWeave's last answer to something the window did, and whether it refused.
@@ -313,8 +493,12 @@ pub struct Mule {
     pub removing: Option<String>,
     pub log_scroll: f32,
     pub search_scroll: f32,
+    pub items_scroll: f32,
     /// The page's controls drawn this frame, by name, and where.
     pub controls: Vec<(String, crate::draw::Rect)>,
+    /// The line under the page's title drawn this frame, and the inventory's last update.
+    pub header: String,
+    pub updated: String,
 }
 
 impl Mule {
@@ -367,6 +551,35 @@ impl Mule {
         if let Some(c) = ENTRIES.captures(text) {
             self.used = number(&c[1]);
             self.cap = number(&c[2]);
+            return true;
+        }
+        if let Some(c) = STATUS_LEVEL.captures(text) {
+            let form = c[1].to_owned();
+            if !form.eq_ignore_ascii_case(PLAIN_FORM) {
+                self.form = Some(form.clone());
+            }
+            let s = self.status.get_or_insert_with(Status::default);
+            s.form = form;
+            s.level = number(&c[2]).unwrap_or(0);
+            s.to_next = c.get(3).and_then(|m| number(m.as_str()));
+            s.next_level = c.get(4).and_then(|m| number(m.as_str()));
+            self.status_live = true;
+            self.status_heard = true;
+            return true;
+        }
+        if let Some(c) = STATUS_BONUS.captures(text) {
+            let s = self.status.get_or_insert_with(Status::default);
+            s.bonus_slots = number(&c[1]);
+            s.bonus_listings = number(&c[2]);
+            s.highest_level = c.get(3).and_then(|m| number(m.as_str()));
+            self.status_heard = true;
+            return true;
+        }
+        if let Some(c) = STATUS_RECORD.captures(text) {
+            let s = self.status.get_or_insert_with(Status::default);
+            s.kills = number(&c[1]);
+            s.duel_wins = number(&c[2]);
+            self.status_heard = true;
             return true;
         }
         if let Some(c) = UPGRADED.captures(text) {
@@ -539,7 +752,105 @@ impl Mule {
         };
         if let Some(owner) = name.strip_suffix("'s Vault") {
             self.open = Some(owner.to_owned());
+            self.open_id = head
+                .rsplit_once("[0x")
+                .and_then(|(_, id)| u32::from_str_radix(id, 16).ok());
         }
+    }
+
+    /// The account's own storage, open at `wall` and `now` as the vendor `vendor` with `stock`:
+    /// what the mule holds is what it shows once the rows have held for [`SETTLE`], unless a
+    /// filter shows only part of it. A row more or fewer is a slot more or fewer until DreamWeave
+    /// says. Whether it changed.
+    pub fn mirror(
+        &mut self,
+        vendor: Option<u32>,
+        stock: &[pyreal_client_contract::view::ShopRow],
+        wall: u64,
+        now: f64,
+    ) -> bool {
+        if self.filter.is_some() || vendor.is_none() || vendor != self.open_id {
+            self.pending = None;
+            return false;
+        }
+        let items: Vec<Stored> = stock
+            .iter()
+            .map(|r| Stored {
+                id: r.item.0,
+                name: r.name.clone(),
+                plural_name: r.plural_name.clone(),
+                count: u32::try_from(r.amount.max(1)).unwrap_or(1),
+                icon: r.icon.map(|i| i.0),
+                obj_type: r.obj_type,
+            })
+            .collect();
+        if self.live && self.items.as_ref() == Some(&items) {
+            self.pending = None;
+            return false;
+        }
+        match &self.pending {
+            Some((rows, at)) if *rows == items => {
+                if now - at < SETTLE {
+                    return false;
+                }
+            }
+            _ => {
+                self.pending = Some((items, now));
+                return false;
+            }
+        }
+        self.pending = None;
+        if let (true, Some(old), Some(used)) = (self.live, &self.items, self.used) {
+            let grown =
+                i64::try_from(items.len()).unwrap_or(0) - i64::try_from(old.len()).unwrap_or(0);
+            self.used = u32::try_from(i64::from(used) + grown).ok();
+        }
+        let ids: std::collections::BTreeSet<u32> = items.iter().map(|i| i.id).collect();
+        self.details.retain(|id, _| ids.contains(id));
+        self.items = Some(items);
+        self.live = true;
+        self.seen_at = Some(wall);
+        true
+    }
+
+    /// The row `id` of what the mule holds.
+    #[must_use]
+    pub fn stored(&self, id: u32) -> Option<&Stored> {
+        self.items.as_ref()?.iter().find(|i| i.id == id)
+    }
+
+    /// The details row `id` shows, when they were kept under its name.
+    #[must_use]
+    pub fn detail(&self, id: u32) -> Option<&Detail> {
+        let name = &self.stored(id)?.name;
+        self.details.get(&id).filter(|d| d.name == *name)
+    }
+
+    /// An assessment of a row of the open storage, at `wall`: what it shows is kept.
+    pub fn note_detail(&mut self, a: &crate::ui::appraisals::Appraised, wall: u64) {
+        if !a.success {
+            return;
+        }
+        let Some(name) = self.stored(a.id.0).map(|s| s.name.clone()) else {
+            return;
+        };
+        let (title, lines, pieces) = crate::ui::panels::item_tip::kept_detail(a);
+        let same = self.details.get(&a.id.0).is_some_and(|d| {
+            d.name == name && d.title == title && d.lines == lines && d.pieces == pieces
+        });
+        if same {
+            return;
+        }
+        self.details.insert(
+            a.id.0,
+            Detail {
+                name,
+                title,
+                lines,
+                pieces,
+                assessed_at: wall,
+            },
+        );
     }
 
     /// Send `command` when DreamWeave's wait has passed.
@@ -711,6 +1022,19 @@ fn split_detail(action: &str, detail: &str) -> (String, String) {
 }
 
 /// When `at` (seconds since 1970) was, in local time `offset` seconds from UTC, beside `now`:
+/// `today at 3:44 PM`, `yesterday at 9:00 AM`, else `on Dec 15`, to end a sentence.
+#[must_use]
+pub fn when_words(at: i64, now: i64, offset: i64) -> String {
+    let w = when(at, now, offset);
+    if let Some(t) = w.strip_prefix("Today ") {
+        format!("today at {t}")
+    } else if let Some(t) = w.strip_prefix("Yesterday ") {
+        format!("yesterday at {t}")
+    } else {
+        format!("on {w}")
+    }
+}
+
 /// `Today 3:44 PM`, `Yesterday 9:00 AM`, else the day, `Dec 15`.
 #[must_use]
 pub fn when(at: i64, now: i64, offset: i64) -> String {
@@ -768,6 +1092,17 @@ pub fn log_reply(line: &str) -> Option<bool> {
     (t == LOG_HEAD || LOG_ROW.is_match(line.trim_end())).then_some(false)
 }
 
+/// Whether `line` is part of `/mule status`'s answer, and whether it is the whole: the kills
+/// and duel wins come last.
+#[must_use]
+pub fn status_reply(line: &str) -> Option<bool> {
+    let t = line.trim();
+    if STATUS_RECORD.is_match(t) || refusal(t) {
+        return Some(true);
+    }
+    (STATUS_LEVEL.is_match(t) || STATUS_BONUS.is_match(t)).then_some(false)
+}
+
 /// Whether `line` answers `/mule autosalvage`.
 #[must_use]
 pub fn salvage_reply(line: &str) -> Option<bool> {
@@ -800,6 +1135,46 @@ mod tests {
             m.hear(l, 1.0);
         }
         m
+    }
+
+    /// `/mule status` as DreamWeave said it on 2026-12-20.
+    const STATUS: [&str; 3] = [
+        "Your Mule Vendor mule is level 10 (32134 XP to level 11).",
+        "Mule bonus for your account: +45 vault entries, +9 market listings (highest mule level 10).",
+        "Monster kills: 0. Mule duel wins: 0.",
+    ];
+
+    #[test]
+    fn the_status_says_the_form_its_level_the_account_s_bonus_and_the_record() {
+        let m = heard(&STATUS);
+        let s = m.status.clone().unwrap();
+        assert_eq!(
+            (s.form.as_str(), s.form_words()),
+            ("Mule Vendor", "Plain mule")
+        );
+        assert_eq!(
+            (s.level, s.to_next, s.next_level),
+            (10, Some(32_134), Some(11))
+        );
+        assert_eq!(
+            (s.bonus_slots, s.bonus_listings, s.highest_level),
+            (Some(45), Some(9), Some(10))
+        );
+        assert_eq!((s.kills, s.duel_wins), (Some(0), Some(0)));
+        assert!(m.status_live && m.form.is_none() && m.said.is_none());
+        // A form's name, at the top level with no experience to go.
+        let m = heard(&["Your Tusker Guard mule is level 1,200.", STATUS[2]]);
+        let s = m.status.unwrap();
+        assert_eq!(
+            (s.form_words(), s.level, s.to_next),
+            ("Tusker Guard", 1200, None)
+        );
+        assert_eq!(m.form.as_deref(), Some("Tusker Guard"));
+        // The quiet ask's answer ends on the record.
+        assert_eq!(status_reply(STATUS[0]), Some(false));
+        assert_eq!(status_reply(STATUS[1]), Some(false));
+        assert_eq!(status_reply(STATUS[2]), Some(true));
+        assert_eq!(status_reply("Vault: 72 of 1000 entries."), None);
     }
 
     #[test]

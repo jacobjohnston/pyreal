@@ -9,6 +9,7 @@ pub mod names;
 pub mod record;
 pub(crate) mod zip;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 
@@ -47,6 +48,8 @@ pub struct Writer {
     writes: Vec<JoinHandle<()>>,
     /// How many characters have left, so a character coming back at once is a new entry.
     pub leavings: u64,
+    /// What servers' own windows keep of the character, by name ([`Self::set_part`]).
+    pub parts: BTreeMap<String, serde_json::Value>,
 }
 
 impl Writer {
@@ -57,11 +60,12 @@ impl Writer {
             return false;
         };
         let wall = crate::platform::clock::system_unix_time().map_or(0, |d| d.as_secs());
-        let Some(value) =
+        let Some(mut value) =
             record::record(world, &target.about, occasion, wall, world.appraisal.clock)
         else {
             return false;
         };
+        record::add_parts(&mut value, world, &self.parts);
         let folder = target.folder.clone();
         let file = target.file.clone();
         let host = files::host();
@@ -87,7 +91,21 @@ impl Writer {
             self.write(world, Occasion::LogOut(left));
             self.target = None;
         }
+        self.parts.clear();
         self.leavings += 1;
+    }
+
+    /// Keep `json` under `server_data.<name>` in the character's records; empty or not JSON, take
+    /// it out.
+    pub fn set_part(&mut self, name: &str, json: &str) {
+        match serde_json::from_str(json) {
+            Ok(v) if !json.is_empty() => {
+                self.parts.insert(name.to_owned(), v);
+            }
+            _ => {
+                self.parts.remove(name);
+            }
+        }
     }
 
     /// Wait for every write under way.

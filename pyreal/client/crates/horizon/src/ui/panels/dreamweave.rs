@@ -67,6 +67,24 @@ pub const SWEEP_GAP: f64 = 6.0;
 /// How long the quest tracker's first answer and the quest log are waited for, in seconds.
 pub const QUEST_GIVE_UP: f64 = 20.0;
 
+/// The vendor open now when it is the account's own storage.
+fn account_storage(dw: &DreamWeave, state: &GameState) -> Option<pyreal_primitives::ObjectId> {
+    let m = &dw.mule;
+    let vendor = state.shop.as_ref()?.vendor?;
+    (m.open.as_deref().is_some_and(|o| ours(state, o)) && m.open_id == Some(vendor.0))
+        .then_some(vendor)
+}
+
+/// Whether the mule `owner`'s storage is the account's: the character's own or one of the
+/// account's other characters'. DreamWeave keeps one mule per account.
+fn ours(state: &GameState, owner: &str) -> bool {
+    owner.eq_ignore_ascii_case(&state.name)
+        || state
+            .characters
+            .iter()
+            .any(|c| c.name.eq_ignore_ascii_case(owner))
+}
+
 /// Whether the session is on DreamWeave, whether its window is shown or not
 /// ([`Windows::dreamweave_shown`]).
 #[must_use]
@@ -238,6 +256,10 @@ pub struct DreamWeave {
     cache: cache::Cache,
     /// The quest catalog was asked for this login, with the hash of the one kept.
     catalog_checked: bool,
+    /// The mule went to the character's backup and the readings have gone: it is taken out.
+    part_clear: bool,
+    /// What the runtime was last told of the account's storage: kept, and the vendor open.
+    storage_told: (bool, Option<pyreal_primitives::ObjectId>),
 }
 
 impl DreamWeave {
@@ -263,14 +285,18 @@ impl DreamWeave {
         if who != self.who {
             self.keep(state.wall, true);
             let (page, board) = (self.page, self.board);
+            let part_clear = self.cache.part_sent && who.is_empty();
+            let storage_told = self.storage_told;
             *self = Self {
                 page,
                 board,
                 who,
+                part_clear,
+                storage_told,
                 ..Self::default()
             };
             if !self.who.is_empty() {
-                self.load_cache(dir, &state.address, &state.name);
+                self.load_cache(dir, &state.address, &state.name, &state.account);
             }
         } else if !self.who.is_empty() {
             self.keep(state.wall, false);
@@ -582,7 +608,12 @@ impl Windows {
 
     /// The DreamWeave window: offered and open only on DreamWeave, while Server-Specific
     /// Interfaces is on.
-    pub fn follow_dreamweave(&mut self, state: &GameState, dir: Option<&std::path::Path>) {
+    pub fn follow_dreamweave(
+        &mut self,
+        state: &GameState,
+        dir: Option<&std::path::Path>,
+        out: &mut Outcome,
+    ) {
         let shown = self.server_interfaces;
         self.dreamweave.follow_shown(state, dir, shown);
         self.on_dreamweave = state.in_world && shown && on_dreamweave(state);
@@ -600,6 +631,30 @@ impl Windows {
         self.dreamweave.vendor_open = state.shop.is_some();
         if state.shop.is_none() {
             self.dreamweave.mule.open = None;
+            self.dreamweave.mule.open_id = None;
+        }
+        // The runtime keeps the answers about the account's storage while the window is on.
+        let dw = &mut self.dreamweave;
+        let storage = (self.on_dreamweave, account_storage(dw, state));
+        if storage != dw.storage_told {
+            dw.storage_told = storage;
+            out.requests.push(UiRequest::AccountStorage {
+                kept: storage.0,
+                open: storage.1,
+            });
+        }
+        // The mule goes to the character's backup as it changes.
+        if std::mem::take(&mut dw.part_clear) {
+            out.requests.push(UiRequest::CharacterBackupPart {
+                name: cache::BACKUP_PART.to_owned(),
+                json: String::new(),
+            });
+        }
+        if let Some(json) = dw.take_backup_part() {
+            out.requests.push(UiRequest::CharacterBackupPart {
+                name: cache::BACKUP_PART.to_owned(),
+                json,
+            });
         }
         // Opened, the page shown is read again.
         let open = self.is_open(WindowId::DreamWeave);
@@ -615,6 +670,33 @@ impl Windows {
         self.dreamweave
             .hear(&state.new_chat, now, state.world.as_deref(), out);
         let dw = &mut self.dreamweave;
+        if std::mem::take(&mut dw.mule.status_heard) {
+            dw.mule.status_seen = Some(state.wall);
+        }
+        // The account's own storage open: the window keeps what it shows, kept at once.
+        if let Some(shop) = state.shop.as_ref() {
+            let m = &mut dw.mule;
+            if m.open.as_deref().is_some_and(|o| ours(state, o))
+                && m.mirror(shop.vendor.map(|v| v.0), &shop.stock, state.wall, now)
+            {
+                dw.keep(state.wall, true);
+            }
+        }
+        // What the storage's rows' assessments show is kept, to show while it is closed.
+        if account_storage(dw, state).is_some() {
+            for a in &state.appraised {
+                dw.mule.note_detail(a, state.wall);
+            }
+        }
+        // The account's storage open: each of its rows is assessed again once a login.
+        let stock: Vec<pyreal_primitives::ObjectId> =
+            match (account_storage(dw, state), &state.shop) {
+                (Some(_), Some(shop)) => shop.stock.iter().map(|r| r.item).collect(),
+                _ => Vec::new(),
+            };
+        dw.mule
+            .refresh
+            .step(&stock, state, &mut self.appraisals, now, out);
         // The player's `/mule` commands go one at a time, DreamWeave's wait apart.
         if state.in_world && !state.teleporting {
             if let Some(c) = dw.mule.next_said(now) {
@@ -723,6 +805,23 @@ impl Windows {
         self.dreamweave.native(p, ctx, body, page, out);
         if let Some(t) = self.dreamweave.tip.take() {
             self.tip = Some(t);
+        }
+        // A row of the mule's inventory with kept details shows them as an item's.
+        let hovered = self.dreamweave.mule.hovered.take();
+        let m = &self.dreamweave.mule;
+        if let Some((it, d)) = hovered.and_then(|id| Some((m.stored(id)?, m.detail(id)?))) {
+            let item = crate::ui::game::Item {
+                id: pyreal_primitives::ObjectId(it.id),
+                name: it.name.clone(),
+                ac_icon: it.icon,
+                ..crate::ui::game::Item::default()
+            };
+            let offset = i64::from(state.utc_offset);
+            let wall = i64::try_from(state.wall).unwrap_or(0);
+            let at = i64::try_from(d.assessed_at).unwrap_or(0);
+            let note = format!("Assessed {}.", mule::when_words(at, wall, offset));
+            let panel = super::item_tip::kept_panel(&item, &d.title, &d.lines, &d.pieces, note);
+            self.kept_detail = Some(panel);
         }
     }
 }

@@ -159,6 +159,44 @@ fn panel(item: &Item, status: Status<'_>, worn: bool, asking: bool) -> DetailPan
     }
 }
 
+/// A details panel's lines, each with its colour.
+pub(crate) type Lines = Vec<(String, u8)>;
+
+/// What a details panel shows of `a`, a successful assessment, to keep: its title, its lines and
+/// its lines in pieces.
+#[must_use]
+pub(crate) fn kept_detail(a: &crate::ui::appraisals::Appraised) -> (String, Lines, Vec<Lines>) {
+    let mut lines = a.detail.notes.clone();
+    if !lines.is_empty() {
+        lines.push((String::new(), 0));
+    }
+    lines.extend(item_lines(&a.detail));
+    (a.detail.title.clone(), lines, a.detail.pieces.clone())
+}
+
+/// A details panel for `item` from details kept earlier, `note` on its first line.
+#[must_use]
+pub(crate) fn kept_panel(
+    item: &Item,
+    title: &str,
+    lines: &[(String, u8)],
+    pieces: &[Vec<(String, u8)>],
+    note: String,
+) -> DetailPanel {
+    let mut all = vec![(note, 0), (String::new(), 0)];
+    all.extend(lines.iter().cloned());
+    DetailPanel {
+        id: item.id,
+        worn: false,
+        title: title.to_owned(),
+        state: DetailState::Ready,
+        lines: all,
+        comparisons: Vec::new(),
+        pieces: pieces.to_vec(),
+        look: Some(item.clone()),
+    }
+}
+
 /// How the hovered item (its places and status) compares with the worn ones it would replace.
 /// `asking`: an item nothing is known of is asked about.
 #[must_use]
@@ -340,7 +378,21 @@ impl Windows {
             out,
         );
         self.appraisals.tick(ctx.time);
-        self.draw_hover_details(p, ctx, state, out)
+        let kept = self.kept_detail.take();
+        if self.draw_hover_details(p, ctx, state, out) {
+            return true;
+        }
+        // Details kept from an earlier assessment, for an item not in view.
+        let Some(mut panel) = kept else {
+            return false;
+        };
+        if !self.rarity_colours {
+            super::examine::ungrade(panel.lines.iter_mut().map(|(_, c)| c));
+            super::examine::ungrade(panel.pieces.iter_mut().flatten().map(|(_, c)| c));
+        }
+        draw_panels(p, ctx, std::slice::from_ref(&panel));
+        self.item_details = vec![panel];
+        true
     }
 
     /// The one rule for the item whose details the pointer rests on, with the `worn` items they
