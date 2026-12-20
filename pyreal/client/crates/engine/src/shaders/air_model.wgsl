@@ -24,8 +24,9 @@ struct Air {
     // toward the sun.
     haze_light: vec4<f32>,
     // The moons: toward each, and how much of its face is lit (w); the steps across its picture for a unit
-    // of u and of v; its picture's slot, kind (0 none, 1 the dat's card, 2 a pack ball), night
-    // lights' and clouds' slots; its light (rgb) and how much of it shows (w).
+    // of u and of v; its picture's slot, kind (0 none, 1 the dat's card, 2 a pack ball, 3 the dat's
+    // picture drawn round), night lights' and clouds' slots (3: its disc's half extent, f32 bits);
+    // its light (rgb) and how much of it shows (w).
     moon_dir: array<vec4<f32>, 2>,
     moon_u: array<vec4<f32>, 2>,
     moon_v: array<vec4<f32>, 2>,

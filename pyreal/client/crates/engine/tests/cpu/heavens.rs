@@ -189,3 +189,15 @@ fn a_pictures_disc_is_its_solid_part() {
         "a clear picture paints no disc"
     );
 }
+
+/// The 1999 launch dats' moon objects are read as the End of Retail moons, so a pack's moons and
+/// the calendar's phases reach them; any other object is itself.
+#[test]
+fn the_launch_moons_are_the_end_of_retail_moons() {
+    use pyreal_engine::heavens::{moon_of, ALBAREL, REZAREL};
+    assert_eq!(moon_of(0x0100_1327), REZAREL);
+    assert_eq!(moon_of(0x0100_1620), ALBAREL);
+    for gfx in [REZAREL, ALBAREL, 0x0100_109A] {
+        assert_eq!(moon_of(gfx), gfx);
+    }
+}

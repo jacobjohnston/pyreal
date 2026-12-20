@@ -384,8 +384,15 @@ impl Atmosphere {
             f32s(&mut c, &v.to_array());
         }
         for k in 0..2 {
+            // A round picture carries its disc's half extent where a ball's lights and clouds go.
             let w = moon(k).map_or([none, 0, none, none], |m| {
-                [m.texture, if m.ball { 2 } else { 1 }, m.lights, m.clouds]
+                if m.ball {
+                    [m.texture, 2, m.lights, m.clouds]
+                } else if m.half != Vec2::ZERO {
+                    [m.texture, 3, m.half.x.to_bits(), m.half.y.to_bits()]
+                } else {
+                    [m.texture, 1, m.lights, m.clouds]
+                }
             });
             for x in w {
                 c.extend_from_slice(&x.to_le_bytes());

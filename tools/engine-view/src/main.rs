@@ -3008,8 +3008,8 @@ fn apply_light(engine: &mut Engine, a: &Args) {
         r.weather.on = false;
     }
     if let Some((rez, alb)) = a.moon_phase {
-        // Rez'arel's and Alb'arel's graphics objects.
-        r.atmosphere.moon_phases = [(0x0100_1F67, rez), (0x0100_1F6A, alb)];
+        use pyreal_engine::heavens::{ALBAREL, REZAREL};
+        r.atmosphere.moon_phases = [(REZAREL, rez), (ALBAREL, alb)];
     }
     r.shadows = !a.no_shadows;
     if let Some(k) = a.light_reach {

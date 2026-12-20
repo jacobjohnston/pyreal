@@ -672,6 +672,9 @@ fn lamps_held_open(extra: vec3<f32>, indoor: bool) -> vec3<f32> {
 
 // The share of the sun a leaf lit from behind passes on (physical light).
 const FOLIAGE_THROUGH: f32 = 0.25;
+// While it rains the clouds spread the sun: its highlight's least roughness, and the share it loses.
+const RAIN_SUN_ROUGH: f32 = 0.6;
+const RAIN_SUN_DIM: f32 = 0.6;
 
 // Sun and sky light on one surface point, with how much of the sun reaches it (`sun_vis`), how
 // much of the sky (`sky_vis`, the ambient occlusion), the lamps' light (`extra`, scene units) and
@@ -715,7 +718,10 @@ fn shade_lit(albedo: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32, metal: f
     var spec = vec3<f32>(0.0);
     // Under the water, the water's own glint is the sun's.
     if (ndl > 0.0 && (bits & G_NO_MIRROR) == 0u) {
-        spec = ggx(n, v, l, rough, f0) * ndl * sun;
+        // No sharp disc in wet stone or a puddle under rain clouds, as none shows in the sky.
+        let veil = clamp(frame.rain.z, 0.0, 1.0);
+        let sun_rough = mix(rough, max(rough, RAIN_SUN_ROUGH), veil);
+        spec = ggx(n, v, l, sun_rough, f0) * ndl * sun * (1.0 - RAIN_SUN_DIM * veil);
     }
     let ambient = mix(frame.sky_light.rgb * hemi, bounce.rgb, bounce.a);
     // The sky overhead, the ground's darker light below the horizon.

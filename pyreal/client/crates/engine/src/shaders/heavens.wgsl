@@ -83,8 +83,20 @@ const MOON_SWAY: f32 = 0.12;
 const MOON_LAMPS: f32 = 1.25;
 const MOON_FLICKER: f32 = 0.55;
 // How far over its ground its clouds lie, against its radius, and how much sun they keep off it.
-const MOON_CLOUD_HEIGHT: f32 = 0.02;
+const MOON_CLOUD_HEIGHT: f32 = 0.004;
 const MOON_CLOUD_SHADOW: f32 = 0.75;
+
+// How much of a dat picture's disc fills the round one: its own outline, a hard edge not quite
+// round, is left outside it.
+const MOON_INSET: f32 = 0.96;
+
+// How much of a pixel a moon's edge of `radius` covers at `r`, `px` a pixel across in the same
+// units: a ramp a pixel wide, or 1.5% of the radius once that is wider.
+fn moon_edge(r: f32, radius: f32, px: f32) -> f32 {
+    let w = max(px, 0.015 * radius);
+    let at = 0.9925 * radius;
+    return smoothstep(at + 0.5 * w, at - 0.5 * w, r);
+}
 
 // Where the point `p` of a moon's unit ball lies on its pictures, longitude by latitude.
 fn moon_uv(p: vec3<f32>) -> vec2<f32> {
@@ -143,10 +155,15 @@ fn moon(k: u32, dir: vec3<f32>, pixel: f32) -> vec4<f32> {
     // The ball the card's disc stands for: b runs -1..1 across the card.
     let b = q * 2.0;
     let rr = dot(b, b);
+    let r = sqrt(rr);
+    // A pixel across, in radii of the ball.
+    let px = pixel / max(0.5 * length(su), 1e-6);
     let right = normalize(su);
     let up = normalize(sv) * -1.0;
     let toward = -m.xyz;
-    let n = right * b.x - up * b.y + toward * sqrt(max(1.0 - rr, 0.0));
+    // Its edge pixels take the limb's ground.
+    let bn = b / max(r, 1.0);
+    let n = right * bn.x - up * bn.y + toward * sqrt(max(1.0 - dot(bn, bn), 0.0));
     // The sun's light on it at its own phase (m.w lit, the calendar's or `@moon`'s), from the
     // sun's side of the sky: toward the eye when full, away when new.
     let side = air.sun.xyz - toward * dot(air.sun.xyz, toward);
@@ -165,9 +182,23 @@ fn moon(k: u32, dir: vec3<f32>, pixel: f32) -> vec4<f32> {
         // The dats' picture as painted, its phase drawn in; only a pack's ball takes the calendar's.
         return vec4<f32>(c.rgb * light.rgb, c.a * light.w);
     }
+    if (info.y == 3u) {
+        // The dats' picture laid over a round disc, its phase as painted.
+        let ga = moon_edge(r, 1.0, px);
+        if (ga <= 0.0) {
+            return vec4<f32>(0.0);
+        }
+        let half = vec2<f32>(bitcast<f32>(info.z), bitcast<f32>(info.w)) * MOON_INSET;
+        let uv = vec2<f32>(air.moon_u[k].w, air.moon_v[k].w) + b * half;
+        let level = max(log2(max(f32(textureDimensions(textures[info.x]).x) * half.x * px, 1e-4)), 0.0);
+        let c = textureSampleLevel(textures[info.x], samp_clamp, uv, level);
+        return vec4<f32>(c.rgb * light.rgb, c.a * ga * light.w);
+    }
     let veiled = info.w != NO_TEXTURE;
     let rc = select(1.0, 1.0 + MOON_CLOUD_HEIGHT, veiled);
-    if (rr >= rc * rc) {
+    // Its outline is its ground's: clouds past the limb would stand off it in broken arcs.
+    let ga = moon_edge(r, 1.0, px);
+    if (ga <= 0.0) {
         return vec4<f32>(0.0);
     }
     // Its own frame, rocking slowly on its ball as a moon held face-on to its world does.
@@ -181,11 +212,11 @@ fn moon(k: u32, dir: vec3<f32>, pixel: f32) -> vec4<f32> {
     let frame = mat3x3<f32>(e1, up * cos(sway.y) + t1 * sin(sway.y), t1 * cos(sway.y) - up * sin(sway.y));
     let into = transpose(frame);
     // Turns of the ball across a pixel, more toward the limb.
-    let foot = pixel / max(0.5 * length(su), 1e-6) / (2.0 * PI);
+    let foot = px / (2.0 * PI);
     var c = vec3<f32>(0.0);
     var a = 0.0;
-    if (rr < 1.0) {
-        let z = sqrt(1.0 - rr);
+    {
+        let z = sqrt(max(1.0 - rr, 0.0));
         let pl = into * n;
         let uv = moon_uv(pl);
         let ls = moon_level(info.x, foot / max(z, 0.15));
@@ -206,7 +237,9 @@ fn moon(k: u32, dir: vec3<f32>, pixel: f32) -> vec4<f32> {
             (h.x - h.y) / (2.0 * step * 2.0 * PI * max(cos(lat), 0.05)),
             (h.z - h.w) / (2.0 * step * PI),
         );
-        let normal = normalize(n - MOON_RELIEF * (east * slope.x + north * slope.y));
+        // Eased off at the limb, where a tilt seen edge-on would fleck it with shadow.
+        let relief = MOON_RELIEF * smoothstep(0.0, 0.3, z);
+        let normal = normalize(n - relief * (east * slope.x + north * slope.y));
         // Its dust spreads the light flatter than a matte ball would.
         let matte = max(dot(normal, sun), 0.0);
         let dust = 2.0 * matte / (matte + max(dot(normal, toward), 0.05)) * smoothstep(0.0, 0.15, matte);
@@ -231,7 +264,7 @@ fn moon(k: u32, dir: vec3<f32>, pixel: f32) -> vec4<f32> {
         }
         let night = ground.rgb * shine + lamps;
         c = mix(moon_roll(night), moon_roll(ground.rgb * lit + night), MOON_DAY) * light.rgb;
-        a = smoothstep(1.0, 0.97, rr);
+        a = ga;
     }
     // Its clouds over the ground, lit a little past where the ground's day ends.
     if (veiled) {
@@ -243,7 +276,7 @@ fn moon(k: u32, dir: vec3<f32>, pixel: f32) -> vec4<f32> {
         let lit = max(mc + 0.05, 0.0);
         let spread = 2.0 * lit / (lit + max(zc, 0.05));
         let cday = mix(spread, lit, 0.5) * smoothstep(-0.05, 0.05, mc);
-        let cover = cl.a * smoothstep(rc * rc, rc * rc * 0.97, rr);
+        let cover = cl.a * ga;
         let cn = cl.rgb * shine * 0.5;
         let cc = mix(moon_roll(cn), moon_roll(cl.rgb * cday + cn), MOON_DAY) * light.rgb;
         c = c * a * (1.0 - cover) + cc * cover;

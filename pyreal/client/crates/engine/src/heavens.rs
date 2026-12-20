@@ -10,7 +10,8 @@
 //! cards and say how see-through each object is.
 //! The physical sky replaces the dome and the night layer; the sun's disc is drawn where its light
 //! comes from. A pack's moon (`[[moon]]`, by the retail moon's graphics id) is drawn as a lit ball
-//! with its own pictures in place of the dat's card.
+//! with its own pictures in place of the dat's card, in every era ([`moon_of`]). A dat's moon is
+//! drawn round too, its picture laid over the disc the pack's ball would fill.
 
 use std::collections::HashMap;
 
@@ -42,16 +43,42 @@ pub struct Deck {
     pub height: f32,
 }
 
+/// The disc a card's picture paints: its centre and radius in its object's frame, and its centre
+/// and half its extent each way in picture units.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Disc {
+    pub center: Vec3,
+    pub radius: f32,
+    pub at: Vec2,
+    pub half: Vec2,
+}
+
+/// Rez'arel's and Alb'arel's graphics objects in the End of Retail and February 2005 dats, by
+/// which a pack names its moons.
+pub const REZAREL: u32 = 0x0100_1F67;
+pub const ALBAREL: u32 = 0x0100_1F6A;
+
+/// The moon sky object `gfx` stands for, by its End of Retail graphics id: the 1999 launch dats
+/// draw the two moons with objects of their own on the same arcs.
+#[must_use]
+pub const fn moon_of(gfx: u32) -> u32 {
+    match gfx {
+        0x0100_1327 => REZAREL,
+        0x0100_1620 => ALBAREL,
+        _ => gfx,
+    }
+}
+
 /// What one sky object's graphics is to the heavens.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Shape {
-    /// A card: the sun's when additive (unless a pack's moon), else a moon's; `ball` the
-    /// centre and radius of the disc its picture paints, in its object's frame.
+    /// A card: the sun's when additive (unless a pack's moon), else a moon's, with the disc its
+    /// picture paints.
     Card {
         card: Card,
         additive: bool,
         texture: u32,
-        ball: Option<(Vec3, f32)>,
+        disc: Option<Disc>,
     },
     /// A cloud deck.
     Deck { deck: Deck, texture: u32 },
@@ -70,15 +97,19 @@ pub struct PackMoon {
 /// A moon at a moment.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MoonNow {
-    /// Its sky object's graphics id, which names the moon.
+    /// The moon it is, by its End of Retail graphics id ([`moon_of`]).
     pub gfx: u32,
     /// Toward the card's centre.
     pub dir: Vec3,
     /// The steps across the picture for one unit of u and of v, at unit distance along `dir`.
     pub u: Vec3,
     pub v: Vec3,
-    /// The picture's (u, v) at the card's corner where q = 0 (the centre less half a step).
+    /// The picture's (u, v) at the card's corner where q = 0 (the centre less half a step), or at
+    /// its disc's centre when drawn round.
     pub uv0: Vec2,
+    /// A dat picture drawn round: half its disc's extent each way, in picture units; zero on a
+    /// flat card or a pack's ball.
+    pub half: Vec2,
     /// The dat picture's slot, or the pack's surface.
     pub texture: u32,
     /// The pack's night lights, or [`NO_TEXTURE`].
@@ -282,7 +313,7 @@ fn shape_of(
                     card: c,
                     additive: mflags & flags::ADDITIVE != 0,
                     texture,
-                    ball: ball_of(store, surface, &c),
+                    disc: disc_on(store, surface, &c),
                 })
                 .or(card);
         }
@@ -290,8 +321,8 @@ fn shape_of(
     card.or(deck).unwrap_or(Shape::Other)
 }
 
-/// The ball the disc on `card`'s picture (that of `surface`) stands for: its centre and radius.
-fn ball_of(store: &RetailDatStore, surface: DataId, card: &Card) -> Option<(Vec3, f32)> {
+/// The disc on `card`'s picture (that of `surface`).
+fn disc_on(store: &RetailDatStore, surface: DataId, card: &Card) -> Option<Disc> {
     let s = decode::<Surface>(store, DbType::Surface, surface)?;
     let (w, h, alpha) = TextureSource::new(store)
         .alpha(s.orig_texture_id?, true)
@@ -300,7 +331,12 @@ fn ball_of(store: &RetailDatStore, surface: DataId, card: &Card) -> Option<(Vec3
     let center = card.center + card.u * (at.x - card.uv.x) + card.v * (at.y - card.uv.y);
     // The card stretches the disc unevenly; the ball takes its mean width.
     let radius = 0.5 * (half.x * card.u.length() + half.y * card.v.length());
-    Some((center, radius))
+    Some(Disc {
+        center,
+        radius,
+        at,
+        half,
+    })
 }
 
 impl Heavens {
@@ -406,8 +442,8 @@ impl Heavens {
                     card,
                     additive,
                     texture,
-                    ball,
-                }) if !additive || self.pack_moons.contains_key(&p.gfx_id.0) => {
+                    disc,
+                }) if !additive || self.pack_moons.contains_key(&moon_of(p.gfx_id.0)) => {
                     let mut f = Frame::default();
                     pyreal_world_render::sky::calc_frame(&mut f, p.heading, p.rotation);
                     let m = pyreal_primitives::frame::l2g(f.rotation);
@@ -423,11 +459,15 @@ impl Heavens {
                     if dist <= 1e-3 {
                         continue;
                     }
-                    let pack = self.pack_moons.get(&p.gfx_id.0);
+                    let gfx = moon_of(p.gfx_id.0);
+                    let pack = self.pack_moons.get(&gfx);
                     let mut dir = center / dist;
                     let (mut u, mut v) = (turn(card.u) / dist, turn(card.v) / dist);
-                    // A pack's ball: round, as wide as the disc the dat's picture paints.
-                    if let Some((at, r)) = ball.filter(|_| pack.is_some()) {
+                    let (mut uv0, mut half) = (card.uv, Vec2::ZERO);
+                    // Round, as wide as the disc the dat's picture paints: a pack's ball, or the
+                    // picture laid over it.
+                    if let Some(disc) = disc {
+                        let (at, r) = (disc.center, disc.radius);
                         let c = turn(at);
                         let d = c.length().max(1e-3);
                         dir = c / d;
@@ -436,13 +476,17 @@ impl Heavens {
                             (v - dir * v.dot(dir) - across * v.dot(across)).normalize_or_zero();
                         u = across * (2.0 * r / d);
                         v = down * (2.0 * r / d);
+                        if pack.is_none() {
+                            (uv0, half) = (disc.at, disc.half);
+                        }
                     }
                     now.moons.push(MoonNow {
-                        gfx: p.gfx_id.0,
+                        gfx,
                         dir,
                         u,
                         v,
-                        uv0: card.uv,
+                        uv0,
+                        half,
                         texture: pack.map_or(texture, |m| m.surface),
                         lights: pack.map_or(NO_TEXTURE, |m| m.lights),
                         clouds: pack.map_or(NO_TEXTURE, |m| m.clouds),
