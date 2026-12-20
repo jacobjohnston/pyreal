@@ -154,6 +154,8 @@ pub struct DungeonWindow {
     pub texts: Vec<String>,
     /// The route's steps drawn this frame, by number, and where.
     pub drawn: Vec<(u64, (f32, f32))>,
+    /// The player's corpse's stone drawn this frame.
+    pub corpse_stone: Option<Rect>,
 }
 
 impl DungeonWindow {

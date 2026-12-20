@@ -782,6 +782,8 @@ pub struct DungeonMap {
     /// number and where, for tests.
     pub controls: Vec<(&'static str, crate::draw::Rect)>,
     pub steps: Vec<(u64, (f32, f32))>,
+    /// The player's corpse's stone drawn on the Dungeon tab this frame.
+    pub corpse_stone: Option<crate::draw::Rect>,
     /// The pictures drawn, of which part of which landblock and how, newest last: the maps' and
     /// the radar's.
     drawn: Vec<(String, (u16, u16), Look, usize)>,

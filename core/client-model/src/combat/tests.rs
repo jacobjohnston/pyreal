@@ -1950,6 +1950,26 @@ fn every_creature_s_health_is_kept_from_a_world_that_sends_it() {
 }
 
 #[test]
+fn the_selection_s_health_replies_are_counted_and_start_again_with_a_new_selection() {
+    let mut w = World::new();
+    let mut out = RecordingSink::default();
+    let (drudge, mite) = (ObjectId(0x8000_0100), ObjectId(0x8000_0101));
+    w.set_selected_object(Some(drudge), false, &mut out);
+    assert!(w.update_object_health(drudge, 1.0));
+    assert!(w.update_object_health(drudge, 0.5));
+    assert!(!w.update_object_health(mite, 0.25), "not the selection");
+    assert_eq!(
+        (w.selected_meters.health, w.selected_meters.health_replies),
+        (Some(0.5), 2)
+    );
+    w.set_selected_object(Some(mite), false, &mut out);
+    assert_eq!(
+        (w.selected_meters.health, w.selected_meters.health_replies),
+        (None, 0)
+    );
+}
+
+#[test]
 fn the_damage_feed_keeps_the_newest_hits_until_taken() {
     let mut feed = DamageFeed::default();
     let hit = |amount| DamageHit {

@@ -951,8 +951,9 @@ pub fn offer_talk_focus_notices(
 /// What selecting something asks the server about it, followed from frame to frame for one front
 /// end: a creature it would attack, another player and somebody's pet are asked for their health,
 /// something of the player's own for its mana, and the last asked is told to stop when the
-/// selection moves on. Every front end that reads out the selection asks through this, so each
-/// asks the same, whoever made the selection.
+/// selection moves on, and a selection whose health has gone quiet is asked again. Every front end
+/// that reads out the selection asks through this, so each asks the same, whoever made the
+/// selection.
 #[derive(Debug, Default)]
 pub struct SelectionAsks {
     queries: pyreal_client_contract::selection::SelectionQueries,
@@ -979,7 +980,9 @@ impl SelectionAsks {
             )
         };
         self.queries.any_mana = cx.model().world_rules.selection_asks_any_mana;
-        let asked = self.queries.update(selected, facts, meters);
+        let mut asked = self.queries.update(selected, facts, meters);
+        let replies = cx.model().selected_meters.health_replies;
+        asked.extend(self.queries.refresh(cx.now(), replies));
         if !asked.is_empty() {
             cx.queue(Vec::new(), asked);
         }

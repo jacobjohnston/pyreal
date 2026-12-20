@@ -6,8 +6,9 @@
 //! is opened and emptied, once it vanishes close by or the player stands by the place and no
 //! corpse of theirs is there (it decayed), or on a right click on its stone.
 //!
-//! A corpse in a dungeon is shown on the radar only in that dungeon: a dungeon's coordinates are
-//! not where it lies, so it has no place on the map and no waypoint. Each character keeps its own
+//! A corpse in a dungeon is shown on the radar and the dungeon maps only in that dungeon, on its
+//! level: a dungeon's coordinates are not where it lies, so it has no place on the world map and no
+//! waypoint. Each character keeps its own
 //! marker for each world, with the last outside death it knew, in a small file in the settings
 //! folder: a different one at login is a death this client did not see, and is marked.
 
@@ -35,6 +36,10 @@ pub const GRACE_SECONDS: f64 = 20.0;
 
 /// How far a dungeon's corpse is shown on the radar, in metres, when its landblock is not known.
 pub const DUNGEON_METRES: f64 = 300.0;
+
+/// How far above or below the player, in metres, a corpse in a dungeon lies on another level,
+/// where it is not looked for.
+pub const LEVEL_METRES: f32 = 4.0;
 
 /// How long after a death, in seconds, the place is marked though the game has not said what the
 /// death cost.
@@ -76,20 +81,21 @@ pub const CROSS: [u8; 3] = [96, 88, 78];
 /// The marker's picture's side, in its pixels.
 const MARK_SIDE: u32 = 64;
 
-/// A place in the world: north and east in the game's coordinates, and its landcell.
+/// A place in the world: north and east in the game's coordinates, its landcell and its height.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Place {
     pub ns: f64,
     pub ew: f64,
     pub cell: u32,
+    pub z: f32,
 }
 
 impl Place {
-    /// The place `x`, `y` metres into the landblock of `cell`.
+    /// The place `x`, `y` metres into the landblock of `cell`, `z` high.
     #[must_use]
-    pub fn at(cell: u32, x: f32, y: f32) -> Self {
+    pub fn at(cell: u32, x: f32, y: f32, z: f32) -> Self {
         let (ns, ew) = crate::ui::panels::map::spot_in(cell, x, y);
-        Self { ns, ew, cell }
+        Self { ns, ew, cell, z }
     }
 
     /// Whether it is out on the land.
@@ -107,13 +113,14 @@ pub struct Lying {
 }
 
 /// Where the player's corpse lies: north and east in the game's coordinates, whether in a
-/// dungeon, and its landcell when known.
+/// dungeon, and its landcell and height when known.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Corpse {
     pub ns: f64,
     pub ew: f64,
     pub in_dungeon: bool,
     pub cell: Option<u32>,
+    pub z: Option<f32>,
 }
 
 impl Corpse {
@@ -125,6 +132,7 @@ impl Corpse {
             ew: p.ew,
             in_dungeon: false,
             cell: Some(p.cell),
+            z: Some(p.z),
         }
     }
 
@@ -137,7 +145,26 @@ impl Corpse {
             ew: p.ew,
             in_dungeon: !p.outdoors() && (other_block || self.in_dungeon),
             cell: Some(p.cell),
+            z: Some(p.z),
         }
+    }
+
+    /// Its landblock and where it lies in it, in metres east and north, when its landcell is
+    /// known.
+    #[must_use]
+    pub fn local(&self) -> Option<(u16, (f32, f32))> {
+        let cell = self.cell?;
+        let block = u16::try_from(cell >> 16).ok()?;
+        Some((
+            block,
+            crate::ui::panels::map::local_in(cell, self.ns, self.ew),
+        ))
+    }
+
+    /// Whether it lies in a dungeon on another level than a player standing `z` high.
+    #[must_use]
+    pub fn level_apart(&self, z: Option<f32>) -> bool {
+        self.in_dungeon && matches!((self.z, z), (Some(a), Some(b)) if (a - b).abs() > LEVEL_METRES)
     }
 
     /// How far it lies from `at`, `(ns, ew)`, in metres.
@@ -175,9 +202,10 @@ impl CorpseNews {
 pub struct Seen {
     /// The character's death count, once the game has sent it.
     pub deaths: Option<i32>,
-    /// Where the player stands, `(ns, ew)`, and the landcell.
+    /// Where the player stands, `(ns, ew)`, the landcell and the height.
     pub here: Option<(f64, f64)>,
     pub cell: Option<u32>,
+    pub z: Option<f32>,
     pub in_dungeon: bool,
     pub teleporting: bool,
     /// How far off, in metres, the nearest object named as the player's corpse stands.
@@ -228,6 +256,7 @@ impl Seen {
             deaths: state.deaths,
             here: state.here,
             cell: state.cell,
+            z: state.local.map(|l| l.2),
             in_dungeon: state.in_dungeon,
             teleporting: state.teleporting,
             corpse_metres,
@@ -316,6 +345,7 @@ impl CorpseMarker {
                     ew,
                     in_dungeon: seen.in_dungeon,
                     cell: seen.cell,
+                    z: seen.z,
                 };
                 self.pending = Some(Pending {
                     at: now,
@@ -344,7 +374,8 @@ impl CorpseMarker {
         }
         let settled = self.died_at.is_none_or(|t| now - t >= GRACE_SECONDS);
         let missing = seen.corpse_metres.is_none_or(|m| m > SEEN_METRES);
-        if !(settled && missing && metres <= NEAR_METRES) {
+        let apart = self.active.is_some_and(|c| c.level_apart(seen.z));
+        if !(settled && missing && metres <= NEAR_METRES && !apart) {
             self.missing_since = None;
             return None;
         }
@@ -452,7 +483,9 @@ impl CorpseMarker {
         }
         let metres = seen.here.map(|h| c.metres_from(h))?;
         let soon = self.died_at.is_some_and(|t| now - t <= EMPTY_SECONDS);
-        (metres <= DECAY_METRES || (soon && metres <= EMPTY_METRES)).then(|| {
+        // A dungeon's level out of sight above or below drops what is on it.
+        let by = metres <= DECAY_METRES && !c.level_apart(seen.z);
+        (by || (soon && metres <= EMPTY_METRES)).then(|| {
             self.forget();
             CorpseNews::Gone
         })
@@ -591,7 +624,7 @@ pub fn file_name(who: &str) -> String {
     format!("horizon-corpse-{safe}.txt")
 }
 
-/// A marker's lines in its file: `ns=`, `ew=`, `dungeon=` and, when known, `cell=`.
+/// A marker's lines in its file: `ns=`, `ew=`, `dungeon=` and, when known, `cell=` and `z=`.
 #[must_use]
 pub fn to_text(c: &Corpse) -> String {
     let mut text = format!(
@@ -602,6 +635,9 @@ pub fn to_text(c: &Corpse) -> String {
     );
     if let Some(cell) = c.cell {
         text.push_str(&format!("cell={cell:08X}\n"));
+    }
+    if let Some(z) = c.z {
+        text.push_str(&format!("z={z}\n"));
     }
     text
 }
@@ -615,13 +651,14 @@ pub fn outside_text(p: &Place) -> String {
 /// The corpse a file holds; `None` for one that names no place.
 #[must_use]
 pub fn parse(text: &str) -> Option<Corpse> {
-    let (mut ns, mut ew, mut in_dungeon, mut cell) = (None, None, false, None);
+    let (mut ns, mut ew, mut in_dungeon, mut cell, mut z) = (None, None, false, None, None);
     for line in text.lines() {
         match line.split_once('=') {
             Some(("ns", v)) => ns = finite(v),
             Some(("ew", v)) => ew = finite(v),
             Some(("dungeon", v)) => in_dungeon = v.trim() == "1",
             Some(("cell", v)) => cell = u32::from_str_radix(v.trim(), 16).ok(),
+            Some(("z", v)) => z = v.trim().parse::<f32>().ok().filter(|z| z.is_finite()),
             _ => {}
         }
     }
@@ -630,6 +667,7 @@ pub fn parse(text: &str) -> Option<Corpse> {
         ew: ew?,
         in_dungeon,
         cell,
+        z,
     })
 }
 
@@ -642,6 +680,7 @@ pub fn parse_outside(text: &str) -> Option<Place> {
         cell: u32::from_str_radix(parts.next()?, 16).ok()?,
         ns: finite(parts.next()?)?,
         ew: finite(parts.next()?)?,
+        z: 0.0,
     })
 }
 
@@ -730,7 +769,7 @@ mod tests {
     fn outside(ns: f64, ew: f64) -> Place {
         let (bx, x) = split(ew);
         let (by, y) = split(ns);
-        let p = Place::at((bx << 24) | (by << 16) | 0x0001, x, y);
+        let p = Place::at((bx << 24) | (by << 16) | 0x0001, x, y, 0.0);
         assert!((p.ns - ns).abs() < 1e-3 && (p.ew - ew).abs() < 1e-3);
         p
     }
@@ -782,6 +821,7 @@ mod tests {
                 ew: 33.2,
                 in_dungeon: false,
                 cell: None,
+                z: None,
             })
         );
         let w = m.waypoint("Ardent").unwrap();
@@ -829,6 +869,7 @@ mod tests {
             ns: 1.0,
             ew: 90.0,
             cell: 0x0160_0123,
+            z: -6.0,
         };
         let mut m = CorpseMarker::default();
         let here = Seen {
@@ -858,6 +899,7 @@ mod tests {
                 ew: 90.0,
                 in_dungeon: true,
                 cell: Some(0x0160_0123),
+                z: Some(-6.0),
             })
         );
     }
@@ -1003,6 +1045,25 @@ mod tests {
         );
         assert!(m.way((1.0 + units(50.0), 90.0), true, None).is_some());
         assert!(m.way((1.0 + units(500.0), 90.0), true, None).is_none());
+    }
+
+    #[test]
+    fn a_dungeon_s_corpse_keeps_its_height_and_its_place_in_its_landblock() {
+        let p = Place::at(0x01F6_0102, 52.0, -80.0, 0.5);
+        let c = Corpse {
+            in_dungeon: true,
+            ..Corpse::outside(p)
+        };
+        assert_eq!(parse(&to_text(&c)), Some(c));
+        let (block, (x, y)) = c.local().unwrap();
+        assert_eq!(block, 0x01F6);
+        assert!(
+            (x - 52.0).abs() < 1e-3 && (y + 80.0).abs() < 1e-3,
+            "{x} {y}"
+        );
+        // A level above or below is apart; one with no height known is not.
+        assert!(c.level_apart(Some(-12.0)) && !c.level_apart(Some(2.0)));
+        assert!(!c.level_apart(None) && !Corpse { z: None, ..c }.level_apart(Some(-12.0)));
     }
 
     #[test]

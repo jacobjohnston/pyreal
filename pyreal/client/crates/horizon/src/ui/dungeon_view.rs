@@ -1,8 +1,8 @@
 //! What both dungeon maps draw, the Map's Dungeon tab and RynthSuite's Dungeon Map: the floors as
 //! [`super::dungeon::picture`] draws them, zoomed, panned and turned as the map is looked at; the
-//! stairs; what the game has sent, as the radar's marker settings show it; the route open in the
-//! Navigation window, read only, which the Navigation window's own map draws too ([`route_on`]);
-//! the hunt area; and the player's arrow. Each map draws the same controls over it in its own
+//! stairs; what the game has sent, as the radar's marker settings show it; the player's corpse
+//! where the corpse marker has it; the route open in the Navigation window, read only, which the
+//! Navigation window's own map draws too ([`route_on`]); the hunt area; and the player's arrow. Each map draws the same controls over it in its own
 //! kit, with [`Sight`] and [`Shows`] holding what they set.
 
 use pyreal_primitives::num::math::{cosf, expf, hypotf, logf, sinf};
@@ -10,6 +10,7 @@ use pyreal_primitives::num::math::{cosf, expf, hypotf, logf, sinf};
 use crate::art::Family;
 use crate::draw::{Argb, Rect, WHITE};
 use crate::ui::awareness::{self as aw, Mark};
+use crate::ui::corpse::{self as cp, Corpse};
 use crate::ui::dungeon::{self, DungeonMap, Floors, Look};
 use crate::ui::game::GameState;
 use crate::ui::paint::{Align, Painter, TextStyle};
@@ -33,6 +34,9 @@ const FAR_STEP: f32 = 0.2;
 const NAMED_WITHIN: f32 = 10.0;
 /// The player's arrow's height.
 const ARROW: f32 = 22.0;
+/// The corpse's stone's height, and how strongly it is drawn two or more levels away.
+const STONE: f32 = 20.0;
+const FAR_STONE: f32 = 0.3;
 
 /// RynthAi's route colours.
 const LEG: Argb = 0xD9FF_A733;
@@ -46,6 +50,9 @@ const WALKED: f32 = 0.35;
 const LANDS_APART: f32 = 2.0;
 /// How far a jump's arc bows out, times its length.
 const BOW: f32 = 0.2;
+
+/// A tooltip: its title and lines.
+pub type Tip = (String, Vec<String>);
 
 /// What a dungeon map shows, switched on the map itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -412,17 +419,22 @@ pub fn stairs(p: &mut Painter<'_>, scene: &Scene<'_>, shown: aw::Settings) -> Op
 
 /// What the game has sent of the dungeon, the kinds the radar's marker settings show: those on
 /// other levels dimmed with a sign of which way, the selection whole and ringed, nearer levels
-/// over farther, portals named. The tooltip of the one under the pointer, with its level.
+/// over farther, portals named. The player's corpse lying at `corpse` is left to [`corpse`]. The
+/// tooltip of the one under the pointer, with its level.
 pub fn marks(
     p: &mut Painter<'_>,
     scene: &Scene<'_>,
     state: &GameState,
     radar: aw::Settings,
+    corpse: Option<(f32, f32)>,
 ) -> Option<(String, Vec<String>)> {
     let k = scene.k;
     let (x, y, z) = state.local.unwrap_or((0.0, 0.0, 0.0));
     let selected = state.target.as_ref().map(|t| t.id);
     let shown_at = isize::try_from(scene.level).unwrap_or(0);
+    let own = cp::corpse_name(&state.name);
+    #[allow(clippy::cast_possible_truncation)] // LINT-OK: tens of metres.
+    let snap = cp::SNAP_METRES as f32;
     let mut all = Vec::new();
     for t in &state.targets {
         let bits = state.blip_bits.get(&t.id).copied().unwrap_or(0);
@@ -433,6 +445,9 @@ pub fn marks(
             continue;
         }
         let spot = dungeon::spot_of((x, y), state.heading, t.dx, t.dy);
+        if t.name == own && corpse.is_some_and(|c| hypotf(c.0 - spot.0, c.1 - spot.1) <= snap) {
+            continue;
+        }
         let dz = state.heights.get(&t.id).copied().unwrap_or(0.0);
         let off = isize::try_from(scene.floors.level_at(spot, z + dz)).unwrap_or(0) - shown_at;
         let Some(a) = scene.fade(off, chosen) else {
@@ -472,6 +487,87 @@ pub fn marks(
             .unwrap_or_default();
         (name.to_owned(), lines)
     })
+}
+
+/// Where `corpse` lies on `floors`, in landblock metres, and its level: a corpse in a dungeon, in
+/// the part of it `floors` holds.
+#[must_use]
+pub fn corpse_spot(floors: &Floors, corpse: &Corpse) -> Option<((f32, f32), usize)> {
+    let (block, spot) = corpse.local().filter(|_| corpse.in_dungeon)?;
+    let cell = u16::try_from(corpse.cell? & 0xFFFF).ok()?;
+    if block != floors.block || !floors.has(cell) {
+        return None;
+    }
+    // Its room's level; by its height only where the room has no floor of its own.
+    Some((spot, floors.level_of(cell, corpse.z.unwrap_or(f32::MAX))))
+}
+
+/// The player's corpse where the corpse marker has it, unless Your Corpse is unticked under
+/// Marker Visibility: the stone's foot on the place, or at the map's edge the way to it while the
+/// place is off the map, dimmed with a sign of which way on another level and never left out. The
+/// stone, and its tooltip while the pointer is on it.
+pub fn corpse(
+    p: &mut Painter<'_>,
+    scene: &Scene<'_>,
+    state: &GameState,
+    corpse: Option<&Corpse>,
+    shown: aw::Settings,
+) -> Option<(Rect, Option<Tip>)> {
+    let c = corpse.filter(|_| shown.shows_your_corpse())?;
+    let (spot, level) = corpse_spot(scene.floors, c)?;
+    let mark = p.art.cached(cp::MARK_KEY, || Some(cp::mark_image()))?;
+    let off = isize::try_from(level).unwrap_or(0) - isize::try_from(scene.level).unwrap_or(0);
+    let side = STONE * scene.k;
+    let a = scene.area;
+    let inner = (
+        a.x + side / 2.0,
+        a.y + side,
+        a.right() - side / 2.0,
+        a.bottom() - 2.0 * scene.k,
+    );
+    let at = to_edge(scene.view.middle, scene.view.on(spot), inner);
+    let stone = Rect::new(at.0 - side / 2.0, at.1 - side * cp::MARK_FOOT, side, side);
+    let from = p.list.mark();
+    p.sprite(&mark, stone, WHITE);
+    if off != 0 {
+        let middle = (at.0, at.1 - side / 2.0);
+        aw::level_sign(p, middle, scene.k, (off > 0, off.unsigned_abs() > 1));
+    }
+    aw::fade_from(p, from, scene.fade(off, false).unwrap_or(FAR_STONE));
+    let over = scene.pointer.is_some_and(|m| {
+        stone.contains(m.0, m.1) || hypotf(m.0 - at.0, m.1 - at.1) <= NAMED_WITHIN * scene.k
+    });
+    let tip = over.then(|| {
+        let mut lines = Vec::new();
+        if let Some(here) = state.here {
+            let away = crate::ui::waypoint::distance_text(c.metres_from(here));
+            lines.push(format!("{away} away."));
+        }
+        if let Some(l) = dungeon::level_phrase(off) {
+            lines.push(format!("{l}."));
+        }
+        lines.push(cp::FORGET_TIP.to_owned());
+        ("Your corpse".to_owned(), lines)
+    });
+    Some((stone, tip))
+}
+
+/// `to` brought in along the way from `from` to within `(left, top, right, bottom)`.
+fn to_edge(from: (f32, f32), to: (f32, f32), (l, t, r, b): (f32, f32, f32, f32)) -> (f32, f32) {
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    let mut k: f32 = 1.0;
+    if to.0 > r {
+        k = k.min((r - from.0) / dx);
+    } else if to.0 < l {
+        k = k.min((l - from.0) / dx);
+    }
+    if to.1 > b {
+        k = k.min((b - from.1) / dy);
+    } else if to.1 < t {
+        k = k.min((t - from.1) / dy);
+    }
+    let k = k.max(0.0);
+    (from.0 + dx * k, from.1 + dy * k)
 }
 
 /// The player's arrow, turned to their heading on the map.

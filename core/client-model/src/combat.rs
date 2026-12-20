@@ -2194,6 +2194,8 @@ pub struct SelectedMeters {
     pub health: Option<f32>,
     /// The selected-object mana meter's `METER_LEVEL`, 0.0–1.0, from `0x0264`.
     pub mana: Option<f32>,
+    /// The `0x01C0` replies for the selection, so a quiet server can be asked again.
+    pub health_replies: u32,
 }
 
 /// Every creature's health share as a world with the health bars extension sends it
@@ -2330,6 +2332,7 @@ impl World {
             return false;
         }
         self.selected_meters.health = Some(health);
+        self.selected_meters.health_replies = self.selected_meters.health_replies.wrapping_add(1);
         true
     }
 

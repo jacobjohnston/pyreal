@@ -84,6 +84,8 @@ const MARK_REACH: f32 = 6.0;
 const MARK_SIDE: f32 = 5.0;
 /// How far, in layout units, the pointer may move between a press and its release for a click.
 const CLICK_SLOP: f32 = 4.0;
+/// Past this far from the screen's corner the pointer is nowhere: hidden, or gone from the window.
+const NOWHERE: f32 = 1.0e5;
 /// The map's button that opens the Interface options, where the markers are set.
 pub const MARKERS: &str = "Markers";
 const MARKERS_TIP: &str = "Opens the Interface options, where you set how the markers look.";
@@ -356,6 +358,15 @@ pub fn spot_in(cell: u32, x: f32, y: f32) -> (f64, f64) {
     let unit = |block: u32, m: f32| (f64::from(block) * 192.0 + f64::from(m)) / 240.0 - 101.95;
     let (bx, by) = (cell >> 24, (cell >> 16) & 0xFF);
     (unit(by, y), unit(bx, x))
+}
+
+/// The metres `(x, y)` into the landblock of `cell` that [`spot_in`] puts at `(ns, ew)`.
+#[must_use]
+pub fn local_in(cell: u32, ns: f64, ew: f64) -> (f32, f32) {
+    #[allow(clippy::cast_possible_truncation)] // LINT-OK: metres about a landblock.
+    let metres = |block: u32, c: f64| ((c + 101.95) * 240.0 - f64::from(block) * 192.0) as f32;
+    let (bx, by) = (cell >> 24, (cell >> 16) & 0xFF);
+    (metres(bx, ew), metres(by, ns))
 }
 
 /// The game's position at map coordinates `(ns, ew)`, on the ground of its landcell: what
@@ -1684,6 +1695,8 @@ impl Windows {
         let (area, panel) = map_split(body, k);
         self.map_view.bar.clear();
         self.map_view.settle(area);
+        // A pan under way follows the pointer over the controls, which hide it from the picture.
+        let pointer = ctx.input.mouse;
         let covered = self.map_menu_cover(p, ctx, state);
         let lay = map_layout(p, state, (area, panel));
         self.map_view.overlays = lay.all();
@@ -1712,7 +1725,7 @@ impl Windows {
             self.map_view.offer_button = None;
             self.map_offer_pin(state);
         }
-        self.map_pointer(ctx, area, p.scale);
+        self.map_pointer(ctx, area, p.scale, pointer);
         self.draw_map(p, ctx, area);
         self.map_grid_lines(p, area);
         // The pad's focus starts on the map itself, none of its places chosen.
@@ -2282,6 +2295,7 @@ impl Windows {
         let k = p.scale;
         self.dungeon.controls.clear();
         self.dungeon.steps.clear();
+        self.dungeon.corpse_stone = None;
         let side = (body.w - 24.0 * k).min(body.h - 78.0 * k);
         let area = Rect::new(body.x + (body.w - side) / 2.0, body.y + 8.0 * k, side, side);
         kit::well(p, area.inset(-4.0 * k));
@@ -2353,7 +2367,18 @@ impl Windows {
         dv::picture(p, &mut self.dungeon, &scene, &mut turned);
         self.dungeon.turned = turned;
         let stair = dv::stairs(p, &scene, self.options_page.awareness);
-        let named = dv::marks(p, &scene, state, self.options_page.awareness);
+        let corpse = self.waypoints.corpse.active;
+        let lies = corpse
+            .and_then(|c| dv::corpse_spot(&floors, &c))
+            .map(|l| l.0);
+        let named = dv::marks(p, &scene, state, self.options_page.awareness, lies);
+        let stone = dv::corpse(
+            p,
+            &scene,
+            state,
+            corpse.as_ref(),
+            self.options_page.awareness,
+        );
         let nav = &self.navigation.view;
         let placed = if self.rynthsuite {
             dv::placed(&scene, nav)
@@ -2375,8 +2400,16 @@ impl Windows {
         );
         dv::you(p, &scene, state);
         p.list.pop_clip();
+        let (stone, stone_tip) = stone.unzip();
+        self.dungeon.corpse_stone = stone;
         if let Some(s) = hovered {
             self.tip = Some(dv::step_tip(nav, &floors, &s));
+        } else if let Some(tip) = stone_tip.flatten() {
+            self.tip = Some(tip);
+            // A right click on the stone forgets the corpse, as on the radar.
+            if ctx.input.right_clicked(&area) {
+                self.waypoints.corpse.forget();
+            }
         } else if let Some(tip) = named {
             self.tip = Some(tip);
         } else if let Some(name) = stair {
@@ -2903,8 +2936,8 @@ impl Windows {
     }
 
     /// The wheel over the picture zooms about the pointer, and a drag begun on it pans, unless a
-    /// teleport is waiting for that press.
-    fn map_pointer(&mut self, ctx: &mut Ctx<'_>, area: Rect, k: f32) {
+    /// teleport is waiting for that press. The pan follows `pointer`, where it really is.
+    fn map_pointer(&mut self, ctx: &mut Ctx<'_>, area: Rect, k: f32, pointer: (f32, f32)) {
         let armed = self.admin.map_armed;
         let mouse = ctx.input.mouse;
         let on_list = self.map_on_lists(area, k, mouse);
@@ -2918,11 +2951,14 @@ impl Windows {
         }
         if let Some(last) = view.drag {
             if ctx.input.down[0] {
-                let k = view.shown().w / area.w;
-                view.centre.0 += (last.0 - mouse.0) * k;
-                view.centre.1 += (last.1 - mouse.1) * k;
-                view.settle(area);
-                view.drag = Some(mouse);
+                // A pointer gone from the window holds the map where it is.
+                if pointer.0.abs().max(pointer.1.abs()) < NOWHERE {
+                    let k = view.shown().w / area.w;
+                    view.centre.0 += (last.0 - pointer.0) * k;
+                    view.centre.1 += (last.1 - pointer.1) * k;
+                    view.settle(area);
+                    view.drag = Some(pointer);
+                }
             } else {
                 view.drag = None;
             }

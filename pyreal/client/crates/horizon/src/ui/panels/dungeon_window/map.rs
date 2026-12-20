@@ -83,7 +83,18 @@ impl Windows {
         dv::picture(ui.p, &mut self.dungeon, &scene, &mut turned);
         self.dungeon_window.turned = turned;
         let stair = dv::stairs(ui.p, &scene, self.options_page.awareness);
-        let named = dv::marks(ui.p, &scene, state, self.options_page.awareness);
+        let corpse = self.waypoints.corpse.active;
+        let lies = corpse
+            .and_then(|c| dv::corpse_spot(floors, &c))
+            .map(|l| l.0);
+        let named = dv::marks(ui.p, &scene, state, self.options_page.awareness, lies);
+        let stone = dv::corpse(
+            ui.p,
+            &scene,
+            state,
+            corpse.as_ref(),
+            self.options_page.awareness,
+        );
         let w = &self.dungeon_window;
         let marks = RouteMarks {
             selected: w.selected,
@@ -96,12 +107,21 @@ impl Windows {
         self.dungeon_window.drawn = dv::route(ui.p, &scene, nav, &placed, marks);
         dv::you(ui.p, &scene, state);
         ui.p.list.pop_clip();
+        let (stone, stone_tip) = stone.unzip();
+        self.dungeon_window.corpse_stone = stone;
 
         // The step under the pointer is named before anything else there.
         if let (Some(s), None) = (hovered, self.dungeon_window.menu) {
             let (title, lines) = dv::step_tip(nav, floors, &s);
             let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
             ui.tip(&title, &lines);
+        } else if let (Some((title, lines)), None) = (stone_tip.flatten(), hovered) {
+            let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+            ui.tip(&title, &lines);
+            // A right click on the stone forgets the corpse, as on the radar.
+            if self.dungeon_window.menu.is_none() && ui.ctx.input.right_clicked(&area) {
+                self.waypoints.corpse.forget();
+            }
         } else if let Some((title, lines)) = named {
             let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
             ui.tip(&title, &lines);

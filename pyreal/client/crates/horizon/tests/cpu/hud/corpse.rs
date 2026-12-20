@@ -78,7 +78,7 @@ fn corpse_at(n: u32, place: Place) -> Lying {
 
 /// A place on the land by Holtburg.
 fn holtburg(x: f32, y: f32) -> Place {
-    Place::at(0xA9B4_0017, x, y)
+    Place::at(0xA9B4_0017, x, y, 0.0)
 }
 
 /// The player, dead at 40.4N 34.5E, then risen 120 m west of it.

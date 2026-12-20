@@ -10,7 +10,7 @@ use pyreal_horizon::ui::game::GameState;
 use pyreal_horizon::ui::input::InputFrame;
 use pyreal_horizon::ui::panels::map::{
     map_pixel, tile_key, PlaceKind, TownStyle, ADD_TO_JOURNAL, CREATE_ROUTE, FORGET_CORPSE,
-    MARKERS, NAVIGATE, OVERVIEW_KEY, RESET_ZOOM, ROUTE_NEEDS_RYNTHSUITE, SET_WAYPOINT,
+    MAP_SIZE, MARKERS, NAVIGATE, OVERVIEW_KEY, RESET_ZOOM, ROUTE_NEEDS_RYNTHSUITE, SET_WAYPOINT,
     SHARE_LOCATION, ZOOM_IN, ZOOM_OUT,
 };
 use pyreal_horizon::ui::panels::WindowId;
@@ -2116,4 +2116,137 @@ fn announce_discovered_places_off_adds_the_place_without_a_chat_line() {
         1,
         "on the map all the same"
     );
+}
+
+/// The developer's steps: at Arwic, the map on them and zoomed in, a drag down to the map's foot
+/// just right of the zoom control, then over the controls, out of the window and back. The map
+/// moves by the pointer's travel all the way, at every zoom and scale, and stays put while the
+/// pointer is nowhere; the zoom control and a double click still work after.
+#[test]
+fn a_drag_over_the_controls_and_out_of_the_window_moves_the_map_by_the_pointer_s_travel() {
+    const ARWIC: (f64, f64) = (33.5, 56.8);
+    let state = GameState {
+        coords: Some((33.5, 56.8)),
+        game_time: Some(("Thistledown 30, 10 P.Y.".into(), "Dawnsong-and-Half".into())),
+        ..player()
+    };
+    for scale in [1.0_f32, 1.25, 2.0] {
+        for zoom in [2.0_f32, f32::MAX] {
+            let mut h = Harness::with_built_in_art();
+            h.screen = (1920.0 * scale, 1080.0 * scale);
+            h.ui.options.scale = Some(scale);
+            h.frame(&state);
+            h.ui.windows.open(WindowId::Map, 0.0);
+            h.frame(&state);
+            let area = h.ui.windows.map_picture.expect("the map's picture");
+            h.ui.windows.map_view.zoom = zoom;
+            h.ui.windows.map_view.centre = map_pixel(ARWIC.0, ARWIC.1);
+            h.frame(&state);
+            let zoom = h.ui.windows.map_view.zoom;
+            let slider = bar_control(&h, "Zoom");
+            let coords = bar_control(&h, "Coordinates");
+            let date = bar_control(&h, "Date");
+            let x = slider.right() + 6.0 * scale;
+            // Down to the map's foot and into the panel, along it into the zoom control, over the
+            // coordinates and the date, out of the window, hidden, and back onto the map.
+            let stops = [
+                (x, area.y + area.h * 0.4),
+                (x, area.bottom() - 1.0),
+                (x, middle(slider).1),
+                middle(slider),
+                (slider.x + 4.0, middle(slider).1),
+                middle(coords),
+                middle(date),
+                (x, h.screen.1 + 300.0),
+                (-1.0e6, -1.0e6),
+                (x, area.bottom() - 40.0 * scale),
+                (x + 30.0 * scale, area.y + area.h * 0.5),
+            ];
+            let label = format!("scale {scale}, zoom {zoom}");
+            h.move_to(stops[0].0, stops[0].1);
+            h.frame(&state);
+            h.press();
+            h.frame(&state);
+            let mut last = stops[0];
+            for pair in stops.windows(2) {
+                let (from, to) = (pair[0], pair[1]);
+                let hidden = to.0 < -1.0e5;
+                let n = if hidden || from.0 < -1.0e5 {
+                    1
+                } else {
+                    let far = (to.0 - from.0).abs().max((to.1 - from.1).abs());
+                    pyreal_primitives::num::to_i32((far / (10.0 * scale)).ceil()).max(1)
+                };
+                for i in 1..=n {
+                    #[allow(clippy::cast_precision_loss)] // LINT-OK: a few dozen steps.
+                    let t = i as f32 / n as f32;
+                    let at = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+                    let view = &h.ui.windows.map_view;
+                    let (was, k) = (view.centre, view.shown().w / area.w);
+                    h.move_to(at.0, at.1);
+                    h.frame(&state);
+                    let view = &h.ui.windows.map_view;
+                    assert_eq!(view.zoom, zoom, "{label}: the drag never zooms");
+                    let moved = (view.centre.0 - was.0, view.centre.1 - was.1);
+                    if hidden {
+                        assert_eq!(moved, (0.0, 0.0), "{label}: no pointer, no pan");
+                        continue;
+                    }
+                    let want = ((last.0 - at.0) * k, (last.1 - at.1) * k);
+                    last = at;
+                    // Exactly the pointer's travel, or less where the picture's edge holds it.
+                    let shown = view.shown();
+                    for (got, want, span) in
+                        [(moved.0, want.0, shown.w), (moved.1, want.1, shown.h)]
+                    {
+                        let free = span < MAP_SIZE
+                            && view.centre.0 > shown.w / 2.0 + 0.5
+                            && view.centre.0 < MAP_SIZE - shown.w / 2.0 - 0.5
+                            && view.centre.1 > shown.h / 2.0 + 0.5
+                            && view.centre.1 < MAP_SIZE - shown.h / 2.0 - 0.5;
+                        if free {
+                            assert!(
+                                (got - want).abs() < 0.01 * k.max(1.0),
+                                "{label}: moved {got} for {want} at {at:?}"
+                            );
+                        } else {
+                            assert!(
+                                got.abs() <= want.abs() + 0.01 * k.max(1.0) && got * want >= 0.0,
+                                "{label}: moved {got} for {want} at {at:?} by the edge"
+                            );
+                        }
+                    }
+                }
+            }
+            h.release();
+            let centre = h.ui.windows.map_view.centre;
+            h.frame(&state);
+            assert_eq!(h.ui.windows.map_view.centre, centre, "{label}: let go");
+            h.move_to(area.x + 50.0 * scale, area.y + 50.0 * scale);
+            h.frame(&state);
+            assert_eq!(
+                h.ui.windows.map_view.centre, centre,
+                "{label}: the pan ended"
+            );
+
+            // The zoom control still slides on its own, and a double click still sets a waypoint.
+            let slider = bar_control(&h, "Zoom");
+            h.move_to(slider.x + slider.w * 0.4, middle(slider).1);
+            h.frame(&state);
+            h.press();
+            h.frame(&state);
+            h.release();
+            h.frame(&state);
+            assert_ne!(
+                h.ui.windows.map_view.zoom, zoom,
+                "{label}: the slider zooms"
+            );
+            let at = middle(area);
+            double_click(&mut h, &state, at);
+            assert!(
+                h.ui.windows.waypoints.active.is_some(),
+                "{label}: a double click sets the waypoint after a drag"
+            );
+        }
+    }
 }

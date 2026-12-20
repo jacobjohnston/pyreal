@@ -118,7 +118,12 @@ fn corpse_state<S: Shell>(cx: &crate::runtime::Cx<'_, S>, v: &impl GameView, g: 
             let at = p.position.as_ref()?;
             (v.name(id)? == name).then(|| Lying {
                 id,
-                place: Place::at(at.cell.0, at.frame.origin.x, at.frame.origin.y),
+                place: Place::at(
+                    at.cell.0,
+                    at.frame.origin.x,
+                    at.frame.origin.y,
+                    at.frame.origin.z,
+                ),
             })
         })
         .collect();
@@ -126,7 +131,10 @@ fn corpse_state<S: Shell>(cx: &crate::runtime::Cx<'_, S>, v: &impl GameView, g: 
         .hud()
         .player_desc(cx.model())
         .and_then(|q| q.positions.as_ref()?.get(&LAST_OUTSIDE_DEATH))
-        .map(|p| Place::at(p.objcell_id, p.frame.origin.x, p.frame.origin.y));
+        .map(|p| {
+            let o = &p.frame.origin;
+            Place::at(p.objcell_id, o.x, o.y, o.z)
+        });
 }
 
 /// The chat entry's state: the talk focus, the windows' filters, and the draft.
@@ -537,6 +545,7 @@ pub fn snapshot<S: Shell>(
         .map(|s| skill_of(s, v.skill_advancement(s.id)))
         .collect();
     g.skill_credits = v.skill_credits();
+    g.next_skill_credit = next_skill_credit(v.level_credits(), &g);
     // The attributes in the game's own order, then the three vitals by their maxima.
     let stat = |wire: u32, vital: bool, name: &str, shown: String| {
         let adv = v.attribute_advancement(wire, vital).unwrap_or_default();
@@ -606,6 +615,7 @@ pub fn snapshot<S: Shell>(
     }
     g.contracts = v.contracts();
     g.components = v.spell_components();
+    g.components_in_world = v.spell_components_in_world();
     g.titles = v.character_titles();
     g.character_info = v.character_info();
     g.packet_loss = v.packet_loss_percent();
@@ -1295,9 +1305,46 @@ fn local_clock(offset_secs: i32) -> Option<String> {
     Some(format!("{h12}:{m:02} {half}"))
 }
 
+/// The next level that grants skill credits. DreamWeave's levels go on past the table, so the
+/// table can't say there are none.
+fn next_skill_credit(level_credits: &[u32], g: &GameState) -> crate::ui::game::NextSkillCredit {
+    use crate::ui::game::NextSkillCredit;
+    if level_credits.is_empty() || g.level == 0 {
+        return NextSkillCredit::Unknown;
+    }
+    match pyreal_rules::advancement::next_skill_credit(level_credits, g.level) {
+        Some((level, credits)) => NextSkillCredit::At { level, credits },
+        None if crate::ui::panels::dreamweave::on_dreamweave(g) => NextSkillCredit::Unknown,
+        None => NextSkillCredit::None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No table says nothing, and on DreamWeave the table's end isn't the last credit.
+    #[test]
+    fn the_next_skill_credit_is_unknown_without_a_table_and_past_dreamweave_s() {
+        use crate::ui::game::NextSkillCredit;
+        let table = [0, 0, 1, 1];
+        let mut g = GameState {
+            level: 2,
+            ..GameState::default()
+        };
+        assert_eq!(
+            next_skill_credit(&table, &g),
+            NextSkillCredit::At {
+                level: 3,
+                credits: 1
+            }
+        );
+        assert_eq!(next_skill_credit(&[], &g), NextSkillCredit::Unknown);
+        g.level = 3;
+        assert_eq!(next_skill_credit(&table, &g), NextSkillCredit::None);
+        g.server_id = Some(crate::ui::panels::dreamweave::ID.to_owned());
+        assert_eq!(next_skill_credit(&table, &g), NextSkillCredit::Unknown);
+    }
 
     #[test]
     fn character_select_says_once_that_the_world_needs_a_newer_pyreal() {
