@@ -7,7 +7,7 @@ use pyreal_client_contract::UiRequest;
 use pyreal_horizon::art::Art;
 use pyreal_horizon::draw::Rect;
 use pyreal_horizon::pieces::Pieces;
-use pyreal_horizon::ui::game::{GameState, Modifiers, Skill, StatRow};
+use pyreal_horizon::ui::game::{GameState, Modifiers, NextSkillCredit, Skill, StatRow};
 use pyreal_horizon::ui::panels::WindowId;
 use pyreal_horizon::ui::HorizonUi;
 
@@ -357,6 +357,134 @@ fn train_asks_before_it_spends_skill_credits_and_only_a_yes_trains() {
     assert!(!train(vk::ESCAPE)
         .iter()
         .any(|r| matches!(r, UiRequest::TrainSkillAdvancementClass { .. })));
+}
+
+/// A character short of credits for Alchemy, which costs six.
+fn short_of_credits(have: i64, next: NextSkillCredit) -> GameState {
+    GameState {
+        in_world: true,
+        name: "Tester".into(),
+        level: 11,
+        skills: vec![Skill {
+            name: "Alchemy".into(),
+            value: 10,
+            modifiers: Modifiers::of(10, 10, 0),
+            training: 1,
+            id: 34,
+            cost: 6,
+            ..Skill::default()
+        }],
+        skill_credits: have,
+        next_skill_credit: next,
+        ..GameState::default()
+    }
+}
+
+/// The tooltip over the Train button.
+fn train_tip(state: &GameState) -> (String, Vec<String>) {
+    let mut h = opened(state);
+    to_skills(&mut h, state);
+    let b = h
+        .input
+        .nav
+        .last
+        .targets
+        .iter()
+        .map(|t| t.rect)
+        .find(|r| (r.w - 76.0).abs() < 0.5 && (r.h - 22.0).abs() < 0.5)
+        .expect("the Train button");
+    tip_over(&mut h, state, b).expect("a tooltip")
+}
+
+/// The tooltip over the footer's Skill Credits, found by sweeping down the right of the
+/// footer's rule.
+fn credits_tip(state: &GameState) -> Option<(String, Vec<String>)> {
+    let mut h = opened(state);
+    to_skills(&mut h, state);
+    let rule = h
+        .list
+        .quads
+        .iter()
+        .find(|q| q.tex.is_none() && q.colour == 0x60C8_B27A && q.dst.h <= 2.0)
+        .map(|q| q.dst)
+        .expect("the footer's rule");
+    let mut found = None;
+    for dy in (2..60).step_by(3) {
+        #[allow(clippy::cast_precision_loss)]
+        let y = rule.y + dy as f32;
+        h.move_to(rule.right() - 30.0, y);
+        h.frame(state);
+        if let Some(t) = h.ui.windows.tip().cloned() {
+            found = Some(t);
+            break;
+        }
+    }
+    found
+}
+
+/// Short of credits, Train's tooltip says what training costs and the level the next credit
+/// comes at; with enough, it gives the cost alone.
+#[test]
+fn train_s_tooltip_names_the_next_credit_level_when_credits_are_short() {
+    let next = NextSkillCredit::At {
+        level: 12,
+        credits: 1,
+    };
+    assert_eq!(
+        train_tip(&short_of_credits(3, next)),
+        (
+            "Train Alchemy".to_owned(),
+            vec![
+                "Training costs 6 skill credits, and you have 3.".to_owned(),
+                "You gain 1 skill credit at level 12.".to_owned(),
+            ]
+        )
+    );
+    assert_eq!(
+        train_tip(&short_of_credits(3, NextSkillCredit::None)).1,
+        [
+            "Training costs 6 skill credits, and you have 3.",
+            "No later level grants skill credits.",
+        ]
+    );
+    assert_eq!(
+        train_tip(&short_of_credits(3, NextSkillCredit::Unknown)).1,
+        ["Training costs 6 skill credits, and you have 3."]
+    );
+    assert_eq!(
+        train_tip(&short_of_credits(20, next)).1,
+        ["6 skill credits"],
+        "enough credits"
+    );
+}
+
+/// Over the footer's Skill Credits, the tooltip names the next level that grants credits.
+#[test]
+fn the_skill_credits_tooltip_names_the_next_credit_level() {
+    let state = short_of_credits(
+        3,
+        NextSkillCredit::At {
+            level: 5,
+            credits: 2,
+        },
+    );
+    assert_eq!(
+        credits_tip(&state),
+        Some((
+            "Skill Credits".to_owned(),
+            vec!["You gain 2 skill credits at level 5.".to_owned()]
+        ))
+    );
+    assert_eq!(
+        credits_tip(&short_of_credits(3, NextSkillCredit::None)).map(|t| t.1),
+        Some(vec!["No later level grants skill credits.".to_owned()]),
+        "at the cap"
+    );
+    assert_eq!(
+        credits_tip(&short_of_credits(3, NextSkillCredit::Unknown)),
+        None,
+        "no table"
+    );
 }
 
 /// Near the cap the "+10" buys fewer than ten, and its tooltip says how many.

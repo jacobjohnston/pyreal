@@ -11,7 +11,7 @@ use pyreal_client_contract::UiRequest;
 use super::Windows;
 use crate::art::Family;
 use crate::draw::Rect;
-use crate::ui::game::{GameState, Skill};
+use crate::ui::game::{GameState, NextSkillCredit, Skill};
 use crate::ui::hud::grouped;
 use crate::ui::kit::{self, Ctx};
 use crate::ui::paint::{Painter, TextStyle};
@@ -399,11 +399,7 @@ impl Windows {
                 if ctx.input.hover(&b) && s.cost > 0 {
                     self.tip = Some((
                         format!("Train {}", s.name),
-                        vec![format!(
-                            "{} skill credit{}",
-                            s.cost,
-                            if s.cost == 1 { "" } else { "s" }
-                        )],
+                        train_tip(s.cost, state.skill_credits, state.next_skill_credit),
                     ));
                 }
             }
@@ -447,7 +443,7 @@ impl Windows {
     }
 
     /// What the player has to spend: unassigned experience and skill credits.
-    fn spend_footer(&self, p: &mut Painter<'_>, ctx: &Ctx<'_>, state: &GameState, area: Rect) {
+    fn spend_footer(&mut self, p: &mut Painter<'_>, ctx: &Ctx<'_>, state: &GameState, area: Rect) {
         let k = p.scale;
         let label = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
         let value = TextStyle::new(Family::Body, 13.0, ctx.colours.text()).edge(ctx.colours.edge());
@@ -498,7 +494,26 @@ impl Windows {
             area.right() - 20.0 * k,
             &state.skill_credits.to_string(),
         );
+        let credits = Rect::new(x2, y, area.right() - 20.0 * k - x2, 20.0 * k);
+        if ctx.input.hover(&credits) {
+            if let Some(next) = state.next_skill_credit.sentence() {
+                self.tip = Some(("Skill Credits".to_owned(), vec![next]));
+            }
+        }
     }
+}
+
+/// The Train button's tooltip: the credits it costs, and when more come if they are short.
+pub(crate) fn train_tip(cost: u32, have: i64, next: NextSkillCredit) -> Vec<String> {
+    let plural = if cost == 1 { "" } else { "s" };
+    if i64::from(cost) <= have {
+        return vec![format!("{cost} skill credit{plural}")];
+    }
+    let mut lines = vec![format!(
+        "Training costs {cost} skill credit{plural}, and you have {have}."
+    )];
+    lines.extend(next.sentence());
+    lines
 }
 
 /// A skill whose training is being asked: its id, credits and name, and its row's key and value

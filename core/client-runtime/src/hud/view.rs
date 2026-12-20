@@ -1452,6 +1452,13 @@ impl GameView for HudView<'_> {
             .map_or(&[], |t| t.level_xp.as_slice())
     }
 
+    fn level_credits(&self) -> &[u32] {
+        self.hud
+            .xp_table
+            .as_ref()
+            .map_or(&[], |t| t.level_credits.as_slice())
+    }
+
     fn experience_header(&self) -> Option<pyreal_client_contract::statmgmt::XpHeader> {
         let q = self.player_desc()?;
         let xp = self.hud.xp_table.as_ref()?;
@@ -2726,6 +2733,11 @@ impl GameView for HudView<'_> {
     /// `allegiance_view` are, so that no new module declaration is needed.
     fn spell_components(&self) -> Vec<pyreal_client_contract::ComponentCategory> {
         component_categories(self.world)
+    }
+
+    /// See [`world_component_categories`].
+    fn spell_components_in_world(&self) -> Vec<pyreal_client_contract::ComponentCategory> {
+        world_component_categories(self.world)
     }
 
     fn spell_component(&self, wcid: u32) -> Option<(u32, pyreal_client_contract::ComponentRow)> {

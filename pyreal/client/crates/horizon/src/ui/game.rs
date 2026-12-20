@@ -432,6 +432,33 @@ pub struct WorldAim {
     pub cancelled: bool,
 }
 
+/// The next level that grants skill credits, as the Skills tab's tooltips tell it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NextSkillCredit {
+    /// No experience table yet, or a server whose levels run past it.
+    #[default]
+    Unknown,
+    /// The level and the credits it grants.
+    At { level: u32, credits: u32 },
+    /// No later level grants any.
+    None,
+}
+
+impl NextSkillCredit {
+    /// The tooltip's sentence, when there is one.
+    #[must_use]
+    pub fn sentence(self) -> Option<String> {
+        match self {
+            Self::Unknown => None,
+            Self::At { level, credits } => Some(format!(
+                "You gain {credits} skill credit{} at level {level}.",
+                if credits == 1 { "" } else { "s" }
+            )),
+            Self::None => Some("No later level grants skill credits.".to_owned()),
+        }
+    }
+}
+
 /// Everything the interface reads of the game this frame.
 #[derive(Debug, Clone, Default)]
 pub struct GameState {
@@ -587,6 +614,8 @@ pub struct GameState {
     pub stats: Vec<StatRow>,
     /// The skill credits the player has to train skills with.
     pub skill_credits: i64,
+    /// The next level that grants skill credits, from the world's experience table.
+    pub next_skill_credit: NextSkillCredit,
     pub effects: Vec<Effect>,
     pub target: Option<Target>,
     pub blips: Vec<Blip>,
@@ -668,6 +697,8 @@ pub struct GameState {
     pub salvage: Option<(ObjectId, Vec<Item>)>,
     /// The spell components, by category, with how many are carried and wanted.
     pub components: Vec<pyreal_client_contract::view::ComponentCategory>,
+    /// The components of the world's era, carried or not, as the Components tab lists them.
+    pub components_in_world: Vec<pyreal_client_contract::view::ComponentCategory>,
     /// Components carried none of that stay listed, for a warning or a wanted count, each with
     /// its category.
     pub components_kept: Vec<(u32, pyreal_client_contract::view::ComponentRow)>,

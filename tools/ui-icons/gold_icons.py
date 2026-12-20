@@ -377,6 +377,76 @@ def bag():
     return body, detail
 
 
+# RynthSuite's R, from Barlow Semi Condensed Bold as its dashboard writes RYNTH (Copyright 2017
+# The Barlow Project Authors, SIL Open Font License 1.1), scaled to the icon.
+RYNTH_R = ("M231 348 L184 221 Q183 220 182 220 L153 220 Q151 220 151 222 L151 347 Q151 350 149 351 "
+           "Q147 353 145 353 L91 353 Q89 353 87 351 Q86 350 86 347 L86 37 Q86 34 87 33 Q89 31 91 31 "
+           "L204 31 Q231 31 252 43 Q273 55 284 77 Q296 100 296 128 Q296 158 283 179 Q270 201 247 211 "
+           "Q244 212 245 215 L298 347 Q298 347 298 349 Q298 353 293 353 L237 353 Q232 353 231 348 Z "
+           "M151 89 L151 168 Q151 170 153 170 L193 170 Q210 170 221 159 Q231 147 231 129 Q231 109 221 98 "
+           "Q210 87 193 87 L153 87 Q151 87 151 89 Z")
+
+
+def rynth():
+    body = f'<path d="{RYNTH_R}" fill-rule="evenodd" {W}/>'
+    # A groove just inside the letter's edge: a wide line with a narrower dark one over it.
+    detail = (f'<path d="{RYNTH_R}" fill="none" stroke="white" stroke-width="30"/>'
+              f'<path d="{RYNTH_R}" fill="none" stroke="black" stroke-width="18"/>')
+    return body, detail
+
+
+def house():
+    body = (f'<polygon points="28,196 192,52 356,196 324,212 192,96 60,212" {W}/>'
+            f'<polygon points="78,180 192,82 306,180 306,344 78,344" {W}/>'
+            f'<rect x="256" y="58" width="40" height="96" {W}/>')
+    detail = ('<polyline points="60,212 192,96 324,212" fill="none" stroke="white" stroke-width="8"/>'
+              + line(256, 74, 296, 74, 5)
+              + '<path d="M164 344 L164 266 Q192 236 220 266 L220 344" fill="none" stroke="white" stroke-width="7"/>'
+              + '<circle cx="208" cy="304" r="6" fill="white"/>'
+              + '<rect x="108" y="226" width="40" height="40" fill="none" stroke="white" stroke-width="6"/>'
+              + line(128, 226, 128, 266, 4) + line(108, 246, 148, 246, 4)
+              + '<rect x="236" y="226" width="40" height="40" fill="none" stroke="white" stroke-width="6"/>'
+              + line(256, 226, 256, 266, 4) + line(236, 246, 276, 246, 4)
+              + '<circle cx="192" cy="168" r="16" fill="none" stroke="white" stroke-width="5"/>')
+    return body, detail
+
+
+def layout():
+    body = f'<rect x="36" y="60" width="312" height="264" rx="18" {W}/>'
+    # The screen's parts: a bar along the top, a column down the left, a box in the lower right.
+    detail = ('<rect x="36" y="60" width="312" height="264" rx="18" fill="none" stroke="white" stroke-width="7"/>'
+              + line(56, 116, 328, 116, 7) + line(130, 116, 130, 304, 7)
+              + '<rect x="236" y="222" width="80" height="64" rx="6" fill="none" stroke="white" stroke-width="6"/>'
+              + '<circle cx="76" cy="88" r="8" fill="white"/><circle cx="104" cy="88" r="8" fill="white"/>'
+              + line(60, 150, 106, 150, 5) + line(60, 178, 106, 178, 5) + line(60, 206, 106, 206, 5))
+    return body, detail
+
+
+def beetle():
+    legs = ""
+    for y0, y1, dx in ((180, 132, 150), (232, 232, 160), (282, 336, 150)):
+        for s in (-1, 1):
+            legs += f'<polygon points="{bar(192 + s * 70, y0, 192 + s * dx, y1, 18)}" {W}/>'
+    body = (legs + f'<ellipse cx="192" cy="236" rx="96" ry="120" {W}/>'
+            f'<ellipse cx="192" cy="122" rx="62" ry="40" {W}/><circle cx="192" cy="78" r="36" {W}/>'
+            '<path d="M174 50 Q156 20 124 16" fill="none" stroke="white" stroke-width="12"/>'
+            '<path d="M210 50 Q228 20 260 16" fill="none" stroke="white" stroke-width="12"/>')
+    # The wing cases part down the middle and meet the shell behind the head in a curve.
+    detail = (ellipse_arc(192, 140, 92, 30, 0, math.pi, 7) + line(192, 168, 192, 352, 7)
+              + ellipse_arc(192, 108, 56, 16, 0, math.pi, 5)
+              + '<path d="M148 200 Q138 260 156 318" fill="none" stroke="white" stroke-width="4"/>'
+              + '<path d="M236 200 Q246 260 228 318" fill="none" stroke="white" stroke-width="4"/>')
+    return body, detail
+
+
+def power():
+    arc = ellipse_arc(192, 206, 136, 136, -math.pi / 2 + 0.6, 3 * math.pi / 2 - 0.6, 52)
+    body = arc + f'<rect x="166" y="28" width="52" height="176" rx="26" {W}/>'
+    detail = (ellipse_arc(192, 206, 136, 136, -math.pi / 2 + 0.66, 3 * math.pi / 2 - 0.66, 6)
+              + line(192, 52, 192, 180, 6))
+    return body, detail
+
+
 ICONS = {"coins": coins, "hourglass": hourglass, "luminance": luminance, "stamp": stamp,
          "key": key, "note": note, "swords": swords,
          # The Admin window's pages and cards.
@@ -385,6 +455,8 @@ ICONS = {"coins": coins, "hourglass": hourglass, "luminance": luminance, "stamp"
          "horn": horn, "cloud": cloud, "flag": flag, "lens": lens, "pin": pin,
          # The Character window's Sets tab.
          "cuirass": cuirass, "quill": quill, "bag": bag, "plus": plus,
+         # The menu bar's sub-menus.
+         "rynth": rynth, "house": house, "layout": layout, "beetle": beetle, "power": power,
          # In red, for a step that cannot be taken back.
          "bin-red": waste_bin}
 

@@ -2337,3 +2337,77 @@ fn an_items_arcane_lore_requirement_follows_the_skill_as_buffed_now() {
     world.remove_player_enchantment(BUFF);
     assert!(unmet(&hud, &world), "290 again once it is gone");
 }
+
+/// Each era's experience table grants one skill credit at its own levels: launch has none at
+/// level 32 (Twilight's Gleaming added it), February 2005 none past 125, and the end of retail
+/// one at each of 200, 225, 250 and 275. At the cap no later level grants any.
+#[test]
+#[cfg_attr(
+    not(feature = "retail-dats"),
+    ignore = "reads the three eras' dats: --features retail-dats"
+)]
+fn each_eras_table_names_the_next_skill_credit_level() {
+    use pyreal_rules::advancement::next_skill_credit;
+    type Want = &'static [(u32, Option<(u32, u32)>)];
+    let world = pyreal_client_model::World::default();
+    let eor: Want = &[
+        (1, Some((2, 1))),
+        (10, Some((12, 1))),
+        (30, Some((32, 1))),
+        (130, Some((140, 1))),
+        (200, Some((225, 1))),
+        (274, Some((275, 1))),
+        (275, None),
+    ];
+    let feb_2005: Want = &[
+        (1, Some((2, 1))),
+        (30, Some((32, 1))),
+        (120, Some((125, 1))),
+        (125, None),
+        (126, None),
+    ];
+    let launch: Want = &[
+        (1, Some((2, 1))),
+        (29, Some((35, 1))),
+        (30, Some((35, 1))),
+        (120, Some((125, 1))),
+        (126, None),
+    ];
+    for (era, store, cap, want) in [
+        (
+            "end of retail",
+            pyreal_dat::testing::open_store_or_fail(),
+            275,
+            eor,
+        ),
+        (
+            "February 2005",
+            pyreal_dat::testing::open_classic_store_or_fail(),
+            126,
+            feb_2005,
+        ),
+        (
+            "launch",
+            pyreal_dat::testing::open_launch_store_or_fail(),
+            126,
+            launch,
+        ),
+    ] {
+        let mut h = Hud::new();
+        h.load_tables(&store, &world);
+        let v = HudView {
+            hud: &h,
+            world: &world,
+        };
+        assert_eq!(GameView::era(&v).expect("a world").level_cap, cap, "{era}");
+        let credits = GameView::level_credits(&v);
+        assert!(credits.iter().all(|&n| n <= 1), "{era}: one credit a level");
+        for &(level, next) in want {
+            assert_eq!(
+                next_skill_credit(credits, level),
+                next,
+                "{era} level {level}"
+            );
+        }
+    }
+}

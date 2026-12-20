@@ -92,6 +92,19 @@ pub fn experience_to_raise_level(t: &XpTable, from: usize, to: usize) -> u64 {
     a.saturating_sub(b)
 }
 
+/// The first level past `level` that grants skill credits, and how many, from the table's
+/// per-level credits; `None` when no later level grants any.
+#[must_use]
+pub fn next_skill_credit(level_credits: &[u32], level: u32) -> Option<(u32, u32)> {
+    let from = usize::try_from(level).ok()?.checked_add(1)?;
+    level_credits
+        .iter()
+        .enumerate()
+        .skip(from)
+        .find(|(_, &n)| n > 0)
+        .and_then(|(l, &n)| Some((u32::try_from(l).ok()?, n)))
+}
+
 /// The four `_max_*` accessors. Every list is `max + 1` long, so the maximum is `len - 1`.
 #[must_use]
 pub fn max_attribute_level(t: &XpTable) -> u32 {
@@ -480,6 +493,19 @@ mod inquiries {
 
 #[cfg(test)]
 mod tests {
+    /// The next credit is the first later level with credits, and none past the table's last.
+    #[test]
+    fn the_next_skill_credit_is_the_first_later_level_that_grants_one() {
+        let t = [0, 0, 1, 1, 0, 2, 0];
+        assert_eq!(super::next_skill_credit(&t, 1), Some((2, 1)));
+        assert_eq!(super::next_skill_credit(&t, 2), Some((3, 1)));
+        assert_eq!(super::next_skill_credit(&t, 3), Some((5, 2)));
+        assert_eq!(super::next_skill_credit(&t, 5), None);
+        assert_eq!(super::next_skill_credit(&t, 6), None);
+        assert_eq!(super::next_skill_credit(&t, 900), None);
+        assert_eq!(super::next_skill_credit(&[], 1), None);
+    }
+
     /// Oracle: the client's six resolved constants —
     /// the player-and-character-state table of them.
     ///

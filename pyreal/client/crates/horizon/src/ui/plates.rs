@@ -1,8 +1,8 @@
 //! Health bars in the names over creatures: what each bar may show, from what the player has
-//! seen. The game sends a creature's health only for the selection, so a bar is live for the
-//! target alone; another keeps the share it had when it was last the target, greyed. A world with
-//! the health bars extension sends every creature's health, so every bar is live, and players
-//! have bars too. An assess
+//! seen. The game sends a creature's health only for the selection, on each change and every few
+//! seconds, so only the target's name has a health bar; another shows its name, level and debuffs.
+//! A world with the health bars extension sends every creature's health, so every bar is live, and
+//! players have bars too. An assess
 //! gives the creature's level and, when it succeeds, its maximum health, so the bar can read
 //! "118 / 190". The player's own debuffs on it come from the game's "You cast ... on ..." lines,
 //! timed by the spell's duration in the data. A line names the creature only, so a debuff goes on
@@ -20,8 +20,6 @@ use crate::ui::game::{BlipKind, GameState, Nameplate, Relation};
 
 /// How long a creature that hit the player counts as an attacker, in seconds.
 pub const ATTACKER_SECONDS: f64 = 20.0;
-/// How long a creature's last seen health is kept, in seconds.
-const SEEN_SECONDS: f64 = 600.0;
 /// The spell bit for a beneficial spell, which never shows as a debuff.
 const BENEFICIAL: u32 = 0x4;
 /// How long a spell cast at a creature waits for the game's line saying it landed, in seconds.
@@ -65,18 +63,24 @@ pub struct Bar {
     pub share: Option<f32>,
     /// Its health and maximum, once an assess has given the maximum.
     pub numbers: Option<(u32, u32)>,
-    /// The share is the one it had when last the target.
-    pub stale: bool,
     pub level: Option<u32>,
-    /// The player's own debuffs on it: icon, share of its time left.
-    pub debuffs: Vec<(u32, f32)>,
+    /// The player's own debuffs on it.
+    pub debuffs: Vec<Shown>,
+}
+
+/// One of the player's own debuffs as a bar shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shown {
+    pub spell: String,
+    pub icon: u32,
+    /// The share of its time left, and its seconds left.
+    pub left: f32,
+    pub seconds: f64,
 }
 
 /// What the health bars remember across frames.
 #[derive(Debug, Default)]
 pub struct Plates {
-    /// Each creature's health share as it was last the target, and when.
-    seen: HashMap<ObjectId, (f32, f64)>,
     /// Who hit the player, by name, and when.
     hits: Vec<(String, f64)>,
     /// Who hit the player, by id from a world that names them, and when.
@@ -92,21 +96,34 @@ pub struct Plates {
 impl Plates {
     /// The character left the world: what it cast and what hit it are not the next one's.
     pub fn left_world(&mut self) {
-        self.seen.clear();
         self.hits.clear();
         self.hit_by.clear();
         self.debuffs.clear();
         self.casts.clear();
     }
 
-    /// Keep up with this frame: the target's health, who hit the player and the player's casts.
-    pub fn follow(&mut self, state: &GameState, time: f64, art: &crate::art::Art) {
-        if let Some(t) = &state.target {
-            if let Some(h) = t.health {
-                self.seen.insert(t.id, (h, time));
-            }
+    /// Plates that know these spells (name, icon, category, seconds) in place of the data's spell
+    /// table, for tests and pictures.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn knowing(spells: &[(&str, u32, u32, f64)]) -> Self {
+        let facts = spells.iter().map(|&(name, icon, category, duration)| {
+            let f = SpellFacts {
+                icon,
+                category,
+                duration,
+                beneficial: false,
+            };
+            (name.to_owned(), f)
+        });
+        Self {
+            spells: Some(Arc::new(facts.collect())),
+            ..Self::default()
         }
-        self.seen.retain(|_, (_, at)| time - *at < SEEN_SECONDS);
+    }
+
+    /// Keep up with this frame: who hit the player and the player's casts.
+    pub fn follow(&mut self, state: &GameState, time: f64, art: &crate::art::Art) {
         self.hits.retain(|(_, at)| time - *at < ATTACKER_SECONDS);
         self.hit_by.retain(|(_, at)| time - *at < ATTACKER_SECONDS);
         for h in &state.damage_hits {
@@ -215,6 +232,39 @@ impl Plates {
         self.hit_by.iter().any(|(id, _)| *id == plate.id) || self.attacked_by(&plate.name)
     }
 
+    /// The player's own debuffs on `on`, oldest first, where the settings and the world show them:
+    /// with Health Bars on and Creature Debuff Bars ticked. The nameplates and the target bar both
+    /// show these, the casts' and Dirty Fighting's alike.
+    #[must_use]
+    pub fn debuffs_on(
+        &self,
+        on: ObjectId,
+        state: &GameState,
+        settings: Settings,
+        time: f64,
+    ) -> Vec<Shown> {
+        if !settings.bar_debuffs
+            || settings.health_bars == HealthBars::Off
+            || !state.allows_feature(PLATES_FEATURE)
+        {
+            return Vec::new();
+        }
+        self.debuffs
+            .iter()
+            .filter(|d| d.on == on && d.ends > time)
+            .map(|d| {
+                #[allow(clippy::cast_possible_truncation)] // LINT-OK: a share.
+                let left = ((d.ends - time) / d.lasts.max(1.0)).clamp(0.0, 1.0) as f32;
+                Shown {
+                    spell: d.spell.clone(),
+                    icon: d.icon,
+                    left,
+                    seconds: d.ends - time,
+                }
+            })
+            .collect()
+    }
+
     /// The bar over `plate`, where the settings and the world have one there.
     #[must_use]
     pub fn bar(
@@ -253,38 +303,19 @@ impl Plates {
             return None;
         }
         let assessed = state.assessed.get(&plate.id).copied().unwrap_or_default();
-        let live = target
+        // Only a share the world sends now: the target's, or any from a world with the feed.
+        let share = target
             .and_then(|t| t.health)
             .or_else(|| state.healths.get(&plate.id).copied());
-        let (share, stale) = match live {
-            Some(h) => (Some(h), false),
-            None => match self.seen.get(&plate.id) {
-                Some((h, _)) => (Some(*h), true),
-                None => (None, false),
-            },
-        };
         let numbers = share.zip(assessed.max_health).map(|(s, max)| {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // LINT-OK: health.
             let now = (s.clamp(0.0, 1.0) * max as f32).round() as u32;
             (now, max)
         });
-        let debuffs = if settings.bar_debuffs {
-            self.debuffs
-                .iter()
-                .filter(|d| d.on == plate.id)
-                .map(|d| {
-                    #[allow(clippy::cast_possible_truncation)] // LINT-OK: a share.
-                    let left = ((d.ends - time) / d.lasts.max(1.0)).clamp(0.0, 1.0) as f32;
-                    (d.icon, left)
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let debuffs = self.debuffs_on(plate.id, state, settings, time);
         Some(Bar {
             share,
             numbers,
-            stale,
             level: assessed.level.or_else(|| target.and_then(|t| t.level)),
             debuffs,
         })
@@ -474,6 +505,55 @@ mod tests {
     }
 
     #[test]
+    fn a_dirty_fighting_effect_shows_with_the_casts_and_none_show_with_health_bars_off() {
+        use crate::ui::combat_numbers::Side;
+        use crate::ui::procs::{Dirty, Landed, Proc};
+        let art = crate::art::Art::empty();
+        let mut plates = Plates::knowing(&[
+            ("Imperil Other VI", 0x0600_1234, 2, 60.0),
+            ("Bleeding Blow", 0x0600_2345, 3, 20.0),
+        ]);
+        let mut state = GameState {
+            target: Some(drudge(7)),
+            cast_at: Some((1, ObjectId(7), "Drudge Ravener".into())),
+            ..GameState::default()
+        };
+        plates.follow(&state, 1.0, &art);
+        state.new_chat = landed();
+        plates.follow(&state, 2.0, &art);
+        let blow = |on, side| Landed {
+            on: ObjectId(on),
+            proc: Proc::Dirty(Dirty::Bleed, "Bleeding Blow"),
+            side,
+        };
+        plates.landed(
+            &[blow(7, Side::Outgoing), blow(8, Side::Incoming)],
+            2.0,
+            &art,
+        );
+        let on = |id, settings| -> Vec<String> {
+            plates
+                .debuffs_on(ObjectId(id), &state, settings, 3.0)
+                .into_iter()
+                .map(|d| d.spell)
+                .collect()
+        };
+        assert_eq!(
+            on(7, Settings::default()),
+            ["Imperil Other VI", "Bleeding Blow"]
+        );
+        assert!(
+            on(8, Settings::default()).is_empty(),
+            "not the one that hit the player"
+        );
+        let off = Settings {
+            health_bars: HealthBars::Off,
+            ..Settings::default()
+        };
+        assert!(on(7, off).is_empty());
+    }
+
+    #[test]
     fn a_cast_line_names_the_spell_and_who_it_went_on() {
         assert_eq!(
             cast_on("You cast Imperil Other VI on Drudge Ravener"),
@@ -488,7 +568,7 @@ mod tests {
     }
 
     #[test]
-    fn the_target_s_bar_is_live_and_another_keeps_its_last_share_greyed() {
+    fn the_target_s_bar_is_live_and_an_attacker_away_from_it_shows_no_health() {
         let art = crate::art::Art::empty();
         let mut plates = Plates::default();
         let settings = Settings::default();
@@ -519,10 +599,11 @@ mod tests {
             )
             .expect("the target's bar");
         assert_eq!(
-            (live.share, live.numbers, live.stale, live.level),
-            (Some(0.5), Some((95, 190)), false, Some(48))
+            (live.share, live.numbers, live.level),
+            (Some(0.5), Some((95, 190)), Some(48))
         );
-        // Another selected: Flamma keeps the half it had, greyed, while it is an attacker.
+        // Another selected: Flamma keeps its name and level while it is an attacker, and no
+        // health, which the game no longer sends for it.
         state.target = None;
         state.new_chat = vec![ChatLine {
             chat_type: u8::try_from(pyreal_client_model::chat::text_type::COMBAT_ENEMY)
@@ -531,7 +612,7 @@ mod tests {
             window: 0,
         }];
         plates.follow(&state, 2.0, &art);
-        let stale = plates
+        let away = plates
             .bar(
                 &plate(7, "Flamma", BlipKind::Creature, false),
                 &state,
@@ -539,7 +620,10 @@ mod tests {
                 2.0,
             )
             .expect("an attacker's bar");
-        assert_eq!((stale.share, stale.stale), (Some(0.5), true));
+        assert_eq!(
+            (away.share, away.numbers, away.level),
+            (None, None, Some(48))
+        );
         // A creature that neither is the target nor hit the player has no bar by default.
         assert_eq!(
             plates.bar(
@@ -622,18 +706,17 @@ mod tests {
         let bar = |id, kind, state: &GameState| {
             plates
                 .bar(&plate(id, "Someone", kind, false), state, settings, 0.0)
-                .map(|b| (b.share, b.stale))
+                .map(|b| b.share)
         };
-        assert_eq!(
-            bar(7, BlipKind::Creature, &state),
-            Some((Some(0.25), false))
-        );
-        assert_eq!(bar(9, BlipKind::Player, &state), Some((Some(1.0), false)));
+        assert_eq!(bar(7, BlipKind::Creature, &state), Some(Some(0.25)));
+        assert_eq!(bar(9, BlipKind::Player, &state), Some(Some(1.0)));
         assert_eq!(bar(2, BlipKind::Npc, &state), None, "no bars over NPCs");
-        // A world that doesn't send them has no bars over players.
+        // A world that doesn't send them has no bars over players, and a creature other than the
+        // target shows its name with no health.
         state.health_feed = false;
         state.healths.clear();
         assert_eq!(bar(9, BlipKind::Player, &state), None);
+        assert_eq!(bar(7, BlipKind::Creature, &state), Some(None));
     }
 
     #[test]

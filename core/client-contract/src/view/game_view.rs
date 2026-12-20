@@ -487,6 +487,12 @@ pub trait GameView: std::fmt::Debug {
         &[]
     }
 
+    /// The experience table's skill credits granted at each character level from level 0; empty
+    /// before the table is read.
+    fn level_credits(&self) -> &[u32] {
+        &[]
+    }
+
     /// Resolve the display text from gender, heritage, and creature type for the
     /// player -- the heritage text's first half.
     ///
@@ -935,6 +941,13 @@ pub trait GameView: std::fmt::Debug {
                 rows: Vec::new(),
             })
             .collect()
+    }
+
+    /// The spell components of the world's era as the Components tab lists them: those carried,
+    /// and the rest a player can hold at none carried, each category by tier. The default is
+    /// [`Self::spell_components`].
+    fn spell_components_in_world(&self) -> Vec<ComponentCategory> {
+        self.spell_components()
     }
 
     /// The enchantment registry's cooldown test on the **player's own** registry, for the

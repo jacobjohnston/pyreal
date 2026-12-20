@@ -434,6 +434,9 @@ const MENU_BUTTON: f32 = 34.0;
 /// How far the menu bar stands from the screen's right edge and its foot, layout units.
 const MENU_MARGIN: f32 = 14.0;
 
+/// The side of the icon left of each sub-menu entry's name, layout units.
+const MENU_ROW_ICON: f32 = 20.0;
+
 /// The menu bar in the lower right for `count` buttons close together, with room above and below
 /// them and its ground drawn: the bar, and each button's place on it, each on a whole pixel.
 pub(crate) fn menu_bar(p: &mut Painter<'_>, count: usize) -> (Rect, Vec<Rect>) {
@@ -609,6 +612,72 @@ pub fn target_health(t: &crate::ui::game::Target) -> Option<(f32, String)> {
         h,
         format!("{}%", pyreal_primitives::num::to_i32((h * 100.0).round())),
     ))
+}
+
+/// How long a debuff has left, in its tooltip's words: "It has 1 minute 5 seconds left."
+#[must_use]
+pub fn left_words(seconds: f64) -> String {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let s = seconds.max(0.0).ceil() as u64;
+    let unit = |n: u64, one: &str| match n {
+        1 => format!("1 {one}"),
+        n => format!("{n} {one}s"),
+    };
+    let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);
+    let parts: Vec<String> = [(h, "hour"), (m, "minute"), (s, "second")]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, one)| unit(n, one))
+        .collect();
+    if parts.is_empty() {
+        "It is about to end.".to_owned()
+    } else {
+        format!("It has {} left.", parts.join(" "))
+    }
+}
+
+/// The target bar's health channel, under the parameter bar, before the HUD Layout's placement.
+fn target_channel(k: f32, (sw, _): (f32, f32)) -> Rect {
+    let w = 440.0 * k;
+    Rect::new(sw / 2.0 - w / 2.0, 78.0 * k, w, 14.0 * k)
+}
+
+/// Where the target bar's `n` debuff icons stand under `bar`, left to right in rows as wide as the
+/// bar: large while one row holds them, smaller past that.
+#[must_use]
+pub fn debuff_cells(bar: Rect, n: usize, k: f32) -> Vec<Rect> {
+    let gap = 3.0 * k;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // LINT-OK: a count.
+    let fits = |s: f32| (((bar.w + gap) / (s + gap)).floor().max(1.0)) as usize;
+    let large = 24.0 * k;
+    let s = if n <= fits(large) { large } else { 18.0 * k };
+    let per_row = fits(s);
+    (0..n)
+        .map(|i| {
+            #[allow(clippy::cast_precision_loss)] // LINT-OK: a few icons.
+            let (col, row) = ((i % per_row) as f32, (i / per_row) as f32);
+            Rect::new(
+                bar.x + col * (s + gap),
+                bar.bottom() + 6.0 * k + row * (s + gap),
+                s,
+                s,
+            )
+        })
+        .collect()
+}
+
+/// A debuff's icon in `r` with the share of its time left along its foot.
+fn debuff_icon(p: &mut Painter<'_>, d: &crate::ui::plates::Shown, r: Rect, fade: f32) {
+    let k = p.scale;
+    p.fill(r.inset(-1.0), with_alpha(0xFF00_0000, fade));
+    if let Some(sprite) = p.art.ac_component(d.icon) {
+        p.sprite(&sprite, r, with_alpha(WHITE, fade));
+    }
+    let h = (r.h / 8.0).max(2.0 * k);
+    p.fill(
+        Rect::new(r.x, r.bottom() - h, r.w * d.left, h),
+        with_alpha(0xFFF3_D36C, fade),
+    );
 }
 
 impl Hud {
@@ -1419,21 +1488,6 @@ impl Hud {
                 if windows.is_open(WindowId::Layout) {
                     self.keep_layout();
                     windows.close(WindowId::Layout);
-                }
-            }
-            HudAsk::Size(name, size) => {
-                // The HUD Layout window holds the layout while it is open.
-                if windows.is_open(WindowId::Layout) {
-                    return;
-                }
-                let (lo, hi) = crate::ui::layout::SCALE_RANGE;
-                self.layout
-                    .placements
-                    .entry(name.to_owned())
-                    .or_default()
-                    .scale = size.clamp(lo, hi);
-                if let Err(e) = self.layout.save() {
-                    tracing::warn!("the HUD layout was not saved: {e}");
                 }
             }
         }
@@ -2821,6 +2875,16 @@ impl Hud {
         }
     }
 
+    /// Where the target bar's `n` debuff icons are shown on a screen `screen` at scale `k`, after
+    /// the HUD Layout's placement.
+    #[must_use]
+    pub fn target_debuff_rects(&self, n: usize, k: f32, screen: (f32, f32)) -> Vec<Rect> {
+        debuff_cells(target_channel(k, screen), n, k)
+            .into_iter()
+            .map(|r| self.layout.map_rect("target", r, k))
+            .collect()
+    }
+
     fn target_bar(
         &mut self,
         p: &mut Painter<'_>,
@@ -2829,11 +2893,8 @@ impl Hud {
         windows: &mut Windows,
     ) {
         let k = p.scale;
-        let (sw, _) = p.screen;
-        let w = 440.0 * k;
-        let x = sw / 2.0 - w / 2.0;
-        // Under the parameter bar.
-        let y = 78.0 * k;
+        let bar = target_channel(k, p.screen);
+        let (x, y, w) = (bar.x, bar.y, bar.w);
         let Some(t) = self.target_shown(state) else {
             if self.layout.editing {
                 layout::stand_in(p, Rect::new(x, y - 28.0 * k, w, 42.0 * k));
@@ -2853,7 +2914,6 @@ impl Hud {
             label = format!("Lv{l} {label}");
         }
         p.text(&name, x, y - 26.0 * k, &label);
-        let bar = Rect::new(x, y, w, 14.0 * k);
         let assessed = state.assessed.get(&t.id).and_then(|a| a.max_health);
         if let Some((full, mut s)) = target_health(t) {
             if let Some(max) = assessed {
@@ -2870,6 +2930,17 @@ impl Hud {
             let pct = TextStyle::new(Family::BarNumbers, 16.0, 0xFFFF_FFFF).edge(0xFF33_2211);
             let pw = p.measure(&pct, &s);
             p.text(&pct, bar.right() - pw, y - 22.0 * k, &s);
+        }
+        // The player's own debuffs on it under the bar, as its nameplate shows them.
+        let debuffs = self
+            .plates
+            .debuffs_on(t.id, state, self.awareness, ctx.time);
+        for (d, r) in debuffs.iter().zip(debuff_cells(bar, debuffs.len(), k)) {
+            debuff_icon(p, d, r, 1.0);
+            if ctx.over(&r) {
+                ctx.hot = true;
+                self.tip(d.spell.clone(), vec![left_words(d.seconds)]);
+            }
         }
         // An object's picture before the bar, as the game's item lists compose it, on its own
         // tile and with no slot frame; a creature or a person shows none.
@@ -3964,7 +4035,9 @@ impl Hud {
                                 .map_or(0.0, |key| p.measure(&key_style, key) + 24.0 * k)
                     })
                     .fold(0.0, f32::max)
-                    + 40.0 * k;
+                    + 40.0 * k
+                    + MENU_ROW_ICON * k
+                    + 8.0 * k;
                 let pad = 12.0 * k;
                 let h = row_h * items.len() as f32 + 2.0 * pad;
                 let mx = (r.x - w / 2.0 + size / 2.0).min(sw - w - margin);
@@ -3992,7 +4065,20 @@ impl Hud {
                     } else {
                         style.colour(0xFF80_8080)
                     };
-                    p.text_in(&s, row.offset(12.0 * k, 0.0), Align::Left, label);
+                    // Each entry's icon left of its name, brighter while the pointer is on it.
+                    let side = (MENU_ROW_ICON * k).round();
+                    let at = Rect::new(
+                        (row.x + 8.0 * k).round(),
+                        (row.y + (row.h - side) / 2.0).round(),
+                        side,
+                        side,
+                    );
+                    if let Some(icon) = p.piece(action.icon()) {
+                        let tint = if ctx.over(&row) { WHITE } else { 0xFFD0_D0D0 };
+                        p.sprite(&icon, at, tint);
+                    }
+                    let name_at = row.offset(at.right() - row.x + 8.0 * k, 0.0);
+                    p.text_in(&s, name_at, Align::Left, label);
                     if let Some(key) = &keys[j] {
                         let at = Rect::new(row.x, row.y, row.w - 12.0 * k, row.h);
                         p.text_in(&key_style, at, Align::Right, key);
@@ -4296,16 +4382,8 @@ impl Hud {
                 120.0 * k,
                 h,
             );
-            let fill = if b.stale {
-                0xFF80_4848
-            } else {
-                colours::HEALTH
-            };
             p.fill(bar.inset(-k), with_alpha(0xE010_0C08, fade));
-            kit::gauge(p, bar, share, with_alpha(fill, fade));
-            if b.stale {
-                p.fill(bar, with_alpha(0x5020_202A, fade));
-            }
+            kit::gauge(p, bar, share, with_alpha(colours::HEALTH, fade));
             let text = match b.numbers {
                 Some((now, max)) => format!("{now} / {max}"),
                 None => format!(
@@ -4324,17 +4402,10 @@ impl Hud {
             #[allow(clippy::cast_precision_loss)] // LINT-OK: a few icons.
             let row = b.debuffs.len() as f32 * (s + 2.0 * k);
             let y = name_top - s - 3.0 * k;
-            for (i, (icon, left)) in b.debuffs.iter().enumerate() {
+            for (i, d) in b.debuffs.iter().enumerate() {
                 #[allow(clippy::cast_precision_loss)] // LINT-OK: a few icons.
                 let r = Rect::new(middle - row / 2.0 + i as f32 * (s + 2.0 * k), y, s, s);
-                p.fill(r.inset(-1.0), with_alpha(0xFF00_0000, fade));
-                if let Some(sprite) = p.art.ac_component(*icon) {
-                    p.sprite(&sprite, r, with_alpha(WHITE, fade));
-                }
-                p.fill(
-                    Rect::new(r.x, r.bottom() - 2.0 * k, r.w * left, 2.0 * k),
-                    with_alpha(0xFFF3_D36C, fade),
-                );
+                debuff_icon(p, d, r, fade);
             }
             top = y;
         }
@@ -4814,6 +4885,25 @@ impl MenuAction {
         match self {
             Self::LogOut => bound.or_else(|| Some(ESCAPE_KEY_NAME.to_owned())),
             _ => bound,
+        }
+    }
+
+    /// The icon left of the entry's name: the menu bar's own where one fits, else a gold icon.
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Open(WindowId::Character) => "menu.character",
+            Self::Open(WindowId::Inventory) => "menu.inventory",
+            Self::Open(WindowId::RynthAi) => "icon.rynth",
+            Self::Open(WindowId::DreamWeave) => "icon.globe",
+            Self::Open(WindowId::Map) => "menu.map",
+            Self::Open(WindowId::House) => "icon.house",
+            Self::Open(WindowId::Admin) => "icon.crown",
+            Self::Open(WindowId::Layout) => "icon.layout",
+            Self::Open(WindowId::BugReport) => "icon.beetle",
+            // Settings.
+            Self::Open(_) => "menu.settings",
+            Self::LogOut => "menu.logout",
+            Self::Quit => "icon.power",
         }
     }
 

@@ -3844,8 +3844,8 @@ impl AwarenessRow {
             Self::RadarRings => "Draws faint rings on the radar at these distances, each with its distance beside it.",
             Self::RadarMarkers => "How the markers on the radar are stylized.",
             Self::MiniMap => "Draws the land under the radar's markers as it looks from above, with buildings and trees, and lets the radar zoom out to four times its reach.",
-            Self::HealthBars => "Shows a health bar under the names of creatures.",
-            Self::BarDebuffs => "Shows the debuffs you cast on a creature over its name, with the time left under each.",
+            Self::HealthBars => "Shows a health bar under the names of creatures. Most worlds send the health of your selection alone, so other creatures show their name and level.",
+            Self::BarDebuffs => "Shows the debuffs you cast on a creature over its name and under the target bar, with the time left under each. It needs Health Bars on.",
             Self::OwnBars => "Shows your health, stamina and mana as three thin bars under the middle of the screen.",
         }
     }
