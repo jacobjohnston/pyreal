@@ -144,6 +144,30 @@ fn a_walk_to_a_corpse_cut_short_goes_again_and_the_corpse_is_not_given_up() {
     );
 }
 
+#[test]
+fn with_walk_to_corpse_min_off_a_corpse_is_opened_from_where_the_character_stands() {
+    let mut inv = inventory(20);
+    let mut c = corpse(CORPSE, "Corpse of Drudge", 5.0);
+    c.place = Some(crate::Place {
+        cell: 0xA9B4_0021,
+        x: 65.0,
+        y: 60.0,
+        z: 0.0,
+    });
+    add_corpse(&mut inv, c, vec![keep(SWORD, "Sword", CORPSE)]);
+    let mut e = errands(inv);
+    option(&mut e, "rynth_walk_to_corpse_min", "off");
+    e.run(60);
+    assert!(
+        !e.commands()
+            .iter()
+            .any(|c| matches!(c, Command::Walk { .. })),
+        "{:?}",
+        e.commands()
+    );
+    assert_eq!(opened(&e), [CORPSE], "{:?}", e.commands());
+}
+
 /// A corpse whose walk is cut short by a hurt on the way, then the rest of the looting.
 fn hurt_on_the_way(amount: u32, what: &str) -> Errands {
     let mut inv = inventory(20);
@@ -250,6 +274,22 @@ fn without_a_salvaging_tool_salvage_stays_on_the_corpse() {
     e.run(60);
     assert!(taken(&e).is_empty());
     assert!(notes(&e).iter().any(|n| n.contains("no salvaging tool")));
+}
+
+#[test]
+fn with_loot_salvage_without_a_ust_salvage_is_taken_and_kept_in_the_pack() {
+    let mut inv = inventory(20);
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of Drudge", 5.0),
+        vec![salvage(SWORD, "Gold Goblet", CORPSE)],
+    );
+    let mut e = errands(inv);
+    option(&mut e, "rynth_loot_salvage_without_ust", "on");
+    e.run(60);
+    assert_eq!(taken(&e), [SWORD]);
+    assert!(salvaged(&e).is_empty());
+    assert!(!notes(&e).iter().any(|n| n.contains("no salvaging tool")));
 }
 
 #[test]
@@ -455,6 +495,39 @@ fn marks_decide_before_the_profile() {
 }
 
 #[test]
+fn each_pickup_and_its_rule_are_chat_messages_lines() {
+    use crate::activity::Routine;
+    let mut inv = inventory(20);
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of Drudge", 5.0),
+        vec![judged(
+            thing(SWORD, "Prismatic Taper", CORPSE),
+            Verdict::Keep,
+            "Tapers",
+        )],
+    );
+    let mut e = errands(inv);
+    e.run(80);
+    assert_eq!(taken(&e), [SWORD]);
+    let lines = e.engine.take_routine();
+    assert!(
+        lines.contains(&(
+            Routine::LootRule,
+            "Loot rule: Prismatic Taper -> [Keep] Tapers".to_owned()
+        )),
+        "{lines:?}"
+    );
+    assert!(
+        lines.contains(&(
+            Routine::LootPickup,
+            "Looted [Keep] Prismatic Taper".to_owned()
+        )),
+        "{lines:?}"
+    );
+}
+
+#[test]
 fn keep_up_to_counts_the_items_that_meet_the_rule() {
     let mut inv = inventory(20);
     let mut carried = thing(0x5000_0100, "Prismatic Taper", ME);
@@ -478,6 +551,44 @@ fn keep_up_to_counts_the_items_that_meet_the_rule() {
     let mut e = errands(inv);
     e.run(80);
     assert_eq!(taken(&e), [SWORD]);
+}
+
+#[test]
+fn keep_per_day_counts_the_pickups_in_its_window_not_the_pack() {
+    let mut inv = inventory(20);
+    let item = |id| {
+        let mut t = judged(
+            thing(id, "Treasure Map", CORPSE),
+            Verdict::KeepUpTo(2),
+            "Maps",
+        );
+        if let Some(j) = t.judged.as_mut() {
+            j.per_day = Some(("Maps".to_owned(), 24));
+        }
+        t
+    };
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of Drudge", 5.0),
+        vec![item(SWORD), item(RING)],
+    );
+    let loot = super::RynthLoot::default();
+    let store = loot.per_day_shared();
+    // One was picked up an hour ago and has since been used: it still counts.
+    let now = 1_796_040_000_000;
+    store.lock().unwrap().record("Maps", 1, now - 3_600_000);
+    let mut e = crate::sample_loot::Errands::looter(loot, inv);
+    e.switch(BotFeature::Loot, true).expect("allowed");
+    e.run(80);
+    assert_eq!(taken(&e), [SWORD]);
+    assert_eq!(store.lock().unwrap().count("maps", 24, now + 60_000), 2);
+    assert!(
+        notes(&e)
+            .iter()
+            .any(|n| n.contains("2 of 2 picked up in the last 24 h") && n.contains("is left")),
+        "{:?}",
+        notes(&e)
+    );
 }
 
 #[test]
@@ -615,6 +726,7 @@ fn settings_take_rynthais_ranges() {
         let value = match key {
             "rynth_loot_from" => "fellowship",
             "rynth_loot_mode" => "rares",
+            "rynth_walk_to_corpse_min" => "yes",
             k if ["_ms", "_yards", "_seconds", "_min", "_keep"]
                 .iter()
                 .any(|end| k.ends_with(end)) =>
@@ -2150,4 +2262,261 @@ fn a_salvage_panel_that_does_not_open_sends_the_batch_to_the_server_instead() {
         "{:?}",
         notes(&e)
     );
+}
+
+// Loot Nearby Chests.
+
+const PICK: u32 = 0x5000_0300;
+
+fn nearby_on() -> RynthSettings {
+    RynthSettings {
+        nearby_chests: true,
+        chest_relock_seconds: 60,
+        ..RynthSettings::default()
+    }
+}
+
+fn opens(e: &Errands) -> usize {
+    e.commands()
+        .iter()
+        .filter(|c| matches!(c, Command::Use(CHEST)))
+        .count()
+}
+
+fn uses_on_chest(e: &Errands) -> Vec<u32> {
+    e.commands()
+        .iter()
+        .filter_map(|c| match c {
+            Command::UseOn {
+                item,
+                target: CHEST,
+            } => Some(*item),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_nearby_chest_is_opened_looted_and_left_alone_until_it_resets() {
+    let mut inv = inventory(20);
+    let mut chest = locked_chest();
+    chest.locked = false;
+    chest.described = false;
+    add_corpse(&mut inv, chest, vec![keep(SWORD, "Sword", CHEST)]);
+    let mut e = with(nearby_on(), inv);
+    e.run(100);
+    assert!(
+        e.commands().contains(&Command::Appraise(CHEST)),
+        "{:?}",
+        e.commands()
+    );
+    assert_eq!(taken(&e), [SWORD], "{:?}", notes(&e));
+    assert!(notes(&e).iter().any(|n| n.contains("looted the Chest")));
+    // Left alone: not opened again inside the re-lock wait.
+    let opened = opens(&e);
+    e.run(200);
+    assert_eq!(opens(&e), opened, "{:?}", e.commands());
+}
+
+#[test]
+fn a_locked_nearby_chest_tries_each_key_once_then_a_lockpick() {
+    let mut inv = inventory(20);
+    put(&mut inv, thing(KEY, "Legendary Key", ME));
+    put(&mut inv, thing(KEY + 1, "Rusted Key", ME));
+    let mut pick = thing(PICK, "Reliable Lockpick", ME);
+    pick.lockpick = true;
+    put(&mut inv, pick);
+    for k in [KEY, KEY + 1] {
+        if let Some(t) = inv.items.get_mut(&k) {
+            t.key = true;
+        }
+    }
+    let mut chest = locked_chest();
+    chest.resist = Some(100);
+    chest.pick_percent = Some(80);
+    add_corpse(&mut inv, chest, vec![keep(SWORD, "Sword", CHEST)]);
+    let mut e = with(nearby_on(), inv);
+    e.fits.push((PICK, CHEST));
+    e.run(200);
+    assert_eq!(uses_on_chest(&e), [KEY, KEY + 1, PICK], "{:?}", notes(&e));
+    assert_eq!(taken(&e), [SWORD], "{:?}", notes(&e));
+}
+
+#[test]
+fn a_nearby_chest_no_key_fits_and_no_lockpick_opens_is_skipped_for_ten_minutes() {
+    let mut inv = inventory(20);
+    put(&mut inv, thing(KEY, "Legendary Key", ME));
+    if let Some(t) = inv.items.get_mut(&KEY) {
+        t.key = true;
+    }
+    let mut chest = locked_chest();
+    chest.resist = Some(100);
+    chest.pick_percent = Some(80);
+    add_corpse(&mut inv, chest, vec![keep(SWORD, "Sword", CHEST)]);
+    let mut e = with(nearby_on(), inv);
+    e.run(100);
+    assert_eq!(uses_on_chest(&e), [KEY]);
+    assert!(
+        notes(&e)
+            .iter()
+            .any(|n| n.contains("skipped the Chest because no key fits and you carry no lockpick")),
+        "{:?}",
+        notes(&e)
+    );
+    // The key that did not fit is never tried on it again, and nothing is tried for a while.
+    e.run(300);
+    assert_eq!(uses_on_chest(&e), [KEY]);
+    assert_eq!(opens(&e), 0);
+}
+
+#[test]
+fn with_loot_nearby_chests_off_a_shut_chest_is_left_alone() {
+    let mut inv = inventory(20);
+    let mut chest = locked_chest();
+    chest.locked = false;
+    add_corpse(&mut inv, chest, vec![keep(SWORD, "Sword", CHEST)]);
+    let mut e = errands(inv);
+    e.run(100);
+    assert_eq!(opens(&e), 0, "{:?}", e.commands());
+    assert!(!e.commands().contains(&Command::Appraise(CHEST)));
+}
+
+#[test]
+fn a_lock_is_picked_at_half_a_chance_or_better_as_rynthai_judges_it() {
+    use super::nearby::pick_tries;
+    assert_eq!(
+        pick_tries(Some((200, true)), true, true, Some(200), None),
+        Ok(3)
+    );
+    assert!(pick_tries(Some((199, true)), true, true, Some(200), None).is_err());
+    assert_eq!(
+        pick_tries(Some((300, true)), true, true, Some(100), None),
+        Ok(3)
+    );
+    assert!(pick_tries(Some((100, true)), true, true, Some(200), None)
+        .is_err_and(|w| w.contains("too low")));
+    // The server's own chance comes first.
+    assert_eq!(
+        pick_tries(Some((100, true)), true, true, Some(200), Some(60)),
+        Ok(3)
+    );
+    assert!(pick_tries(Some((300, false)), true, true, Some(10), None)
+        .is_err_and(|w| w.contains("isn't trained")));
+    assert!(pick_tries(Some((300, true)), true, true, Some(9999), None).is_err());
+    assert!(
+        pick_tries(Some((300, true)), true, true, None, None).is_err(),
+        "appraised, locked and no resistance"
+    );
+    assert_eq!(
+        pick_tries(Some((300, true)), false, true, None, None),
+        Ok(2),
+        "not appraised"
+    );
+}
+
+#[test]
+fn a_nearby_chest_whose_way_set_off_a_trap_is_left_for_good() {
+    let mut inv = inventory(20);
+    let mut chest = locked_chest();
+    chest.locked = false;
+    add_corpse(&mut inv, chest, vec![keep(SWORD, "Sword", CHEST)]);
+    let mut e = with(nearby_on(), inv);
+    e.world.obs.hazard_hits = vec![crate::hazard::HazardHit {
+        amount: 0,
+        what: "Tusker's Friend".into(),
+    }];
+    e.run(1);
+    e.world.obs.hazard_hits.clear();
+    e.run(300);
+    assert!(
+        notes(&e).iter().any(|n| n
+            .ends_with("the Chest was left because the way to it set off the Tusker's Friend.")),
+        "{:?}",
+        notes(&e)
+    );
+    assert!(taken(&e).is_empty(), "{:?}", e.commands());
+}
+
+// Jump When Looting.
+
+fn jumping(inv: Inventory) -> Errands {
+    let settings = RynthSettings {
+        jump_loot: true,
+        ..RynthSettings::default()
+    };
+    let mut e = with(settings, inv);
+    e.world.obs.character = Some(std::sync::Arc::new(crate::sample_combat::fighter()));
+    e
+}
+
+fn two_items() -> Inventory {
+    let mut inv = inventory(20);
+    add_corpse(
+        &mut inv,
+        my_kill(CORPSE, "Corpse of Drudge", 2.0),
+        vec![keep(SWORD, "Sword", CORPSE), keep(RING, "Ring", CORPSE)],
+    );
+    inv
+}
+
+/// The jumps and pickups sent, in order: `J` a jump, an item's id a pickup.
+fn jumps_and_takes(e: &Errands) -> Vec<Option<u32>> {
+    e.commands()
+        .iter()
+        .filter_map(|c| match c {
+            Command::TapJump => Some(None),
+            Command::Take { item, .. } => Some(Some(*item)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn with_jump_when_looting_each_corpse_item_is_taken_just_after_a_jump() {
+    let mut e = jumping(two_items());
+    e.run(100);
+    assert_eq!(
+        jumps_and_takes(&e),
+        [None, Some(SWORD), None, Some(RING)],
+        "{:?}",
+        e.commands()
+    );
+    assert_eq!(taken(&e), [SWORD, RING]);
+}
+
+#[test]
+fn jump_when_looting_is_off_by_default_and_never_jumps_in_a_fight_or_with_health_low() {
+    let mut e = errands(two_items());
+    e.world.obs.character = Some(std::sync::Arc::new(crate::sample_combat::fighter()));
+    e.run(100);
+    assert!(!e.commands().contains(&Command::TapJump), "off by default");
+    // Health under 80 percent: the pickups go without a jump.
+    let mut e = jumping(two_items());
+    let mut hurt = crate::sample_combat::fighter();
+    hurt.health = (hurt.health.1 / 2, hurt.health.1);
+    e.world.obs.character = Some(std::sync::Arc::new(hurt));
+    e.run(100);
+    assert!(
+        !e.commands().contains(&Command::TapJump),
+        "{:?}",
+        e.commands()
+    );
+    assert_eq!(taken(&e), [SWORD, RING]);
+}
+
+#[test]
+fn a_pickup_refused_after_a_jump_leaves_the_rest_of_the_corpse_without_one() {
+    let mut e = jumping(two_items());
+    e.refuse
+        .push((SWORD, "You are too far away (0x0584)".into()));
+    e.run(100);
+    let seen = jumps_and_takes(&e);
+    assert_eq!(seen.first(), Some(&None), "{seen:?}");
+    assert_eq!(seen.get(1), Some(&Some(SWORD)), "{seen:?}");
+    // The ring is taken with no jump before it.
+    let ring = seen
+        .iter()
+        .position(|s| *s == Some(RING))
+        .expect("the ring");
+    assert_ne!(seen[ring - 1], None, "{seen:?}");
 }

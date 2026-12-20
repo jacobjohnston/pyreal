@@ -400,3 +400,37 @@ fn an_unattended_hour_with_two_deaths_through_the_client_reads_back_as_its_repor
     );
     dir.cleanup().expect("cleaned up");
 }
+
+/// Leave Game On Death: a death stops the run, and a minute later Log out goes back to the
+/// character list while Exit the game logs out and closes the game.
+#[test]
+fn a_death_logs_out_or_closes_the_game_as_leave_game_on_death_says() {
+    for (close, sent, not_sent) in [(false, "log_off", "quit"), (true, "quit", "log_off")] {
+        let settings =
+            format!("after_death = \"stop\"\nlog_out_minutes = 1\nclose_game = {close}\n");
+        let (mut run, mut dir) = rig(&format!("leave-on-death-{close}"), &settings);
+        on(&mut run);
+        run.advance(10.0);
+        die_and_come_back(&mut run, LIFESTONE, 0.95, [0x8000_0B01, 0x8000_0B02]);
+        run.advance(5.0);
+        assert!(
+            matches!(phase(&mut run), Phase::Stopped(_)),
+            "close_game {close}: the death stops the run"
+        );
+        assert!(
+            !run.moves().iter().any(|m| m == sent),
+            "not before the minute"
+        );
+        run.advance(60.0);
+        let moves = run.moves();
+        assert!(
+            moves.iter().any(|m| m == sent),
+            "close_game {close}: {moves:?}"
+        );
+        assert!(
+            !moves.iter().any(|m| m == not_sent),
+            "close_game {close}: {moves:?}"
+        );
+        dir.cleanup().expect("cleaned up");
+    }
+}

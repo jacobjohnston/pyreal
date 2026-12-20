@@ -4,7 +4,9 @@
 //! Recharge Items, and RynthAi's Pets tab (each essence's role and the healing and cosmetic
 //! pets). Each change is in force at once and kept in the character's file.
 
+use crate::trace::cat_log;
 use pyreal_plugin_api::BotFeature;
+use pyreal_plugin_api::LogCat;
 
 use super::Native;
 
@@ -299,7 +301,7 @@ impl Native {
             .engine
             .set_option(BotFeature::Vitals, "items", &items.join("\n"))
         {
-            tracing::warn!("{why}");
+            cat_log!(warn, "automation", LogCat::Combat, "{why}");
         }
         self.in_force.heal.items = items;
         let (buff, _) = super::buff_settings(&self.doc.feature_text("auto-buff.toml"));
@@ -309,7 +311,7 @@ impl Native {
             "recharge_sources",
             &sources.join("\n"),
         ) {
-            tracing::warn!("{why}");
+            cat_log!(warn, "automation", LogCat::Combat, "{why}");
         }
         self.in_force.buff.recharge.sources = sources;
     }

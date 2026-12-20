@@ -992,9 +992,44 @@ impl Pen<'_, '_, '_> {
                 }
             }
             if self.over(&kr) {
-                self.tip("Keep up to", &["Loots the item until you carry this many."]);
+                let tip = if rule.per_day.is_some() {
+                    "Loots the item until this many were picked up in the window."
+                } else {
+                    "Loots the item until you carry this many."
+                };
+                self.tip("Keep up to", &[tip]);
             }
             x = kr.right() + self.u(16.0);
+            // Keep # per day, RynthAi's: the count is of pickups in a window, not of the pack.
+            let pr = Rect::new(x, y, self.u(90.0), h);
+            if let Some(on) = self.check("rule per day", pr, "Per Day", rule.per_day.is_some()) {
+                if let Some(d) = self.doc() {
+                    d.rules[i].per_day = on.then_some(24);
+                }
+            }
+            if self.over(&pr) {
+                self.tip(
+                    "Per Day",
+                    &[
+                        "Counts what this character picked up in the window, not what the pack holds,",
+                        "for items that get used or sold, such as treasure maps. Each pickup frees its",
+                        "place the window's hours after it was made. /ra loot today shows the counts.",
+                    ],
+                );
+            }
+            x = pr.right() + self.u(8.0);
+            if let Some(hours) = rule.per_day {
+                let hr = Rect::new(x, y, self.u(90.0), h);
+                if let Some(v) = self.number("per day hours", hr, i64::from(hours), 1) {
+                    if let Some(d) = self.doc() {
+                        d.rules[i].per_day = Some(u32::try_from(v.clamp(1, 168)).unwrap_or(24));
+                    }
+                }
+                if self.over(&hr) {
+                    self.tip("Hours", &["The window, from 1 to 168 hours. 24 is a day."]);
+                }
+                x = hr.right() + self.u(16.0);
+            }
         }
         let cr = Rect::new(x, y, self.u(60.0), h);
         if let Some(on) = self.check("rule on", cr, "On", rule.enabled()) {

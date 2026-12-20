@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use pyreal_plugin_api::{AutoDomain, BotFeature};
+use pyreal_plugin_api::{AutoDomain, BotFeature, LogCat};
 
 use crate::action::{Action, ActionKind};
 use crate::activity::{Activity, After, Answer, Priority, Report, Signal, Step, View, Want};
@@ -661,6 +661,10 @@ impl AutoSell {
 }
 
 impl<C: From<Command>> Activity<C> for AutoSell {
+    fn log_cat(&self) -> LogCat {
+        LogCat::Vendor
+    }
+
     fn id(&self) -> &str {
         "auto-sell"
     }

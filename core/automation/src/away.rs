@@ -16,7 +16,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use pyreal_plugin_api::combat::Side;
-use pyreal_plugin_api::{AutoDomain, BotFeature, CombatEvent};
+use pyreal_plugin_api::{AutoDomain, BotFeature, CombatEvent, LogCat};
 
 use crate::action::{Action, ActionKind};
 use crate::activity::{Activity, After, Answer, Priority, Report, Signal, Step, View, Want};
@@ -774,6 +774,10 @@ impl CorpseRun {
 }
 
 impl<C: From<Command>> Activity<C> for CorpseRun {
+    fn log_cat(&self) -> LogCat {
+        LogCat::Looting
+    }
+
     fn id(&self) -> &str {
         "corpse-recovery"
     }

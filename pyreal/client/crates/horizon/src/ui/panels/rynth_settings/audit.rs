@@ -80,7 +80,7 @@ fn tab_table(out: &mut String, tab: &Tab) {
             section = row.label.to_owned();
             continue;
         }
-        if !row.is_setting() {
+        if !row.is_setting() || ports::dropped(row.id).is_some() {
             continue;
         }
         let name = if section.is_empty() {
@@ -94,15 +94,6 @@ fn tab_table(out: &mut String, tab: &Tab) {
                 if !port.note.is_empty() {
                     says.push_str(". ");
                     says.push_str(port.note);
-                }
-                for (i, why) in port.greyed_items {
-                    // Pyreal's own choices where the row has them, else RynthAi's.
-                    let item = match row.kind {
-                        _ if !port.items.is_empty() => port.items.get(*i).copied().unwrap_or(""),
-                        Kind::Combo { items, .. } => items.get(*i).copied().unwrap_or(""),
-                        _ => "",
-                    };
-                    let _ = write!(says, " Greyed choice {}: {why}", item.trim());
                 }
                 ("yes", says)
             }
@@ -148,6 +139,22 @@ pub fn markdown() -> String {
     for tab in tabs() {
         tab_table(&mut out, tab);
     }
+    out.push_str("## Left out on purpose\n\nThese RynthAi rows are not drawn or counted.\n\n");
+    out.push_str("| Row | Why |\n| --- | --- |\n");
+    for tab in tabs() {
+        for row in tab.rows.iter().filter(|r| r.is_setting()) {
+            if let Some(d) = ports::dropped(row.id) {
+                let _ = writeln!(
+                    out,
+                    "| {}: {} | {} |",
+                    tab.name,
+                    cell(row.label.trim()),
+                    cell(d.why)
+                );
+            }
+        }
+    }
+    out.push('\n');
     out.push_str("## What to build next\n\nGrouped by feature, the largest first. Each says what the rows need.\n\n");
     // Each group's sentences (one for each way its rows fall short) and its rows.
     let mut groups: BTreeMap<&str, (Vec<&str>, Vec<String>)> = BTreeMap::new();

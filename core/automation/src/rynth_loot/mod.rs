@@ -19,7 +19,9 @@ mod chestkey;
 mod claim;
 mod ground;
 mod mana;
+mod nearby;
 mod packs;
+pub mod per_day;
 mod pickup;
 mod salvage;
 mod scrolls;
@@ -31,7 +33,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pyreal_plugin_api::combat::CombatEvent;
-use pyreal_plugin_api::{AutoDomain, BotFeature};
+use pyreal_plugin_api::{AutoDomain, BotFeature, LogCat};
 
 use crate::action::{Action, ActionKind};
 use crate::activity::{
@@ -54,6 +56,7 @@ use chestkey::{ChestKeys, KeyStep};
 use ground::Ground;
 pub use mana::is_stone as is_mana_stone;
 use mana::Mana;
+use nearby::{Nearby, NearbyStep};
 use packs::Packs;
 pub use pickup::{ChestPickup, PickupStep};
 pub use salvage::Tally;
@@ -81,6 +84,8 @@ const KEY_TIMEOUT: Duration = Duration::from_secs(12);
 #[derive(Debug, Clone)]
 enum Extra {
     Chest(KeyStep),
+    /// A step of Loot Nearby Chests.
+    Nearby(NearbyStep),
     Named(u32),
     GroundLook,
     GroundTake,
@@ -114,10 +119,25 @@ enum Kind {
     Read,
     /// Taken by a Keep # rule.
     Count(String),
+    /// Taken by a Keep # per day rule: its key and the units, counted once it lands.
+    PerDay(String, u32),
     /// Off the character's own corpse.
     Recover,
     /// Taken only to be drained into a mana stone.
     Tap,
+}
+
+impl Kind {
+    /// The rule's action as RynthAi's lines name it: `Looted [Keep] Pyreal`.
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Keep | Self::Recover => "Keep",
+            Self::Salvage => "Salvage",
+            Self::Learn(_) | Self::Read => "Read",
+            Self::Count(_) | Self::PerDay(..) => "KeepUpTo",
+            Self::Tap => "ManaTap",
+        }
+    }
 }
 
 /// A pickup under way.
@@ -211,12 +231,28 @@ enum Sent {
     Open,
     Appraise,
     Take,
+    /// A jump before a pickup (Jump When Looting).
+    Jump,
     Salvage(Batch),
     /// The salvaging tool used to open the salvage panel (Salvage Without The Panel off).
     OpenPanel,
     Read(u32),
     Extra(Extra),
 }
+
+/// What a jump before a pickup goes by this tick.
+#[derive(Debug, Clone, Copy, Default)]
+struct JumpFacts {
+    airborne: bool,
+    fight: bool,
+    /// Stamina, and health now and at most.
+    vitals: Option<(u32, (u32, u32))>,
+}
+
+/// A jump costs stamina: it is made only with more than this.
+const JUMP_STAMINA: u32 = 5;
+/// No jump while health is under this share of its most, so a heal is never held for one.
+const JUMP_HEALTH: f32 = 0.8;
 
 /// What the window shows of the chest looter.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -304,6 +340,12 @@ pub struct RynthLoot {
     refused_packs: BTreeMap<u32, Duration>,
     salvager: Salvager,
     salvage_shown: SalvageShown,
+    /// Keep # per day's pickups, shared with the host that keeps their file, and the time of day
+    /// in milliseconds since 1970 UTC at the last look.
+    per_day: per_day::PerDayShared,
+    wall_ms: u64,
+    /// The Chat Messages lines since the controller last asked.
+    routine: Vec<(crate::activity::Routine, String)>,
     /// A look over the packs for salvage by command.
     look: Option<Look>,
     scrolls: Scrolls,
@@ -338,6 +380,13 @@ pub struct RynthLoot {
     /// What the pack filling up left behind, while it is full.
     full: Option<String>,
     chest_keys: ChestKeys,
+    /// Loot Nearby Chests.
+    nearby: Nearby,
+    /// Jump When Looting: what the jump goes by this tick, the item a jump was made for, and a
+    /// corpse whose pickups go without one.
+    jump_facts: JumpFacts,
+    jumped_for: Option<u32>,
+    no_jump: Option<u32>,
     chest_shown: ChestShown,
     by_name: ByName,
     ground: Ground,
@@ -371,6 +420,12 @@ impl RynthLoot {
     #[must_use]
     pub fn chest_shown(&self) -> ChestShown {
         self.chest_shown.clone()
+    }
+
+    /// Keep # per day's pickups, which the host loads and saves.
+    #[must_use]
+    pub fn per_day_shared(&self) -> per_day::PerDayShared {
+        self.per_day.clone()
     }
 
     /// Salvaging's state, kept up to date.
@@ -408,6 +463,7 @@ impl RynthLoot {
             Sent::Salvage(batch) => self.salvager.stopped(batch, now),
             Sent::Read(id) => self.scrolls.stopped(*id),
             Sent::Extra(Extra::Chest(_)) => self.chest_keys.stopped(),
+            Sent::Extra(Extra::Nearby(_)) => self.nearby.stopped(),
             Sent::Extra(Extra::Drain { .. }) => self.mana.stop(),
             Sent::Extra(Extra::Unbox(_)) => self.aetheria.stop(),
             Sent::Extra(Extra::Look(id)) => self.look_stopped(*id),
@@ -478,13 +534,17 @@ impl RynthLoot {
     fn send_job<C: From<Command>>(&mut self, job: Job, now: Duration) -> Step<C> {
         match &job.extra {
             Extra::Chest(step) => self.chest_keys.step_sent(*step, now),
+            Extra::Nearby(step) => self.nearby.step_sent(*step, now),
             Extra::Named(id) => self.by_name.used(*id, now),
             Extra::Drain { stone, item } => self.drain_sent(*stone, *item, now),
             Extra::Unbox(target) => self.unbox_sent(*target, now),
             Extra::Look(id) => self.look_sent(*id, now),
             Extra::GroundLook | Extra::GroundTake => {}
         }
-        let key = matches!(job.extra, Extra::Chest(KeyStep::Key));
+        let key = matches!(
+            job.extra,
+            Extra::Chest(KeyStep::Key) | Extra::Nearby(NearbyStep::Key | NearbyStep::Pick)
+        );
         let step: Step<C> = self.act(
             Sent::Extra(job.extra),
             job.kind,
@@ -501,6 +561,7 @@ impl RynthLoot {
     fn extra_answered(&mut self, extra: &Extra, failed: Option<&str>, now: Duration) {
         match extra {
             Extra::Chest(_) => self.chest_keys.answered(failed, now),
+            Extra::Nearby(_) => self.nearby.answered(failed, now),
             Extra::GroundTake => {
                 if failed.is_some_and(|w| !w.is_empty() && !too_busy(w)) {
                     self.ground_refused(now);
@@ -738,7 +799,7 @@ impl RynthLoot {
             return Step::Working;
         }
         let at = format!("{} ({:.0} m)", claim.name, c.distance.max(0.0));
-        if claim.walks < MOST_WALKS {
+        if claim.walks < MOST_WALKS && self.settings.walk_to_corpse_min {
             if let Some(leg) = walk_leg(c, self.settings.range_min(), &self.hurt) {
                 claim.walks += 1;
                 claim.walked = true;
@@ -851,6 +912,9 @@ impl RynthLoot {
         if self.chest_keys.chest_id().is_some() || self.chest_keys.running() {
             notes.push(self.chest_keys.status());
         }
+        if let Some(line) = self.nearby.status() {
+            notes.push(line);
+        }
         notes.extend(self.recent.iter().cloned());
         self.report = Report {
             settings: Some(settings),
@@ -863,6 +927,10 @@ impl RynthLoot {
 }
 
 impl<C: From<Command>> Activity<C> for RynthLoot {
+    fn log_cat(&self) -> LogCat {
+        LogCat::Looting
+    }
+
     fn id(&self) -> &str {
         "auto-loot"
     }
@@ -988,6 +1056,18 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
     }
 
     fn see(&mut self, view: &View<'_>) {
+        if let Some(w) = view.world.wall {
+            self.wall_ms = w.unix_ms;
+        }
+        self.jump_facts = JumpFacts {
+            airborne: view.world.airborne,
+            fight: view.world.threat.engaged(),
+            vitals: view
+                .world
+                .character
+                .as_ref()
+                .map(|c| (c.stamina.0, c.health)),
+        };
         // A trap set off on the way to the corpse goes off again on every walk there.
         if let Some(hit) = view.world.hazard_hits.iter().find(|h| h.set_off()) {
             if self.claim.as_ref().is_some_and(|c| c.walked && !c.opened) {
@@ -1028,6 +1108,7 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
         self.by_name.tick(inv, view.now);
         self.ground_tick(inv, view.now);
         self.chest_tick(inv, view);
+        self.nearby_tick(inv, view);
         if self
             .chest_done
             .is_some_and(|id| !inv.containers.iter().any(|c| c.id == id && c.open))
@@ -1077,6 +1158,10 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
         }
         if self.chest_job(&inv, view).is_some() {
             return Some(Want::looting("The chest looter has its next step."));
+        }
+        let facts = self.nearby_facts(&inv, view);
+        if self.nearby.has_work(&inv, &facts, now) {
+            return Some(Want::looting("A chest is near."));
         }
         if now >= self.halt_until {
             if let Some(c) = self.claimable(&inv, now) {
@@ -1136,6 +1221,9 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
         self.tick_claim(now);
         if self.claim.is_none() && !inv.busy {
             if let Some(job) = self.chest_job(&inv, view) {
+                return self.send_job(job, now);
+            }
+            if let Some(job) = self.nearby_job(&inv, view) {
                 return self.send_job(job, now);
             }
         }
@@ -1332,7 +1420,7 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
                 }
             }
             Sent::Extra(extra) => self.extra_answered(&extra, failed, now),
-            Sent::Peace | Sent::Appraise => {}
+            Sent::Peace | Sent::Appraise | Sent::Jump => {}
         }
         self.update_report(Some(&inv));
         After::More
@@ -1348,6 +1436,7 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
         self.panel_open = false;
         self.boosting = false;
         self.chest_keys.stopped();
+        self.nearby.stopped();
         self.ground.reset();
         self.mana.stop();
         self.aetheria.stop();
@@ -1356,6 +1445,8 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
     fn switched_off(&mut self) {
         self.chest_keys
             .finish("looting was stopped", &mut self.notes);
+        self.nearby
+            .stand_down("looting was stopped", &mut self.notes);
         self.aetheria.cancel();
         self.packs.cancel();
         // Salvage asked for by command is not carried on later.
@@ -1366,7 +1457,18 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
     }
 
     fn take_notes(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.notes)
+        // Why loot was or wasn't taken: Show Loot Details shows them in the chat as well.
+        let notes = std::mem::take(&mut self.notes);
+        self.routine.extend(
+            notes
+                .iter()
+                .map(|n| (crate::activity::Routine::LootDetail, n.clone())),
+        );
+        notes
+    }
+
+    fn take_routine(&mut self) -> Vec<(crate::activity::Routine, String)> {
+        std::mem::take(&mut self.routine)
     }
 
     fn report(&self) -> Report {

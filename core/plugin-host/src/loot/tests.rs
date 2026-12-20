@@ -253,6 +253,20 @@ fn a_profiles_salvage_combine_ranges_read_after_its_rules() {
         .is_none());
 }
 
+/// RynthAi's Keep # per day block sets a Keep # rule's window by its index and name; an entry
+/// whose rule is not a Keep # of that name is not applied.
+#[test]
+fn a_keep_per_day_block_sets_the_window_of_the_keep_rule_it_names() {
+    // Keep 2 maps (action 10 has its count after the head), then a plain Keep.
+    let rules =
+        "UTL\r\n1\r\n2\r\nMaps\r\n\r\n0;10;7\r\n2\r\n3\r\n1\r\nGold\r\n\r\n0;1;7\r\n3\r\n1\r\n";
+    let body = "1\r\n3\r\n0\r\nMaps\r\n48\r\n1\r\nGold\r\n24\r\n0\r\nOther\r\n12\r\n";
+    let text = format!("{rules}RynthKeepPerDay\r\n{}\r\n{body}", body.len());
+    let p = Profile::read(&text).expect("the profile reads");
+    assert_eq!(p.rules[0].per_day, Some(48));
+    assert_eq!(p.rules[1].per_day, None, "Gold is a Keep rule, not Keep #");
+}
+
 /// A version-1 profile of one rule per pattern, named `R0`, `R1`, …, each matching an item's name.
 fn of_patterns(patterns: &[String]) -> String {
     let mut out = format!("UTL\r\n1\r\n{}\r\n", patterns.len());

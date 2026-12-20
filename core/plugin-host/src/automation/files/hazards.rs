@@ -6,6 +6,8 @@
 //! the suite folder for every server, as hazards are the same for every character. Every read
 //! and write does its best, and one that fails reads as empty or leaves the file as it was.
 
+use crate::trace::cat_log;
+use pyreal_plugin_api::LogCat;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -125,7 +127,12 @@ impl DungeonHazardStore {
     fn write(&self, landblock_key: u16, cells: &[u32]) {
         let lines: Vec<String> = cells.iter().map(|c| format!("0x{c:08X}")).collect();
         if let Err(e) = write_file(&self.path_for(landblock_key), text_of(&lines).as_bytes()) {
-            tracing::warn!("hazard cells were not kept: {e}");
+            cat_log!(
+                warn,
+                "automation",
+                LogCat::Navigation,
+                "hazard cells were not kept: {e}"
+            );
         }
     }
 
@@ -203,7 +210,13 @@ impl DungeonHazardStore {
     /// has, so another character's finds are kept too. A cell kept already writes nothing.
     pub fn append(&self, landblock_key: u16, cell_id: u32) {
         if let Err(e) = files::make_dirs(&self.folder) {
-            tracing::warn!("{} was not made: {e}", self.folder.display());
+            cat_log!(
+                warn,
+                "automation",
+                LogCat::Navigation,
+                "{} was not made: {e}",
+                self.folder.display()
+            );
             return;
         }
         let mut existing = self.load(landblock_key);

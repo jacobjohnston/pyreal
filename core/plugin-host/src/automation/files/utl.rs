@@ -209,6 +209,55 @@ pub fn read(text: &str) -> Result<Utl, String> {
     })
 }
 
+/// RynthAi's Keep # per day block (`LootPerDay`): its format line, the count, then each rule's
+/// index, name and hours.
+pub const PER_DAY_BLOCK: &str = "RynthKeepPerDay";
+
+/// Each rule's Keep # per day window in hours, from the block. An entry whose rule is not a
+/// Keep # of that name at that index is not applied.
+#[must_use]
+pub fn per_day_hours(u: &Utl) -> Vec<Option<u32>> {
+    let mut out = vec![None; u.rules.len()];
+    let Some(b) = u.blocks.iter().find(|b| b.name == PER_DAY_BLOCK) else {
+        return out;
+    };
+    if b.lines.first().map(|l| l.trim()) != Some("1") {
+        return out;
+    }
+    for e in b.lines.get(2..).unwrap_or_default().as_chunks::<3>().0 {
+        let (Ok(at), Ok(hours)) = (e[0].trim().parse::<usize>(), e[2].trim().parse::<i64>()) else {
+            continue;
+        };
+        if let Some(r) = u.rules.get(at) {
+            if r.head.get(1) == Some(&10) && r.name == e[1] {
+                let h = pyreal_automation::rynth_loot::per_day::clamp(hours);
+                out[at] = (h > 0).then_some(h);
+            }
+        }
+    }
+    out
+}
+
+/// The block for these rules' Keep # per day windows; none when no Keep # rule has one.
+#[must_use]
+pub fn per_day_block(rules: &[Rule], hours: &[Option<u32>]) -> Option<Block> {
+    let mut data = Vec::new();
+    for (i, (r, h)) in rules.iter().zip(hours).enumerate() {
+        if let Some(h) = h.filter(|h| *h > 0 && r.head.get(1) == Some(&10)) {
+            data.extend([i.to_string(), r.name.clone(), h.to_string()]);
+        }
+    }
+    if data.is_empty() {
+        return None;
+    }
+    let mut lines = vec!["1".to_owned(), (data.len() / 3).to_string()];
+    lines.extend(data);
+    Some(Block {
+        name: PER_DAY_BLOCK.into(),
+        lines,
+    })
+}
+
 /// A profile's text, line ends `\r\n`.
 #[must_use]
 pub fn write(u: &Utl) -> String {

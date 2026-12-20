@@ -84,6 +84,18 @@ pub struct RynthSettings {
     pub rares_mode: bool,
     /// `rynth_ground_loot` (Ground Loot): what lies on the ground that the profile wants.
     pub ground_loot: bool,
+    /// `rynth_nearby_chests` (Loot Nearby Chests): chests in loot range are opened and looted.
+    pub nearby_chests: bool,
+    /// `rynth_jump_loot` (Jump When Looting): a corpse's items are taken in a jump, which the
+    /// server lets skip the bend-down where its `allow_jump_loot` is on.
+    pub jump_loot: bool,
+    /// `rynth_loot_salvage_without_ust` (Loot Salvage Without A UST): with no salvaging tool, an
+    /// item only a Salvage rule wants is taken and kept in the pack.
+    pub salvage_without_ust: bool,
+    /// `rynth_walk_to_corpse_min` (Walk to Corpse Min before opening): the walk to a corpse ends
+    /// within Corpse Min before it is opened; off, it is opened from where the character stands
+    /// and the server walks it there.
+    pub walk_to_corpse_min: bool,
     /// `rynth_loot_names` (Loot by Name): names, `|` between them; `*part*` matches a part.
     pub loot_names: String,
     /// `rynth_loot_name_radius_yards`.
@@ -140,6 +152,10 @@ impl Default for RynthSettings {
             peace_before_open: true,
             rares_mode: false,
             ground_loot: false,
+            nearby_chests: false,
+            jump_loot: false,
+            salvage_without_ust: false,
+            walk_to_corpse_min: true,
             loot_names: String::new(),
             loot_name_radius_yards: 30.0,
             chest_relock_seconds: 125,
@@ -158,7 +174,7 @@ impl Default for RynthSettings {
 }
 
 /// Every key [`RynthSettings::set`] takes.
-pub const KEYS: [&str; 35] = [
+pub const KEYS: [&str; 39] = [
     "rynth_loot_from",
     "rynth_only_rare_corpses",
     "rynth_own_corpse",
@@ -181,6 +197,10 @@ pub const KEYS: [&str; 35] = [
     "rynth_peace_before_open",
     "rynth_loot_mode",
     "rynth_ground_loot",
+    "rynth_nearby_chests",
+    "rynth_jump_loot",
+    "rynth_loot_salvage_without_ust",
+    "rynth_walk_to_corpse_min",
     "rynth_loot_names",
     "rynth_loot_name_radius_yards",
     "rynth_chest_relock_seconds",
@@ -267,6 +287,10 @@ impl RynthSettings {
                 };
             }
             "rynth_ground_loot" => self.ground_loot = flag()?,
+            "rynth_nearby_chests" => self.nearby_chests = flag()?,
+            "rynth_jump_loot" => self.jump_loot = flag()?,
+            "rynth_loot_salvage_without_ust" => self.salvage_without_ust = flag()?,
+            "rynth_walk_to_corpse_min" => self.walk_to_corpse_min = flag()?,
             "rynth_loot_names" => self.loot_names = super::byname::clean_list(value),
             "rynth_loot_name_radius_yards" => {
                 self.loot_name_radius_yards = number()?.clamp(3.0, 200.0);

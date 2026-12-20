@@ -1893,6 +1893,9 @@ impl HorizonFrontEnd {
                 crate::options::REMEMBER_WINDOWS_KEY => {
                     options.remember_windows = value == "true";
                 }
+                crate::options::TRACK_MONSTERS_KEY => {
+                    options.track_monster_places = value == "true";
+                }
                 "item-counts" => options.item_counts = value == "true",
                 "sort-loot" => options.sort_loot = value == "true",
                 "effects-ending" => {

@@ -28,6 +28,8 @@ pub struct LootRule {
     pub action: i64,
     /// How many Keep # keeps.
     pub keep_count: Option<i64>,
+    /// Keep # per day: the window in hours Keep # counts pickups over, none for the pack.
+    pub per_day: Option<u32>,
     pub reqs: Vec<LootReq>,
 }
 
@@ -89,6 +91,7 @@ impl LootRule {
             priority: 0,
             action: 1,
             keep_count: None,
+            per_day: None,
             reqs: Vec::new(),
         }
     }
@@ -125,6 +128,7 @@ impl LootRule {
             self.keep_count.get_or_insert(1);
         } else {
             self.keep_count = None;
+            self.per_day = None;
         }
     }
 

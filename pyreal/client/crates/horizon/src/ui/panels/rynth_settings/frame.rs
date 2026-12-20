@@ -7,6 +7,7 @@
 use pyreal_rynthai_panel::flat::{self, Look, RowMark};
 use pyreal_rynthai_panel::glyphs::Glyph;
 use pyreal_rynthai_panel::ui::Face;
+use pyreal_ui_kit::widgets::paragraphs;
 
 use super::bind::Bind;
 use super::draw::{Ask, Pen, NUMBER_W, OFF};
@@ -14,6 +15,7 @@ use super::ports::{self, Status};
 use super::{tabs, Kind, Row, Tab, Val};
 use crate::draw::Rect;
 use crate::ui::panels::WindowId;
+use pyreal_plugin_api::{LogCat, TraceLevel, TraceLevels};
 
 /// What the badge on a row with nothing behind it says.
 pub(super) const BADGE: &str = "Not ported yet";
@@ -26,6 +28,8 @@ const BADGE_W: f32 = 96.0;
 const BADGE_H: f32 = 16.0;
 const GAP: f32 = 8.0;
 const CHECK_H: f32 = 24.0;
+/// The trace categories go three to a row.
+const TRACE_COLUMNS: usize = 3;
 const LINE_H: f32 = 26.0;
 const LIST_W: f32 = 180.0;
 const ITEM_H: f32 = 22.0;
@@ -314,6 +318,7 @@ impl Pen<'_, '_, '_, '_> {
         let leave_out = self.s.hide_missing || !self.data.unported;
         let drawn = |row: &Row| {
             self.data.holds(row.when)
+                && ports::dropped(row.id).is_none()
                 && !(leave_out && row.is_setting() && ports::port_of(row.id).is_none())
         };
         // A section is drawn while something under it is, when rows are being left out.
@@ -328,7 +333,9 @@ impl Pen<'_, '_, '_, '_> {
             // A heading over rows that are all left out by their conditions (RynthILT's Vaulted
             // Dungeons, which Pyreal has not) is left out with them.
             let held = tab.rows[at..end].iter().any(|r| {
-                !matches!(r.kind, Kind::Section | Kind::Spacer) && self.data.holds(r.when)
+                !matches!(r.kind, Kind::Section | Kind::Spacer)
+                    && self.data.holds(r.when)
+                    && ports::dropped(r.id).is_none()
             });
             for (i, row) in tab.rows[at..end].iter().enumerate() {
                 let k = &mut keep[at + i];
@@ -363,7 +370,10 @@ impl Pen<'_, '_, '_, '_> {
             Kind::Note => {
                 let t = self.ui.t;
                 let style = self.ui.style(Face::Narrow10, t.faint, 0.0);
-                let lines = self.ui.p.wrap(&style, row.label, r.w);
+                let lines: Vec<String> = paragraphs(row.label)
+                    .iter()
+                    .flat_map(|para| self.ui.p.wrap(&style, para, r.w))
+                    .collect();
                 let line_h = self.u(14.0);
                 *y += self.u(2.0);
                 for line in &lines {
@@ -405,7 +415,10 @@ impl Pen<'_, '_, '_, '_> {
         let height = match row.kind {
             Kind::Bool { .. } => CHECK_H,
             Kind::Text { .. } => 48.0,
-            Kind::Trace => 52.0,
+            Kind::Trace => {
+                let rows = LogCat::ALL.len().div_ceil(TRACE_COLUMNS);
+                26.0 + flat::CONTROL_H + 4.0 + f32::from(u8::try_from(rows).unwrap_or(6)) * CHECK_H
+            }
             _ => LINE_H,
         };
         let h = self.u(height);
@@ -598,34 +611,69 @@ impl Pen<'_, '_, '_, '_> {
             Kind::Trace => {
                 let line = Rect::new(r.x, row_rect.y, ctl_right - r.x, top_line);
                 self.words(line, Face::Narrow11, label_colour, label);
+                let levels = match &value {
+                    Val::Text(words) => TraceLevels::parse(words),
+                    _ => TraceLevels::default(),
+                };
                 let a = Rect::new(r.x, row_rect.y + top_line + self.u(2.0), self.u(76.0), ch);
-                flat::key(
+                if flat::key(
                     &mut self.ui,
                     &format!("{} all on", row.id),
                     a,
                     "All on",
-                    OFF,
-                );
+                    look,
+                ) && usable
+                {
+                    let mut all = levels;
+                    for c in LogCat::ALL.into_iter().filter(|c| !levels.traced(*c)) {
+                        all.set(c, TraceLevel::Trace);
+                    }
+                    self.asks.push(Ask::Set(row.id, Val::Text(all.to_words())));
+                }
                 let b = Rect::new(a.right() + self.u(4.0), a.y, self.u(76.0), ch);
-                flat::key(
+                if flat::key(
                     &mut self.ui,
                     &format!("{} all off", row.id),
                     b,
                     "All off",
-                    OFF,
-                );
-                let words = Rect::new(
-                    b.right() + self.u(10.0),
-                    a.y,
-                    ctl_right - b.right() - self.u(10.0),
-                    a.h,
-                );
-                self.words(
-                    words,
-                    Face::Narrow10,
-                    t.faint,
-                    "RynthAi's trace categories, three to a row.",
-                );
+                    look,
+                ) && usable
+                {
+                    self.asks.push(Ask::Set(row.id, Val::Text(String::new())));
+                }
+                let top = a.bottom() + self.u(4.0);
+                let column = (ctl_right - r.x) / 3.0;
+                for (i, c) in LogCat::ALL.into_iter().enumerate() {
+                    let (col, line) = (i % TRACE_COLUMNS, i / TRACE_COLUMNS);
+                    let at = Rect::new(
+                        r.x + column * f32::from(u8::try_from(col).unwrap_or(0)),
+                        top + self.u(CHECK_H) * f32::from(u8::try_from(line).unwrap_or(0)),
+                        column,
+                        self.u(CHECK_H),
+                    );
+                    let text = if levels.get(c) == TraceLevel::Info {
+                        format!("{} +log", c.name())
+                    } else {
+                        c.name().to_owned()
+                    };
+                    let name = format!("{} {}", row.id, c.name());
+                    if let Some(on) =
+                        flat::check(&mut self.ui, &name, at, &text, levels.traced(c), look)
+                    {
+                        if usable {
+                            let mut now = levels;
+                            now.set(
+                                c,
+                                if on {
+                                    TraceLevel::Trace
+                                } else {
+                                    TraceLevel::Off
+                                },
+                            );
+                            self.asks.push(Ask::Set(row.id, Val::Text(now.to_words())));
+                        }
+                    }
+                }
             }
             _ => {}
         }
@@ -647,12 +695,13 @@ impl Pen<'_, '_, '_, '_> {
                         .text(style, tag.right() - w - self.u(2.0), tag.y, tag.h, &shown);
                     self.s.texts.push(says.to_owned());
                     if self.ui.ctx.over_quiet(&row_rect) {
-                        let mut lines = vec![why.as_str()];
-                        lines.extend(row.tip.lines());
+                        let mut lines = vec![why.as_str(), row.tip];
+                        lines.retain(|l| !l.is_empty());
                         self.ui.tip(label, &lines);
                     }
                 } else if self.ui.ctx.over_quiet(&row_rect) {
-                    let mut lines: Vec<&str> = row.tip.lines().collect();
+                    let mut lines = vec![row.tip];
+                    lines.retain(|l| !l.is_empty());
                     if let Some(p) = port {
                         if !p.note.is_empty() {
                             lines.push(p.note);
@@ -675,8 +724,8 @@ impl Pen<'_, '_, '_, '_> {
                         _ => "Pyreal has no setting for this yet.",
                     };
                     let first = format!("{BADGE}. {missing}");
-                    let mut lines = vec![first.as_str()];
-                    lines.extend(row.tip.lines());
+                    let mut lines = vec![first.as_str(), row.tip];
+                    lines.retain(|l| !l.is_empty());
                     self.ui.tip(label, &lines);
                 }
             }
@@ -685,8 +734,7 @@ impl Pen<'_, '_, '_, '_> {
         anchor
     }
 
-    /// The list of the combo row `id` open under `anchor`, each item with its place; an item
-    /// Pyreal can't do is greyed and says why.
+    /// The list of the combo row `id` open under `anchor`, each item with its place.
     fn list(&mut self, body: Rect, anchor: Rect, id: &'static str) {
         let Some(row) = tabs()
             .iter()
@@ -706,25 +754,11 @@ impl Pen<'_, '_, '_, '_> {
             .get(id)
             .cloned()
             .unwrap_or_else(|| items.iter().map(|s| (*s).to_owned()).collect());
-        let port = ports::port_of(id);
         let current = match self.data.value(row) {
             Val::Pick(i) => i,
             _ => 0,
         };
-        // A choice Pyreal can't do, and why; left out where what isn't ported is not shown.
-        let why_not = |n: usize| {
-            port.and_then(|p| {
-                p.greyed_items
-                    .iter()
-                    .find(|(i, _)| *i == n)
-                    .map(|(_, w)| *w)
-            })
-        };
-        let shown: Vec<(usize, &String)> = names
-            .iter()
-            .enumerate()
-            .filter(|(n, _)| self.data.unported || why_not(*n).is_none())
-            .collect();
+        let shown: Vec<(usize, &String)> = names.iter().enumerate().collect();
         let line = self.u(ITEM_H);
         let pad = self.u(4.0);
         #[allow(clippy::cast_precision_loss)]
@@ -754,10 +788,8 @@ impl Pen<'_, '_, '_, '_> {
             if ir.bottom() > r.bottom() {
                 break;
             }
-            let says = why_not(n).map(|w| format!("{BADGE}. {w}"));
-            let look = says.as_deref().map_or(Look::Plain, Look::Off);
             let item = format!("{id} item {n}");
-            if flat::menu_row(&mut self.ui, &item, ir, name, n == current, look) {
+            if flat::menu_row(&mut self.ui, &item, ir, name, n == current, Look::Plain) {
                 self.asks.push(Ask::Set(row.id, Val::Pick(n)));
                 self.s.picking = None;
             }

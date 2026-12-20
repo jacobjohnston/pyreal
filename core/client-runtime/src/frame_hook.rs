@@ -358,6 +358,8 @@ pub struct BodyMotion {
     /// stance (at peace, from standing), read from its motion table; `None` when the table does
     /// not say.
     pub pickup_secs: Option<f64>,
+    /// It is off the ground: in a jump, or falling.
+    pub airborne: bool,
 }
 
 impl BodyMotion {
@@ -379,6 +381,7 @@ impl BodyMotion {
             } else {
                 None
             },
+            airborne: !body.on_ground(),
         }
     }
 }

@@ -16,7 +16,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::Duration;
 
-use pyreal_plugin_api::{AutoDomain, BotFeature};
+use pyreal_plugin_api::{AutoDomain, BotFeature, LogCat};
 
 use crate::action::{Action, ActionKind};
 use crate::activity::{Activity, After, Answer, Priority, Report, Step, View, Want};
@@ -198,6 +198,10 @@ impl State {
 }
 
 impl<C: From<Command>> Activity<C> for HazardEscape {
+    fn log_cat(&self) -> LogCat {
+        LogCat::Navigation
+    }
+
     fn id(&self) -> &str {
         "escape-hazards"
     }

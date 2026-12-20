@@ -68,6 +68,46 @@ impl RynthLoot {
             .sum()
     }
 
+    /// Keep # per day: taken while fewer than `cap` were picked up for `key` in the last `hours`,
+    /// counting the pickup under way; at the count it is left, said once for each item.
+    fn per_day_decide(&mut self, t: &Thing, key: &str, hours: u32, cap: u32) -> Decision {
+        use super::per_day::{duration, window_text};
+        let on_way = self
+            .claim
+            .as_ref()
+            .and_then(|c| c.taking.as_ref())
+            .filter(|w| w.item != t.id)
+            .map_or(0, |w| match &w.kind {
+                Kind::PerDay(k, units) if k.eq_ignore_ascii_case(key) => *units,
+                _ => 0,
+            });
+        let (have, next) = self.per_day.lock().map_or((0, None), |s| {
+            (
+                s.count(key, hours, self.wall_ms) + on_way,
+                s.next_free(key, hours, cap, self.wall_ms),
+            )
+        });
+        let window = window_text(hours);
+        if have < cap {
+            self.notes.push(format!(
+                "Keep # per day {key:?} has {have} of {cap} picked up in the last {window}, so {} \
+                 is looted.",
+                t.name
+            ));
+            return Decision::Take(Kind::PerDay(key.to_owned(), t.stack.max(1)));
+        }
+        let next = next
+            .filter(|ms| *ms > 0)
+            .map(|ms| format!(", and the next frees in {}", duration(ms)))
+            .unwrap_or_default();
+        self.say_once(format!(
+            "Keep # per day {key:?} has {have} of {cap} picked up in the last {window}{next}, so {} \
+             is left.",
+            t.name
+        ));
+        Decision::Leave
+    }
+
     /// A rare, then the player's marks, then a scroll to learn from, then a mana stone, then the
     /// profile, then an item to drain. In rares mode only rares, mana stones and marks. An item is
     /// taken to drain only where `tap_from` says it may be.
@@ -131,6 +171,9 @@ impl RynthLoot {
             Verdict::Salvage => {
                 if inv.salvage_tool.is_some() {
                     Decision::Take(Kind::Salvage)
+                } else if self.settings.salvage_without_ust {
+                    // Kept in the pack for a character that salvages elsewhere.
+                    Decision::Take(Kind::Keep)
                 } else {
                     self.say_once(
                         "Salvage is left on corpses because there is no salvaging tool in the pack."
@@ -138,6 +181,10 @@ impl RynthLoot {
                     );
                     Decision::Leave
                 }
+            }
+            Verdict::KeepUpTo(n) if j.per_day.is_some() => {
+                let (key, hours) = j.per_day.clone().unwrap_or_default();
+                self.per_day_decide(t, &key, hours, n)
             }
             Verdict::KeepUpTo(n) => {
                 if self.held(inv, &rule) < n {
@@ -344,6 +391,24 @@ impl RynthLoot {
         open(false).or_else(|| open(true))
     }
 
+    /// Whether a jump goes before the pickup of `id` from `c`: once for each item, from a corpse,
+    /// on the ground, with stamina to spare, and never in a fight or with health low.
+    fn jump_first(&self, c: &Container, id: u32) -> bool {
+        let f = self.jump_facts;
+        self.settings.jump_loot
+            && c.source != Source::Chest
+            && self.no_jump != Some(c.id)
+            && self.jumped_for != Some(id)
+            && !f.airborne
+            && !f.fight
+            && f.vitals.is_some_and(|(stamina, (hp, most))| {
+                #[allow(clippy::cast_precision_loss)]
+                // LINT-OK: health points.
+                let share = hp as f32 / most.max(1) as f32;
+                stamina > super::JUMP_STAMINA && share >= super::JUMP_HEALTH
+            })
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn pick_up<C: From<Command>>(
         &mut self,
@@ -398,6 +463,20 @@ impl RynthLoot {
                 Some(pack),
             )
         };
+        // Jump When Looting: the jump first, and the pickup sent while in the air, which the
+        // server lets skip the bend-down (`allow_jump_loot`). A jump after the pickup would stop
+        // the server's walk to it.
+        if self.jump_first(c, id) {
+            self.jumped_for = Some(id);
+            let what = format!("jumping to take the {} in the air", t.name);
+            return self.act(
+                Sent::Jump,
+                ActionKind::Move,
+                AutoDomain::Nav,
+                Command::TapJump,
+                what,
+            );
+        }
         let what = format!("taking the {} from the {name}", t.name);
         let spell = t.learn;
         if kind == Kind::Salvage && pack.is_some() {
@@ -406,6 +485,13 @@ impl RynthLoot {
         // Noted as it goes, so it holds the stone's place even if its arrival is never seen.
         if kind == Kind::Tap {
             self.mana.sent(id, now);
+        }
+        // The rule it was taken by, as RynthAi says it at each pickup (Show Loot Rule).
+        if let Some(rule) = t.judged.as_ref().and_then(|j| j.rule.as_deref()) {
+            self.routine.push((
+                crate::activity::Routine::LootRule,
+                format!("Loot rule: {} -> [{}] {rule}", t.name, kind.label()),
+            ));
         }
         if let Some(claim) = self.claim.as_mut() {
             claim.taking = Some(Taking {
@@ -429,6 +515,10 @@ impl RynthLoot {
 
     /// The item left the corpse.
     pub(super) fn arrived(&mut self, taking: &Taking, now: Duration) {
+        self.routine.push((
+            crate::activity::Routine::LootPickup,
+            format!("Looted [{}] {}", taking.kind.label(), taking.name),
+        ));
         if let Some(claim) = self.claim.as_mut().filter(|c| c.id == taking.from) {
             claim.taking = None;
             claim.taken += 1;
@@ -450,6 +540,11 @@ impl RynthLoot {
             }
             Kind::Count(rule) => {
                 self.counted.insert(taking.item, rule.clone());
+            }
+            Kind::PerDay(key, units) => {
+                if let Ok(mut s) = self.per_day.lock() {
+                    s.record(key, *units, self.wall_ms);
+                }
             }
             Kind::Tap => self.mana.looted(taking.item, now),
             Kind::Keep | Kind::Recover => {}
@@ -480,6 +575,13 @@ impl RynthLoot {
         let Some(taking) = self.claim.as_ref().and_then(|c| c.taking.clone()) else {
             return;
         };
+        // A pickup in a jump refused: the hop may take the character out of reach, so the rest of
+        // this corpse goes without one.
+        if failed.is_some_and(|w| !w.is_empty() && !too_busy(w))
+            && self.jumped_for == Some(taking.item)
+        {
+            self.no_jump = Some(taking.from);
+        }
         let Some(why) = failed else {
             if let Some(t) = self.claim.as_mut().and_then(|c| c.taking.as_mut()) {
                 t.done_at = Some(now);

@@ -21,8 +21,10 @@
 //! after them. A route's leg never gives up and never passes its point over. Any other walk fails
 //! `stuck` where the ladder would start over.
 
+use crate::trace::cat_log;
 use pyreal_client_runtime::frame_hook::{HookFrame, NavKey, NavRequest, Places};
 use pyreal_client_runtime::travel::{TravelAllow, TravelPlan, TravelRequest, TravelTarget};
+use pyreal_plugin_api::LogCat;
 use pyreal_primitives::Position;
 
 use super::route_leg::RouteLeg;
@@ -645,8 +647,10 @@ impl Recovery {
             return false;
         }
         if let Some(d) = self.detour.take() {
-            tracing::info!(
-                target: "nav",
+            cat_log!(
+                info,
+                "nav",
+                LogCat::Navigation,
                 "recovery #{} called off: the walk's point changed",
                 d.number
             );
@@ -680,7 +684,7 @@ impl Recovery {
             "Navigation couldn't find a way back to its point after {} tries, so it goes on with the jump and the steps aside.",
             self.detours
         );
-        tracing::info!(target: "nav", "{line}");
+        cat_log!(info, "nav", LogCat::Navigation, "{line}");
         self.said.push(line);
     }
 
@@ -694,8 +698,10 @@ impl Recovery {
         } else {
             ""
         };
-        tracing::info!(
-            target: "nav",
+        cat_log!(
+            info,
+            "nav",
+            LogCat::Navigation,
             "recovery #{} {} after {:.1} s: why {}{pass}; {} re-plans; result {result}",
             d.number,
             if ok { "OK" } else { "FAILED" },
@@ -961,8 +967,10 @@ impl Nav {
                 let moved = there.map_or(0.0, |p| places::ground_distance(&p, me));
                 d.replanning = moved > REPLAN_MOVED;
                 d.planned = false;
-                tracing::info!(
-                    target: "nav",
+                cat_log!(
+                    info,
+                    "nav",
+                    LogCat::Navigation,
                     "recovery #{} goes on after a stop{}",
                     d.number,
                     if d.replanning {
@@ -975,7 +983,7 @@ impl Nav {
                 self.run(frame, &plugin, false);
                 Self::let_go_of(frame, &mut self.held);
                 for s in self.park(r.clone(), rejoin) {
-                    tracing::warn!(target: "nav", "a detour replaced {s:?}");
+                    cat_log!(warn, "nav", LogCat::Navigation, "a detour replaced {s:?}");
                 }
                 if let (Some(d), Some(j)) = (self.recovery.detour.as_mut(), self.journey.as_ref()) {
                     d.travel = Some(j.travel);
@@ -1143,8 +1151,10 @@ impl Nav {
             && !r.leg.as_ref().is_some_and(RouteLeg::tight)
             && d <= PATROL_BLOCKED
         {
-            tracing::info!(
-                target: "nav",
+            cat_log!(
+                info,
+                "nav",
+                LogCat::Navigation,
                 "patrol waypoint is blocked {d:.1} m away, so it is passed | {where_}"
             );
             self.recovery.stuck = 0;
@@ -1152,8 +1162,10 @@ impl Nav {
         }
         if self.recovery.stuck >= RESTART_AFTER {
             if !route {
-                tracing::info!(
-                    target: "nav",
+                cat_log!(
+                    info,
+                    "nav",
+                    LogCat::Navigation,
                     "stuck x{} after the whole ladder, so the walk fails | {where_}",
                     self.recovery.stuck
                 );
@@ -1161,8 +1173,10 @@ impl Nav {
                 return Recovered::Failed("stuck".into());
             }
             // Nothing shook it loose. A point is never passed over: the ladder starts over.
-            tracing::info!(
-                target: "nav",
+            cat_log!(
+                info,
+                "nav",
+                LogCat::Navigation,
                 "stuck x{} and still stuck, so the escapes start over | {where_}",
                 self.recovery.stuck
             );
@@ -1180,7 +1194,12 @@ impl Nav {
                 "stuck, the jump didn't free it".to_owned()
             };
             if self.start_detour(r, frame, me, at, why, true, now) {
-                tracing::info!(target: "nav", "stuck x{count}: detour | {where_}");
+                cat_log!(
+                    info,
+                    "nav",
+                    LogCat::Navigation,
+                    "stuck x{count}: detour | {where_}"
+                );
                 return Recovered::Journey;
             }
         }
@@ -1188,7 +1207,12 @@ impl Nav {
             self.recovery.for_good = Some(where_.clone());
         }
         if count <= 1 {
-            tracing::info!(target: "nav", "stuck x{count}: jump | {where_}");
+            cat_log!(
+                info,
+                "nav",
+                LogCat::Navigation,
+                "stuck x{count}: jump | {where_}"
+            );
             self.jump(r, frame, now);
             return Recovered::Busy;
         }
@@ -1203,7 +1227,12 @@ impl Nav {
         let pl = frame.places;
         if !places::outdoors(me.cell) && pl.sealed(me.cell) == Some(true) {
             if let Some((o, line)) = roomiest(facing, offset, |h| room(pl, me, h)) {
-                tracing::info!(target: "nav", "stuck x{count}: {line} | {where_}");
+                cat_log!(
+                    info,
+                    "nav",
+                    LogCat::Navigation,
+                    "stuck x{count}: {line} | {where_}"
+                );
                 offset = o;
             }
         }
@@ -1219,18 +1248,27 @@ impl Nav {
             .collect();
         match portal_clear((px, py, pz), facing, offset, &near) {
             Err(portal) => {
-                tracing::info!(
-                    target: "nav",
+                cat_log!(
+                    info,
+                    "nav",
+                    LogCat::Navigation,
                     "stuck x{count}: every step runs at {portal}, so it jumps instead | {where_}"
                 );
                 self.jump(r, frame, now);
             }
             Ok((o, line)) => {
                 if let Some(line) = line {
-                    tracing::info!(target: "nav", "stuck x{count}: {line} | {where_}");
+                    cat_log!(
+                        info,
+                        "nav",
+                        LogCat::Navigation,
+                        "stuck x{count}: {line} | {where_}"
+                    );
                 }
-                tracing::info!(
-                    target: "nav",
+                cat_log!(
+                    info,
+                    "nav",
+                    LogCat::Navigation,
                     "stuck x{count}: step {o:+.0} degrees for {BURST_SECS:.1} s | {where_}"
                 );
                 #[allow(clippy::cast_possible_truncation)]
@@ -1289,8 +1327,10 @@ impl Nav {
             });
         let (rejoin, skipped) = next.map_or((*at, false), |n| (n, true));
         let length = places::ground_distance(me, &rejoin);
-        tracing::info!(
-            target: "nav",
+        cat_log!(
+            info,
+            "nav",
+            LogCat::Navigation,
             "recovery #{} started ({reason}){}; attempt {}/{DETOURS}",
             self.recovery.number,
             if skipped {
@@ -1319,7 +1359,7 @@ impl Nav {
         self.run(frame, &plugin, false);
         Self::let_go_of(frame, &mut self.held);
         for s in self.park(r.clone(), rejoin) {
-            tracing::warn!(target: "nav", "a detour replaced {s:?}");
+            cat_log!(warn, "nav", LogCat::Navigation, "a detour replaced {s:?}");
         }
         if let (Some(d), Some(j)) = (self.recovery.detour.as_mut(), self.journey.as_ref()) {
             d.travel = Some(j.travel);
@@ -1379,7 +1419,13 @@ impl Nav {
             if d.best == f64::MAX {
                 d.deadline = d.started + DETOUR_SECS + length * DETOUR_SECS_PER_METRE;
                 d.best = length;
-                tracing::info!(target: "nav", "recovery #{} walks {length:.0} m", d.number);
+                cat_log!(
+                    info,
+                    "nav",
+                    LogCat::Navigation,
+                    "recovery #{} walks {length:.0} m",
+                    d.number
+                );
             }
             return;
         }
@@ -1398,8 +1444,10 @@ impl Nav {
             d.stalled += 1;
         }
         d.replans += 1;
-        tracing::info!(
-            target: "nav",
+        cat_log!(
+            info,
+            "nav",
+            LogCat::Navigation,
             "recovery #{} planned again after a stop: {length:.0} m{}",
             d.number,
             if nearer {
@@ -1436,7 +1484,12 @@ impl Nav {
             return false;
         }
         let line = format!("arrived {distance:.1} m from the point");
-        tracing::info!(target: "nav", "{line}, so the walk counts it a stuck");
+        cat_log!(
+            info,
+            "nav",
+            LogCat::Navigation,
+            "{line}, so the walk counts it a stuck"
+        );
         if detour {
             self.recovery.end_detour(&line, false, now);
         }

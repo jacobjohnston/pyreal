@@ -6,7 +6,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pyreal_plugin_api::pace::{chat_line_fits, PLAYER_ACTIONS_TAKE_CONTROLS, PLAYER_YIELD_SECS};
-use pyreal_plugin_api::{gate, AutoDomain, BotFeature, Gate, GateContext, Reason, WorldPolicy};
+use pyreal_plugin_api::{
+    gate, AutoDomain, BotFeature, Gate, GateContext, LogCat, Reason, WorldPolicy,
+};
 
 use crate::action::{Action, ActionId, ActionKind, Body, RateLimits, HOST_TIMEOUT};
 use crate::activity::{
@@ -282,6 +284,8 @@ pub struct Automation<W: World> {
     signals: BTreeSet<Signal>,
     watchdog: Watchdog,
     log: Log,
+    /// The activities' Chat Messages lines, until the client takes them.
+    routine: Vec<(crate::activity::Routine, String)>,
     max_session_hours: u32,
     /// Whether the character was a player killer at the last tick.
     player_killer: bool,
@@ -377,6 +381,7 @@ impl<W: World> Automation<W> {
             log_out_at: None,
             signals: BTreeSet::new(),
             log,
+            routine: Vec::new(),
             max_session_hours: 0,
             player_killer: false,
             sent: 0,
@@ -431,9 +436,46 @@ impl<W: World> Automation<W> {
             .push(LogLine::new(self.clock.wall(), kind, text).routine());
     }
 
+    /// A line in `cat`.
+    fn line_in(&mut self, cat: LogCat, kind: LineKind, text: &str) {
+        self.log
+            .push(LogLine::new(self.clock.wall(), kind, text).in_cat(cat));
+    }
+
+    /// A line of routine detail in `cat`.
+    fn detail_in(&mut self, cat: LogCat, kind: LineKind, text: &str) {
+        self.log.push(
+            LogLine::new(self.clock.wall(), kind, text)
+                .in_cat(cat)
+                .routine(),
+        );
+    }
+
+    /// A line about the activity in slot `i`, in its category.
+    fn line_of(&mut self, i: usize, kind: LineKind, text: &str) {
+        let cat = self.slots[i].activity.log_cat();
+        self.line_in(cat, kind, text);
+    }
+
+    /// A line of routine detail about the activity in slot `i`, in its category.
+    fn detail_of(&mut self, i: usize, kind: LineKind, text: &str) {
+        let cat = self.slots[i].activity.log_cat();
+        self.detail_in(cat, kind, text);
+    }
+
     #[must_use]
     pub fn log(&self) -> &Log {
         &self.log
+    }
+
+    pub fn log_mut(&mut self) -> &mut Log {
+        &mut self.log
+    }
+
+    /// The wall time now, as the log's lines carry it.
+    #[must_use]
+    pub fn wall(&self) -> crate::clock::WallTime {
+        self.clock.wall()
     }
 
     // The switches the window drives
@@ -925,23 +967,33 @@ impl<W: World> Automation<W> {
     }
 
     /// The activities' own lines for the log.
+    /// The Chat Messages lines since the last call.
+    pub fn take_routine(&mut self) -> Vec<(crate::activity::Routine, String)> {
+        std::mem::take(&mut self.routine)
+    }
+
     fn drain_notes(&mut self) {
         let mut lines = Vec::new();
         let mut details = Vec::new();
         for s in &mut self.slots {
             let name = s.activity.name().to_owned();
+            let cat = s.activity.log_cat();
             for n in s.activity.take_notes() {
-                lines.push(format!("{name}: {n}"));
+                lines.push((cat, format!("{name}: {n}")));
             }
             for n in s.activity.take_details() {
-                details.push(format!("{name}: {n}"));
+                details.push((cat, format!("{name}: {n}")));
             }
+            self.routine.extend(s.activity.take_routine());
+            // Kept for a client that takes them; a run that never does holds only the last few.
+            let over = self.routine.len().saturating_sub(200);
+            self.routine.drain(..over);
         }
-        for l in lines {
-            self.line(LineKind::Note, &l);
+        for (cat, l) in lines {
+            self.line_in(cat, LineKind::Note, &l);
         }
-        for l in details {
-            self.detail(LineKind::Note, &l);
+        for (cat, l) in details {
+            self.detail_in(cat, LineKind::Note, &l);
         }
     }
 
@@ -1245,7 +1297,11 @@ impl<W: World> Automation<W> {
         };
         world.halt();
         let name = self.slots[fl.slot].activity.name().to_owned();
-        self.detail(LineKind::Decision, &format!("{name} gave way to you."));
+        self.detail_of(
+            fl.slot,
+            LineKind::Decision,
+            &format!("{name} gave way to you."),
+        );
         let view = View { now, world: obs };
         let after = self.slots[fl.slot]
             .activity
@@ -1270,7 +1326,8 @@ impl<W: World> Automation<W> {
         }
         self.in_flight = None;
         let name = self.slots[slot].activity.name().to_owned();
-        self.detail(
+        self.detail_of(
+            slot,
             LineKind::Decision,
             &format!("{name} let go of {}.", fl.what),
         );
@@ -1319,7 +1376,11 @@ impl<W: World> Automation<W> {
         world.halt();
         self.in_flight = None;
         let name = self.slots[slot].activity.name().to_owned();
-        self.detail(LineKind::Decision, &format!("{name} gave way to {other}."));
+        self.detail_of(
+            slot,
+            LineKind::Decision,
+            &format!("{name} gave way to {other}."),
+        );
         let after = self.slots[slot]
             .activity
             .answered(&Answer::Failed(GAVE_WAY.into()), &view);
@@ -1402,7 +1463,8 @@ impl<W: World> Automation<W> {
         self.in_flight = None;
         let other = self.slots[j].activity.name().to_owned();
         self.waiting = None;
-        self.detail(
+        self.detail_of(
+            slot,
             LineKind::Decision,
             &format!("{name} gave way to {other}: {what} was stopped."),
         );
@@ -1786,8 +1848,8 @@ impl<W: World> Automation<W> {
             Answer::Done | Answer::Refused(_) => None,
         };
         match text {
-            Some(t) if fl.routine => self.detail(LineKind::Decision, &t),
-            Some(t) => self.line(LineKind::Decision, &t),
+            Some(t) if fl.routine => self.detail_of(fl.slot, LineKind::Decision, &t),
+            Some(t) => self.line_of(fl.slot, LineKind::Decision, &t),
             None => {}
         }
         let view = View { now, world: obs };
@@ -1911,7 +1973,8 @@ impl<W: World> Automation<W> {
             match sent {
                 Ok(id) => {
                     self.sent += 1;
-                    self.detail(
+                    self.detail_of(
+                        i,
                         LineKind::Decision,
                         &format!("{name}, while its feature is off: {}.", action.what),
                     );
@@ -1922,7 +1985,8 @@ impl<W: World> Automation<W> {
                     });
                 }
                 Err(why) => {
-                    self.detail(
+                    self.detail_of(
+                        i,
                         LineKind::Refusal,
                         &format!("{name}: {} was not sent: {why}", action.what),
                     );
@@ -1984,7 +2048,7 @@ impl<W: World> Automation<W> {
             match sent {
                 Ok(id) => {
                     self.sent += 1;
-                    self.detail(LineKind::Decision, &format!("{name}: {}.", action.what));
+                    self.detail_of(i, LineKind::Decision, &format!("{name}: {}.", action.what));
                     self.background = Some(Background {
                         slot: i,
                         id,
@@ -1992,7 +2056,8 @@ impl<W: World> Automation<W> {
                     });
                 }
                 Err(why) => {
-                    self.detail(
+                    self.detail_of(
+                        i,
                         LineKind::Refusal,
                         &format!("{name}: {} was not sent: {why}", action.what),
                     );
@@ -2035,10 +2100,11 @@ impl<W: World> Automation<W> {
             match sent {
                 Ok(id) => {
                     self.sent += 1;
-                    self.detail(LineKind::Decision, &format!("{name}: {}.", action.what));
+                    self.detail_of(i, LineKind::Decision, &format!("{name}: {}.", action.what));
                     self.aside = Some((id, now + ASIDE_WAIT));
                 }
-                Err(why) => self.detail(
+                Err(why) => self.detail_of(
+                    i,
                     LineKind::Refusal,
                     &format!("{name}: {} was not sent: {why}", action.what),
                 ),
@@ -2056,7 +2122,8 @@ impl<W: World> Automation<W> {
                 self.slots[i].state = ActivityState::Done;
                 if !why.trim().is_empty() {
                     // Not "{name}: ...": the report reads those lines as the activity's own notes.
-                    self.detail(
+                    self.detail_of(
+                        i,
                         LineKind::Decision,
                         &format!("{name} finished: {}", sentence(&why)),
                     );
@@ -2070,7 +2137,11 @@ impl<W: World> Automation<W> {
                     .last()
                     .is_some_and(|l| l.kind == LineKind::Refusal && l.text.contains(why.trim()));
                 if !why.trim().is_empty() && !said {
-                    self.line(LineKind::Decision, &format!("{name}: {}", sentence(&why)));
+                    self.line_of(
+                        i,
+                        LineKind::Decision,
+                        &format!("{name}: {}", sentence(&why)),
+                    );
                 }
                 self.slots[i].state = ActivityState::Failed(why);
                 self.finish(i);
@@ -2167,7 +2238,7 @@ impl<W: World> Automation<W> {
                     spoken(Duration::from_secs(waited.as_secs().max(1))),
                     self.slots[*i].activity.name()
                 );
-                self.detail(LineKind::Decision, &text);
+                self.detail_of(j, LineKind::Decision, &text);
             }
             best = Some((j, ranks[&j], whys.remove(&j).unwrap_or_default(), false));
         } else if let Some(j) = self.carried.filter(|j| {
@@ -2216,7 +2287,7 @@ impl<W: World> Automation<W> {
                     p.action.what
                 ),
             };
-            self.detail(LineKind::Decision, &text);
+            self.detail_of(p.slot, LineKind::Decision, &text);
             self.waiting = None;
             let why = if higher.is_some() {
                 GAVE_WAY
@@ -2247,7 +2318,7 @@ impl<W: World> Automation<W> {
             self.current = Some(i);
             let a = &self.slots[i].activity;
             let text = format!("Chose {}: {why}", a.name());
-            self.detail(LineKind::Decision, &text);
+            self.detail_of(i, LineKind::Decision, &text);
         }
         self.current_why = why;
         self.hold = None;
@@ -2315,7 +2386,8 @@ impl<W: World> Automation<W> {
                 && !self.carried(f);
             if g.is_refused() || away {
                 let sentence = g.sentence().unwrap_or_default();
-                self.line(
+                self.line_of(
+                    i,
                     LineKind::Refusal,
                     &format!("{name}: {} was refused. {sentence}", action.what),
                 );
@@ -2329,7 +2401,8 @@ impl<W: World> Automation<W> {
         if let Body::Line(text) = &action.body {
             if !chat_line_fits(text) {
                 let why = "a chat line is one line of at most 400 characters".to_owned();
-                self.line(
+                self.line_of(
+                    i,
                     LineKind::Refusal,
                     &format!("{name}: {} was refused: {why}.", action.what),
                 );
@@ -2382,9 +2455,9 @@ impl<W: World> Automation<W> {
                 }
                 let text = format!("{name}: {}.", action.what);
                 if action.is_routine() {
-                    self.detail(LineKind::Decision, &text);
+                    self.detail_of(i, LineKind::Decision, &text);
                 } else {
-                    self.line(LineKind::Decision, &text);
+                    self.line_of(i, LineKind::Decision, &text);
                 }
                 self.slots[i].state = ActivityState::WaitingForServer;
                 self.in_flight = Some(InFlight {
@@ -2399,7 +2472,8 @@ impl<W: World> Automation<W> {
                 });
             }
             Err(why) => {
-                self.line(
+                self.line_of(
+                    i,
                     LineKind::Refusal,
                     &format!("{name}: {} was not sent: {why}", action.what),
                 );
@@ -2520,7 +2594,8 @@ impl<W: World> Automation<W> {
             }
         }
         if let Some(m) = self.meta.take() {
-            self.line(
+            self.line_in(
+                LogCat::Meta,
                 LineKind::Note,
                 &format!("The meta {} was turned off with the rest.", m.name),
             );

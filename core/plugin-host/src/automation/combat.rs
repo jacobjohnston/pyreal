@@ -2,6 +2,8 @@
 //! fights' events, the weapons and casters carried, the combat spells known; and its settings
 //! file.
 
+use crate::trace::cat_log;
+use pyreal_plugin_api::LogCat;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -51,6 +53,8 @@ const IMBUED: u32 = 179;
 /// Int property 166, the creature type a weapon slays, and float property 138, its bonus.
 const SLAYER_TYPE: u32 = 166;
 const SLAYER_BONUS: u32 = 138;
+/// Float property 152, a caster's bonus to spells of its own element.
+const ELEMENTAL_DAMAGE_MOD: u32 = 152;
 /// The four sets of wield requirements: the kind, the skill or attribute, and the amount.
 const WIELD_SETS: [(u32, u32, u32); 4] = [
     (158, 159, 160),
@@ -1157,6 +1161,12 @@ impl Fighting {
                 ammo: if arm == Arm::Missile { ammo_type } else { 0 },
                 unmet: unmet_by(),
                 slayer,
+                #[allow(clippy::cast_possible_truncation)]
+                elemental: (arm == Arm::Caster)
+                    .then(|| crate::reads::float(world, id, ELEMENTAL_DAMAGE_MOD))
+                    .flatten()
+                    .map(|m| m as f32)
+                    .filter(|m| *m > 0.0),
             });
         }
         field.weapons.sort_by_key(|w| w.id);
@@ -1224,6 +1234,7 @@ impl Fighting {
             let Some(mut clear) = frame.places.sight(&eye(&here), &eye(&at)) else {
                 continue;
             };
+            let straight = clear;
             let mut lob = None;
             match self.aim {
                 // An arrow that would hit the ceiling on its way is no shot.
@@ -1241,6 +1252,21 @@ impl Fighting {
                     lob = frame.places.flies(&head, &eye(&at), arc);
                 }
                 _ => {}
+            }
+            let was = self.sights.get(&id).map(|(c, l, _)| (*c, *l));
+            if was != Some((clear, lob)) {
+                if let Some(m) = field.monsters.iter().find(|m| m.id == id) {
+                    if let Some(why) = blocked_line(self.aim, straight, clear, lob) {
+                        cat_log!(
+                            debug,
+                            "automation",
+                            LogCat::Raycast,
+                            "Line of sight: {} 0x{id:08X} at {:.1} m: {why}",
+                            m.name,
+                            m.distance
+                        );
+                    }
+                }
             }
             self.sights.insert(id, (clear, lob, now));
         }
@@ -1260,6 +1286,29 @@ impl Fighting {
     #[must_use]
     pub fn monster(field: &Field, id: ObjectId) -> Option<Monster> {
         field.monster(id.0).cloned()
+    }
+}
+
+/// Why a sweep found a monster out of a missile's or a spell's reach, for the LoS log; `None`
+/// when it is in reach.
+fn blocked_line(aim: Aim, straight: bool, clear: bool, lob: Option<bool>) -> Option<String> {
+    match aim {
+        Aim::Missile(Flight::Missile { speed, .. } | Flight::Lob { speed, .. }) if !clear => {
+            Some(if straight {
+                format!(
+                    "the straight line is clear, but a missile at {speed:.0} m a second rises \
+                     into a ceiling or an object."
+                )
+            } else {
+                "a wall or an object stands in the straight line.".to_owned()
+            })
+        }
+        Aim::Arcs if !clear => Some("a wall or an object stands in the straight line.".to_owned()),
+        Aim::Arcs if lob == Some(false) => {
+            Some("the straight line is clear, but an arc spell's arc meets a ceiling.".to_owned())
+        }
+        Aim::Line if !clear => Some("a wall or an object stands in the straight line.".to_owned()),
+        _ => None,
     }
 }
 
@@ -1312,7 +1361,7 @@ const MAX_DISENGAGE: f32 = 250.0;
 /// `ranking`, `target_lock`, `spell_margin`, `drain_under_percent`, `keep_weapon_under_percent`,
 /// `give_up_seconds` (0 never), `tries`, `unreached_seconds`, `attack_settle_ms`,
 /// `swap_gain_percent`, `switch_wait_ms`, `slayer_element`, `melee_off_hazards`, `spell_delay_ms`,
-/// `peace_when_idle`, the `[sight]`,
+/// `peace_when_idle`, the `[sight]`, `[environment]`,
 /// `[stay_alive]`, `[kite]`, `[summons]` and `[ammo]` tables, and
 /// the `[[monster]]` rules (each with its `style`, `shapes` and `spells`, `expression`, `kite`,
 /// `pet_damage`, `custom_debuffs` and `off_hand_item`).
@@ -1543,6 +1592,47 @@ pub fn combat_settings(text: &str) -> (CombatSettings, Option<String>) {
                 pyreal_automation::SightRules::LENGTHS,
             ),
             melee_through_walls: flag("melee_through_walls", was.melee_through_walls),
+            log: flag("log", was.log),
+        };
+    }
+    if let Some(t) = doc.get("environment").and_then(toml::Value::as_table) {
+        use pyreal_automation::combat::{EnvResponse, EnvRules};
+        let was = s.env;
+        let response = |k: &str, d: EnvResponse| {
+            t.get(k)
+                .and_then(toml::Value::as_str)
+                .and_then(EnvResponse::parse)
+                .unwrap_or(d)
+        };
+        let whole = |k: &str, d: u32, (lo, hi): (u32, u32)| {
+            int(t, k).map_or(d, |n| {
+                u32::try_from(n.clamp(i64::from(lo), i64::from(hi))).unwrap_or(d)
+            })
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        // LINT-OK: a few metres.
+        let metres = |k: &str, d: f32| {
+            num(t, k).filter(|m| m.is_finite()).map_or(d, |m| {
+                (m as f32).clamp(EnvRules::METRES.0, EnvRules::METRES.1)
+            })
+        };
+        let secs = |d: std::time::Duration| u32::try_from(d.as_secs()).unwrap_or(0);
+        s.env = EnvRules {
+            missile: response("missile", was.missile),
+            magic: response("magic", was.magic),
+            hits: whole("hits", was.hits, EnvRules::HITS),
+            window: std::time::Duration::from_secs(u64::from(whole(
+                "window_seconds",
+                secs(was.window),
+                EnvRules::WINDOW_SECS,
+            ))),
+            step: metres("step_metres", was.step),
+            closest: metres("closest_metres", was.closest),
+            skip: std::time::Duration::from_secs(u64::from(whole(
+                "skip_seconds",
+                secs(was.skip),
+                EnvRules::SKIP_SECS,
+            ))),
         };
     }
     if let Some(t) = doc.get("stay_alive").and_then(toml::Value::as_table) {
@@ -1925,7 +2015,18 @@ pub fn combat_toml(s: &CombatSettings) -> String {
         "melee_through_walls".into(),
         s.sight.melee_through_walls.into(),
     );
+    sight.insert("log".into(), s.sight.log.into());
     doc.insert("sight".into(), sight.into());
+    let mut env = toml::Table::new();
+    env.insert("missile".into(), s.env.missile.key().into());
+    env.insert("magic".into(), s.env.magic.key().into());
+    env.insert("hits".into(), i64::from(s.env.hits).into());
+    let secs = |d: std::time::Duration| i64::try_from(d.as_secs()).unwrap_or(0);
+    env.insert("window_seconds".into(), secs(s.env.window).into());
+    env.insert("step_metres".into(), num(s.env.step));
+    env.insert("closest_metres".into(), num(s.env.closest));
+    env.insert("skip_seconds".into(), secs(s.env.skip).into());
+    doc.insert("environment".into(), env.into());
     let mut stay = toml::Table::new();
     let pct = |f: f32| i64::from(pyreal_primitives::num::to_i32((f * 100.0).round()));
     stay.insert("drop_percent".into(), pct(s.retreat_drop).into());
@@ -2230,6 +2331,35 @@ mod tests {
     }
 
     #[test]
+    fn the_los_log_says_what_stands_in_the_way_of_each_aim() {
+        use super::{blocked_line, Aim, Flight};
+        let bow = Aim::Missile(Flight::Missile {
+            speed: 25.0,
+            room: 0.5,
+        });
+        assert_eq!(
+            blocked_line(bow, true, false, None).as_deref(),
+            Some(
+                "the straight line is clear, but a missile at 25 m a second rises into a \
+                 ceiling or an object."
+            )
+        );
+        assert_eq!(
+            blocked_line(bow, false, false, None).as_deref(),
+            Some("a wall or an object stands in the straight line.")
+        );
+        assert_eq!(blocked_line(bow, true, true, None), None);
+        assert!(blocked_line(Aim::Arcs, true, true, Some(false))
+            .is_some_and(|l| l.contains("arc spell")));
+        assert_eq!(blocked_line(Aim::Arcs, true, true, Some(true)), None);
+        assert_eq!(
+            blocked_line(Aim::Hand, false, false, None),
+            None,
+            "melee is not logged"
+        );
+    }
+
+    #[test]
     fn arc_lengths_hold_without_a_look_for_walls() {
         let rules = pyreal_automation::SightRules {
             on: false,
@@ -2363,6 +2493,39 @@ attack = false
         let (back, why) = combat_settings(&combat_toml(&s));
         assert_eq!(why, None);
         assert_eq!(back, s);
+    }
+
+    #[test]
+    fn hitting_the_environment_is_read_kept_in_bounds_and_written_back() {
+        use pyreal_automation::combat::{EnvResponse, EnvRules};
+        let text = r#"
+[environment]
+missile = "closer_then_new"
+magic = "new_target"
+hits = 40
+window_seconds = 45
+step_metres = 0.2
+closest_metres = 4
+skip_seconds = 90
+"#;
+        let (s, why) = combat_settings(text);
+        assert_eq!(why, None);
+        assert_eq!(
+            s.env,
+            EnvRules {
+                missile: EnvResponse::CloserThenNew,
+                magic: EnvResponse::NewTarget,
+                hits: 10,
+                window: std::time::Duration::from_secs(45),
+                step: 1.0,
+                closest: 4.0,
+                skip: std::time::Duration::from_secs(90),
+            }
+        );
+        let (back, why) = combat_settings(&combat_toml(&s));
+        assert_eq!(why, None);
+        assert_eq!(back.env, s.env);
+        assert_eq!(combat_settings("").0.env, EnvRules::default());
     }
 
     #[test]

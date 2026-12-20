@@ -29,6 +29,8 @@
 //! it as it read that file; the keys that are lists ([`LIST_KEYS`]) live in the list the
 //! character's `[lists]` table names (`default` when it names none).
 
+use crate::trace::cat_log;
+use pyreal_plugin_api::LogCat;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -341,7 +343,13 @@ impl Files {
         let mut failed = Vec::new();
         for d in std::iter::once(self.server_dir()).chain(self.tree()) {
             if let Err(e) = files::make_dirs(&d) {
-                tracing::warn!("{} was not made: {e}", d.display());
+                cat_log!(
+                    warn,
+                    "automation",
+                    LogCat::General,
+                    "{} was not made: {e}",
+                    d.display()
+                );
                 failed.push(format!("{} could not be made: {e}", d.display()));
             }
         }
@@ -418,7 +426,13 @@ impl Doc {
     }
 
     fn refuse(&mut self, path: &Path, why: String) {
-        tracing::warn!("{} was not read: {why}", path.display());
+        cat_log!(
+            warn,
+            "automation",
+            LogCat::General,
+            "{} was not read: {why}",
+            path.display()
+        );
         self.refused.push((path.to_owned(), why));
     }
 
@@ -677,7 +691,7 @@ pub fn migrate(f: &Files) -> Vec<String> {
         }
     }
     for l in &lines {
-        tracing::info!("automation files: {l}");
+        cat_log!(info, "automation", LogCat::General, "automation files: {l}");
     }
     lines
 }

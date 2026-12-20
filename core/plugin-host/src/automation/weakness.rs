@@ -3,6 +3,8 @@
 //! playing, so a change reaches the client), and the rows the character's blows teach, kept per
 //! world in the suite folder's `<ServerName>/`.
 
+use crate::trace::cat_log;
+use pyreal_plugin_api::LogCat;
 use std::cell::RefCell;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -117,7 +119,12 @@ impl Tables {
             .and_then(|t| match Learned::read(&t) {
                 Ok(l) => Some(l),
                 Err(e) => {
-                    tracing::warn!("{LEARNED_FILE} was not read: {e}");
+                    cat_log!(
+                        warn,
+                        "automation",
+                        LogCat::Combat,
+                        "{LEARNED_FILE} was not read: {e}"
+                    );
                     None
                 }
             })
@@ -127,7 +134,12 @@ impl Tables {
         if let Some(t) = read(SEED_FILE) {
             match super::files::seed::learned_rows(&t) {
                 Ok(rows) => learned.set_seed(rows),
-                Err(e) => tracing::warn!("{SEED_FILE} was not read: {e}"),
+                Err(e) => cat_log!(
+                    warn,
+                    "automation",
+                    LogCat::Combat,
+                    "{SEED_FILE} was not read: {e}"
+                ),
             }
         }
         self.url = url
@@ -207,12 +219,22 @@ impl Tables {
                     if let Err(e) =
                         pyreal_client_runtime::platform::files::write(&d.join(WORLD_FILE), &body)
                     {
-                        tracing::warn!("the world's weakness table was not kept: {e}");
+                        cat_log!(
+                            warn,
+                            "automation",
+                            LogCat::Combat,
+                            "the world's weakness table was not kept: {e}"
+                        );
                     }
                 }
             }
             Err(e) => {
-                tracing::warn!("the world's weakness table was not used: {e}");
+                cat_log!(
+                    warn,
+                    "automation",
+                    LogCat::Combat,
+                    "the world's weakness table was not used: {e}"
+                );
                 self.refused = Some(e);
             }
         }
@@ -288,7 +310,12 @@ impl Tables {
             w.learned.write().as_bytes(),
         ) {
             Ok(()) => w.learned.saved(),
-            Err(e) => tracing::warn!("the learned weakness rows were not kept: {e}"),
+            Err(e) => cat_log!(
+                warn,
+                "automation",
+                LogCat::Combat,
+                "the learned weakness rows were not kept: {e}"
+            ),
         }
     }
 

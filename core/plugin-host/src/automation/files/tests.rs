@@ -2405,6 +2405,7 @@ fn keep_huntings_settings_are_kept_in_the_characters_file_without_its_switch() {
     let safe = StaySafe {
         after_death: AfterDeath::LeaveCorpse,
         log_out_minutes: 15,
+        close_game: false,
         escape_hazards: false,
         components_stop: false,
         pack_full_stops: true,

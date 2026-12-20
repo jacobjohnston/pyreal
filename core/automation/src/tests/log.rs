@@ -325,3 +325,98 @@ fn wall_times_format_and_parse_back() {
         assert_eq!(parse_wall(bad), None, "{bad:?}");
     }
 }
+
+#[test]
+fn a_traced_category_writes_its_lines_to_its_own_file_and_the_chat() {
+    use crate::log::trace_dir;
+    use pyreal_plugin_api::{LogCat, TraceLevel, TraceLevels};
+    let dir = TempDir::new("trace");
+    let mut log = Log::for_character(&dir.0, "Ethangar");
+    let at = WallTime {
+        unix_ms: START_MS,
+        utc_offset_secs: 0,
+    };
+    let line = |cat, text: &str| LogLine::new(at, LineKind::Note, text).in_cat(cat);
+    // Nothing traced: the lines go to the log alone, and a trace line nowhere.
+    log.push(line(LogCat::Combat, "Auto-Combat: attacking"));
+    log.trace(line(LogCat::Doors, "door 70000001: targeted"));
+    assert_eq!(log.lines().len(), 1);
+    assert!(!trace_dir(&dir.0, "Ethangar").exists());
+    let mut levels = TraceLevels::default();
+    levels.set(LogCat::Combat, TraceLevel::Trace);
+    levels.set(LogCat::Doors, TraceLevel::Info);
+    log.set_tracing(levels, true);
+    log.push(line(LogCat::Combat, "Auto-Combat: attacking again"));
+    log.push(line(LogCat::Looting, "Auto-Loot: looting"));
+    log.trace(line(LogCat::Combat, "a trace line kept for its file"));
+    log.trace(line(LogCat::Doors, "door 70000001: opened"));
+    let combat = read_lines(&log.trace_path(LogCat::Combat, at).unwrap()).unwrap();
+    let texts: Vec<&str> = combat.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        [
+            "Auto-Combat: attacking again",
+            "a trace line kept for its file"
+        ]
+    );
+    assert!(log
+        .trace_path(LogCat::Combat, at)
+        .unwrap()
+        .ends_with(format!("Combat_{}.txt", &format_wall(at)[..10])));
+    assert!(!log.trace_path(LogCat::Looting, at).unwrap().exists());
+    // At Info a trace line is the log's too, as routine detail; at Trace it is not.
+    let kept: Vec<(&str, bool)> = log.lines().map(|l| (l.text.as_str(), l.routine)).collect();
+    assert_eq!(
+        kept,
+        [
+            ("Auto-Combat: attacking", false),
+            ("Auto-Combat: attacking again", false),
+            ("Auto-Loot: looting", false),
+            ("door 70000001: opened", true),
+        ]
+    );
+    let chat: Vec<String> = log.take_chat().into_iter().map(|l| l.text).collect();
+    assert_eq!(
+        chat,
+        [
+            "Auto-Combat: attacking again",
+            "a trace line kept for its file",
+            "door 70000001: opened",
+        ]
+    );
+    assert!(log.take_chat().is_empty());
+    // Debug to chat off keeps nothing for the chat.
+    log.set_tracing(levels, false);
+    log.push(line(LogCat::Combat, "Auto-Combat: once more"));
+    assert!(log.take_chat().is_empty());
+}
+
+#[test]
+fn an_activitys_lines_carry_its_category() {
+    let mut r = Rig::new();
+    r.add(
+        TestActivity::new("buff", Priority::Buffs, Some(BotFeature::SelfBuff))
+            .in_cat(pyreal_plugin_api::LogCat::Buffing),
+        Some("Strength Self runs out soon"),
+        Some(action(ActionKind::Cast, "casting Strength Self")),
+    );
+    r.on(BotFeature::SelfBuff).unwrap();
+    r.after(2.0);
+    let cats: Vec<(pyreal_plugin_api::LogCat, String)> = r
+        .auto
+        .log()
+        .lines()
+        .map(|l| (l.cat, l.text.clone()))
+        .collect();
+    assert!(
+        cats.iter()
+            .any(|(c, t)| *c == pyreal_plugin_api::LogCat::Buffing
+                && t.contains("casting Strength Self")),
+        "{cats:#?}"
+    );
+    assert!(
+        cats.iter()
+            .any(|(c, t)| *c == pyreal_plugin_api::LogCat::General && t.contains("was turned on")),
+        "{cats:#?}"
+    );
+}

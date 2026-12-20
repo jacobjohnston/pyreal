@@ -77,15 +77,6 @@ pub const NO_FOLDER: &str = "Pyreal has no settings folder here, so it writes no
 /// The folder of the settings folder the automation logs are written in.
 pub const LOG_FOLDER: &str = "automation";
 
-/// The HUD elements a size row can change, by the HUD layout's names.
-pub const HUD_ELEMENTS: [&str; 3] = ["hotbars", "menu", "target"];
-
-/// RynthAi's sizes in their places: 0 is its "Text size", which is Pyreal's own size.
-const HUD_SIZES: [f32; 10] = [1.0, 0.3, 0.5, 0.7, 0.85, 1.0, 1.25, 1.5, 2.0, 2.5];
-
-/// The place of 100% among them.
-const HUD_USUAL: usize = 5;
-
 /// Where Where to Hunt's values are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HuntField {
@@ -207,12 +198,12 @@ pub enum Client {
     Scale,
     /// The HUD held where it is: off while the HUD Layout window is open.
     HudLock,
-    /// The size of a HUD element, by the HUD layout's name.
-    HudSize(&'static str),
     /// Low-Power Mode in the background.
     LowPower,
     /// Remember Open Windows and Positions.
     RememberWindows,
+    /// Track Monster Locations: the Journal's Spawns tab noting where monsters are seen.
+    TrackMonsters,
     /// The breadcrumb trail kept and drawn.
     Crumbs,
     /// The metres between the waypoints a recording lays.
@@ -241,7 +232,7 @@ pub enum Press {
     UnboxNow,
     /// One of the looter's `/ra` words.
     Word(&'static [&'static str]),
-    /// Open the Level VIII Scrolls window.
+    /// Open the Spellbook's Research tab.
     Scrolls,
     /// Auto-Buff says in chat which buffs it leaves out.
     BuffsLeftOut,
@@ -301,6 +292,7 @@ fn owner(key: &str) -> &'static str {
         "trade" => "AutoTrade",
         "fellow" => "Fellowship management",
         "routes" => "Route recording",
+        "diag" => "Diagnostics",
         _ => "The engine",
     }
 }
@@ -329,16 +321,13 @@ impl Bind {
                 }
                 Client::Scale => "Pyreal Options: Interface Scale".to_owned(),
                 Client::HudLock => "the HUD Layout window".to_owned(),
-                Client::HudSize(name) => format!(
-                    "HUD Layout: the size of {}",
-                    crate::ui::layout::element_title(name)
-                ),
                 Client::LowPower => "the Low-Power Mode switch".to_owned(),
                 Client::RememberWindows => {
                     "the Settings window's Interface page: Remember Open Windows and Positions"
                         .to_owned()
                 }
                 Client::Crumbs => "the breadcrumb trail switch".to_owned(),
+                Client::TrackMonsters => "the places the Journal's Spawns tab notes".to_owned(),
                 Client::RecordSpacing => "the route recorder's spacing".to_owned(),
                 Client::Mark(f) => match f {
                     MarkField::Ring => "the navigation marks' ring thickness",
@@ -372,7 +361,7 @@ impl Bind {
                 Press::UnboxNow => "the Rynth looter unboxes Aetheria",
                 Press::Word(_) => "sends the Rynth looter a command",
                 Press::BuffsLeftOut => "lists the left out buffs in chat",
-                Press::Scrolls => "opens the Level VIII Scrolls window",
+                Press::Scrolls => "opens the Spellbook's Research tab",
                 Press::Combat(_) => "sends Auto-Combat a command",
             }
             .to_owned(),
@@ -431,7 +420,7 @@ struct Read {
     held: Option<String>,
 }
 
-fn read_client(w: &Windows, state: &GameState, port: &Port, c: Client) -> Read {
+fn read_client(w: &Windows, state: &GameState, c: Client) -> Read {
     let mut read = Read {
         value: None,
         items: None,
@@ -475,34 +464,6 @@ fn read_client(w: &Windows, state: &GameState, port: &Port, c: Client) -> Read {
                 .in_world
                 .then(|| Val::Bool(!w.is_open(WindowId::Layout)));
         }
-        Client::HudSize(name) => {
-            let size = w.rynth_settings.hud_sizes.get(name).copied().unwrap_or(1.0);
-            let mut names = own_items(port);
-            let at = if (size - 1.0).abs() < 0.005 {
-                HUD_USUAL
-            } else {
-                HUD_SIZES
-                    .iter()
-                    .enumerate()
-                    .skip(1)
-                    .find(|(_, s)| (**s - size).abs() < 0.005)
-                    .map_or_else(
-                        || {
-                            names.push(format!(
-                                "{}%",
-                                pyreal_primitives::num::to_i32((size * 100.0).round())
-                            ));
-                            names.len() - 1
-                        },
-                        |(i, _)| i,
-                    )
-            };
-            read.items = Some(names);
-            read.value = state.in_world.then_some(Val::Pick(at));
-            if state.in_world && w.is_open(WindowId::Layout) {
-                read.held = Some(LAYOUT_OPEN.to_owned());
-            }
-        }
         Client::LowPower => {
             read.value = state
                 .in_world
@@ -515,6 +476,9 @@ fn read_client(w: &Windows, state: &GameState, port: &Port, c: Client) -> Read {
         }
         Client::RememberWindows => {
             read.value = Some(Val::Bool(w.options_page.remember_windows));
+        }
+        Client::TrackMonsters => {
+            read.value = Some(Val::Bool(!w.monsters.places_off));
         }
         Client::RecordSpacing => {
             read.value = state
@@ -694,7 +658,7 @@ pub(super) fn data(w: &Windows, state: &GameState) -> Data {
                     })
             }
             Bind::Client(c) => {
-                let read = read_client(w, state, port, c);
+                let read = read_client(w, state, c);
                 if let Some(list) = read.items {
                     items.insert(port.id, list);
                 }
@@ -889,17 +853,18 @@ impl Windows {
                     self.open(WindowId::Layout, now);
                 }
             }
-            Client::HudSize(name) => {
-                if let Some(size) = HUD_SIZES.get(pick) {
-                    self.rynth_settings.hud_sizes.insert(name, *size);
-                    self.rynth_settings.hud_asks.push(HudAsk::Size(name, *size));
-                }
-            }
             Client::LowPower => self.automation.set_low_power_switch(on),
             Client::RememberWindows => {
                 self.options_page.remember_windows = on;
                 out.settings.push((
                     crate::options::REMEMBER_WINDOWS_KEY.to_owned(),
+                    on.to_string(),
+                ));
+            }
+            Client::TrackMonsters => {
+                self.monsters.places_off = !on;
+                out.settings.push((
+                    crate::options::TRACK_MONSTERS_KEY.to_owned(),
                     on.to_string(),
                 ));
             }

@@ -29,7 +29,9 @@ pub mod auto_vendor;
 pub mod autotrade;
 pub mod away;
 pub mod combat;
+pub mod crafting;
 mod deaths;
+pub mod diag;
 pub mod dun_explore;
 pub mod dun_hunt;
 mod dun_nav_to;
@@ -51,6 +53,7 @@ pub mod meta_schedule;
 pub mod metas;
 pub mod metawords;
 pub mod navwords;
+pub mod per_day_file;
 pub mod pets;
 mod pickup;
 pub mod recall;
@@ -58,9 +61,12 @@ pub mod route_edit;
 pub mod scribe;
 pub mod shop;
 pub mod through_doors;
+pub mod timed;
 mod walks;
 pub mod weakness;
 
+use crate::trace::cat_log;
+use pyreal_plugin_api::LogCat;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -791,6 +797,7 @@ pub fn buff_settings(text: &str) -> (BuffSettings, Option<String>) {
     s.recast_dispelled = flag("recast_dispelled", s.recast_dispelled);
     s.skip_unusable = flag("skip_unusable", s.skip_unusable);
     s.use_items = flag("use_buff_items", s.use_items);
+    s.wand_defense = flag("wand_defense", s.wand_defense);
     if let Some(n) = int(&doc, "make_rations_below") {
         s.make_rations_below = u32::try_from(n.clamp(0, 100)).unwrap_or(5);
     }
@@ -1028,7 +1035,7 @@ fn settings_file<T: Default>(
     match text.as_deref().map(parse) {
         Some((s, None)) => s,
         Some((s, Some(why))) => {
-            tracing::warn!("{why}");
+            cat_log!(warn, "automation", LogCat::General, "{why}");
             s
         }
         None => T::default(),
@@ -1084,6 +1091,10 @@ pub struct Native {
     /// What the Rynth looter's chest looter is at.
     chest_shown: pyreal_automation::ChestShown,
     salvage_shown: pyreal_automation::SalvageShown,
+    /// Keep # per day's pickups, shared with the looter, and the file they are kept in with the
+    /// revision last saved, once a character is in the world.
+    per_day: pyreal_automation::rynth_loot::per_day::PerDayShared,
+    per_day_file: Option<(std::path::PathBuf, u64)>,
     /// VTank's LootFellowCorpses and LootAllCorpses as a meta last set them, which together
     /// make the looter's Loot From.
     vtank_loot_from: (Option<bool>, Option<bool>),
@@ -1146,6 +1157,22 @@ pub struct Native {
     /// The shop window opened on another player's shop.
     browsing: Option<shop::Browsing>,
     autotrade: autotrade::AutoTrade,
+    /// RynthAi's Diagnostics settings, and the levels last handed to the log.
+    diag: diag::DiagSettings,
+    /// RynthAi's Crafting tab: its settings, and Auto-confirm crafting's state.
+    crafting: crafting::CraftSettings,
+    pub auto_confirm: crafting::AutoConfirm,
+    /// When the Crafting window's pack was last read.
+    kits_looked: f64,
+    /// Chat Messages lines left out of the chat, for the metas to hear.
+    pub meta_heard: Vec<String>,
+    /// RynthAi's Timed Commands: the three lists and when each runs; loaded at the first frame
+    /// in the world.
+    pub timed: timed::TimedCommandSet,
+    pub timed_run: timed::TimedCommandScheduler,
+    /// The last frame's time in milliseconds, for Timed Commands' words.
+    timed_now_ms: u64,
+    traced: Option<(pyreal_plugin_api::TraceLevels, bool)>,
     /// Dead, or stopped by Staying Safe, at the last frame.
     downed: bool,
     /// Hunting a route was on at the last frame.
@@ -1359,14 +1386,14 @@ impl Native {
             .as_deref()
             .map_or((None, None), inventory::loot_profile);
         if let Some(why) = why {
-            tracing::warn!("{why}");
+            cat_log!(warn, "automation", LogCat::General, "{why}");
         }
         let (rynth, problems) = text.as_deref().map_or_else(
             || (pyreal_automation::RynthSettings::default(), Vec::new()),
             inventory::rynth_settings,
         );
         for why in problems {
-            tracing::warn!("{why}");
+            cat_log!(warn, "automation", LogCat::General, "{why}");
         }
         // The Rynth looter's Mana tap with macro off is Recharge Items' too.
         buff.recharge.macro_off = rynth.mana_tap_macro_off;
@@ -1399,6 +1426,7 @@ impl Native {
         let rynth = RynthLoot::new(rynth);
         let chest_shown = rynth.chest_shown();
         let salvage_shown = rynth.salvage_shown();
+        let per_day = rynth.per_day_shared();
         engine.add(Box::new(rynth));
         // Auto-Sell keeps its settings at their defaults; an older file's are passed over.
         engine.add(Box::new(AutoSell::default()));
@@ -1455,6 +1483,9 @@ impl Native {
         }
         away.set_resume(hunt_handle.resume());
         let autotrade = autotrade::AutoTrade::new(&doc);
+        let diag = diag::DiagSettings::from_table(&doc.section(diag::SECTION));
+        let crafting = crafting::CraftSettings::from_table(&doc.section(crafting::SECTION));
+        combat_handle.set_kit_settings(crafting.kits(), Duration::ZERO);
         let fellow = fellow::Fellow::new(&doc.section("fellowship"));
         engine.add(autotrade.holder());
         let mut asks = Vec::new();
@@ -1496,7 +1527,7 @@ impl Native {
         if let Some(c) = &chosen {
             match metas_host.choose(c) {
                 Ok(()) => metas_host.want_on = meta_on,
-                Err(e) => tracing::warn!("{e}"),
+                Err(e) => cat_log!(warn, "automation", LogCat::General, "{e}"),
             }
         }
         let kept_schedule = meta_schedule::MetaSchedule::read(&doc.section(meta_schedule::SECTION));
@@ -1532,6 +1563,8 @@ impl Native {
             scribe: scribe::Desk::default(),
             chest_shown,
             salvage_shown,
+            per_day,
+            per_day_file: None,
             vtank_loot_from: (None, None),
             anim_stuck: pyreal_automation::anim_stuck::AnimStuckWatch::default(),
             vendoring,
@@ -1566,6 +1599,15 @@ impl Native {
             fellow,
             browsing: None,
             autotrade,
+            diag,
+            crafting,
+            auto_confirm: crafting::AutoConfirm::default(),
+            kits_looked: f64::NEG_INFINITY,
+            meta_heard: Vec::new(),
+            traced: None,
+            timed: timed::TimedCommandSet::default(),
+            timed_run: timed::TimedCommandScheduler::default(),
+            timed_now_ms: 0,
             downed: false,
             routing: false,
             dun_patrol: dun_patrol::DunPatrol::default(),
@@ -1706,11 +1748,16 @@ impl Native {
             .doc
             .set_feature_text(hunt::FILE, &hunt::where_to_hunt_toml(&self.where_to_hunt))
         {
-            tracing::warn!("{e}");
+            cat_log!(warn, "automation", LogCat::General, "{e}");
             return;
         }
         if let Err(e) = self.save() {
-            tracing::warn!("Where to Hunt could not be kept: {e}");
+            cat_log!(
+                warn,
+                "automation",
+                LogCat::General,
+                "The hunt settings could not be kept: {e}"
+            );
         }
     }
 
@@ -1732,7 +1779,7 @@ impl Native {
             .engine
             .set_option(BotFeature::Follow, "range", &tenths.to_string())
         {
-            tracing::warn!("{why}");
+            cat_log!(warn, "automation", LogCat::General, "{why}");
         }
         self.where_to_hunt.arrive = metres;
         self.hunt.set_settings(self.where_to_hunt.settings());
@@ -1751,7 +1798,12 @@ impl Native {
             })
             .and_then(|()| self.save().map_err(|e| e.to_string()));
         if let Err(e) = kept {
-            tracing::warn!("The nav reach could not be kept: {e}");
+            cat_log!(
+                warn,
+                "automation",
+                LogCat::General,
+                "The nav reach could not be kept: {e}"
+            );
         }
     }
 
@@ -1765,11 +1817,16 @@ impl Native {
         self.away.set_settings(s.away());
         self.hunt.set_escape_hazards(s.escape_hazards);
         if let Err(e) = self.keep_stay_safe() {
-            tracing::warn!("{e}");
+            cat_log!(warn, "automation", LogCat::General, "{e}");
             return;
         }
         if let Err(e) = self.save() {
-            tracing::warn!("Keep Hunting's settings could not be kept: {e}");
+            cat_log!(
+                warn,
+                "automation",
+                LogCat::General,
+                "Keep Hunting's settings could not be kept: {e}"
+            );
         }
     }
 
@@ -1792,11 +1849,16 @@ impl Native {
         self.world.recall_way = s.after_death.clone();
         self.recall_settings = s;
         if let Err(e) = self.keep_stay_safe() {
-            tracing::warn!("{e}");
+            cat_log!(warn, "automation", LogCat::General, "{e}");
             return;
         }
         if let Err(e) = self.save() {
-            tracing::warn!("The recall settings could not be kept: {e}");
+            cat_log!(
+                warn,
+                "automation",
+                LogCat::General,
+                "The recall settings could not be kept: {e}"
+            );
         }
     }
 
@@ -1921,10 +1983,20 @@ impl Native {
             Ok(mut p) => {
                 p.domain = Some(pyreal_plugin_api::AutoDomain::Nav);
                 if let Err(e) = actions.push(NATIVE, p, now) {
-                    tracing::warn!("the recall was not sent: {e}");
+                    cat_log!(
+                        warn,
+                        "automation",
+                        LogCat::General,
+                        "the recall was not sent: {e}"
+                    );
                 }
             }
-            Err(e) => tracing::warn!("the recall was not sent: {e}"),
+            Err(e) => cat_log!(
+                warn,
+                "automation",
+                LogCat::General,
+                "the recall was not sent: {e}"
+            ),
         }
     }
 
@@ -2074,7 +2146,12 @@ impl Native {
             let _ = std::fs::create_dir_all(d);
         }
         if let Err(e) = pyreal_client_runtime::platform::files::write(&path, text.as_bytes()) {
-            tracing::warn!("the damage book was not kept: {e}");
+            cat_log!(
+                warn,
+                "automation",
+                LogCat::Combat,
+                "the damage book was not kept: {e}"
+            );
         }
     }
 
@@ -2111,11 +2188,16 @@ impl Native {
     fn keep_combat_settings(&mut self) {
         let text = combat::combat_toml(&self.combat.settings());
         if let Err(e) = self.doc.set_feature_text("auto-combat.toml", &text) {
-            tracing::warn!("{e}");
+            cat_log!(warn, "automation", LogCat::Combat, "{e}");
             return;
         }
         if let Err(e) = self.save() {
-            tracing::warn!("Auto-Combat's rules could not be kept: {e}");
+            cat_log!(
+                warn,
+                "automation",
+                LogCat::Combat,
+                "Auto-Combat's rules could not be kept: {e}"
+            );
         }
     }
 
@@ -2433,11 +2515,198 @@ impl Native {
     }
 
     /// Write the character's file after a row's change.
+    /// RynthAi's Diagnostics settings.
+    #[must_use]
+    pub const fn diag_settings(&self) -> diag::DiagSettings {
+        self.diag
+    }
+
+    /// Change the Diagnostics settings, in force at once and kept in the character's file.
+    ///
+    /// # Errors
+    /// The settings could not be written.
+    pub fn set_diag_settings(&mut self, s: diag::DiagSettings) -> Result<(), String> {
+        self.doc.set_section(diag::SECTION, s.to_table());
+        self.diag = s;
+        self.keep_settings("Diagnostics")
+    }
+
+    /// The trace levels to the log and the host's sink, the host's trace lines into the log, and
+    /// the traced lines for the chat out.
+    fn trace_step(
+        &mut self,
+        printed: &mut Vec<pyreal_client_contract::chat::interface::ChatMessage>,
+    ) {
+        let levels = self.diag.levels(self.combat.sight_rules().log);
+        let now = (levels, self.diag.debug_to_chat);
+        if self.traced != Some(now) {
+            self.traced = Some(now);
+            crate::trace::set_levels(levels);
+            self.engine
+                .log_mut()
+                .set_tracing(levels, self.diag.debug_to_chat);
+        }
+        if !levels.any() {
+            return;
+        }
+        let wall = self.engine.wall();
+        for (cat, text) in crate::trace::take() {
+            self.engine.log_mut().trace(
+                pyreal_automation::log::LogLine::new(
+                    wall,
+                    pyreal_automation::log::LineKind::Note,
+                    &text,
+                )
+                .in_cat(cat),
+            );
+        }
+        for l in self.engine.log_mut().take_chat() {
+            printed.push(line_of(&format!("[{}] {}", l.cat.name(), l.text)));
+        }
+    }
+
+    /// The frame's milliseconds, for Timed Commands.
+    fn timed_now(frame: &HookFrame<'_>) -> u64 {
+        u64::try_from(pyreal_primitives::num::to_i64_f64(
+            (frame.local_time * 1000.0).max(0.0),
+        ))
+        .unwrap_or(0)
+    }
+
+    /// Timed Commands: the lists loaded once the character is in the world, edits saved a second
+    /// after the last one, and what is due sent as a script's line. Nothing goes with Enable
+    /// RynthSuite off.
+    /// Keep # per day's file: read at the first frame in the world, written after each change.
+    fn per_day_step(&mut self, frame: &HookFrame<'_>) {
+        if frame.world.player.is_none() {
+            return;
+        }
+        let now_ms = self.engine.wall().unix_ms;
+        if self.per_day_file.is_none() {
+            let Some(f) = &self.files else {
+                return;
+            };
+            let path = f
+                .character_dir()
+                .join(files::layout::safe_name(&f.character))
+                .join(per_day_file::FILE_NAME);
+            let loaded = match std::fs::read_to_string(&path) {
+                Ok(text) => match per_day_file::read(&text, now_ms) {
+                    Ok(s) => s,
+                    Err(why) => {
+                        cat_log!(
+                            warn,
+                            "automation",
+                            LogCat::Looting,
+                            "Keep # per day could not read {}: {why}",
+                            path.display()
+                        );
+                        Default::default()
+                    }
+                },
+                Err(_) => Default::default(),
+            };
+            let Ok(mut s) = self.per_day.lock() else {
+                return;
+            };
+            *s = loaded;
+            self.per_day_file = Some((path, s.revision));
+            return;
+        }
+        let Ok(s) = self.per_day.lock() else {
+            return;
+        };
+        let Some((path, saved)) = self.per_day_file.as_mut() else {
+            return;
+        };
+        if s.revision == *saved {
+            return;
+        }
+        *saved = s.revision;
+        let text = per_day_file::write(&s);
+        let written = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&*path, text));
+        if let Err(e) = written {
+            cat_log!(
+                warn,
+                "automation",
+                LogCat::Looting,
+                "Keep # per day could not keep its counts in {}: {e}",
+                path.display()
+            );
+        }
+    }
+
+    fn timed_step(&mut self, frame: &HookFrame<'_>) {
+        let now = Self::timed_now(frame);
+        self.timed_now_ms = now;
+        let in_world = frame.world.player.is_some();
+        if !self.timed.loaded() && in_world {
+            if let Some(f) = &self.files {
+                let character = f
+                    .character_dir()
+                    .join(files::layout::safe_name(&f.character));
+                let problems = self.timed.load(&character, &f.server_dir(), &f.root);
+                self.timed_run.on_login(&mut self.timed, now);
+                for p in problems {
+                    self.world.told.push(format!(
+                        "Timed commands: the list for {p} could not be read."
+                    ));
+                }
+            }
+        }
+        if self.timed.any_dirty() && now.saturating_sub(self.timed.changed_at_ms) >= 1000 {
+            self.save_timed();
+        }
+        if !self.engine.is_allowed() {
+            return;
+        }
+        let st = timed::TimedRunState {
+            now_ms: now,
+            in_world,
+            portaling: self.world.obs.portal_space,
+            macro_running: matches!(self.engine.phase(), pyreal_automation::Phase::Running),
+        };
+        if let Some((command, scope)) = self.timed_run.try_next(&mut self.timed, st) {
+            self.send_timed(&command, scope);
+        }
+    }
+
+    /// A timed command, sent as a route's chat line is: a bot's word carried out here, anything
+    /// else where a typed line goes.
+    pub(crate) fn send_timed(&mut self, command: &str, scope: timed::TimedScope) {
+        cat_log!(
+            info,
+            "automation",
+            LogCat::Commands,
+            "Timed command ({}): {command}",
+            scope.name()
+        );
+        if bot_line(command) {
+            let said = self.run_bot_line(command);
+            if !said.is_empty() {
+                self.world.told.push(said);
+            }
+        } else {
+            self.route_lines.push(command.to_owned());
+        }
+    }
+
+    pub(crate) fn save_timed(&mut self) {
+        for p in self.timed.save_dirty() {
+            self.world.told.push(format!(
+                "Timed commands: the list for {p} could not be saved."
+            ));
+        }
+    }
+
     fn keep_settings(&mut self, feature: &str) -> Result<(), String> {
         self.settings_serial = next_serial();
         self.save().map_err(|e| {
             let why = format!("{feature}'s settings could not be kept: {e}");
-            tracing::warn!("{why}");
+            cat_log!(warn, "automation", LogCat::General, "{why}");
             why
         })
     }
@@ -2833,6 +3102,10 @@ impl Native {
         if !self.asks.is_empty() {
             self.built = None;
         }
+        actions.set_own_give_gap(f64::from(self.autotrade.give_interval_ms()) / 1000.0);
+        self.trace_step(printed);
+        self.timed_step(frame);
+        self.per_day_step(frame);
         if frame.world.magic.casting && !actions.casting(NATIVE) {
             self.player_cast_at = Some(frame.local_time);
         }
@@ -2849,7 +3122,7 @@ impl Native {
         }
         for (f, key, value) in std::mem::take(&mut self.asked_options.options) {
             if let Err(why) = self.engine.set_option(f, &key, &value) {
-                tracing::warn!("{why}");
+                cat_log!(warn, "automation", LogCat::General, "{why}");
             }
         }
         self.world.obs.recalling = self.death_recall.pending();
@@ -2916,6 +3189,18 @@ impl Native {
         // After the engine's halt from the pause is carried out, so it drops nothing of the job's.
         self.scribe_step(frame, actions);
         self.scribe_look(frame);
+        self.auto_confirm_step(frame);
+        // RynthAi's Chat Messages: a kind shown in the chat while its switch is on; the metas
+        // hear every line either way.
+        for (kind, line) in self.engine.take_routine() {
+            if self.diag.chat.shows(kind) {
+                self.world.told.push(line);
+            } else if self.meta_heard.len() < 64 {
+                self.meta_heard.push(line);
+            }
+        }
+        let kit_lines = self.combat.take_kit_lines();
+        self.world.told.extend(kit_lines);
         self.tell_server(frame);
         self.keep_automation();
         self.meta_schedule_step(frame, chat_out, hidden);
@@ -3124,7 +3409,12 @@ impl Native {
         }
         self.doc.set_kept("automation", self.kept.to_table());
         if let Err(e) = self.save() {
-            tracing::warn!("The automation's switches were not kept: {e}");
+            cat_log!(
+                warn,
+                "automation",
+                LogCat::General,
+                "The automation's switches were not kept: {e}"
+            );
         }
     }
 
@@ -3257,13 +3547,18 @@ impl Native {
             self.combat.target().is_some(),
         );
         if let Some(line) = pyreal_automation::anim_stuck::AnimStuckWatch::line(step) {
-            tracing::info!(target: "automation", "{line}");
+            cat_log!(info, "automation", LogCat::General, "{line}");
         }
         for line in std::mem::take(&mut self.world.told) {
             printed.push(line_of(&line));
         }
         if std::mem::take(&mut self.world.log_out) {
-            frame.session_request(pyreal_client_runtime::frame_hook::SessionRequest::LogOff);
+            use pyreal_client_runtime::frame_hook::SessionRequest;
+            frame.session_request(if self.away_host.stay_safe.close_game {
+                SessionRequest::Quit
+            } else {
+                SessionRequest::LogOff
+            });
         }
         // The watchdog's own moves: a jump backwards, or a run back to a place.
         let watchdog = if std::mem::take(&mut self.world.unstick) {
@@ -3509,8 +3804,38 @@ impl Native {
                 }
                 continue;
             }
+            // Make kits' answer to the server's chance question, straight to the client as scroll
+            // crafting's is: the question is about the engine's own combine.
+            if let Command::Confirm { question, yes } = cmd {
+                frame.request(pyreal_client_contract::UiRequest::AnswerCraft {
+                    context: question,
+                    yes,
+                });
+                self.world.obs.answers.push((id, Ok(())));
+                continue;
+            }
             // A jump: a route's jump point, facing its heading with the forward key held, or
             // Auto-Heal's failsafe, in place, which breaks a cast the server is stuck on.
+            // A tap jump before a pickup: answered as the character leaves the ground.
+            if matches!(cmd, Command::TapJump) {
+                if nav.trip_under_way() {
+                    self.world.obs.answers.push((id, Err("travelling".into())));
+                    continue;
+                }
+                let host_id = actions.allocate();
+                self.in_flight.insert(host_id, id);
+                let goal = crate::nav::Goal::Jump {
+                    heading: None,
+                    hold: 0.0,
+                    walk: false,
+                    direction: None,
+                    settle: false,
+                };
+                if let Some(s) = nav.start(NATIVE, host_id, goal, now) {
+                    actions.settle_later(s);
+                }
+                continue;
+            }
             if let Command::Jump {
                 heading,
                 hold,
@@ -3746,6 +4071,7 @@ impl Native {
                 .player()
                 .map(|p| crate::places::heading(&p) as f32);
         }
+        obs.airborne = frame.body.is_some_and(|b| b.airborne);
         obs.position = frame.places.player().map(|p| Place {
             cell: p.cell.0,
             x: p.frame.origin.x,
@@ -3801,8 +4127,16 @@ impl Native {
         let in_use = self.engine.any_on() || !self.asks.is_empty();
         // The healing and cosmetic pets watch the chat and the pets with nothing on too.
         let pets_wanted = self.combat.pets_wanted();
-        // Make ammo now works with nothing on, as RynthAi's does with the macro off.
-        let ammo_asked = self.combat.ammo_asked();
+        // Make ammo now works with nothing on, as RynthAi's does with the macro off, and so
+        // does Make kits.
+        let ammo_asked = self.combat.ammo_asked() || self.kits_wanted();
+        // The Crafting window's plan reads the pack once a second with nothing wanted.
+        if frame.world.player.is_some()
+            && (self.kits_wanted() || (frame.local_time - self.kits_looked).abs() >= 1.0)
+        {
+            self.kits_looked = frame.local_time;
+            self.kits_observe(frame);
+        }
         let due = self
             .built
             .as_ref()
@@ -3951,7 +4285,11 @@ impl Native {
                 frame
                     .chat
                     .iter()
-                    .filter(|l| l.body.starts_with(pyreal_automation::power::EFFECT_LINE))
+                    .filter(|l| {
+                        l.body.starts_with(pyreal_automation::power::EFFECT_LINE)
+                            || l.body
+                                .starts_with(pyreal_automation::combat::MISSILE_ENV_LINE)
+                    })
                     .map(|l| l.body.clone()),
             );
         }
@@ -4164,6 +4502,7 @@ impl Native {
         let mut equipped = Vec::new();
         let (mut caster, mut weapon, mut off_hand) = (None, None, None);
         let mut pack_casters = Vec::new();
+        let wand_defense = self.in_force.buff.wand_defense;
         // Casters not yet appraised, whose wield requirements aren't known: after the rest.
         let mut unread_casters = Vec::new();
         let mut stowed = Vec::new();
@@ -4218,7 +4557,19 @@ impl Native {
                     // A caster with no wield requirement is the surest, as RynthAi's BuffWandRank.
                     let plain =
                         crate::reads::int(world, id, WIELD_REQUIREMENT).is_none_or(|r| r == 0);
-                    let rank = (at.unwrap_or(usize::MAX), !plain, id.0);
+                    // With Buff with the best melee-defense wand, the most melee defense first,
+                    // to a tenth of a percent (RynthAi's WandRanking); unknown counts as none.
+                    let defense = if wand_defense {
+                        crate::reads::float(world, id, WEAPON_DEFENSE).map_or(0, defense_tenths)
+                    } else {
+                        0
+                    };
+                    let rank = (
+                        std::cmp::Reverse(defense),
+                        at.unwrap_or(usize::MAX),
+                        !plain,
+                        id.0,
+                    );
                     // A listed caster the character can't wield leaves the others to be held.
                     let wields = may_wield(view.appraisal(id).as_ref());
                     match wields {
@@ -4353,7 +4704,21 @@ impl Native {
 
 /// A caster in the pack: where it stands on the weapons list (`usize::MAX` off it), whether it has
 /// a wield requirement, and its id; and whether it is on the list.
-type PackCaster = ((usize, bool, u32), bool);
+type PackCaster = ((std::cmp::Reverse<u32>, usize, bool, u32), bool);
+
+/// Float property 29, a weapon's or caster's melee defense multiplier (1.15 for +15%).
+const WEAPON_DEFENSE: u32 = 29;
+
+/// A melee defense multiplier's bonus in tenths of a percent: 1.15 is 150, and 1.0 or less none.
+fn defense_tenths(d: f64) -> u32 {
+    if !d.is_finite() || d <= 1.0 {
+        return 0;
+    }
+    u32::try_from(pyreal_primitives::num::to_i64_f64(
+        ((d - 1.0) * 1000.0).round(),
+    ))
+    .unwrap_or(0)
+}
 
 /// The pack's casters in the order they are held to cast, as RynthAi's FindWand: the listed ones
 /// in the list's order, then the plain before those with a requirement, the read before the
@@ -4370,7 +4735,7 @@ fn caster_order(
     read.into_iter()
         .chain(unread)
         .filter(|(_, on_list)| *on_list || (!listed && unlisted))
-        .map(|((_, _, id), _)| id)
+        .map(|((_, _, _, id), _)| id)
         .collect()
 }
 
@@ -4464,6 +4829,10 @@ fn plan_of(cmd: Command, frame: &HookFrame<'_>) -> Result<crate::actions::Plan, 
             "act.use_on",
             Value::map().with("item", item).with("target", target),
         ),
+        Command::Confirm { question, yes } => (
+            "act.confirm",
+            Value::map().with("question", question).with("yes", yes),
+        ),
         Command::Appraise(id) => ("act.appraise", Value::map().with("id", id)),
         Command::Wield(id) => ("items.wield", Value::map().with("id", id)),
         Command::WieldOff(id) => return Ok(crate::actions::wield_off_hand(ObjectId(id))),
@@ -4544,6 +4913,7 @@ fn plan_of(cmd: Command, frame: &HookFrame<'_>) -> Result<crate::actions::Plan, 
         | Command::Leg(_)
         | Command::BotLine(_)
         | Command::Jump { .. }
+        | Command::TapJump
         | Command::Face(_)
         | Command::Stop
         | Command::UseNamed { .. }
@@ -4557,6 +4927,12 @@ fn plan_of(cmd: Command, frame: &HookFrame<'_>) -> Result<crate::actions::Plan, 
 /// A list of object ids as the host's actions take it.
 fn ids(items: &[u32]) -> Value {
     Value::from(items.iter().map(|i| Value::from(*i)).collect::<Vec<_>>())
+}
+
+/// A Chat Messages line as the metas hear it, as automation's lines print.
+#[must_use]
+pub fn line_of_for_metas(text: &str) -> pyreal_client_contract::chat::interface::ChatMessage {
+    line_of(text)
 }
 
 /// A line in chat from automation, sent to no one.
@@ -4978,9 +5354,13 @@ mod tests {
     #[test]
     fn listed_casters_are_held_in_the_lists_order_and_unlisted_ones_only_with_none_listed() {
         let off = usize::MAX;
+        let none = std::cmp::Reverse(0);
         // Two unlisted casters, one with a wield requirement, and one read late.
-        let read = vec![((off, true, 3), false), ((off, false, 4), false)];
-        let unread = vec![((off, false, 2), false)];
+        let read = vec![
+            ((none, off, true, 3), false),
+            ((none, off, false, 4), false),
+        ];
+        let unread = vec![((none, off, false, 2), false)];
         assert_eq!(
             super::caster_order(read.clone(), unread.clone(), false, true),
             [4, 3, 2]
@@ -4988,13 +5368,32 @@ mod tests {
         assert!(super::caster_order(read.clone(), unread.clone(), false, false).is_empty());
         // A caster on the list: it alone, the second listed before the third.
         let mut with = read.clone();
-        with.push(((2, true, 9), true));
-        with.push(((1, true, 8), true));
+        with.push(((none, 2, true, 9), true));
+        with.push(((none, 1, true, 8), true));
         assert_eq!(
             super::caster_order(with, unread.clone(), true, true),
             [8, 9]
         );
         // One listed in hand turns the unlisted ones off too.
         assert!(super::caster_order(read, unread, true, true).is_empty());
+    }
+
+    #[test]
+    fn with_the_best_melee_defense_wand_the_most_defense_goes_first_to_a_tenth_of_a_percent() {
+        use std::cmp::Reverse;
+        assert_eq!(super::defense_tenths(1.15), 150);
+        assert_eq!(super::defense_tenths(1.0), 0);
+        assert_eq!(super::defense_tenths(0.9), 0);
+        assert_eq!(super::defense_tenths(f64::NAN), 0);
+        // The second listed has more defense, so it goes first; a tie keeps the list's order.
+        let listed = vec![
+            ((Reverse(100), 1, false, 7), true),
+            ((Reverse(150), 2, false, 8), true),
+            ((Reverse(100), 3, false, 9), true),
+        ];
+        assert_eq!(
+            super::caster_order(listed, Vec::new(), true, true),
+            [8, 7, 9]
+        );
     }
 }

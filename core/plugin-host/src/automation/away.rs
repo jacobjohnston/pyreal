@@ -63,6 +63,8 @@ pub struct StaySafe {
     pub after_death: AfterDeath,
     /// Log out this many minutes after a stop the player didn't ask for; 0 stays in the world.
     pub log_out_minutes: u32,
+    /// That log out closes the game too (RynthAi's Leave Game On Death: Exit the game).
+    pub close_game: bool,
     /// Walk back out of lava and acid.
     pub escape_hazards: bool,
     /// Running out of spell components stops the run.
@@ -76,6 +78,7 @@ impl Default for StaySafe {
         Self {
             after_death: AfterDeath::GoBack,
             log_out_minutes: 0,
+            close_game: false,
             escape_hazards: true,
             components_stop: false,
             pack_full_stops: false,
@@ -128,10 +131,15 @@ impl StaySafe {
     /// What it does after a stop, in a sentence.
     #[must_use]
     pub fn then_line(&self) -> String {
+        let leaves = if self.close_game {
+            "Closes the game"
+        } else {
+            "Logs out"
+        };
         match self.log_out_minutes {
             0 => "Stays where it stopped, at peace.".to_owned(),
-            1 => "Logs out a minute after it stops.".to_owned(),
-            m => format!("Logs out {m} minutes after it stops."),
+            1 => format!("{leaves} a minute after it stops."),
+            m => format!("{leaves} {m} minutes after it stops."),
         }
     }
 }
@@ -160,6 +168,7 @@ pub fn stay_safe(text: &str) -> (StaySafe, Option<String>) {
         s.log_out_minutes = v;
     }
     for (key, on) in [
+        ("close_game", &mut s.close_game),
         ("escape_hazards", &mut s.escape_hazards),
         ("components_stop", &mut s.components_stop),
         ("pack_full_stops", &mut s.pack_full_stops),
@@ -180,6 +189,7 @@ pub fn stay_safe_toml(s: &StaySafe) -> String {
         "log_out_minutes".into(),
         i64::from(s.log_out_minutes).into(),
     );
+    doc.insert("close_game".into(), s.close_game.into());
     doc.insert("escape_hazards".into(), s.escape_hazards.into());
     doc.insert("components_stop".into(), s.components_stop.into());
     doc.insert("pack_full_stops".into(), s.pack_full_stops.into());
@@ -291,6 +301,7 @@ mod tests {
         let s = StaySafe {
             after_death: AfterDeath::LeaveCorpse,
             log_out_minutes: 10,
+            close_game: true,
             escape_hazards: false,
             components_stop: false,
             pack_full_stops: true,

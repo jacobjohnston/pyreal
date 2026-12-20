@@ -3740,6 +3740,20 @@ impl PluginHost {
         for words in std::mem::take(&mut self.window_words) {
             self.bot_command("ra", &words, frame);
         }
+        // The Chat Messages lines kept out of the chat, heard by the meta runner alone, as
+        // RynthAi's meta engine hears them.
+        let heard = self
+            .shared
+            .automation
+            .as_mut()
+            .map(|n| std::mem::take(&mut n.meta_heard))
+            .unwrap_or_default();
+        if let Some(i) = self.index(automation::metas::RUNNER) {
+            for line in heard {
+                let line = automation::line_of_for_metas(&line);
+                events.push((Target::One(i), observe::chat_event(usize::MAX, &line, None)));
+            }
+        }
         // The Meta Manager hears the lines the player typed, as RynthAi's chat bar does.
         if let Some(n) = self.shared.automation.as_mut() {
             for line in frame.sent {
@@ -5808,6 +5822,7 @@ impl FrameHook for PluginHook {
 
 #[cfg(test)]
 mod tests;
+pub mod trace;
 
 /// `ui.immediate.screen`: the area plugins' windows of their own drawing are drawn in.
 fn immediate_screen_event((width, height, scale): (f64, f64, f64)) -> Event {

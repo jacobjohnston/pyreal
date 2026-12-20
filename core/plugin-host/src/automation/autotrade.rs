@@ -15,6 +15,7 @@ mod session;
 #[cfg(test)]
 mod tests;
 
+use crate::trace::cat_log;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,7 +27,7 @@ use pyreal_automation::{
 use pyreal_client_contract::UiRequest;
 use pyreal_client_runtime::frame_hook::HookFrame;
 use pyreal_client_runtime::platform::files as disk;
-use pyreal_plugin_api::{AutoDomain, BotFeature, DomainRule, Value};
+use pyreal_plugin_api::{AutoDomain, BotFeature, DomainRule, LogCat, Value};
 use pyreal_primitives::ObjectId;
 
 use super::auto_vendor::FOCUS;
@@ -51,8 +52,11 @@ const BONDED: u32 = 33;
 const USAGE: &str = "Usage: /ub autotrade [<lootProfile>.utl | autoaccept {add[g|s] <namePattern> | \
                      remove[g|s] <namePattern> | list}], or /ra autotrade on | off | status | stop.";
 
-/// AutoTrade's settings, all off or empty until the player says otherwise.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// RynthAi's Give Interval when the file names none, in milliseconds.
+pub const GIVE_INTERVAL_MS: u32 = 150;
+
+/// AutoTrade's settings, all off or empty until the player says otherwise, and the Give Interval.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TradeSettings {
     /// Run when a trade window opens.
     pub enabled: bool,
@@ -65,6 +69,22 @@ pub struct TradeSettings {
     pub auto_accept: bool,
     /// Whose accept is answered: name patterns, each for a whole name.
     pub accept_from: Vec<String>,
+    /// The least time between two gives of RynthSuite's, in milliseconds.
+    pub give_interval_ms: u32,
+}
+
+impl Default for TradeSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            test_mode: false,
+            think: false,
+            only_main_pack: false,
+            auto_accept: false,
+            accept_from: Vec::new(),
+            give_interval_ms: GIVE_INTERVAL_MS,
+        }
+    }
 }
 
 type Flag = fn(&mut TradeSettings) -> &mut bool;
@@ -95,6 +115,13 @@ impl TradeSettings {
             .map(|p| p.trim().to_owned())
             .filter(|p| !p.is_empty())
             .collect();
+        if let Some(ms) = t
+            .get("give_interval_ms")
+            .and_then(toml::Value::as_integer)
+            .and_then(|n| u32::try_from(n).ok())
+        {
+            s.give_interval_ms = ms;
+        }
         s
     }
 
@@ -108,6 +135,12 @@ impl TradeSettings {
         }
         if !s.accept_from.is_empty() {
             t.insert("accept_from".into(), s.accept_from.into());
+        }
+        if s.give_interval_ms != GIVE_INTERVAL_MS {
+            t.insert(
+                "give_interval_ms".into(),
+                i64::from(s.give_interval_ms).into(),
+            );
         }
         t
     }
@@ -190,6 +223,10 @@ impl AutoTrade {
         Box::new(Holder(Arc::clone(&self.busy)))
     }
 
+    pub(super) const fn give_interval_ms(&self) -> u32 {
+        self.settings.give_interval_ms
+    }
+
     pub(super) fn note_input(&mut self, now: f64) {
         self.input_at = Some(now);
     }
@@ -211,6 +248,10 @@ impl AutoTrade {
 struct Holder(Arc<AtomicBool>);
 
 impl Activity<Command> for Holder {
+    fn log_cat(&self) -> LogCat {
+        LogCat::Trade
+    }
+
     fn id(&self) -> &str {
         "auto-trade"
     }
@@ -416,7 +457,13 @@ impl Native {
             let path = dir.join(ACCEPT_LIST);
             match read_names(&path) {
                 Ok(names) => out.extend(names),
-                Err(why) => tracing::warn!("{} could not be read: {why}", path.display()),
+                Err(why) => cat_log!(
+                    warn,
+                    "automation",
+                    LogCat::Trade,
+                    "{} could not be read: {why}",
+                    path.display()
+                ),
             }
         }
         out.retain(|p| !p.trim().is_empty());
@@ -446,7 +493,13 @@ impl Native {
         };
         // The character's folder is made, so the player can see where profiles go.
         if let Err(e) = disk::make_dirs(&dirs[0]) {
-            tracing::warn!("{} could not be made: {e}", dirs[0].display());
+            cat_log!(
+                warn,
+                "automation",
+                LogCat::Trade,
+                "{} could not be made: {e}",
+                dirs[0].display()
+            );
         }
         // A name is a file's name in one of the folders, never a path to elsewhere.
         let name = match named {

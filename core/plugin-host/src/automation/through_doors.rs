@@ -22,6 +22,8 @@
 //! opened a moment ago (the opener's own memory: a use of an open door shuts it). A door only its
 //! lever opens is left to the route walk, as the walk's own opener leaves it.
 
+use crate::trace::cat_log;
+use pyreal_plugin_api::LogCat;
 use std::collections::BTreeMap;
 
 use pyreal_client_runtime::frame_hook::HookFrame;
@@ -121,9 +123,7 @@ impl ThroughDoors {
     pub fn let_go(&mut self, now: f64) {
         if let Some(at) = self.hold.take() {
             self.still_since = None;
-            tracing::info!(
-                target: "automation",
-                "Attack Through Doors: a monster is on the character {:.1} s into door {:08X}: the fight goes on",
+            cat_log!(info, "automation", LogCat::Doors, "Attack Through Doors: a monster is on the character {:.1} s into door {:08X}: the fight goes on",
                 now - at,
                 self.door.map_or(0, |d| d.0)
             );
@@ -163,8 +163,10 @@ impl ThroughDoors {
                 } else {
                     "didn't open"
                 };
-                tracing::info!(
-                    target: "automation",
+                cat_log!(
+                    info,
+                    "automation",
+                    LogCat::Doors,
                     "Attack Through Doors: door {:08X} {how} after {:.1} s: the fight goes on",
                     self.door.map_or(0, |d| d.0),
                     now - at
@@ -241,15 +243,15 @@ impl ThroughDoors {
         let stuck = format!("{:.1} s on one spot with no swing landing", now - since);
         if w.fighting {
             self.hold = Some(now);
-            tracing::info!(
-                target: "automation",
-                "Attack Through Doors: {stuck}, target {:08X}, closed door {:08X} in the way: opening it",
+            cat_log!(info, "automation", LogCat::Doors, "Attack Through Doors: {stuck}, target {:08X}, closed door {:08X} in the way: opening it",
                 w.target.map_or(0, |t| t.0),
                 door.0
             );
         } else {
-            tracing::info!(
-                target: "automation",
+            cat_log!(
+                info,
+                "automation",
+                LogCat::Doors,
                 "Attack Through Doors: {stuck} on a walk, closed door {:08X} ahead: opening it",
                 door.0
             );

@@ -55,6 +55,7 @@ pub struct Settings {
     pub fellow: FellowSettings,
     /// Route recording and the breadcrumb trail, kept in `[routes]`.
     pub routes: super::route_edit::RouteRecording,
+    pub diag: super::diag::DiagSettings,
 }
 
 /// Which feature's settings a key is of: how a change is put in force and kept.
@@ -73,6 +74,8 @@ pub enum Group {
     Fellow,
     /// Route recording and the breadcrumb trail.
     Routes,
+    /// RynthAi's Diagnostics: the trace levels and Debug to chat.
+    Diag,
 }
 
 impl Group {
@@ -85,9 +88,13 @@ impl Group {
             Self::Rynth => Some(BotFeature::Loot),
             Self::Vendor => Some(BotFeature::VendorTrip),
             Self::Fellow => Some(BotFeature::Macros),
-            Self::Combat | Self::Safe | Self::Recall | Self::Hunt | Self::Trade | Self::Routes => {
-                None
-            }
+            Self::Combat
+            | Self::Safe
+            | Self::Recall
+            | Self::Hunt
+            | Self::Trade
+            | Self::Routes
+            | Self::Diag => None,
         }
     }
 }
@@ -156,6 +163,12 @@ fn whole(v: &str, lo: u32, hi: u32) -> Result<u32, String> {
     Ok(u32::try_from(pyreal_primitives::num::to_i64_f64(n)).unwrap_or(lo))
 }
 
+/// One of Hitting the Environment's responses by its word.
+fn env_response(v: &str) -> Result<pyreal_automation::combat::EnvResponse, String> {
+    pyreal_automation::combat::EnvResponse::parse(v)
+        .ok_or_else(|| format!("{v:?} is off, closer, new_target or closer_then_new."))
+}
+
 fn percent(v: &str) -> Result<u8, String> {
     Ok(u8::try_from(whole(v, 0, 100)?).unwrap_or(100))
 }
@@ -213,34 +226,30 @@ fn missile_percent(c: &CombatSettings) -> u8 {
     }
 }
 
-/// Whether the rule for anything else may cast `shape`: every one while it names none.
+/// Whether the rule for anything else casts `shape`, as Auto-Combat reads a rule that names none.
 fn casts(c: &CombatSettings, shape: Shape) -> String {
     let d = c.rules.default_rule();
-    yes(d.shapes.is_empty() || d.shapes.contains(&shape))
+    yes(d.shapes_cast(c.blast_range).contains(&shape))
 }
 
-/// The rule for anything else may cast `shape`, or may not. Every shape is written as none named;
-/// the last one turned off leaves bolts.
+/// The rule for anything else may cast `shape`, or may not. The shapes are always written by
+/// name; the last one turned off leaves bolts.
 fn set_shape(c: &mut CombatSettings, shape: Shape, v: &str) -> Result<(), String> {
     let on = flag(v)?;
     let mut list = c.rules.rules.clone();
     let Some(d) = list.iter_mut().find(|r| MonsterRule::is_default(r)) else {
         return Ok(());
     };
-    let was: Vec<Shape> = if d.shapes.is_empty() {
-        Shape::ALL.to_vec()
-    } else {
-        d.shapes.clone()
-    };
+    let was = d.shapes_cast(c.blast_range);
+    if was.contains(&shape) == on {
+        return Ok(());
+    }
     let mut now: Vec<Shape> = Shape::ALL
         .into_iter()
         .filter(|s| if *s == shape { on } else { was.contains(s) })
         .collect();
     if now.is_empty() {
         now = vec![Shape::Bolt];
-    }
-    if now.len() == Shape::ALL.len() {
-        now.clear();
     }
     d.shapes = now;
     c.rules = MonsterRules::for_play(list);
@@ -537,6 +546,47 @@ pub static KNOBS: &[Knob] = &[
     flags!("combat.slayer_element", Combat, combat.slayer_element),
     flags!("combat.unlisted_casters", Combat, combat.unlisted_casters),
     flags!("combat.melee_off_hazards", Combat, combat.melee_off_hazards),
+    flags!("combat.los_log", Combat, combat.sight.log),
+    // Hitting the Environment.
+    knob(
+        "combat.env_missile",
+        Group::Combat,
+        |s| s.combat.env.missile.key().to_owned(),
+        |s, v| {
+            s.combat.env.missile = env_response(v)?;
+            Ok(())
+        },
+    ),
+    knob(
+        "combat.env_magic",
+        Group::Combat,
+        |s| s.combat.env.magic.key().to_owned(),
+        |s, v| {
+            s.combat.env.magic = env_response(v)?;
+            Ok(())
+        },
+    ),
+    wholes!("combat.env_hits", Combat, combat.env.hits, 1, 10),
+    times!(
+        "combat.env_window",
+        Combat,
+        combat.env.window,
+        seconds,
+        from_secs,
+        5,
+        120
+    ),
+    reals!("combat.env_step", Combat, combat.env.step, 1.0, 30.0),
+    reals!("combat.env_closest", Combat, combat.env.closest, 1.0, 30.0),
+    times!(
+        "combat.env_skip",
+        Combat,
+        combat.env.skip,
+        seconds,
+        from_secs,
+        5,
+        300
+    ),
     flags!("combat.peace_when_idle", Combat, combat.peace_when_idle),
     times!(
         "combat.spell_delay_ms",
@@ -751,16 +801,25 @@ pub static KNOBS: &[Knob] = &[
         Group::Safe,
         |s| {
             let out = s.safe.after_death == AfterDeath::Stop && s.safe.log_out_minutes > 0;
-            if out { "logout" } else { "off" }.to_owned()
+            match (out, s.safe.close_game) {
+                (false, _) => "off",
+                (true, false) => "logout",
+                (true, true) => "exit",
+            }
+            .to_owned()
         },
         |s, v| {
             match v {
-                "logout" => {
+                "logout" | "exit" => {
                     s.safe.after_death = AfterDeath::Stop;
                     s.safe.log_out_minutes = s.safe.log_out_minutes.max(1);
+                    s.safe.close_game = v == "exit";
                 }
-                "off" => s.safe.log_out_minutes = 0,
-                _ => return Err(format!("{v:?} is off or logout.")),
+                "off" => {
+                    s.safe.log_out_minutes = 0;
+                    s.safe.close_game = false;
+                }
+                _ => return Err(format!("{v:?} is off, logout or exit.")),
             }
             Ok(())
         },
@@ -930,6 +989,7 @@ pub static KNOBS: &[Knob] = &[
     flags!("buff.recast_dispelled", Buff, buff.recast_dispelled),
     flags!("buff.skip_unusable", Buff, buff.skip_unusable),
     flags!("buff.use_items", Buff, buff.use_items),
+    flags!("buff.wand_defense", Buff, buff.wand_defense),
     wholes!(
         "buff.make_rations_below",
         Buff,
@@ -1056,6 +1116,20 @@ pub static KNOBS: &[Knob] = &[
     rynth_knob!("rynth.ground_loot", "rynth_ground_loot", |r| yes(
         r.ground_loot
     )),
+    rynth_knob!("rynth.nearby_chests", "rynth_nearby_chests", |r| yes(
+        r.nearby_chests
+    )),
+    rynth_knob!("rynth.jump_loot", "rynth_jump_loot", |r| yes(r.jump_loot)),
+    rynth_knob!(
+        "rynth.walk_to_corpse_min",
+        "rynth_walk_to_corpse_min",
+        |r| yes(r.walk_to_corpse_min)
+    ),
+    rynth_knob!(
+        "rynth.loot_salvage_without_ust",
+        "rynth_loot_salvage_without_ust",
+        |r| yes(r.salvage_without_ust)
+    ),
     rynth_knob!("rynth.loot_names", "rynth_loot_names", |r| r
         .loot_names
         .clone()),
@@ -1123,6 +1197,29 @@ pub static KNOBS: &[Knob] = &[
     flags!("trade.only_main_pack", Trade, trade.only_main_pack),
     flags!("trade.auto_accept", Trade, trade.auto_accept),
     flags!("trade.think", Trade, trade.think),
+    wholes!(
+        "trade.give_interval_ms",
+        Trade,
+        trade.give_interval_ms,
+        50,
+        2000
+    ),
+    // Diagnostics.
+    flags!("diag.debug_to_chat", Diag, diag.debug_to_chat),
+    flags!("chat.loot_pickups", Diag, diag.chat.loot_pickups),
+    flags!("chat.loot_rule", Diag, diag.chat.loot_rule),
+    flags!("chat.loot_details", Diag, diag.chat.loot_details),
+    flags!("chat.casting", Diag, diag.chat.casting),
+    flags!("chat.progress", Diag, diag.chat.progress),
+    knob(
+        "diag.trace",
+        Group::Diag,
+        |s| s.diag.trace.to_words(),
+        |s, v| {
+            s.diag.trace = pyreal_plugin_api::TraceLevels::parse(v);
+            Ok(())
+        },
+    ),
     knob(
         "trade.accept_from",
         Group::Trade,
@@ -1164,6 +1261,7 @@ impl Native {
             trade: self.trade_settings(),
             fellow: self.fellow.settings,
             routes: self.route_edit.recording_settings(),
+            diag: self.diag_settings(),
         }
     }
 
@@ -1238,6 +1336,7 @@ impl Native {
                 self.route_edit.set_recording_settings(now.routes);
                 self.nav_settings_keep()
             }
+            Group::Diag => self.set_diag_settings(now.diag),
         };
         self.settings_serial = next_serial();
         done
@@ -1273,6 +1372,7 @@ impl Native {
             ),
             ("skip_unusable", was.skip_unusable, now.skip_unusable),
             ("use_buff_items", was.use_items, now.use_items),
+            ("wand_defense", was.wand_defense, now.wand_defense),
             ("fellowship_buffs", was.fellowship, now.fellowship),
         ] {
             if old != new {

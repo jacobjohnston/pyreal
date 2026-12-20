@@ -11,6 +11,8 @@
 //! travel's, so each step that reads it is asked of the travel and goes on when it answers.
 //! Places are metres in the landblock's space.
 
+use crate::trace::cat_log;
+use pyreal_plugin_api::LogCat;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -2065,7 +2067,7 @@ impl super::Native {
         for d in dos {
             match d {
                 Do::Say(line) => said.push(line),
-                Do::Log(line) => tracing::info!(target: "automation", "{line}"),
+                Do::Log(line) => cat_log!(info, "automation", LogCat::Navigation, "{line}"),
                 Do::Clear(route) => self.clear_explore_route(&route),
                 Do::Flag(on) => self.set_patrol_flag(on),
                 _ => {}

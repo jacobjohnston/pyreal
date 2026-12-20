@@ -13,6 +13,8 @@
 //! the servers share, in a server's folder for that server and its characters) names what was done,
 //! so a file the player deletes later is not brought back.
 
+use crate::trace::cat_log;
+use pyreal_plugin_api::LogCat;
 use std::path::{Path, PathBuf};
 
 use pyreal_client_runtime::platform::files;
@@ -50,12 +52,24 @@ pub fn suite_dir_with(settings: &Path, env: Option<&std::ffi::OsStr>) -> PathBuf
     for dir in named.into_iter().chain(beside) {
         match files::make_dirs(&dir) {
             Ok(()) => return dir,
-            Err(e) => tracing::warn!("{} cannot be made, so it is not used: {e}", dir.display()),
+            Err(e) => cat_log!(
+                warn,
+                "automation",
+                LogCat::General,
+                "{} cannot be made, so it is not used: {e}",
+                dir.display()
+            ),
         }
     }
     let inside = inside(settings);
     if let Err(e) = files::make_dirs(&inside) {
-        tracing::warn!("{} was not made: {e}", inside.display());
+        cat_log!(
+            warn,
+            "automation",
+            LogCat::General,
+            "{} was not made: {e}",
+            inside.display()
+        );
     }
     inside
 }
@@ -286,7 +300,7 @@ pub fn bring_across(f: &Files, old: &Path) -> Vec<String> {
         }
     }
     for l in &lines {
-        tracing::info!("automation files: {l}");
+        cat_log!(info, "automation", LogCat::General, "automation files: {l}");
     }
     lines
 }

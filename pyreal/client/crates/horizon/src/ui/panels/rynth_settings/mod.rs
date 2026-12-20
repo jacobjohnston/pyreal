@@ -37,8 +37,8 @@ use crate::ui::paint::Painter;
 use crate::ui::Outcome;
 
 pub use bind::{
-    gate_of, Bind, Client, Code, HuntField, LandField, LootField, MarkField, Press, HUD_ELEMENTS,
-    LAYOUT_OPEN, LOG_FOLDER, NOTHING_POPPED, NO_CHARACTER, NO_CORPSE, NO_FOLDER,
+    gate_of, Bind, Client, Code, HuntField, LandField, LootField, MarkField, Press, LAYOUT_OPEN,
+    LOG_FOLDER, NOTHING_POPPED, NO_CHARACTER, NO_CORPSE, NO_FOLDER,
 };
 pub use ports::{Gap, Port, Status};
 
@@ -50,8 +50,6 @@ pub const HOTKEYS_TAB: &str = "Hotkeys";
 pub enum HudAsk {
     /// Keep the layout as it stands and close the HUD Layout window.
     Keep,
-    /// Give the element of this name this size.
-    Size(&'static str, f32),
 }
 
 /// A value of a setting as the window holds it.
@@ -308,6 +306,7 @@ impl Row {
             Kind::Combo { default, .. } => Val::Pick(default),
             Kind::Text { default, .. } => Val::Text(default.to_owned()),
             Kind::Colour { default } => Val::Num(f64::from(default)),
+            Kind::Trace => Val::Text(String::new()),
             _ => Val::Bool(false),
         }
     }
@@ -368,9 +367,6 @@ pub struct RynthSettingsPanel {
     pub controls: Vec<(String, Rect)>,
     /// Every line of text the window and its tooltips showed this frame, for tests.
     pub texts: Vec<String>,
-    /// The sizes of the HUD elements the window changes ([`HUD_ELEMENTS`]), told by the
-    /// interface each frame.
-    pub hud_sizes: HashMap<&'static str, f32>,
     /// What the rows asked of the HUD's layout, for the interface to take.
     pub hud_asks: Vec<HudAsk>,
     /// The eight colours Pyreal's Theme draws in the scheme in use, as of the last frame drawn.

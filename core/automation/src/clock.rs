@@ -195,6 +195,47 @@ pub fn parse_wall(s: &str) -> Option<WallTime> {
     })
 }
 
+/// `unix_ms` in UTC as `2026-11-22T10:00:00Z`, as .NET writes a UTC time to JSON.
+#[must_use]
+pub fn format_utc(unix_ms: u64) -> String {
+    let secs = i128::from(unix_ms / 1000);
+    let (y, m, d) = civil_from_days(secs.div_euclid(86_400));
+    let s = secs.rem_euclid(86_400);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        s / 3600,
+        s % 3600 / 60,
+        s % 60
+    )
+}
+
+/// A UTC time as .NET writes it (`2026-11-22T10:00:00Z`, with or without fractions of a second,
+/// `Z` or `+00:00`), in milliseconds since 1970.
+#[must_use]
+pub fn parse_utc(s: &str) -> Option<u64> {
+    let s = s.trim();
+    let s = s
+        .strip_suffix('Z')
+        .or_else(|| s.strip_suffix("+00:00"))
+        .unwrap_or(s);
+    let (date, time) = s.split_once('T')?;
+    let mut dp = date.split('-');
+    let y: i128 = dp.next()?.parse().ok()?;
+    let m: u32 = dp.next()?.parse().ok()?;
+    let d: u32 = dp.next()?.parse().ok()?;
+    let (hms, frac) = time.split_once('.').unwrap_or((time, ""));
+    let mut tp = hms.split(':');
+    let h: i128 = tp.next()?.parse().ok()?;
+    let mi: i128 = tp.next()?.parse().ok()?;
+    let se: i128 = tp.next()?.parse().ok()?;
+    let ms: i128 = format!("{frac:0<3}").get(..3)?.parse().ok()?;
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || h > 23 || mi > 59 || se > 60 {
+        return None;
+    }
+    let t = (days_from_civil(y, m, d) * 86_400 + h * 3600 + mi * 60 + se) * 1000 + ms;
+    u64::try_from(t).ok()
+}
+
 /// Year, month and day of `days` since 1970-01-01 (the proleptic Gregorian calendar).
 fn civil_from_days(days: i128) -> (i128, u32, u32) {
     let z = days + 719_468;

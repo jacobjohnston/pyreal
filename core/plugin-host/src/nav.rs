@@ -57,6 +57,7 @@
 //! doors on it, answered without moving, as `nav.plan` is. Whether a straight line between two
 //! places is clear (`nav.sight`) is the frame's own answer, swept through the body's world.
 
+use crate::trace::cat_log;
 use pyreal_automation::command::Steering;
 use pyreal_client_runtime::frame_hook::{HookFrame, NavKey, NavRequest};
 use pyreal_client_runtime::travel::{
@@ -64,6 +65,7 @@ use pyreal_client_runtime::travel::{
     TravelTarget, NATIVE_TRIP,
 };
 use pyreal_navigation::{FollowConfig, Follower, NavPath, Steer, Waypoint};
+use pyreal_plugin_api::LogCat;
 use pyreal_plugin_api::Value;
 use pyreal_primitives::{ObjectId, Position};
 
@@ -1918,7 +1920,14 @@ impl Nav {
         if frame.session.portal_space {
             self.last_portal = now;
             if let Some(w) = self.door_work.take() {
-                tracing::info!(target: "nav", "door {:08X}: portal space, dropped{}", w.door.0, w.by());
+                cat_log!(
+                    info,
+                    "nav",
+                    LogCat::Doors,
+                    "door {:08X}: portal space, dropped{}",
+                    w.door.0,
+                    w.by()
+                );
             }
             return false;
         }
@@ -1932,7 +1941,7 @@ impl Nav {
             let Some(door) = self.door_to_open(r, frame, me, at, doors, now) else {
                 return false;
             };
-            tracing::info!(target: "nav", "door {:08X}: targeted", door.0);
+            cat_log!(info, "nav", LogCat::Doors, "door {:08X}: targeted", door.0);
             self.run(frame, &r.plugin, false);
             self.set_held(frame, NavKey::Forward, false);
             self.set_turn(frame, None);
@@ -1964,7 +1973,14 @@ impl Nav {
         let door = work.door;
         let by = work.by();
         let opened = |nav: &mut Self, sent: f64| {
-            tracing::info!(target: "nav", "door {:08X}: opened after {:.1} s{by}", door.0, now - sent);
+            cat_log!(
+                info,
+                "nav",
+                LogCat::Doors,
+                "door {:08X}: opened after {:.1} s{by}",
+                door.0,
+                now - sent
+            );
             nav.locked_doors.remove(&door);
             nav.left_doors.insert(door, now + DOOR_OPENED_SKIP);
         };
@@ -1978,16 +1994,20 @@ impl Nav {
         let failed = |work: &mut DoorWork, why: &str| {
             work.attempts += 1;
             if work.attempts >= DOOR_ATTEMPTS {
-                tracing::info!(
-                    target: "nav",
+                cat_log!(
+                    info,
+                    "nav",
+                    LogCat::Doors,
                     "door {:08X}: still shut after {} uses ({why}), so it waits{by}",
                     door.0,
                     work.attempts
                 );
                 work.state = DoorState::Cooldown { since: now };
             } else {
-                tracing::info!(
-                    target: "nav",
+                cat_log!(
+                    info,
+                    "nav",
+                    LogCat::Doors,
                     "door {:08X}: {why}, used again (try {} of {DOOR_ATTEMPTS}){by}",
                     door.0,
                     work.attempts + 1
@@ -1998,7 +2018,13 @@ impl Nav {
         // Given up on: the dungeon patrol lays its lap round it (RynthAi's
         // `NotePatrolDoorRefused`, 2026-12-15).
         let locked = |nav: &mut Self, work: &mut DoorWork| {
-            tracing::info!(target: "nav", "door {:08X}: the server says it is locked{by}", door.0);
+            cat_log!(
+                info,
+                "nav",
+                LogCat::Doors,
+                "door {:08X}: the server says it is locked{by}",
+                door.0
+            );
             nav.locked_doors.insert(door);
             nav.left_doors.insert(door, now + DOOR_LOCKED_SKIP);
             nav.door_refusals.push(door);
@@ -2014,7 +2040,7 @@ impl Nav {
                 let busy = frame.world.magic.busy_count;
                 if busy == 0 || now - since >= DOOR_BUSY_WAIT {
                     if work.attempts == 0 && work.asked.is_some() {
-                        tracing::info!(target: "nav", "door {:08X}: used{by}", door.0);
+                        cat_log!(info, "nav", LogCat::Doors, "door {:08X}: used{by}", door.0);
                     }
                     frame.request(pyreal_client_contract::UiRequest::Use(door));
                     work.state = DoorState::Opening { sent: now };
@@ -2048,7 +2074,13 @@ impl Nav {
             }
             DoorState::Cooldown { since } => {
                 if now - since >= DOOR_COOLDOWN {
-                    tracing::info!(target: "nav", "door {:08X}: the wait is over{by}", door.0);
+                    cat_log!(
+                        info,
+                        "nav",
+                        LogCat::Doors,
+                        "door {:08X}: the wait is over{by}",
+                        door.0
+                    );
                     return false;
                 }
             }
@@ -2064,7 +2096,13 @@ impl Nav {
         if self.door_work.is_some() {
             return false;
         }
-        tracing::info!(target: "nav", "door {:08X}: asked for by {who}", door.0);
+        cat_log!(
+            info,
+            "nav",
+            LogCat::Doors,
+            "door {:08X}: asked for by {who}",
+            door.0
+        );
         self.door_work = Some(DoorWork {
             door,
             state: DoorState::Pending { since: now },
@@ -2081,7 +2119,14 @@ impl Nav {
             .door_work
             .take_if(|w| w.door == door && w.asked.is_some())
         {
-            tracing::info!(target: "nav", "door {:08X}: let go of{}", w.door.0, w.by());
+            cat_log!(
+                info,
+                "nav",
+                LogCat::Doors,
+                "door {:08X}: let go of{}",
+                w.door.0,
+                w.by()
+            );
         }
     }
 
@@ -2101,7 +2146,14 @@ impl Nav {
         if frame.session.portal_space {
             self.last_portal = now;
             if let Some(w) = self.door_work.take() {
-                tracing::info!(target: "nav", "door {:08X}: portal space, dropped{}", w.door.0, w.by());
+                cat_log!(
+                    info,
+                    "nav",
+                    LogCat::Doors,
+                    "door {:08X}: portal space, dropped{}",
+                    w.door.0,
+                    w.by()
+                );
             }
             return;
         }

@@ -16,7 +16,8 @@
 //! may act, [`value`] the plain values
 //! that cross between a plugin and its host (and the JSON a store keeps them in), [`engine`] the
 //! boundary a script engine implements, [`audit`] the answer to a server's plugin audit and
-//! [`version`] the API version rule.
+//! [`version`] the API version rule. [`log_cat`] names the parts of the client's own automation
+//! log, which plugins don't see.
 
 #![forbid(unsafe_code)]
 
@@ -31,6 +32,7 @@ pub mod event;
 pub mod features;
 pub mod game;
 pub mod layout;
+pub mod log_cat;
 pub mod manifest;
 pub mod pace;
 pub mod permission;
@@ -50,6 +52,7 @@ pub use engine::{
 pub use event::Event;
 pub use features::{feature_name, ClientFeature, CLIENT_FEATURES};
 pub use game::Game;
+pub use log_cat::{LogCat, TraceLevel, TraceLevels};
 pub use manifest::{Context, Manifest, ManifestError, PluginId};
 pub use permission::{AutoDomain, Availability, Permission};
 pub use policy::{DomainRule, FeatureRule, PolicyOrigin, PolicySource, WorldPolicy};

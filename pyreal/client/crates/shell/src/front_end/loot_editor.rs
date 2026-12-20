@@ -15,12 +15,23 @@ use pyreal_plugin_host::PluginHost;
 /// A profile as the window holds it.
 #[must_use]
 pub fn doc_of(u: &Utl) -> LootDoc {
+    let hours = pyreal_plugin_host::automation::files::utl::per_day_hours(u);
     LootDoc {
         version: u.version,
-        rules: u.rules.iter().map(rule_of).collect(),
+        rules: u
+            .rules
+            .iter()
+            .zip(hours)
+            .map(|(r, h)| LootRule {
+                per_day: h,
+                ..rule_of(r)
+            })
+            .collect(),
+        // Keep # per day's block is the rules' own and is written again from them.
         blocks: u
             .blocks
             .iter()
+            .filter(|b| b.name != pyreal_plugin_host::automation::files::utl::PER_DAY_BLOCK)
             .map(|b| LootBlock {
                 name: b.name.clone(),
                 lines: b.lines.clone(),
@@ -37,6 +48,7 @@ fn rule_of(r: &Rule) -> LootRule {
         priority: at(0),
         action: at(1),
         keep_count: r.keep_count,
+        per_day: None,
         reqs: r
             .reqs
             .iter()
@@ -52,30 +64,37 @@ fn rule_of(r: &Rule) -> LootRule {
 /// A profile as the engine writes it.
 #[must_use]
 pub fn utl_of(d: &LootDoc) -> Utl {
+    let rules: Vec<Rule> = d
+        .rules
+        .iter()
+        .map(|r| Rule {
+            name: r.name.clone(),
+            expr: r.expr.clone(),
+            head: [r.priority, r.action]
+                .into_iter()
+                .chain(r.reqs.iter().map(|q| q.ty))
+                .collect(),
+            keep_count: r.keep_count,
+            reqs: r.reqs.iter().map(|q| q.lines.clone()).collect(),
+        })
+        .collect();
+    let hours: Vec<Option<u32>> = d.rules.iter().map(|r| r.per_day).collect();
+    let mut blocks: Vec<Block> = d
+        .blocks
+        .iter()
+        .map(|b| Block {
+            name: b.name.clone(),
+            lines: b.lines.clone(),
+        })
+        .collect();
+    // After every other block, as RynthAi writes it.
+    blocks.extend(pyreal_plugin_host::automation::files::utl::per_day_block(
+        &rules, &hours,
+    ));
     Utl {
         version: d.version,
-        rules: d
-            .rules
-            .iter()
-            .map(|r| Rule {
-                name: r.name.clone(),
-                expr: r.expr.clone(),
-                head: [r.priority, r.action]
-                    .into_iter()
-                    .chain(r.reqs.iter().map(|q| q.ty))
-                    .collect(),
-                keep_count: r.keep_count,
-                reqs: r.reqs.iter().map(|q| q.lines.clone()).collect(),
-            })
-            .collect(),
-        blocks: d
-            .blocks
-            .iter()
-            .map(|b| Block {
-                name: b.name.clone(),
-                lines: b.lines.clone(),
-            })
-            .collect(),
+        rules,
+        blocks,
     }
 }
 
@@ -230,6 +249,28 @@ mod tests {
             assert_eq!(back, u, "{name}: the profile is as it was");
             assert_eq!(utl::write(&back), utl::write(&u), "{name}: written alike");
         }
+    }
+
+    #[test]
+    fn a_keep_per_day_window_opens_with_its_rule_and_saves_as_rynthais_block() {
+        let rules =
+            "UTL\r\n1\r\n2\r\nGold\r\n\r\n0;1;7\r\n3\r\n1\r\nMaps\r\n\r\n0;10;7\r\n2\r\n3\r\n1\r\n";
+        let body = "1\r\n1\r\n1\r\nMaps\r\n48\r\n";
+        let text = format!("{rules}RynthKeepPerDay\r\n{}\r\n{body}", body.len());
+        let u = utl::read(&text).expect("reads");
+        let mut doc = doc_of(&u);
+        assert_eq!(
+            (doc.rules[0].per_day, doc.rules[1].per_day),
+            (None, Some(48))
+        );
+        assert!(doc.blocks.is_empty(), "the block is the rules' own");
+        assert_eq!(utl::write(&utl_of(&doc)), text, "written back the same");
+        // Moved first, the rule's entry follows it; off, the block goes.
+        doc.rules.swap(0, 1);
+        let moved = utl_of(&doc);
+        assert_eq!(utl::per_day_hours(&moved), [Some(48), None]);
+        doc.rules[0].per_day = None;
+        assert!(utl_of(&doc).blocks.is_empty());
     }
 
     #[test]

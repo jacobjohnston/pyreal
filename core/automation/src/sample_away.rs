@@ -168,6 +168,8 @@ impl Hunt {
                     locked: false,
                     place: None,
                     use_radius: None,
+                    resist: None,
+                    pick_percent: None,
                 });
             }
         }

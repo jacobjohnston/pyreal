@@ -56,6 +56,7 @@ pub fn thing(id: u32, name: &str, container: u32) -> Thing {
         never_sell: None,
         learn: None,
         key: false,
+        lockpick: false,
         unknown_spell: None,
         extra: crate::inventory::ItemExtra::default(),
     }
@@ -140,6 +141,8 @@ pub fn corpse(id: u32, name: &str, metres: f32) -> Container {
         locked: false,
         place: None,
         use_radius: None,
+        resist: None,
+        pick_percent: None,
     }
 }
 
@@ -217,6 +220,12 @@ impl Errands {
             inv,
             Settings::default(),
         )
+    }
+
+    /// The engine with this looter over `inv`, for a test that keeps a handle of its own.
+    #[must_use]
+    pub fn looter(loot: RynthLoot, inv: Inventory) -> Self {
+        Self::with(loot, SellSettings::default(), inv, Settings::default())
     }
 
     fn with(loot: RynthLoot, sell: SellSettings, inv: Inventory, settings: Settings) -> Self {

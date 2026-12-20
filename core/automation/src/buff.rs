@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use pyreal_plugin_api::{AutoDomain, BotFeature};
+use pyreal_plugin_api::{AutoDomain, BotFeature, LogCat};
 
 use crate::action::{Action, ActionKind};
 use crate::activity::{
@@ -110,6 +110,9 @@ pub struct BuffSettings {
     pub cast_over_item_buffs: bool,
     /// Hold a caster from the pack to cast, and put the weapon back after.
     pub swap_to_caster: bool,
+    /// Buff with the best melee-defense wand: the pack caster taken out is the one with the most
+    /// melee defense, then the usual order (RynthAi's `BuffWandPrefersDefense`).
+    pub wand_defense: bool,
     pub recharge: Recharge,
     /// Families cast besides the profile's, by name.
     pub extra: Vec<String>,
@@ -193,6 +196,7 @@ impl Default for BuffSettings {
             items: true,
             cast_over_item_buffs: false,
             swap_to_caster: true,
+            wand_defense: false,
             recharge: Recharge::default(),
             extra: Vec::new(),
             skip: Vec::new(),
@@ -1666,6 +1670,8 @@ pub struct AutoBuff {
     reads_from: Option<Duration>,
     /// Lines for the log.
     notes: Vec<String>,
+    /// The Chat Messages lines since the controller last asked.
+    routine: Vec<(crate::activity::Routine, String)>,
     /// What was last said of each skip and shortage, so each is said once.
     said: BTreeSet<String>,
     report: Report,
@@ -1799,6 +1805,7 @@ impl AutoBuff {
             due_on_timer: false,
             reads_from: None,
             notes: Vec::new(),
+            routine: Vec::new(),
             said: BTreeSet::new(),
             report: Report::default(),
             last_look: None,
@@ -3057,6 +3064,10 @@ pub(crate) fn hopeless(code: u32) -> Option<&'static str> {
 }
 
 impl<C: From<Command>> Activity<C> for AutoBuff {
+    fn log_cat(&self) -> LogCat {
+        LogCat::Buffing
+    }
+
     fn id(&self) -> &str {
         "auto-buff"
     }
@@ -3248,6 +3259,17 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
             }
             self.round = None;
             self.cast_this_round.clear();
+            if r.cast > 0 {
+                let n = if r.cast == 1 {
+                    "1 buff".to_owned()
+                } else {
+                    format!("{} buffs", r.cast)
+                };
+                self.routine.push((
+                    crate::activity::Routine::Progress,
+                    format!("The rebuff is done, with {n} cast."),
+                ));
+            }
             return Step::Done(match r.cast {
                 1 => "one buff was cast".to_owned(),
                 n => format!("{n} buffs were cast"),
@@ -3378,6 +3400,10 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                     && sp.is_some_and(|s| s.family.aim != Aim::Caster);
                 let target = item.or_else(|| (!armor.is_empty() || shared).then_some(c.id));
                 self.last_cast = Some(now);
+                self.routine.push((
+                    crate::activity::Routine::Casting,
+                    format!("Casting: {name}"),
+                ));
                 self.sent = Some(Sent::Cast {
                     name,
                     family,
@@ -3824,6 +3850,10 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
         std::mem::take(&mut self.details)
     }
 
+    fn take_routine(&mut self) -> Vec<(crate::activity::Routine, String)> {
+        std::mem::take(&mut self.routine)
+    }
+
     fn set_option(&mut self, key: &str, value: &str) -> Result<(), String> {
         match (key, value) {
             ("rebuff", "force") => self.force_rebuff(true),
@@ -3857,12 +3887,17 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                 self.job = None;
                 self.last_look = None;
             }
-            ("recast_dispelled" | "skip_unusable" | "use_buff_items" | "fellowship_buffs", v) => {
+            (
+                "recast_dispelled" | "skip_unusable" | "use_buff_items" | "fellowship_buffs"
+                | "wand_defense",
+                v,
+            ) => {
                 let on = crate::loot::yes_no(key, v)?;
                 match key {
                     "recast_dispelled" => self.settings.recast_dispelled = on,
                     "skip_unusable" => self.settings.skip_unusable = on,
                     "use_buff_items" => self.settings.use_items = on,
+                    "wand_defense" => self.settings.wand_defense = on,
                     _ => self.settings.fellowship = on,
                 }
                 self.job = None;

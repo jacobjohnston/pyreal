@@ -9,6 +9,8 @@
 //! the same lap and puts it in the window. Where the character came into its dungeon is watched
 //! here, since the exit is usually by it.
 
+use crate::trace::cat_log;
+use pyreal_plugin_api::LogCat;
 use std::collections::VecDeque;
 use std::path::Path;
 
@@ -747,7 +749,7 @@ impl super::Native {
     /// Say `lines` in chat and the log.
     fn dun_say(&mut self, lines: Vec<String>) {
         for line in lines {
-            tracing::info!(target: "automation", "{line}");
+            cat_log!(info, "automation", LogCat::Navigation, "{line}");
             self.world.told.push(line);
         }
     }
@@ -762,7 +764,7 @@ impl super::Native {
     ) -> Vec<super::dun_patrol::Do> {
         let mut out = Vec::new();
         if let Some(line) = self.dun_routes.see_arrival(f.here, f.portaling) {
-            tracing::info!(target: "automation", "{line}");
+            cat_log!(info, "automation", LogCat::Navigation, "{line}");
         }
         if self.dun_routes.lap_waited() && !f.here.is_some_and(|h| h.indoors()) {
             self.dun_routes.forget_lap();
@@ -912,7 +914,7 @@ impl super::Native {
             return;
         };
         for line in &outcome.log {
-            tracing::info!(target: "automation", "{line}");
+            cat_log!(info, "automation", LogCat::Navigation, "{line}");
         }
         let label = sent.cmd.label();
         let refusal = || match &outcome.result {
@@ -975,8 +977,7 @@ impl super::Native {
                         Err(why) => vec![format!("DunRoute: {why}")],
                         Ok(overwrote) => {
                             let n = value.get("points").as_list().map_or(0, <[Value]>::len);
-                            tracing::info!(target: "automation",
-                                "DunRoute: {name}.nav: {n} points, {} m, cells {:08X} -> {:08X} ({} on the path), {} = {}",
+                            cat_log!(info, "automation", LogCat::Navigation, "DunRoute: {name}.nav: {n} points, {} m, cells {:08X} -> {:08X} ({} on the path), {} = {}",
                                 fixed(b.meters, 0), b.start_cell, b.goal_cell, b.path_cells, target.words(), b.target_text);
                             let mut lines = vec![format!(
                                 "DunRoute: {} {name}.nav: {n} points, {} m from cell {:08X} to {}. Run it: /ra nav load {name}",
@@ -1021,8 +1022,7 @@ impl super::Native {
                             }
                             known_notes(b.portals.len(), &mut notes);
                             let m = fixed(lap_meters(&b.lap), 0);
-                            tracing::info!(target: "automation",
-                                "DunPatrol-Save: {name}.nav: {} points, {m} m a lap, from {:08X}; {}",
+                            cat_log!(info, "automation", LogCat::Navigation, "DunPatrol-Save: {name}.nav: {} points, {m} m a lap, from {:08X}; {}",
                                 b.lap.len(), b.start_cell, b.options.describe());
                             let mut lines = vec![format!(
                                 "DunPatrol-Save: {} {name}.nav: the looped patrol dunnav-patrol walks from here, {} points, {m} m a lap ({}). Run it: /ra nav load {name}",

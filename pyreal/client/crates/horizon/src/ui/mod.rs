@@ -595,7 +595,7 @@ impl HorizonUi {
         }
         self.follow_waypoint(state, &mut out);
         self.windows
-            .follow_dreamweave(state, self.hud.settings_dir.as_deref());
+            .follow_dreamweave(state, self.hud.settings_dir.as_deref(), &mut out);
         self.windows.navigate.controls.clear();
         self.windows.navigate.texts.clear();
         self.windows
@@ -627,6 +627,7 @@ impl HorizonUi {
             let paid = self.windows.follow_rates(state, self.time);
             self.windows.monsters_allowed = state.allows_feature(monsters::FEATURE);
             if self.windows.monsters_allowed {
+                self.windows.monsters.places_off = !self.options.track_monster_places;
                 self.windows
                     .monsters
                     .load_for(dir, &state.address, &state.name);
@@ -1031,15 +1032,6 @@ impl HorizonUi {
                     .huds(&mut p, &mut ctx, &mut self.hud.layout, editing, &game);
                 ctx.input.occluders = hud_occluders;
                 self.windows.spell_tab = self.hud.spell_tab();
-                for name in panels::rynth_settings::HUD_ELEMENTS {
-                    let size = self
-                        .hud
-                        .layout
-                        .placements
-                        .get(name)
-                        .map_or(1.0, |p| p.scale);
-                    self.windows.rynth_settings.hud_sizes.insert(name, size);
-                }
                 self.windows.options_page.scale = self.options.scale;
                 self.windows.options_page.cursor_size = self.options.cursor_size;
                 self.windows.options_page.window = screen;
@@ -1229,6 +1221,31 @@ impl HorizonUi {
                     ctx.input.pressed = pressed;
                 }
                 prompts(&mut p, &mut ctx, state, &mut out);
+                if let Some(asked) = self.hud.log.mob_asked.take() {
+                    let name = if asked.is_empty() {
+                        state
+                            .target
+                            .as_ref()
+                            .map(|t| t.name.clone())
+                            .unwrap_or_default()
+                    } else {
+                        asked
+                    };
+                    let text = if name.is_empty() {
+                        "Name a monster, or select one: /ra mobwhere followed by its name."
+                            .to_owned()
+                    } else if !self.windows.monsters_allowed {
+                        "This world keeps the Journal's Spawns tab off, so no places are noted."
+                            .to_owned()
+                    } else {
+                        self.windows.monsters.where_seen(&name)
+                    };
+                    out.requests.push(UiRequest::DisplayChatText {
+                        feedback: pyreal_client_contract::feedback::Feedback::LOCAL,
+                        channel: pyreal_client_model::chat::text_type::DEFAULT,
+                        text,
+                    });
+                }
                 self.hud.log_out_question(&mut p, &mut ctx, &mut out);
                 if state.in_world && self.options.asks_key_layout() {
                     self.hud.key_layout_question(&mut p, &mut ctx, &mut out);

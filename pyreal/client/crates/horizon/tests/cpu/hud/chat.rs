@@ -1051,6 +1051,17 @@ fn shown(out: &pyreal_horizon::ui::Outcome) -> Vec<String> {
 }
 
 #[test]
+fn ra_mobwhere_is_answered_here_from_the_journals_spawns_and_sent_nowhere() {
+    let mut state = in_world();
+    state.chat_draft.clear();
+    let mut h = Harness::new(Default::default());
+    h.frame(&state);
+    let out = say(&mut h, &state, "/ra mobwhere Drudge Prowler");
+    assert!(sent(&out).is_empty(), "nothing reaches the world");
+    assert_eq!(shown(&out), ["No places are noted for Drudge Prowler yet."]);
+}
+
+#[test]
 fn leave_and_join_hide_and_show_a_channel_here_and_send_nothing_to_the_world() {
     use pyreal_horizon::ui::channels::Channel;
     use pyreal_horizon::ui::game::ChatLine;

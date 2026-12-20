@@ -41,6 +41,7 @@ fn rule(name: &str, action: i64, reqs: Vec<LootReq>) -> LootRule {
         priority: 0,
         action,
         keep_count: None,
+        per_day: None,
         reqs,
     }
 }
@@ -452,6 +453,20 @@ fn a_rules_action_comes_from_its_list_and_keep_hash_counts_are_typed_and_stepped
     let d = saved(&mut h, &state);
     assert_eq!(d.rules[1..3], doc().rules[1..3]);
     assert_eq!(d.rules[4], doc().rules[4]);
+}
+
+#[test]
+fn a_keep_hash_rule_counts_per_day_over_hours_typed_and_another_action_drops_it() {
+    let state = in_world();
+    let mut h = opened(&state);
+    click(&mut h, &state, "rule 3");
+    click(&mut h, &state, "rule per day");
+    assert_eq!(edited(&h).rules[3].per_day, Some(24));
+    type_into(&mut h, &state, "per day hours", "48", vk::ENTER);
+    assert_eq!(edited(&h).rules[3].per_day, Some(48));
+    click(&mut h, &state, "rule action");
+    click(&mut h, &state, "pick Keep");
+    assert_eq!(edited(&h).rules[3].per_day, None);
 }
 
 #[test]

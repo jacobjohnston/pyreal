@@ -713,6 +713,9 @@ type Places = (BTreeMap<u32, (f32, f32)>, BTreeMap<u32, (f32, f32)>);
 /// The log window's state across frames.
 #[derive(Debug, Default)]
 pub struct ChatLog {
+    /// `/ra mobwhere` typed, with the monster's name (empty for the selection): answered from
+    /// the Journal's Spawns record, which the interface keeps.
+    pub mob_asked: Option<String>,
     lines: Vec<ChatLine>,
     /// The tab each window shows, by window number.
     shown: BTreeMap<u32, u32>,
@@ -856,6 +859,15 @@ pub fn is_player_tell(line: &ChatLine) -> bool {
             .and_then(|rest| rest.split_once(':'))
             .and_then(|(id, _)| id.parse::<u32>().ok())
             .is_some_and(|id| CLICKABLE_PLAYER_IDS.contains(&id))
+}
+
+/// The monster `/ra mobwhere <name>` asks about, empty for none named.
+fn mob_where(text: &str) -> Option<String> {
+    let rest = text.trim().strip_prefix(['/', '@'])?;
+    let mut words = rest.splitn(3, char::is_whitespace);
+    let ra = words.next()?.eq_ignore_ascii_case("ra");
+    let verb = words.next()?.eq_ignore_ascii_case("mobwhere");
+    (ra && verb).then(|| words.next().unwrap_or("").trim().to_owned())
 }
 
 impl ChatLog {
@@ -3034,6 +3046,8 @@ impl ChatLog {
             } else if let Some(listen) = crate::ui::channels::command(&text) {
                 // Joining and leaving act here: the client stays subscribed to every channel.
                 self.join_or_leave(listen, out);
+            } else if let Some(name) = mob_where(&text) {
+                self.mob_asked = Some(name);
             } else if let Some(channel) = crate::ui::channels::Channel::of_focus(focus_now)
                 .filter(|c| self.tell.is_none() && !is_command(&text) && self.left.contains(c))
                 .filter(|_| !text.trim().is_empty())

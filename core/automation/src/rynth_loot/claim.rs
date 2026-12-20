@@ -212,12 +212,15 @@ impl RynthLoot {
 
     /// The chest the chest looter just opened is looted ahead of a corpse not opened yet.
     pub(super) fn claim_run_chest(&mut self, inv: &Inventory) {
-        if !self.chest_keys.running() || self.claim.as_ref().is_some_and(|c| c.opened) {
+        if !(self.chest_keys.running() || self.nearby.running())
+            || self.claim.as_ref().is_some_and(|c| c.opened)
+        {
             return;
         }
         let chest = self
             .chest_keys
             .chest_id()
+            .or_else(|| self.nearby.chest_id())
             .and_then(|id| inv.containers.iter().find(|c| c.id == id && c.open))
             .filter(|c| self.chest_done != Some(c.id));
         if let Some(chest) = chest {

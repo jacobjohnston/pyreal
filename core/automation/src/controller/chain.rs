@@ -2,7 +2,7 @@
 //! on what it brings ([`BotFeature::brings`]), which stays on after it. The meta switches nothing
 //! by being turned on; its lines switch features, choose its route and rest them.
 
-use pyreal_plugin_api::{BotFeature, Gate};
+use pyreal_plugin_api::{BotFeature, Gate, LogCat};
 
 use super::Automation;
 use crate::log::LineKind;
@@ -166,7 +166,8 @@ impl<W: World> Automation<W> {
             None => {}
         }
         if let Some(why) = self.meta_refusal(world) {
-            self.line(
+            self.line_in(
+                LogCat::Meta,
                 LineKind::Refusal,
                 &format!("The meta {name} was not turned on. {why}"),
             );
@@ -183,7 +184,11 @@ impl<W: World> Automation<W> {
             state: None,
             route: None,
         });
-        self.line(LineKind::Note, &format!("The meta {name} was turned on."));
+        self.line_in(
+            LogCat::Meta,
+            LineKind::Note,
+            &format!("The meta {name} was turned on."),
+        );
         Ok(())
     }
 
@@ -211,13 +216,13 @@ impl<W: World> Automation<W> {
         if let Some(w) = why {
             text = format!("{text} {w}");
         }
-        self.line(LineKind::Note, &text);
+        self.line_in(LogCat::Meta, LineKind::Note, &text);
     }
 
     /// A line of the meta's own for the log and the chat's Automation tab: "Meta: Went to state
     /// Sell because pack slots were at most 3."
     pub fn meta_note(&mut self, text: &str) {
-        self.line(LineKind::Note, &format!("Meta: {text}"));
+        self.line_in(LogCat::Meta, LineKind::Note, &format!("Meta: {text}"));
     }
 
     /// The meta is in `state` now: its rests and switches name it.

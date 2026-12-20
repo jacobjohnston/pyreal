@@ -238,6 +238,7 @@ pub(crate) struct TestActivity {
     /// Its actions in flight stop for an urgent want, and it chooses again when one gives way.
     pub heals_first: bool,
     pub script: Shared,
+    pub cat: pyreal_plugin_api::LogCat,
 }
 
 impl TestActivity {
@@ -250,7 +251,13 @@ impl TestActivity {
             stall: Duration::from_secs(60),
             heals_first: false,
             script: Shared::default(),
+            cat: pyreal_plugin_api::LogCat::General,
         }
+    }
+
+    pub const fn in_cat(mut self, cat: pyreal_plugin_api::LogCat) -> Self {
+        self.cat = cat;
+        self
     }
 
     pub fn signals(mut self, s: &[Signal]) -> Self {
@@ -272,6 +279,10 @@ impl TestActivity {
 impl Activity<String> for TestActivity {
     fn id(&self) -> &str {
         &self.id
+    }
+
+    fn log_cat(&self) -> pyreal_plugin_api::LogCat {
+        self.cat
     }
 
     fn name(&self) -> &str {

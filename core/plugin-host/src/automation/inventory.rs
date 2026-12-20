@@ -42,6 +42,9 @@ const CORPSE_OF: &str = "Corpse of ";
 const BF_DOOR: u32 = 0x0000_1000;
 /// Boolean property 3, `Locked`, which a chest's appraisal carries.
 const LOCKED: u32 = 3;
+/// Int property 38, `ResistLockpick`, and 173, `AppraisalLockpickSuccessPercent`.
+const RESIST_LOCKPICK: u32 = 38;
+const LOCKPICK_PERCENT: u32 = 173;
 /// Int property 17, a rare's number, which its appraisal carries.
 const RARE_ID: u32 = 17;
 /// The icon underlay of a rare, without the picture table's number.
@@ -413,6 +416,7 @@ impl Looting {
                     unknown_spell,
                     key: w.pwd.obj_type & item_type::KEY != 0
                         && w.pwd.bitfield & bitfield::LOCKPICK == 0,
+                    lockpick: w.pwd.bitfield & bitfield::LOCKPICK != 0,
                     extra: ItemExtra {
                         listed: self
                             .listed
@@ -560,6 +564,8 @@ impl Looting {
                     locked: false,
                     place: Some(place_of(&at)),
                     use_radius: w.pwd.use_radius,
+                    resist: None,
+                    pick_percent: None,
                 });
             } else if bits & bitfield::VENDOR != 0 {
                 vendors.push(Vendor {
@@ -585,6 +591,10 @@ impl Looting {
                     locked: crate::reads::boolean(world, id, LOCKED) == Some(true),
                     place: Some(place_of(&at)),
                     use_radius: w.pwd.use_radius,
+                    resist: crate::reads::int(world, id, RESIST_LOCKPICK)
+                        .and_then(|v| u32::try_from(v).ok()),
+                    pick_percent: crate::reads::int(world, id, LOCKPICK_PERCENT)
+                        .and_then(|v| u32::try_from(v).ok()),
                 });
             }
         }
@@ -1017,7 +1027,14 @@ fn rynth_judgement(
                 LootAction::Read if !world.weenie(item).is_some_and(readable) => Verdict::Leave,
                 a => verdict_of(a),
             };
-            Judgement::new(verdict, Some(rule.name.clone()))
+            let mut j = Judgement::new(verdict, Some(rule.name.clone()));
+            if let (LootAction::KeepUpTo(_), Some(h)) = (rule.action, rule.per_day) {
+                j.per_day = Some((
+                    pyreal_automation::rynth_loot::per_day::key(&rule.name, i),
+                    h,
+                ));
+            }
+            j
         }
     };
     j.counts_for = profile.keep_counts(world, ch, item);
@@ -1154,6 +1171,29 @@ struct ItemFacts {
     unknown_spell: bool,
     learnable: bool,
     viii_needed: bool,
+}
+
+impl Looting {
+    /// The loot profile in use's Keep # per day rules: the key their pickups count under, the
+    /// count and the window in hours.
+    #[must_use]
+    pub fn per_day_rules(&self) -> Vec<(String, u32, u32)> {
+        let Some((_, p)) = &self.profile else {
+            return Vec::new();
+        };
+        p.rules
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| match (r.action, r.per_day) {
+                (LootAction::KeepUpTo(n), Some(h)) => Some((
+                    pyreal_automation::rynth_loot::per_day::key(&r.name, i),
+                    u32::try_from(n.max(0)).unwrap_or(0),
+                    h,
+                )),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 impl Looting {

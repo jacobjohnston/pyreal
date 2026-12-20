@@ -7,6 +7,8 @@
 //! another route taken, or the character out of the dungeon. A jump down a ledge (`jump`) is not
 //! taken here.
 
+use crate::trace::cat_log;
+use pyreal_plugin_api::LogCat;
 use std::sync::Arc;
 
 use pyreal_automation::{Place, Route, RouteKind, Waypoint};
@@ -226,7 +228,7 @@ impl super::Native {
             return;
         };
         let say = |n: &mut Self, line: String| {
-            tracing::info!(target: "automation", "{line}");
+            cat_log!(info, "automation", LogCat::Navigation, "{line}");
             n.world.told.push(line);
         };
         let Some(here) = f.here.filter(Place::indoors) else {
@@ -321,7 +323,7 @@ impl super::Native {
             Some(RouteAnswer::NavTo(a)) => self.nav_to_walk(&sent, a),
             _ => "DunNav-To: the dungeon map isn't loaded yet (try again in a moment).".to_owned(),
         };
-        tracing::info!(target: "automation", "{line}");
+        cat_log!(info, "automation", LogCat::Navigation, "{line}");
         self.world.told.push(line);
     }
 
@@ -439,10 +441,21 @@ impl super::Native {
         }
         if t.meta {
             if let Err(why) = self.meta_ask(super::metas::MetaAsk::Switch(false)) {
-                tracing::info!(target: "automation", "Walk-only trip: the meta could not be turned off: {why}");
+                cat_log!(
+                    info,
+                    "automation",
+                    LogCat::Navigation,
+                    "Walk-only trip: the meta could not be turned off: {why}"
+                );
             }
         }
-        tracing::info!(target: "automation", "{}", trip_start_line(&t));
+        cat_log!(
+            info,
+            "automation",
+            LogCat::Navigation,
+            "{}",
+            trip_start_line(&t)
+        );
         self.dun_nav_to.trip = Some(t);
     }
 
@@ -475,7 +488,7 @@ impl super::Native {
             self.asks.push(super::Ask::Pause);
         }
         let line = trip_end_line(&t, why, stopped);
-        tracing::info!(target: "automation", "{line}");
+        cat_log!(info, "automation", LogCat::Navigation, "{line}");
         self.world.told.push(line);
     }
 
@@ -490,7 +503,12 @@ impl super::Native {
         }
         if t.meta && self.engine.meta().is_none() {
             if let Err(why) = self.meta_ask(super::metas::MetaAsk::Switch(true)) {
-                tracing::info!(target: "automation", "Walk-only trip: the meta could not be turned back on: {why}");
+                cat_log!(
+                    info,
+                    "automation",
+                    LogCat::Navigation,
+                    "Walk-only trip: the meta could not be turned back on: {why}"
+                );
             }
         }
     }

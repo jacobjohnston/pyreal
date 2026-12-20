@@ -6,6 +6,8 @@
 //! The meta follows automation: it is checked only while its switch is on and the run is not
 //! paused or stopped. Its switch is the engine's ([`pyreal_automation::Automation::set_meta`]).
 
+use crate::trace::cat_log;
+use pyreal_plugin_api::LogCat;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
@@ -1357,7 +1359,7 @@ impl super::Native {
             }
         }
         for line in self.metas.edit.saver.log.drain(..) {
-            tracing::info!("{line}");
+            cat_log!(info, "automation", LogCat::Meta, "{line}");
         }
         Ok(())
     }
@@ -1514,7 +1516,12 @@ impl super::Native {
         }
         self.doc.set_section("metas", t);
         if let Err(e) = self.save() {
-            tracing::warn!("The chosen meta was not kept: {e}");
+            cat_log!(
+                warn,
+                "automation",
+                LogCat::Meta,
+                "The chosen meta was not kept: {e}"
+            );
         }
     }
 }

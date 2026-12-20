@@ -28,9 +28,11 @@ pub use scheduler::{
     Rule, RuleSettings, ScheduleConfig, ScheduleRuleView, ScheduleView, Scheduler, Trigger,
 };
 
+use crate::trace::cat_log;
 use pyreal_automation::ActivityState;
 use pyreal_client_runtime::frame_hook::HookFrame;
 use pyreal_plugin_api::BotFeature;
+use pyreal_plugin_api::LogCat;
 
 use super::metas::MetaAsk;
 use super::Native;
@@ -465,7 +467,12 @@ impl Native {
         let t = table_of(self.meta_schedule.sched.config());
         self.doc.set_section(SECTION, t);
         if let Err(e) = self.save() {
-            tracing::warn!("The Meta Manager's rules were not kept: {e}");
+            cat_log!(
+                warn,
+                "automation",
+                LogCat::Meta,
+                "The Meta Manager's rules were not kept: {e}"
+            );
         }
     }
 

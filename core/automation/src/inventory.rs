@@ -54,6 +54,9 @@ pub struct Judgement {
     /// The Keep # rules, by name, that one unit of the item meets: what the looter counts it
     /// towards.
     pub counts_for: Vec<String>,
+    /// Keep # per day: the key its pickups are counted under and the window in hours, for a Keep
+    /// # rule with one.
+    pub per_day: Option<(String, u32)>,
 }
 
 /// A Keep or Keep # rule that keeps an item from being sold, and how it matches.
@@ -83,6 +86,7 @@ impl Judgement {
             certain: true,
             kept_by: None,
             counts_for: Vec::new(),
+            per_day: None,
         }
     }
 }
@@ -164,6 +168,7 @@ pub struct Thing {
     pub learn: Option<u32>,
     /// A key (not a lockpick).
     pub key: bool,
+    pub lockpick: bool,
     /// A scroll of a spell the character doesn't know, learnable now or not: the spell.
     pub unknown_spell: Option<u32>,
     /// What only the Rynth looter reads.
@@ -263,6 +268,10 @@ pub struct Container {
     pub place: Option<Place>,
     /// The server's use radius for it, metres, when it says one.
     pub use_radius: Option<f32>,
+    /// A chest's lock resistance to a lockpick, and the server's chance for the character's
+    /// Lockpick skill in percent, as its appraisal says.
+    pub resist: Option<u32>,
+    pub pick_percent: Option<u32>,
 }
 
 /// A vendor in sight.

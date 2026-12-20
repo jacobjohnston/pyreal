@@ -11,6 +11,8 @@
 //! The RynthAi dungeon patrol's own two are there too, whether it keeps out of the lava and acid
 //! floors (`avoid_floors`) and how far its points keep from walls (`wall_distance`, metres).
 
+use crate::trace::cat_log;
+use pyreal_plugin_api::LogCat;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -587,7 +589,7 @@ pub fn load_route(dir: &Path, name: &str) -> Result<Arc<Route>, String> {
     let mut route = route_of(&v, shown)?;
     // The doorway points of a route the route maker saved (`TickDunDoorways`).
     if let Some(line) = super::dun_sidecar::restore(dir, name, &bytes, &mut route) {
-        tracing::info!(target: "automation", "{line}");
+        cat_log!(info, "automation", LogCat::Navigation, "{line}");
     }
     Ok(Arc::new(route))
 }

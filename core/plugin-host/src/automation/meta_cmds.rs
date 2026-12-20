@@ -5,6 +5,8 @@
 //! in this stay as they were; applying source, loading a meta and setting the state start the
 //! state again, as RynthAi's `ForceStateReset` does.
 
+use crate::trace::cat_log;
+use pyreal_plugin_api::LogCat;
 use std::path::{Path, PathBuf};
 
 use pyreal_plugin_api::Value;
@@ -220,7 +222,12 @@ impl Metas {
         let (text, parsed) = match self.written_meta() {
             Ok(m) => m,
             Err(e) => {
-                tracing::warn!("The edited meta did not read back: {e}");
+                cat_log!(
+                    warn,
+                    "automation",
+                    LogCat::Meta,
+                    "The edited meta did not read back: {e}"
+                );
                 return;
             }
         };

@@ -1,10 +1,15 @@
 //! The log: every decision, refusal and stop as one timed line, kept for the session and written
-//! to a file per character; and the crash record of the last decisions before a stop.
+//! to a file per character; and the crash record of the last decisions before a stop. Each line
+//! has a category ([`LogCat`]); a category traced at [`TraceLevels`] also writes its lines, and
+//! the trace lines kept only for it, to a file of its own, and Debug to chat hands them to the
+//! chat.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+
+use pyreal_plugin_api::{LogCat, TraceLevel, TraceLevels};
 
 use crate::clock::{format_wall, parse_wall, WallTime};
 
@@ -16,6 +21,10 @@ pub const SESSION_LINES: usize = 20_000;
 pub const CRASH_DECISIONS: usize = 200;
 /// How large a log file grows before it is moved aside for a new one.
 pub const FILE_CAP_BYTES: u64 = 1 << 20;
+/// The folder under the log folder the trace files go in, one folder for each character.
+pub const TRACE_DIR_NAME: &str = "Trace";
+/// The most lines waiting for the chat; older ones are dropped.
+const CHAT_KEPT: usize = 200;
 
 /// What a line records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -54,6 +63,8 @@ impl LineKind {
 pub struct LogLine {
     pub at: WallTime,
     pub kind: LineKind,
+    /// The part of the automation it is of. Not written to the file.
+    pub cat: LogCat,
     pub text: String,
     /// Routine detail: kept in the file and the Automation window's Log, left off the chat's
     /// Automation tab. Not written to the file.
@@ -71,9 +82,17 @@ impl LogLine {
         Self {
             at,
             kind,
+            cat: LogCat::General,
             text,
             routine: false,
         }
+    }
+
+    /// The same, in `cat`.
+    #[must_use]
+    pub const fn in_cat(mut self, cat: LogCat) -> Self {
+        self.cat = cat;
+        self
     }
 
     /// The same, as routine detail.
@@ -104,6 +123,7 @@ impl LogLine {
         Some(Self {
             at,
             kind,
+            cat: LogCat::General,
             text,
             routine: false,
         })
@@ -241,6 +261,15 @@ pub fn log_path(settings_dir: &Path, character: &str) -> PathBuf {
         .join(format!("{}.log", file_stem(character)))
 }
 
+/// The folder `character`'s trace files are kept in.
+#[must_use]
+pub fn trace_dir(settings_dir: &Path, character: &str) -> PathBuf {
+    settings_dir
+        .join(LOG_DIR_NAME)
+        .join(TRACE_DIR_NAME)
+        .join(file_stem(character))
+}
+
 /// Where `character`'s last crash record is kept.
 #[must_use]
 pub fn crash_path(settings_dir: &Path, character: &str) -> PathBuf {
@@ -273,6 +302,15 @@ pub struct Log {
     crash_file: Option<PathBuf>,
     /// Why the file stopped being written, if it did.
     file_error: Option<String>,
+    /// How far each category is traced.
+    levels: TraceLevels,
+    /// Traced lines go to the chat too.
+    to_chat: bool,
+    /// The folder the trace files go in, and each category's file with its day.
+    trace_dir: Option<PathBuf>,
+    trace_files: BTreeMap<LogCat, (String, LogFile)>,
+    /// Traced lines waiting for the chat.
+    chat: VecDeque<LogLine>,
 }
 
 impl Log {
@@ -288,6 +326,7 @@ impl Log {
     pub fn for_character(settings_dir: &Path, character: &str) -> Self {
         let mut log = Self {
             crash_file: Some(crash_path(settings_dir, character)),
+            trace_dir: Some(trace_dir(settings_dir, character)),
             ..Self::default()
         };
         match LogFile::open(log_path(settings_dir, character), FILE_CAP_BYTES) {
@@ -309,6 +348,11 @@ impl Log {
 
     /// Add a line.
     pub fn push(&mut self, line: LogLine) {
+        self.traced(&line);
+        self.keep(line);
+    }
+
+    fn keep(&mut self, line: LogLine) {
         self.crash.note(&line);
         if let Some(f) = &mut self.file {
             if let Err(e) = f.write(&line) {
@@ -320,6 +364,83 @@ impl Log {
             self.lines.pop_front();
         }
         self.lines.push_back(line);
+    }
+
+    /// Add a line kept only for its category's trace: to its trace file and the chat while the
+    /// category is traced, and at [`TraceLevel::Info`] to the log as routine detail too.
+    pub fn trace(&mut self, line: LogLine) {
+        if !self.traced(&line) {
+            return;
+        }
+        if self.levels.get(line.cat) == TraceLevel::Info {
+            self.keep(line.routine());
+        }
+    }
+
+    /// How far each category is traced, and whether traced lines go to the chat.
+    pub fn set_tracing(&mut self, levels: TraceLevels, to_chat: bool) {
+        self.levels = levels;
+        self.to_chat = to_chat;
+        if !to_chat {
+            self.chat.clear();
+        }
+        self.trace_files.retain(|c, _| levels.traced(*c));
+    }
+
+    #[must_use]
+    pub const fn trace_levels(&self) -> TraceLevels {
+        self.levels
+    }
+
+    /// The traced lines for the chat since the last call.
+    pub fn take_chat(&mut self) -> Vec<LogLine> {
+        self.chat.drain(..).collect()
+    }
+
+    /// Where `cat`'s trace file for the day of `at` is, when the log has a folder.
+    #[must_use]
+    pub fn trace_path(&self, cat: LogCat, at: WallTime) -> Option<PathBuf> {
+        let day = format_wall(at).get(..10)?.to_owned();
+        self.trace_dir
+            .as_ref()
+            .map(|d| d.join(format!("{}_{day}.txt", cat.name())))
+    }
+
+    /// Whether `line`'s category is traced; if so, it is written to its trace file and kept for
+    /// the chat.
+    fn traced(&mut self, line: &LogLine) -> bool {
+        if !self.levels.traced(line.cat) {
+            return false;
+        }
+        if self.to_chat {
+            if self.chat.len() == CHAT_KEPT {
+                self.chat.pop_front();
+            }
+            self.chat.push_back(line.clone());
+        }
+        if let Some(path) = self.trace_path(line.cat, line.at) {
+            let day = path.to_string_lossy().into_owned();
+            let stale = self
+                .trace_files
+                .get(&line.cat)
+                .is_none_or(|(d, _)| *d != day);
+            if stale {
+                self.trace_files.remove(&line.cat);
+                match LogFile::open(path, FILE_CAP_BYTES) {
+                    Ok(f) => {
+                        self.trace_files.insert(line.cat, (day, f));
+                    }
+                    Err(e) => self.file_error = Some(e.to_string()),
+                }
+            }
+            if let Some((_, f)) = self.trace_files.get_mut(&line.cat) {
+                if let Err(e) = f.write(line) {
+                    self.file_error = Some(e.to_string());
+                    self.trace_files.remove(&line.cat);
+                }
+            }
+        }
+        true
     }
 
     /// The session's lines, oldest first.

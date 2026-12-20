@@ -11,6 +11,8 @@
 //! looting, walking and Auto-Sell wait; while Auto-Sell is on its own trip, it leaves the vendor to
 //! it.
 
+use crate::trace::cat_log;
+use pyreal_plugin_api::LogCat;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -660,7 +662,13 @@ impl Native {
         if settings.enabled {
             for dir in self.files.iter().flat_map(profile_dirs) {
                 if let Err(e) = files::make_dirs(&dir) {
-                    tracing::warn!("{} could not be made: {e}", dir.display());
+                    cat_log!(
+                        warn,
+                        "automation",
+                        LogCat::Vendor,
+                        "{} could not be made: {e}",
+                        dir.display()
+                    );
                 }
             }
             self.vendor_start(vendor, &name, None, now, outs);
@@ -843,7 +851,9 @@ impl Native {
                             self.vendoring.lists.insert(id, sell);
                         }
                         (Err(why), Some(sell)) => self.vendoring.refused.push((sell, why)),
-                        (Err(why), None) => tracing::debug!("AutoVendor: {why}"),
+                        (Err(why), None) => {
+                            cat_log!(debug, "automation", LogCat::Vendor, "AutoVendor: {why}")
+                        }
                         (Ok(_), None) => {}
                     }
                 }

@@ -6,10 +6,12 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
+use pyreal_automation::Shape;
 use pyreal_plugin_api::{BotFeature, BotRule, PolicyOrigin, PolicySource, WorldPolicy};
 
 use super::KNOBS;
-use crate::automation::Native;
+use crate::automation::away::AfterDeath;
+use crate::automation::{Native, RangeChange};
 
 /// A folder of its own, removed when the test ends.
 struct Scratch(PathBuf);
@@ -130,6 +132,15 @@ const VALUES: &[(&str, &str)] = &[
     ("combat.make_ammo_up_to", "750"),
     ("vendor.tries", "7"),
     ("vendor.tries_ms", "2000"),
+    ("trade.give_interval_ms", "400"),
+    ("diag.trace", "Combat=1,Doors=2"),
+    ("combat.env_missile", "closer"),
+    ("combat.env_magic", "new_target"),
+    ("combat.env_hits", "4"),
+    ("combat.env_window", "40"),
+    ("combat.env_step", "8"),
+    ("combat.env_closest", "5"),
+    ("combat.env_skip", "60"),
 ];
 
 fn all(n: &Native) -> BTreeMap<&'static str, String> {
@@ -251,7 +262,7 @@ fn a_value_out_of_range_is_brought_into_it_and_a_wrong_one_is_refused() {
         ("combat.sight", "perhaps"),
         ("combat.ranking", "furthest"),
         ("combat.melee_height", "knee"),
-        ("safe.leave_on_death", "exit"),
+        ("safe.leave_on_death", "quit"),
         ("recall.after_death", "walk"),
         ("hunt.coverage", "spiral"),
     ] {
@@ -347,4 +358,138 @@ fn a_buff_level_is_the_heals_level_too_and_is_found_again_at_the_next_login() {
     assert_eq!(all(&n)["combat.level_8"], "400");
     assert_eq!(all(&n)["combat.level_7"], "335");
     assert_eq!(n.in_force.heal.levels.of(7), 310);
+}
+
+#[test]
+fn leave_game_on_death_exit_logs_out_and_closes_the_game() {
+    let s = Scratch::new();
+    let mut n = s.login();
+    n.set_knob("safe.leave_on_death", "exit").expect("taken");
+    assert_eq!(all(&n)["safe.leave_on_death"], "exit");
+    let safe = n.away_host.stay_safe;
+    assert!(safe.close_game && safe.log_out_minutes >= 1);
+    assert_eq!(safe.after_death, AfterDeath::Stop);
+    assert_eq!(safe.then_line(), "Closes the game a minute after it stops.");
+    n.set_knob("safe.leave_on_death", "logout").expect("taken");
+    assert_eq!(all(&n)["safe.leave_on_death"], "logout");
+    assert!(!n.away_host.stay_safe.close_game);
+    n.set_knob("safe.leave_on_death", "exit").expect("taken");
+    n.set_knob("safe.leave_on_death", "off").expect("taken");
+    assert_eq!(all(&n)["safe.leave_on_death"], "off");
+    assert!(!n.away_host.stay_safe.close_game);
+}
+
+#[test]
+fn a_traced_categorys_lines_reach_the_chat_with_debug_to_chat_and_the_los_log_raises_raycast() {
+    use crate::trace::cat_log;
+    use pyreal_plugin_api::{LogCat, TraceLevel};
+    let s = Scratch::new();
+    let mut n = s.login();
+    let mut printed = Vec::new();
+    n.trace_step(&mut printed);
+    cat_log!(
+        info,
+        "nav",
+        LogCat::Doors,
+        "door {:08X}: targeted",
+        0x7000_0001_u32
+    );
+    n.trace_step(&mut printed);
+    assert!(printed.is_empty(), "nothing traced");
+    n.set_knob("diag.trace", "Doors=1").expect("taken");
+    n.set_knob("diag.debug_to_chat", "yes").expect("taken");
+    assert_eq!(all(&n)["diag.trace"], "Doors=1");
+    n.trace_step(&mut printed);
+    cat_log!(
+        info,
+        "nav",
+        LogCat::Doors,
+        "door {:08X}: targeted",
+        0x7000_0001_u32
+    );
+    cat_log!(info, "nav", LogCat::Navigation, "a walk");
+    n.trace_step(&mut printed);
+    let said: Vec<String> = printed.iter().map(|m| m.body.clone()).collect();
+    assert_eq!(said, ["[Doors] door 70000001: targeted"]);
+    // LoS Debug Log puts Raycast at Info, so its lines are the log's too.
+    n.set_knob("combat.los_log", "yes").expect("taken");
+    n.trace_step(&mut printed);
+    assert_eq!(
+        n.engine.log().trace_levels().get(LogCat::Raycast),
+        TraceLevel::Info
+    );
+    cat_log!(
+        debug,
+        "automation",
+        LogCat::Raycast,
+        "Line of sight: a wall"
+    );
+    n.trace_step(&mut printed);
+    assert!(n
+        .engine
+        .log()
+        .lines()
+        .any(|l| l.cat == LogCat::Raycast && l.text == "Line of sight: a wall"));
+}
+
+/// The six shape rows for the rule for anything else, in [`Shape::ALL`]'s order.
+fn shape_rows(n: &Native) -> Vec<String> {
+    let read = all(n);
+    ["bolt", "streak", "arc", "ring", "blast", "wall"]
+        .iter()
+        .map(|s| read[format!("shape.{s}").as_str()].clone())
+        .collect()
+}
+
+fn default_shapes(n: &Native) -> Vec<Shape> {
+    n.knob_settings().combat.rules.default_rule().shapes.clone()
+}
+
+#[test]
+fn a_rule_naming_no_shape_shows_the_shapes_auto_combat_casts() {
+    let mut n = Native::open(None, "Thistledown", "Mira");
+    assert!(default_shapes(&n).is_empty());
+    assert_eq!(shape_rows(&n), ["yes", "no", "no", "yes", "no", "yes"]);
+    n.set_combat_range(RangeChange::Blast(12.0));
+    assert_eq!(shape_rows(&n), ["yes", "no", "no", "yes", "yes", "yes"]);
+    // A row written as it reads leaves the rule naming none.
+    n.set_knob("shape.bolt", "yes").expect("taken");
+    assert!(default_shapes(&n).is_empty());
+}
+
+#[test]
+fn ticking_or_unticking_a_shape_names_the_ones_left_on() {
+    let mut n = Native::open(None, "Thistledown", "Mira");
+    n.set_knob("shape.arc", "yes").expect("taken");
+    assert_eq!(
+        default_shapes(&n),
+        [Shape::Bolt, Shape::Arc, Shape::Ring, Shape::Wall]
+    );
+    let mut n = Native::open(None, "Thistledown", "Mira");
+    n.set_knob("shape.ring", "no").expect("taken");
+    assert_eq!(default_shapes(&n), [Shape::Bolt, Shape::Wall]);
+    let mut n = Native::open(None, "Thistledown", "Mira");
+    n.set_combat_range(RangeChange::Blast(12.0));
+    n.set_knob("shape.wall", "no").expect("taken");
+    assert_eq!(default_shapes(&n), [Shape::Bolt, Shape::Ring, Shape::Blast]);
+    // The last one off leaves bolts.
+    for s in ["bolt", "ring", "blast"] {
+        n.set_knob(&format!("shape.{s}"), "no").expect("taken");
+    }
+    assert_eq!(default_shapes(&n), [Shape::Bolt]);
+}
+
+#[test]
+fn all_six_shapes_ticked_are_saved_by_name_and_found_again_at_the_next_login() {
+    let s = Scratch::new();
+    let mut n = s.login();
+    for shape in ["streak", "arc", "blast"] {
+        n.set_knob(&format!("shape.{shape}"), "yes").expect("taken");
+    }
+    assert_eq!(default_shapes(&n), Shape::ALL);
+    assert_eq!(shape_rows(&n), ["yes"; 6]);
+    drop(n);
+    let again = s.login();
+    assert_eq!(default_shapes(&again), Shape::ALL);
+    assert_eq!(shape_rows(&again), ["yes"; 6]);
 }

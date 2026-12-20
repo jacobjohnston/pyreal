@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use pyreal_plugin_api::{AutoDomain, BotFeature};
+use pyreal_plugin_api::{AutoDomain, BotFeature, LogCat};
 
 use crate::action::{Action, ActionKind};
 use crate::activity::{
@@ -2993,6 +2993,10 @@ fn hopeless(code: u32) -> Option<&'static str> {
 }
 
 impl<C: From<Command>> Activity<C> for AutoHeal {
+    fn log_cat(&self) -> LogCat {
+        LogCat::Healing
+    }
+
     fn id(&self) -> &str {
         "auto-heal"
     }

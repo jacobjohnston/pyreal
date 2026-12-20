@@ -133,6 +133,9 @@ pub struct HorizonOptions {
     pub allow_popouts: bool,
     /// Each character's windows open where it left them, and the ones it left open open again.
     pub remember_windows: bool,
+    /// The Journal's Spawns tab notes where each monster is seen (RynthSuite's Track Monster
+    /// Locations).
+    pub track_monster_places: bool,
     /// The keys the interface plays with; `None` until a new player has been asked.
     pub key_layout: Option<KeyLayout>,
     /// The camera keys turn and tilt the camera the opposite ways.
@@ -206,6 +209,7 @@ impl Default for HorizonOptions {
             colour_scheme: crate::ui::scheme::ColourScheme::default(),
             allow_popouts: popouts_default(cfg!(windows)),
             remember_windows: true,
+            track_monster_places: true,
             key_layout: Some(KeyLayout::Modern),
             inverted_camera_keys: false,
             chat: crate::chat_tabs::ChatTabs::default(),
@@ -428,6 +432,7 @@ impl HorizonOptions {
                 }
                 POPOUTS_KEY => o.allow_popouts = parse_switch(value),
                 REMEMBER_WINDOWS_KEY => o.remember_windows = parse_switch(value),
+                TRACK_MONSTERS_KEY => o.track_monster_places = parse_switch(value),
                 "key-layout" => {
                     layout_named = true;
                     o.key_layout = if value == KeyLayout::ASK {
@@ -593,6 +598,7 @@ key-layout={}
         for (key, value) in self.chat_rules.entries() {
             let _ = writeln!(text, "{key}={value}");
         }
+        let _ = writeln!(text, "{TRACK_MONSTERS_KEY}={}", self.track_monster_places);
         let _ = writeln!(
             text,
             "chat-left={}",
@@ -731,6 +737,9 @@ pub const BARS_LOCKED_KEY: &str = "bars-locked";
 
 /// The key Lock Bars was kept under while it locked the spell bars alone, still read.
 pub const SPELL_BARS_LOCKED_KEY: &str = "spell-bars-locked";
+
+/// The Track Monster Locations switch's key.
+pub const TRACK_MONSTERS_KEY: &str = "track-monster-places";
 
 /// The Enable RynthSuite switch's key.
 pub const RYNTHSUITE_KEY: &str = "rynthsuite";

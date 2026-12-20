@@ -346,6 +346,9 @@ pub struct Rule {
     pub name: String,
     pub action: LootAction,
     reqs: Vec<Req>,
+    /// Keep # per day: the window in hours a Keep # rule counts its pickups over, from the
+    /// profile's `RynthKeepPerDay` block (RynthAi's `LootPerDay`).
+    pub per_day: Option<u32>,
 }
 
 impl Rule {
@@ -834,6 +837,7 @@ impl Profile {
                 name,
                 action: LootAction::from_code(code, data),
                 reqs,
+                per_day: None,
             });
         }
         // Extra blocks follow, each its name, its length and its body: salvage combining is read;
@@ -855,6 +859,10 @@ impl Profile {
                     Ok(s) => salvage_combine = Some(s),
                     Err(_) => break,
                 }
+            } else if name == "RynthKeepPerDay" {
+                if Self::read_per_day(l, &mut rules).is_err() {
+                    break;
+                }
             } else {
                 let mut skipped = 0;
                 while skipped < len && !l.eof() {
@@ -867,6 +875,28 @@ impl Profile {
             rules,
             salvage_combine,
         })
+    }
+
+    /// RynthAi's Keep # per day block's body: its format, then for each rule its index, name and
+    /// hours. An entry whose rule is not a Keep # of that name at that index is not applied.
+    fn read_per_day(l: &mut Lines<'_>, rules: &mut [Rule]) -> Result<(), ReadError> {
+        if l.line()?.trim() != "1" {
+            return Err(ReadError("a Keep # per day block of another format".into()));
+        }
+        let n = l.int()?;
+        for _ in 0..n.clamp(0, 100_000) {
+            let at = l.int()?;
+            let name = l.line()?.to_owned();
+            let hours = l.int()?;
+            let Some(r) = usize::try_from(at).ok().and_then(|i| rules.get_mut(i)) else {
+                continue;
+            };
+            if matches!(r.action, LootAction::KeepUpTo(_)) && r.name == name {
+                let h = pyreal_automation::rynth_loot::per_day::clamp(hours);
+                r.per_day = (h > 0).then_some(h);
+            }
+        }
+        Ok(())
     }
 
     /// A salvage combining block's body: its version, the default ranges, then each material's

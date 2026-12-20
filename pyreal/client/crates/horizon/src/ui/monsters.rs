@@ -316,6 +316,9 @@ pub struct Monsters {
     pub ground: GroundItems,
     /// The monsters and things whose spawn regions the map shows.
     pub picks: spawns::Picks,
+    /// Track Monster Locations is off: no place is noted where a monster is seen; the rest
+    /// still is, and what was learned stays.
+    pub places_off: bool,
 }
 
 /// The file, in the settings folder, a character's monsters are kept in.
@@ -439,6 +442,51 @@ impl Monsters {
             })
     }
 
+    /// `/ra mobwhere`'s answer for `name`: where the Spawns tab saw it, most often first.
+    #[must_use]
+    pub fn where_seen(&self, name: &str) -> String {
+        let key = plain_name(name).to_lowercase();
+        let Some(m) = self.by_name.get(&key).filter(|m| !m.places.is_empty()) else {
+            let off = if self.places_off {
+                " Track Monster Locations is off, so no places are noted."
+            } else {
+                ""
+            };
+            return format!("No places are noted for {} yet.{off}", plain_name(name));
+        };
+        let mut places = m.places.clone();
+        places.sort_by_key(|p| std::cmp::Reverse(p.times));
+        let coord = |v: f32, plus: char, minus: char| {
+            format!("{:.1}{}", v.abs(), if v < 0.0 { minus } else { plus })
+        };
+        let at: Vec<String> = places
+            .iter()
+            .take(5)
+            .map(|p| {
+                let seen = if p.times == 1 {
+                    "once".to_owned()
+                } else {
+                    format!("{} times", p.times)
+                };
+                match p.dungeon {
+                    Some(d) => format!("in the dungeon {d:04X} ({seen})"),
+                    None => format!(
+                        "{}, {} ({seen})",
+                        coord(p.ns, 'N', 'S'),
+                        coord(p.ew, 'E', 'W')
+                    ),
+                }
+            })
+            .collect();
+        let more = places.len().saturating_sub(5);
+        let tail = if more > 0 {
+            format!(", and {more} more in the Journal's Spawns tab")
+        } else {
+            String::new()
+        };
+        format!("{} was seen at {}{tail}.", m.name, at.join(", "))
+    }
+
     fn known(&mut self, name: &str) -> Option<&mut Monster> {
         let m = self.by_name.get_mut(&plain_name(name).to_lowercase())?;
         self.dirty = true;
@@ -486,10 +534,11 @@ impl Monsters {
                 continue;
             }
             if !self.nearby.contains_key(&b.id) {
+                let places_off = self.places_off;
                 let m = self.entry(&b.name, wall);
                 m.seen += 1;
                 m.last_seen = wall;
-                if let Some(p) = here.clone() {
+                if let Some(p) = here.clone().filter(|_| !places_off) {
                     m.saw_at(p);
                 }
             } else if let Some(m) = self.by_name.get_mut(&plain_name(&b.name).to_lowercase()) {
@@ -547,6 +596,7 @@ impl Monsters {
         for t in &state.targets {
             let spot = spawns::spot(at, state.heading, t.dx, t.dy);
             match t.kind {
+                BlipKind::Creature if self.places_off => {}
                 BlipKind::Creature => {
                     let last = self.sampled.get(&t.id).copied();
                     if let Some(l) = last.filter(|l| now - l < SAMPLE_SECONDS) {
@@ -770,6 +820,29 @@ mod tests {
             .places
             .iter()
             .any(|pl| (pl.ns - 40.8).abs() < 1e-4 && pl.times == 1));
+    }
+
+    #[test]
+    fn with_track_monster_locations_off_a_sighting_counts_but_notes_no_place() {
+        let mut m = Monsters::default();
+        let mut s = world();
+        s.blips = vec![prowler(1)];
+        m.follow(&s, 0.0, &[]);
+        assert_eq!(
+            m.where_seen("Drudge Prowler"),
+            "Drudge Prowler was seen at 40.8N, 33.5E (once)."
+        );
+        m.places_off = true;
+        s.blips.push(prowler(2));
+        s.coords = Some((45.0, 33.5));
+        m.follow(&s, 1.0, &[]);
+        let p = &m.by_name["drudge prowler"];
+        assert_eq!((p.seen, p.places.len()), (2, 1));
+        assert_eq!(
+            m.where_seen("Mosswart"),
+            "No places are noted for Mosswart yet. Track Monster Locations is off, so no places \
+             are noted."
+        );
     }
 
     #[test]

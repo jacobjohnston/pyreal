@@ -1374,6 +1374,15 @@ pub struct ActionQueue {
     /// The last actions the client sent, newest last, each with its plugin: a change the client
     /// makes as it carries out one of an action's requests is that plugin's.
     sent_by: VecDeque<(i64, String)>,
+    /// RynthSuite's Give Interval: the least time between two gives of the client's own packages.
+    own_give_gap: f64,
+    /// When the last of those gives went.
+    last_own_give: Option<f64>,
+}
+
+/// Whether `plugin` is one of the client's own packages (RynthSuite's runner and the like).
+fn is_own(plugin: &str) -> bool {
+    pyreal_plugin_api::PluginId::parse(plugin).is_some_and(|p| p.is_reserved())
 }
 
 /// How many of the actions sent [`ActionQueue::sent_by`] answers for: far more than are sent
@@ -1706,6 +1715,20 @@ impl ActionQueue {
     }
 
     /// Send the next action, if nothing is in flight and the client is free for it.
+    /// Set RynthSuite's Give Interval, in seconds; other plugins' gives go at the server's pace.
+    pub fn set_own_give_gap(&mut self, secs: f64) {
+        self.own_give_gap = secs.max(0.0);
+    }
+
+    /// Whether a give of `plugin`'s waits out the Give Interval at `now`.
+    fn own_give_waits(&self, plugin: &str, kind: &Kind, now: f64) -> bool {
+        matches!(kind, Kind::Give { .. })
+            && is_own(plugin)
+            && self
+                .last_own_give
+                .is_some_and(|t| now - t < self.own_give_gap)
+    }
+
     pub fn start(&mut self, frame: &mut HookFrame<'_>) {
         if self.sent.is_some() {
             return;
@@ -1719,6 +1742,9 @@ impl ActionQueue {
             return;
         }
         if q.plan.kind.waits_for_use() && w.magic.busy_count > 0 {
+            return;
+        }
+        if self.own_give_waits(&q.plugin, &q.plan.kind, now) {
             return;
         }
         // The interface takes one use each fifth of a second; a use sent sooner would be
@@ -1860,6 +1886,9 @@ impl ActionQueue {
         }
         if matches!(q.plan.kind, Kind::Attack(_)) {
             self.last_attacker = Some(q.plugin.clone());
+        }
+        if matches!(q.plan.kind, Kind::Give { .. }) && is_own(&q.plugin) {
+            self.last_own_give = Some(now);
         }
         self.sent = Some(Sent {
             q,
@@ -2402,6 +2431,33 @@ mod tests {
             let engine = engine.default_timeout().as_secs_f64();
             assert!(kind.timeout() < engine, "{kind:?}: {engine} s");
         }
+    }
+
+    #[test]
+    fn rynthsuites_gives_wait_out_the_give_interval_and_other_plugins_gives_dont() {
+        let give = Kind::Give {
+            item: ObjectId(1),
+            target: ObjectId(2),
+        };
+        let mut q = ActionQueue::default();
+        q.set_own_give_gap(0.5);
+        assert!(
+            !q.own_give_waits("pyreal.metas", &give, 10.0),
+            "none given yet"
+        );
+        q.last_own_give = Some(10.0);
+        assert!(q.own_give_waits("pyreal.metas", &give, 10.4));
+        assert!(!q.own_give_waits("pyreal.metas", &give, 10.5));
+        assert!(
+            !q.own_give_waits("someone.helper", &give, 10.1),
+            "a plugin's give goes at the server's pace"
+        );
+        assert!(
+            !q.own_give_waits("pyreal.metas", &cancel_attack().kind, 10.1),
+            "only gives wait"
+        );
+        q.set_own_give_gap(0.0);
+        assert!(!q.own_give_waits("pyreal.metas", &give, 10.0));
     }
 
     #[test]

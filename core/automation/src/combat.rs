@@ -11,6 +11,7 @@ pub mod expression;
 pub mod fletching;
 pub mod kill_shot;
 pub mod kite;
+pub mod kitting;
 pub mod pets;
 pub mod power;
 pub mod rules;
@@ -21,7 +22,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use pyreal_plugin_api::combat::{CombatEvent, DamageType, Height, Side};
-use pyreal_plugin_api::{AutoDomain, BotFeature};
+use pyreal_plugin_api::{AutoDomain, BotFeature, LogCat};
 
 use crate::action::{Action, ActionKind};
 use crate::activity::{
@@ -88,6 +89,8 @@ pub struct Weapon {
     pub unmet: Option<String>,
     /// The creature type it slays, with its bonus where known.
     pub slayer: Option<(u32, Option<f32>)>,
+    /// A caster's bonus to spells of its own element (1.16 for 16 percent), where appraised.
+    pub elemental: Option<f32>,
 }
 
 impl Weapon {
@@ -507,6 +510,8 @@ pub struct SightRules {
     /// stands in the line of sight, as RynthAi's "Melee through walls" does, though not across a
     /// building's outer wall.
     pub melee_through_walls: bool,
+    /// Log each monster a missile or an arc spell can't reach and why (RynthAi's LoS Debug Log).
+    pub log: bool,
 }
 
 impl SightRules {
@@ -539,7 +544,127 @@ impl Default for SightRules {
             arrow_length: 0.0,
             spell_length: 0.0,
             melee_through_walls: true,
+            log: false,
         }
+    }
+}
+
+/// What a fight does once a monster's missiles or spells keep hitting walls and objects in the
+/// way (RynthAi's Hitting the Environment).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EnvResponse {
+    /// Nothing of its own: Pyreal's rule for a monster nothing reaches stands.
+    #[default]
+    Off,
+    /// Walk closer each time; already close, another monster.
+    Closer,
+    /// Leave it a while for another monster; with none, walk closer.
+    NewTarget,
+    /// Walk closer once, then another monster.
+    CloserThenNew,
+}
+
+impl EnvResponse {
+    pub const ALL: [Self; 4] = [
+        Self::Off,
+        Self::Closer,
+        Self::NewTarget,
+        Self::CloserThenNew,
+    ];
+
+    /// Its word in the settings file.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Closer => "closer",
+            Self::NewTarget => "new_target",
+            Self::CloserThenNew => "closer_then_new",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|r| r.key() == word.trim())
+    }
+}
+
+/// RynthAi's Hitting the Environment settings.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EnvRules {
+    pub missile: EnvResponse,
+    /// For war and void bolts, streaks, arcs and blasts. The server says nothing of a spell that
+    /// stops at a wall, so a spell that brings no hit, resist or evade counts.
+    pub magic: EnvResponse,
+    /// Hits on one monster within `window` that set the response off.
+    pub hits: u32,
+    pub window: Duration,
+    /// How far each walk closer goes, and the nearest it comes, metres.
+    pub step: f32,
+    pub closest: f32,
+    /// How long a monster left for it is left.
+    pub skip: Duration,
+}
+
+impl EnvRules {
+    pub const HITS: (u32, u32) = (1, 10);
+    pub const WINDOW_SECS: (u32, u32) = (5, 120);
+    pub const METRES: (f32, f32) = (1.0, 30.0);
+    pub const SKIP_SECS: (u32, u32) = (5, 300);
+}
+
+impl Default for EnvRules {
+    fn default() -> Self {
+        Self {
+            missile: EnvResponse::Off,
+            magic: EnvResponse::Off,
+            hits: 2,
+            window: Duration::from_secs(20),
+            step: 6.0,
+            closest: 3.0,
+            skip: Duration::from_secs(30),
+        }
+    }
+}
+
+/// The server's line to the shooter when a missile hits a wall or an object short of its target.
+pub const MISSILE_ENV_LINE: &str = "Your missile attack hit the environment";
+
+/// What the fight does on a monster that tripped its response.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum EnvStep {
+    Keep,
+    /// Walk to within this many metres of it.
+    Closer(f32),
+    NewTarget,
+}
+
+/// RynthAi's choice for a trip: on a monster `distance` metres off, walked closer `closer` times
+/// for it, never nearer than `closest`; another monster only where there is one to fight.
+pub(crate) fn env_step(
+    response: EnvResponse,
+    closer: u32,
+    distance: f32,
+    rules: &EnvRules,
+    alternate: bool,
+) -> EnvStep {
+    let can_walk = distance.is_finite() && distance > rules.closest + 0.5;
+    let walk_else_keep = if can_walk {
+        EnvStep::Closer(rules.closest.max(0.5).max(distance - rules.step.max(1.0)))
+    } else {
+        EnvStep::Keep
+    };
+    let new_else = if alternate {
+        EnvStep::NewTarget
+    } else {
+        walk_else_keep
+    };
+    match response {
+        EnvResponse::Off => EnvStep::Keep,
+        EnvResponse::Closer if can_walk => walk_else_keep,
+        EnvResponse::Closer | EnvResponse::NewTarget => new_else,
+        EnvResponse::CloserThenNew if closer == 0 && can_walk => walk_else_keep,
+        EnvResponse::CloserThenNew => new_else,
     }
 }
 
@@ -681,6 +806,8 @@ pub struct CombatSettings {
     /// With nothing to fight, put the weapon up and go to peace mode.
     pub peace_when_idle: bool,
     pub sight: SightRules,
+    /// RynthAi's Hitting the Environment.
+    pub env: EnvRules,
     /// Missile ammunition crafting and Make ammo when low, as RynthAi keeps them.
     pub ammo: fletching::AmmoCraft,
 }
@@ -748,6 +875,7 @@ impl Default for CombatSettings {
             spell_delay: SPELL_DELAY,
             peace_when_idle: true,
             sight: SightRules::default(),
+            env: EnvRules::default(),
         }
     }
 }
@@ -827,6 +955,8 @@ const PASS_PAUSE: Duration = Duration::from_secs(3);
 const DEBUFF_RETRY: Duration = Duration::from_secs(5);
 /// A monster that cannot be fought is left alone this long.
 const LEAVE_FOR: Duration = Duration::from_secs(300);
+/// Attacks in a row that hit a monster for no damage, after which nothing is taken to hurt it.
+const UNHURT_AFTER: u32 = 5;
 /// Failed attacks in a row before a monster is left alone, unless the settings say.
 const TRIES: u32 = 3;
 /// A monster that hurt the character this recently is never left alone.
@@ -1083,6 +1213,8 @@ enum Sent {
     Face,
     /// A walk round to a monster out of sight.
     Approach(u32),
+    /// A walk closer to a monster whose missiles or spells keep hitting the environment.
+    Closer(u32),
     /// The attack under way cancelled.
     Cancel,
     /// The off hand emptied into the pack, or a weapon put away to take up again.
@@ -1091,6 +1223,8 @@ enum Sent {
     Kite(u32),
     /// The ammunition crafter's peace mode, combine or wield.
     Craft(fletching::Out),
+    /// Make kits' combine, answer or peace mode.
+    Kit,
 }
 
 /// The attack spell chosen for a monster, and why.
@@ -1161,11 +1295,18 @@ fn suits_better(a: (bool, Option<f32>), b: (bool, Option<f32>)) -> bool {
 
 /// The held caster's own element, when it has exactly one.
 fn held_element(field: &Field) -> Option<DamageType> {
-    field.held().filter(|w| w.arm == Arm::Caster).and_then(|w| {
-        DamageType::ELEMENTS
-            .into_iter()
-            .find(|t| w.damage == t.mask())
-    })
+    field.held().and_then(caster_element)
+}
+
+/// A caster's own element, when it has exactly one.
+fn caster_element(w: &Weapon) -> Option<DamageType> {
+    (w.arm == Arm::Caster)
+        .then(|| {
+            DamageType::ELEMENTS
+                .into_iter()
+                .find(|t| w.damage == t.mask())
+        })
+        .flatten()
 }
 
 /// What facing a monster calls for before an attack.
@@ -1304,6 +1445,15 @@ struct State {
     left: BTreeMap<u32, (Duration, String)>,
     /// Of those left, the ones nothing reached: until when one out of sight stays left.
     unreached: BTreeMap<u32, Duration>,
+    /// Of those left, the ones nothing the character did hurt: they stay left while they hit it.
+    unhurt: BTreeSet<u32>,
+    /// By monster, what the character's attacks did to it since one last did it damage.
+    hurt: BTreeMap<u32, Hurt>,
+    /// Hitting the Environment: each monster's hits, the walks closer for them, and the blank
+    /// spells already counted on the one fought.
+    env_hits: BTreeMap<u32, Vec<Duration>>,
+    env_closer: BTreeMap<u32, u32>,
+    env_blanks: Option<(u32, usize)>,
     /// A monster hitting the character that nothing sent reaches, though the client sees it, to
     /// walk round to once; and the one such walk is going to.
     blocked: BTreeSet<u32>,
@@ -1469,6 +1619,9 @@ struct State {
     summons: pets::Summoner,
     /// The missile ammunition crafter.
     fletcher: fletching::Fletcher,
+    kitting: kitting::Kitting,
+    /// The Chat Messages lines since the controller last asked.
+    routine: Vec<(crate::activity::Routine, String)>,
 }
 
 impl std::fmt::Debug for State {
@@ -1510,6 +1663,16 @@ struct Target {
     missing: Option<Duration>,
 }
 
+/// What the character's attacks did to one monster since one last did it damage.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Hurt {
+    /// When a blow or spell last did it damage.
+    at: Option<Duration>,
+    /// Hits on it for no damage, and attacks at it answered, since then.
+    zero_hits: u32,
+    attacks: u32,
+}
+
 type Shared = Rc<RefCell<State>>;
 
 /// Auto-Combat's two activities on one shared state, and a handle the client keeps to change
@@ -1526,6 +1689,11 @@ pub fn auto_combat<C: From<Command> + 'static>(
         dice: power::Dice::default(),
         left: BTreeMap::new(),
         unreached: BTreeMap::new(),
+        unhurt: BTreeSet::new(),
+        hurt: BTreeMap::new(),
+        env_hits: BTreeMap::new(),
+        env_closer: BTreeMap::new(),
+        env_blanks: None,
         blocked: BTreeSet::new(),
         blocked_walk: None,
         debuffed: BTreeMap::new(),
@@ -1612,6 +1780,8 @@ pub fn auto_combat<C: From<Command> + 'static>(
         kited: BTreeSet::new(),
         summons: pets::Summoner::default(),
         fletcher: fletching::Fletcher::default(),
+        kitting: kitting::Kitting::default(),
+        routine: Vec::new(),
     }));
     (
         vec![
@@ -1874,7 +2044,7 @@ impl CombatHandle {
             {
                 Some((own, w)) => {
                     out.push(format!(
-                        "Damage: {}, the {}'s own element. A caster in your hands casts its own element.",
+                        "Damage: {}, the {}'s own element. With nothing known of the monster, a caster in your hands casts its own element.",
                         own.name().to_lowercase(),
                         w.name
                     ));
@@ -1883,7 +2053,29 @@ impl CombatHandle {
                         d.name().to_lowercase()
                     ));
                 }
-                None => out.push(format!("Damage: {}, {how}.", d.name().to_lowercase())),
+                None => {
+                    out.push(format!("Damage: {}, {how}.", d.name().to_lowercase()));
+                    // The held caster's own element, when the pick passes it over.
+                    let held = field.held().filter(|w| w.arm == Arm::Caster);
+                    if let Some((w, own)) = held
+                        .and_then(|w| caster_element(w).map(|o| (w, o)))
+                        .filter(|(_, o)| *o != d && rule.damage.is_none())
+                    {
+                        if let (Some(dv), Some(ov)) = (
+                            s.spell_worth(monster, Some(w), d),
+                            s.spell_worth(monster, Some(w), own),
+                        ) {
+                            out.push(format!(
+                                "{} gets {:.0} percent through. {}, the {}'s element, gets {:.0} percent through with the caster's bonus counted.",
+                                d.name(),
+                                dv * 100.0,
+                                own.name(),
+                                w.name,
+                                ov * 100.0
+                            ));
+                        }
+                    }
+                }
             }
         }
         if let Some(said) = s.table.says(monster) {
@@ -2012,6 +2204,23 @@ impl State {
             self.block = Some(block);
         }
         for e in &w.combat {
+            if let CombatEvent::Damage {
+                side: Side::Dealt,
+                other: Some(id),
+                amount,
+                ..
+            } = e
+            {
+                let h = self.hurt.entry(*id).or_default();
+                if *amount > 0 {
+                    *h = Hurt {
+                        at: Some(now),
+                        ..Hurt::default()
+                    };
+                } else {
+                    h.zero_hits += 1;
+                }
+            }
             let (named, word) = heard_of(e);
             if word {
                 self.landed = Some(now);
@@ -2191,9 +2400,29 @@ impl State {
                 }
             }
         }
+        // A missile that struck a wall or an object counts against the monster it was sent at.
+        let shooting = w
+            .field
+            .as_deref()
+            .and_then(Field::held)
+            .is_some_and(|h| matches!(h.arm, Arm::Missile | Arm::Thrown));
+        if shooting && self.settings.env.missile != EnvResponse::Off {
+            let at = self.swung.or_else(|| self.target.as_ref().map(|t| t.id));
+            if let Some(id) = at {
+                for _ in w
+                    .fight_lines
+                    .iter()
+                    .filter(|l| l.starts_with(MISSILE_ENV_LINE))
+                {
+                    self.env_hit(id, now);
+                }
+            }
+        }
         // A monster gone from sight is forgotten, save that it died.
         if let Some(f) = &w.field {
             let seen: BTreeSet<u32> = f.monsters.iter().map(|m| m.id).collect();
+            self.env_hits.retain(|id, _| seen.contains(id));
+            self.env_closer.retain(|id, _| seen.contains(id));
             self.debuffed.retain(|id, _| seen.contains(id));
             self.retry.retain(|(id, _)| seen.contains(id));
             self.resisted.retain(|(id, _), _| seen.contains(id));
@@ -2207,6 +2436,8 @@ impl State {
             });
             let left = &self.left;
             self.unreached.retain(|id, _| left.contains_key(id));
+            self.unhurt.retain(|id| left.contains_key(id));
+            self.hurt.retain(|id, _| seen.contains(id));
             self.dead
                 .retain(|id| seen.contains(id) || self.killed.contains(id));
             self.reach.retain(|id, _| seen.contains(id));
@@ -2461,7 +2692,15 @@ impl State {
     /// close by gets past is no bar to it.
     fn barred(&self, m: &Monster, past: f32, margin: f32) -> Option<Bar> {
         let bar = self.bar_of(m, past, margin)?;
-        (!(bar.gives_way() && self.attacking_you(m))).then_some(bar)
+        (!self.hit_past(bar, m)).then_some(bar)
+    }
+
+    /// Whether `m` hitting the character gets it past `bar`: not when it was left because
+    /// nothing the character did hurt it.
+    fn hit_past(&self, bar: Bar, m: &Monster) -> bool {
+        bar.gives_way()
+            && self.attacking_you(m)
+            && !(bar == Bar::Left && self.unhurt.contains(&m.id))
     }
 
     /// The first thing that would pass `m` over, whoever it is hitting.
@@ -3014,9 +3253,10 @@ impl State {
         )
     }
 
-    /// The element War or Void spells go out in, as [`Self::ladder`] casts them: the held
-    /// caster's own where the fight keeps it and a spell of it can be cast, as RynthAi does,
-    /// else `damage`.
+    /// The element War or Void spells go out in, as [`Self::ladder`] casts them: `damage`, which
+    /// counts the held caster's bonus where the table knows the monster; with nothing known of
+    /// it, the held caster's own where the fight keeps it and a spell of it can be cast, as
+    /// RynthAi does.
     fn cast_element(
         &self,
         monster: &Monster,
@@ -3025,7 +3265,11 @@ impl State {
         c: Option<&Character>,
         damage: Option<DamageType>,
     ) -> Option<DamageType> {
-        if rule.damage.is_some() || !rule.spells || rule.style == Style::Drain {
+        if rule.damage.is_some()
+            || !rule.spells
+            || rule.style == Style::Drain
+            || self.by_row(monster, rule, field, c).is_some()
+        {
             return damage;
         }
         let Some(own) = held_element(field) else {
@@ -3125,15 +3369,8 @@ impl State {
         let hit = |t| self.table.share(monster, t);
         match self.fought_with(monster, rule, field)? {
             w if w.arm == Arm::Caster => {
-                let mut can: Vec<DamageType> = Vec::new();
-                for sp in &field.spells {
-                    if let SpellKind::Attack(_, t) = sp.kind {
-                        if self.castable(sp, c) && !can.contains(&t) {
-                            can.push(t);
-                        }
-                    }
-                }
-                choose::best_type(&can, &|t| self.table.spell_share(monster, t), &order)
+                let can = self.cast_types(field, c);
+                self.best_cast(monster, Some(w), &can, Self::void_first(c))
             }
             w => {
                 let (damage, _) = choose::weapon_worth(w, &hit)?;
@@ -3153,6 +3390,72 @@ impl State {
                 })
             }
         }
+    }
+
+    /// The elements of the attack spells the character can cast now: by its skills where they are
+    /// known, else by the schools it was last seen trained in.
+    fn cast_types(&self, field: &Field, c: Option<&Character>) -> Vec<DamageType> {
+        let mut out: Vec<DamageType> = Vec::new();
+        for sp in &field.spells {
+            let SpellKind::Attack(_, t) = sp.kind else {
+                continue;
+            };
+            let school = c.is_some()
+                || self.schools.is_none_or(
+                    |(war, void)| {
+                        if sp.school == School::Void {
+                            void
+                        } else {
+                            war
+                        }
+                    },
+                );
+            if school && self.castable(sp, c) && !out.contains(&t) {
+                out.push(t);
+            }
+        }
+        out
+    }
+
+    /// What a War or Void spell of `t` cast from `caster` does to `monster`, as a share of its
+    /// damage, by the table's row: `None` where the row has no spell share of `t`.
+    fn spell_worth(
+        &self,
+        monster: &Monster,
+        caster: Option<&Weapon>,
+        t: DamageType,
+    ) -> Option<f32> {
+        self.table
+            .spell_share(monster, t)
+            .map(|s| choose::cast_worth(caster, t, s))
+    }
+
+    /// Of `can`, the element that does `monster` the most damage cast from `caster`; a tie goes
+    /// to the caster's own element, then the fixed order.
+    fn best_cast(
+        &self,
+        monster: &Monster,
+        caster: Option<&Weapon>,
+        can: &[DamageType],
+        void_first: bool,
+    ) -> Option<choose::Pick> {
+        let mut order = choose::fixed_order(void_first);
+        if let Some(own) = caster.and_then(caster_element) {
+            order.retain(|t| *t != own);
+            order.insert(0, own);
+        }
+        choose::best_type(can, &|t| self.spell_worth(monster, caster, t), &order)
+    }
+
+    /// What `w` does to `monster` by the table's row, with the type it does it with: a caster by
+    /// the best spell the character can cast from it, another weapon by its blows.
+    fn worth(&self, monster: &Monster, w: &Weapon, field: &Field) -> Option<(DamageType, f32)> {
+        if w.arm != Arm::Caster {
+            return choose::weapon_worth(w, &|t| self.table.share(monster, t));
+        }
+        let void_first = self.schools.is_some_and(|(war, void)| !war && void);
+        self.best_cast(monster, Some(w), &self.cast_types(field, None), void_first)
+            .map(|p| (p.damage, p.share))
     }
 
     /// Whether the character can cast caster `w`'s element, as RynthAi's canCast: Void Magic for
@@ -3238,20 +3541,19 @@ impl State {
                     && self.usable(w, field)
             })
         };
-        let share = |t| self.table.share(monster, t);
+        let worth = |w: &Weapon| self.worth(monster, w, field);
         // With no weapon of that kind carried, the weapon is chosen as if no style were asked,
         // and a school of magic takes the caster debuffs are cast with.
         if pool().next().is_none() {
             return (kind == Arm::Caster)
                 .then(|| self.caster(field).or_else(|| self.in_hand(field)));
         }
-        let best = choose::best_weapon(pool(), &share).map(|(w, ..)| w);
+        let best = choose::best_weapon_by(pool(), &worth).map(|(w, ..)| w);
         let held = pool().find(|w| w.held);
         Some(match (best, held) {
             (Some(b), Some(h)) if b.id != h.id => {
-                let keep = choose::weapon_worth(h, &share).is_some_and(|(_, hs)| {
-                    choose::weapon_worth(b, &share)
-                        .is_some_and(|(_, bs)| bs < hs * self.settings.swap_gain())
+                let keep = worth(h).is_some_and(|(_, hs)| {
+                    worth(b).is_some_and(|(_, bs)| bs < hs * self.settings.swap_gain())
                 });
                 Some(if keep { h } else { b })
             }
@@ -3401,17 +3703,52 @@ impl State {
             })
     }
 
+    /// The elements to cast at `monster` in the order they are tried: the rule's, else `damage`,
+    /// else the held caster's own; then the rest by what they do to it from `caster`, in
+    /// RynthAi's order where nothing is known, and last any it takes nothing from.
+    fn cast_order(
+        &self,
+        monster: &Monster,
+        rule: &MonsterRule,
+        caster: Option<&Weapon>,
+        damage: Option<DamageType>,
+    ) -> Vec<DamageType> {
+        let first = rule
+            .damage
+            .or(damage)
+            .or_else(|| caster.and_then(caster_element));
+        let mut rest: Vec<(DamageType, Option<f32>)> = FALLBACK_ORDER
+            .into_iter()
+            .filter(|t| Some(*t) != first)
+            .map(|t| (t, self.spell_worth(monster, caster, t)))
+            .collect();
+        // Known to hurt it, best first; then unknown; then known to do nothing.
+        let group = |w: Option<f32>| match w {
+            Some(v) if v > 0.0 => 0,
+            None => 1,
+            Some(_) => 2,
+        };
+        rest.sort_by(|(_, a), (_, b)| {
+            group(*a)
+                .cmp(&group(*b))
+                .then_with(|| b.unwrap_or(0.0).total_cmp(&a.unwrap_or(0.0)))
+        });
+        first
+            .into_iter()
+            .chain(rest.into_iter().map(|(t, _)| t))
+            .collect()
+    }
+
     /// The War or Void spell to cast, as RynthAi's FindBestShapedSpell picks it: the element
-    /// is the rule's, else the held caster's own, else `damage`, and the school is Void for
+    /// is the first of `order` with a spell to cast, and the school is Void for
     /// Nether and War for the rest (War's Fire for Nether without Void). A ring goes first when
     /// enough monsters stand within Ring Range, then a wall when enough stand in its path, then a
     /// blast when Blast Range is set and enough stand in its fan, else the rule's shape: an arc,
     /// a streak, a blast or a bolt, the first of them it has on. An arc that would meet a ceiling
     /// gives way to the rule's streak, else its blast, else a bolt. The highest level the spell
     /// levels allow is cast; with no blast known, or no streak in a blocked arc's place, a bolt.
-    /// With no spell of that element another is cast, in RynthAi's order. A rule with no shape
-    /// chosen casts bolts, and rings, walls and blasts where their ranges are set.
-    #[allow(clippy::too_many_arguments)]
+    /// A rule with no shape chosen casts bolts, and rings, walls and blasts where their ranges
+    /// are set.
     fn ladder(
         &self,
         rule: &MonsterRule,
@@ -3419,20 +3756,18 @@ impl State {
         c: Option<&Character>,
         near: Reaches,
         walled: bool,
-        wand: Option<DamageType>,
-        damage: Option<DamageType>,
+        order: &[DamageType],
     ) -> Option<AttackPlan> {
         if !rule.spells {
             return None;
         }
         let set = &self.settings;
         let enough = |n: usize, wanted: u32| n >= wanted.max(1) as usize;
-        let any = rule.shapes.is_empty();
-        let on = |sh: Shape| rule.shapes.contains(&sh);
+        let shapes = rule.shapes_cast(set.blast_range);
+        let on = |sh: Shape| shapes.contains(&sh);
         let (arc, streak) = (on(Shape::Arc), on(Shape::Streak));
-        let bolt = any || on(Shape::Bolt);
-        let blast = on(Shape::Blast) || (any && set.blast_range > 0.0);
-        let (ring, wall) = (any || on(Shape::Ring), any || on(Shape::Wall));
+        let (bolt, blast) = (on(Shape::Bolt), on(Shape::Blast));
+        let (ring, wall) = (on(Shape::Ring), on(Shape::Wall));
         let trained = |school: School| c.is_none_or(|c| c.skill(school.skill()).trained);
         let (war, void) = (trained(School::War), trained(School::Void));
         if !(war || void) {
@@ -3523,14 +3858,7 @@ impl State {
         if !(arc || streak || blast || bolt || ring || wall) {
             return None;
         }
-        let first = rule
-            .damage
-            .or_else(|| wand.filter(|w| pick(*w).is_some()))
-            .or(damage);
-        let (sp, hits) = first
-            .into_iter()
-            .chain(FALLBACK_ORDER.into_iter().filter(|t| Some(*t) != first))
-            .find_map(pick)?;
+        let (sp, hits) = order.iter().copied().find_map(pick)?;
         Some(AttackPlan {
             reserve: c.is_some_and(|c| c.spends_reserve(sp.mana)),
             spell: sp,
@@ -3546,9 +3874,9 @@ impl State {
     /// element that gets through, the monsters its shape reaches, and for a drain the monster's
     /// health left, so a drain opens on a monster with much health and a bolt finishes it. A drain also counts
     /// the health it gives back while the character's health is under the drain line; Drain Health
-    /// Other I or II is the only drain while either can be cast. The element is the rule's,
-    /// else the held caster's own, else `damage`; another element only when none of that one
-    /// can be cast. Spells that would spend the mana reserve come last.
+    /// Other I or II is the only drain while either can be cast. The element is the first of
+    /// [`Self::cast_order`]; another element only when none of that one can be cast. Spells that
+    /// would spend the mana reserve come last.
     fn choose_attack(
         &self,
         monster: &Monster,
@@ -3580,6 +3908,8 @@ impl State {
                 || (walled && sh == Shape::Bolt && rule.shapes.contains(&Shape::Arc))
         };
         let wand = held_element(field);
+        let caster = field.held().filter(|w| w.arm == Arm::Caster);
+        let order = self.cast_order(monster, rule, caster, damage);
         // A vulnerability on it is of the fight's damage type.
         let vulnerable = damage.filter(|_| {
             self.debuffed
@@ -3659,7 +3989,7 @@ impl State {
                 fan: in_fan,
                 corridor: in_corridor,
             };
-            if let Some(plan) = self.ladder(rule, field, c, near, walled, wand, damage) {
+            if let Some(plan) = self.ladder(rule, field, c, near, walled, &order) {
                 return Some(plan);
             }
         }
@@ -3681,7 +4011,10 @@ impl State {
                     if !shape_ok(shape) {
                         continue;
                     }
-                    let mut each = mean * self.table.spell_share(monster, t).unwrap_or(1.0);
+                    let mut each = mean
+                        * self
+                            .spell_worth(monster, caster, t)
+                            .unwrap_or_else(|| choose::cast_worth(caster, t, 1.0));
                     if vulnerable == Some(t) {
                         each *= VULNERABLE;
                     }
@@ -3720,14 +4053,13 @@ impl State {
             });
         }
         // Of the element chosen, when any of it can be cast.
-        let element = rule.damage.or_else(|| {
+        let element = rule.damage.or(damage).or_else(|| {
             wand.filter(|w| {
                 plans
                     .iter()
                     .any(|p| matches!(p.spell.kind, SpellKind::Attack(_, t) if t == *w))
             })
         });
-        let element = element.or(damage);
         if let Some(e) = element {
             if plans
                 .iter()
@@ -4347,9 +4679,9 @@ impl State {
     ) -> Option<&'f Weapon> {
         let kind = monster.species?;
         let wanted = if self.settings.slayer_element {
-            let share = |t| self.table.share(monster, t);
+            let worth = |w: &Weapon| self.worth(monster, w, field);
             rule.damage
-                .or_else(|| choose::best_weapon(self.listed(field), &share).map(|(_, t, _)| t))
+                .or_else(|| choose::best_weapon_by(self.listed(field), &worth).map(|(_, t, _)| t))
                 .filter(|t| self.listed(field).any(|w| w.damage & t.mask() != 0))
         } else {
             None
@@ -4369,9 +4701,9 @@ impl State {
             .map(|(w, _)| w)
     }
 
-    /// The best listed weapon against `monster` by the table's row: a slayer of its kind first,
-    /// and the weapon held kept unless the best gets [`CombatSettings::swap_gain_percent`] more
-    /// through.
+    /// The best listed weapon against `monster` by the table's row (a caster by its best spell,
+    /// its bonus and rending counted): a slayer of its kind first, and the weapon held kept unless
+    /// the best does [`CombatSettings::swap_gain_percent`] more.
     fn best_listed<'f>(
         &self,
         monster: &Monster,
@@ -4381,15 +4713,12 @@ impl State {
         if let Some(w) = self.slayer(monster, rule, field) {
             return Some(w);
         }
-        let share = |t| self.table.share(monster, t);
-        let (best, _, bs) = choose::best_weapon(self.listed(field), &share)?;
+        let worth = |w: &Weapon| self.worth(monster, w, field);
+        let (best, _, bs) = choose::best_weapon_by(self.listed(field), &worth)?;
         let kept = field
             .held()
             .filter(|h| h.id != best.id && self.listed(field).any(|w| w.id == h.id))
-            .filter(|h| {
-                choose::weapon_worth(h, &share)
-                    .is_some_and(|(_, hs)| bs < hs * self.settings.swap_gain())
-            });
+            .filter(|h| worth(h).is_some_and(|(_, hs)| bs < hs * self.settings.swap_gain()));
         Some(kept.unwrap_or(best))
     }
 
@@ -4585,6 +4914,23 @@ impl State {
         self.note_on(id, "wield", format!(
             "The {name} did not come to hand after {WIELD_TRIES} tries, so it is left in the pack for 2 minutes."
         ));
+    }
+
+    /// One environment hit on `id`, the older ones out of the window forgotten.
+    fn env_hit(&mut self, id: u32, now: Duration) {
+        let window = self.settings.env.window;
+        let hits = self.env_hits.entry(id).or_default();
+        hits.retain(|t| now.saturating_sub(*t) <= window);
+        hits.push(now);
+    }
+
+    /// Whether `id` has had enough environment hits within the window to set the response off.
+    fn env_tripped(&mut self, id: u32, now: Duration) -> bool {
+        let (window, most) = (self.settings.env.window, self.settings.env.hits.max(1));
+        self.env_hits.get_mut(&id).is_some_and(|hits| {
+            hits.retain(|t| now.saturating_sub(*t) <= window);
+            hits.len() >= most as usize
+        })
     }
 
     fn leave(&mut self, id: u32, name: &str, now: Duration, why: &str) {
@@ -4943,6 +5289,10 @@ pub struct AutoCombat {
 }
 
 impl<C: From<Command>> Activity<C> for AutoCombat {
+    fn log_cat(&self) -> LogCat {
+        LogCat::Combat
+    }
+
     fn id(&self) -> &str {
         "auto-combat"
     }
@@ -4983,6 +5333,7 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
         s.care_see(view.world, view.now);
         s.watch_idle(view.world, view.now);
         s.ammo_see(view.world, view.now);
+        s.kits_see(view.world, view.now);
     }
 
     // The healing pet's heal is read with Auto-Combat off too, as RynthAi's Pets tab reads it
@@ -4992,6 +5343,7 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
         let mut s = self.s.borrow_mut();
         s.care_see(view.world, view.now);
         s.ammo_see(view.world, view.now);
+        s.kits_see(view.world, view.now);
     }
 
     // The Pets tab's presses, the healing pet and the cosmetic pet, then the pet summoner, go
@@ -5026,6 +5378,13 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                 return Some(a);
             }
         }
+        // Make kits by hand, as RynthAi's runs with the macro off; a when-low run stops.
+        if s.kits_asked() {
+            if let Some(a) = s.kits_off_duty(view.world, view.now) {
+                s.sent = Some(Sent::Kit);
+                return Some(a);
+            }
+        }
         if !s.care_wanted() {
             return None;
         }
@@ -5036,12 +5395,14 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
         let mut s = self.s.borrow_mut();
         if let Some(Sent::Craft(out)) = s.sent.take_if(|t| matches!(t, Sent::Craft(_))) {
             s.ammo_answered(&out, answer, view.now);
+        } else if s.sent.take_if(|t| matches!(t, Sent::Kit)).is_some() {
+            s.kits_answered(answer, view.now);
         }
     }
 
     fn off_duty_wanted(&self) -> bool {
         let s = self.s.borrow();
-        s.care_wanted() || s.ammo_asked()
+        s.care_wanted() || s.ammo_asked() || s.kits_asked()
     }
 
     fn off_duty_paused(&self) -> bool {
@@ -5050,7 +5411,7 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
 
     fn asked_pending(&self) -> bool {
         let s = self.s.borrow();
-        s.pet_pressed() || s.ammo_asked()
+        s.pet_pressed() || s.ammo_asked() || s.kits_asked()
     }
 
     // Peace Mode When Idle goes beside the turn, so a walk or a pick up under way goes on. It
@@ -5133,6 +5494,10 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
         let (hold, _) = s.ammo_hold(view.world, now, None);
         if hold != fletching::Hold::No {
             return Some(Want::because(s.ammo_why(hold)));
+        }
+        // Make kits when low next, as RynthAi's tick runs it after the buffs' hold.
+        if let Some(why) = s.kits_want(view.world, now) {
+            return Some(Want::because(why));
         }
         if let Some(until) = s.recovering {
             let health = view
@@ -5237,7 +5602,7 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
         // One hitting the character is fought whatever passed it over before.
         if let Some(bar) = s
             .bar_of(&m, 0.0, BOUND_MARGIN)
-            .filter(|b| b.gives_way() && s.attacking_you(&m))
+            .filter(|b| s.hit_past(*b, &m))
         {
             let line = format!(
                 "{} is hitting you from {} metres away, so it is fought. It had been passed over: {}.",
@@ -5292,6 +5657,15 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
         if hold != fletching::Hold::No {
             return match s.ammo_work(hold, &scene, view.world) {
                 Some(a) => Step::Act(a),
+                None => Step::Working,
+            };
+        }
+        if s.kits_holding() {
+            return match s.kits_next(view.world, now) {
+                Some(a) => {
+                    s.sent = Some(Sent::Kit);
+                    Step::Act(a)
+                }
                 None => Step::Working,
             };
         }
@@ -5390,11 +5764,13 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
             }
         }
         // A monster whose health never changes while it is fought is out of reach; a pause in
-        // the fight (the player away, another activity's turn) is not time spent on it.
-        if now.saturating_sub(t.stepped) > PAUSED {
+        // the fight (the player away, another activity's turn) is not time spent on it, so its
+        // clocks stand still for it.
+        let gap = now.saturating_sub(t.stepped);
+        if gap > PAUSED {
             if let Some(tt) = s.target.as_mut() {
-                tt.since = now;
-                tt.health_at = now;
+                tt.since = (tt.since + gap).min(now);
+                tt.health_at = (tt.health_at + gap).min(now);
                 tt.heard = now;
                 tt.answered.clear();
                 tt.attacking = None;
@@ -5419,15 +5795,115 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
             && now.saturating_sub(t.since) >= s.settings.give_up
         {
             let secs = s.settings.give_up.as_secs();
+            // With no damage done it in that time, it stays left while it hits the character.
+            let hurt = s
+                .hurt
+                .get(&m.id)
+                .and_then(|h| h.at)
+                .is_some_and(|at| now.saturating_sub(at) < s.settings.give_up);
             s.leave(
                 m.id,
                 &m.name,
                 now,
                 &format!("its health has not changed in {secs} seconds."),
             );
+            if !hurt {
+                s.unhurt.insert(m.id);
+            }
             return Step::Done("gave up on the monster".into());
         }
-        // Attacks that went out and brought no hit, evade or resist: it can't be reached.
+        // Attacks that keep hitting it for no damage: nothing the character does hurts it.
+        if s.hurt
+            .get(&m.id)
+            .is_some_and(|h| h.zero_hits >= UNHURT_AFTER && h.attacks >= UNHURT_AFTER)
+        {
+            s.hurt.remove(&m.id);
+            s.leave(
+                m.id,
+                &m.name,
+                now,
+                &format!("{UNHURT_AFTER} attacks in a row hit it for no damage."),
+            );
+            s.unhurt.insert(m.id);
+            return Step::Done("nothing hurts the monster".into());
+        }
+        // Hitting the Environment: missiles the server says struck a wall, or spells that brought
+        // no word, set off the response chosen for them.
+        let arm = field.held().map(|w| w.arm);
+        let env = match arm {
+            Some(Arm::Missile | Arm::Thrown) => s.settings.env.missile,
+            Some(Arm::Caster) => s.settings.env.magic,
+            _ => EnvResponse::Off,
+        };
+        if env != EnvResponse::Off {
+            if arm == Some(Arm::Caster) {
+                let blanks = blank_attacks(&t.answered, now, s.settings.attack_settle);
+                let counted = s
+                    .env_blanks
+                    .filter(|(id, _)| *id == m.id)
+                    .map_or(0, |b| b.1);
+                for _ in counted..blanks {
+                    s.env_hit(m.id, now);
+                }
+                s.env_blanks = Some((m.id, blanks.max(counted)));
+            }
+            if s.env_tripped(m.id, now) {
+                s.env_hits.remove(&m.id);
+                let rules = s.settings.env;
+                let alternate = field.monsters.iter().any(|o| {
+                    o.id != m.id
+                        && o.seen()
+                        && o.distance <= s.settings.range
+                        && s.free(o)
+                        && s.settings.rules.rule_of(o, &s.matching).priority >= 0
+                });
+                let closer = s.env_closer.get(&m.id).copied().unwrap_or(0);
+                let what = if arm == Some(Arm::Caster) {
+                    "spells keep stopping short of it"
+                } else {
+                    "missiles keep hitting the walls or objects in the way"
+                };
+                match (
+                    env_step(env, closer, m.distance, &rules, alternate),
+                    m.place,
+                ) {
+                    (EnvStep::NewTarget, _) => {
+                        s.leave_for(m.id, &m.name, now, rules.skip, &format!("{what}."));
+                        return Step::Done("the monster's attacks hit the environment".into());
+                    }
+                    (EnvStep::Closer(within), Some(place)) => {
+                        *s.env_closer.entry(m.id).or_default() += 1;
+                        s.env_blanks = None;
+                        if let Some(tt) = s.target.as_mut() {
+                            tt.answered.clear();
+                            tt.attacking = None;
+                        }
+                        s.sent = Some(Sent::Closer(m.id));
+                        let line =
+                            format!("Moving closer to {}, to {within:.0} m: its {what}.", m.name);
+                        s.note_on(m.id, &format!("env-closer {closer}"), line.clone());
+                        s.say(line, false);
+                        return Step::Act(act(
+                            ActionKind::Move,
+                            AutoDomain::Nav,
+                            Command::Walk { to: place, within },
+                            &format!("moving closer to {}", m.name),
+                        ));
+                    }
+                    _ => s.note_on(
+                        m.id,
+                        "env-keep",
+                        format!(
+                            "{}'s {what}, but it is the only monster in reach and already close, \
+                             so it is fought on.",
+                            m.name
+                        ),
+                    ),
+                }
+            }
+        }
+        // Attacks that went out and brought no hit, evade or resist: it can't be reached. With a
+        // response to environment hits on for the weapon in hand, that response decides instead.
         let flies = field
             .held()
             .is_some_and(|w| matches!(w.arm, Arm::Caster | Arm::Missile | Arm::Thrown));
@@ -5436,7 +5912,8 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
         } else {
             BLANK_SWINGS
         };
-        let blank = blank_attacks(&t.answered, now, s.settings.attack_settle) >= needed
+        let blank = env == EnvResponse::Off
+            && blank_attacks(&t.answered, now, s.settings.attack_settle) >= needed
             && t.attacking
                 .is_some_and(|a| now.saturating_sub(a) >= UNREACHED_FOR);
         let on_you = s.hurting(m.id, now) || s.attacking_you(&m);
@@ -5564,19 +6041,24 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
         }
         let damage = s.damage_for(&m, &rule, &field, c);
         let weapon = s.weapon_for(&m, &rule, &field, damage).cloned();
-        // Said once a name when the held caster's element goes out in place of the pick.
-        if let (Some(d), Some(own), Some(w)) = (
-            damage,
-            s.cast_element(&m, &rule, &field, c, damage),
-            field.held(),
-        ) {
-            if own != d {
+        // Said once a name when the held caster's own element is passed over for one that does more.
+        if let (Some(d), Some(w)) = (damage, field.held().filter(|w| w.arm == Arm::Caster)) {
+            let own = caster_element(w).filter(|o| *o != d && rule.damage.is_none());
+            if let Some((own, dv, ov)) = own.and_then(|o| {
+                Some((
+                    o,
+                    s.spell_worth(&m, Some(w), d)?,
+                    s.spell_worth(&m, Some(w), o)?,
+                ))
+            }) {
                 let line = format!(
-                    "{} is fought with {}, the {}'s own element. The weakness table picks {}. A Monsters rule set to {3} casts it from any caster.",
+                    "{} is fought with {}, which does it the most damage: {:.0} percent of it gets through. {}, the {}'s element, gets {:.0} percent through with the caster's bonus counted.",
                     m.name,
-                    own.name().to_lowercase(),
+                    d.name().to_lowercase(),
+                    dv * 100.0,
+                    own.name(),
                     w.name,
-                    d.name().to_lowercase()
+                    ov * 100.0
                 );
                 s.note_on(0, &format!("own element {}", m.name), line);
             }
@@ -5641,6 +6123,8 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                     }
                     s.last_spell = Some((now, dm.id));
                     s.say(format!("Casting {} on {}.", sp.name, dm.name), false);
+                    let line = format!("Casting: {}", sp.name);
+                    s.routine.push((crate::activity::Routine::Casting, line));
                     s.sent = Some(Sent::Debuff {
                         target: dm.id,
                         spell: sp.id,
@@ -5995,6 +6479,10 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                 s.ammo_answered(&out, answer, now);
                 After::More
             }
+            (Some(Sent::Kit), _) => {
+                s.kits_answered(answer, now);
+                After::More
+            }
             (Some(Sent::Wield { id, back }), Answer::Done) => {
                 if back {
                     s.put_back = None;
@@ -6069,6 +6557,7 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                     t.failed = 0;
                     t.answered.push(now);
                 }
+                s.hurt.entry(id).or_default().attacks += 1;
                 if let Sent::Bolt { spell, .. } = sent {
                     let ring = field.spells.iter().any(|sp| {
                         sp.id == spell && matches!(sp.kind, SpellKind::Attack(Shape::Ring, _))
@@ -6141,6 +6630,10 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                 After::More
             }
             (Some(Sent::Approach(_)), Answer::Failed(why)) if why == LET_GO => After::More,
+            (Some(Sent::Closer(id)), Answer::Failed(_) | Answer::TimedOut) => {
+                s.missed(id, now, "it could not be walked nearer.");
+                After::More
+            }
             (Some(Sent::Approach(id)), Answer::Failed(why)) => {
                 s.missed(id, now, &format!("no way round to it was found ({why})."));
                 After::More
@@ -6163,6 +6656,10 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
         s.target = None;
         s.idle = None;
         s.peace_tries = 0;
+    }
+
+    fn take_routine(&mut self) -> Vec<(crate::activity::Routine, String)> {
+        std::mem::take(&mut self.s.borrow_mut().routine)
     }
 
     fn take_notes(&mut self) -> Vec<String> {
@@ -6288,6 +6785,10 @@ impl StayAlive {
 }
 
 impl<C: From<Command>> Activity<C> for StayAlive {
+    fn log_cat(&self) -> LogCat {
+        LogCat::Healing
+    }
+
     fn id(&self) -> &str {
         "stay-alive"
     }

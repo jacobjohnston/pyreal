@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-use pyreal_plugin_api::{AutoDomain, BotFeature};
+use pyreal_plugin_api::{AutoDomain, BotFeature, LogCat};
 
 use crate::action::{Action, ActionKind};
 use crate::activity::{Activity, After, Answer, Priority, Report, Signal, Step, View, Want};
@@ -556,6 +556,10 @@ pub struct AssistBuff {
 const NAME: &str = "Follow and Assist";
 
 impl<C: From<Command>> Activity<C> for Follow {
+    fn log_cat(&self) -> LogCat {
+        LogCat::Navigation
+    }
+
     fn id(&self) -> &str {
         "follow"
     }
@@ -746,6 +750,10 @@ impl<C: From<Command>> Activity<C> for Follow {
 }
 
 impl<C: From<Command>> Activity<C> for AssistHeal {
+    fn log_cat(&self) -> LogCat {
+        LogCat::Healing
+    }
+
     fn id(&self) -> &str {
         "assist-heal"
     }
@@ -840,6 +848,10 @@ impl<C: From<Command>> Activity<C> for AssistHeal {
 }
 
 impl<C: From<Command>> Activity<C> for AssistBuff {
+    fn log_cat(&self) -> LogCat {
+        LogCat::Buffing
+    }
+
     fn id(&self) -> &str {
         "assist-buff"
     }

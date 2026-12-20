@@ -8,6 +8,8 @@
 //! follows the character into another dungeon. It stands down when another route takes its place
 //! and waits while the run or the route walk is off. Places are metres in the landblock's space.
 
+use crate::trace::cat_log;
+use pyreal_plugin_api::LogCat;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -1562,7 +1564,7 @@ impl super::Native {
         self.patrol_do(dos, nav, frame, actions);
         self.dun_nav_to_step(frame, &f, nav);
         for line in self.dun_patrol.hazards.take_log() {
-            tracing::info!(target: "automation", "{line}");
+            cat_log!(info, "automation", LogCat::Navigation, "{line}");
         }
         // The patrol keeps the point it walks to after a fight (`KeepWaypointAfterPause`).
         self.hunt.set_keep_point(self.dun_patrol.is_active());
@@ -1627,7 +1629,12 @@ impl super::Native {
                         },
                     );
                     if let Err(why) = sent {
-                        tracing::info!(target: "automation", "DunNav-Explore: the lever 0x{id:08X} could not be used: {why}");
+                        cat_log!(
+                            info,
+                            "automation",
+                            LogCat::Navigation,
+                            "DunNav-Explore: the lever 0x{id:08X} could not be used: {why}"
+                        );
                     }
                 }
                 Do::Install { route, start } => self.install_walk(route, start),
@@ -1648,10 +1655,10 @@ impl super::Native {
                 }
                 Do::Flag(on) => self.set_patrol_flag(on),
                 Do::Say(line) => {
-                    tracing::info!(target: "automation", "{line}");
+                    cat_log!(info, "automation", LogCat::Navigation, "{line}");
                     self.world.told.push(line);
                 }
-                Do::Log(line) => tracing::info!(target: "automation", "{line}"),
+                Do::Log(line) => cat_log!(info, "automation", LogCat::Navigation, "{line}"),
             }
         }
     }

@@ -2,7 +2,22 @@
 
 use std::time::Duration;
 
-use pyreal_plugin_api::BotFeature;
+use pyreal_plugin_api::{BotFeature, LogCat};
+
+/// A kind of line RynthAi's Settings > General > Chat Messages switches show in the chat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Routine {
+    /// `Looted [Keep] Pyreal`, for each item the looter picks up (Show Loot Pickups).
+    LootPickup,
+    /// Which loot rule an item matched (Show Loot Rule).
+    LootRule,
+    /// Why loot was or wasn't taken (Show Loot Details).
+    LootDetail,
+    /// `Casting: <spell>` for each buff and debuff (Show Casting).
+    Casting,
+    /// A rebuff done and the like (Show Progress Notes).
+    Progress,
+}
 
 use crate::action::Action;
 use crate::clock::Budget;
@@ -540,6 +555,10 @@ pub trait Activity<C> {
     /// Its feature was switched off, by the player, a stop or the world: whatever it was asked
     /// to do by hand is over. A pause is not this.
     fn switched_off(&mut self) {}
+    /// The category of its log lines.
+    fn log_cat(&self) -> LogCat {
+        LogCat::General
+    }
     /// Lines for the log since it was last asked (a buff skipped, components short).
     fn take_notes(&mut self) -> Vec<String> {
         Vec::new()
@@ -547,6 +566,11 @@ pub trait Activity<C> {
     /// Routine lines since it was last asked (a wait begun or ended): in the window's Log, off
     /// the chat.
     fn take_details(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+    /// The lines of RynthAi's Chat Messages kinds since it was last asked: each shown in the chat
+    /// while its switch is on, and heard by the metas either way. Not added to the Log here.
+    fn take_routine(&mut self) -> Vec<(Routine, String)> {
         Vec::new()
     }
     /// What its row says.

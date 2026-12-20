@@ -534,7 +534,7 @@ enum Conv {
     Fellows,
 }
 
-const OPTIONS: [(&str, &str, &str, Conv); 98] = [
+const OPTIONS: [(&str, &str, &str, Conv); 100] = [
     (
         "PeaceModeWhenIdle",
         "auto_combat",
@@ -885,6 +885,18 @@ const OPTIONS: [(&str, &str, &str, Conv); 98] = [
         "SalvageWithoutPanel",
         "auto_loot",
         "rynth_salvage_without_panel",
+        Conv::Bool,
+    ),
+    (
+        "LootSalvageWithoutUst",
+        "auto_loot",
+        "rynth_loot_salvage_without_ust",
+        Conv::Bool,
+    ),
+    (
+        "BuffWandPrefersDefense",
+        "auto_buff",
+        "wand_defense",
         Conv::Bool,
     ),
     ("FollowNavMin", "follow", "range", Conv::NavReach),
