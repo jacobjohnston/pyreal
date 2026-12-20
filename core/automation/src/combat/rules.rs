@@ -282,6 +282,22 @@ impl MonsterRule {
         Self::default()
     }
 
+    /// The spell shapes it casts: those named, else bolts, rings and walls, and blasts while
+    /// Blast Range (`blast_range`) is set.
+    #[must_use]
+    pub fn shapes_cast(&self, blast_range: f32) -> Vec<super::Shape> {
+        use super::Shape;
+        if !self.shapes.is_empty() {
+            return self.shapes.clone();
+        }
+        let mut cast = vec![Shape::Bolt, Shape::Ring];
+        if blast_range > 0.0 {
+            cast.push(Shape::Blast);
+        }
+        cast.push(Shape::Wall);
+        cast
+    }
+
     /// Whether this is the rule for anything else.
     #[must_use]
     pub fn is_default(&self) -> bool {

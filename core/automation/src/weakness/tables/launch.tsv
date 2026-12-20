@@ -4,8 +4,8 @@
 format = 1
 world = Stock creatures
 era = launch
-made = 2026-12-01
-source = The ac1999 world base (ac99:3c564fdf96ce49b661597ef0326c05cf5c25e00d) that Empyrean's importer builds for the local Launch world. The shares were worked by Pyreal's weakness-tables tool from each creature's resistances, armour and body parts; the creature data is the database's.
+made = 2026-12-20
+source = The ac1999 world base (ac99:3c564fdf96ce49b661597ef0326c05cf5c25e00d) that Empyrean's importer builds for the local Launch world. The shares were worked by Pyreal's weakness-tables tool from each creature's resistances, armour, body parts and the armour it always wears, by Empyrean's rules; the creature data is the database's.
 ---
 # wcid	name	species	blow: slash pierce bludgeon fire cold acid lightning nether	spell: the same
 1	Clay	31	1	1	1	1	1	1	1	1	1	1	1	1	1	1	1	1

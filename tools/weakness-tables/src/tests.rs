@@ -311,3 +311,93 @@ fn each_eras_database_makes_the_table_pyreal_ships() {
         assert!(near(skulker[FIRE], 1.353_19), "{era}");
     }
 }
+
+/// A guard with one body part, the chest, struck from every quadrant, no armour or resistance of
+/// its own, and a create list: a breastplate it always wears, a weaker one that fits the same
+/// place, a rolled helm, and a sword.
+fn armoured_guard() -> String {
+    let mut s = String::from("SET NAMES utf8mb4;\n");
+    s.push_str(
+        "INSERT INTO `weenie` (`class_Id`,`class_Name`,`type`) VALUES\n\
+         (50,'guard',10),(51,'breastplate',2),(52,'oldbreastplate',2),(53,'helm',2),(54,'sword',6);\n\
+         INSERT INTO `weenie_properties_string` (`object_Id`,`type`,`value`) VALUES\n\
+         (50,1,'Armoured Guard');\n\
+         INSERT INTO `weenie_properties_int` (`object_Id`,`type`,`value`) VALUES\n\
+         (50,2,31),\n\
+         (51,4,1024),(51,9,512),(51,28,100),\n\
+         (52,4,1024),(52,9,512),(52,28,40),\n\
+         (53,4,16384),(53,9,1),(53,28,500);\n\
+         INSERT INTO `weenie_properties_float` (`object_Id`,`type`,`value`) VALUES\n\
+         (51,13,1.0),(51,17,0.5),(51,16,3.0),(51,14,-0.5),(52,13,2.0);\n\
+         INSERT INTO `weenie_properties_create_list` (`object_Id`,`destination_Type`,`weenie_Class_Id`,`shade`) VALUES\n\
+         (50,10,53,0.5),(50,8,0,0.5),(50,2,52,0),(50,2,51,0),(50,2,54,0);\n",
+    );
+    s.push_str("INSERT INTO `weenie_properties_body_part` (`object_Id`,`key`,`base_Armor`,`h_l_f`,`m_l_f`,`l_l_f`,`h_r_f`,`m_r_f`,`l_r_f`,`h_l_b`,`m_l_b`,`l_l_b`,`h_r_b`,`m_r_b`,`l_r_b`) VALUES\n(50,1,0,1,1,1,1,1,1,1,1,1,1,1,1);\n");
+    s
+}
+
+#[test]
+fn always_worn_armour_adds_its_level_times_its_own_mod_to_the_parts_it_covers() {
+    let mut w = World::default();
+    w.read(armoured_guard().as_bytes());
+    let c = &w.weenies[&50];
+    assert_eq!(
+        c.wield_list,
+        vec![52, 51, 54],
+        "the rolled helm and the empty roll are left out"
+    );
+    let worn: Vec<u32> = w.worn(c).iter().map(|p| p.wcid).collect();
+    assert_eq!(
+        worn,
+        vec![51],
+        "the higher level wins the chest; the sword is no armour"
+    );
+    let (hit, spell) = c.shares_wearing(&w.worn(c), w.server);
+    // Slash: 100 x 1.0, 66.67 / 166.67.
+    assert!(near(hit[SLASH], 0.4), "{}", hit[SLASH]);
+    // Pierce: 100 x -0.5, 1 + 50 / 66.67.
+    assert!(near(hit[1], 1.75), "{}", hit[1]);
+    // Fire: 100 x 0.5, 66.67 / 116.67.
+    assert!(near(hit[FIRE], 0.571_43), "{}", hit[FIRE]);
+    // Cold: 3.0 clamped to 2, 66.67 / 266.67.
+    assert!(near(hit[4], 0.25), "{}", hit[4]);
+    // Bludgeon: no mod on the piece, 0.
+    assert!(near(hit[2], 1.0), "{}", hit[2]);
+    // Nether: none on the piece counts 1 on Empyrean (V273).
+    assert!(near(hit[NETHER], 0.4), "{}", hit[NETHER]);
+    assert!(near(spell[FIRE], 1.0), "spells pass armour");
+    let row = w.rows().into_iter().find(|r| r.wcid == Some(50)).unwrap();
+    assert!(near(f64::from(row.shares.hit(TYPES[SLASH]).unwrap()), 0.4));
+    // Wearing nothing, as before.
+    assert!(near(c.shares().0[SLASH], 1.0));
+}
+
+#[test]
+fn on_ace_a_worn_piece_with_no_nether_mod_adds_nothing_against_nether() {
+    let mut w = World {
+        server: crate::Server::Ace,
+        ..World::default()
+    };
+    w.read(armoured_guard().as_bytes());
+    let row = w.rows().into_iter().find(|r| r.wcid == Some(50)).unwrap();
+    assert!(near(f64::from(row.shares.hit(TYPES[NETHER]).unwrap()), 1.0));
+    assert!(near(f64::from(row.shares.hit(TYPES[SLASH]).unwrap()), 0.4));
+}
+
+#[test]
+fn a_piece_on_another_part_frees_the_chest_and_a_patch_dropping_the_list_wears_nothing() {
+    let mut w = World::default();
+    // The breastplate now covers the head only, so the old one takes the chest: 40 x 2.0.
+    let s = armoured_guard().replace("(51,4,1024)", "(51,4,16384)");
+    w.read(s.as_bytes());
+    let c = &w.weenies[&50];
+    let worn: Vec<u32> = w.worn(c).iter().map(|p| p.wcid).collect();
+    assert_eq!(worn, vec![51, 52]);
+    let slash = c.shares_wearing(&w.worn(c), w.server).0[SLASH];
+    assert!(near(slash, 0.454_55), "{slash}");
+    let mut w = World::default();
+    w.read(armoured_guard().as_bytes());
+    w.read(b"DELETE FROM `weenie_properties_create_list` WHERE `object_Id` = 50;\n");
+    let c = &w.weenies[&50];
+    assert!(w.worn(c).is_empty());
+}

@@ -5,7 +5,8 @@
 use pyreal_plugin_api::combat::DamageType;
 
 use crate::combat::{
-    Arm, CombatSettings, Debuff, Monster, MonsterRule, MonsterRules, Weaknesses, WeaponChoice,
+    Arm, CombatSettings, Debuff, Monster, MonsterRule, MonsterRules, Weaknesses, Weapon,
+    WeaponChoice,
 };
 use crate::sample_combat::{monster, weapon, Fight, AXE, BOW, SWORD};
 use crate::weakness::choose::{self, best_type, best_weapon, fixed_order, weapon_worth};
@@ -70,7 +71,8 @@ fn a_table_written_reads_back_equal_and_each_shipped_table_too() {
         assert!(s.rows.len() > 200, "{era}: {} rows", s.rows.len());
         assert_eq!(s.era, era);
         assert_eq!(s.world, "Stock creatures");
-        assert_eq!(s.made, "2026-12-01");
+        assert_eq!(s.made, "2026-12-20");
+        assert!(s.source.contains("always wears"), "{}", s.source);
         assert!(
             s.source.contains("database") || s.source.contains("world base"),
             "{}",
@@ -115,6 +117,13 @@ fn the_shipped_tables_hold_each_eras_creatures_with_the_numbers_worked_by_hand()
         assert_eq!(at(&s, Cold), 0.0, "{era}");
         assert_eq!(weak_to(&s), vec![Fire], "{era}");
     }
+    // A Cultist always wears a Dho Vest and Robe (armour level 220): blows count it, spells pass it.
+    let s = shipped("eor")
+        .unwrap()
+        .exact(Some(11501), "Cultist")
+        .unwrap();
+    assert!(close(at(&s, Fire), 0.17));
+    assert!(close(s.spell(Fire).unwrap(), 1.0));
     // Launch's Banderling Scout wore less armour than 2005's.
     let launch = shipped("launch")
         .unwrap()
@@ -1178,4 +1187,39 @@ fn timing_a_busy_fight_by_the_eor_table() {
         f.handle.killed().len(),
         f.commands().iter().filter(|c| matches!(c, Command::Wield(_))).count()
     );
+}
+
+#[test]
+fn a_casters_bonus_and_rending_count_for_its_own_element_and_never_lift_a_share_of_0() {
+    let fire = Weapon {
+        elemental: Some(1.16),
+        imbued: DamageType::Fire.mask(),
+        ..weapon(9, "Fire Baton", Arm::Caster, DamageType::Fire, true)
+    };
+    let close = |a: f32, b: f32| (a - b).abs() < 1e-4;
+    assert!(close(
+        choose::cast_worth(Some(&fire), DamageType::Fire, 0.75),
+        0.75 * 1.16 * choose::RENDING
+    ));
+    assert!(close(
+        choose::cast_worth(Some(&fire), DamageType::Lightning, 0.5),
+        0.5
+    ));
+    assert!(close(
+        choose::cast_worth(Some(&fire), DamageType::Fire, 0.0),
+        0.0
+    ));
+    assert!(close(
+        choose::cast_worth(None, DamageType::Fire, 0.75),
+        0.75
+    ));
+    // A sword's bonus is no caster's.
+    let sword = Weapon {
+        elemental: Some(1.16),
+        ..weapon(10, "Sword", Arm::Melee, DamageType::Fire, false)
+    };
+    assert!(close(
+        choose::cast_worth(Some(&sword), DamageType::Fire, 0.75),
+        0.75
+    ));
 }

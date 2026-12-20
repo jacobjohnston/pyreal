@@ -671,6 +671,8 @@ fn the_fight_waits_for_its_kills_corpse_before_moving_on() {
             locked: false,
             place: None,
             use_radius: None,
+            resist: None,
+            pick_percent: None,
         }],
         ..Inventory::default()
     }));
@@ -908,6 +910,97 @@ fn a_monster_left_alone_or_out_of_reach_that_hits_the_character_close_by_is_foug
             "{why}"
         );
     }
+}
+
+/// Monster `id` is dealt `amount` by the character, its health unchanged.
+fn dealt(f: &mut Fight, id: u32, amount: u32) {
+    f.event(pyreal_plugin_api::combat::CombatEvent::Damage {
+        side: pyreal_plugin_api::combat::Side::Dealt,
+        other: Some(id),
+        name: "Drudge Skulker".into(),
+        amount,
+        damage_type: pyreal_plugin_api::combat::DamageType::Slash,
+        critical: false,
+        share: None,
+        location: None,
+        spell: None,
+    });
+}
+
+#[test]
+fn a_monster_nothing_hurts_is_left_and_stays_left_while_it_hits() {
+    let mut f = Fight::new(rules(vec![]), vec![monster(1, "Dual Fragment", 3.0)]);
+    f.tough(1, 1000);
+    f.immune = vec![1];
+    on(&mut f);
+    f.run(200);
+    assert!(
+        logged(
+            &f,
+            "Dual Fragment is left alone for 5 minutes: 5 attacks in a row hit it for no damage."
+        ),
+        "{:?}",
+        f.commands()
+    );
+    let before = f.struck().len();
+    assert!((5..10).contains(&before), "{:?}", f.commands());
+    // It hits the character: it stays left.
+    for _ in 0..10 {
+        f.hit_by(1);
+        f.run(10);
+    }
+    assert_eq!(f.struck().len(), before, "{:?}", f.commands());
+    assert!(!logged(&f, "is hitting you from"));
+}
+
+#[test]
+fn a_monster_left_for_unchanged_health_stays_left_while_it_hits_unless_it_was_hurt() {
+    // Every blow evaded: no damage done in the minute, so it stays left while it hits.
+    let mut f = Fight::new(rules(vec![]), vec![monster(1, "Drudge Skulker", 3.0)]);
+    f.evaders = vec![1];
+    on(&mut f);
+    f.run(700);
+    assert!(logged(&f, "its health has not changed in 60 seconds"));
+    let before = f.struck().len();
+    for _ in 0..10 {
+        f.hit_by(1);
+        f.run(10);
+    }
+    assert_eq!(f.struck().len(), before, "{:?}", f.commands());
+    // Hit for damage that its health never shows: left, and fought again while it hits.
+    let mut g = Fight::new(rules(vec![]), vec![monster(1, "Drudge Skulker", 3.0)]);
+    g.ghosts = vec![1];
+    on(&mut g);
+    for _ in 0..70 {
+        dealt(&mut g, 1, 10);
+        g.run(10);
+    }
+    assert!(logged(&g, "its health has not changed in 60 seconds"));
+    let before = g.struck().len();
+    for _ in 0..5 {
+        g.hit_by(1);
+        g.run(10);
+    }
+    assert!(g.struck().len() > before, "{:?}", g.commands());
+    assert!(logged(
+        &g,
+        "Drudge Skulker is hitting you from 3 metres away, so it is fought."
+    ));
+}
+
+#[test]
+fn a_pause_in_the_fight_holds_the_unchanged_health_clock_rather_than_restarting_it() {
+    let mut f = Fight::new(rules(vec![]), vec![monster(1, "Drudge Skulker", 3.0)]);
+    f.evaders = vec![1];
+    on(&mut f);
+    f.run(400);
+    // Six seconds with no step at it: another activity's turn.
+    f.after(6.0);
+    f.run(250);
+    assert!(
+        logged(&f, "its health has not changed in 60 seconds"),
+        "65 seconds of fighting"
+    );
 }
 
 #[test]

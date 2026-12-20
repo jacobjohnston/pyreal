@@ -14,6 +14,12 @@ The game never sends a creature's resistances or natural armour to the client: a
 creature carries its health, vitals and attributes, and of its resistances only whether an
 enchantment has changed each one. So the numbers come from outside the session.
 
+Armour a creature wears is hidden too. The server sends a worn piece as part of the creature's
+look, never as an object of its own, so the client cannot assess it. The tables count the armour
+a creature always wears (its create list's wielded pieces that are not rolled), chosen and added
+to the body parts it covers as the server does. Rolled armour, wielded treasure and shields are
+not counted.
+
 ## Where the rows come from
 
 Auto-Combat asks, in order:
@@ -66,4 +72,6 @@ and a file that cannot be read leaves the last one in force.
 
 A world can make its table from its own database with `weakness-tables` (`tools/README.md`): it
 reads ACE's SQL form, the database and then any patches in order, and works each share as the
-server does. The creature data in a world's table is the world's own.
+server does. `--server ace` follows ACE where Empyrean differs: a worn piece with no nether
+armour value counts 0 against nether there and 1 on Empyrean. The creature data in a world's
+table is the world's own.

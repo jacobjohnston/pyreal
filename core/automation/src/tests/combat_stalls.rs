@@ -8,7 +8,8 @@ use pyreal_plugin_api::combat::{CombatEvent, DamageType, Side};
 use pyreal_plugin_api::BotFeature;
 
 use crate::combat::{
-    Arm, CombatSettings, Monster, MonsterRule, MonsterRules, OffHand, Weaknesses, WeaponChoice,
+    Arm, CombatSettings, Monster, MonsterRule, MonsterRules, OffHand, Weaknesses, Weapon,
+    WeaponChoice,
 };
 use crate::sample_combat::{
     ammo, monster, shield, weapon, Fight, ARROW, ARROWS, AXE, BOW, BUCKLER, QUARREL, QUARRELS,
@@ -1153,14 +1154,15 @@ fn the_items_lists_caster_and_shield_are_taken_first_and_leave_the_weapons_to_pi
 }
 
 #[test]
-fn a_mages_listed_wands_are_chosen_by_weakness_and_a_slayer_wand_comes_first() {
+fn a_mages_listed_wands_are_chosen_by_the_damage_they_do_and_a_slayer_wand_comes_first() {
     use crate::combat::{Shape, SpellKind};
     use crate::sample_combat::spell;
     const FROST: u32 = 0x5000_2101;
     const NETHER: u32 = 0x5000_2102;
     const FROST_BOLT: u32 = 0x1201;
     const KIND: u32 = 7;
-    // A mage listing a fire wand, held, then a frost wand and a nether one, without Void Magic.
+    // A mage listing a fire wand, held, then a frost wand with a bonus to cold and a nether one,
+    // without Void Magic.
     let mage = |slayer_element: bool| {
         let mut auto = rule("Drudge Skulker", 1);
         auto.weapon = WeaponChoice::Auto;
@@ -1182,13 +1184,10 @@ fn a_mages_listed_wands_are_chosen_by_weakness_and_a_slayer_wand_comes_first() {
                 w.damage = DamageType::Fire.mask();
             }
         }
-        f.field.weapons.push(weapon(
-            FROST,
-            "Frost Wand",
-            Arm::Caster,
-            DamageType::Cold,
-            false,
-        ));
+        f.field.weapons.push(Weapon {
+            elemental: Some(1.3),
+            ..weapon(FROST, "Frost Wand", Arm::Caster, DamageType::Cold, false)
+        });
         f.field.weapons.push(weapon(
             NETHER,
             "Nether Wand",
@@ -1236,7 +1235,23 @@ fn a_mages_listed_wands_are_chosen_by_weakness_and_a_slayer_wand_comes_first() {
     assert!(cmds.contains(&Command::Wield(FROST)), "{cmds:?}");
     assert!(!cmds.contains(&Command::Wield(NETHER)), "{cmds:?}");
     assert!(frost_bolts(&f) > 0, "{cmds:?}");
-    // The fire wand slays its kind: it is kept, weakness or not.
+    // A frost wand with no bonus does no more than frost bolts from the fire wand: no swap.
+    let mut e = mage(false);
+    e.field
+        .weapons
+        .iter_mut()
+        .find(|w| w.id == FROST)
+        .expect("frost wand")
+        .elemental = None;
+    on(&mut e);
+    e.run(20);
+    assert!(
+        !e.commands().contains(&Command::Wield(FROST)),
+        "{:?}",
+        e.commands()
+    );
+    assert!(frost_bolts(&e) > 0, "{:?}", e.commands());
+    // The fire wand slays its kind: it is kept, and casts frost, which does the most.
     let slays = |f: &mut Fight| {
         f.field.monsters[0].species = Some(KIND);
         f.field
@@ -1255,7 +1270,7 @@ fn a_mages_listed_wands_are_chosen_by_weakness_and_a_slayer_wand_comes_first() {
         "{:?}",
         g.commands()
     );
-    assert_eq!(frost_bolts(&g), 0);
+    assert!(frost_bolts(&g) > 0, "{:?}", g.commands());
     // Slayer Must Match Element: the element wanted is Cold, which the frost wand has.
     let mut h = mage(true);
     slays(&mut h);
@@ -1397,4 +1412,151 @@ fn make_ammo_now_waits_while_a_monster_is_within_thirty_five_metres() {
     f.field.monsters.clear();
     f.run(100);
     assert_eq!(combines(&f), 5, "{:?}", f.commands());
+}
+
+/// An archer fighting `id` with Hitting the Environment set to `env`, beside another monster.
+fn env_archer(missile: crate::combat::EnvResponse) -> Fight {
+    let mut f = Fight::new(
+        CombatSettings {
+            env: crate::combat::EnvRules {
+                missile,
+                ..crate::combat::EnvRules::default()
+            },
+            ..rules(vec![])
+        },
+        vec![
+            monster(1, "Drudge Skulker", 15.0),
+            monster(2, "Drudge Skulker", 18.0),
+        ],
+    );
+    archer(&mut f, true);
+    f.field.ammo = vec![ammo(ARROWS, "Arrows", ARROW, 500, true)];
+    f.ghosts = vec![1];
+    f.tough(2, 100_000);
+    f
+}
+
+/// Tick `ticks` times, the server saying of each shot at monster 1 that it struck the
+/// environment.
+fn shots_hit_the_wall(f: &mut Fight, ticks: usize) {
+    let shots = |f: &Fight| f.struck().iter().filter(|id| **id == 1).count();
+    let mut said = shots(f);
+    for _ in 0..ticks {
+        let now = shots(f);
+        for _ in said..now {
+            f.world
+                .obs
+                .fight_lines
+                .push(format!("{}.", crate::combat::MISSILE_ENV_LINE));
+        }
+        said = now;
+        f.run(1);
+    }
+}
+
+#[test]
+fn missiles_that_keep_hitting_the_environment_walk_closer_once_then_leave_the_monster() {
+    let mut f = env_archer(crate::combat::EnvResponse::CloserThenNew);
+    on(&mut f);
+    shots_hit_the_wall(&mut f, 30);
+    // Two hits within the window: a walk to within 9 m, 6 nearer than its 15.
+    let walks: Vec<f32> = f
+        .commands()
+        .iter()
+        .filter_map(|c| match c {
+            Command::Walk { within, .. } => Some(*within),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(walks, [9.0], "{:?}", f.commands());
+    assert!(
+        logged(&f, "Moving closer to Drudge Skulker, to 9 m"),
+        "{:#?}",
+        f.engine.log().lines().map(|l| &l.text).collect::<Vec<_>>()
+    );
+    // Two more: another monster is in reach, so this one is left for Skip target.
+    shots_hit_the_wall(&mut f, 60);
+    assert!(
+        logged(
+            &f,
+            "Drudge Skulker is left alone for 30 seconds: missiles keep hitting the walls or objects in the way."
+        ),
+        "{:?}",
+        f.engine.log().lines().map(|l| &l.text).collect::<Vec<_>>()
+    );
+    f.run(20);
+    assert_eq!(f.struck().last(), Some(&2));
+    // Pyreal's own rule for a monster nothing reaches stood aside for the response.
+    assert!(!logged(&f, "nothing sent at it hit it"));
+}
+
+#[test]
+fn with_hitting_the_environment_off_its_lines_change_nothing() {
+    let mut f = env_archer(crate::combat::EnvResponse::Off);
+    on(&mut f);
+    shots_hit_the_wall(&mut f, 200);
+    assert!(!f
+        .commands()
+        .iter()
+        .any(|c| matches!(c, Command::Walk { .. })));
+    assert!(!logged(&f, "keep hitting the walls"));
+    // Pyreal's own rule leaves it as before.
+    assert!(logged(&f, "nothing sent at it hit it"));
+}
+
+#[test]
+fn spells_that_bring_no_word_leave_the_monster_for_another_with_new_target() {
+    let mut f = Fight::new(
+        CombatSettings {
+            env: crate::combat::EnvRules {
+                magic: crate::combat::EnvResponse::NewTarget,
+                hits: 3,
+                ..crate::combat::EnvRules::default()
+            },
+            ..rules(vec![])
+        },
+        vec![
+            monster(1, "Drudge Skulker", 12.0),
+            monster(2, "Drudge Skulker", 14.0),
+        ],
+    );
+    for w in &mut f.field.weapons {
+        w.held = w.id == WAND;
+    }
+    f.ghosts = vec![1];
+    f.tough(2, 100_000);
+    on(&mut f);
+    let left = "Drudge Skulker is left alone for 30 seconds: spells keep stopping short of it.";
+    let mut ticks = 0;
+    while !logged(&f, left) && ticks < 300 {
+        f.run(1);
+        ticks += 1;
+    }
+    assert!(logged(&f, left), "{:?}", f.commands());
+    let at_one = f.struck().iter().filter(|id| **id == 1).count();
+    assert!(at_one >= 3, "{at_one} spells before it was left");
+    f.run(30);
+    assert_eq!(f.struck().last(), Some(&2));
+}
+
+#[test]
+fn the_environment_response_chooses_as_rynthai_does() {
+    use crate::combat::{env_step as step, EnvResponse as R, EnvRules, EnvStep as S};
+    let rules = EnvRules::default();
+    // Far off: closer by the step; never nearer than Closest.
+    assert_eq!(step(R::Closer, 0, 20.0, &rules, true), S::Closer(14.0));
+    assert_eq!(step(R::Closer, 0, 7.0, &rules, true), S::Closer(3.0));
+    // Already close: another monster, or fought on with none.
+    assert_eq!(step(R::Closer, 0, 3.2, &rules, true), S::NewTarget);
+    assert_eq!(step(R::Closer, 0, 3.2, &rules, false), S::Keep);
+    // New target: another where there is one, else closer.
+    assert_eq!(step(R::NewTarget, 0, 20.0, &rules, true), S::NewTarget);
+    assert_eq!(step(R::NewTarget, 0, 20.0, &rules, false), S::Closer(14.0));
+    // Closer once, then a new target.
+    assert_eq!(
+        step(R::CloserThenNew, 0, 20.0, &rules, true),
+        S::Closer(14.0)
+    );
+    assert_eq!(step(R::CloserThenNew, 1, 14.0, &rules, true), S::NewTarget);
+    assert_eq!(step(R::Off, 0, 20.0, &rules, true), S::Keep);
 }

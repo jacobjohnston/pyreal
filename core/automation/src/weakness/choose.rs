@@ -133,6 +133,24 @@ pub fn weapon_worth(
     best
 }
 
+/// What a War or Void spell of `t` does from `caster`, as a share of the spell's damage, given
+/// the share `share` of `t` that gets through: the caster's bonus counts for its own element and
+/// a rending of `t` [`RENDING`] times, as the server works it. Nothing lifts a share of 0.
+#[must_use]
+pub fn cast_worth(caster: Option<&Weapon>, t: DamageType, share: f32) -> f32 {
+    let Some(w) = caster.filter(|w| w.arm == Arm::Caster) else {
+        return share;
+    };
+    let mut s = share;
+    if w.damage == t.mask() {
+        s *= w.elemental.unwrap_or(1.0);
+    }
+    if w.imbued & t.mask() != 0 {
+        s *= RENDING;
+    }
+    s
+}
+
 /// The best of `weapons` against a row, with the type it strikes with: ties go to the one held,
 /// then the lower id. `None` when the row has none of their types.
 #[must_use]
@@ -140,9 +158,19 @@ pub fn best_weapon<'w>(
     weapons: impl Iterator<Item = &'w Weapon>,
     share: &dyn Fn(DamageType) -> Option<f32>,
 ) -> Option<(&'w Weapon, DamageType, f32)> {
+    best_weapon_by(weapons, &|w| weapon_worth(w, share))
+}
+
+/// The best of `weapons` by `worth`, with the type it strikes with: ties go to the one held,
+/// then the lower id. `None` when `worth` gives none of them a type.
+#[must_use]
+pub fn best_weapon_by<'w>(
+    weapons: impl Iterator<Item = &'w Weapon>,
+    worth: &dyn Fn(&Weapon) -> Option<(DamageType, f32)>,
+) -> Option<(&'w Weapon, DamageType, f32)> {
     let mut best: Option<(&Weapon, DamageType, f32)> = None;
     for w in weapons {
-        let Some((t, s)) = weapon_worth(w, share) else {
+        let Some((t, s)) = worth(w) else {
             continue;
         };
         let better = match best {

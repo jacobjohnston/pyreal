@@ -166,13 +166,17 @@ Reads a world database in ACE's SQL form (a dump, the Launch world base's projec
 files with their `DELETE` and `INSERT` rows, read in the order given) and writes the table of what
 each damage type does to each creature that `pyreal-automation` reads
 (`core/automation/src/weakness.rs`): a blow's share through the creature's resistance and the
-armour of the body parts a blow lands on, and a spell's share through its resistance alone.
+armour of the body parts a blow lands on, the armour it always wears included, and a spell's
+share through its resistance alone.
 
 ```text
 cargo run --release -p pyreal-weakness-tables -- --sql <dump.sql> [--sql <patch.sql>...] \
     --era <launch|infiltration|eor> --world <name> --source <where the data came from> \
-    [--made YYYY-MM-DD] --out <table.tsv>
+    [--made YYYY-MM-DD] [--server <empyrean|ace>] --out <table.tsv>
 ```
+
+`--server` picks whose rules worn armour follows, Empyrean's by default; they differ only in a
+worn piece with no nether armour value, which counts 1 against nether on Empyrean and 0 on ACE.
 
 Pyreal's own tables (`core/automation/src/weakness/tables/`) come from the databases the local
 worlds load, and each names its source. A world's operator can run it over the world's own

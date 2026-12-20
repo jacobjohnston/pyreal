@@ -259,6 +259,8 @@ pub struct Fight {
     pub refuse_casts: VecDeque<String>,
     /// Monsters whose health never changes.
     pub ghosts: Vec<u32>,
+    /// Monsters every blow and spell hits for no damage.
+    pub immune: Vec<u32>,
     /// Monsters whose attacks the server answers "too busy", as with one it no longer knows.
     pub stuck: Vec<u32>,
     /// Monsters the character's blows never reach: each attack is evaded.
@@ -340,6 +342,7 @@ impl Fight {
             refuse: VecDeque::new(),
             refuse_casts: VecDeque::new(),
             ghosts: Vec::new(),
+            immune: Vec::new(),
             stuck: Vec::new(),
             evaders: Vec::new(),
             refuse_wield: Vec::new(),
@@ -464,6 +467,7 @@ impl Fight {
         if b.hp <= 0 {
             return;
         }
+        let amount = if self.immune.contains(&id) { 0 } else { amount };
         b.hp -= amount;
         let dead = b.hp <= 0;
         self.world.obs.signals.push(crate::Signal::TargetHealth);

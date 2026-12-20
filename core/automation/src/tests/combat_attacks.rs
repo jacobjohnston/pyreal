@@ -1,7 +1,8 @@
 //! Auto-Combat's choice of attack: RynthAi's ladder of rings, walls, blasts and the rule's shape
 //! for War and Void, and for a rule fought with Life Magic one scorer for bolts, streaks, rings,
 //! blasts, walls, drains and Harm, by damage a cast and the monster's health left; rule styles and
-//! shapes, the wand's own element, casts to kill learned, the mana reserve, and debuffs renewed
+//! shapes, the element that does the most from the caster in hand, casts to kill learned, the mana
+//! reserve, and debuffs renewed
 //! early and cast on every monster first.
 
 use pyreal_plugin_api::combat::{DamageType, Height};
@@ -321,56 +322,76 @@ fn a_wand_casts_its_own_element() {
 }
 
 #[test]
-fn a_held_casters_own_element_sets_the_vulnerability_and_is_said() {
-    // The table picks lightning; the fire wand in hand casts fire, so its vulnerability is fire's.
-    struct Lightning;
-    impl crate::combat::Weaknesses for Lightning {
+fn a_held_casters_element_goes_out_only_where_it_does_the_most_damage() {
+    // The table lets all of lightning through and `fire` of fire; the fire wand in hand adds
+    // `bonus` to fire. The element cast and its vulnerability are the ones that do the most.
+    struct Table(f32);
+    impl crate::combat::Weaknesses for Table {
         fn share(&self, _: &crate::combat::Monster, d: DamageType) -> Option<f32> {
-            Some(if d == DamageType::Lightning { 1.0 } else { 0.5 })
+            Some(match d {
+                DamageType::Lightning => 1.0,
+                DamageType::Fire => self.0,
+                _ => 0.5,
+            })
         }
     }
     const FIRE_VULN: u32 = 0x1005;
     const LIGHTNING_VULN: u32 = 0x1020;
-    let mut r = rule("Drudge Skulker");
-    r.debuffs = vec![Debuff::Vulnerability];
-    let mut f = Fight::new(wand(vec![r]), vec![monster(1, "Drudge Skulker", 12.0)]);
-    f.field.spells.push(spell(
-        LIGHTNING_VULN,
-        "Lightning Vulnerability Other V",
-        SpellKind::Debuff(Debuff::Vulnerability, Some(DamageType::Lightning)),
-        5,
-    ));
-    f.field
-        .weapons
-        .iter_mut()
-        .find(|w| w.id == WAND)
-        .expect("wand")
-        .damage = DamageType::Fire.mask();
-    f.handle.set_weaknesses(Box::new(Lightning));
-    on(&mut f);
-    f.run(30);
-    assert!(casts_of(&f, FIRE_VULN) > 0, "{:?}", f.commands());
-    assert_eq!(casts_of(&f, LIGHTNING_VULN), 0);
-    assert!(casts_of(&f, FLAME_BOLT) > 0);
-    assert_eq!(casts_of(&f, LIGHTNING_BOLT), 0);
+    let fight = |fire: f32, bonus: Option<f32>| {
+        let mut r = rule("Drudge Skulker");
+        r.debuffs = vec![Debuff::Vulnerability];
+        let mut f = Fight::new(wand(vec![r]), vec![monster(1, "Drudge Skulker", 12.0)]);
+        f.field.spells.push(spell(
+            LIGHTNING_VULN,
+            "Lightning Vulnerability Other V",
+            SpellKind::Debuff(Debuff::Vulnerability, Some(DamageType::Lightning)),
+            5,
+        ));
+        let w = f
+            .field
+            .weapons
+            .iter_mut()
+            .find(|w| w.id == WAND)
+            .expect("wand");
+        w.damage = DamageType::Fire.mask();
+        w.elemental = bonus;
+        f.handle.set_weaknesses(Box::new(Table(fire)));
+        on(&mut f);
+        f.run(30);
+        f
+    };
+    // Immune to fire, the bonus counts for nothing: lightning goes out, and is said once.
+    let f = fight(0.0, Some(1.16));
+    assert!(casts_of(&f, LIGHTNING_BOLT) > 0, "{:?}", f.commands());
+    assert!(casts_of(&f, LIGHTNING_VULN) > 0, "{:?}", f.commands());
+    assert_eq!(casts_of(&f, FLAME_BOLT), 0);
+    assert_eq!(casts_of(&f, FIRE_VULN), 0);
     assert!(logged(
         &f,
-        "Drudge Skulker is fought with fire, the Ivory Wand's own element. The weakness table picks lightning."
+        "Drudge Skulker is fought with lightning, which does it the most damage: 100 percent of it gets through. Fire, the Ivory Wand's element, gets 0 percent through with the caster's bonus counted."
     ));
     let m = f.field.monsters[0].clone();
     let lines = f.handle.test(&m, &f.field.clone(), Some(&f.character));
     assert!(
         lines
             .iter()
-            .any(|l| l.starts_with("Damage: fire, the Ivory Wand's own element.")),
+            .any(|l| l == "Damage: lightning, as the weakness table says."),
         "{lines:?}"
     );
     assert!(
-        lines
-            .iter()
-            .any(|l| l.starts_with("The pick would be lightning, as the weakness table says.")),
+        lines.iter().any(|l| l
+            == "Lightning gets 100 percent through. Fire, the Ivory Wand's element, gets 0 percent through with the caster's bonus counted."),
         "{lines:?}"
     );
+    // 90 percent of fire with a bonus of 16 percent beats all of lightning: fire goes out.
+    let g = fight(0.9, Some(1.16));
+    assert!(casts_of(&g, FLAME_BOLT) > 0, "{:?}", g.commands());
+    assert!(casts_of(&g, FIRE_VULN) > 0, "{:?}", g.commands());
+    assert_eq!(casts_of(&g, LIGHTNING_BOLT), 0);
+    // With no bonus known, 90 percent of fire loses to lightning.
+    let h = fight(0.9, None);
+    assert!(casts_of(&h, LIGHTNING_BOLT) > 0, "{:?}", h.commands());
+    assert_eq!(casts_of(&h, FLAME_BOLT), 0);
 }
 
 #[test]
@@ -969,6 +990,58 @@ fn an_arc_that_would_meet_the_ceiling_is_not_cast_and_a_bolt_goes_in_its_place()
     );
     // A rule that asks for no arc is given no bolt for one.
     assert_eq!(cast(Some(false), vec![Shape::Streak]), None);
+}
+
+#[test]
+fn a_rule_with_all_six_shapes_casts_arcs_and_one_naming_none_casts_bolts() {
+    const ARC: u32 = 0x1014;
+    let cast = |shapes: Vec<Shape>, with_arc: bool| {
+        let mut r = rule("Drudge Skulker");
+        r.shapes = shapes;
+        let mut f = Fight::new(wand(vec![r]), vec![monster(1, "Drudge Skulker", 20.0)]);
+        f.field.spells.push(spell(
+            STREAK,
+            "Flame Streak VI",
+            SpellKind::Attack(Shape::Streak, DamageType::Fire),
+            6,
+        ));
+        if with_arc {
+            f.field.spells.push(spell(
+                ARC,
+                "Flame Arc VI",
+                SpellKind::Attack(Shape::Arc, DamageType::Fire),
+                6,
+            ));
+        }
+        on(&mut f);
+        f.run(20);
+        casts(&f).first().map(|c| c.0)
+    };
+    assert_eq!(cast(Shape::ALL.to_vec(), true), Some(ARC));
+    assert_eq!(cast(Shape::ALL.to_vec(), false), Some(STREAK));
+    let none = cast(Vec::new(), true).expect("something is cast");
+    assert!(
+        [FLAME_BOLT, FLAME_BOLT_III, LIGHTNING_BOLT].contains(&none),
+        "a bolt: {none:#x}"
+    );
+}
+
+#[test]
+fn a_rule_naming_no_shape_casts_bolts_rings_and_walls_and_blasts_with_blast_range_set() {
+    let empty = MonsterRule::anything_else();
+    assert_eq!(
+        empty.shapes_cast(0.0),
+        [Shape::Bolt, Shape::Ring, Shape::Wall]
+    );
+    assert_eq!(
+        empty.shapes_cast(12.0),
+        [Shape::Bolt, Shape::Ring, Shape::Blast, Shape::Wall]
+    );
+    let named = MonsterRule {
+        shapes: vec![Shape::Arc, Shape::Ring],
+        ..MonsterRule::anything_else()
+    };
+    assert_eq!(named.shapes_cast(12.0), [Shape::Arc, Shape::Ring]);
 }
 
 /// The swings sent, as height and power.

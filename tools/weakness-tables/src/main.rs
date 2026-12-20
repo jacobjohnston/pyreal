@@ -2,7 +2,8 @@
 //!
 //! ```text
 //! weakness-tables --sql <dump.sql> [--sql <patch.sql>...] --era <launch|infiltration|eor>
-//!     --world <name> --source <where the data came from> [--made YYYY-MM-DD] --out <table.tsv>
+//!     --world <name> --source <where the data came from> [--made YYYY-MM-DD]
+//!     [--server <empyrean|ace>] --out <table.tsv>
 //! ```
 
 use std::process::ExitCode;
@@ -11,6 +12,7 @@ fn main() -> ExitCode {
     let mut sql = Vec::new();
     let (mut era, mut world, mut source, mut made, mut out) =
         (None, None, None, None, None::<String>);
+    let mut server = pyreal_weakness_tables::Server::default();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut v = || args.next();
@@ -21,6 +23,14 @@ fn main() -> ExitCode {
             "--source" => source = v(),
             "--made" => made = v(),
             "--out" => out = v(),
+            "--server" => match v().as_deref() {
+                Some("empyrean") => server = pyreal_weakness_tables::Server::Empyrean,
+                Some("ace") => server = pyreal_weakness_tables::Server::Ace,
+                other => {
+                    eprintln!("weakness-tables: --server takes empyrean or ace, not {other:?}");
+                    return ExitCode::FAILURE;
+                }
+            },
             other => {
                 eprintln!("weakness-tables: {other} is not a switch it takes");
                 return ExitCode::FAILURE;
@@ -30,7 +40,8 @@ fn main() -> ExitCode {
     let (Some(era), Some(world), Some(source), Some(out)) = (era, world, source, out) else {
         eprintln!(
             "usage: weakness-tables --sql <dump.sql>... --era <launch|infiltration|eor> \
-             --world <name> --source <text> [--made YYYY-MM-DD] --out <table.tsv>"
+             --world <name> --source <text> [--made YYYY-MM-DD] [--server <empyrean|ace>] \
+             --out <table.tsv>"
         );
         return ExitCode::FAILURE;
     };
@@ -39,6 +50,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let mut w = pyreal_weakness_tables::World::default();
+    w.server = server;
     for f in &sql {
         match std::fs::read(f) {
             Ok(b) => w.read(&b),
