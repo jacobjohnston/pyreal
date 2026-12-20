@@ -1870,6 +1870,88 @@ pub fn busy_text_in(
 /// What starts a tooltip line that is an entry of a list: its wrapped lines hang under its text.
 pub const TOOLTIP_BULLET: &str = "\u{2022} ";
 
+/// A tooltip line that holds no text but the space between two paragraphs.
+pub const TOOLTIP_GAP: &str = "\u{2029}";
+
+/// `lines` [`spaced`] apart where one of them runs on to a second line of a [`tooltip`]; a
+/// tooltip of short lines stays as it is.
+#[must_use]
+pub fn tooltip_spaced(p: &Painter<'_>, lines: Vec<String>) -> Vec<String> {
+    let (_, body, measure) = tooltip_styles(p);
+    if lines.iter().any(|l| p.wrap(&body, l, measure).len() > 1) {
+        spaced(lines)
+    } else {
+        lines
+    }
+}
+
+/// `lines` with [`TOOLTIP_GAP`] between each two, but between two entries of a list.
+#[must_use]
+pub fn spaced(lines: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(lines.len() * 2);
+    for l in lines {
+        if out
+            .last()
+            .is_some_and(|prev| !(starts_entry(prev) && starts_entry(&l)))
+        {
+            out.push(TOOLTIP_GAP.to_owned());
+        }
+        out.push(l);
+    }
+    out
+}
+
+/// Whether `line` ends a sentence: `.`, `!`, `?` or `:`, maybe inside closing quotes or brackets.
+fn ends_sentence(line: &str) -> bool {
+    let end = line.trim_end_matches(['"', '\'', ')', ']', '\u{201D}', '\u{2019}']);
+    end.ends_with(['.', '!', '?', ':'])
+}
+
+/// Whether `line` starts a list entry or is set in, so the line break before it is kept.
+fn starts_entry(line: &str) -> bool {
+    line.starts_with(['\u{2022}', '-', '*', '\t', ' '])
+}
+
+/// `text` written for a fixed-width box, as its paragraphs to be wrapped anew: a line break
+/// inside a sentence is a space; one after a sentence, before a list entry or a blank line, ends
+/// the paragraph.
+#[must_use]
+pub fn paragraphs(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut open = false;
+    for line in text.split('\n') {
+        let line = line.trim_end_matches([' ', '\r']);
+        if line.trim().is_empty() {
+            open = false;
+            continue;
+        }
+        let joins = open
+            && !starts_entry(line)
+            && out.last().is_some_and(|p| {
+                !ends_sentence(p) || line.chars().next().is_some_and(char::is_lowercase)
+            });
+        match out.last_mut() {
+            Some(p) if joins => {
+                p.push(' ');
+                p.push_str(line);
+            }
+            _ => out.push(line.to_owned()),
+        }
+        open = true;
+    }
+    out
+}
+
+/// Whether `rows`, wrapped from one paragraph to `measure` as `fits` measures, break a line
+/// early: a row but the last that the next row's first word would still have fitted on.
+#[must_use]
+pub fn breaks_early(rows: &[String], measure: f32, fits: impl Fn(&str) -> f32) -> Option<usize> {
+    rows.windows(2).position(|w| {
+        let next = w[1].split(' ').next().unwrap_or_default();
+        !next.is_empty() && fits(&format!("{} {next}", w[0])) <= measure
+    })
+}
+
 /// `lines` broken to `measure` in `body`, each drawn line with how far it stands in: a list
 /// entry's later lines stand under its text, past its bullet.
 #[must_use]
@@ -1883,6 +1965,7 @@ pub fn tooltip_rows(
     lines
         .iter()
         .flat_map(|l| match l.strip_prefix(TOOLTIP_BULLET) {
+            _ if l == TOOLTIP_GAP => vec![(l.clone(), 0.0)],
             Some(entry) => p
                 .wrap(body, entry, measure - hang)
                 .into_iter()
@@ -1904,6 +1987,41 @@ pub fn tooltip_rows(
         .collect()
 }
 
+/// A tooltip's title and body styles, and the measure its lines are broken to: a readable width,
+/// never wider than the screen allows.
+#[must_use]
+pub fn tooltip_styles(p: &Painter<'_>) -> (TextStyle, TextStyle, f32) {
+    let k = p.scale;
+    let pal = *p.art.palette();
+    let head = TextStyle::new(Family::Body, 14.0, pal.label).edge(pal.edge);
+    let body = TextStyle::new(Family::Body, 12.0, pal.tooltip_text).edge(pal.edge);
+    let measure = (420.0 * k).min(p.screen.0 - 44.0 * k).max(80.0 * k);
+    (head, body, measure)
+}
+
+/// Where a tooltip of `title` and `lines` breaks a line early as [`tooltip`] lays it out: the
+/// line and the word that would have fitted after it, or `None` where it breaks none.
+#[must_use]
+pub fn tooltip_early_break(p: &Painter<'_>, title: &str, lines: &[String]) -> Option<String> {
+    let (head, body, measure) = tooltip_styles(p);
+    let hang = p.measure(&body, TOOLTIP_BULLET);
+    let early = |rows: &[String], style: &TextStyle, width: f32| {
+        breaks_early(rows, width, |s| p.measure(style, s)).map(|i| {
+            let next = rows[i + 1].split(' ').next().unwrap_or_default();
+            format!("{:?} could have held {next:?}", rows[i])
+        })
+    };
+    early(&p.wrap(&head, title, measure), &head, measure).or_else(|| {
+        lines
+            .iter()
+            .find_map(|l| match l.strip_prefix(TOOLTIP_BULLET) {
+                _ if l == TOOLTIP_GAP => None,
+                Some(entry) => early(&p.wrap(&body, entry, measure - hang), &body, measure - hang),
+                None => early(&p.wrap(&body, l, measure), &body, measure),
+            })
+    })
+}
+
 /// A tooltip near the pointer: a title and lines of text. A line starting with
 /// [`TOOLTIP_BULLET`] is a list entry.
 pub fn tooltip(p: &mut Painter<'_>, ctx: &Ctx<'_>, title: &str, lines: &[String]) {
@@ -1921,10 +2039,7 @@ pub fn tooltip_coloured(
 ) {
     let k = p.scale;
     let pal = *p.art.palette();
-    let head = TextStyle::new(Family::Body, 14.0, pal.label).edge(pal.edge);
-    let body = TextStyle::new(Family::Body, 12.0, pal.tooltip_text).edge(pal.edge);
-    // Long lines are broken to a readable measure, never wider than the screen allows.
-    let measure = (420.0 * k).min(p.screen.0 - 44.0 * k).max(80.0 * k);
+    let (head, body, measure) = tooltip_styles(p);
     let lines: Vec<(String, f32, Argb)> = lines
         .iter()
         .enumerate()
@@ -1946,12 +2061,18 @@ pub fn tooltip_coloured(
         w = w.max(p.measure(&head, l));
     }
     for (l, indent, _) in &lines {
-        w = w.max(indent + p.measure(&body, l));
+        if l != TOOLTIP_GAP {
+            w = w.max(indent + p.measure(&body, l));
+        }
     }
     let lh = p.line_height(&body);
     let hh = p.line_height(&head);
+    // The space between two paragraphs.
+    let gap = (lh * 0.5).round();
+    let row_h = |l: &str| if l == TOOLTIP_GAP { gap } else { lh };
     #[allow(clippy::cast_precision_loss)]
-    let h = hh * heads.len() as f32 + lh * lines.len() as f32 + 22.0 * k;
+    let h =
+        hh * heads.len() as f32 + lines.iter().map(|(l, _, _)| row_h(l)).sum::<f32>() + 22.0 * k;
     let w = w + 28.0 * k;
     // Beside the pointer, on the other side where that runs off the screen, and held on it.
     let (sw, sh) = p.screen;
@@ -1972,12 +2093,14 @@ pub fn tooltip_coloured(
         ly += hh;
     }
     for (l, indent, colour) in &lines {
-        let body = TextStyle {
-            colour: *colour,
-            ..body
-        };
-        p.text(&body, x + 14.0 * k + indent, ly, l);
-        ly += lh;
+        if l != TOOLTIP_GAP {
+            let body = TextStyle {
+                colour: *colour,
+                ..body
+            };
+            p.text(&body, x + 14.0 * k + indent, ly, l);
+        }
+        ly += row_h(l);
     }
 }
 
@@ -4630,5 +4753,63 @@ mod tests {
             drawn.iter().all(|foot| *foot <= 100.0 + high),
             "nothing under it: {drawn:?}"
         );
+    }
+
+    #[test]
+    fn a_line_break_inside_a_sentence_is_a_space_and_one_after_it_ends_the_paragraph() {
+        let text = "How far away, in yards. Monsters inside it also\ncount as \"in combat\".\nOff by default.";
+        assert_eq!(
+            paragraphs(text),
+            [
+                "How far away, in yards. Monsters inside it also count as \"in combat\".",
+                "Off by default.",
+            ]
+        );
+        // A lowercase line goes on with the sentence, even after a colon; a capital after a comma too.
+        assert_eq!(
+            paragraphs("make it your heal:\nbetween the lines\nA, B,\nRoute, Loot."),
+            ["make it your heal: between the lines A, B, Route, Loot."]
+        );
+        // A blank line or a list entry keeps its break; trailing spaces are dropped.
+        assert_eq!(
+            paragraphs("One \n\nTwo\n\u{2022} three\n- four\n"),
+            ["One", "Two", "\u{2022} three", "- four"]
+        );
+        assert!(paragraphs("").is_empty());
+    }
+
+    #[test]
+    fn paragraphs_are_spaced_apart_but_a_list_s_entries_are_not() {
+        let lines = |l: &[&str]| l.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            spaced(lines(&["One.", "Two:", "- a", "- b", "Three."])),
+            lines(&[
+                "One.",
+                TOOLTIP_GAP,
+                "Two:",
+                TOOLTIP_GAP,
+                "- a",
+                "- b",
+                TOOLTIP_GAP,
+                "Three."
+            ])
+        );
+        assert!(spaced(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn a_row_the_next_word_would_fit_on_is_an_early_break() {
+        let width = |s: &str| {
+            #[allow(clippy::cast_precision_loss)]
+            let n = s.chars().count() as f32;
+            n
+        };
+        let rows = |r: &[&str]| r.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(breaks_early(&rows(&["aaa bbb", "ccc"]), 10.0, width), None);
+        assert_eq!(
+            breaks_early(&rows(&["aaa", "bb ccc"]), 10.0, width),
+            Some(0)
+        );
+        assert_eq!(breaks_early(&rows(&["one"]), 10.0, width), None);
     }
 }

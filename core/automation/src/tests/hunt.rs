@@ -2052,7 +2052,7 @@ fn a_route_with_none_chosen_says_so_and_walks_nowhere() {
         .expect("a row");
     assert_eq!(
         row.report.doing.as_deref(),
-        Some("No route is chosen. Choose one under Where to Hunt.")
+        Some("No route is chosen. Open one in the Navigation window.")
     );
 }
 

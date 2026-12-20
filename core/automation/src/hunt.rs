@@ -28,7 +28,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use pyreal_plugin_api::{AutoDomain, BotFeature};
+use pyreal_plugin_api::{AutoDomain, BotFeature, LogCat};
 
 use crate::action::{Action, ActionKind};
 use crate::activity::{
@@ -2813,6 +2813,10 @@ fn spoken(d: Duration) -> String {
 }
 
 impl<C: From<Command>> Activity<C> for RouteHunt {
+    fn log_cat(&self) -> LogCat {
+        LogCat::Navigation
+    }
+
     fn id(&self) -> &str {
         "hunt-route"
     }
@@ -2872,7 +2876,10 @@ impl<C: From<Command>> Activity<C> for RouteHunt {
         let mut s = self.s.borrow_mut();
         s.area_speaks = false;
         let Some(route) = s.route.clone() else {
-            s.say("No route is chosen. Choose one under Where to Hunt.", true);
+            s.say(
+                "No route is chosen. Open one in the Navigation window.",
+                true,
+            );
             return None;
         };
         if s.finished || route.points.is_empty() {
@@ -4196,6 +4203,10 @@ impl AreaHunt {
 }
 
 impl<C: From<Command>> Activity<C> for AreaHunt {
+    fn log_cat(&self) -> LogCat {
+        LogCat::Navigation
+    }
+
     fn id(&self) -> &str {
         "hunt-area"
     }

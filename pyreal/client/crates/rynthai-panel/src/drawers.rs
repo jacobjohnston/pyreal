@@ -40,7 +40,7 @@ pub const fn def(d: Drawer) -> (Glyph, &'static str, Option<&'static str>, &'sta
         Drawer::Ranges => (
             Glyph::Ruler,
             "RANGES",
-            Some("yards"),
+            Some("meters"),
             "Ranges: monster range, nav point reach and more, and the selected monster.",
         ),
         Drawer::Files => (
@@ -722,10 +722,10 @@ pub const fn unit(s: Setting) -> &'static str {
         | Setting::RingRange
         | Setting::ApproachRange
         | Setting::Blast
-        | Setting::CorpseRange
         | Setting::SightDistance
         | Setting::DistanceFromWalls
-        | Setting::WalkIntoRooms => "yd",
+        | Setting::WalkIntoRooms => "m",
+        Setting::CorpseRange => "yd",
         Setting::SkipDeadEnds => "cells",
         Setting::RecoveryRetry => "ms",
         Setting::HealAt

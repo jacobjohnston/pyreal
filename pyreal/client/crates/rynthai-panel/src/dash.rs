@@ -71,15 +71,12 @@ const KEYS: [Key; 5] = [
 const SUBSYSTEMS: [(&str, &str); 5] = [
     (
         "Combat",
-        "the Monsters panel (weapons, spells and rules per monster)",
+        "the Monsters window (weapons, spells and rules per monster)",
     ),
     ("Buffing", "the Settings window on its Buffing tab"),
-    ("Navigation", "the Nav panel (routes)"),
+    ("Navigation", "the Navigation window (routes)"),
     ("Looting", "the Loot Editor on the loot profile in use"),
-    (
-        "Meta (the macro rules)",
-        "the Loaded files drawer, where the meta is picked",
-    ),
+    ("Meta (the macro rules)", "the Meta window"),
 ];
 
 /// The activities the line and the keys know, by the activity with the turn.
@@ -489,7 +486,7 @@ fn header(
         (cx, cy),
         t.text,
         if view.unported {
-            "Options: opacity, size, Find a Feature, the Classic look."
+            "Options: opacity, size, Find a Feature."
         } else {
             "Options: opacity, size, the features' shortcuts and what the panel shows."
         },
@@ -1364,9 +1361,9 @@ fn launchers(
         // A right-click still works on a greyed launcher where it opens something of its own.
         let hit = ui.hit(&format!("launcher {}", l.label), at, true);
         if hit.over {
-            let mut it = l.tip.split('\n');
-            let head = it.next().unwrap_or_default();
-            let mut lines: Vec<&str> = it.collect();
+            let (head, rest) = l.tip.split_once('\n').unwrap_or((l.tip, ""));
+            let mut lines: Vec<&str> = vec![rest];
+            lines.retain(|l| !l.is_empty());
             if let Some(why) = &why {
                 lines.push(why);
             }

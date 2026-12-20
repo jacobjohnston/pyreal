@@ -59,7 +59,7 @@ pub const PICKS: [(&str, &str); 3] = [
 
 const RANGE_SAYS: &str =
     "How far it goes for the next monster. It only knows the ones the game has \
-     shown you (roughly the landblocks round you), so past a few hundred yards it means all of \
+     shown you (roughly the landblocks round you), so past a few hundred meters it means all of \
      them.";
 const RADIUS_SAYS: &str = "How far from where it started it may roam. Anywhere: no limit.";
 const ROAM_TIP: &str = "With no monster in range it walks round the Hunt Radius (the Hunt Range \
@@ -104,7 +104,12 @@ pub fn radius_at(t: f32) -> f32 {
 /// what is no number.
 #[must_use]
 pub fn typed(text: &str, lo: f32, hi: f32) -> Option<f32> {
-    let t = text.trim().trim_end_matches("yd").trim();
+    let t = text.trim();
+    let t = t
+        .strip_suffix("yd")
+        .or_else(|| t.strip_suffix('m'))
+        .unwrap_or(t)
+        .trim();
     if lo <= 0.0 && (t.eq_ignore_ascii_case("anywhere") || t.is_empty()) {
         return Some(0.0);
     }
@@ -492,7 +497,7 @@ impl Number {
         if self == Self::Radius && v < 1.0 {
             ""
         } else {
-            "yd"
+            "m"
         }
     }
 
@@ -727,6 +732,7 @@ mod tests {
     fn a_number_typed_is_kept_within_its_bounds_and_anywhere_is_none() {
         assert_eq!(typed("250", RANGE.0, RANGE.1), Some(250.0));
         assert_eq!(typed(" 80 yd ", 0.0, RADIUS_MOST), Some(80.0));
+        assert_eq!(typed(" 80 m ", 0.0, RADIUS_MOST), Some(80.0));
         assert_eq!(typed("3", RANGE.0, RANGE.1), Some(10.0));
         assert_eq!(typed("99999", 0.0, RADIUS_MOST), Some(2000.0));
         assert_eq!(typed("anywhere", 0.0, RADIUS_MOST), Some(0.0));

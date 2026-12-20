@@ -5,7 +5,7 @@
 use pyreal_ui_kit::art::Family;
 use pyreal_ui_kit::draw::{Argb, Rect};
 use pyreal_ui_kit::paint::{Painter, TextStyle};
-use pyreal_ui_kit::widgets::Ctx;
+use pyreal_ui_kit::widgets::{paragraphs, tooltip_spaced, Ctx};
 
 use crate::glyphs::{glyph, Glyph};
 use crate::icons::{Canvas, Pt};
@@ -247,12 +247,25 @@ impl<'x, 'p, 'a> Ui<'x, 'p, 'a> {
         self.tip = None;
     }
 
-    /// The tooltip for this frame: the first asked for wins.
+    /// The tooltip for this frame: the first asked for wins. A line holding `\n` is text written
+    /// for a fixed-width box, shown as its [`paragraphs`], set apart as [`tooltip_spaced`] says.
     pub fn tip(&mut self, title: &str, lines: &[&str]) {
         if self.tip.is_none() {
             self.tip = Some((
                 title.to_owned(),
-                lines.iter().map(|l| (*l).to_owned()).collect(),
+                tooltip_spaced(
+                    self.p,
+                    lines
+                        .iter()
+                        .flat_map(|l| {
+                            if l.contains('\n') {
+                                paragraphs(l)
+                            } else {
+                                vec![(*l).to_owned()]
+                            }
+                        })
+                        .collect(),
+                ),
             ));
         }
     }
@@ -263,13 +276,12 @@ impl<'x, 'p, 'a> Ui<'x, 'p, 'a> {
         self.tip.as_ref()
     }
 
-    /// A tooltip whose text RynthAi gives as lines joined by `\n`: its first line the title.
+    /// A tooltip whose text RynthAi gives as lines joined by `\n`: its first line the title, the
+    /// rest its [`paragraphs`], set apart as [`tooltip_spaced`] says.
     pub fn tip_text(&mut self, text: &str) {
-        let mut it = text.split('\n');
-        let title = it.next().unwrap_or_default().to_owned();
-        let rest: Vec<String> = it.map(str::to_owned).collect();
+        let (title, rest) = text.split_once('\n').unwrap_or((text, ""));
         if self.tip.is_none() {
-            self.tip = Some((title, rest));
+            self.tip = Some((title.to_owned(), tooltip_spaced(self.p, paragraphs(rest))));
         }
     }
 
