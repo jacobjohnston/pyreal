@@ -105,7 +105,8 @@ data table), or nil; `files.package_list()` the path of every file in it.
 (a VTank route, loot profile, settings profile or meta) and where it saves files for the player.
 `files.data(path)` answers a file's text, or nil; `files.data_list()` every file's path;
 `files.save_data(path, text)` writes one (at most 4 MiB, 1,000 files; paths are `/`-separated,
-stay inside the folder, and no part starts with a dot). It needs no permission: a plugin reaches only its own folder. The desktop
+stay inside the folder, and no part starts with a dot or is a device's name on Windows, such as
+`nul`). It needs no permission: a plugin reaches only its own folder. The desktop
 keeps it at `plugin-data/<id>` in the settings folder; a host with nowhere to keep it answers nil
 and refuses the write.
 
@@ -220,7 +221,8 @@ a gesture, or on its own where the world's policy allows `social`. A question is
 by the first answer the client sends: the player's, or one plugin's. A plugin's answer closes the
 player's box, and the host tells the player which plugin answered and how. When the question
 ends, answered or taken back by the server, every plugin hears `social.question_ended` with who
-ended it, and an answer after that fails as `no_such_question`. A question about a plugin's own
+ended it, and an answer after that fails as `no_such_question`. A fellowship invitation the server
+takes back closes the player's box, and nothing is sent for it. A question about a plugin's own
 give, use or combine is never a `social.question`: it is that plugin's alone, as above.
 
 Combat (`combat.set_mode`, `combat.attack`, `combat.stop`), metas, VTank meta files, expressions,

@@ -386,11 +386,13 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// The bytes at `url`, at most `limit` of them.
+/// The bytes at `url`, at most `limit` of them, over https all the way: a source's list says what
+/// each plugin's zip must be, so nothing on the way may change it.
 fn download(url: &str, limit: usize) -> Result<Vec<u8>, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .user_agent(concat!("pyreal/", env!("CARGO_PKG_VERSION")))
         .timeout_global(Some(std::time::Duration::from_secs(60)))
+        .https_only(true)
         .build()
         .into();
     let mut resp = agent.get(url).call().map_err(|e| format!("{url}: {e}"))?;
@@ -462,6 +464,20 @@ fn pick_folder() -> Option<PathBuf> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// Neither a source's list nor a plugin's zip is fetched over plain http: no connection is
+    /// even made.
+    #[test]
+    fn a_plugin_is_never_downloaded_over_plain_http() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        server.set_nonblocking(true).unwrap();
+        let port = server.local_addr().unwrap().port();
+        assert!(download(&format!("http://127.0.0.1:{port}/plugin.zip"), 1024).is_err());
+        assert_eq!(
+            server.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
 
     /// A first run's copy of the old launcher's plugins that stops part-way is tried again on the
     /// next run, not left half done for good.

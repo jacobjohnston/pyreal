@@ -34,6 +34,16 @@ pub mod suite;
 pub mod usd;
 pub mod utl;
 
+/// Whether `name`, from a file somebody else may have written, stays in the folder it is joined
+/// to: no drive, no network share, no path from the root and no `..`, however the system reads
+/// its separators.
+#[must_use]
+pub fn stays_inside(name: &str) -> bool {
+    !name.starts_with(['/', '\\'])
+        && !name.contains(':')
+        && !name.split(['/', '\\']).any(|part| part.trim() == "..")
+}
+
 #[cfg(test)]
 mod named_tests;
 #[cfg(test)]

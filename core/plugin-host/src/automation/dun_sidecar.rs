@@ -175,7 +175,11 @@ pub fn record(
 ) -> Result<Option<String>, String> {
     let (mut list, problem) = read(dir);
     let problem = problem.map(|p| format!("{p} (written again)"));
-    list.retain(|e| !e.file.eq_ignore_ascii_case(file) && files::exists(&dir.join(&e.file)));
+    list.retain(|e| {
+        !e.file.eq_ignore_ascii_case(file)
+            && super::files::stays_inside(&e.file)
+            && files::exists(&dir.join(&e.file))
+    });
     list.push(Entry {
         file: file.to_owned(),
         sha256: hash(bytes),

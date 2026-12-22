@@ -48,7 +48,8 @@ which its error names. An answer over 8 MiB fails before it is read as a picture
 name `net.http` makes no request: each fails, naming `net.http`. Only `https://` URLs to a listed host, at the
 port listed with it (443 when it names none), are allowed; a URL naming credentials or an address
 rather than a host name is refused, and so is a manifest listing an address or a label that is a
-number (`127.0.0.1`, `10.0.0.1`, `0x7f.1`, `123.example.org`). A host name that resolves only to
+number (`127.0.0.1`, `10.0.0.1`, `0x7f.1`, `123.example.org`). A `Host` header naming another
+server than the URL is refused. A host name that resolves only to
 addresses of the player's own machine or a private network (loopback, private, shared and
 link-local ranges) is not reached: a host connects only to the public addresses a name resolves
 to, and makes the connection itself, through no proxy. (A browser's own fetch resolves names

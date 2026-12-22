@@ -355,6 +355,107 @@ fn a_plugin_reads_how_much_of_its_entrys_budget_is_left() {
     );
 }
 
+/// A built-in that would run for minutes in one step the budget cannot stop is done in steps, or
+/// refused, and answers as the built-in does.
+#[test]
+fn a_long_built_in_is_stopped_by_the_budget_and_answers_as_it_did() {
+    let needle = "string.rep('a', 2 ^ 17) .. 'b'";
+    for (name, call) in [
+        ("find", format!("string.find(s, {needle}, 1, true)")),
+        ("find", format!("s:find({needle})")),
+        ("split", format!("string.split(s, {needle})")),
+    ] {
+        let mut host = Recorder::ticking();
+        let mut vm = vm_of(&host, 1.0);
+        let err = vm
+            .load(
+                &mut host,
+                "main.lua",
+                &format!("local s = string.rep('a', 2 ^ 20) while true do {call} end"),
+            )
+            .expect_err("stopped");
+        assert_eq!(err.kind, ScriptErrorKind::Budget, "{name}: {}", err.message);
+    }
+    let mut host = Recorder::default();
+    let mut vm = vm();
+    let err = vm
+        .load(
+            &mut host,
+            "main.lua",
+            "local t = {} table.move(t, 1, 2 ^ 31 - 2, -2 ^ 31 + 1, t)",
+        )
+        .expect_err("refused");
+    assert!(err.message.contains("main.lua:1: too many elements"));
+    vm.load(
+        &mut host,
+        "same.lua",
+        "local big = string.rep('abcab', 400000) .. 'XYZ' .. string.rep('q', 200)
+         local needle = 'XYZ' .. string.rep('q', 100)
+         print(string.find(big, needle, 1, true))
+         print(string.find(big, needle))
+         print(string.find(big, needle, -203, true))
+         print(string.find(big, needle, -100, true))
+         print(string.find(big, needle, 2000002, true))
+         local parts = string.split(big, needle)
+         print(#parts, #parts[1], #parts[2])
+         print(string.find('a.b', '.', 1, true), string.find('x1', '%d'), string.find('abc', ''))
+         print(table.concat(string.split('a,b,,c'), '|'))
+         print(table.concat(table.move({ 1, 2, 3 }, 1, 3, 2), '|'))",
+    )
+    .expect("runs");
+    assert_eq!(
+        host.console,
+        [
+            "2000001\t2000103",
+            "2000001\t2000103",
+            "2000001\t2000103",
+            "nil",
+            "nil",
+            "2\t2000000\t100",
+            "2\t2\t1\t0",
+            "a|b||c",
+            "1|1|2|3",
+        ]
+    );
+}
+
+/// What a hostile script tries first: code from bytes, files and paths outside its package, the
+/// libraries a plugin has not, and changing what the VM shares.
+#[test]
+fn a_hostile_script_finds_no_way_out_of_the_sandbox() {
+    let mut host = Recorder::default();
+    let mut vm = vm();
+    vm.load(
+        &mut host,
+        "main.lua",
+        r#"for _, name in { "loadstring", "load", "dofile", "loadfile", "package", "io", "ffi", "jit" } do
+             assert(_G[name] == nil, name)
+           end
+           for _, name in { "execute", "remove", "rename", "getenv", "tmpname", "exit", "setlocale" } do
+             assert(os[name] == nil, "os." .. name)
+           end
+           for _, name in { "getregistry", "getupvalue", "setupvalue", "sethook", "getlocal", "setmetatable" } do
+             assert(debug[name] == nil, "debug." .. name)
+           end
+           for _, path in { "/etc/passwd", "../main", "./main", "@self/main", "C:\main", "\\host\main", "file:///main" } do
+             assert(not pcall(require, path), path)
+           end
+           local refused = {
+             function() getmetatable("").__index = {} end,
+             function() string.rep = nil end,
+             function() rawset(string, "x", 1) end,
+             function() setmetatable(string, {}) end,
+             function() getfenv(require).x = 1 end,
+             function() table.insert(math, 1) end,
+             function() setmetatable(_G, nil).x = 1 error("own globals") end,
+           }
+           for i, try in refused do assert(not pcall(try), i) end
+           print("contained")"#,
+    )
+    .expect("runs");
+    assert_eq!(host.console, ["contained"]);
+}
+
 #[test]
 fn allocating_past_the_memory_cap_fails_as_out_of_memory() {
     let mut host = Recorder::default();

@@ -356,6 +356,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_zip_naming_a_file_outside_itself_is_refused() {
+        for name in [
+            "../out.lua",
+            "a/../../out.lua",
+            "/out.lua",
+            "..\\out.lua",
+            "C:\\out.lua",
+            "C:/out.lua",
+            "a//out.lua",
+            "a/./out.lua",
+            "run.exe",
+            "lib.so",
+        ] {
+            let z = zip_of(&[
+                ("plugin.toml", MANIFEST.as_bytes()),
+                ("main.lua", b""),
+                (name, b"x"),
+            ]);
+            let read = Package::from_zip("out.zip", &z).and_then(|p| p.manifest());
+            assert!(matches!(read, Err(PackageError::BadFile(_))), "{name}");
+        }
+    }
+
     fn package(files: &[(&str, &str)]) -> Package {
         Package {
             origin: "test".into(),

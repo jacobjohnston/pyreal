@@ -963,7 +963,7 @@ fn the_bots_command_words_are_kept_for_the_clients_automation() {
     let main = r#"
         for _, verb in ipairs({ "vt", "RA", "mt", "ub" }) do
             local ok, err = pcall(commands.add, verb, "", function() end)
-            print(verb, ok, string.find(tostring(err), "kept for the client's automation", 1, true) ~= nil)
+            print(verb, ok, string.find(tostring(err), "reserved for client automation", 1, true) ~= nil)
         end
         "#;
     let mut h = Harness::new(vec![package("test.claimer", main, "")]);
@@ -991,6 +991,76 @@ fn timers_fire_on_the_frame_clock_and_repeat_without_bursting() {
     h.frame_with(0.20, &[], &[]); // 0.35: tick (one catch-up only), once
     h.frame_with(1.00, &[], &[]); // 1.35: tick (one catch-up only)
     assert_eq!(h.console("test.timer"), ["tick", "tick", "once", "tick"]);
+}
+
+/// A flag saved as `false` in the character's or the world's variables is there for a meta, as
+/// one of its own is, and touching it leaves it `false`.
+#[test]
+fn a_metas_saved_false_flag_is_there_before_and_after_a_reload() {
+    const ID: &str = "test.flags";
+    let src = r#"
+        local M = require("dereth.meta")
+        local X = require("dereth.expr")
+        on("session.login", function()
+            for _, p in ipairs({"", "p", "g"}) do
+                local suffix = p .. "var"
+                local m = M.new({ states = {
+                    Default = {{M.expr("!test" .. suffix .. "[flag]"), M.set_state("Missing")}},
+                    Missing = {}
+                }})
+                local function run(op, args)
+                    return X.eval(op .. suffix .. "[" .. args .. "]", m.env)
+                end
+                if write or p == "" then
+                    run("set", "flag,false")
+                    run("set", "enabled,true")
+                    run("set", "zero,0")
+                end
+                local function raw_flag()
+                    if p == "" then return m.vars.flag end
+                    if p == "p" then return store.character["dereth.meta.pvars"].flag end
+                    return store.global["dereth.meta.gvars"].flag
+                end
+                assert(raw_flag() == false)
+                assert(run("test", "enabled") and run("get", "enabled") == true)
+                assert(run("test", "zero") and run("get", "zero") == 0)
+                assert(run("test", "absent") == false and run("get", "absent") == nil)
+                m:check()
+                local value = run("get", "flag")
+                assert(value == nil or type(value) == "boolean")
+                print(suffix, run("test", "flag"), tostring(value), m.state)
+                if not write then
+                    run("touch", "flag")
+                    print(suffix, "after touch", raw_flag())
+                end
+            end
+        end)
+    "#;
+    let storage = Shared::default();
+    let mut output = Vec::new();
+    for write in [true, false] {
+        let script = format!("local write = {write}\n{src}");
+        let mut h = Harness::new_with(vec![package(ID, &script, "")], None, storage.clone());
+        h.frame();
+        h.login();
+        output.extend(h.console(ID));
+        h.view.player = None;
+        h.frame();
+    }
+    assert_eq!(
+        output,
+        [
+            "var\ttrue\tfalse\tDefault",
+            "pvar\ttrue\tfalse\tDefault",
+            "gvar\ttrue\tfalse\tDefault",
+            "var\ttrue\tfalse\tDefault",
+            "var\tafter touch\tfalse",
+            "pvar\ttrue\tfalse\tDefault",
+            "pvar\tafter touch\tfalse",
+            "gvar\ttrue\tfalse\tDefault",
+            "gvar\tafter touch\tfalse",
+        ]
+    );
 }
 
 #[test]
@@ -1403,6 +1473,79 @@ fn a_plugin_that_loops_forever_is_stopped_each_time_and_then_suspended() {
         .contains("time budget"));
 }
 
+/// A shared meta's expressions reach the expression functions alone, and one that runs itself
+/// for ever or nests without end is an error or ends its plugin, not the client.
+#[test]
+fn a_hostile_meta_expression_ends_in_an_error() {
+    let endless = |id: &str, text: &str| {
+        let main = format!(
+            "print(pcall(require('dereth.expr').eval, {text}) and 'ran' or 'stopped: an error')"
+        );
+        package(id, &main, "")
+    };
+    let mut h = Harness::new(vec![
+        endless(
+            "test.itself",
+            "'setvar[x,`exec[getvar[x]]`]; exec[getvar[x]]'",
+        ),
+        endless(
+            "test.nested",
+            "string.rep('(', 100000) .. '1' .. string.rep(')', 100000)",
+        ),
+        package(
+            "test.expressions",
+            r#"
+        local X = require("dereth.expr")
+        for _, text in {
+            "os.execute[`x`]", "require[`x`]", "getfenv[]", "loadstring[`x`]", "files.data[`x`]",
+            "_G", "net.fetch[`https://example.org`]",
+        } do
+            local ok, v = pcall(X.eval, text)
+            assert(not ok or type(v) == "string" or type(v) == "number", text)
+        end
+        print("contained")
+        "#,
+            "",
+        ),
+    ]);
+    h.frame();
+    for id in ["test.itself", "test.nested"] {
+        let said = h.console(id);
+        assert!(said[0].starts_with("stopped: "), "{id}: {said:?}");
+    }
+    assert_eq!(h.console("test.expressions"), ["contained"]);
+}
+
+/// A script written for UtilityBelt has no more reach than a plugin: nothing outside its folder
+/// and its data, no code but its own files.
+#[test]
+fn a_hostile_utilitybelt_script_stays_in_its_folder() {
+    let script = r#"
+        for _, name in { "load", "loadstring", "loadfile", "dofile", "compile", "io", "package", "U", "D" } do
+            assert(not pcall(function() return _G[name]() end), name)
+        end
+        assert(os == nil or os.execute == nil)
+        for _, name in { "../main", "/etc/passwd", "C:\\main", "..\\main" } do
+            assert(not pcall(require, name), name)
+        end
+        local fs = require("filesystem")
+        for _, folder in { fs.GetData(), fs.GetScript() } do
+            for _, name in { "../out.txt", "C:/out.txt", "a/../../out.txt", "nul" } do
+                assert(not pcall(function() folder.WriteText(name, "x") end), name)
+            end
+        end
+        print("contained")
+    "#;
+    let mut h = Harness::new(vec![Package {
+        origin: "Escape".to_owned(),
+        files: [("index.lua".to_owned(), script.as_bytes().to_vec())].into(),
+    }]);
+    h.login();
+    h.frame();
+    let said = [h.printed_text(), h.console("ubscript.escape")].concat();
+    assert!(said.iter().any(|l| l.contains("contained")), "{said:?}");
+}
+
 #[test]
 fn the_audit_answers_with_every_loaded_plugin_and_the_permissions_its_manifest_names() {
     let mut h = Harness::new(vec![package(
@@ -1635,6 +1778,65 @@ fn a_plugin_disabled_from_the_panel_is_enabled_again_and_runs() {
         "{:?}",
         h.printed_text()
     );
+}
+
+/// A route's, a timed command's or a meta's line leaves the host as one the player did not type,
+/// which the client refuses a file command from.
+#[test]
+fn a_shared_line_is_never_sent_as_one_the_player_typed() {
+    let mut h = Harness::new(Vec::new());
+    let lines = ["/log a.txt", "@LOADFILE a.txt", "/saveui a", "/loadui a"];
+    h.host
+        .route_lines
+        .extend(lines[..2].iter().map(|l| (*l).to_owned()));
+    h.host
+        .shared
+        .chat_out
+        .extend(lines[2..].iter().map(|l| (*l).to_owned()));
+    let mut sent = Vec::new();
+    for _ in 0..3 {
+        h.frame();
+        sent.extend(h.requests.drain(..).map(|(r, _)| r));
+    }
+    assert_eq!(sent.len(), lines.len(), "{sent:?}");
+    for line in lines {
+        let on_behalf = pyreal_client_contract::UiRequest::ChatLineOnBehalf {
+            text: line.to_owned(),
+            window: 0,
+        };
+        assert!(sent.contains(&on_behalf), "{line}: {sent:?}");
+    }
+}
+
+#[test]
+fn a_shared_routes_line_never_enables_a_plugin() {
+    let mut h = Harness::new_with(
+        Vec::new(),
+        Some(vec![package("test.waiting", "print('running')", "")]),
+        Shared::default(),
+    );
+    h.frame();
+    assert!(h.host.plugins().is_empty(), "found, and not enabled");
+    for line in [
+        "/plugin enable test.waiting",
+        "  @PLUGIN\ton test.waiting",
+        "/plugin  enable  test.waiting",
+    ] {
+        let before = h.printed.len();
+        h.host.route_lines.push(line.to_owned());
+        h.frame();
+        h.frame();
+        assert!(h.host.plugins().is_empty(), "{line}");
+        let said = &h.printed_text()[before..];
+        assert!(
+            said.iter()
+                .any(|l| l.contains("attempted to enable a plugin")),
+            "{line}: {said:?}"
+        );
+    }
+    h.frame_with(0.05, &[], &[typed("plugin", "enable test.waiting")]);
+    h.frame();
+    assert_eq!(h.host.plugins().len(), 1, "the player's own command does");
 }
 
 /// The chat says, one line each and by the plugin's name (its id where its manifest gives none),
@@ -2318,6 +2520,67 @@ fn a_host_without_the_status_board_refuses_its_operations_and_event() {
     assert_eq!(run(false), [format!("refused {all}, has Ok(Bool(false))")]);
 }
 
+/// A condition the import could not carry, such as an expression that doesn't compile, stays false
+/// under `Not`, so its rule's action never runs.
+#[test]
+fn a_not_over_an_expression_that_doesnt_compile_never_matches() {
+    let main = r#"
+        local meta = require("dereth.meta")
+        for _, condition in ipairs({"Not Expr true", "Not Expr false", "Expr 1 +", "Not Expr 1 +",
+                "Not All\n\t\t\tExpr 1 +\n\t\t\tExpr false", "Not Any\n\t\t\tExpr 1 +\n\t\t\tExpr false"}) do
+            local source = "STATE: {Default} ~~ {\n\tIF:\t" .. condition .. "\n\t\tDO:\tSetState {Hit}\n~~ }\n"
+            local m = meta.load_met(source)
+            m:check()
+            print((condition:gsub("%s+", " ")), m.state, #m.unsupported)
+        end
+    "#;
+    let mut h = Harness::new(vec![package("test.negation", main, "")]);
+    h.frame();
+    assert_eq!(
+        h.console("test.negation"),
+        [
+            "Not Expr true\tDefault\t0",
+            "Not Expr false\tHit\t0",
+            "Expr 1 +\tDefault\t1",
+            "Not Expr 1 +\tDefault\t1",
+            "Not All Expr 1 + Expr false\tDefault\t1",
+            "Not Any Expr 1 + Expr false\tDefault\t1",
+        ]
+    );
+}
+
+/// A meta whose rules repeat an expression compiles it once a load, and `SetOpt` to 0 or 1 compiles
+/// nothing.
+#[test]
+fn a_meta_compiles_an_expression_its_rules_repeat_once() {
+    let main = r#"
+        local meta = require("dereth.meta")
+        local X = require("dereth.expr")
+        local compile, calls = X.compile, 0
+        X.compile = function(src)
+            calls = calls + 1
+            return compile(src)
+        end
+        local file = { rules = {} }
+        for i = 1, 128 do
+            file.rules[i] = {
+                state = "S" .. i,
+                condition = { kind = "expr", data = { e = "(1+2)*3==9 && 8/2==4" } },
+                action = { kind = "multiple", data = {
+                    { kind = "expr", data = { e = "1+2" } },
+                    { kind = "set_option", data = { o = "Example", v = "0" } },
+                } },
+            }
+        end
+        local m = meta.load_met(file)
+        X.compile = compile
+        print(calls, #m.unsupported)
+    "#;
+    let mut h = Harness::new(vec![package("test.compiles", main, "")]);
+    h.frame();
+    assert_eq!(h.console("test.compiles"), ["2\t0"]);
+}
+
 /// Every VTank meta under the folder `PYREAL_PLUGIN_MET_DIR` names, imported as `meta.load_met`
 /// imports it: how many import with nothing left out, and what was left out, most often first. A
 /// survey for whoever extends the expression language, not a claim; it prints its tally.
@@ -2817,6 +3080,191 @@ fn a_large_meta_read_or_loaded_outside_a_task_runs_past_the_budget() {
             "{lines:?}"
         );
     }
+}
+
+/// A meta of `rules` rules over ten states as Metaf text, an expression of its own in each
+/// condition and each action: more than one entry's work to load.
+fn many_expression_meta(rules: usize) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    for s in 0..10 {
+        let name = if s == 0 {
+            "Default".to_owned()
+        } else {
+            format!("State{s}")
+        };
+        let _ = writeln!(out, "STATE: {{{name}}}");
+        for i in (s..rules).step_by(10) {
+            let _ = writeln!(
+                out,
+                "\tIF:\tExpr {{getvar[n{i}]==1&&getunixtime[]>{i}}}\n\t\tDO:\tDoExpr {{setvar[n{i},{i}+1]}}"
+            );
+        }
+    }
+    out
+}
+
+/// The client's own meta runner on a budget of its own, its VM on a [`WorkClock`], with a character in
+/// the world and `metas` (file, text) in their metas folder.
+struct MetaRun {
+    h: Harness,
+    clock: Rc<WorkClock>,
+    dir: std::path::PathBuf,
+}
+
+impl MetaRun {
+    fn new(name: &str, metas: &[(&str, &str)], budget_ms: f64) -> Self {
+        let dir =
+            std::env::temp_dir().join(format!("pyreal-meta-run-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let clock = Rc::new(WorkClock::default());
+        clock.still.set(true);
+        let mut h = Harness::new(Vec::new());
+        let mut config = HostConfig::new("dereth-test", HostCapability::ALL.to_vec());
+        config.limits = Limits {
+            memory_bytes: 64 << 20,
+            call_budget_ms: budget_ms,
+            profile: false,
+        };
+        h.host = PluginHost::new(
+            config,
+            Box::new(WorkEngine(clock.clone())),
+            Box::new(StaticSource::default()),
+            Box::new(MemoryStorage::default()),
+        )
+        .with_vm_clock(Box::new(StillClock))
+        .with_automation_dir(dir.clone());
+        h.host.load_all();
+        h.login();
+        let folder = h
+            .host
+            .automation()
+            .and_then(|n| n.files())
+            .expect("the character's files")
+            .metas_dir();
+        std::fs::create_dir_all(&folder).expect("the metas folder");
+        for (file, text) in metas {
+            std::fs::write(folder.join(file), text).expect("a meta");
+        }
+        // The runner loads with the character; from then on its work is its time.
+        for _ in 0..20 {
+            h.frame();
+        }
+        clock.still.set(false);
+        Self { h, clock, dir }
+    }
+
+    fn frames(&mut self, n: u32) {
+        for _ in 0..n {
+            self.h.frame();
+        }
+    }
+
+    fn on(&self) -> bool {
+        self.h
+            .host
+            .automation()
+            .is_some_and(|n| n.engine.meta().is_some())
+    }
+}
+
+impl Drop for MetaRun {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// A meta that takes many entries' work to load is loaded over that many frames, with every
+/// expression read, and then turned on; no frame gives it much more than one entry's time.
+#[test]
+fn a_meta_too_large_for_one_entry_loads_over_several_and_runs() {
+    let mut run = MetaRun::new("large", &[("Large.af", &many_expression_meta(400))], 4.0);
+    let before = run.clock.now.get();
+    let mut most = std::time::Duration::ZERO;
+    run.h
+        .frame_with(0.05, &[], &[typed("vt", "meta load Large")]);
+    for _ in 0..100 {
+        let at = run.clock.now.get();
+        run.h.frame();
+        most = most.max(run.clock.now.get() - at);
+    }
+    let told = run.h.printed_text();
+    let view = run.h.host.meta_view().expect("a view");
+    assert!(
+        run.on() && view.error.is_none(),
+        "{told:?} {:?}",
+        view.error
+    );
+    assert_eq!(view.state.as_deref(), Some("Default"));
+    assert!(!over_budget(&told), "{told:?}");
+    assert!(
+        !view.report.iter().any(|l| l.contains("time budget")),
+        "{:?}",
+        view.report
+    );
+    let spent = run.clock.now.get() - before;
+    assert!(spent > std::time::Duration::from_millis(12), "{spent:?}");
+    assert!(most < std::time::Duration::from_millis(8), "{most:?}");
+}
+
+/// A meta whose load is stopped is said not to run, each time it is asked for.
+#[test]
+fn a_meta_whose_load_is_stopped_is_said_not_to_run() {
+    let mut run = MetaRun::new("stopped", &[("Large.af", &many_expression_meta(400))], 0.1);
+    let said = |run: &MetaRun| {
+        run.h
+            .printed_text()
+            .iter()
+            .filter(|l| l.contains("The meta Large can't run: its loading was stopped"))
+            .count()
+    };
+    run.h
+        .frame_with(0.05, &[], &[typed("vt", "meta load Large")]);
+    run.frames(20);
+    assert_eq!(said(&run), 1, "{:?}", run.h.printed_text());
+    assert!(!run.on());
+    run.h
+        .frame_with(0.05, &[], &[typed("vt", "meta load Large")]);
+    run.frames(20);
+    assert_eq!(said(&run), 2, "{:?}", run.h.printed_text());
+}
+
+/// The runner stopped by the host: the player is told of the meta, turning it on is refused, and
+/// it loads and runs again once the runner is reloaded.
+#[test]
+fn a_meta_whose_runner_was_stopped_is_told_and_runs_again_with_it() {
+    let mut run = MetaRun::new("runner", &[("Small.af", &many_expression_meta(10))], 4.0);
+    run.h
+        .frame_with(0.05, &[], &[typed("vt", "meta load Small")]);
+    run.frames(20);
+    assert!(run.on(), "{:?}", run.h.printed_text());
+    let i = run
+        .h
+        .host
+        .index(crate::automation::metas::RUNNER)
+        .expect("the runner");
+    run.h.host.plugins[i].state.overruns = [run.h.time; super::MAX_OVERRUNS].into();
+    run.frames(20);
+    let told = run.h.printed_text();
+    assert!(
+        told.iter()
+            .any(|l| l.contains("The meta Small is not running.")),
+        "{told:?}"
+    );
+    assert!(!run.on());
+    run.h
+        .frame_with(0.05, &[], &[typed("vt", "meta load Small")]);
+    let told = run.h.printed_text();
+    assert!(
+        told.last().is_some_and(|l| l.contains("Small.af can't run")
+            && l.contains("/plugin reload pyreal.metas starts it again")),
+        "{told:?}"
+    );
+    run.h
+        .frame_with(0.05, &[], &[typed("plugin", "reload pyreal.metas")]);
+    run.frames(20);
+    assert!(run.on(), "{:?}", run.h.printed_text());
 }
 
 /// A synthetic VTank meta the size of a large hunting one, written as VTank writes it: `rules`
@@ -4507,6 +4955,12 @@ fn a_plugin_cannot_save_a_data_file_its_folder_leaves_out_of_its_list() {
             print(pcall(files.save_data, ".hidden", "x"))
             print(pcall(files.save_data, "notes/.x", "x"))
             print(pcall(files.save_data, "notes/plain.txt", "x"))
+            for _, path in { "../out", "/out", "C:/out", "a\\b", "a/../../out", "nul", "sub/COM1.txt", "a\n.txt" } do
+                assert(not pcall(files.save_data, path, "x"), path)
+                local ok, text = pcall(files.data, path)
+                assert(not ok or text == nil, path)
+            end
+            print("kept in")
             "#,
             "",
         )],
@@ -4514,12 +4968,13 @@ fn a_plugin_cannot_save_a_data_file_its_folder_leaves_out_of_its_list() {
     );
     h.frame();
     let said = h.console("test.dots");
-    assert_eq!(said.len(), 3, "{said:?}");
+    assert_eq!(said.len(), 4, "{said:?}");
     assert!(
         said[0].starts_with("false") && said[1].starts_with("false"),
         "{said:?}"
     );
     assert!(said[2].starts_with("true"), "{said:?}");
+    assert_eq!(said[3], "kept in");
 }
 
 /// What `chat.say` answered for each of `lines`, sent at login with no gesture behind it, or from
@@ -4890,4 +5345,35 @@ fn a_client_rules_line_in_the_welcome_gives_the_policy_when_nothing_stronger_did
     h.frame_with(0.05, &[line(0, &format!("Client rules: {url}"))], &[]);
     h.frame_with(0.05, &[], &[]);
     assert_eq!(h.host.policy_origin().source, PolicySource::Unpublished);
+}
+
+/// Private issue 8: a walk round to a monster that outlasted the engine's wait went on, and pulled
+/// the character from each attack sent after it.
+#[test]
+fn a_walk_the_engine_stopped_waiting_for_stops_and_a_later_one_goes_on() {
+    use crate::automation::NATIVE;
+    use pyreal_automation::ActionId;
+    use pyreal_client_runtime::travel::TravelTarget;
+    use pyreal_primitives::{CellId, Frame, Position, Quat, Vec3};
+    let mut run = MetaRun::new("late-walk", &[], 4.0);
+    let h = &mut run.h;
+    let there = TravelTarget::Place(Position::new(
+        CellId(0x02F0_0192),
+        Frame::new(Vec3::new(164.5, -218.0, 6.0), Quat::IDENTITY),
+    ));
+    let mut late = |walk: i64, late: i64| {
+        let shared = &mut h.host.shared;
+        let _ = shared
+            .nav
+            .start_journey(NATIVE, walk, there, crate::nav::on_foot(), false);
+        let n = shared.automation.as_mut().expect("the engine");
+        n.in_flight.insert(late, ActionId(late.unsigned_abs()));
+        n.world.timed_out.push(ActionId(late.unsigned_abs()));
+        for _ in 0..5 {
+            h.frame();
+        }
+        h.host.shared.nav.works_on(NATIVE, walk)
+    };
+    assert!(!late(7001, 7001), "the walk went on");
+    assert!(late(7003, 7002), "another walk was stopped");
 }
