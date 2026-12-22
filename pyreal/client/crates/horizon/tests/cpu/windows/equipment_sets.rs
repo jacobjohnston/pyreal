@@ -260,6 +260,27 @@ fn a_set_on_the_bar_is_put_on_by_click_and_key_with_rynthsuite_off() {
     assert_eq!(h.ui.windows.equipment_sets.sets.len(), 1);
 }
 
+#[test]
+fn a_set_on_the_bar_keeps_its_own_tooltip_and_shows_no_item_details() {
+    let state = armed();
+    let mut h = saved(Harness::new(Default::default()), &state);
+    let from = control(&h, "tile Sword and Board");
+    let to = slot_rect(&h, 3);
+    drag(&mut h, &state, from, to);
+    h.ui.windows
+        .close(pyreal_horizon::ui::panels::WindowId::Character);
+    let (x, y) = centre(slot_rect(&h, 3));
+    h.move_to(x, y);
+    for _ in 0..40 {
+        h.frame(&state);
+    }
+    assert!(h.ui.windows.item_details().is_empty());
+    let (title, lines) = h.ui.hud.shown_tip().expect("the set's tooltip");
+    assert_eq!(title, "Sword and Board");
+    assert_eq!(lines.first().map(String::as_str), Some("Equipment Set"));
+    assert!(lines.iter().any(|l| l.contains("Long Sword")), "{lines:?}");
+}
+
 /// Equipment Sets off: the Sets tab is left out, a set on the bar is neither drawn nor put on by
 /// a click or its key, and the runtime may use its slot; the sets are kept and come back on.
 #[test]

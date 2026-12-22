@@ -77,6 +77,9 @@ pub struct InputFrame {
     pub held: Option<u64>,
     /// The caret and the selection of the line that has the keyboard.
     pub edit: crate::edit::EditState,
+    /// What is being typed into the number that has the keyboard, and into one that just let it
+    /// go before it was drawn again ([`crate::number`]).
+    pub number: Vec<crate::number::Draft>,
     /// The clipboard's text, read for this frame's paste key.
     pub paste: Option<String>,
     /// Text copied, waiting for the host to put it on the clipboard.

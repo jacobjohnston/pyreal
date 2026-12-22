@@ -76,6 +76,9 @@ pub struct ItemsView {
     pub recharge: bool,
     pub recharge_below: u32,
     pub carried: Vec<Carried>,
+    /// The carried names the character can't use, in lower case, with why ("it needs level 80."):
+    /// Add From Pack leaves them out.
+    pub unusable: std::collections::BTreeMap<String, String>,
     /// The Pets section, once the client read the essences.
     pub pets: Option<PetsTabView>,
 }
@@ -178,6 +181,8 @@ pub struct PetsTabView {
     pub summon: bool,
     pub monsters: u32,
     pub refill: bool,
+    /// Refill at or below, in charges; 0 only empty ones.
+    pub refill_at: u32,
     pub element: Option<String>,
 }
 

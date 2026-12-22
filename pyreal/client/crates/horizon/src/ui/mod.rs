@@ -311,6 +311,41 @@ fn plugin_places(
 }
 
 impl HorizonUi {
+    /// `/ra xp [level]`'s answer from the Experience Tracker's session; DreamWeave's levels go
+    /// on past the game's table by its chart.
+    fn xp_report(
+        windows: &panels::Windows,
+        now: f64,
+        state: &game::GameState,
+        asked: &str,
+    ) -> String {
+        let most = session_rates::XP_REPORT_MOST_LEVEL;
+        let target = match asked.trim() {
+            "" => None,
+            t => match t.parse::<u32>() {
+                Ok(n) if (2..=most).contains(&n) => Some(n),
+                _ => {
+                    return format!("Enter /ra xp followed by a level from 2 to {most}. Omit the level to use the next level.")
+                }
+            },
+        };
+        let Some(rates) = windows.session_rates(state, now) else {
+            return "The Experience Tracker is unavailable on this server. No report is available."
+                .to_owned();
+        };
+        let want = target.unwrap_or(state.level + 1);
+        let chart = if panels::dreamweave::on_dreamweave(state) {
+            panels::dreamweave::xp::extend(
+                &state.level_totals,
+                usize::try_from(want).unwrap_or(0),
+                panels::dreamweave::xp::TOTAL_CAP,
+            )
+        } else {
+            state.level_totals.to_vec()
+        };
+        session_rates::xp_report(&rates, state.level, state.total_xp, target, &chart)
+    }
+
     /// The world's places as the map names them, for the plugins, once read.
     #[must_use]
     pub fn plugin_places(&self) -> Option<Arc<[pyreal_client_contract::panels::map::MapPlace]>> {
@@ -600,6 +635,24 @@ impl HorizonUi {
         self.windows.navigate.texts.clear();
         self.windows
             .follow_navigate(p.art, state, self.time, &mut out);
+        // RynthSuite's Global Inventory and Chat Translate stand down while RynthSuite is off.
+        let suite = self.windows.rynthsuite;
+        let ginv_open = self.windows.is_open(panels::WindowId::GlobalInventory);
+        self.windows.global_inventory.follow(
+            state,
+            self.hud.settings_dir.as_deref(),
+            self.time,
+            ginv_open,
+            suite,
+        );
+        self.windows.translate.follow(
+            state,
+            self.hud.settings_dir.as_deref(),
+            &mut self.hud.log,
+            self.time,
+            suite,
+            &mut out.requests,
+        );
         if state.in_world {
             let dir = self.hud.settings_dir.as_deref();
             self.windows
@@ -610,6 +663,9 @@ impl HorizonUi {
                 .load_for(dir, &state.address, &state.name);
             self.windows
                 .pack_names
+                .load_for(dir, &state.address, &state.name);
+            self.windows
+                .spell_filters
                 .load_for(dir, &state.address, &state.name);
             // Marks of items gone are dropped once the character's items have had time to come.
             let settled = self
@@ -783,6 +839,7 @@ impl HorizonUi {
                         .map(|(_, r)| r)
                         .collect(),
                 );
+                self.worlds.still = state.low_power_for.is_some();
                 let asked = self.worlds.frame(
                     &mut p,
                     &mut ctx,
@@ -948,6 +1005,7 @@ impl HorizonUi {
                     .hidden
                     .is_some()
                     .then(|| hide::Blind::begin(&p, &mut ctx));
+                self.windows.note_number_typing(&ctx);
                 self.hud.other_text_focus = self.windows.has_text_focus();
                 let window_text = self.windows.text_focus_mark();
                 // The plugins' windows open, closed and sized as the plugins have them; a press
@@ -1206,6 +1264,8 @@ impl HorizonUi {
                         text: answer,
                     });
                 }
+                self.hud
+                    .details_shown(self.windows.item_details().first().map(|d| d.id));
                 self.hud.frame_overlays(&mut p, &mut ctx, state, &mut out);
                 if let Some(b) = blind {
                     b.end(&mut p, &mut ctx);
@@ -1221,6 +1281,39 @@ impl HorizonUi {
                     ctx.input.pressed = pressed;
                 }
                 prompts(&mut p, &mut ctx, state, &mut out);
+                if let Some(words) = self.hud.log.find_asked.take() {
+                    self.windows.find_feature.set_query(&words);
+                    self.windows.open(panels::WindowId::FindFeature, self.time);
+                }
+                if let Some(words) = self.hud.log.ginv_asked.take() {
+                    if let Some(said) = self
+                        .windows
+                        .global_inventory_asked(&words, state, self.time)
+                    {
+                        out.requests.push(said);
+                    }
+                }
+                if let Some(words) = self.hud.log.translate_asked.take() {
+                    let (said, window) = self.windows.translate.command(&words);
+                    if window {
+                        self.windows.toggle(panels::WindowId::Translate, self.time);
+                    }
+                    for text in said {
+                        out.requests.push(UiRequest::DisplayChatText {
+                            feedback: pyreal_client_contract::feedback::Feedback::LOCAL,
+                            channel: pyreal_client_model::chat::text_type::DEFAULT,
+                            text,
+                        });
+                    }
+                }
+                if let Some(asked) = self.hud.log.xp_asked.take() {
+                    let text = Self::xp_report(&self.windows, self.time, state, &asked);
+                    out.requests.push(UiRequest::DisplayChatText {
+                        feedback: pyreal_client_contract::feedback::Feedback::LOCAL,
+                        channel: pyreal_client_model::chat::text_type::DEFAULT,
+                        text,
+                    });
+                }
                 if let Some(asked) = self.hud.log.mob_asked.take() {
                     let name = if asked.is_empty() {
                         state
@@ -1235,7 +1328,7 @@ impl HorizonUi {
                         "Name a monster, or select one: /ra mobwhere followed by its name."
                             .to_owned()
                     } else if !self.windows.monsters_allowed {
-                        "This world keeps the Journal's Spawns tab off, so no places are noted."
+                        "The server disables Spawns in the Journal, so spawn locations are not recorded."
                             .to_owned()
                     } else {
                         self.windows.monsters.where_seen(&name)

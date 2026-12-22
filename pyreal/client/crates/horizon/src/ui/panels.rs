@@ -37,6 +37,8 @@ mod enlighten;
 pub mod equipment_sets;
 mod examine;
 pub mod file_exchange;
+pub mod find_feature;
+pub mod global_inventory;
 pub mod group;
 pub(crate) mod hotkey_actions;
 pub mod info;
@@ -46,16 +48,21 @@ pub mod item_tip;
 mod items;
 pub mod shop;
 pub mod timed_commands;
+pub mod trade_shop;
+pub mod translate;
 pub use items::loot_all_request;
 mod journal;
 pub use journal::{timer_rows, timer_rows_with, JournalTab, TimerAction, TimerRow};
 pub use reading::{
     component_columns, component_filter_rect, component_list_rect, ComponentColumns,
 };
-pub use spells::{spell_level_row, spell_list_rect};
+pub use spells::{
+    level_icon_power, spell_all_filter_rect, spell_filter_rects, spell_level_row, spell_list_rect,
+};
 pub mod loot_editor;
 pub mod map;
 mod map_spawns;
+pub mod map_teleport;
 pub mod marks;
 pub mod meta_face;
 pub mod monster_rules;
@@ -77,6 +84,7 @@ pub mod rynthai;
 pub mod scribe;
 mod sense;
 mod social;
+pub mod spell_filters;
 pub use social::ALLEGIANCE_REFRESH_SECONDS;
 pub mod sort;
 mod spells;
@@ -163,13 +171,21 @@ pub enum WindowId {
     TimedCommands,
     /// RynthSuite's Crafting window: Auto-confirm crafting and Make Kits.
     Crafting,
+    /// RynthSuite's Find a Feature: a search of the features and where each lives.
+    FindFeature,
+    /// RynthSuite's Global Inventory: every character's items in one search.
+    GlobalInventory,
+    /// RynthSuite's Chat Translate: chat translated through the player's own service.
+    Translate,
+    /// RynthSuite's Trade Shop: the player's own shop run from tells.
+    TradeShop,
     /// A plugin's window, by its number in the plugins' seat
     /// ([`crate::ui::plugins::PluginSeat::number_of`]).
     Plugin(u32),
 }
 
 impl WindowId {
-    pub const ALL: [Self; 43] = [
+    pub const ALL: [Self; 47] = [
         Self::Character,
         Self::Inventory,
         Self::Actions,
@@ -214,6 +230,10 @@ impl WindowId {
         Self::MetaRule,
         Self::TimedCommands,
         Self::Crafting,
+        Self::FindFeature,
+        Self::GlobalInventory,
+        Self::Translate,
+        Self::TradeShop,
     ];
 
     /// RynthSuite's windows, which the Enable RynthSuite switch shows and hides.
@@ -233,6 +253,10 @@ impl WindowId {
                 | Self::MetaRule
                 | Self::TimedCommands
                 | Self::Crafting
+                | Self::FindFeature
+                | Self::GlobalInventory
+                | Self::Translate
+                | Self::TradeShop
         )
     }
 
@@ -272,6 +296,10 @@ impl WindowId {
             "meta-rule" => Self::MetaRule,
             "timed-commands" | "timed" => Self::TimedCommands,
             "crafting" | "kits" => Self::Crafting,
+            "find-feature" | "find" => Self::FindFeature,
+            "global-inventory" | "ginv" => Self::GlobalInventory,
+            "translate" => Self::Translate,
+            "trade-shop" | "tradeshop" => Self::TradeShop,
             "dreamweave" => Self::DreamWeave,
             _ => return None,
         })
@@ -321,6 +349,10 @@ impl WindowId {
             Self::MetaRule => "Edit Meta Rule",
             Self::TimedCommands => "Timed Commands",
             Self::Crafting => "Crafting",
+            Self::FindFeature => "Find a Feature",
+            Self::GlobalInventory => "Global Inventory",
+            Self::Translate => "Chat Translate",
+            Self::TradeShop => "Trade Shop",
             Self::DreamWeave => "DreamWeave",
             Self::Plugin(_) => "Plugin",
         }
@@ -386,14 +418,23 @@ impl WindowId {
             Self::CommandButtons => ((520.0, 300.0), (560.0, 220.0)),
             // A few rows of commands, at the RynthAi panel's size.
             Self::TimedCommands => ((640.0, 300.0), (540.0, 240.0)),
-            // Auto-confirm, the kits table and Make kits when low, at the RynthAi panel's size.
-            Self::Crafting => ((620.0, 400.0), (520.0, 260.0)),
+            // Auto-confirm, the kits table and Make kits when low, or the tinkering calculator's
+            // longest bench, at the RynthAi panel's size.
+            Self::Crafting => ((640.0, 470.0), (520.0, 260.0)),
+            // RynthAi's own size for it: the box, the count and a few results.
+            Self::FindFeature => ((560.0, 460.0), (560.0, 160.0)),
+            // RynthInventory's own size: the search, its switches and a page of results.
+            Self::GlobalInventory => ((620.0, 520.0), (480.0, 300.0)),
+            // RynthAi's own size for it: the languages, the tabs and a few lines of the log.
+            Self::Translate => ((520.0, 420.0), (440.0, 280.0)),
+            // RynthAi's own size for it: the sale, the listings, payment and adverts.
+            Self::TradeShop => ((600.0, 560.0), (560.0, 320.0)),
             // RynthSuite's Meta panel's size: the file bar, and room for a condition and its action.
             Self::Meta => ((560.0, 560.0), (600.0, 120.0)),
             // RynthSuite's Edit Meta Rule window's size, beside the Meta panel.
             Self::MetaRule => ((480.0, 420.0), (640.0, 180.0)),
             // The card's commands with their words beside them, and room for its seven tabs.
-            Self::DreamWeave => ((820.0, 620.0), (500.0, 110.0)),
+            Self::DreamWeave => ((900.0, 620.0), (500.0, 110.0)),
             // Sized by its nodes and placed in turn: [`Windows::geometry_of`].
             Self::Plugin(n) => {
                 #[allow(clippy::cast_precision_loss)]
@@ -730,6 +771,8 @@ pub struct Windows {
     fellowship_name: String,
     friend_name: String,
     typing_field: u32,
+    /// A number in a window was being typed into when this frame began ([`kit::number_field`]).
+    number_typing: bool,
     fellow_selected: Option<pyreal_primitives::ObjectId>,
     friend_selected: Option<pyreal_primitives::ObjectId>,
     allegiance_selected: Option<pyreal_primitives::ObjectId>,
@@ -751,10 +794,6 @@ pub struct Windows {
     salvage_shown: bool,
     salvage_scroll: f32,
     components_scroll: f32,
-    /// The count being typed in a spell component's box (set when the box lets the keyboard go).
-    component_typed: String,
-    /// The component whose box is being typed in, and whether it is the warning's.
-    component_typing: Option<(u32, bool)>,
     /// The Spellbook turns to its Components tab when next drawn.
     actions_to_components: bool,
     /// The Spellbook turns to its Research tab of level VIII scrolls when next drawn.
@@ -832,6 +871,8 @@ pub struct Windows {
     appraisals_login: Option<u64>,
     /// The item the pointer rests on, and the details drawn for it this frame.
     item_hover: Option<item_tip::Hover>,
+    /// The item of the shortcut the HUD's pointer is on this frame, for its details.
+    shortcut_item: Option<Item>,
     /// What this window's pointer rests on, for asking the game about it.
     hover_rest: Option<crate::ui::appraisals::Resting>,
     item_details: Vec<item_tip::DetailPanel>,
@@ -934,6 +975,18 @@ pub struct Windows {
     crafting_typing: Option<crafting::CraftTyping>,
     pub crafting_confirm: bool,
     pub crafting_controls: Vec<(String, Rect)>,
+    /// The Crafting window's page: 0 Kits, 1 Tinkering.
+    pub crafting_tab: usize,
+    /// Apply on the Tinkering page waiting for its second press.
+    pub tinker_confirm: bool,
+    /// The Find a Feature window.
+    pub find_feature: find_feature::FindFeature,
+    /// Global Inventory: the recorder and the window.
+    pub global_inventory: global_inventory::GlobalInventory,
+    /// Chat Translate: the translator and the window.
+    pub translate: translate::Translate,
+    /// The Trade Shop window.
+    pub trade_shop: trade_shop::TradeShopWindow,
     /// The Meta panel, RynthCore's MetaFace, and the Edit Meta Rule window, a second one that
     /// only shows its rule editor.
     meta_face: meta_face::MetaFace,
@@ -1000,6 +1053,8 @@ pub struct Windows {
     plugin_sizes: std::collections::HashMap<u32, (f32, f32)>,
     /// What is typed into the spellbook's search.
     spell_search: String,
+    /// Which of the Spellbook's filters are off on each school's tab.
+    pub spell_filters: spell_filters::SpellFilters,
     /// The spell the spell information window shows, and whether it is an effect in force.
     info_spell: Option<(u32, bool)>,
     /// Where the map window's picture of the world was drawn this frame, while it is open.
@@ -1031,9 +1086,13 @@ pub struct Windows {
 
 impl Windows {
     /// Open the window named `name` (as `--horizon-open` spells it) once the world is up. The
-    /// Journal's Deaths tab is `deaths` and its Sense tab `sense`.
+    /// Journal's Deaths tab is `deaths` and its Sense tab `sense`; the Crafting window's Tinkering
+    /// page is `tinkering`.
     pub fn open_by_name(&mut self, name: &str) {
-        if matches!(name, "deaths" | "death-recap") {
+        if matches!(name, "tinkering" | "tinker") {
+            self.pending.push(WindowId::Crafting);
+            self.crafting_tab = 1;
+        } else if matches!(name, "deaths" | "death-recap") {
             self.pending.push(WindowId::Journal);
             self.show_journal_tab(JournalTab::Deaths);
         } else if name == "sense" {
@@ -1299,10 +1358,16 @@ impl Windows {
         }
     }
 
+    /// Note whether a number in a window is being typed into, as this frame begins.
+    pub fn note_number_typing(&mut self, ctx: &Ctx<'_>) {
+        self.number_typing = pyreal_ui_kit::number::typing(ctx.input, ctx.time);
+    }
+
     /// Whether one of the windows' text boxes has the keyboard.
     #[must_use]
     pub fn has_text_focus(&self) -> bool {
         self.typing_field != 0
+            || self.number_typing
             || self.book_writing.is_some()
             || (self.is_open(WindowId::Monsters) && self.monster_rules.typing())
             || (self.is_open(WindowId::Navigation) && self.navigation.typing())
@@ -1341,7 +1406,11 @@ impl Windows {
             WindowId::RynthSettings => self.rynth_settings.takes_escape(),
             WindowId::Meta => self.meta_face.takes_escape(),
             WindowId::MetaRule => self.meta_rule.takes_escape(),
-            WindowId::Map => self.map_view.menu.is_some() || self.map_view.route_ask.is_some(),
+            WindowId::Map => {
+                self.map_view.menu.is_some()
+                    || self.map_view.route_ask.is_some()
+                    || self.dungeon.menu.is_some()
+            }
             _ => false,
         }
     }
@@ -1544,6 +1613,9 @@ impl Windows {
         self.tip_alert = None;
         self.world_teleport(ctx, state, out);
         self.begin_item_hover();
+        if let Some(item) = self.shortcut_item.take() {
+            self.hover_item(ctx, &item);
+        }
         if !self.is_open(WindowId::LootSorting) {
             self.sort_lit = None;
         }
@@ -1561,6 +1633,7 @@ impl Windows {
         // Escape closes the window on top, or leaves the page it rests on, but for what takes it
         // itself: a list, menu, question or text box open in a window here, or what
         // `escape_held` names.
+        self.note_number_typing(ctx);
         let capturing = self.escape_held(state)
             || self.has_text_focus()
             || self
@@ -1828,7 +1901,7 @@ impl Windows {
             }
             WindowId::Monsters => self.monster_rules_window(p, ctx, state, body),
             WindowId::Navigation => self.navigation_window(p, ctx, state, body),
-            WindowId::DungeonMap => self.dungeon_map_window(p, ctx, state, body),
+            WindowId::DungeonMap => self.dungeon_map_window(p, ctx, state, body, out),
             WindowId::Items => self.item_rules_window(p, ctx, state, body, out),
             WindowId::LootEditor => self.loot_editor_window(p, ctx, state, body),
             WindowId::RynthSettings => self.rynth_settings_window(p, ctx, state, body, out),
@@ -1837,6 +1910,10 @@ impl Windows {
             WindowId::CommandButtons => self.command_buttons_window(p, ctx, state, body),
             WindowId::TimedCommands => self.timed_commands_window(p, ctx, body),
             WindowId::Crafting => self.crafting_window(p, ctx, body),
+            WindowId::FindFeature => self.find_feature_window(p, ctx, body),
+            WindowId::GlobalInventory => self.global_inventory_window(p, ctx, state, body),
+            WindowId::Translate => self.translate_window(p, ctx, body),
+            WindowId::TradeShop => self.trade_shop_window(p, ctx, body),
             WindowId::Meta => self.meta_window(p, ctx, state, body),
             WindowId::MetaRule => self.meta_rule_window(p, ctx, state, body),
             WindowId::DreamWeave => self.dreamweave_window(p, ctx, state, body, out),
@@ -2766,8 +2843,8 @@ impl Windows {
 pub const MAP_OPTIONS_HEADING: &str = "Map";
 /// The switch that pools the character's places found with the world's other characters'.
 pub const SHARE_FOUND: &str = "Share Discovered Places";
-const SHARE_FOUND_HELP: &str = "This character's map shows the places found by every character \
-     on this world that shares them, on any account, and they see the places it finds.";
+const SHARE_FOUND_HELP: &str = "All characters sharing maps on this server see each other's \
+     discoveries, even across accounts.";
 
 impl Windows {
     /// The character's own options: a switch for each, under its section's heading, each sent to

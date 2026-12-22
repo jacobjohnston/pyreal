@@ -58,7 +58,7 @@ pub(super) const EXPRESSION_TIP: [&str; 3] = [
      name must also hold.",
     "Type it and press Enter; empty matches by name alone.",
 ];
-const NO_RESET: &str = "This world doesn't let the client keep what you observe.";
+const NO_RESET: &str = "This server prevents Pyreal from saving observations.";
 
 const NAME_RULE_TIP: &str = "A rule covers every monster whose name contains it. The first match \
                              from the top decides; a monster's own rule wins over all of them.";
@@ -648,7 +648,7 @@ impl Pen<'_, '_, '_, '_> {
         y += self.u(2.0);
         if shown.is_empty() {
             let why = if rows.is_empty() {
-                "No monsters yet. Fight some and they show up here."
+                "Fight a monster to add it to this list."
             } else {
                 "No monsters match the current filter."
             };
@@ -916,7 +916,10 @@ impl Pen<'_, '_, '_, '_> {
     /// The weakness row of `name` as a tooltip.
     pub(super) fn weakness_tip(&mut self, name: &str) {
         let Some(f) = self.data.fact(name).filter(|f| !f.shares.is_empty()) else {
-            self.tip("Weak to", &["No weakness table knows it yet."]);
+            self.tip(
+                "Weak to",
+                &["This monster is not listed in the weakness table."],
+            );
             return;
         };
         let mut lines = vec!["Damage taken: 1.0 = full, 0.5 = half.".to_owned()];

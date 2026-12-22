@@ -119,7 +119,7 @@ impl Pen<'_, '_, '_, '_> {
                 Some(FOLLOW.to_owned())
             } else if v.points.is_empty() {
                 Some("The route has no steps: add some, or record it.".to_owned())
-            } else if !v.hunts {
+            } else if !v.hunts && v.file.is_none() {
                 Some(NOT_HUNTED.to_owned())
             } else {
                 None
@@ -355,7 +355,7 @@ impl Pen<'_, '_, '_, '_> {
         let no_file = v
             .file
             .is_none()
-            .then_some("A new route has no file yet: use Save as in the Route menu.");
+            .then_some("Use Save as in the Route menu to save your new route.");
         let save = Rect::new(routes.right() + gap, r.y, self.u(50.0), r.h);
         if self.press("save", save, "Save", Look::Plain, no_file) {
             self.ask(NavRequest::Save);
@@ -560,7 +560,7 @@ impl Pen<'_, '_, '_, '_> {
                 Face::Narrow11,
                 dim,
                 Align::Centre,
-                "No steps yet: add a waypoint where you stand, or press Record and walk.",
+                "Add a waypoint here or click Record and start walking.",
             );
             return;
         }
@@ -1074,7 +1074,7 @@ impl Pen<'_, '_, '_, '_> {
         if steps.is_none() && !recording && self.ui.ctx.over_quiet(&rec) {
             self.tip(
                 "Record",
-                &["Walk the route: a waypoint is added at the end every Record Spacing metres, and a portal step for each portal you go through. Record Spacing is on the Navigation tab of the RynthSuite Settings window."],
+                &["Walk the route: a waypoint is added at the end every Record Spacing meters, and a portal step for each portal you go through. Record Spacing is on the Navigation tab of the RynthSuite Settings window."],
             );
         }
         let where_to = match self
@@ -1136,7 +1136,7 @@ impl Pen<'_, '_, '_, '_> {
         let no_file = v
             .file
             .is_none()
-            .then_some("A new route has no file yet: use Save as.");
+            .then_some("Use Save as to save this route.");
         let no_trail = if !v.crumbs_on {
             Some("Breadcrumbs are off.")
         } else if v.crumbs.len() < 2 {
@@ -1161,7 +1161,7 @@ impl Pen<'_, '_, '_, '_> {
         vec![
             Item::new("new", "New route").says("A new, empty route. Save it under a name for Hunting a route to follow it."),
             Item::new("trail", "New from my trail").not(trail_why).says("A new route from your trail since your last portal or recall, walked once and not saved. The route open is left as it was."),
-            Item::new("back", "New from my trail, the way back").not(trail_why).says("A new route from your trail the other way round, walked once and not saved. It is the way back to where you came in."),
+            Item::new("back", "New Route from Reversed Trail").not(trail_why).says("Create an unsaved, single-pass route that follows your trail back to the last portal or recall. Travel does not start automatically. Use Save as to keep the route."),
             Item::new("dungeon", "New from the dungeon patrol").not(dungeon_why).says("The lap the Dungeon Patrol walks from where you stand, as a new loop that is not saved. The route open is left as it was. Its doorway points are kept when you save it."),
             Item::new("save as", "Save as\u{2026}").ruled().says("Save the route under a new name. Hunting a route follows it."),
             Item::new("rename", "Rename\u{2026}").not(no_file),
@@ -1291,7 +1291,7 @@ impl Pen<'_, '_, '_, '_> {
                 .map(|t| {
                     Item::new(
                         &t.to_string(),
-                        &format!("Within {} metres of the line", tenths_words(*t)),
+                        &format!("Within {} meters of the line", tenths_words(*t)),
                     )
                 })
                 .collect(),

@@ -28,6 +28,7 @@ mod radar_land;
 mod retail_ui;
 mod selection;
 mod sense_marks;
+mod shortcut_tips;
 mod spell_bars;
 mod spell_dimming;
 mod target_debuffs;

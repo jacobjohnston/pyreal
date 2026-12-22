@@ -1,8 +1,9 @@
 //! RynthSuite's Crafting window (RynthAi's Mini Remote Crafting tab, its Kits part and
 //! Auto-confirm crafting): Auto-confirm crafting and its percent; Make Kits, with Min Chance,
 //! Kits to Make, a row a kit with what the pack makes, its chances and Make Kits, Stop and how the
-//! last run went; and Make Kits When Low with its two numbers. Every change goes to the run
-//! controller as a `/ra autoconfirm` or `/ra kits` word, which keeps the settings.
+//! last run went; and Make Kits When Low with its two numbers. A second page holds the tinkering
+//! calculator. Every change goes to the run controller as a `/ra autoconfirm`, `/ra kits` or
+//! `/ra tinker` word, which keeps the settings.
 
 use pyreal_rynthai_panel::flat::{self, Look};
 use pyreal_rynthai_panel::theme::Theme;
@@ -14,12 +15,18 @@ use crate::draw::Rect;
 use crate::ui::kit::Ctx;
 use crate::ui::paint::Painter;
 
+mod tinker;
+
+/// The window's pages.
+const PAGES: [&str; 2] = ["Kits", "Tinkering"];
+
 /// The number boxes' keyboard ids.
 const PERCENT_FIELD: u32 = 0x0C4A_9000;
 const FLOOR_FIELD: u32 = 0x0C4A_9001;
 const COUNT_FIELD: u32 = 0x0C4A_9002;
 const BELOW_FIELD: u32 = 0x0C4A_9003;
 const UP_TO_FIELD: u32 = 0x0C4A_9004;
+const TINKER_FLOOR_FIELD: u32 = 0x0C4A_9005;
 
 /// A number box being typed into: its field and what it holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,8 +134,28 @@ impl Windows {
         None
     }
 
-    #[allow(clippy::too_many_lines)]
+    /// The page tabs, then the chosen page.
     fn crafting_body(&mut self, ui: &mut Ui<'_, '_, '_>, panel: Rect) {
+        let ctl = ui.px(flat::CONTROL_H);
+        let tabs_r = Rect::new(panel.x, panel.y, panel.w.min(ui.px(240.0)), ctl);
+        let page = self.crafting_tab.min(PAGES.len() - 1);
+        if let Some(chosen) = flat::tabs(ui, "page", tabs_r, &PAGES, Some(page), None) {
+            self.crafting_tab = chosen;
+            self.crafting_typing = None;
+            self.crafting_confirm = false;
+            self.tinker_confirm = false;
+        }
+        let top = tabs_r.bottom() + ui.px(8.0);
+        let rest = Rect::new(panel.x, top, panel.w, panel.bottom() - top);
+        if page == 1 {
+            self.tinker_body(ui, rest);
+        } else {
+            self.kits_body(ui, rest);
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn kits_body(&mut self, ui: &mut Ui<'_, '_, '_>, panel: Rect) {
         let t = ui.t;
         let (gap, ctl) = (ui.px(6.0), ui.px(flat::CONTROL_H));
         let line_h = ui.px(flat::ROW_H);
@@ -269,9 +296,24 @@ impl Windows {
             y += line_h;
         }
         let parts_w = chance_x - parts_x - gap;
+        let chance_w = key_x - chance_x - gap;
         for (n, row) in v.kits.iter().enumerate() {
             let parts = wrapped(ui, &dim, parts_w, &row.parts);
-            let lines = parts.len().max(row.chances.len()).max(1);
+            // A chance keeps to its column, clear of Make Kits.
+            let under = ui.style(Face::Narrow11, t.hi, 0.0);
+            let chances: Vec<(bool, String)> = row
+                .chances
+                .iter()
+                .flat_map(|(text, low)| {
+                    let lines = if *low {
+                        wrapped(ui, &under, chance_w, &format!("{text}, under the floor"))
+                    } else {
+                        wrapped(ui, &dim, chance_w, text)
+                    };
+                    lines.into_iter().map(|l| (*low, l))
+                })
+                .collect();
+            let lines = parts.len().max(chances.len()).max(1);
             #[allow(clippy::cast_precision_loss)] // LINT-OK: a few lines.
             let row_h = line_h * lines as f32 + ui.px(4.0);
             let band = Rect::new(x, y, w, row_h);
@@ -284,18 +326,10 @@ impl Windows {
                 let ly = ty + line_h * i as f32;
                 ui.text(dim, parts_x, ly, line_h, l);
             }
-            for (i, (text, under)) in row.chances.iter().enumerate() {
+            for (i, (low, l)) in chances.iter().enumerate() {
                 #[allow(clippy::cast_precision_loss)] // LINT-OK: a few lines.
                 let ly = ty + line_h * i as f32;
-                let (style, shown) = if *under {
-                    (
-                        ui.style(Face::Narrow11, t.hi, 0.0),
-                        format!("{text}, under the floor"),
-                    )
-                } else {
-                    (dim, text.clone())
-                };
-                ui.text(style, chance_x, ly, line_h, &shown);
+                ui.text(if *low { under } else { dim }, chance_x, ly, line_h, l);
             }
             let why = if v.run_on {
                 "Stop the run first, because kits are made only while it is stopped."
@@ -464,8 +498,14 @@ impl Windows {
         ui.text(dim, x, y, line_h, &status);
         let foot = "The ingredients are Soft Bandages, Treated Hyssop and Treated Mandrake, and \
                     Healing must be trained. Also /ra kits.";
-        let foot_y = (y + line_h + gap).max(panel.bottom() - line_h);
-        ui.text(dim, x, foot_y, line_h, foot);
+        let lines = wrapped(ui, &dim, w, foot);
+        #[allow(clippy::cast_precision_loss)] // LINT-OK: a few lines.
+        let foot_h = line_h * lines.len() as f32;
+        let mut foot_y = (y + line_h + gap).max(panel.bottom() - foot_h);
+        for l in lines {
+            ui.text(dim, x, foot_y, line_h, &l);
+            foot_y += line_h;
+        }
         for w in words {
             let rest: Vec<&str> = w.iter().map(String::as_str).collect();
             self.automation_word(&rest);

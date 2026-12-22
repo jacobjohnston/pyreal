@@ -2494,6 +2494,204 @@ pub fn step_field(
     step_boxes(p, ctx, r, usable, signs)
 }
 
+/// A number over `r` within `range` ([`crate::number`]): a minus box, the number with `unit`
+/// after it and a plus box, on the stepper's square boxes. The number to set, on the frame it
+/// changes.
+pub fn number_field(
+    p: &mut Painter<'_>,
+    ctx: &mut Ctx<'_>,
+    r: Rect,
+    value: f64,
+    range: crate::number::Range,
+    unit: &str,
+    usable: bool,
+) -> Option<f64> {
+    number_field_keyed(p, ctx, r, 0, value, range, unit, usable)
+}
+
+/// [`number_field`] known by `id` while it has the keyboard, wherever it is drawn, rather than by
+/// its place.
+#[allow(clippy::too_many_arguments)]
+pub fn number_field_keyed(
+    p: &mut Painter<'_>,
+    ctx: &mut Ctx<'_>,
+    r: Rect,
+    id: u32,
+    value: f64,
+    range: crate::number::Range,
+    unit: &str,
+    usable: bool,
+) -> Option<f64> {
+    step_ground(p, ctx, r, (usable, usable));
+    let key = if id == 0 {
+        crate::edit::line_key(r, NUMBER_KEY)
+    } else {
+        number_key(id)
+    };
+    let mut face = KitNumber { p, ctx };
+    crate::number::field(&mut face, key, r, value, range, unit, usable)
+}
+
+/// What a kit number is known by, mixed into its place.
+const NUMBER_KEY: u32 = 0x4E55_4D42;
+
+/// What a [`number_field_keyed`] of `id` is known by while it has the keyboard, wherever it is
+/// drawn ([`crate::number::take_typed`]).
+#[must_use]
+pub fn number_key(id: u32) -> u64 {
+    (1 << 63) | u64::from(id ^ NUMBER_KEY)
+}
+
+/// The stepper's look for a [`crate::number`] field.
+struct KitNumber<'s, 'p, 'c> {
+    p: &'s mut Painter<'p>,
+    ctx: &'s mut Ctx<'c>,
+}
+
+impl crate::number::Face for KitNumber<'_, '_, '_> {
+    fn input(&mut self) -> &mut InputFrame {
+        self.ctx.input
+    }
+
+    fn time(&self) -> f64 {
+        self.ctx.time
+    }
+
+    fn parts(&self, r: Rect) -> (Rect, Rect, Rect) {
+        let (left, field, right, _) = step_rects(r);
+        (left, field, right)
+    }
+
+    fn step_box(&mut self, b: Rect, plus: bool, usable: bool, tip: Option<&str>) -> bool {
+        let over = if usable {
+            self.ctx.over(&b)
+        } else {
+            self.ctx.stop(&b);
+            false
+        };
+        let pressed = over && self.ctx.input.down[0];
+        step_box(self.p, b, !plus, true, usable, over, pressed);
+        if let Some(t) = tip.filter(|_| over) {
+            tooltip(self.p, self.ctx, t, &[]);
+        }
+        over && self.ctx.input.clicked(&b)
+    }
+
+    fn number_box(
+        &mut self,
+        r: Rect,
+        text: &mut String,
+        unit: &str,
+        focused: &mut bool,
+        usable: bool,
+    ) -> bool {
+        use crate::edit;
+        use crate::input::vk;
+        let (p, ctx) = (&mut *self.p, &mut *self.ctx);
+        let k = p.scale;
+        let tuck = (r.h / 16.0).round().max(1.0);
+        let inner = r.inset(tuck + 3.0 * k);
+        let inner = Rect::new(inner.x, r.y, inner.w, r.h);
+        let colour = if usable {
+            ctx.colours.text()
+        } else {
+            p.art.palette().label_disabled
+        };
+        let mut pressed_in = false;
+        if usable {
+            let input = &mut *ctx.input;
+            input.nav.note(r, crate::nav::Kind::Text, &input.occluders);
+            if ctx.input.pressed[0] {
+                if ctx.input.hover(&r) {
+                    *focused = true;
+                    pressed_in = true;
+                    ctx.input.pressed[0] = false;
+                    ctx.input.captured = true;
+                } else {
+                    *focused = false;
+                }
+            }
+            ctx.over_quiet(&r);
+        }
+        let unit_style =
+            TextStyle::new(Family::Body, 11.0, ctx.colours.dim()).edge(ctx.colours.edge());
+        let unit_w = if unit.is_empty() {
+            0.0
+        } else {
+            p.measure(&unit_style, unit) + 3.0 * k
+        };
+        if !*focused {
+            // The dropdown's size, stepped down to fit before the text is cut.
+            let room = inner.w - unit_w;
+            let mut points = 13.0;
+            let mut style = TextStyle::new(Family::Body, points, colour).edge(ctx.colours.edge());
+            while points > 11.0 && p.measure(&style, text) > room {
+                points -= 0.5;
+                style = TextStyle::new(Family::Body, points, colour).edge(ctx.colours.edge());
+            }
+            let shown = p.fit(&style, text, room);
+            let w = p.measure(&style, &shown);
+            let x = (inner.x + (inner.w - w - unit_w) / 2.0).round();
+            p.text_in(&style, Rect::new(x, r.y, w + 1.0, r.h), Align::Left, &shown);
+            if unit_w > 0.0 {
+                let ux = x + w + 3.0 * k;
+                p.text_in(
+                    &unit_style,
+                    Rect::new(ux, r.y, unit_w, r.h),
+                    Align::Left,
+                    unit,
+                );
+            }
+            return false;
+        }
+        ctx.input.text_focus = true;
+        let style = TextStyle::new(Family::Body, 13.0, colour).edge(ctx.colours.edge());
+        let w = p.measure(&style, text);
+        let room = inner.w - unit_w;
+        let area = if w + 3.0 * k >= room {
+            Rect::new(inner.x, inner.y, room, inner.h)
+        } else {
+            Rect::new(
+                (inner.x + (inner.w - w - unit_w) / 2.0).round(),
+                inner.y,
+                w + 3.0 * k,
+                inner.h,
+            )
+        };
+        edit::begin(ctx.input, edit::line_key(r, NUMBER_KEY), text);
+        let double = pressed_in && ctx.input.double;
+        edit::pointer(p, ctx.input, &style, text, area, pressed_in, double);
+        edit::keys(ctx.input, text, 16);
+        let entered = ctx.input.take_key(vk::ENTER);
+        if ctx.input.take_key(vk::ESCAPE) {
+            *focused = false;
+        }
+        let top = p.text_top(&style, r.y, r.h);
+        let caret_top = (r.y + (r.h - p.line_height(&style)) / 2.0).round();
+        let blink = (ctx.time * 2.0).fract() < 0.5;
+        let drawn = edit::draw(
+            p,
+            &mut ctx.input.edit,
+            &style,
+            text,
+            area,
+            top,
+            caret_top,
+            blink,
+        );
+        if unit_w > 0.0 {
+            let ux = (area.x + drawn.min(area.w) + 3.0 * k).round();
+            p.text_in(
+                &unit_style,
+                Rect::new(ux, r.y, unit_w, r.h),
+                Align::Left,
+                unit,
+            );
+        }
+        entered
+    }
+}
+
 /// What a [`step_slider`] was asked for this frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum StepSlide {
@@ -3593,7 +3791,7 @@ pub fn filter_box(
 }
 
 /// The Clear button's tooltip: its name and what it does.
-pub const CLEAR_TIP: (&str, &str) = ("Clear", "Empties the box and shows the whole list again.");
+pub const CLEAR_TIP: (&str, &str) = ("Clear", "Clear the search and show all results.");
 
 /// What a filter box's Clear did this frame ([`clear_control`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

@@ -1430,15 +1430,8 @@ impl PluginUi {
                 let value = num(n, "value").unwrap_or(lo.max(0.0)).clamp(lo, hi.max(lo));
                 let field = Rect::new(r.x + label, r.y, (r.w - label).max(0.0), r.h);
                 let usable = enabled(n);
-                let set = kit::step_field(
-                    p,
-                    ctx,
-                    field,
-                    &number_text(value),
-                    (usable && value > lo, usable && value < hi),
-                    false,
-                )
-                .map(|d| snap(value + f64::from(d) * step, lo, hi, 0.0));
+                let range = pyreal_ui_kit::number::Range::new(lo, hi.max(lo), step);
+                let set = kit::number_field_keyed(p, ctx, field, id, value, range, "", usable);
                 if let Some(v) = set {
                     self.inputs.push(Input::Set {
                         plugin,

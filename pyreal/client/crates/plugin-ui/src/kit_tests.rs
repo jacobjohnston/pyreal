@@ -353,8 +353,9 @@ fn a_number_steps_and_a_button_and_a_toggle_report_their_clicks() {
     h.frame(&views);
     h.frame(&views);
     let c = controls(&h);
-    // The number's two arrows share a line; the button is under them, the toggle under that.
-    let (down, up) = (c[0], c[1]);
+    // The number's minus, its box and its plus share a line; the button is under them, the
+    // toggle under that.
+    let (down, up) = (c[0], c[2]);
     let out = h.click(&views, up.x + 2.0, up.y + 2.0);
     assert_eq!(
         out,
@@ -377,13 +378,13 @@ fn a_number_steps_and_a_button_and_a_toggle_report_their_clicks() {
         ),
         "{out:?}"
     );
-    let go = c[2];
+    let go = c[3];
     let out = h.click(&views, go.x + 2.0, go.y + 2.0);
     assert!(
         matches!(&out[..], [Input::Click { node, .. }] if node == "go"),
         "{out:?}"
     );
-    let tick = c[3];
+    let tick = c[4];
     let out = h.click(&views, tick.x + 2.0, tick.y + 2.0);
     assert!(
         matches!(&out[..], [Input::Toggle { value: false, .. }]),

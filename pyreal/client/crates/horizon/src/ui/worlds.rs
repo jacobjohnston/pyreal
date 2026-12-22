@@ -162,34 +162,41 @@ pub struct Worlds {
     /// The sign-in's boxes and buttons last frame, and the kept accounts' rows while their list
     /// is open, for tests.
     pub sign_in_drawn: crate::ui::clients::Drawn,
+    /// Where the Explore panel was drawn last frame, for tests.
+    pub explore_drawn: Option<Rect>,
+    /// Where the newer release's notice was drawn last frame, for tests.
+    pub notice_drawn: Option<Rect>,
+    /// The notice's light holds still, as in Low-Power Mode.
+    pub still: bool,
+    /// The notice's border of light.
+    notice_border: pyreal_ui_kit::glow_border::GlowBorder,
 }
 
 /// Play Several's button and heading.
 pub const SEVERAL_TITLE: &str = "Play Multiple Accounts";
 /// Play Several's first line.
 pub const SEVERAL_INTRO: &str =
-    "Tick the characters to play. Each opens in its own window, a few seconds after the one before.";
+    "Select one character per account. Each character opens in a separate window, a few seconds apart.";
 /// Play Several with no characters kept.
-pub const NO_CHARACTERS: &str =
-    "No characters yet. Log in to a world once and its characters are kept here.";
+pub const NO_CHARACTERS: &str = "Log in to a server once to see your characters here.";
 /// The Remove button of the question a kept account's minus asks.
 const REMOVE: &str = "Remove";
 
 /// What removing `account` from a world's list asks.
 #[must_use]
 pub fn remove_account_text(account: &str) -> String {
-    format!("Remove the account \"{account}\" and its saved password?")
+    format!("Remove \"{account}\" and its saved password from Pyreal?")
 }
 
 /// The arrow at the Account box's end that opens the list of accounts kept for the world, for
 /// tests.
-pub const KEPT_ACCOUNTS: &str = "Kept accounts";
+pub const KEPT_ACCOUNTS: &str = "Saved accounts";
 /// Play Several while no world has characters of two accounts.
 pub const ONE_ACCOUNT: &str =
-    "One character plays per account. To add another account's characters, log in with it from \
-     the world list.";
+    "You can play one character per account. Log in with another account from the server list to \
+     add its characters.";
 /// While the worlds' rules are checked.
-pub const CHECKING: &str = "Checking each world's rules...";
+pub const CHECKING: &str = "Checking server rules...";
 
 /// The account among `kept` named `typed`, in any case, when its password is kept.
 fn kept_password<'a>(kept: &'a [KeptAccount], typed: &str) -> Option<&'a KeptAccount> {
@@ -267,6 +274,8 @@ impl Worlds {
         let mut asked = Asked::default();
         let logo = logo(p);
         self.fill_dats(&view.dats);
+        self.explore_drawn = None;
+        self.notice_drawn = None;
         let modal =
             self.form.is_some() || self.removing.is_some() || self.removing_account.is_some();
         if !view.dats.ready || self.dats_open {
@@ -296,8 +305,8 @@ impl Worlds {
         self.form_box(p, ctx, requests);
         if let Some((slug, name)) = self.removing.clone() {
             let text =
-                format!("Remove {name} from the list, with its accounts and saved passwords?");
-            match message_box(p, ctx, "Remove World", &text, &["Remove", "Cancel"]) {
+                format!("Remove {name} and all its saved accounts and passwords from Pyreal?");
+            match message_box(p, ctx, "Remove Server", &text, &["Remove", "Cancel"]) {
                 Some(0) => {
                     requests.push(FrontDoorRequest::RemoveWorld { slug });
                     self.removing = None;
@@ -373,10 +382,16 @@ impl Worlds {
             quit,
             report,
             notice,
-        } = ListLayout::new(p.screen, k, logo);
+        } = ListLayout::new(p.screen, k, logo, view.update.is_some());
         kit::grounded_panel(p, list, 0.85, 2);
+        // A newer release at the column's top, the row and the panels under it.
+        self.notice_drawn = notice;
+        if let Some((u, r)) = view.update.as_ref().zip(notice) {
+            self.notice_border.draw(p, r, ctx.time, self.still);
+            update_notice(p, ctx, u, r, modal, requests);
+        }
         let head = TextStyle::new(Family::Heading, 22.0, ctx.colours.heading()).edge(0xFF00_0000);
-        p.text(&head, list.x + 16.0 * k, list.y + 10.0 * k, "Worlds");
+        p.text(&head, list.x + 16.0 * k, list.y + 10.0 * k, "Servers");
         // Up and down the list, at the panel's top right, for the selected world.
         let place = selected
             .as_ref()
@@ -423,7 +438,12 @@ impl Worlds {
         let info_style = TextStyle::new(Family::Numerals, 13.0, 0xFFC8_D8E8).edge(0xFF00_0000);
         if view.worlds.is_empty() {
             let dim = TextStyle::new(Family::Body, 14.0, 0xFFA0_A8B0).edge(0xFF00_0000);
-            p.text(&dim, area.x + 4.0 * k, area.y, "No worlds yet: Add one.");
+            p.text(
+                &dim,
+                area.x + 4.0 * k,
+                area.y,
+                "Add a server to get started.",
+            );
         }
         #[allow(clippy::cast_precision_loss)]
         let content = row_h * view.worlds.len() as f32;
@@ -464,7 +484,7 @@ impl Worlds {
         p.list.pop_clip();
         // The list's own buttons, along its foot.
         // Known Worlds at the right end, as wide as its label; the rest from the left.
-        let known_w = (kit::button_label_width(p, "Known Worlds") + 40.0 * k).max(110.0 * k);
+        let known_w = (kit::button_label_width(p, "Server Directory") + 40.0 * k).max(110.0 * k);
         let bw = (110.0 * k).min((list.w - 32.0 * k - 3.0 * gap - known_w) / 3.0);
         let by = list.bottom() - 48.0 * k;
         let at = |i: f32| Rect::new(list.x + 16.0 * k + (bw + gap) * i, by, bw, 32.0 * k);
@@ -492,7 +512,7 @@ impl Worlds {
             }
         }
         let known = Rect::new(list.right() - 16.0 * k - known_w, by, known_w, 32.0 * k);
-        if kit::button(p, ctx, known, "Known Worlds", !modal) {
+        if kit::button(p, ctx, known, "Server Directory", !modal) {
             self.directory_open = true;
             requests.push(FrontDoorRequest::ReadDirectory { again: false });
         }
@@ -533,18 +553,10 @@ impl Worlds {
         } else {
             sign.y
         };
-        // A newer release at the foot, between the list and Quit; Explore stays above it.
-        let notice = view.update.as_ref().zip(notice);
-        let floor = match notice {
-            Some((_, r)) if r.right() > sign.x => quit.y.min(r.y),
-            _ => quit.y,
-        };
         let explore = Rect::new(sign.x, top, sign.w, 132.0 * k);
-        if explore.bottom() + gap <= floor && !explore_eras(&view.dats).is_empty() {
+        if explore.bottom() + gap <= quit.y && !explore_eras(&view.dats).is_empty() {
+            self.explore_drawn = Some(explore);
             self.explore(p, ctx, view, requests, explore, modal);
-        }
-        if let Some((u, r)) = notice {
-            update_notice(p, ctx, u, r, modal, requests);
         }
         // Signing in to the selected world.
         self.sign_in_drawn = crate::ui::clients::Drawn::default();
@@ -659,7 +671,7 @@ impl Worlds {
             &label,
             remember.right() + 8.0 * k,
             remember.y + 2.0 * k,
-            "Remember the password",
+            "Remember password",
         );
         let go = Rect::new(x, sign.y + 236.0 * k, fw, 36.0 * k);
         ctx.input.nav.home(go);
@@ -741,7 +753,12 @@ impl Worlds {
         let dim = TextStyle::new(Family::Body, 13.0, 0xFFC8_D8E8).edge(0xFF00_0000);
         let x = r.x + 16.0 * k;
         p.text(&head, x, r.y + 10.0 * k, "Explore");
-        p.text(&dim, x, r.y + 42.0 * k, "Fly over Dereth with no server.");
+        p.text(
+            &dim,
+            x,
+            r.y + 42.0 * k,
+            "Explore Dereth offline in fly mode.",
+        );
         let eras = explore_eras(&view.dats);
         let gap = 10.0 * k;
         #[allow(clippy::cast_precision_loss)]
@@ -874,9 +891,9 @@ impl Worlds {
             r.x + 16.0 * k,
             r.y + 10.0 * k,
             if form.slug.is_some() {
-                "Edit World"
+                "Edit Server"
             } else {
-                "Add a World"
+                "Add Server"
             },
         );
         let x = r.x + 16.0 * k;
@@ -946,12 +963,12 @@ impl Worlds {
         let dim = TextStyle::new(Family::Body, 13.0, 0xFFC8_D8E8).edge(0xFF00_0000);
         let name_style = TextStyle::new(Family::Body, 17.0, 0xFFFF_FFFF).edge(0xFF00_0000);
         let info_style = TextStyle::new(Family::Numerals, 13.0, 0xFFC8_D8E8).edge(0xFF00_0000);
-        p.text(&head, r.x + 16.0 * k, r.y + 10.0 * k, "Known Worlds");
+        p.text(&head, r.x + 16.0 * k, r.y + 10.0 * k, "Server Directory");
         p.text(
             &dim,
             r.x + 180.0 * k,
             r.y + 16.0 * k,
-            "Worlds listed on the Dereth Network. Add one to play there.",
+            "Click Add beside a server in the Dereth Network directory to add it to your server list.",
         );
         // The search, and reading the list again.
         let x = r.x + 16.0 * k;
@@ -981,11 +998,11 @@ impl Worlds {
             .collect();
         if shown.is_empty() {
             let text = if d.reading {
-                "Loading worlds..."
+                "Loading servers..."
             } else if d.worlds.is_empty() {
-                "The world list did not load. Press Refresh to try again."
+                "The server list failed to load. Select Refresh to try again."
             } else {
-                "No worlds match the search."
+                "No servers match your search."
             };
             p.text(&dim, area.x + 8.0 * k, area.y + 8.0 * k, text);
         }
@@ -1114,7 +1131,7 @@ impl Worlds {
             let on = self.ticked.iter().any(|t| t.same(c));
             p.fill(rr, if on { 0xC020_4070 } else { 0x8010_1830 });
             let tick = Rect::new(rr.x + 8.0 * k, rr.y + 6.0 * k, 20.0 * k, 20.0 * k);
-            drawn.controls.push((format!("tick {}", c.name), tick));
+            drawn.controls.push((format!("select {}", c.name), tick));
             if let Some(now) = kit::checkbox(p, ctx, tick, on) {
                 if inside {
                     if now {
@@ -1251,9 +1268,9 @@ impl Worlds {
         let fw = (640.0 - 32.0) * k;
         let intro = p.wrap(
             &dim,
-            "Pyreal draws the world from the game's own data files. Choose the End of Retail \
-             folder, which holds client_portal.dat. A world of 2005 also needs the February 2005 \
-             folder, and a world of 1999 needs the 1999 Retail CD folder.",
+            "Choose the End of Retail folder containing client_portal.dat. For 2005 servers, also \
+             select the February 2005 folder. For 1999 servers, also select the 1999 Retail CD \
+             folder.",
             fw,
         );
         let problem = view
@@ -1393,19 +1410,17 @@ impl Worlds {
         let label = TextStyle::new(Family::Body, 13.0, ctx.colours.text()).edge(0xFF00_0000);
         let dim = TextStyle::new(Family::Body, 13.0, 0xFFC8_D8E8).edge(0xFF00_0000);
         p.text(&label, r.x, r.y, "Art Packs (optional)");
-        let first = if view.packs.is_empty() {
-            "The world is drawn with the built-in art pack."
-        } else {
-            "Drawn over the built-in art pack. Choose one in Settings, Display."
-        };
-        p.text(&dim, r.x, r.y + 20.0 * k, first);
-        let mut y = r.y + 44.0 * k;
+        let first = art_pack_intro(p, view, r.w);
+        for (i, line) in first.iter().enumerate() {
+            p.text(&dim, r.x, r.y + (20.0 + lines_tall(i)) * k, line);
+        }
+        let mut y = r.y + (44.0 + lines_tall(first.len() - 1)) * k;
         for pack in &view.packs {
             let row = Rect::new(r.x, y, r.w, (PACK_ROW - 4.0) * k);
             p.fill(row, 0x4010_1820);
             let drawn = view.chosen.as_deref() == Some(pack.path.as_str());
             let text = match (&pack.problem, drawn) {
-                (Some(_), _) => format!("{}   (will not open)", pack.label()),
+                (Some(_), _) => format!("{}   (unavailable)", pack.label()),
                 (None, true) => format!("{}   (drawn)", pack.label()),
                 (None, false) => pack.label(),
             };
@@ -1451,13 +1466,26 @@ fn art_pack_status(p: &Painter<'_>, view: &crate::art_packs::ArtPacksView, w: f3
         .unwrap_or_default()
 }
 
-/// The art packs' library's height in a library `w` wide, unscaled: its rows, and the status's
-/// lines past the first.
+/// What the art packs' library says under its heading, wrapped in a library `w` wide.
+fn art_pack_intro(p: &Painter<'_>, view: &crate::art_packs::ArtPacksView, w: f32) -> Vec<String> {
+    let dim = TextStyle::new(Family::Body, 13.0, 0xFFC8_D8E8).edge(0xFF00_0000);
+    let text = if view.packs.is_empty() {
+        "Using the built-in art pack."
+    } else {
+        "Select an art pack with Selected Art Pack, under Surfaces & Detail in the Graphics \
+         settings. It overrides matching assets in the built-in pack."
+    };
+    p.wrap(&dim, text, w)
+}
+
+/// The art packs' library's height in a library `w` wide, unscaled: its rows, and the intro's and
+/// the status's lines past the first.
 fn art_pack_library_tall(p: &Painter<'_>, view: &crate::art_packs::ArtPacksView, w: f32) -> f32 {
     #[allow(clippy::cast_precision_loss)]
     let rows = PACK_ROW * view.packs.len() as f32;
     let status = art_pack_status(p, view, w).len().saturating_sub(1);
-    96.0 + rows + lines_tall(status)
+    let intro = art_pack_intro(p, view, w).len().saturating_sub(1);
+    96.0 + rows + lines_tall(status + intro)
 }
 
 impl Worlds {
@@ -1483,8 +1511,8 @@ impl Worlds {
             &dim,
             r.x + 120.0 * k,
             r.y + 16.0 * k,
-            "Experimental. An installed plugin loads while it is ticked; nothing a source lists \
-             is reviewed by Pyreal.",
+            "Experimental. Checked plugins load automatically. Pyreal does not review plugins from \
+             these sources.",
         );
         let gap = 24.0 * k;
         let left = Rect::new(
@@ -1510,7 +1538,7 @@ impl Worlds {
                 &dim,
                 area.x + 8.0 * k,
                 area.y + 8.0 * k,
-                "None yet: install one from a file or a source.",
+                "No plugins installed. Install from a file or choose a source.",
             );
         }
         #[allow(clippy::cast_precision_loss)]
@@ -1620,7 +1648,7 @@ impl Worlds {
                 &dim,
                 right.x,
                 y + 4.0 * k,
-                "No sources: add one by its address.",
+                "Enter a URL to add a plugin source.",
             );
             y += 26.0 * k;
         }
@@ -1667,7 +1695,7 @@ impl Worlds {
                 &dim,
                 area.x + 8.0 * k,
                 area.y + 8.0 * k,
-                "Nothing more to install from the sources.",
+                "No other plugins available from these sources.",
             );
         }
         #[allow(clippy::cast_precision_loss)]
@@ -1805,10 +1833,15 @@ fn logo(p: &mut Painter<'_>) -> Rect {
 /// How tall the newer release's notice is, unscaled.
 const NOTICE_H: f32 = 52.0;
 
-/// The narrowest the notice is drawn, unscaled.
-const NOTICE_MIN_W: f32 = 220.0;
+/// The room between the notice and the row under it, unscaled: its glow and a clear margin.
+const NOTICE_GAP: f32 = 30.0;
 
-/// The newer release's notice across `r`: what is out, and its Download button.
+/// The notice's icon, and its side, unscaled.
+pub const NOTICE_ICON: &str = "icon.update";
+const NOTICE_ICON_SIDE: f32 = 28.0;
+
+/// The newer release's notice's contents across `r`, over its border of light: its icon, what is
+/// out, and its Download button.
 fn update_notice(
     p: &mut Painter<'_>,
     ctx: &mut Ctx<'_>,
@@ -1818,10 +1851,19 @@ fn update_notice(
     requests: &mut Vec<FrontDoorRequest>,
 ) {
     let k = p.scale;
-    kit::grounded_panel(p, r, 0.85, 2);
     let open = notice_button(p, r);
+    let side = NOTICE_ICON_SIDE * k;
+    let mut x = r.x + 10.0 * k;
+    if let Some(icon) = p.piece(NOTICE_ICON) {
+        p.sprite(
+            &icon,
+            Rect::new(x, r.y + (r.h - side) / 2.0, side, side),
+            0xFFFF_FFFF,
+        );
+        x += side + 8.0 * k;
+    }
     let style = TextStyle::new(Family::Body, 14.0, ctx.colours.heading()).edge(0xFF00_0000);
-    let room = open.x - r.x - 20.0 * k;
+    let room = open.x - x - 4.0 * k;
     let whole = format!("Pyreal {} is available.", u.version);
     // Too long for one line, it breaks after the version.
     let lines = if p.measure(&style, &whole) <= room {
@@ -1833,10 +1875,10 @@ fn update_notice(
     #[allow(clippy::cast_precision_loss)]
     let mut y = r.y + (r.h - line_h * lines.len() as f32) / 2.0;
     for line in &lines {
-        p.text(&style, r.x + 12.0 * k, y, line);
+        p.text(&style, x, y, line);
         y += line_h;
     }
-    if kit::button(p, ctx, open, "Download", !modal) {
+    if kit::button_go(p, ctx, open, "Download", !modal) {
         requests.push(FrontDoorRequest::OpenUpdate);
     }
     if !modal && ctx.input.hover(&open) {
@@ -1851,9 +1893,8 @@ fn notice_button(p: &Painter<'_>, r: Rect) -> Rect {
     Rect::new(r.right() - 14.0 * k - w, r.y + (r.h - h) / 2.0, w, h)
 }
 
-/// The world list's places: the client's button row, Play Several and the sign-in under it, the
-/// list, Quit at the column's foot, and the newer release's notice between the list and Quit where
-/// it fits.
+/// The world list's places: the newer release's notice when there is one, the client's button
+/// row under it, Play Several and the sign-in under that, the list, and Quit at the column's foot.
 struct ListLayout {
     row: Rect,
     several: Rect,
@@ -1866,38 +1907,34 @@ struct ListLayout {
 
 impl ListLayout {
     /// The places on a `screen` at `k`, the row and both panels lowered below the `logo` where
-    /// the row would meet it.
-    fn new(screen: (f32, f32), k: f32, logo: Rect) -> Self {
+    /// the row would meet it. With a `notice` it takes the row's place, the row and the sign-in's
+    /// column [`NOTICE_GAP`] under it; the list stays where it was.
+    fn new(screen: (f32, f32), k: f32, logo: Rect, notice: bool) -> Self {
         let (sw, sh) = screen;
         let gap = 10.0 * k;
         let sign_x = sw - 420.0 * k;
         let row_h = 32.0 * k;
-        let row_y = if sign_x < logo.right() + 24.0 * k {
+        let mut row_y = if sign_x < logo.right() + 24.0 * k {
             logo.bottom() + gap
         } else {
             140.0 * k - row_h - gap
         };
+        // The list starts where Play Several would without a notice.
+        let list_y = row_y + row_h + gap;
+        let notice = notice.then(|| Rect::new(sign_x, row_y, 380.0 * k, NOTICE_H * k));
+        if let Some(n) = notice {
+            row_y = n.bottom() + NOTICE_GAP * k;
+        }
         let top = row_y + row_h + gap;
         let several = Rect::new(sign_x, top, 380.0 * k, row_h);
         let sign_y = several.bottom() + gap;
         let sign = Rect::new(sign_x, sign_y, 380.0 * k, top + 330.0 * k - sign_y);
         let list_w = (sw * 0.45).max(360.0 * k).min(sign.x - 70.0 * k);
         let bottom = sh - 60.0 * k;
-        let list = Rect::new(40.0 * k, top, list_w, bottom - top);
+        let list = Rect::new(40.0 * k, list_y, list_w, bottom - list_y);
         let cw = (sign.w - 2.0 * gap) / 3.0;
         let quit = Rect::new(sign.right() - cw, bottom - 32.0 * k, cw, 32.0 * k);
         let report = Rect::new(quit.x - gap - cw, quit.y, cw, quit.h);
-        // Bottom-aligned with the list and the buttons, centred between them.
-        let span = report.x - list.right();
-        let w = (380.0 * k).min(span - 2.0 * gap);
-        let notice = (w >= NOTICE_MIN_W * k).then(|| {
-            Rect::new(
-                list.right() + (span - w) / 2.0,
-                bottom - NOTICE_H * k,
-                w,
-                NOTICE_H * k,
-            )
-        });
         Self {
             row: Rect::new(sign_x, row_y, sign.w, row_h),
             several,
@@ -2011,7 +2048,7 @@ mod data_files_tests {
     #[test]
     fn the_data_files_text_wraps_inside_the_panel() {
         let status = format!(
-            "Would not open: the file at {} is not an art pack",
+            "The file could not be opened (the file at {} is not an art pack).",
             "/Users/someone/Library/Application_Support/Pyreal/packs/remastered_textures_v2.zip"
         );
         for (scale, screen) in [
@@ -2339,64 +2376,66 @@ mod list_layout_tests {
                     fade: 1.0,
                 };
                 let logo = logo(&mut p);
-                let at = ListLayout::new(screen, k, logo);
-                let case = format!("{screen:?} at {step}");
-                assert!(!meet(at.row, logo), "{case}: the row meets the logo");
-                assert!(
-                    at.row.bottom() < at.several.y && at.several.bottom() < at.sign.y,
-                    "{case}: Play Several is not between the row and the sign-in"
-                );
-                assert!(
-                    (at.several.x - at.sign.x).abs() < 0.01
-                        && (at.several.w - at.sign.w).abs() < 0.01,
-                    "{case}: Play Several is not as wide as the sign-in"
-                );
-                assert!(
-                    kit::button_label_width(&p, SEVERAL_TITLE) < at.several.w,
-                    "{case}: Play Several's label fits"
-                );
-                assert!(
-                    at.sign.y + 272.0 * k < at.sign.bottom(),
-                    "{case}: Log In is off the sign-in"
-                );
-                assert!(
-                    at.row.bottom() < at.list.y,
-                    "{case}: the row meets the list"
-                );
-                assert!(!meet(at.list, logo) && !meet(at.sign, logo), "{case}");
-                assert!(
-                    at.row.y >= 0.0 && at.row.right() <= screen.0,
-                    "{case}: off screen"
-                );
-                let cw = (at.row.w - 20.0 * k) / 3.0;
-                assert!(
-                    kit::button_label_width(&p, "Data Files") < cw,
-                    "{case}: the labels fit"
-                );
-                assert!(
-                    !meet(at.report, at.quit)
-                        && !meet(at.report, at.list)
-                        && !meet(at.report, at.sign),
-                    "{case}: Report a Bug meets Quit or a panel"
-                );
-                assert!(
-                    kit::button_label_width(&p, "Report a Bug") < at.report.w,
-                    "{case}: Report a Bug's label fits"
-                );
-                if let Some(n) = at.notice {
+                for notice in [false, true] {
+                    let at = ListLayout::new(screen, k, logo, notice);
+                    let case = format!("{screen:?} at {step}, notice {notice}");
+                    assert!(!meet(at.row, logo), "{case}: the row meets the logo");
                     assert!(
-                        !meet(n, at.list) && !meet(n, at.report) && !meet(n, at.sign),
-                        "{case}: the update notice meets a panel or a button"
+                        at.row.bottom() < at.several.y && at.several.bottom() < at.sign.y,
+                        "{case}: Play Several is not between the row and the sign-in"
                     );
                     assert!(
-                        (n.bottom() - at.quit.bottom()).abs() < 0.01
-                            && (n.bottom() - at.list.bottom()).abs() < 0.01,
-                        "{case}: the update notice is not on the foot"
+                        (at.several.x - at.sign.x).abs() < 0.01
+                            && (at.several.w - at.sign.w).abs() < 0.01,
+                        "{case}: Play Several is not as wide as the sign-in"
                     );
-                    let (left, right) = (n.x - at.list.right(), at.report.x - n.right());
-                    assert!((left - right).abs() < 0.01, "{case}: off centre");
+                    assert!(
+                        kit::button_label_width(&p, SEVERAL_TITLE) < at.several.w,
+                        "{case}: Play Several's label fits"
+                    );
+                    assert!(
+                        at.sign.y + 272.0 * k < at.sign.bottom(),
+                        "{case}: Log In is off the sign-in"
+                    );
+                    assert!(
+                        !meet(at.row, at.list) && (notice || at.row.bottom() < at.list.y),
+                        "{case}: the row meets the list"
+                    );
+                    assert!(!meet(at.list, logo) && !meet(at.sign, logo), "{case}");
+                    assert!(
+                        at.row.y >= 0.0 && at.row.right() <= screen.0,
+                        "{case}: off screen"
+                    );
+                    let cw = (at.row.w - 20.0 * k) / 3.0;
+                    assert!(
+                        kit::button_label_width(&p, "Data Files") < cw,
+                        "{case}: the labels fit"
+                    );
+                    assert!(
+                        !meet(at.report, at.quit)
+                            && !meet(at.report, at.list)
+                            && !meet(at.report, at.sign),
+                        "{case}: Report a Bug meets Quit or a panel"
+                    );
+                    assert!(
+                        kit::button_label_width(&p, "Report a Bug") < at.report.w,
+                        "{case}: Report a Bug's label fits"
+                    );
+                    if let Some(n) = at.notice {
+                        assert!(
+                            !meet(n, logo) && n.y >= 0.0 && n.right() <= screen.0,
+                            "{case}: the notice meets the logo or leaves the screen"
+                        );
+                        assert!(
+                            (n.x - at.row.x).abs() < 0.01
+                                && (n.w - at.row.w).abs() < 0.01
+                                && n.bottom() + pyreal_ui_kit::glow_border::REACH * k < at.row.y,
+                            "{case}: the notice or its glow is not clear above the row"
+                        );
+                    }
+                    assert_eq!(at.notice.is_some(), notice, "{case}");
+                    lowered |= at.row.y > logo.bottom();
                 }
-                lowered |= at.row.y > logo.bottom();
             }
         }
         assert!(lowered, "a narrow window lowers the row below the logo");
@@ -2407,20 +2446,26 @@ mod list_layout_tests {
 mod update_notice_tests {
     use super::*;
 
-    /// The world list drawn once on a `screen` at `k` with the pointer pressed at `click`: what
-    /// the player asked, and where the notice and the panels stood.
+    /// The interface's own pieces, read once for a test.
+    fn art() -> crate::art::Art {
+        crate::art::Art::new(std::sync::Arc::new(crate::pieces::Pieces::built_in()))
+    }
+
+    /// The world list drawn once with `art` on a `screen` at `k` with the pointer pressed at
+    /// `click`: what the player asked, the list's state after, and where the panels stood.
     fn frame(
+        art: &crate::art::Art,
         screen: (f32, f32),
         k: f32,
         update: Option<&str>,
+        signing_in: bool,
         click: Option<(f32, f32)>,
-    ) -> (Vec<FrontDoorRequest>, ListLayout, Rect) {
-        let art = crate::art::Art::new(std::sync::Arc::new(crate::pieces::Pieces::built_in()));
+    ) -> (Vec<FrontDoorRequest>, Worlds, ListLayout) {
         let colours = crate::ui::colours::Colours::default();
         let mut list = crate::draw::DrawList::default();
         let mut p = Painter {
             list: &mut list,
-            art: &art,
+            art,
             scale: k,
             screen,
             fade: 1.0,
@@ -2445,14 +2490,19 @@ mod update_notice_tests {
             airborne: false,
             pad_family: pyreal_input::pad::PadFamily::default(),
         };
-        let view = FrontDoorView {
-            worlds: vec![WorldRow {
+        let worlds = if signing_in {
+            vec![WorldRow {
                 slug: "w".into(),
                 name: "World".into(),
                 host: "localhost".into(),
                 port: 9000,
                 ..WorldRow::default()
-            }],
+            }]
+        } else {
+            Vec::new()
+        };
+        let view = FrontDoorView {
+            worlds,
             dats: DatsView {
                 ready: true,
                 ..DatsView::default()
@@ -2470,16 +2520,19 @@ mod update_notice_tests {
             &mut crate::ui::Outcome::default(),
         );
         let logo = logo(&mut p);
-        (requests, ListLayout::new(screen, k, logo), logo)
+        (
+            requests,
+            w,
+            ListLayout::new(screen, k, logo, update.is_some()),
+        )
     }
 
-    /// The notice's button on a `screen` at `k`, where the layout puts it.
-    fn button(screen: (f32, f32), k: f32, r: Rect) -> Rect {
-        let art = crate::art::Art::new(std::sync::Arc::new(crate::pieces::Pieces::built_in()));
+    /// The notice's button with `art` on a `screen` at `k`, where it was drawn at `r`.
+    fn button(art: &crate::art::Art, screen: (f32, f32), k: f32, r: Rect) -> Rect {
         let mut list = crate::draw::DrawList::default();
         let p = Painter {
             list: &mut list,
-            art: &art,
+            art,
             scale: k,
             screen,
             fade: 1.0,
@@ -2487,44 +2540,127 @@ mod update_notice_tests {
         notice_button(&p, r)
     }
 
+    /// Whether `a` and `b` share any area.
+    fn meet(a: Rect, b: Rect) -> bool {
+        a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
+    }
+
     fn centre(r: Rect) -> (f32, f32) {
         (r.x + r.w / 2.0, r.y + r.h / 2.0)
     }
 
-    /// The notice sits at the foot between the list and Quit, and its button asks the host to
-    /// open the release page.
+    /// The notice sits at the top of the sign-in's column at its width, with the row, Play Several,
+    /// the sign-in and Explore lower by it and [`NOTICE_GAP`], the list where it was, and the
+    /// buttons at the column's foot still clear under them, at 100%, 150% and 200% on the windows
+    /// that offer them, with a world to sign in to and with none.
     #[test]
-    fn the_notice_is_drawn_on_the_front_door_and_its_button_asks_the_host() {
-        let (screen, k) = ((1280.0, 800.0), 800.0 / 1080.0);
-        let (none, at, logo) = frame(screen, k, Some("0.1.3"), None);
-        assert!(none.is_empty());
-        let r = at.notice.expect("room between the list and Quit");
-        for other in [logo, at.row, at.several, at.sign, at.list, at.quit] {
-            assert!(
-                r.right() <= other.x
-                    || other.right() <= r.x
-                    || r.bottom() <= other.y
-                    || other.bottom() <= r.y,
-                "the notice at {r:?} meets {other:?}"
-            );
+    fn the_notice_sits_above_the_row_and_moves_the_column_down_at_each_scale() {
+        let art = art();
+        let mut cases = 0;
+        for screen in [
+            (800.0, 600.0),
+            (1024.0, 768.0),
+            (1280.0, 720.0),
+            (1280.0, 800.0),
+            (1366.0, 768.0),
+            (1920.0, 1080.0),
+            (2560.0, 1440.0),
+            (2560.0, 1600.0),
+            (2880.0, 1800.0),
+            (3024.0, 1964.0),
+            (3840.0, 2160.0),
+        ] {
+            for step in [1.0, 1.5, 2.0] {
+                if !crate::scale::offered(step, screen) {
+                    continue;
+                }
+                let k = (screen.1 / 1080.0).clamp(0.5, 1.0) * step;
+                for signing_in in [true, false] {
+                    let case = format!("{screen:?} at {step}, signing in {signing_in}");
+                    let (_, w, at) = frame(&art, screen, k, Some("0.6.0"), signing_in, None);
+                    let (_, alone, before) = frame(&art, screen, k, None, signing_in, None);
+                    let n = w.notice_drawn.expect(&case);
+                    assert_eq!(Some(n), at.notice, "{case}");
+                    assert!(
+                        (n.x - at.sign.x).abs() < 0.01 && (n.w - at.sign.w).abs() < 0.01,
+                        "{case}: the notice {n:?} is not in line with the column"
+                    );
+                    assert!(
+                        (n.y - before.row.y).abs() < 0.01,
+                        "{case}: the notice is not where the row was"
+                    );
+                    let shift = n.h + NOTICE_GAP * k;
+                    for (name, now, was) in [
+                        ("row", at.row, before.row),
+                        ("Play Several", at.several, before.several),
+                        ("sign-in", at.sign, before.sign),
+                    ] {
+                        assert!(
+                            (now.y - was.y - shift).abs() < 0.01 && (now.x - was.x).abs() < 0.01,
+                            "{case}: the {name} did not move down by the notice"
+                        );
+                    }
+                    assert_eq!(at.list, before.list, "{case}: the notice moved the list");
+                    assert!(
+                        !meet(n, at.list) && !meet(at.sign, at.list),
+                        "{case}: the column meets the list"
+                    );
+                    let explore = w.explore_drawn.expect(&case);
+                    let was = alone.explore_drawn.expect(&case);
+                    assert!(
+                        (explore.y - was.y - shift).abs() < 0.01
+                            && explore.bottom() + 10.0 * k <= at.quit.y,
+                        "{case}: Explore did not move down with the sign-in or meets Quit"
+                    );
+                    assert_eq!(alone.notice_drawn, None, "{case}");
+                    let open = button(&art, screen, k, n);
+                    assert!(
+                        open.x > n.x + 200.0 * k && open.right() <= n.right(),
+                        "{case}: the Download button {open:?} is off the notice"
+                    );
+                    cases += 1;
+                }
+            }
         }
-        let open = button(screen, k, r);
-        assert!(open.x > r.x + 150.0 * k && open.right() <= r.right());
-        let (asked, ..) = frame(screen, k, Some("0.1.3"), Some(centre(open)));
-        assert_eq!(asked, [FrontDoorRequest::OpenUpdate]);
-        // With nothing newer there is no notice to press.
-        let (asked, ..) = frame(screen, k, None, Some(centre(open)));
-        assert!(asked.is_empty());
+        assert!(cases >= 30, "{cases}");
     }
 
-    /// On the smallest window, 800 by 600, the notice still fits between the list and Quit.
+    /// The notice shows only while a newer release is known, and its button asks the host to
+    /// open the release page.
+    #[test]
+    fn the_notice_shows_only_for_a_newer_release_and_its_button_asks_the_host() {
+        let art = art();
+        let (screen, k) = ((1280.0, 800.0), 800.0 / 1080.0);
+        let (none, w, _) = frame(&art, screen, k, Some("0.6.0"), true, None);
+        assert!(none.is_empty());
+        let r = w.notice_drawn.expect("a newer release is known");
+        let open = button(&art, screen, k, r);
+        let (asked, ..) = frame(&art, screen, k, Some("0.6.0"), true, Some(centre(open)));
+        assert_eq!(asked, [FrontDoorRequest::OpenUpdate]);
+        // With nothing newer there is no notice to press.
+        let (asked, w, _) = frame(&art, screen, k, None, true, Some(centre(open)));
+        assert!(asked.is_empty());
+        assert_eq!(w.notice_drawn, None);
+    }
+
+    /// On the smallest window, 800 by 600, the notice and its button still fit.
     #[test]
     fn the_notice_fits_the_smallest_window() {
+        let art = art();
         let (screen, k) = ((800.0, 600.0), 600.0 / 1080.0);
-        let (_, at, _) = frame(screen, k, None, None);
-        let r = at.notice.expect("room between the list and Quit");
-        let open = button(screen, k, r);
-        let (asked, ..) = frame(screen, k, Some("0.1.3"), Some(centre(open)));
+        let (_, w, _) = frame(&art, screen, k, Some("0.6.0"), true, None);
+        let r = w.notice_drawn.expect("a newer release is known");
+        let open = button(&art, screen, k, r);
+        let (asked, ..) = frame(&art, screen, k, Some("0.6.0"), true, Some(centre(open)));
         assert_eq!(asked, [FrontDoorRequest::OpenUpdate]);
+    }
+
+    /// The notice's icon is one of the interface's own pieces.
+    #[test]
+    fn the_notice_s_icon_is_a_piece() {
+        let art = art();
+        for k in [1.0, 1.5, 2.0] {
+            assert!(art.piece(NOTICE_ICON, k).is_some(), "{k}");
+        }
     }
 }

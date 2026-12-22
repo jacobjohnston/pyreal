@@ -137,6 +137,14 @@ fn a_warning_typed_or_stepped_is_kept_with_the_character() {
     assert_eq!(h.ui.windows.component_watch.warn_at(LEAD_SCARAB), 25);
     click(&mut h, &state, centre(c.warn_up));
     assert_eq!(h.ui.windows.component_watch.warn_at(LEAD_SCARAB), 26);
+    // Shift-click steps ten, down and back up, and the minus is on the number's left.
+    assert!(c.warn_down.right() <= c.warn.x && c.warn.right() <= c.warn_up.x);
+    h.input.shift = true;
+    click(&mut h, &state, centre(c.warn_down));
+    assert_eq!(h.ui.windows.component_watch.warn_at(LEAD_SCARAB), 16);
+    click(&mut h, &state, centre(c.warn_up));
+    h.input.shift = false;
+    assert_eq!(h.ui.windows.component_watch.warn_at(LEAD_SCARAB), 26);
     let mut again = pyreal_horizon::ui::panels::component_watch::ComponentWatch::default();
     again.load_for(Some(&dir), &state.address, &state.name);
     assert_eq!(

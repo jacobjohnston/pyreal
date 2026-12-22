@@ -17,7 +17,7 @@ use pyreal_client_contract::UiRequest;
 use crate::art::{Family, Sprite};
 use crate::draw::{with_alpha, Anchor, Argb, Rect, WHITE};
 use crate::ui::colours;
-use crate::ui::game::{BlipKind, GameState, Relation};
+use crate::ui::game::{BlipKind, GameState, Item, Relation};
 use crate::ui::kit::{self, Ctx};
 use crate::ui::layout;
 use crate::ui::paint::{Align, Painter, TextStyle};
@@ -131,8 +131,8 @@ pub fn short_number(n: u32) -> String {
 pub const SPELL_ROWS: (usize, usize) = (1, 5);
 
 /// What the HUD Layout window's spell bar row count does.
-const SPELL_ROWS_NOTE: &str = "Sets how many rows of spells the spell bar shows in the magic \
-     stance. Each row holds the next twelve spells of the tab.";
+const SPELL_ROWS_NOTE: &str = "Set how many rows appear on the spell bar in magic mode. Each row \
+     shows the next 12 spells in the tab.";
 
 /// A bar row's slots, and how far one row stands above the next.
 const ROW_SLOTS: usize = 12;
@@ -202,6 +202,8 @@ struct Tip {
     lines: Vec<String>,
     /// Line `i`'s own colour, where it has one.
     colours: Vec<u32>,
+    /// The item of the shortcut it is for, whose details stand in for it once drawn.
+    item: Option<pyreal_primitives::ObjectId>,
 }
 
 /// The icon at the top of the screen while panels are out in windows of their own, and its list.
@@ -266,6 +268,8 @@ pub struct Hud {
     pub retail_hidden: std::collections::BTreeSet<&'static str>,
     /// The shortcut slots a drag can land on, on screen, with their slot numbers.
     pub drop_slots: Vec<(Rect, u32)>,
+    /// The carried item of the shortcut the pointer is on this frame, for the windows to show.
+    shortcut_item: Option<Item>,
     /// The world and character the layout was loaded for.
     layout_for: Option<String>,
     /// The HUD Layout window was open last frame.
@@ -374,7 +378,7 @@ pub struct Hud {
 }
 
 /// What a new player is asked about the keys, once in the world.
-pub const KEY_LAYOUT_QUESTION: &str = "Which keys would you like to play with? Modern uses W, A, S and D to move and Q and E to side step. Classic uses the original game's keys, with Z and C to side step and X to walk backwards. You can change this later in Settings under Key Bindings.";
+pub const KEY_LAYOUT_QUESTION: &str = "Which keys would you like to play with? Modern uses W, A, S and D to move and Q and E to sidestep. Classic uses the original game's keys, with Z and C to sidestep and X to walk backwards. You can change this later in Settings under Key Bindings.";
 
 /// The action that logs the character out (Shift+Escape), and the one that also quits.
 pub const ACTION_LOG_OUT: u32 = 0x1000_0026;
@@ -560,6 +564,10 @@ pub fn window_for_action(action: u32) -> Option<WindowId> {
         // Navigate's key, offered with RynthSuite's Navigation window.
         a if a == pyreal_client_contract::actions::pyreal::NAVIGATE.0 => WindowId::Navigation,
         a if a == pyreal_client_contract::actions::pyreal::TOGGLE_RYNTHSUITE.0 => WindowId::RynthAi,
+        // Offered only on DreamWeave, so the key does nothing elsewhere.
+        a if a == pyreal_client_contract::actions::pyreal::TOGGLE_DREAMWEAVE.0 => {
+            WindowId::DreamWeave
+        }
         a if a == pyreal_client_contract::actions::pyreal::TOGGLE_COMMAND_BUTTONS.0 => {
             WindowId::CommandButtons
         }
@@ -577,6 +585,14 @@ pub fn offer_rynthsuite_keys(keys: &mut crate::ui::game::KeyBindingsView, rynths
     if !rynthsuite {
         keys.rows
             .retain(|r| !window_for_action(r.action).is_some_and(WindowId::is_rynthsuite));
+    }
+}
+
+/// The key page's rows, without the DreamWeave window's key while its window is not offered.
+pub fn offer_dreamweave_key(keys: &mut crate::ui::game::KeyBindingsView, shown: bool) {
+    if !shown {
+        let dreamweave = pyreal_client_contract::actions::pyreal::TOGGLE_DREAMWEAVE.0;
+        keys.rows.retain(|r| r.action != dreamweave);
     }
 }
 
@@ -1282,6 +1298,9 @@ impl Hud {
             self.cross_bars(p, ctx, state, out);
         } else {
             element!("hotbars", self.hotbars(p, ctx, state, windows, out));
+            if let Some(item) = self.shortcut_item.take() {
+                windows.hover_shortcut(item);
+            }
         }
         element!(
             "jump",
@@ -1428,16 +1447,21 @@ impl Hud {
         }
         let hint = "Drag to move; the wheel changes the size.";
         p.text(&dim, body.x + 8.0 * k, body.y + 50.0 * k, hint);
-        // The rows the spell bar shows: the count in a box that is read only, with a step down
-        // and a step up either side.
+        // The rows the spell bar shows: the count, with a step down and a step up either side.
         let y = body.y + 80.0 * k;
         p.text(&text, body.x + 8.0 * k, y + 4.0 * k, "Spell Bar Rows");
         let rows = self.rows_shown();
         let bh = 26.0 * k;
         let pick = Rect::new(body.x + 150.0 * k, y, 136.0 * k, bh);
-        let usable = (rows > SPELL_ROWS.0, rows < SPELL_ROWS.1);
-        if let Some(step) = kit::step_field(p, ctx, pick, &rows.to_string(), usable, true) {
-            self.rows_edit = Some(if step < 0 { rows - 1 } else { rows + 1 });
+        // LINT-OK: a handful of rows.
+        #[allow(clippy::cast_precision_loss)]
+        let (lo, hi, at) = (SPELL_ROWS.0 as f64, SPELL_ROWS.1 as f64, rows as f64);
+        let range = kit::number::Range::new(lo, hi, 1.0);
+        if let Some(n) = kit::number_field(p, ctx, pick, at, range, "", true) {
+            // LINT-OK: within the spell bar's rows.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let n = n as usize;
+            self.rows_edit = Some(n);
         }
         if ctx.over(&Rect::new(body.x, y, body.w, bh)) {
             self.tip("Spell Bar Rows", vec![SPELL_ROWS_NOTE.into()]);
@@ -1512,7 +1536,16 @@ impl Hud {
             title: title.into(),
             lines,
             colours: Vec::new(),
+            item: None,
         });
+    }
+
+    /// The windows drew the details of item `shown` this frame: a shortcut's tooltip for it gives
+    /// way to them.
+    pub fn details_shown(&mut self, shown: Option<pyreal_primitives::ObjectId>) {
+        if shown.is_some() && self.tip.as_ref().is_some_and(|t| t.item == shown) {
+            self.tip = None;
+        }
     }
 
     /// The colours of the tooltip's lines this frame, in order; a line without one reads 0.
@@ -2654,13 +2687,24 @@ impl Hud {
                         if let Some(b) = &button {
                             let line = b.line.trim();
                             lines.push(if line.is_empty() {
-                                "This button has no chat line yet.".into()
+                                "No chat command assigned.".into()
                             } else {
                                 format!("Sends {line}")
                             });
                         }
                         if let Some(set) = &set {
                             lines.extend(crate::ui::panels::equipment_sets::tip_lines(set));
+                        }
+                        // An item shortcut shows the item's details once carried, as its tile does.
+                        let item = (bar == 1 && button.is_none() && set.is_none())
+                            .then(|| state.shortcuts.iter().find(|s| s.index as usize == i))
+                            .flatten()
+                            .filter(|s| s.spell.is_none())
+                            .and_then(|s| s.object);
+                        let carried = item
+                            .and_then(|id| crate::ui::panels::equipment_sets::carried(state, id));
+                        if item.is_some() && carried.is_none() {
+                            lines.push("You are not carrying this item.".into());
                         }
                         let mut colours = vec![0; lines.len()];
                         if let Some(why) = unready {
@@ -2682,6 +2726,12 @@ impl Hud {
                             if let Some(tip) = self.tip.as_mut() {
                                 tip.colours = colours;
                             }
+                        }
+                        if let Some(it) = carried {
+                            if let Some(tip) = self.tip.as_mut() {
+                                tip.item = Some(it.id);
+                            }
+                            self.shortcut_item = Some(it.clone());
                         }
                     }
                 }
@@ -4932,6 +4982,7 @@ pub fn window_key_action(id: WindowId) -> Option<u32> {
         WindowId::Admin => pyreal_client_contract::actions::pyreal::TOGGLE_ADMIN_WINDOW.0,
         WindowId::BugReport => pyreal_client_contract::actions::pyreal::TOGGLE_BUG_REPORT.0,
         WindowId::RynthAi => pyreal_client_contract::actions::pyreal::TOGGLE_RYNTHSUITE.0,
+        WindowId::DreamWeave => pyreal_client_contract::actions::pyreal::TOGGLE_DREAMWEAVE.0,
         _ => return None,
     })
 }

@@ -27,6 +27,8 @@ pub(in crate::ui::panels) fn apply(v: &mut PetsView, a: &PetsAsk) {
         PetsAsk::Range(m) => v.range = *m,
         PetsAsk::Monsters(n) => v.monsters = *n,
         PetsAsk::Refill(b) => v.refill = *b,
+        // The Items window's Pets drawer shows it.
+        PetsAsk::RefillAt(_) => {}
         PetsAsk::Element(e) => v.element.clone_from(e),
         PetsAsk::KiteMetres(m) => v.kite_metres = *m,
         PetsAsk::KiteTagFirst(b) => v.kite_tag_first = *b,
@@ -137,7 +139,7 @@ impl Pen<'_, '_, '_, '_> {
             .number_line(
                 &mut y,
                 r,
-                ("Pet range", "metres from you"),
+                ("Pet range", "meters from you"),
                 v.range,
                 (1, MOST_PET_METRES),
             )
@@ -175,7 +177,7 @@ impl Pen<'_, '_, '_, '_> {
             .number_line(
                 &mut y,
                 r,
-                ("Pull", "metres from where it stood"),
+                ("Pull", "meters from where it stood"),
                 v.kite_metres,
                 (LEAST_PULL, MOST_METRES),
             )
@@ -225,6 +227,6 @@ impl Pen<'_, '_, '_, '_> {
         } else {
             format!("{} monsters are", v.monsters)
         };
-        format!("A pet of {element} when {many} within {} metres.", v.range)
+        format!("A pet of {element} when {many} within {} meters.", v.range)
     }
 }

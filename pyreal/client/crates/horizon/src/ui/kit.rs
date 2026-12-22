@@ -5,6 +5,7 @@
 use crate::draw::Rect;
 use crate::ui::paint::Painter;
 
+pub use pyreal_ui_kit::number;
 pub use pyreal_ui_kit::widgets::*;
 
 /// The per-frame context every widget is drawn with: the kit's, and the drag and drop and the

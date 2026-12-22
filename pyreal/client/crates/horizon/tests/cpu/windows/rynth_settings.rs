@@ -327,10 +327,15 @@ fn the_tabs_and_their_rows_are_rynthais_in_its_order() {
     // Missile Ammo Crafting. RynthAi's Patrol Follows Monsters and Attack Through Doors (both
     // 2026-12-11) came after the 362, and so did Keep Hunting After Death, Slayer Must Match
     // Element, Buff with the best melee-defense wand, Loot Salvage Without A UST, Walk to Corpse
-    // Min before opening, Track Monster Locations and the 5 of Chat Messages.
+    // Min before opening, Track Monster Locations and the 5 of Chat Messages. RynthAi's 2026-12-21
+    // snapshot brought the 9 of Heal Others and Interface Text Size; its RynthCore toolbar rows
+    // are among those Pyreal leaves out. The 9 of the Buff Bot are RynthAi's own rows under its
+    // schema's. Fast Weapon Swap, the 2 of Debuff While Armed and Weapon Swaps Per Minute (its
+    // Advanced Settings') too, and the 2 of Use When Passing. Follow Through Portals is Pyreal's
+    // own, as RynthAi's follow takes the leader's portal with no switch.
     assert_eq!(
         rows,
-        362 + 14 + 5 + 4 + 1 + 1 + 1 + 1 - 102 + 2 + 7 + 1 + 1 + 11
+        362 + 14 + 5 + 4 + 1 + 1 + 1 + 1 - 102 + 2 + 7 + 1 + 1 + 11 + 9 + 1 + 9 + 4 + 2 + 1
     );
     let sections: usize = tabs
         .iter()
@@ -341,9 +346,9 @@ fn the_tabs_and_their_rows_are_rynthais_in_its_order() {
                 .count()
         })
         .sum();
-    // Less the 11 sections left with no row; RynthAi's Monster Locations and Chat Messages came
-    // after.
-    assert_eq!(sections, 65 + 4 - 11 + 2);
+    // Less the 11 sections left with no row; RynthAi's Monster Locations, Chat Messages, Heal
+    // Others, the Buff Bot, Debuff While Armed and Use When Passing came after.
+    assert_eq!(sections, 65 + 4 - 11 + 2 + 1 + 1 + 1 + 1);
     // Ids are unique, and every row a condition names is there.
     let mut ids: Vec<&str> = rynth_settings::setting_rows().map(|(_, r)| r.id).collect();
     ids.sort_unstable();

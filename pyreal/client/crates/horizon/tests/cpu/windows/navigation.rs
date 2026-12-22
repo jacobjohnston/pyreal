@@ -55,7 +55,10 @@ fn route() -> NavView {
             NavPointView {
                 text: "/vt nav load x".into(),
                 detail: "/vt nav load x".into(),
-                warn: Some("/vt is another bot's command: Hunting a route does not send it, and passes this step over.".into()),
+                warn: Some(
+                    "Pyreal processes the /vt command locally when the route reaches this step."
+                        .into(),
+                ),
                 ..point(14, NavKind::Chat, "Chat", 42.14, 33.62)
             },
             NavPointView {
@@ -75,7 +78,10 @@ fn route() -> NavView {
         ],
         spacing_tenths: 50,
         reach_tenths: 20,
-        recalls: vec![(48, "Lifestone Recall".into()), (2645, "Portal Recall".into())],
+        recalls: vec![
+            (48, "Lifestone Recall".into()),
+            (2645, "Portal Recall".into()),
+        ],
         ..NavView::default()
     }
 }
@@ -171,7 +177,7 @@ fn pick(h: &mut Harness, state: &GameState, key: &str, item: &str) {
     click(h, state, &format!("item {item}"));
 }
 
-/// The route switched on or off since the last call.
+/// The route switched on or off since the last call; Start's own ask turns it on.
 fn switched(h: &mut Harness) -> Vec<bool> {
     h.ui.windows
         .automation
@@ -182,6 +188,7 @@ fn switched(h: &mut Harness) -> Vec<bool> {
                 feature: BotFeature::CombatRoute,
                 on,
             } => Some(on),
+            AutomationRequest::NavStart => Some(true),
             _ => None,
         })
         .collect()
@@ -667,6 +674,30 @@ fn a_popped_out_step_list_with_the_keyboard_takes_delete_typed_there() {
     assert_eq!(asked(&mut h), vec![NavRequest::Remove(vec![12])]);
 }
 
+/// Start asks for RynthSuite's run with the route open followed, also for a saved route the hunt
+/// doesn't follow yet; Stop turns Hunting a route off alone.
+#[test]
+fn start_asks_for_the_route_open_and_the_run_and_stop_turns_the_route_off() {
+    let (mut h, state) = opened(NavView {
+        hunts: false,
+        ..route()
+    });
+    click(&mut h, &state, "start");
+    assert_eq!(
+        h.ui.windows.automation.take_requests(),
+        [AutomationRequest::NavStart]
+    );
+    running(&mut h, &state);
+    click(&mut h, &state, "stop");
+    assert_eq!(
+        h.ui.windows.automation.take_requests(),
+        [AutomationRequest::Switch {
+            feature: BotFeature::CombatRoute,
+            on: false
+        }]
+    );
+}
+
 #[test]
 fn the_hunt_is_started_or_sent_to_a_step_from_start_the_list_and_its_menu() {
     let (mut h, state) = opened(route());
@@ -706,14 +737,24 @@ fn the_hunt_is_started_or_sent_to_a_step_from_start_the_list_and_its_menu() {
     h.frame(&state);
     click(&mut h, &state, "item Go here next");
     assert_eq!(asked(&mut h), vec![NavRequest::GoTo(15)]);
-    // A route the hunt does not follow can't be steered from here.
+    // A saved route the hunt does not follow can't be steered from here, and Start follows it.
     let (mut h, state) = opened(NavView {
         hunts: false,
         ..route()
     });
     click(&mut h, &state, "step 4");
     click(&mut h, &state, "go here next");
-    // Start and its menu are greyed with the reason.
+    assert!(asked(&mut h).is_empty());
+    pick(&mut h, &state, "start menu", "Start from the nearest step");
+    assert_eq!(asked(&mut h), vec![NavRequest::Nearest]);
+    assert_eq!(switched(&mut h), [true]);
+    // Unsaved, Start and its menu are greyed with the reason.
+    let (mut h, state) = opened(NavView {
+        file: None,
+        hunts: false,
+        dirty: true,
+        ..route()
+    });
     click(&mut h, &state, "start menu");
     assert!(find(&h, "item Start from the nearest step").is_none());
     assert!(asked(&mut h).is_empty() && switched(&mut h).is_empty());
@@ -726,14 +767,14 @@ fn the_routes_end_and_the_route_menu_are_asked_for() {
     click(&mut h, &state, "end Loop");
     pick(&mut h, &state, "route", "Reverse");
     pick(&mut h, &state, "route", "Simplify\u{2026}");
-    click(&mut h, &state, "item Within 2 metres of the line");
+    click(&mut h, &state, "item Within 2 meters of the line");
     pick(&mut h, &state, "route", "Clear all steps\u{2026}");
     assert!(shows(
         &h,
         "Clear every step of Mayoi loop? Undo puts them back."
     ));
     click(&mut h, &state, "clear yes");
-    pick(&mut h, &state, "route", "New from my trail, the way back");
+    pick(&mut h, &state, "route", "New Route from Reversed Trail");
     pick(&mut h, &state, "route", "Clear my trail");
     pick(&mut h, &state, "route", "New route");
     click(&mut h, &state, "record");
@@ -856,7 +897,7 @@ fn across(h: &Harness) -> f32 {
         .texts
         .iter()
         .find_map(|t| {
-            t.split_once(" metres across.")
+            t.split_once(" meters across.")
                 .and_then(|(n, _)| n.parse().ok())
         })
         .expect("the map's legend")
@@ -899,7 +940,7 @@ fn spread(mut view: NavView, by: f32) -> NavView {
 fn outdoors_the_map_fits_the_route_but_shows_no_less_than_the_radar_zoomed_out() {
     // A small loop shows as much as the radar does zoomed all the way out over the land.
     let (h, _) = opened(route());
-    assert!(shows(&h, "600 metres across."));
+    assert!(shows(&h, "600 meters across."));
     assert!(shows(&h, "The next step is ringed in yellow."));
     assert_eq!(map_steps(&h), vec![11, 12, 13, 14, 15]);
     let map = control(&h, "map");

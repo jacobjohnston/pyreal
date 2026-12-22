@@ -245,14 +245,16 @@ impl Windows {
         } else {
             row.map_or(1, |r| r.count.clamp(1, 100))
         };
-        let counts: Vec<String> = (1..=most).map(|n| n.to_string()).collect();
-        let at = usize::try_from(self.player_shop_count.clamp(1, most) - 1).unwrap_or(0);
+        let at = self.player_shop_count.clamp(1, most);
         let cr = Rect::new(left, fy, 90.0 * k, 24.0 * k);
-        let refs: Vec<&str> = counts.iter().map(String::as_str).collect();
         if row.is_some() && !v.trade_shop {
             drawn.controls.push(("count".into(), cr));
-            if let Some(i) = kit::stepper(p, ctx, cr, &refs, at) {
-                self.player_shop_count = u32::try_from(i + 1).unwrap_or(1);
+            let range = kit::number::Range::new(1.0, most.into(), 1.0);
+            if let Some(n) = kit::number_field(p, ctx, cr, at.into(), range, "", true) {
+                // LINT-OK: within 1 and the most there is.
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let n = n as u32;
+                self.player_shop_count = n;
             }
         }
         let buy = row.map(|r| {

@@ -285,6 +285,12 @@ impl Windows {
         }
     }
 
+    /// The HUD's pointer is on a shortcut to `item`, carried: its details are drawn as an item
+    /// tile's are, from the windows' next frame.
+    pub fn hover_shortcut(&mut self, item: Item) {
+        self.shortcut_item = Some(item);
+    }
+
     /// Paste `item` to the chat line. An item not yet assessed is asked about first, while Assess
     /// on Hover is on, and pasted when the answer comes or after [`paste_item::WAIT`] without it.
     pub(super) fn paste_item(

@@ -391,13 +391,6 @@ impl Windows {
         if ctx.input.hover(&head.wanted_label) {
             self.tip = Some(("Wanted".into(), vec![WANTED_TIP.into()]));
         }
-        // A count still being typed whose box lost the keyboard elsewhere (the chat line, another
-        // window) is set before the rows draw.
-        if let Some((wcid, warn)) = self.component_typing {
-            if self.typing_field != component_field(wcid, warn) {
-                self.set_typed_count(state, out);
-            }
-        }
         let area = component_list_rect(body, k);
         let whole = component_watch::listed(
             &state.components,
@@ -490,137 +483,61 @@ impl Windows {
                 &item_counts::thousands(carried),
             );
             // The warning: Pyreal's own, kept with the character.
-            if let Some(n) = self.count_box(p, ctx, state, r.warn, c.wcid, true, warn, out) {
-                self.component_watch.set_warn(c.wcid, n);
-            }
-            let step = if ctx.input.shift { 10 } else { 1 };
-            if kit::step_button(p, ctx, r.warn_up, true, "", warn < MOST_WANTED) {
-                self.component_watch
-                    .set_warn(c.wcid, (warn + step).min(MOST_WANTED));
-            }
-            if kit::step_button(p, ctx, r.warn_down, false, "", warn > 0) {
-                self.component_watch.set_warn(c.wcid, (warn - step).max(0));
+            let range = kit::number::Range::new(0.0, MOST_WANTED.into(), 1.0);
+            let id = component_field(c.wcid, true);
+            if let Some(n) =
+                kit::number_field_keyed(p, ctx, r.warn_number, id, warn.into(), range, "", true)
+            {
+                self.component_watch.set_warn(c.wcid, count(n));
             }
             // Wanted: the game's, which its component buying fills to.
-            if let Some(level) =
-                self.count_box(p, ctx, state, r.wanted, c.wcid, false, c.desired, out)
+            let id = component_field(c.wcid, false);
+            let wanted = c.desired.into();
+            if let Some(n) =
+                kit::number_field_keyed(p, ctx, r.wanted_number, id, wanted, range, "", true)
             {
                 out.requests.push(UiRequest::SetDesiredComponentLevel {
                     wcid: c.wcid,
-                    level,
-                });
-            }
-            if kit::step_button(p, ctx, r.up, true, "", c.desired < MOST_WANTED) {
-                out.requests.push(UiRequest::SetDesiredComponentLevel {
-                    wcid: c.wcid,
-                    level: (c.desired + step).min(MOST_WANTED),
-                });
-            }
-            if kit::step_button(p, ctx, r.down, false, "", c.desired > 0) {
-                out.requests.push(UiRequest::SetDesiredComponentLevel {
-                    wcid: c.wcid,
-                    level: (c.desired - step).max(0),
+                    level: count(n),
                 });
             }
         }
         p.list.pop_clip();
     }
 
-    /// A component's count, as a box that shows it and takes a typed one: a click empties it for
-    /// typing, and what is typed is set when Enter is pressed or the box lets the keyboard go,
-    /// unless Escape let it go. `warn` picks the warning's box over the wanted count's. Returns a
-    /// count typed that differs from `shown`. A box taking the keyboard from another component
-    /// box sets what was typed there first, since the press that moved it never reaches that box.
-    #[allow(clippy::too_many_arguments)]
-    fn count_box(
+    /// The components tab put away: a count being typed is set, as when its box lets go.
+    pub(super) fn leave_components(
         &mut self,
-        p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
         state: &GameState,
-        r: Rect,
-        wcid: u32,
-        warn: bool,
-        shown: i32,
         out: &mut Outcome,
-    ) -> Option<i32> {
-        let field = component_field(wcid, warn);
-        let mine = self.component_typing == Some((wcid, warn));
-        let dropped = mine && ctx.input.keys.contains(&vk::ESCAPE);
-        let mut text = if mine {
-            self.component_typed.clone()
-        } else {
-            shown.to_string()
-        };
-        let entered = kit::text_box_aligned(
-            p,
-            ctx,
-            r,
-            &mut text,
-            &mut self.typing_field,
-            field,
-            crate::ui::paint::Align::Right,
-        );
-        text.retain(|ch| ch.is_ascii_digit());
-        text.truncate(4);
-        let held = self.typing_field == field;
-        if mine {
-            if entered || !held {
-                let set = (!dropped)
-                    .then(|| wanted_typed(&text))
-                    .flatten()
-                    .filter(|n| *n != shown);
-                self.component_typing = None;
-                self.component_typed.clear();
-                if held {
-                    self.typing_field = 0;
-                }
-                return set;
-            }
-            self.component_typed = text;
-        } else if held {
-            self.set_typed_count(state, out);
-            // Just taken, the box starts empty, so what is typed replaces the count.
-            self.component_typing = Some((wcid, warn));
-            self.component_typed.clear();
-        }
-        None
-    }
-
-    /// Set the count typed in a component box that has lost the keyboard to something else.
-    fn set_typed_count(&mut self, state: &GameState, out: &mut Outcome) {
-        let Some((wcid, warn)) = self.component_typing.take() else {
-            return;
-        };
-        let typed = wanted_typed(&std::mem::take(&mut self.component_typed));
-        let Some(n) = typed else {
-            return;
-        };
-        if warn {
-            self.component_watch.set_warn(wcid, n);
-            return;
-        }
-        let held = state
+    ) {
+        let range = kit::number::Range::new(0.0, MOST_WANTED.into(), 1.0);
+        let rows: Vec<(u32, i32)> = state
             .components
             .iter()
             .chain(&state.components_in_world)
             .flat_map(|c| c.rows.iter())
             .chain(state.components_kept.iter().map(|(_, r)| r))
-            .find(|r| r.wcid == wcid)
-            .map(|r| r.desired);
-        if held.is_some_and(|held| held != n) {
-            out.requests
-                .push(UiRequest::SetDesiredComponentLevel { wcid, level: n });
-        }
-    }
-
-    /// The components tab put away: a count being typed is set, as when its box lets go.
-    pub(super) fn leave_components(&mut self, state: &GameState, out: &mut Outcome) {
-        if let Some((wcid, warn)) = self.component_typing {
-            if self.typing_field == component_field(wcid, warn) {
-                self.typing_field = 0;
+            .map(|r| (r.wcid, r.desired))
+            .collect();
+        for (wcid, desired) in rows {
+            for warn in [true, false] {
+                let key = kit::number_key(component_field(wcid, warn));
+                let Some(n) = kit::number::take_typed(ctx.input, key)
+                    .and_then(|t| range.parse(&t))
+                    .map(count)
+                else {
+                    continue;
+                };
+                if warn {
+                    self.component_watch.set_warn(wcid, n);
+                } else if n != desired {
+                    out.requests
+                        .push(UiRequest::SetDesiredComponentLevel { wcid, level: n });
+                }
             }
         }
-        self.set_typed_count(state, out);
     }
 }
 
@@ -650,14 +567,18 @@ pub struct ComponentColumns {
     pub label_name: Rect,
     pub carried: Rect,
     pub carried_label: Rect,
+    /// The warning's count: its box, its plus and minus, and the whole of it.
     pub warn: Rect,
     pub warn_up: Rect,
     pub warn_down: Rect,
     pub warn_label: Rect,
+    pub warn_number: Rect,
+    /// The wanted count: its box, its plus and minus, and the whole of it.
     pub wanted: Rect,
     pub up: Rect,
     pub down: Rect,
     pub wanted_label: Rect,
+    pub wanted_number: Rect,
 }
 
 /// The rows' area of the components tab in the window's `body`: under the tabs, the Tracked
@@ -687,15 +608,25 @@ pub fn component_columns(body: Rect, k: f32, bar: f32, i: usize, offset: f32) ->
     #[allow(clippy::cast_precision_loss)]
     let y = area.y + i as f32 * row_h - offset;
     let right = area.right() - bar;
-    let side = 24.0 * k;
-    let ay = y + (row_h - side) / 2.0;
-    let down = Rect::new(right - side, ay, side, side);
-    let up = Rect::new(down.x - side - 2.0 * k, ay, side, side);
-    let wanted = Rect::new(up.x - 60.0 * k, y + 6.0 * k, 56.0 * k, 28.0 * k);
-    let warn_down = Rect::new(wanted.x - 14.0 * k - side, ay, side, side);
-    let warn_up = Rect::new(warn_down.x - side - 2.0 * k, ay, side, side);
-    let warn = Rect::new(warn_up.x - 52.0 * k, y + 6.0 * k, 48.0 * k, 28.0 * k);
-    let carried = Rect::new(warn.x - 70.0 * k, y, 58.0 * k, row_h);
+    // Each count is a minus, its box and a plus ([`kit::number_field`]).
+    let span = 110.0 * k;
+    let wanted_number = Rect::new(right - span, y + 6.0 * k, span, 28.0 * k);
+    let warn_number = wanted_number.offset(-(span + 14.0 * k), 0.0);
+    let (down, up) = kit::step_box_rects(wanted_number);
+    let (warn_down, warn_up) = kit::step_box_rects(warn_number);
+    let wanted = Rect::new(
+        down.right(),
+        wanted_number.y,
+        up.x - down.right(),
+        wanted_number.h,
+    );
+    let warn = Rect::new(
+        warn_down.right(),
+        warn_number.y,
+        warn_up.x - warn_down.right(),
+        warn_number.h,
+    );
+    let carried = Rect::new(warn_number.x - 70.0 * k, y, 58.0 * k, row_h);
     let labels = Rect::new(
         area.x,
         area.y - COMPONENT_LABELS * k,
@@ -716,11 +647,13 @@ pub fn component_columns(body: Rect, k: f32, bar: f32, i: usize, offset: f32) ->
         warn,
         warn_up,
         warn_down,
-        warn_label: Rect::new(warn.x, labels.y, warn_down.right() - warn.x, labels.h),
+        warn_label: Rect::new(warn_number.x, labels.y, warn_number.w, labels.h),
+        warn_number,
         wanted,
         up,
         down,
-        wanted_label: Rect::new(wanted.x, labels.y, down.right() - wanted.x, labels.h),
+        wanted_label: Rect::new(wanted_number.x, labels.y, wanted_number.w, labels.h),
+        wanted_number,
     }
 }
 
@@ -733,24 +666,17 @@ fn salvage_slots(items: usize, cols: usize) -> usize {
 /// The most of a component the game lets the player want kept.
 const MOST_WANTED: i32 = 5000;
 
-/// The text-field id of component `wcid`'s wanted box, or its warning's.
+/// The number component `wcid`'s wanted box, or its warning's, is known by.
 const fn component_field(wcid: u32, warn: bool) -> u32 {
     (if warn { 0x4400_0000 } else { 0x4300_0000 }) | (wcid & 0x00FF_FFFF)
 }
 
-/// The wanted count typed, held to what the game allows; `None` while nothing is typed.
-fn wanted_typed(text: &str) -> Option<i32> {
-    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
-    if digits.is_empty() {
-        return None;
-    }
-    // A number too long for the box is more than the game allows.
-    Some(
-        digits
-            .parse::<i32>()
-            .unwrap_or(MOST_WANTED)
-            .clamp(0, MOST_WANTED),
-    )
+/// A count set in a component's box, within what the game allows.
+fn count(n: f64) -> i32 {
+    // LINT-OK: the field keeps it from 0 to the most wanted.
+    #[allow(clippy::cast_possible_truncation)]
+    let n = n.round() as i32;
+    n.clamp(0, MOST_WANTED)
 }
 
 #[cfg(test)]
@@ -768,10 +694,12 @@ mod tests {
 
     #[test]
     fn a_typed_wanted_count_is_held_to_what_the_game_allows() {
-        assert_eq!(wanted_typed(""), None, "nothing typed sets nothing");
-        assert_eq!(wanted_typed("0"), Some(0));
-        assert_eq!(wanted_typed("025"), Some(25));
-        assert_eq!(wanted_typed("9999"), Some(MOST_WANTED));
-        assert_eq!(wanted_typed("99999999999"), Some(MOST_WANTED));
+        let range = kit::number::Range::new(0.0, MOST_WANTED.into(), 1.0);
+        let typed = |t: &str| range.parse(t).map(count);
+        assert_eq!(typed(""), None, "nothing typed sets nothing");
+        assert_eq!(typed("0"), Some(0));
+        assert_eq!(typed("025"), Some(25));
+        assert_eq!(typed("9999"), Some(MOST_WANTED));
+        assert_eq!(typed("99999999999"), Some(MOST_WANTED));
     }
 }
