@@ -394,6 +394,8 @@ pub struct Stored {
     pub count: u32,
     pub icon: Option<u32>,
     pub obj_type: u32,
+    /// Its weenie class, which DreamWeave's `/market vault` names an unnamed stack by.
+    pub wcid: u32,
 }
 
 impl Stored {
@@ -766,6 +768,7 @@ impl Mule {
         &mut self,
         vendor: Option<u32>,
         stock: &[pyreal_client_contract::view::ShopRow],
+        wcid_of: &dyn Fn(u32) -> u32,
         wall: u64,
         now: f64,
     ) -> bool {
@@ -782,6 +785,7 @@ impl Mule {
                 count: u32::try_from(r.amount.max(1)).unwrap_or(1),
                 icon: r.icon.map(|i| i.0),
                 obj_type: r.obj_type,
+                wcid: wcid_of(r.item.0),
             })
             .collect();
         if self.live && self.items.as_ref() == Some(&items) {

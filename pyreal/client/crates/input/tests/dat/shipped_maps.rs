@@ -296,4 +296,10 @@ fn the_shipped_maps_bind_none_of_this_client_s_default_chords() {
         pyreal_client_contract::actions::pyreal::TOGGLE_RYNTHSUITE,
     );
     assert!(pyreal_input::pyreal::DEFAULT_KEYS.contains(&rynthsuite));
+    let dreamweave = (
+        0x20,
+        0x4000_0000,
+        pyreal_client_contract::actions::pyreal::TOGGLE_DREAMWEAVE,
+    );
+    assert!(pyreal_input::pyreal::DEFAULT_KEYS.contains(&dreamweave));
 }

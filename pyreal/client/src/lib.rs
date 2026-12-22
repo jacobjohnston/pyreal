@@ -54,6 +54,10 @@ pub mod bug_report;
 pub mod diagnostics;
 // The Import and Export buttons' file pickers.
 pub mod import_export;
+// Chat Translate's requests, sent off the frame thread.
+pub mod translate;
+// DreamWeave's market website, read off the frame thread for the DreamWeave window.
+pub mod dreamweave_market;
 // The Linux desktop's entry.
 #[cfg(any(test, target_os = "linux"))]
 pub mod desktop_entry;

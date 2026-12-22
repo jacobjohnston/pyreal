@@ -299,6 +299,8 @@ pub mod pyreal {
     /// Tell the plugins the object under the pointer in the world, changing nothing else: no
     /// selection, no use. It has no default key.
     pub const PICK_FOR_PLUGINS: super::ActionId = super::ActionId(0x2000_0072);
+    /// Open the DreamWeave window, or shut it, on DreamWeave while Server-Specific Interfaces is on.
+    pub const TOGGLE_DREAMWEAVE: super::ActionId = super::ActionId(0x2000_0073);
 
     /// The first of the keys the player gives plugins' commands: each of these actions stands for
     /// one command line of one plugin, which the plugin host keeps by the action's index. They have
@@ -1017,6 +1019,7 @@ pub mod names {
         (super::pyreal::NAVIGATE.0, "ToggleTravel"),
         (super::pyreal::TOGGLE_RYNTHSUITE.0, "ToggleRynthSuite"),
         (super::pyreal::PICK_FOR_PLUGINS.0, "PickForPlugins"),
+        (super::pyreal::TOGGLE_DREAMWEAVE.0, "ToggleDreamWeave"),
     ];
 
     /// Every named action: the retail table, then this client's own.

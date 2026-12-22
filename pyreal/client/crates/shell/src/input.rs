@@ -1334,6 +1334,53 @@ mod tests {
         fired
     }
 
+    /// Ctrl+D pressed and let go: the actions it fired.
+    fn ctrl_d(shell: &mut InputShell, pump: &mut crate::pump::Pump, t: &mut u32) -> Vec<ActionId> {
+        let mut fired = Vec::new();
+        for (code, down) in [
+            (Key::CONTROL_LEFT, true),
+            (Key::new(0x44, 0x20), true),
+            (Key::new(0x44, 0x20), false),
+            (Key::CONTROL_LEFT, false),
+        ] {
+            *t += 100;
+            shell.on_message(pump.key_message_for_key(code, down, *t));
+            fired.extend(shell.manager.take_events().iter().map(|e| e.action));
+        }
+        fired
+    }
+
+    /// Ctrl+D (Command+D on a Mac) is the DreamWeave window's key in both interfaces' maps, and
+    /// not D's turn; while a text box has the keyboard it reaches neither.
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn ctrl_d_is_the_dreamweave_key_and_does_nothing_while_typing() {
+        let store = store();
+        let mut shell = InputShell::new(&store, None).expect("the input tables load");
+        let mut pump = crate::pump::Pump::new();
+        let mut t = 3_000u32;
+        let dreamweave = pyreal_client_contract::actions::pyreal::TOGGLE_DREAMWEAVE;
+        let turn =
+            pyreal_client_contract::actions::names::action_for_enum_name("MovementTurnRight")
+                .expect("a retail action");
+        for horizon in [false, true] {
+            shell.activate_horizon(horizon);
+            let fired = ctrl_d(&mut shell, &mut pump, &mut t);
+            assert!(fired.contains(&dreamweave), "horizon {horizon}: {fired:?}");
+            assert!(!fired.contains(&turn), "horizon {horizon}: {fired:?}");
+            shell.set_focused_input_maps(&FOCUSED_TEXT_MAP_REGISTRATIONS);
+            let typing = ctrl_d(&mut shell, &mut pump, &mut t);
+            assert!(
+                !typing.contains(&dreamweave),
+                "horizon {horizon}: {typing:?}"
+            );
+            shell.set_focused_input_maps(&[]);
+        }
+    }
+
     #[test]
     #[cfg_attr(
         not(feature = "retail-dats"),

@@ -1302,9 +1302,11 @@ impl HorizonFrontEnd {
         }
         state.abuse_answer.clone_from(&self.abuse_answer);
         state.key_bindings.clone_from(&self.keys);
+        let dreamweave = state.in_world && self.ui.windows.dreamweave_shown(&state);
         if let Some(keys) = state.key_bindings.as_mut() {
             crate::ui::panels::admin::offer_admin_key(keys, state.is_admin);
             crate::ui::hud::offer_rynthsuite_keys(keys, self.ui.options.rynthsuite);
+            crate::ui::hud::offer_dreamweave_key(keys, dreamweave);
         }
         state.spell_tab_keys = spell_tab_keys(self.keys.as_ref());
         // A disconnection's notice, in the game's words: a token of the disconnect table, or the
@@ -2585,6 +2587,17 @@ impl HorizonFrontEnd {
         self.ui.windows.pets_window(how, now);
     }
 
+    /// RynthAi's `/ra tradeshop` opens the Trade Shop window, and `/ra tradeshop hide` closes it.
+    pub fn trade_shop_window(&mut self, open: bool) {
+        let now = self.ui.time;
+        let id = crate::ui::panels::WindowId::TradeShop;
+        if open {
+            self.ui.windows.open(id, now);
+        } else {
+            self.ui.windows.close(id);
+        }
+    }
+
     /// RynthAi's `/ra ammo show` opens the Settings window at its Combat tab, where Make ammo is.
     pub fn ammo_window(&mut self) {
         let now = self.ui.time;
@@ -3108,7 +3121,10 @@ mod tests {
             UiRequest::CastSpell { spell_id: 2 },
             UiRequest::CombatSetAttackHeight { height: 1 },
             UiRequest::ToggleCombatMode,
-            UiRequest::Inventory(InventoryIntent::Wield { item: id }),
+            UiRequest::Inventory(InventoryIntent::Wield {
+                item: id,
+                wear_armor: false,
+            }),
             UiRequest::DragDrop {
                 item: id,
                 target: DropTarget::EquipCanvas,

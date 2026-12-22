@@ -137,6 +137,7 @@ pub const ACTIONS: &[DerethAction] = {
         one_shot(a::NAVIGATE, class::INTERFACE, "Navigate"),
         one_shot(a::TOGGLE_RYNTHSUITE, class::INTERFACE, "RynthSuite"),
         one_shot(a::PICK_FOR_PLUGINS, class::INTERFACE, "Pick for Plugins"),
+        one_shot(a::TOGGLE_DREAMWEAVE, class::INTERFACE, "DreamWeave"),
         one_shot(a::USE_SPELL_SLOT_13, class::INTERFACE, "Spell Slot 13"),
         one_shot(
             ActionId(a::USE_SPELL_SLOT_13.0 + 1),
@@ -387,8 +388,8 @@ const CTRL: u32 = 0x4000_0000;
 
 /// The default keys of this client's actions, each a key's scan code, its modifiers and the
 /// action: Ctrl+Shift+P shows or hides the performance panel (Command+Shift+P on a Mac), Alt+Z
-/// hides the interface, Shift+F12 opens Report a Bug, and Ctrl+R (Command+R on a Mac) opens
-/// RynthSuite. No shipped key map binds them.
+/// hides the interface, Shift+F12 opens Report a Bug, Ctrl+R (Command+R on a Mac) opens
+/// RynthSuite, and Ctrl+D (Command+D) the DreamWeave window. No shipped key map binds them.
 pub const DEFAULT_KEYS: &[(u16, u32, ActionId)] = &[
     (
         0x19,
@@ -409,6 +410,11 @@ pub const DEFAULT_KEYS: &[(u16, u32, ActionId)] = &[
         0x13,
         CTRL,
         pyreal_client_contract::actions::pyreal::TOGGLE_RYNTHSUITE,
+    ),
+    (
+        0x20,
+        CTRL,
+        pyreal_client_contract::actions::pyreal::TOGGLE_DREAMWEAVE,
     ),
 ];
 
@@ -528,5 +534,14 @@ mod tests {
             DEFAULT_KEYS.len(),
             "no two defaults share a chord"
         );
+    }
+
+    #[test]
+    fn dreamweave_defaults_to_ctrl_d_which_a_mac_hands_the_client_as_command_d() {
+        let dreamweave = pyreal_client_contract::actions::pyreal::TOGGLE_DREAMWEAVE;
+        assert_eq!(name(dreamweave), Some("DreamWeave"));
+        let keys: Vec<_> = DEFAULT_KEYS.iter().filter(|k| k.2 == dreamweave).collect();
+        assert_eq!(keys, [&(0x20, CTRL, dreamweave)], "Ctrl+D");
+        assert!(!crate::labels::KEPT_WITH_COMMAND.contains(&0x20));
     }
 }

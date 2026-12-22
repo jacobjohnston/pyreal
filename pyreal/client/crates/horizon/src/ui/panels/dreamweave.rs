@@ -1,7 +1,8 @@
 //! The DreamWeave window, begun as a port of RynthSuite's `RynthCore.Plugin.RynthDreamWeave`
 //! (RynthServers 2026.11.28.1) and now apart from RynthSuite, in the client's own look, shown only
 //! on DreamWeave whether RynthSuite is on or not: an overview, the quests,
-//! the class abilities, the bank, the account vault ([`mule`]), the leaderboards and the
+//! the class abilities, the bank, the account vault ([`mule`]), the market ([`market`]), the
+//! leaderboards and the
 //! server's commands ([`native`]). Each
 //! is read from what DreamWeave sends: its chat lines as they come, and a command's reply asked
 //! for quietly (on a timer, when a page opens, or after something that changes it).
@@ -17,6 +18,8 @@ pub mod cache;
 pub mod catalog;
 pub mod guide;
 pub mod links;
+pub mod market;
+pub mod market_item;
 pub mod mule;
 pub mod native;
 pub mod quests;
@@ -166,6 +169,8 @@ pub struct DreamWeave {
     pub bank: bank::Bank,
     /// The account vault, its sharing and its activity.
     pub mule: mule::Mule,
+    /// The market's listings and the player's own.
+    pub market: market::Market,
     pub bonus: xp_bonus::XpBonus,
     pub boards: boards::Boards,
     pub abilities: abilities::Abilities,
@@ -369,6 +374,14 @@ impl DreamWeave {
                 .search_command
                 .clone()
                 .unwrap_or_else(|| "/mule search".to_owned()),
+            Ask::MarketSearch => format!(
+                "/market search {}",
+                self.market.game_search.take().unwrap_or_default()
+            ),
+            Ask::MarketMine => match self.market.mine_next.take() {
+                Some(page) if page > 1 => format!("/market mine {page}"),
+                _ => "/market mine".to_owned(),
+            },
             a => a.command().to_owned(),
         };
         Some((ask, command))
@@ -412,6 +425,7 @@ impl DreamWeave {
             // A read the player asked for starts its timer again.
             Ask::Bank => self.due.bank = now + BANK_EVERY,
             Ask::OfflineBonus => self.due.bonus = now + BONUS_EVERY,
+            Ask::MarketVault => self.market.vault_sent(now),
             Ask::AbilityPoints => self.due.points = now + POINTS_EVERY,
             _ => {}
         }
@@ -546,6 +560,7 @@ impl DreamWeave {
         for line in lines.iter().filter(|l| from_server(l.chat_type)) {
             let text = crate::ui::hud::chat_links(&line.text).0;
             self.boards.hear(&text, now);
+            self.market.hear(&text, now);
             self.mule.vendor_line(&text);
             for part in text.lines() {
                 self.mule.hear(part, now);
@@ -677,7 +692,19 @@ impl Windows {
         if let Some(shop) = state.shop.as_ref() {
             let m = &mut dw.mule;
             if m.open.as_deref().is_some_and(|o| ours(state, o))
-                && m.mirror(shop.vendor.map(|v| v.0), &shop.stock, state.wall, now)
+                && m.mirror(
+                    shop.vendor.map(|v| v.0),
+                    &shop.stock,
+                    &|id| {
+                        state
+                            .looks
+                            .iter()
+                            .find(|l| l.id.0 == id)
+                            .map_or(0, |l| l.wcid)
+                    },
+                    state.wall,
+                    now,
+                )
             {
                 dw.keep(state.wall, true);
             }
@@ -702,7 +729,11 @@ impl Windows {
             if let Some(c) = dw.mule.next_said(now) {
                 out.chat.push(c);
             }
+            if let Some(c) = dw.market.next_said(now) {
+                out.chat.push(c);
+            }
         }
+        dw.market_step(now);
         // The quest tracker and the route feed are subscribed to once a session, in the world.
         let standing =
             state.in_world && !state.teleporting && !state.entering && state.player_id.is_some();
@@ -750,6 +781,18 @@ impl Windows {
         ctx: &mut Ctx<'_>,
         out: &mut Outcome,
     ) {
+        if let Some(c) = self.dreamweave.market.confirm.clone() {
+            let (title, text, yes) = native::market_page::question(&c);
+            if let Some(b) =
+                crate::ui::pregame::dialog_box(p, ctx, title, &text, &[yes, "Cancel"], true, 0)
+            {
+                self.dreamweave.market.confirm = None;
+                if b == 0 {
+                    self.dreamweave.market_confirmed(c);
+                }
+            }
+            return;
+        }
         if let Some(name) = self.dreamweave.mule.removing.clone() {
             let text = format!(
                 "Stop sharing your mule with {name}? They will no longer be able to store or take out anything."
@@ -805,6 +848,50 @@ impl Windows {
         self.dreamweave.native(p, ctx, body, page, out);
         if let Some(t) = self.dreamweave.tip.take() {
             self.tip = Some(t);
+        }
+        // A listing whose page was read shows it as the same item hovered in a pack.
+        if let Some(id) = self.dreamweave.market.hovered.take() {
+            let mk = &mut self.dreamweave.market;
+            if mk.spells.is_none() {
+                use crate::art::AcArt as _;
+                mk.spells = p
+                    .art
+                    .ac_data()
+                    .and_then(|s| market_item::Spells::of(&s))
+                    .map(std::sync::Arc::new);
+            }
+            let listing = mk
+                .browse
+                .as_ref()
+                .and_then(|b| b.rows.iter().find(|l| l.id == id))
+                .cloned();
+            if let Some(d) = mk.details.get(&id) {
+                let spells = mk.spells.clone();
+                let (title, lines, pieces) = mk
+                    .panels
+                    .entry(id)
+                    .or_insert_with(|| {
+                        market_item::details(id, d, listing.as_ref(), spells.as_deref())
+                    })
+                    .clone();
+                let item = listing.as_ref().map_or_else(
+                    || crate::ui::game::Item {
+                        id: pyreal_primitives::ObjectId(id),
+                        name: d.title.clone(),
+                        ..crate::ui::game::Item::default()
+                    },
+                    market::Listing::item,
+                );
+                let when = d
+                    .sub
+                    .rsplit(" \u{b7} ")
+                    .next()
+                    .filter(|s| s.starts_with("listed "))
+                    .map_or_else(String::new, |s| format!(", {}", &s["listed ".len()..]));
+                let note = format!("Listed on the market. Assessed at the time of listing{when}.");
+                let panel = super::item_tip::kept_panel(&item, &title, &lines, &pieces, note);
+                self.kept_detail = Some(panel);
+            }
         }
         // A row of the mule's inventory with kept details shows them as an item's.
         let hovered = self.dreamweave.mule.hovered.take();

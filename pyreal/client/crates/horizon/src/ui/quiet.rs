@@ -58,9 +58,20 @@ pub enum Ask {
     /// A search of the vaults, with `/mule search all|mine|<owner> <words>`: the words are in the
     /// command sent ([`QuietAsks::ask_as`]).
     MuleSearch,
+    /// DreamWeave's market listings matching some words, with `/market search <words>`: only
+    /// when its website could not be read.
+    MarketSearch,
+    /// The account's mule numbered for selling, with `/market vault`.
+    MarketVault,
+    /// The player's listings, with `/market mine [page]`.
+    MarketMine,
+    /// The player's last market deals, with `/market history 25`.
+    MarketHistory,
 }
 
-use crate::ui::panels::dreamweave::{abilities, bank, boards, catalog, mule, web, xp_bonus};
+use crate::ui::panels::dreamweave::{
+    abilities, bank, boards, catalog, market, mule, web, xp_bonus,
+};
 
 impl Ask {
     /// The command sent.
@@ -82,6 +93,10 @@ impl Ask {
             Self::MuleSalvage => "/mule autosalvage",
             Self::MuleSearch => "/mule search",
             Self::MuleStatus => "/mule status",
+            Self::MarketSearch => "/market search",
+            Self::MarketVault => "/market vault",
+            Self::MarketMine => "/market mine",
+            Self::MarketHistory => "/market history 25",
         }
     }
 
@@ -105,6 +120,9 @@ impl Ask {
             Self::WebLogin => WEB_GIVE_UP,
             Self::Board(_) => boards::REPLY_SECONDS,
             Self::MuleSearch => mule::SEARCH_GIVE_UP,
+            Self::MarketSearch | Self::MarketVault | Self::MarketMine | Self::MarketHistory => {
+                market::GIVE_UP
+            }
             _ => GIVE_UP,
         }
     }
@@ -147,6 +165,14 @@ impl Ask {
                 w.next().is_some_and(|w| w.eq_ignore_ascii_case("mule"))
                     && w.next().is_some_and(|w| w.eq_ignore_ascii_case("search"))
             }
+            Self::MarketSearch | Self::MarketVault | Self::MarketMine | Self::MarketHistory => {
+                let mut w = t.split_whitespace();
+                let sub = self.command().split_whitespace().nth(1).unwrap_or_default();
+                w.next().is_some_and(|w| w.eq_ignore_ascii_case("market"))
+                    && w.next().is_some_and(|w| {
+                        w.eq_ignore_ascii_case(sub) || w.eq_ignore_ascii_case(&sub[..1])
+                    })
+            }
             _ => same(self.command()),
         }
     }
@@ -183,6 +209,10 @@ impl Ask {
             Self::MuleSalvage => mule::salvage_reply(text),
             Self::MuleSearch => mule::search_reply(text),
             Self::MuleStatus => mule::status_reply(text),
+            Self::MarketSearch => market::answers("search", text),
+            Self::MarketVault => market::answers("vault", text),
+            Self::MarketMine => market::answers("mine", text),
+            Self::MarketHistory => market::answers("history", text),
             Self::Quests => {
                 if quest_line(text).is_some() {
                     Some(false)
@@ -283,7 +313,9 @@ pub struct HeardQuest {
 pub fn quest_line(text: &str) -> Option<HeardQuest> {
     let (head, rest) = text.split_once(" solves (")?;
     let (name, solves) = head.rsplit_once(" - ")?;
-    let (last, rest) = rest.split_once(")\"")?;
+    // Some servers put a space between the time and the message.
+    let (last, rest) = rest.split_once(')')?;
+    let rest = rest.trim_start().strip_prefix('"')?;
     let (message, rest) = rest.rsplit_once("\" ")?;
     let (max, delta) = rest.split_once(' ')?;
     let name = name.trim();
@@ -458,6 +490,8 @@ mod tests {
             (q.name.as_str(), q.message.as_str()),
             ("a - b", "Say \"hi\" twice")
         );
+        let spaced = quest_line("a - 1 solves (5) \"With a space\" -1 60").expect("Conquest's");
+        assert_eq!((spaced.last, spaced.message.as_str()), (5, "With a space"));
         for not in ["You have 4 solves left.", ""] {
             assert!(quest_line(not).is_none(), "{not}");
         }
