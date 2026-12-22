@@ -368,6 +368,12 @@ const CUSTOM_ENUMS: &[CustomEnum] = &[
         choices: super::sound_style::choice_rows,
     },
     CustomEnum {
+        recognizes: super::bloom::is_bloom,
+        parse: super::bloom::parse_value,
+        format: super::bloom::convert_to_string,
+        choices: super::bloom::choice_rows,
+    },
+    CustomEnum {
         recognizes: super::god_rays::is_god_rays,
         parse: super::god_rays::parse_value,
         format: super::god_rays::convert_to_string,

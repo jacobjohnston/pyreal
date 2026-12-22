@@ -406,7 +406,7 @@ fn fs_mirrors(in: FsIn) -> MirrorOut {
         discard;
     }
     var bits = u32(m.a * 255.0 + 0.5);
-    let record = materials[textureLoad(g_ids, px, 0).r & ~ID_GROWTH];
+    let record = materials[textureLoad(g_ids, px, 0).r & ID_MATERIAL];
     let mirror = record.kind == KIND_MIRROR || record.kind == KIND_PLAIN_MIRROR;
     let indoor = (bits & G_INDOOR) != 0u;
     // A mirror keeps mirroring however rough, blurred by it.
@@ -521,14 +521,14 @@ fn lit_pixel(in: FsIn) -> vec4<f32> {
     var face = false;
     // Only a pixel with something in that channel, or as smooth as an eye, is looked up: most of
     // the world is neither.
-    if ((m.g > 0.0 || m.r < 0.1) && (materials[textureLoad(g_ids, px, 0).r & ~ID_GROWTH].flags & M_FACE) != 0u) {
+    if ((m.g > 0.0 || m.r < 0.1) && (materials[textureLoad(g_ids, px, 0).r & ID_MATERIAL].flags & M_FACE) != 0u) {
         skin = m.g;
         m.g = 0.0;
         face = true;
     }
     // A mirror spreads no light of its own; a plain one is colourless.
     if (m.g > 0.5 && !has(F_NO_MIRRORS)) {
-        let kind = materials[textureLoad(g_ids, px, 0).r & ~ID_GROWTH].kind;
+        let kind = materials[textureLoad(g_ids, px, 0).r & ID_MATERIAL].kind;
         if (kind == KIND_MIRROR || kind == KIND_PLAIN_MIRROR) {
             bits |= G_MIRROR;
             if (kind == KIND_PLAIN_MIRROR) {
@@ -540,7 +540,7 @@ fn lit_pixel(in: FsIn) -> vec4<f32> {
     // map's glow keeps its picture lit as it is.
     var molten = vec3<f32>(0.0);
     if ((bits & G_GLOWS) != 0u) {
-        if (glow_mapped(materials[textureLoad(g_ids, px, 0).r & ~ID_GROWTH])) {
+        if (glow_mapped(materials[textureLoad(g_ids, px, 0).r & ID_MATERIAL])) {
             molten = glow_map_light(albedo, m.b * GLOW_MAP_MOST);
         } else {
             molten = molten_light(albedo, m.b);
@@ -588,7 +588,7 @@ fn lit_pixel(in: FsIn) -> vec4<f32> {
                 if ((bits & G_TERRAIN) != 0u) {
                     share = land_wet_share(world.xy);
                 } else {
-                    share = KIND_WET[materials[textureLoad(g_ids, px, 0).r & ~ID_GROWTH].kind];
+                    share = KIND_WET[materials[textureLoad(g_ids, px, 0).r & ID_MATERIAL].kind];
                 }
                 let dark = soak * sqrt(share);
                 // No sheen far off, where the film would only wash the hills grey.

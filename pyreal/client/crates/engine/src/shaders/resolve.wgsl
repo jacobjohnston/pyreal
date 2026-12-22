@@ -1,7 +1,7 @@
 // The temporal resolve: each frame is drawn a fraction of a pixel off the last (eight Halton
 // offsets) and laid into a history at the output's size, followed there by each surface's motion,
-// held to the colours round it, and dropped where the surface was hidden last frame (the material
-// under it then differs) or left the screen. At a render scale under one this rebuilds the
+// held to the colours round it, and dropped where the surface was hidden last frame (none of the
+// materials round it was there then, or something that moves has left it) or left the screen. At a render scale under one this rebuilds the
 // picture at the output's size; at one it is the anti-aliasing. Ported from render-hifi's
 // `fs_upscale`. The spatial path enlarges the picture along its edges (EASU) instead.
 
@@ -120,13 +120,46 @@ fn clip_into(lo: vec3<f32>, hi: vec3<f32>, h: vec3<f32>) -> vec3<f32> {
     return h;
 }
 
-// Whether last frame's material round drawn place `at` (pixels) was `id`: else the surface now
-// seen was hidden there, or is new.
-fn was_seen(at: vec2<f32>, id: u32) -> bool {
+// The ids target's bit for something that moves (common.wgsl's ID_MOVES).
+const MOVES: u32 = 0x40000000u;
+
+fn id_at(p: vec2<i32>) -> u32 {
+    return textureLoad(ids, inside(p), 0).r;
+}
+
+// Whether the history at last frame's drawn place `at` (pixels) is of what is round drawn pixel `q`
+// now. Something that moves drawn within two pixels of it then and of `q` no more has left it bare.
+// Else one material of the four there then must be at `q`, or beside it and moving with it (`moved`):
+// under the jitter leaves and what shows between them trade places each frame, where a surface
+// uncovered shares none or slides past.
+fn was_seen(q: vec2<i32>, at: vec2<f32>, moved: vec2<f32>) -> bool {
     let base = vec2<i32>(floor(at - vec2<f32>(0.5)));
-    for (var k = 0; k < 4; k++) {
-        let t = inside(base + vec2<i32>(k & 1, k >> 1u));
-        if (textureLoad(prev_ids, t, 0).r == id) {
+    var was = vec4<u32>(0u);
+    var mover = false;
+    for (var k = 0; k < 16; k++) {
+        let o = vec2<i32>(k & 3, k >> 2u) - vec2<i32>(1);
+        let id = textureLoad(prev_ids, inside(base + o), 0).r;
+        mover = mover || (id & MOVES) != 0u;
+        if (all(o >= vec2<i32>(0)) && all(o <= vec2<i32>(1))) {
+            was[o.x + 2 * o.y] = id;
+        }
+    }
+    if (mover) {
+        var here = false;
+        for (var k = 0; k < 25 && !here; k++) {
+            here = (id_at(q + vec2<i32>(k % 5, k / 5) - vec2<i32>(2)) & MOVES) != 0u;
+        }
+        if (!here) {
+            return false;
+        }
+    }
+    if (any(was == vec4<u32>(id_at(q)))) {
+        return true;
+    }
+    for (var k = 0; k < 9; k++) {
+        let p = inside(q + vec2<i32>(k % 3, k / 3) - vec2<i32>(1));
+        let apart = length((motion_at(p) - moved) * rs.input.xy);
+        if (apart < 0.5 && any(was == vec4<u32>(id_at(p)))) {
             return true;
         }
     }
@@ -184,8 +217,8 @@ fn fs_temporal(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
         kept = 0.0;
     }
     if (kept > 0.5 && rs.tune.z > 0.5 && nearest > 0.0) {
-        let id = textureLoad(ids, nearest_at, 0).r;
-        if (!was_seen((vec2<f32>(nearest_at) + vec2<f32>(0.5)) - moved * drawn, id)) {
+        let before = vec2<f32>(nearest_at) + vec2<f32>(0.5) - moved * drawn;
+        if (!was_seen(nearest_at, before, moved)) {
             kept = 0.0;
         }
     }

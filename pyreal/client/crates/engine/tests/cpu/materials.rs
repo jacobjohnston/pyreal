@@ -16,6 +16,7 @@ const IMAGE: u32 = 0x2;
 const CLIPMAP: u32 = 0x4;
 const TRANSLUCENT: u32 = 0x10;
 const LUMINOUS: u32 = 0x40;
+const ALPHA: u32 = 0x100;
 const ADDITIVE: u32 = 0x1_0000;
 
 fn surface(surface_type: u32) -> Surface {
@@ -78,6 +79,24 @@ fn a_solid_surface_takes_its_colour_from_the_record() {
             1.0
         ]
     );
+}
+
+/// The frond fern's leaves, blended in the dat, are drawn as cut-out foliage; another blended
+/// picture stays see-through.
+#[test]
+fn a_blended_leaf_picture_is_cut_out() {
+    let kinds = KindTable::default();
+    let mut fern = surface(IMAGE | ALPHA);
+    let of = |s: &Surface| describe_surface(s, true, None, &kinds, PackMaps::default());
+    assert_eq!(
+        pipeline_for(of(&fern).flags, Sides::Both),
+        PipelineKind::Translucent
+    );
+    fern.orig_texture_id = Some(DataId(0x0500_25F5));
+    let d = of(&fern);
+    assert_eq!(d.kind, SurfaceKind::Foliage);
+    assert_ne!(d.flags & flags::CUTOUT, 0);
+    assert_eq!(pipeline_for(d.flags, Sides::Both), PipelineKind::TwoSided);
 }
 
 /// The clip map is a cut-out, keyed through the picture's palette; translucency and additive

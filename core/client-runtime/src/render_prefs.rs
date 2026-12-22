@@ -248,6 +248,8 @@ pub enum FidelityFeature {
     DepthMapping,
     /// `Fidelity.GodRays`.
     GodRays,
+    /// `Fidelity.Bloom`.
+    Bloom,
     /// `Fidelity.CloudDetail`.
     CloudDetail,
     /// `Fidelity.GroundCoverDrawDistance`.
@@ -306,7 +308,7 @@ pub enum FidelityFeature {
 
 impl FidelityFeature {
     /// Every option, in the order the names list them.
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 38] = [
         Self::Shadows,
         Self::GlobalIllumination,
         Self::AmbientOcclusion,
@@ -317,6 +319,7 @@ impl FidelityFeature {
         Self::Hdr,
         Self::DepthMapping,
         Self::GodRays,
+        Self::Bloom,
         Self::CloudDetail,
         Self::GroundCoverDrawDistance,
         Self::NoFlameFlicker,
@@ -360,6 +363,7 @@ impl FidelityFeature {
             Self::Hdr => fidelity::HDR,
             Self::DepthMapping => fidelity::DEPTH_MAPPING,
             Self::GodRays => fidelity::GOD_RAYS,
+            Self::Bloom => fidelity::BLOOM,
             Self::CloudDetail => fidelity::CLOUD_DETAIL,
             Self::GroundCoverDrawDistance => fidelity::GROUND_COVER_DRAW_DISTANCE,
             Self::NoFlameFlicker => fidelity::NO_FLAME_FLICKER,
@@ -393,7 +397,7 @@ impl FidelityFeature {
     /// The highest value the option takes: 4 for an effect (Ultra), 1 for the switches that
     /// turn something off (the anti-aliasing's, the slope materials', the
     /// damp's, the wind's, the flicker's) and the presentation choices, 3 for depth mapping's,
-    /// God Rays', Cloud Detail's and Water Detail's levels and the Upscaler's choices, the greatest share for the draw
+    /// God Rays', Bloom's, Cloud Detail's and Water Detail's levels and the Upscaler's choices, the greatest share for the draw
     /// distances, the highest frame rate for Dynamic Resolution, and under a hundred for the render
     /// scale.
     #[must_use]
@@ -401,6 +405,7 @@ impl FidelityFeature {
         match self {
             Self::DepthMapping
             | Self::GodRays
+            | Self::Bloom
             | Self::CloudDetail
             | Self::LandscapeSmoothing
             | Self::WaterDetail
@@ -437,7 +442,7 @@ impl FidelityFeature {
     }
 
     /// What the option holds where the profile names nothing, when it is not 0: a box's default,
-    /// or the Depth Mapping, God Rays, Cloud Detail, Tree Draw Distance, Light Draw Distance, Shadow Distance, Render Scale and
+    /// or the Depth Mapping, God Rays, Bloom, Cloud Detail, Tree Draw Distance, Light Draw Distance, Shadow Distance, Render Scale and
     /// Dynamic Resolution menus'.
     #[must_use]
     pub fn default_value(self) -> Option<u32> {
@@ -445,6 +450,7 @@ impl FidelityFeature {
         match self {
             Self::DepthMapping => u32::try_from(o::depth_mapping::DEFAULT).ok(),
             Self::GodRays => u32::try_from(o::god_rays::DEFAULT).ok(),
+            Self::Bloom => u32::try_from(o::bloom::DEFAULT).ok(),
             Self::CloudDetail => u32::try_from(o::cloud_detail::DEFAULT).ok(),
             Self::LandscapeSmoothing => u32::try_from(o::landscape_smoothing::DEFAULT).ok(),
             Self::LightDrawDistance => u32::try_from(o::light_distance::DEFAULT).ok(),
@@ -569,6 +575,13 @@ impl FidelityPreferences {
                     .get(feature.name())
                     .and_then(|v| {
                         pyreal_client_contract::options::god_rays::parse_value(feature.name(), v)
+                    })
+                    .and_then(|v| u32::try_from(v).ok()),
+                // A level by its name or number.
+                FidelityFeature::Bloom => prefs
+                    .get(feature.name())
+                    .and_then(|v| {
+                        pyreal_client_contract::options::bloom::parse_value(feature.name(), v)
                     })
                     .and_then(|v| u32::try_from(v).ok()),
                 // A share by its words, or the ground cover's Off.
@@ -804,7 +817,7 @@ mod tests {
                     | FidelityFeature::Weather
                     | FidelityFeature::VSync
             );
-            let at = if f == FidelityFeature::DepthMapping {
+            let at = if f == FidelityFeature::DepthMapping || f == FidelityFeature::Bloom {
                 2
             } else if f == FidelityFeature::LandscapeSmoothing {
                 3
@@ -875,6 +888,18 @@ mod tests {
             switched("Lighting=1,GodRays=2").effective(FidelityFeature::GodRays),
             2
         );
+    }
+
+    #[test]
+    fn the_bloom_level_is_read_by_name_or_number() {
+        let read = |v: &str| {
+            FidelityPreferences::from_preferences(&Preferences::parse(&format!(
+                "[Fidelity]\nBloom={v}\n"
+            )))
+            .effective(FidelityFeature::Bloom)
+        };
+        assert_eq!([read("Off"), read("1"), read("High")], [0, 1, 3]);
+        assert_eq!(read("9"), 2, "a word it does not know leaves it at Medium");
     }
 
     #[test]

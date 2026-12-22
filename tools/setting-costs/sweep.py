@@ -78,6 +78,7 @@ BASE = {
     "Fidelity.NoFlameFlicker": 0,
     "Fidelity.CloudDetail": 2,          # High (Low 0, Medium 1, High 2, Off 3)
     "Fidelity.GodRays": 3,              # High (Off 0, Low 1, Medium 2, High 3)
+    "Fidelity.Bloom": 3,                # High (Off 0, Low 1, Medium 2, High 3)
     "Fidelity.Weather": 1,
     "Fidelity.FogDensity": 40,          # Thin, the default; no preset sets it
     "Fidelity.ObjectDetail": 300,       # Ultra, the top named level (the slider reaches 400)
@@ -111,6 +112,7 @@ LIVE = [
     ("Flame Flicker", "Fidelity.NoFlameFlicker", [("Off", 1)]),
     ("Cloud Detail", "Fidelity.CloudDetail", [("Medium", 1), ("Low", 0), ("Off", 3)]),
     ("God Rays", "Fidelity.GodRays", [("Medium", 2), ("Low", 1), ("Off", 0)]),
+    ("Bloom", "Fidelity.Bloom", [("Medium", 2), ("Low", 1), ("Off", 0)]),
     ("Weather Effects", "Fidelity.Weather", [("Off", 0)]),
     ("Object Detail", "Fidelity.ObjectDetail",
      [("High 200%", 200), ("Medium 150%", 150), ("Low 75%", 75)]),

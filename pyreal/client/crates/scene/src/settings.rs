@@ -19,6 +19,7 @@
 //! | VSync | how frames reach the window |
 //! | Weather Effects | rain and snow on the rainy days, wet ground and puddles, lightning ([`pyreal_engine::weather`]) |
 //! | God Rays | the air's froxels: volumetric fog and the sun's shafts, at the level asked ([`pyreal_engine::air`]) |
+//! | Bloom | the glow round what is past white, at the level asked ([`pyreal_engine::post::BLOOM_SHARES`]) |
 //! | Cloud Detail | the cloud deck's detail: Off the retail deck, Low to High more octaves of it |
 //! | Flame Flicker (off) | the lamps' light held steady |
 //! | Silk Cobwebs (off) | the cobwebs drawn as the dats' cards, not silk ([`pyreal_engine::webs`]) |
@@ -81,6 +82,8 @@ pub struct Settings {
     pub weather: bool,
     /// The God Rays level, 0 (off) to 3.
     pub god_rays: u32,
+    /// The Bloom level, 0 (off) to 3.
+    pub bloom: u32,
     /// The cloud deck's detail, 0 (the retail deck) to 3.
     pub cloud_detail: u32,
     pub flicker: bool,
@@ -199,6 +202,7 @@ impl Settings {
             water_detail: f.effective(F::WaterDetail).min(3),
             weather: on(F::Weather),
             god_rays: f.effective(F::GodRays).min(3),
+            bloom: f.effective(F::Bloom).min(3),
             cloud_detail,
             flicker: !on(F::NoFlameFlicker),
             mirror_rays: !on(F::NoRayTracedReflections),
@@ -249,6 +253,7 @@ impl Settings {
         r.ambient_occlusion = self.ambient_occlusion;
         r.weather.on = self.weather;
         r.air.level = self.god_rays;
+        r.bloom = pyreal_engine::post::bloom_strength(self.bloom);
         r.atmosphere.cloud_detail = self.cloud_detail;
         r.atmosphere.fog_density = self.fog;
         r.lod_bias = self.detail;

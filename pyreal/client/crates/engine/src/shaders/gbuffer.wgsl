@@ -1005,6 +1005,7 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     }
     var g = pack(c.rgb, n, rough, metal, emissive, bits, in.material, in.cur, in.prev);
     g.albedo.a = at.lit;
+    g.id |= select(0u, ID_MOVES, (bits & G_MOVES) != 0u);
     g.object = in.object;
     return g;
 }

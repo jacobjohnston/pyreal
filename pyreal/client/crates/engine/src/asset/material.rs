@@ -233,6 +233,10 @@ pub const POOL_PICTURES: [u32; 2] = [0x0500_01B6, 0x0500_2921];
 /// The melted snowman's puddle (0x02000FF7): retail's one see-through cyan with no picture.
 const PUDDLE: (u32, f32) = (0xFF00_FFFF, 0.65);
 
+/// End of retail's leaf pictures on blended surfaces, the frond fern's and a jungle tree's
+/// (`leaf_survey`): drawn as cut-outs, since blended leaves flicker far off under an upscaler.
+const LEAF_PICTURES: [u32; 2] = [0x0500_25F5, 0x0500_2601];
+
 /// Whether a surface is a basin's or a tub's water: retail's water picture, seen through or not,
 /// or the melted snowman's puddle ([`PUDDLE`]).
 #[must_use]
@@ -543,9 +547,17 @@ pub fn describe_surface(
     let ice = pack.ice || clear.is_some();
     let translucent = !ice && ty & st::TRANSLUCENT != 0;
     let additive = !ice && ty & st::ADDITIVE != 0;
-    let alpha = !ice && ty & (st::ALPHA | st::INVALPHA) != 0;
+    let leaves = !ice
+        && !translucent
+        && !additive
+        && ty & st::ALPHA != 0
+        && texture.is_some_and(|t| LEAF_PICTURES.contains(&t.0));
+    let alpha = !ice && !leaves && ty & (st::ALPHA | st::INVALPHA) != 0;
     let blended = translucent || additive || alpha;
     let mut kind = pack.kind.unwrap_or_else(|| kinds.kind(texture));
+    if leaves && kind == SurfaceKind::Plain {
+        kind = SurfaceKind::Foliage;
+    }
     if pack.matter.metal.is_some() {
         kind = SurfaceKind::Metal;
     }
@@ -580,7 +592,7 @@ pub fn describe_surface(
     if translucent {
         base_color[3] = (1.0 - surface.translucency).clamp(0.0, 1.0);
     }
-    if clip_map && !blended {
+    if (clip_map || leaves) && !blended {
         flags |= flags::CUTOUT;
     }
     if blended {

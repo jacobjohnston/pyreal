@@ -145,36 +145,35 @@ pub struct Resume {
 }
 
 /// What Pyreal says when the report service didn't answer.
-const NO_ANSWER: &str =
-    "The report couldn't reach the Pyreal website. Check your connection and try again.";
-const NOT_SENT: &str = "The report couldn't be sent.";
+const NO_ANSWER: &str = "The Pyreal website did not respond. Check your connection and try again.";
+const NOT_SENT: &str = "The report failed to send.";
 
 /// The sentence for a refusal `code`, and whether trying again could help; the service's own
 /// `message` for a code Pyreal doesn't know.
 fn refusal(code: &str, message: Option<&str>) -> Failure {
     match code {
         "details" | "json" | "type" | "length" | "rejected" => Failure::new(NOT_SENT, false),
-        "duplicate" => Failure::new("This report was already sent.", false),
-        "too_large" => Failure::new("The report is too large to send.", true),
+        "duplicate" => Failure::new("This report has already been sent.", false),
+        "too_large" => Failure::new("The report exceeds the size limit.", true),
         "old_version" => Failure::new(
-            "This version of Pyreal can't send reports. Update Pyreal to send this one.",
+            "An update to Pyreal is required before a report can be sent.",
             false,
         ),
         "slow_down" => Failure::new(
-            "Several reports were sent just now. Wait a minute and try again.",
+            "Too many reports have been submitted in a short period. Try again in one minute.",
             true,
         ),
         "daily_limit" => Failure::new(
-            "You've sent the most reports allowed for today. Try again tomorrow.",
+            "Your daily report limit has been reached. Try again tomorrow.",
             false,
         ),
-        "closed" => Failure::new("Bug reports are closed for now.", false),
+        "closed" => Failure::new("The report service is temporarily closed.", false),
         "busy" => Failure::new(
-            "The report service is full for today. Try again tomorrow.",
+            "The report service has reached its daily limit. Try again tomorrow.",
             false,
         ),
         "token" => Failure::new(
-            "The upload took too long. Press Try Again to send the report again.",
+            "The upload timed out. Select Try Again to resend the report.",
             true,
         ),
         _ => Failure::new(message.unwrap_or(NOT_SENT), true),
@@ -584,6 +583,7 @@ const SETTINGS: &[&str] = &[
     "Fidelity.Hdr",
     "Fidelity.DepthMapping",
     "Fidelity.GodRays",
+    "Fidelity.Bloom",
     "Fidelity.CloudDetail",
     "Fidelity.GroundCoverDrawDistance",
     "Fidelity.LightDrawDistance",
@@ -1007,9 +1007,9 @@ impl BugReports {
                     self.status = Status::Failed {
                         message: match p {
                             pyreal_client_runtime::bug_report::details::Problem::NoTitle => {
-                                "Give the report a title first.".into()
+                                "A title is required before the report can be sent.".into()
                             }
-                            _ => "The report is too long to send. Shorten what you wrote.".into(),
+                            _ => "The report exceeds the length limit. Shorten the text and try again.".into(),
                         },
                         retry: false,
                     };
@@ -1565,37 +1565,37 @@ mod tests {
             (
                 r#"{"error":"daily_limit","message":"x"}"#,
                 429,
-                "most reports allowed",
+                "Your daily report limit",
                 false,
             ),
             (
                 r#"{"error":"closed","message":"x"}"#,
                 503,
-                "closed for now",
+                "temporarily closed",
                 false,
             ),
             (
                 r#"{"error":"busy","message":"x"}"#,
                 503,
-                "full for today",
+                "reached its daily limit",
                 false,
             ),
             (
                 r#"{"error":"old_version","message":"x"}"#,
                 426,
-                "Update Pyreal",
+                "An update to Pyreal is required",
                 false,
             ),
             (
                 r#"{"error":"duplicate","message":"x"}"#,
                 409,
-                "already sent",
+                "already been sent",
                 false,
             ),
             (
                 r#"{"error":"too_large","message":"x"}"#,
                 413,
-                "too large to send",
+                "exceeds the size limit",
                 true,
             ),
             (
@@ -1693,7 +1693,7 @@ mod tests {
         let again = service
             .send(&r, None, &|_| {})
             .expect_err("the same report twice");
-        assert_eq!(again.message, "This report was already sent.");
+        assert_eq!(again.message, "This report has already been sent.");
         service
             .delete(&sent.id, &sent.delete_token)
             .expect("deleted");

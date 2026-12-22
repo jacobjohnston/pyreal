@@ -170,6 +170,15 @@ fn god_rays_start_low_and_are_on_the_page() {
     assert!(on_the_page(&mut h, &state, rays));
 }
 
+/// Bloom starts at Medium, and is on the page.
+#[test]
+fn bloom_starts_at_medium_and_is_on_the_page() {
+    let bloom = pyreal_client_contract::options::bloom::CAPTION;
+    let (mut h, state) = client_page(READY);
+    assert_eq!(store::inq_value(names::BLOOM), Some(PrefValue::Int(2)));
+    assert!(on_the_page(&mut h, &state, bloom));
+}
+
 /// Render Scale starts at Dynamic and is on the page; the Dynamic Resolution Frame Rate shows only
 /// while it is Dynamic; and Anti-Aliasing stays on the page at every scale.
 #[test]
@@ -492,7 +501,7 @@ fn the_client_page_is_an_interface_tab_a_graphics_tab_and_a_sound_tab() {
         "Color Scheme",
         BLUR_CAPTION,
         "Color Items by Rarity",
-        "Assess Looted Items",
+        "Automatically Identify Loot",
     ] {
         assert!(has(&interface, row), "{row}");
         assert!(!has(&sound, row) && !has(&graphics, row), "{row}");

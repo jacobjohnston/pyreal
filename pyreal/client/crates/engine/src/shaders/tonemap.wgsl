@@ -17,9 +17,9 @@
 @group(1) @binding(7) var t_ids: texture_2d<u32>;
 
 // The selected object's outline and target ring, and the hovered one's outline.
-// The bloom's strength in the dark (an exposure from the first to the second, log2): glows, lamps
-// and a life stone's crystal halo against the night.
-const NIGHT_BLOOM: vec3<f32> = vec3<f32>(1.0, 3.0, 8.0);
+// How many times stronger the bloom is in the dark (an exposure from the second to the third,
+// log2): glows, lamps and a life stone's crystal halo against the night.
+const NIGHT_BLOOM: vec3<f32> = vec3<f32>(3.3333333, 3.0, 8.0);
 
 const SELECTED: vec3<f32> = vec3<f32>(1.0, 0.78, 0.25);
 const HOVERED: vec3<f32> = vec3<f32>(0.85, 0.9, 1.0);
@@ -920,6 +920,10 @@ fn neutral_to(c_in: vec3<f32>, top: f32, toe: f32) -> vec3<f32> {
     return mix(c, vec3<f32>(new_peak), g);
 }
 
+// How far past white (log2) a highlight's hue gives way to white: a lamp pool keeps its colour, the
+// sun's disc burns white rather than a dull disc on a paler sky.
+const WHITE_PAST: vec2<f32> = vec2<f32>(4.0, 8.0);
+
 // A highlight's brightness eased on a log scale past one, its hue kept: a lamp pool at night stays
 // the lamp's colour rather than the neutral curve's white.
 fn shoulder(c: vec3<f32>) -> vec3<f32> {
@@ -927,7 +931,8 @@ fn shoulder(c: vec3<f32>) -> vec3<f32> {
     if (peak <= 1.0) {
         return c;
     }
-    return c * ((1.0 + log(peak)) / peak);
+    let white = smoothstep(WHITE_PAST.x, WHITE_PAST.y, log2(peak));
+    return mix(c / peak, vec3<f32>(1.0), white) * (1.0 + log(peak));
 }
 
 fn agx_curve(x: vec3<f32>) -> vec3<f32> {
@@ -965,7 +970,7 @@ fn fs_tonemap(in: FsIn) -> @location(0) vec4<f32> {
     var c = textureLoad(hdr, px, 0).rgb;
     let b = textureSampleLevel(bloom, lin, in.pos.xy / frame.params.zw, 0.0).rgb;
     let dark = smoothstep(NIGHT_BLOOM.y, NIGHT_BLOOM.z, log2(max(exposure[0], 1e-30)));
-    c += b * mix(frame.params.y, max(NIGHT_BLOOM.x, frame.params.y), dark);
+    c += b * frame.params.y * mix(1.0, NIGHT_BLOOM.x, dark);
     if (has(F_PHYSICAL)) {
         // Night vision: under the dimmest light the eye's rods take over, and colour fades
         // toward a blue-grey (a moonlit field, not a purple one).

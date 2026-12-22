@@ -1,4 +1,4 @@
-//! The temporal resolve against one pixel far past white.
+//! The temporal resolve: one pixel far past white, and where it keeps and drops the history.
 
 use pyreal_engine::Gpu;
 
@@ -35,9 +35,34 @@ fn bytes(v: &[f32]) -> Vec<u8> {
     v.iter().flat_map(|x| x.to_le_bytes()).collect()
 }
 
-/// The resolve's output (rgba, linear) for a drawn frame that is grey but for one pixel, with no
-/// history: one frame enlarged twice by the real `resolve.wgsl`.
-fn resolved_spike(gpu: &Gpu) -> Vec<[f32; 4]> {
+/// Fills `t`, of four-byte texels a channel, with `v`.
+fn fill(gpu: &Gpu, t: &wgpu::Texture, v: &[u8]) {
+    gpu.queue.write_texture(
+        t.as_image_copy(),
+        v,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(u32::try_from(v.len()).unwrap_or(0) / t.height()),
+            rows_per_image: Some(t.height()),
+        },
+        t.size(),
+    );
+}
+
+/// What the resolve reads beside a history of [`HELD`] frames: each drawn pixel's motion, material
+/// and last frame's material, by its column and row.
+struct Followed {
+    motion: fn(u32, u32) -> [f32; 2],
+    id: fn(u32, u32) -> u32,
+    was: fn(u32, u32) -> u32,
+}
+
+/// The frames the history holds.
+const HELD: f32 = 6.0;
+
+/// The resolve's output (rgba, linear) for a drawn frame that is grey but for one pixel: one frame
+/// enlarged twice by the real `resolve.wgsl`, with no history unless `followed`.
+fn resolved_spike(gpu: &Gpu, followed: Option<&Followed>) -> Vec<[f32; 4]> {
     let device = &gpu.device;
     let sampled = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
     let current = texture(
@@ -89,6 +114,19 @@ fn resolved_spike(gpu: &Gpu) -> Vec<[f32; 4]> {
         wgpu::TextureFormat::Rgba16Float,
         sampled,
     );
+    if let Some(f) = followed {
+        let drawn = || (0..DRAWN * DRAWN).map(|k| (k % DRAWN, k / DRAWN));
+        let words = |v: fn(u32, u32) -> u32| -> Vec<u8> {
+            drawn().flat_map(|(x, y)| v(x, y).to_le_bytes()).collect()
+        };
+        let moved: Vec<f32> = drawn().flat_map(|(x, y)| (f.motion)(x, y)).collect();
+        fill(gpu, &motion, &bytes(&moved));
+        fill(gpu, &ids, &words(f.id));
+        fill(gpu, &prev_ids, &words(f.was));
+        // GREY and HELD as half floats.
+        let held = [0x3266u16, 0x3266, 0x3266, 0x4600].map(u16::to_le_bytes);
+        fill(gpu, &history, &held.concat().repeat((OUT * OUT) as usize));
+    }
     let out = texture(
         gpu,
         "out",
@@ -96,7 +134,9 @@ fn resolved_spike(gpu: &Gpu) -> Vec<[f32; 4]> {
         wgpu::TextureFormat::Rgba32Float,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
     );
-    // Input and output sizes, no jitter and no history, then the identity reprojection.
+    let follows = if followed.is_some() { 1.0 } else { 0.0 };
+    // Input and output sizes, no jitter, whether the history and the materials are followed, then
+    // the identity reprojection.
     #[allow(clippy::cast_precision_loss)]
     let (d, o) = (DRAWN as f32, OUT as f32);
     let mut uniform = vec![
@@ -110,11 +150,11 @@ fn resolved_spike(gpu: &Gpu) -> Vec<[f32; 4]> {
         1.0 / o,
         0.0,
         0.0,
-        0.0,
+        follows,
         0.1,
         0.25,
         24.0,
-        0.0,
+        follows,
         0.0,
     ];
     uniform.extend(glam::Mat4::IDENTITY.to_cols_array());
@@ -242,7 +282,7 @@ fn resolved_spike(gpu: &Gpu) -> Vec<[f32; 4]> {
 #[test]
 fn one_pixel_far_past_white_stays_a_pixel() {
     let gpu = Gpu::headless().expect("a GPU with the engine's features");
-    let out = resolved_spike(&gpu);
+    let out = resolved_spike(&gpu, None);
     let (side, centre) = (OUT as usize, (OUT / 2) as usize);
     let (mut near, mut far) = (0.0f32, 0.0f32);
     for (k, t) in out.iter().enumerate() {
@@ -261,4 +301,101 @@ fn one_pixel_far_past_white_stays_a_pixel() {
     );
     let edge = out[0][0];
     assert!((edge - GREY).abs() < 0.02, "the grey moved: {edge}");
+}
+
+const GROUND: u32 = 3;
+const LEAF: u32 = 4;
+/// A body's material, with the bit the G-buffer gives what moves.
+const BODY: u32 = 5 | 0x4000_0000;
+
+fn still(_: u32, _: u32) -> [f32; 2] {
+    [0.0; 2]
+}
+
+/// The output pixels inside the picture's edge that dropped the history, a share of them.
+fn dropped(gpu: &Gpu, f: &Followed) -> f32 {
+    let out = resolved_spike(gpu, Some(f));
+    let side = OUT as usize;
+    let inner =
+        |k: &usize| (8..side - 8).contains(&(k % side)) && (8..side - 8).contains(&(k / side));
+    let (mut all, mut gone) = (0.0f32, 0.0f32);
+    for k in (0..out.len()).filter(inner) {
+        all += 1.0;
+        gone += if out[k][3] < HELD { 1.0 } else { 0.0 };
+    }
+    gone / all
+}
+
+/// Leaves a pixel wide that the jitter shows this frame and not last keep the history: they stand
+/// among the ground seen there then.
+#[test]
+fn leaves_trading_places_with_the_ground_keep_the_history() {
+    let gpu = Gpu::headless().expect("a GPU with the engine's features");
+    let leaf = |x: u32, y: u32| {
+        if x.is_multiple_of(2) && y.is_multiple_of(2) {
+            LEAF
+        } else {
+            GROUND
+        }
+    };
+    let f = Followed {
+        motion: still,
+        id: leaf,
+        was: |_, _| GROUND,
+    };
+    let gone = dropped(&gpu, &f);
+    assert!(gone < 1e-6, "{gone} of the picture dropped the history");
+}
+
+/// The same leaves sliding a pixel and a half past the ground drop it: the ground there was hidden.
+#[test]
+fn leaves_sliding_past_the_ground_drop_the_history() {
+    let gpu = Gpu::headless().expect("a GPU with the engine's features");
+    #[allow(clippy::cast_precision_loss)]
+    let f = Followed {
+        motion: |x, y| {
+            if x.is_multiple_of(2) && y.is_multiple_of(2) {
+                [1.5 / DRAWN as f32, 0.0]
+            } else {
+                [0.0; 2]
+            }
+        },
+        id: |x, y| {
+            if x.is_multiple_of(2) && y.is_multiple_of(2) {
+                LEAF
+            } else {
+                GROUND
+            }
+        },
+        was: |_, _| GROUND,
+    };
+    assert!(dropped(&gpu, &f) > 0.2);
+}
+
+/// Ground a body has left drops the history, and so does the ground beside it, whose history holds
+/// the body's edge; a body that stays keeps it.
+#[test]
+fn a_body_that_left_takes_its_history_with_it() {
+    let gpu = Gpu::headless().expect("a GPU with the engine's features");
+    let ground = |_, _| GROUND;
+    let left = Followed {
+        motion: still,
+        id: ground,
+        was: |_, _| BODY,
+    };
+    assert!(dropped(&gpu, &left) > 0.999);
+    // A column of the body in each four: no pixel is more than two from it.
+    let column = |x: u32, _: u32| if x.is_multiple_of(4) { BODY } else { GROUND };
+    let beside = Followed {
+        motion: still,
+        id: ground,
+        was: column,
+    };
+    assert!(dropped(&gpu, &beside) > 0.999);
+    let stays = Followed {
+        motion: still,
+        id: column,
+        was: column,
+    };
+    assert!(dropped(&gpu, &stays) < 1e-6);
 }

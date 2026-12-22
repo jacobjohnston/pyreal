@@ -9,6 +9,7 @@
 @group(0) @binding(3) var add: texture_2d<f32>;
 // The world's depth (0 where the sky is), read by the first level.
 @group(0) @binding(4) var t_depth: texture_depth_2d;
+@group(0) @binding(5) var near: sampler;
 
 // Where the glow begins, exposed (the target is drawn pre-exposed), and its knee's half width.
 const THRESHOLD: f32 = 1.0;
@@ -39,15 +40,22 @@ fn karis(c: vec3<f32>) -> f32 {
     return 1.0 / (1.0 + luma(c));
 }
 
-// A tap of the source: the first level takes only what is past white, the sky dimmed.
+// A tap of the source: the first level takes only what is past white, the sky dimmed. Each of the
+// tap's four texels is dimmed by its own depth: one depth for all let the sky past a leaf's edge
+// glow undimmed, and flash as the jitter moved the edge.
 fn tap(uv: vec2<f32>, first: bool) -> vec3<f32> {
-    if (first) {
-        let size = vec2<i32>(textureDimensions(t_depth));
-        let px = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2<i32>(0), size - 1);
-        let sky = select(1.0, SKY, textureLoad(t_depth, px, 0) <= 0.0);
-        return past(s(uv) * sky);
+    if (!first) {
+        return s(uv);
     }
-    return s(uv);
+    let dim = select(vec4<f32>(1.0), vec4<f32>(SKY), textureGather(t_depth, near, uv) <= vec4<f32>(0.0));
+    if (all(dim == dim.xxxx)) {
+        return past(s(uv) * dim.x);
+    }
+    let f = fract(uv * vec2<f32>(textureDimensions(t_depth)) - 0.5);
+    let w = dim * vec4<f32>((1.0 - f.x) * f.y, f.x * f.y, f.x * (1.0 - f.y), (1.0 - f.x) * (1.0 - f.y));
+    return past(vec3<f32>(dot(textureGather(0, src, near, uv), w),
+                          dot(textureGather(1, src, near, uv), w),
+                          dot(textureGather(2, src, near, uv), w)));
 }
 
 fn down_at(id: vec2<u32>, first: bool) {

@@ -5,6 +5,7 @@
 
 pub mod auto_quality;
 pub mod background;
+pub mod bloom;
 pub mod chat_alert_sound;
 pub mod cloud_detail;
 pub mod config;

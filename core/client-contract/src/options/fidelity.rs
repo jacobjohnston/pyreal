@@ -82,7 +82,7 @@ pub const OPTIONS: [FidelityOption; 22] = [
     FidelityOption {
         name: fidelity::SHADOWS,
         caption: "Sun Shadows",
-        note: "Casts soft shadows from the sun across the land, buildings, trees and scenery.",
+        note: "Cast soft sunlight shadows across terrain, buildings and trees.",
         needs: Needs::Nothing,
         inverted: false,
         on_by_default: true,
@@ -90,8 +90,7 @@ pub const OPTIONS: [FidelityOption; 22] = [
     FidelityOption {
         name: fidelity::GLOBAL_ILLUMINATION,
         caption: "Global Illumination",
-        note: "Bounces sunlight off nearby surfaces to fill outdoor shadows with soft, colored \
-               light.",
+        note: "Reflect sunlight off nearby surfaces to soften and tint outdoor shadows.",
         needs: Needs::Nothing,
         inverted: false,
         on_by_default: true,
@@ -99,7 +98,7 @@ pub const OPTIONS: [FidelityOption; 22] = [
     FidelityOption {
         name: fidelity::AMBIENT_OCCLUSION,
         caption: "Ambient Occlusion",
-        note: "Darkens creases, corners and the ground under objects, where less light reaches.",
+        note: "Darken corners, creases and the ground beneath objects.",
         needs: Needs::Nothing,
         inverted: false,
         on_by_default: true,
@@ -107,8 +106,7 @@ pub const OPTIONS: [FidelityOption; 22] = [
     FidelityOption {
         name: fidelity::WEATHER,
         caption: "Weather Effects",
-        note: "Draws rain or snow on the game's rainy days, with wet ground, puddles and \
-               lightning.",
+        note: "Show rain or snow during wet weather, along with puddles, wet ground and lightning.",
         needs: Needs::Nothing,
         inverted: false,
         on_by_default: true,
@@ -116,8 +114,9 @@ pub const OPTIONS: [FidelityOption; 22] = [
     FidelityOption {
         name: fidelity::NO_ANTI_ALIASING,
         caption: "Anti-Aliasing",
-        note: "Smooths jagged, shimmering edges by blending recent frames. It is always on when \
-               Render Scale is below 100%.",
+        note: "Blend recent frames to reduce jagged edges and shimmer. Required for MetalFX, DLSS, \
+               FSR and Pyreal's temporal upscaler. When disabled, render scales below 100% use \
+               spatial upscaling without frame blending.",
         needs: Needs::Nothing,
         inverted: true,
         on_by_default: false,
@@ -125,8 +124,8 @@ pub const OPTIONS: [FidelityOption; 22] = [
     FidelityOption {
         name: fidelity::VSYNC,
         caption: "VSync",
-        note: "Shows each frame in step with the display's refresh, which stops tearing and caps \
-               the frame rate. It adds a little delay to your input.",
+        note: "Sync FPS to your display's refresh rate to prevent tearing. This caps FPS and adds \
+               slight input lag.",
         needs: Needs::Nothing,
         inverted: false,
         on_by_default: true,
@@ -134,7 +133,7 @@ pub const OPTIONS: [FidelityOption; 22] = [
     FidelityOption {
         name: fidelity::HDR,
         caption: "HDR Output",
-        note: "Lets lamps, portals and sun glints shine brighter than white on an HDR display.",
+        note: "Let lamps, portals and reflections exceed standard white brightness on HDR displays.",
         needs: Needs::Nothing,
         inverted: false,
         on_by_default: false,
@@ -150,8 +149,8 @@ pub const OPTIONS: [FidelityOption; 22] = [
     FidelityOption {
         name: fidelity::NO_FLAME_FLICKER,
         caption: "Flame Flicker",
-        note: "Makes torch, brazier and candle light flicker and their shadows sway. Turn it off \
-               if flickering light bothers you.",
+        note: "Make the light from torches, braziers and candles flicker and their shadows move. \
+               Disable this option to reduce flicker.",
         needs: Needs::Nothing,
         inverted: true,
         on_by_default: false,
@@ -159,7 +158,7 @@ pub const OPTIONS: [FidelityOption; 22] = [
     FidelityOption {
         name: fidelity::NO_SILK_COBWEBS,
         caption: "Silk Cobwebs",
-        note: "Draws dungeon cobwebs as fine, drifting silk.",
+        note: "Show dungeon cobwebs as fine strands of drifting silk.",
         needs: Needs::Nothing,
         inverted: true,
         on_by_default: false,
@@ -167,8 +166,7 @@ pub const OPTIONS: [FidelityOption; 22] = [
     FidelityOption {
         name: fidelity::NO_HIGH_RES_TEXTURES,
         caption: "High-Res Textures",
-        note: "Draws the sharper textures from client_highres.dat when it is installed. Takes \
-               effect at the next start.",
+        note: "Use sharper textures from client_highres.dat if installed. Restart Pyreal to apply.",
         needs: Needs::Nothing,
         inverted: true,
         on_by_default: false,
@@ -176,8 +174,8 @@ pub const OPTIONS: [FidelityOption; 22] = [
     FidelityOption {
         name: fidelity::NO_VOLUMETRIC_SMOKE,
         caption: "Volumetric Smoke",
-        note: "Draws smoke, steam, mist and creatures' vapour as soft clouds that drift with the \
-               wind. Turned off, they are the original game's pictures.",
+        note: "Show smoke, steam, mist and creature vapor as clouds that drift with the wind. Off \
+               restores the original effects.",
         needs: Needs::Nothing,
         inverted: true,
         on_by_default: false,
@@ -185,8 +183,8 @@ pub const OPTIONS: [FidelityOption; 22] = [
     FidelityOption {
         name: fidelity::NO_FLOWING_WATERFALLS,
         caption: "Flowing Waterfalls",
-        note: "Draws waterfalls as falling sheets of water with foam and mist where they land. \
-               Turned off, they are the original game's pictures.",
+        note: "Render waterfalls as sheets of falling water with foam and mist at the base. \
+               Disable this option to restore the original waterfalls.",
         needs: Needs::Nothing,
         inverted: true,
         on_by_default: false,
@@ -194,8 +192,7 @@ pub const OPTIONS: [FidelityOption; 22] = [
     FidelityOption {
         name: fidelity::NO_FLOWING_FOUNTAINS,
         caption: "Flowing Fountains",
-        note: "Draws the water of fountains as streams. Turned off, they are the original game's \
-               bubbles.",
+        note: "Show streams of water in fountains. Off restores the original bubbles.",
         needs: Needs::Nothing,
         inverted: true,
         on_by_default: false,
@@ -203,8 +200,8 @@ pub const OPTIONS: [FidelityOption; 22] = [
     FidelityOption {
         name: fidelity::NO_LIVING_FLAMES,
         caption: "Living Flames",
-        note: "Draws the fire of torches, braziers, candles and hearths as moving flames. Turned \
-               off, they are the original game's pictures.",
+        note: "Animate flames on torches, braziers, candles and hearths. Off restores the original \
+               fire effects.",
         needs: Needs::Nothing,
         inverted: true,
         on_by_default: false,
@@ -212,9 +209,8 @@ pub const OPTIONS: [FidelityOption; 22] = [
     FidelityOption {
         name: fidelity::NO_LIGHT_BEAMS,
         caption: "Light Beams",
-        note: "Draws lighthouse beacons and rods of light as beams that light what is around \
-               them, and gives the blue pillars of Candeth Keep a pulsing glow. Turned off, \
-               they are the original game's pictures.",
+        note: "Let beacons and light beams illuminate nearby objects. The blue pillars at Candeth \
+               Keep pulse. Off restores the original effects.",
         needs: Needs::Nothing,
         inverted: true,
         on_by_default: false,
@@ -222,9 +218,8 @@ pub const OPTIONS: [FidelityOption; 22] = [
     FidelityOption {
         name: fidelity::NO_ENHANCED_SPELL_EFFECTS,
         caption: "Enhanced Spell Effects",
-        note: "Adds detail to spells: fire, frost, lightning and acid on bolts and rings, the \
-               plates of the armor spells, and effects that fade out as they end. Turned off, \
-               spells look as they did in the original game.",
+        note: "Add elemental effects to bolts and rings, show plates on armor spells and fade \
+               effects as they expire. Off restores the original spell effects.",
         needs: Needs::Nothing,
         inverted: true,
         on_by_default: false,
@@ -232,11 +227,10 @@ pub const OPTIONS: [FidelityOption; 22] = [
     FidelityOption {
         name: fidelity::NO_ENHANCED_LIGHTING,
         caption: "Enhanced Lighting",
-        note: "Lights the world with sunlight, sky light and lamps in their real strengths. \
-               Shadows, Global Illumination, Ambient Occlusion, Depth Mapping, God Rays, \
-               Cloud Detail, Water Detail, Flowing Fountains, Animated Magma & Acid and HDR \
-               Output need it. Turned \
-               off, the world is lit as the original game lit it.",
+        note: "Use realistic brightness for sunlight, skylight and lamps. Required for Shadows, \
+               Shadow Distance, Global Illumination, Ambient Occlusion, Depth Mapping, God Rays, \
+               Bloom, Cloud Detail, Water Detail, Flowing Fountains, Animated Magma & Acid, HDR \
+               Output and Ray-Traced Reflections. Disable this option to restore the original lighting.",
         needs: Needs::Nothing,
         inverted: true,
         on_by_default: false,
@@ -244,8 +238,8 @@ pub const OPTIONS: [FidelityOption; 22] = [
     FidelityOption {
         name: fidelity::NO_ENHANCED_ASSETS,
         caption: "Enhanced Assets",
-        note: "Draws the Enhanced Environment pack's models, textures and materials, and any art \
-               pack you add. Turned off, the world uses the original game's models and textures.",
+        note: "Use models, textures and materials from Enhanced Environment and any added art \
+               packs. Off restores the original AC assets.",
         needs: Needs::Nothing,
         inverted: true,
         on_by_default: false,
@@ -254,8 +248,8 @@ pub const OPTIONS: [FidelityOption; 22] = [
         name: fidelity::NO_WEAR_PATTERNS,
         caption: "Wear Patterns",
         note:
-            "Lays faint stains of damp, soot, grime and lichen over dungeons and buildings, inside \
-               and out, so their repeating textures look unevenly worn.",
+            "Add subtle damp patches, soot, grime and lichen to break up repeating textures in \
+               buildings and dungeons.",
         needs: Needs::Nothing,
         inverted: true,
         on_by_default: false,
@@ -263,9 +257,8 @@ pub const OPTIONS: [FidelityOption; 22] = [
     FidelityOption {
         name: fidelity::NO_RAY_TRACED_REFLECTIONS,
         caption: "Ray-Traced Reflections",
-        note: "Lets mirrors and polished metal reflect what is off screen, such as a player \
-               standing behind you. It works with Global Illumination on. Turned off, they \
-               reflect only what is on screen.",
+        note: "Reflect objects outside your view in mirrors and polished metal. Requires Global \
+               Illumination. Off limits reflections to visible objects.",
         needs: Needs::Rays,
         inverted: true,
         on_by_default: false,
@@ -273,9 +266,8 @@ pub const OPTIONS: [FidelityOption; 22] = [
     FidelityOption {
         name: fidelity::NO_ANIMATED_MAGMA,
         caption: "Animated Magma & Acid",
-        note: "Draws pools of lava and acid as slow-moving, living surfaces with rounded edges. \
-               The lava throws sparks, and the cracks in volcanic ground pulse \
-               and flare. Turned off, they are the original game's pictures.",
+        note: "Animate lava and acid pools, add sparks to lava and make volcanic cracks glow and \
+               pulse. Off restores the original effects.",
         needs: Needs::Nothing,
         inverted: true,
         on_by_default: false,
@@ -289,6 +281,7 @@ pub const MENUS: &[(&str, Needs)] = &[
     (fidelity::DYNAMIC_RESOLUTION, Needs::Nothing),
     (fidelity::DEPTH_MAPPING, Needs::Nothing),
     (fidelity::GOD_RAYS, Needs::Nothing),
+    (fidelity::BLOOM, Needs::Nothing),
     (fidelity::CLOUD_DETAIL, Needs::Nothing),
     (fidelity::WATER_DETAIL, Needs::Nothing),
     (fidelity::LANDSCAPE_SMOOTHING, Needs::Nothing),
@@ -311,16 +304,16 @@ pub const SCALE_CAPTION: &str = "Render Scale";
 /// What the render scale does, for the row's tooltip.
 #[cfg(target_os = "macos")]
 pub const SCALE_NOTE: &str =
-    "Draws the world at fewer pixels, and MetalFX enlarges it to fill the screen. Lower values \
-     look softer and run faster, except where the processor sets the pace. Dynamic lowers it only \
-     while the graphics card falls behind the target frame rate.";
+    "MetalFX scales a lower resolution image to full screen. Lower settings soften the image and \
+     can improve FPS unless the CPU is the bottleneck. Dynamic lowers resolution only when the GPU \
+     misses the target FPS.";
 
 /// What the render scale does, for the row's tooltip.
 #[cfg(not(target_os = "macos"))]
 pub const SCALE_NOTE: &str =
-    "Draws the world at fewer pixels and rebuilds the full picture from recent frames. Lower \
-     values look softer and run faster, except where the processor sets the pace. Dynamic lowers \
-     it only while the graphics card falls behind the target frame rate.";
+    "Reconstruct a full resolution image from recent lower resolution frames. Lower settings \
+     soften the image and can improve FPS unless the CPU is the bottleneck. Dynamic lowers \
+     resolution only when the GPU misses the target FPS.";
 
 /// The render scale value of a Dynamic render scale.
 #[allow(clippy::cast_possible_wrap)] // a small constant
@@ -497,6 +490,7 @@ pub const PRESET_VALUES: &[(&str, [PrefValue; PRESET_NAMES.len()])] = &[
 
 /// The Graphics tab's options no preset sets: looks, comfort and the display's own settings.
 pub const LEFT_TO_THE_PLAYER: &[&str] = &[
+    fidelity::BLOOM,
     fidelity::WEATHER,
     fidelity::VSYNC,
     super::names::DISPLAY_SLOW_DOWN_IN_BACKGROUND,
@@ -570,6 +564,7 @@ pub const NEED_ENHANCED_LIGHTING: &[&str] = &[
     fidelity::HDR,
     fidelity::DEPTH_MAPPING,
     fidelity::GOD_RAYS,
+    fidelity::BLOOM,
     fidelity::CLOUD_DETAIL,
     fidelity::WATER_DETAIL,
     fidelity::NO_FLOWING_FOUNTAINS,
@@ -592,9 +587,7 @@ impl Blocked {
     #[must_use]
     pub const fn reason(self) -> &'static str {
         match self {
-            Self::NeedsRays => {
-                "Needs ray tracing, which this graphics card, driver or backend lacks"
-            }
+            Self::NeedsRays => "Ray tracing unavailable with this GPU, driver or graphics backend",
             Self::NeedsDepthMapping => "Needs Depth Mapping",
             Self::NeedsEnhancedLighting => "Requires Enhanced Lighting",
         }
@@ -668,7 +661,7 @@ fn menu_default(name: &str) -> Option<PrefValue> {
 }
 
 /// Register every box with the value store, each at its default, and the Render Scale, Dynamic
-/// Resolution, Depth Mapping, God Rays, Cloud Detail, draw distance, Light Draw Distance and
+/// Resolution, Depth Mapping, God Rays, Bloom, Cloud Detail, draw distance, Light Draw Distance and
 /// Shadow Distance menus at their own.
 /// The store's load then reads the `[Fidelity]` section of the profile into them, and the page
 /// reads and writes them.
@@ -691,6 +684,11 @@ pub fn register() -> usize {
     let rays = super::store::register_preference(
         fidelity::GOD_RAYS,
         PrefValue::Int(super::god_rays::DEFAULT),
+        super::store::DataType::UInt,
+    );
+    let bloom = super::store::register_preference(
+        fidelity::BLOOM,
+        PrefValue::Int(super::bloom::DEFAULT),
         super::store::DataType::UInt,
     );
     let clouds = super::store::register_preference(
@@ -763,6 +761,7 @@ pub fn register() -> usize {
     boxes
         + usize::from(depth)
         + usize::from(rays)
+        + usize::from(bloom)
         + usize::from(clouds)
         + usize::from(water)
         + usize::from(smoothing)
@@ -792,6 +791,7 @@ pub fn left_out_of_save(
         None if super::god_rays::is_god_rays(name) => {
             *value == PrefValue::Int(super::god_rays::DEFAULT)
         }
+        None if super::bloom::is_bloom(name) => *value == PrefValue::Int(super::bloom::DEFAULT),
         None if super::cloud_detail::is_cloud_detail(name) => {
             *value == PrefValue::Int(super::cloud_detail::DEFAULT)
         }
@@ -878,7 +878,7 @@ impl Availability {
                 why.push_str("...");
             }
             return Some(format!(
-                "Stopped after an error ({why}): untick and tick a box to retry"
+                "Stopped after an error ({why}). Uncheck and recheck a box to retry."
             ));
         }
         if self.active {
@@ -1431,6 +1431,18 @@ mod tests {
         assert!(!left_out_of_save(fidelity::GOD_RAYS, &low, &named));
     }
 
+    /// Bloom starts at Medium, which the save leaves out until it is changed, and no quality preset
+    /// sets it.
+    #[test]
+    fn the_bloom_menu_starts_at_medium_and_no_preset_sets_it() {
+        use super::super::bloom::{DEFAULT, OFF};
+        use crate::persist::preferences::UserPreferences;
+        let empty = UserPreferences::parse("").expect("an empty profile");
+        let left_out = |v| left_out_of_save(fidelity::BLOOM, &PrefValue::Int(v), &empty);
+        assert!(left_out(DEFAULT) && !left_out(OFF));
+        assert!(PRESET_VALUES.iter().all(|(n, _)| *n != fidelity::BLOOM));
+    }
+
     /// The ground cover's draw distance starts as the Medium preset has it, and the save leaves it
     /// out until it is changed.
     #[test]
@@ -1654,8 +1666,7 @@ mod tests {
         assert_eq!(
             failed.status(true).as_deref(),
             Some(
-                "Stopped after an error (the lighting pass's shader did not build): untick and \
-                 tick a box to retry"
+                "Stopped after an error (the lighting pass's shader did not build). Uncheck and recheck a box to retry."
             )
         );
         let long = Availability {

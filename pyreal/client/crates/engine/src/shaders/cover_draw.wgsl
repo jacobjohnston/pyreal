@@ -168,7 +168,7 @@ const NEAR_BLADE: vec2<u32> = vec2<u32>(5u, 4u);
 const FAR_BLADE: vec2<u32> = vec2<u32>(3u, 1u);
 const BLADE_WIDTH: vec2<f32> = vec2<f32>(0.045, 0.11);
 // The blades' material in the ids target, which no material takes.
-const BLADE_ID: u32 = 0xFFFFFF00u;
+const BLADE_ID: u32 = 0xBFFFFF00u;
 // The colour of the cover's own pictures (linear), which the ground's is mixed with, and how much
 // brighter the blades are drawn to stand level with the cover's lit leaves.
 const BLADE_OWN: vec3<f32> = vec3<f32>(0.1, 0.14, 0.04);

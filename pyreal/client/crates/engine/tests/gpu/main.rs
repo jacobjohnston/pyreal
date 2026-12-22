@@ -2,6 +2,7 @@
 //! missing input fails.
 
 mod above;
+mod bloom;
 mod bodies;
 mod cards;
 mod cover;

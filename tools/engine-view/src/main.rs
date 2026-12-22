@@ -15,7 +15,7 @@
 //!             [--report "<report line>" | --library <file> --name <place>]
 //!             [--objects SETUP,BLOCK,X,Y[,Z];...] [--statics]
 //!             [--time 0.5] [--size 1280x720] [--radius 4] [--fov DEG] [--exposure 1.0]
-//!             [--ev STOPS] [--retail] [--no-bloom] [--rain] [--storm] [--rained SECONDS] [--dried SECONDS] [--snow] [--blizzard] [--no-shadows] [--shadow-distance M] [--no-lamps] [--no-ao] [--clouds 0-3]
+//!             [--ev STOPS] [--retail] [--no-bloom] [--bloom 0-3] [--rain] [--storm] [--rained SECONDS] [--dried SECONDS] [--snow] [--blizzard] [--no-shadows] [--shadow-distance M] [--no-lamps] [--no-ao] [--clouds 0-3]
 //!             [--no-bounce] [--no-lamp-rays] [--god-rays 0-3] [--no-water] [--water-detail 0-2] [--no-cover] [--cover-reach 1.0] [--light-reach 1.5] [--tone neutral|aces|agx]
 //!             [--no-surfaces] [--no-relief] [--relief 0-3] [--no-height-blend] [--no-triplanar] [--no-detail]
 //!             [--no-macro] [--no-distant] [--fog-density 0.4] [--smoothing 0-3] [--land-shade terrain|subtle|mesh]
@@ -80,7 +80,7 @@
 //! `--translucency` describe them as a server describes a creature. A body's own `;KEY=VALUE`
 //! settings (`stance`, `motion`, `facing`, `time`, `stride`, `swing` (RADIUS,DEG_PER_SECOND: swung
 //! round where it was put, its length pointing out, as a weapon in a swing), `dress`, `wear`, `script`,
-//! `translucency`, `state` (the weenie's state word, hex: without lighting on, 0x800, its lights are off), `placement` (the description's, 103 for an item on a house hook), and `lift`, metres over the ground it keeps as it walks) win over those flags
+//! `translucency`, `state` (the weenie's state word, hex: without lighting on, 0x800, its lights are off), `placement` (the description's, 103 for an item on a house hook), `lift`, metres over the ground it keeps as it walks, `fall`, metres a second it climbs beside its stride, facing along its flight, `table` (its weenie's script table), `launch` (its Launch script's intensity, played as it is made) and `preroll` (seconds its default script runs first)) win over those flags
 //! for it alone; `fade` fades every part as the close camera fades the player; `appear` and
 //! `vanish` (seconds into the clip) have it come into view and be deleted as a server object is;
 //! `hit` has it stop there, hidden as a spell's impact hides it, and play its Explode script.
@@ -136,7 +136,8 @@ struct Args {
     retail: bool,
     /// Which far statics are drawn past the loaded square; none with `--retail` unless named.
     landmarks: Option<pyreal_engine::landmarks::Rule>,
-    no_bloom: bool,
+    /// The Bloom level, 0 (off) to 3.
+    bloom: u32,
     /// Rain falling.
     rain: bool,
     /// Rain in a storm.
@@ -391,7 +392,7 @@ impl Default for Args {
             ev: 0.0,
             retail: false,
             landmarks: None,
-            no_bloom: false,
+            bloom: 2,
             rain: false,
             storm: false,
             snow: false,
@@ -622,7 +623,7 @@ const USAGE: &str =
             [--stance HandCombat] [--motion WalkForward] [--time-in-anim SECONDS] [--facing DEG]
             [--dress CLOTHING,TEMPLATE,SHADE[,PALETTE]]... [--wear CLOTHING,TEMPLATE,SHADE]... [--translucency T]
             [--time 0.5] [--size 1280x720] [--radius 4] [--fov DEG] [--exposure 1.0]
-            [--ev STOPS] [--retail] [--no-bloom] [--rain] [--storm] [--rained SECONDS] [--dried SECONDS] [--snow] [--blizzard] [--no-shadows] [--shadow-distance M] [--no-lamps] [--no-ao] [--clouds 0-3]
+            [--ev STOPS] [--retail] [--no-bloom] [--bloom 0-3] [--rain] [--storm] [--rained SECONDS] [--dried SECONDS] [--snow] [--blizzard] [--no-shadows] [--shadow-distance M] [--no-lamps] [--no-ao] [--clouds 0-3]
             [--no-bounce] [--no-lamp-rays] [--god-rays 0-3] [--no-water] [--water-detail 0-2] [--no-cover] [--cover-reach 1.0] [--light-reach 1.5] [--tone neutral|aces|agx] [--day-group N] [--clock SECONDS] [--frames 8] [--fps 60] [--warm SECONDS]
             [--no-surfaces] [--no-relief] [--relief 0-3] [--no-height-blend] [--no-triplanar] [--no-detail] [--no-macro]
             [--out place.png] [--window] [--studio] [--grey-studio] [--roles] [--walk] [--no-cut] [--no-hiz] [--no-high-res] [--ground-coloring classic|tod] [--lod-bias 1.0] [--lod-pixels 0] [--no-caster-cull] [--particles-every-pixel] [--cards-from 1.0]
@@ -680,7 +681,8 @@ fn parse() -> Result<Args, String> {
             "--exposure" => a.exposure = Some(num(&val()?)?),
             "--ev" => a.ev = num(&val()?)?,
             "--retail" => a.retail = true,
-            "--no-bloom" => a.no_bloom = true,
+            "--no-bloom" => a.bloom = 0,
+            "--bloom" => a.bloom = val()?.parse().map_err(|_| "--bloom")?,
             "--rain" => a.rain = true,
             "--storm" => a.storm = true,
             "--rained" => a.rained = val()?.parse().map_err(|_| "--rained")?,
@@ -1483,7 +1485,7 @@ fn load(engine: &mut Engine, v: &View, a: &Args) -> Loaded {
             None => pyreal_primitives::num::math::atan2f(-to_eye.x, to_eye.y),
         };
         let q = glam::Quat::from_rotation_z(yaw);
-        let frame = pyreal_primitives::Frame::new(
+        let mut frame = pyreal_primitives::Frame::new(
             pyreal_primitives::Vec3::new(at.x, at.y, at.z),
             pyreal_primitives::Quat {
                 w: q.w,
@@ -1492,6 +1494,13 @@ fn load(engine: &mut Engine, v: &View, a: &Args) -> Loaded {
                 z: q.z,
             },
         );
+        // A projectile is made facing along its flight.
+        if let (Some(z), Some((x, y))) = (spec.pose.fall, spec.pose.stride.or(a.stride)) {
+            pyreal_primitives::frame::set_vector_heading(
+                &mut frame,
+                pyreal_primitives::Vec3::new(x, y, z),
+            );
+        }
         let own = &spec.pose;
         let (stance, motion) = if asked {
             (own.stance.or(a.stance), own.motion.or(a.motion))
@@ -2027,6 +2036,17 @@ fn headless(a: &Args) -> Result<(), String> {
                 if let Some((x, y)) = stride {
                     b.frame.origin.x += x * step;
                     b.frame.origin.y += y * step;
+                }
+                if let (Some((x, y)), Some(z)) = (stride, pose.fall) {
+                    // A projectile's flight, its path and heading the velocity's.
+                    b.frame.origin.z += z * step;
+                    pyreal_primitives::frame::set_vector_heading(
+                        &mut b.frame,
+                        pyreal_primitives::Vec3::new(x, y, z),
+                    );
+                    let o = b.frame.origin;
+                    b.cell = bodies::cell_at(&engine, Vec3::new(o.x, o.y, o.z + 0.5), a.block);
+                } else if stride.is_some() {
                     // On the drawn ground, as the client stands a walker; indoors or flying at its height.
                     let at = glam::Vec2::new(b.frame.origin.x, b.frame.origin.y);
                     let lift = pose.lift.unwrap_or(0.0);
@@ -2266,7 +2286,8 @@ fn headless(a: &Args) -> Result<(), String> {
             let i = ((y * a.size.0 + x) * 4) as usize;
             println!(
                 "pixel {x},{y}: material {} (ground's {})",
-                u32::from_le_bytes([ids[i], ids[i + 1], ids[i + 2], ids[i + 3]]),
+                // Without the ids target's marks (common.wgsl's ID_MATERIAL).
+                u32::from_le_bytes([ids[i], ids[i + 1], ids[i + 2], ids[i + 3]]) & 0x3FFF_FFFF,
                 engine.renderer.terrain_material
             );
             if let Some(nt) = engine.renderer.normal_texture() {
@@ -2987,9 +3008,7 @@ fn apply_light(engine: &mut Engine, a: &Args) {
     r.exposure = a
         .exposure
         .map_or(Exposure::Auto { compensation: a.ev }, Exposure::Manual);
-    if a.no_bloom {
-        r.bloom = 0.0;
-    }
+    r.bloom = pyreal_engine::post::bloom_strength(a.bloom);
     if a.rain || a.storm {
         r.weather.falls(pyreal_engine::weather::Fall::Rain, a.storm);
     }

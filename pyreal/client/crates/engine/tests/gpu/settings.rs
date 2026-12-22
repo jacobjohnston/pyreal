@@ -123,6 +123,31 @@ fn weather_rain_and_snow_change_the_frame() {
     );
 }
 
+/// Each Bloom level glows more than the one below it, and Off leaves nothing of the glow drawn
+/// before it.
+#[test]
+fn each_bloom_level_glows_more_than_the_last() {
+    let (mut engine, region, z) = holtburg();
+    engine.renderer.anti_aliasing = false;
+    let cam = camera(z);
+    engine.renderer.exposure = pyreal_engine::post::Exposure::Manual(1.0);
+    // The bounce light settles first.
+    frames(&mut engine, &region, &cam, 0.5, 60);
+    let mut at = |level| {
+        engine.renderer.bloom = pyreal_engine::post::bloom_strength(level);
+        engine.renderer.clock = 1.0;
+        frames(&mut engine, &region, &cam, 0.5, 2)
+    };
+    let never = at(0);
+    let levels = [1, 2, 3].map(&mut at);
+    let off = at(0);
+    let left = mean_difference(&never, &off);
+    let d = levels.map(|l| mean_difference(&off, &l));
+    eprintln!("bloom {d:.3?}, left when off {left:.3}");
+    assert!(left < d[0] * 0.5, "Off keeps a glow: {left}");
+    assert!(d[0] < d[1] && d[1] < d[2], "{d:?}");
+}
+
 #[test]
 fn god_rays_and_cloud_detail_change_the_frame() {
     let (mut engine, region, z) = holtburg();

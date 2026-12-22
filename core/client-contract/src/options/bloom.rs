@@ -1,0 +1,95 @@
+//! How strongly bright things glow, Bloom: a menu among the effects' rows
+//! ([`super::fidelity::MENUS`]), drawn inside the better lighting. It is registered with them
+//! ([`super::fidelity::register`]); the profile keeps a level the player chose, and leaves out one
+//! still [`DEFAULT`] ([`super::fidelity::left_out_of_save`]). No quality preset sets it.
+
+use crate::options::names::fidelity::BLOOM;
+use crate::view::PrefValue;
+
+/// The menu's caption.
+pub const CAPTION: &str = "Bloom";
+
+/// What the menu does, for the row's tooltip.
+pub const NOTE: &str = "Add a soft glow around bright objects, such as the sun, lamps, flames, \
+                        crystals and lava. Choose how strong the glow is.";
+
+/// The level with no glow.
+pub const OFF: i32 = 0;
+
+/// The level until the player changes it: Medium.
+pub const DEFAULT: i32 = 2;
+
+/// The levels the menu offers, least first.
+pub const LEVELS: [&str; 4] = ["Off", "Low", "Medium", "High"];
+
+/// The greatest level.
+pub const MOST: i32 = 3;
+
+/// Whether `name` is the menu.
+#[must_use]
+pub fn is_bloom(name: &str) -> bool {
+    name.eq_ignore_ascii_case(BLOOM)
+}
+
+/// The level a word stands for: its name or its number. `None` for another name or another word, which leaves the option as it was.
+#[must_use]
+pub fn parse_value(name: &str, raw: &str) -> Option<i32> {
+    if !is_bloom(name) {
+        return None;
+    }
+    let word = raw.trim();
+    if let Some(level) = LEVELS.iter().position(|l| l.eq_ignore_ascii_case(word)) {
+        return i32::try_from(level).ok();
+    }
+    word.parse().ok().filter(|v| (OFF..=MOST).contains(v))
+}
+
+/// The words for a value: the level's name. `None` for any other name.
+#[must_use]
+pub fn convert_to_string(name: &str, v: &PrefValue) -> Option<String> {
+    if !is_bloom(name) {
+        return None;
+    }
+    match v {
+        PrefValue::Int(i) => usize::try_from(*i)
+            .ok()
+            .and_then(|i| LEVELS.get(i))
+            .map(|l| (*l).to_owned()),
+        _ => None,
+    }
+}
+
+/// The levels the menu offers, each as its words; `None` for any other name.
+#[must_use]
+pub fn choice_rows(name: &str) -> Option<Vec<super::store::Choice>> {
+    if !is_bloom(name) {
+        return None;
+    }
+    Some(
+        (OFF..=MOST)
+            .zip(LEVELS)
+            .map(|(value, label)| super::store::Choice {
+                label: label.to_owned(),
+                value,
+            })
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_levels_read_by_name_or_number() {
+        assert_eq!(parse_value(BLOOM, "high"), Some(MOST));
+        assert_eq!(parse_value(BLOOM, "0"), Some(OFF));
+        assert_eq!(parse_value(BLOOM, "4"), None);
+        assert_eq!(parse_value("Fidelity.Other", "high"), None);
+        assert_eq!(
+            convert_to_string(BLOOM, &PrefValue::Int(DEFAULT)).as_deref(),
+            Some("Medium")
+        );
+        assert_eq!(choice_rows(BLOOM).map(|c| c.len()), Some(4));
+    }
+}

@@ -217,7 +217,7 @@ fn the_navigation_marks_fill_the_frame_rows_the_tone_map_reads() {
 }
 
 /// The cover's plants, the grass, its flowers and stones carry the ids bit the navigation marks
-/// show through, and the lighting looks the cover's material up without it.
+/// show through and not the bit of what moves, and the lighting looks a material up without either.
 #[test]
 fn the_grass_carries_the_id_bit_the_navigation_marks_show_through() {
     let draw = source::cover_draw();
@@ -226,10 +226,15 @@ fn the_grass_carries_the_id_bit_the_navigation_marks_show_through() {
         let at = draw.find(&key).expect(name) + key.len();
         u32::from_str_radix(&draw[at..at + 8], 16).expect(name)
     };
-    let growth = id("ID_GROWTH");
+    let (growth, moves) = (id("ID_GROWTH"), id("ID_MOVES"));
+    assert_eq!(id("ID_MATERIAL") & (growth | moves), 0);
     for name in ["BLADE_ID", "FLOWER_ID", "STONE_ID"] {
         assert_ne!(id(name) & growth, 0, "{name} lacks the bit");
+        assert_eq!(id(name) & moves, 0, "{name} is drawn as what moves");
     }
+    assert!(source::gbuffer().contains("g.id |= select(0u, ID_MOVES, (bits & G_MOVES) != 0u);"));
+    let resolve = pyreal_engine::temporal::resolve_source();
+    assert!(resolve.contains(&format!("const MOVES: u32 = 0x{moves:08x}u;")));
     let at = draw.find("fn fs_cover(").expect("the cover's plants");
     let body = &draw[at..at + draw[at..].find("\n}").expect("its end")];
     assert!(
@@ -245,7 +250,7 @@ fn the_grass_carries_the_id_bit_the_navigation_marks_show_through() {
     );
     assert_eq!(
         lighting
-            .matches("materials[textureLoad(g_ids, px, 0).r & ~ID_GROWTH]")
+            .matches("materials[textureLoad(g_ids, px, 0).r & ID_MATERIAL]")
             .count(),
         5
     );

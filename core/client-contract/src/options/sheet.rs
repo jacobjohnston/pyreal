@@ -791,12 +791,9 @@ pub const RARE_GEMS_CAPTION: &str = "Confirm Use of Rare Gems";
 
 /// The Graphics tab's boxes for two of the character's options, kept by the server.
 pub const FORCE_DAYLIGHT_CAPTION: &str = "Force Daylight";
-const FORCE_DAYLIGHT_NOTE: &str =
-    "Lights the world outdoors as it is at midday, at every hour of the game's day. The /day \
-     command turns it on and off too.";
+const FORCE_DAYLIGHT_NOTE: &str = "Use midday lighting outdoors at all hours. Type /day to toggle.";
 pub const HOUSE_EFFECTS_CAPTION: &str = "House Restriction Effects";
-const HOUSE_EFFECTS_NOTE: &str =
-    "Shows a burst of sparks when you walk into the barrier around a house you may not enter.";
+const HOUSE_EFFECTS_NOTE: &str = "Show sparks when you hit a house barrier you cannot pass.";
 
 /// Which tab a Client page heading is shown under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -859,8 +856,8 @@ const CLIENT: [Heading; 10] = [
             needs(
                 Needs::AfterLaunch,
                 tip(
-                    "Before you combine items or apply salvage, shows your chance of success and \
-                     asks you to confirm.",
+                    "Show the success chance and ask for confirmation before combining items or \
+                     applying salvage.",
                     Impact::None,
                     opt(CRAFT_CHANCE_CAPTION, P::UseCraftSuccessDialog),
                 ),
@@ -880,8 +877,7 @@ const CLIENT: [Heading; 10] = [
         text: Text::literal(INFORMATION_HEADING),
         rows: &[
             tip(
-                "Shows the frame rate, the frame times and the video memory in use in a small \
-                 panel on screen.",
+                "Show FPS, frame times and video memory usage.",
                 Impact::Information,
                 pref(
                     super::performance::CAPTION,
@@ -890,8 +886,8 @@ const CLIENT: [Heading; 10] = [
                 ),
             ),
             tip(
-                "Adds the time each part of the frame takes, the render scale and where the \
-                 video memory goes to the performance panel.",
+                "Add frame timing by stage, render scale and video memory breakdown to the \
+                 performance panel.",
                 Impact::Information,
                 pref(
                     super::performance::DETAILED_CAPTION,
@@ -939,8 +935,8 @@ const CLIENT: [Heading; 10] = [
                 ),
             ),
             tip(
-                "Sets how wide the camera sees. A wider view shows more around you and draws a \
-                 little more.",
+                "Adjust the field of view. Wider angles show more of your surroundings and \
+                 increase rendering work.",
                 Impact::Low,
                 ends(
                     "ID_Graphics_Value_Narrow",
@@ -1025,6 +1021,15 @@ const CLIENT: [Heading; 10] = [
                 ),
             ),
             fidelity_box(8, Impact::None),
+            tip(
+                super::bloom::NOTE,
+                Impact::Low,
+                pref(
+                    super::bloom::CAPTION,
+                    Value::Menu(crate::options::names::fidelity::BLOOM),
+                    Int(super::bloom::DEFAULT),
+                ),
+            ),
         ],
     },
     Heading {
@@ -1084,8 +1089,8 @@ const CLIENT: [Heading; 10] = [
                 ),
             ),
             tip(
-                "Sets how far toward the horizon the landscape is drawn, with its distant trees \
-                 and haze. Farther settings use more memory and take longer to load.",
+                "Set how far you can see terrain, trees and haze. Longer distances increase memory \
+                 use and load times.",
                 Impact::Low,
                 pref(
                     "Terrain Draw Distance",
@@ -1587,6 +1592,7 @@ mod tests {
             (names::LANDSCAPE_DRAW_DISTANCE, Impact::Low),
             (n::LIGHT_DRAW_DISTANCE, Impact::Low),
             (n::GOD_RAYS, Impact::Low),
+            (n::BLOOM, Impact::Low),
             (n::WATER_DETAIL, Impact::Low),
             (n::WEATHER, Impact::Low),
             (n::GRASS_HEIGHT, Impact::Low),

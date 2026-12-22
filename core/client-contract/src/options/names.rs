@@ -124,6 +124,8 @@ pub mod fidelity {
     /// `Fidelity.GodRays`: how strongly the sunlit air shows shafts of light, a level: 0 Off,
     /// 1 Low, 2 Medium, 3 High.
     pub const GOD_RAYS: &str = "Fidelity.GodRays";
+    /// `Fidelity.Bloom`: how strongly bright things glow, a level: 0 Off, 1 Low, 2 Medium, 3 High.
+    pub const BLOOM: &str = "Fidelity.Bloom";
     /// `Fidelity.CloudDetail`: how finely the volumetric clouds are drawn, a level stored as
     /// 0 Low, 1 Medium, 2 High, 3 Off.
     pub const CLOUD_DETAIL: &str = "Fidelity.CloudDetail";
@@ -225,6 +227,7 @@ pub mod fidelity {
         HDR,
         DEPTH_MAPPING,
         GOD_RAYS,
+        BLOOM,
         CLOUD_DETAIL,
         GROUND_COVER_DRAW_DISTANCE,
         NO_FLAME_FLICKER,

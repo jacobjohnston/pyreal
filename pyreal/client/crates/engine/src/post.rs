@@ -66,6 +66,14 @@ pub const BLOOM_LEVELS: u32 = 6;
 /// The bloom's strength under the physical calibration: the share of what is past white that
 /// glows round it.
 pub const BLOOM_STRENGTH: f32 = 0.3;
+/// The share of [`BLOOM_STRENGTH`] each Bloom level draws, Off to High.
+pub const BLOOM_SHARES: [f32; 4] = [0.0, 0.5, 1.0, 2.0];
+
+/// The bloom's strength at a Bloom `level`, 0 (off) to 3.
+#[must_use]
+pub fn bloom_strength(level: u32) -> f32 {
+    BLOOM_STRENGTH * BLOOM_SHARES[level.min(3) as usize]
+}
 /// The exposure state's bytes: the exposure in force, the mean log2 light, the target, unused.
 pub const STATE_SIZE: u64 = 16;
 
@@ -116,6 +124,8 @@ pub struct Post {
     bloom_down: wgpu::ComputePipeline,
     bloom_up: wgpu::ComputePipeline,
     pub sampler: wgpu::Sampler,
+    /// Gathers the texels a bloom tap reads.
+    nearest: wgpu::Sampler,
     bloom: Option<BloomTargets>,
     group: Option<wgpu::BindGroup>,
     /// The exposure is taken at once on the next frame (the first, or after a jump).
@@ -229,6 +239,10 @@ impl Post {
                         multisampled: false,
                     },
                 ),
+                entry(
+                    5,
+                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+                ),
             ],
         });
         let bloom_module = gpu.shader("bloom", include_str!("shaders/bloom.wgsl"));
@@ -246,6 +260,10 @@ impl Post {
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             ..Default::default()
         });
+        let nearest = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("post nearest"),
+            ..Default::default()
+        });
         Self {
             pre,
             state,
@@ -259,6 +277,7 @@ impl Post {
             layout,
             bloom_layout,
             sampler,
+            nearest,
             bloom: None,
             group: None,
             snap: true,
@@ -336,6 +355,10 @@ impl Post {
                     wgpu::BindGroupEntry {
                         binding: 4,
                         resource: wgpu::BindingResource::TextureView(depth),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::Sampler(&self.nearest),
                     },
                 ],
             })

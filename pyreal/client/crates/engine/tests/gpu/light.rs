@@ -258,6 +258,53 @@ fn the_sky_is_blue_by_day_and_dark_at_night() {
     );
 }
 
+/// The low morning sun under an exposure that burns its sky past white is a white disc, never a
+/// duller one than the sky round it: its deep hue gives way to white so far past white.
+#[test]
+fn the_low_sun_burns_white_over_a_bright_sky() {
+    use pyreal_primitives::num::math::{asinf, atan2f};
+    let store = pyreal_dat::testing::open_store_or_fail();
+    let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+    let mut engine = loaded(
+        &store,
+        &region,
+        Area {
+            center: 0xA9B4,
+            radius: 0,
+        },
+    );
+    let light = SkyLight::at(&region, 0, 0.23);
+    let sun = pyreal_engine::atmosphere::sky_sun(&light);
+    assert!(sun.z > 0.05, "the sun is up: {sun}");
+    let camera = Camera {
+        yaw: atan2f(-sun.x, sun.y),
+        pitch: asinf(sun.z),
+        fov_y: 10f32.to_radians(),
+        ..holtburg_eye(&store, &region)
+    };
+    let size = (160, 90);
+    engine.renderer.exposure = Exposure::Manual(2.0);
+    let frame = engine
+        .render_to_rgba(&camera, &light, size)
+        .expect("a frame");
+    let at = |x: usize, y: usize| -> [u8; 3] {
+        let i = (y * size.0 as usize + x) * 4;
+        [frame[i], frame[i + 1], frame[i + 2]]
+    };
+    let luma =
+        |p: [u8; 3]| 0.2126 * f64::from(p[0]) + 0.7152 * f64::from(p[1]) + 0.0722 * f64::from(p[2]);
+    let disc = at(80, 45);
+    let sky = at(80, 10);
+    assert!(
+        disc.iter().all(|&c| c >= 245),
+        "the sun's disc is white: {disc:?} (the sky above it {sky:?})"
+    );
+    assert!(
+        luma(disc) >= luma(sky),
+        "the sun's disc is no duller than the sky: {disc:?} against {sky:?}"
+    );
+}
+
 /// The pixels a change darkens by more than a third, of a frame drawn both ways.
 pub fn darkened(lit: &[u8], dark: &[u8]) -> usize {
     lit.as_chunks::<4>()

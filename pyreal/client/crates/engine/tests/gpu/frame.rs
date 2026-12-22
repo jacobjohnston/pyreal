@@ -286,6 +286,40 @@ fn one_metalfx_scaler_serves_every_render_scale() {
     }
 }
 
+/// A step of the render scale keeps the temporal history: the picture after one moves far less than
+/// after a cut, which starts the history again.
+#[test]
+fn a_render_scale_step_keeps_the_history() {
+    for upscaler in [Upscaler::MetalFx, Upscaler::Temporal] {
+        let mut engine = engine();
+        door_and_drudge(&mut engine);
+        engine.renderer.anti_aliasing = true;
+        engine.renderer.upscaler = upscaler;
+        engine.renderer.render_scale = 0.7;
+        engine.renderer.frame_seconds = Some(1.0 / 60.0);
+        let size = (1728, 1052);
+        let frame = |engine: &mut Engine| {
+            engine
+                .render_to_rgba(&camera(), &SkyLight::default(), size)
+                .expect("a frame")
+        };
+        for _ in 0..24 {
+            frame(&mut engine);
+        }
+        let before = frame(&mut engine);
+        engine.renderer.render_scale = 0.75;
+        let stepped = mean_difference(&before, &frame(&mut engine));
+        for _ in 0..24 {
+            frame(&mut engine);
+        }
+        let before = frame(&mut engine);
+        engine.renderer.temporal.reset();
+        let cut = mean_difference(&before, &frame(&mut engine));
+        eprintln!("{upscaler:?}: a step moves the picture {stepped:.4}, a cut {cut:.4}");
+        assert!(stepped < cut * 0.5, "{upscaler:?}: {stepped} against {cut}");
+    }
+}
+
 /// Under a budget no frame can meet the drawn size falls to the controller's floor, and the
 /// output keeps its size.
 #[test]

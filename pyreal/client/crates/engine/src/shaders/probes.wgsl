@@ -303,7 +303,7 @@ fn mirror_wants(px: vec2<i32>) -> bool {
     if (m.g <= 0.5 || (bits & G_WATER) != 0u || textureLoad(m_depth, px, 0) <= 0.0) {
         return false;
     }
-    let kind = materials[textureLoad(m_ids, px, 0).r & ~ID_GROWTH].kind;
+    let kind = materials[textureLoad(m_ids, px, 0).r & ID_MATERIAL].kind;
     return kind == KIND_MIRROR || kind == KIND_PLAIN_MIRROR
         || ((bits & G_INDOOR) != 0u && m.r < MIRROR_ROUGHEST);
 }
@@ -334,7 +334,7 @@ fn mirror(@builtin(global_invocation_id) id: vec3<u32>) {
     let d = textureLoad(m_depth, px, 0);
     let m = textureLoad(m_surface, px, 0);
     let bits = u32(m.a * 255.0 + 0.5);
-    let kind = materials[textureLoad(m_ids, px, 0).r & ~ID_GROWTH].kind;
+    let kind = materials[textureLoad(m_ids, px, 0).r & ID_MATERIAL].kind;
     let indoor = (bits & G_INDOOR) != 0u;
     let is_mirror = kind == KIND_MIRROR || kind == KIND_PLAIN_MIRROR;
     let p = vec2<f32>(px) + 0.5;

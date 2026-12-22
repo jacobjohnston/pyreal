@@ -372,6 +372,11 @@ const G_VOLUME_LIT: u32 = 512u;
 // under it) and the grass, its flowers and stones, whose ids no material takes. The navigation
 // marks show through it.
 const ID_GROWTH: u32 = 0x80000000u;
+// The ids target's bit for something that moves (as `G_MOVES`), which the resolve drops the history
+// behind.
+const ID_MOVES: u32 = 0x40000000u;
+// The ids target's material, without those bits.
+const ID_MATERIAL: u32 = 0x3FFFFFFFu;
 
 // Roughness per surface kind, in `SurfaceKind::ALL`'s order.
 const KIND_ROUGHNESS = array<f32, 15>(0.8, 0.75, 0.7, 0.35, 0.95, 0.95, 0.7, 0.06, 0.55, 0.8, 0.3, 0.02, 0.02, 0.2, 0.7);
