@@ -241,7 +241,8 @@ fn every_rynthsuite_tooltip_flows_as_paragraphs_at_both_scales() {
     assert!(faults.is_empty(), "{}", faults.join("\n"));
     assert!(
         tips.iter()
-            .any(|(t, l)| t == "Monster Range" && l.iter().any(|l| l.contains("also count as"))),
+            .any(|(t, l)| t == "Monster Range"
+                && l.iter().any(|l| l.contains("in combat for buffing"))),
         "Monster Range's tooltip is one paragraph"
     );
 }

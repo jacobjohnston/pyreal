@@ -532,7 +532,7 @@ fn to_a_room_by_number_and_to_the_farthest_spot_on_foot() {
     );
     let err = try_build_route(&w, &DunTarget::Room(rooms.cells.len())).unwrap_err();
     assert!(
-        err.contains(&format!("rooms are 0 to {}", rooms.cells.len() - 1)),
+        err.contains(&format!("Choose 0 to {}.", rooms.cells.len() - 1)),
         "{err}"
     );
     let no_map = world(&m, d.start(), 15.0, 15.0, false, d.both());

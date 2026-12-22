@@ -28,7 +28,7 @@ Every capability a host may offer. A plugin lists the ones it cannot run without
 | `messages` | The read-only decoded message stream. | `messages.any` |  | API 0.7 or earlier |
 | `retail_ui` | Moving and hiding the retail interface's panels, and opening and closing its pages. |  | yes | API 0.7 or earlier |
 | `game.data` | The game's own data, read only: landblocks and dungeon cells. |  |  | API 0.7 or earlier |
-| `craft.recipes` | What the character's items make used on one another, with the chance of each, where the world answers. |  |  | API 0.7 or earlier |
+| `craft.recipes` | Query the server for crafting combinations and success chances for items the character owns. Requires server support for recipe queries. |  |  | API 0.7 or earlier |
 | `ui.immediate` | Windows of the plugin's own drawing: the triangles it sends each frame, over textures it uploads, drawn over the game. | `ui.immediate.screen`, `ui.immediate.input` |  | API 0.8 |
 | `ui.immediate.textinput` | Typed and pasted text for the plugin's windows of its own drawing, and copying text to the clipboard while one of them has the focus. |  |  | API 0.8 |
 | `ui.drag` | Game objects dragged between the host's windows and the plugin's windows of its own drawing: what the player carries, a drop on the plugin's window, and a drag the plugin starts. | `ui.dropped`, `ui.drag_ended` | yes | API 0.10 |

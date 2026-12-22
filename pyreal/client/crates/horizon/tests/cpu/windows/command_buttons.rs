@@ -164,7 +164,7 @@ fn the_window_is_drawn_in_rynthsuite_s_look_and_its_controls_fit_it() {
     for l in [
         "Add Button",
         "Done",
-        "colour 0",
+        "color 0",
         "label 0",
         "line 0",
         "shown for 0",
@@ -435,10 +435,10 @@ fn the_palette_gives_a_button_s_tile_its_colour_in_the_window_and_on_the_bar() {
     assert_eq!(first.colour, 0, "a new button has its id's colour");
     assert_eq!(first.letter(), 'H');
     click(&mut h, &state, "Edit");
-    click(&mut h, &state, "colour 0");
+    click(&mut h, &state, "color 0");
     let shown: Vec<String> = labels(&h)
         .into_iter()
-        .filter(|l| l.starts_with("colour "))
+        .filter(|l| l.starts_with("color "))
         .collect();
     assert_eq!(shown.len(), PALETTE.len(), "{shown:?}");
     // Cancel changes nothing.
@@ -448,15 +448,15 @@ fn the_palette_gives_a_button_s_tile_its_colour_in_the_window_and_on_the_bar() {
         h.ui.windows.command_buttons.list(Scope::Character)[0].colour,
         0
     );
-    click(&mut h, &state, "colour 0");
-    click(&mut h, &state, "colour Blue");
+    click(&mut h, &state, "color 0");
+    click(&mut h, &state, "color Blue");
     let blue = PALETTE.iter().find(|(n, _)| *n == "Blue").expect("blue").1;
     let b = h.ui.windows.command_buttons.list(Scope::Character)[0].clone();
     assert_eq!((b.label.as_str(), b.colour), ("Home", blue));
     assert!(h.ui.windows.buttons_picking.is_none(), "back to the rows");
     assert!(labels(&h).contains(&"Add Button".to_owned()));
     // The tile is drawn in the row, in the window and in its bar slot.
-    assert!(drawn_in(&h, control(&h, "colour 0"), blue));
+    assert!(drawn_in(&h, control(&h, "color 0"), blue));
     click(&mut h, &state, "Done");
     assert!(drawn_in(&h, control(&h, "button Home"), blue));
     h.ui.windows.command_buttons.put_on_bar(3, b.id, None, None);
@@ -798,8 +798,8 @@ fn draw_the_command_buttons_window_for_a_person_to_look_at() {
         settle(&mut h);
         shot(&mut h, "shown-for");
         click(&mut h, &state, "shown for 2");
-        click(&mut h, &state, "colour 2");
-        let (x, y) = centre(control(&h, "colour Violet"));
+        click(&mut h, &state, "color 2");
+        let (x, y) = centre(control(&h, "color Violet"));
         h.move_to(x, y);
         settle(&mut h);
         shot(&mut h, "colours");

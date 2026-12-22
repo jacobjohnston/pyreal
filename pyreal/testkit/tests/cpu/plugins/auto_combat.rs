@@ -404,9 +404,7 @@ fn a_world_that_refuses_auto_combat_leaves_it_off_and_says_why() {
         .is_on(BotFeature::Combat));
     let printed = run.printed();
     assert!(
-        printed
-            .iter()
-            .any(|l| l.contains("does not allow Auto-Combat")),
+        printed.iter().any(|l| l.contains("blocks Auto-Combat")),
         "{printed:?}"
     );
     dir.cleanup().expect("cleaned up");
