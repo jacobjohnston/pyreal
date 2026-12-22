@@ -453,6 +453,7 @@ mod tests {
             "@loc",
             "@myloc",
             "@teleloc 0x7F0401AD [12.3 -28.4 0.0]",
+            "@teleloc 0x75D70015 [59.981 108.173 430.180] -0.707107 0.000000 0.000000 -0.707107",
             "@attackable on",
             "@getinfo",
             "@movetome",

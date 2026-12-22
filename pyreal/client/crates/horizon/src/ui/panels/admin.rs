@@ -393,6 +393,8 @@ pub struct AdminWindow {
     pub map_armed: bool,
     /// Where the map's Teleport button was drawn this frame, for an administrator.
     pub map_button: Option<Rect>,
+    /// The place on the map a press of the armed Teleport button could not go to, and why.
+    map_refused: Option<(String, &'static str)>,
     /// Spawn: which weenies it keeps, what the search found and for which query, kind and list,
     /// the one picked and the one last scrolled to, and the recent spawns.
     pub only: Only,
@@ -477,7 +479,13 @@ impl AdminWindow {
     }
 
     /// Send `lines`, the appraisal first when they act on `target`.
-    fn send(&mut self, lines: &[String], target: Option<ObjectId>, now: f64, out: &mut Outcome) {
+    pub(super) fn send(
+        &mut self,
+        lines: &[String],
+        target: Option<ObjectId>,
+        now: f64,
+        out: &mut Outcome,
+    ) {
         let lines: Vec<String> = if self.wire_1999 {
             lines.iter().flat_map(|l| lines_on_1999(l)).collect()
         } else {
@@ -650,17 +658,6 @@ fn without_stamp(line: &str) -> &str {
         Some((_, rest)) => rest,
         None => line,
     }
-}
-
-/// A place on the map as `@tele` reads it: north or south first, as `37.3s,67.0w`.
-fn tele_place(ns: f64, ew: f64) -> String {
-    format!(
-        "{:.1}{},{:.1}{}",
-        ns.abs(),
-        if ns >= 0.0 { 'n' } else { 's' },
-        ew.abs(),
-        if ew >= 0.0 { 'e' } else { 'w' }
-    )
 }
 
 /// A place in the world as `@tele` reads it, to about a quarter of a metre: `37.312s,67.041w`.
@@ -1510,12 +1507,27 @@ impl Windows {
         let Some((ns, ew)) = super::map::map_place(x, y) else {
             return;
         };
-        let place = tele_place(ns, ew);
-        self.tip = Some(("Teleport Here".to_owned(), vec![place.clone()]));
+        let place = shown_place(ns, ew);
+        let mut about = vec![place.clone()];
+        if let Some((_, why)) = self
+            .admin
+            .map_refused
+            .as_ref()
+            .filter(|(at, _)| *at == place)
+        {
+            about.push((*why).to_owned());
+        }
+        self.tip = Some(("Teleport Here".to_owned(), about));
         if ctx.over(&area) && ctx.input.clicked(&area) {
-            self.admin.map_armed = false;
-            let line = format!("@tele {place}");
-            self.admin.send(&[line], None, ctx.time, out);
+            // The ground's height is read on the press alone, not while the pointer moves.
+            match super::map_teleport::outdoor_line(p.art, (ns, ew)) {
+                Ok(line) => {
+                    self.admin.map_armed = false;
+                    self.admin.map_refused = None;
+                    self.admin.send(&[line], None, ctx.time, out);
+                }
+                Err(why) => self.admin.map_refused = Some((place, why)),
+            }
         }
     }
 
@@ -1776,7 +1788,7 @@ fn weenie_status(weenies: Result<usize, Option<&str>>, no_query: bool) -> Option
         (Err(None), _) => Some("Fetching this world's list".to_owned()),
         (Err(Some(why)), _) => Some(format!("{why} Type an id or a class name to make it.")),
         (Ok(n), true) => Some(format!(
-            "{} things this world can make. Type part of a name.",
+            "{} objects available to spawn on this server. Search by name.",
             thousands(n)
         )),
         (Ok(_), false) => None,
@@ -2156,12 +2168,25 @@ fn spot_line(spot: Spot, places: &[Place], query: &str) -> Option<String> {
     match spot {
         Spot::Coordinates => Some(format!("@tele {query}")),
         Spot::Location => Some(format!("@teleloc {query}")),
-        Spot::Place(n) => places
-            .get(n)
-            .map(|p| format!("@tele {}", tele_place(p.ns, p.ew))),
+        Spot::Place(n) => places.get(n).map(place_line),
         Spot::PointOfInterest => Some(format!("@telepoi {query}")),
         Spot::Dungeon => Some(format!("@teledungeon {query}")),
     }
+}
+
+/// What going to `place` sends: into a dungeon, meeting hall or apartments where its portal
+/// sends, else where it stands, in its cell, at its height and facing; a place whose list has no
+/// such position goes by its map coordinates.
+fn place_line(place: &Place) -> String {
+    let inside = matches!(
+        place.kind,
+        PlaceKind::Dungeon | PlaceKind::MeetingHall | PlaceKind::Apartments
+    );
+    let at = place.to.filter(|_| inside).or(place.at);
+    at.map_or_else(
+        || format!("@tele {}", exact_place(place.ns, place.ew)),
+        |at| super::map_teleport::teleloc_at(&at),
+    )
 }
 
 /// `spot`'s row in Travel's list.
@@ -3184,13 +3209,13 @@ mod tests {
 
     #[test]
     fn spawn_says_why_there_are_no_things_to_make_and_counts_them_with_nothing_typed() {
-        let why = "This world doesn't publish its list of things to make.";
+        let why = "This server does not provide a list of objects available to spawn.";
         let said = weenie_status(Err(Some(why)), false).expect("a reason");
         assert!(said.starts_with(why), "{said}");
         assert_eq!(weenie_status(Ok(9), false), None);
         assert_eq!(
             weenie_status(Ok(12_345), true).as_deref(),
-            Some("12,345 things this world can make. Type part of a name.")
+            Some("12,345 objects available to spawn on this server. Search by name.")
         );
     }
 
@@ -3226,10 +3251,49 @@ mod tests {
         assert_eq!(make_line("create", "7", 1, "", "0.5"), None);
     }
 
+    /// Travel goes where a portal really sends, as the built-in End of Retail list has it: up on
+    /// a platform or a tower, facing as the portal turns its traveller, and into a dungeon.
+    #[test]
+    fn going_to_a_portal_s_place_sends_teleloc_with_its_cell_height_and_facing() {
+        let pieces = crate::pieces::Pieces::built_in();
+        let file = super::super::map::places_file(pyreal_primitives::EraId::Eor);
+        let places = super::super::map::read_places(pieces.get(file).expect("built in"));
+        let go = |kind: PlaceKind, name: &str| {
+            let place = places
+                .iter()
+                .find(|p| p.kind == kind && p.name == name)
+                .unwrap_or_else(|| panic!("{name}"));
+            place_line(place)
+        };
+        assert_eq!(
+            go(PlaceKind::Drop, "Access to Crystal Mines"),
+            "@teleloc 0x75D70015 [59.981 108.173 430.180] -0.707107 0.000000 0.000000 -0.707107",
+            "on the mines' platform, 200 metres over the ground"
+        );
+        assert_eq!(
+            go(PlaceKind::Drop, "Precarious Sojourn Portal"),
+            "@teleloc 0x344F0007 [11.968 149.905 92.000] 0.969991 0.000000 0.000000 -0.243141"
+        );
+        assert_eq!(
+            go(PlaceKind::Drop, "Beacon Tower"),
+            "@teleloc 0x2AE2001C [84.146 84.015 23.080] 0.714421 0.000000 0.000000 -0.699716"
+        );
+        assert_eq!(
+            go(PlaceKind::Dungeon, "Holtburg Dungeon"),
+            "@teleloc 0x01F60289 [96.700 -10.000 0.000] -0.719279 0.000000 0.000000 -0.694721",
+            "inside, where its entrance sends"
+        );
+        assert_eq!(
+            go(PlaceKind::Town, "Holtburg"),
+            "@tele 42.280n,33.310e",
+            "a town's list has no height, so it goes by the map"
+        );
+    }
+
     #[test]
     fn a_place_on_the_map_is_worded_as_the_teleport_command_reads_it() {
-        assert_eq!(tele_place(37.34, -67.0), "37.3n,67.0w");
-        assert_eq!(tele_place(-0.5, 12.25), "0.5s,12.2e");
+        assert_eq!(exact_place(37.34, -67.0), "37.340n,67.000w");
+        assert_eq!(exact_place(-0.5, 12.25), "0.500s,12.250e");
     }
 
     #[test]
@@ -3252,6 +3316,8 @@ mod tests {
             ew,
             detail: None,
             on_era_map: true,
+            at: None,
+            to: None,
         };
         let places = [town("Zaikhal", 13.5, 0.4), town("Holtburg", 42.3, 33.3)];
         assert_eq!(

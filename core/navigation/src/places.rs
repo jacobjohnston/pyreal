@@ -28,7 +28,9 @@ use std::fmt::Write as _;
 use pyreal_primitives::Position;
 
 use crate::path::global_distance;
-use crate::portals::{escape, opt, read_opt, read_position, unescape, write_position};
+use crate::portals::{
+    escape, opt, read_opt, read_position, unescape, write_position, write_position_facing,
+};
 use crate::{EdgeSource, PortalSighting, StoreError};
 
 /// The place store's format version, the first line's second field: 2 adds the map marks.
@@ -237,11 +239,14 @@ impl MarkKind {
 pub struct PlaceMark {
     pub kind: MarkKind,
     pub name: String,
-    /// Its spot, out of doors.
+    /// Where it stands, with its rotation. A world's server before its marks kept their
+    /// positions wrote every mark out of doors at height 0.
     pub at: Position,
     /// More about it, a sentence a line: where a portal leads and who may use it, what a
     /// dungeon holds, which creatures spawn and at what levels.
     pub detail: Option<String>,
+    /// Where a portal mark's portal sends, when the server says.
+    pub to: Option<Position>,
 }
 
 /// A spell that sends whoever it is cast on to one place, the same for everyone (a recall gem's
@@ -474,13 +479,15 @@ impl PlaceStore {
         for m in &self.marks {
             let _ = writeln!(
                 out,
-                "mark\t{}\t{}\t{}\t{}",
+                "mark\t{}\t{}\t{}\t{}{}",
                 m.kind.word(),
                 escape(&m.name),
-                write_position(&m.at),
+                write_position_facing(&m.at),
                 m.detail
                     .as_deref()
                     .map_or_else(|| String::from("-"), escape),
+                m.to.as_ref()
+                    .map_or_else(String::new, |to| format!("\t{}", write_position_facing(to))),
             );
         }
         for x in &self.sendings {
@@ -555,6 +562,8 @@ impl PlaceStore {
                         name: unescape(f[2]),
                         at: read_position(f[3]).ok_or_else(|| bad("at"))?,
                         detail: (f[4] != "-").then(|| unescape(f[4])),
+                        // A sixth field that is no position is a later writer's.
+                        to: f.get(5).and_then(|to| read_position(to)),
                     });
                 }
                 Some("place" | "mark") => return Err(bad("not a place line")),

@@ -367,3 +367,35 @@ fn a_teleport_no_use_began_or_far_from_the_portal_or_too_late_teaches_nothing() 
     assert_eq!(w.frame(&by_it, true, 41.0), None);
     assert_eq!(w.frame(&by_it, false, 42.0), None);
 }
+
+#[test]
+fn a_mark_keeps_its_rotation_and_where_its_portal_sends_and_writes_them_back() {
+    let text = "dereth-places-store\t2\nworld\tw\n\
+        mark\tdrop\tAccess to Crystal Mines\t0x75D70015 59.981 108.173 430.180 0.714421 0.000000 0.000000 -0.699716\tA portal at 70.5N 8.3W leads here.\n\
+        mark\tdungeon\tHoltburg Dungeon\t0xA8B50030 126.600 173.400 28.000\t-\t0x01F60289 96.700 -10.000 0.000 -0.719279 0.000000 0.000000 -0.694721\n\
+        mark\ttown\tHoltburg\t0xA9B40003 14.400 55.200 0.000\t-\n";
+    let store = PlaceStore::from_text(text).expect("reads");
+    let marks = store.marks();
+    let drop = &marks[0];
+    assert_eq!(drop.at.frame.origin.z, 430.18);
+    assert_eq!(
+        drop.at.frame.rotation,
+        Quat::new(0.714_421, 0.0, 0.0, -0.699_716)
+    );
+    assert_eq!(drop.to, None);
+    let dungeon = &marks[1];
+    assert_eq!(dungeon.at.frame.rotation, Quat::IDENTITY, "unturned");
+    let inside = dungeon.to.expect("the way inside");
+    assert_eq!(inside.cell.0, 0x01F6_0289);
+    assert_eq!(
+        inside.frame.rotation,
+        Quat::new(-0.719_279, 0.0, 0.0, -0.694_721)
+    );
+    assert_eq!(marks[2].to, None);
+
+    let back = store.to_text();
+    for line in text.lines().skip(2) {
+        assert!(back.contains(line), "{line} in {back}");
+    }
+    assert_eq!(PlaceStore::from_text(&back).expect("reads").marks(), marks);
+}

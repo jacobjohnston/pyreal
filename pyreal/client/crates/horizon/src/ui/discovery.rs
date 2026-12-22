@@ -431,6 +431,8 @@ mod tests {
             ew,
             detail: None,
             on_era_map: false,
+            at: None,
+            to: None,
         }
     }
 

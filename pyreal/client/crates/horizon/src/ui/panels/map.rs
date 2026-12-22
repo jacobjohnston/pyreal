@@ -104,15 +104,16 @@ pub const ADD_TO_JOURNAL: &str = "Add to Journal";
 pub const FORGET_CORPSE: &str = "Forget Corpse";
 pub const SET_WAYPOINT: &str = "Set Waypoint";
 pub const CREATE_ROUTE: &str = "Create Route";
+pub use super::map_teleport::TELEPORT_HERE;
 /// Why Create Route is greyed: RynthSuite off, or a world without routes.
 pub const ROUTE_NEEDS_RYNTHSUITE: &str =
     "Turn on Enable RynthSuite in the Interface options to make routes.";
-pub const ROUTE_REFUSED: &str = "This world doesn't allow RynthSuite's routes.";
+pub const ROUTE_REFUSED: &str = "This server blocks RynthSuite routes.";
 /// Create Route's question before it drops a route with unsaved changes, and its answers.
 pub const DROP_THEM: &str = "Drop Them";
 pub const CANCEL: &str = "Cancel";
 /// A map item's tooltip line that names its menu.
-const MENU_TIP: &str = "Right click for more choices.";
+const MENU_TIP: &str = "Right-click for more choices.";
 
 /// The zoom the map opens at to show a journal page's place.
 const JOURNAL_ZOOM: f32 = 2.5;
@@ -318,6 +319,21 @@ pub struct Place {
     pub detail: Option<String>,
     /// The era's own in-game map drew it, so a player sees it from the start.
     pub on_era_map: bool,
+    /// Where it stands, in its cell, at its height and facing, when its list says: a drop where
+    /// its portal sends. `None` for a mark an older server wrote out of doors at height 0.
+    pub at: Option<Position>,
+    /// Where a portal's place sends, when its list says.
+    pub to: Option<Position>,
+}
+
+/// `at` as a place's stored position: `None` for a spot out of doors at height 0, unturned, which
+/// is how an older server wrote every mark.
+#[must_use]
+pub fn stored(at: &Position) -> Option<Position> {
+    let flat = at.cell.0 & 0xFFFF < 0x100
+        && at.frame.origin.z.abs() < 1e-4
+        && at.frame.rotation == pyreal_primitives::Quat::IDENTITY;
+    (!flat).then_some(*at)
 }
 
 impl PlaceKind {
@@ -440,6 +456,8 @@ fn marks(store: &PlaceStore, built_in: bool, underground: Underground<'_>) -> Ve
                 ew,
                 detail: m.detail.clone(),
                 on_era_map: built_in && matches!(kind, PlaceKind::Town | PlaceKind::Landmark),
+                at: stored(&m.at),
+                to: m.to,
             }
         })
         .collect()
@@ -631,6 +649,8 @@ pub fn drawn_places_in(
                         ew: there.1,
                         detail: Some(format!("A portal at {from} leads here.")),
                         on_era_map: false,
+                        at: Some(*to),
+                        to: None,
                     }),
                 }
             }
@@ -642,6 +662,8 @@ pub fn drawn_places_in(
             ew: at.1,
             detail: known.and_then(|k| k.detail.clone()),
             on_era_map: false,
+            at: Some(p.at),
+            to: p.to,
         });
     }
     out.extend(drops);
@@ -726,13 +748,15 @@ pub enum MapItem {
     Page,
 }
 
-/// The right-click menu: where it opened, the place it acts on and its name, and the item there.
+/// The right-click menu: where it opened, the place it acts on and its name, and the item there;
+/// for an administrator, Teleport Here's line or why it has none.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MapMenu {
     pub at: (f32, f32),
     pub place: (f64, f64),
     pub name: Option<String>,
     pub item: Option<MapItem>,
+    pub teleport: Option<Result<String, &'static str>>,
 }
 
 /// What the places were read from: the world's era, and its own document by its address.
@@ -1640,6 +1664,7 @@ impl Windows {
         self.map_view.offer = None;
         self.map_view.menu = None;
         self.map_view.route_ask = None;
+        self.dungeon.menu = None;
     }
 
     /// Whether `at` is on a control or a list over the map's picture `area`: the spawn regions
@@ -1683,9 +1708,10 @@ impl Windows {
                 self.map_picture = None;
                 self.map_view.menu = None;
                 self.map_view.route_ask = None;
-                self.map_dungeon(p, ctx, state, rest);
+                self.map_dungeon(p, ctx, state, rest, out);
                 return;
             }
+            self.dungeon.menu = None;
             rest
         } else {
             body
@@ -1756,7 +1782,7 @@ impl Windows {
         });
         let clicked = self.map_click(ctx, area, k);
         self.map_offer(p, ctx, state, area, clicked);
-        self.map_menu_open(ctx, state, area, k);
+        self.map_menu_open(p.art, ctx, state, area, k);
         // The plugins' points and lines on the map.
         if !self.plugins.frame.marks.map.is_empty() {
             let view = &self.map_view;
@@ -1968,8 +1994,8 @@ impl Windows {
     }
 
     /// The right-click menu's rows for `menu`: on an item, Navigate (while RynthSuite is on),
-    /// Share Location, Add to Journal (and Forget Corpse on the corpse); then Set Waypoint and
-    /// Create Route. Each with why it is greyed.
+    /// Share Location, Add to Journal (and Forget Corpse on the corpse); then Set Waypoint,
+    /// Create Route and an administrator's Teleport Here. Each with why it is greyed.
     fn map_menu_rows(&self, state: &GameState, menu: &MapMenu) -> MenuRows {
         let mut rows = Vec::new();
         if let Some(item) = menu.item {
@@ -1996,6 +2022,9 @@ impl Windows {
             None
         };
         rows.push((CREATE_ROUTE, why));
+        if let Some(line) = menu.teleport.as_ref().filter(|_| state.is_admin) {
+            rows.push((TELEPORT_HERE, line.as_ref().err().copied()));
+        }
         rows
     }
 
@@ -2079,12 +2108,20 @@ impl Windows {
             place,
             name,
             item,
+            teleport: None,
         })
     }
 
     /// A right click on the picture opens the menu there, never in Exploration Mode or with a
     /// teleport armed.
-    fn map_menu_open(&mut self, ctx: &mut Ctx<'_>, state: &GameState, area: Rect, k: f32) {
+    fn map_menu_open(
+        &mut self,
+        art: &Art,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+        area: Rect,
+        k: f32,
+    ) {
         let mouse = ctx.input.mouse;
         if self.admin.map_armed
             || state.explore.is_some()
@@ -2094,7 +2131,10 @@ impl Windows {
         {
             return;
         }
-        let menu = self.map_item_at(state, area, mouse);
+        let mut menu = self.map_item_at(state, area, mouse);
+        if let Some(m) = menu.as_mut().filter(|_| state.is_admin) {
+            m.teleport = Some(super::map_teleport::outdoor_line(art, m.place));
+        }
         let view = &mut self.map_view;
         view.menu = menu;
         view.offer = None;
@@ -2201,6 +2241,11 @@ impl Windows {
                 self.map_view.route_ask_navigate = None;
             }
             CREATE_ROUTE => self.map_create_route(art, menu.place, now),
+            TELEPORT_HERE if state.is_admin => {
+                if let Some(Ok(line)) = &menu.teleport {
+                    self.admin.send(std::slice::from_ref(line), None, now, out);
+                }
+            }
             _ => {}
         }
     }
@@ -2290,9 +2335,14 @@ impl Windows {
         ctx: &mut Ctx<'_>,
         state: &GameState,
         body: Rect,
+        out: &mut Outcome,
     ) {
         use crate::ui::dungeon_view as dv;
         let k = p.scale;
+        self.dungeon.menu_row = None;
+        if !state.is_admin {
+            self.dungeon.menu = None;
+        }
         self.dungeon.controls.clear();
         self.dungeon.steps.clear();
         self.dungeon.corpse_stone = None;
@@ -2308,8 +2358,10 @@ impl Windows {
             .filter(|f| state.cell.is_some_and(|c| u32::from(f.block) == c >> 16))
         else {
             p.text_in(&text, area, Align::Centre, "Reading the dungeon's rooms.");
+            self.dungeon.menu = None;
             return;
         };
+        let covered = self.map_dungeon_menu_cover(p, ctx, area);
         let (x, y, z) = state.local.unwrap_or((0.0, 0.0, 0.0));
         let player = self.dungeon.level_of_player(state.cell, z);
         let level = self.dungeon.sight.level_shown(&floors, player);
@@ -2402,6 +2454,13 @@ impl Windows {
         p.list.pop_clip();
         let (stone, stone_tip) = stone.unzip();
         self.dungeon.corpse_stone = stone;
+        let on_stone = hovered.is_none() && stone_tip.as_ref().is_some_and(Option::is_some);
+        // An administrator's right click anywhere else offers Teleport Here.
+        if state.is_admin && free && !on_stone && ctx.input.right_clicked(&area) {
+            let spot = scene.view.under(mouse);
+            let line = super::map_teleport::dungeon_line(&scene, spot);
+            self.dungeon.menu = Some((mouse, line));
+        }
         if let Some(s) = hovered {
             self.tip = Some(dv::step_tip(nav, &floors, &s));
         } else if let Some(tip) = stone_tip.flatten() {
@@ -2429,6 +2488,88 @@ impl Windows {
             self.tip = Some(("Rotate".to_owned(), vec![tip.to_owned()]));
         }
         self.map_dungeon_bar(p, ctx, (area, floors.levels.len()), level);
+        if let Some((mouse, pressed, wheel)) = covered {
+            let input = &mut *ctx.input;
+            (input.mouse, input.pressed, input.wheel) = (mouse, pressed, wheel);
+        }
+        self.map_dungeon_menu(p, ctx, area, out);
+    }
+
+    /// Where the Dungeon tab's menu opened at `at` hangs from, inside the map `area`: opened up
+    /// from the pointer when there is no room under it.
+    fn map_dungeon_menu_anchor(p: &Painter<'_>, at: (f32, f32), area: Rect) -> Rect {
+        let k = p.scale;
+        let style = TextStyle::new(Family::Body, 13.0, WHITE);
+        let w = p.measure(&style, TELEPORT_HERE) + 28.0 * k;
+        let h = 24.0 * k + 6.0 * k;
+        let x = at.0.min(area.right() - w).max(area.x);
+        let y = if at.1 + 2.0 * k + h > area.bottom() {
+            (at.1 - h - 4.0 * k).max(area.y)
+        } else {
+            at.1
+        };
+        Rect::new(x, y, w, 0.0)
+    }
+
+    /// The Dungeon tab's open menu closed by a press off it or Escape; while it is open the map
+    /// is given no pointer: what the pointer held.
+    fn map_dungeon_menu_cover(
+        &mut self,
+        p: &Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        area: Rect,
+    ) -> Option<((f32, f32), [bool; 3], f32)> {
+        let (at, _) = self.dungeon.menu.as_ref()?;
+        let anchor = Self::map_dungeon_menu_anchor(p, *at, area);
+        if kit::dropdown_dismissed(p, ctx, anchor, 1) {
+            self.dungeon.menu = None;
+            return None;
+        }
+        let input = &mut *ctx.input;
+        let held = (input.mouse, input.pressed, input.wheel);
+        (input.mouse, input.pressed, input.wheel) = ((-1.0e6, -1.0e6), [false; 3], 0.0);
+        Some(held)
+    }
+
+    /// The Dungeon tab's menu: Teleport Here, greyed with why where the spot has no floor.
+    fn map_dungeon_menu(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        area: Rect,
+        out: &mut Outcome,
+    ) {
+        let Some((at, line)) = self.dungeon.menu.clone() else {
+            return;
+        };
+        let k = p.scale;
+        let anchor = Self::map_dungeon_menu_anchor(p, at, area);
+        let list = kit::dropdown_list_rect(p, anchor, 1);
+        let why = line.as_ref().err().copied();
+        let row = Rect::new(
+            list.x + 3.0 * k,
+            list.y + 3.0 * k,
+            list.w - 6.0 * k,
+            24.0 * k,
+        );
+        self.dungeon.menu_row = Some((row, why));
+        let mut top = 0;
+        let (chosen, hovered) = kit::dropdown_list_greyed(
+            p,
+            ctx,
+            anchor,
+            &[TELEPORT_HERE],
+            usize::MAX,
+            &mut top,
+            &[why.is_some()],
+        );
+        if let (Some(_), Some(why)) = (hovered, why) {
+            self.tip = Some((TELEPORT_HERE.to_owned(), vec![why.to_owned()]));
+        }
+        if let (Some(_), Ok(line)) = (chosen, line) {
+            self.dungeon.menu = None;
+            self.admin.send(&[line], None, ctx.time, out);
+        }
     }
 
     /// The Dungeon tab's two rows under the map: the levels, Here and Show All Levels; the zoom,
@@ -3371,6 +3512,8 @@ mod tests {
             ew,
             detail: detail.map(str::to_owned),
             on_era_map: false,
+            at: None,
+            to: None,
         }
     }
 

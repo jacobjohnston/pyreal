@@ -731,6 +731,14 @@ impl DatLandSource {
         poly.plane.set_height(&mut p).then_some(p.z)
     }
 
+    /// Whether landblock `id` is wholly water, where no body can stand; `None` for a block the
+    /// data lacks.
+    #[must_use]
+    pub fn all_water(&self, id: LandblockId) -> Option<bool> {
+        let block = self.landblock(id)?;
+        Some(block.water_type == pyreal_physics::land::WaterType::EntirelyWater)
+    }
+
     /// Read and build one block. `None` for a block outside the 255x255 world, one the cell dat
     /// does not carry, or one `LandblockCollision::build` refuses as degenerate.
     ///

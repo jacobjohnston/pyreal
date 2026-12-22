@@ -36,7 +36,7 @@ Both are Empyrean's place store (`pyreal_navigation::PlaceStore`), tab-separated
 dereth-places-store	2
 world	<world name>
 place	<kind>	published	<wcid>	<name>	<at>	0	0	-	<to or ->
-mark	<kind>	<name>	<at>	<detail or ->
+mark	<kind>	<name>	<at>	<detail or ->[	<to>]
 sending	published	<spell>	<name>	<to>
 ```
 
@@ -44,11 +44,15 @@ sending	published	<spell>	<name>	<to>
   cannot be attacked, each where it stands, dungeons included. Version 1 has only these.
 - `mark` lines are the world's map, as its server works it out: towns, landmarks, houses, dungeon
   entrances with what each dungeon holds, portals, drops, meeting halls, apartments, vendors,
-  people, collectors, bindstones, spawn areas and camps. Version 2 adds them.
+  people, collectors, bindstones, spawn areas and camps. Version 2 adds them. A mark stands where
+  the thing does, in its room and at its height, and a drop where its portal sends; a portal's
+  mark also says where the portal sends (`to`). A server from before that wrote every mark out of
+  doors at height 0, and wrote no `to`.
 - `sending` lines, in either version, are the spells that send whoever they are cast on to one
   place, a recall gem's among them. The map does not draw them: a journey takes a recall spell or
   gem the character has never used to where they say (`Travel::set_published_places`).
-- A position is `0xCELL x y z`. A detail is sentences joined by an escaped line feed. A line of a
+- A position is `0xCELL x y z`, and in a mark its rotation (`w x y z`) follows when it is not
+  the identity. A detail is sentences joined by an escaped line feed. A line of a
   kind Pyreal does not know is passed over, and so are fields past those it knows.
 
 How the map uses it (`drawn_places` in `pyreal/client/crates/horizon/src/ui/panels/map.rs`):

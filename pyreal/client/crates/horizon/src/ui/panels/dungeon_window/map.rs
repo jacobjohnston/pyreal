@@ -1,6 +1,6 @@
 //! The Dungeon Map's map: the shared picture, marks and route of [`crate::ui::dungeon_view`], and
 //! what a press on it does here, which is panning and the route's editing; the rotate key at its
-//! top right and the step menu.
+//! top right and the right click menu, a step's and an administrator's Teleport Here.
 
 use std::sync::Arc;
 
@@ -9,11 +9,12 @@ use pyreal_rynthai_panel::flat::{self, Look};
 use pyreal_rynthai_panel::glyphs::Glyph;
 use pyreal_rynthai_panel::ui::Ui;
 
-use super::{Asks, Drag, HELD};
+use super::{Asks, Drag, MapMenu, HELD};
 use crate::draw::Rect;
 use crate::ui::dungeon::Floors;
 use crate::ui::dungeon_view::{self as dv, Placed, RouteMarks, Scene, View};
 use crate::ui::game::GameState;
+use crate::ui::panels::map_teleport::{self, TELEPORT_HERE};
 use crate::ui::panels::navigation::{NavAt, NavRequest, NavView};
 use crate::ui::panels::Windows;
 
@@ -74,7 +75,13 @@ impl Windows {
         let hovered = scene
             .pointer
             .and_then(|m| dv::nearest(&placed, &at, m, ui.px(PICK)));
-        self.dungeon_presses(ui, nav, &scene, (&mut at, free, hovered), asks);
+        self.dungeon_presses(
+            ui,
+            nav,
+            &scene,
+            (&mut at, free, hovered, state.is_admin),
+            asks,
+        );
         scene.view = at;
         self.dungeon_window.view = Some(at);
 
@@ -111,7 +118,7 @@ impl Windows {
         self.dungeon_window.corpse_stone = stone;
 
         // The step under the pointer is named before anything else there.
-        if let (Some(s), None) = (hovered, self.dungeon_window.menu) {
+        if let (Some(s), true) = (hovered, self.dungeon_window.menu.is_none()) {
             let (title, lines) = dv::step_tip(nav, floors, &s);
             let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
             ui.tip(&title, &lines);
@@ -152,13 +159,14 @@ impl Windows {
     }
 
     /// What the mouse does on the map: a drag pans it, and with Edit Route on a click adds or
-    /// selects, a drag moves a step and a right click opens its menu.
+    /// selects, a drag moves a step and a right click opens its menu. An administrator's right
+    /// click, but on the corpse's stone, offers Teleport Here.
     fn dungeon_presses(
         &mut self,
         ui: &mut Ui<'_, '_, '_>,
         nav: &NavView,
         scene: &Scene<'_>,
-        (at, free, hovered): (&mut View, bool, Option<Placed>),
+        (at, free, hovered, admin): (&mut View, bool, Option<Placed>, bool),
         asks: &mut Asks,
     ) {
         let area = scene.area;
@@ -170,11 +178,26 @@ impl Windows {
         if ui.ctx.input.pressed[1] && w.drag.take().is_some() {
             ui.ctx.input.pressed[1] = false;
         }
-        if w.editing && free && ui.ctx.input.right_clicked(&area) {
-            if let Some(s) = hovered {
-                w.selected = Some(id_of(s));
-                w.menu = Some((id_of(s), mouse));
-                w.menu_rect = None;
+        // The press is left to the corpse's stone where no menu takes it.
+        let on_stone = w.corpse_stone.is_some_and(|r| r.contains(mouse.0, mouse.1));
+        let teleports = admin && (hovered.is_some() || !on_stone);
+        if (w.editing || teleports) && free && ui.ctx.input.right_clicked(&area) {
+            let step = hovered.filter(|_| w.editing).map(id_of);
+            let teleport = teleports.then(|| map_teleport::dungeon_line(scene, at.under(mouse)));
+            match (step, teleport) {
+                (None, None) => {}
+                (None, Some(Err(why))) => w.say(why, now),
+                (step, teleport) => {
+                    if step.is_some() {
+                        w.selected = step;
+                    }
+                    w.menu = Some(MapMenu {
+                        step,
+                        at: mouse,
+                        teleport: teleport.and_then(Result::ok),
+                    });
+                    w.menu_rect = None;
+                }
             }
         }
         if free && ui.ctx.input.clicked(&area) {
@@ -226,14 +249,27 @@ impl Windows {
         }
     }
 
-    /// The menu of a right clicked step, over everything else in the window.
-    pub(super) fn dungeon_menu(&mut self, ui: &mut Ui<'_, '_, '_>, body: Rect, asks: &mut Asks) {
-        let Some((id, at)) = self.dungeon_window.menu else {
+    /// The right click menu, over everything else in the window: a step's rows, then an
+    /// administrator's Teleport Here.
+    pub(super) fn dungeon_menu(
+        &mut self,
+        ui: &mut Ui<'_, '_, '_>,
+        body: Rect,
+        asks: &mut Asks,
+        out: &mut crate::ui::Outcome,
+    ) {
+        let Some(menu) = self.dungeon_window.menu.clone() else {
             self.dungeon_window.menu_rect = None;
             return;
         };
-        let anchor = Rect::new(at.0, at.1, 1.0, 1.0);
-        let rows: Vec<(&str, &str)> = MENU.iter().map(|l| (*l, "")).collect();
+        let anchor = Rect::new(menu.at.0, menu.at.1, 1.0, 1.0);
+        let mut rows: Vec<(&str, &str)> = Vec::new();
+        if menu.step.is_some() {
+            rows.extend(MENU.iter().map(|l| (*l, "")));
+        }
+        if menu.teleport.is_some() {
+            rows.push((TELEPORT_HERE, ""));
+        }
         let (r, chosen) = flat::menu(ui, "menu", anchor, body, &rows, None);
         ui.ctx.input.popup(r);
         let w = &mut self.dungeon_window;
@@ -241,17 +277,23 @@ impl Windows {
         let Some(i) = chosen else { return };
         w.menu = None;
         w.menu_rect = None;
-        match i {
-            0 => {
+        match (menu.step, i) {
+            (Some(id), 0) => {
                 asks.push(NavRequest::Remove(vec![id]));
                 w.selected = None;
             }
-            1 => {
+            (Some(id), 1) => {
                 w.selected = Some(id);
                 w.say("The next floor you click goes after this step.", ui.time());
             }
-            2 => asks.push(NavRequest::GoTo(id)),
-            _ => w.selected = None,
+            (Some(id), 2) => asks.push(NavRequest::GoTo(id)),
+            (Some(_), 3) => w.selected = None,
+            _ => {
+                if let Some(line) = menu.teleport {
+                    let now = ui.time();
+                    self.admin.send(&[line], None, now, out);
+                }
+            }
         }
     }
 }

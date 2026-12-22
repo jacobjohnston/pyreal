@@ -164,7 +164,14 @@ impl Floors {
     /// The height of level `level`'s floor at `(x, y)` (landblock metres), the highest where
     /// two stand over each other; `None` where the level has no floor there.
     #[must_use]
-    pub fn floor_z(&self, level: usize, (x, y): (f32, f32)) -> Option<f32> {
+    pub fn floor_z(&self, level: usize, at: (f32, f32)) -> Option<f32> {
+        self.floor_cell(level, at).map(|(_, z)| z)
+    }
+
+    /// The room (its low 16 bits) and height of level `level`'s floor at `(x, y)` (landblock
+    /// metres), the highest where two stand over each other.
+    #[must_use]
+    pub fn floor_cell(&self, level: usize, (x, y): (f32, f32)) -> Option<(u16, f32)> {
         self.tris
             .iter()
             .filter(|t| usize::from(t.level) == level)
@@ -178,9 +185,9 @@ impl Floors {
                 let v = ((c.1 - a.1) * (x - c.0) + (a.0 - c.0) * (y - c.1)) / d;
                 let w = 1.0 - u - v;
                 (u >= -1e-4 && v >= -1e-4 && w >= -1e-4)
-                    .then(|| u * t.z[0] + v * t.z[1] + w * t.z[2])
+                    .then(|| (t.cell, u * t.z[0] + v * t.z[1] + w * t.z[2]))
             })
-            .reduce(f32::max)
+            .reduce(|a, b| if b.1 > a.1 { b } else { a })
     }
 
     /// A spot on the floor of room `cell` (its low 16 bits), in landblock metres with its
@@ -752,6 +759,9 @@ pub fn round(floors: &Floors, image: &Image, (x, y): (f32, f32), range: f32, rad
     }
 }
 
+/// Teleport Here's line, or why there is none.
+pub type TeleportLine = Result<String, &'static str>;
+
 /// The dungeon map's state across frames: the floors read, the rooms walked, and the view.
 #[derive(Debug, Default)]
 pub struct DungeonMap {
@@ -784,6 +794,10 @@ pub struct DungeonMap {
     pub steps: Vec<(u64, (f32, f32))>,
     /// The player's corpse's stone drawn on the Dungeon tab this frame.
     pub corpse_stone: Option<crate::draw::Rect>,
+    /// An administrator's right-click menu on the Dungeon tab: where it opened, and Teleport
+    /// Here's line or why it has none; its row as drawn this frame, and why it is greyed.
+    pub menu: Option<((f32, f32), TeleportLine)>,
+    pub menu_row: Option<(crate::draw::Rect, Option<&'static str>)>,
     /// The pictures drawn, of which part of which landblock and how, newest last: the maps' and
     /// the radar's.
     drawn: Vec<(String, (u16, u16), Look, usize)>,

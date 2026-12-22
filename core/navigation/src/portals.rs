@@ -266,15 +266,32 @@ pub(crate) fn write_position(p: &Position) -> String {
     format!("0x{:08X} {:.3} {:.3} {:.3}", p.cell.0, o.x, o.y, o.z)
 }
 
+/// [`write_position`], then the rotation (`w x y z`) when it is not the identity.
+pub(crate) fn write_position_facing(p: &Position) -> String {
+    let mut out = write_position(p);
+    let q = p.frame.rotation;
+    if q != Quat::IDENTITY {
+        let _ = write!(out, " {:.6} {:.6} {:.6} {:.6}", q.w, q.x, q.y, q.z);
+    }
+    out
+}
+
+/// A position written by [`write_position`] or [`write_position_facing`]; without all four of a
+/// rotation's numbers it is unrotated.
 pub(crate) fn read_position(s: &str) -> Option<Position> {
     let mut w = s.split(' ');
     let cell = u32::from_str_radix(w.next()?.trim_start_matches("0x"), 16).ok()?;
     let x = w.next()?.parse().ok()?;
     let y = w.next()?.parse().ok()?;
     let z = w.next()?.parse().ok()?;
+    let q: Vec<f32> = w.filter_map(|v| v.parse().ok()).collect();
+    let rotation = match q[..] {
+        [qw, qx, qy, qz] => Quat::new(qw, qx, qy, qz),
+        _ => Quat::IDENTITY,
+    };
     Some(Position::new(
         CellId(cell),
-        Frame::new(Vec3::new(x, y, z), Quat::IDENTITY),
+        Frame::new(Vec3::new(x, y, z), rotation),
     ))
 }
 

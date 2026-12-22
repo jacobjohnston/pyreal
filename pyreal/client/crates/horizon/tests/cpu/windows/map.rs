@@ -11,8 +11,9 @@ use pyreal_horizon::ui::input::InputFrame;
 use pyreal_horizon::ui::panels::map::{
     map_pixel, tile_key, PlaceKind, TownStyle, ADD_TO_JOURNAL, CREATE_ROUTE, FORGET_CORPSE,
     MAP_SIZE, MARKERS, NAVIGATE, OVERVIEW_KEY, RESET_ZOOM, ROUTE_NEEDS_RYNTHSUITE, SET_WAYPOINT,
-    SHARE_LOCATION, ZOOM_IN, ZOOM_OUT,
+    SHARE_LOCATION, TELEPORT_HERE, ZOOM_IN, ZOOM_OUT,
 };
+use pyreal_horizon::ui::panels::map_teleport::{outdoor_line, NO_GROUND, OPEN_SEA};
 use pyreal_horizon::ui::panels::WindowId;
 use pyreal_horizon::ui::HorizonUi;
 use pyreal_scene::world_map::{Built, MapGrid, Pixels, WorldMap};
@@ -215,25 +216,65 @@ fn a_drag_pans_a_zoomed_map_and_the_whole_picture_stays_put() {
     assert!((view.centre.1 - (was.1 + 20.0 * k)).abs() < 0.5);
 }
 
-#[test]
-fn a_teleport_from_a_zoomed_map_goes_to_the_place_under_the_pointer() {
-    let (state, art) = (administrator(), Arc::new(Art::empty()));
-    let (mut h, area) = opened(&art, &state);
-    wheel(&mut h, &state, middle(area), 6.0);
-    let b = h.ui.windows.admin.map_button.expect("the button");
-    click(&mut h, &state, middle(b));
-    let holtburg = map_pixel(42.2, 33.8);
-    h.ui.windows.map_view.centre = holtburg;
-    let at = h.ui.windows.map_view.on_screen(area, holtburg);
-    let sent = click(&mut h, &state, at);
-    let lines: Vec<_> = sent
-        .iter()
+/// The chat lines among `sent`.
+fn lines_said(sent: &[UiRequest]) -> Vec<&str> {
+    sent.iter()
         .filter_map(|r| match r {
             UiRequest::ChatLineOnBehalf { text, .. } => Some(text.as_str()),
             _ => None,
         })
-        .collect();
-    assert_eq!(lines, ["@tele 42.2n,33.8e"]);
+        .collect()
+}
+
+/// The map zoomed onto Holtburg with its Teleport button pressed, and where Holtburg is on it.
+fn armed_over_holtburg(art: &Arc<Art>, state: &GameState) -> (Harness, (f32, f32)) {
+    let (mut h, area) = opened(art, state);
+    wheel(&mut h, state, middle(area), 6.0);
+    let b = h.ui.windows.admin.map_button.expect("the button");
+    click(&mut h, state, middle(b));
+    let holtburg = map_pixel(42.2, 33.8);
+    h.ui.windows.map_view.centre = holtburg;
+    let at = h.ui.windows.map_view.on_screen(area, holtburg);
+    (h, at)
+}
+
+#[test]
+fn a_teleport_press_without_the_ground_s_data_sends_nothing_and_says_why() {
+    let (state, art) = (administrator(), Arc::new(Art::empty()));
+    let (mut h, at) = armed_over_holtburg(&art, &state);
+    assert!(lines_said(&click(&mut h, &state, at)).is_empty());
+    assert!(h.ui.windows.admin.map_armed, "still armed");
+    h.frame(&state);
+    let tip =
+        h.ui.windows
+            .tip()
+            .expect("the place is named by the pointer");
+    assert_eq!(tip.1.last().map(String::as_str), Some(NO_GROUND), "{tip:?}");
+}
+
+/// On the data, a press of the armed Teleport button on the map sends the server's `@teleloc`
+/// for the ground there, as Teleport Here does, once.
+#[test]
+#[ignore = "reads the End of Retail data: PYREAL_TEST_DAT_DIR"]
+fn a_teleport_from_a_zoomed_map_goes_to_the_ground_under_the_pointer() {
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let art = built_in();
+    {
+        use pyreal_horizon::art::AcArt as _;
+        art.set_ac_store(Arc::clone(&store));
+    }
+    let state = administrator();
+    let (mut h, at) = armed_over_holtburg(&art, &state);
+    let sent = click(&mut h, &state, at);
+    let lines = lines_said(&sent);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("@teleloc 0xA9B"),
+        "by Holtburg: {lines:?}"
+    );
+    assert!(lines[0].ends_with(']'), "{lines:?}");
+    assert!(!h.ui.windows.admin.map_armed, "one press, one teleport");
+    assert!(lines_said(&click(&mut h, &state, at)).is_empty());
 }
 
 /// The quads drawn from picture `key` this frame.
@@ -997,8 +1038,8 @@ fn choose(h: &mut Harness, state: &GameState, label: &str) -> pyreal_horizon::ui
 }
 
 /// A single click on the map offers nothing. A right click on the ground opens the map's menu,
-/// Set Waypoint and Create Route, for a player and for an administrator, and Set Waypoint sets
-/// the waypoint there; an administrator's teleport, once armed, opens no menu.
+/// Set Waypoint and Create Route, for a player and for an administrator (with Teleport Here), and
+/// Set Waypoint sets the waypoint there; an administrator's teleport, once armed, opens no menu.
 #[test]
 fn a_right_click_on_the_ground_offers_set_waypoint_and_create_route_and_sets_the_waypoint() {
     for state in [player(), administrator()] {
@@ -1014,10 +1055,12 @@ fn a_right_click_on_the_ground_offers_set_waypoint_and_create_route_and_sets_the
             "a click offers nothing"
         );
         assert!(h.ui.windows.map_view.menu.is_none());
-        assert_eq!(
-            right_click(&mut h, &state, at),
-            [SET_WAYPOINT, CREATE_ROUTE]
-        );
+        let rows = right_click(&mut h, &state, at);
+        if state.is_admin {
+            assert_eq!(rows, [SET_WAYPOINT, CREATE_ROUTE, TELEPORT_HERE]);
+        } else {
+            assert_eq!(rows, [SET_WAYPOINT, CREATE_ROUTE]);
+        }
         let menu = h.ui.windows.map_view.menu.clone().expect("the menu");
         assert_eq!((menu.name, menu.item), (None, None), "the ground");
         let back =
@@ -1346,13 +1389,13 @@ fn navigate_asks_the_way_to_the_place_picked_and_opens_it_as_a_route() {
 
     // No way there opens the window with why, and the route open there is kept.
     state.travel.answers += 1;
-    state.travel.plan = Some(Err("No known way reaches that place.".into()));
+    state.travel.plan = Some(Err("No known route to this destination.".into()));
     h.frame(&state);
     assert!(h.ui.windows.is_open(WindowId::Navigation));
     assert!(nav_asks(&mut h).is_empty());
     assert_eq!(
         h.ui.windows.navigation.note.as_deref(),
-        Some("No way to The well was found. No known way reaches that place.")
+        Some("No route to The well. No known route to this destination.")
     );
 }
 
@@ -1667,7 +1710,7 @@ fn a_journal_page_s_menu_has_no_add_to_journal() {
     h.move_to(at.0, at.1);
     h.frame(&state);
     let (_, lines) = h.ui.windows.tip().cloned().expect("the page's tooltip");
-    assert!(lines.iter().any(|l| l.contains("Right click")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("Right-click")), "{lines:?}");
     let rows = right_click(&mut h, &state, at);
     assert_eq!(rows, [NAVIGATE, SHARE_LOCATION, SET_WAYPOINT, CREATE_ROUTE]);
     let menu = h.ui.windows.map_view.menu.clone().expect("the menu");
@@ -2248,5 +2291,81 @@ fn a_drag_over_the_controls_and_out_of_the_window_moves_the_map_by_the_pointer_s
                 "{label}: a double click sets the waypoint after a drag"
             );
         }
+    }
+}
+
+fn said(requests: &[UiRequest]) -> Vec<&str> {
+    requests
+        .iter()
+        .filter_map(|r| match r {
+            UiRequest::ChatLineOnBehalf { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Teleport Here is on an administrator's menu alone, on the ground and on a place; without the
+/// ground's height it is greyed, says why and sends nothing.
+#[test]
+fn teleport_here_is_only_an_administrator_s_and_greyed_without_the_ground() {
+    for state in [player(), administrator()] {
+        let mut h = Harness::with_built_in_art();
+        h.frame(&state);
+        h.ui.windows.open(WindowId::Map, 0.0);
+        h.ui.windows.map_view.zoom = 12.0;
+        h.ui.windows.map_view.centre = map_pixel(42.1, 33.6);
+        h.frame(&state);
+        let area = h.ui.windows.map_picture.expect("the picture");
+        let at = h.ui.windows.map_view.on_screen(area, map_pixel(42.0, 33.5));
+        let rows = right_click(&mut h, &state, at);
+        assert_eq!(
+            rows.contains(&TELEPORT_HERE),
+            state.is_admin,
+            "{rows:?} for an administrator: {}",
+            state.is_admin
+        );
+        if state.is_admin {
+            assert_eq!(menu_row(&h, TELEPORT_HERE).1, Some(NO_GROUND));
+            let out = choose(&mut h, &state, TELEPORT_HERE);
+            assert!(said(&out.requests).is_empty(), "greyed");
+        }
+    }
+}
+
+/// On the data, Teleport Here sends the server's `@teleloc` for the landcell clicked, at the
+/// ground's height there and half a metre over it; open sea greys it.
+#[test]
+#[ignore = "reads the End of Retail data: PYREAL_TEST_DAT_DIR"]
+fn teleport_here_sends_teleloc_on_the_ground_there() {
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let art = built_in();
+    {
+        use pyreal_horizon::art::AcArt as _;
+        art.set_ac_store(Arc::clone(&store));
+    }
+    // A known spot by Holtburg: landblock 0xA9B3, landcell 0x18, 60 m east and 180 m north.
+    let line = outdoor_line(&art, (42.0, 33.5)).expect("the ground by Holtburg");
+    assert_eq!(line, "@teleloc 0xA9B30018 [60.000 180.000 93.500]");
+    assert_eq!(outdoor_line(&art, (-95.0, 95.0)), Err(OPEN_SEA));
+
+    for state in [player(), administrator()] {
+        let (mut h, _) = opened(&art, &state);
+        h.ui.windows.map_view.zoom = 12.0;
+        h.ui.windows.map_view.centre = map_pixel(42.1, 33.6);
+        h.frame(&state);
+        let area = h.ui.windows.map_picture.expect("the picture");
+        let at = h.ui.windows.map_view.on_screen(area, map_pixel(42.0, 33.5));
+        let rows = right_click(&mut h, &state, at);
+        if !state.is_admin {
+            assert!(!rows.contains(&TELEPORT_HERE), "{rows:?}");
+            continue;
+        }
+        let place = h.ui.windows.map_view.menu.clone().expect("the menu").place;
+        assert_eq!(menu_row(&h, TELEPORT_HERE).1, None);
+        let out = choose(&mut h, &state, TELEPORT_HERE);
+        let sent = outdoor_line(&art, place).expect("the line");
+        assert_eq!(said(&out.requests), [sent.as_str()]);
+        // A place under the pointer gives its own spot, by Holtburg either way.
+        assert!(sent.starts_with("@teleloc 0xA9B"), "{sent}");
     }
 }

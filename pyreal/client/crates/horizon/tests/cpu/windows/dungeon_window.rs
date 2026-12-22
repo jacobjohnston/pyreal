@@ -811,3 +811,104 @@ fn draw_the_rotate_keys_for_a_person_to_look_at() {
         }
     }
 }
+
+fn said(requests: &[pyreal_client_contract::UiRequest]) -> Vec<String> {
+    requests
+        .iter()
+        .filter_map(|r| match r {
+            pyreal_client_contract::UiRequest::ChatLineOnBehalf { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn right_click_at(h: &mut Harness, state: &GameState, (x, y): (f32, f32)) {
+    h.move_to(x, y);
+    h.frame(state);
+    h.input.pressed[1] = true;
+    h.frame(state);
+    h.frame(state);
+}
+
+/// An administrator's right click on the Dungeon Map offers Teleport Here, which sends the
+/// server's `@teleloc` for the room there, half a metre over its floor; with Edit Route on it
+/// follows a step's rows. A player is offered none, and off the floor the window says why.
+#[test]
+fn the_dungeon_map_offers_an_administrator_teleport_here_to_the_floor_clicked() {
+    use pyreal_horizon::ui::panels::map_teleport::NO_FLOOR;
+    let admin = GameState {
+        is_admin: true,
+        ..in_the_dungeon()
+    };
+    for state in [in_the_dungeon(), admin] {
+        let (mut h, _) = opened_with(&state, route());
+        // The hall's floor, the bottom level's room 0x0100.
+        let hall = on_map(&h, 36.0, -86.0);
+        right_click_at(&mut h, &state, hall);
+        if !state.is_admin {
+            assert!(find(&h, "menu Teleport Here").is_none());
+            continue;
+        }
+        let r = find(&h, "menu Teleport Here").expect("Teleport Here");
+        let sent = said(&click_rect(&mut h, &state, r));
+        assert_eq!(sent, ["@teleloc 0x01F60100 [36.000 -86.000 -11.500]"]);
+        assert!(asked(&mut h).is_empty(), "the route is untouched");
+
+        // Off the floor there is no menu, and the window says why.
+        let off = on_map(&h, 90.0, -75.0);
+        right_click_at(&mut h, &state, off);
+        assert!(find(&h, "menu Teleport Here").is_none());
+        assert!(
+            shows(&h, NO_FLOOR),
+            "{:?}",
+            h.ui.windows.dungeon_window.texts
+        );
+
+        // With Edit Route on, a step's menu ends with it.
+        click(&mut h, &state, "edit");
+        let first = on_map(&h, 40.0, -110.0);
+        right_click_at(&mut h, &state, first);
+        assert!(find(&h, "menu Delete").is_some());
+        let r = find(&h, "menu Teleport Here").expect("Teleport Here after the step's rows");
+        assert!(r.y > find(&h, "menu Clear Selection").expect("its rows").y);
+        let sent = said(&click_rect(&mut h, &state, r));
+        assert_eq!(sent, ["@teleloc 0x01F60100 [40.000 -110.000 -11.500]"]);
+        assert!(asked(&mut h).is_empty());
+    }
+}
+
+/// The Map's Dungeon tab: an administrator's right click opens a menu of Teleport Here alone,
+/// which sends the line for the room under the pointer; a player's opens none.
+#[test]
+fn the_map_s_dungeon_tab_offers_an_administrator_teleport_here() {
+    let admin = GameState {
+        is_admin: true,
+        ..in_the_dungeon()
+    };
+    for state in [in_the_dungeon(), admin] {
+        let (mut h, _) = opened_with(&state, route());
+        h.ui.windows.open(WindowId::Map, 0.0);
+        h.frame(&state);
+        h.frame(&state);
+        assert!(h.ui.windows.dungeon.showing);
+        // Step 12 stands on the hall's floor at (62, -100).
+        let at =
+            h.ui.windows
+                .dungeon
+                .steps
+                .iter()
+                .find(|s| s.0 == 12)
+                .map(|s| s.1)
+                .expect("step 12 drawn");
+        right_click_at(&mut h, &state, at);
+        let Some((row, why)) = h.ui.windows.dungeon.menu_row else {
+            assert!(!state.is_admin, "an administrator's menu");
+            continue;
+        };
+        assert!(state.is_admin, "a player has no menu");
+        assert_eq!(why, None);
+        let sent = said(&click_rect(&mut h, &state, row));
+        assert_eq!(sent, ["@teleloc 0x01F60100 [62.000 -100.000 -11.500]"]);
+        assert!(h.ui.windows.dungeon.menu.is_none(), "a choice closes it");
+    }
+}
