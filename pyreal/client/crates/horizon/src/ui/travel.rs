@@ -16,7 +16,7 @@ pub const NAVIGATE: &str = "Navigate";
 /// The most places the search lists.
 pub const MOST_FOUND: usize = 6;
 /// The tooltip of a Navigate a world turns off.
-pub const REFUSED: &str = "This server does not allow this feature.";
+pub const REFUSED: &str = "Feature disabled by the server.";
 /// Seconds a plan asked for may take before Navigate gives up on it.
 pub const PLAN_WAIT: f64 = 30.0;
 /// How long a route waits after `/lifestone` or `/marketplace`, milliseconds: the recall's
@@ -143,11 +143,11 @@ pub const NATIVE_TRIP: u64 = pyreal_client_runtime::travel::NATIVE_TRIP;
 /// Why a plan found no way, in a sentence.
 fn no_way(reason: &str) -> String {
     match reason.split(':').next().unwrap_or(reason) {
-        "no_path" => "No known way reaches that place.".to_owned(),
-        "no_route" => "No walk reaches that place.".to_owned(),
-        "only_by_drop" => "Only a fall that would hurt you reaches that place.".to_owned(),
-        "no_position" | "no_world" => "Your place is not known yet.".to_owned(),
-        _ => format!("No way was found ({}).", reason.replace('_', " ")),
+        "no_path" => "No known route to this destination.".to_owned(),
+        "no_route" => "No walking route to this destination.".to_owned(),
+        "only_by_drop" => "The only route involves fall damage.".to_owned(),
+        "no_position" | "no_world" => "The current location could not be determined.".to_owned(),
+        _ => format!("Route planning failed ({}).", reason.replace('_', " ")),
     }
 }
 
@@ -291,7 +291,7 @@ pub fn route_of(
                         out.steps.push((NavPlanned::Recall(*spell), at, cell));
                         if item.is_some() {
                             out.notes.push(format!(
-                                "Step {} casts {name} where the plan used an item, so your character must know the spell.",
+                                "Step {} uses {name} where the plan used an item. Your character must know the spell.",
                                 out.steps.len()
                             ));
                         }
@@ -314,7 +314,7 @@ pub fn route_of(
                 out.steps
                     .push((NavPlanned::Point, spot(by), dungeon_cell(by)));
                 out.notes.push(format!(
-                    "The route ends at {name}. Hand the token back yourself, then press Navigate again."
+                    "The route ends at {name}. Return the token manually, then select Navigate again."
                 ));
                 // What comes after the Academy is planned again from outside it.
                 return out;
@@ -351,6 +351,8 @@ mod tests {
             ew: 2.0,
             detail: None,
             on_era_map: false,
+            at: None,
+            to: None,
         }
     }
 
@@ -400,7 +402,7 @@ mod tests {
         assert_eq!(t.answers, 2);
         assert_eq!(
             t.plan,
-            Some(Err("No known way reaches that place.".to_owned()))
+            Some(Err("No known route to this destination.".to_owned()))
         );
     }
 
@@ -573,7 +575,7 @@ mod tests {
         assert_eq!(r.steps[1], (NavPlanned::Point, target, None));
         assert_eq!(
             r.notes,
-            ["Step 1 casts Lifestone Recall where the plan used an item, so your character must know the spell."]
+            ["Step 1 uses Lifestone Recall where the plan used an item. Your character must know the spell."]
         );
         // The Academy's token ends the route at the person to hand it to.
         let legs = vec![

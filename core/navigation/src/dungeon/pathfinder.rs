@@ -981,7 +981,7 @@ pub fn build_patrol_route(
             log.holes_walked_round
         );
         if log.holes_left > 0 {
-            note += &format!(", {} with no way round", log.holes_left);
+            note += &format!(", {} with no path around", log.holes_left);
         }
         log.main_route_note = Some(note);
     }

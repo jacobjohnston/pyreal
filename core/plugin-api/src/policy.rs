@@ -138,14 +138,14 @@ impl PolicyOrigin {
         }
         match &self.source {
             PolicySource::Server => "From this server".to_owned(),
-            PolicySource::WorldList => "From the world list".to_owned(),
+            PolicySource::WorldList => "From the server list".to_owned(),
             PolicySource::WelcomeMessage => "From this server's welcome message".to_owned(),
             PolicySource::KnownServers { checked } => {
                 format!("From Pyreal's list of server rules, checked {checked}")
             }
             PolicySource::Unpublished => {
-                "This server has not published rules for automation. Every feature reads Unknown \
-                 and can be used."
+                "The server has not published its automation rules. Pyreal marks each feature as \
+                 Unknown and permits it to be enabled."
                     .to_owned()
             }
         }
@@ -313,10 +313,7 @@ impl WorldPolicy {
             }
         }
         if !attended.is_empty() {
-            out.push(format!(
-                "Only while you are at the keyboard: {}.",
-                attended.join(", ")
-            ));
+            out.push(format!("Attended play only: {}.", attended.join(", ")));
         }
         if !refused.is_empty() {
             out.push(format!("Not allowed: {}.", refused.join(", ")));

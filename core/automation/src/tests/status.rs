@@ -86,7 +86,7 @@ fn each_feature_shows_whether_it_is_on_its_gate_and_its_state() {
     assert_eq!(shop.gate, GateKind::NotAllowed);
     assert_eq!(
         shop.state,
-        ActivityState::Refused("This server does not allow Auto-Sell.".into())
+        ActivityState::Refused("This server blocks Auto-Sell.".into())
     );
     let combat = st.feature(BotFeature::Combat).unwrap();
     assert!(combat.on && !combat.away);

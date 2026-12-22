@@ -614,6 +614,28 @@ feedback,channel: 0x1A, text},
                         pyreal_client_model::cmd::TalkFocus::from_raw(game.chat.talk_focus as u32)
                             .unwrap_or(pyreal_client_model::cmd::TalkFocus::Say);
                     let outcome = self.chat_command_outcome(&text, window, focus);
+                    // A command that opens a file by name is the player's own to type: a route, a
+                    // meta or a plugin may have come from anybody.
+                    if let (
+                        false,
+                        pyreal_client_model::cmd::CommandOutcome::Handled { verb, handler, .. },
+                    ) = (player_typed, &outcome)
+                    {
+                        if handler.opens_named_file() {
+                            game.scroll.add_feedback_to_scroll(
+                                &format!(
+                                    "/{verb} opens a local file and must be entered manually."
+                                ),
+                                pyreal_client_model::chat::text_type::LOCAL_ERROR,
+                                true,
+                                window,
+                                pyreal_client_contract::feedback::Feedback::LOCAL,
+                            );
+                            self.stats.chat_commands_refused += 1;
+                            self.stats.ui_requests_handled += 1;
+                            continue;
+                        }
+                    }
                     self.dispatch_chat_outcome(
                         outcome,
                         window,
@@ -1377,8 +1399,18 @@ feedback,channel: 0x1A, text},
                 // `0x02C0 Fellowship_UpdateFellow` -- 39 arrivals across three recorded
                 // sessions -- only while a client has subscribed with it.
                 UiRequest::FellowshipUpdateRequest { on } => {
-                    game.fellowship_update_request(&mut req, on);
-                    self.stats.fellowship_requests += 1;
+                    self.fellows_shown = on;
+                    if on || !self.fellows_watched {
+                        game.fellowship_update_request(&mut req, on);
+                        self.stats.fellowship_requests += 1;
+                    }
+                }
+                UiRequest::FellowshipWatch { on } => {
+                    self.fellows_watched = on;
+                    if on || !self.fellows_shown {
+                        game.fellowship_update_request(&mut req, on);
+                        self.stats.fellowship_requests += 1;
+                    }
                 }
                 UiRequest::FellowshipCreate { name, share_xp } => {
                     game.create_fellowship(&mut req, &name, share_xp);
@@ -1632,7 +1664,7 @@ feedback,channel: 0x1A, text},
                 target,
                 amount,
             } => game.attempt_give(req, out, item, target, amount, now, true),
-            I::Wield { item } => {
+            I::Wield { item, wear_armor } => {
                 use pyreal_rules::slots::{loc, SlotSide};
                 let valid = game
                     .weenie(item)
@@ -1644,7 +1676,12 @@ feedback,channel: 0x1A, text},
                         .and_then(|w| w.pwd.stack_size)
                         .unwrap_or(0),
                 ));
-                return if valid & loc::CLOTHING != 0 {
+                let worn = if wear_armor {
+                    loc::WEARABLE
+                } else {
+                    loc::CLOTHING
+                };
+                return if valid & worn != 0 {
                     game.auto_wear(req, out, item, whole, now, true).is_ok()
                 } else {
                     game.auto_wield(

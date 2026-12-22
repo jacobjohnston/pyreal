@@ -17,7 +17,7 @@ cargo build --workspace
 cargo run -p pyreal-client
 ```
 
-The app opens to its world list. Add a world (a name, a host and a port), sign in with an account
+The app opens to its server list. Add a server (a name, a host and a port), sign in with an account
 (the password can be kept in the Keychain, Credential Manager or the Secret Service), pick a
 character and play; logging out goes back to the list. `-a <account> -v <password> -h <host>`
 connects straight away, for development. `--dat-dir <dir>` names the folder of game data files.
@@ -36,7 +36,7 @@ client run can stand where an `@report` line says and capture it:
 `pyreal --headless --no-ui --report <file> --capture <png>`.
 
 `pyreal --explore [place]` flies a free camera through the world with no server, from `@loc`'s
-text, a report line or its `camera` field, or over Holtburg with none. The world list's Explore
+text, a report line or its `camera` field, or over Holtburg with none. The server list's Explore
 panel does the same for each era's files. C copies the camera's place and R its report line.
 
 The client keeps the last 30 seconds of frame timings. A frame longer than 100 ms (`--hitch-ms
@@ -95,7 +95,7 @@ MetalFX on a Mac), VSync and HDR Output. Each row's tooltip says what it does an
 ## Where Pyreal keeps its settings
 
 Everything the player saves (`UserPreferences.ini`, key maps, UI layouts, screenshots, journals
-and `worlds.json`, the world list) lives in one folder:
+and `worlds.json`, the server list) lives in one folder:
 
 | Platform | Folder |
 |---|---|

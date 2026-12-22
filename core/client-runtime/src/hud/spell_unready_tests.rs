@@ -139,7 +139,7 @@ fn a_missing_component_dims_a_spell_and_names_it() {
         );
         assert_eq!(
             SpellUnready::MissingComponent(Some(first)).sentence(),
-            "You have no Lead Scarab."
+            "A required spell component is missing: Lead Scarab."
         );
         // All but the last, which a formula may name twice: that one is named.
         let drop = *needed.last().unwrap();

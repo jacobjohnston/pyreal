@@ -393,7 +393,7 @@ fn the_patrol_key_lays_the_patrol_turns_on_what_walks_it_and_says_so() {
     assert_eq!(installed(&dos).map(|(_, s)| s), Some(2));
     assert_eq!(
         said(&dos),
-        ["DunNav-Patrol: 3 cells, 4 waypoints, 2 of them lined up on doorways → circular patrol started, skipped 2 blocked waypoint(s), 1 hazard cell(s) avoided"]
+        ["DunNav-Patrol: 3 cells, 4 waypoints, 2 of them lined up on doorways. Circular patrol started, skipped 2 blocked waypoint(s), 1 hazard cell(s) avoided"]
     );
     assert!(p.is_active() && !p.is_starting());
 }
@@ -439,7 +439,7 @@ fn a_new_hazard_sighted_lays_the_patrol_again_round_it() {
     assert!(!dos.contains(&Do::TurnOn), "a rebuild turns nothing on");
     assert_eq!(
         said(&dos),
-        ["DunNav-Patrol: new hazard sighted → rerouted around it (1 hazard cell(s) avoided)."]
+        ["DunNav-Patrol: new hazard sighted. Rerouted around it (1 hazard cell(s) avoided)."]
     );
     let (route, _) = installed(&dos).expect("installed");
     assert!(asks(&p.tick(&facts(&world, 400, Some(&route)), &store)).is_empty());
@@ -494,7 +494,7 @@ fn changed_settings_lay_the_patrol_again_once_they_stay_put_for_a_second() {
     let line = said(&dos).join("|");
     assert!(
         line.starts_with(
-            "DunNav-Patrol: patrol settings changed → rebuilt from here, 4 waypoints (coverage"
+            "DunNav-Patrol: patrol settings changed. Rebuilt from here, 4 waypoints (coverage"
         ),
         "{line}"
     );
@@ -570,7 +570,7 @@ fn a_portal_coming_into_view_lays_the_patrol_again_round_it() {
     );
     assert_eq!(
         said(&dos),
-        ["DunNav-Patrol: a portal came into view → rerouted to keep out of it (1 portal(s) kept out of)."]
+        ["DunNav-Patrol: a portal came into view. Rerouted to keep out of it (1 portal(s) kept out of)."]
     );
     let (route, _) = installed(&dos).expect("installed");
     assert!(asks(&p.tick(&facts(&world, 2500, Some(&route)), &store)).is_empty());
@@ -785,7 +785,7 @@ fn into_another_dungeon_through_a_portal_the_patrol_is_laid_there() {
     let dos = p.answered(30, &built(build(0x0083, Vec::new())), &f);
     assert_eq!(
         said(&dos),
-        ["DunNav-Patrol: followed you into dungeon 0x0083 → 4 waypoints, patrolling here, 1 hazard cell(s) avoided. Turn Patrol off or load a route to end it."]
+        ["DunNav-Patrol: followed you into dungeon 0x0083. 4 waypoints, patrolling here, 1 hazard cell(s) avoided. Turn Patrol off or load a route to end it."]
     );
     assert_eq!(p.landblock(), Some(0x0083));
 }
@@ -870,7 +870,7 @@ fn stuck_for_good_the_opening_is_closed_and_the_patrol_laid_round_it() {
     let dos = p.answered(50, &out, &facts(&world, 200, Some(&route)));
     assert_eq!(
         said(&dos),
-        ["DunNav-Patrol: couldn't get past something between cells 0124 and 0125 (not on the dungeon map) → patrolling round it."]
+        ["DunNav-Patrol: couldn't get past something between cells 0124 and 0125 (not on the dungeon map). Patrolling round it."]
     );
     assert!(dos
         .iter()
@@ -1183,7 +1183,7 @@ fn a_door_the_opener_gives_up_on_is_patrolled_round_and_back_on_the_lap_once_see
     );
     assert_eq!(
         said(&dos),
-        ["DunNav-Patrol: Iron Door is locked → patrolling round it."]
+        ["DunNav-Patrol: Iron Door is locked. Patrolling round it."]
     );
     p.asked_as(60);
     let mut b = build(0x5756, Vec::new());
@@ -1235,7 +1235,7 @@ fn a_door_the_opener_gives_up_on_is_patrolled_round_and_back_on_the_lap_once_see
     let dos = p.tick(&facts(&world, 1800, Some(&route)), &store);
     assert_eq!(
         said(&dos),
-        ["DunNav-Patrol: Iron Door won't open → patrolling round it."]
+        ["DunNav-Patrol: Iron Door won't open. Patrolling round it."]
     );
     p.asked_as(62);
     let _ = p.answered(
@@ -1290,7 +1290,7 @@ fn a_lever_door_is_closed_for_the_lap_and_laid_round_when_the_lap_comes_by_it() 
     );
     assert_eq!(
         said(&dos),
-        ["DunNav-Patrol: a door ahead opens only from elsewhere (a lever) → patrolling round it."]
+        ["DunNav-Patrol: a door ahead opens only from elsewhere (a lever). Patrolling round it."]
     );
 }
 

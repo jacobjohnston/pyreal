@@ -138,7 +138,7 @@ impl Windows {
             if now - pending.asked_at > PLAN_WAIT {
                 self.navigate.pending = None;
                 let name = &pending.to.name;
-                self.navigate_said(format!("No way to {name} was found in time."), now);
+                self.navigate_said(format!("Timed out finding a route to {name}."), now);
             }
             return;
         }
@@ -147,7 +147,7 @@ impl Windows {
         let legs = match &state.travel.plan {
             Some(Ok(legs)) => legs,
             Some(Err(why)) => {
-                self.navigate_said(format!("No way to {name} was found. {why}"), now);
+                self.navigate_said(format!("No route to {name}. {why}"), now);
                 return;
             }
             None => return,

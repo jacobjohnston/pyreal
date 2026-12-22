@@ -1,0 +1,4937 @@
+{
+ "changes": [
+  {
+   "id": "nav.panel",
+   "hide": "Pyreal has no RynthNav window. Its parts are the Map, the waypoint, the Navigation card and Navigate (nav.go, nav.arrow, nav.arrow-overlay, nav.world-map)."
+  },
+  {
+   "id": "nav.go",
+   "name": "Navigate",
+   "plugin": "Pyreal",
+   "summary": "Plan travel to a location or waypoint using walking, portals and recalls. Review the To Waypoint route in Navigation and select Start to begin.",
+   "where": [
+    "Menu bar Travel > Map > right-click a place > Navigate",
+    "Navigation card > Navigate",
+    "Navigation window > Route > To Waypoint > Start"
+   ],
+   "command": "@travel <place>",
+   "open": "window:map",
+   "keywords_add": [
+    "directions",
+    "fastest way",
+    "how do I get to",
+    "itinerary",
+    "plan",
+    "portal route",
+    "route",
+    "steps",
+    "town network",
+    "travel plan",
+    "trip"
+   ]
+  },
+  {
+   "id": "nav.route",
+   "hide": "Pyreal shows it as nav.go's entry: the same feature, under the same name."
+  },
+  {
+   "id": "nav.stop",
+   "name": "End Navigation",
+   "plugin": "Pyreal",
+   "summary": "Stop following the current route and keep the waypoint.",
+   "where": [
+    "Navigation card > End Navigation",
+    "Navigation window > Stop"
+   ],
+   "command": "",
+   "open": "window:navigation"
+  },
+  {
+   "id": "nav.use-portals-and-recalls",
+   "hide": "Navigate always plans with portals and recalls, and with recall spells where the world allows them. There is no switch."
+  },
+  {
+   "id": "nav.recalls",
+   "hide": "No switch or list of recalls. Navigate uses the recalls Pyreal has learned from your casting and ties."
+  },
+  {
+   "id": "nav.avoid-portals",
+   "hide": "Pyreal's walks have no portal distance setting."
+  },
+  {
+   "id": "nav.avoid-walls",
+   "hide": "Pyreal's walks have no wall distance setting."
+  },
+  {
+   "id": "nav.corner-reach",
+   "hide": "Pyreal shows it as ai.nav-point-reach's entry: the same feature, under the same name."
+  },
+  {
+   "id": "nav.path-markers",
+   "hide": "Pyreal shows it as ai.route-overlay's entry: the same feature, under the same name."
+  },
+  {
+   "id": "nav.clear-markers",
+   "hide": "Pyreal draws the route's markers while the route is walked, with nothing to clear by hand."
+  },
+  {
+   "id": "nav.marker-labels",
+   "name": "Waypoint Labels",
+   "plugin": "RynthAi",
+   "summary": "Label nearby route points by number or include the action at each point, such as a portal, recall or jump.",
+   "where": [
+    "Menu bar Character > RynthSuite > Settings > Navigation > Nav Marker Display > Waypoint Labels"
+   ],
+   "command": "",
+   "open": "rsettings:navigation/nav-marker-display/waypoint-labels"
+  },
+  {
+   "id": "nav.guide-line",
+   "name": "Guide Line",
+   "plugin": "RynthAi",
+   "summary": "Draw a line from your character to the next route point. Disabled by default.",
+   "where": [
+    "Menu bar Character > RynthSuite > Settings > Navigation > Nav Marker Display > Guide Line"
+   ],
+   "command": "",
+   "open": "rsettings:navigation/nav-marker-display/guide-line"
+  },
+  {
+   "id": "nav.show-navmesh",
+   "name": "Show Navmesh",
+   "summary": "Highlight walkable terrain in green and steep slopes or deep water in red. Buildings, trees and dungeons are excluded. The overlay remains active until disabled.",
+   "where": [
+    "Menu bar Character > RynthSuite > Settings > Navigation > Navmesh View > Show Navmesh"
+   ],
+   "command": "",
+   "open": "rsettings:navigation/navmesh-view/show-navmesh"
+  },
+  {
+   "id": "nav.navmesh-options",
+   "summary": "Toggle green floors and red walls. Adjust the radius and detail of terrain coloring.",
+   "where": [
+    "Menu bar Character > RynthSuite > Settings > Navigation > Navmesh View > Green Floor",
+    "Menu bar Character > RynthSuite > Settings > Navigation > Navmesh View > Red Walls",
+    "Menu bar Character > RynthSuite > Settings > Navigation > Navmesh View > Mesh Radius",
+    "Menu bar Character > RynthSuite > Settings > Navigation > Navmesh View > Mesh Detail"
+   ],
+   "command": "",
+   "open": "rsettings:navigation/navmesh-view/mesh-radius-m"
+  },
+  {
+   "id": "nav.navmesh-view",
+   "summary": "Configure Show Navmesh, Green Floor, Red Walls, Mesh Radius and Mesh Detail in RynthSuite Settings. Pyreal draws these colors directly on the terrain.",
+   "where": [
+    "Menu bar Character > RynthSuite > Settings > Navigation > Navmesh View > Show Navmesh",
+    "Menu bar Character > RynthSuite > Settings > Navigation > Navmesh View > Green Floor",
+    "Menu bar Character > RynthSuite > Settings > Navigation > Navmesh View > Red Walls",
+    "Menu bar Character > RynthSuite > Settings > Navigation > Navmesh View > Mesh Radius",
+    "Menu bar Character > RynthSuite > Settings > Navigation > Navmesh View > Mesh Detail"
+   ],
+   "command": "",
+   "open": "rsettings:navigation/navmesh-view/show-navmesh"
+  },
+  {
+   "id": "nav.save-as-nav-route",
+   "name": "Save as",
+   "plugin": "RynthAi",
+   "summary": "Save a planned route by name, including walking, portals and recalls. Use Hunting a route to follow it later.",
+   "where": [
+    "Navigation window > Route menu > Save as"
+   ],
+   "command": "",
+   "open": "window:navigation"
+  },
+  {
+   "id": "nav.make-route",
+   "hide": "No typed command makes and saves a route at once. Navigate and then Save as in the Navigation window do it (nav.save-as-nav-route)."
+  },
+  {
+   "id": "nav.make-loop",
+   "hide": "Pyreal has no command that makes a hunting loop."
+  },
+  {
+   "id": "nav.make-path",
+   "hide": "Pyreal has no command that makes a route through typed coordinates."
+  },
+  {
+   "id": "nav.route-info",
+   "hide": "Pyreal has no command that describes a saved route. The Navigation window shows its steps."
+  },
+  {
+   "id": "nav.recalls-and-portal-ties",
+   "hide": "Pyreal learns your ties and where your recalls land as you use them, with no list to show."
+  },
+  {
+   "id": "nav.portal-tie",
+   "hide": "Pyreal learns which tie it was from the tie spell you cast, with nothing to answer."
+  },
+  {
+   "id": "nav.my-lifestone",
+   "hide": "Pyreal learns your lifestone from Lifestone Tie and from where a lifestone takes you, with nothing to click."
+  },
+  {
+   "id": "nav.forget-tie",
+   "hide": "Pyreal has no command that forgets a tie."
+  },
+  {
+   "id": "nav.prefer-aphus",
+   "hide": "Pyreal has no Town Network setting."
+  },
+  {
+   "id": "nav.info",
+   "hide": "Pyreal has no navigation info page."
+  },
+  {
+   "id": "nav.movement-pad",
+   "hide": "Pyreal has no on-screen movement buttons."
+  },
+  {
+   "id": "nav.atlas",
+   "name": "Places on the Map",
+   "plugin": "Pyreal",
+   "summary": "Find towns, landmarks, houses and discovered locations on the map. Enter @travel followed by a place name to plan a route.",
+   "where": [
+    "Menu bar Travel > Map"
+   ],
+   "command": "@travel <place>",
+   "open": "window:map"
+  },
+  {
+   "id": "nav.atlas-nearby",
+   "hide": "Pyreal has no list of nearby places."
+  },
+  {
+   "id": "nav.place-details",
+   "name": "Place tooltip",
+   "plugin": "Pyreal",
+   "summary": "Hover over a map location for its name, coordinates and known features, such as a Lifestone. Right-click for actions.",
+   "where": [
+    "Menu bar Travel > Map > point at a place"
+   ],
+   "command": "",
+   "open": "window:map"
+  },
+  {
+   "id": "nav.favorites",
+   "hide": "Pyreal has no favorite places. Add to Journal on the Map keeps a place as a Journal page."
+  },
+  {
+   "id": "nav.recent",
+   "hide": "Pyreal keeps no list of recent places."
+  },
+  {
+   "id": "nav.arrow",
+   "name": "Waypoint",
+   "plugin": "Pyreal",
+   "summary": "Follow the ground and radar arrows to your waypoint. Check the Navigation card for distance. The waypoint clears on arrival.",
+   "where": [
+    "Menu bar Travel > Map > double-click the map",
+    "Menu bar Travel > Map > right-click > Set Waypoint",
+    "Chat window > click coordinates in a line",
+    "Journal > Notebook > a page > Set Waypoint"
+   ],
+   "command": "@way <place>",
+   "open": "window:map"
+  },
+  {
+   "id": "nav.arrow-overlay",
+   "hide": "Pyreal shows it as ai.nav-hud's entry: the same feature, under the same name."
+  },
+  {
+   "id": "nav.arrow-off",
+   "name": "Clear Waypoint",
+   "plugin": "Pyreal",
+   "summary": "Clear the current waypoint and its direction arrows.",
+   "where": [
+    "Navigation card > Clear Waypoint"
+   ],
+   "command": "@way clear",
+   "open": ""
+  },
+  {
+   "id": "nav.clear-target",
+   "hide": "Pyreal splits it into End Navigation (nav.stop) and Clear Waypoint (nav.arrow-off)."
+  },
+  {
+   "id": "nav.arrow-via-route",
+   "hide": "Pyreal's arrows follow a route only while your character walks it."
+  },
+  {
+   "id": "nav.arrival-radius",
+   "hide": "Pyreal's waypoint clears at a set distance, with no setting."
+  },
+  {
+   "id": "nav.world-map",
+   "name": "Map",
+   "plugin": "Pyreal",
+   "summary": "View your position, waypoint, corpse and known locations on the map of Dereth. Drag to pan and scroll to zoom. Use the Dungeon tab to view individual floors.",
+   "where": [
+    "Menu bar Travel > Map",
+    "Menu bar Character > RynthSuite > World"
+   ],
+   "command": "",
+   "open": "window:map"
+  },
+  {
+   "id": "nav.world-map-view",
+   "name": "Reset Zoom",
+   "plugin": "Pyreal",
+   "summary": "Use Zoom In and Zoom Out to adjust the map. Reset Zoom restores the full view. On the Dungeon tab, Rotate aligns the map with your heading.",
+   "where": [
+    "Map > Zoom In",
+    "Map > Zoom Out",
+    "Map > Reset Zoom",
+    "Map > Dungeon tab > Rotate"
+   ],
+   "command": "",
+   "open": "window:map"
+  },
+  {
+   "id": "nav.world-map-show",
+   "name": "Markers",
+   "plugin": "Pyreal",
+   "summary": "Select Markers on the map to choose which markers appear on radar and maps.",
+   "where": [
+    "Map > Markers",
+    "Menu bar System > Settings > Interface > Radar and Map > Marker Visibility"
+   ],
+   "command": "",
+   "open": "settings:Interface"
+  },
+  {
+   "id": "nav.world-map-find",
+   "hide": "The Map has no search box. @travel with a name finds a place (nav.atlas)."
+  },
+  {
+   "id": "nav.map-go-here",
+   "name": "Set Waypoint",
+   "plugin": "Pyreal",
+   "summary": "Right-click the map to set a waypoint or create a route. Right-click a location for Navigate, Share Location or Add to Journal. Double-click to set a waypoint.",
+   "where": [
+    "Map > right-click > Set Waypoint",
+    "Map > right-click > Create Route",
+    "Map > right-click a place > Navigate",
+    "Map > right-click a place > Share Location",
+    "Map > right-click a place > Add to Journal"
+   ],
+   "command": "",
+   "open": "window:map"
+  },
+  {
+   "id": "nav.mini-map",
+   "name": "Mini Map",
+   "plugin": "Pyreal",
+   "summary": "Show an overhead view of terrain, buildings and trees beneath radar markers. Zoom out to four times the normal radar range.",
+   "where": [
+    "Menu bar System > Settings > Interface > Radar and Map > Mini Map"
+   ],
+   "command": "",
+   "open": "settings:Interface"
+  },
+  {
+   "id": "nav.chat-coordinates",
+   "name": "Set Waypoint at",
+   "plugin": "Pyreal",
+   "summary": "Click coordinates in chat to set a waypoint, or right-click the message and choose Set Waypoint at. Use Navigate to plan a route.",
+   "where": [
+    "Chat window > click coordinates in a line",
+    "Chat window > right-click a line > Set Waypoint at"
+   ],
+   "command": "",
+   "open": ""
+  },
+  {
+   "id": "nav.go-inside",
+   "hide": "Navigate plans to places on the map. It does not walk a dungeon to someone inside."
+  },
+  {
+   "id": "nav.keep-to-path",
+   "hide": "Pyreal has no switch for keeping to the path."
+  },
+  {
+   "id": "nav.custom-portals",
+   "hide": "Pyreal learns a world's portals from its server's list and from the portals you take, with nothing to scan."
+  },
+  {
+   "id": "nav.help",
+   "hide": "Pyreal has no /rnav commands. @help way lists the waypoint commands."
+  },
+  {
+   "id": "chat.window",
+   "name": "Chat",
+   "plugin": "Pyreal",
+   "summary": "Press Enter to type in chat. Tabs show unread counts, messages use channel colors and mentions of your name are highlighted.",
+   "where": [
+    "Chat window",
+    "Menu bar System > Settings > Chat"
+   ],
+   "command": "",
+   "open": "settings:Chat"
+  },
+  {
+   "id": "chat.tabs",
+   "name": "Chat tabs",
+   "plugin": "Pyreal",
+   "summary": "Chat tabs display messages by channel and show unread counts. The default tabs are Main, Combat, Allegiance, Fellowship and Global.",
+   "where": [
+    "Chat window > the tab buttons",
+    "Chat window > the tab row's arrow (tabs with no room)",
+    "Menu bar System > Settings > Chat > Tabs"
+   ],
+   "command": "",
+   "open": "settings:Chat"
+  },
+  {
+   "id": "chat.new-tab",
+   "name": "Add Tab",
+   "plugin": "Pyreal",
+   "summary": "Create a chat tab and select its channels, or right-click a message, open Move Them To and choose New Tab to create a rule.",
+   "where": [
+    "Chat window > + (Add Tab)",
+    "Chat window > right-click a line > Move Them To > New Tab",
+    "Menu bar System > Settings > Chat > Add Tab"
+   ],
+   "command": "",
+   "open": "settings:Chat"
+  },
+  {
+   "id": "chat.tab-menu",
+   "name": "Tab menu",
+   "plugin": "Pyreal",
+   "summary": "Right-click a tab to rename, remove or move it, change its channels, toggle unread counts or edit its rules.",
+   "where": [
+    "Chat window > right-click a tab",
+    "Chat window > right-click a tab > Remove Tab",
+    "Chat window > right-click a tab > Window",
+    "Chat window > right-click a tab > Rules"
+   ],
+   "command": "",
+   "open": "settings:Chat"
+  },
+  {
+   "id": "chat.extra-windows",
+   "name": "New Window",
+   "plugin": "Pyreal",
+   "summary": "Open a tab such as Combat or Tells in a separate chat window. Drag it back to a tab row to dock it.",
+   "where": [
+    "Chat window > drag a tab off the row",
+    "Chat window > right-click a tab > Window > New Window",
+    "Menu bar System > Settings > Chat > a tab > Window"
+   ],
+   "command": "",
+   "open": "settings:Chat"
+  },
+  {
+   "id": "chat.search",
+   "hide": "Pyreal's chat has no search box."
+  },
+  {
+   "id": "chat.copy",
+   "name": "Copy Line",
+   "plugin": "Pyreal",
+   "summary": "Drag to select chat text across one or more lines and press Ctrl+C. Right-click a message and choose Copy Line to copy the entire line.",
+   "where": [
+    "Chat window > drag across the text, then Ctrl+C",
+    "Chat window > right-click a line > Copy Line",
+    "Chat window > right-click a name > Copy Name"
+   ],
+   "command": "",
+   "open": ""
+  },
+  {
+   "id": "chat.copy-item",
+   "name": "Paste to Chat",
+   "plugin": "Pyreal",
+   "summary": "Alt-click an item in your packs, equipment, loot or a vendor's stock to insert its name and key stats into chat.",
+   "where": [
+    "Inventory > Alt-click an item",
+    "Shop > Alt-click an item"
+   ],
+   "command": "",
+   "open": ""
+  },
+  {
+   "id": "chat.emotes",
+   "plugin": "Pyreal",
+   "summary": "Use @e or @me for text emotes, *wave* for an animated emote, or enter any supported @ or / command.",
+   "where": [
+    "Chat line (press Enter, type @me waves)"
+   ],
+   "command": "",
+   "open": ""
+  },
+  {
+   "id": "chat.line-rules",
+   "name": "Lines like this",
+   "plugin": "Pyreal",
+   "summary": "Right-click a message to move similar messages to a tab, show them in another tab, hide them or change their color.",
+   "where": [
+    "Chat window > right-click a line > Move Them To",
+    "Chat window > right-click a line > Also Show Them In",
+    "Chat window > right-click a line > Hide Them",
+    "Chat window > right-click a line > Color Them"
+   ],
+   "command": "",
+   "open": ""
+  },
+  {
+   "id": "chat.filters",
+   "name": "Chat rules",
+   "plugin": "Pyreal",
+   "summary": "Move, copy, hide or color messages by text or pattern across selected channels. Rules run from top to bottom. Use Try to test a message.",
+   "where": [
+    "Menu bar System > Settings > Chat > Rules",
+    "Chat window > right-click a tab > Rules"
+   ],
+   "command": "",
+   "open": "settings:Chat"
+  },
+  {
+   "id": "chat.standard-filters",
+   "name": "Common Rules",
+   "plugin": "Pyreal",
+   "summary": "Add a preset chat rule for spell words, evades, component use or busy messages. Edit it like any other rule.",
+   "where": [
+    "Menu bar System > Settings > Chat > Rules > Common Rules"
+   ],
+   "command": "",
+   "open": "settings:Chat"
+  },
+  {
+   "id": "chat.hide-in-retail",
+   "hide": "Pyreal has one chat window, its own, so there is no retail chat to hide lines in."
+  },
+  {
+   "id": "chat.import-export-rules",
+   "name": "Export Rules",
+   "plugin": "Pyreal",
+   "summary": "Export chat rules, tabs and settings for backup or sharing. Use Import Rules to add rules from a file.",
+   "where": [
+    "Menu bar System > Settings > Chat > Rules > Export Rules",
+    "Menu bar System > Settings > Chat > Rules > Import Rules"
+   ],
+   "command": "",
+   "open": "settings:Chat"
+  },
+  {
+   "id": "chat.test-line",
+   "name": "Try",
+   "plugin": "Pyreal",
+   "summary": "Enter a sample message in Try to see which rule matches and what it does.",
+   "where": [
+    "Menu bar System > Settings > Chat > Rules > Try"
+   ],
+   "command": "",
+   "open": "settings:Chat"
+  },
+  {
+   "id": "chat.settings",
+   "name": "Chat settings",
+   "plugin": "Pyreal",
+   "summary": "Adjust chat input, text size, timestamps, history length, language filtering, mentions, alert sounds and chat logging.",
+   "where": [
+    "Menu bar System > Settings > Chat > General"
+   ],
+   "command": "",
+   "open": "settings:Chat"
+  },
+  {
+   "id": "chat.hide-retail-chat",
+   "hide": "Pyreal's chat is its own and the only one, so there is no retail chat to hide."
+  },
+  {
+   "id": "chat.timestamps",
+   "plugin": "Pyreal",
+   "summary": "Prefix each chat line with the time received. Choose a format such as 14:05, 14:05:32 or 2:05 PM.",
+   "where": [
+    "Menu bar System > Settings > Chat > General > Timestamps"
+   ],
+   "command": "",
+   "open": "settings:Chat"
+  },
+  {
+   "id": "chat.log-to-file",
+   "name": "Save Chat to a File",
+   "plugin": "Pyreal",
+   "summary": "Save a separate daily chat log for each character. Select Open Folder to view the files.",
+   "where": [
+    "Menu bar System > Settings > Chat > General > Save Chat to a File",
+    "Menu bar System > Settings > Chat > General > Open Folder"
+   ],
+   "command": "",
+   "open": "settings:Chat"
+  },
+  {
+   "id": "chat.click-through",
+   "hide": "Pyreal's chat has no click-through mode."
+  },
+  {
+   "id": "chat.minimal-mode",
+   "hide": "Pyreal's chat windows have no minimal mode."
+  },
+  {
+   "id": "chat.chat-history",
+   "name": "Lines Kept",
+   "plugin": "Pyreal",
+   "summary": "Keep 400 to 5,000 chat lines. Reducing the limit removes the oldest lines first.",
+   "where": [
+    "Menu bar System > Settings > Chat > General > Lines Kept"
+   ],
+   "command": "",
+   "open": "settings:Chat"
+  },
+  {
+   "id": "chat.player-chat-history",
+   "hide": "Pyreal keeps one history for all lines (chat.chat-history)."
+  },
+  {
+   "id": "chat.channels-all-player-chat",
+   "hide": "Pyreal has no Channels tab. Each tab's channels are chosen in its menu."
+  },
+  {
+   "id": "chat.highlight-my-name",
+   "name": "Highlight My Name",
+   "plugin": "Pyreal",
+   "summary": "Highlight messages from other players containing your character's name or a keyword. The unread count uses the same color. Enable an alert sound for an audible notification.",
+   "where": [
+    "Menu bar System > Settings > Chat > General > Highlight My Name",
+    "Menu bar System > Settings > Chat > General > Also Highlight",
+    "Menu bar System > Settings > Chat > General > Highlight Color",
+    "Menu bar System > Settings > Chat > General > Alert Sound"
+   ],
+   "command": "",
+   "open": "settings:Chat"
+  },
+  {
+   "id": "chat.retail-colours",
+   "hide": "Pyreal's chat colors are set by channel, with no retail color choice."
+  },
+  {
+   "id": "chat.line-colours",
+   "hide": "Pyreal has no color choice for each kind of line. Color Them on a line's menu colors lines like it (chat.line-rules)."
+  },
+  {
+   "id": "chat.tell",
+   "name": "Tell",
+   "plugin": "Pyreal",
+   "summary": "Click a player's name or right-click and choose Tell. Use /r to reply to the last tell received or /rt to message the last recipient again.",
+   "where": [
+    "Chat window > click a name in a line",
+    "Chat window > right-click a name > Tell",
+    "Chat line > the destination > Tell Someone...",
+    "Examine window > Tell"
+   ],
+   "command": "",
+   "open": ""
+  },
+  {
+   "id": "chat.discord",
+   "hide": "Pyreal has no Discord relay."
+  },
+  {
+   "id": "chat.discord-routes",
+   "hide": "Pyreal has no Discord relay."
+  },
+  {
+   "id": "chat.discord-settings",
+   "hide": "Pyreal has no Discord relay."
+  },
+  {
+   "id": "defective.shortcuts-bar",
+   "hide": "Pyreal shows it as core.shortcut-slots's entry: the same feature, under the same name."
+  },
+  {
+   "id": "defective.hide-bar",
+   "hide": "Pyreal's shortcut bar is always on the HUD. HUD Layout moves it and sets its size."
+  },
+  {
+   "id": "defective.use-slot",
+   "plugin": "Pyreal",
+   "summary": "Press the assigned key or double-click to use a shortcut. A single click selects the item unless Lock Bars is enabled, in which case it uses the item.",
+   "where": [
+    "Shortcut bar > double-click a slot",
+    "Menu bar System > Settings > Key Bindings > Use Shortcut 1"
+   ],
+   "command": "",
+   "open": ""
+  },
+  {
+   "id": "defective.put-item-in-slot",
+   "name": "Put an item on the bar",
+   "plugin": "Pyreal",
+   "summary": "Drag a pack item onto the shortcut bar to create a shortcut. The item stays in your pack.",
+   "where": [
+    "Inventory > drag an item onto the shortcut bar"
+   ],
+   "command": "",
+   "open": "window:inventory"
+  },
+  {
+   "id": "defective.spell-slot",
+   "name": "Add to Bar",
+   "plugin": "Pyreal",
+   "summary": "Select Add to Bar in the Spellbook or drag a spell onto the spell bar. In magic mode, use the numbered tabs above the shortcut bar to switch spell bars.",
+   "where": [
+    "Spellbook > a spell > Add to Bar",
+    "Spellbook > drag a spell onto the spell bar"
+   ],
+   "command": "",
+   "open": "window:spells"
+  },
+  {
+   "id": "defective.empty-slot",
+   "name": "Take a shortcut off the bar",
+   "plugin": "Pyreal",
+   "summary": "Drag a shortcut or spell off its bar to remove it. Hold Shift if Lock Bars is enabled. Items stay in your packs.",
+   "where": [
+    "Shortcut bar > drag a slot off the bar",
+    "Shortcut bar > Shift and drag a slot off (with Lock Bars on)"
+   ],
+   "command": "",
+   "open": ""
+  },
+  {
+   "id": "defective.slot-key",
+   "name": "Use Shortcut 1",
+   "plugin": "Pyreal",
+   "summary": "Assign keys to use or select shortcut slots under Key Bindings.",
+   "where": [
+    "Menu bar System > Settings > Key Bindings > Use Shortcut 1",
+    "Menu bar System > Settings > Key Bindings > Select Shortcut 1"
+   ],
+   "command": "",
+   "open": "settings:Key Bindings"
+  },
+  {
+   "id": "defective.slot-key-remove",
+   "name": "Change a shortcut's key",
+   "plugin": "Pyreal",
+   "summary": "Change or clear a shortcut slot's key under Key Bindings.",
+   "where": [
+    "Menu bar System > Settings > Key Bindings > Use Shortcut 1"
+   ],
+   "command": "",
+   "open": "settings:Key Bindings"
+  },
+  {
+   "id": "defective.slot-count",
+   "hide": "Pyreal's shortcut bar has a set number of slots."
+  },
+  {
+   "id": "defective.bar-size",
+   "name": "Hotbars",
+   "plugin": "Pyreal",
+   "summary": "In HUD Layout, select Hotbars. Drag to reposition, scroll to resize and select Save to keep the layout.",
+   "where": [
+    "Menu bar System > HUD Layout > Hotbars"
+   ],
+   "command": "",
+   "open": "window:layout"
+  },
+  {
+   "id": "defective.slot-picture-size",
+   "hide": "The slots grow and shrink with the Hotbars size in HUD Layout."
+  },
+  {
+   "id": "defective.slot-counts",
+   "name": "Slot counts",
+   "plugin": "Pyreal",
+   "summary": "Shortcut slots show assigned keys, stack counts, remaining Healing Kit uses and Keep or Junk marks.",
+   "where": [
+    "Shortcut bar > a slot"
+   ],
+   "command": "",
+   "open": ""
+  },
+  {
+   "id": "defective.independent-bar",
+   "hide": "Pyreal's shortcut bar is the game's own and has no second set of slots."
+  },
+  {
+   "id": "defective.clear-stuck-busy",
+   "hide": "Pyreal shows it as ai.clear-busy's entry: the same feature, under the same name."
+  },
+  {
+   "id": "defective.more-bars",
+   "hide": "Pyreal has one shortcut bar. The spell bar's numbered tabs hold more spells."
+  },
+  {
+   "id": "defective.add-bar",
+   "hide": "Pyreal has one shortcut bar and no extra bars to add."
+  },
+  {
+   "id": "defective.show-extra-bar",
+   "hide": "Pyreal has no extra shortcut bars."
+  },
+  {
+   "id": "defective.remove-bar",
+   "hide": "Pyreal has no extra shortcut bars."
+  },
+  {
+   "id": "defective.extra-bar-slots",
+   "hide": "Pyreal has no extra shortcut bars."
+  },
+  {
+   "id": "defective.weapon-picker",
+   "name": "Equipment Sets",
+   "plugin": "Pyreal",
+   "summary": "Save equipped items on the Sets tab of Character. Select Equip, double-click the set or add it to the shortcut bar for quick access.",
+   "where": [
+    "Character > Sets > New",
+    "Character > Sets > Equip",
+    "Character > Sets > drag a set onto the shortcut bar"
+   ],
+   "command": "",
+   "open": "window:character"
+  },
+  {
+   "id": "defective.weapon-search",
+   "hide": "Pyreal has no weapon picker. Equipment Sets keep the weapons you choose."
+  },
+  {
+   "id": "defective.weapon-favourites",
+   "hide": "Pyreal has no weapon picker. Equipment Sets keep the weapons you choose."
+  },
+  {
+   "id": "defective.weapons-button",
+   "hide": "Pyreal has no weapon picker."
+  },
+  {
+   "id": "defective.swap-while-macro",
+   "hide": "Auto-Combat wields what each monster's rule names, and Pyreal has no setting for bar swaps while it runs."
+  },
+  {
+   "id": "defective.picker-icon-size",
+   "hide": "Pyreal has no weapon picker."
+  },
+  {
+   "id": "defective.settings",
+   "hide": "There is no RynthDefective settings window. Lock Bars and Equipment Sets are on the Interface page of Settings."
+  },
+  {
+   "id": "defective.game-panels",
+   "name": "Main Menu",
+   "plugin": "Pyreal",
+   "summary": "Open Character, Inventory, Journal, Spellbook, Map, Social or Allegiance from the menu bar. The System menu includes Settings and HUD Layout.",
+   "where": [
+    "HUD > Main Menu"
+   ],
+   "command": "",
+   "open": ""
+  },
+  {
+   "id": "defective.selection",
+   "name": "Target Info",
+   "plugin": "Pyreal",
+   "summary": "View the selected target's name, health, debuffs or item icon. Hover over a monster's target bar to check known weaknesses.",
+   "where": [
+    "HUD > Target Info"
+   ],
+   "command": "",
+   "open": ""
+  },
+  {
+   "id": "defective.selection-use",
+   "name": "Selection menu",
+   "plugin": "Pyreal",
+   "summary": "Right-click the target bar for actions available on the selected object, including Use.",
+   "where": [
+    "Target Info > right-click"
+   ],
+   "command": "",
+   "open": ""
+  },
+  {
+   "id": "defective.selection-mana",
+   "hide": "The target bar shows no mana bar for items."
+  },
+  {
+   "id": "defective.loot-why",
+   "hide": "Pyreal shows it as ai.loot-why's entry: the same feature, under the same name."
+  },
+  {
+   "id": "defective.quantity-box",
+   "hide": "Pyreal shows it as core.inventory-split's entry: the same feature, under the same name."
+  },
+  {
+   "id": "defective.split",
+   "hide": "Pyreal shows it as core.inventory-split's entry: the same feature, under the same name."
+  },
+  {
+   "id": "defective.give",
+   "hide": "Pyreal shows it as core.inventory-drop-give's entry: the same feature, under the same name."
+  },
+  {
+   "id": "defective.buy",
+   "plugin": "Pyreal",
+   "summary": "Select an item and quantity on the Shop's Buy tab. Select Buy for one purchase or Add to List and Buy All for multiple items.",
+   "where": [
+    "Shop > Buy > Buy",
+    "Shop > Buy > Add to List > Buy All"
+   ],
+   "command": "",
+   "open": ""
+  },
+  {
+   "id": "defective.corpses",
+   "name": "Corpse marker",
+   "plugin": "Pyreal",
+   "summary": "Locate your corpse on the map and radar or on the corresponding Dungeon Map level. Set Waypoint to Corpse is available for outdoor deaths.",
+   "where": [
+    "Map > your corpse",
+    "Journal > Deaths > Set Waypoint to Corpse"
+   ],
+   "command": "",
+   "open": "window:map"
+  },
+  {
+   "id": "defective.corpse-select",
+   "hide": "Pyreal marks your last corpse on the map and radar and keeps no list to select from."
+  },
+  {
+   "id": "defective.corpse-forget",
+   "name": "Forget Corpse",
+   "plugin": "Pyreal",
+   "summary": "Right-click your corpse on the map to remove its marker. The marker also clears when the corpse is empty or decays.",
+   "where": [
+    "Map > right-click your corpse > Forget Corpse"
+   ],
+   "command": "",
+   "open": "window:map"
+  },
+  {
+   "id": "defective.slot-list",
+   "hide": "Pyreal has no command that lists the shortcut bar in chat."
+  },
+  {
+   "id": "defective.status",
+   "hide": "Pyreal has no RynthDefective status command."
+  },
+  {
+   "id": "defective.help",
+   "hide": "Pyreal has no /rdef command."
+  },
+  {
+   "id": "inv.global-inventory",
+   "hide": "Not ported: the RynthAi dashboard's Char menu lists Global Inventory as unported. Character Backup saves each character's items to a file."
+  },
+  {
+   "id": "inv.search",
+   "hide": "Pyreal shows it as core.inventory-search's entry: the same feature, under the same name."
+  },
+  {
+   "id": "inv.filters",
+   "hide": "Pyreal shows it as core.inventory-attribute-filter's entry: the same feature, under the same name."
+  },
+  {
+   "id": "inv.equipped",
+   "hide": "Pyreal has no Global Inventory."
+  },
+  {
+   "id": "inv.storage",
+   "hide": "Pyreal has no Global Inventory."
+  },
+  {
+   "id": "inv.keep-storage",
+   "hide": "Pyreal has no Global Inventory."
+  },
+  {
+   "id": "inv.item-details",
+   "hide": "Pyreal has no Global Inventory."
+  },
+  {
+   "id": "inv.characters",
+   "hide": "Pyreal has no Global Inventory."
+  },
+  {
+   "id": "inv.rescan",
+   "hide": "Pyreal has no Global Inventory."
+  },
+  {
+   "id": "inv.icons",
+   "hide": "Pyreal has no Global Inventory."
+  },
+  {
+   "id": "inv.help",
+   "hide": "Pyreal has no /ginv command."
+  },
+  {
+   "id": "lua.lua-window",
+   "hide": "Pyreal shows it as core.launcher-plugins's entry: the same feature, under the same name."
+  },
+  {
+   "id": "lua.script-list",
+   "name": "Plugin list",
+   "plugin": "Pyreal",
+   "summary": "Check each plugin's version and status, including running, idle, disabled or faulted. Select a plugin to see why it stopped.",
+   "where": [
+    "Plugins > Plugin"
+   ],
+   "command": "/plugin list",
+   "open": ""
+  },
+  {
+   "id": "lua.start-script",
+   "name": "Enable",
+   "plugin": "Pyreal",
+   "summary": "Start the selected plugin and enable it for future sessions.",
+   "where": [
+    "Plugins > Enable"
+   ],
+   "command": "/plugin enable <id>",
+   "open": ""
+  },
+  {
+   "id": "lua.stop-script",
+   "name": "Disable",
+   "plugin": "Pyreal",
+   "summary": "Stop the selected plugin and close its windows.",
+   "where": [
+    "Plugins > Disable"
+   ],
+   "command": "/plugin disable <id>",
+   "open": ""
+  },
+  {
+   "id": "lua.stop-all",
+   "hide": "The Plugins panel has no Stop All. Reload All loads the running plugins again."
+  },
+  {
+   "id": "lua.restart-script",
+   "name": "Reload",
+   "plugin": "Pyreal",
+   "summary": "Reload the selected plugin from disk after editing its files. Reload All reloads running plugins.",
+   "where": [
+    "Plugins > Reload",
+    "Plugins > Reload All"
+   ],
+   "command": "/plugin reload <id>",
+   "open": ""
+  },
+  {
+   "id": "lua.autostart",
+   "name": "Start with the game",
+   "plugin": "Pyreal",
+   "summary": "Enabled plugins start automatically each session until disabled.",
+   "where": [
+    "Plugins > Enable"
+   ],
+   "command": "/plugin enable <id>",
+   "open": ""
+  },
+  {
+   "id": "lua.console",
+   "name": "Plugin lines in chat",
+   "plugin": "Pyreal",
+   "summary": "Chat identifies plugin messages and displays errors. Check Plugins for the reason a plugin stopped and the log for the full error.",
+   "where": [
+    "Chat",
+    "Plugins > choose a plugin"
+   ],
+   "command": "",
+   "open": ""
+  },
+  {
+   "id": "lua.exec-in-script",
+   "hide": "Pyreal runs no typed Lua inside a plugin."
+  },
+  {
+   "id": "lua.exec",
+   "hide": "Pyreal runs no typed Lua from chat."
+  },
+  {
+   "id": "lua.editor",
+   "hide": "Pyreal has no Lua editor. Plugins are edited as files and reloaded."
+  },
+  {
+   "id": "lua.open-in-editor",
+   "hide": "Pyreal has no Lua editor."
+  },
+  {
+   "id": "lua.save-script",
+   "hide": "Pyreal has no Lua editor."
+  },
+  {
+   "id": "lua.new-script",
+   "hide": "Pyreal has no Lua editor."
+  },
+  {
+   "id": "lua.delete-script",
+   "hide": "Pyreal has no Lua editor. Plugins are removed from their folder or the Plugins screen."
+  },
+  {
+   "id": "lua.script-windows",
+   "name": "Plugin bar",
+   "plugin": "Pyreal",
+   "summary": "Open or close a plugin window from the plugin bar. Plugins can also display their own HUD elements.",
+   "where": [
+    "HUD > plugin bar > a plugin's button"
+   ],
+   "command": "",
+   "open": ""
+  },
+  {
+   "id": "lua.script-window-list",
+   "hide": "No command lists plugin windows. The plugin bar shows them."
+  },
+  {
+   "id": "lua.script-window-popout",
+   "hide": "Plugin windows stay in the game window. Pyreal pops out only its own windows."
+  },
+  {
+   "id": "lua.script-window-errors",
+   "hide": "A failing plugin's error shows in chat and in the Plugins panel, under Plugin lines in chat."
+  },
+  {
+   "id": "lua.memory-guard",
+   "name": "Plugin memory cap",
+   "plugin": "Pyreal",
+   "summary": "Each plugin has a memory limit. Pyreal suspends plugins that repeatedly fail or exceed their time limit and sends a chat notification.",
+   "where": [
+    "Chat",
+    "Plugins > choose a plugin"
+   ],
+   "command": "",
+   "open": ""
+  },
+  {
+   "id": "lua.no-freeze",
+   "name": "Plugins can't freeze the game",
+   "plugin": "Pyreal",
+   "summary": "Each plugin has a time limit per frame. Pyreal stops handlers that exceed it and suspends plugins after repeated overruns.",
+   "where": [
+    "Plugins"
+   ],
+   "command": "",
+   "open": ""
+  },
+  {
+   "id": "lua.resume-after-reload",
+   "hide": "Pyreal has no engine reload. /plugin reload loads one plugin again."
+  },
+  {
+   "id": "lua.examples",
+   "hide": "Pyreal's releases carry no plugins or example scripts."
+  },
+  {
+   "id": "lua.script-folder",
+   "name": "Plugins folder",
+   "plugin": "Pyreal",
+   "summary": "Store plugins in the plugins folder under settings or beside Pyreal. From the server list, open Plugins to install from a file, folder or plugin source.",
+   "where": [
+    "Settings folder > plugins",
+    "Server list > Plugins"
+   ],
+   "command": "",
+   "open": ""
+  },
+  {
+   "id": "lua.utilitybelt-scripts",
+   "plugin": "Pyreal",
+   "summary": "Place the UtilityBelt script folder containing index.lua alongside your plugins and enable it. Its HUDs and ImGui windows are supported.",
+   "where": [
+    "Server list > Plugins",
+    "Plugins > Enable"
+   ],
+   "command": "",
+   "open": ""
+  },
+  {
+   "id": "lua.script-commands",
+   "name": "Plugin commands",
+   "plugin": "Pyreal",
+   "summary": "Enter plugin commands in chat using the plugin's syntax. Find registered commands on the Spellbook's Plugins tab.",
+   "where": [
+    "Chat > the plugin's command",
+    "Spellbook > Plugins"
+   ],
+   "command": "",
+   "open": "window:spells"
+  },
+  {
+   "id": "lua.help",
+   "name": "/plugin",
+   "plugin": "Pyreal",
+   "summary": "Open Plugins. Enter /plugin list to list plugins in chat. Unrecognized options display command usage.",
+   "where": [
+    "Chat > /plugin"
+   ],
+   "command": "/plugin",
+   "open": ""
+  },
+  {
+   "id": "lua.meta-start-script",
+   "hide": "/ra has no lua word in Pyreal. Plugins start from the Plugins panel or /plugin."
+  },
+  {
+   "id": "lua.rynthai-from-scripts",
+   "name": "Plugins and automation",
+   "plugin": "Pyreal",
+   "summary": "Plugins can read and control RynthSuite automation within the limits of the server's policy.",
+   "where": [
+    "docs/plugins/automation.md"
+   ],
+   "command": "",
+   "open": ""
+  },
+  {
+   "id": "lua.write-your-own",
+   "name": "Write your own plugins",
+   "plugin": "Pyreal",
+   "summary": "Write Lua plugins to handle chat and game events, use items, cast spells, inspect nearby objects, store settings and display windows.",
+   "where": [
+    "docs/plugins/README.md"
+   ],
+   "command": "",
+   "open": ""
+  },
+  {
+   "id": "net.characters",
+   "hide": "Pyreal shows it as core.launcher-sessions's entry: the same feature, under the same name."
+  },
+  {
+   "id": "net.characters-view",
+   "hide": "The Clients list has one view."
+  },
+  {
+   "id": "net.characters-menu",
+   "hide": "Pyreal's clients don't follow each other or start each other's automation. The Clients list offers Show, Low-Power and Log Out."
+  },
+  {
+   "id": "net.follow-me",
+   "hide": "Pyreal's clients don't follow each other."
+  },
+  {
+   "id": "net.use-selection",
+   "hide": "Pyreal's clients don't use each other's selection."
+  },
+  {
+   "id": "net.broadcast",
+   "hide": "Pyreal sends no chat commands between clients."
+  },
+  {
+   "id": "net.ub-broadcast",
+   "hide": "Pyreal sends no chat commands between clients, and /ub bc says so."
+  },
+  {
+   "id": "net.tell",
+   "hide": "Pyreal sends no chat commands between clients."
+  },
+  {
+   "id": "net.list",
+   "hide": "No chat command lists the clients. The Clients list on Play Multiple Accounts shows them."
+  },
+  {
+   "id": "net.tags",
+   "hide": "Pyreal's clients have no tags."
+  },
+  {
+   "id": "net.remote-commands",
+   "hide": "Pyreal's clients take no commands from each other."
+  },
+  {
+   "id": "net.status",
+   "hide": "Pyreal has no /rn command."
+  },
+  {
+   "id": "oracle.window",
+   "name": "Journal",
+   "plugin": "Pyreal",
+   "summary": "Open Journal tabs for contracts, notes, quest timers, deaths, monster spawns and Sense.",
+   "where": [
+    "Menu bar Journal > Journal"
+   ],
+   "command": "",
+   "open": "window:journal"
+  },
+  {
+   "id": "oracle.help",
+   "hide": "Pyreal has no /ro command."
+  },
+  {
+   "id": "oracle.quests",
+   "name": "Every quest",
+   "plugin": "Pyreal",
+   "summary": "View current quests, completion counts and the next time each quest is available.",
+   "where": [
+    "Journal > Timers > Every quest"
+   ],
+   "command": "",
+   "open": "window:journal"
+  },
+  {
+   "id": "oracle.read-quest-flags",
+   "plugin": "Pyreal",
+   "summary": "Request quest data with /myquests at most once per minute. Entering /myquests manually also updates the tab.",
+   "where": [
+    "Journal > Timers > Refresh"
+   ],
+   "command": "",
+   "open": "window:journal"
+  },
+  {
+   "id": "oracle.quest-search",
+   "name": "Timers views",
+   "plugin": "Pyreal",
+   "summary": "Switch between active and recently completed timers, all current quests and kill tasks with progress counts.",
+   "where": [
+    "Journal > Timers > Running and ready",
+    "Journal > Timers > Every quest",
+    "Journal > Timers > Kill tasks"
+   ],
+   "command": "",
+   "open": "window:journal"
+  },
+  {
+   "id": "oracle.quest-details",
+   "hide": "Pyreal's quest rows have no details page. A contract's notes are on the Journal's Contracts tab."
+  },
+  {
+   "id": "oracle.quest-go-to",
+   "name": "Set a waypoint",
+   "plugin": "Pyreal",
+   "summary": "Select a location on the Journal's Contracts tab to set it as your waypoint.",
+   "where": [
+    "Journal > Contracts > a contract > a place"
+   ],
+   "command": "",
+   "open": "window:journal"
+  },
+  {
+   "id": "oracle.quest-rewards",
+   "hide": "Pyreal keeps no record of quest rewards."
+  },
+  {
+   "id": "oracle.track-quest",
+   "name": "Pin",
+   "plugin": "Pyreal",
+   "summary": "Pin up to 10 quest timers to display their remaining time in the Quest Tracker.",
+   "where": [
+    "Journal > Timers > pin button"
+   ],
+   "command": "",
+   "open": "window:journal"
+  },
+  {
+   "id": "oracle.quest-timers",
+   "name": "Quest Tracker",
+   "plugin": "Pyreal",
+   "summary": "Track pinned quest timers and receive alerts when ready. Click a timer to open it in the Journal or right-click to unpin it.",
+   "where": [
+    "HUD > Quest Tracker"
+   ],
+   "command": "",
+   "open": ""
+  },
+  {
+   "id": "oracle.timer-alerts",
+   "name": "Alert me when quest timers are ready",
+   "plugin": "Pyreal",
+   "summary": "Receive alerts for all quest timers. Pinned timers already notify you when ready.",
+   "where": [
+    "Journal > Timers > Alert me when quest timers are ready"
+   ],
+   "command": "",
+   "open": "window:journal"
+  },
+  {
+   "id": "oracle.legendary-quests",
+   "hide": "Pyreal has no Legendary Key quest tracker."
+  },
+  {
+   "id": "oracle.markers",
+   "hide": "Pyreal has no exploration marker tracker."
+  },
+  {
+   "id": "oracle.trackers",
+   "hide": "Pyreal has no Legendary Key or exploration marker trackers."
+  },
+  {
+   "id": "oracle.character",
+   "name": "Character",
+   "plugin": "Pyreal",
+   "summary": "Check your level, total XP, unassigned XP and skill credits. The Profile tab also lists age, deaths and augmentations.",
+   "where": [
+    "Menu bar Character > Character",
+    "Character > Profile"
+   ],
+   "command": "",
+   "open": "window:character"
+  },
+  {
+   "id": "oracle.character-status",
+   "name": "Spells in effect",
+   "plugin": "Pyreal",
+   "summary": "The effect icons show the next buff and debuff to expire. Click to view all effects. Effects Ending Soon highlights those about to expire.",
+   "where": [
+    "HUD > Status Info",
+    "Menu bar System > Settings > Interface > HUD > Effects Ending Soon"
+   ],
+   "command": "",
+   "open": "settings:Interface"
+  },
+  {
+   "id": "oracle.session",
+   "hide": "Pyreal shows it as ai.xp-report's entry: the same feature, under the same name."
+  },
+  {
+   "id": "oracle.skills",
+   "hide": "Pyreal shows it as core.skills's entry: the same feature, under the same name."
+  },
+  {
+   "id": "oracle.augs",
+   "hide": "Pyreal shows only how many augmentations you have, on the Character window's Profile tab."
+  },
+  {
+   "id": "oracle.society",
+   "hide": "Pyreal has no society page."
+  },
+  {
+   "id": "oracle.titles",
+   "hide": "Pyreal shows it as core.set-title's entry: the same feature, under the same name."
+  },
+  {
+   "id": "oracle.cantrips",
+   "hide": "Pyreal has no cantrip table."
+  },
+  {
+   "id": "oracle.void",
+   "name": "Creature Debuff Bars",
+   "plugin": "Pyreal",
+   "summary": "Show your debuffs and their remaining durations above the creature's name and below the target bar.",
+   "where": [
+    "Menu bar System > Settings > Interface > Over Creatures > Creature Debuff Bars"
+   ],
+   "command": "",
+   "open": "settings:Interface",
+   "keywords_add": [
+    "debuff icons",
+    "debuff timers",
+    "debuffs",
+    "imperil",
+    "vulnerability",
+    "vulns"
+   ]
+  },
+  {
+   "id": "oracle.void-window-auto",
+   "hide": "Pyreal has no Void timers window."
+  },
+  {
+   "id": "oracle.fellowship",
+   "hide": "Pyreal shows it as ai.fellowship's entry: the same feature, under the same name."
+  },
+  {
+   "id": "oracle.ask",
+   "hide": "Pyreal has no quest guide to ask."
+  },
+  {
+   "id": "oracle.ask-ai",
+   "hide": "Pyreal has no quest guide to ask."
+  },
+  {
+   "id": "oracle.about",
+   "hide": "Pyreal has no RynthOracle settings or quest list."
+  },
+  {
+   "id": "oracle.read-at-login",
+   "hide": "Pyreal reads quest timers when the world sends them and asks with Refresh. It has no login setting for it."
+  },
+  {
+   "id": "oracle.quest-list-update",
+   "hide": "Pyreal downloads no quest list."
+  },
+  {
+   "id": "sort.window",
+   "name": "Loot Sorting",
+   "plugin": "Pyreal",
+   "summary": "After looting or trading, move new items from the main pack to side packs by type, exact or partial name, or Keep and Junk marks.",
+   "where": [
+    "Inventory > Loot Sorting (button under the packs)",
+    "Inventory > right-click an item > Sort Into > Loot Sorting"
+   ],
+   "command": "",
+   "open": "window:loot-sorting"
+  },
+  {
+   "id": "sort.help",
+   "hide": "Pyreal has no /rsort command."
+  },
+  {
+   "id": "sort.auto-sort",
+   "name": "Sort new loot into packs",
+   "plugin": "Pyreal",
+   "summary": "Enable automatic sorting of new items from your main pack after a short delay. Creating a rule enables sorting.",
+   "where": [
+    "Loot Sorting > Sort new loot into packs",
+    "Menu bar System > Settings > Interface > HUD > Sort New Loot into Packs"
+   ],
+   "command": "",
+   "open": "window:loot-sorting"
+  },
+  {
+   "id": "sort.starter-layouts",
+   "hide": "Loot Sorting has no ready-made rules."
+  },
+  {
+   "id": "sort.moves",
+   "hide": "Loot Sorting says only how many items in the main pack fit a rule."
+  },
+  {
+   "id": "sort.sort-now",
+   "plugin": "Pyreal",
+   "summary": "Immediately sort matching items from your main pack into their assigned packs.",
+   "where": [
+    "Loot Sorting > Sort Now"
+   ],
+   "command": "",
+   "open": "window:loot-sorting"
+  },
+  {
+   "id": "sort.clean-packs",
+   "hide": "Loot Sorting moves only items in the main pack."
+  },
+  {
+   "id": "sort.put-back",
+   "hide": "Loot Sorting has no undo."
+  },
+  {
+   "id": "sort.empty-side-packs",
+   "hide": "Pyreal has no command that empties the side packs."
+  },
+  {
+   "id": "sort.pack-rules",
+   "name": "Add Rule",
+   "plugin": "Pyreal",
+   "summary": "Sort loot into packs by category, exact or partial name, or item mark. The first matching rule applies. Use Move Up to change priority.",
+   "where": [
+    "Loot Sorting > Add Rule",
+    "Loot Sorting > Move Up",
+    "Inventory > right-click an item > Sort Into > a pack"
+   ],
+   "command": "",
+   "open": "window:loot-sorting"
+  },
+  {
+   "id": "sort.fold-packs",
+   "hide": "Loot Sorting lists rules and shows no pack cards."
+  },
+  {
+   "id": "sort.pack-jobs",
+   "hide": "Loot Sorting's packs have no jobs."
+  },
+  {
+   "id": "sort.full-pack",
+   "hide": "Loot Sorting has no overflow pack."
+  },
+  {
+   "id": "sort.add-selected",
+   "name": "Sort Into",
+   "plugin": "Pyreal",
+   "summary": "Right-click an item and choose a pack under Sort Into to create a rule for that item or category. Stop Sorting It removes the rule.",
+   "where": [
+    "Inventory > right-click an item > Sort Into > a pack"
+   ],
+   "command": "",
+   "open": "window:inventory"
+  },
+  {
+   "id": "sort.merge-rules",
+   "hide": "Loot Sorting has no rule merging."
+  },
+  {
+   "id": "sort.select-pack",
+   "hide": "Loot Sorting has no button to select a pack."
+  },
+  {
+   "id": "sort.leave-alone",
+   "name": "Items you move stay put",
+   "plugin": "Pyreal",
+   "summary": "Loot Sorting respects manual moves. Select Stop Sorting It from the item menu to remove the matching rule.",
+   "where": [
+    "Inventory > right-click an item > Sort Into > Stop Sorting It"
+   ],
+   "command": "",
+   "open": "window:loot-sorting"
+  },
+  {
+   "id": "sort.order-in-packs",
+   "name": "Tidy Pack",
+   "plugin": "Pyreal",
+   "summary": "Apply loot sorting rules first, then combine partial stacks in the open pack. Sort by type and name, with Junk last.",
+   "where": [
+    "Inventory > Tidy (broom button)",
+    "Inventory > right-click a pack > Tidy Pack"
+   ],
+   "command": "",
+   "open": "window:inventory"
+  },
+  {
+   "id": "sort.handy-front",
+   "hide": "Pyreal keeps no items at the front of the main pack."
+  },
+  {
+   "id": "sort.sort-during-fights",
+   "name": "Sorts in any stance",
+   "plugin": "Pyreal",
+   "summary": "Sort loot in any stance, including combat, once the corpse is closed and trading has ended.",
+   "where": [
+    "Loot Sorting"
+   ],
+   "command": "",
+   "open": "window:loot-sorting"
+  },
+  {
+   "id": "sort.timing",
+   "hide": "Loot Sorting's waits are set and have no setting."
+  },
+  {
+   "id": "tracker.window",
+   "hide": "Pyreal shows it as ai.xp-report's entry: the same feature, under the same name."
+  },
+  {
+   "id": "tracker.xp-per-hour",
+   "name": "XP per hour",
+   "plugin": "Pyreal",
+   "summary": "Compare XP per hour over the last five minutes and the full session. The estimated time to level disappears at the level cap.",
+   "where": [
+    "Experience Tracker > XP per hour",
+    "Experience Tracker > XP, last 5 minutes",
+    "Experience Tracker > XP this session",
+    "Experience Tracker > Level in"
+   ],
+   "command": "",
+   "open": "settings:Interface"
+  },
+  {
+   "id": "tracker.lum-per-hour",
+   "name": "Luminance per hour",
+   "plugin": "Pyreal",
+   "summary": "Track luminance earned per hour this session. The rate appears after you earn luminance on a server that supports it.",
+   "where": [
+    "Experience Tracker > Luminance per hour"
+   ],
+   "command": "",
+   "open": "settings:Interface"
+  },
+  {
+   "id": "tracker.kills",
+   "name": "Kills",
+   "plugin": "Pyreal",
+   "summary": "Track session kills, kills per hour and average XP from your own kills.",
+   "where": [
+    "Experience Tracker > Kills",
+    "Experience Tracker > XP per kill"
+   ],
+   "command": "",
+   "open": "settings:Interface"
+  },
+  {
+   "id": "tracker.deaths",
+   "plugin": "Pyreal",
+   "summary": "Track deaths this session. The count turns red after the first death.",
+   "where": [
+    "Experience Tracker > Deaths"
+   ],
+   "command": "",
+   "open": "settings:Interface"
+  },
+  {
+   "id": "tracker.pass-up",
+   "name": "Shared and passed up",
+   "plugin": "Pyreal",
+   "summary": "Track XP from fellowship sharing, allegiance pass-up and quests separately from XP earned through your own kills.",
+   "where": [
+    "Experience Tracker > Shared and passed up"
+   ],
+   "command": "",
+   "open": "settings:Interface"
+  },
+  {
+   "id": "tracker.reset",
+   "name": "Reset",
+   "plugin": "Pyreal",
+   "summary": "Reset session statistics when you reach your hunting location.",
+   "where": [
+    "Experience Tracker > Reset",
+    "Experience Tracker > right-click > Reset",
+    "RynthAi dashboard > Mini Remote > Reset XP"
+   ],
+   "command": "",
+   "open": "settings:Interface"
+  },
+  {
+   "id": "tracker.stats-menu",
+   "name": "Hide or show a row",
+   "plugin": "Pyreal",
+   "summary": "Right-click the Experience Tracker to choose visible rows or hide the tracker.",
+   "where": [
+    "Experience Tracker > right-click > Hide (a row)",
+    "Experience Tracker > right-click > Turn Off the Tracker"
+   ],
+   "command": "",
+   "open": "settings:Interface"
+  },
+  {
+   "id": "tracker.text-only",
+   "hide": "The Experience Tracker always has the HUD's own frame."
+  },
+  {
+   "id": "tracker.click-through",
+   "hide": "The Experience Tracker always has the HUD's own frame."
+  },
+  {
+   "id": "tracker.opacity",
+   "hide": "The Experience Tracker's frame follows your color scheme and has no opacity setting."
+  },
+  {
+   "id": "vision.window",
+   "hide": "Pyreal has no Vision window. Its overlays, names and combat numbers are on the Interface page of Settings and in RynthSuite Settings."
+  },
+  {
+   "id": "vision.radar-ring",
+   "name": "Radar Rings",
+   "plugin": "Pyreal",
+   "summary": "Show labeled radar rings at 10 and 20 m or 25 and 50 m.",
+   "where": [
+    "Menu bar System > Settings > Interface > Radar and Map > Radar Rings"
+   ],
+   "command": "",
+   "open": "settings:Interface"
+  },
+  {
+   "id": "vision.unclimbable-slopes",
+   "hide": "Pyreal shows it as ai.terrain-passability's entry: the same feature, under the same name."
+  },
+  {
+   "id": "vision.impassable-water",
+   "hide": "Pyreal shows it as ai.terrain-passability's entry: the same feature, under the same name."
+  },
+  {
+   "id": "vision.overlay-colours",
+   "name": "Subtle or Visible",
+   "plugin": "RynthAi",
+   "summary": "Choose Subtle for faint terrain passability colors or Visible for full intensity.",
+   "where": [
+    "RynthSuite Settings > Navigation > Nav Marker Display > Show Terrain Passability"
+   ],
+   "command": "",
+   "open": "rsettings:navigation/nav-marker-display/show-terrain-passability"
+  },
+  {
+   "id": "vision.dungeon-light",
+   "name": "Brightness",
+   "plugin": "Pyreal",
+   "summary": "Adjust brightness throughout the game, including dungeons.",
+   "where": [
+    "Menu bar System > Settings > Graphics > Brightness"
+   ],
+   "command": "",
+   "open": "settings:Graphics"
+  },
+  {
+   "id": "vision.monster-nameplates",
+   "name": "Health Bars",
+   "plugin": "Pyreal",
+   "summary": "Show health bars for your target, your target and attackers, or all nearby creatures. Most servers provide health only for the selected target.",
+   "where": [
+    "Menu bar System > Settings > Interface > Over Creatures > Health Bars"
+   ],
+   "command": "",
+   "open": "settings:Interface"
+  },
+  {
+   "id": "vision.npc-player-names",
+   "name": "Names over people and creatures",
+   "plugin": "Pyreal",
+   "summary": "Display names above nearby players, NPCs, creatures and portals, plus the current selection. Names shrink and fade with distance.",
+   "where": [
+    "HUD > names in the world"
+   ],
+   "command": "",
+   "open": ""
+  },
+  {
+   "id": "vision.debuff-icons",
+   "hide": "Pyreal shows it as oracle.void's entry: the same feature, under the same name."
+  },
+  {
+   "id": "vision.your-plate",
+   "name": "Player Vitality Bars",
+   "plugin": "Pyreal",
+   "summary": "Display thin health, stamina and mana bars below the center of the screen. Move them in HUD Layout.",
+   "where": [
+    "Menu bar System > Settings > Interface > Over Creatures > Player Vitality Bars",
+    "Menu bar System > HUD Layout > Player Vitality Bars"
+   ],
+   "command": "",
+   "open": "settings:Interface"
+  },
+  {
+   "id": "vision.nameplate-look",
+   "hide": "Pyreal's names have no size or opacity settings. They fade with distance and hide behind the world."
+  },
+  {
+   "id": "vision.combat-numbers",
+   "name": "Combat Numbers",
+   "plugin": "Pyreal",
+   "summary": "Display damage, healing and combat procs above affected characters. Toggle Damage Dealt, Damage Received, Healing and Combat Procs separately.",
+   "where": [
+    "Menu bar System > Settings > Interface > HUD > Combat Numbers"
+   ],
+   "command": "",
+   "open": "settings:Interface"
+  },
+  {
+   "id": "vision.gains",
+   "hide": "Pyreal shows no rising text for experience or luminance. The Experience Tracker counts them."
+  },
+  {
+   "id": "ai.find-a-feature",
+   "summary": "Search RynthSuite features by name or function and open the matching setting or window.",
+   "where": [
+    "RynthSuite dashboard ⋯ > Find a Feature"
+   ],
+   "command": "/ra find [words]",
+   "open": "window:find-feature"
+  },
+  {
+   "id": "ai.why",
+   "name": "Why Is It Doing That?",
+   "summary": "Display a chat message explaining why the macro is idle or which target it chose and why.",
+   "where": [
+    "RynthSuite dashboard ⋯ > Why Is It Doing That?",
+    "RynthSuite dashboard > bot activity line (click)"
+   ],
+   "command": "",
+   "open": "window:rynthai"
+  },
+  {
+   "id": "ai.clear-busy",
+   "name": "Clear Busy",
+   "summary": "Clear a stuck busy state and stop movement. Use /ra panic to stop automation and switch to peace mode.",
+   "where": [
+    "RynthSuite dashboard ⋯ > Clear Busy"
+   ],
+   "command": "/ra panic",
+   "open": "window:rynthai",
+   "keywords_add": [
+    "clearbusy",
+    "delay",
+    "lag",
+    "shortcuts clear a stuck busy state",
+    "slot not working",
+    "won't use"
+   ]
+  },
+  {
+   "id": "ai.report-problem",
+   "summary": "Open Report a Bug to describe a problem or request a feature.",
+   "where": [
+    "RynthSuite dashboard ⋯ > Report a Problem or Feature",
+    "RynthSuite dashboard > REPORT A PROBLEM OR FEATURE",
+    "RynthSuite dashboard ⋯ > Show Report Button",
+    "Menu bar System > Report a Bug"
+   ],
+   "command": "",
+   "open": "window:bug-report"
+  },
+  {
+   "id": "ai.ra-help",
+   "hide": "Pyreal has no /ra help. A /ra word it doesn't answer says which words it does."
+  },
+  {
+   "id": "ai.version",
+   "name": "Pyreal version",
+   "summary": "Find the Pyreal version beside FPS and uptime in the dashboard footer.",
+   "where": [
+    "RynthSuite dashboard ⋯ > Show FPS and Timers"
+   ],
+   "command": "",
+   "open": "window:rynthai"
+  },
+  {
+   "id": "ai.logs-debug",
+   "summary": "Choose trace categories, toggle debug messages in chat and open the log folder.",
+   "where": [
+    "RynthSuite Settings > Diagnostics > Debug to chat",
+    "RynthSuite Settings > Diagnostics > Categories",
+    "RynthSuite Settings > Diagnostics > Log Folder"
+   ],
+   "command": "",
+   "open": "rsettings:diagnostics/logging-debugging/debug-to-chat"
+  },
+  {
+   "id": "ai.dashboard",
+   "summary": "Access Run/Stop, the five system controls, macro status, drawers and RynthAi windows from the dashboard.",
+   "where": [
+    "Menu bar Character > RynthSuite"
+   ],
+   "open": "window:rynthai"
+  },
+  {
+   "id": "ai.run-stop",
+   "summary": "Start or stop the macro. Pause resumes automatically after the specified interval, 60 seconds by default.",
+   "where": [
+    "RynthSuite dashboard > RUN"
+   ],
+   "open": "window:rynthai"
+  },
+  {
+   "id": "ai.combat-key",
+   "summary": "Toggle combat. Right-click to open Monsters.",
+   "where": [
+    "RynthSuite dashboard > Combat key"
+   ],
+   "open": "window:rynthai"
+  },
+  {
+   "id": "ai.buffing-key",
+   "summary": "Toggle buffing. Right-click for buff settings.",
+   "where": [
+    "RynthSuite dashboard > Buffing key",
+    "RynthSuite Settings > Buffing > Enable Buffing"
+   ],
+   "open": "rsettings:buffing/top/enable-buffing"
+  },
+  {
+   "id": "ai.navigation-key",
+   "summary": "Toggle route navigation. Right-click to open Navigation.",
+   "where": [
+    "RynthSuite dashboard > Navigation key"
+   ],
+   "open": "window:navigation",
+   "keywords_add": [
+    "circular",
+    "follow route",
+    "linear",
+    "nav editor",
+    "once",
+    "path",
+    "vtank nav",
+    "waypoints"
+   ]
+  },
+  {
+   "id": "ai.looting-key",
+   "summary": "Toggle looting. Right-click to open the active profile in the Loot Editor.",
+   "where": [
+    "RynthSuite dashboard > Looting key",
+    "RynthSuite Settings > Looting > Enable Looting"
+   ],
+   "open": "rsettings:looting/top/enable-looting"
+  },
+  {
+   "id": "ai.meta-key",
+   "summary": "Toggle meta execution. Right-click to open the Meta window.",
+   "where": [
+    "RynthSuite dashboard > Meta key"
+   ],
+   "open": "window:meta",
+   "keywords_add": [
+    ".af",
+    ".met",
+    "action",
+    "condition",
+    "meta",
+    "meta editor",
+    "metaf",
+    "metas",
+    "rules",
+    "states"
+   ]
+  },
+  {
+   "id": "ai.force-rebuff",
+   "summary": "Recast all buffs, including item buffs and banes. Right-click to cancel the rebuff.",
+   "where": [
+    "RynthSuite dashboard > Force rebuff button",
+    "RynthSuite dashboard > MINI REMOTE drawer > Rebuff",
+    "RynthSuite dashboard > MINI REMOTE drawer > Full CFB"
+   ],
+   "command": "/vt forcebuff | /vt cancelforcebuff",
+   "open": "window:rynthai"
+  },
+  {
+   "id": "ai.bot-activity",
+   "name": "Show Bot Activity",
+   "summary": "View the macro's current action and meta state below the dashboard header. Click for a diagnosis.",
+   "where": [
+    "RynthSuite dashboard ⋯ > Show Bot Activity"
+   ],
+   "open": "window:rynthai"
+  },
+  {
+   "id": "ai.dashboard-footer",
+   "name": "Show FPS and Timers",
+   "summary": "Check FPS, Pyreal version and macro and client uptime in the dashboard footer.",
+   "where": [
+    "RynthSuite dashboard ⋯ > Show FPS and Timers"
+   ],
+   "open": "window:rynthai"
+  },
+  {
+   "id": "ai.dashboard-look",
+   "summary": "Adjust dashboard opacity and size.",
+   "where": [
+    "RynthSuite dashboard ⋯ > OPACITY",
+    "RynthSuite dashboard ⋯ > SIZE"
+   ],
+   "open": "window:rynthai"
+  },
+  {
+   "id": "ai.dashboard-lock",
+   "summary": "Lock the dashboard in place or collapse it to its header.",
+   "where": [
+    "RynthSuite dashboard > lock button",
+    "RynthSuite dashboard > minimize button"
+   ],
+   "open": "window:rynthai"
+  },
+  {
+   "id": "ai.dashboard-pop-out",
+   "name": "Pop Out",
+   "summary": "Move the dashboard to a separate desktop window. Select Dock to return it to the game. Requires Allow Window Pop-Outs under Interface in Settings.",
+   "where": [
+    "RynthSuite dashboard ⋯ > Pop Out",
+    "RynthSuite dashboard ⋯ > Dock",
+    "RynthSuite dashboard > pop out button"
+   ],
+   "open": "window:rynthai",
+   "keywords_add": [
+    "detach",
+    "pop out into a floating window",
+    "popout",
+    "redock"
+   ]
+  },
+  {
+   "id": "ai.classic-look",
+   "hide": "Pyreal keeps one dashboard look (Dashboard Look is in ports.rs DROPPED); there is no Classic look or /rc dashboard."
+  },
+  {
+   "id": "ai.target-bar",
+   "hide": "Pyreal's dashboard leaves out RynthAi's target bar; the HUD's own selection bar shows the target's health."
+  },
+  {
+   "id": "ai.target-stamina-mana",
+   "hide": "Pyreal's dashboard has no target bar, and the RynthSuite Settings window has no Show Target Stamina / Mana row."
+  },
+  {
+   "id": "ai.vitals-bars",
+   "hide": "Pyreal's dashboard leaves out RynthAi's vitals bars; the HUD shows your vitals."
+  },
+  {
+   "id": "ai.ranges-drawer",
+   "summary": "View the selected monster and adjust monster, waypoint, ring, approach, blast and corpse ranges.",
+   "where": [
+    "RynthSuite dashboard > RANGES drawer"
+   ],
+   "open": "window:rynthai"
+  },
+  {
+   "id": "ai.loaded-files",
+   "summary": "Select active settings, navigation, loot, meta, buff and layout files. Use each row's ... menu to save, copy, rename or open the folder.",
+   "where": [
+    "RynthSuite dashboard > LOADED FILES drawer",
+    "RynthSuite dashboard > LOADED FILES drawer > LAYOUT (named window layouts)"
+   ],
+   "command": "",
+   "open": "window:rynthai"
+  },
+  {
+   "id": "ai.settings-profiles",
+   "summary": "Character settings save automatically. Save a named profile, load or rename a profile, or move it to Deleted.",
+   "where": [
+    "RynthSuite dashboard > LOADED FILES drawer > PROFILE"
+   ],
+   "command": "",
+   "open": "window:rynthai"
+  },
+  {
+   "id": "ai.my-settings",
+   "summary": "Change pinned settings directly from the dashboard. Right-click a setting in RynthSuite Settings or select + in the drawer to pin it.",
+   "where": [
+    "RynthSuite dashboard > MY SETTINGS drawer"
+   ],
+   "open": "window:rynthai"
+  },
+  {
+   "id": "ai.settings-panel",
+   "name": "RynthSuite Settings",
+   "summary": "Browse RynthSuite settings by tab, including Interface, Game Client, Hotkeys, General, Recharge, Combat, Spell Combat, Ranges, Navigation, Buffing, Looting, Inventory, Vendoring and Diagnostics.",
+   "where": [
+    "RynthSuite dashboard > Settings",
+    "RynthSuite dashboard > Buffing key (right-click)"
+   ],
+   "command": "",
+   "open": "window:rynth-settings"
+  },
+  {
+   "id": "ai.character-windows",
+   "summary": "Right-click Char for quick access to Character, Mini Remote, Spells, Quests, Quest Timers, Pets, Crafting, Fellowship, Skills, Inventory and Item Count.",
+   "where": [
+    "RynthSuite dashboard > Char (right-click)"
+   ],
+   "open": "window:rynthai"
+  },
+  {
+   "id": "ai.monsters-panel",
+   "summary": "Configure each monster's priority, weapon, damage type, off-hand item, pet and debuffs. Review observed health, weaknesses and kills.",
+   "where": [
+    "RynthSuite dashboard > Monsters",
+    "RynthSuite dashboard > Combat key (right-click)"
+   ],
+   "open": "window:monsters"
+  },
+  {
+   "id": "ai.monster-detail",
+   "summary": "Click a monster's name in Monsters to review its weaknesses, combat history and targeting rule.",
+   "where": [
+    "Monsters window > a monster's name"
+   ],
+   "open": "window:monsters"
+  },
+  {
+   "id": "ai.monster-debuffs",
+   "summary": "Choose pre-combat debuffs such as vulnerabilities, Imperil, Yield and Festering, or create a custom list.",
+   "where": [
+    "Monsters window > Debuffs",
+    "Monsters window > a monster's name > Debuffs"
+   ],
+   "open": "window:monsters"
+  },
+  {
+   "id": "ai.spell-shapes",
+   "summary": "Choose War Magic or Void Magic spell shapes per monster. Options include bolts, streaks, arcs, rings, blasts and walls.",
+   "where": [
+    "RynthSuite Settings > Spell Combat > Attack Spell Shapes (Default monster)",
+    "Monsters window > a monster's name > Shapes"
+   ],
+   "open": "rsettings:spell-combat/attack-spell-shapes-default-monster/use-streaks-instead-of-bolts"
+  },
+  {
+   "id": "ai.use-streaks",
+   "name": "Use streaks",
+   "summary": "Use streaks, arcs or blasts instead of bolts by default. Individual monster rules can override the spell shape.",
+   "where": [
+    "RynthSuite Settings > Spell Combat > Use streaks",
+    "RynthSuite Settings > Spell Combat > Use arcs",
+    "RynthSuite Settings > Spell Combat > Use blasts",
+    "RynthSuite Settings > Spell Combat > Per monster > Open Monsters"
+   ],
+   "open": "rsettings:spell-combat/attack-spell-shapes-default-monster/use-streaks-instead-of-bolts"
+  },
+  {
+   "id": "ai.ring-blast-wall",
+   "summary": "Set the monster count and distance required to use rings, blasts or walls instead of single-target spells.",
+   "where": [
+    "RynthSuite Settings > Spell Combat > Min Ring Targets",
+    "RynthSuite Settings > Spell Combat > Blast Range (m)",
+    "RynthSuite Settings > Spell Combat > Wall Range (m)"
+   ],
+   "open": "rsettings:spell-combat/ring-spell-override/min-ring-targets"
+  },
+  {
+   "id": "ai.attack-power-height",
+   "summary": "Configure melee and missile attack power and height, Recklessness and the Variable power range for monster rules.",
+   "where": [
+    "RynthSuite Settings > Combat > Attack Power & Height",
+    "RynthSuite Settings > Combat > Variable Power (monster rules)"
+   ],
+   "command": "/vt setattackbar <0 to 1> | /vt opt set DefaultMeleeAttackHeight low|medium|high",
+   "open": "rsettings:combat/attack-power-height/use-recklessness"
+  },
+  {
+   "id": "ai.dirty-fighting",
+   "summary": "Choose attack heights to apply missing Dirty Fighting effects, then use your preferred height. Requires trained Dirty Fighting.",
+   "where": [
+    "RynthSuite dashboard ⋯ > Dirty Fighting Heights",
+    "RynthSuite Settings > Combat > Dirty Fighting rotation"
+   ],
+   "command": "",
+   "open": "rsettings:combat/attack-power-height/dirty-fighting-rotation"
+  },
+  {
+   "id": "ai.fight-the-monster-i-select",
+   "name": "Fight Selected Monster First",
+   "summary": "Prioritize your selected monster until it dies, becomes unreachable or you change targets.",
+   "where": [
+    "RynthSuite dashboard ⋯ > Fight Selected Monster First",
+    "RynthSuite Settings > Combat > Fight selected monster first"
+   ],
+   "command": "",
+   "open": "rsettings:combat/targeting/fight-the-monster-i-select"
+  },
+  {
+   "id": "ai.targeting",
+   "summary": "Choose targets by health, distance, turning required or incoming attacks. Configure Target Lock and when to skip ineffective attacks.",
+   "where": [
+    "RynthSuite Settings > Combat > Targeting",
+    "RynthSuite Settings > Combat > Target Lock"
+   ],
+   "command": "",
+   "open": "rsettings:combat/targeting/targeting"
+  },
+  {
+   "id": "ai.melee-through-walls",
+   "summary": "Allow melee attacks within 4 m despite a blocked line of sight, except through building walls. Disable to require clear sight at all distances.",
+   "where": [
+    "RynthSuite Settings > Combat > Melee through walls"
+   ],
+   "command": "",
+   "open": "rsettings:combat/targeting/melee-through-walls"
+  },
+  {
+   "id": "ai.no-recharge",
+   "name": "Replenish Vitals",
+   "summary": "Toggle automatic recovery for all vitals or each one separately. Pyreal retains your settings. Emergency Heal At remains active.",
+   "where": [
+    "RynthSuite dashboard ⋯ > Replenish Vitals",
+    "RynthSuite dashboard > RECHARGE drawer > Replenish Health",
+    "RynthSuite dashboard > RECHARGE drawer > Replenish Stamina",
+    "RynthSuite dashboard > RECHARGE drawer > Replenish Mana"
+   ],
+   "open": "window:rynthai"
+  },
+  {
+   "id": "ai.debuff-all-first",
+   "summary": "Apply each visible monster's assigned debuffs in range, nearest first, before continuing combat. Pause while taking damage.",
+   "where": [
+    "RynthSuite dashboard ⋯ > Debuff Monsters First",
+    "RynthSuite Settings > Combat > Debuff every monster in range before attacking"
+   ],
+   "command": "",
+   "open": "rsettings:combat/targeting/debuff-every-monster-in-range-before-attacking"
+  },
+  {
+   "id": "ai.debuff-wand-melee",
+   "name": "Swap to a Casting Weapon for Debuffs",
+   "summary": "Enable Swap to a Casting Weapon for Debuffs to switch from a melee or missile weapon, apply assigned debuffs, then re-equip the original weapon.",
+   "where": [
+    "Settings > Combat > Debuff While Armed > Swap to a Casting Weapon for Debuffs"
+   ],
+   "command": "",
+   "open": "rsettings:combat/debuffs-with-a-weapon/swap-to-a-wand-for-debuffs"
+  },
+  {
+   "id": "ai.debuff-wand-skip-hit",
+   "hide": "Pyreal has no setting for the wand swap: Auto-Combat always takes up a caster for debuffs (see ai.debuff-wand-melee)."
+  },
+  {
+   "id": "ai.ghosts",
+   "hide": "Pyreal has no /ra ghosts or /ra ghost; Auto-Combat leaves ghost monsters by itself."
+  },
+  {
+   "id": "ai.weapon-swaps",
+   "summary": "Choose weapons by monster weakness and observed damage. Set the required improvement, delay after changing targets and elemental requirements for slayer weapons.",
+   "where": [
+    "RynthSuite Settings > Combat > Weapon Swaps"
+   ],
+   "open": "rsettings:combat/weapon-swaps/weakness-swap-min-gain"
+  },
+  {
+   "id": "ai.fast-weapon-swap",
+   "hide": "Pyreal has no Fast Weapon Swap option; /mt opt set FastWeaponSwap is not an option its automation has."
+  },
+  {
+   "id": "ai.off-hand",
+   "summary": "Choose Auto, a shield, a second weapon or an empty off hand. Individual monster rules override this default.",
+   "where": [
+    "RynthSuite Settings > Combat > Off-hand Default",
+    "Monsters window > Offhand"
+   ],
+   "command": "",
+   "open": "rsettings:combat/weapon-swaps/off-hand-default"
+  },
+  {
+   "id": "ai.equip-for",
+   "hide": "Pyreal has no /ra equipfor; botwords says Auto-Combat wields what each monster's rule names by itself."
+  },
+  {
+   "id": "ai.line-of-sight",
+   "summary": "Check walls and terrain before attacking. Account for projectile arcs from bows, crossbows, atlatls and arc spells.",
+   "where": [
+    "RynthSuite Settings > Combat > Line Of Sight"
+   ],
+   "open": "rsettings:combat/line-of-sight/enable-raycasting"
+  },
+  {
+   "id": "ai.show-los-line",
+   "summary": "Draw a green line for a clear path to the combat target or a red line for a blocked path. Lines to Other Monsters adds more targets. Disabled by default.",
+   "where": [
+    "RynthSuite Settings > Combat > Show Line of Sight",
+    "RynthSuite Settings > Combat > Lines to Other Monsters"
+   ],
+   "command": "",
+   "open": "rsettings:combat/line-of-sight/show-line-of-sight"
+  },
+  {
+   "id": "ai.hitting-the-environment",
+   "summary": "Move closer or temporarily skip a target after repeated missile or spell collisions with walls.",
+   "where": [
+    "RynthSuite Settings > Combat > Hitting the Environment"
+   ],
+   "open": "rsettings:combat/hitting-the-environment/missile-response"
+  },
+  {
+   "id": "ai.kite",
+   "summary": "For monsters marked for kiting, set the retreat distance and choose whether to attack before retreating.",
+   "where": [
+    "RynthSuite Settings > Combat > Pull Away (Kite)",
+    "Monsters window > a monster's name > Kite"
+   ],
+   "open": "rsettings:combat/pull-away-kite/pull-distance-m"
+  },
+  {
+   "id": "ai.native-attack",
+   "hide": "The RynthSuite Settings window has no Use Native Attack row; Pyreal's automation attacks through the client itself."
+  },
+  {
+   "id": "ai.spell-casting",
+   "summary": "Set the minimum interval between War Magic or Void Magic casts on the same target. The interval also applies to debuffs.",
+   "where": [
+    "RynthSuite Settings > Spell Combat > Attack Spell Delay (ms)"
+   ],
+   "open": "rsettings:spell-combat/casting/attack-spell-delay-ms"
+  },
+  {
+   "id": "ai.dispel",
+   "summary": "Clear vulnerabilities with Dispel Self or a dispel item through Auto-Heal.",
+   "where": [
+    "RynthSuite Settings > Spell Combat > Cast Dispel Self",
+    "RynthSuite Settings > Spell Combat > Use Dispel Items"
+   ],
+   "open": "rsettings:spell-combat/casting/cast-dispel-self"
+  },
+  {
+   "id": "ai.spell-difficulty",
+   "summary": "Set the minimum buffed skill required for each combat spell level from 1 to 8.",
+   "where": [
+    "RynthSuite Settings > Spell Combat > Spell Difficulty (Min Buffed Skill)"
+   ],
+   "open": "rsettings:spell-combat/spell-difficulty-min-buffed-skill/level-1"
+  },
+  {
+   "id": "ai.ranges",
+   "summary": "Adjust Monster Range, ring and approach distances, target disengagement and corpse approach distance.",
+   "where": [
+    "RynthSuite Settings > Ranges",
+    "RynthSuite dashboard > RANGES drawer"
+   ],
+   "open": "rsettings:ranges/standard-ranges-yards/monster-range"
+  },
+  {
+   "id": "ai.items-panel",
+   "summary": "Manage weapons by element, shields and consumables for RynthAi. Use Add Selected to include the current selection.",
+   "where": [
+    "RynthSuite dashboard > Items",
+    "RynthSuite dashboard ⋯ > Active Gear"
+   ],
+   "command": "",
+   "open": "window:items"
+  },
+  {
+   "id": "ai.missile-ammo-crafting",
+   "summary": "When ammunition runs out, craft arrows, quarrels or darts from bundles in your packs. Choose the type under Ammo to Make.",
+   "where": [
+    "RynthSuite Settings > Combat > Enable Missile Crafting",
+    "RynthSuite Settings > Combat > Ammo to Make"
+   ],
+   "open": "rsettings:combat/missile-ammo-crafting/enable-missile-crafting"
+  },
+  {
+   "id": "ai.make-ammo-when-low",
+   "summary": "Between fights, craft arrows, quarrels or darts from bundles when supplies fall below the minimum. Stop at the target quantity. Crafting does not force peace mode during combat.",
+   "where": [
+    "RynthSuite Settings > Combat > Make Ammo When Low",
+    "RynthSuite Settings > Combat > Make Ammo Now"
+   ],
+   "command": "/ra ammo [status|make|stop|show|kind <kind>|auto [on|off|below N|upto M]]",
+   "open": "rsettings:combat/missile-ammo-crafting/make-ammo-when-low"
+  },
+  {
+   "id": "ai.rebuff-timing",
+   "summary": "Set remaining-time thresholds for rebuffing, refresh nearby expirations together, rebuff early when no monsters are nearby and choose whether to replace dispelled buffs during combat.",
+   "where": [
+    "RynthSuite Settings > Buffing > Rebuff When Idle",
+    "RynthSuite Settings > Buffing > Rebuff With (seconds left)",
+    "RynthSuite Settings > Buffing > Recast dispelled buffs in a fight"
+   ],
+   "open": "rsettings:buffing/top/rebuff-when-idle"
+  },
+  {
+   "id": "ai.cast-buffs-over-items",
+   "summary": "Cast your own buff even when equipment provides the same effect. Useful when the spell is stronger on your server.",
+   "where": [
+    "RynthSuite Settings > Buffing > Cast buffs even when an item gives them"
+   ],
+   "open": "rsettings:buffing/top/cast-buffs-even-when-an-item-gives-them"
+  },
+  {
+   "id": "ai.buff-wand-defense",
+   "summary": "When buffing requires a wand, equip the listed casting weapon with the highest Melee Defense bonus. Disabled by default.",
+   "where": [
+    "RynthSuite Settings > Buffing > Buff with the best melee-defense wand"
+   ],
+   "command": "",
+   "open": "rsettings:buffing/top/buff-with-the-best-melee-defense-wand"
+  },
+  {
+   "id": "ai.skip-unusable-buffs",
+   "summary": "Skip weapon buffs when no matching weapon is available. Review skipped spells under Buffs Left Out.",
+   "where": [
+    "RynthSuite Settings > Buffing > Skip buffs this character can't use",
+    "RynthSuite Settings > Buffing > Buffs Left Out"
+   ],
+   "open": "rsettings:buffing/top/skip-buffs-this-character-can-t-use"
+  },
+  {
+   "id": "ai.fellowship-buffs",
+   "summary": "Cast fellowship versions of supported buffs, including Conclave, Clutch, Chants and Wards, to affect the entire fellowship.",
+   "where": [
+    "RynthSuite Settings > Buffing > Use fellowship buffs in a fellowship"
+   ],
+   "open": "rsettings:buffing/top/use-fellowship-buffs-in-a-fellowship"
+  },
+  {
+   "id": "ai.buff-spell-interval",
+   "summary": "Set the delay between buffs. Delays below 200 ms may cause fizzles or missed casts on servers with high latency.",
+   "where": [
+    "RynthSuite Settings > Buffing > Buff Spell Interval (ms)"
+   ],
+   "open": "rsettings:buffing/top/buff-spell-interval-ms"
+  },
+  {
+   "id": "ai.fast-buff-chain",
+   "hide": "Pyreal has no FastBuffChain option; /mt opt set FastBuffChain is not an option its automation has."
+  },
+  {
+   "id": "ai.prots-banes",
+   "summary": "Uncheck a protection or bane to exclude it from buffing.",
+   "where": [
+    "RynthSuite Settings > Buffing > Protections (untick to skip)",
+    "RynthSuite Settings > Buffing > Banes (untick to skip)"
+   ],
+   "open": "rsettings:buffing/protections-untick-to-skip/armor"
+  },
+  {
+   "id": "ai.buff-lists",
+   "hide": "Pyreal has no Classic look and no Extra Buff Spells or Blacklisted Families lists; a buff profile chosen in the Loaded files drawer sets the buffs."
+  },
+  {
+   "id": "ai.buff-difficulty",
+   "summary": "Set the minimum buffed skill required for each buff level from 1 to 8.",
+   "where": [
+    "RynthSuite Settings > Buffing > Buff Difficulty (Min Buffed Skill)"
+   ],
+   "open": "rsettings:buffing/buff-difficulty-min-buffed-skill/level-1"
+  },
+  {
+   "id": "ai.spells-window",
+   "name": "Spellbook",
+   "summary": "Browse known spells by school. Search by name or filter by spell level.",
+   "where": [
+    "RynthSuite dashboard > Char (right-click) > Spells",
+    "Menu bar Spellbook > Spellbook"
+   ],
+   "command": "",
+   "open": "window:spells"
+  },
+  {
+   "id": "ai.buff-profiles",
+   "summary": "Choose the active buff profile in the BUFFS row of Loaded Files.",
+   "where": [
+    "RynthSuite dashboard > LOADED FILES drawer > BUFFS",
+    "RynthSuite Settings > Buffing > Buff Profiles"
+   ],
+   "command": "",
+   "open": "window:rynthai"
+  },
+  {
+   "id": "ai.buff-items",
+   "summary": "Outside combat, use Asheron's Benediction, Asheron's Lesser Benediction and Blackmoor's Favor from your packs when buffing is enabled and the corresponding effect is missing.",
+   "where": [
+    "RynthSuite Settings > Buffing > Use Buff Items"
+   ],
+   "command": "",
+   "open": "rsettings:buffing/top/use-buff-items"
+  },
+  {
+   "id": "ai.buff-shield",
+   "summary": "Select No Buff for a shield in Items to exclude it from buffing.",
+   "where": [
+    "Items window > a shield's No buff"
+   ],
+   "command": "",
+   "open": "window:items"
+  },
+  {
+   "id": "ai.buff-timers",
+   "summary": "View active spells and their remaining durations in the upper-right HUD status row.",
+   "where": [
+    "HUD status row (top right)"
+   ],
+   "command": "",
+   "open": ""
+  },
+  {
+   "id": "ai.recharge",
+   "summary": "Set combat thresholds for restoring health, stamina and mana as percentages. These settings also appear in the RECHARGE drawer.",
+   "where": [
+    "RynthSuite Settings > Recharge > Heal At",
+    "RynthSuite Settings > Recharge > Re-stam At",
+    "RynthSuite Settings > Recharge > Get Mana At",
+    "RynthSuite dashboard > RECHARGE drawer"
+   ],
+   "open": "rsettings:recharge/in-combat-target-within-monster-range/heal-at"
+  },
+  {
+   "id": "ai.top-off",
+   "summary": "Set health, stamina and mana targets for recovery between fights. Use /ra recharge to top off one vital immediately.",
+   "where": [
+    "RynthSuite Settings > Recharge > Top HP",
+    "RynthSuite Settings > Recharge > Top Stam",
+    "RynthSuite Settings > Recharge > Top Mana",
+    "RynthSuite dashboard > RECHARGE drawer"
+   ],
+   "open": "rsettings:recharge/idle-top-off-no-targets-in-range/top-hp"
+  },
+  {
+   "id": "ai.kits-potions",
+   "summary": "Configure potions, minimum kit success chance, kit use in magic or peace mode and cooking field rations.",
+   "where": [
+    "RynthSuite Settings > Recharge > Kits & Potions"
+   ],
+   "open": "rsettings:recharge/kits-potions/use-potions"
+  },
+  {
+   "id": "ai.emergency-heal",
+   "summary": "Prioritize healing below the emergency health threshold. Use Stamina to Health to convert stamina into health.",
+   "where": [
+    "RynthSuite Settings > Recharge > Emergency Heal At",
+    "RynthSuite Settings > Recharge > Stamina To Health At",
+    "RynthSuite dashboard > RECHARGE drawer"
+   ],
+   "open": "rsettings:recharge/kits-potions/emergency-heal-at"
+  },
+  {
+   "id": "ai.one-touch-heal",
+   "summary": "Restore the selected vital immediately with the best available kit, spell or potion, regardless of Recharge thresholds.",
+   "where": [
+    "RynthSuite Settings > Hotkeys"
+   ],
+   "open": "rsettings:hotkeys/top/hotkeys"
+  },
+  {
+   "id": "ai.stop-macro-on-death",
+   "summary": "Stop the macro on death.",
+   "where": [
+    "RynthSuite Settings > General > Stop Macro On Death"
+   ],
+   "open": "rsettings:general/safety-stops/stop-macro-on-death"
+  },
+  {
+   "id": "ai.leave-game-on-death",
+   "summary": "After a death while the macro is running, stop automation and log out after at least one minute. Optionally close the client after logout.",
+   "where": [
+    "RynthSuite Settings > General > Leave Game On Death"
+   ],
+   "open": "rsettings:general/safety-stops/leave-game-on-death"
+  },
+  {
+   "id": "ai.recall-on-death",
+   "summary": "After respawning, use a recall spell or item to return to a chosen destination, such as the hunting area.",
+   "where": [
+    "RynthSuite Settings > General > Recall On Death",
+    "RynthSuite Settings > General > Recall Spell",
+    "RynthSuite Settings > General > Recall Item"
+   ],
+   "open": "rsettings:general/on-death/recall-on-death"
+  },
+  {
+   "id": "ai.recover-my-corpse",
+   "summary": "With looting enabled, recover all items from your own corpse within loot range regardless of the loot profile.",
+   "where": [
+    "RynthSuite Settings > Looting > Recover My Corpse"
+   ],
+   "open": "rsettings:looting/corpse-ownership/recover-my-corpse"
+  },
+  {
+   "id": "ai.travel-back-to-corpse",
+   "summary": "Enable Travel Back To My Corpse for recovery after death. Where Is My Corpse marks the outdoor location. Go To My Corpse starts travel there.",
+   "where": [
+    "RynthSuite Settings > Looting > Travel Back To My Corpse",
+    "RynthSuite Settings > Looting > Where Is My Corpse",
+    "RynthSuite Settings > Looting > Go To My Corpse"
+   ],
+   "command": "",
+   "open": "rsettings:looting/corpse-ownership/travel-back-to-my-corpse"
+  },
+  {
+   "id": "ai.keep-hunting-after-death",
+   "summary": "Enable Keep Hunting While I Am Away to resume the hunt after respawn and rebuffing. Travel Back To My Corpse controls item recovery.",
+   "where": [
+    "RynthSuite dashboard > Hunt (right-click) > Keep Hunting After Death",
+    "RynthSuite Settings > General > Keep Hunting After Death"
+   ],
+   "command": "",
+   "open": "rsettings:general/between-fights/keep-hunting-after-death"
+  },
+  {
+   "id": "ai.escape-acid-lava",
+   "summary": "Move out of acid or lava and record the location for future patrols to avoid.",
+   "where": [
+    "RynthSuite Settings > General > Escape Acid and Lava"
+   ],
+   "open": "rsettings:general/safety-stops/escape-acid-and-lava"
+  },
+  {
+   "id": "ai.low-components",
+   "summary": "Stop the macro when spell components run out, or stop and recall when tapers or scarabs run low and the server permits automated travel.",
+   "where": [
+    "RynthSuite Settings > General > Stop Macro On No Components",
+    "RynthSuite Settings > General > Recall When Low On Components"
+   ],
+   "open": "rsettings:general/safety-stops/recall-when-low-on-components"
+  },
+  {
+   "id": "ai.pack-full",
+   "summary": "Choose whether full packs stop looting or the entire macro.",
+   "where": [
+    "RynthSuite Settings > Looting > Stop Looting When Pack Full",
+    "RynthSuite Settings > General > Stop Macro When Pack Full"
+   ],
+   "open": "rsettings:general/safety-stops/stop-macro-when-pack-full"
+  },
+  {
+   "id": "ai.start-macro-on-login",
+   "hide": "The RynthSuite Settings window has no Start Macro On Login row; Hunt On Login and Patrol On Login start a hunt at login."
+  },
+  {
+   "id": "ai.peace-mode-when-idle",
+   "summary": "Return to peace mode when no combat targets remain.",
+   "where": [
+    "RynthSuite Settings > General > Peace Mode When Idle"
+   ],
+   "open": "rsettings:general/between-fights/peace-mode-when-idle"
+  },
+  {
+   "id": "ai.weapons-back-after-heals",
+   "summary": "Re-equip the previous combat weapons after Auto-Heal casts a recovery spell when no monster remains to fight.",
+   "where": [
+    "RynthSuite Settings > General > Weapons Back After Heals"
+   ],
+   "open": "rsettings:general/between-fights/weapons-back-after-heals"
+  },
+  {
+   "id": "ai.yield-to-vtank",
+   "hide": "Pyreal runs no Decal or VTank, so there is nothing to yield to."
+  },
+  {
+   "id": "ai.fps-limit",
+   "hide": "Pyreal has no frame-rate cap; Low-Power Background Mode (core.video-patch) is its power saver while in the background."
+  },
+  {
+   "id": "ai.hide-retail-radar",
+   "hide": "Pyreal draws its own radar and has no RynthCore radar to put in its place."
+  },
+  {
+   "id": "ai.hide-retail-power-bar",
+   "hide": "The RynthSuite Settings window has no Hide retail power bar row."
+  },
+  {
+   "id": "ai.outdoor-hunt",
+   "summary": "Hunt from your current outdoor location. Navigate around obstacles between monsters and roam within Hunt Radius when no target is in range.",
+   "where": [
+    "RynthSuite dashboard > Hunt",
+    "RynthSuite dashboard > Hunt (right-click) > Start hunting here",
+    "RynthSuite dashboard > Hunt (right-click) > Roam when nothing is in range"
+   ],
+   "command": "",
+   "open": "window:rynthai"
+  },
+  {
+   "id": "ai.hunt-range-radius",
+   "summary": "Hunt Range limits the distance to the next target. Hunt Radius limits roaming from the starting point. Set the radius to 0 for unrestricted roaming.",
+   "where": [
+    "RynthSuite dashboard > Hunt (right-click) > Hunt Range",
+    "RynthSuite dashboard > Hunt (right-click) > Hunt Radius",
+    "RynthSuite Settings > Navigation > Hunt Range (m)",
+    "RynthSuite Settings > Navigation > Hunt Radius (m)"
+   ],
+   "command": "/vt opt set OutdoorHuntRange <m> | /vt opt set OutdoorHuntRadius <m, 0 = anywhere>",
+   "open": "rsettings:navigation/outdoor-hunt/hunt-range-yd"
+  },
+  {
+   "id": "ai.hunt-go-for",
+   "summary": "Prioritize the nearest monster, the largest group or the group with the highest estimated XP based on previous kills.",
+   "where": [
+    "RynthSuite dashboard > Hunt (right-click) > Go for",
+    "RynthSuite Settings > Navigation > Go for"
+   ],
+   "command": "/vt opt set OutdoorHuntPick nearest|pack|experience",
+   "open": "rsettings:navigation/outdoor-hunt/go-for"
+  },
+  {
+   "id": "ai.monster-locations",
+   "summary": "Record monster locations for the Journal's Spawns tab, map spawn regions and /ra mobwhere. Enabled by default.",
+   "where": [
+    "RynthSuite Settings > Navigation > Track Monster Locations",
+    "Menu bar Journal > Journal > Spawns"
+   ],
+   "command": "/ra mobwhere [name]",
+   "open": "rsettings:navigation/monster-locations/track-monster-locations"
+  },
+  {
+   "id": "ai.hunt-on-login",
+   "summary": "Start Outdoor Hunt at login only when outdoors. Enabling this clears Patrol On Login.",
+   "where": [
+    "RynthSuite dashboard > Hunt (right-click) > Hunt On Login",
+    "RynthSuite Settings > General > Hunt On Login"
+   ],
+   "command": "/vt opt set HuntOnLogin <true|false>",
+   "open": "rsettings:general/starting-up/hunt-on-login"
+  },
+  {
+   "id": "ai.dungeon-patrol",
+   "summary": "Patrol a dungeon without a saved route. Use Coverage to select areas and hazard settings to avoid lava and acid.",
+   "where": [
+    "RynthSuite dashboard > Patrol",
+    "RynthSuite dashboard > PATROL & ROUTES drawer > Start patrol",
+    "RynthSuite Settings > Navigation > Dungeon Patrol"
+   ],
+   "open": "rsettings:navigation/dungeon-patrol/coverage"
+  },
+  {
+   "id": "ai.dungeon-explore",
+   "summary": "Explore each reachable room once, including dead ends, then stop. Combat and looting follow your settings. Set Coverage to Once through, then stop to use Patrol for exploration.",
+   "where": [
+    "Chat command",
+    "RynthSuite Settings > Navigation > Coverage > Once through, then stop"
+   ],
+   "open": "rsettings:navigation/dungeon-patrol/coverage"
+  },
+  {
+   "id": "ai.patrol-on-login",
+   "summary": "Start Dungeon Patrol when logging in inside a dungeon. This replaces Hunt On Login.",
+   "where": [
+    "RynthSuite Settings > General > Patrol On Login"
+   ],
+   "open": "rsettings:general/starting-up/patrol-on-login"
+  },
+  {
+   "id": "ai.hazards",
+   "where": [
+    "RynthSuite dashboard > PATROL & ROUTES drawer > Mark cell",
+    "RynthSuite dashboard > PATROL & ROUTES drawer > Unmark cell"
+   ],
+   "command": "/ra hazard add|del|list|near",
+   "open": "window:rynthai",
+   "summary": "Mark or unmark the current dungeon cell as lava or acid for patrol avoidance. Use /ra hazard list to view marked cells."
+  },
+  {
+   "id": "ai.monster-stats",
+   "where": [
+    "Menu bar Journal > Journal > Spawns"
+   ],
+   "command": "",
+   "open": "window:journal",
+   "summary": "Review monster locations, kills, XP, loot, damage dealt and received, evades and resists on the Journal's Spawns tab."
+  },
+  {
+   "id": "ai.xp-report",
+   "name": "Experience Tracker",
+   "where": [
+    "Menu bar System > Settings > Interface > Experience Tracker",
+    "RynthSuite dashboard > MINI REMOTE drawer > Rates"
+   ],
+   "command": "",
+   "open": "settings:Interface",
+   "summary": "Track session and recent XP and luminance rates, kills, XP per kill and estimated time to level.",
+   "keywords_add": [
+    "Mag-Tools",
+    "UtilityBelt",
+    "exp",
+    "hud",
+    "kills",
+    "lum/hr",
+    "meter",
+    "per hour",
+    "rate",
+    "rates",
+    "session",
+    "session stats",
+    "statistics",
+    "stats",
+    "tracker",
+    "xp tracker",
+    "xp/hr"
+   ]
+  },
+  {
+   "id": "ai.session-stats",
+   "where": [
+    "RynthSuite dashboard > MINI REMOTE drawer"
+   ],
+   "open": "window:rynthai",
+   "summary": "View session and five-minute XP and luminance rates, pass-up and kills per hour. Reset XP clears session statistics. Rates opens the Experience Tracker."
+  },
+  {
+   "id": "ai.nav-panel",
+   "hide": "Pyreal shows it as ai.navigation-key's entry: the same feature, under the same name."
+  },
+  {
+   "id": "ai.nav-files",
+   "where": [
+    "RynthSuite dashboard > LOADED FILES drawer > NAV",
+    "Navigation > Route > Save as",
+    "Navigation > Route > Rename",
+    "Navigation > Route > Delete route file"
+   ],
+   "command": "/ra nav save [name] | load <name> | list | /vt nav load <name>",
+   "summary": "Select, save, copy, rename or delete routes in the Nav folder."
+  },
+  {
+   "id": "ai.route-waypoints",
+   "name": "Waypoint here",
+   "where": [
+    "Navigation > Waypoint here",
+    "Navigation > Add step"
+   ],
+   "command": "",
+   "open": "window:navigation",
+   "summary": "Add your current position as a route waypoint or insert a portal, vendor, conversation, jump, wait, chat command or recall."
+  },
+  {
+   "id": "ai.record-route",
+   "where": [
+    "Navigation > Record",
+    "Navigation > Route > New from my trail"
+   ],
+   "open": "window:navigation",
+   "summary": "Record movement and portal travel as a route. Use New from my trail to create a route from breadcrumbs."
+  },
+  {
+   "id": "ai.breadcrumbs",
+   "where": [
+    "RynthSuite Settings > Navigation > Breadcrumbs",
+    "Navigation > Route > New from my trail",
+    "Navigation > Route > New Route from Reversed Trail",
+    "Navigation > Route > Clear my trail"
+   ],
+   "open": "rsettings:navigation/nav-marker-display/breadcrumbs",
+   "summary": "Display your trail on the ground and in Navigation. Create and save a route from the trail in either direction."
+  },
+  {
+   "id": "ai.route-overlay",
+   "name": "Nav Marker Display",
+   "where": [
+    "RynthSuite Settings > Navigation > Nav Marker Display"
+   ],
+   "command": "",
+   "open": "rsettings:navigation/nav-marker-display/ring-thickness",
+   "summary": "Adjust route line and ring thickness, waypoint labels and the guide line to the next point.",
+   "keywords_add": [
+    "3d markers",
+    "VTank route lines",
+    "draw path",
+    "ground markers",
+    "path markers",
+    "turn off markers",
+    "visual route",
+    "waypoint rings"
+   ]
+  },
+  {
+   "id": "ai.terrain-passability",
+   "where": [
+    "RynthSuite Settings > Navigation > Show Terrain Passability"
+   ],
+   "open": "rsettings:navigation/nav-marker-display/show-terrain-passability",
+   "summary": "Highlight steep slopes in red, impassable water in blue and known traps, lava and acid floors in purple. Choose Subtle or Visible.",
+   "keywords_add": [
+    "can't climb",
+    "deep water",
+    "hill",
+    "impassable water",
+    "lake",
+    "ocean",
+    "river",
+    "stuck",
+    "swim",
+    "unclimbable slopes",
+    "water"
+   ]
+  },
+  {
+   "id": "ai.nav-hud",
+   "name": "Navigation card",
+   "where": [
+    "The Navigation card under the radar"
+   ],
+   "command": "",
+   "open": "",
+   "summary": "While following a route, check the card below the radar for the route name, next step, remaining distance and compass direction.",
+   "keywords_add": [
+    "GoArrow",
+    "arrow window",
+    "compass",
+    "floating arrow",
+    "hide arrow",
+    "hud arrow",
+    "overlay",
+    "rynthnav arrow"
+   ]
+  },
+  {
+   "id": "ai.boost-nav-priority",
+   "where": [
+    "RynthSuite Settings > Navigation > Boost Nav Priority"
+   ],
+   "command": "/vt opt set navpriorityboost <true|false>",
+   "open": "rsettings:navigation/top/boost-nav-priority",
+   "summary": "Suspend combat and looting while following a route. Buffing and healing continue."
+  },
+  {
+   "id": "ai.nav-point-reach",
+   "name": "Nav point reach (m)",
+   "where": [
+    "RynthSuite Settings > Navigation > Nav point reach (m)",
+    "RynthSuite dashboard > RANGES drawer"
+   ],
+   "open": "rsettings:navigation/top/nav-point-reach-yd",
+   "summary": "Set the distance in meters at which a waypoint counts as reached. Follow also stops at this distance.",
+   "keywords_add": [
+    "avoid settings",
+    "corner reach",
+    "cut corners",
+    "smooth walking",
+    "turn early",
+    "waypoint radius"
+   ]
+  },
+  {
+   "id": "ai.doors",
+   "where": [
+    "RynthSuite Settings > Navigation > Open Doors While Navigating",
+    "RynthSuite Settings > Navigation > Only Doors On My Path",
+    "RynthSuite Settings > Navigation > Auto-Unlock Doors",
+    "RynthSuite Settings > Navigation > Attack Through Doors"
+   ],
+   "open": "rsettings:navigation/doors/open-doors-while-navigating",
+   "summary": "Open nearby doors or restrict opening to doors blocking the route. Try a matching key before a lockpick. Combat can also open a door blocking the target."
+  },
+  {
+   "id": "ai.go-to-closest-waypoint",
+   "summary": "Resume at the nearest waypoint after combat, looting or starting the route.",
+   "where": [
+    "RynthSuite Settings > Navigation > Go To Closest Waypoint"
+   ],
+   "open": "rsettings:navigation/getting-back-on-route/go-to-closest-waypoint"
+  },
+  {
+   "id": "ai.find-way-back",
+   "hide": "Pyreal has no NavRecoveryEnabled setting: /mt opt set NavRecoveryEnabled is not answered and no settings row holds it."
+  },
+  {
+   "id": "ai.steering",
+   "summary": "Adjust turning and movement along a route, including stop-and-turn angle, dead zone, lookahead, turn rate and pause after portal travel.",
+   "where": [
+    "RynthSuite Settings > Navigation > Steering"
+   ],
+   "open": "rsettings:navigation/steering/stop-turn-angle"
+  },
+  {
+   "id": "ai.tier2-tuning",
+   "hide": "Tier 2 Tuning is one of the RynthSuite Settings rows Pyreal leaves out; Pyreal has no long-distance walking mode to tune."
+  },
+  {
+   "id": "ai.follow",
+   "hide": "Pyreal doesn't answer /ra follow typed and has no control that starts following; a meta's /ub follow line is the only way in."
+  },
+  {
+   "id": "ai.nav-heading",
+   "hide": "Pyreal doesn't answer /ra navheading. It has no run on a compass heading."
+  },
+  {
+   "id": "ai.dungeon-goto",
+   "hide": "Pyreal doesn't answer /ra dunnav with coordinates, and its waypoint isn't used in dungeons. /ra dunnav-to walks to an object or a cell (ai.dungeon-walk-to)."
+  },
+  {
+   "id": "ai.dungeon-routes",
+   "summary": "Save a route to the exit, far end, portal, room or selected location, or save the patrol loop. Find saved routes in the drawer.",
+   "where": [
+    "RynthSuite dashboard > PATROL & ROUTES drawer > SAVED ROUTES"
+   ],
+   "open": "window:rynthai"
+  },
+  {
+   "id": "ai.dungeon-map",
+   "where": [
+    "RynthSuite dashboard > Map"
+   ],
+   "open": "window:dungeon-map",
+   "summary": "View dungeon levels, known surroundings and your route. Select Edit Route to adjust the route on the map."
+  },
+  {
+   "id": "ai.jump",
+   "hide": "Pyreal doesn't answer /ra jump or /mt jump typed. A meta's jump line works, and a route can hold a jump (Navigation > Add step > Jump here)."
+  },
+  {
+   "id": "ai.loot-profile",
+   "where": [
+    "RynthSuite dashboard > LOADED FILES drawer > LOOT",
+    "RynthSuite Settings > Looting > Loot Profile",
+    "RynthSuite dashboard > MINI REMOTE drawer > LOOT"
+   ],
+   "command": "/vt loot load <name>",
+   "open": "rsettings:looting/top/loot-profile",
+   "summary": "Select a loot profile, including VTank .utl files. Use the Loot Editor to create, copy or rename profiles."
+  },
+  {
+   "id": "ai.loot-editor",
+   "where": [
+    "RynthSuite dashboard > Looting key (right-click)"
+   ],
+   "command": "",
+   "open": "window:loot-editor",
+   "summary": "Edit loot rules, requirements and actions such as Keep, Keep #, Salvage, Sell and Read. Test the profile on the Items page using inventory or an open corpse or chest."
+  },
+  {
+   "id": "ai.loot-why",
+   "where": [
+    "Loot Editor > Items > Try the selected item",
+    "RynthSuite Settings > Looting > Why Not Looted"
+   ],
+   "command": "/ra loot why",
+   "open": "window:loot-editor",
+   "summary": "Check which rule matches the selected item and why. Use the Loot Editor's Items page to test inventory, an open chest or a corpse.",
+   "keywords_add": [
+    "VTank loot",
+    "keep",
+    "loot",
+    "loot profile",
+    "loot rule",
+    "salvage",
+    "utl",
+    "why looted",
+    "why this loot rule?"
+   ]
+  },
+  {
+   "id": "ai.loot-per-day",
+   "where": [
+    "Loot Editor > a Keep # rule > Per Day"
+   ],
+   "open": "window:loot-editor",
+   "summary": "Use Keep # to limit pickups per character over a rolling period in hours. The count includes items already used or sold, such as treasure maps."
+  },
+  {
+   "id": "ai.loot-mode",
+   "summary": "Use the loot profile or bypass it to collect only rares and needed mana stones.",
+   "where": [
+    "RynthSuite Settings > Looting > Loot Mode",
+    "RynthSuite dashboard > LOADED FILES drawer > LOOT"
+   ],
+   "open": "rsettings:looting/top/loot-mode"
+  },
+  {
+   "id": "ai.boost-loot-priority",
+   "summary": "Loot each corpse before engaging the next monster.",
+   "where": [
+    "RynthSuite Settings > Looting > Boost Loot Priority"
+   ],
+   "command": "/vt opt set lootpriorityboost <true|false>",
+   "open": "rsettings:looting/top/boost-loot-priority"
+  },
+  {
+   "id": "ai.loot-only-rare-corpses",
+   "summary": "Save the Loot Only Rare Corpses setting with the profile.",
+   "where": [
+    "RynthSuite Settings > Looting > Loot Only Rare Corpses"
+   ],
+   "open": "rsettings:looting/top/loot-only-rare-corpses"
+  },
+  {
+   "id": "ai.learn-unknown-spells",
+   "summary": "Loot scrolls for unknown spells you can learn and read them when safe.",
+   "where": [
+    "RynthSuite Settings > Looting > Learn Unknown Spells"
+   ],
+   "open": "rsettings:looting/top/learn-unknown-spells"
+  },
+  {
+   "id": "ai.chest-pickup",
+   "where": [
+    "RynthSuite Settings > Looting > Pickup with macro off",
+    "RynthSuite Settings > Looting > Leave the chest open"
+   ],
+   "open": "rsettings:looting/top/pickup-with-macro-off",
+   "summary": "Apply your loot profile to a chest opened manually, even when the macro or Looting is off. Enable Leave the chest open to keep it open afterward."
+  },
+  {
+   "id": "ai.nearby-chests",
+   "summary": "Outside combat, open nearby chests and apply the loot profile. Try a matching key or lockpick for locked chests.",
+   "where": [
+    "RynthSuite Settings > Looting > Loot Nearby Chests"
+   ],
+   "command": "",
+   "open": "rsettings:looting/top/loot-nearby-chests"
+  },
+  {
+   "id": "ai.chest-looter",
+   "name": "Chest Looter With Keys",
+   "where": [
+    "RynthSuite Settings > Looting > Chest Looter With Keys",
+    "RynthSuite Settings > Looting > Chest relock wait (s)"
+   ],
+   "command": "/ra itemtool chest set|key|start|stop | /ra itemtool relock <seconds>",
+   "open": "rsettings:looting/looter/use-as-chest",
+   "summary": "Select a chest and key to unlock, open and loot the chest using your loot profile. Repeat until no keys remain."
+  },
+  {
+   "id": "ai.jump-when-looting",
+   "summary": "Jump while looting a corpse.",
+   "where": [
+    "RynthSuite Settings > Looting > Jump When Looting"
+   ],
+   "open": "rsettings:looting/top/jump-when-looting"
+  },
+  {
+   "id": "ai.ground-loot",
+   "summary": "Collect ground items that match the active loot profile.",
+   "where": [
+    "RynthSuite Settings > Looting > Loot Items On Ground"
+   ],
+   "command": "/ra groundloot [on|off]",
+   "open": "rsettings:looting/top/loot-items-on-ground"
+  },
+  {
+   "id": "ai.loot-by-name",
+   "summary": "While the macro and Looting are enabled, open matching chests or pick up matching ground items. Use *part* to match part of a name.",
+   "where": [
+    "RynthSuite Settings > Looting > Loot By Name"
+   ],
+   "open": "rsettings:looting/loot-by-name/names"
+  },
+  {
+   "id": "ai.loot-chat",
+   "where": [
+    "RynthSuite Settings > General > Show Loot Pickups",
+    "RynthSuite Settings > General > Show Loot Rule"
+   ],
+   "open": "rsettings:general/chat-messages/show-loot-pickups",
+   "summary": "Choose whether chat shows matching loot rules and individual pickups. Metas still receive Looted messages when hidden from chat."
+  },
+  {
+   "id": "ai.chat-messages",
+   "where": [
+    "RynthSuite Settings > General > Chat Messages"
+   ],
+   "open": "rsettings:general/chat-messages/show-loot-details",
+   "summary": "Choose which RynthAi loot, casting and progress messages appear in chat. Hidden messages remain available to logs and metas."
+  },
+  {
+   "id": "ai.corpse-ownership",
+   "summary": "Loot only your kills, fellowship kills or all corpses.",
+   "where": [
+    "RynthSuite Settings > Looting > Loot From"
+   ],
+   "open": "rsettings:looting/corpse-ownership/loot-from"
+  },
+  {
+   "id": "ai.loot-timers",
+   "summary": "Set timeouts for opening and looting corpses. Select Optimized defaults to restore recommended timings.",
+   "where": [
+    "RynthSuite Settings > Looting > Loot Timers (ms)"
+   ],
+   "open": "rsettings:looting/loot-timers-ms/optimized-defaults"
+  },
+  {
+   "id": "ai.loot-this",
+   "hide": "Pyreal has no word that loots the container you have open: /ra lootthis is not answered, and the LootThisCont hotkey is marked as missing."
+  },
+  {
+   "id": "ai.autovendor",
+   "summary": "Use AutoVendor to sell items marked Sell and buy items listed in your profile. Test Mode previews transactions without buying or selling.",
+   "where": [
+    "RynthSuite Settings > Vendoring > AutoVendor > Enabled",
+    "RynthSuite Settings > Vendoring > AutoVendor > Test Mode",
+    "RynthSuite Settings > Vendoring > AutoVendor > Buy",
+    "RynthSuite Settings > Vendoring > AutoVendor > Sell"
+   ],
+   "open": "rsettings:vendoring/autovendor/enabled"
+  },
+  {
+   "id": "ai.autotrade",
+   "summary": "When a trade opens, add items selected by the loot profile. Optionally accept trades from listed characters using UtilityBelt-style AutoTrade.",
+   "where": [
+    "RynthSuite Settings > Vendoring > AutoTrade > Enabled",
+    "RynthSuite Settings > Vendoring > AutoTrade > Auto-accept trades from"
+   ],
+   "command": "/ra autotrade ... | /ub autotrade ...",
+   "open": "rsettings:vendoring/autotrade/enabled"
+  },
+  {
+   "id": "ai.buff-bot",
+   "hide": "Pyreal has no buff bot: the Buffing tab has no Buff bot row and nothing answers a buff keyword told to you."
+  },
+  {
+   "id": "ai.trade-shop",
+   "name": "Player Shop",
+   "where": [
+    "Chat: /shop <player name>"
+   ],
+   "command": "",
+   "open": "window:player-shop",
+   "summary": "Enter /shop followed by a character name to open Player Shop and view prices, including RynthSuite Trade Shop listings. Use Buy to request an item by number."
+  },
+  {
+   "id": "ai.give-commands",
+   "hide": "Pyreal doesn't answer /ra give typed and has no UtilityBelt item giver (/ub ig); a meta's /mt give and /ub give lines still give items."
+  },
+  {
+   "id": "ai.quick-give",
+   "hide": "Pyreal has no Item Tool window, and /ra itemtool answers only the chest looter's words."
+  },
+  {
+   "id": "ai.give-interval",
+   "where": [
+    "RynthSuite Settings > Inventory > Give Interval (ms)"
+   ],
+   "open": "rsettings:inventory/giving-and-trading/give-interval-ms",
+   "summary": "Set the minimum delay between items given by a meta. The default is 150 ms. Plugin transfers follow the server's response rate."
+  },
+  {
+   "id": "ai.use-select-commands",
+   "hide": "Pyreal doesn't answer /ra use or /ra select typed; a meta's /mt use and /ub use lines still work."
+  },
+  {
+   "id": "ai.autostack-autocram",
+   "where": [
+    "RynthSuite Settings > Inventory > Enable Autostack",
+    "RynthSuite Settings > Inventory > Enable Autocram",
+    "RynthSuite Settings > Inventory > Tidy Packs Now"
+   ],
+   "command": "/ra autostack [on|off] | /ra autocram [on|off]",
+   "open": "rsettings:inventory/packs/enable-autostack",
+   "summary": "Combine partial stacks and move items into side packs. Use /ra autostack or /ra autocram without arguments to run once."
+  },
+  {
+   "id": "ai.unbox-aetheria",
+   "summary": "When idle, use Aetheria Mana Stones on Coalesced Aetheria to reveal their sigils.",
+   "where": [
+    "RynthSuite Settings > Inventory > Unbox Aetheria When Idle",
+    "RynthSuite Settings > Inventory > Unbox Aetheria Now"
+   ],
+   "command": "/ra aetheria [unbox|on|off]",
+   "open": "rsettings:inventory/aetheria/unbox-aetheria-when-idle"
+  },
+  {
+   "id": "ai.mana-stones",
+   "where": [
+    "Items > Mana stone tapping",
+    "RynthSuite Settings > Looting > Drain Into Mana Stones",
+    "RynthSuite Settings > Looting > Mana Stones To Keep"
+   ],
+   "open": "window:items",
+   "summary": "Drain unwanted loot into empty mana stones and collect mana stones up to the configured quantity."
+  },
+  {
+   "id": "ai.item-info",
+   "hide": "Item Info is one of the RynthSuite Settings rows Pyreal leaves out, and /ra iteminfo is not answered."
+  },
+  {
+   "id": "ai.item-info-window",
+   "hide": "Pyreal has no RynthAi Item Info window; Item Info is left out of its settings."
+  },
+  {
+   "id": "ai.inventory-huds",
+   "name": "Item Counts",
+   "where": [
+    "RynthSuite dashboard > Char (right-click) > Item Count",
+    "RynthSuite Settings > Inventory > Item Counts on Screen"
+   ],
+   "command": "",
+   "open": "rsettings:inventory/packs/floating-huds",
+   "summary": "Track item quantities on screen. In Inventory, right-click an item and select Count on Screen.",
+   "keywords_add": [
+    "ammo",
+    "arrows",
+    "comps",
+    "how many",
+    "item tracker",
+    "itemhud",
+    "scarabs",
+    "tapers"
+   ]
+  },
+  {
+   "id": "ai.property-dump",
+   "hide": "Pyreal has no word that lists an object's properties in chat: /ra dumpprops is not answered, and the PropertyDump hotkey is marked as missing."
+  },
+  {
+   "id": "ai.salvage",
+   "summary": "Combine partial salvage bags during or outside salvaging. Salvage items without opening the salvage panel.",
+   "where": [
+    "RynthSuite Settings > Inventory > Combine Salvage Bags",
+    "RynthSuite Settings > Inventory > Combine Bags During Salvage",
+    "RynthSuite Settings > Inventory > Salvage Without The Panel",
+    "RynthSuite Settings > Inventory > Loot Salvage Without A UST"
+   ],
+   "open": "rsettings:inventory/salvage/combine-salvage-bags"
+  },
+  {
+   "id": "ai.salvage-timers",
+   "hide": "The salvage panel's timers are among the RynthSuite Settings rows Pyreal leaves out."
+  },
+  {
+   "id": "ai.tinkering",
+   "hide": "Pyreal's Crafting window holds only Auto-confirm crafting and Make Kits; it has no tinkering benches."
+  },
+  {
+   "id": "ai.auto-confirm-crafting",
+   "name": "Auto-Confirm Crafting",
+   "summary": "Automatically confirm manual crafting and tinkering attempts when the reported success chance meets your minimum.",
+   "where": [
+    "RynthSuite dashboard > Char (right-click) > Crafting > Auto-Confirm Crafting"
+   ],
+   "open": "window:crafting"
+  },
+  {
+   "id": "ai.make-kits",
+   "name": "Make Kits",
+   "summary": "With the macro stopped, craft Plentiful Healing Kits from Soft Bandages, Treated Hyssop and Treated Mandrake. Apply the minimum success chance to each combine.",
+   "where": [
+    "RynthSuite dashboard > Char (right-click) > Crafting > Make Kits"
+   ],
+   "command": "/ra kits [status|make [N]|stop|floor <0-100>]",
+   "open": "window:crafting"
+  },
+  {
+   "id": "ai.make-kits-when-low",
+   "name": "Make Kits When Low",
+   "where": [
+    "RynthSuite dashboard > Char (right-click) > Crafting > Make Kits When Low"
+   ],
+   "open": "window:crafting",
+   "summary": "Outside combat with no nearby monsters, the running macro crafts Plentiful Healing Kits below When Fewer Than. It stops at Make Up To and respects Min Chance."
+  },
+  {
+   "id": "ai.meta-panel",
+   "hide": "Pyreal shows it as ai.meta-key's entry: the same feature, under the same name."
+  },
+  {
+   "id": "ai.meta-files",
+   "where": [
+    "RynthSuite dashboard > LOADED FILES drawer > META",
+    "Meta > Save As"
+   ],
+   "command": "/vt meta load <name>",
+   "summary": "Manage VTank .met and RynthAi .af files in the metas folder. Load, copy, rename or move a meta to Deleted."
+  },
+  {
+   "id": "ai.meta-state",
+   "where": [
+    "Meta > right-click a state > Make current state",
+    "RynthSuite Settings > Hotkeys > Set the meta state..."
+   ],
+   "command": "/vt setmetastate <state>",
+   "open": "window:meta",
+   "summary": "Switch the active meta to a different state."
+  },
+  {
+   "id": "ai.meta-manager",
+   "summary": "Load a meta when a countdown or /myquests timer expires to move between quests.",
+   "open": "window:meta"
+  },
+  {
+   "id": "ai.resume-meta-after-reload",
+   "hide": "Pyreal has no plugin reload to resume after, and no Resume Meta After Reload row."
+  },
+  {
+   "id": "ai.meta-expressions",
+   "hide": "Pyreal doesn't answer /ra mexec or the variable lists typed; a meta's expressions still run."
+  },
+  {
+   "id": "ai.meta-options",
+   "command": "/vt opt set <option> <value> | /mt opt set <option> <value> | /vt opt get <option>",
+   "summary": "Set options by VTank or Mag-Tools name. Only EnableCombat, EnableLooting, EnableBuffing and EnableNav support reading the current value."
+  },
+  {
+   "id": "ai.vtank-commands",
+   "command": "/vt start|stop|pause|opt|meta load|nav load|loot load|setmetastate|forcebuff|cancelforcebuff|setattackbar ...",
+   "summary": "Use /vt commands without VTank to start or stop automation, change options, load metas, routes or loot profiles, and run setmetastate, forcebuff or setattackbar."
+  },
+  {
+   "id": "ai.utilitybelt-commands",
+   "summary": "Use /ub autovendor, vendor, autotrade, autosalvage and opt in chat. Metas also support use, give, mexec, follow, fellow and myquests."
+  },
+  {
+   "id": "ai.magtools-commands",
+   "summary": "Enter /mt opt directly in chat. Metas also support combatstate, face, cast, use, select, give, loot, drop, fellow, jump and exit."
+  },
+  {
+   "id": "ai.vtank-hotkeys",
+   "name": "Hotkeys",
+   "where": [
+    "RynthSuite Settings > Hotkeys > Add hotkey"
+   ],
+   "command": "",
+   "open": "rsettings:hotkeys/top/hotkeys",
+   "summary": "Assign local hotkeys to macro controls, recharge, canceling a rebuff, attack height, meta state changes, item tests or chat commands."
+  },
+  {
+   "id": "ai.lua",
+   "where": [
+    "RynthSuite dashboard > Lua"
+   ],
+   "command": "",
+   "summary": "Review detected Lua scripts and plugins and enable or disable them individually."
+  },
+  {
+   "id": "ai.auto-fellowship",
+   "where": [
+    "RynthSuite Settings > General > Auto Fellowship Management",
+    "RynthSuite Settings > General > Open fellowship on create"
+   ],
+   "open": "rsettings:general/fellowship/auto-fellowship-management",
+   "summary": "Save VTank's Auto Fellowship Management setting with the profile for metas. When enabled, a fellowship created by a meta opens once you become leader."
+  },
+  {
+   "id": "ai.fellowship",
+   "where": [
+    "RynthSuite dashboard > Char (right-click) > Fellowship",
+    "Menu bar Social > Social"
+   ],
+   "command": "",
+   "open": "window:social",
+   "summary": "View fellowship members, leadership and XP and loot sharing in Social.",
+   "keywords_add": [
+    "fship"
+   ]
+  },
+  {
+   "id": "ai.summon-pets",
+   "where": [
+    "RynthSuite Settings > Combat > Summon Pets",
+    "RynthSuite Settings > Combat > Pet Min Monsters",
+    "RynthSuite Settings > Combat > Pet Range",
+    "Items > Pets"
+   ],
+   "open": "rsettings:combat/native-attack-and-pets/summon-pets",
+   "summary": "Summon a combat pet when enough monsters are nearby. Use Encapsulated Spirit to refill essences at the configured charge threshold."
+  },
+  {
+   "id": "ai.pet-element",
+   "where": [
+    "Items > Pets > Pet element"
+   ],
+   "command": "/ra petelement [status|any|<element>]",
+   "open": "ra:pets show",
+   "summary": "Choose a fixed combat pet element or match the pet to each monster's weakness."
+  },
+  {
+   "id": "ai.pets-tab",
+   "where": [
+    "RynthSuite dashboard > Char (right-click) > Pets"
+   ],
+   "command": "/ra pets [show|hide|toggle]",
+   "open": "ra:pets show",
+   "summary": "Manage pet essences in Items. Summon or dismiss pets, set combat pet order and configure healing and cosmetic pets."
+  },
+  {
+   "id": "ai.mini-remote",
+   "where": [
+    "RynthSuite dashboard > MINI REMOTE drawer",
+    "RynthSuite dashboard > Char (right-click) > Mini Remote"
+   ],
+   "command": "",
+   "open": "window:rynthai",
+   "summary": "Open the UtilityBelt-style Mini Remote on the dashboard for session rates, the current target, pet selection, loot profiles, Rebuff and Full CFB."
+  },
+  {
+   "id": "ai.mini-remote-item-slots",
+   "hide": "The Mini Remote's item slots were taken out of Pyreal's dashboard."
+  },
+  {
+   "id": "ai.chat-translate",
+   "hide": "Pyreal has no chat translation: /ra translate is not answered and the Mini Remote's Translate key is not ported."
+  },
+  {
+   "id": "ai.active-gear",
+   "name": "Active Gear",
+   "where": [
+    "RynthSuite dashboard ⋯ > Active Gear"
+   ],
+   "command": "",
+   "open": "window:items",
+   "summary": "Open Items to manage weapons, wands and consumables used in combat."
+  },
+  {
+   "id": "ai.refresh-quests",
+   "where": [
+    "Journal > Timers > Refresh",
+    "RynthSuite dashboard > Char (right-click) > Quest Timers"
+   ],
+   "command": "",
+   "open": "window:journal",
+   "summary": "Review quest timers on the Journal's Timers tab. On servers without automatic timer data, Refresh requests an update with /myquests."
+  },
+  {
+   "id": "ai.quit-client",
+   "summary": "Close the game client.",
+   "where": [
+    "Menu bar System > Exit Game"
+   ],
+   "command": ""
+  },
+  {
+   "id": "ai.timed-commands",
+   "summary": "Schedule recurring chat commands at intervals in seconds for one character, one server or all characters, as in Mag-Tools.",
+   "where": [
+    "RynthSuite dashboard ⋯ > Timed Commands"
+   ],
+   "open": "window:timed-commands"
+  },
+  {
+   "id": "ai.acmaps-maps",
+   "hide": "The ACMAPS maps were taken out of Pyreal's dashboard, and /ra acmaps is not answered."
+  },
+  {
+   "id": "ai.acmaps-place",
+   "hide": "Pyreal has no ACMAPS Maps window."
+  },
+  {
+   "id": "ai.acmaps-folder",
+   "hide": "Pyreal has no ACMAPS Maps window."
+  },
+  {
+   "id": "ai.acmaps-announce",
+   "hide": "Pyreal has no ACMAPS Maps window."
+  },
+  {
+   "id": "ai.use-when-passing",
+   "hide": "Pyreal's Navigation tab has no Use When Passing row."
+  },
+  {
+   "id": "ai.command-buttons",
+   "where": [
+    "RynthSuite dashboard ⋯ > Command Buttons"
+   ],
+   "command": "",
+   "open": "window:command-buttons",
+   "summary": "Create buttons for chat commands and emotes such as /ra start, *wave* and @home. Set their scope by character, server or all characters. Buttons can also go on the shortcut bar."
+  },
+  {
+   "id": "ai.command-buttons-edit",
+   "where": [
+    "Command Buttons > Edit"
+   ],
+   "command": "",
+   "open": "window:command-buttons",
+   "summary": "Add or remove Command Buttons. Set each button's label, chat text, color and visibility for this character, this server or all characters."
+  },
+  {
+   "id": "ai.command-buttons-copy",
+   "hide": "Pyreal's Command Buttons window has no Copy from. A button shown for this world or all characters reaches the others."
+  },
+  {
+   "id": "ai.day-night",
+   "name": "Time of day",
+   "where": [
+    "Menu bar Travel > Map"
+   ],
+   "command": "",
+   "open": "window:map",
+   "summary": "Check the in-game date and time below the map, such as Morningthaw 3, 10 P.Y. and Midsong."
+  },
+  {
+   "id": "ai.heal-others",
+   "where": [
+    "RynthSuite dashboard > RECHARGE drawer > Heal Others",
+    "RynthSuite dashboard > RECHARGE drawer > Re-stam Others",
+    "RynthSuite dashboard > RECHARGE drawer > Infuse Others"
+   ],
+   "command": "",
+   "open": "window:rynthai",
+   "summary": "Restore vitals for fellowship members and your other local characters within Heal Others Range (default 20 m). Enable Heal Others under Recharge in Settings or use /ra healothers on. Set at least one threshold above 0. Your vitals take priority."
+  },
+  {
+   "id": "ai.first-run-setup",
+   "hide": "Pyreal has no First-Run Setup, and /ra setup is not answered."
+  },
+  {
+   "id": "core.bar",
+   "hide": "Pyreal has no RynthCore bar. RynthSuite's windows open from the RynthAi dashboard (Menu bar Character > RynthSuite) and Pyreal's own from the menu bar."
+  },
+  {
+   "id": "core.bar-move",
+   "hide": "Pyreal has no RynthCore bar to move."
+  },
+  {
+   "id": "core.bar-fold",
+   "hide": "Pyreal has no RynthCore bar to fold."
+  },
+  {
+   "id": "core.bar-reset",
+   "hide": "Pyreal has no RynthCore bar and answers no /rc commands."
+  },
+  {
+   "id": "core.bar-size",
+   "hide": "Pyreal has no RynthCore bar. Interface Scale sizes the menu bar with the rest of the interface."
+  },
+  {
+   "id": "core.bar-rows",
+   "hide": "Pyreal has no RynthCore bar."
+  },
+  {
+   "id": "core.bar-popout",
+   "hide": "Pyreal has no RynthCore bar to pop out."
+  },
+  {
+   "id": "core.bar-dropdowns",
+   "hide": "Pyreal has no RynthCore bar or plugin icon dropdowns."
+  },
+  {
+   "id": "core.engine-reload",
+   "hide": "Pyreal has no RynthCore engine to reload; its hotkey action says so too."
+  },
+  {
+   "id": "core.status",
+   "hide": "Pyreal has no RynthCore engine or plugin folder to report on."
+  },
+  {
+   "id": "core.log",
+   "name": "Log Folder",
+   "summary": "Open the automation log folder to view per-character logs. Enable Debug to chat to display selected categories in chat.",
+   "where": [
+    "RynthSuite Settings > Diagnostics > Log Folder",
+    "RynthSuite Settings > Diagnostics > Debug to chat"
+   ],
+   "command": "",
+   "open": "rsettings:diagnostics/logging-debugging/log-folder"
+  },
+  {
+   "id": "core.panel-popout",
+   "hide": "Pyreal shows it as ai.dashboard-pop-out's entry: the same feature, under the same name."
+  },
+  {
+   "id": "core.panel-text-size",
+   "plugin": "Pyreal",
+   "name": "Interface Scale",
+   "summary": "Scale windows, text and the HUD together. Auto chooses the largest scale that fits the game window.",
+   "where": [
+    "Menu bar System > Settings > Interface > Interface Scale",
+    "RynthSuite Settings > Interface > All Panels"
+   ],
+   "open": "settings:Interface"
+  },
+  {
+   "id": "core.panel-move-resize",
+   "plugin": "Pyreal",
+   "name": "Move a window",
+   "summary": "Drag a title bar to reposition a window. Enable Remember Window Layout to restore windows at login.",
+   "where": [
+    "(a window) > title bar > drag"
+   ],
+   "open": ""
+  },
+  {
+   "id": "core.open-window-by-name",
+   "hide": "Pyreal answers no /rc ui commands. Its windows open from the menu bar, their keys on the Key Bindings page and RynthSuite's hotkeys."
+  },
+  {
+   "id": "core.settings-interface",
+   "summary": "Customize the local RynthSuite theme, colors, window sizes, vitals and layout. The Interface tab of Pyreal Settings controls overall scale, color scheme, HUD and radar.",
+   "where": [
+    "RynthSuite Settings > Interface",
+    "Menu bar System > Settings > Interface"
+   ],
+   "open": "rsettings:interface/look/theme"
+  },
+  {
+   "id": "core.theme",
+   "summary": "Use Pyreal's color scheme for RynthSuite or choose Custom to edit eight colors. Reset Colors restores the scheme. Preferences are saved locally.",
+   "where": [
+    "RynthSuite Settings > Interface > Theme",
+    "RynthSuite Settings > Interface > Reset Colors",
+    "Menu bar System > Settings > Interface > Color Scheme"
+   ],
+   "open": "rsettings:interface/look/theme"
+  },
+  {
+   "id": "core.hide-retail-vitals",
+   "hide": "Pyreal draws its own vitals on the HUD; there are no game bars to hide. HUD Layout moves and sizes them."
+  },
+  {
+   "id": "core.hide-retail-toolbar",
+   "hide": "Pyreal draws its own shortcut bar and HUD; there is no game toolbar to hide."
+  },
+  {
+   "id": "core.loot-window",
+   "plugin": "Pyreal",
+   "name": "Loot",
+   "summary": "Open a corpse or chest to inspect its contents. Click or drag an item to take it, or select Loot All.",
+   "where": [
+    "(open a corpse or chest) > Loot",
+    "Loot > Loot All",
+    "Loot > right-click an item > Take"
+   ],
+   "command": "",
+   "open": ""
+  },
+  {
+   "id": "core.hide-retail-loot",
+   "hide": "Pyreal's Loot window is the game's own loot window; there is no second one to cover."
+  },
+  {
+   "id": "core.hide-retail-spellbar",
+   "hide": "Pyreal draws its own spell bar on the HUD; there is no game spell bar to hide."
+  },
+  {
+   "id": "core.spell-bar",
+   "hide": "Pyreal has no Rynth spell bar window; its HUD spell bar holds the favorite spells, and its hotkey action says so."
+  },
+  {
+   "id": "core.lock-vitals-plate",
+   "summary": "Uncheck to open HUD Layout and reposition vitals or other HUD elements. Check again to save and close the editor.",
+   "where": [
+    "RynthSuite Settings > Interface > Lock your vitals plate",
+    "Menu bar System > HUD Layout"
+   ],
+   "command": "",
+   "open": "rsettings:interface/your-vitals/lock-your-vitals-plate"
+  },
+  {
+   "id": "core.remember-layout",
+   "plugin": "Pyreal",
+   "name": "Remember Window Layout",
+   "summary": "Restore each character's open windows and positions at login. Disabling this option stops saving and restoring window layouts.",
+   "where": [
+    "Menu bar System > Settings > Interface > Remember Window Layout",
+    "RynthSuite Settings > Interface > Remember Window Layout"
+   ],
+   "open": "settings:Interface"
+  },
+  {
+   "id": "core.layout-per-character",
+   "plugin": "Pyreal",
+   "name": "Reset This Character's Layout",
+   "summary": "Save window positions and HUD layouts per character and server. Select Reset This Character's Layout, then Default and Save in HUD Layout to restore defaults.",
+   "where": [
+    "RynthSuite Settings > Interface > Reset This Character's Layout",
+    "Menu bar System > HUD Layout > Default"
+   ],
+   "command": "",
+   "open": "rsettings:interface/window-layout/reset-this-character-s-layout"
+  },
+  {
+   "id": "core.bring-windows-back",
+   "summary": "Dock all separate windows inside the game, including windows hidden behind others or outside the display.",
+   "where": [
+    "RynthSuite Settings > Interface > Bring Windows Back",
+    "Popped-Out Windows icon (top of the screen) > Bring All Back"
+   ],
+   "command": "",
+   "open": "rsettings:interface/window-layout/bring-windows-back"
+  },
+  {
+   "id": "core.settings-game-client",
+   "summary": "Find Low-Power Background Mode under Game Client in RynthSuite Settings. Adjust Resolution and Full Screen under Graphics in Pyreal Settings.",
+   "where": [
+    "RynthSuite Settings > Game Client",
+    "Menu bar System > Settings > Graphics"
+   ],
+   "open": "rsettings:game-client/performance/low-power-background-mode"
+  },
+  {
+   "id": "core.borderless",
+   "hide": "Pyreal has no borderless windowed mode. Full Screen and Resolution are on the Graphics tab."
+  },
+  {
+   "id": "core.remember-game-window",
+   "plugin": "Pyreal",
+   "name": "Resolution",
+   "summary": "Pyreal restores the previous window size at startup. Resize by dragging the edges or changing Resolution under Graphics.",
+   "where": [
+    "Menu bar System > Settings > Graphics > Screen > Resolution"
+   ],
+   "open": "settings:Graphics"
+  },
+  {
+   "id": "core.video-patch",
+   "name": "Low-Power Background Mode",
+   "summary": "In the background, replace the world view with a character card to reduce power and memory use. Limit Background FPS limits rendering to about 2 FPS.",
+   "where": [
+    "RynthSuite Settings > Game Client > Low-Power Background Mode",
+    "Menu bar System > Settings > Graphics > Quality > Limit Background FPS"
+   ],
+   "command": "",
+   "open": "rsettings:game-client/performance/low-power-background-mode"
+  },
+  {
+   "id": "core.background-identify",
+   "plugin": "Pyreal",
+   "name": "Automatically Identify Loot",
+   "summary": "Automatically Identify Loot identifies items entering your packs and the contents of corpses you open. Identify Items on Hover identifies items under the pointer.",
+   "where": [
+    "Menu bar System > Settings > Interface > Automatically Identify Loot",
+    "Menu bar System > Settings > Interface > Identify Items on Hover"
+   ],
+   "command": "",
+   "open": "settings:Interface"
+  },
+  {
+   "id": "core.close-on-disconnect",
+   "hide": "Pyreal has no launcher Auto Launch to start a closed client again."
+  },
+  {
+   "id": "core.hold-reloads",
+   "hide": "Pyreal has no RynthCore builds that reload while you play."
+  },
+  {
+   "id": "core.server-picker",
+   "plugin": "Pyreal",
+   "name": "Server-Specific Interfaces",
+   "summary": "Display windows specific to the detected server, such as DreamWeave's server panel. Disable this setting to close them.",
+   "where": [
+    "Menu bar System > Settings > Interface > Server-Specific Interfaces"
+   ],
+   "command": "",
+   "open": "settings:Interface"
+  },
+  {
+   "id": "core.hotkeys",
+   "summary": "Assign a key with Ctrl, Alt or Shift to a RynthSuite action or chat command. Local characters share hotkeys.txt in RynthCore format.",
+   "where": [
+    "RynthSuite Settings > Hotkeys > Your Hotkeys > Add hotkey",
+    "RynthSuite Settings > Hotkeys > Your Hotkeys > (a hotkey) > Edit Hotkey"
+   ],
+   "command": "",
+   "open": "rsettings:hotkeys/top/hotkeys"
+  },
+  {
+   "id": "core.hotkeys-on",
+   "summary": "Enable or disable all RynthSuite hotkeys without losing bindings. Each hotkey also has an individual switch.",
+   "where": [
+    "RynthSuite Settings > Hotkeys > Hotkeys On"
+   ],
+   "command": "",
+   "open": "rsettings:hotkeys/top/hotkeys"
+  },
+  {
+   "id": "core.insert-releases-ui",
+   "hide": "Pyreal's windows take only the clicks on them, so there is no UI and GAME switch."
+  },
+  {
+   "id": "core.ui-frame-cost",
+   "plugin": "Pyreal",
+   "name": "@perfcapture",
+   "summary": "Record performance data in the settings folder for a specified duration, 10 seconds by default. Include the file with a performance report.",
+   "where": [
+    "Chat > @perfcapture"
+   ],
+   "command": "@perfcapture [seconds]",
+   "open": ""
+  },
+  {
+   "id": "core.radar",
+   "plugin": "Pyreal",
+   "summary": "Locate nearby creatures, players, portals, doors and corpses on radar. Hover for a name or click to select.",
+   "where": [
+    "HUD > radar (top right)",
+    "Menu bar System > Settings > Interface > Radar and Map"
+   ],
+   "command": "",
+   "open": "settings:Interface"
+  },
+  {
+   "id": "core.radar-settings",
+   "plugin": "Pyreal",
+   "name": "Radar and Map",
+   "summary": "Adjust radar markers, Mini Map terrain, distance rings and orientation. Keep north up or rotate with your character.",
+   "where": [
+    "Menu bar System > Settings > Interface > Radar and Map > Markers",
+    "Menu bar System > Settings > Interface > Radar and Map > Mini Map",
+    "Menu bar System > Settings > Interface > Radar and Map > Radar Rings",
+    "Menu bar System > Settings > Controls > Lock Minimap North"
+   ],
+   "open": "settings:Interface"
+  },
+  {
+   "id": "core.radar-click-through",
+   "hide": "Pyreal's radar is part of the HUD with no window to move or resize; a click on no marker does nothing in the world."
+  },
+  {
+   "id": "core.radar-highlight-selected",
+   "hide": "Pyreal's radar always shows your selection and has no setting for it."
+  },
+  {
+   "id": "core.radar-range-rings",
+   "hide": "Pyreal's Radar Rings sit at set distances; it draws no ring at RynthAi's Monster Range or Ring Range."
+  },
+  {
+   "id": "core.radar-markers",
+   "plugin": "Pyreal",
+   "name": "Marker Visibility",
+   "summary": "Choose Modern or Classic markers. Set Marker Visibility to Custom to select the marker types shown on radar and maps.",
+   "where": [
+    "Menu bar System > Settings > Interface > Radar and Map > Markers",
+    "Menu bar System > Settings > Interface > Radar and Map > Marker Visibility"
+   ],
+   "open": "settings:Interface"
+  },
+  {
+   "id": "core.click-to-select",
+   "plugin": "Pyreal",
+   "name": "Click a marker to select it",
+   "summary": "Select an object by clicking its radar marker or its entry in Sense.",
+   "where": [
+    "HUD > radar > click a marker",
+    "Menu bar Journal > Sense > click a row"
+   ],
+   "command": "",
+   "open": ""
+  },
+  {
+   "id": "core.sense",
+   "plugin": "Pyreal",
+   "summary": "List known objects within 250 m matching your Sense entries, nearest first. Each result includes direction and distance. Click to select.",
+   "where": [
+    "Menu bar Journal > Sense",
+    "Menu bar System > Settings > Key Bindings > Windows > Sense"
+   ],
+   "command": "",
+   "open": "window:journal"
+  },
+  {
+   "id": "core.sense-names",
+   "plugin": "Pyreal",
+   "name": "Names to look for",
+   "summary": "Add, enable or remove Sense entries. Plain text matches any part of a name. Patterns with * or ? match the entire name. Select X to remove an entry.",
+   "where": [
+    "Menu bar Journal > Sense > Names to look for > Add",
+    "Menu bar Journal > Sense > (a name) > X"
+   ],
+   "open": "window:journal"
+  },
+  {
+   "id": "core.sense-exact",
+   "hide": "Pyreal's Sense has no exact-match switch; a name with * or ? matches the whole name."
+  },
+  {
+   "id": "core.sense-add-selected",
+   "hide": "Pyreal's Sense has no button that adds the selected object's name."
+  },
+  {
+   "id": "core.sense-import",
+   "plugin": "Pyreal",
+   "name": "Import",
+   "summary": "Import a Sense list, including Virindi Sense patterns.txt, or export your entries to a file.",
+   "where": [
+    "Menu bar Journal > Sense > Import",
+    "Menu bar Journal > Sense > Export"
+   ],
+   "command": "",
+   "open": "window:journal"
+  },
+  {
+   "id": "core.sense-alerts",
+   "plugin": "Pyreal",
+   "name": "Tell Me in Chat",
+   "summary": "Enable Tell Me in Chat for new matches. Show in the World highlights the three nearest matches with names and distances.",
+   "where": [
+    "Menu bar Journal > Sense > Tell Me in Chat",
+    "Menu bar Journal > Sense > Show in the World"
+   ],
+   "open": "window:journal"
+  },
+  {
+   "id": "core.sense-compact",
+   "hide": "Pyreal's Sense is a tab of the Journal with no compact view; Show in the World marks the finds over the world."
+  },
+  {
+   "id": "core.inventory",
+   "plugin": "Pyreal",
+   "summary": "Search packs and equipment, check burden, filter items, mark Keep or Junk and use Tidy Pack. Drag items to move, equip, drop or give them.",
+   "where": [
+    "Menu bar Character > Inventory"
+   ],
+   "command": "",
+   "open": "window:inventory"
+  },
+  {
+   "id": "core.inventory-classic",
+   "hide": "Pyreal's Inventory has one look, drawn as the game's own pack window."
+  },
+  {
+   "id": "core.inventory-ac-bags",
+   "hide": "Pyreal's Inventory is the game's own pack window; there are no other bags to switch to."
+  },
+  {
+   "id": "core.inventory-vendor-buy",
+   "plugin": "Pyreal",
+   "name": "Shopping list",
+   "summary": "Build a shopping list on the vendor's Buy tab. Check quantities and prices before selecting Buy All.",
+   "where": [
+    "Shop > Buy > Add to List",
+    "Shop > Buy > Buy All"
+   ],
+   "command": "",
+   "open": ""
+  },
+  {
+   "id": "core.inventory-search",
+   "plugin": "Pyreal",
+   "name": "Search",
+   "summary": "Search by partial name, type or mark, including armor, weapon, salvage, Keep and Junk. Nonmatching items dim and packs containing matches are highlighted.",
+   "where": [
+    "Inventory > Search"
+   ],
+   "open": "window:inventory",
+   "keywords_add": [
+    "armor set",
+    "cantrip",
+    "lookup",
+    "material",
+    "search",
+    "search items",
+    "spell search"
+   ]
+  },
+  {
+   "id": "core.inventory-attribute-filter",
+   "plugin": "Pyreal",
+   "name": "Filter Items",
+   "summary": "Filter items by type, value, armor level or spells. Nonmatching items appear dimmed. Select Assess to request missing details.",
+   "where": [
+    "Inventory > Filter Items > Add Rule",
+    "Filter Items > Match all / Match any",
+    "Filter Items > Assess",
+    "Filter Items > Clear"
+   ],
+   "open": "window:filter-items",
+   "keywords_add": [
+    "burden",
+    "by character",
+    "by server",
+    "category",
+    "count",
+    "sort",
+    "total",
+    "value"
+   ]
+  },
+  {
+   "id": "core.inventory-use-equip",
+   "plugin": "Pyreal",
+   "summary": "Double-click an item or select Use or Equip from its menu. Select Unequip to remove worn gear.",
+   "where": [
+    "Inventory > double-click an item",
+    "Inventory > right-click an item > Use",
+    "Inventory > right-click an item > Equip"
+   ],
+   "open": "window:inventory"
+  },
+  {
+   "id": "core.inventory-split",
+   "plugin": "Pyreal",
+   "name": "Split",
+   "summary": "Split a stack using the slider or enter the quantity directly.",
+   "where": [
+    "Inventory > right-click a stack > Split"
+   ],
+   "open": "window:inventory",
+   "keywords_add": [
+    "amount",
+    "bag",
+    "chest",
+    "count",
+    "how many",
+    "number",
+    "quantity",
+    "quantity box under a stack or a vendor's item",
+    "separate",
+    "side pack",
+    "split",
+    "stack size"
+   ]
+  },
+  {
+   "id": "core.inventory-move",
+   "plugin": "Pyreal",
+   "name": "Move to a pack",
+   "summary": "Drag an item onto a pack to move it. Select Move from a pack's menu to reorder your packs.",
+   "where": [
+    "Inventory > drag an item onto a pack",
+    "Inventory > right-click a pack > Move"
+   ],
+   "open": "window:inventory"
+  },
+  {
+   "id": "core.inventory-drop-give",
+   "plugin": "Pyreal",
+   "summary": "Use the item menu to give an item to the selected player, NPC or creature, or drop it on the ground.",
+   "where": [
+    "Inventory > right-click an item > Give",
+    "Inventory > right-click an item > Drop"
+   ],
+   "open": "window:inventory",
+   "keywords_add": [
+    "give",
+    "give amount",
+    "give stack",
+    "hand over",
+    "npc"
+   ]
+  },
+  {
+   "id": "core.inventory-multi-select",
+   "plugin": "Pyreal",
+   "name": "Pick several items",
+   "summary": "Ctrl-click to add an item or Shift-click to select a range. Select two or more items to move, give or drop them together. Select Stop to interrupt.",
+   "where": [
+    "Inventory > Ctrl+click / Shift+click items",
+    "Inventory > bar under the packs > Move to Pack / Give / Drop",
+    "Inventory > bar under the packs > Stop"
+   ],
+   "open": "window:inventory"
+  },
+  {
+   "id": "core.inventory-add-loot-rule",
+   "hide": "Pyreal's item menu has no loot rule entry; rules are made in the Loot Editor."
+  },
+  {
+   "id": "core.inventory-add-mini-remote",
+   "hide": "Pyreal's Mini Remote is a drawer of the RynthAi dashboard with no item slots."
+  },
+  {
+   "id": "core.inventory-add-item-count",
+   "plugin": "Pyreal",
+   "name": "Count on Screen",
+   "summary": "Show carried and equipped quantities under the Quest Tracker. Right-click an Item Counts row to stop tracking it.",
+   "where": [
+    "Inventory > right-click an item > Count on Screen",
+    "HUD > Item Counts > right-click a row"
+   ],
+   "command": "",
+   "open": "window:inventory"
+  },
+  {
+   "id": "core.inventory-burden",
+   "plugin": "Pyreal",
+   "summary": "Hover over the Inventory burden gauge for the percentage. Check the Profile tab of Character for pyreals.",
+   "where": [
+    "Inventory > Burden",
+    "Menu bar Character > Character > Profile > Pyreals"
+   ],
+   "open": "window:inventory"
+  },
+  {
+   "id": "core.item-count",
+   "hide": "Pyreal shows it as ai.inventory-huds's entry: the same feature, under the same name."
+  },
+  {
+   "id": "core.mini-remote-sections",
+   "hide": "Pyreal's Mini Remote is a drawer of the RynthAi dashboard (session rates, target, summon, switches, rebuff) with no sections rail."
+  },
+  {
+   "id": "core.mini-remote-slots",
+   "hide": "Pyreal's Mini Remote has no item slots; they were taken out of the dashboard."
+  },
+  {
+   "id": "core.skills",
+   "plugin": "Pyreal",
+   "summary": "Compare base and buffed skills, attributes and vitals in Character. Enable Show Skill Formulas to see how attributes determine base skills.",
+   "where": [
+    "Menu bar Character > Character > Skills",
+    "Menu bar Character > Character > Attributes",
+    "Menu bar System > Settings > Interface > Show Skill Formulas"
+   ],
+   "command": "",
+   "open": "window:character",
+   "keywords_add": [
+    "planner",
+    "progression",
+    "raise skill",
+    "skills",
+    "specialize",
+    "spend xp",
+    "train skill"
+   ]
+  },
+  {
+   "id": "core.raise-skills",
+   "plugin": "Pyreal",
+   "summary": "Spend unassigned XP on a skill, attribute or vital. Choose +1 or +10. Near the cap, +10 buys only the remaining ranks. Train uses skill credits.",
+   "where": [
+    "Menu bar Character > Character > Skills > (a row) > +1 / +10",
+    "Menu bar Character > Character > Attributes > (a row) > +1 / +10",
+    "Menu bar Character > Character > Skills > (a row) > Train"
+   ],
+   "open": "window:character"
+  },
+  {
+   "id": "core.set-title",
+   "plugin": "Pyreal",
+   "name": "Titles",
+   "summary": "Search titles and sort alphabetically or by newest. Select Show This Title to display the selected title above your character.",
+   "where": [
+    "Menu bar Character > Character > Titles > Show This Title"
+   ],
+   "command": "",
+   "open": "window:character",
+   "keywords_add": [
+    "earn title",
+    "titles"
+   ]
+  },
+  {
+   "id": "core.flight-recorder",
+   "plugin": "Pyreal",
+   "name": "Report a Bug",
+   "summary": "Send a report with a title, description, crash log and automation logs. In-game reports also include a text description of the scene.",
+   "where": [
+    "Menu bar System > Report a Bug"
+   ],
+   "command": "",
+   "open": "window:bug-report"
+  },
+  {
+   "id": "core.unlock-actions",
+   "hide": "Pyreal keeps no RynthCore item state to clear and answers no /rc commands."
+  },
+  {
+   "id": "core.vtank-clear",
+   "hide": "Pyreal runs no Decal or VTank beside RynthSuite."
+  },
+  {
+   "id": "core.quit",
+   "plugin": "Pyreal",
+   "name": "Exit Game",
+   "summary": "Exit Game closes Pyreal. Log Out returns to character selection.",
+   "where": [
+    "Menu bar System > Exit Game",
+    "Menu bar System > Log Out"
+   ],
+   "command": "",
+   "open": ""
+  },
+  {
+   "id": "core.shortcut-slots",
+   "plugin": "Pyreal",
+   "name": "Shortcut bar",
+   "summary": "Drag an item or spell onto the shortcut bar or select Set to Hotbar from the item menu. Use the slot's assigned key to activate it.",
+   "where": [
+    "Inventory > right-click an item > Set to Hotbar",
+    "HUD > shortcut bar"
+   ],
+   "command": "",
+   "open": "",
+   "keywords_add": [
+    "Defective",
+    "action bar",
+    "belt",
+    "item bar",
+    "macro bar",
+    "quick slots",
+    "quickbar",
+    "retail toolbar",
+    "shortcuts",
+    "toolbar"
+   ]
+  },
+  {
+   "id": "core.keymap",
+   "plugin": "Pyreal",
+   "name": "Key Bindings",
+   "summary": "Change key bindings by group. Confirm before reassigning a key or restore the Modern or Classic defaults.",
+   "where": [
+    "Menu bar System > Settings > Key Bindings"
+   ],
+   "command": "",
+   "open": "settings:Key Bindings"
+  },
+  {
+   "id": "core.rc-commands",
+   "hide": "Pyreal answers no /rc commands. @help lists the client's own commands, and /ra the automation's."
+  },
+  {
+   "id": "core.launcher-launch",
+   "plugin": "Pyreal",
+   "name": "Play Multiple Accounts",
+   "group": "Launcher",
+   "summary": "Select characters and click Play. Pyreal opens a separate window for each character, a few seconds apart. Each window uses the character's name.",
+   "where": [
+    "Server list > Play Multiple Accounts > Play"
+   ],
+   "open": "",
+   "keywords_add": [
+    "allow multiple clients",
+    "boxing",
+    "multi client",
+    "multibox",
+    "multiple accounts",
+    "two clients"
+   ]
+  },
+  {
+   "id": "core.launcher-auto-launch",
+   "hide": "Pyreal has no launcher that starts clients again when they drop."
+  },
+  {
+   "id": "core.launcher-targets",
+   "plugin": "Pyreal",
+   "name": "Characters to play",
+   "summary": "Log in from the server list with Remember password checked. Your characters then appear under Play Multiple Accounts for selection.",
+   "where": [
+    "Server list > Play Multiple Accounts"
+   ],
+   "open": ""
+  },
+  {
+   "id": "core.launcher-onlogin",
+   "hide": "Pyreal has no per-character login commands. Patrol On Login and Hunt On Login are on RynthSuite Settings' General tab."
+  },
+  {
+   "id": "core.launcher-injection-mode",
+   "hide": "Pyreal is its own client; there is no RynthCore, Decal or headless mode to pick."
+  },
+  {
+   "id": "core.launcher-accounts",
+   "plugin": "Pyreal",
+   "name": "Remember password",
+   "summary": "Enable Remember password at login to save an account for Play Multiple Accounts. Use Remove Account to remove the saved entry.",
+   "where": [
+    "Server list > Log In > Remember password",
+    "Server list > Saved accounts > Remove Account"
+   ],
+   "open": ""
+  },
+  {
+   "id": "core.launcher-userprefs",
+   "hide": "Pyreal keeps each character's settings itself and reads no per-account UserPreferences.ini."
+  },
+  {
+   "id": "core.launcher-servers",
+   "plugin": "Pyreal",
+   "name": "Add Server",
+   "summary": "Add a server by name, host and port or from the Dereth Network directory. Use Edit Server or Remove Server to manage existing entries.",
+   "where": [
+    "Server list > Add Server",
+    "Server list > (a server) > Edit Server",
+    "Server list > (a server) > Remove Server"
+   ],
+   "open": ""
+  },
+  {
+   "id": "core.launcher-updates",
+   "plugin": "Pyreal",
+   "name": "Update notice",
+   "summary": "Pyreal checks for updates at startup at most once a day. When an update is available, select Download on the server list to open the downloads page.",
+   "where": [
+    "Server list > update notice > Download"
+   ],
+   "open": ""
+  },
+  {
+   "id": "core.launcher-rollback",
+   "hide": "Pyreal has no RynthCore releases to roll back."
+  },
+  {
+   "id": "core.launcher-auto-update-plugins",
+   "hide": "Pyreal has no RynthCore plugin updater."
+  },
+  {
+   "id": "core.launcher-plugins",
+   "plugin": "Pyreal",
+   "name": "Plugins",
+   "summary": "Review installed plugins or install a plugin from a file or folder.",
+   "where": [
+    "Server list > Plugins > Installed",
+    "Server list > Plugins > Install from File..."
+   ],
+   "open": "",
+   "keywords_add": [
+    "code",
+    "lua",
+    "lua panel",
+    "lua window",
+    "rynthlua",
+    "script panel",
+    "scripting",
+    "scripts",
+    "ub lua",
+    "ub script",
+    "utility belt",
+    "utilitybelt"
+   ]
+  },
+  {
+   "id": "core.launcher-available-plugins",
+   "plugin": "Pyreal",
+   "name": "Available",
+   "summary": "Install plugins from configured sources. Use Sources to add or remove plugin sources.",
+   "where": [
+    "Server list > Plugins > Available > Install",
+    "Server list > Plugins > Sources"
+   ],
+   "open": ""
+  },
+  {
+   "id": "core.launcher-server-plugins",
+   "hide": "Pyreal has no RynthCore server plugins. Server-Specific Interfaces covers its own windows for one server."
+  },
+  {
+   "id": "core.launcher-map-packs",
+   "hide": "Pyreal draws its map from the game's own data and has no map detail downloads."
+  },
+  {
+   "id": "core.launcher-usage-stats",
+   "hide": "Pyreal sends no usage report; its update check sends only its name and version."
+  },
+  {
+   "id": "core.launcher-paths",
+   "plugin": "Pyreal",
+   "name": "Data Files",
+   "summary": "Select the End of Retail data folder and add optional art packs to override matching assets in the built-in pack.",
+   "where": [
+    "Server list > Data Files > Add Folder...",
+    "Server list > Data Files > Art Packs (optional) > Add Pack..."
+   ],
+   "open": ""
+  },
+  {
+   "id": "core.launcher-multiple-clients",
+   "hide": "Pyreal shows it as core.launcher-launch's entry: the same feature, under the same name."
+  },
+  {
+   "id": "core.launcher-skip-intro",
+   "hide": "Pyreal plays no intro videos or login logos."
+  },
+  {
+   "id": "core.launcher-auto-inject",
+   "hide": "Pyreal is its own client; there is nothing to inject."
+  },
+  {
+   "id": "core.launcher-window-titles",
+   "plugin": "Pyreal",
+   "name": "Windows named after the character",
+   "summary": "Play Multiple Accounts names each window after its character so you can identify clients on the taskbar.",
+   "where": [
+    "Server list > Play Multiple Accounts > Play"
+   ],
+   "open": ""
+  },
+  {
+   "id": "core.launcher-crash-relaunch",
+   "hide": "Pyreal has no launcher that restarts crashed clients."
+  },
+  {
+   "id": "core.launcher-kill-stuck",
+   "hide": "Pyreal has no launcher that closes stuck clients."
+  },
+  {
+   "id": "core.launcher-logging",
+   "name": "Trace Per Category",
+   "summary": "Write a daily automation log for each selected category. Categories set to Info also appear in the character log.",
+   "where": [
+    "RynthSuite Settings > Diagnostics > Trace Per Category > Categories"
+   ],
+   "open": "rsettings:diagnostics/trace-per-category/categories"
+  },
+  {
+   "id": "core.launcher-fix-permissions",
+   "hide": "Pyreal has no RynthSuite or RynthCore folders needing an admin fix."
+  },
+  {
+   "id": "core.launcher-decal",
+   "hide": "Pyreal runs no Decal."
+  },
+  {
+   "id": "core.launcher-headless",
+   "hide": "Pyreal has no headless clients. Low-Power Mode keeps a client running with a small card in place of the world."
+  },
+  {
+   "id": "core.launcher-sessions",
+   "plugin": "Pyreal",
+   "name": "Clients",
+   "summary": "View each local Pyreal client's character, activity, CPU, memory and power use. Select Show, Low-Power or Log Out for an individual client.",
+   "where": [
+    "Server list > Play Multiple Accounts > Clients"
+   ],
+   "open": "",
+   "keywords_add": [
+    "alts",
+    "boxing",
+    "characters",
+    "dual log",
+    "group",
+    "handles",
+    "memory",
+    "memory leak",
+    "memory usage",
+    "multi-box",
+    "multibox",
+    "other clients",
+    "out of memory",
+    "party",
+    "ram",
+    "team",
+    "vitals"
+   ]
+  },
+  {
+   "id": "core.launcher-activity",
+   "hide": "Pyreal has no launcher activity log."
+  },
+  {
+   "id": "core.launcher-memory",
+   "hide": "Pyreal shows it as core.launcher-sessions's entry: the same feature, under the same name."
+  },
+  {
+   "id": "core.launcher-imgui",
+   "hide": "Pyreal draws its own windows; there is no ImGui switch."
+  },
+  {
+   "id": "ai.meta-debug",
+   "summary": "Display triggered meta rules in chat."
+  },
+  {
+   "id": "ai.dungeon-walk-to",
+   "summary": "Navigate to an object or dungeon cell on any floor, fighting and looting as configured. Use dunnav-to cell <cell> for a specific cell."
+  },
+  {
+   "id": "ai.vendor-commands",
+   "summary": "Open the nearest vendor, add items to the buy or sell list and complete the transaction in one step."
+  }
+ ],
+ "extras": [
+  {
+   "id": "py.chat-input-style",
+   "name": "Chat Input",
+   "plugin": "Pyreal",
+   "group": "Chat",
+   "summary": "Modern keeps the tell recipient in a separate field for the next message. Classic uses the original AC chat input.",
+   "where": [
+    "Menu bar System > Settings > Chat > General > Chat Input"
+   ],
+   "command": "",
+   "open": "settings:Chat",
+   "keywords": [
+    "modern",
+    "classic",
+    "tell chip",
+    "chat line",
+    "reply",
+    "recent tells"
+   ]
+  },
+  {
+   "id": "py.hide-bad-language",
+   "name": "Hide Bad Language",
+   "plugin": "Pyreal",
+   "group": "Chat",
+   "summary": "Replace profanity in chat with asterisks.",
+   "where": [
+    "Menu bar System > Settings > Chat > General > Hide Bad Language"
+   ],
+   "command": "",
+   "open": "settings:Chat",
+   "keywords": [
+    "profanity",
+    "swearing",
+    "filter",
+    "censor"
+   ]
+  },
+  {
+   "id": "py.target-death-line",
+   "name": "Draw a Line After My Target's Death",
+   "plugin": "Pyreal",
+   "group": "Chat",
+   "summary": "Separate fights in the Combat tab with a faint line below each kill message for your selected target.",
+   "where": [
+    "Menu bar System > Settings > Chat > General > Draw a Line After My Target's Death"
+   ],
+   "command": "",
+   "open": "settings:Chat",
+   "keywords": [
+    "kill",
+    "separator",
+    "combat log",
+    "fight"
+   ]
+  },
+  {
+   "id": "py.join-leave-channels",
+   "name": "Join and leave channels",
+   "plugin": "Pyreal",
+   "group": "Chat",
+   "summary": "Leave General, Trade, LFG or another channel to stop receiving its messages. Rejoin to receive them again.",
+   "where": [
+    "Chat line > /join <channel>",
+    "Chat line > /leave <channel>"
+   ],
+   "command": "/join <channel> | /leave <channel>",
+   "open": "",
+   "keywords": [
+    "general",
+    "trade",
+    "lfg",
+    "roleplay",
+    "society",
+    "channel",
+    "mute"
+   ]
+  },
+  {
+   "id": "py.navigation-arrows",
+   "name": "Show Navigation Arrow on Ground",
+   "plugin": "Pyreal",
+   "group": "Navigation",
+   "summary": "Toggle ground and radar arrows. They point to the next route point, journey stop or waypoint, in that order.",
+   "where": [
+    "Menu bar System > Settings > Interface > Navigation > Show Navigation Arrow on Ground",
+    "Menu bar System > Settings > Interface > Navigation > Show Navigation Arrow on Radar"
+   ],
+   "command": "",
+   "open": "settings:Interface",
+   "keywords": [
+    "arrow",
+    "ring",
+    "radar",
+    "waypoint",
+    "compass",
+    "goarrow"
+   ]
+  },
+  {
+   "id": "py.distance-units",
+   "name": "Distance Units",
+   "plugin": "Pyreal",
+   "group": "Navigation",
+   "summary": "Display distances in meters and kilometers or feet and miles on the Navigation card, radar, route labels and map.",
+   "where": [
+    "Menu bar System > Settings > Interface > Navigation > Distance Units"
+   ],
+   "command": "",
+   "open": "settings:Interface",
+   "keywords": [
+    "meters",
+    "feet",
+    "miles",
+    "yards",
+    "metric",
+    "imperial"
+   ]
+  },
+  {
+   "id": "py.announce-places",
+   "name": "Announce Discovered Places",
+   "plugin": "Pyreal",
+   "group": "Navigation",
+   "summary": "Announce newly discovered landmarks, dungeons, portals, Lifestones and Bind Stones in chat.",
+   "where": [
+    "Menu bar System > Settings > Interface > Navigation > Announce Discovered Places"
+   ],
+   "command": "",
+   "open": "settings:Interface",
+   "keywords": [
+    "discover",
+    "explore",
+    "map",
+    "places",
+    "found"
+   ]
+  },
+  {
+   "id": "py.corpse-waypoint",
+   "name": "Set Waypoint to Corpse",
+   "plugin": "Pyreal",
+   "group": "Navigation",
+   "summary": "Set a waypoint at your last recorded outdoor corpse location.",
+   "where": [
+    "Menu bar Travel > Map > click your corpse",
+    "Radar > Set Waypoint to Corpse"
+   ],
+   "command": "",
+   "open": "window:map",
+   "keywords": [
+    "corpse",
+    "death",
+    "body",
+    "find my corpse",
+    "headstone"
+   ]
+  },
+  {
+   "id": "py.share-location",
+   "name": "Share Location",
+   "plugin": "Pyreal",
+   "group": "Navigation",
+   "summary": "Insert a location's name and coordinates into chat as plain text readable by any client.",
+   "where": [
+    "Menu bar Travel > Map > right-click a place > Share Location"
+   ],
+   "command": "",
+   "open": "window:map",
+   "keywords": [
+    "share",
+    "coordinates",
+    "coords",
+    "loc",
+    "paste location"
+   ]
+  },
+  {
+   "id": "py.add-to-journal",
+   "name": "Add to Journal",
+   "plugin": "Pyreal",
+   "group": "Navigation",
+   "summary": "Save a map location as a Journal page and use it later as a waypoint.",
+   "where": [
+    "Menu bar Travel > Map > right-click a place > Add to Journal"
+   ],
+   "command": "",
+   "open": "window:map",
+   "keywords": [
+    "bookmark",
+    "favorite",
+    "save place",
+    "note",
+    "notebook"
+   ]
+  },
+  {
+   "id": "py.spell-bar",
+   "name": "Spell bar",
+   "plugin": "Pyreal",
+   "group": "HUD",
+   "summary": "In magic mode, switch spell bars with the numbered tabs above the shortcut bar. Adjust Spell Bar Rows in HUD Layout.",
+   "where": [
+    "HUD > Spell bar",
+    "Menu bar System > HUD Layout > Spell Bar Rows"
+   ],
+   "command": "",
+   "open": "window:layout",
+   "keywords": [
+    "spell bar",
+    "favorites",
+    "spell tabs",
+    "hotbar",
+    "magic",
+    "casting bar",
+    "spell rows"
+   ]
+  },
+  {
+   "id": "py.lock-bars",
+   "name": "Lock Bars",
+   "plugin": "Pyreal",
+   "group": "HUD",
+   "summary": "Lock spell and shortcut bars against accidental changes. Click to use a slot. Hold Shift while dragging to move or remove it.",
+   "where": [
+    "Menu bar System > Settings > Interface > HUD > Lock Bars"
+   ],
+   "command": "",
+   "open": "settings:Interface",
+   "keywords": [
+    "lock",
+    "lock bars",
+    "shortcut bar",
+    "spell bar",
+    "hotbar",
+    "accident"
+   ]
+  },
+  {
+   "id": "py.keep-junk",
+   "name": "Mark as Keep or Junk",
+   "plugin": "Pyreal",
+   "group": "Inventory",
+   "summary": "Keep requires confirmation before selling, salvaging, trading, giving or dropping an item. Add Junk in Shop adds Junk items to the sell list.",
+   "where": [
+    "Inventory > right-click an item > Mark as Keep",
+    "Inventory > right-click an item > Mark as Junk",
+    "Shop > Sell > Add Junk"
+   ],
+   "command": "",
+   "open": "window:inventory",
+   "keywords": [
+    "keep",
+    "junk",
+    "mark",
+    "protect",
+    "lock item",
+    "sell junk",
+    "favorite item"
+   ]
+  },
+  {
+   "id": "py.death-recap",
+   "name": "Deaths",
+   "plugin": "Pyreal",
+   "group": "Death",
+   "summary": "Review your last 10 deaths on the Journal's Deaths tab, including the cause, recent health, incoming hits and losses.",
+   "where": [
+    "Journal > Deaths",
+    "Menu bar System > Settings > Interface > Open Journal on Death"
+   ],
+   "command": "",
+   "open": "window:journal",
+   "keywords": [
+    "death",
+    "death recap",
+    "what killed me",
+    "corpse",
+    "vitae",
+    "died"
+   ]
+  },
+  {
+   "id": "py.plugin-huds",
+   "name": "Move plugin HUDs",
+   "plugin": "Pyreal",
+   "group": "HUD",
+   "summary": "Enter /plugin huds unlock to reposition plugin HUDs. Use /plugin huds lock to lock them in place.",
+   "where": [
+    "Chat > /plugin huds unlock",
+    "Chat > /plugin huds lock"
+   ],
+   "command": "/plugin huds [unlock | lock]",
+   "open": "",
+   "keywords": [
+    "plugin",
+    "hud",
+    "move",
+    "unlock",
+    "lock",
+    "lua",
+    "script window"
+   ]
+  },
+  {
+   "id": "py.hud-layout",
+   "name": "HUD Layout",
+   "plugin": "Pyreal",
+   "group": "HUD",
+   "summary": "Drag HUD elements to move them and scroll to resize. Default restores the original layout. Select Save to keep changes or Discard to exit without saving.",
+   "where": [
+    "Menu bar System > HUD Layout"
+   ],
+   "command": "",
+   "open": "window:layout",
+   "keywords": [
+    "move hud",
+    "hud position",
+    "resize hud",
+    "vitals position",
+    "spell bar rows",
+    "layout",
+    "edit hud"
+   ]
+  },
+  {
+   "id": "py.chat-rules",
+   "name": "Chat Rules",
+   "plugin": "Pyreal",
+   "group": "Settings",
+   "summary": "Move, copy, hide or color chat messages using text rules. Add presets under Common Rules and test a message with Try.",
+   "where": [
+    "Menu bar System > Settings > Chat > Rules > Add Rule",
+    "Menu bar System > Settings > Chat > Rules > Common Rules",
+    "(chat) > right-click a line"
+   ],
+   "command": "",
+   "open": "settings:Chat",
+   "keywords": [
+    "chat filter",
+    "chat tabs",
+    "hide spam",
+    "color chat",
+    "route chat",
+    "chat rules"
+   ]
+  },
+  {
+   "id": "py.waypoint",
+   "name": "/wp",
+   "plugin": "Pyreal",
+   "group": "HUD",
+   "summary": "Set a named or unnamed waypoint at your position, your selection or entered coordinates. Use /wp show to view it and /wp clear to remove it.",
+   "where": [
+    "Chat > /wp"
+   ],
+   "command": "/wp [target|<coordinates>] [name] | show | clear",
+   "open": "",
+   "keywords": [
+    "waypoint",
+    "mark location",
+    "coordinates",
+    "go to",
+    "way"
+   ]
+  },
+  {
+   "id": "py.character-backup",
+   "name": "Character Backup",
+   "plugin": "Pyreal",
+   "group": "Character",
+   "summary": "Save a ZIP backup of your character and inventory at login and logout in the Character Backups folder beside your settings.",
+   "where": [
+    "Menu bar System > Settings > Interface > Character Backup"
+   ],
+   "command": "",
+   "open": "settings:Interface",
+   "keywords": [
+    "backup",
+    "export character",
+    "character record",
+    "inventory dump",
+    "save character"
+   ]
+  },
+  {
+   "id": "py.low-health-warning",
+   "name": "Low Health Warning",
+   "plugin": "Pyreal",
+   "group": "HUD",
+   "summary": "At the selected health threshold, the screen edges turn red and the health bar glows.",
+   "where": [
+    "Menu bar System > Settings > Interface > HUD > Low Health Warning"
+   ],
+   "command": "",
+   "open": "settings:Interface",
+   "keywords": [
+    "low health",
+    "warning",
+    "red screen",
+    "danger",
+    "health alert"
+   ]
+  },
+  {
+   "id": "py.compare-worn",
+   "name": "Compare With Worn Items",
+   "plugin": "Pyreal",
+   "group": "Inventory",
+   "summary": "Compare an item with equipped gear in its tooltip. When disabled, hold Shift to compare.",
+   "where": [
+    "Menu bar System > Settings > Interface > Compare With Worn Items"
+   ],
+   "command": "",
+   "open": "settings:Interface",
+   "keywords": [
+    "compare",
+    "item comparison",
+    "better gear",
+    "tooltip compare",
+    "upgrade"
+   ]
+  }
+ ]
+}

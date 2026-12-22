@@ -707,7 +707,7 @@ impl Native {
     /// Load the profile for `vendor` (or the one `named`) to judge the pack and the wares by.
     fn vendor_load(&mut self, vendor: &str, named: Option<&str>) -> Result<(), String> {
         let f = self.files.as_ref().ok_or_else(|| {
-            "AutoVendor: there is no settings folder to read profiles from.".to_owned()
+            "AutoVendor cannot load profiles. Settings folder missing.".to_owned()
         })?;
         let (path, text) = profile_file(f, vendor, named)
             .map_err(|path| format!("AutoVendor: No vendor profile exists: {}", path.display()))?;

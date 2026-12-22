@@ -43,7 +43,9 @@
 
 use std::collections::BTreeMap;
 
-use pyreal_plugin_api::{AutoDomain, BotFeature, BotRule, DomainRule, FeatureRule, WorldPolicy};
+use pyreal_plugin_api::{
+    AutoDomain, BotFeature, BotRule, DomainRule, FeatureRule, TellFeature, WorldPolicy,
+};
 
 /// The document versions this client reads.
 pub const VERSION: i64 = 1;
@@ -127,7 +129,7 @@ pub fn parse(text: &str) -> Result<WorldPolicy, String> {
                 "attended_minutes" => policy.bots.attended_minutes = whole(1)?,
                 "max_session_hours" => policy.bots.max_session_hours = whole(0)?,
                 "advertise_minutes" => policy.bots.advertise_minutes = whole(0)?,
-                f if BotFeature::parse(f).is_some() => {
+                f if BotFeature::parse(f).is_some() || TellFeature::parse(f).is_some() => {
                     policy.bots.rules.insert(k.clone(), rule()?);
                 }
                 // A later version's key: kept when it reads as a rule, else ignored.
@@ -345,7 +347,7 @@ mod tests {
             gate(&p, &o, BotFeature::CombatRoam, None, &ctx)
                 .sentence()
                 .as_deref(),
-            Some("This server does not allow Auto-Combat.")
+            Some("This server blocks Auto-Combat.")
         );
         let both =
             parse("policy_version = 1\n[automation]\nbuff = \"allow\"\n[bots]\nloot = \"allow\"")
@@ -354,7 +356,7 @@ mod tests {
             gate(&both, &o, BotFeature::Loot, None, &ctx)
                 .sentence()
                 .as_deref(),
-            Some("This server does not allow automated looting.")
+            Some("This server blocks automated looting.")
         );
         assert!(gate(&both, &o, BotFeature::SelfBuff, None, &ctx).is_allowed());
         let neither = parse("policy_version = 1\n[features]\nsense = \"deny\"").expect("valid");
@@ -371,7 +373,7 @@ mod tests {
         match gate(p, origin, f, None, &GateContext::default()) {
             Gate::Allowed if published_rule(p, f) => "Allowed",
             Gate::Allowed => "Unknown",
-            Gate::AtTheKeyboard { .. } => "At the keyboard",
+            Gate::AtTheKeyboard { .. } => "Attended only",
             Gate::NotAllowed { .. } => "Not allowed",
         }
     }
@@ -424,7 +426,7 @@ mod tests {
                 vec![
                     (SelfBuff, "Allowed"),
                     (Vitals, "Allowed"),
-                    (VendorTrip, "At the keyboard"),
+                    (VendorTrip, "Attended only"),
                     (Macros, "Unknown"),
                     (MultiClient, "Unknown"),
                 ],
@@ -437,9 +439,9 @@ mod tests {
                 vec![
                     (SelfBuff, "Allowed"),
                     (Follow, "Not allowed"),
-                    (Combat, "At the keyboard"),
-                    (CombatRoute, "At the keyboard"),
-                    (CombatRoam, "At the keyboard"),
+                    (Combat, "Attended only"),
+                    (CombatRoute, "Attended only"),
+                    (CombatRoam, "Attended only"),
                     // Hunting while away has no rule of its own and Auto-Combat is kept to the
                     // keyboard.
                     (CombatUnattended, "Not allowed"),
@@ -450,7 +452,7 @@ mod tests {
                 doc("[bots]\ndefault = \"allow\"\nloot = \"attended\"\nvendor_trip = \"deny\"\n"),
                 server.clone(),
                 "Allowed",
-                vec![(Loot, "At the keyboard"), (VendorTrip, "Not allowed")],
+                vec![(Loot, "Attended only"), (VendorTrip, "Not allowed")],
             ),
             (
                 "[automation] allowing every domain and [bots] naming one feature",

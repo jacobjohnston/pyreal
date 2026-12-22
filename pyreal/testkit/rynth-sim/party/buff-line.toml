@@ -1,0 +1,103 @@
+name = "buff-line"
+about = "Three players ask the buff bot at once: each is told a place, buffed in turn and told it is done; asking again in line is answered with the place."
+minutes = 10
+
+[[player]]
+name = "Mender"
+recipe = "life-support"
+at = "0xA9B40019 84 7.1 94"
+every_spell = true
+
+[player.settings.buff_bot]
+enabled = true
+buffs = ["Strength Self", "Endurance Self", "Armor Self", "Regeneration Self"]
+
+[[player]]
+name = "Penny"
+recipe = "two-handed"
+at = "0xA9B40019 86 7.1 94"
+
+[[player.step]]
+after = 5.0
+act = ["say /tell Mender, buffs"]
+
+[[player.step]]
+until = "chat Buffing complete"
+max_wait = 300
+act = []
+
+[[player]]
+name = "Marcus"
+recipe = "heavy-shield"
+at = "0xA9B40019 82 7.1 94"
+
+[[player.step]]
+after = 5.5
+act = ["say /tell Mender, !Buffs?"]
+
+[[player.step]]
+after = 8
+act = ["say /tell Mender, buffs"]
+
+[[player.step]]
+until = "chat already in the queue"
+act = []
+
+[[player.step]]
+until = "chat Buffing complete"
+max_wait = 300
+act = []
+
+[[player]]
+name = "Vessa"
+recipe = "summoner"
+at = "0xA9B40019 84 11.1 94"
+
+[[player.step]]
+after = 6.0
+act = ["say /tell Mender, BUFFS"]
+
+[[player.step]]
+until = "chat Buffing complete"
+max_wait = 300
+act = []
+
+[[expect]]
+about = "Penny got 4 buffs from the bot"
+who = "Penny"
+fact = "enchanted"
+with = { by = "Mender" }
+at_least = 4
+
+[[expect]]
+about = "Marcus got 4 buffs from the bot"
+who = "Marcus"
+fact = "enchanted"
+with = { by = "Mender" }
+at_least = 4
+
+[[expect]]
+about = "Vessa got 4 buffs from the bot"
+who = "Vessa"
+fact = "enchanted"
+with = { by = "Mender" }
+at_least = 4
+
+[[expect]]
+about = "Marcus was second in line"
+who = "Marcus"
+chat = "queue position is 2"
+at_least = 1
+
+[[expect]]
+about = "Vessa was third"
+who = "Vessa"
+chat = "queue position is 3"
+at_least = 1
+
+[[expect]]
+about = "No buff was left out for Penny"
+who = "Penny"
+chat = "Buffing complete. Buffs sent: 4."
+at_least = 1
+at_most = 1

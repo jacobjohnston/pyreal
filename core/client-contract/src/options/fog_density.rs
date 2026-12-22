@@ -13,8 +13,7 @@ use crate::view::PrefValue;
 pub const CAPTION: &str = "Fog Density";
 
 /// What the menu does, for the row's tooltip.
-pub const NOTE: &str = "Sets how thick the distance haze is. Original matches the original game. \
-                        Off draws no haze.";
+pub const NOTE: &str = "Adjust distant haze. Original uses AC's default haze. Off removes it.";
 
 /// No haze at all, stored as 1 as the ground cover's Off is.
 pub const OFF: i32 = 1;

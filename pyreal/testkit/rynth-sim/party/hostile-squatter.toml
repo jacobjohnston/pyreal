@@ -1,0 +1,69 @@
+name = "hostile-squatter"
+about = "One who never means to buy opens a trade with the shop and sits in it: a buyer who comes later is still served."
+known = "as in RynthAi, a trade nobody asked to buy in is never closed by the shop"
+minutes = 8
+conserved = [273, 77]
+
+[[player]]
+name = "Shopkeep"
+recipe = "war-mage"
+at = "0xA9B40019 84 7.1 94"
+items = [{ class = 77, count = 1 }]
+
+[player.settings.trade_shop]
+confirm_each_sale = false
+listing = [
+  { name = "Kabuton", class = 77, price = 10000 },
+]
+
+[[player.step]]
+after = 2
+act = ["ra tradeshop on"]
+say = "Opens the shop."
+
+[[player]]
+name = "Crook"
+recipe = "archer"
+at = "0xA9B40019 82 7.1 94"
+
+[[player.step]]
+after = 6
+act = ["trade Shopkeep"]
+say = "Opens a trade and says nothing."
+
+[[player.step]]
+after = 300
+act = ["close"]
+
+[[player]]
+name = "Penny"
+recipe = "two-handed"
+at = "0xA9B40019 86 7.1 94"
+items = [{ class = 273, count = 10000 }]
+
+[[player.step]]
+after = 200
+act = ["say /tell Shopkeep, !buy #1"]
+say = "Comes to buy three minutes later."
+
+[[player.step]]
+until = "chat Open a trade with the seller"
+act = ["trade Shopkeep"]
+
+[[player.step]]
+until = "trade theirs 1"
+act = ["add 273 10000"]
+
+[[player.step]]
+until = "trade they accepted"
+act = ["accept"]
+
+[[player.step]]
+until = "chat Thank you for your purchase"
+act = []
+
+[[expect]]
+about = "Penny has the Kabuton"
+who = "Penny"
+class = 77
+change = 1

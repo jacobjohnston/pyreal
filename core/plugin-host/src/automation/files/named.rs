@@ -625,7 +625,7 @@ impl super::super::Native {
         let f = self
             .files
             .clone()
-            .ok_or("There is no RynthSuite folder to keep files in.")?;
+            .ok_or("The RynthSuite folder is missing. File operations are unavailable.")?;
         // A route saved, renamed or moved out, in a subfolder too, is listed at once.
         if matches!(kind, Kind::Nav) {
             self.route_listing.forget();
@@ -639,7 +639,7 @@ impl super::super::Native {
                     reload: true,
                     layout: None,
                 }),
-                _ => Err("Buff profiles are entries in one list in the character's settings, so they have no file of their own. Pyreal has no buff profile editor yet.".into()),
+                _ => Err("Buff profiles share a list in character settings. They have no separate files. Pyreal cannot edit them yet.".into()),
             },
             Kind::Nav | Kind::Loot | Kind::Meta => self.plain_act(&f, kind, act),
         }
@@ -1065,13 +1065,13 @@ impl super::super::Native {
             Act::Choose(_) => Err(format!("Pick a {word} in its list.")),
             Act::Save => Err(match kind {
                 Kind::Nav => "Routes are kept as they are recorded: there is nothing unsaved.",
-                Kind::Loot => "Pyreal has no loot editor yet: a loot profile is saved by the tool that made it.",
+                Kind::Loot => "Use the Loot Editor to edit and save loot profiles.",
                 _ => "The meta saves on its own after every change in the Meta window.",
             }
             .into()),
             Act::New(_) => Err(match kind {
                 Kind::Nav => "Record a route in the Navigation window to make a new one.",
-                Kind::Loot => "Pyreal has no loot editor yet: make a loot profile in VTClassic or RynthAi and put it in the Loot folder.",
+                Kind::Loot => "Select New in the Loot Editor to create a profile, or copy a profile from VTClassic or RynthAi into the Loot folder.",
                 _ => "Make a new meta in the Meta window. Pick -- None -- in its file list and Save As a new name.",
             }
             .into()),

@@ -1034,6 +1034,14 @@ impl PluginHost {
             .and_then(automation::Native::take_pets_window)
     }
 
+    /// Whether `/ra tradeshop` asked the Trade Shop window open or closed since the last call.
+    pub fn take_trade_shop_window(&mut self) -> Option<bool> {
+        self.shared
+            .automation
+            .as_mut()
+            .and_then(automation::Native::take_trade_shop_window)
+    }
+
     /// Whether `/ra ammo show` asked for the Settings window at its Combat tab since the last
     /// call.
     pub fn take_ammo_window(&mut self) -> bool {
@@ -1138,6 +1146,13 @@ impl PluginHost {
     pub fn set_where_to_hunt(&mut self, w: automation::hunt::WhereToHunt) {
         if let Some(n) = self.shared.automation.as_mut() {
             n.set_where_to_hunt(w);
+        }
+    }
+
+    /// Start on the Navigation window: its route followed, Hunting a route on, a pause ended.
+    pub fn start_navigation(&mut self) {
+        if let Some(n) = self.shared.automation.as_mut() {
+            n.start_navigation();
         }
     }
 
@@ -3648,12 +3663,19 @@ impl PluginHost {
                     );
                     n.set_marks(self.automation_marks.clone());
                     self.shared.automation = Some(n);
-                    // The meta runner, the host's own package, comes with the first character.
-                    if self.index(automation::metas::RUNNER).is_none()
-                        && !self
-                            .pending
-                            .iter()
-                            .any(|p| matches!(p, Pending::Load(_, Why::Builtin)))
+                    // The meta runner, the host's own package, comes with the first character, and
+                    // one that was stopped starts again.
+                    if let Some(i) = self.index(automation::metas::RUNNER) {
+                        if self.plugins[i].state.status != Status::Running {
+                            self.pending.push_back(Pending::Reload(
+                                automation::metas::RUNNER.to_owned(),
+                                Why::Builtin,
+                            ));
+                        }
+                    } else if !self
+                        .pending
+                        .iter()
+                        .any(|p| matches!(p, Pending::Load(_, Why::Builtin)))
                     {
                         self.pending.push_back(Pending::Load(
                             automation::metas::runner_package(),
@@ -3766,6 +3788,10 @@ impl PluginHost {
         // is said).
         for line in std::mem::take(&mut self.route_lines) {
             match self.extension_line(&line) {
+                // Which plugins run is the player's to say, not a shared route's.
+                Some(c) if turns_a_plugin_on(&c) => self.tell(
+                    "A route or timed command attempted to enable a plugin. Enable plugins manually with /plugin or in the Plugins window.",
+                ),
                 Some(c) => typed.push(c),
                 None => self.shared.chat_out.push(line),
             }
@@ -5249,6 +5275,11 @@ impl PluginHost {
                 "{id} was suspended ({reason}). /plugin reload {id} starts it again."
             ));
             self.host_log(format!("{id} suspended: {reason}"));
+            if id == automation::metas::RUNNER {
+                if let Some(n) = self.shared.automation.as_mut() {
+                    n.metas_runner_stopped(&reason);
+                }
+            }
         }
         outcome
     }
@@ -5649,7 +5680,7 @@ impl PluginHost {
         self.carried_open.insert(id.to_owned(), open);
         let loaded = self.load_as(package, frame, state, builtin);
         self.carried_open.remove(id);
-        if let Some(name) = loaded {
+        if let Some(name) = loaded.filter(|_| why != Why::Builtin) {
             self.tell_life(id, &name, done);
         }
     }
@@ -5724,6 +5755,11 @@ impl PluginHost {
             ),
         }
     }
+}
+
+/// Whether a command is the host's own and would enable a plugin.
+fn turns_a_plugin_on(c: &pyreal_client_runtime::frame_hook::ExtensionCommand) -> bool {
+    c.verb == HOST_VERB && matches!(c.words.first().map(String::as_str), Some("enable" | "on"))
 }
 
 /// The entry chunk of a script written for UtilityBelt's scripting: the host's library runs the

@@ -321,6 +321,7 @@ fn journey_allow(opts: &Value, may_buff: bool) -> Result<(TravelAllow, bool), Ca
         },
         ends_when_stuck: false,
         cross_traps: true,
+        retry_portals: true,
     };
     Ok((allow, show))
 }
@@ -419,7 +420,7 @@ impl Call<'_, '_> {
     pub(crate) fn frame(&self, op: &str) -> Result<&HookFrame<'_>, CallError> {
         self.frame.ok_or_else(|| {
             CallError::Failed(format!(
-                "{op} is not available while the plugin loads outside the game"
+                "{op} is unavailable while the plugin loads outside the game"
             ))
         })
     }
@@ -602,7 +603,7 @@ impl Call<'_, '_> {
             v => Some(
                 v.as_f64()
                     .filter(|d| d.is_finite() && *d >= 0.0)
-                    .ok_or_else(|| bad("within is a number of metres"))?,
+                    .ok_or_else(|| bad("within is a number of meters"))?,
             ),
         };
         let monster = filter.get("monster").as_bool();
@@ -1117,7 +1118,7 @@ impl Call<'_, '_> {
                 v => v
                     .as_f64()
                     .filter(|r| r.is_finite() && *r >= 0.0)
-                    .ok_or_else(|| bad("a range is a number of metres")),
+                    .ok_or_else(|| bad("a range is a number of meters")),
             }
         };
         let goal = match name {
@@ -1205,6 +1206,7 @@ impl Call<'_, '_> {
             "nav.follow" => crate::nav::Goal::Follow {
                 object: arg_id(std::slice::from_ref(args.get("object")), 0)?,
                 range: range(3.0)?,
+                portals: false,
             },
             "nav.face" => crate::nav::Goal::Face {
                 heading: args
@@ -1604,7 +1606,7 @@ impl Call<'_, '_> {
         self.capability("peers.send", HostCapability::PeersLocal)?;
         if self.config.policy.peers_local == Some(0) {
             return Err(CallError::Failed(
-                "this world allows no coordination between clients".into(),
+                "this server allows no coordination between clients".into(),
             ));
         }
         let channel = arg_str(args, 0, "the channel")?.to_owned();
@@ -1930,7 +1932,7 @@ impl Call<'_, '_> {
             return Ok(Value::Int(self.shared.actions.refuse(
                 &me,
                 NAME,
-                "unavailable (this world has no contracts)",
+                "unavailable (this server has no contracts)",
             )));
         }
         if !frame.world.contract_trackers().contains_key(&id) {
@@ -2238,9 +2240,7 @@ impl HostCalls for Call<'_, '_> {
                     return Err(bad(format!("/{name} is the host's own command")));
                 }
                 if BOT_VERBS.contains(&name.as_str()) {
-                    return Err(bad(format!(
-                        "/{name} is a bot's command word, kept for the client's automation"
-                    )));
+                    return Err(bad(format!("/{name} is reserved for client automation")));
                 }
                 if let Some(f) = self.frame {
                     if f.is_client_command(&name) {
@@ -2959,6 +2959,12 @@ impl HostCalls for Call<'_, '_> {
                         "{path:?} is not a path inside the data folder"
                     )));
                 }
+                if path
+                    .split('/')
+                    .any(crate::automation::dun_routes::reserved_on_windows)
+                {
+                    return Ok(Value::Nil);
+                }
                 let id = self.slot.manifest.id.to_string();
                 Ok(self.files.read(&id, path).map_or(Value::Nil, |b| {
                     Value::from(String::from_utf8_lossy(&b).into_owned())
@@ -2976,6 +2982,16 @@ impl HostCalls for Call<'_, '_> {
                 if !pyreal_plugin_api::manifest::is_package_path(path) {
                     return Err(bad(format!(
                         "{path:?} is not a path inside the data folder"
+                    )));
+                }
+                // Windows opens a device, not a file, under these names in any folder.
+                if path
+                    .split('/')
+                    .any(crate::automation::dun_routes::reserved_on_windows)
+                    || path.contains(char::is_control)
+                {
+                    return Err(bad(format!(
+                        "{path:?} is not a valid filename on all supported platforms"
                     )));
                 }
                 // The folder's list leaves dot files out, so they would escape its cap.

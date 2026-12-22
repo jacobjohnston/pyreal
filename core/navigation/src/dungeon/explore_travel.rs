@@ -328,7 +328,7 @@ pub fn walk_to_spot(
             if via_hazard {
                 "the only ways go through lava/acid cells, which routes keep out of"
             } else {
-                "it is only reached by a drop (a jump down the bot can't walk), or isn't joined to where you stand"
+                "it is only reached by a drop (a jump down the macro cannot walk), or is not joined to where you stand"
             }
         ));
     }

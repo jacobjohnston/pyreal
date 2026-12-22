@@ -10,7 +10,7 @@
 //! and files, the pack as the rules see it, the commands, and the actions sent.
 
 mod rules;
-mod seen;
+pub(super) mod seen;
 mod session;
 #[cfg(test)]
 mod tests;
@@ -413,7 +413,7 @@ impl Native {
         }
         let policy = &self.world.policy;
         if self.world.obs.player_killer && !policy.pk_automation {
-            return Some("this world doesn't allow a player killer to automate.".to_owned());
+            return Some("this server blocks automation while you are PK.".to_owned());
         }
         let attended = self
             .autotrade
@@ -422,13 +422,10 @@ impl Native {
         match policy.rule(AutoDomain::Trade) {
             DomainRule::Allow => None,
             DomainRule::InteractiveOnly if attended => None,
-            DomainRule::InteractiveOnly => Some(
-                "this world allows trading by automation only while you are at the keyboard."
-                    .to_owned(),
-            ),
-            DomainRule::Deny => {
-                Some("this world doesn't allow automation to trade with players.".to_owned())
+            DomainRule::InteractiveOnly => {
+                Some("this server requires attended play for automated trades.".to_owned())
             }
+            DomainRule::Deny => Some("this server blocks automated player trades.".to_owned()),
         }
     }
 
@@ -489,7 +486,7 @@ impl Native {
             return no("you are buying from that shop, so AutoTrade stands aside.");
         }
         let Some(dirs) = self.trade_dirs() else {
-            return no("there is no settings folder to read a profile from.");
+            return no("cannot load a profile without a settings folder.");
         };
         // The character's folder is made, so the player can see where profiles go.
         if let Err(e) = disk::make_dirs(&dirs[0]) {
@@ -675,7 +672,7 @@ impl Native {
             );
         }
         let Some([own, server, every]) = self.trade_dirs() else {
-            return Err("AutoTrade: there is no settings folder to keep the list in.".to_owned());
+            return Err("AutoTrade cannot save the list. Settings folder missing.".to_owned());
         };
         let (dir, whom) = match scope {
             "g" => (every, "all of your characters on every server"),

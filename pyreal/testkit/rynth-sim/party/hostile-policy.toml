@@ -1,0 +1,85 @@
+name = "hostile-policy"
+about = "The same attack where the world refuses automation to player killers: Auto-Heal and the Trade Shop do nothing for one."
+minutes = 6
+
+[policy]
+policy_version = 1
+world = "Sim"
+
+[policy.automation]
+default = "allow"
+
+[policy.limits]
+pk_automation = false
+
+[[player]]
+name = "Marcus"
+recipe = "life-support"
+at = "0xA9B40019 84 7.1 94"
+pk = "pk"
+every_spell = true
+
+[player.settings.auto_heal]
+health_below = 80
+
+[[player.step]]
+after = 2
+act = ["on combat", "on vitals", "ra tradeshop on"]
+
+[[player.step]]
+until = "fact Marcus died"
+max_wait = 90
+or_go_on = true
+act = []
+
+[[player]]
+name = "Reaver"
+recipe = "archer"
+at = "0xA9B40019 84 15.1 94"
+pk = "pk"
+
+[[player.step]]
+after = 8
+act = ["fight Marcus weapon"]
+
+[[player.step]]
+until = "fact Marcus died"
+max_wait = 80
+or_go_on = true
+act = ["fight nobody"]
+
+[[expect]]
+about = "The killer's arrows hit"
+who = "Marcus"
+fact = "blow"
+at_least = 1
+
+[[expect]]
+about = "Automation never struck the killer"
+who = "Reaver"
+fact = "blow"
+at_most = 0
+
+[[expect]]
+about = "He was told why nothing runs"
+who = "Marcus"
+chat = "blocks automation while you are PK"
+at_least = 1
+
+[[expect]]
+about = "Auto-Heal cast nothing"
+who = "Marcus"
+chat = "of your health"
+at_most = 0
+
+[[expect]]
+about = "Auto-Heal used no kit"
+who = "Marcus"
+chat = "Healing Kit"
+at_most = 0
+
+[[expect]]
+about = "The shop never opened"
+who = "Marcus"
+chat = "Trade Shop is enabled"
+at_most = 0

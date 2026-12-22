@@ -337,43 +337,35 @@ pub enum PluginError {
 impl std::fmt::Display for PluginError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotHttps(u) => write!(f, "{u} is not an https:// address"),
+            Self::NotHttps(u) => write!(f, "Enter an HTTPS URL. Received {u}"),
             Self::AlreadyAdded(u) => write!(f, "{u} is already a source"),
-            Self::FirstPartyStays => f.write_str("Dereth's own source cannot be removed"),
+            Self::FirstPartyStays => f.write_str("The default Dereth source cannot be removed"),
             Self::NoSource(u) => write!(f, "{u} is not one of your sources"),
             Self::NotListed { source, id } => write!(f, "{source} does not list {id}"),
             Self::NeedsNewerPyreal { name, api } => {
-                write!(f, "{name} needs a newer Dereth (plugin API {api})")
+                write!(f, "{name} requires a newer client with plugin API {api}")
             }
             Self::NeedsFeatures { name, features } => write!(
                 f,
-                "{name} needs {}, which this Pyreal does not have yet",
+                "{name} requires {}, which this version of Pyreal does not support",
                 features.join(", ")
             ),
             Self::OtherGame { name, game } => {
-                write!(f, "{name} is written for another game ({game})")
+                write!(f, "{name} is for {game}")
             }
             Self::FirstPartyOnly(id) => {
-                write!(
-                    f,
-                    "{id} is Dereth's own and installs only from Dereth's source"
-                )
+                write!(f, "Install {id} from the official Dereth source only")
             }
-            Self::FromAnotherSource { id, source } => write!(
-                f,
-                "{id} is installed from {source}; remove it first to install it from here"
-            ),
+            Self::FromAnotherSource { id, source } => {
+                write!(f, "Uninstall {id} from {source} before installing it here")
+            }
             Self::UpToDate { name, version } => write!(f, "{name} {version} is up to date"),
-            Self::BadZipUrl(z) => write!(
-                f,
-                "the source names its zip as {z:?}, not an https:// address"
-            ),
-            Self::Mismatch { name, why } => write!(f, "{name} was not installed: {why}"),
-            Self::NotInstalled(id) => write!(f, "no plugin {id} is installed"),
-            Self::NoPluginIn(d) => write!(
-                f,
-                "{d} has no plugin.toml, and neither do the folders in it"
-            ),
+            Self::BadZipUrl(z) => write!(f, "The plugin ZIP needs an HTTPS URL. Found {z:?}"),
+            Self::Mismatch { name, why } => write!(f, "Installation of {name} failed ({why})."),
+            Self::NotInstalled(id) => write!(f, "Plugin {id} is not installed"),
+            Self::NoPluginIn(d) => {
+                write!(f, "No plugin.toml file was found in {d} or its subfolders")
+            }
             Self::FolderListed(d) => write!(f, "{d} is already on the list"),
             Self::FolderNotListed(d) => write!(f, "{d} is not on the list"),
             Self::Io(e) => f.write_str(e),
@@ -1234,8 +1226,8 @@ impl<K: Keep> Shelf<K> {
     pub fn said_waiting(&self) -> Option<String> {
         match self.pending().iter().filter(|p| !p.automatic).count() {
             0 => None,
-            1 => Some("1 plugin update is waiting.".to_owned()),
-            n => Some(format!("{n} plugin updates are waiting.")),
+            1 => Some("1 plugin update available.".to_owned()),
+            n => Some(format!("{n} plugin updates available.")),
         }
     }
 
@@ -1432,7 +1424,7 @@ impl Refresh {
         fetched: Option<Result<Vec<u8>, String>>,
         now: u64,
     ) -> Option<Download> {
-        let fetched = fetched.unwrap_or_else(|| Err("no answer".to_owned()));
+        let fetched = fetched.unwrap_or_else(|| Err("No response".to_owned()));
         match self.fetching.take() {
             Some(Fetching::List(url)) => {
                 let new = shelf.record_read(&url, fetched, now).unwrap_or_else(|e| {
@@ -1659,11 +1651,11 @@ impl LocalView {
     /// The folder on the list `listed`, which holds no plugin of its own.
     fn empty(listed: &Path) -> Self {
         let problem = if !listed.is_dir() {
-            "This folder is not there any more."
+            "Folder no longer exists."
         } else if plugins_in(listed).is_empty() {
-            "This folder no longer holds a plugin."
+            "No plugin found in this folder."
         } else {
-            "Its plugins are listed under another folder on the list."
+            "These plugins already appear under another folder."
         };
         Self {
             problem: Some(problem.to_owned()),
@@ -1710,18 +1702,18 @@ impl LocalView {
                 v.needs_newer_pyreal = !host.runs(m.api);
                 v.problem = match cannot_run(m) {
                     Some(PluginError::NeedsFeatures { features, .. }) => Some(format!(
-                        "It needs {}, which this Pyreal does not have yet.",
+                        "This plugin requires {}, which this version of Pyreal does not support.",
                         features.join(", ")
                     )),
                     Some(PluginError::OtherGame { .. }) => {
-                        Some("It is written for another game.".to_owned())
+                        Some("This plugin is for another game.".to_owned())
                     }
                     _ => None,
                 };
                 v.in_place_of_installed = l.loaded && installed;
                 v.id_taken = !l.loaded;
             }
-            Err(e) => v.problem = Some(format!("Its plugin.toml does not read: {e}")),
+            Err(e) => v.problem = Some(format!("The plugin.toml file could not be read ({e}).")),
         }
         v
     }

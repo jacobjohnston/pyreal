@@ -55,7 +55,7 @@ pub fn core_module(wasm: &[u8]) -> Result<Cow<'_, [u8]>, String> {
     for payload in wasmparser::Parser::new(0).parse_all(wasm) {
         if let wasmparser::Payload::ModuleSection {
             unchecked_range, ..
-        } = payload.map_err(|e| format!("the component does not read: {e}"))?
+        } = payload.map_err(|e| format!("could not read the component: {e}"))?
         {
             modules.push(&wasm[unchecked_range]);
         }

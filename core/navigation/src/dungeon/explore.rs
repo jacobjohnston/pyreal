@@ -417,7 +417,7 @@ fn lay_explore_once(
         if holes > 0 || log.holes_left > 0 {
             let mut n = format!("holes: {holes} walked round");
             if log.holes_left > 0 {
-                n += &format!(", {} with no way round", log.holes_left);
+                n += &format!(", {} with no path around", log.holes_left);
             }
             add_note(log, &n);
         }

@@ -1158,7 +1158,7 @@ fn plan_in_room(
     let left = log.holes_left;
     log.end_holes();
     if round == 0 && left > left0 {
-        return Err("no way round what is placed there");
+        return Err("no path around what is placed there");
     }
     if round == 0 && !moved {
         return Err(STRAIGHT_WALK_CLEAR_WHY);
@@ -1242,7 +1242,7 @@ pub fn lead_patrol_past_portals(
         if let Some(b) = best {
             start_idx = b;
             corners.clear();
-            log.push(format!("DunNav-Patrol: no way round a portal to the first waypoint in sight; starting at waypoint {b} instead"));
+            log.push(format!("DunNav-Patrol: no path around a portal to the first waypoint in sight; starting at waypoint {b} instead"));
         } else {
             log.push(
                 "DunNav-Patrol: no way to the patrol from here that keeps out of the portal(s)"

@@ -185,13 +185,13 @@ impl DunTarget {
         }
         if nums.len() != 3 {
             return Err(format!(
-                "a spot is three numbers, x y z (landblock-local metres); got {}",
+                "a spot is three numbers, x y z (landblock-local meters); got {}",
                 nums.len()
             ));
         }
         if nums.iter().any(|v| v.abs() > MAX_COORDINATE) {
             return Err(format!(
-                "x, y and z are landblock-local metres (within {})",
+                "x, y and z are landblock-local meters (within {})",
                 fixed(MAX_COORDINATE, 0)
             ));
         }
@@ -803,7 +803,7 @@ pub fn try_build_route(w: &RouteWorld<'_>, t: &DunTarget) -> Result<DunRouteBuil
             let rooms = build_rooms(graph, geo, None, true);
             let Some(cells) = rooms.cells.get(*n) else {
                 return Err(format!(
-                    "there is no room {n}: this dungeon's rooms are 0 to {} (/ra dunroute where says which you are in)",
+                    "invalid room {n}. Choose 0 to {}. Use /ra dunroute where to check your room",
                     rooms.cells.len().saturating_sub(1)
                 ));
             };
@@ -883,7 +883,7 @@ pub fn try_build_route(w: &RouteWorld<'_>, t: &DunTarget) -> Result<DunRouteBuil
             if via_hazard {
                 "the only ways go through lava/acid cells, which routes keep out of"
             } else {
-                "it is only reached by a drop (a jump down the bot can't walk), or isn't joined to where you stand"
+                "it is only reached by a drop (a jump down the macro cannot walk), or is not joined to where you stand"
             }
         ));
     }
@@ -979,7 +979,7 @@ pub fn try_build_route(w: &RouteWorld<'_>, t: &DunTarget) -> Result<DunRouteBuil
         for (k, _) in unresolved {
             if said.insert(k) {
                 b.notes.push(format!(
-                    "a leg passes portal '{}' closer than {} m: no way round was found, and touching it takes you through",
+                    "a leg passes portal '{}' closer than {} m: no path around was found, and touching it takes you through",
                     others[k].name,
                     hashes(others[k].radius, 1)
                 ));

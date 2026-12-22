@@ -100,7 +100,10 @@ pub enum PlanError {
 impl core::fmt::Display for PlanError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            PlanError::NoEndpoint => write!(f, "This world has no address."),
+            PlanError::NoEndpoint => write!(
+                f,
+                "No valid connection address is available for this server."
+            ),
             PlanError::NoDats => write!(f, "Choose the data files first."),
             PlanError::NoAccount => write!(f, "Enter an account name."),
         }

@@ -388,7 +388,7 @@ impl Nearby {
         };
         // A trap set off on the way: Pyreal's rule for a corpse, kept for a chest too.
         if let (Some(what), false) = (&facts.trapped, self.phase == Phase::Looting) {
-            let why = format!("the way to it set off the {what}");
+            let why = format!("approaching it triggered the {what}");
             self.leave(now, &why, Leave::Never, notes);
             return;
         }
@@ -724,7 +724,7 @@ impl Nearby {
                 m.until = now + SKIP;
                 self.last = format!("skipped the {name}: {why}.");
                 notes.push(format!(
-                    "Nearby chests: skipped the {name} because {why}. It is tried again in 10 minutes."
+                    "Nearby chests: skipped the {name} because {why}. Retrying in 10 minutes."
                 ));
             }
             Leave::Never => {

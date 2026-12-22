@@ -378,7 +378,7 @@ fn the_texture_list_is_kept_in_rynthais_file_and_each_change_lays_a_running_patr
     let mut nowhere = Native::open(None, "Thistledown", "Mira");
     assert_eq!(
         nowhere.hazard_word(&words("texture add 0x05000001"), None, None),
-        Err("There is no settings folder to keep the hazard textures in.".to_owned())
+        Err("Hazard textures could not be saved. The settings folder is missing.".to_owned())
     );
 }
 

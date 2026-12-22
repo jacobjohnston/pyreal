@@ -251,11 +251,9 @@ pub fn fields(ty: i64) -> Option<&'static [Field]> {
 pub fn never_matches(ty: i64) -> Option<&'static str> {
     match ty {
         6 => Some("VTank never matched a damage percent, so Pyreal never does."),
-        14..=17 => Some(
-            "Pyreal doesn't read items' colors, so a color never matches. It is kept as it is.",
-        ),
+        14..=17 => Some("Pyreal cannot read item colors. Color rules are saved but never match."),
         t if fields(t).is_none() && t != DISABLED && !(14..=17).contains(&t) => {
-            Some("Pyreal doesn't know this requirement, so it never matches. It is kept as it is.")
+            Some("Unsupported requirement. Pyreal saves it, but it never matches.")
         }
         _ => None,
     }
@@ -279,7 +277,7 @@ pub fn type_name(ty: i64) -> String {
         11 => "Number property has flags",
         12 => "Number property is",
         13 => "Number property is not",
-        14 => "Color (armour group)",
+        14 => "Color (armor group)",
         15 => "Color (slot)",
         16 => "Color (any slot)",
         17 => "Slot palette is",

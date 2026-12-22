@@ -771,7 +771,7 @@ impl Windows {
             );
             if ui.ctx.input.hover(&r) {
                 let says = if line.is_empty() {
-                    "This button has no chat line yet.".to_owned()
+                    "No chat command assigned.".to_owned()
                 } else if live {
                     format!("Sends {line}")
                 } else {
@@ -879,7 +879,7 @@ impl Windows {
             let colour_r = Rect::new(colour_x, cy, ctl, ctl);
             if flat::swatch(
                 ui,
-                &format!("colour {n}"),
+                &format!("color {n}"),
                 colour_r,
                 b.tile_colour(),
                 Look::Plain,
@@ -1091,7 +1091,7 @@ impl Windows {
                 cell,
                 cell,
             );
-            if flat::swatch(ui, &format!("colour {name}"), r, *colour, Look::Plain) {
+            if flat::swatch(ui, &format!("color {name}"), r, *colour, Look::Plain) {
                 picked = Some(*colour);
             }
             flat::tile(ui, r.inset(ui.px(2.0)), *colour, &letter, false);

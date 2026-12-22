@@ -187,7 +187,7 @@ fn a_client_refused_by_the_servers_own_limit_says_so_in_the_list() {
     let row = view.rows.iter().find(|r| r.character == "Kaelis").unwrap();
     assert_eq!(
         row.refused.as_deref(),
-        Some("The server refused this sign-in: too many characters from this address.")
+        Some("Login failed. The server reported that it is full. The limit on simultaneous logins from this IP address may have been reached.")
     );
     assert!(!row.signed_in);
 }

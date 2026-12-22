@@ -301,7 +301,7 @@ pub fn values_choosing(preset: Preset, adapter: &Adapter) -> Vec<(&'static str, 
 pub const SUGGESTION_CAPTION: &str = "Suggested Preset";
 
 /// What the row does, for its tooltip.
-pub const SUGGESTION_NOTE: &str = "The quality preset that suits this graphics card.";
+pub const SUGGESTION_NOTE: &str = "Recommended settings for your GPU.";
 
 /// The button that sets the suggested preset.
 #[must_use]

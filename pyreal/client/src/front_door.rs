@@ -1343,11 +1343,11 @@ impl FrontDoor {
 }
 
 /// What a Play Several client says when its account has no kept password.
-pub const NO_KEPT_PASSWORD: &str = "Pyreal has no password kept for this account. Log in to it \
-     once from the world list with Remember the password ticked.";
+pub const NO_KEPT_PASSWORD: &str = "No saved password for this account. Log in from the server \
+     list with Remember password checked.";
 
 /// What Play Several says of a client it could not start.
-pub const NOT_STARTED: &str = "Pyreal could not open another window for this character.";
+pub const NOT_STARTED: &str = "A new window could not be opened for this character.";
 
 /// The pair of `kind` in the folder typed, checked; `None` when the field is empty.
 fn check_pair(kind: SetKind, typed: &str, id: &str) -> Result<Option<DatSet>, String> {
@@ -1358,12 +1358,12 @@ fn check_pair(kind: SetKind, typed: &str, id: &str) -> Result<Option<DatSet>, St
     let set = check_folder(kind, Path::new(typed), id)?;
     match (kind, set.kind) {
         (SetKind::Original, SetKind::Classic) => Err(format!(
-            "The portal.dat and cell.dat in {typed} are later than the 1999 Retail CD. Choose \
-             that folder for February 2005."
+            "The portal.dat and cell.dat files in {typed} are newer than the 1999 Retail CD files. \
+             Select this folder under February 2005."
         )),
         (SetKind::Classic, SetKind::Original) => Err(format!(
-            "The portal.dat and cell.dat in {typed} are from the 1999 Retail CD. Choose that \
-             folder for 1999 Retail CD."
+            "The portal.dat and cell.dat files in {typed} are from the 1999 Retail CD. Select this \
+             folder under 1999 Retail CD."
         )),
         _ => Ok(Some(set)),
     }
@@ -1374,10 +1374,10 @@ fn missing_set_text(missing: MissingSet) -> String {
     match missing {
         MissingSet::Modern => "Choose the End of Retail folder in Data Files.",
         MissingSet::Classic => {
-            "This world needs the February 2005 files. Choose that folder in Data Files."
+            "Select the February 2005 folder in Data Files to play on this server."
         }
         MissingSet::Original => {
-            "This world needs the 1999 Retail CD files. Choose that folder in Data Files."
+            "Select the 1999 Retail CD folder in Data Files to play on this server."
         }
     }
     .to_owned()
@@ -1581,7 +1581,7 @@ impl Vault for SystemVault {
             Ok(p) => Ok(Some(p)),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(e) => Err(pyreal_launch::vault::VaultError(format!(
-                "The secret store could not read a password: {e}"
+                "The saved password could not be read. {e}"
             ))),
         }
     }
@@ -1593,9 +1593,7 @@ impl Vault for SystemVault {
         secret: &str,
     ) -> Result<(), pyreal_launch::vault::VaultError> {
         Self::entry(target)?.set_password(secret).map_err(|e| {
-            pyreal_launch::vault::VaultError(format!(
-                "The secret store could not keep a password: {e}"
-            ))
+            pyreal_launch::vault::VaultError(format!("The password could not be saved. {e}"))
         })
     }
 
@@ -1603,7 +1601,7 @@ impl Vault for SystemVault {
         match Self::entry(target)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(e) => Err(pyreal_launch::vault::VaultError(format!(
-                "The secret store could not delete a password: {e}"
+                "The saved password could not be deleted. {e}"
             ))),
         }
     }
@@ -2285,7 +2283,7 @@ mod tests {
         let e = door.set_dats(&m, &o, &o).unwrap_err();
         assert!(e.contains("from the 1999 Retail CD"), "{e}");
         let e = door.set_dats(&m, &c, &c).unwrap_err();
-        assert!(e.contains("later than the 1999 Retail CD"), "{e}");
+        assert!(e.contains("newer than the 1999 Retail CD"), "{e}");
         assert_eq!(door.view().dats, dats, "a refused folder changes nothing");
         door.set_dats(&m, &c, "").unwrap();
         let dats = door.view().dats;
@@ -2328,10 +2326,10 @@ mod tests {
         door.set_dats(&m, "", "").unwrap();
         w.era = Some("launch".into());
         let e = second(&door, &w).unwrap_err();
-        assert!(e.contains("needs the 1999 Retail CD files"), "{e}");
+        assert!(e.contains("Select the 1999 Retail CD folder"), "{e}");
         w.era = Some("infiltration".into());
         let e = second(&door, &w).unwrap_err();
-        assert!(e.contains("needs the February 2005 files"), "{e}");
+        assert!(e.contains("Select the February 2005 folder"), "{e}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2755,7 +2753,7 @@ mod tests {
         );
         assert_eq!(
             pyreal_launch::several::ONE_AT_A_TIME,
-            "This server does not allow more than one character at a time."
+            "This server allows you to log in with only one character at a time."
         );
         // The list still shows every character; with all three ticked, only the two that don't
         // play carry the world's line.

@@ -78,7 +78,7 @@ fn auto_buff_switched_on_casts_the_standard_profile_and_its_row_says_so() {
     let sent = run.sent();
     assert!(
         sent.iter().any(|s| s.starts_with("ChangeCombatMode")),
-        "into the magic stance first: {sent:?}"
+        "into magic mode first: {sent:?}"
     );
     let status = run.host().automation().expect("engine").status();
     let row = status.feature(BotFeature::SelfBuff).expect("row");
@@ -274,7 +274,7 @@ fn the_gate_refuses_auto_buff_then_allows_it_then_at_the_keyboard_waits_while_th
     assert!(run
         .printed()
         .iter()
-        .any(|l| l.contains("This server does not allow Auto-Buff.")));
+        .any(|l| l.contains("This server blocks Auto-Buff.")));
     run.host()
         .set_world_policy_from(policy(BotRule::Allow, 10), origin.clone());
     run.host()

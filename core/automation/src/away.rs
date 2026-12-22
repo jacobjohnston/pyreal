@@ -388,7 +388,7 @@ impl<C: From<Command>> Activity<C> for Tally {
                 buffs,
             });
             s.phase = Some(Recovering::Dead);
-            s.doing = Some("Waiting to come back to life.".into());
+            s.doing = Some("Waiting for respawn.".into());
             s.recovery_notes.push(line);
         }
         if matches!(s.phase(), Recovering::Hunting) && w.position.is_some() {
@@ -460,9 +460,10 @@ impl<C: From<Command>> Activity<C> for Tally {
 /// The row's settings line.
 fn settings_line(s: &AwaySettings) -> String {
     if s.corpse {
-        "After a death it rebuffs, goes back and takes the corpse back.".to_owned()
+        "After respawning, the character rebuffs and returns to recover items from the corpse."
+            .to_owned()
     } else {
-        "After a death it rebuffs and goes back, leaving the corpse.".to_owned()
+        "After respawning, the character rebuffs and returns to the location of death. The hunt resumes without recovering items from the corpse.".to_owned()
     }
 }
 
@@ -526,10 +527,12 @@ impl<C: From<Command>> Activity<C> for Recovery {
         let s = self.s.borrow();
         let why = match s.phase() {
             Recovering::Hunting | Recovering::Corpse(_) => return None,
-            Recovering::Dead => "The character died. Waiting to come back to life.",
-            Recovering::Rebuff { .. } => "Waiting for the buffs the death took off.",
-            Recovering::Back { .. } => "Going back to where the character died.",
-            Recovering::Return { .. } => "Walking back to where the hunt began.",
+            Recovering::Dead => "The character has died. Waiting for respawn.",
+            Recovering::Rebuff { .. } => "Waiting for buffs lost on death to be restored.",
+            Recovering::Back { .. } => "Returning to the location of death.",
+            Recovering::Return { .. } => {
+                "Returning to where the hunt left off or, if unknown, the starting point."
+            }
         };
         Some(Want::because(why))
     }
@@ -561,7 +564,7 @@ impl<C: From<Command>> Activity<C> for Recovery {
                     since: now,
                     landed: now,
                 });
-                s.doing = Some("Waiting for the buffs the death took off.".into());
+                s.doing = Some("Waiting for buffs lost on death to be restored.".into());
                 Step::Working
             }
             Recovering::Rebuff { since, mut landed } => {
@@ -589,10 +592,10 @@ impl<C: From<Command>> Activity<C> for Recovery {
                 if had > 0 {
                     let on = death.buffs.intersection(&back).count();
                     let line = if on == had {
-                        format!("All {had} buffs are back on.")
+                        format!("All {had} buffs have been restored.")
                     } else {
                         format!(
-                            "{on} of {had} buffs came back. Recovery went on without the other {}.",
+                            "{on} of {had} buffs restored. Recovery continued without the remaining {}.",
                             had - on
                         )
                     };
@@ -602,7 +605,7 @@ impl<C: From<Command>> Activity<C> for Recovery {
                     sent: false,
                     tries: 0,
                 });
-                s.doing = Some("Going back to where the character died.".into());
+                s.doing = Some("Returning to the location of death.".into());
                 Step::Working
             }
             Recovering::Back { sent: true, .. } | Recovering::Return { sent: true } => {
@@ -612,7 +615,7 @@ impl<C: From<Command>> Activity<C> for Recovery {
                 let to = death.place.or(s.anchor);
                 if !far(to, w.position.as_ref(), s.settings.near) || to.is_none() {
                     s.phase = Some(Recovering::Corpse(CorpseStep::Looking(now)));
-                    s.doing = Some("Looking for the corpse.".into());
+                    s.doing = Some("Searching for the corpse.".into());
                     return Step::Working;
                 }
                 s.phase = Some(Recovering::Back { sent: true, tries });
@@ -683,11 +686,11 @@ impl<C: From<Command>> Activity<C> for Recovery {
                     let line = way_back(view.world.journeys.last());
                     Self::note(&mut s, line);
                     s.phase = Some(Recovering::Corpse(CorpseStep::Looking(view.now)));
-                    s.doing = Some("Looking for the corpse.".into());
+                    s.doing = Some("Searching for the corpse.".into());
                 } else {
                     Self::note(
                         &mut s,
-                        format!("The way back failed because {why}. It tries again."),
+                        format!("The return attempt failed because {why}. Retrying."),
                     );
                     s.phase = Some(Recovering::Back {
                         sent: false,
@@ -699,7 +702,7 @@ impl<C: From<Command>> Activity<C> for Recovery {
                 if !ok {
                     Self::note(
                         &mut s,
-                        format!("The walk back failed because {why}. It tries again."),
+                        format!("The return to the hunt failed because {why}. Retrying."),
                     );
                 }
                 s.phase = Some(Recovering::Return { sent: false });
@@ -730,7 +733,7 @@ impl<C: From<Command>> Activity<C> for Recovery {
 #[must_use]
 pub fn way_back(j: Option<&crate::world::Journey>) -> String {
     let Some(j) = j else {
-        return "Went back to where the character died.".to_owned();
+        return "Returned to the location of death.".to_owned();
     };
     let mut by = Vec::new();
     match j.recalls {
@@ -746,13 +749,13 @@ pub fn way_back(j: Option<&crate::world::Journey>) -> String {
     // Whole metres, written without a cast.
     let walked = format!("{:.0}", j.walked.max(0.0));
     match (by.is_empty(), walked.as_str()) {
-        (true, w) => format!("Walked back {w} metres to where the character died."),
+        (true, w) => format!("Walked {w} meters back to the location of death."),
         (false, "0") => format!(
-            "Went back by {} to where the character died.",
+            "Returned to the location of death via {}.",
             by.join(" and ")
         ),
         (false, w) => format!(
-            "Went back by {}, walking {w} metres, to where the character died.",
+            "Returned to the location of death via {}, including {w} meters on foot.",
             by.join(" and ")
         ),
     }
@@ -769,7 +772,8 @@ impl CorpseRun {
     fn done(s: &mut State, line: String) {
         s.corpse_notes.push(line);
         s.phase = Some(Recovering::Return { sent: false });
-        s.doing = Some("Walking back to where the hunt began.".into());
+        s.doing =
+            Some("Returning to where the hunt left off or, if unknown, the starting point.".into());
     }
 }
 
@@ -804,7 +808,8 @@ impl<C: From<Command>> Activity<C> for CorpseRun {
 
     fn want(&mut self, _: &View<'_>) -> Option<Want> {
         let s = self.s.borrow();
-        matches!(s.phase(), Recovering::Corpse(_)).then(|| Want::because("Taking the corpse back."))
+        matches!(s.phase(), Recovering::Corpse(_))
+            .then(|| Want::because("Recovering items from the corpse."))
     }
 
     fn next(&mut self, view: &View<'_>, _: &mut Budget<'_>) -> Step<C> {
@@ -813,7 +818,10 @@ impl<C: From<Command>> Activity<C> for CorpseRun {
             return Step::Working;
         };
         if !s.settings.corpse {
-            Self::done(&mut s, "The corpse was left, as set.".into());
+            Self::done(
+                &mut s,
+                "Corpse recovery skipped according to the current settings.".into(),
+            );
             return Step::Working;
         }
         let inv = view.world.inventory.as_deref();
@@ -823,7 +831,7 @@ impl<C: From<Command>> Activity<C> for CorpseRun {
                 if view.now.saturating_sub(since) >= s.settings.corpse_wait {
                     Self::done(
                         &mut s,
-                        "The corpse was not found where the character died, so it was left.".into(),
+                        "No corpse was found at the location of death. Recovery skipped.".into(),
                     );
                 }
             } else {

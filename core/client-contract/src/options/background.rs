@@ -12,12 +12,12 @@ use crate::view::PrefValue;
 pub const SLOW_DOWN_IN_BACKGROUND: &str = crate::options::names::DISPLAY_SLOW_DOWN_IN_BACKGROUND;
 
 /// The box's caption.
-pub const CAPTION: &str = "Slow Down in the Background";
+pub const CAPTION: &str = "Limit Background FPS";
 
 /// What the box does, for the row's tooltip.
 pub const NOTE: &str =
-    "Draws about two frames a second while another window is active, and returns to full speed \
-     when you click back into Pyreal. This saves power and keeps your computer cooler.";
+    "Limit Pyreal to about 2 FPS in the background to save power and reduce heat. Return to full \
+     speed when the window is active.";
 
 /// The milliseconds between frames while slowed: about two a second.
 pub const SLOWED_FRAME_MS: u32 = 500;

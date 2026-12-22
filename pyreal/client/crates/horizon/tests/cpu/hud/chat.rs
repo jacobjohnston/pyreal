@@ -1062,6 +1062,78 @@ fn ra_mobwhere_is_answered_here_from_the_journals_spawns_and_sent_nowhere() {
 }
 
 #[test]
+fn ra_ginv_and_ra_translate_are_answered_here_and_sent_nowhere() {
+    let mut state = in_world();
+    state.chat_draft.clear();
+    let mut h = Harness::new(Default::default());
+    h.frame(&state);
+    let out = say(&mut h, &state, "/ra ginv gold ring");
+    assert!(sent(&out).is_empty(), "nothing reaches the world");
+    assert_eq!(shown(&out), ["Searching Global Inventory for gold ring."]);
+    assert_eq!(h.ui.windows.global_inventory.search, "gold ring");
+    let out = say(&mut h, &state, "/ra translate send fr");
+    assert!(sent(&out).is_empty());
+    assert_eq!(shown(&out).len(), 1);
+    assert!(shown(&out)[0].contains("Send: fr"), "{:?}", shown(&out));
+}
+
+#[test]
+fn a_typed_line_goes_to_chat_translate_only_while_it_translates_what_is_typed() {
+    let mut state = in_world();
+    state.chat_draft.clear();
+    let mut h = Harness::new(Default::default());
+    h.frame(&state);
+    let out = say(&mut h, &state, "/f hello");
+    assert_eq!(sent(&out).len(), 1, "said at once while it is off");
+    // The game took the fellowship as the talk focus.
+    state.chat_focus.focus = 3;
+    let t = &mut h.ui.windows.translate;
+    t.settings.enabled = true;
+    t.settings.outbound = true;
+    t.settings.key = "k".into();
+    h.ui.options.rynthsuite = false;
+    h.ui.windows.rynthsuite = false;
+    h.frame(&state);
+    let out = say(&mut h, &state, "/f hello");
+    assert_eq!(sent(&out).len(), 1, "said at once while RynthSuite is off");
+    h.ui.options.rynthsuite = true;
+    h.ui.windows.rynthsuite = true;
+    h.frame(&state);
+    let out = say(&mut h, &state, "/f hello");
+    assert!(sent(&out).is_empty(), "held for its translation");
+    // Chat Translate takes it up at the next frame's start.
+    h.frame(&state);
+    assert_eq!(h.ui.windows.translate.engine.outbox.len(), 1);
+}
+
+#[test]
+fn ra_xp_is_answered_here_from_the_experience_trackers_session_and_sent_nowhere() {
+    let mut state = in_world();
+    state.chat_draft.clear();
+    state.level = 10;
+    state.total_xp = 50_000;
+    state.level_totals = (0..20_u64).map(|l| l * 10_000).collect::<Vec<_>>().into();
+    let mut h = Harness::new(Default::default());
+    h.frame(&state);
+    let out = say(&mut h, &state, "/ra xp");
+    assert!(sent(&out).is_empty(), "nothing reaches the world");
+    let said = shown(&out);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].starts_with("You earned 0 XP in 00:00:")
+            && said[0].ends_with("XP needed for level 11: 60,000."),
+        "{said:?}"
+    );
+    let out = say(&mut h, &state, "/ub xp 15");
+    assert!(shown(&out)[0].ends_with("XP needed for level 15: 100,000."));
+    let out = say(&mut h, &state, "/ra xp soon");
+    assert_eq!(
+        shown(&out),
+        ["Enter /ra xp followed by a level from 2 to 2000. Omit the level to use the next level."]
+    );
+}
+
+#[test]
 fn leave_and_join_hide_and_show_a_channel_here_and_send_nothing_to_the_world() {
     use pyreal_horizon::ui::channels::Channel;
     use pyreal_horizon::ui::game::ChatLine;
@@ -1689,7 +1761,7 @@ fn a_world_that_keeps_quiet_replies_off_shows_the_answer_and_one_that_refuses_sa
     assert!(kept.is_empty());
     assert_eq!(
         h.ui.windows.asked_note.as_deref(),
-        Some("This world does not answer quest questions.")
+        Some("This server does not respond to quest queries.")
     );
 }
 

@@ -1,0 +1,111 @@
+name = "buff-list"
+about = "A buff bot with a list: the name on it and a fellow are buffed, a stranger is refused, and one who walks away mid-buff is left."
+known = "as in RynthAi, the Buff bot counts a buff that fizzled as cast, so one can be missing"
+minutes = 12
+
+[[player]]
+name = "Mender"
+recipe = "life-support"
+at = "0xA9B40019 84 7.1 94"
+every_spell = true
+
+[player.settings.buff_bot]
+enabled = true
+anyone_may_ask = false
+allow = ["Penny"]
+range = 10.0
+buffs = ["Strength Self", "Endurance Self", "Armor Self", "Regeneration Self"]
+
+[[player.step]]
+after = 5
+act = ["fellowship Menders"]
+
+[[player.step]]
+until = "chat You have created the Fellowship"
+act = []
+
+[[player.step]]
+after = 2
+until = "sees Vessa"
+act = ["recruit Vessa"]
+
+[[player]]
+name = "Penny"
+recipe = "two-handed"
+at = "0xA9B40019 86 7.1 94"
+
+[[player.step]]
+after = 12
+act = ["say /tell Mender, buffs"]
+
+[[player.step]]
+until = "fact Penny enchanted"
+act = ["go 0xA9B40019 84 40 94"]
+say = "Walks off after the first buff."
+
+[[player.step]]
+until = "chat Buffing stopped"
+max_wait = 60
+act = []
+
+[[player]]
+name = "Marcus"
+recipe = "heavy-shield"
+at = "0xA9B40019 82 7.1 94"
+
+[[player.step]]
+after = 12
+act = ["say /tell Mender, buffs"]
+
+[[player.step]]
+until = "chat not authorized to request buffs"
+act = []
+
+[[player]]
+name = "Vessa"
+recipe = "summoner"
+at = "0xA9B40019 84 11.1 94"
+
+[[player.step]]
+act = ["join"]
+say = "Takes any invitation to a fellowship."
+
+[[player.step]]
+until = "chat recruited into the Menders"
+max_wait = 30
+act = []
+
+[[player.step]]
+until = "fact Penny enchanted"
+act = []
+
+[[player.step]]
+after = 3
+act = ["say /tell Mender, buffs"]
+
+[[player.step]]
+until = "chat Buffing complete"
+max_wait = 240
+act = []
+
+[[expect]]
+about = "Vessa got 4 buffs from the bot"
+who = "Vessa"
+fact = "enchanted"
+with = { by = "Mender" }
+at_least = 4
+
+[[expect]]
+about = "Penny was left when she walked off"
+who = "Penny"
+fact = "enchanted"
+with = { by = "Mender" }
+at_least = 1
+at_most = 3
+
+[[expect]]
+about = "Marcus got nothing"
+who = "Marcus"
+fact = "enchanted"
+with = { by = "Mender" }
+at_most = 0

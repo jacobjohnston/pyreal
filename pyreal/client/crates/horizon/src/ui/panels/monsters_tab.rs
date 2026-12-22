@@ -765,11 +765,7 @@ impl Windows {
         let text = TextStyle::new(Family::Body, 12.5, ctx.colours.text()).edge(ctx.colours.edge());
         let mut y = area.y;
         if m.corpses == 0 {
-            for line in p.wrap(
-                &dim,
-                "No corpse of it opened yet. Loot is counted when you open a corpse.",
-                area.w,
-            ) {
+            for line in p.wrap(&dim, "Open a corpse to record its loot.", area.w) {
                 p.text(&dim, area.x, y, &line);
                 y += 16.0 * k;
             }

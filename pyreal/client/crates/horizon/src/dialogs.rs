@@ -71,7 +71,7 @@ pub fn prompt_text(prompt: &Prompt, panel: &mut dyn FnMut(&str, &str) -> String)
             format!("{from} offers you a note for your journal called {title}.")
         }
         Prompt::AdvocatePages { from, count, to } => {
-            format!("{from} offers you {count} journal pages with the way to {to}.")
+            format!("{from} offers you {count} journal pages with directions to {to}.")
         }
     }
 }

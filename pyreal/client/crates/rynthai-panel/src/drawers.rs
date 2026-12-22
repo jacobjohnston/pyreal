@@ -71,7 +71,7 @@ pub const fn def(d: Drawer) -> (Glyph, &'static str, Option<&'static str>, &'sta
             Glyph::Sliders,
             "MY SETTINGS",
             None,
-            "My settings: the settings you pinned, to change them without opening Settings.\nPin one by right-clicking it in Settings, or with + in the drawer.",
+            "Change pinned settings here. Right-click a setting in Settings or click + to pin it.",
         ),
     }
 }
@@ -447,7 +447,7 @@ fn header(
             Glyph::Plus,
             (cx - chip - ui.px(2.0), cy),
             t.accent,
-            "Pin or unpin settings: a list of every setting that can go here.",
+            "Choose which settings to pin.",
             matches!(state.popup, Some((Popup::Pins, _))),
         )
     {
@@ -491,7 +491,7 @@ pub const fn spec(s: Setting) -> (&'static str, Kind, &'static str) {
                 hi: 200.0,
                 step: 1.0,
             },
-            "How far away a monster may be to be fought.",
+            "Maximum range for engaging a monster.",
         ),
         Setting::NavReach => (
             "Nav point reach",
@@ -500,7 +500,7 @@ pub const fn spec(s: Setting) -> (&'static str, Kind, &'static str) {
                 hi: 20.0,
                 step: 0.1,
             },
-            "How near a route's point, or a leader followed, counts as reached.",
+            "Distance at which the macro considers a nav point or follow target reached.",
         ),
         Setting::RingRange => (
             "Ring range",
@@ -509,7 +509,7 @@ pub const fn spec(s: Setting) -> (&'static str, Kind, &'static str) {
                 hi: 50.0,
                 step: 1.0,
             },
-            "How far a ring spell reaches round the character.",
+            "Cast a ring spell only when the current target is within range and the number of monsters in range meets Min Ring Targets. The target counts toward the minimum. Set to 0 to disable ring spells.",
         ),
         Setting::ApproachRange => (
             "Approach range",
@@ -518,7 +518,7 @@ pub const fn spec(s: Setting) -> (&'static str, Kind, &'static str) {
                 hi: 50.0,
                 step: 1.0,
             },
-            "How near the walk round to a monster out of sight comes.",
+            "How close to get when pathing to a monster outside line of sight.",
         ),
         Setting::Blast => (
             "Blast (0 = off)",
@@ -527,8 +527,9 @@ pub const fn spec(s: Setting) -> (&'static str, Kind, &'static str) {
                 hi: 100.0,
                 step: 1.0,
             },
-            "A monster counts toward a blast out to this far; 0 sets no limit of its own: the \
-             fight's range counts.",
+            "Count monsters within this distance in the blast's fan. Set to 0 to remove the Min \
+             Blast Targets requirement. At 0, rules with no spell shape selected do not cast \
+             blasts.",
         ),
         Setting::CorpseRange => (
             "Corpse range",
@@ -551,7 +552,7 @@ pub const fn spec(s: Setting) -> (&'static str, Kind, &'static str) {
                 hi: 60.0,
                 step: 1.0,
             },
-            "How far it sees along a corridor when sweeping by sight.",
+            "Set the distance covered by each Sweep stop. A cell counts if it is within range, on roughly the same level and visible from the stop. Longer distances allow wider spacing between stops.",
         ),
         Setting::SkipDeadEnds => (
             "Skip dead ends up to",
@@ -560,7 +561,7 @@ pub const fn spec(s: Setting) -> (&'static str, Kind, &'static str) {
                 hi: 30.0,
                 step: 1.0,
             },
-            "Dead ends shorter than this are left out of the patrol.",
+            "Skip dead ends with this many cells or fewer.",
         ),
         Setting::AvoidHazards => (
             "Avoid lava/acid floors",
@@ -579,89 +580,91 @@ pub const fn spec(s: Setting) -> (&'static str, Kind, &'static str) {
         Setting::HealAt => (
             "Heal At",
             PERCENT,
-            "In a fight, health under this percent is restored.",
+            "Heal below this health percentage in combat.",
         ),
         Setting::EmergencyHealAt => (
             "Emergency Heal At",
             PERCENT,
-            "Under this health percent, kits and potions come first. 0 = off.",
+            "Prioritize kits and potions below this health percentage. Set to 0 to disable.",
         ),
         Setting::StaminaToHealthAt => (
             "Stamina To Health At",
             PERCENT,
-            "Under this health percent, Stamina to Health goes first. 0 = never cast it.",
+            "Prioritize Stamina to Health below this health percentage. Set to 0 to disable the spell.",
         ),
         Setting::StaminaToHealthStamina => (
             "Stamina To Health Min Stamina",
             PERCENT,
-            "Stamina to Health is cast only while stamina is over this percent.",
+            "Cast Stamina to Health only above this stamina percentage.",
         ),
         Setting::RestamAt => (
             "Re-stam At",
             PERCENT,
-            "In a fight, stamina under this percent is restored.",
+            "Restore stamina below this percentage in combat.",
         ),
         Setting::RestamTo => (
             "Re-stam To",
             PERCENT,
-            "A recharge begun under Re-stam At goes on up to this stamina. 0 = one recharge.",
+            "Below Re-stam At, restore stamina to this percentage with up to four recharges. Set this value at or below Re-stam At for a single recharge.",
         ),
         Setting::GetManaAt => (
             "Get Mana At",
             PERCENT,
-            "In a fight, mana under this percent is restored. Never set, it is 40 with a magic \
-             skill trained, and mana isn't watched without one.",
+            "Restore mana below this percentage in combat. By default, the threshold is 40% with a \
+             trained magic skill. Without one, the macro ignores mana by default.",
         ),
         Setting::TopHp => (
             "Top HP",
             PERCENT,
-            "Between fights, health under this percent is topped off.",
+            "Top off health below this percentage between fights.",
         ),
         Setting::TopStam => (
             "Top Stam",
             PERCENT,
-            "Between fights, stamina under this percent is topped off.",
+            "Top off stamina below this percentage between fights.",
         ),
         Setting::TopMana => (
             "Top Mana",
             PERCENT,
-            "Between fights, mana under this percent is topped off.",
+            "Top off mana below this percentage between fights.",
         ),
         Setting::ReplenishHealth => (
             "Replenish Health",
             Kind::Check,
-            "Health is restored as your settings say. While unticked, only Emergency Heal At still \
-             heals, and the settings are kept.",
+            "Restore health automatically. Turning this off keeps your settings and leaves \
+             Emergency Heal At active.",
         ),
         Setting::ReplenishStamina => (
             "Replenish Stamina",
             Kind::Check,
-            "Stamina is restored as your settings say. While unticked it is left alone, and the \
-             settings are kept.",
+            "Restore stamina automatically. Turning this off keeps your settings.",
         ),
         Setting::ReplenishMana => (
             "Replenish Mana",
             Kind::Check,
-            "Mana is restored as your settings say. While unticked it is left alone, and the \
-             settings are kept.",
+            "Restore mana automatically. Turning this off keeps your settings.",
         ),
         Setting::HealOthers => (
             "Heal Others",
             PERCENT,
-            "A fellow's or your other character's health under this percent is healed with Heal \
-             Other, when it is in view within 20 metres. Your own vitals come first. 0 = off.",
+            "Cast Heal Other when a fellowship member or one of your other characters falls below \
+             this health percentage within Heal Others Range. Your vitals take priority. Enable \
+             Heal Others under Recharge in Settings. Set to 0 to disable.",
         ),
         Setting::RestamOthers => (
             "Re-stam Others",
             PERCENT,
-            "A fellow's or your other character's stamina under this percent is restored with \
-             Revitalize Other, in view within 20 metres. 0 = off.",
+            "Cast Revitalize Other when a fellowship member or one of your other characters falls \
+             below this stamina percentage within Heal Others Range. Enable Heal Others under \
+             Recharge in Settings. Set to 0 to disable.",
         ),
         Setting::InfuseOthers => (
             "Infuse Others",
             PERCENT,
-            "A fellow's or your other character's mana under this percent is restored with Mana \
-             Boost Other, in view within 20 metres. 0 = off.",
+            "Cast Infuse Mana Other when a fellowship member or one of your other characters falls \
+             below this mana percentage within Heal Others Range and your mana exceeds the \
+             configured minimum. Enable Heal Others under Recharge in Settings. Set to 0 to \
+             disable.",
         ),
         Setting::RecoveryRetry => (
             "Recovery Retry",
@@ -670,25 +673,27 @@ pub const fn spec(s: Setting) -> (&'static str, Kind, &'static str) {
                 hi: 5000.0,
                 step: 100.0,
             },
-            "A heal, Revitalize, Stamina to Health or Stamina to Mana the server refuses for mana \
-             is cast again after this long, up to 20 times, while Mana Conversion may roll its \
-             cost lower. Untrained, casting waits 10 seconds. Pyreal casts at most once a second.",
+            "Set the retry interval for heals, Revitalize, Stamina to Health and Stamina to Mana \
+             when the server rejects a cast for insufficient mana. With Mana Conversion trained, \
+             each attempt may cost less. Pyreal casts at most once per second and stops retrying \
+             after 20 consecutive refusals. Without training, the spell family pauses for 2 \
+             seconds instead.",
         ),
         Setting::FailsafeRecall => (
             "HP Failsafe Recall",
             Kind::Check,
-            "Under Emergency Heal At with no heal landing, after the jump that breaks a stuck \
-             cast, cast Lifestone Recall too.",
+            "If you are below Emergency Heal At and healing fails, jump to break the stuck cast, \
+             then cast Lifestone Recall.",
         ),
         Setting::FightSelected => (
             "Fight Selected Monster First",
             Kind::Check,
-            "Combat fights the monster you select ahead of every other, out to the disengage range.",
+            "Attack your selected monster first, up to disengage range.",
         ),
         Setting::DebuffAll => (
             "Debuff Monsters First",
             Kind::Check,
-            "Combat debuffs every monster in range before it attacks any of them.",
+            "Debuff all monsters in range before attacking.",
         ),
         Setting::LowPowerBackground => (
             "Low-Power Background Mode",
@@ -703,7 +708,7 @@ pub const fn spec(s: Setting) -> (&'static str, Kind, &'static str) {
                 hi: 40.0,
                 step: 1.0,
             },
-            "Rooms wider than this are walked into. Smaller ones are only looked into from the doorway.",
+            "Enter rooms wider than this. Scan smaller rooms from the doorway.",
         ),
     }
 }
@@ -978,7 +983,7 @@ fn setting_row(
         if hit.over {
             ui.tip(label, &[tip, NOT_YET]);
         }
-        flat::field(ui, control, "\u{2014}", true, false, false, false);
+        flat::field(ui, control, "-", true, false, false, false);
         return y + h;
     };
     // The row only shows the tooltip: a press on it is left for the control, which takes it.
@@ -1155,9 +1160,9 @@ fn files(
             let on = mode.is_some_and(|m| m.on);
             let usable = mode.is_some_and(|m| m.not.is_none());
             let says = if on {
-                "Loot Mode: rares only.\nClick: loot what the loot profile keeps."
+                "Looting rares and needed mana stones. Click to use the loot profile."
             } else {
-                "Loot Mode: the loot profile.\nClick: loot only rares."
+                "Using the loot profile. Click to loot only rares and needed mana stones."
             };
             let why = match mode {
                 Some(m) => m.not.clone(),
@@ -1217,7 +1222,7 @@ pub fn file_menu_tip(row: &FileRow) -> String {
         .map(|v| crate::menus::verb_words(*v))
         .collect();
     if usable.is_empty() {
-        "This file's menu: nothing in it can be used now.".to_owned()
+        "No file actions available.".to_owned()
     } else {
         format!("This file's menu: {}.", usable.join(", "))
     }
@@ -1308,7 +1313,9 @@ fn patrol(
     if ui.ctx.over_quiet(&at) {
         match &sw.not {
             Some(why) => ui.tip("Dungeon patrol", &[why.as_str()]),
-            None => ui.tip_text("Dungeon patrol: walk the whole dungeon, fighting and looting."),
+            None => ui.tip_text(
+                "Patrol the areas selected under Coverage, fighting and looting along the route.",
+            ),
         }
     }
     y += ui.px(26.0);
@@ -1341,7 +1348,7 @@ fn patrol(
         }
         if ui.ctx.over_quiet(&r) {
             let says = if on {
-                "Marks the cell you stand in as a hazard. The patrol keeps out of it."
+                "Mark your current cell as hazardous so Dungeon Patrol avoids it."
             } else {
                 "Unmarks the cell you stand in."
             };
@@ -1515,7 +1522,7 @@ fn remote(
         if ui.ctx.over_quiet(&key) {
             ui.tip(
                 "Pet",
-                &["Summon combat pets when monsters are near, as the Items window's Pets section sets it."],
+                &["Summon combat pets near monsters using the settings under Pets in the Items window."],
             );
         }
         right = key.x - ui.px(6.0);
@@ -1576,9 +1583,7 @@ fn remote(
         out.requests.push(Request::Toggle(tracker));
     }
     if ui.ctx.over_quiet(&report) {
-        ui.tip_text(
-            "Shows or hides the Experience Tracker on the screen, with the session's numbers in full.",
-        );
+        ui.tip_text("Show or hide the Experience Tracker window with detailed session statistics.");
     }
     y += bh + ui.px(6.0);
 
@@ -1618,16 +1623,20 @@ fn remote(
     y += bh + ui.px(6.0);
 
     // Rebuff (both keys: Pyreal's recasts the item buffs and banes with the rest), and
-    // translate, which isn't in Pyreal.
-    // Translate is left out where what isn't ported is.
-    let keys = if view.unported { 3 } else { 2 };
+    // Translate, which opens Chat Translate; it is left out where the host has none.
+    let translate = view.remote.translate.as_ref();
+    let keys = if translate.is_some() || view.unported {
+        3
+    } else {
+        2
+    };
     let n = f32::from(u8::try_from(keys).unwrap_or(3));
     let third = (w - (n - 1.0) * ui.px(4.0)) / n;
     for (i, (label, tip)) in [
-        ("Rebuff", "Recast every buff now. Right-click: cancel."),
+        ("Rebuff", "Recast all buffs, including item buffs and banes. Right-click to cancel."),
         (
             "Full CFB",
-            "Recast every buff now, item buffs and banes too, as Rebuff does here. Right-click: cancel.",
+            "Full CFB and Rebuff both recast all buffs, including item buffs and banes. Right-click to cancel.",
         ),
         ("Translate", "Translate chat."),
     ]
@@ -1638,6 +1647,18 @@ fn remote(
         let fi = f32::from(u8::try_from(i).unwrap_or(0));
         let at = Rect::new(x0 + fi * (third + ui.px(4.0)), y, third, bh);
         let rebuffs = i < 2;
+        if !rebuffs {
+            if let Some((on, says)) = translate {
+                let look = if *on { Look::Lit } else { Look::Plain };
+                if flat::key(ui, &format!("remote {label}"), at, label, look) {
+                    out.requests.push(Request::Toggle(Window::Translate));
+                }
+                if ui.ctx.over_quiet(&at) {
+                    ui.tip("Chat Translate", &["Open Chat Translate.", says]);
+                }
+                continue;
+            }
+        }
         let usable = rebuffs && view.buffing.on;
         // The right-click first: the key takes it otherwise.
         if usable && ui.ctx.input.right_clicked(&at) {
@@ -1738,8 +1759,7 @@ fn recharge(ui: &mut Ui<'_, '_, '_>, view: &View, out: &mut Output, x0: f32, y: 
 
 // ── My settings ───────────────────────────────────────────────────────
 
-const PIN_EMPTY: &str =
-    "Pin the settings you change most. Click + above and pick them from the list.";
+const PIN_EMPTY: &str = "Click + to pin frequently used settings.";
 
 #[allow(clippy::too_many_arguments)]
 fn pinned(

@@ -70,7 +70,7 @@ impl Opts {
                     .filter(|m| (0.0..=most).contains(m))
                     .ok_or_else(|| {
                         bad(format!(
-                            "a line of sight's {key} is metres from 0 to {most}"
+                            "a line of sight's {key} is meters from 0 to {most}"
                         ))
                     }),
             }
@@ -213,7 +213,7 @@ impl Call<'_, '_> {
                 v => v
                     .as_f64()
                     .filter(|m| (low..=most).contains(m))
-                    .ok_or_else(|| bad(format!("a shot's {key} is metres from {low} to {most}"))),
+                    .ok_or_else(|| bad(format!("a shot's {key} is meters from {low} to {most}"))),
             }
         };
         let radius = metres(

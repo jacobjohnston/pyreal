@@ -1089,7 +1089,7 @@ fn a_split_that_never_shows_up_three_times_ends_the_run() {
         .count();
     assert_eq!(splits, 3);
     assert!(out.contains(&Out::Think(
-        "AutoVendor Fatal - splitting 5 off Gold Pea changed nothing, as the server didn't split it (still x30), 3 times in a row".into()
+        "AutoVendor Fatal - splitting 5 off Gold Pea changed nothing, as the server didn't split it (still x30), 3 consecutive times".into()
     )));
 }
 
@@ -1138,8 +1138,9 @@ fn a_merge_waits_for_a_count_to_move_and_one_that_never_moves_three_times_ends_t
         .filter(|o| matches!(o, Out::Act(Command::JoinSome { .. })))
         .count();
     assert_eq!(merges, 3);
-    assert!(lines(&out)
-        .contains(&"AutoVendor Fatal - merging Gold Pea stacks moved nothing, 3 times in a row"));
+    assert!(lines(&out).contains(
+        &"AutoVendor Fatal - merging Gold Pea stacks moved nothing, 3 consecutive times"
+    ));
 }
 
 #[test]

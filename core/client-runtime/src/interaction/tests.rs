@@ -33,10 +33,7 @@ fn launch_commands_are_refused_locally_and_later_eras_keep_their_actions() {
                 assert!(requests.is_empty(), "{command}");
                 assert_eq!(lines.len(), 1, "{command}");
                 assert_eq!(lines[0].window, 8);
-                assert_eq!(
-                    lines[0].body,
-                    "This command is not available in this world."
-                );
+                assert_eq!(lines[0].body, "This command is unavailable in this world.");
                 assert_eq!(inter.stats.chat_commands_refused, 1);
             } else {
                 assert!(lines.is_empty(), "{command}: {lines:?}");
@@ -81,7 +78,7 @@ fn a_1999_world_refuses_what_its_server_does_not_take() {
                 .last()
                 .map(|l| l.body.clone())
                 .as_deref(),
-            Some("This command is not available in this world."),
+            Some("This command is unavailable in this world."),
             "{command}"
         );
     }
@@ -200,7 +197,7 @@ fn a_1999_world_has_its_servers_general_chat_and_help() {
         assert!(talk.is_empty(), "{line}");
         assert_eq!(
             last.as_deref(),
-            Some("This command is not available in this world."),
+            Some("This command is unavailable in this world."),
             "{line}"
         );
     }
@@ -313,7 +310,7 @@ fn launch_lifestone_asks_to_kill_the_character_and_sends_only_on_yes() {
     let lines = game.scroll.drain();
     assert_eq!(
         lines.last().map(|l| l.body.as_str()),
-        Some("This command is not available in this world.")
+        Some("This command is unavailable in this world.")
     );
 
     // With the recall, `@lifestone` recalls at once and `@die` asks.
@@ -333,7 +330,7 @@ fn launch_lifestone_asks_to_kill_the_character_and_sends_only_on_yes() {
 #[test]
 fn launch_refuses_the_later_corpse_log_and_allegiance_commands_locally() {
     use pyreal_primitives::era::EraId;
-    let refusal = "This command is not available in this world.";
+    let refusal = "This command is unavailable in this world.";
     let commands = [
         "@corpse",
         "@permit add Bravo",
@@ -1914,6 +1911,58 @@ fn a_line_sent_on_the_players_behalf_is_never_an_extensions_command_and_stays_ou
 }
 
 #[test]
+fn a_line_sent_on_the_players_behalf_never_opens_a_file_it_names() {
+    let dir = std::env::temp_dir().join(format!("pyreal-behalf-files-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("script.txt");
+    std::fs::write(&script, "@say read from the file\n").unwrap();
+    let marker = dir.join("marker.txt");
+    let mut game = pyreal_client_model::World::new();
+    let mut inter = Interaction::new();
+    let lines = [
+        format!("/loadfile {}", script.display()),
+        format!("  @LOADFILE, {}", script.display()),
+        format!("\u{FF0F}loadfile {}", script.display()),
+        format!("/log {}", marker.display()),
+        format!("/saveui {}", marker.display()),
+        format!("/loadui {}", script.display()),
+    ];
+    for text in lines.clone() {
+        inter.queue(
+            Vec::new(),
+            vec![UiRequest::ChatLineOnBehalf { text, window: 0 }],
+        );
+        inter.run_ui_requests(&mut game, false, ServerTime(1.0));
+    }
+    let said: Vec<String> = game.scroll.drain().into_iter().map(|l| l.body).collect();
+    assert_eq!(said.len(), lines.len(), "one refusal each: {said:?}");
+    assert!(
+        said.iter().all(|l| l.contains("must be entered manually")),
+        "{said:?}"
+    );
+    assert!(inter.take_pending_requests().is_empty(), "nothing said");
+    assert!(!marker.exists(), "no file made");
+    // The same line typed is the player's, and reads the file.
+    inter.queue(
+        Vec::new(),
+        vec![UiRequest::ChatLine {
+            window: 0,
+            text: lines[0].clone(),
+        }],
+    );
+    inter.run_ui_requests(&mut game, false, ServerTime(2.0));
+    assert!(
+        game.scroll
+            .drain()
+            .iter()
+            .any(|l| l.body.contains("read from the file")),
+        "a typed line still reads its file"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_typed_line_no_hook_claims_is_handed_to_the_hook_as_sent_and_a_line_on_behalf_is_not() {
     let mut game = pyreal_client_model::World::new();
     let mut inter = Interaction::new();
@@ -1961,10 +2010,7 @@ fn endurance_help_never_advertises_later_benefits_on_launch() {
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].window, 8);
         if era == EraId::Launch {
-            assert_eq!(
-                lines[0].body,
-                "This command is not available in this world."
-            );
+            assert_eq!(lines[0].body, "This command is unavailable in this world.");
             assert_eq!(inter.stats.chat_commands_refused, 1);
         } else {
             assert!(lines[0].body.contains("stamina"));
@@ -2574,4 +2620,39 @@ fn clear_busy_ends_the_busy_state_stops_the_body_and_says_the_count() {
         lines,
         ["RynthSuite: the busy state was cleared (1 before, 0 now)."]
     );
+}
+
+/// Armor covering two slots, put on through the inventory's own request: on both of them with
+/// `wear_armor`, and on the first one without.
+#[test]
+fn armor_is_worn_whole_only_when_the_request_wears_armor() {
+    use pyreal_client_contract::view::InventoryIntent;
+    use pyreal_rules::slots::loc;
+    let (player, item) = (ObjectId(1), ObjectId(2));
+    let whole = loc::CHEST_ARMOR | loc::ABDOMEN_ARMOR;
+    for (wear_armor, at) in [(true, whole), (false, loc::CHEST_ARMOR)] {
+        let mut game = pyreal_client_model::World::new();
+        game.player = Some(player);
+        game.tables
+            .weenies
+            .insert(player, pyreal_client_model::Weenie::new(player));
+        let mut armor = pyreal_client_model::Weenie::new(item);
+        armor.pwd.container_id = Some(player);
+        armor.pwd.valid_locations = Some(whole);
+        game.tables.weenies.insert(item, armor);
+        let mut interaction = Interaction::new();
+        interaction.queue(
+            vec![],
+            vec![UiRequest::Inventory(InventoryIntent::Wield {
+                item,
+                wear_armor,
+            })],
+        );
+        interaction.run_ui_requests(&mut game, false, ServerTime(0.0));
+        let sent = interaction.take_pending_requests();
+        assert!(
+            matches!(sent.as_slice(), [Request::GetAndWieldItem(w)] if w.item == item && w.slot == at),
+            "{wear_armor}: {sent:?}"
+        );
+    }
 }

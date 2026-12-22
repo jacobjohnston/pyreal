@@ -279,7 +279,7 @@ fn compare(oracle: &Value, tolerance: f32) -> (usize, Vec<String>) {
                 }
                 if !close_colour(colour, wcol) {
                     wrong.push(format!(
-                        "{at} #{k} {kind}: colour {colour:08X}, RynthAi {wcol:08X}"
+                        "{at} #{k} {kind}: color {colour:08X}, RynthAi {wcol:08X}"
                     ));
                 }
                 #[allow(clippy::cast_possible_truncation)]

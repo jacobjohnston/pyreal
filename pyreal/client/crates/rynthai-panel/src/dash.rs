@@ -385,7 +385,7 @@ fn meta_flash(state: &State, now: f64) -> f32 {
 
 // ── Header ────────────────────────────────────────────────────────────
 
-const DRAG_TIP: &str = "Drag to move the dashboard.\nRight-click: options.";
+const DRAG_TIP: &str = "Drag to move the dashboard. Right-click for options.";
 
 #[allow(clippy::too_many_arguments)]
 fn header(
@@ -413,7 +413,7 @@ fn header(
     let hit = ui.hit("header", drag, true);
     if hit.over {
         if state.prefs.locked {
-            ui.tip_text("Locked in place (the lock button unlocks it).\nRight-click: options.");
+            ui.tip_text("Click the lock to move the dashboard. Right-click for options.");
         } else {
             ui.tip_text(DRAG_TIP);
         }
@@ -488,7 +488,7 @@ fn header(
         if view.unported {
             "Options: opacity, size, Find a Feature."
         } else {
-            "Options: opacity, size, the features' shortcuts and what the panel shows."
+            "Adjust opacity, size, shortcuts and dashboard content."
         },
         menu_open,
     ) {
@@ -525,7 +525,7 @@ fn header(
         Glyph::X,
         (cx, cy),
         t.text,
-        "Close the dashboard.\nThe Character menu's RynthSuite opens it again.",
+        "Close the dashboard. Reopen it from RynthSuite in the Character menu.",
         false,
     ) {
         out.close = true;
@@ -657,7 +657,7 @@ fn readout(
         }
         if view.nav_priority {
             lines.push(
-                "Boost Nav Priority is on and a route runs: it only follows the route.".to_owned(),
+                "Boost Nav Priority is on. While following a route, the macro skips combat and looting but continues to buff and heal.".to_owned(),
             );
         }
         lines.push("Click: why it's doing that, in chat.".to_owned());
@@ -987,7 +987,7 @@ fn controls(
     let can = view.buffing.on;
     let hit = ui.hit("force rebuff", at, can);
     if hit.over {
-        let title = "Force rebuff: recast all buffs. Right-click: cancel.";
+        let title = "Rebuff now. Right-click to cancel.";
         if can {
             ui.tip(title, &[]);
         } else {
@@ -1043,20 +1043,19 @@ fn key_tip(ui: &mut Ui<'_, '_, '_>, view: &View, i: usize, sw: &Switch) {
     }
     if KEYS[i] == Key::Looting && view.loot_priority {
         lines.push(
-            "Boost Loot Priority (the gold chest): each kill is looted before the next fight."
-                .to_owned(),
+            "Boost Loot Priority (gold chest) loots each corpse before the next fight.".to_owned(),
         );
     }
     if KEYS[i] == Key::Navigation && view.nav_priority {
         lines.push(
-            "Boost Nav Priority (the green trail): while the route runs, it only follows it."
+            "Boost Nav Priority (green trail) suspends combat and looting while following a route. Buffing and healing continue."
                 .to_owned(),
         );
     }
     if KEYS[i] == Key::Meta {
         lines.push(if view.meta_loaded {
             format!(
-                "Meta state: {} (the ringed state moves on, with a flash, when it changes).",
+                "Current meta state: {}. The ring flashes when the state changes.",
                 view.meta_state
             )
         } else {
@@ -1260,17 +1259,17 @@ const LAUNCHERS: [Launcher; 9] = [
     Launcher {
         icon: Glyph::Gear,
         label: "Settings",
-        tip: "Settings. Click or right-click: the Settings window.",
+        tip: "Left- or right-click to open Settings.",
     },
     Launcher {
         icon: Glyph::MapPin,
         label: "Map",
-        tip: "Dungeon Map (shows while you're in a dungeon).",
+        tip: "Show the Dungeon Map while in a dungeon.",
     },
     Launcher {
         icon: Glyph::Globe,
         label: "World",
-        tip: "World Map: Dereth, with your position, the route and places",
+        tip: "Show your location, route and points of interest on the map of Dereth.",
     },
     Launcher {
         icon: Glyph::Backpack,
@@ -1280,18 +1279,17 @@ const LAUNCHERS: [Launcher; 9] = [
     Launcher {
         icon: Glyph::Footprints,
         label: "Patrol",
-        tip: "Patrol. Click: start or stop the dungeon patrol.
-Right-click: the Patrol drawer (settings and routes).",
+        tip: "Click to start or stop Dungeon Patrol. Right-click for settings and routes.",
     },
     Launcher {
         icon: Glyph::Crosshair,
         label: "Hunt",
-        tip: "Hunt. Click: start or stop hunting outdoors from here: walk from monster to monster round obstacles.\nRight-click: the Outdoor Hunt window (how far it looks for monsters, and how far it may roam).",
+        tip: "Select to start or stop Outdoor Hunt at your current location. The character navigates around obstacles between monsters. Right-click to adjust search and roaming distances.",
     },
     Launcher {
         icon: Glyph::User,
         label: "Char",
-        tip: "Character. Click: the Character window. Right-click: the character windows.",
+        tip: "Click to open Character. Right-click for all character panels.",
     },
 ];
 
@@ -1462,7 +1460,7 @@ fn footer(ui: &mut Ui<'_, '_, '_>, view: &View, state: &State, x0: f32, y: f32, 
     let fps_text = if fps > 0 {
         format!("{fps} FPS")
     } else {
-        "\u{2014} FPS".to_owned()
+        "- FPS".to_owned()
     };
     let fps_col = if fps <= 0 {
         t.faint
@@ -1542,7 +1540,7 @@ fn figure_w(ui: &Ui<'_, '_, '_>, style: &TextStyle, text: &str) -> f32 {
 
 // ── Report a problem ──────────────────────────────────────────────────
 
-const REPORT_TIP: &str = "Something went wrong, or an idea for a feature? Tell the staff.\nOpens Pyreal's Report a Bug window: say what happened or what you'd like.";
+const REPORT_TIP: &str = "Open Report a Bug to describe a problem or suggest a feature.";
 
 fn report_key(
     ui: &mut Ui<'_, '_, '_>,

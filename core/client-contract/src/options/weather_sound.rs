@@ -20,7 +20,7 @@ pub const WEATHER_SOUND_VOLUME: &str = crate::options::names::WEATHER_SOUND_VOLU
 pub const CAPTION: &str = "Weather Sounds";
 
 /// What the row does, for its tooltip.
-pub const NOTE: &str = "Plays rain, wind and thunder sounds during bad weather.";
+pub const NOTE: &str = "Play rain sounds when it rains and add wind and thunder during storms.";
 
 /// Register the two preferences in the option value store, on at full volume.
 pub fn register() -> usize {

@@ -126,11 +126,11 @@ pub(super) fn step<C: From<Command>>(
     let goal = s.settings.kite_metres.max(LEAST_PULL);
     let started = k.started;
     if pulled >= goal {
-        s.kite_done(&format!("dragged {pulled:.0} metres"), m);
+        s.kite_done(&format!("dragged {pulled:.0} meters"), m);
         return None;
     }
     if now.saturating_sub(started) > PULL_FOR {
-        s.kite_done(&format!("time ran out at {pulled:.0} metres"), m);
+        s.kite_done(&format!("time ran out at {pulled:.0} meters"), m);
         return None;
     }
     let k = s.kite.as_mut()?;
@@ -138,7 +138,7 @@ pub(super) fn step<C: From<Command>>(
         k.best = pulled;
         k.progress_at = now;
     } else if now.saturating_sub(k.progress_at) > NO_PROGRESS_FOR {
-        s.kite_done(&format!("it stopped following at {pulled:.0} metres"), m);
+        s.kite_done(&format!("it stopped following at {pulled:.0} meters"), m);
         return None;
     }
     // The monster fell behind: wait for it.
@@ -154,7 +154,7 @@ pub(super) fn step<C: From<Command>>(
     }
     let to = away(here, m.place?, room.min(STEP));
     s.say(
-        format!("Pulling {} away ({pulled:.0} of {goal:.0} metres).", m.name),
+        format!("Pulling {} away ({pulled:.0} of {goal:.0} meters).", m.name),
         false,
     );
     s.sent = Some(Sent::Kite(m.id));

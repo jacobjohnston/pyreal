@@ -452,8 +452,7 @@ fn untrained_fletching_or_no_bundles_crafts_nothing_and_says_why() {
     f.process(&scene(100, plain_pack(5)), &pinned);
     assert!(said(
         &f,
-        "There is no ammunition and there are no bundles of Deadly Prismatic. Ammo to make is \
-         Deadly Prismatic only."
+        "Out of ammunition and Deadly Prismatic bundles. Crafting is limited to Deadly Prismatic."
     ));
 }
 

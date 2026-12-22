@@ -53,7 +53,7 @@ fn main() -> std::process::ExitCode {
     crashlog::install::<Pyreal>();
     // A panic is caught here only to show it; the hook has already logged it.
     let Ok(ran) = std::panic::catch_unwind(run) else {
-        crashlog::tell_player::<Pyreal>("Pyreal stopped because of a fault in the program.");
+        crashlog::tell_player::<Pyreal>("Pyreal closed unexpectedly.");
         return std::process::ExitCode::from(101);
     };
     match ran {
@@ -226,7 +226,7 @@ fn run_with(
                     e.cause
                 );
                 door.say(format!(
-                    "The data files in {} could not be opened. Choose the folder that holds them.",
+                    "The data files in {} could not be opened. Select the folder containing the files.",
                     cfg.dat_dir.display()
                 ));
                 cfg.dat_dir = std::path::PathBuf::new();
@@ -384,6 +384,8 @@ fn run_with(
             packs.step(&mut app);
             diag.step(&app);
             pyreal_client::import_export::step(&mut app);
+            pyreal_client::translate::step(&mut app);
+            pyreal_client::dreamweave_market::step(&mut app);
             reports.step(&mut app, door.as_ref());
             frame += 1;
         }
@@ -414,6 +416,8 @@ fn run_with(
             packs.step(&mut app);
             diag.step(&app);
             pyreal_client::import_export::step(&mut app);
+            pyreal_client::translate::step(&mut app);
+            pyreal_client::dreamweave_market::step(&mut app);
             reports.step(&mut app, door.as_ref());
         }
         app.state = pyreal_client_runtime::app::AppState::ShuttingDown;
@@ -430,6 +434,8 @@ fn run_with(
             packs.step(&mut app);
             diag.step(&app);
             pyreal_client::import_export::step(&mut app);
+            pyreal_client::translate::step(&mut app);
+            pyreal_client::dreamweave_market::step(&mut app);
             reports.step(&mut app, Some(&*door));
             // A session on other data files gives the plugins those files and its world's policy.
             if app.store_generation() != files {
@@ -487,6 +493,8 @@ fn run_with(
             packs.step(app);
             diag.step(app);
             pyreal_client::import_export::step(app);
+            pyreal_client::translate::step(app);
+            pyreal_client::dreamweave_market::step(app);
             reports.step(app, None);
             frame += 1;
             if let (Some(n), Some(path)) = (every, &capture) {
@@ -527,8 +535,8 @@ fn run_with(
     // A driver reset (a Windows TDR) ends the run at its frame, and the player is told why.
     if pyreal_scene::gpu::device_lost().is_some() {
         return Err(
-            "The graphics card stopped responding and its driver reset it, so the game \
-            closed. Start it again to keep playing."
+            "The graphics driver reset after the graphics processor stopped responding. Restart \
+            Pyreal to continue."
                 .to_string(),
         );
     }

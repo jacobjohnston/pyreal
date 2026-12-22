@@ -473,32 +473,32 @@ fn the_interface_tab_s_feature_boxes_are_ticked_with_tooltips_and_untick_to_off(
         (
             RARITY_COLOURS_CAPTION,
             "rarity-colours",
-            "Colors the numbers, spells and effects in an item's details and tooltips by how rare each roll is. Green is a good roll, then blue and purple, and orange is the rarest.",
+            "Color item stats, spells and effects by roll rarity. Green marks a good roll, followed by blue, purple and orange for the rarest rolls.",
         ),
         (
             EQUIPMENT_SETS_CAPTION,
             "equipment-sets",
-            "Shows the Sets tab in the Character window and the sets on the shortcut bar. Turning it off keeps your sets, and each keeps its place on the bar until an item is put there.",
+            "Show the Sets tab and equipment shortcuts. Turning this off keeps your sets and reserves their shortcut slots until you put something else there.",
         ),
         (
             SERVER_INTERFACES_CAPTION,
             "server-interfaces",
-            "Shows the windows and readings Pyreal makes for one server's own features, such as the DreamWeave window with its quests, bank, mule vault and leaderboards. Turning it off closes them, and Pyreal stops asking that server for them.",
+            "Show windows specific to the current server. On DreamWeave, these include quests, banking, the mule vault and leaderboards. Disabling this option closes the windows and stops requests for their data.",
         ),
         (
             ANNOUNCE_PLACES_CAPTION,
             "announce-places",
-            "Says in the chat when a landmark, dungeon, portal, life stone or bind stone you come across joins your map. Places join your map whether this is on or not.",
+            "Announce new landmarks, dungeons, portals, Lifestones and Bind Stones in chat. Your map updates even when announcements are off.",
         ),
         (
             VENDOR_TERMS_CAPTION,
             "vendor-terms",
-            "Shows beside the Shop window's Buy and Sell tabs what the vendor charges, what it buys and the most it pays for an item. Point at the line to see all of its terms.",
+            "Show vendor prices, accepted items and payout limits beside Buy and Sell. Hover for full terms.",
         ),
         (
             MONSTER_WEAKNESSES_CAPTION,
             "monster-weaknesses",
-            "Says which kinds of damage hurt a monster most when you point at its bar at the top of the screen, and on the Journal's Spawns tab, where a weakness table knows it.",
+            "Hover over a monster's target bar or check Spawns in the Journal to see which damage types work best, when known.",
         ),
     ] {
         scroll_to(&mut h, &state, caption);

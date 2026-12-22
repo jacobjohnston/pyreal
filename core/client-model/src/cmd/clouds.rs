@@ -249,19 +249,19 @@ mod tests {
     #[test]
     fn help_clouds_says_each_form_the_command_takes() {
         let want = concat!(
-            "@clouds - Shows the cloud options forced locally.\n",
-            "@clouds none, thin, thick - Forces how much of the sky the clouds cover.\n",
-            "@clouds cover <0 to 2> - Forces how much of the sky the clouds cover.\n",
-            "@clouds speed <0 to 4> - Forces how fast they drift.\n",
-            "@clouds height <200 to 6000> - Forces how high their base lies, in meters.\n",
-            "@clouds depth <50 to 4000> - Forces how thick they are, in meters.\n",
-            "@clouds size <0.25 to 4> - Forces how large they are.\n",
-            "@clouds detail <0 to 2> - Forces how much fine detail breaks them up.\n",
-            "@clouds light <0 to 3> - Forces how brightly the sun lights them.\n",
-            "@clouds shade <0 to 2> - Forces how dark their bases are.\n",
-            "@clouds shadows <0 to 1> - Forces how much they shade the land.\n",
-            "@clouds <option> reset - Restores one option.\n",
-            "@clouds reset - Restores them all.\n",
+            "@clouds - Show the cloud options forced locally.\n",
+            "@clouds none, thin, thick - Force how much of the sky the clouds cover.\n",
+            "@clouds cover <0 to 2> - Force how much of the sky the clouds cover.\n",
+            "@clouds speed <0 to 4> - Force how fast they drift.\n",
+            "@clouds height <200 to 6000> - Force how high their base lies, in meters.\n",
+            "@clouds depth <50 to 4000> - Force how thick they are, in meters.\n",
+            "@clouds size <0.25 to 4> - Force how large they are.\n",
+            "@clouds detail <0 to 2> - Force how much fine detail breaks them up.\n",
+            "@clouds light <0 to 3> - Force how brightly the sun lights them.\n",
+            "@clouds shade <0 to 2> - Force how dark their bases are.\n",
+            "@clouds shadows <0 to 1> - Force how much they shade the land.\n",
+            "@clouds <option> reset - Restore one option.\n",
+            "@clouds reset - Restore them all.\n",
             "These change the clouds of the Remastered sky, which needs Water \
              Reflections or the art pack.\n",
         );

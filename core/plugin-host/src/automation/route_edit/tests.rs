@@ -243,7 +243,7 @@ fn simplify_keeps_a_bend_wider_than_its_tolerance_and_its_tolerance_is_clamped()
     r.simplify(100.0, None);
     assert_eq!(
         r.said.as_deref(),
-        Some("Simplify at 10 metres took out 1 point.")
+        Some("Simplify at 10 meters took out 1 point.")
     );
 }
 
@@ -475,7 +475,7 @@ fn a_step_that_needs_an_object_says_what_to_select() {
     n.nav_ask(NavAsk::Save);
     assert_eq!(
         n.route_edit.said.as_deref(),
-        Some("There is no RynthSuite folder to keep routes in.")
+        Some("The RynthSuite folder is missing. Route operations are unavailable.")
     );
 }
 
@@ -903,4 +903,148 @@ fn the_route_to_the_waypoint_keeps_the_dungeon_cell_of_a_step_inside_one() {
         !text.contains("0x0007012D") && !text.contains("458797"),
         "{text}"
     );
+}
+
+/// The asks waiting for the next tick, carried out.
+fn tick_asks(n: &mut crate::automation::Native) {
+    for ask in std::mem::take(&mut n.asks) {
+        n.carry_ask(ask);
+    }
+}
+
+/// A saved route, followed by Hunting a route with Auto-Combat on, the run going.
+fn walking_a_saved_route(s: &Scratch) -> crate::automation::Native {
+    use super::{NavAsk, NewStep};
+    use crate::automation::Ask;
+    use pyreal_plugin_api::BotFeature;
+    let mut n = crate::automation::Native::open(Some(&s.0), "Thistledown", "Mira");
+    for m in [0.0, 10.0] {
+        stand(&mut n, &at(north(m), 33.0));
+        n.nav_ask(NavAsk::Add(NewStep::Point, At::End));
+    }
+    n.nav_ask(NavAsk::SaveAs("Loop".into()));
+    n.ask(Ask::Switch(BotFeature::Combat, true));
+    n.ask(Ask::Switch(BotFeature::CombatRoute, true));
+    tick_asks(&mut n);
+    assert!(n.engine.is_on(BotFeature::CombatRoute));
+    assert_eq!(n.engine.phase(), pyreal_automation::Phase::Running);
+    assert!(n.hunt.route().is_some());
+    n
+}
+
+/// Stop on the Navigation window, the Nav switch, a typed switch and End Navigation all end
+/// navigation: Hunting a route off, no route kept, and RynthSuite left running.
+#[test]
+fn stopping_nav_ends_navigation_and_leaves_rynthsuite_running() {
+    use crate::automation::Ask;
+    use pyreal_plugin_api::BotFeature;
+    type Stop = fn(&mut crate::automation::Native);
+    let stops: [(&str, Stop); 3] = [
+        ("Stop or the Nav switch", |n| {
+            n.ask(Ask::Switch(BotFeature::CombatRoute, false));
+        }),
+        ("a typed switch", |n| {
+            let w = crate::botwords::Word::Set(BotFeature::CombatRoute, false);
+            n.answer_word("ra", w, false).expect("answered");
+        }),
+        ("End Navigation", |n| n.ask(Ask::EndNavigation)),
+    ];
+    for (what, stop) in stops {
+        let s = Scratch::new("nav-stop");
+        let mut n = walking_a_saved_route(&s);
+        stop(&mut n);
+        tick_asks(&mut n);
+        assert!(!n.engine.is_on(BotFeature::CombatRoute), "{what}: Nav off");
+        assert!(n.engine.is_on(BotFeature::Combat), "{what}: Auto-Combat on");
+        assert_eq!(
+            n.engine.phase(),
+            pyreal_automation::Phase::Running,
+            "{what}: RynthSuite runs"
+        );
+        assert!(n.where_to_hunt.route.is_none(), "{what}: no route chosen");
+        assert!(n.hunt.route().is_none(), "{what}: nothing followed");
+        assert!(!n.where_to_hunt.patrol, "{what}: no patrol");
+        // The route stays open in the window for the next Start.
+        assert_eq!(n.route_edit.file.as_deref(), Some("Loop.nav"), "{what}");
+    }
+}
+
+/// Stop while Navigate walks to the waypoint drops the walk's route: a plain waypoint is left.
+#[test]
+fn stopping_nav_drops_the_route_to_the_waypoint() {
+    use super::{NavAsk, PlannedStep, Spot};
+    use crate::automation::Ask;
+    use pyreal_plugin_api::BotFeature;
+    let s = Scratch::new("nav-stop-waypoint");
+    let mut n = crate::automation::Native::open(Some(&s.0), "Thistledown", "Mira");
+    stand(&mut n, &at(north(0.0), 33.0));
+    let (east, north_m, up) = places::global(&at(north(20.0), 33.0));
+    n.nav_ask(NavAsk::NewRoute {
+        steps: vec![(
+            PlannedStep::Point,
+            Spot {
+                east,
+                north: north_m,
+                up,
+                cell: None,
+            },
+        )],
+        said: "To Waypoint: 1 step.".into(),
+        to_waypoint: true,
+    });
+    n.ask(Ask::Switch(BotFeature::CombatRoute, true));
+    tick_asks(&mut n);
+    assert!(n.engine.is_on(BotFeature::CombatRoute) && n.hunt.route().is_some());
+    n.ask(Ask::Switch(BotFeature::CombatRoute, false));
+    tick_asks(&mut n);
+    assert!(!n.engine.is_on(BotFeature::CombatRoute));
+    assert!(n.hunt.route().is_none() && !n.nav_is_hunts());
+    assert!(n.route_edit.points().is_empty(), "the walk's route gone");
+}
+
+/// Start on the Navigation window follows the route open there, turns Nav on in place of
+/// Hunting an area, and ends a pause.
+#[test]
+fn start_follows_the_open_route_turns_nav_on_and_ends_a_pause() {
+    use crate::automation::Ask;
+    use pyreal_plugin_api::BotFeature;
+    let s = Scratch::new("nav-start");
+    let mut n = walking_a_saved_route(&s);
+    n.ask(Ask::EndNavigation);
+    n.ask(Ask::Switch(BotFeature::CombatRoam, true));
+    n.ask(Ask::Pause);
+    tick_asks(&mut n);
+    assert!(n.where_to_hunt.route.is_none());
+    assert!(matches!(
+        n.engine.phase(),
+        pyreal_automation::Phase::Paused { .. }
+    ));
+
+    n.start_navigation();
+    tick_asks(&mut n);
+    assert_eq!(n.where_to_hunt.route.as_deref(), Some("Loop.nav"));
+    assert!(n.hunt.route().is_some() && n.nav_is_hunts());
+    assert!(n.engine.is_on(BotFeature::CombatRoute));
+    assert!(
+        !n.engine.is_on(BotFeature::CombatRoam),
+        "an area isn't hunted too"
+    );
+    assert_eq!(n.engine.phase(), pyreal_automation::Phase::Running);
+}
+
+/// Start with nothing on: Nav alone turned on, and the run going.
+#[test]
+fn start_with_rynthsuite_idle_starts_the_run() {
+    use super::{NavAsk, NewStep};
+    use pyreal_plugin_api::BotFeature;
+    let s = Scratch::new("nav-start-idle");
+    let mut n = crate::automation::Native::open(Some(&s.0), "Thistledown", "Mira");
+    stand(&mut n, &at(north(0.0), 33.0));
+    n.nav_ask(NavAsk::Add(NewStep::Point, At::End));
+    n.nav_ask(NavAsk::SaveAs("One".into()));
+    assert_eq!(n.engine.phase(), pyreal_automation::Phase::Off);
+    n.start_navigation();
+    tick_asks(&mut n);
+    assert!(n.engine.is_on(BotFeature::CombatRoute));
+    assert_eq!(n.engine.phase(), pyreal_automation::Phase::Running);
 }

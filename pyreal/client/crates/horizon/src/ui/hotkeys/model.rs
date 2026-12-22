@@ -305,9 +305,7 @@ pub fn parse(text: &str) -> Result<KeyCombo, String> {
         s.to_ascii_lowercase().as_str(),
         "ctrl" | "control" | "alt" | "shift"
     ) {
-        return Err(
-            "A modifier alone can't be a hotkey. Add a key to it, as in Ctrl+F1.".to_owned(),
-        );
+        return Err("Add a key to the modifier, such as Ctrl+F1.".to_owned());
     }
     let Some(vk) = vk_by_name(s) else {
         return Err(format!("Unknown key '{s}'. {KEY_LIST}"));
@@ -374,7 +372,7 @@ pub const COMMAND: &str = "command";
 pub const PANEL_PREFIX: &str = "panel:";
 pub const VTANK_PREFIX: &str = "vt:";
 /// The list's group of VirindiTank's hotkey actions, by VTank's names.
-pub const VTANK_GROUP: &str = "More bot actions";
+pub const VTANK_GROUP: &str = "More macro actions";
 /// The action that sets the meta's state: its binding's command is the state's name.
 pub const META_STATE_ID: &str = "vt:metastate";
 
@@ -421,11 +419,11 @@ pub static BUILT_INS: [HotkeyAction; 49] = [
     act("meta", "Toggle Meta", Does::Switch(Key::Meta)),
     tip(
         act("forcerebuff", "Force rebuff", Does::Rebuff(true)),
-        "Casts every buff again now, as the dashboard's Force Rebuff does.",
+        "Recast all buffs now. Same as Force Rebuff on the dashboard.",
     ),
     tip(
         act("heal", "Heal now (one touch)", Does::Chat("/ra heal")),
-        "Uses the best you have for health now, whatever the lines say, as /ra heal does.",
+        "Use the best available heal now, regardless of thresholds. Same as /ra heal.",
     ),
     tip(
         act(
@@ -433,7 +431,7 @@ pub static BUILT_INS: [HotkeyAction; 49] = [
             "Restore stamina now (one touch)",
             Does::Chat("/ra stam"),
         ),
-        "Uses the best you have for stamina now, whatever the lines say, as /ra stam does.",
+        "Restore stamina now with the best available option, regardless of thresholds. Same as /ra stam.",
     ),
     tip(
         act(
@@ -441,7 +439,7 @@ pub static BUILT_INS: [HotkeyAction; 49] = [
             "Restore mana now (one touch)",
             Does::Chat("/ra mana"),
         ),
-        "Uses the best you have for mana now, whatever the lines say, as /ra mana does.",
+        "Restore mana now with the best available option, regardless of thresholds. Same as /ra mana.",
     ),
     tip(
         act(
@@ -449,11 +447,11 @@ pub static BUILT_INS: [HotkeyAction; 49] = [
             "Start dungeon patrol",
             Does::Chat("/ra dunnav-patrol"),
         ),
-        "Starts a dungeon patrol from where you stand, as /ra dunnav-patrol does.",
+        "Start Dungeon Patrol here. Same as /ra dunnav-patrol.",
     ),
     tip(
         act("autosort", "Toggle auto-sort", Does::Switch(Key::Sort)),
-        "Turns the dashboard's Sort switch on or off, which sorts loot into its packs.",
+        "Toggle Sort on the dashboard to sort loot into packs.",
     ),
     lacks(
         "reload",
@@ -468,7 +466,7 @@ pub static BUILT_INS: [HotkeyAction; 49] = [
     lacks(
         "panel:Radar",
         "Open/close Radar",
-        "Pyreal's radar is part of the HUD and has no window to open or close.",
+        "Radar is part of the HUD. It has no separate window.",
     ),
     act(
         "panel:Dungeon Map",
@@ -498,7 +496,7 @@ pub static BUILT_INS: [HotkeyAction; 49] = [
     lacks(
         "panel:Chat",
         "Open/close Chat",
-        "Pyreal's chat is part of the HUD and has no window to open or close.",
+        "Chat is part of the HUD. It has no separate window.",
     ),
     act(
         "panel:Meta",
@@ -516,17 +514,17 @@ pub static BUILT_INS: [HotkeyAction; 49] = [
             "Open the plugin panel (Lua)",
             Does::PluginPanel,
         ),
-        "Opens the plugin panel, which lists the Lua scripts and plugins, as the dashboard's Lua button does.",
+        "Open the plugin panel to view Lua scripts and plugins. Same as Lua on the dashboard.",
     ),
     lacks(
         "panel:Damage",
         "Open/close Monsters",
-        "Pyreal has no panel of the damage done to monsters.",
+        "Pyreal has no monster damage panel.",
     ),
     lacks(
         "panel:Mini Remote",
         "Open/close Mini Remote",
-        "Pyreal's Mini Remote is a drawer of the RynthAi dashboard and has no window of its own.",
+        "Open Mini Remote from the RynthAi dashboard. It has no separate window.",
     ),
     tip(
         act(
@@ -534,7 +532,7 @@ pub static BUILT_INS: [HotkeyAction; 49] = [
             "Open/close Skills",
             Does::Window(WindowId::Character),
         ),
-        "Opens or closes Pyreal's Character window, which lists the skills.",
+        "Toggle the Character window to view skills.",
     ),
     lacks(
         "panel:Vision",
@@ -544,12 +542,12 @@ pub static BUILT_INS: [HotkeyAction; 49] = [
     lacks(
         "panel:Sense",
         "Open/close Sense",
-        "Pyreal has no Sense panel to open or close.",
+        "Sense panel unavailable in Pyreal.",
     ),
     lacks(
         "panel:Item Count",
         "Open/close Item Count",
-        "Pyreal has no Item Count panel to open or close.",
+        "Item Count panel unavailable in Pyreal.",
     ),
     lacks(
         "panel:Spell Bar",
@@ -569,26 +567,26 @@ pub static BUILT_INS: [HotkeyAction; 49] = [
     lacks(
         "panel:Bounties",
         "Open/close Bounties (Infinite Leaftide)",
-        "This is a panel of RynthILT on Infinite Leaftide, which Pyreal hasn't got.",
+        "This Infinite Leaftide panel requires RynthILT and is not available in Pyreal.",
     ),
     lacks(
         "panel:Guardian",
         "Open/close Guardian (Infinite Leaftide)",
-        "This is a panel of RynthILT on Infinite Leaftide, which Pyreal hasn't got.",
+        "This Infinite Leaftide panel requires RynthILT and is not available in Pyreal.",
     ),
     // VTank's hotkey actions, by VTank's names.
     more(HotkeyAction {
         id: META_STATE_ID,
         name: "Set the meta state...",
         group: "",
-        tip: "Switches the meta to the state you pick, as /vt setmetastate does.",
+        tip: "Switch to the selected meta state. Same as /vt setmetastate.",
         param: Some("State"),
         does: Ok(Does::Chat("/vt setmetastate {0}")),
     }),
     more(lacks(
         "vt:targetlock",
         "Target lock",
-        "Pyreal's automation has no target lock to set from a key.",
+        "Pyreal does not support a target lock hotkey.",
     )),
     more(tip(
         act("vt:cancelforcebuff", "Cancel force buff", Does::Rebuff(false)),
@@ -600,7 +598,7 @@ pub static BUILT_INS: [HotkeyAction; 49] = [
             "MeleeLow",
             Does::Chat("/vt opt set defaultmeleeattackheight low"),
         ),
-        "Melee attacks go low, as /vt opt set defaultmeleeattackheight low does.",
+        "Set melee attacks to low. Same as /vt opt set defaultmeleeattackheight low.",
     )),
     more(tip(
         act(
@@ -608,7 +606,7 @@ pub static BUILT_INS: [HotkeyAction; 49] = [
             "MeleeMid",
             Does::Chat("/vt opt set defaultmeleeattackheight medium"),
         ),
-        "Melee attacks go to the middle, as /vt opt set defaultmeleeattackheight medium does.",
+        "Set melee attacks to medium. Same as /vt opt set defaultmeleeattackheight medium.",
     )),
     more(tip(
         act(
@@ -616,45 +614,45 @@ pub static BUILT_INS: [HotkeyAction; 49] = [
             "MeleeHigh",
             Does::Chat("/vt opt set defaultmeleeattackheight high"),
         ),
-        "Melee attacks go high, as /vt opt set defaultmeleeattackheight high does.",
+        "Set melee attacks to high. Same as /vt opt set defaultmeleeattackheight high.",
     )),
     more(lacks(
         "vt:navaddpt",
         "NavAddPt",
-        "Pyreal records routes in the Navigation window and has no word that adds a point.",
+        "Record routes in Navigation. Pyreal has no command to add a single point.",
     )),
     more(tip(
         act("vt:testitem", "TestItem", Does::Chat("/ra loot why")),
-        "Says whether RynthAi's looter would loot the selected item and why, as /ra loot why does. It works while RynthAi's looter is picked.",
+        "Show whether RynthAi would loot the selected item and why. Requires the RynthAi looter. Same as /ra loot why.",
     )),
     more(lacks(
         "vt:propertydump",
         "PropertyDump",
-        "Pyreal has no word that lists an object's properties in chat.",
+        "Pyreal has no command to list object properties in chat.",
     )),
     more(tip(
         act("vt:recharge", "Recharge", Does::Chat("/ra recharge")),
-        "Tops off one vital now by the top-off lines, as /ra recharge does.",
+        "Restore one vital using its Top Off threshold. Same as /ra recharge.",
     )),
     more(lacks(
         "vt:navprio",
         "NavPrio",
-        "Pyreal has no word that switches Boost Nav Priority from a key.",
+        "No hotkey available for Boost Nav Priority.",
     )),
     more(lacks(
         "vt:lootprio",
         "LootPrio",
-        "Pyreal has no word that switches Boost Loot Priority from a key.",
+        "No hotkey available for Boost Loot Priority.",
     )),
     more(lacks(
         "vt:navlootprio",
         "NavLootPrio",
-        "Pyreal has no word that switches Boost Nav Priority and Boost Loot Priority from a key.",
+        "No hotkey available to toggle Boost Nav Priority and Boost Loot Priority together.",
     )),
     more(lacks(
         "vt:lootthiscont",
         "LootThisCont",
-        "Pyreal's automation has no word that loots the container you have open.",
+        "Pyreal has no macro command to loot the open container.",
     )),
 ];
 
@@ -902,7 +900,7 @@ impl Gate {
             Self::Fire => "hotkeys fire",
             Self::NotInWorld => "no character was in the world",
             Self::Typing => {
-                "a text box had the keyboard, where only F keys, Pause and Scroll Lock fire"
+                "a text field had focus and only function keys, Pause and Scroll Lock were available"
             }
         }
     }
@@ -1082,7 +1080,7 @@ pub fn parse_command(args: &str) -> Verb {
         "off" | "disable" => with_combo("disable", rest, Verb::Disable),
         "remove" | "rm" | "del" | "delete" => with_combo("remove", rest, Verb::Remove),
         "add" | "bind" | "set" => parse_add(rest),
-        _ => Verb::Error(format!("Pyreal doesn't know /rc hotkey {verb}. {USAGE}")),
+        _ => Verb::Error(format!("Unknown hotkey command /rc hotkey {verb}. {USAGE}")),
     }
 }
 

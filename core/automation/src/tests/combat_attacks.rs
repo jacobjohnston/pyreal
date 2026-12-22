@@ -157,6 +157,51 @@ fn a_ring_goes_when_four_monsters_are_near() {
     assert_eq!(casts_of(&h, RING), 0);
 }
 
+/// Four Drudges near and a wand with Cassius' Ring of Fire.
+fn ring_pack() -> Fight {
+    let pack = (1..=4_u8)
+        .map(|i| monster(u32::from(i), "Drudge Skulker", 2.0 + f32::from(i) * 0.5))
+        .collect();
+    let mut f = Fight::new(wand(vec![]), pack);
+    f.field.spells.push(spell(
+        RING,
+        "Cassius' Ring of Fire",
+        SpellKind::Attack(Shape::Ring, DamageType::Fire),
+        7,
+    ));
+    f.character.mana = (100_000, 100_000);
+    f
+}
+
+#[test]
+fn ring_casts_untargeted() {
+    let mut f = ring_pack();
+    on(&mut f);
+    f.run(10);
+    let rings: Vec<_> = casts(&f).into_iter().filter(|(s, _)| *s == RING).collect();
+    assert!(!rings.is_empty(), "{:?}", f.commands());
+    assert!(rings.iter().all(|(_, t)| t.is_none()), "{rings:?}");
+    // A bolt still goes at its monster.
+    assert!(casts(&f)
+        .iter()
+        .filter(|(s, _)| *s != RING && *s != IMPERIL)
+        .all(|(_, t)| t.is_some()));
+}
+
+#[test]
+fn ring_answers_not_ghost() {
+    // "Target not acquired" and "out of reach" after a ring say nothing of the monster fought.
+    for code in ["refused (0x042C)", "failed (0x0550)"] {
+        let mut f = ring_pack();
+        f.refuse_casts.push_back(code.into());
+        on(&mut f);
+        f.run(60);
+        assert!(!logged(&f, "seems to be gone from the server"), "{code}");
+        assert!(!logged(&f, "to come within attack range"), "{code}");
+        assert!(casts_of(&f, RING) >= 2, "{code}: {:?}", f.commands());
+    }
+}
+
 #[test]
 fn a_ring_does_not_count_a_monster_beyond_its_reach_though_it_is_the_one_fought() {
     let mut far = rule("Mattekar");

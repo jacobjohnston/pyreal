@@ -99,7 +99,7 @@ fn rule_text(r: &MetaScheduleRule) -> String {
         format!(" (on {})", r.only_on_meta)
     };
     format!(
-        "{trig}{on} -> {}{}",
+        "{trig}{on}: {}{}",
         if r.meta.is_empty() { "?" } else { &r.meta },
         if r.repeat { "" } else { "  [once]" }
     )
@@ -240,7 +240,7 @@ impl MetaFace {
                 x,
                 y,
                 ui.px(16.0),
-                "  The Meta Manager is not available.",
+                "  The Meta Manager is unavailable.",
             );
             return;
         };
@@ -371,7 +371,7 @@ impl MetaFace {
             &mut x,
             y,
             34.0,
-            "A switch waits until the bot is not fighting, looting, buffing or in a portal. It waits at most this long, then it switches anyway.",
+            "Wait for combat, looting, buffing or portal travel to finish before switching. Switch anyway when this timer expires.",
         ) {
             self.mm(MetaScheduleCmd::MaxWait(n.max(0)));
         }
@@ -1008,7 +1008,7 @@ mod tests {
             repeat: false,
             ..MetaScheduleRule::default()
         };
-        assert_eq!(rule_text(&r), "quest lairwait ready -> farm.af  [once]");
+        assert_eq!(rule_text(&r), "quest lairwait ready: farm.af  [once]");
         let r = MetaScheduleRule {
             trigger: 2,
             minutes: "15".into(),
@@ -1017,6 +1017,6 @@ mod tests {
             repeat: true,
             ..MetaScheduleRule::default()
         };
-        assert_eq!(rule_text(&r), "every 15 min (on a.af) -> b.af");
+        assert_eq!(rule_text(&r), "every 15 min (on a.af): b.af");
     }
 }

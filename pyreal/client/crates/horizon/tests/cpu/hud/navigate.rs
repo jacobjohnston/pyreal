@@ -175,7 +175,7 @@ fn the_card_greys_navigate_where_the_world_turns_it_off() {
     assert!(h.ui.windows.navigate.pending.is_none());
     h.frame(&state);
     assert!(said(&h, REFUSED));
-    assert_eq!(REFUSED, "This server does not allow this feature.");
+    assert_eq!(REFUSED, "Feature disabled by the server.");
 }
 
 /// Navigate on the card, its key and `@travel` each ask the way to the waypoint (`@travel` with a
@@ -297,10 +297,12 @@ fn every_line_navigate_shows_follows_the_text_rules() {
     }
     all.extend([
         "To Shoushi: 3 steps from where you stand. Start walks it.".to_owned(),
-        "No way to Shoushi was found in time.".to_owned(),
+        "Timed out finding a route to Shoushi.".to_owned(),
         "Name a place to go to, as @travel Holtburg, or set a waypoint first.".to_owned(),
-        "Step 1 casts Lifestone Recall where the plan used an item, so your character must know the spell.".to_owned(),
-        "The route ends at Academy Guide. Hand the token back yourself, then press Navigate again.".to_owned(),
+        "Step 1 uses Lifestone Recall where the plan used an item. Your character must know the spell."
+            .to_owned(),
+        "The route ends at Academy Guide. Return the token manually, then select Navigate again."
+            .to_owned(),
         "Hunting a route has no route to walk. Save this one, then Start walks it.".to_owned(),
         pyreal_horizon::ui::panels::rynthai::NO_ROUTE_CHOSEN.to_owned(),
     ]);
@@ -392,11 +394,11 @@ fn a_route_walked_fills_the_navigation_card_above_the_waypoint() {
     assert!(both.contains(end.x, end.bottom() - 1.0));
 }
 
-/// With a route walked and no waypoint, End Navigation stands at the card's foot and stops the
-/// route and the dungeon patrol as the RynthAi panel's keys do.
+/// With a route walked and no waypoint, End Navigation stands at the card's foot and ends the
+/// route and the dungeon patrol, with Hunting a route turned off.
 #[test]
 fn end_navigation_stops_the_route_automation_walks() {
-    use pyreal_horizon::ui::panels::automation::{AutomationRequest, CombatRequest, HuntAsk};
+    use pyreal_horizon::ui::panels::automation::AutomationRequest;
     let state = standing();
     let mut h = Harness::with_built_in_art();
     h.frame(&state);
@@ -423,23 +425,18 @@ fn end_navigation_stops_the_route_automation_walks() {
     assert!(card.contains(end.x, end.bottom() - 1.0));
     click(&mut h, &state, middle(end));
     let asked = h.ui.windows.automation.take_requests();
-    assert!(
-        asked.contains(&AutomationRequest::Switch {
-            feature: BotFeature::CombatRoute,
-            on: false
-        }),
-        "{asked:?}"
-    );
-    let combat = h.ui.windows.automation.take_combat_requests();
-    assert!(combat.contains(&CombatRequest::Hunt(HuntAsk::Patrol(false))));
-    assert!(combat.contains(&CombatRequest::Hunt(HuntAsk::Route(usize::MAX))));
+    assert_eq!(asked, [AutomationRequest::EndNavigation]);
+    // Shown at once: Hunting a route off, no route and no patrol.
+    let view = &h.ui.windows.automation.view;
+    assert!(!view.features[&BotFeature::CombatRoute].on);
+    assert!(view.combat.hunt.route.is_none() && !view.combat.hunt.patrol);
 }
 
 /// The card's foot says Clear Waypoint while only the waypoint is followed, and clears it alone;
 /// it says End Navigation while automation walks a route, and stops that and keeps the waypoint.
 #[test]
 fn the_foot_says_clear_waypoint_until_a_route_is_walked() {
-    use pyreal_horizon::ui::panels::automation::{AutomationRequest, CombatRequest, HuntAsk};
+    use pyreal_horizon::ui::panels::automation::AutomationRequest;
     let state = standing();
     let mut h = with_card(&state);
     assert!(control(&h, "End Navigation").is_none());
@@ -467,22 +464,12 @@ fn the_foot_says_clear_waypoint_until_a_route_is_walked() {
     let end = control(&h, "End Navigation").expect("End Navigation while a route is walked");
     click(&mut h, &state, middle(end));
     assert!(h.ui.windows.waypoints.active.is_some(), "the waypoint kept");
-    assert!(h
-        .ui
-        .windows
-        .automation
-        .take_requests()
-        .contains(&AutomationRequest::Switch {
-            feature: BotFeature::CombatRoute,
-            on: false
-        }));
-    assert!(
-        h.ui.windows
-            .automation
-            .take_combat_requests()
-            .contains(&CombatRequest::Hunt(HuntAsk::Route(usize::MAX))),
-        "To Waypoint dropped"
+    assert_eq!(
+        h.ui.windows.automation.take_requests(),
+        [AutomationRequest::EndNavigation],
+        "To Waypoint dropped with Hunting a route"
     );
+    assert!(!h.ui.windows.automation.view.combat.hunt.has_route);
     h.frame(&state);
     assert!(control(&h, "End Navigation").is_none());
     assert!(

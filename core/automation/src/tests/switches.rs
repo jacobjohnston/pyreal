@@ -250,10 +250,7 @@ fn stance_changes_and_wields_wait_while_the_player_has_the_controls() {
     let wield = action(ActionKind::Use, "taking up the wand").yielding();
     let open = action(ActionKind::Use, "opening the corpse");
     for (a, waits) in [
-        (
-            action(ActionKind::Mode, "going into the magic stance"),
-            true,
-        ),
+        (action(ActionKind::Mode, "going into magic mode"), true),
         (wield, true),
         (open, false),
     ] {
@@ -545,4 +542,29 @@ fn a_stop_says_who_asked_and_the_heal_line_health_is_under() {
     assert!(r
         .lines(LineKind::Stop)
         .contains(&"Paused by a typed stop command.".to_owned()));
+}
+
+// Recall When Low On Components: the client's own stop ends the run as Stop All does, saying why,
+// with no peace mode and no watchdog stop behind it.
+#[test]
+fn a_stop_because_ends_the_run_saying_why() {
+    let mut r = Rig::new();
+    r.add(
+        TestActivity::new("a", Priority::Combat, Some(BotFeature::Combat)),
+        Some("a drudge is near"),
+        None,
+    );
+    r.on(BotFeature::Combat).unwrap();
+    r.tick();
+    let why = "Low components (tapers 9). Macro stopped, recalling to the lifestone.";
+    r.auto.stop_because(&mut r.world, why);
+    assert_eq!(r.auto.phase(), Phase::Stopped(why.into()));
+    assert!(!r.auto.is_on(BotFeature::Combat));
+    assert!(r.auto.hard_stop().is_none());
+    assert!(!r.world.calls.iter().any(|c| c == "peace"));
+    assert!(r.lines(LineKind::Stop).contains(&why.to_owned()));
+    // It stays off: a resume does not start it again.
+    r.auto.resume();
+    r.tick();
+    assert_eq!(r.auto.phase(), Phase::Stopped(why.into()));
 }

@@ -248,7 +248,7 @@ impl Pen<'_, '_, '_> {
                 x,
                 y,
                 label,
-                Look::Off("This world's rules don't allow Auto-Loot."),
+                Look::Off("Auto-Loot is against this server's rules."),
                 "",
             );
             if self.over(&r) {
@@ -602,7 +602,7 @@ impl Pen<'_, '_, '_> {
                 Face::Narrow11,
                 dim,
                 Align::Centre,
-                "No rules yet: + Add rule makes one. Items no rule matches are not looted.",
+                "Click + Add rule to start. The macro skips items that do not match any rule.",
             );
             return;
         }
@@ -1464,7 +1464,7 @@ impl Pen<'_, '_, '_> {
             &[
                 ("Item", x0 + pad),
                 ("Where", x0 + pad + nw),
-                ("What the profile does", x0 + pad + nw + pw),
+                ("Profile actions", x0 + pad + nw + pw),
             ],
         );
         y = head.bottom() + self.u(2.0);

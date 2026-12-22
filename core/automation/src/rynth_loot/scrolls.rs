@@ -106,7 +106,10 @@ impl Scrolls {
                     if s.tries >= ATTEMPTS
                         && s.read_at.is_some_and(|at| now.saturating_sub(at) >= WAIT)
                     {
-                        notes.push(format!("The {} could not be read, so it is kept.", s.name));
+                        notes.push(format!(
+                            "The {} could not be read to learn its spell. The scroll was retained.",
+                            s.name
+                        ));
                         keep.push(*id);
                     }
                 }
@@ -171,7 +174,10 @@ impl Scrolls {
         };
         s.read_at = None;
         if s.tries >= ATTEMPTS {
-            notes.push(format!("The {} could not be read, so it is kept.", s.name));
+            notes.push(format!(
+                "The {} could not be read to learn its spell. The scroll was retained.",
+                s.name
+            ));
             self.waiting.remove(&id);
             self.kept.insert(id);
         }

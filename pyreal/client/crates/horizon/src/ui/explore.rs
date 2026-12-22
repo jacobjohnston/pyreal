@@ -34,13 +34,13 @@ fn cloud_covers() -> [(Option<f32>, &'static str); 4] {
 }
 
 /// What the keys do, under the panel's controls.
-const KEYS: &str = "Fly with W, A, S and D, rise with E and sink with Q. Hold a mouse button to \
-                    look round. The wheel changes the speed. C copies the place and R copies the \
+const KEYS: &str = "Fly with WASD. Press E to rise or Q to descend. Hold a mouse button to look \
+                    around and scroll to change speed. Press C to copy coordinates or R to copy a \
                     report.";
 
 /// The button that copies what `@report` copies, and what its tooltip says.
 pub const COPY_REPORT: &str = "Copy Report";
-const COPY_REPORT_TIP: &str = "Copies a report of this spot to the clipboard, as @report does.";
+const COPY_REPORT_TIP: &str = "Copy a location report to the clipboard, just like @report.";
 
 /// The name of the files an era draws.
 #[must_use]

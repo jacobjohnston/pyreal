@@ -743,7 +743,7 @@ impl HazardSet {
             self.bump();
             store.append(block_of(cell_id), cell_id);
             self.log.push(format!(
-                "[Hazard] 0x{uid:08X} '{name}' \u{2192} cell 0x{cell_id:08X} (persisted)"
+                "[Hazard] 0x{uid:08X} '{name}' in cell 0x{cell_id:08X} (persisted)"
             ));
         }
     }

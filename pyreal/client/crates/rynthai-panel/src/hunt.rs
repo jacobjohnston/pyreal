@@ -47,13 +47,13 @@ pub const PICKS: [(&str, &str); 3] = [
     ("Nearest", "goes for the nearest monster"),
     (
         "Biggest pack",
-        "goes for the biggest pack of monsters (a near pack wins unless a farther one is clearly \
-         bigger)",
+        "prioritizes larger groups of monsters, favoring nearby groups unless a more distant group \
+         is substantially larger",
     ),
     (
         "Most XP",
-        "goes for the pack worth the most experience, as learned from your kills (one not yet \
-         killed counts as the average of those that were)",
+        "prioritizes the group with the highest estimated XP based on previous kills, using \
+         average XP for unfamiliar monsters",
     ),
 ];
 
@@ -563,7 +563,7 @@ fn number(
         if hit.over {
             ui.tip(label, &[NOT_YET]);
         }
-        flat::field(ui, field, "\u{2014}", true, true, false, false);
+        flat::field(ui, field, "-", true, true, false, false);
         flat::slider(ui, &format!("slider {label}"), track, 0.0, Look::Off(""));
         return y + h + track.h;
     };

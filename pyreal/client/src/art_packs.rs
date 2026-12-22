@@ -640,7 +640,7 @@ impl ArtPacks {
             }
             Some(Opened::Failed(e)) => {
                 tracing::warn!("the art pack would not open: {e}");
-                self.status = Some(format!("Would not open: {e}"));
+                self.status = Some(format!("The file could not be opened ({e})."));
                 // The pack drawn stays chosen.
                 self.library.choice = self.kept.clone();
                 self.save();

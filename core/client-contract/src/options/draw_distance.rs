@@ -11,7 +11,7 @@ pub const GROUND_COVER_CAPTION: &str = "Ground Cover";
 
 /// What the ground cover's menu does, for the row's tooltip.
 pub const GROUND_COVER_NOTE: &str =
-    "Draws the art pack's grass and small plants and sets how far out they appear.";
+    "Choose how far away grass and small plants from the art pack appear.";
 
 /// The levels the menu offers after Off, each with its share in percent, nearest first. A share
 /// saved off them still draws, and the menu shows it as Custom.

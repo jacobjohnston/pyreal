@@ -581,7 +581,7 @@ impl AutoVendor {
         s.tidy_fails += 1;
         if s.tidy_fails >= MAX_FAILURES {
             out.push(self.think(format!(
-                "AutoVendor Fatal - {what}, {MAX_FAILURES} times in a row"
+                "AutoVendor Fatal - {what}, {MAX_FAILURES} consecutive times"
             )));
             return false;
         }

@@ -332,7 +332,7 @@ impl Fight {
     pub const fn words(self) -> &'static str {
         match self {
             Self::None => "there is no fight",
-            Self::MonsterNear => "a monster is within 20 metres",
+            Self::MonsterNear => "a monster is within 20 meters",
             Self::Fighting => "the character is fighting",
             Self::HealthFalling => "something is hurting the character",
         }

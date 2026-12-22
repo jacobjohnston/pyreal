@@ -11,7 +11,7 @@ use crate::view::PrefValue;
 pub const CAPTION: &str = "Shadow Distance";
 
 /// What the menu does, for the row's tooltip.
-pub const NOTE: &str = "Sets how far from you the sun's shadows reach before they fade out.";
+pub const NOTE: &str = "Set how far sunlight casts shadows before they fade.";
 
 /// The distances the menu offers, metres, each with its name, nearest first.
 pub const LEVELS: [(&str, u32); 4] = [

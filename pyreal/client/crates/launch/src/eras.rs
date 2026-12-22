@@ -97,11 +97,13 @@ pub fn eras() -> Vec<EraInfo> {
 fn feature_label(name: &str) -> String {
     match name {
         "pre_order_items_and_rares" => "Pre-order items and rares".into(),
-        "swear_xp_cost" => "Swearing costs experience".into(),
+        "swear_xp_cost" => "Swearing allegiance costs XP after leaving a patron".into(),
         "assessed_armor_and_ratings" => "Assessing shows armor and ratings".into(),
-        "creation_credit_carry_over" => "Unspent skill credits kept".into(),
+        "creation_credit_carry_over" => {
+            "Retain unused skill credits after character creation".into()
+        }
         "pk_lite" => "PK Lite".into(),
-        "lifestone_recall" => "Lifestone recall and @die".into(),
+        "lifestone_recall" => "@lifestone (uses half your mana) and @die".into(),
         "pk_arena_recalls" => "PK arena recalls".into(),
         "player_corpse_hour_minimum" => "Player corpses last an hour".into(),
         "component_burn_skill_discount" => "Skill lowers component burn".into(),
@@ -114,8 +116,8 @@ fn feature_label(name: &str) -> String {
         "chat_log" => "@log".into(),
         "corpse_command" => "@corpse".into(),
         "allegiance_messages" => "Allegiance MOTD and broadcasts".into(),
-        "allegiance_oath_confirmation" => "Oaths need the patron's yes".into(),
-        "appraisal_without_skills" => "Appraising needs no skill".into(),
+        "allegiance_oath_confirmation" => "Patron must accept the oath".into(),
+        "appraisal_without_skills" => "No skill required to appraise items".into(),
         "allegiance_officers_and_bans" => "Allegiance officers and bans".into(),
         "heritage_viamontian" => "Viamontian heritage".into(),
         "heritage_umbraen" => "Umbraen heritage".into(),

@@ -39,7 +39,7 @@ pub struct MalformedList(pub String);
 
 impl core::fmt::Display for MalformedList {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "the world list is unreadable: {}", self.0)
+        write!(f, "The server list could not be read ({}).", self.0)
     }
 }
 
@@ -381,7 +381,7 @@ pub fn read_list(
     let community = fetch(COMMUNITY_LIST_URL).and_then(|body| {
         let worlds = parse_servers_xml(&body).map_err(|e| e.to_string())?;
         if worlds.is_empty() {
-            return Err("the world list shows no world".to_owned());
+            return Err("The server list is empty".to_owned());
         }
         String::from_utf8(body).map_err(|e| e.to_string())
     });
@@ -416,7 +416,7 @@ fn read_hub(
     }
     let worlds = parse_hub_pages(&pages).map_err(|e| format!("{HUB_LIST_URL}: {e}"))?;
     if !worlds.iter().any(|w| w.game == Game::Dereth) {
-        return Err(format!("{HUB_LIST_URL}: the world list shows no world"));
+        return Err(format!("{HUB_LIST_URL} listed no Asheron's Call servers"));
     }
     Ok(pages)
 }

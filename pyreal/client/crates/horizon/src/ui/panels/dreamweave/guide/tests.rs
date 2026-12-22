@@ -106,7 +106,7 @@ fn the_row_shapes_work_out_their_numbers() {
 #[test]
 fn a_cell_reads_its_value_and_unit() {
     let row = mult("ward", "%", &[3.0, 6.0, 9.0]);
-    assert_eq!(pair(&row, 9.0, 10.62), "9% -> 10.62%");
+    assert_eq!(pair(&row, 9.0, 10.62), "9% to 10.62%");
     assert_eq!(row.text(3.0), "3%");
     assert_eq!(fixed("t", "s", &[12.0]).text(12.0), "12 s");
     assert_eq!(fixed("t", "", &[100.0]).text(100.0), "100");

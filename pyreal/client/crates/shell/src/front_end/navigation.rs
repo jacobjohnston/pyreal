@@ -59,7 +59,7 @@ fn point_view(id: u64, p: &pyreal_plugin_api::Value) -> NavPointView {
                 .unwrap_or_default()
                 .to_lowercase();
             BOT_COMMANDS.contains(&first.as_str()).then(|| {
-                format!("{first} is another bot's command: Hunting a route does not send it, and passes this step over.")
+                format!("Pyreal processes the {first} command locally when the route reaches this step.")
             })
         }
         NavKind::Other => Some("Hunting a route passes over this kind of step.".to_owned()),

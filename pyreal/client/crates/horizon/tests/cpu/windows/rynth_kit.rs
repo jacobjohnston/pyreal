@@ -78,7 +78,11 @@ fn sheet(art: &Arc<Art>, t: Theme) -> Harness {
         ("Save", Look::Plain, 52.0),
         ("Stop", Look::Lit, 52.0),
         ("Delete", Look::Danger, 60.0),
-        ("Rename", Look::Off("A new route has no file yet."), 64.0),
+        (
+            "Rename",
+            Look::Off("Use Save As to save the new route."),
+            64.0,
+        ),
     ] {
         flat::key(&mut ui, label, Rect::new(x, y, w * k, row), label, look);
         x += w * k + gap;

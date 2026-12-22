@@ -40,7 +40,7 @@ pub const ROUTE_NAME: &str = "Dungeon explore";
 pub const USAGE: &str = "Usage: /ra dunnav-explore [stop|status|resume|done] | lever <id> [door <id>] [at <x> <y> <z>] [plate]. It walks through every room of this dungeon once, then stops.";
 
 /// The words a lever command takes.
-const LEVER_USAGE: &str = "Usage: /ra dunnav-explore lever <id> [door <id>] [at <x> <y> <z>] [plate]  (ids in hex; x y z landblock-local metres)";
+const LEVER_USAGE: &str = "Usage: /ra dunnav-explore lever <id> [door <id>] [at <x> <y> <z>] [plate]  (ids in hex; x y z landblock-local meters)";
 
 /// The line for an explore asked for outdoors (`TryGetDunWorld`).
 pub const NOT_IN_DUNGEON: &str =
@@ -565,7 +565,7 @@ impl DunExplore {
             if let Some(first) = opened.first() {
                 run.prefer_behind(&opened);
                 out.push(Do::Say(format!(
-                    "DunNav-Explore: {} 0x{:08X} is open → through it first.",
+                    "DunNav-Explore: {} 0x{:08X} is open. Going through it first.",
                     first.name, first.id
                 )));
                 run.state = DunExploreState::Exploring;
@@ -579,7 +579,7 @@ impl DunExplore {
             // The walk is over: a second look for the rooms it went past without entering.
             if let Some(left) = run.sweep_again() {
                 out.push(Do::Say(format!(
-                    "DunNav-Explore: {left} room(s) passed by without going in → going back for them."
+                    "DunNav-Explore: {left} room(s) passed by without going in. Going back for them."
                 )));
                 self.rebuild(run, "rooms missed", f, patrol, store, out);
                 return;
@@ -1079,7 +1079,7 @@ impl DunExplore {
             if let Some(spot) = &s.spot {
                 run.note_stuck_spot(spot.clone(), &s.note);
                 out.push(Do::Say(format!(
-                    "DunNav-Explore: couldn't get past something at {} (not on the dungeon map) → walking round that spot.",
+                    "DunNav-Explore: couldn't get past something at {} (not on the dungeon map). Walking round that spot.",
                     s.note
                 )));
             } else {
@@ -1089,7 +1089,7 @@ impl DunExplore {
                     )));
                 }
                 out.push(Do::Say(format!(
-                    "DunNav-Explore: couldn't get past something between {} (not on the dungeon map) → going round it; rooms only that way are left out.",
+                    "DunNav-Explore: couldn't get past something between {} (not on the dungeon map). Going round it; rooms only that way are left out.",
                     s.note
                 )));
             }
@@ -1269,15 +1269,15 @@ impl DunExplore {
                 format!(", round {} shut door(s)", run.doors.len())
             };
             out.push(Do::Say(format!(
-                "DunNav-Explore: {left} room(s) to walk through{layout}, {n} waypoints{hazard_note}{portal_note}{door_note} → {}; it stops at the end. Fighting, looting and buffing follow your settings.",
-                if resume { "exploring again" } else { "exploring" }
+                "DunNav-Explore: {left} room(s) to walk through{layout}, {n} waypoints{hazard_note}{portal_note}{door_note}. {}; it stops at the end. Fighting, looting and buffing follow your settings.",
+                if resume { "Exploring again" } else { "Exploring" }
             )));
             if !f.flag {
                 out.push(Do::Flag(true));
             }
         } else if why == "new hazard" {
             out.push(Do::Say(format!(
-                "DunNav-Explore: new hazard sighted → rerouted around it ({} of {} rooms entered).",
+                "DunNav-Explore: new hazard sighted. Rerouted around it ({} of {} rooms entered).",
                 b.entered,
                 run.rooms()
             )));
@@ -1475,7 +1475,7 @@ impl DunExplore {
                     monster.name, monster.id, monster.distance, monster.cell
                 )));
                 out.push(Do::Say(format!(
-                    "DunNav-Explore: {} is still in the dungeon ({:.0} m) → going after it{}",
+                    "DunNav-Explore: {} is still in the dungeon ({:.0} m). Going after it{}",
                     monster.name,
                     monster.distance,
                     if more > 0 {
@@ -1867,7 +1867,7 @@ impl DunExplore {
                 run.lever_opened(&d);
                 self.refused.remove(&d.id);
                 out.push(Do::Say(format!(
-                    "DunNav-Explore: {name} 0x{lever:08X} opened {} 0x{:08X} → through it first ({} room(s) behind it).",
+                    "DunNav-Explore: {name} 0x{lever:08X} opened {} 0x{:08X}. Going through it first ({} room(s) behind it).",
                     d.name, d.id, d.rooms_behind
                 )));
                 self.rebuild(run, "a lever opened a door", f, patrol, store, out);
@@ -2011,7 +2011,7 @@ fn place(
                     dw.edges.len()
                 )));
                 out.push(Do::Say(format!(
-                    "DunNav-Explore: {} in the doorway between cells {:08X} and {:08X} → going round it; rooms only that way are left out.",
+                    "DunNav-Explore: {} in the doorway between cells {:08X} and {:08X}. Going round it; rooms only that way are left out.",
                     t.name, dw.cell_a, dw.cell_b
                 )));
             }

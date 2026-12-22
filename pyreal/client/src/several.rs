@@ -174,10 +174,10 @@ pub fn rule_at_hand(world: &pyreal_launch::World) -> Option<WorldRule> {
 pub fn refusal_text(full: bool, beside: bool, said: Option<&str>) -> String {
     match (full, beside) {
         (true, true) => {
-            "The server refused this sign-in: too many characters from this address.".to_owned()
+            "Login failed. The server reported that it is full. The limit on simultaneous logins from this IP address may have been reached.".to_owned()
         }
         (true, false) => {
-            "The server refused this sign-in. It is full, or it allows no more characters from this address."
+            "Login failed. The server is full or you have reached its character limit for this IP address."
                 .to_owned()
         }
         (false, _) => said.map_or_else(
@@ -292,7 +292,7 @@ pub fn summary(others: &[ClientRecord]) -> String {
         .iter()
         .map(|r| {
             let phase = match r.phase {
-                Phase::FrontDoor => "at the world list",
+                Phase::FrontDoor => "at the server list",
                 Phase::SigningIn => "signing in",
                 Phase::CharacterSelect => "at character select",
                 Phase::InWorld => "in the world",
@@ -446,13 +446,13 @@ mod tests {
         assert!(beside("127.0.0.1:9000"));
         assert!(
             !beside("127.0.0.1:9010"),
-            "a client at the world list is on no server"
+            "a client at the server list is on no server"
         );
         assert!(!beside(""));
         let limit = refusal_text(true, beside("127.0.0.1:9000"), None);
         assert_eq!(
             limit,
-            "The server refused this sign-in: too many characters from this address."
+            "Login failed. The server reported that it is full. The limit on simultaneous logins from this IP address may have been reached."
         );
         assert!(refusal_text(true, false, None).contains("full"));
         assert_eq!(

@@ -215,7 +215,7 @@ fn route_file(dir: &Path, name: &str) -> Option<(Value, String)> {
         tries.push(legacy);
     }
     tries.into_iter().find_map(|n| {
-        if n.is_empty() || is_no_route(&n) || n.contains("..") || n.contains(':') {
+        if n.is_empty() || is_no_route(&n) || !super::files::stays_inside(&n) || n.contains("..") {
             return None;
         }
         let text = read(&dir.join(format!("{n}.nav"))).ok()?;
@@ -445,18 +445,18 @@ pub fn condition_words(c: &Value) -> (String, bool) {
                 .filter(|n| !n.is_empty())
                 .unwrap_or("monsters");
             format!(
-                "{} or more {who} are within {} metres",
+                "{} or more {who} are within {} meters",
                 num(d.get("c")),
                 num(d.get("r"))
             )
         }
         "monster_priority_count_within" => format!(
-            "{} or more monsters of priority {} are within {} metres",
+            "{} or more monsters of priority {} are within {} meters",
             num(d.get("c")),
             num(d.get("p")),
             num(d.get("r"))
         ),
-        "no_monsters_within" => format!("no monsters are within {} metres", num(d.get("r"))),
+        "no_monsters_within" => format!("no monsters are within {} meters", num(d.get("r"))),
         "need_to_buff" => "a buff is due".to_owned(),
         "landblock" => "you are in a certain landblock".to_owned(),
         "landcell" => "you stand in a certain cell".to_owned(),
@@ -473,7 +473,7 @@ pub fn condition_words(c: &Value) -> (String, bool) {
             num(d.get("sec"))
         ),
         "burden_ge" => format!("your burden is at least {} percent", num(d)),
-        "route_distance_ge" => format!("the route is at least {} metres away", num(d.get("dist"))),
+        "route_distance_ge" => format!("the route is at least {} meters away", num(d.get("dist"))),
         "vital_value_le" => format!("{} is at most {}", text(d.get("v")), num(d.get("n"))),
         "vital_percent_ge" => {
             format!(
@@ -532,7 +532,7 @@ pub fn action_words(a: &Value) -> String {
         "expr" => format!("work out {}", text(d.get("e"))),
         "chat_expr" => format!("say what {} gives", text(d.get("e"))),
         "watchdog_set" => format!(
-            "go to state {} unless you move {} metres in {} seconds",
+            "go to state {} unless you move {} meters in {} seconds",
             text(d.get("s")),
             num(d.get("r")),
             num(d.get("t"))
@@ -877,6 +877,8 @@ pub struct Metas {
     pub want_on: bool,
     /// The Meta Manager asked for that, so turning it on is not the player's input.
     pub want_by_timer: bool,
+    /// Why the host stopped the runner, until it asks again.
+    pub runner_stopped: Option<String>,
     /// What did not read in the chosen meta was said in chat.
     pub warned: bool,
     /// The last state change's words.
@@ -957,6 +959,11 @@ impl Metas {
     /// No such file, or it doesn't read.
     pub fn choose(&mut self, file: &str) -> Result<(), String> {
         let dir = self.dir.clone().ok_or("There is no metas folder.")?;
+        if !super::files::stays_inside(file) {
+            return Err(format!(
+                "No file named {file} was found in the metas folder."
+            ));
+        }
         let path = dir.join(file);
         read(&path)?;
         self.open_for_editing(&path)
@@ -976,6 +983,7 @@ impl Metas {
         self.parsed = Some(parsed.clone());
         self.read_at = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         self.loaded = None;
+        self.seen = Value::Nil;
         self.last_change = None;
         self.warned = false;
         self.to_runner.push_back(
@@ -1050,7 +1058,7 @@ impl Metas {
             if again && self.edit.debug {
                 if let Some(r) = self.edit.rule_of_runner(place).map(|i| &self.edit.rules[i]) {
                     said.push(format!(
-                        "[Meta] {} | {} → {}",
+                        "[Meta] {} | {} | {}",
                         r.state,
                         described(r.condition.label(), &r.condition_data),
                         described(r.action.label(), &r.action_data)
@@ -1244,7 +1252,7 @@ impl super::Native {
             }
         }
         (st.meta_gate == GateKind::AtTheKeyboard)
-            .then(|| "On this server it runs only while you are at the keyboard.".to_owned())
+            .then(|| "This server allows this meta to run only during attended play.".to_owned())
     }
 
     /// A request of the Metas tab's.
@@ -1286,13 +1294,16 @@ impl super::Native {
                 let Some(file) = self.metas.chosen.clone() else {
                     return Err("Choose a meta first.".into());
                 };
+                if let Some(e) = self.metas.seen.get("error").as_str() {
+                    return Err(format!("{file} can't run: {e}"));
+                }
+                if let Some(why) = &self.metas.runner_stopped {
+                    return Err(format!("{file} can't run: {why}"));
+                }
                 if self.metas.loaded.as_deref() != Some(file.as_str()) {
                     self.metas.want_on = true;
                     self.metas.want_by_timer = !players;
                     return Ok(());
-                }
-                if let Some(e) = self.metas.seen.get("error").as_str() {
-                    return Err(format!("{file} can't run: {e}"));
                 }
                 self.engine_meta(name_of(&file), true, players)?;
             }
@@ -1384,7 +1395,10 @@ impl super::Native {
                 )
             });
         };
-        if self.metas.chosen.as_deref() != Some(m.file.as_str()) {
+        // One that did not load is loaded again.
+        if self.metas.chosen.as_deref() != Some(m.file.as_str())
+            || !self.metas.seen.get("error").is_nil()
+        {
             self.meta_ask(MetaAsk::Choose(m.file.clone()))?;
         }
         self.meta_ask(MetaAsk::Switch(true))?;
@@ -1413,10 +1427,33 @@ impl super::Native {
     /// The folder's list follows the files put in, changed or taken out of it.
     pub(crate) fn metas_poll(&mut self) -> Value {
         self.metas.refresh();
+        self.metas.runner_stopped = None;
         let asks: Vec<Value> = self.metas.to_runner.drain(..).collect();
         Value::map()
             .with("asks", Value::List(asks))
             .with("on", self.engine.meta().is_some())
+    }
+
+    /// The host stopped the runner, for `reason`: the player is told of the chosen meta, which
+    /// waits to be loaded, and turned on again if it was on, once the runner is back.
+    pub(crate) fn metas_runner_stopped(&mut self, reason: &str) {
+        self.metas.runner_stopped = Some(format!(
+            "the meta runner was stopped ({reason}). /plugin reload {RUNNER} starts it again."
+        ));
+        let Some(file) = self.metas.chosen.clone() else {
+            return;
+        };
+        self.metas.want_on |= self.engine.meta().is_some();
+        let _ = self.engine_meta("", false, false);
+        self.metas.to_runner.clear();
+        if let Err(why) = self.metas.choose(&file) {
+            self.world.told.push(why);
+            return;
+        }
+        self.world.told.push(format!(
+            "The meta {} is not running. It loads again once its runner is back.",
+            name_of(&file)
+        ));
     }
 
     /// The runner's view of the meta it plays.
@@ -1542,6 +1579,44 @@ mod tests {
         assert_eq!(legacy_route_name("nav0__MatronHive1_nav"), "MatronHive1");
         assert_eq!(legacy_route_name("nav12_Hive_Loop"), "Hive Loop");
         assert_eq!(legacy_route_name("navigate"), "navigate");
+    }
+
+    #[test]
+    fn a_name_a_shared_file_gives_never_leaves_its_folder() {
+        use crate::automation::{files::stays_inside, hunt, meta_edit};
+        let top = std::env::temp_dir().join(format!("pyreal-names-inside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let dir = top.join("Nav");
+        std::fs::create_dir_all(dir.join("Hives")).expect("scratch");
+        let nav = "uTank2 NAV 1.2\n4\n1\n0\n33.8\n42.2\n0\n0\n";
+        std::fs::write(top.join("Outside.nav"), nav).expect("writes");
+        std::fs::write(dir.join("Hives/Loop.nav"), nav).expect("writes");
+        let outside = top.join("Outside").to_string_lossy().into_owned();
+        for name in [
+            outside.as_str(),
+            "../Outside",
+            "Hives/../../Outside",
+            "Hives\\..\\..\\Outside",
+            "\\\\localhost\\share\\Outside",
+            "//localhost/share/Outside",
+            "C:\\Outside",
+            "C:Outside",
+        ] {
+            assert!(!stays_inside(name), "{name}");
+            assert!(route_file(&dir, name).is_none(), "{name}");
+            assert!(meta_edit::read_route(&dir, name).is_none(), "{name}");
+            assert!(
+                hunt::load_route(&dir, &format!("{name}.nav"))
+                    .is_err_and(|e| e.contains("was found in the routes folder")),
+                "{name}"
+            );
+        }
+        // A route in a subfolder is still found.
+        assert!(stays_inside("Hives/Loop"));
+        assert!(route_file(&dir, "Hives/Loop").is_some());
+        assert!(meta_edit::read_route(&dir, "Hives/Loop").is_some());
+        assert!(hunt::load_route(&dir, "Hives/Loop.nav").is_ok());
+        let _ = std::fs::remove_dir_all(&top);
     }
 
     #[test]

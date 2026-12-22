@@ -1,5 +1,6 @@
 //! Spell filtering, favorite placement and what keeps a spell from being cast.
 use crate::UiRequest;
+use pyreal_primitives::EraId;
 
 /// The default spell-filter setting when section `0x0020` is absent — every
 /// school and every level. The protocol decoder uses the same
@@ -54,6 +55,87 @@ pub const fn level_mask(level: u32) -> u32 {
 pub const fn accepts(filters: u32, school: u32, level: u32) -> bool {
     filters & school_mask(school) != 0 && filters & level_mask(level) != 0
 }
+/// What a spell is about, as the Spellbook's filters for one school sort them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SpellTopic {
+    Slashing,
+    Piercing,
+    Bludgeoning,
+    Fire,
+    Cold,
+    Acid,
+    Lightning,
+    /// A Life spell of no element: heals, drains, transfers, Armor and the like.
+    NoElement,
+    Attribute,
+    Skill,
+    Weapon,
+    Armor,
+    Portal,
+    Lock,
+    NetherDamage,
+    DamageOverTime,
+    Weakening,
+}
+
+/// The spell's category in the later eras' numbering: the 1999 table's numbers run lower, as
+/// categories were added between the others afterwards.
+#[must_use]
+pub const fn later_category(era: EraId, category: u32) -> u32 {
+    if !matches!(era, EraId::Launch) {
+        return category;
+    }
+    match category {
+        0..=12 => category,
+        13..=80 => category + 4,
+        81..=169 => category + 6,
+        _ => category + 22,
+    }
+}
+
+/// What a spell of `school` and `category`, as the world's own spell table numbers it, is about;
+/// `None` for one its school's filters have no place for, such as a dispel.
+#[must_use]
+pub const fn spell_topic(era: EraId, school: u32, category: u32) -> Option<SpellTopic> {
+    use SpellTopic as T;
+    /// The order each run of seven elements has in the table.
+    const ELEMENTS: [SpellTopic; 7] = [
+        T::Acid,
+        T::Bludgeoning,
+        T::Cold,
+        T::Lightning,
+        T::Fire,
+        T::Piercing,
+        T::Slashing,
+    ];
+    // The 1999 Hide Value and True Value, whose places the weapon spells took later.
+    if matches!((era, school, category), (EraId::Launch, 3, 172 | 173)) {
+        return None;
+    }
+    let c = later_category(era, category);
+    Some(match (school, c) {
+        // Bolts and arcs, blasts, volleys, rings, walls, strikes and streaks.
+        (1, 117..=123) => ELEMENTS[(c - 117) as usize],
+        (1, 131..=137) => ELEMENTS[(c - 131) as usize],
+        (1, 207..=213) => ELEMENTS[(c - 207) as usize],
+        (1, 222..=249) => ELEMENTS[((c - 222) % 7) as usize],
+        // Protections and vulnerabilities in turn.
+        (2, 101..=114) => ELEMENTS[((c - 101) / 2) as usize],
+        (2, _) => T::NoElement,
+        (3, 152..=159 | 194 | 195 | 695) => T::Weapon,
+        (3, 160..=175) => T::Armor,
+        (3, 200..=203 | 214 | 215) => T::Portal,
+        (3, 192 | 193) => T::Lock,
+        (4, 1..=12) => T::Attribute,
+        (4, 250) => return None,
+        (4, _) => T::Skill,
+        (5, 636..=638) => T::DamageOverTime,
+        (5, 642 | 643) => T::Weakening,
+        (5, _) => T::NetherDamage,
+        _ => return None,
+    })
+}
+
 /// A move removes only a displayed row. Duplicate refusal inspects the stored bank instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FavoritePlan {
@@ -114,8 +196,10 @@ impl SpellUnready {
     #[must_use]
     pub fn sentence(&self) -> String {
         match self {
-            Self::MissingComponent(Some(name)) => format!("You have no {name}."),
-            Self::MissingComponent(None) => "You lack one of this spell's components.".into(),
+            Self::MissingComponent(Some(name)) => {
+                format!("A required spell component is missing: {name}.")
+            }
+            Self::MissingComponent(None) => "This spell requires missing components.".into(),
             Self::OutOfRange => "Your target is out of range.".into(),
         }
     }

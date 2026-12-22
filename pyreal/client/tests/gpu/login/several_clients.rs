@@ -77,7 +77,9 @@ fn lines(log: &Path) -> Vec<String> {
     let mut all = std::fs::read_to_string(log).unwrap_or_default();
     all.push_str(&std::fs::read_to_string(log.with_extension("err")).unwrap_or_default());
     all.lines()
-        .filter(|l| l.contains("the Clients list:") || l.contains("Pyreal has no password"))
+        .filter(|l| {
+            l.contains("the Clients list:") || l.contains("No saved password for this account")
+        })
         .map(str::to_owned)
         .collect()
 }
@@ -126,10 +128,10 @@ fn two_headless_clients_find_each_other_and_a_refused_one_shows_on_their_lists()
     wait_for(
         &mut clients,
         &[&a_log, &b_log],
-        "a and b hear each other at the world list",
+        "a and b hear each other at the server list",
         |l| {
-            heard(&l[0], b_pid, "a client at the world list")
-                && heard(&l[1], a_pid, "a client at the world list")
+            heard(&l[0], b_pid, "a client at the server list")
+                && heard(&l[1], a_pid, "a client at the server list")
         },
     );
     clients.0.push((
@@ -158,7 +160,7 @@ fn two_headless_clients_find_each_other_and_a_refused_one_shows_on_their_lists()
                 && heard(&l[2], b_pid, "a client")
                 && l[2]
                     .iter()
-                    .any(|s| s.contains("Pyreal has no password kept"))
+                    .any(|s| s.contains("No saved password for this account"))
                 && heard(&l[0], c_pid, "Aldric refused")
                 && heard(&l[1], c_pid, "Aldric refused")
         },

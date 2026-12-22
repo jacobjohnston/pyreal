@@ -821,7 +821,7 @@ impl Cover {
             U::UNIFORM | U::COPY_DST,
         );
         let grounds_buf = buffer(
-            "cover ground colours",
+            "cover ground colors",
             (GROUND_TYPES * 16) as u64,
             U::UNIFORM | U::COPY_DST,
         );

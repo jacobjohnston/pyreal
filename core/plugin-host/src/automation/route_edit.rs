@@ -1479,14 +1479,14 @@ fn holding_for_jump(j: &mut JumpHold, here: &Position, now: f64) -> bool {
     !landed && since < JUMP_HOLD_MOST
 }
 
-/// A distance in metres in words: "2 metres", "0.5 metres", "1 metre".
+/// A distance in metres in words: "2 meters", "0.5 meters", "1 meter".
 fn metres_words(m: f64) -> String {
     if (m - 1.0).abs() < 1e-9 {
-        "1 metre".to_owned()
+        "1 meter".to_owned()
     } else if (m - m.round()).abs() < 1e-9 {
-        format!("{m:.0} metres")
+        format!("{m:.0} meters")
     } else {
-        format!("{m:.1} metres")
+        format!("{m:.1} meters")
     }
 }
 
@@ -1674,7 +1674,9 @@ impl super::Native {
         self.files
             .as_ref()
             .map(super::files::layout::Files::routes_dir)
-            .ok_or_else(|| "There is no RynthSuite folder to keep routes in.".to_owned())
+            .ok_or_else(|| {
+                "The RynthSuite folder is missing. Route operations are unavailable.".to_owned()
+            })
     }
 
     /// Whether the route open is the one Hunting a route follows.
@@ -2047,7 +2049,7 @@ impl super::Native {
                     return Err(if self.route_edit.crumbs_on {
                         "The trail is too short to make a route. Walk a while first.".into()
                     } else {
-                        "There is no trail to make a route from. Turn Breadcrumbs on with /ra navtrail on and walk a while.".into()
+                        "No trail recorded. Type /ra navtrail on to enable Breadcrumbs, then walk the route.".into()
                     });
                 }
                 self.route_edit.new_route_of(&places, End::Once);
@@ -2193,7 +2195,7 @@ impl super::Native {
     }
 
     /// The route `file` in the routes folder made the one Hunting a route follows.
-    fn nav_follow(&mut self, file: &str) {
+    pub(super) fn nav_follow(&mut self, file: &str) {
         let same = self
             .where_to_hunt
             .route

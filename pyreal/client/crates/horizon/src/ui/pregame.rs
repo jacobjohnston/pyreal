@@ -463,7 +463,7 @@ impl Pregame {
             let none = if own {
                 "No announcements."
             } else {
-                "The world has no news."
+                "No server news."
             };
             p.text(&dim, area.x, area.y, none);
             return;

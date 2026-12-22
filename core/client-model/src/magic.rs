@@ -883,7 +883,7 @@ pub mod messages {
     pub const RESEARCH_NEEDS_MAGIC_MODE: &str =
         "You must first enter magic mode to test spell formulae";
     pub const RESEARCH_NEEDS_TARGET: &str = "You must first select a target for the spell";
-    pub const NO_SPELL_RESEARCH: &str = "This world has no spell research.";
+    pub const NO_SPELL_RESEARCH: &str = "Spell research is unavailable in this era.";
     pub const STACK_OF_ITEMS: &str = "Cannot cast spell on a stack of items.";
 
     /// Not `"{name} is not a valid target for this spell"`: **that sentence does not appear

@@ -19,7 +19,7 @@ pub const MOST: f32 = 3.0;
 
 /// What `@fog` takes: the tail of every refusal.
 pub const USAGE: &str =
-    "@fog takes a number from 0 to 3 (1 is the world's own fog), off or default.";
+    "@fog accepts a value from 0 to 3, off or default. Use 1 for the original fog density or default for Thin (0.4).";
 
 /// Read a typed `@fog`'s arguments. `Err` is the one line that says what was wrong.
 ///

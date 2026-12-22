@@ -82,9 +82,8 @@ pub const KNOWN_WORLDS: &[KnownWorld] = &[
         expected: CUSTOMDM_FILES,
         profile: "classicace-customdm",
         files_url: "https://www.dekarutide.com/",
-        files_note: "Dekarutide plays with its own data files, the ClassicACE CustomDM set. Get \
-                     them from Dekarutide's own download page, unpack them into a folder of their \
-                     own, and choose that folder here.",
+        files_note: "Download the ClassicACE CustomDM files from Dekarutide's download page. \
+                     Extract them to a separate folder and select it here.",
     },
     KnownWorld {
         list_id: "3f1f41ec-c7fd-4ed9-b47d-25b0d94219c1",
@@ -98,9 +97,9 @@ pub const KNOWN_WORLDS: &[KnownWorld] = &[
         expected: CUSTOMDM_FILES,
         profile: "classicace-customdm",
         files_url: "https://github.com/bDekaru/ClassicACE#required-data-files",
-        files_note: "Unfamiliar Shores plays with the ClassicACE CustomDM data files. Get them \
-                     from the CustomDM download the ClassicACE project's page links, unpack them \
-                     into a folder of their own, and choose that folder here.",
+        files_note: "Unfamiliar Shores requires ClassicACE CustomDM. Follow the CustomDM download \
+                     link on the ClassicACE project page, extract the files to a separate folder \
+                     and select it here.",
     },
     KnownWorld {
         list_id: "394c58d0-885d-466b-b17f-d7e0b96fe3e2",
@@ -114,10 +113,9 @@ pub const KNOWN_WORLDS: &[KnownWorld] = &[
         expected: CLASSICDERETH_FILES,
         profile: "classicdereth",
         files_url: "https://github.com/bDekaru/ClassicDereth",
-        files_note: "Seedsow plays with the ClassicDereth portal and cell files. Get them from \
-                     the download the ClassicDereth project's page links (or Seedsow's own \
-                     setup post), put them beside a copy of the end-of-retail files in a folder \
-                     of their own, and choose that folder here.",
+        files_note: "Seedsow requires the ClassicDereth portal and cell files. Download them from \
+                     the ClassicDereth project page or Seedsow's setup post. Put them in a new \
+                     folder with a copy of the End of Retail files and select it here.",
     },
     KnownWorld {
         list_id: "eea962c0-cf9f-481e-9736-0eb058acc1d8",
@@ -131,10 +129,10 @@ pub const KNOWN_WORLDS: &[KnownWorld] = &[
         expected: CLASSICDERETH_FILES,
         profile: "classicdereth",
         files_url: "https://github.com/bDekaru/ClassicDereth",
-        files_note: "Snowreap plays with the ClassicDereth portal and cell files. Get them from \
-                     the download the ClassicDereth project's page links (or Seedsow's own \
-                     setup post), put them beside a copy of the end-of-retail files in a folder \
-                     of their own, and choose that folder here.",
+        files_note:
+            "Snowreap requires the ClassicDereth portal and cell files. Download them from \
+                     the ClassicDereth project page or Seedsow's setup post. Put them in a new \
+                     folder with a copy of the End of Retail files and select it here.",
     },
 ];
 
@@ -171,8 +169,8 @@ pub const BUILT_IN_WORLDS: &[BuiltInWorld] = &[BuiltInWorld {
     emulator: Emulator::Gdle,
     era: EraId::Launch,
     wire: WIRE_1999,
-    description: "The AC1999 project's world, which plays the game as it was in November 1999 \
-                  and speaks that client's protocol.",
+    description: "AC1999 runs the November 1999 version of Asheron's Call and uses the original \
+                  client protocol.",
 }];
 
 impl BuiltInWorld {

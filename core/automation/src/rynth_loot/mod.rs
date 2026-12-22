@@ -405,6 +405,9 @@ pub struct RynthLoot {
     take_only: bool,
     /// The container the looter last opened or took over open.
     opened_last: Option<u32>,
+    /// The mana stones and charges the Items list names: where it names any, only these are
+    /// mana stones to the looter, as to Recharge Items (`IsManaStone`).
+    stone_names: Vec<String>,
 }
 
 impl RynthLoot {
@@ -414,6 +417,13 @@ impl RynthLoot {
             settings,
             ..Self::default()
         }
+    }
+
+    /// With the Items list's mana stones and charges, which `rynth_stone_names` changes later.
+    #[must_use]
+    pub fn with_stone_names(mut self, names: Vec<String>) -> Self {
+        self.stone_names = names;
+        self
     }
 
     /// The chest looter's state, kept up to date.
@@ -502,6 +512,15 @@ impl RynthLoot {
                 _ => Err(format!("{key} takes start or stop.")),
             },
             "rynth_salvage_now" => self.look_command(value),
+            "rynth_stone_names" => {
+                self.stone_names = value
+                    .lines()
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                Ok(())
+            }
             "rynth_unbox_now" => {
                 self.aetheria.unbox_now();
                 Ok(())
@@ -1373,7 +1392,7 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
             Sent::Walk => {
                 if let Some(why) = failed {
                     let because = if why.is_empty() {
-                        "the walk there took too long"
+                        "movement timed out"
                     } else {
                         "the way there was blocked"
                     };

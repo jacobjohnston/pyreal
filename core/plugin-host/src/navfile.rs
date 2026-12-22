@@ -107,18 +107,10 @@ pub fn parse(text: &str) -> Result<Value, String> {
             .with("target", count_line.trim())
             .with("target_id", i64::from(id)));
     }
-    let k = whole(kind_line).ok_or_else(|| {
-        format!(
-            "{:?} is not a route kind: the header does not read",
-            kind_line.trim()
-        )
-    })?;
-    let count = whole(count_line).ok_or_else(|| {
-        format!(
-            "{:?} is not a waypoint count: the header does not read",
-            count_line.trim()
-        )
-    })?;
+    let k = whole(kind_line)
+        .ok_or_else(|| format!("invalid route type in header: {:?}", kind_line.trim()))?;
+    let count = whole(count_line)
+        .ok_or_else(|| format!("invalid waypoint count in header: {:?}", count_line.trim()))?;
     let kind = match k {
         1 => "circular".to_owned(),
         2 => "linear".to_owned(),

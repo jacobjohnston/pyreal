@@ -12,8 +12,7 @@ pub const CAPTION: &str = "Keep Pointer on Game Screen";
 
 /// What the box does, for the row's tooltip.
 pub const NOTE: &str =
-    "Keeps the pointer on Pyreal's screen while it is full screen, so it never slips onto another \
-     monitor. Switch to another program to use your other monitors.";
+    "Keep the cursor on the game display in full screen. Switch apps to reach other monitors.";
 
 /// Whether the box is ticked until the player clears it.
 pub const DEFAULT: bool = true;

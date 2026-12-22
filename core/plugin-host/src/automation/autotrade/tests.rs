@@ -374,7 +374,7 @@ fn a_stranger_served_by_the_default_profile_is_never_accepted_for_you() {
     assert_eq!(r.added, [1]);
     assert!(!r.accepted);
     assert!(
-        r.said.join("\n").contains("you have to accept"),
+        r.said.join("\n").contains("you need to accept"),
         "{:?}",
         r.said
     );
@@ -724,7 +724,7 @@ fn a_run_needs_a_trade_and_a_world_that_allows_it() {
     n.world.origin = PolicyOrigin::unpublished();
     assert!(n
         .trade_command("", true)
-        .is_err_and(|e| e.contains("doesn't allow automation to trade")));
+        .is_err_and(|e| e.contains("blocks automated player trades")));
 }
 
 #[test]

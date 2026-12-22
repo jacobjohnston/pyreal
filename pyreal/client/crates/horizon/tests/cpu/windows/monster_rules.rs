@@ -735,7 +735,7 @@ fn the_default_page_sets_summons_and_the_pull_with_typed_numbers() {
     click(&mut h, &state, "back");
     click(&mut h, &state, "monster Tusker");
     assert!(
-        shows(&h, "A pet of Acid when 19 monsters are within 50 metres."),
+        shows(&h, "A pet of Acid when 19 monsters are within 50 meters."),
         "{:?}",
         h.ui.windows.monster_rules.texts
     );

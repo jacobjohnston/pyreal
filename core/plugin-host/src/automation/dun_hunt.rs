@@ -1347,7 +1347,7 @@ impl DunHunt {
             }
         }
         out.push(Do::Say(format!(
-            "Dungeon hunt: couldn't get past something at {} (not on the dungeon map) → going round it.",
+            "Dungeon hunt: couldn't get past something at {} (not on the dungeon map). Going round it.",
             s.note
         )));
         self.hunt
@@ -1518,7 +1518,7 @@ fn place(
                     t.name, t.class, t.x, t.y, t.z, dw.cell_a, dw.cell_b
                 )));
                 out.push(Do::Say(format!(
-                    "Dungeon hunt: {} in the doorway between cells {:08X} and {:08X} → going round it.",
+                    "Dungeon hunt: {} in the doorway between cells {:08X} and {:08X}. Going round it.",
                     t.name, dw.cell_a, dw.cell_b
                 )));
             }

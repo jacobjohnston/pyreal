@@ -11,8 +11,7 @@ use crate::view::PrefValue;
 pub const CAPTION: &str = "Light Draw Distance";
 
 /// What the menu does, for the row's tooltip.
-pub const NOTE: &str = "Sets how far away torches, lamps and other lights light the world. Lights \
-                        fade out gently at the edge.";
+pub const NOTE: &str = "Set how far light from torches and lamps reaches before fading.";
 
 /// The levels the menu offers, each with its share in percent, nearest first. A share saved off
 /// them still draws, and the menu shows it as Custom.

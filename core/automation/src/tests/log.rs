@@ -54,7 +54,7 @@ fn every_decision_refusal_and_stop_is_one_timed_line() {
             (
                 0,
                 LineKind::Refusal,
-                "Auto-Combat was not turned on. This server does not allow Auto-Combat.".into()
+                "Auto-Combat was not turned on. This server blocks Auto-Combat.".into()
             ),
             (
                 0,

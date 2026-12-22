@@ -922,10 +922,7 @@ mod tests {
         assert_eq!(view.quests[0].ready_at, Some(1_060.0));
         assert_eq!(view.quests[1].ready_at, Some(f64::NEG_INFINITY));
         assert_eq!(view.quests[2].ready_at, None);
-        assert_eq!(
-            store.tick(1_061.0, 0),
-            ["You may complete Colosseum again."]
-        );
+        assert_eq!(store.tick(1_061.0, 0), ["You can repeat Colosseum now."]);
         store.set_quest_timers(
             &QuestTimers {
                 now: 1_700_000_100,
@@ -968,6 +965,12 @@ mod tests {
         assert_eq!(view.quests_read, Some(1_000_000));
         assert_eq!(view.quests[0].ready_at, Some(100.0 + 85_400.0));
         assert_eq!(view.quests[1].ready_at, None, "done for good");
+        // Conquest puts a space before the message.
+        assert!(store.read_my_quests(
+            "falatacotdepotquest_completed - 178 solves (999000) \"Depot\" -1 72000",
+            101.0
+        ));
+        assert_eq!(store.view().quests.len(), 3);
         // A later answer replaces the list.
         store.read_my_quests("aerbaxdefeat - 3 solves (900000)\"\" -1 72000", 200.0);
         let view = store.view();

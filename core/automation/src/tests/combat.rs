@@ -379,7 +379,7 @@ fn debuffs_go_on_first_in_the_rules_order_from_a_caster_and_the_weapon_comes_bac
     f.run(60);
     let cmds = f.commands();
     assert_eq!(
-        cmds[..7],
+        cmds[..8],
         [
             Command::Wield(WAND),
             Command::Ready,
@@ -391,12 +391,10 @@ fn debuffs_go_on_first_in_the_rules_order_from_a_caster_and_the_weapon_comes_bac
                 spell: 0x1004,
                 target: Some(1)
             },
+            // Fast Weapon Swap: peace, the sword, then the stance.
+            Command::Fight(false),
             Command::Wield(SWORD),
-            Command::Attack {
-                target: 1,
-                height: Height::High,
-                power: 0.85
-            },
+            Command::Ready,
             Command::Attack {
                 target: 1,
                 height: Height::High,
@@ -728,7 +726,7 @@ fn the_gate_refuses_on_switching_on_and_before_each_action() {
     assert!(!f.engine.is_on(BotFeature::Combat));
     assert_eq!(
         f.world_told(),
-        vec!["This server does not allow automated fighting. Auto-Combat has stopped.".to_owned()]
+        vec!["This server blocks automated fighting. Auto-Combat has stopped.".to_owned()]
     );
 }
 
@@ -899,11 +897,11 @@ fn the_row_says_its_rules_what_it_fights_and_its_kills() {
     let r = report(&f);
     assert_eq!(
         r.settings.as_deref(),
-        Some("2 monster rules. Anything else: fight. Attacks high at 85 percent power within 20 metres.")
+        Some("2 monster rules. Anything else: fight. Attacks high at 85 percent power within 20 meters.")
     );
     assert_eq!(
         r.doing.as_deref(),
-        Some("Fighting Drudge Skulker (3 metres) with the Jagged Sword.")
+        Some("Fighting Drudge Skulker (3 meters) with the Jagged Sword.")
     );
     while f.hp(1) > 0 {
         f.run(1);

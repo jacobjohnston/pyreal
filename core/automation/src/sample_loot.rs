@@ -524,7 +524,7 @@ The {name} is destroyed."
             // A walk to a place: the character stands there, and a container lying there is near.
             Command::Walk { to, within } => {
                 if self.walks_fail {
-                    return Some(Err("the walk got stuck".into()));
+                    return Some(Err("stuck while moving".into()));
                 }
                 if self.walks_cut > 0 {
                     self.walks_cut -= 1;

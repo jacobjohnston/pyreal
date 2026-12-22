@@ -256,7 +256,7 @@ impl ThroughDoors {
                 door.0
             );
         }
-        Some("Attack Through Doors: stuck at a closed door → opening it.".to_owned())
+        Some("Attack Through Doors: stuck at a closed door. Opening it.".to_owned())
     }
 
     /// A fight: the nearest closed door within [`REACH`] of `me`, on the target's side and within

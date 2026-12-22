@@ -151,11 +151,11 @@ mod tests {
     #[test]
     fn help_weather_says_each_form_the_command_takes() {
         let want = concat!(
-            "@weather - Shows the current weather and if it is forced locally.\n",
-            "@weather clear - Forces local weather to clear skies\n",
-            "@weather rain - Forces local weather to rainfall\n",
-            "@weather storm - Forces local weather to a thunderstorm\n",
-            "@weather snow - Forces local weather to snowfall\n",
+            "@weather - Show the current weather and if it is forced locally.\n",
+            "@weather clear - Force local weather to clear skies\n",
+            "@weather rain - Force local weather to rainfall\n",
+            "@weather storm - Force local weather to a thunderstorm\n",
+            "@weather snow - Force local weather to snowfall\n",
             "@weather reset - Restore natural weather set by the world timeline.\n",
         );
         let c = crate::cmd::CommandInterp::new();

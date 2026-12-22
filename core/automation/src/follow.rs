@@ -117,6 +117,9 @@ pub struct FollowSettings {
     /// Cast only spells the skill beats by this much.
     pub skill_margin: u32,
     pub max_level: Option<u32>,
+    /// The host's follow takes the portal the leader takes: while the leader is out of view the
+    /// follow is held on for it, [`PORTAL_HOLD`] at most.
+    pub take_portals: bool,
 }
 
 impl Default for FollowSettings {
@@ -143,6 +146,7 @@ impl Default for FollowSettings {
             rebuff_before: Duration::from_secs(5 * 60),
             skill_margin: 20,
             max_level: None,
+            take_portals: false,
         }
     }
 }
@@ -168,7 +172,7 @@ impl FollowSettings {
             .leader
             .clone()
             .unwrap_or_else(|| "the fellowship's leader, or your character that leads,".to_owned());
-        let mut s = format!("Follows {who} within {} metres.", metres(self.range));
+        let mut s = format!("Follows {who} within {} meters.", metres(self.range));
         if self.assist {
             if self.heal_below > 0 {
                 s.push_str(&format!(" Heals under {} percent", self.heal_below));
@@ -201,6 +205,9 @@ const STIR: f32 = 0.3;
 const STILL: Duration = Duration::from_secs(2);
 /// A follow runs until stopped; past this it is asked for again.
 const FOLLOW_FOR: Duration = Duration::from_secs(600);
+/// How long a follow is held on after the leader goes out of view, when it takes the leader's
+/// portal: the host's 40 s for the portal, and a moment to come out.
+pub const PORTAL_HOLD: Duration = Duration::from_secs(45);
 
 /// A whole number of metres for a sentence.
 fn metres(m: f32) -> String {
@@ -319,6 +326,8 @@ struct State {
     buff: Option<Planned>,
     /// A stance change was sent last.
     stance_sent: bool,
+    /// Since when the follow is held on for the leader's portal, the leader out of view.
+    portal_wait: Option<Duration>,
 }
 
 impl State {
@@ -342,9 +351,9 @@ impl State {
         let Some(mut m) = found else {
             self.waiting = Some(match &self.settings.leader {
                 Some(n) => format!(
-                    "Looking for {n}. None of your fellows or your other characters by that name is in the world."
+                    "Searching for {n}. No match was found among fellowship members or your characters on other local clients."
                 ),
-                None => "Looking for a leader. There is no fellowship leader and none of your other characters leads.".to_owned(),
+                None => "Waiting for a fellowship leader or one of your characters designated as leader on another local client.".to_owned(),
             });
             self.leader = None;
             self.last_seen = None;
@@ -372,7 +381,7 @@ impl State {
         self.away = d;
         if jumped && d.is_none_or(|d| d > self.settings.reach) {
             self.waiting = Some(format!(
-                "{} went through a portal or recalled. Following waits for {} to come back in reach.",
+                "{} entered a portal or recalled. Follow will resume when {} is within range.",
                 m.name, m.name
             ));
         } else if d.is_some_and(|d| d <= self.settings.reach) {
@@ -380,7 +389,7 @@ impl State {
         } else if self.waiting.is_none() || d.is_none() {
             self.waiting = Some(match d {
                 Some(d) => format!(
-                    "{} is {} metres away, out of reach. Following waits for {} to come back.",
+                    "{} is {} meters away, out of reach. Following waits for {} to come back.",
                     m.name,
                     metres(d),
                     m.name
@@ -407,7 +416,7 @@ impl State {
         self.doing = Some(if d <= self.settings.range + SLACK {
             format!("Next to {name}.")
         } else {
-            format!("Following {name}, {} metres behind.", metres(d))
+            format!("Following {name}, {} meters behind.", metres(d))
         });
     }
 
@@ -435,7 +444,7 @@ impl State {
                     ActionKind::Mode,
                     None,
                     C::from(Command::Fight(true)),
-                    "going into the magic stance to cast",
+                    "switching to magic mode to cast",
                 ));
             }
             self.note(
@@ -485,7 +494,7 @@ impl State {
                     self.fails.remove(&p.spell);
                     self.held.insert(p.spell, now + Duration::from_secs(120));
                     self.note(format!(
-                        "{} failed {TRIES} times in a row. It is tried again in 2 minutes.",
+                        "{} failed {TRIES} consecutive times. Retrying in 2 minutes.",
                         p.name
                     ));
                 }
@@ -527,6 +536,7 @@ pub fn follow_and_assist<C: From<Command> + 'static>(
         heal: None,
         buff: None,
         stance_sent: false,
+        portal_wait: None,
     }));
     vec![
         Box::new(Follow { s: Rc::clone(&s) }),
@@ -580,8 +590,18 @@ impl<C: From<Command>> Activity<C> for Follow {
         &[Signal::Moved]
     }
 
-    /// `range`: how near the leader is kept, in metres.
+    /// `range`: how near the leader is kept, in metres; `portals`: whether the follow takes the
+    /// leader's portal (`yes` or `no`).
     fn set_option(&mut self, key: &str, value: &str) -> Result<(), String> {
+        if key == "portals" {
+            let on = match value.trim().to_ascii_lowercase().as_str() {
+                "yes" | "on" | "true" | "1" => true,
+                "no" | "off" | "false" | "0" => false,
+                _ => return Err(format!("{key} takes yes or no.")),
+            };
+            self.s.borrow_mut().settings.take_portals = on;
+            return Ok(());
+        }
         if key != "range" {
             return Err(format!("{NAME} has no setting {key}."));
         }
@@ -590,7 +610,7 @@ impl<C: From<Command>> Activity<C> for Follow {
             .parse::<f32>()
             .ok()
             .filter(|m| m.is_finite())
-            .ok_or_else(|| format!("{key} takes a number of metres."))?;
+            .ok_or_else(|| format!("{key} takes a number of meters."))?;
         self.s.borrow_mut().settings.range = metres.clamp(0.5, 30.0);
         Ok(())
     }
@@ -606,6 +626,24 @@ impl<C: From<Command>> Activity<C> for Follow {
             return false;
         };
         let target = s.target().map(|(_, id)| id);
+        // The host goes after the leader through the portal it took: its follow is held on
+        // while the leader is out of view.
+        if s.settings.take_portals && matches!(walk, Walk::Leader(_)) && !s.settings.lead {
+            if target.is_some() {
+                s.portal_wait = None;
+            } else {
+                let since = *s.portal_wait.get_or_insert(view.now);
+                if view.now.saturating_sub(since) < PORTAL_HOLD {
+                    if let Some(m) = &s.leader {
+                        s.doing = Some(format!(
+                            "Following {} to their last known location.",
+                            m.name
+                        ));
+                    }
+                    return false;
+                }
+            }
+        }
         let (name, d) = match (s.reachable(), s.away) {
             (Some(m), Some(d)) if !s.settings.lead => (m.name.clone(), d),
             _ => return true,
@@ -646,7 +684,7 @@ impl<C: From<Command>> Activity<C> for Follow {
             return None;
         }
         Some(Want::because(format!(
-            "{} is {} metres away.",
+            "{} is {} meters away.",
             m.name,
             metres(d)
         )))
@@ -662,7 +700,7 @@ impl<C: From<Command>> Activity<C> for Follow {
             return Step::Working;
         };
         s.doing = Some(format!(
-            "Following {}, {} metres behind.",
+            "Following {}, {} meters behind.",
             m.name,
             metres(d)
         ));
@@ -700,6 +738,7 @@ impl<C: From<Command>> Activity<C> for Follow {
     fn answered(&mut self, answer: &Answer, view: &View<'_>) -> After {
         let mut s = self.s.borrow_mut();
         let walk = s.walk.take();
+        s.portal_wait = None;
         match answer {
             Answer::Done => {}
             Answer::Refused(_) => s.move_again = view.now + crate::player_yield(),
@@ -728,6 +767,7 @@ impl<C: From<Command>> Activity<C> for Follow {
         s.buff = None;
         s.stance_sent = false;
         s.doing = None;
+        s.portal_wait = None;
     }
 
     fn take_notes(&mut self) -> Vec<String> {
@@ -784,7 +824,7 @@ impl<C: From<Command>> Activity<C> for AssistHeal {
         }
         let Some(vitals) = m.vitals else {
             s.note(format!(
-                "{}'s vitals are not known, so it is not healed. Heals need it in your fellowship or on one of your own clients.",
+                "Healing requires access to the vital statistics of {}. The character must be in your fellowship or active on another local client.",
                 m.name
             ));
             return None;

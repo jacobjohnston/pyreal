@@ -129,7 +129,9 @@ pub fn section_of(file: &str) -> String {
 /// # Errors
 /// It does not read as TOML, holds no `format`, or its format is newer than [`FORMAT`].
 pub fn read_doc(text: &str) -> Result<toml::Table, String> {
-    let mut doc: toml::Table = text.parse().map_err(|e| format!("it does not read: {e}"))?;
+    let mut doc: toml::Table = text
+        .parse()
+        .map_err(|e| format!("could not read it: {e}"))?;
     match doc.remove("format") {
         Some(toml::Value::Integer(f)) if f > FORMAT => Err(format!(
             "it was written by a newer Pyreal (format {f}); this version reads format {FORMAT}"

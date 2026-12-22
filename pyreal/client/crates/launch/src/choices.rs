@@ -68,7 +68,7 @@ pub fn set_matches(world: &World, set: &DatSet) -> Result<(), String> {
         return Ok(());
     }
     let mut out = format!(
-        "These are not {}'s data files: they read {}, and {}'s read {}.",
+        "Data files do not match {}. Found {}. {} requires {}.",
         world.name,
         have.label(),
         world.name,
@@ -167,12 +167,12 @@ pub enum MissingSet {
 impl core::fmt::Display for MissingSet {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
-            MissingSet::Modern => "Choose the Modern data files for the Dereth client.",
+            MissingSet::Modern => "Select the Modern data files for Pyreal.",
             MissingSet::Classic => {
-                "This world's era is before Throne of Destiny: choose Classic data files (portal.dat and cell.dat) as well as the Modern ones."
+                "This server uses an era before Throne of Destiny. Select both the Modern files and the Classic files (portal.dat and cell.dat)."
             }
             MissingSet::Original => {
-                "This world plays the 1999 launch: choose the 1999 data files (portal.dat and cell.dat) as well as the Modern ones."
+                "This server runs the 1999 launch version. Select both the Modern files and the 1999 files (portal.dat and cell.dat)."
             }
         })
     }
@@ -305,7 +305,7 @@ mod tests {
         w.era = Some("launch".into());
         assert_eq!(required_set_for(&w), SetKind::Original);
         assert_eq!(dat_dirs_for(&w, Some(m), None), Err(MissingSet::Original));
-        assert!(MissingSet::Original.to_string().contains("1999 data files"));
+        assert!(MissingSet::Original.to_string().contains("the 1999 files"));
         assert_eq!(
             dat_dirs_for(&w, Some(m), Some(o)),
             Ok(DatDirs {

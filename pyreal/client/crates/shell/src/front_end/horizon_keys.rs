@@ -257,10 +257,7 @@ impl HorizonKeys {
                     .iter()
                     .map(|x| caption(x.input_map, x.action))
                     .collect();
-                self.refused = Some(format!(
-                    "That key cannot be bound: it is the game's own for {}.",
-                    what.join(", ")
-                ));
+                self.refused = Some(format!("This key is reserved for {}.", what.join(", ")));
                 self.end(input);
             }
             Capture::NeedsConfirmation { control, conflicts } => {
@@ -272,7 +269,7 @@ impl HorizonKeys {
                 if let Some(cap) = self.capturing.as_mut() {
                     cap.pending = Some(control);
                     cap.question = Some(format!(
-                        "That key is bound to {}. Bind it to {me} instead?",
+                        "Reassign this key from {} to {me}?",
                         what.join(", ")
                     ));
                 }

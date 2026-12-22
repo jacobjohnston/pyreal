@@ -10,8 +10,7 @@ use crate::view::PrefValue;
 pub const CAPTION: &str = "God Rays";
 
 /// What the menu does, for the row's tooltip.
-pub const NOTE: &str = "Draws shafts of sunlight in the air. They are strongest at dawn and dusk, \
-                        in fog and under trees.";
+pub const NOTE: &str = "Show sunbeams, especially at dawn and dusk, in fog and under trees.";
 
 /// The level with no shafts.
 pub const OFF: i32 = 0;

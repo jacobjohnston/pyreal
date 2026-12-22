@@ -232,6 +232,78 @@ impl SessionRates {
     }
 }
 
+/// The most level `/ra xp` reaches for, as RynthAi's.
+pub const XP_REPORT_MOST_LEVEL: u32 = 2_000;
+
+/// `/ra xp`'s line: the session's experience and rates, and what reaches `target` (the next level
+/// for none) at the session's rate. `chart` is the total experience that reaches each level;
+/// past its end the level is out of reach.
+#[must_use]
+pub fn xp_report(r: &Rates, level: u32, total: u64, target: Option<u32>, chart: &[u64]) -> String {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let whole = |n: f64| grouped(n.max(0.0).round() as u64);
+    let recent_secs = r.elapsed.min(RECENT_SECONDS);
+    #[allow(clippy::cast_precision_loss)]
+    let recent = (recent_secs >= RATE_AFTER).then(|| r.xp_recent as f64 * 3_600.0 / recent_secs);
+    let mut text = format!("You earned {} XP in {}", grouped(r.xp), clock(r.elapsed));
+    match (r.xp_per_hour, recent) {
+        (Some(h), Some(m)) => text.push_str(&format!(
+            " ({} per hour overall, {} per hour over the last 5 minutes).",
+            whole(h),
+            whole(m)
+        )),
+        _ => text.push_str(". Hourly rates appear after the first minute."),
+    }
+    if level == 0 || total == 0 {
+        return text;
+    }
+    let target = target.unwrap_or(level + 1);
+    let Some(need) = usize::try_from(target).ok().and_then(|t| chart.get(t)) else {
+        text.push_str(&format!(" Level {target} exceeds this server's level cap."));
+        return text;
+    };
+    let Some(left) = need.checked_sub(total).filter(|l| *l > 0) else {
+        text.push_str(&format!(" You have already reached level {target}."));
+        return text;
+    };
+    text.push_str(&format!(" XP needed for level {target}: {}", grouped(left)));
+    match r.xp_per_hour.filter(|h| *h > 0.0) {
+        #[allow(clippy::cast_precision_loss)]
+        Some(h) => text.push_str(&format!(
+            " (approximately {} at the current rate).",
+            clock(left as f64 / h * 3_600.0)
+        )),
+        None => text.push('.'),
+    }
+    text
+}
+
+/// 1,234,567.
+#[must_use]
+pub fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Hours, minutes and seconds as 00:06:21, the hours not wrapped at a day.
+#[must_use]
+pub fn clock(seconds: f64) -> String {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let s = if seconds.is_finite() {
+        seconds.max(0.0) as u64
+    } else {
+        0
+    };
+    format!("{:02}:{:02}:{:02}", s / 3_600, s / 60 % 60, s % 60)
+}
+
 /// A large number shortened: 950, 18.6K, 4.12M, 1.20B.
 #[must_use]
 pub fn short(n: f64) -> String {
@@ -320,6 +392,39 @@ fn words(seconds: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_xp_report_says_the_rates_and_what_reaches_a_level() {
+        let r = Rates {
+            elapsed: 381.0,
+            xp: 5_166_609_103,
+            xp_per_hour: Some(48_772_677_387.0),
+            xp_recent: 4_447_261_778,
+            ..Rates::default()
+        };
+        let chart: Vec<u64> = (0..300_u64).map(|l| l * 1_000_000_000).collect();
+        assert_eq!(
+            xp_report(&r, 12, 2_000_000_000, None, &chart),
+            "You earned 5,166,609,103 XP in 00:06:21 (48,772,677,387 per hour overall, \
+             53,367,141,336 per hour over the last 5 minutes). XP needed for level 13: \
+             11,000,000,000 (approximately 00:13:31 at the current rate)."
+        );
+        assert!(xp_report(&r, 12, 2_000_000_000, Some(2), &chart)
+            .ends_with("You have already reached level 2."));
+        assert!(xp_report(&r, 12, 2_000_000_000, Some(500), &chart)
+            .ends_with("Level 500 exceeds this server's level cap."));
+        let early = Rates {
+            elapsed: 30.0,
+            ..Rates::default()
+        };
+        assert_eq!(
+            xp_report(&early, 0, 0, None, &chart),
+            "You earned 0 XP in 00:00:30. Hourly rates appear after the first minute."
+        );
+        assert_eq!(grouped(1_234_567), "1,234,567");
+        assert_eq!(grouped(950), "950");
+        assert_eq!(clock(90_061.0), "25:01:01");
+    }
 
     fn at(xp: u64) -> GameState {
         GameState {

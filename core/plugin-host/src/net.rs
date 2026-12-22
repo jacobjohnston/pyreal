@@ -134,10 +134,24 @@ pub fn is_public_address(ip: std::net::IpAddr) -> bool {
                 return is_public_address(IpAddr::V4(v4));
             }
             let s = a.segments();
+            // An IPv4 address carried in an IPv6 one, which a gateway unwraps: 64:ff9b::/96 (NAT64),
+            // 2002::/16 (6to4) and ::/96 (compatible).
+            let low = (u32::from(s[6]) << 16) | u32::from(s[7]);
+            let carried = match s {
+                [0x64, 0xff9b, 0, 0, 0, 0, ..] | [0, 0, 0, 0, 0, 0, ..] => Some(low),
+                [0x2002, hi, lo, ..] => Some((u32::from(hi) << 16) | u32::from(lo)),
+                _ => None,
+            };
+            if carried.is_some_and(|v4| !is_public_address(IpAddr::V4(v4.into()))) {
+                return false;
+            }
             !(a.is_loopback()
                 || a.is_unspecified()
                 || a.is_multicast()
-                // fc00::/7 (unique local), fe80::/10 (link-local), 2001:db8::/32 (documentation).
+                // 64:ff9b:1::/48 (a network's own NAT64), fec0::/10 (site-local), fc00::/7 (unique
+                // local), fe80::/10 (link-local), 2001:db8::/32 (documentation).
+                || (s[0] == 0x64 && s[1] == 0xff9b && s[2] == 1)
+                || (s[0] & 0xffc0) == 0xfec0
                 || (s[0] & 0xfe00) == 0xfc00
                 || (s[0] & 0xffc0) == 0xfe80
                 || (s[0] == 0x2001 && s[1] == 0x0db8))
@@ -174,6 +188,14 @@ pub fn request_of(v: &Value) -> Result<(HttpRequest, bool), CallError> {
         let h = h
             .as_str()
             .ok_or_else(|| bad("net.fetch's headers are strings"))?;
+        // The server is the one the URL names, which is the one the manifest lists.
+        if k.trim().eq_ignore_ascii_case("host")
+            && !https_authority(&url).is_some_and(|(host, _)| h.trim().eq_ignore_ascii_case(host))
+        {
+            return Err(bad(
+                "net.fetch: The Host header does not match the server in the URL",
+            ));
+        }
         headers.push((k.clone(), h.to_owned()));
     }
     let image = match v.get("as").as_str() {
@@ -194,7 +216,24 @@ pub fn request_of(v: &Value) -> Result<(HttpRequest, bool), CallError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{https_authority, is_public_address};
+    use super::{https_authority, is_public_address, request_of};
+    use pyreal_plugin_api::Value;
+
+    #[test]
+    fn a_request_never_names_another_host_in_its_headers() {
+        let ask = |header: &str, value: &str| {
+            request_of(
+                &Value::map()
+                    .with("url", "https://listed.example.org/")
+                    .with("headers", Value::map().with(header, value)),
+            )
+        };
+        for host in ["Host", "host", "HOST"] {
+            assert!(ask(host, "other.example.net").is_err(), "{host}");
+            assert!(ask(host, "listed.example.org").is_ok(), "{host}");
+        }
+        assert!(ask("X-Host", "other.example.net").is_ok());
+    }
 
     #[test]
     fn only_https_urls_to_a_name_have_a_host_and_credentials_are_refused() {
@@ -242,13 +281,24 @@ mod tests {
             "fe80::1",
             "::ffff:127.0.0.1",
             "::ffff:10.0.0.1",
+            "64:ff9b::7f00:1",
+            "64:ff9b::a00:1",
+            "64:ff9b:1::101:101",
+            "2002:c0a8:101::1",
+            "::127.0.0.1",
+            "fec0::1",
         ] {
             assert!(
                 !is_public_address(private.parse().unwrap()),
                 "{private} is not public"
             );
         }
-        for public in ["93.184.216.34", "1.1.1.1", "2606:4700:4700::1111"] {
+        for public in [
+            "93.184.216.34",
+            "1.1.1.1",
+            "2606:4700:4700::1111",
+            "64:ff9b::101:101",
+        ] {
             assert!(is_public_address(public.parse().unwrap()), "{public}");
         }
     }

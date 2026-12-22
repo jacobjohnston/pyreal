@@ -363,7 +363,7 @@ fn the_gate_refuses_the_trip_on_switching_on_and_stops_it_between_two_actions() 
     e.world.policy = published(BotRule::Deny, &[]);
     assert_eq!(
         e.switch(BotFeature::VendorTrip, true).expect_err("refused"),
-        "This server does not allow Auto-Sell."
+        "This server blocks Auto-Sell."
     );
     // The walk there is movement, which the trip needs too.
     e.world.policy = published(BotRule::Allow, &[(AutoDomain::Nav, DomainRule::Deny)]);

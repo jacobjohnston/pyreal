@@ -292,17 +292,14 @@ const fn domain_phrase(d: AutoDomain) -> &'static str {
 /// The line for a domain kept to the keyboard.
 fn keyboard_only(d: AutoDomain) -> String {
     format!(
-        "This server allows automated {} only while you are at the keyboard.",
+        "This server requires attended play for automated {}.",
         domain_phrase(d)
     )
 }
 
 /// The line for a feature kept to the keyboard that another runs inside.
 fn inside_keyboard_only(f: BotFeature) -> String {
-    format!(
-        "This server allows {} only while you are at the keyboard.",
-        f.name()
-    )
+    format!("This server requires attended play for {}.", f.name())
 }
 
 /// The gate's answer, with why and where the rule came from.
@@ -328,34 +325,34 @@ impl Gate {
             Self::Allowed => return None,
             Self::AtTheKeyboard { reason, .. } => match reason {
                 Reason::Feature(f) => format!(
-                    "This server allows {} only while you are at the keyboard.",
+                    "This server requires attended play for {}.",
                     f.name()
                 ),
                 Reason::Domain(d) => format!(
-                    "This server allows automated {} only while you are at the keyboard.",
+                    "This server requires attended play for automated {}.",
                     domain_phrase(*d)
                 ),
                 Reason::KeyboardOnly(d) => keyboard_only(*d),
                 Reason::InsideKeyboardOnly(f) => inside_keyboard_only(*f),
                 Reason::PlayerKiller | Reason::SessionLimit(_) => {
-                    "This server allows this feature only while you are at the keyboard.".to_owned()
+                    "This server requires attended play for this feature.".to_owned()
                 }
             },
             Self::NotAllowed { reason, .. } => match reason {
-                Reason::Feature(f) => format!("This server does not allow {}.", f.name()),
+                Reason::Feature(f) => format!("This server blocks {}.", f.name()),
                 Reason::Domain(d) => format!(
-                    "This server does not allow automated {}.",
+                    "This server blocks automated {}.",
                     domain_phrase(*d)
                 ),
                 Reason::PlayerKiller => {
-                    "This server does not allow automation while your character is a player killer."
+                    "This server blocks automation while you are PK."
                         .to_owned()
                 }
                 Reason::SessionLimit(1) => {
-                    "This server allows automation for at most 1 hour at a time.".to_owned()
+                    "This server limits continuous automation to 1 hour. The timer starts when the first feature is enabled and resets when all features are off.".to_owned()
                 }
                 Reason::SessionLimit(h) => {
-                    format!("This server allows automation for at most {h} hours at a time.")
+                    format!("This server limits continuous automation to {h} hours. The timer starts when the first feature is enabled and resets when all features are off.")
                 }
                 Reason::KeyboardOnly(d) => keyboard_only(*d),
                 Reason::InsideKeyboardOnly(f) => inside_keyboard_only(*f),
@@ -454,6 +451,118 @@ pub fn gate(
     }
 }
 
+/// One of RynthSuite's features that answer other players' tells. A world names each in its
+/// `[bots]` table like the features above; none of them runs inside the engine's switches, so the
+/// client asks [`tell_gate`] before it answers or acts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TellFeature {
+    /// The Trade Shop: buyers ask for prices by tell and the shop sells them items.
+    Shop,
+    /// The Trade Shop's adverts on a chat channel.
+    ShopAdvertise,
+    /// The buff bot: a player tells a keyword and is buffed.
+    BuffBot,
+}
+
+impl TellFeature {
+    pub const ALL: [Self; 3] = [Self::Shop, Self::ShopAdvertise, Self::BuffBot];
+
+    /// The key a world's `[bots]` table names it by.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Shop => "shop",
+            Self::ShopAdvertise => "shop_advertise",
+            Self::BuffBot => "buff_bot",
+        }
+    }
+
+    /// The player's name for it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Shop => "the Trade Shop",
+            Self::ShopAdvertise => "Trade Shop advertisements",
+            Self::BuffBot => "Buff Bot",
+        }
+    }
+
+    /// The `[automation]` domains its actions use.
+    #[must_use]
+    pub const fn domains(self) -> &'static [AutoDomain] {
+        match self {
+            Self::Shop => &[AutoDomain::Trade, AutoDomain::Social],
+            Self::ShopAdvertise => &[AutoDomain::Social],
+            Self::BuffBot => &[AutoDomain::Support, AutoDomain::Social],
+        }
+    }
+
+    /// The feature it runs inside, which must be allowed too.
+    #[must_use]
+    pub const fn needs(self) -> Option<Self> {
+        match self {
+            Self::ShopAdvertise => Some(Self::Shop),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn parse(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|f| f.key() == key)
+    }
+}
+
+/// Whether `feature` may answer and act now, with the player at the keyboard or not: `None` when
+/// it may, else the line the player reads. A `deny` of its own or a domain refuses it, `attended`
+/// or an `interactive-only` domain keeps it to the keyboard, and a player killer runs it only where
+/// the world allows a player killer to automate.
+#[must_use]
+pub fn tell_gate(
+    policy: &WorldPolicy,
+    feature: TellFeature,
+    at_keyboard: bool,
+    player_killer: bool,
+) -> Option<String> {
+    let chain: Vec<TellFeature> = feature.needs().into_iter().chain([feature]).collect();
+    let rule = |f: TellFeature| {
+        policy
+            .bots
+            .rules
+            .get(f.key())
+            .copied()
+            .unwrap_or(policy.bots.default)
+    };
+    if let Some(f) = chain.iter().find(|f| rule(**f) == BotRule::Deny) {
+        return Some(format!("This server blocks {}.", f.name()));
+    }
+    let domains = chain.iter().flat_map(|f| f.domains().iter().copied());
+    if let Some(d) = domains
+        .clone()
+        .find(|d| policy.rule(*d) == DomainRule::Deny)
+    {
+        return Some(format!(
+            "This server blocks automated {}.",
+            domain_phrase(d)
+        ));
+    }
+    if player_killer && !policy.pk_automation {
+        return Some("This server blocks automation while you are PK.".to_owned());
+    }
+    if at_keyboard {
+        return None;
+    }
+    if let Some(f) = chain.iter().find(|f| rule(**f) == BotRule::Attended) {
+        return Some(format!(
+            "This server requires attended play for {}.",
+            f.name()
+        ));
+    }
+    domains
+        .into_iter()
+        .find(|d| policy.rule(*d) == DomainRule::InteractiveOnly)
+        .map(keyboard_only)
+}
+
 /// Whether a rule the world published covers `feature`: its `[bots]` table names the feature or
 /// has a `default`, or the feature acts in domains and the world has an `[automation]` table.
 /// When none does and [`gate`] answers Allowed, the window shows the feature as Unknown; the gate
@@ -468,7 +577,10 @@ pub fn published_rule(policy: &WorldPolicy, feature: BotFeature) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{gate, published_rule, BotFeature, BotRule, Gate, GateContext, Reason};
+    use super::{
+        gate, published_rule, tell_gate, BotFeature, BotRule, Gate, GateContext, Reason,
+        TellFeature,
+    };
     use crate::permission::AutoDomain;
     use crate::policy::{DomainRule, PolicyOrigin, PolicySource, WorldPolicy};
     use std::collections::BTreeMap;
@@ -639,7 +751,7 @@ mod tests {
         );
         assert_eq!(
             g.sentence().as_deref(),
-            Some("This server does not allow Auto-Combat.")
+            Some("This server blocks Auto-Combat.")
         );
         // An attended parent makes the child attended.
         p.bots.rules.insert("combat".into(), BotRule::Attended);
@@ -679,7 +791,7 @@ mod tests {
             .insert("combat_unattended".into(), BotRule::Deny);
         assert_eq!(
             away(&p).sentence().as_deref(),
-            Some("This server does not allow Keep Hunting While I Am Away.")
+            Some("This server blocks Keep Hunting While I Am Away.")
         );
         p.bots
             .rules
@@ -716,7 +828,7 @@ mod tests {
         let g = away(&p);
         assert_eq!(
             g.sentence().as_deref(),
-            Some("This server allows automated movement only while you are at the keyboard.")
+            Some("This server requires attended play for automated movement.")
         );
         assert!(g.is_refused());
         p.automation.insert(AutoDomain::Nav, DomainRule::Allow);
@@ -732,7 +844,7 @@ mod tests {
         );
         assert_eq!(
             away(&p).sentence().as_deref(),
-            Some("This server allows Auto-Combat only while you are at the keyboard.")
+            Some("This server requires attended play for Auto-Combat.")
         );
         p.bots.default = BotRule::Allow;
         p.bots.default_published = true;
@@ -746,7 +858,7 @@ mod tests {
         p.bots.rules.insert("combat".into(), BotRule::Deny);
         assert_eq!(
             away(&p).sentence().as_deref(),
-            Some("This server does not allow Auto-Combat.")
+            Some("This server blocks Auto-Combat.")
         );
     }
 
@@ -775,7 +887,7 @@ mod tests {
         let g = gate(&p, &origin(), BotFeature::SelfBuff, None, &pk);
         assert_eq!(
             g.sentence().as_deref(),
-            Some("This server does not allow automation while your character is a player killer.")
+            Some("This server blocks automation while you are PK.")
         );
         assert!(
             gate(&p, &origin(), BotFeature::MultiClient, None, &pk).is_allowed(),
@@ -812,12 +924,59 @@ mod tests {
         };
         assert_eq!(
             at(Reason::Feature(BotFeature::Follow)),
-            "This server allows Follow and Assist only while you are at the keyboard."
+            "This server requires attended play for Follow and Assist."
         );
         assert_eq!(
             at(Reason::Domain(AutoDomain::Combat)),
-            "This server allows automated fighting only while you are at the keyboard."
+            "This server requires attended play for automated fighting."
         );
         assert_eq!(Gate::Allowed.sentence(), None);
+    }
+
+    #[test]
+    fn a_world_refuses_the_shop_and_the_buff_bot_by_their_own_keys_or_their_domains() {
+        let open = WorldPolicy::unpublished();
+        for f in TellFeature::ALL {
+            assert_eq!(tell_gate(&open, f, false, false), None, "{}", f.key());
+            assert_eq!(TellFeature::parse(f.key()), Some(f));
+        }
+        let mut p = WorldPolicy::unpublished();
+        p.bots.rules.insert("buff_bot".into(), BotRule::Deny);
+        p.bots.rules.insert("shop".into(), BotRule::Attended);
+        assert_eq!(
+            tell_gate(&p, TellFeature::BuffBot, true, false).as_deref(),
+            Some("This server blocks Buff Bot.")
+        );
+        assert_eq!(tell_gate(&p, TellFeature::Shop, true, false), None);
+        assert_eq!(
+            tell_gate(&p, TellFeature::Shop, false, false).as_deref(),
+            Some("This server requires attended play for the Trade Shop.")
+        );
+        // Adverts need the shop allowed too.
+        p.bots.rules.insert("shop".into(), BotRule::Deny);
+        assert_eq!(
+            tell_gate(&p, TellFeature::ShopAdvertise, true, false).as_deref(),
+            Some("This server blocks the Trade Shop.")
+        );
+        let mut d = WorldPolicy::unpublished();
+        d.automation.insert(AutoDomain::Trade, DomainRule::Deny);
+        d.automation
+            .insert(AutoDomain::Support, DomainRule::InteractiveOnly);
+        assert_eq!(
+            tell_gate(&d, TellFeature::Shop, true, false).as_deref(),
+            Some("This server blocks automated trades with players.")
+        );
+        assert_eq!(tell_gate(&d, TellFeature::BuffBot, true, false), None);
+        assert_eq!(
+            tell_gate(&d, TellFeature::BuffBot, false, false).as_deref(),
+            Some("This server requires attended play for automated spells on other characters.")
+        );
+        let mut pk = WorldPolicy::unpublished();
+        pk.pk_automation = false;
+        assert!(tell_gate(&pk, TellFeature::BuffBot, true, true).is_some());
+        // A world's default covers both.
+        let mut none = WorldPolicy::unpublished();
+        none.bots.default = BotRule::Deny;
+        assert!(tell_gate(&none, TellFeature::Shop, true, false).is_some());
     }
 }

@@ -14,8 +14,8 @@ use crate::view::PrefValue;
 pub const CAPTION: &str = "Cloud Detail";
 
 /// What the menu does, for the row's tooltip.
-pub const NOTE: &str = "Draws volumetric clouds and sets how finely they are drawn. Off shows the \
-                        original flat cloud layer.";
+pub const NOTE: &str = "Choose the detail level for volumetric clouds. Off restores the original \
+                        flat clouds.";
 
 /// The level the clouds were drawn at before the menu, stored as 0.
 pub const LOW: i32 = 0;

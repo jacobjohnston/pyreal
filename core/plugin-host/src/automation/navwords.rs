@@ -177,7 +177,7 @@ impl Native {
                     .map(|w| crate::places::ground_distance(&w[0].at, &w[1].at))
                     .sum();
                 Ok(format!(
-                    "Breadcrumbs are {}. The trail has {} points over {metres:.0} metres. Use /ra navtrail on, off or clear, or /ra navtrail route [name] to make the trail your route (back [name] to walk it backwards).",
+                    "Breadcrumbs are {}. The trail has {} points over {metres:.0} meters. Use /ra navtrail on, off or clear, or /ra navtrail route [name] to make the trail your route (back [name] to walk it backwards).",
                     if self.route_edit.crumbs_on { "on" } else { "off" },
                     crumbs.len()
                 ))
@@ -194,7 +194,7 @@ impl Native {
         let files = self
             .files
             .as_ref()
-            .ok_or("There is no RynthSuite folder to keep routes in.")?;
+            .ok_or("The RynthSuite folder is missing. Route operations are unavailable.")?;
         let routes = files.routes_dir();
         let env = std::env::var("RYNTHNAV_NAVDATA").ok();
         let folders = navs::candidate_folders(files, env.as_deref());

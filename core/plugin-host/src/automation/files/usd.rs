@@ -871,7 +871,7 @@ fn settings(b: &mut Bundle, t: &Table) {
                 "Which features are switched on stays with your character",
             );
         } else if is_vtank_option(&name) {
-            b.leave_out(name, "Pyreal has no setting for this yet");
+            b.leave_out(name, "Unsupported setting");
         } else {
             b.leave_out(name, "This isn't a Virindi Tank option Pyreal knows");
         }

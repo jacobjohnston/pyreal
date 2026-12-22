@@ -301,7 +301,7 @@ fn starts_in_a_dungeon_as_a_walk_walked_once() {
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(
         lines[0].starts_with("DunNav-Explore: 3 room(s) to walk through, ")
-            && lines[0].contains("→ exploring; it stops at the end."),
+            && lines[0].contains(". Exploring; it stops at the end."),
         "{}",
         lines[0]
     );
@@ -507,7 +507,7 @@ fn a_lever_errand_walks_pulls_and_goes_through_the_door() {
     let dos = r.tick();
     assert_eq!(
         said(&dos),
-        vec!["DunNav-Explore: Lever 0x70000002 opened Iron Door 0x70000001 → through it first (1 room(s) behind it)."]
+        vec!["DunNav-Explore: Lever 0x70000002 opened Iron Door 0x70000001. Going through it first (1 room(s) behind it)."]
     );
     assert_eq!(asks(&dos), 1, "the rest laid again");
     let run = r.explore.run().expect("a run");
@@ -580,7 +580,7 @@ fn rooms_passed_by_are_gone_back_for_once() {
     let dos = r.tick();
     assert_eq!(
         said(&dos),
-        vec!["DunNav-Explore: 2 room(s) passed by without going in → going back for them."]
+        vec!["DunNav-Explore: 2 room(s) passed by without going in. Going back for them."]
     );
     assert_eq!(asks(&dos), 1);
 }
@@ -657,7 +657,7 @@ fn stops_and_resumes() {
     let dos = r.answer(&laid(4, &[2, 3], ExploreAnswer::default()));
     let lines = said(&dos);
     assert!(
-        lines.len() == 1 && lines[0].contains("→ exploring again;"),
+        lines.len() == 1 && lines[0].contains(". Exploring again;"),
         "{lines:?}"
     );
     assert_eq!(status(&r), (1, 4, 2), "the rooms entered kept");
@@ -699,7 +699,7 @@ fn a_new_hazard_lays_the_rest_again() {
     let dos = r.answer(&laid(4, &[1, 3], ExploreAnswer::default()));
     assert_eq!(
         said(&dos),
-        vec!["DunNav-Explore: new hazard sighted → rerouted around it (1 of 4 rooms entered)."]
+        vec!["DunNav-Explore: new hazard sighted. Rerouted around it (1 of 4 rooms entered)."]
     );
 }
 

@@ -11,10 +11,8 @@ pub const SOUND_STYLE: &str = crate::options::names::SOUND_STYLE;
 pub const CAPTION: &str = "Sound Style";
 
 /// What the menu does, for the row's tooltip.
-pub const NOTE: &str = "How the game's sounds are played. Original plays them as the original \
-                        game did, sixteen at a time. Enhanced plays many more at once, places \
-                        them around you as they move, echoes them indoors and loops the \
-                        background sounds.";
+pub const NOTE: &str = "Original plays up to 16 sounds at once. Enhanced supports more sounds, \
+                        positional audio, indoor echoes and looping ambient sounds.";
 
 /// The original engine.
 pub const ORIGINAL: i32 = 0;

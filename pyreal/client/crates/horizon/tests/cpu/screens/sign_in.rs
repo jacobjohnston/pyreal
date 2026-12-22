@@ -214,7 +214,7 @@ fn an_account_is_removed_from_its_row_after_a_question() {
 #[test]
 fn the_remove_question_follows_the_text_rules() {
     let line = worlds::remove_account_text("alt");
-    assert_eq!(line, "Remove the account \"alt\" and its saved password?");
+    assert_eq!(line, "Remove \"alt\" and its saved password from Pyreal?");
     assert!(breaks_text_rules(&line).is_none(), "{line:?}");
 }
 

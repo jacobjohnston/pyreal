@@ -46,7 +46,7 @@ const NO_DATA: &str =
     "The game's data files aren't open here, so the cell's surfaces can't be read.";
 
 /// What a change to the picture list says with no settings folder to keep it in.
-const NO_FOLDER: &str = "There is no settings folder to keep the hazard textures in.";
+const NO_FOLDER: &str = "Hazard textures could not be saved. The settings folder is missing.";
 
 /// Whether `/ra hazard` with `args` only reads, so anyone may ask it.
 #[must_use]

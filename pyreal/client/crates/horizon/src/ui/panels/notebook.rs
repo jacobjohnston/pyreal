@@ -609,7 +609,15 @@ impl Windows {
                     );
                     let small = TextStyle::new(Family::Body, 11.0, ctx.colours.dim())
                         .edge(ctx.colours.edge());
-                    p.text_in(&small, note, Align::Left, "Chat says when it is ready.");
+                    let says = "Check chat for a notification when the timer expires.";
+                    let lines = p.wrap(&small, says, note.w);
+                    #[allow(clippy::cast_precision_loss)]
+                    let h = note.h / lines.len() as f32;
+                    for (i, line) in lines.iter().enumerate() {
+                        #[allow(clippy::cast_precision_loss)]
+                        let at = Rect::new(note.x, note.y + i as f32 * h, note.w, h);
+                        p.text_in(&small, at, Align::Left, line);
+                    }
                 }
             }
             None => {

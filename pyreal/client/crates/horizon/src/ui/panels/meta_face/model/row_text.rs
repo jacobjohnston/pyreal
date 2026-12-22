@@ -142,7 +142,6 @@ impl MetaRowText {
 
     pub(crate) const LE: &'static str = "≤";
     pub(crate) const GE: &'static str = "≥";
-    pub(crate) const ARROW: &'static str = "→";
     pub(crate) const DOT: &'static str = "·";
 
     // Conditions.
@@ -267,7 +266,6 @@ impl MetaRowText {
     #[must_use]
     pub(crate) fn action_leaf(a: &MetaRuleDto, ctx: &mut MetaTextContext<'_>) -> Vec<MetaSeg> {
         let d = a.action_data.trim();
-        let arrow = Self::ARROW;
         match a.action {
             0 => {
                 if d.is_empty() {
@@ -286,8 +284,8 @@ impl MetaRowText {
                     vec![MetaSeg::new("Chat ", Label), val(d)]
                 }
             }
-            2 => state_ref(&format!("{arrow} "), d, ctx),
-            5 => state_ref(&format!("Call {arrow} "), d, ctx),
+            2 => state_ref("Go to ", d, ctx),
+            5 => state_ref("Call ", d, ctx),
             6 => one("Return from call", Label),
             3 => {
                 let route = d.find(';').map_or(d, |semi| d[..semi].trim());
@@ -315,7 +313,7 @@ impl MetaRowText {
                     Some(semi) => vec![
                         MetaSeg::new("Get option ", Label),
                         val(d[semi + 1..].trim()),
-                        MetaSeg::new(format!(" {arrow} "), Label),
+                        MetaSeg::new(" into ", Label),
                         MetaSeg::new(d[..semi].trim(), Code),
                     ],
                 }
@@ -663,11 +661,7 @@ fn watchdog(d: &str, ctx: &MetaTextContext<'_>) -> Vec<MetaSeg> {
         val(p[2].trim()),
         MetaSeg::new(" s ", Label),
     ];
-    segs.extend(state_ref(
-        &format!("{} ", MetaRowText::ARROW),
-        p[0].trim(),
-        ctx,
-    ));
+    segs.extend(state_ref("then ", p[0].trim(), ctx));
     segs
 }
 
@@ -923,17 +917,20 @@ mod tests {
             "/vt opt set enablecombat true"
         );
         assert_eq!(act_text(1, "hello", &mut ctx), "Chat hello");
-        assert_eq!(act_text(2, "sell", &mut ctx), "→ sell");
+        assert_eq!(act_text(2, "sell", &mut ctx), "Go to sell");
         let segs = MetaRowText::action_leaf(&act_rule(2, "Bank"), &mut ctx);
-        assert_eq!(MetaRowText::plain(&segs), "→ Bank (no such state)");
+        assert_eq!(MetaRowText::plain(&segs), "Go to Bank (no such state)");
         assert_eq!(segs[1].tone, Warn);
-        assert_eq!(act_text(5, "", &mut ctx), "Call → (no state)");
+        assert_eq!(act_text(5, "", &mut ctx), "Call (no state)");
         assert_eq!(
             act_text(9, "Hunt;5;30", &mut ctx),
-            "Watchdog 5 m in 30 s → Hunt"
+            "Watchdog 5 m in 30 s then Hunt"
         );
         assert_eq!(act_text(9, "Hunt;5", &mut ctx), "Watchdog Hunt;5");
-        assert_eq!(act_text(11, "v;Option", &mut ctx), "Get option Option → v");
+        assert_eq!(
+            act_text(11, "v;Option", &mut ctx),
+            "Get option Option into v"
+        );
         assert_eq!(act_text(12, "Opt;true", &mut ctx), "Set Opt = true");
         assert_eq!(act_text(13, "Main;<view/>", &mut ctx), "Create view Main");
         assert_eq!(act_text(15, "", &mut ctx), "Destroy all views");
@@ -965,10 +962,10 @@ mod tests {
         let mut ctx = MetaTextContext::default();
         let lines = MetaRowText::action_lines(&all, &mut ctx);
         let plain: Vec<String> = lines.iter().map(MetaLine::plain).collect();
-        assert_eq!(plain, ["/vt opt set enablecombat true", "→ ReBuff"]);
+        assert_eq!(plain, ["/vt opt set enablecombat true", "Go to ReBuff"]);
         assert_eq!(
             MetaRowText::plain(&MetaRowText::action_compact(&all, &mut ctx)),
-            "/vt opt set enablecombat true  ·  → ReBuff"
+            "/vt opt set enablecombat true  ·  Go to ReBuff"
         );
         let empty = act_rule(4, "");
         assert_eq!(

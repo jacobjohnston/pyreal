@@ -842,6 +842,30 @@ fn only_the_ordinary_stones_and_charges_refill_and_a_special_stone_only_where_it
 }
 
 #[test]
+fn a_drain_heard_has_the_stones_that_read_empty_read_again_once() {
+    let reads = |r: &Rig| {
+        commands(r)
+            .iter()
+            .filter(|cmd| **cmd == String::from(crate::Command::Appraise(STONE)))
+            .count()
+    };
+    // The sword is full, so nothing asks for the stone.
+    let (mut r, _c) = refill_rig(1000, &[(STONE, "Greater Mana Stone", Some(0))]);
+    r.run(4.0, 0.5);
+    assert_eq!(reads(&r), 0, "{:?}", commands(&r));
+    // A drain by hand: the stone may hold mana now.
+    hear(
+        &mut r,
+        &["The Mana Stone drains 4,000 points of mana from the Pyreal Ring."],
+    );
+    r.run(2.0, 0.5);
+    assert_eq!(reads(&r), 1, "{:?}", commands(&r));
+    r.world.answer_last(Ok(()));
+    r.run(8.0, 0.5);
+    assert_eq!(reads(&r), 1, "once");
+}
+
+#[test]
 fn a_stone_whose_charge_is_unread_is_read_first_then_used_and_an_empty_one_never() {
     let (mut r, mut c) = refill_rig(100, &[(STONE, "Greater Mana Stone", None)]);
     r.run(2.0, 0.5);
@@ -1074,7 +1098,7 @@ fn the_gate_refuses_auto_buff_then_allows_it_then_at_the_keyboard_waits_when_the
         .set_policy(&[(BotFeature::SelfBuff, BotRule::Deny)], &[]);
     assert_eq!(
         r.on(BotFeature::SelfBuff).unwrap_err(),
-        "This server does not allow Auto-Buff."
+        "This server blocks Auto-Buff."
     );
     r.run(2.0, 0.5);
     assert!(r.world.sent.is_empty());
@@ -1248,8 +1272,7 @@ fn a_fizzle_is_cast_again_and_five_failures_in_a_row_leave_the_spell_for_a_while
         "Strength Self, Focus Self left"
     );
     assert!(r.lines(LineKind::Note).contains(
-        &"Auto-Buff: Focus Self VII failed 5 times in a row. It is tried again in 2 minutes."
-            .to_owned()
+        &"Auto-Buff: Focus Self VII failed 5 consecutive times. Retrying in 2 minutes.".to_owned()
     ));
 }
 
@@ -2065,7 +2088,7 @@ fn buffs_go_in_a_fight_and_wait_only_while_health_is_under_heal_at() {
     assert!(r.world.sent.is_empty(), "{:?}", commands(&r));
     assert!(
         details(&r).contains(
-            &"Auto-Buff: Buffs wait for the fight because a monster is within 20 metres and health is 50%, under Heal At 60%. The heals go first."
+            &"Auto-Buff: Buffs wait for the fight because a monster is within 20 meters and health is 50%, under Heal At 60%. The heals go first."
                 .to_owned()
         ),
         "{:?}",
@@ -2256,14 +2279,14 @@ fn a_buff_that_would_break_the_mana_reserve_waits_up_to_a_minute_for_a_refill() 
     r.run(30.0, 0.5);
     assert!(r.world.sent.is_empty());
     assert!(details(&r).contains(
-        &"Auto-Buff: Strength Self VII waits for mana: it costs 70 of your 150, and 90 is kept for Stamina to Mana."
+        &"Auto-Buff: Waiting for mana to cast Strength Self VII. Cost: 70. Current: 150. Reserved for Stamina to Mana: 90."
             .to_owned()
     ));
     let row = r.auto.status();
     assert!(row
         .activity("auto-buff")
         .and_then(|a| a.report.doing.clone())
-        .is_some_and(|d| d.contains("waits for mana")));
+        .is_some_and(|d| d.contains("Waiting for mana")));
     c.mana = (160, 400);
     set(&mut r, &c);
     r.run(1.5, 0.5);
@@ -2346,7 +2369,7 @@ fn auto_buff_steps_aside_after_three_stance_changes_that_do_not_take() {
     r.run(2.0, 0.5);
     assert!(attacks(&r) > 0, "{:?}", r.world.whats());
     assert!(r.lines(LineKind::Note).contains(
-        &"Auto-Buff: Auto-Buff could not get into the magic stance after 3 tries, so it steps aside for 30 seconds."
+        &"Auto-Buff: Auto-Buff could not switch to magic mode after 3 attempts. Paused for 30 seconds."
             .to_owned()
     ));
 }
@@ -2404,7 +2427,7 @@ fn a_buff_that_never_shows_is_left_after_five_casts() {
         "five casts, then left"
     );
     assert!(r.lines(LineKind::Note).contains(
-        &"Auto-Buff: Strength Self VII was cast 5 times and never showed on you for long. It is tried again in 2 minutes."
+        &"Auto-Buff: Strength Self VII did not stay active after 5 casts. Retrying in 2 minutes."
             .to_owned()
     ));
     r.run(60.0, 0.5);

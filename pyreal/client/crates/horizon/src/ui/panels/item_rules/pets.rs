@@ -71,6 +71,8 @@ const APPRAISE_AT_ONCE: usize = 2;
 const LINE: f32 = 15.0;
 /// The most monsters a summon waits for, as RynthAi keeps it.
 const MOST_MONSTERS: u32 = 20;
+/// The most charges Refill at or below takes, as RynthAi keeps it.
+const REFILL_AT_MOST: u32 = 999;
 
 /// What `a` changes in `v`, so the section shows it before the client's next word.
 pub(super) fn apply(v: &mut PetsTabView, a: &PetsAsk) {
@@ -78,6 +80,7 @@ pub(super) fn apply(v: &mut PetsTabView, a: &PetsAsk) {
         PetsAsk::Summon(b) => v.summon = *b,
         PetsAsk::Monsters(n) => v.monsters = *n,
         PetsAsk::Refill(b) => v.refill = *b,
+        PetsAsk::RefillAt(n) => v.refill_at = *n,
         PetsAsk::Element(e) => v.element.clone_from(e),
         PetsAsk::Range(_) | PetsAsk::KiteMetres(_) | PetsAsk::KiteTagFirst(_) => {}
     }
@@ -247,7 +250,7 @@ impl Pen<'_, '_, '_, '_> {
             b,
             "Summon",
             Look::Plain,
-            "Summon\nSummons the highlighted pet, or the one ticked for this type.",
+            "Summon\nSummons the highlighted pet, or the one checked for this type.",
         ) {
             self.ask(ItemsAsk::PetSummon(self.s.pet_lit, kind));
         }
@@ -326,7 +329,7 @@ impl Pen<'_, '_, '_, '_> {
             PetKind::Combat => {
                 let b = Rect::new(r.x, *y, self.u(250.0), h);
                 if self.ui.ctx.over_quiet(&b) {
-                    self.ui.tip_text("Summon when monsters are near\nAuto-Combat summons a combat pet from the essences ticked here when enough monsters are near.");
+                    self.ui.tip_text("Summon when monsters are near\nAuto-Combat summons a combat pet from the essences checked here when enough monsters are near.");
                 }
                 if let Some(on) = flat::check(
                     &mut self.ui,
@@ -356,6 +359,20 @@ impl Pen<'_, '_, '_, '_> {
                     Look::Plain,
                 ) {
                     self.asks.push(Ask::Summons(PetsAsk::Refill(on)));
+                }
+                let x = self.lead(b.right() + self.u(8.0), *y, self.u(120.0), "Refill at or Below");
+                let nb = Rect::new(x, *y, self.u(100.0), h);
+                if self.ui.ctx.over_quiet(&nb) {
+                    self.ui.tip_text("Refill at or Below\nBetween fights, refill pet essences with this many charges or fewer. Set to 0 to refill only empty essences.");
+                }
+                if let Some(n) = self.number(
+                    "pet refill at",
+                    "Refill at or Below",
+                    nb,
+                    v.refill_at,
+                    (0, REFILL_AT_MOST),
+                ) {
+                    self.asks.push(Ask::Summons(PetsAsk::RefillAt(n)));
                 }
                 *y += h + self.u(2.0);
                 let x = self.lead(r.x, *y, self.u(90.0), "Pet element");
@@ -387,7 +404,7 @@ impl Pen<'_, '_, '_, '_> {
                 r.x,
                 y,
                 r.w,
-                "Tick one healing pet. With none ticked the first Healing Buddy or Dule box is used. Its settings are below.",
+                "Tick one healing pet. With none checked the first Healing Buddy or Dule box is used. Its settings are below.",
             ),
             PetKind::Cosmetic => {
                 let c = v.care.clone();

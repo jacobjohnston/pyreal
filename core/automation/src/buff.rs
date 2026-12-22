@@ -805,14 +805,14 @@ impl Skip {
             }
             Self::Refused { family, why } => format!("{family} is skipped: {why}"),
             Self::KeptFailing { spell, tries } => {
-                format!("{spell} failed {tries} times in a row. It is tried again in 2 minutes.")
+                format!("{spell} failed {tries} consecutive times. Retrying in 2 minutes.")
             }
-            Self::ItemRefused { family, item } => format!(
-                "{family} can't be cast on your {item}, so it is not tried on it again."
-            ),
-            Self::NeverShowed { spell, tries } => format!(
-                "{spell} was cast {tries} times and never showed on you for long. It is tried again in 2 minutes."
-            ),
+            Self::ItemRefused { family, item } => {
+                format!("{family} can't be cast on your {item}, so it is not tried on it again.")
+            }
+            Self::NeverShowed { spell, tries } => {
+                format!("{spell} did not stay active after {tries} casts. Retrying in 2 minutes.")
+            }
         }
     }
 }
@@ -1747,6 +1747,9 @@ pub struct AutoBuff {
     stones_asked: BTreeMap<u32, Duration>,
     /// A stone to read before it is used, as the last look found.
     stone_to_read: Option<u32>,
+    /// A drain was heard then: the stones that read empty are read again once, as a stone
+    /// filled by hand or by another plugin still reads empty (`_recheckStones`).
+    recheck_stones: Option<Duration>,
     /// The last look found a stone whose charge is still unread, read lately or not.
     stone_unread: bool,
     /// No refill before then: the server said the worn items are full.
@@ -1846,6 +1849,7 @@ impl AutoBuff {
             stones_charged: BTreeSet::new(),
             stones_asked: BTreeMap::new(),
             stone_to_read: None,
+            recheck_stones: None,
             stone_unread: false,
             refill_hold: None,
             server_low: None,
@@ -1909,7 +1913,7 @@ impl AutoBuff {
                 used.unshown = 0;
                 used.rest_until = now + ITEM_REST;
                 self.notes.push(format!(
-                    "{name} was used {ITEM_TRIES} times and its buff didn't show. It is tried again in 10 minutes."
+                    "No buff detected after using {name} {ITEM_TRIES} times. Retrying in 10 minutes."
                 ));
                 continue;
             }
@@ -2330,7 +2334,7 @@ impl AutoBuff {
             format!("{name} waits for mana: it costs {cost} and you have {cur}.")
         } else {
             format!(
-                "{name} waits for mana: it costs {cost} of your {cur}, and {reserve} is kept for Stamina to Mana."
+                "Waiting for mana to cast {name}. Cost: {cost}. Current: {cur}. Reserved for Stamina to Mana: {reserve}."
             )
         };
         if self.mana_line.is_none() {
@@ -2635,6 +2639,9 @@ impl AutoBuff {
         notes: &mut Vec<String>,
     ) -> Option<Job> {
         self.stone_to_read = None;
+        if self.settings.recharge.on {
+            self.stone_to_read = self.stone_to_recheck(c);
+        }
         // Item use waits only for the client's own readiness (an attack swing, a move under way);
         // the stance never stops it.
         if !self.settings.recharge.on || !c.items_ready {
@@ -2760,9 +2767,27 @@ impl AutoBuff {
                 best = Some((m.id, mana));
             }
         }
-        self.stone_to_read = to_read;
+        self.stone_to_read = to_read.or(self.stone_to_read);
         self.stone_unread = unread;
         best.map(|(id, _)| id)
+    }
+
+    /// After a drain was heard, a carried stone that reads empty and was not read since; the
+    /// recheck ends once none is left.
+    fn stone_to_recheck(&mut self, c: &Character) -> Option<u32> {
+        let after = self.recheck_stones?;
+        let named = self.named_sources();
+        let stone = c
+            .mana_sources
+            .iter()
+            .filter(|m| refill_stone(&m.name, &named) && !is_eternal(&m.name))
+            .filter(|m| m.mana == Some(0))
+            .find(|m| self.stones_asked.get(&m.id).is_none_or(|t| *t < after))
+            .map(|m| m.id);
+        if stone.is_none() {
+            self.recheck_stones = None;
+        }
+        stone
     }
 
     /// The stones the Items list names, none where it names none.
@@ -2827,6 +2852,9 @@ impl AutoBuff {
                     self.stones_charged.insert(r.source);
                     self.refill_hold = Some(now + REFILL_HOLD);
                 }
+            }
+            if l.contains("The Mana Stone drains") {
+                self.recheck_stones = Some(now);
             }
             if l.contains("The Mana Stone gives") {
                 if let Some(r) = out.as_mut() {
@@ -3324,7 +3352,7 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                     && c.caster.is_some()
                     && self.stance_tries >= STANCE_TRIES
                 {
-                    let line = format!("Auto-Buff could not get into the magic stance after {STANCE_TRIES} tries, so it steps aside for 30 seconds.");
+                    let line = format!("Auto-Buff could not switch to magic mode after {STANCE_TRIES} attempts. Paused for 30 seconds.");
                     self.notes.push(line.clone());
                     self.hold_casting = Some((now + Duration::from_secs(30), line));
                     self.stance_tries = 0;
@@ -3344,7 +3372,7 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                         return Step::Act(command(
                             ActionKind::Mode,
                             Command::Fight(true),
-                            "going into the magic stance to cast",
+                            "switching to magic mode to cast",
                         ));
                     }
                     if let (true, Some(&caster)) =

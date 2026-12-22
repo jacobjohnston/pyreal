@@ -59,20 +59,21 @@ fn scheme_colours(w: &Windows) -> Custom {
 }
 
 /// What it says of Where Is My Corpse with no corpse to go by.
-pub const NO_CORPSE: &str = "There is no corpse of yours outdoors on record.";
+pub const NO_CORPSE: &str = "No outdoor corpse location is available for this character.";
 
 /// What it says of Go To My Corpse while the route open has unsaved changes.
 pub const ROUTE_UNSAVED: &str =
-    "The route open in the Navigation window has unsaved changes. Save or close it first.";
+    "The current route has unsaved changes. Save or close it in Navigation before continuing.";
 
 /// What it says of Stop Going To My Corpse with no walk to stop.
-pub const NO_CORPSE_WALK: &str = "Nothing is walking to your corpse.";
+pub const NO_CORPSE_WALK: &str = "No trip to your corpse is pending or in progress.";
 
 /// What it says of Bring Windows Back with nothing popped out.
 pub const NOTHING_POPPED: &str = "No panel is popped out.";
 
 /// What it says of Log Folder where Pyreal keeps no settings folder.
-pub const NO_FOLDER: &str = "Pyreal has no settings folder here, so it writes no log.";
+pub const NO_FOLDER: &str =
+    "Logging is unavailable because the settings folder could not be located.";
 
 /// The folder of the settings folder the automation logs are written in.
 pub const LOG_FOLDER: &str = "automation";
@@ -290,6 +291,7 @@ fn owner(key: &str) -> &'static str {
         "hunt" => "Where to Hunt",
         "vendor" => "AutoVendor",
         "trade" => "AutoTrade",
+        "buffbot" => "Buff Bot",
         "fellow" => "Fellowship management",
         "routes" => "Route recording",
         "diag" => "Diagnostics",
@@ -323,7 +325,7 @@ impl Bind {
                 Client::HudLock => "the HUD Layout window".to_owned(),
                 Client::LowPower => "the Low-Power Mode switch".to_owned(),
                 Client::RememberWindows => {
-                    "the Settings window's Interface page: Remember Open Windows and Positions"
+                    "the Settings window's Interface page: Remember Window Layout"
                         .to_owned()
                 }
                 Client::Crumbs => "the breadcrumb trail switch".to_owned(),
@@ -351,9 +353,9 @@ impl Bind {
             Self::Press(p) => match p {
                 Press::ResetColours => "sets the Custom colors to the color scheme's",
                 Press::DockAll => "docks every popped-out panel",
-                Press::MarkCorpse => "sets the map's waypoint on your corpse",
-                Press::GoToCorpse => "walks to your corpse",
-                Press::StopCorpse => "stops the walk to your corpse",
+                Press::MarkCorpse => "sets a waypoint at the recorded outdoor corpse location and opens the map",
+                Press::GoToCorpse => "requests a route to the recorded outdoor corpse location and starts travel when the route is ready",
+                Press::StopCorpse => "cancels pending travel to your corpse or stops the trip in progress, turning off Nav without interrupting other RynthSuite features",
                 Press::TidyNow => "tidies the main pack",
                 Press::ItemCounts => "turns on Item Counts and opens the inventory",
                 Press::LogFolder => "opens the automation log's folder",
@@ -577,7 +579,7 @@ pub(super) fn data(w: &Windows, state: &GameState) -> Data {
             let g = feature_gate(state, &a.gate_context, f);
             g.is_refused().then(|| {
                 g.sentence()
-                    .unwrap_or_else(|| "This world doesn't allow it.".to_owned())
+                    .unwrap_or_else(|| "Blocked by the server.".to_owned())
             })
         };
         let value = match bind {

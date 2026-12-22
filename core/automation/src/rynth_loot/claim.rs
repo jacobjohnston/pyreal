@@ -396,7 +396,7 @@ impl RynthLoot {
         if let Some(claim) = self.claim.take() {
             self.cooling.insert(claim.id, now + OWN_NO_ROOM);
             self.notes.push(format!(
-                "There is no room to recover the {}, so it waits a minute.",
+                "A free pack slot is required to retrieve items from the {}. Retrying in one minute.",
                 claim.name
             ));
         }
@@ -410,7 +410,7 @@ impl RynthLoot {
         };
         self.done.insert(claim.id, now);
         self.notes.push(format!(
-            "The {} was left because the way to it set off the {what}.",
+            "Skipped the {} after triggering the {what} on approach.",
             claim.name
         ));
     }
@@ -444,7 +444,7 @@ impl RynthLoot {
             if tries < OWN_ABANDONS {
                 self.cooling.insert(id, now + NEVER_OPENED);
                 self.notes.push(format!(
-                    "The {name} was given up because {why}, so it is tried again shortly."
+                    "Recovery of the {name} failed because {why}. Retrying shortly."
                 ));
             } else {
                 self.done.insert(id, now);
@@ -470,7 +470,7 @@ impl RynthLoot {
         } else {
             self.cooling.insert(id, now + NEVER_OPENED);
             self.notes.push(format!(
-                "The {name} was given up because {why}, so it is tried again in 30 seconds."
+                "Looting the {name} failed because {why}. Retrying in 30 seconds."
             ));
         }
     }

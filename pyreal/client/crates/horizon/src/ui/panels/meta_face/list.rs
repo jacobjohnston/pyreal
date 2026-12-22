@@ -709,7 +709,7 @@ impl MetaFace {
                     if wd_state.is_empty() {
                         String::new()
                     } else {
-                        format!("  → {wd_state}")
+                        format!("  then {wd_state}")
                     }
                 );
                 let ws = ui.style(Face::Narrow9, pal.amber, 0.0);
@@ -1612,7 +1612,7 @@ impl MetaFace {
         tip_on(
             ui,
             nr,
-            "A new rule in the current state. It is added once its condition and action are filled in.",
+            "Fill in the condition and action to add a rule to the current state.",
         );
     }
 

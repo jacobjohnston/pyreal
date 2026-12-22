@@ -2,6 +2,8 @@
 //! stops once the monster is in sight, ranking by distance, health or who is hitting, the target
 //! lock, a moment's grace out of view, the hunt fence, and waiting for the kill's corpse.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use pyreal_plugin_api::BotFeature;
@@ -9,7 +11,7 @@ use pyreal_plugin_api::BotFeature;
 use crate::combat::{CombatSettings, MonsterRule, MonsterRules, Ranking};
 use crate::inventory::{Container, Inventory, Source};
 use crate::sample_combat::{monster, Fight, HERE};
-use crate::{Command, Place, Stance};
+use crate::{Activity, After, Answer, Budget, Command, Place, Priority, Stance, Step, View, Want};
 
 fn rule(name: &str, priority: i32) -> MonsterRule {
     MonsterRule {
@@ -316,6 +318,44 @@ fn a_casters_walk_round_to_a_monster_stops_once_it_is_in_sight_and_a_melee_walk_
             .log()
             .lines()
             .any(|l| l.text.contains("left alone")));
+    }
+}
+
+/// Private issue 8: a melee walk round to a monster out of sight went on past the monsters beside
+/// the character, and past the one walked to once it had come to it.
+#[test]
+fn a_melee_walk_round_to_a_monster_stops_for_one_beside_the_character() {
+    for other in [false, true] {
+        let mut far = monster(1, "Obsidian Gigas", 15.0);
+        far.in_sight = Some(false);
+        let mut f = Fight::new(rules(vec![]), vec![far]);
+        f.character.stance = Stance::Melee;
+        f.serving = false;
+        f.tough(1, 100_000);
+        f.tough(2, 100_000);
+        on(&mut f);
+        f.run(30);
+        assert_eq!(walks(&f), 1, "{:?}", f.commands());
+        assert!(!f.world.calls.contains(&"halt"));
+        let id = if other { 2 } else { 1 };
+        let mut near = monster(id, "Obsidian Hurler", 1.8);
+        if other {
+            f.field.monsters.push(near.clone());
+        } else {
+            f.field.monsters[0] = near.clone();
+        }
+        // Its sight not looked at yet, or a wall before it: the walk goes on.
+        f.run(3);
+        near.in_sight = Some(true);
+        f.field.through_walls.insert(id);
+        *f.field.monsters.last_mut().expect("it") = near;
+        f.run(3);
+        assert!(!f.world.calls.contains(&"halt"), "{:?}", f.commands());
+        f.field.through_walls.clear();
+        f.run(3);
+        assert!(f.world.calls.contains(&"halt"));
+        assert_eq!(f.struck().last(), Some(&id), "{:?}", f.commands());
+        assert_eq!(walks(&f), 1, "{:?}", f.commands());
     }
 }
 
@@ -641,23 +681,9 @@ fn the_hunt_fence_keeps_new_monsters_inside_and_the_one_fought_a_little_past_it(
     assert!(!f.struck().contains(&2), "a new one out there is not");
 }
 
-#[test]
-fn the_fight_waits_for_its_kills_corpse_before_moving_on() {
-    let mut f = Fight::new(rules(vec![]), vec![monster(1, "Drudge Skulker", 3.0)]);
-    f.world.obs.inventory = Some(Arc::new(Inventory::default()));
-    on(&mut f);
-    looting(&mut f);
-    f.run(20);
-    assert!(f.hp(1) <= 0);
-    f.bury();
-    f.run(10);
-    assert_eq!(
-        f.engine.current(),
-        Some("auto-combat"),
-        "waiting for the corpse"
-    );
-    // The corpse appears: the fight lets go at once.
-    f.world.obs.inventory = Some(Arc::new(Inventory {
+/// The corpse of the Drudge Skulker killed, 3 metres off and shut.
+fn kills_corpse() -> Arc<Inventory> {
+    Arc::new(Inventory {
         containers: vec![Container {
             id: 0x7000_0001,
             name: "Corpse of Drudge Skulker".into(),
@@ -675,8 +701,34 @@ fn the_fight_waits_for_its_kills_corpse_before_moving_on() {
             pick_percent: None,
         }],
         ..Inventory::default()
-    }));
-    f.run(3);
+    })
+}
+
+#[test]
+fn the_fight_waits_for_its_kills_corpse_before_moving_on() {
+    let mut f = Fight::new(rules(vec![]), vec![monster(1, "Drudge Skulker", 3.0)]);
+    f.world.obs.inventory = Some(Arc::new(Inventory::default()));
+    on(&mut f);
+    looting(&mut f);
+    f.run(20);
+    assert!(f.hp(1) <= 0);
+    f.bury();
+    f.run(10);
+    assert_eq!(
+        f.engine.current(),
+        Some("auto-combat"),
+        "waiting for the corpse"
+    );
+    // The corpse appears and nothing loots it: the fight waits out the looter's quiet after the
+    // kill and a second more, then lets go.
+    f.world.obs.inventory = Some(kills_corpse());
+    f.run(20);
+    assert_eq!(
+        f.engine.current(),
+        Some("auto-combat"),
+        "Auto-Loot may take it"
+    );
+    f.run(30);
     assert_ne!(f.engine.current(), Some("auto-combat"));
     // With no corpse it lets go after the death not learned yet, 2.5 seconds, and 1 more.
     let mut g = Fight::new(rules(vec![]), vec![monster(1, "Drudge Skulker", 3.0)]);
@@ -688,6 +740,88 @@ fn the_fight_waits_for_its_kills_corpse_before_moving_on() {
     assert_eq!(g.engine.current(), Some("auto-combat"));
     g.run(30);
     assert_ne!(g.engine.current(), Some("auto-combat"));
+}
+
+/// An activity of `priority` and `feature` that wants what `want` holds and does nothing.
+struct Stand {
+    id: &'static str,
+    priority: Priority,
+    feature: BotFeature,
+    want: Rc<RefCell<Option<Want>>>,
+}
+
+impl Activity<Command> for Stand {
+    fn id(&self) -> &str {
+        self.id
+    }
+    fn name(&self) -> &str {
+        self.id
+    }
+    fn priority(&self) -> Priority {
+        self.priority
+    }
+    fn feature(&self) -> Option<BotFeature> {
+        Some(self.feature)
+    }
+    fn want(&mut self, _: &View<'_>) -> Option<Want> {
+        self.want.borrow().clone()
+    }
+    fn next(&mut self, _: &View<'_>, _: &mut Budget<'_>) -> Step<Command> {
+        Step::Working
+    }
+    fn answered(&mut self, _: &Answer, _: &View<'_>) -> After {
+        After::More
+    }
+}
+
+fn stand(
+    f: &mut Fight,
+    id: &'static str,
+    priority: Priority,
+    feature: BotFeature,
+    want: Option<Want>,
+) -> Rc<RefCell<Option<Want>>> {
+    let want = Rc::new(RefCell::new(want));
+    f.engine.add(Box::new(Stand {
+        id,
+        priority,
+        feature,
+        want: Rc::clone(&want),
+    }));
+    f.switch(feature, true).expect("allowed");
+    want
+}
+
+// RynthAiPlugin.DeathWait.cs DeathWaitHolds: the corpse come, the wait holds until the looter
+// takes it, so the route doesn't walk off while Auto-Loot sits out its quiet after a blow.
+#[test]
+fn a_route_waits_until_auto_loot_takes_the_kills_corpse_that_came() {
+    let mut f = Fight::new(rules(vec![]), vec![monster(1, "Drudge Skulker", 3.0)]);
+    f.world.obs.inventory = Some(Arc::new(Inventory::default()));
+    on(&mut f);
+    let loot = stand(&mut f, "loot", Priority::Loot, BotFeature::Loot, None);
+    stand(
+        &mut f,
+        "route",
+        Priority::Travel,
+        BotFeature::CombatRoute,
+        Some(Want::because("Walking to point 2 of 9.")),
+    );
+    f.run(20);
+    assert!(f.hp(1) <= 0);
+    f.bury();
+    f.run(10);
+    f.world.obs.inventory = Some(kills_corpse());
+    f.run(25);
+    assert_eq!(f.engine.current(), Some("auto-combat"), "not the route");
+    *loot.borrow_mut() = Some(Want::looting("The Corpse of Drudge Skulker is near."));
+    f.run(3);
+    assert_eq!(f.engine.current(), Some("loot"));
+    assert!(!f
+        .engine
+        .log()
+        .lines()
+        .any(|l| l.text.starts_with("Chose route")));
 }
 
 /// Auto-Loot counted as running for the death wait: it has no activity in the fight's sample.
@@ -724,6 +858,52 @@ fn no_death_wait_with_looting_off_or_after_two_kills_that_left_no_corpse() {
         assert_eq!(waits, n < 2, "kill {n}");
         g.run(40);
     }
+}
+
+// Stepped back to recover, Auto-Combat fights nothing, and the kill's corpse is still waited for.
+#[test]
+fn recovering_after_a_step_back_still_waits_for_the_kills_corpse() {
+    let mut f = Fight::new(
+        CombatSettings {
+            range: 30.0,
+            ..rules(vec![])
+        },
+        vec![
+            monster(1, "Drudge Skulker", 3.0),
+            monster(2, "Drudge Skulker", 4.0),
+        ],
+    );
+    f.world.obs.inventory = Some(Arc::new(Inventory::default()));
+    f.tough(2, 100_000);
+    on(&mut f);
+    stand(&mut f, "loot", Priority::Loot, BotFeature::Loot, None);
+    stand(
+        &mut f,
+        "route",
+        Priority::Travel,
+        BotFeature::CombatRoute,
+        Some(Want::because("Walking to point 2 of 9.")),
+    );
+    f.run(20);
+    assert!(f.hp(1) <= 0);
+    f.bury();
+    f.run(3);
+    f.character.health = (40, 100);
+    f.run(3);
+    assert!(
+        f.commands()
+            .iter()
+            .any(|c| matches!(c, Command::MoveTo { .. })),
+        "stepped back"
+    );
+    f.world.obs.inventory = Some(kills_corpse());
+    f.run(10);
+    assert_ne!(f.engine.current(), Some("route"));
+    assert!(!f
+        .engine
+        .log()
+        .lines()
+        .any(|l| l.text.starts_with("Chose route")));
 }
 
 #[test]
@@ -894,7 +1074,7 @@ fn a_monster_left_alone_or_out_of_reach_that_hits_the_character_close_by_is_foug
         f.run(30);
         let before = f.struck().len();
         assert!(
-            logged(&f, "is left alone") || logged(&f, "out of reach"),
+            logged(&f, "is left alone") || logged(&f, "to come within attack range"),
             "{why}: passed over first"
         );
         f.run(20);
@@ -905,7 +1085,7 @@ fn a_monster_left_alone_or_out_of_reach_that_hits_the_character_close_by_is_foug
         assert!(
             logged(
                 &f,
-                "Drudge Skulker is hitting you from 3 metres away, so it is fought."
+                "Drudge Skulker is hitting you from 3 meters away, so it is fought."
             ),
             "{why}"
         );
@@ -984,7 +1164,7 @@ fn a_monster_left_for_unchanged_health_stays_left_while_it_hits_unless_it_was_hu
     assert!(g.struck().len() > before, "{:?}", g.commands());
     assert!(logged(
         &g,
-        "Drudge Skulker is hitting you from 3 metres away, so it is fought."
+        "Drudge Skulker is hitting you from 3 meters away, so it is fought."
     ));
 }
 
@@ -1105,18 +1285,18 @@ fn a_monster_that_hits_and_is_passed_over_is_said_once_and_hits_are_said_quietly
     assert_eq!(
         log_count(
             &f,
-            "Drudge Lurker hit you and is passed over: it is farther than 20 metres."
+            "Drudge Lurker hit you and is passed over: it is farther than 20 meters."
         ),
         1
     );
     // Four hits a second apart: said once, then again after a few seconds.
-    let said = log_count(&f, "Drudge Lurker hit you for 5 (25 metres off).");
+    let said = log_count(&f, "Drudge Lurker hit you for 5 (25 meters off).");
     assert_eq!(said, 1, "a hit a second");
     f.run(40);
     f.hit_by(1);
     f.run(5);
     assert_eq!(
-        log_count(&f, "Drudge Lurker hit you for 5 (25 metres off)."),
+        log_count(&f, "Drudge Lurker hit you for 5 (25 meters off)."),
         2
     );
     // The lines are routine: off the chat's Automation tab.
@@ -1179,7 +1359,7 @@ fn a_blow_from_a_monster_the_field_leaves_out_is_fought_through_one_of_its_name_
     ));
     assert!(logged(
         &f,
-        "Tusker Slave hit you from no place the client knows, so the Tusker Slave 2 metres off is fought."
+        "Tusker Slave hit you from no place the client knows, so the Tusker Slave 2 meters off is fought."
     ));
     // No walk round to it: it is hitting the character.
     assert_eq!(walks(&f), 0, "{:?}", f.commands());
@@ -1226,7 +1406,7 @@ fn a_blow_with_no_monster_close_by_says_why_and_that_automation_stands_still() {
     f.run(5);
     assert!(logged(
         &f,
-        "Tusker Slave hit you, and no Tusker Slave is known within 5 metres (nearest 41 m)."
+        "Tusker Slave hit you, and no Tusker Slave is known within 5 meters (nearest 41 m)."
     ));
     assert_eq!(
         log_count(
@@ -1272,7 +1452,7 @@ fn a_dead_one_of_the_attackers_name_never_stands_in_for_it_and_the_log_says_so()
     assert!(f.struck().is_empty(), "{:?}", f.commands());
     assert!(logged(
         &f,
-        "The Tusker Slave 2 metres off can't stand in for the one hitting you: it is dead."
+        "The Tusker Slave 2 meters off cannot stand in for the one hitting you: it is dead."
     ));
     assert!(logged(
         &f,

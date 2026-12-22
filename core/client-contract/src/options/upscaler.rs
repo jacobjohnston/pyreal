@@ -13,11 +13,11 @@ use crate::view::PrefValue;
 pub const CAPTION: &str = "Upscaler";
 
 /// What the menu does, for the row's tooltip.
-pub const NOTE: &str = "Chooses what rebuilds and smooths the picture when Render Scale draws \
-     it with fewer pixels. Automatic uses MetalFX on a Mac and Pyreal's own upscaler on other \
-     computers. DLSS needs an NVIDIA RTX graphics card on Windows. FSR runs on Windows and uses \
-     FSR 4 on the Radeon cards that support it. If the chosen upscaler can't run, Pyreal's own \
-     is used. Every upscaler needs Anti-Aliasing on.";
+pub const NOTE: &str = "With Anti-Aliasing enabled, the selected method smooths the image at 100% \
+     Render Scale and upscales it below 100%. Automatic uses MetalFX on Mac and Pyreal's temporal \
+     upscaler elsewhere. DLSS requires Windows and an NVIDIA RTX card. FSR requires Windows and \
+     uses FSR 4 on supported Radeon cards. Pyreal's temporal upscaler is the fallback. With \
+     Anti-Aliasing off, lower render scales use spatial upscaling.";
 
 /// MetalFX on a Mac, the engine's own elsewhere, stored as 0.
 pub const AUTOMATIC: i32 = 0;

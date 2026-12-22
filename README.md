@@ -162,7 +162,7 @@ drivers installed.
 
 ### Your first visit
 
-When Pyreal opens, point it at your game files folder, then add a world to the world list. Any
+When Pyreal opens, point it at your game files folder, then add a server to the server list. Any
 server running Dereth's Empyrean or ACE will do. Sign in, pick a character, and enjoy.
 
 If you'd like to build Pyreal yourself or tinker with it, [docs/BUILDING.md](docs/BUILDING.md) will
@@ -171,7 +171,7 @@ walk you through it.
 ### Updates
 
 When Pyreal opens, it checks pyrealclient.app for a newer release, and GitHub when the site does not
-answer. The world list tells you when one is out. The check is a plain request
+answer. The server list tells you when one is out. The check is a plain request
 that sends only Pyreal's name and version, and nothing about you or your computer.
 
 ## Privacy

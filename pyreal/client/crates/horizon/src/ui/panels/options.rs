@@ -46,7 +46,7 @@ use crate::ui::paint::{Align, Painter, TextStyle};
 use crate::ui::Outcome;
 
 /// The window's tabs, in order.
-const TABS: [&str; 7] = [
+pub(crate) const TABS: [&str; 7] = [
     "Character",
     "Chat",
     "Interface",
@@ -75,24 +75,23 @@ pub const RESOLUTION_CAPTION: &str = "Resolution";
 
 /// What the window's size does, for its tooltip.
 const RESOLUTION_NOTE: &str = if cfg!(target_os = "macos") {
-    "Sets the window's size, as dragging its edges does. On a Retina screen each size is drawn at \
-     twice the detail across and down. Full screen uses the screen's own size."
+    "Resize the game window here or drag its edges. Retina displays render at twice the width and \
+     height. Full screen uses your display's resolution."
 } else {
-    "Sets the window's size, as dragging its edges does. Full screen uses the screen's own size."
+    "Resize the game window here or drag its edges. Full screen uses your display's resolution."
 };
 
 /// The caption of the interface scale's row, first under General.
 const SCALE_CAPTION: &str = "Interface Scale";
 
 /// What the interface scale does, for its tooltip.
-const SCALE_NOTE: &str =
-    "Sets the size of the windows, text and HUD. Auto picks the largest size that fits the window.";
+const SCALE_NOTE: &str = "Resize windows, text and the HUD. Auto uses the largest scale that fits.";
 
 /// The caption of the pointer's size row, under the interface scale, and what it does.
 pub const CURSOR_SIZE_CAPTION: &str = "Cursor Size";
 const CURSOR_SIZE_NOTE: &str =
-    "Sets the size of the mouse pointer. At 100% it follows the Interface Scale and your \
-     display's scaling, and the other sizes are larger or smaller than that.";
+    "At 100%, the cursor follows your interface and display scaling. Adjust this to make it larger \
+     or smaller.";
 
 /// Which of `steps` the list shows for `chosen`: the nearest, for a value a settings file holds
 /// that the list does not offer.
@@ -106,145 +105,144 @@ fn nearest_step(steps: &[f32], chosen: f32) -> usize {
 
 /// The caption of the colour scheme's row, under the interface scale, and what it does.
 const COLOUR_SCHEME_CAPTION: &str = "Color Scheme";
-const COLOUR_SCHEME_NOTE: &str = "Sets the colors of the windows, the HUD and the chat.";
+const COLOUR_SCHEME_NOTE: &str = "Choose colors for windows, the HUD and chat.";
 
 /// The caption of the pop-out switch's row, under the colour scheme, and what it does.
 const POPOUTS_CAPTION: &str = "Allow Window Pop-Outs";
-const POPOUTS_NOTE: &str = "Puts a button on each window's title bar that moves the window into a window of its own on the desktop. Turning this off brings every popped-out window back into the game's window.";
+const POPOUTS_NOTE: &str = "Add a title bar button to open a panel in its own desktop window. Turn this off to bring all panels back into the game.";
 
 /// The caption of the switch that keeps each character's windows where it left them, and what it
 /// does.
-pub const REMEMBER_WINDOWS_CAPTION: &str = "Remember Open Windows and Positions";
-const REMEMBER_WINDOWS_NOTE: &str = "Each character's windows open where it left them, and the ones it left open open again when it comes into the world. Turned off, nothing is kept or opened again.";
+pub const REMEMBER_WINDOWS_CAPTION: &str = "Remember Window Layout";
+const REMEMBER_WINDOWS_NOTE: &str = "Save open windows and their positions for each character. Restore them at login. Turn this off to stop saving and restoring layouts.";
 
 /// The caption of the status bar style's row, first under HUD, and what it does.
 const STATUS_STYLE_CAPTION: &str = "Status Bar Style";
-const STATUS_STYLE_NOTE: &str = "Sets what the health, stamina and mana bars show.";
+const STATUS_STYLE_NOTE: &str = "Choose what appears on your health, stamina and mana bars.";
 
 /// The captions of the navigation arrows' rows, under the status bar style, and what they do.
-pub const NAV_CHARACTER_CAPTION: &str = "Navigation on Character";
-const NAV_CHARACTER_NOTE: &str = "Lays a ring with an arrow on the ground around your character. It points to the next point of the route automation walks, else your journey's next stop, else your waypoint, as the Navigation card's compass does. It is not shown in dungeons.";
-pub const NAV_RADAR_CAPTION: &str = "Navigation on Radar";
+pub const NAV_CHARACTER_CAPTION: &str = "Show Navigation Arrow on Ground";
+const NAV_CHARACTER_NOTE: &str = "Outside dungeons, an arrow at your feet points to the next macro nav point, journey stop or waypoint, in that order. It matches the Navigation compass.";
+pub const NAV_RADAR_CAPTION: &str = "Show Navigation Arrow on Radar";
 /// The caption of the units' row, last under Navigation, and what it does.
 pub const UNITS_CAPTION: &str = "Distance Units";
-const UNITS_NOTE: &str = "Sets whether distances are told in metres and kilometres or in feet and miles. It covers the Navigation card, the radar and its rings, the labels over a route's points and the map.";
-const NAV_RADAR_NOTE: &str = "Puts an arrow on the radar's rim, with how far it is, pointing where the Navigation card's compass points. It is not shown in dungeons. The Navigation card itself always shows.";
+const UNITS_NOTE: &str = "Use meters and kilometers or feet and miles on the map, radar, range rings, route labels and Navigation card.";
+const NAV_RADAR_NOTE: &str = "Outside dungeons, show the Navigation compass direction and distance at the edge of the radar. The Navigation card remains visible regardless of this setting.";
 
 /// The caption of the assess on hover row, under the waypoints, and what it does.
-const ASSESS_ON_HOVER_CAPTION: &str = "Assess on Hover";
+const ASSESS_ON_HOVER_CAPTION: &str = "Identify Items on Hover";
 const ASSESS_ON_HOVER_NOTE: &str =
-    "Assesses an item when the pointer rests on it in your packs, your equipment, a loot window, a vendor's stock or a trade, and shows its details in the tooltip. Each time you rest on an item its details are brought up to date. With it off, the tooltip shows details only for items you have already assessed.";
+    "Hover over an item in your packs, equipment, loot, trade or vendor window to identify it and refresh its tooltip. When disabled, only previously identified items display details.";
 
 /// The caption of the assess looted items row, under assess on hover, and what it does.
-const ASSESS_LOOTED_CAPTION: &str = "Assess Looted Items";
+const ASSESS_LOOTED_CAPTION: &str = "Automatically Identify Loot";
 const ASSESS_LOOTED_NOTE: &str =
-    "Assesses each item that reaches your packs, and everything in a corpse when you open it. Items you have already assessed are not asked about again.";
+    "Identify new items in your packs and all items on a corpse when it is opened. Previously identified items are skipped.";
 
 /// The caption of the character backup row, under assess looted items, and what it does.
 const CHARACTER_BACKUP_CAPTION: &str = "Character Backup";
 const CHARACTER_BACKUP_NOTE: &str =
-    "Writes a record of your character and everything it carries each time you log in and log out, over the last one. Each character's record is a zip file in the Character Backups folder beside your settings, in a folder for its world. Items you have assessed are recorded with all their details, and the rest by name.";
+    "At login and logout, replace this character's ZIP backup in Character Backups under the server name, next to your settings. The backup includes your character and inventory, with full details for identified items and names for the rest.";
 
 /// The caption of the Experience Tracker's row, under the HUD heading, and what it does.
 const XP_TRACKER_CAPTION: &str = "Experience Tracker";
 const XP_TRACKER_NOTE: &str =
-    "Shows your experience and luminance per hour, kills, experience per kill and the time to your next level under the Quest Tracker. Right-click it to reset it or pick its rows.";
+    "Track XP/hour, luminance/hour, kills, XP per kill and time to level below the Quest Tracker. Right-click to reset or choose rows.";
 
 /// The caption of the Item Counts row, under the waypoints, and what it does.
 const ITEM_COUNTS_CAPTION: &str = "Item Counts";
 const ITEM_COUNTS_NOTE: &str =
-    "Shows the items you choose, and how many of each you carry, under the Quest Tracker. Choose an item with Count on Screen in its menu, which a right-click on it opens. Counting an item turns this on.";
+    "Right-click an item and select Count on Screen to turn on tracking. Counts appear below the Quest Tracker.";
 
 /// The caption of the loot sorting row, under Item Counts, and what it does.
 const SORT_LOOT_CAPTION: &str = "Sort New Loot into Packs";
 const SORT_LOOT_NOTE: &str =
-    "Puts new items that come into your main pack into the side pack a rule names, once you are done looting and trading, in any stance. Make rules in Loot Sorting, the button under your packs, or with Sort Into in an item's menu. Creating a rule turns this option on.";
+    "After looting or trading, move new items from your main pack to the side packs your rules specify. Works in any stance. Add a rule with Loot Sorting or Sort Into to enable this.";
 
 /// The caption of the worn-item comparison's row, under assess on hover, and what it does.
 const COMPARE_WORN_CAPTION: &str = "Compare With Worn Items";
 const COMPARE_WORN_NOTE: &str =
-    "Automatically shows a comparison with what is already equipped. Hold Shift to compare items if this option is disabled.";
+    "Compare items with equipped items automatically. When disabled, hold Shift to compare.";
 
 /// The caption of the skill formula row, under the worn-item comparison, and what it does.
 const SKILL_FORMULAS_CAPTION: &str = "Show Skill Formulas";
 const SKILL_FORMULAS_NOTE: &str =
-    "Shows how a skill's base comes from your attributes when you point at its name in the character window, such as (Strength + Coordination) / 3, and what your attributes give it now.";
+    "Hover over a skill in the Character window to see its base formula and current attribute contribution, such as (Strength + Coordination) / 3.";
 
 /// The caption of the rarity colors' row, under the worn-item comparison, and what it does.
 pub const RARITY_COLOURS_CAPTION: &str = "Color Items by Rarity";
 const RARITY_COLOURS_NOTE: &str =
-    "Colors the numbers, spells and effects in an item's details and tooltips by how rare each roll is. Green is a good roll, then blue and purple, and orange is the rarest.";
+    "Color item stats, spells and effects by roll rarity. Green marks a good roll, followed by blue, purple and orange for the rarest rolls.";
 
 /// The caption of the equipment sets' row, under the skill formulas, and what it does.
 pub const EQUIPMENT_SETS_CAPTION: &str = "Equipment Sets";
 const EQUIPMENT_SETS_NOTE: &str =
-    "Shows the Sets tab in the Character window and the sets on the shortcut bar. Turning it off keeps your sets, and each keeps its place on the bar until an item is put there.";
+    "Show the Sets tab and equipment shortcuts. Turning this off keeps your sets and reserves their shortcut slots until you put something else there.";
 
 /// The caption of the server interfaces' row, under the death recap, and what it does.
 pub const SERVER_INTERFACES_CAPTION: &str = "Server-Specific Interfaces";
 const SERVER_INTERFACES_NOTE: &str =
-    "Shows the windows and readings Pyreal makes for one server's own features, such as the DreamWeave window with its quests, bank, mule vault and leaderboards. Turning it off closes them, and Pyreal stops asking that server for them.";
+    "Show windows specific to the current server. On DreamWeave, these include quests, banking, the mule vault and leaderboards. Disabling this option closes the windows and stops requests for their data.";
 
 /// The caption of the discovered places' row, under the distance units, and what it does.
 pub const ANNOUNCE_PLACES_CAPTION: &str = "Announce Discovered Places";
 const ANNOUNCE_PLACES_NOTE: &str =
-    "Says in the chat when a landmark, dungeon, portal, life stone or bind stone you come across joins your map. Places join your map whether this is on or not.";
+    "Announce new landmarks, dungeons, portals, Lifestones and Bind Stones in chat. Your map updates even when announcements are off.";
 
 /// The caption of the vendor terms' row, under the rarity colors, and what it does.
 pub const VENDOR_TERMS_CAPTION: &str = "Show Vendor Terms";
 const VENDOR_TERMS_NOTE: &str =
-    "Shows beside the Shop window's Buy and Sell tabs what the vendor charges, what it buys and the most it pays for an item. Point at the line to see all of its terms.";
+    "Show vendor prices, accepted items and payout limits beside Buy and Sell. Hover for full terms.";
 
 /// The caption of the monster weaknesses' row, under the skill formulas, and what it does.
 pub const MONSTER_WEAKNESSES_CAPTION: &str = "Show Monster Weaknesses";
 const MONSTER_WEAKNESSES_NOTE: &str =
-    "Says which kinds of damage hurt a monster most when you point at its bar at the top of the screen, and on the Journal's Spawns tab, where a weakness table knows it.";
+    "Hover over a monster's target bar or check Spawns in the Journal to see which damage types work best, when known.";
 
 /// The caption of the spell dimming row, under loot sorting, and what it does.
 const SPELL_DIMMING_CAPTION: &str = "Dim Unready Spells";
 const SPELL_DIMMING_NOTE: &str =
-    "Darkens a spell on the spell bar with a touch of red when you have none of one of its components, and fades it when your target is out of its range.";
+    "Spells with missing components appear red. Spells appear dimmed when the target is out of range.";
 
 /// The caption of the combat ammunition row, under spell dimming, and what it does.
 const COMBAT_AMMO_CAPTION: &str = "Show Ammunition in Combat";
 const COMBAT_AMMO_NOTE: &str =
-    "Shows the arrows, bolts or darts you have equipped over the stance button when you fight with a missile weapon, and how many are left. A thrown weapon shows how many you hold.";
+    "In missile combat, show equipped ammunition and the remaining count above the stance button. For thrown weapons, show how many you are holding.";
 
 /// The caption of the bar lock row, under spell dimming, and what it does.
 const BARS_LOCKED_CAPTION: &str = "Lock Bars";
 const BARS_LOCKED_NOTE: &str =
-    "Keeps your spell bars and shortcut bar from being changed by accident. Clicking a spell or shortcut uses it and picks nothing up. Hold Shift and drag to move one along a bar or off it. Spells and items can still be dragged onto the bars.";
+    "Click to use spells and shortcuts. Hold Shift while dragging to move or remove them. You can still drag new spells and items onto the bars.";
 
 /// The caption of the effects ending soon row, under the worn-item comparison, and what it does.
 const EFFECTS_ENDING_CAPTION: &str = "Effects Ending Soon";
 const EFFECTS_ENDING_NOTE: &str =
-    "Shows each beneficial effect near its end as an icon with its time left under the effect icons, and says which one is ending. Harmful effects show there while they last.";
+    "Show expiring buffs and their remaining time below the effect icons, and announce which buff is ending. Debuffs stay visible until they expire.";
 /// The caption of the low health warning's row, under the comparison, and what it does.
 const LOW_HEALTH_CAPTION: &str = "Low Health Warning";
 const LOW_HEALTH_NOTE: &str =
-    "Reddens the edges of the screen and makes the health bar glow when your health falls this low.";
+    "At this health threshold, the screen edges turn red and your health bar glows.";
 
 /// The caption of the death recap's row, under the low health warning, and what it does.
 const DEATH_RECAP_CAPTION: &str = "Open Journal on Death";
 const DEATH_RECAP_NOTE: &str =
-    "Opens the Journal at its Deaths tab when you die. The tab names what killed you and lists the last hits you took. It keeps your last 10 deaths until you log out.";
+    "Open Deaths in the Journal when you die. See what killed you and the last hits you took. The journal keeps your last 10 deaths until logout.";
 
 /// The heading at the bottom of the Interface tab, its warning, and the RynthSuite row under them.
 const EXPERIMENTAL_HEADING: &str = "Experimental Features";
-const EXPERIMENTAL_WARNING: &str =
-    "These features are still under active development and may be incomplete or buggy at this time.";
+const EXPERIMENTAL_WARNING: &str = "Experimental features may be incomplete or unstable.";
 pub const RYNTHSUITE_CAPTION: &str = "Enable RynthSuite";
 pub const RYNTHSUITE_NOTE: &str =
-    "Lets RynthSuite's automation run and puts RynthSuite in the Character menu. Turning it off closes its windows and stops everything it runs.";
+    "Add RynthSuite to the Character menu and allow automation. Turning this off stops all RynthSuite automation and closes its windows.";
 
 /// The caption of the chat input's row, at the top of the Chat page, and what it does.
 const KEY_LAYOUT_CAPTION: &str = "Key Layout";
-const KEY_LAYOUT_NOTE: &str = "The layout your keys start from. Modern uses W, A, S and D to move and Q and E to side step. Classic uses the original game's keys, with Z and C to side step and X to walk backwards. The buttons below set your keys to a layout's defaults.";
+const KEY_LAYOUT_NOTE: &str = "Modern uses WASD to move and Q/E to strafe. Classic uses the original AC bindings, including Z/C to strafe and X to back up. Use the buttons below to restore either layout.";
 
 /// The caption of Inverted Camera Keys, beside the key layout, and what it does.
 pub const INVERTED_CAMERA_KEYS_CAPTION: &str = "Inverted Camera Keys";
 const INVERTED_CAMERA_KEYS_NOTE: &str =
-    "Makes the arrow keys in Modern and the keypad's 4, 6, 8 and 2 in Classic turn and tilt the camera the opposite way.";
+    "Reverse camera rotation and tilt for the arrow keys in Modern or numpad 4, 6, 8 and 2 in Classic.";
 
 /// The key page's button that sets every key to `layout`'s defaults.
 const fn use_defaults_caption(layout: crate::options::KeyLayout) -> &'static str {
@@ -257,14 +255,14 @@ const fn use_defaults_caption(layout: crate::options::KeyLayout) -> &'static str
 /// The caption of the chat alert row, and what it does.
 const ALERT_SOUND_CAPTION: &str = "Alert Sound";
 const ALERT_SOUND_NOTE: &str =
-    "Plays a soft chime when another player sends you a tell, or also when a line mentions your name or one of your words. It plays at most once every three seconds, even while Pyreal is in the background. Turn on Chat Alerts on the Sound page to hear it and to set how loud it is.";
+    "Enable Chat Alerts under Sound to hear a chime for tells from other players and, optionally, mentions of your name or keywords. Alerts are off by default. Adjust the volume under Sound. The chime plays at most once every three seconds, even in the background.";
 
 /// The Chat page's switch for the rule under the player's target's death line.
 const TARGET_DEATH_LINE: &str = "Draw a Line After My Target's Death";
 
 const CHAT_INPUT_CAPTION: &str = "Chat Input";
 const CHAT_INPUT_NOTE: &str =
-    "Modern shows who a tell goes to in a box before the message and keeps it for the next line. Classic works as the original game did.";
+    "Modern keeps the tell recipient in a separate field for your next message. Classic uses the original AC chat input.";
 
 /// The interface scale's first choice: the largest scale the window offers, up to 200%.
 pub const AUTOMATIC_SCALE: &str = "Auto";
@@ -685,7 +683,7 @@ impl Windows {
     ) {
         if let Some(layout) = self.options_page.key_layout_asked {
             let text = format!(
-                "Use the {name} layout's keys? Your key bindings are set to the {name} defaults, and the keys you changed are lost.",
+                "Reset key bindings to {name}? The {name} defaults will replace all custom bindings.",
                 name = layout.name()
             );
             if let Some(b) = crate::ui::pregame::dialog_box(
@@ -714,9 +712,7 @@ impl Windows {
             Some(q) => (q.clone(), &["Yes", "No"]),
             None => (
                 format!(
-                    "Press the key or button for {}.
-
-Press Escape to leave it as it is.",
+                    "Press a key or button for {}.\n\nPress Escape to keep the current binding.",
                     c.caption
                 ),
                 &["Cancel"],
@@ -919,7 +915,7 @@ Press Escape to leave it as it is.",
                 if ctx.over_quiet(&mark) {
                     self.tip = Some((
                         crate::chat_tabs::window_name(*window),
-                        vec!["This tab is in a window of its own.".to_owned()],
+                        vec!["This tab is open in a separate window.".to_owned()],
                     ));
                 }
             }
@@ -1455,7 +1451,7 @@ Press Escape to leave it as it is.",
                 &dim,
                 Rect::new(list_inner.x + 8.0 * k, list_inner.y, list_inner.w, row_h),
                 Align::Left,
-                "No rules yet. Add one, or right click a line in the chat.",
+                "Add a rule here or right-click a chat line.",
             );
         }
         for (n, rule) in rules.rules.iter().enumerate() {
@@ -1706,7 +1702,7 @@ Press Escape to leave it as it is.",
                 };
                 let said = match v.by {
                     None => {
-                        "No rule matches this line, so it shows where its channel goes.".to_owned()
+                        "No rule applies. This message appears in every tab that receives its channel.".to_owned()
                     }
                     Some(by) if v.hidden => {
                         format!(
@@ -4186,7 +4182,7 @@ mod hidden_tests {
         assert!(matches!(lines[n - 1], Line::RynthSuite), "{lines:?}");
         assert_eq!(
             EXPERIMENTAL_WARNING,
-            "These features are still under active development and may be incomplete or buggy at this time."
+            "Experimental features may be incomplete or unstable."
         );
         assert_eq!(RYNTHSUITE_CAPTION, "Enable RynthSuite");
     }

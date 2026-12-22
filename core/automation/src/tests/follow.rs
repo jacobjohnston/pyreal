@@ -116,7 +116,7 @@ fn following_catches_up_with_the_leader_and_keeps_within_range() {
         Duration::from_secs(600),
         "a follow runs until it is stopped"
     );
-    assert_eq!(doing(&s), "Following Hamar, 20 metres behind.");
+    assert_eq!(doing(&s), "Following Hamar, 20 meters behind.");
     // Arrived: within range, nothing more is sent.
     s.sample.serve();
     hamar_at(&mut s, 3.0);
@@ -133,7 +133,7 @@ fn following_catches_up_with_the_leader_and_keeps_within_range() {
     hamar_at(&mut s, 12.0);
     s.after(0.5);
     assert_eq!(moves(&s), 2);
-    assert_eq!(doing(&s), "Following Hamar, 12 metres behind.");
+    assert_eq!(doing(&s), "Following Hamar, 12 meters behind.");
 }
 
 fn halts(s: &FollowSample) -> usize {
@@ -175,7 +175,7 @@ fn a_leader_in_view_is_followed_by_one_follow_that_runs_while_it_moves_and_ends_
     }
     assert_eq!(moves(&s), 1, "one follow for the whole run");
     assert_eq!(halts(&s), 0, "never stopped while the leader moves");
-    assert_eq!(doing(&s), "Following Hamar, 9 metres behind.");
+    assert_eq!(doing(&s), "Following Hamar, 9 meters behind.");
     // The leader stands 4 metres ahead: the follow goes on a moment, then ends.
     both_at(&mut s, 0.0, 110.0, 4.0);
     s.after(0.5);
@@ -287,7 +287,7 @@ fn following_waits_for_a_leader_out_of_reach_and_goes_on_when_it_is_back() {
     assert_eq!(moves(&s), 0);
     assert_eq!(
         doing(&s),
-        "Hamar is 150 metres away, out of reach. Following waits for Hamar to come back."
+        "Hamar is 150 meters away, out of reach. Following waits for Hamar to come back."
     );
     hamar_at(&mut s, 60.0);
     s.after(1.0);
@@ -308,7 +308,7 @@ fn a_leader_that_goes_through_a_portal_is_waited_for_until_it_is_back_in_reach()
     assert_eq!(moves(&s), 0, "no walking after a portal");
     assert_eq!(
         doing(&s),
-        "Hamar went through a portal or recalled. Following waits for Hamar to come back in reach."
+        "Hamar entered a portal or recalled. Follow will resume when Hamar is within range."
     );
     for _ in 0..10 {
         s.after(1.0);
@@ -336,7 +336,7 @@ fn a_leader_whose_client_goes_quiet_or_leaves_is_waited_for() {
     s.after(1.0);
     assert_eq!(
         doing(&s),
-        "Looking for a leader. There is no fellowship leader and none of your other characters leads."
+        "Waiting for a fellowship leader or one of your characters designated as leader on another local client."
     );
     let mut named = FollowSample::new(
         FollowSettings {
@@ -348,7 +348,7 @@ fn a_leader_whose_client_goes_quiet_or_leaves_is_waited_for() {
     named.after(0.1);
     assert_eq!(
         doing(&named),
-        "Looking for Corwin. None of your fellows or your other characters by that name is in the world."
+        "Searching for Corwin. No match was found among fellowship members or your characters on other local clients."
     );
     assert_eq!(moves(&named), 0);
 }
@@ -568,7 +568,7 @@ fn a_leader_whose_vitals_are_not_known_is_not_healed_and_the_row_says_so() {
     s.after(0.1);
     assert!(sent(&s).iter().all(|(k, _, _)| *k != ActionKind::Cast));
     assert!(notes(&s).contains(
-        &"Hamar's vitals are not known, so it is not healed. Heals need it in your fellowship or on one of your own clients.".to_owned()
+        &"Healing requires access to the vital statistics of Hamar. The character must be in your fellowship or active on another local client.".to_owned()
     ));
 }
 
@@ -719,7 +719,7 @@ fn a_spell_that_keeps_failing_is_left_a_while_and_said() {
         }
     );
     assert!(notes(&s).contains(
-        &"Strength Other VII failed 5 times in a row. It is tried again in 2 minutes.".to_owned()
+        &"Strength Other VII failed 5 consecutive times. Retrying in 2 minutes.".to_owned()
     ));
 }
 
@@ -765,10 +765,7 @@ fn the_gate_is_asked_on_switching_on_and_before_each_action() {
         .sample
         .engine
         .set_feature(&mut s.sample.world, BotFeature::Follow, true);
-    assert_eq!(
-        r,
-        Err("This server does not allow Follow and Assist.".into())
-    );
+    assert_eq!(r, Err("This server blocks Follow and Assist.".into()));
     s.after(1.0);
     assert!(sent(&s).is_empty());
     // A domain it acts in denied: the same.
@@ -777,10 +774,7 @@ fn the_gate_is_asked_on_switching_on_and_before_each_action() {
         .sample
         .engine
         .set_feature(&mut s.sample.world, BotFeature::Follow, true);
-    assert_eq!(
-        r,
-        Err("This server does not allow automated movement.".into())
-    );
+    assert_eq!(r, Err("This server blocks automated movement.".into()));
     // Allowed: it follows, and is stopped the moment the support domain is denied.
     set_policy(&mut s, policy(&[], &[]));
     s.sample
@@ -801,7 +795,7 @@ fn the_gate_is_asked_on_switching_on_and_before_each_action() {
     let row = row.feature(BotFeature::Follow).expect("row");
     assert!(!row.on);
     assert!(s.sample.engine.log().lines().any(|l| l.kind == LineKind::Refusal
-        && l.text == "This server does not allow automated spells on other characters. Follow and Assist has stopped."));
+        && l.text == "This server blocks automated spells on other characters. Follow and Assist has stopped."));
 }
 
 #[test]
@@ -831,7 +825,7 @@ fn each_action_is_gated_in_its_own_domain_as_it_goes() {
     assert!(row.away);
     assert_eq!(
         row.sentence.as_deref(),
-        Some("This server allows Follow and Assist only while you are at the keyboard.")
+        Some("This server requires attended play for Follow and Assist.")
     );
     s.sample.engine.note_input(InputKind::Other);
     s.after(0.5);
@@ -865,7 +859,7 @@ fn the_row_says_its_settings_and_what_it_is_doing() {
     let row = st.feature(BotFeature::Follow).expect("row");
     assert_eq!(
         row.report.settings.as_deref(),
-        Some("Follows the fellowship's leader, or your character that leads, within 3 metres. Heals under 60 percent and buffs.")
+        Some("Follows the fellowship's leader, or your character that leads, within 3 meters. Heals under 60 percent and buffs.")
     );
     let named = FollowSample::new(
         FollowSettings {
@@ -881,7 +875,7 @@ fn the_row_says_its_settings_and_what_it_is_doing() {
             .feature(BotFeature::Follow)
             .and_then(|r| r.report.settings.clone())
             .as_deref(),
-        Some("Follows Hamar within 3 metres.")
+        Some("Follows Hamar within 3 meters.")
     );
 }
 
@@ -924,4 +918,34 @@ fn a_leaders_buff_from_an_item_at_the_level_cast_or_higher_is_not_cast_again() {
             "an item's spell of difficulty {difficulty}"
         );
     }
+}
+
+/// With Follow Through Portals on, the host's follow goes after a leader that went out of view
+/// through the portal it took: it is held on, and the row says so, for
+/// [`crate::follow::PORTAL_HOLD`]; then it is let go as before. `portals` turns it on and off.
+#[test]
+fn a_follow_that_takes_portals_is_held_on_while_the_leader_is_out_of_view_for_a_while() {
+    let mut s = run(20.0);
+    s.sample
+        .engine
+        .set_option(BotFeature::Follow, "portals", "yes")
+        .expect("portals is a setting");
+    assert!(s
+        .sample
+        .engine
+        .set_option(BotFeature::Follow, "portals", "maybe")
+        .is_err());
+    s.after(0.1);
+    assert_eq!(moves(&s), 1);
+    s.party.mates[0].in_view = false;
+    hamar_at(&mut s, 6000.0);
+    s.after(0.5);
+    assert_eq!(
+        halts(&s),
+        0,
+        "the host's follow goes after it through its portal"
+    );
+    assert_eq!(doing(&s), "Following Hamar to their last known location.");
+    s.after(crate::follow::PORTAL_HOLD.as_secs_f64());
+    assert_eq!(halts(&s), 1, "then let go");
 }

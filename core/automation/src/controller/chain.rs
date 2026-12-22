@@ -118,7 +118,7 @@ impl<W: World> Automation<W> {
             .gate_now(world, c, None, self.player_killer)
             .is_refused()
         {
-            return Some("The meta needs Auto-Combat, which this server doesn't allow.".to_owned());
+            return Some("This meta requires Auto-Combat, which the server blocks.".to_owned());
         }
         if self.on.contains(&c) {
             return None;

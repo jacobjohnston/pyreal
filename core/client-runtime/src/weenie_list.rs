@@ -73,7 +73,7 @@ impl WeenieLists {
                         Err(e) => {
                             tracing::warn!("weenie list from {url}: {e}");
                             WeenieListState::Failed(
-                                "This world doesn't publish its list of things to make.".to_owned(),
+                                "This server does not provide a list of objects available to spawn.".to_owned(),
                             )
                         }
                     };

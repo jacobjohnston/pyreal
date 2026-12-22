@@ -42,6 +42,15 @@ const GAP: f32 = 6.0;
 /// What the map says while Edit Route holds it.
 const HELD: &str = "The map holds still, north up, while Edit Route is on.";
 
+/// A right click's menu on the map: the step it is on with Edit Route on, where it opened, and an
+/// administrator's Teleport Here line for the floor there.
+#[derive(Debug, Clone)]
+struct MapMenu {
+    step: Option<u64>,
+    at: (f32, f32),
+    teleport: Option<String>,
+}
+
 /// What the window keeps between runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
@@ -131,8 +140,8 @@ pub struct DungeonWindow {
     /// The step selected on the map, by number.
     pub selected: Option<u64>,
     drag: Option<Drag>,
-    /// The step whose right click menu is open, and where; the menu's box as last drawn.
-    menu: Option<(u64, (f32, f32))>,
+    /// The right click menu open on the map; its box as last drawn.
+    menu: Option<MapMenu>,
     menu_rect: Option<Rect>,
     /// The list of routes, open under its box, its box as last drawn and how far it is scrolled.
     routes_open: bool,
@@ -362,6 +371,7 @@ impl Windows {
         ctx: &mut Ctx<'_>,
         state: &GameState,
         body: Rect,
+        out: &mut crate::ui::Outcome,
     ) {
         let theme = Theme::of(ctx, self.options_page.rynth_colours.custom());
         // At the dashboard's size, as every RynthSuite view.
@@ -395,7 +405,7 @@ impl Windows {
         let open = if w.routes_open {
             w.routes_rect
         } else {
-            w.menu.and(w.menu_rect)
+            w.menu.as_ref().and(w.menu_rect)
         };
         let (closed, covered) = cover(&mut ui, open);
         if closed {
@@ -424,7 +434,7 @@ impl Windows {
             .clone()
             .filter(|f| here_block == Some(u32::from(f.block)));
         let why = if !state.allows_feature(dungeon::FEATURE) {
-            Some("This world turns the dungeon map off.")
+            Some("The server has disabled the dungeon map.")
         } else if !state.in_dungeon {
             Some("You are outdoors. The map shows while you are in a dungeon.")
         } else if floors.is_none() {
@@ -479,7 +489,7 @@ impl Windows {
         uncover(&mut ui, covered);
         ui.flush_text();
         self.dungeon_route_list(&mut ui, &view, body, &mut asks);
-        self.dungeon_menu(&mut ui, body, &mut asks);
+        self.dungeon_menu(&mut ui, body, &mut asks, out);
         ui.flush_text();
         let (controls, texts, tip) = ui.finish();
         let w = &mut self.dungeon_window;
@@ -746,7 +756,7 @@ impl Windows {
         let w = &self.dungeon_window;
         let on_map = w.block.is_some() && state.in_dungeon;
         let first = if w.editing && w.selected.is_some() {
-            "Click a floor to add after the selected step. Drag a step to move it. Right click for more."
+            "Click the floor to insert a step after the selected one. Drag to move a step. Right-click for options."
                 .to_owned()
         } else if w.editing {
             "Click a floor to add at the end. Click a step to select it. Drag a step to move it."

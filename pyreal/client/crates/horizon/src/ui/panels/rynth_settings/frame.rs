@@ -46,7 +46,7 @@ fn summary(tab: &Tab) -> String {
 /// What the computer glyph by the RynthCore group says.
 const PC_TIP: &str = "These settings apply to all characters on this PC";
 /// What the person glyph by the RynthAi group says.
-const PROFILE_TIP: &str = "These settings are kept for each character\nEach character has its own. Save them as a profile in the RynthAi panel's Loaded files drawer to load them on another character on this world.";
+const PROFILE_TIP: &str = "Settings are per character\nTo reuse them on another character on this server, save a profile under Loaded files in RynthAi.";
 
 impl Pen<'_, '_, '_, '_> {
     pub(super) fn frame(&mut self, body: Rect) {
@@ -201,7 +201,7 @@ impl Pen<'_, '_, '_, '_> {
             options,
             "Pyreal Options",
             Look::Plain,
-            "Pyreal Options\nOpens Pyreal's own settings window: graphics, sound, controls and key bindings.",
+            "Pyreal Options\nAdjust graphics, sound, controls and key bindings.",
         ) {
             self.asks.push(Ask::Open(WindowId::Options));
         }
@@ -251,10 +251,8 @@ impl Pen<'_, '_, '_, '_> {
             self.s.hide_missing = on;
         }
         if self.ui.ctx.over_quiet(&toggle) {
-            self.ui.tip(
-                label,
-                &["Leaves out the rows that have nothing behind them in Pyreal yet, so only the settings that work are left."],
-            );
+            self.ui
+                .tip(label, &["Show only settings supported by Pyreal."]);
         }
         if self.ui.ctx.over_quiet(&band) {
             let words = summary(tab);
@@ -721,7 +719,7 @@ impl Pen<'_, '_, '_, '_> {
                 if self.ui.ctx.over_quiet(&row_rect) {
                     let missing = match st {
                         Some(Status::Missing(g)) => g.missing,
-                        _ => "Pyreal has no setting for this yet.",
+                        _ => "Pyreal does not support this setting yet.",
                     };
                     let first = format!("{BADGE}. {missing}");
                     let mut lines = vec![first.as_str(), row.tip];
@@ -825,7 +823,7 @@ impl Pen<'_, '_, '_, '_> {
         let click = flat::menu_row(&mut self.ui, "pin menu", item, label, pinned, Look::Plain);
         if self.ui.ctx.over_quiet(&item) {
             let says = if pinned {
-                "Takes it out of the My settings drawer on the dashboard; the setting itself doesn't change."
+                "Unpin from My settings without changing the setting."
             } else {
                 "Adds it to the My settings drawer on the dashboard, for quick changes."
             };

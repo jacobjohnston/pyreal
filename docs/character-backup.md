@@ -39,7 +39,7 @@ archive tool. A record of 400 assessed items is about 3.4 MB of JSON and 100 KB 
 
 ## The setting
 
-**Character Backup**, on the Settings window's Interface page under Assess Looted Items, on by
+**Character Backup**, on the Settings window's Interface page under Automatically Identify Loot, on by
 default (`character-backup` in Horizon's settings file). Off, nothing is written.
 
 ## Assessed items and the rest
@@ -171,7 +171,7 @@ when the record was made.
 |---|---|
 | `version` | The layout of Pyreal's mule file, `1` |
 | `saved_at`, `seen_at` | When the mule was last kept, and when its storage last showed what it holds, in Unix seconds |
-| `items` | `{ id, name, plural_name, count, icon, obj_type }` for each row the storage showed, in its order; `null` until it is opened once |
+| `items` | `{ id, name, plural_name, count, icon, obj_type, wcid }` for each row the storage showed, in its order (`wcid` 0 in a file kept before it was added); `null` until it is opened once |
 | `used`, `cap` | Slots used and slots the mule has, as DreamWeave last said |
 | `salvage` | Whether partial salvage bags are combined (`/mule autosalvage`) |
 | `access` | `{ name, level }` for each character the mule is shared with; `level` is `DepositOnly` or `Withdraw` |

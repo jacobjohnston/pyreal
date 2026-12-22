@@ -115,10 +115,10 @@ fn a_death_waits_out_the_respawn_counts_vitae_rebuffs_goes_back_and_takes_the_co
         &h,
         "Death recovery: Came back to life with 5 percent vitae.",
     );
-    let buffs = position_of(&h, "Death recovery: All 3 buffs are back on.");
+    let buffs = position_of(&h, "Death recovery: All 3 buffs have been restored.");
     let went = position_of(
         &h,
-        "Death recovery: Went back by 1 recall, walking 60 metres, to where the character died.",
+        "Death recovery: Returned to the location of death via 1 recall, including 60 meters on foot.",
     );
     let took = position_of(&h, "Corpse recovery: Took 3 items back from the corpse.");
     let back = position_of(&h, "Death recovery: Back where the hunt began");
@@ -166,22 +166,28 @@ fn the_way_back_says_how_it_went_by_recall_portals_or_walking() {
     };
     assert_eq!(
         way_back(Some(&j(0, 0, 140.4))),
-        "Walked back 140 metres to where the character died."
+        "Walked 140 meters back to the location of death."
     );
     assert_eq!(
         way_back(Some(&j(2, 1, 0.0))),
-        "Went back by 1 recall and 2 portals to where the character died."
+        "Returned to the location of death via 1 recall and 2 portals."
     );
     assert_eq!(
         way_back(Some(&j(3, 0, 85.0))),
-        "Went back by 3 portals, walking 85 metres, to where the character died."
+        "Returned to the location of death via 3 portals, including 85 meters on foot."
     );
-    assert_eq!(way_back(None), "Went back to where the character died.");
+    assert_eq!(way_back(None), "Returned to the location of death.");
     // Through the hunt: the world's journey decides the way, and the line says it.
     for (way, line) in [
-        (j(0, 0, 220.0), "Walked back 220 metres"),
-        (j(2, 0, 40.0), "Went back by 2 portals, walking 40 metres"),
-        (j(0, 1, 0.0), "Went back by 1 recall to"),
+        (j(0, 0, 220.0), "Walked 220 meters back"),
+        (
+            j(2, 0, 40.0),
+            "Returned to the location of death via 2 portals, including 40 meters on foot",
+        ),
+        (
+            j(0, 1, 0.0),
+            "Returned to the location of death via 1 recall.",
+        ),
     ] {
         let mut h = hunt();
         h.way = way;
@@ -202,7 +208,7 @@ fn a_failed_way_back_is_tried_again_and_said() {
     h.run_for(60.0);
     assert!(has(
         &h,
-        "Death recovery: The way back failed because no way there is known. It tries again."
+        "Death recovery: The return attempt failed because no way there is known. Retrying."
     ));
     let tries = h
         .commands()
@@ -234,7 +240,7 @@ fn the_corpse_is_left_where_the_world_does_not_allow_looting() {
     assert!(
         has(
             &h,
-            "Corpse recovery: The corpse was left because this server does not allow Auto-Loot."
+            "Corpse recovery: The corpse was left because this server blocks Auto-Loot."
         ),
         "{:#?}",
         h.log()
@@ -266,7 +272,7 @@ fn the_corpse_is_left_where_the_world_does_not_allow_looting() {
     h.run_for(120.0);
     assert!(has(
         &h,
-        "Corpse recovery: The corpse was left because this server allows Auto-Loot only while you are at the keyboard."
+        "Corpse recovery: The corpse was left because this server requires attended play for Auto-Loot."
     ));
 
     // Allowed: taken back.
@@ -298,7 +304,10 @@ fn the_corpse_is_left_as_set_and_when_it_is_not_found() {
     h.run_for(20.0);
     h.die("Drudge Skulker");
     h.run_for(120.0);
-    assert!(has(&h, "Corpse recovery: The corpse was left, as set."));
+    assert!(has(
+        &h,
+        "Corpse recovery: Corpse recovery skipped according to the current settings."
+    ));
     assert!(!h
         .commands()
         .iter()
@@ -311,7 +320,7 @@ fn the_corpse_is_left_as_set_and_when_it_is_not_found() {
     h.run_for(120.0);
     assert!(has(
         &h,
-        "Corpse recovery: The corpse was not found where the character died, so it was left."
+        "Corpse recovery: No corpse was found at the location of death. Recovery skipped."
     ));
     assert_eq!(h.away.recovering(), Recovering::Hunting);
 }
@@ -507,7 +516,7 @@ fn unattended_is_refused_by_its_own_rule_while_combat_is_allowed() {
     );
     assert_eq!(
         h.switch(BotFeature::CombatUnattended, true),
-        Err("This server does not allow Keep Hunting While I Am Away.".into())
+        Err("This server blocks Keep Hunting While I Am Away.".into())
     );
     assert!(
         !h.fight.engine.is_on(BotFeature::Combat),
@@ -535,7 +544,7 @@ fn unattended_is_refused_by_its_own_rule_while_combat_is_allowed() {
     );
     assert_eq!(
         h.switch(BotFeature::CombatUnattended, true),
-        Err("This server allows automated movement only while you are at the keyboard.".into())
+        Err("This server requires attended play for automated movement.".into())
     );
     // Allowed outright.
     policy(
@@ -583,7 +592,7 @@ fn at_the_keyboard_expires_into_unattended() {
             assert!(!h.fight.engine.status().features.iter().any(|s| s.away));
         } else {
             assert_eq!(attacks(&h), after, "it waits for the player");
-            assert!(has(&h, "Auto-Combat waits until you are back at the keyboard. This server allows it only while you are at the keyboard"));
+            assert!(has(&h, "This server requires attended play. The feature resumes automatically when you return to the keyboard."));
         }
     }
 }
@@ -758,6 +767,6 @@ fn with_nothing_to_rebuff_the_way_back_waits_the_buff_wait_and_says_so() {
     assert_eq!(journeys(&h), 1, "the wait is over");
     assert!(has(
         &h,
-        "Death recovery: 0 of 3 buffs came back. Recovery went on without the other 3."
+        "Death recovery: 0 of 3 buffs restored. Recovery continued without the remaining 3."
     ));
 }

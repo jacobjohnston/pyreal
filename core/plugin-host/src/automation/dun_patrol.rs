@@ -786,12 +786,12 @@ impl DunPatrol {
             self.stuck_openings += 1;
             out.push(Do::Say(if s.spot.is_some() {
                 format!(
-                    "DunNav-Patrol: couldn't get past something at {} (not on the dungeon map) → patrolling round that spot.",
+                    "DunNav-Patrol: couldn't get past something at {} (not on the dungeon map). Patrolling round that spot.",
                     s.note
                 )
             } else {
                 format!(
-                    "DunNav-Patrol: couldn't get past something between {} (not on the dungeon map) → patrolling round it.",
+                    "DunNav-Patrol: couldn't get past something between {} (not on the dungeon map). Patrolling round it.",
                     s.note
                 )
             }));
@@ -915,7 +915,7 @@ impl DunPatrol {
                     )));
                 }
                 out.push(Do::Say(format!(
-                    "DunNav-Patrol: followed you into dungeon 0x{:04X} → {n} waypoints, patrolling here{hazard_note}{portal_note}. Turn Patrol off or load a route to end it.",
+                    "DunNav-Patrol: followed you into dungeon 0x{:04X}. {n} waypoints, patrolling here{hazard_note}{portal_note}. Turn Patrol off or load a route to end it.",
                     b.landblock
                 )));
                 if self.landblock != to {
@@ -925,11 +925,11 @@ impl DunPatrol {
                 }
             }
             Why::Settings => out.push(Do::Say(format!(
-                "DunNav-Patrol: patrol settings changed → rebuilt from here, {n} waypoints ({}).",
+                "DunNav-Patrol: patrol settings changed. Rebuilt from here, {n} waypoints ({}).",
                 b.options.describe()
             ))),
             Why::Portal => out.push(Do::Say(format!(
-                "DunNav-Patrol: a portal came into view → rerouted to keep out of it ({} portal(s) kept out of).",
+                "DunNav-Patrol: a portal came into view. Rerouted to keep out of it ({} portal(s) kept out of).",
                 b.portals.len()
             ))),
             Why::Stuck => out.push(Do::Log(format!(
@@ -942,7 +942,7 @@ impl DunPatrol {
                 b.shut_openings.len()
             ))),
             Why::Hazard => out.push(Do::Say(format!(
-                "DunNav-Patrol: new hazard sighted → rerouted around it ({hazard_count} hazard cell(s) avoided)."
+                "DunNav-Patrol: new hazard sighted. Rerouted around it ({hazard_count} hazard cell(s) avoided)."
             ))),
             Why::Start => {
                 let skip_note = if b.start_idx > 0 {
@@ -959,7 +959,7 @@ impl DunPatrol {
                     String::new()
                 };
                 out.push(Do::Say(format!(
-                    "DunNav-Patrol: {} cells, {n} waypoints{layout} → circular patrol started{skip_note}{hazard_note}{portal_note}",
+                    "DunNav-Patrol: {} cells, {n} waypoints{layout}. Circular patrol started{skip_note}{hazard_note}{portal_note}",
                     b.cells
                 )));
             }
@@ -1034,7 +1034,7 @@ impl DunPatrol {
                     continue;
                 };
                 out.push(Do::Say(format!(
-                    "DunNav-Patrol: {} {why} → patrolling round it.",
+                    "DunNav-Patrol: {} {why}. Patrolling round it.",
                     d.name
                 )));
                 self.shut_doors.insert(id, d.clone());
@@ -1079,7 +1079,7 @@ impl DunPatrol {
         }
         if on_lap {
             out.push(Do::Say(
-                "DunNav-Patrol: a door ahead opens only from elsewhere (a lever) → patrolling round it."
+                "DunNav-Patrol: a door ahead opens only from elsewhere (a lever). Patrolling round it."
                     .to_owned(),
             ));
             self.ask(Why::Door, None, f, store, out);
@@ -1097,7 +1097,7 @@ impl DunPatrol {
         for id in open {
             if let Some(d) = self.shut_doors.remove(&id) {
                 out.push(Do::Log(format!(
-                    "DunNav-Patrol: {} 0x{id:08X} is open now → its way is back on the lap",
+                    "DunNav-Patrol: {} 0x{id:08X} is open now. Its way is back on the lap.",
                     d.name
                 )));
             }

@@ -28,7 +28,7 @@ pub const HEAD_H: f32 = 22.0;
 #[must_use]
 pub fn who_text(row: &ClientRow) -> String {
     let who = if row.character.trim().is_empty() {
-        "At the world list".to_owned()
+        "At the server list".to_owned()
     } else {
         row.character.clone()
     };

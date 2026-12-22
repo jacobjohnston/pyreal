@@ -18,7 +18,7 @@ pub const CHAT_ALERT_VOLUME: &str = crate::options::names::CHAT_ALERT_VOLUME;
 pub const CAPTION: &str = "Chat Alerts";
 
 /// What the row does, for its tooltip.
-pub const NOTE: &str = "Plays a soft chime for a tell from another player, and for a mention if you chose that on the Chat page. It plays while Pyreal is in the background too.";
+pub const NOTE: &str = "Play a chime for tells from other players, even when Pyreal is in the background. Enable mention alerts under Chat to include mentions.";
 
 /// Register the two preferences in the option value store, off at full volume.
 pub fn register() -> usize {

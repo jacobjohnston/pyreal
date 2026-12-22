@@ -10,7 +10,7 @@ use crate::view::PrefValue;
 pub const CAPTION: &str = "Depth Mapping";
 
 /// What the menu does, for the row's tooltip.
-pub const NOTE: &str = "Gives walls, floors and roofs depth from the art pack's relief maps.";
+pub const NOTE: &str = "Use relief maps from the art pack to add depth to walls, floors and roofs.";
 
 /// The level with no relief.
 pub const OFF: i32 = 0;

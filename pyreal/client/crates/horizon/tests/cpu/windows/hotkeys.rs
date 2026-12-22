@@ -271,10 +271,7 @@ fn kept(path: &std::path::Path) -> HotkeyFile {
 fn a_hotkey_is_added_with_its_key_captured_and_its_action_picked_switched_off_and_removed() {
     let (mut h, state, path) = on_the_tab("editor");
     assert!(shows(&h, "Hotkeys On"));
-    assert!(shows(
-        &h,
-        "No hotkeys yet. Add hotkey picks a key and what it does."
-    ));
+    assert!(shows(&h, "Choose Add hotkey to assign a key and action."));
     press(&mut h, &state, "add hotkey");
     assert!(
         h.ui.windows.hotkeys.capturing(),
@@ -298,9 +295,9 @@ fn a_hotkey_is_added_with_its_key_captured_and_its_action_picked_switched_off_an
         h.ui.windows.rynth_settings.texts
     );
     assert!(h.ui.windows.hotkeys.fired.is_empty());
-    // The action, from the list: the More bot actions have their own heading.
+    // The action, from the list: the More macro actions have their own heading.
     press(&mut h, &state, "hotkey action");
-    assert!(shows(&h, "More bot actions"));
+    assert!(shows(&h, "More macro actions"));
     assert!(
         find(&h, "hotkey action reload").is_none(),
         "Pyreal can't reload the engine"
@@ -426,7 +423,7 @@ fn rc_hotkey_is_answered_by_pyreal_and_never_sent_on() {
         ["Your hotkeys, which are on.", "  F5 runs Toggle Combat"]
     );
     let out = say(&mut h, &state, "/rc hotkey off");
-    assert!(shown(&out)[0].starts_with("Hotkeys off."));
+    assert!(shown(&out)[0].starts_with("Hotkeys disabled."));
     assert!(!h.ui.windows.hotkeys.enabled());
     let out = say(&mut h, &state, "/rc hotkey add F6 reload");
     assert!(shown(&out)[0].starts_with("Pyreal can't do Reload the engine."));

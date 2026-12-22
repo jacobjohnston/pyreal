@@ -69,8 +69,12 @@ fn combos_read_and_write_as_rynthcore_writes_them() {
 #[test]
 fn a_combo_that_is_no_key_is_refused_with_why() {
     assert_eq!(parse("  ").unwrap_err(), "No key given.");
-    assert!(parse("Ctrl").unwrap_err().contains("modifier alone"));
-    assert!(parse("Ctrl+Shift").unwrap_err().contains("modifier alone"));
+    assert!(parse("Ctrl")
+        .unwrap_err()
+        .contains("Add a key to the modifier"));
+    assert!(parse("Ctrl+Shift")
+        .unwrap_err()
+        .contains("Add a key to the modifier"));
     assert!(parse("Ctrl+Banana")
         .unwrap_err()
         .starts_with("Unknown key 'Banana'."));
@@ -180,7 +184,7 @@ fn a_binding_is_described_as_the_list_shows_it() {
     let mut b = bind("F5", "combat");
     assert_eq!(describe(&b), "Toggle Combat");
     b.action = "vt:meleelow".into();
-    assert_eq!(describe(&b), "MeleeLow (More bot actions)");
+    assert_eq!(describe(&b), "MeleeLow (More macro actions)");
     b.action = META_STATE_ID.into();
     assert_eq!(describe(&b), "Meta state (none picked)");
     b.command = "Hunting".into();
@@ -331,7 +335,7 @@ fn the_rc_hotkey_words_read_as_rynthcore_reads_them() {
     assert!(error("add F6 reload").starts_with("Pyreal can't do Reload the engine."));
     assert!(error("add F6 dance").starts_with("Unknown action 'dance'."));
     assert!(error("remove").starts_with("Which key?"));
-    assert!(error("spin").starts_with("Pyreal doesn't know /rc hotkey spin."));
+    assert!(error("spin").starts_with("Unknown hotkey command /rc hotkey spin."));
     assert!(error("add Esc macro").starts_with("Esc can't"));
 }
 
@@ -558,7 +562,7 @@ fn rc_hotkey_answers_and_changes_the_hotkeys() {
     let mut h = Hotkeys::default();
     let say = |h: &mut Hotkeys, args: &str| h.command(args, None);
     assert_eq!(say(&mut h, "")[0], USAGE);
-    assert!(say(&mut h, "list")[0].starts_with("No hotkeys."));
+    assert!(say(&mut h, "list")[0].starts_with("No hotkeys assigned."));
     assert_eq!(
         say(&mut h, "add F5 combat"),
         ["Hotkey added. F5 runs Toggle Combat."]
@@ -578,7 +582,7 @@ fn rc_hotkey_answers_and_changes_the_hotkeys() {
     assert_eq!(say(&mut h, "off F5"), ["No hotkey on F5 to switch off."]);
     assert_eq!(
         say(&mut h, "off")[0],
-        "Hotkeys off. They are kept, and /rc hotkey on turns them back on."
+        "Hotkeys disabled. Your bindings are saved. Type /rc hotkey on to enable them."
     );
     assert!(!h.enabled());
     assert_eq!(
@@ -601,7 +605,7 @@ fn rc_hotkey_answers_and_changes_the_hotkeys() {
     );
     assert!(actions[1].starts_with("  macro, combat, buffing"));
     assert!(!actions.concat().contains("reload"), "{actions:?}");
-    assert!(actions
-        .iter()
-        .any(|l| l.starts_with("  More bot actions are vt:metastate <state>, vt:cancelforcebuff")));
+    assert!(actions.iter().any(
+        |l| l.starts_with("  More macro actions are vt:metastate <state>, vt:cancelforcebuff")
+    ));
 }

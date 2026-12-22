@@ -314,6 +314,20 @@ fn a_dungeon_patrol_through_the_client_visits_every_room_and_comes_back() {
     dir.cleanup().expect("cleaned up");
 }
 
+/// The places stood at, a tenth of a second apart, until the travel's walk ends.
+fn walk_round(run: &mut PluginRun) -> Vec<(f64, f64)> {
+    let mut trail = Vec::new();
+    for _ in 0..300 {
+        run.advance(0.1);
+        let (ns, ew, _) = run.player_place().expect("in the world");
+        trail.push((ns, ew));
+        if run.moves().iter().any(|m| m.starts_with("travel ")) {
+            return trail;
+        }
+    }
+    panic!("the walk never ended: {:#?}", log(run));
+}
+
 #[test]
 fn a_monster_behind_a_wall_is_out_of_sight_and_walked_round_to_through_the_client() {
     // A drudge 10 metres north, a wall between from 8 metres west to 8 east.
@@ -335,17 +349,49 @@ fn a_monster_behind_a_wall_is_out_of_sight_and_walked_round_to_through_the_clien
         "the client swept the line and found the wall"
     );
     let mut alive = vec![0x8000_0721];
+    let ended = walk_round(&mut run);
     let (trail, killed) = hunt_for(&mut run, 60, &mut alive);
     assert_eq!(killed, 1, "{:#?}", log(&mut run));
     assert!(has(&mut run, "going round to Drudge Skulker"));
-    // Behind the wall the walk was the travel's walking route.
-    assert!(
-        run.moves().iter().any(|m| m == "travel arrived"),
-        "{:?}",
-        run.moves()
-    );
-    // It went round an end of the wall, never through it.
-    assert!(trail.iter().any(|t| (t.1 - HERE.1).abs() * 240.0 >= 8.0));
+    // Behind the wall the walk was the travel's walking route, let go of once the drudge was in
+    // sight close by.
+    assert_eq!(run.moves(), ["travel failed stopped"]);
+    assert!(has(
+        &mut run,
+        "Auto-Combat let go of going round to Drudge Skulker."
+    ));
+    // It went round an end of the wall, never through it, and was past it by then.
+    let end = ended
+        .iter()
+        .position(|t| (t.1 - HERE.1).abs() * 240.0 >= 8.0)
+        .expect("round an end");
+    assert!(ended[..end].iter().all(|t| t.0 < HERE.0 + 0.02));
+    let at = *ended.last().expect("a place");
+    assert!(at.0 > HERE.0 + 0.02, "{at:?}");
+    assert!(metres(at, (HERE.0 + 0.042, HERE.1)) <= 5.0, "{at:?}");
+    assert!(trail.iter().all(|t| t.0 > HERE.0 + 0.02), "{trail:?}");
+    dir.cleanup().expect("cleaned up");
+}
+
+/// The way round passes within 4 metres of the monster with the wall still between, where melee
+/// counts it in sight: the walk goes on past the wall's end.
+#[test]
+fn a_melee_walk_round_goes_on_past_a_monster_close_by_through_the_wall() {
+    // A drudge 5.5 metres east and a metre behind a wall from 8 metres west to 8 east.
+    let wall = HERE.0 + 0.02;
+    let behind = monster(0x8000_0722, (wall + 0.0042, HERE.1 + 0.023));
+    let (mut run, mut dir) = rig("hunt-through", &[], vec![behind]);
+    run.wall((wall, HERE.1 - 0.035), (wall, HERE.1 + 0.035));
+    switch(&mut run, BotFeature::Combat, true);
+    let ended = walk_round(&mut run);
+    let at = *ended.last().expect("a place");
+    assert!(at.0 > wall, "{at:?} {:#?}", log(&mut run));
+    // It was that close while still before the wall.
+    let near = |t: &(f64, f64)| metres(*t, (wall + 0.0042, HERE.1 + 0.023)) < 3.8;
+    assert!(ended.iter().any(|t| t.0 < wall && near(t)), "{ended:?}");
+    let mut alive = vec![0x8000_0722];
+    let (_, killed) = hunt_for(&mut run, 60, &mut alive);
+    assert_eq!(killed, 1, "{:#?}", log(&mut run));
     dir.cleanup().expect("cleaned up");
 }
 
@@ -429,7 +475,7 @@ fn a_world_that_refuses_routes_or_areas_leaves_them_off_and_says_why() {
             has(
                 &mut run,
                 &format!(
-                    "{} was not turned on. This server does not allow {}.",
+                    "{} was not turned on. This server blocks {}.",
                     f.name(),
                     f.name()
                 )
@@ -563,16 +609,10 @@ fn a_route_recorded_and_edited_in_the_navigation_window_is_followed_as_edited() 
     dir.cleanup().expect("cleaned up");
 }
 
-/// A route walked once and finished walks again from its first point when Hunting a route is
-/// turned off and on, as a Start pressed again does.
-#[test]
-fn a_route_walked_once_walks_again_when_turned_on_again() {
-    let line = vec![(HERE.0, HERE.1 + STEP), (HERE.0, HERE.1 + 2.0 * STEP)];
-    let (mut run, mut dir) = rig(
-        "hunt-once-again",
-        &[("Line.nav", nav(4, &line))],
-        Vec::new(),
-    );
+/// Line chosen and walked to its end with Hunting a route on; the walks to its first point so far.
+fn line_walked_once(name: &str) -> (PluginRun, pyreal_dat::testing::ScratchDir, [(f64, f64); 2]) {
+    let line = [(HERE.0, HERE.1 + STEP), (HERE.0, HERE.1 + 2.0 * STEP)];
+    let (mut run, dir) = rig(name, &[("Line.nav", nav(4, &line))], Vec::new());
     choose(
         &mut run,
         WhereToHunt {
@@ -580,12 +620,6 @@ fn a_route_walked_once_walks_again_when_turned_on_again() {
             ..WhereToHunt::default()
         },
     );
-    let starts = |run: &mut PluginRun| {
-        log(run)
-            .iter()
-            .filter(|l| l.contains("walking to point 1 of 2"))
-            .count()
-    };
     switch(&mut run, BotFeature::CombatRoute, true);
     hunt_for(&mut run, 60, &mut Vec::new());
     assert!(
@@ -594,22 +628,63 @@ fn a_route_walked_once_walks_again_when_turned_on_again() {
         log(&mut run)
     );
     assert_eq!(starts(&mut run), 1);
-    switch(&mut run, BotFeature::CombatRoute, false);
-    run.place_player(HERE.0, HERE.1);
-    run.advance(0.5);
-    switch(&mut run, BotFeature::CombatRoute, true);
-    let (trail, _) = hunt_for(&mut run, 60, &mut Vec::new());
+    (run, dir, line)
+}
+
+fn starts(run: &mut PluginRun) -> usize {
+    log(run)
+        .iter()
+        .filter(|l| l.contains("walking to point 1 of 2"))
+        .count()
+}
+
+/// Start on the Navigation window, as the shell carries it out.
+fn start(run: &mut PluginRun) {
+    run.host().start_navigation();
+    run.advance(0.2);
+}
+
+fn walks_line_again(run: &mut PluginRun, line: &[(f64, f64); 2]) {
+    let (trail, _) = hunt_for(run, 60, &mut Vec::new());
     assert!(
         trail.iter().any(|t| metres(*t, line[0]) <= 4.0),
         "the first point again: {:#?}",
-        log(&mut run)
+        log(run)
     );
     assert!(
         trail.iter().any(|t| metres(*t, line[1]) <= 4.0),
         "and the last: {:#?}",
-        log(&mut run)
+        log(run)
     );
-    assert_eq!(starts(&mut run), 2, "{:#?}", log(&mut run));
+    assert_eq!(starts(run), 2, "{:#?}", log(run));
+}
+
+/// A route walked once and finished walks again from its first point when Start is pressed
+/// again; reaching the end leaves the route chosen.
+#[test]
+fn a_route_walked_once_walks_again_when_started_again() {
+    let (mut run, mut dir, line) = line_walked_once("hunt-once-again");
+    let n = run.host().automation().expect("an engine");
+    assert_eq!(n.where_to_hunt.route.as_deref(), Some("Line.nav"));
+    run.place_player(HERE.0, HERE.1);
+    run.advance(0.5);
+    start(&mut run);
+    walks_line_again(&mut run, &line);
+    dir.cleanup().expect("cleaned up");
+}
+
+/// Stop ends the navigation, and Start walks the route open in the window from its first point.
+#[test]
+fn a_route_walked_once_walks_again_when_stopped_and_started() {
+    let (mut run, mut dir, line) = line_walked_once("hunt-stop-start");
+    switch(&mut run, BotFeature::CombatRoute, false);
+    let n = run.host().automation().expect("an engine");
+    assert_eq!(n.where_to_hunt.route, None, "Stop ends the navigation");
+    assert_eq!(n.route_edit.file.as_deref(), Some("Line.nav"));
+    run.place_player(HERE.0, HERE.1);
+    run.advance(0.5);
+    start(&mut run);
+    walks_line_again(&mut run, &line);
     dir.cleanup().expect("cleaned up");
 }
 

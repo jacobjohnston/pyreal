@@ -10,8 +10,7 @@ pub const DETAILED_FACES: &str = crate::options::names::DETAILED_FACES;
 pub const CAPTION: &str = "Detailed Faces";
 
 /// What the check box does, for the row's tooltip.
-pub const NOTE: &str = "Draws the faces of players near you with finer skin, hair, beards and \
-                        eyes, shaped in depth.";
+pub const NOTE: &str = "Add depth and detail to nearby characters' skin, hair, beards and eyes.";
 
 /// Register the check box in the option value store, on.
 pub fn register() -> usize {

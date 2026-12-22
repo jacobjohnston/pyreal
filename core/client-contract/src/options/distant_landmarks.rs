@@ -13,9 +13,8 @@ pub const CAPTION: &str = "Distant Landmarks";
 
 /// What the menu does, for the row's tooltip.
 pub const NOTE: &str =
-    "Draws towers, arches, rock formations and other large objects beyond the nearby land, out \
-     to the terrain draw distance. All Buildings also draws the houses and shops of distant \
-     towns.";
+    "Show distant towers, arches, rock formations and other landmarks out to the terrain draw \
+     distance. All Buildings includes houses and shops.";
 
 /// Nothing past the nearby land, as retail draws it, stored as 0.
 pub const OFF: i32 = 0;

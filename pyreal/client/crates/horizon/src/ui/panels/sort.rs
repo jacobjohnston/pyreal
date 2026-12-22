@@ -470,7 +470,7 @@ pub fn refusal(state: &GameState) -> Option<String> {
     let policy = &state.world_policy;
     let pk_stop = !policy.pk_automation && state.pk_lite;
     if policy.rule(AutoDomain::Loot) != DomainRule::Allow || pk_stop {
-        let mut why = "This world does not let items move without a click.".to_owned();
+        let mut why = "This server requires a click to move items.".to_owned();
         if let Some(note) = policy
             .notes
             .as_deref()

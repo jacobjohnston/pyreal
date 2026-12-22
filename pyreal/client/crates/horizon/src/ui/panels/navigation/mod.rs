@@ -586,7 +586,7 @@ impl Windows {
             .and_then(|v| v.held.then(|| v.holder.clone()));
         let refused = if gate.is_refused() {
             gate.sentence()
-                .or_else(|| Some("This world doesn't allow it.".to_owned()))
+                .or_else(|| Some("Blocked by the server.".to_owned()))
         } else {
             held.map(|h| {
                 format!(
@@ -651,9 +651,11 @@ impl Windows {
         if self.tip.is_none() {
             self.tip = tip;
         }
-        if let Some(on) = run {
-            self.automation
-                .request(AutomationRequest::Switch { feature: route, on });
+        // Start also follows the route open and starts RynthSuite; Stop ends navigation.
+        match run {
+            Some(true) => self.automation.request(AutomationRequest::NavStart),
+            Some(false) => self.stop_navigate_walk(),
+            None => {}
         }
         for ask in asks {
             self.automation.combat_request(CombatRequest::Nav(ask));

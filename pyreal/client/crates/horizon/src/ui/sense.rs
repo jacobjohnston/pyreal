@@ -301,7 +301,7 @@ pub const fn kind_word(mark: Mark) -> &'static str {
         Mark::Player => "Player",
         Mark::Fellow => "Fellow",
         Mark::Portal => "Portal",
-        Mark::LifeStone => "Life Stone",
+        Mark::LifeStone => "Lifestone",
         Mark::Corpse => "Corpse",
         Mark::Door => "Door",
         Mark::Thing => "Thing",

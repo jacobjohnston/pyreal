@@ -15,8 +15,8 @@ pub const CAPTION: &str = "Water Detail";
 
 /// What the menu does, for the row's tooltip.
 pub const NOTE: &str =
-    "Sets how much the water's surface rises and falls with its waves. Low keeps it flat, and \
-     High adds finer waves farther out. Off shows the original game's water.";
+    "Low keeps the surface flat. High adds finer waves at a distance. Off uses the original AC \
+     water.";
 
 /// The water as it was before the menu, stored as 0.
 pub const LOW: i32 = 0;

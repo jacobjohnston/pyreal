@@ -31,6 +31,90 @@ fn sent(requests: &[UiRequest]) -> Vec<String> {
         .collect()
 }
 
+/// The DreamWeave window's key pressed once, with `state`.
+fn press_dreamweave_key(h: &mut Harness, state: &GameState) {
+    h.input
+        .actions
+        .push(pyreal_client_contract::actions::pyreal::TOGGLE_DREAMWEAVE.0);
+    h.frame(state);
+}
+
+#[test]
+fn the_dreamweave_key_opens_and_shuts_its_window_on_dreamweave() {
+    let state = on(Some("dreamweave"));
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    press_dreamweave_key(&mut h, &state);
+    assert!(h.ui.windows.is_open(WindowId::DreamWeave), "from its key");
+    press_dreamweave_key(&mut h, &state);
+    assert!(
+        !h.ui.windows.is_open(WindowId::DreamWeave),
+        "and shut by it"
+    );
+    assert_eq!(
+        pyreal_horizon::ui::hud::window_key_action(WindowId::DreamWeave),
+        Some(pyreal_client_contract::actions::pyreal::TOGGLE_DREAMWEAVE.0)
+    );
+}
+
+#[test]
+fn the_dreamweave_key_does_nothing_on_another_server() {
+    for server in [None, Some("frostfell")] {
+        let state = on(server);
+        let mut h = Harness::with_built_in_art();
+        h.frame(&state);
+        press_dreamweave_key(&mut h, &state);
+        assert!(!h.ui.windows.is_open(WindowId::DreamWeave), "{server:?}");
+    }
+}
+
+#[test]
+fn the_dreamweave_key_does_nothing_with_server_specific_interfaces_off() {
+    let state = on(Some("dreamweave"));
+    let mut h = Harness::with_built_in_art();
+    h.ui.options.server_interfaces = false;
+    h.frame(&state);
+    h.frame(&state);
+    press_dreamweave_key(&mut h, &state);
+    assert!(!h.ui.windows.is_open(WindowId::DreamWeave));
+}
+
+#[test]
+fn the_key_page_lists_the_dreamweave_key_only_on_dreamweave() {
+    use pyreal_client_contract::actions::pyreal as a;
+    use pyreal_horizon::ui::game::{KeyBindingsView, KeyRow};
+    let row = pyreal_input::presentation::ROWS
+        .iter()
+        .find(|r| r.action_name == "ToggleDreamWeave")
+        .expect("a Key Bindings row");
+    assert_eq!(row.label, "DreamWeave");
+    assert_eq!(row.group, pyreal_input::presentation::Group::Panels);
+    assert!(row.shown(), "on the Key Bindings page");
+    let listed = |shown| {
+        let mut keys = KeyBindingsView {
+            rows: [a::TOGGLE_DREAMWEAVE, a::TOGGLE_RYNTHSUITE]
+                .into_iter()
+                .map(|action| KeyRow {
+                    map: 0,
+                    action: action.0,
+                    group: 0,
+                    caption: String::new(),
+                    keys: vec![],
+                    changed: false,
+                })
+                .collect(),
+            ..KeyBindingsView::default()
+        };
+        pyreal_horizon::ui::hud::offer_dreamweave_key(&mut keys, shown);
+        keys.rows.iter().map(|r| r.action).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        listed(true),
+        [a::TOGGLE_DREAMWEAVE.0, a::TOGGLE_RYNTHSUITE.0]
+    );
+    assert_eq!(listed(false), [a::TOGGLE_RYNTHSUITE.0]);
+}
+
 #[test]
 fn the_dreamweave_window_stays_with_rynthsuite_off() {
     let state = on(Some("dreamweave"));
@@ -1079,7 +1163,7 @@ fn the_ability_guide_draws_every_entry_from_the_character_s_skills_or_an_example
             ward.rows[0].base(3),
             ward.rows[0].at(3, standing("Item Tinkering", &state, None).0)
         ),
-        "9% -> 14.04%"
+        "9% to 14.04%"
     );
     // A search keeps only what matches.
     h.ui.windows.dreamweave.guide_chosen = Some(guide_entry("Runic Ward"));

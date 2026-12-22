@@ -959,8 +959,13 @@ fn is_map_tele(line: &str) -> bool {
     number(ns, ['n', 's']) && number(ew, ['e', 'w'])
 }
 
+/// Whether `line` is one of Travel's teleports: `@tele` with map coordinates, or `@teleloc`.
+fn is_travel(line: &str) -> bool {
+    is_map_tele(line) || line.starts_with("@teleloc 0x")
+}
+
 #[test]
-fn picking_a_place_and_going_there_sends_tele_with_its_map_coordinates() {
+fn picking_a_place_and_going_there_sends_its_teleport() {
     let state = player(true);
     let mut h = opened(&state, page::TRAVEL);
     h.ui.windows.admin.set_field(field::PLACE, "holtburg");
@@ -981,9 +986,13 @@ fn picking_a_place_and_going_there_sends_tele_with_its_map_coordinates() {
     );
     let there = offered(&h)
         .into_iter()
-        .find(|l| l.starts_with("@tele "))
+        .find(|l| is_travel(l))
         .expect("Go There");
     assert_ne!(there, go);
+    assert!(
+        there.starts_with("@teleloc 0x01F6"),
+        "into the dungeon: {there}"
+    );
 
     // A double-click goes at once.
     h.ui.windows.admin.spot = None;
@@ -1133,8 +1142,10 @@ fn a_player_s_map_has_no_teleport_and_a_press_on_it_sends_nothing() {
     assert!(said(&click_at(&mut h, &state, middle)).is_empty());
 }
 
+/// The press itself is the map test's: here the built-in art has no ground data, so the armed
+/// press sends nothing.
 #[test]
-fn an_administrator_s_map_teleports_once_after_its_button_and_not_before() {
+fn an_administrator_s_map_teleport_waits_for_its_button() {
     let state = player(true);
     let (mut h, middle) = map_open(&state);
     assert!(
@@ -1145,13 +1156,11 @@ fn an_administrator_s_map_teleports_once_after_its_button_and_not_before() {
     let b = h.ui.windows.admin.map_button.expect("the button");
     click_at(&mut h, &state, (b.x + b.w / 2.0, b.y + b.h / 2.0));
     assert!(h.ui.windows.admin.map_armed);
-
-    let sent = click_at(&mut h, &state, middle);
-    let lines = said(&sent);
-    assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(lines[0].starts_with("@tele "), "{lines:?}");
-    assert!(!h.ui.windows.admin.map_armed, "one press, one teleport");
-    assert!(said(&click_at(&mut h, &state, middle)).is_empty());
+    assert!(
+        said(&click_at(&mut h, &state, middle)).is_empty(),
+        "no ground data here"
+    );
+    assert!(h.ui.windows.admin.map_armed, "still armed");
 }
 
 /// The map open with its Teleport button pressed.
@@ -1335,7 +1344,7 @@ fn spawn_s_search_box_moves_the_pick_with_up_and_down_and_makes_it_with_enter() 
 fn spawn_makes_what_is_typed_when_the_world_has_no_list() {
     let mut state = player(true);
     state.weenies = Some(pyreal_client_runtime::weenie_list::WeenieListState::Failed(
-        "This world doesn't publish its list of things to make.".to_owned(),
+        "This server does not provide a list of objects available to spawn.".to_owned(),
     ));
     let mut h = opened(&state, page::SPAWN);
     h.ui.windows.admin.set_field(field::FIND, "drudgeskulker");
@@ -1489,26 +1498,16 @@ fn on_a_1999_world_every_control_has_the_servers_form_and_the_rest_are_left_out(
     }
 }
 
+/// A 1999 world takes the map's `@teleloc` as it is (the AC1999 server reads the same form), so
+/// without the ground's data its press sends nothing either.
 #[test]
-fn on_a_1999_world_the_map_teleport_goes_by_coordinates() {
+fn on_a_1999_world_the_map_teleport_needs_the_ground_too() {
     let state = admin_1999();
     let (mut h, middle) = map_open(&state);
     let b = h.ui.windows.admin.map_button.expect("the button");
     click_at(&mut h, &state, (b.x + b.w / 2.0, b.y + b.h / 2.0));
-    let sent = click_at(&mut h, &state, middle);
-    let lines = said(&sent);
-    assert_eq!(lines.len(), 1, "{lines:?}");
-    let words: Vec<&str> = lines[0].split(' ').collect();
-    assert_eq!(words.len(), 3, "{lines:?}");
-    assert_eq!(words[0], "@teleto");
-    assert!(
-        words[1].ends_with('N') || words[1].ends_with('S'),
-        "{lines:?}"
-    );
-    assert!(
-        words[2].ends_with('E') || words[2].ends_with('W'),
-        "{lines:?}"
-    );
+    assert!(said(&click_at(&mut h, &state, middle)).is_empty());
+    assert!(h.ui.windows.admin.map_armed, "still armed");
 }
 
 #[test]

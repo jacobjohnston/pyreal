@@ -496,7 +496,7 @@ impl Windows {
                 &dim,
                 match self.timers_view {
                     TimersView::Running => "No timers are running. Start one on a notebook page, or follow a quest timer from chat.",
-                    TimersView::Every => "No quests are known yet.",
+                    TimersView::Every => "No quests recorded.",
                     TimersView::Kills => "No kill tasks are held.",
                 },
                 list.w - 60.0 * k,
@@ -602,7 +602,7 @@ impl Windows {
             for (n, l) in p
                 .wrap(
                     &dim,
-                    "This world doesn't send quest timers. A timer a quest giver tells you of in chat shows here, and its link in chat starts one on a page.",
+                    "This server does not send quest timers. Timers from NPC chat appear here. Click a timer link in chat to start it on a journal page.",
                     note.w,
                 )
                 .into_iter()
@@ -661,9 +661,9 @@ impl Windows {
         self.asked_note = Some(if answer.gave_up {
             "The world did not answer. An answer it sends later shows in your chat.".to_owned()
         } else if refused {
-            "This world does not answer quest questions.".to_owned()
+            "This server does not respond to quest queries.".to_owned()
         } else if quests.is_empty() {
-            format!("Asked at {at}. The world has no quests for this character yet.{quietly}")
+            format!("Checked at {at}. The server returned no quests for this character.{quietly}")
         } else {
             format!("Asked at {at}.{quietly}")
         });
@@ -723,7 +723,7 @@ impl Windows {
             .map_or(0.0, |at| REFRESH_SECONDS - (ctx.time - at))
             .max(0.0);
         let status = if j.quests_refused {
-            "This world has /myquests turned off.".to_owned()
+            "This server disables /myquests.".to_owned()
         } else if wait > 0.0 {
             format!("Refresh works again in {} seconds.", wait.ceil())
         } else if let Some(at) = j.quests_read {

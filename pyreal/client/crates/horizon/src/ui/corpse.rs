@@ -69,7 +69,7 @@ pub const EARLY_SECONDS: f64 = 5.0;
 pub const LAST_OUTSIDE_DEATH: u32 = 14;
 
 /// The last line of the marker's tooltip, on the map and the radar.
-pub const FORGET_TIP: &str = "Right click to forget it.";
+pub const FORGET_TIP: &str = "Right-click to forget it.";
 
 /// What the marker's picture is kept under.
 pub const MARK_KEY: &str = "corpse.mark";

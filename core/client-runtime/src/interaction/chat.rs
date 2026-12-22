@@ -398,7 +398,7 @@ impl Interaction {
                     On1999::Lines(lines) => lines,
                     On1999::Missing => {
                         game.scroll.add_feedback_to_scroll(
-                            "This command is not available in this world.",
+                            "This command is unavailable in this world.",
                             pyreal_client_model::chat::text_type::LOCAL_ERROR,
                             true,
                             window,
@@ -531,7 +531,7 @@ impl Interaction {
                     .is_none_or(|sub| wc::house_subcommand_available(&self.era_features, sub)));
         if !available {
             game.scroll.add_feedback_to_scroll(
-                "This command is not available in this world.",
+                "This command is unavailable in this world.",
                 pyreal_client_model::chat::text_type::LOCAL_ERROR,
                 true,
                 self.chat.current_command_source,
@@ -2198,7 +2198,7 @@ const SQUELCH_REPLY_WITHOUT_TELLER: &str =
 const SQUELCH_TARGET_MISSING: &str = "You have not specified a squelch target.";
 /// A 1999 world squelches one character for everything it says, and nothing else.
 pub(crate) const SQUELCH_1999_REFUSAL: &str =
-    "In this world a squelch covers one character and everything they say.";
+    "On this server, squelching blocks all messages from one character.";
 
 #[derive(Debug, PartialEq, Eq)]
 struct SquelchCommandArgs {

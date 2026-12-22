@@ -51,7 +51,7 @@ pub struct Plan {
 /// Why a file is not read at all, for the kinds no import takes.
 fn refused_kind(ext: &str) -> Option<&'static str> {
     Some(match ext {
-        "dll" => "Decal plugins are Windows programs that change the retail client's memory, so Pyreal never runs them. Its own features and Luau plugins do the same work",
+        "dll" => "Pyreal does not run Decal plugins. They require the Windows retail client. Use Pyreal's built-in features or Luau plugins instead",
         "xml" => "Of Mag-Tools' files, only its loot profiles (.utl) are read",
         "lua" | "luau" | "ubs" => "Scripts are code and run as plugins, under the plugin permissions",
         _ => return None,
@@ -226,7 +226,7 @@ impl RuleChip {
     pub const fn text(self) -> &'static str {
         match self {
             Self::Allowed => "Allowed",
-            Self::AtTheKeyboard => "At the keyboard",
+            Self::AtTheKeyboard => "Attended only",
             Self::NotAllowed => "Not allowed",
             Self::Unknown => "Unknown",
         }

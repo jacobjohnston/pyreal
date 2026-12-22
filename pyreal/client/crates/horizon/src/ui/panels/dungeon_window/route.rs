@@ -75,7 +75,7 @@ impl Windows {
             }
         }
         let save = if view.file.is_none() {
-            Look::Off("A new route has no file yet. Use Save As.")
+            Look::Off("Use Save As to save the new route.")
         } else {
             usable(ready, not_ready)
         };

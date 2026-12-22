@@ -109,7 +109,7 @@ fn a_follower_finds_the_client_that_leads_and_keeps_within_range_of_it() {
         r.report
             .doing
             .as_deref()
-            .is_some_and(|d| d.starts_with("Following Leader, 2") && d.ends_with(" metres behind.")),
+            .is_some_and(|d| d.starts_with("Following Leader, 2") && d.ends_with(" meters behind.")),
         "{r:?}"
     );
     together(&mut leader, &mut [&mut follower], 10.0, true, LEADER);
@@ -541,7 +541,7 @@ fn a_world_that_refuses_follow_and_assist_leaves_it_off_and_says_why() {
     assert!(follower
         .printed()
         .iter()
-        .any(|l| l.contains("This server does not allow Follow and Assist.")));
+        .any(|l| l.contains("This server blocks Follow and Assist.")));
     assert!(apart(&leader, &follower) > 25.0, "it never moved");
 }
 
@@ -766,7 +766,7 @@ fn a_refused_domain_refuses_the_lease_and_a_held_one_ends_with_word_to_the_plugi
     run.advance(0.2);
     assert_eq!(
         said(&mut run, "/lease take"),
-        ["take\tno: This server does not allow automated spells on other characters."]
+        ["take\tno: This server blocks automated spells on other characters."]
     );
     run.host().set_world_policy(WorldPolicy::unpublished());
     run.advance(0.2);
@@ -780,7 +780,7 @@ fn a_refused_domain_refuses_the_lease_and_a_held_one_ends_with_word_to_the_plugi
     run.advance(0.5);
     assert!(
         run.console(LEASER)
-            .contains(&"lost\tfollow\tThis server does not allow Follow and Assist.".to_owned()),
+            .contains(&"lost\tfollow\tThis server blocks Follow and Assist.".to_owned()),
         "{:?}",
         run.console(LEASER)
     );

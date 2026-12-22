@@ -35,7 +35,7 @@ pub const ROWS: [(&str, &str, &str); 9] = [
     ("kills", "Kills", "The creatures you killed, and how many an hour."),
     ("per-kill", "XP per kill", "The experience your own kills gave, on average."),
     ("luminance", "Luminance per hour", "The luminance you earned this session, per hour."),
-    ("shared", "Shared and passed up", "Experience that came without a kill of yours: a fellow's share, allegiance pass-up or a quest."),
+    ("shared", "Shared and passed up", "XP from sources other than your kills, including fellowship XP, allegiance pass-up and quests."),
     ("deaths", "Deaths", "How many times you died this session."),
 ];
 

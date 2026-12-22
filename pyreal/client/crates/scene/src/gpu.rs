@@ -2974,7 +2974,7 @@ impl SceneRenderer {
                 .map(|(kind, sprite, n)| format!("{kind} {sprite:#010X} x{n}"))
                 .collect();
             report.push_str(&format!(
-                "\n  marched vapour balls drawn in the last {} frames: {}",
+                "\n  marched vapor balls drawn in the last {} frames: {}",
                 self.engine.particles.recent_vapour.len(),
                 list.join(", ")
             ));

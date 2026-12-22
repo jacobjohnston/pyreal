@@ -281,8 +281,8 @@ impl HostCapability {
             Self::RetailUi => "Moving and hiding the retail interface's panels, and opening and closing its pages.",
             Self::GameData => "The game's own data, read only: landblocks and dungeon cells.",
             Self::CraftRecipes => {
-                "What the character's items make used on one another, with the chance of each, \
-                 where the world answers."
+                "Query the server for crafting combinations and success chances for items the \
+                 character owns. Requires server support for recipe queries."
             }
             Self::UiImmediate => {
                 "Windows of the plugin's own drawing: the triangles it sends each frame, over \

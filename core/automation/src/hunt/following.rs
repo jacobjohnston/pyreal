@@ -528,7 +528,7 @@ impl State {
             .place()
             .map_or(0.0, |p| p.across(here).round());
         self.note(format!(
-            "{why}, so {} goes on from point {} of {}, {how} ({metres} metres off).",
+            "{why}, so {} goes on from point {} of {}, {how} ({metres} meters off).",
             route.name,
             best + 1,
             route.points.len()
@@ -554,7 +554,7 @@ impl State {
         // here, however little it moved.
         let in_sight = (moved >= IN_SIGHT_MOVED || broke).then_some(moved);
         if self.settings.resume_nearest && moved >= RESUME_MOVED && !self.keep_point {
-            let why = format!("Taken {} metres away by a fight or a loot", moved.round());
+            let why = format!("Taken {} meters away by a fight or a loot", moved.round());
             self.repick(here, why, in_sight, now);
         } else if let Some(moved) = in_sight {
             self.rejoin_in_sight(h, moved, now);
@@ -614,7 +614,7 @@ impl State {
                 let at = here.unwrap_or(search.wanted.from);
                 match best {
                     Some((i, len)) => {
-                        let how = format!("the nearest on foot, a {} metre walk", len.round());
+                        let how = format!("the nearest on foot, a {} meter walk", len.round());
                         self.repicked(&route, &at, &why, Some((i, &how)));
                     }
                     None => self.repicked(&route, &at, &why, fallback),
@@ -665,7 +665,7 @@ impl State {
     /// No spot of the route near point `idx` is in sight: the walk there goes by the map's way.
     fn no_spot_in_sight(&mut self, route: &Route, idx: usize) {
         self.details.push(format!(
-            "Back from a pause, point {} of {} has no straight walk to it and no spot of the route near it is in sight: the walk there goes round.",
+            "Resuming at point {} of {}. The direct path is blocked and no nearby route segment is visible. Taking a detour.",
             idx + 1,
             route.name
         ));
@@ -695,7 +695,7 @@ impl State {
             return;
         }
         self.note(format!(
-            "Back from a pause that moved {} metres, point {} has no straight walk to it: walking {} metres to the route in sight first, then on from point {} of {}{over}.",
+            "Back from a pause that moved {} meters, point {} has no straight walk to it: walking {} meters to the route in sight first, then on from point {} of {}{over}.",
             moved.round(),
             idx + 1,
             f.metres.round(),
@@ -828,7 +828,7 @@ impl State {
         if let Some(look) = &self.route_look {
             let done = look.search.answered() || now.saturating_sub(look.search.since) > LOOK_WAIT;
             if !done {
-                self.say("Looking for the way back to the route.", false);
+                self.say("Finding a path back to the route.", false);
                 return Some(Step::Working);
             }
             self.resolve_look(w.position, now);
@@ -952,12 +952,11 @@ impl State {
             return Step::Working;
         }
         self.follow_wait = None;
-        let by_name = w.party.as_deref().and_then(|p| {
-            p.mates
-                .iter()
-                .find(|m| m.in_view && m.name.eq_ignore_ascii_case(name))
-                .and_then(|m| m.id)
-        });
+        let by_name = w
+            .people
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, id)| *id);
         let Some(object) = by_name.or((*id != 0).then_some(*id)) else {
             self.follow_lost("lost", now);
             return Step::Working;

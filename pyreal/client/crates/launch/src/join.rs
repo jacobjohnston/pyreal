@@ -50,8 +50,8 @@ pub enum JoinError {
 impl core::fmt::Display for JoinError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::NotALink => f.write_str("That is not a link to a world."),
-            Self::World(e) => write!(f, "The link's world: {e}"),
+            Self::NotALink => f.write_str("Invalid server link."),
+            Self::World(e) => write!(f, "The server address in this link is invalid. {e}"),
             Self::OtherGame => f.write_str("That link is for another game."),
         }
     }

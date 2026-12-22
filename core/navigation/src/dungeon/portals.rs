@@ -203,7 +203,7 @@ impl PortalAvoidance {
             if self.clear() {
                 ""
             } else {
-                " (STILL INSIDE: no way round found)"
+                " (STILL INSIDE: no path around found)"
             },
             self.laid,
             fixed(self.build_ms, 0),

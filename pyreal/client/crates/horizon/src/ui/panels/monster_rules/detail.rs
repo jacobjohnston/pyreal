@@ -241,7 +241,7 @@ impl Pen<'_, '_, '_, '_> {
             y += h;
         }
         let says = fact.map_or_else(
-            || "No weakness table knows it yet.".to_owned(),
+            || "This monster is not listed in the weakness table.".to_owned(),
             |f| format!("1.0 = full damage. {}", f.says),
         );
         self.plain(r.x, &mut y, r.w, t.dim, &says);
@@ -252,7 +252,7 @@ impl Pen<'_, '_, '_, '_> {
             let why = if self.data.observed.is_some() {
                 "Nothing observed of it yet."
             } else {
-                "This world doesn't let the client keep what you observe."
+                "This server prevents Pyreal from saving observations."
             };
             self.plain(r.x, &mut y, r.w, t.dim, why);
             y += self.u(8.0);

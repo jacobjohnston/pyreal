@@ -110,7 +110,7 @@ fn metres(v: &Value, key: &str, d: f64) -> Result<f32, CallError> {
         x => x
             .as_f64()
             .filter(|m| m.is_finite() && (0.0..=500.0).contains(m))
-            .ok_or_else(|| bad(format!("{key} is a number of metres from 0 to 500")))?,
+            .ok_or_else(|| bad(format!("{key} is a number of meters from 0 to 500")))?,
     };
     #[allow(clippy::cast_possible_truncation)]
     // LINT-OK: metres within 500.
@@ -130,14 +130,14 @@ fn color(v: &Value) -> Result<u32, CallError> {
                 (Some(n), 6) => Ok(0xFF00_0000 | n),
                 (Some(n), _) => Ok(n),
                 _ => Err(bad(format!(
-                    "{s:?} is not a colour (\"#RRGGBB\" or \"#AARRGGBB\")"
+                    "{s:?} is not a color (\"#RRGGBB\" or \"#AARRGGBB\")"
                 ))),
             }
         }
         x => x
             .as_i64()
             .and_then(|n| u32::try_from(n).ok())
-            .ok_or_else(|| bad("a colour is 0xAARRGGBB, \"#RRGGBB\" or \"#AARRGGBB\"")),
+            .ok_or_else(|| bad("a color is 0xAARRGGBB, \"#RRGGBB\" or \"#AARRGGBB\"")),
     }
 }
 

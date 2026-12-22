@@ -646,9 +646,7 @@ impl AutoHeal {
     /// AttemptHealthKitUse: the healing kit, unless it waits or is too likely to fail.
     fn attempt_health_kit(&mut self, x: &Ctx<'_>, ignore_min: bool) -> Try {
         if x.magic() && !x.s.kits_in_magic {
-            return Err(
-                "the character is in the magic stance and Use Kits In Magic Mode is off".into(),
-            );
+            return Err("the character is in magic mode and Use Kits In Magic Mode is off".into());
         }
         let Some(kit) = self.health_kit(x, false).cloned() else {
             return Err("no healing kit is carried".into());
@@ -679,9 +677,7 @@ impl AutoHeal {
     /// AttemptStaminaKit: the best stamina kit, never under Stamina Kit Min Success.
     fn attempt_stamina_kit(&mut self, x: &Ctx<'_>) -> Try {
         if x.magic() && !x.s.kits_in_magic {
-            return Err(
-                "the character is in the magic stance and Use Kits In Magic Mode is off".into(),
-            );
+            return Err("the character is in magic mode and Use Kits In Magic Mode is off".into());
         }
         let Some(kit) = self.stamina_kit(x, false).cloned() else {
             return Err("no stamina kit is carried".into());

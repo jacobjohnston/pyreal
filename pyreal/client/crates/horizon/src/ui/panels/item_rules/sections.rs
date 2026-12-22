@@ -23,7 +23,7 @@ const ELEMENT_W: f32 = 84.0;
 const TYPE_W: f32 = 124.0;
 
 const REMOVE_MISSING_SAYS: &str = "Remove Missing\nRemoves listed weapons the character no longer carries and consumables the packs no longer hold.\nThe lists name items, so a new stack of the same name is used without a change.";
-const ADD_FROM_PACK_SAYS: &str = "Add From Pack\nAdds every weapon carried, the one in hand first, and every healing kit, lockpick and pet essence not listed yet.";
+const ADD_FROM_PACK_SAYS: &str = "Add From Pack\nAdd usable weapons, starting with the equipped weapon, followed by unlisted healing kits, lockpicks and pet essences. Pyreal explains why it skips unusable items, such as weapons that require an untrained skill.";
 
 impl Pen<'_, '_, '_, '_> {
     pub(super) fn frame(&mut self, body: Rect, in_world: bool) {
@@ -148,14 +148,15 @@ impl Pen<'_, '_, '_, '_> {
             Look::Plain,
             ADD_FROM_PACK_SAYS,
         ) {
-            let (weapons, consumables) =
-                model::with_pack(&v.weapons, &v.consumables, carried, &self.data.pack);
+            let (weapons, consumables, left_out) = model::with_pack(
+                &v.weapons,
+                &v.consumables,
+                carried,
+                &self.data.pack,
+                &v.unusable,
+            );
             let added = weapons.len() - v.weapons.len() + consumables.len() - v.consumables.len();
-            self.s.said = Some(match added {
-                0 => "Nothing more in the packs to add.".to_owned(),
-                1 => "Added 1 item from the packs.".to_owned(),
-                n => format!("Added {n} items from the packs."),
-            });
+            self.s.said = Some(model::from_pack_said(added, &left_out));
             if weapons != v.weapons {
                 self.ask(ItemsAsk::Weapons(weapons));
             }

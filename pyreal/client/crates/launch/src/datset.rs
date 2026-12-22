@@ -414,7 +414,7 @@ fn reading(
         Ok(_) if era == ContainerEra::Classic => (
             None,
             Some(format!(
-                "this is not the {} file from before Throne of Destiny",
+                "expected the pre-Throne of Destiny version of {}",
                 role.label()
             )),
         ),
@@ -471,7 +471,7 @@ pub fn check_folder_over(
     if let Some(bad) = files.iter().find_map(|f| {
         f.error
             .as_ref()
-            .map(|e| format!("{} does not read: {e}", f.file_name))
+            .map(|e| format!("{} could not be read ({e}).", f.file_name))
     }) {
         return Err(bad);
     }
@@ -489,7 +489,7 @@ pub fn check_folder_over(
         .collect();
     if !missing.is_empty() {
         return Err(format!(
-            "{} holds no {}.",
+            "{} is missing {}.",
             path.display(),
             missing.join(", ")
         ));
@@ -509,8 +509,8 @@ pub fn check_folder_over(
     if pyreal_primitives::EraId::of_dats(container, portal, cell, local).is_none() {
         let n = |v: Option<u32>| v.map_or_else(|| "unknown".to_owned(), |n| n.to_string());
         return Err(format!(
-            "{} holds data files Pyreal does not play (portal {}, cell {}). Pyreal plays the End \
-             of Retail, February 2005 and 1999 Retail CD files.",
+            "Unsupported data files in {} (portal {}, cell {}). Select End of Retail, February \
+             2005 or 1999 Retail CD files.",
             path.display(),
             n(portal),
             n(cell)
@@ -563,7 +563,7 @@ pub(crate) mod tests {
         later.portal = Some(2073);
         fake_set(&d, later);
         let e = check_folder(SetKind::Modern, &d, "eor").unwrap_err();
-        assert!(e.contains("does not play (portal 2073, cell 982)"), "{e}");
+        assert!(e.contains("(portal 2073, cell 982)"), "{e}");
         let pair = |portal, cell| {
             std::fs::write(
                 d.join("portal.dat"),
@@ -774,7 +774,7 @@ pub(crate) mod tests {
             .error
             .as_deref()
             .unwrap()
-            .contains("before Throne of Destiny"));
+            .contains("pre-Throne of Destiny"));
         // And an older file under a later one's name.
         std::fs::write(
             d.join(DatRole::Portal.file_name()),

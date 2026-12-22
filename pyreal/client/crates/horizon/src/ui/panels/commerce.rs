@@ -541,11 +541,12 @@ impl Windows {
                 );
                 if max > 1 {
                     let pick = Rect::new(left.right() - 120.0 * k, info_y, 116.0 * k, 22.0 * k);
-                    let step = if ctx.input.shift { 10 } else { 1 };
-                    match kit::step_field(p, ctx, pick, &q.to_string(), (q > 1, q < max), true) {
-                        Some(-1) => self.vendor_quantity = q.saturating_sub(step).max(1),
-                        Some(_) => self.vendor_quantity = (q + step).min(max),
-                        None => {}
+                    let range = kit::number::Range::new(1.0, max.into(), 1.0);
+                    if let Some(n) = kit::number_field(p, ctx, pick, q.into(), range, "", true) {
+                        // LINT-OK: within 1 and the most there is.
+                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                        let n = n as u32;
+                        self.vendor_quantity = n;
                     }
                 }
             }
@@ -923,8 +924,8 @@ const ADD_NEW_SPELLS_TIP: &str = "Puts every scroll here with a spell you can le
 
 /// The button that puts the components wanted on the shopping list, and its tooltip.
 pub const FILL_COMPONENTS: &str = "Fill Components";
-const FILL_COMPONENTS_TIP: &str = "Puts the spell components you lack on your shopping list, up \
-     to the Wanted counts on your Spellbook's Components tab. The same as /fillcomps.";
+const FILL_COMPONENTS_TIP: &str = "Add missing spell components to your shopping list up to the \
+     Wanted counts on the Spellbook's Components tab. Same as /fillcomps.";
 
 /// Where Fill Components sits over the shopping list `basket`, ending at `right`.
 #[must_use]

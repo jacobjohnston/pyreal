@@ -104,23 +104,23 @@ fn a_refused_feature_or_domain_cannot_be_taken_or_switched_on() {
         .set_policy(&[(BotFeature::Follow, BotRule::Deny)], &[]);
     assert_eq!(
         r.auto.take(&r.world, TANK, "Tank", BotFeature::Follow),
-        Err("This server does not allow Follow and Assist.".into())
+        Err("This server blocks Follow and Assist.".into())
     );
     r.world
         .set_policy(&[], &[(AutoDomain::Support, DomainRule::Deny)]);
     assert_eq!(
         r.auto.take(&r.world, TANK, "Tank", BotFeature::Follow),
-        Err("This server does not allow automated spells on other characters.".into())
+        Err("This server blocks automated spells on other characters.".into())
     );
     assert_eq!(
         r.auto
             .switch_by(&mut r.world, TANK, "Tank", BotFeature::Follow, true),
-        Err("This server does not allow automated spells on other characters.".into())
+        Err("This server blocks automated spells on other characters.".into())
     );
     assert!(!r.auto.is_on(BotFeature::Follow));
     assert!(r
         .lines(LineKind::Refusal)
-        .contains(&"Tank could not take Follow and Assist. This server does not allow automated spells on other characters.".to_owned()));
+        .contains(&"Tank could not take Follow and Assist. This server blocks automated spells on other characters.".to_owned()));
 }
 
 #[test]
@@ -139,13 +139,10 @@ fn a_held_activity_ends_when_the_policy_refuses_it_and_the_plugin_is_told() {
     assert_eq!(news.len(), 1);
     assert_eq!(news[0].plugin, TANK);
     assert_eq!(news[0].feature, BotFeature::Follow);
-    assert_eq!(
-        news[0].why,
-        "This server does not allow automated movement."
-    );
+    assert_eq!(news[0].why, "This server blocks automated movement.");
     assert_eq!(
         r.world.told,
-        ["This server does not allow automated movement. Tank has stopped Follow and Assist."]
+        ["This server blocks automated movement. Tank has stopped Follow and Assist."]
     );
 }
 
@@ -164,8 +161,7 @@ fn a_plugins_actions_pass_the_gate_of_the_activity_it_holds() {
     r.after(1.0);
     assert_eq!(r.auto.lease_gate(&r.world, TANK, AutoDomain::Nav), None);
     r.after(601.0);
-    let away =
-        Some("This server allows Follow and Assist only while you are at the keyboard.".to_owned());
+    let away = Some("This server requires attended play for Follow and Assist.".to_owned());
     assert_eq!(r.auto.lease_gate(&r.world, TANK, AutoDomain::Nav), away);
     assert_eq!(r.auto.lease_gate(&r.world, TANK, AutoDomain::Support), away);
     assert_eq!(r.auto.lease_gate(&r.world, TANK, AutoDomain::Loot), None);
@@ -242,7 +238,7 @@ fn an_attended_feature_is_switched_on_by_a_plugin_only_while_the_player_is_at_th
     assert_eq!(
         r.auto
             .switch_by(&mut r.world, TANK, "Tank", BotFeature::SelfBuff, true),
-        Err("This server allows Auto-Buff only while you are at the keyboard.".into())
+        Err("This server requires attended play for Auto-Buff.".into())
     );
     r.auto.note_input(InputKind::Other);
     r.auto

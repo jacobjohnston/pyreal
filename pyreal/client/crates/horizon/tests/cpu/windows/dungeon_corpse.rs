@@ -186,16 +186,25 @@ fn stands_on(h: &Harness, spot: (f32, f32)) {
     );
 }
 
+/// For an administrator too, whose right click elsewhere offers Teleport Here.
 #[test]
 fn coming_back_into_the_dungeon_shows_a_corpse_out_of_sight_on_both_maps_at_once() {
-    for window in [WindowId::Map, WindowId::DungeonMap] {
+    for (window, admin) in [
+        (WindowId::Map, false),
+        (WindowId::DungeonMap, false),
+        (WindowId::Map, true),
+        (WindowId::DungeonMap, true),
+    ] {
         let mut h = Harness::with_built_in_art();
         died(&mut h, PASSAGE);
-        let back = below(HALL, 2);
+        let back = GameState {
+            is_admin: admin,
+            ..below(HALL, 2)
+        };
         enter(&mut h, &back, window);
         let (title, lines) = stone_tip(&mut h, &back, window);
         assert_eq!(title, "Your corpse");
-        assert_eq!(lines, ["50 m away.", "Right click to forget it."]);
+        assert_eq!(lines, ["50 m away.", "Right-click to forget it."]);
         assert_eq!(stone_alpha(&h, window), 255, "on the player's level");
         // Off the map east of the hall, it stands at the map's east edge.
         if window == WindowId::DungeonMap {
@@ -210,6 +219,7 @@ fn coming_back_into_the_dungeon_shows_a_corpse_out_of_sight_on_both_maps_at_once
         let mut near = below((0x0101, (80.0, -100.0, -12.0)), 2);
         h.frame(&near);
         near = in_sight(near, PASSAGE);
+        near.is_admin = admin;
         for _ in 0..3 {
             h.frame(&near);
         }
@@ -226,6 +236,10 @@ fn coming_back_into_the_dungeon_shows_a_corpse_out_of_sight_on_both_maps_at_once
         assert_eq!(h.ui.windows.waypoints.corpse.active, None);
         h.frame(&near);
         assert_eq!(stone(&h, window), None);
+        assert!(
+            h.ui.windows.dungeon.menu.is_none(),
+            "no menu over the stone"
+        );
     }
 }
 
@@ -265,7 +279,7 @@ fn a_corpse_a_level_up_is_dimmed_named_and_kept_while_the_player_walks_under_it(
         assert_eq!(title, "Your corpse");
         assert_eq!(
             lines,
-            ["20 m away.", "One level up.", "Right click to forget it."]
+            ["20 m away.", "One level up.", "Right-click to forget it."]
         );
         let alpha = stone_alpha(&h, window);
         assert!((120..=160).contains(&alpha), "drawn at {alpha} of 255");

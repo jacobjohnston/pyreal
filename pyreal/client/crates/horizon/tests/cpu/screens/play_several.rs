@@ -63,7 +63,7 @@ pub(crate) fn four() -> ClientsView {
             },
             ClientRow {
                 refused: Some(
-                    "The server refused this sign-in: too many characters from this address."
+                    "Login failed. The server reported that it is full. The limit on simultaneous logins from this IP address may have been reached."
                         .into(),
                 ),
                 signed_in: false,
@@ -185,7 +185,7 @@ fn the_characters_ticked_are_played_in_the_order_ticked() {
     ];
     let mut h = at_play_several(view(chars.clone(), ClientsView::default()));
     for name in ["Borin", "Aldric"] {
-        let tick = control(&h, &format!("tick {name}"));
+        let tick = control(&h, &format!("select {name}"));
         click(&mut h, tick);
     }
     let play = control(&h, "Play");
@@ -197,7 +197,7 @@ fn the_characters_ticked_are_played_in_the_order_ticked() {
         }]
     );
     // Unticked, it goes off the list played.
-    let tick = control(&h, "tick Borin");
+    let tick = control(&h, "select Borin");
     click(&mut h, tick);
     let asked = click(&mut h, play);
     assert_eq!(
@@ -214,13 +214,13 @@ fn rows_saying(h: &Harness, line: &str) -> usize {
 }
 
 fn tick(h: &mut Harness, name: &str) {
-    let at = control(h, &format!("tick {name}"));
+    let at = control(h, &format!("select {name}"));
     click(h, at);
 }
 
 #[test]
 fn the_first_ticked_character_of_a_denying_world_has_no_refusal_line() {
-    let deny = "This server does not allow more than one character at a time.";
+    let deny = "This server allows you to log in with only one character at a time.";
     let chars = vec![
         character("Levistras", "lev1", "Hamar", Some(deny)),
         character("Levistras", "lev2", "Eda", Some(deny)),
@@ -250,7 +250,7 @@ fn the_first_ticked_character_of_a_denying_world_has_no_refusal_line() {
 
 #[test]
 fn a_denying_world_with_a_client_already_on_it_marks_every_character() {
-    let deny = "This server does not allow more than one character at a time.";
+    let deny = "This server allows you to log in with only one character at a time.";
     let busy = |name: &str| CharacterRow {
         world_in_use: true,
         ..character("Levistras", name, name, Some(deny))
@@ -264,7 +264,7 @@ fn a_denying_world_with_a_client_already_on_it_marks_every_character() {
 
 #[test]
 fn the_held_ones_say_why_under_play() {
-    let deny = "This server does not allow more than one character at a time.";
+    let deny = "This server allows you to log in with only one character at a time.";
     let mut v = view(
         vec![
             character("Leafcull", "acct1", "Aldric", Some(deny)),
@@ -287,7 +287,7 @@ fn while_the_worlds_are_checked_and_clients_start_play_waits_and_says_so() {
     let mut v = view(chars, ClientsView::default());
     v.several.checking = true;
     let mut h = at_play_several(v.clone());
-    let tick = control(&h, "tick Aldric");
+    let tick = control(&h, "select Aldric");
     click(&mut h, tick);
     assert!(texts(&h).iter().any(|t| t == worlds::CHECKING));
     let play = control(&h, "Play");
@@ -324,7 +324,7 @@ fn the_clients_list_shows_one_client_and_four_and_each_button_asks_for_its_own()
     let h = at_play_several(view(Vec::new(), one));
     assert!(texts(&h)
         .iter()
-        .any(|t| t == "At the world list (this window)"));
+        .any(|t| t == "At the server list (this window)"));
 
     let mut h = at_play_several(view(Vec::new(), four()));
     let t = texts(&h);
@@ -339,7 +339,7 @@ fn the_clients_list_shows_one_client_and_four_and_each_button_asks_for_its_own()
         "610 MB",
         "Very low",
         "High, estimated",
-        "The server refused this sign-in: too many characters from this address.",
+        "Login failed. The server reported that it is full. The limit on simultaneous logins from this IP address may have been reached.",
         "Retry",
     ] {
         assert!(t.iter().any(|l| l == want), "{want:?} not in {t:?}");
@@ -373,7 +373,7 @@ fn the_clients_list_shows_one_client_and_four_and_each_button_asks_for_its_own()
 
 #[test]
 fn every_line_of_play_several_follows_the_text_rules() {
-    let deny = "This server does not allow more than one character at a time.";
+    let deny = "This server allows you to log in with only one character at a time.";
     let mut v = view(
         vec![character("Leafcull", "acct1", "Aldric", Some(deny))],
         four(),
@@ -383,7 +383,7 @@ fn every_line_of_play_several_follows_the_text_rules() {
         starting: vec!["Mira".into(), "Borin".into()],
         held: vec![(
             "Kaelis".into(),
-            "An account can have only one character in the world at a time.".into(),
+            "You can log in with only one character per account at a time.".into(),
         )],
     };
     let h = at_play_several(v);

@@ -141,8 +141,8 @@ pub enum CustomWorldError {
 impl core::fmt::Display for CustomWorldError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
-            CustomWorldError::NoHost => "Enter the world's host name or address.",
-            CustomWorldError::BadHost => "The host cannot contain spaces, a colon or a slash.",
+            CustomWorldError::NoHost => "A server hostname or IP address is required.",
+            CustomWorldError::BadHost => "The hostname cannot contain spaces, colons or slashes.",
             CustomWorldError::BadPort => "The port must be a number from 1 to 65535.",
             CustomWorldError::Listed(name) => return f.write_str(&listed_text(name)),
         })
@@ -155,8 +155,8 @@ impl std::error::Error for CustomWorldError {}
 #[must_use]
 pub fn listed_text(name: &str) -> String {
     format!(
-        "{name} is already on the list at this address. Log in to it with each account you play \
-         there, and they are kept together under it."
+        "{name} is already on your list at this address. Log in with each account to save it under \
+         the existing server entry."
     )
 }
 
@@ -1143,7 +1143,7 @@ mod tests {
         assert!(moved
             .unwrap_err()
             .to_string()
-            .starts_with("other.org is already on the list"));
+            .starts_with("other.org is already on your list"));
         assert!(s
             .edit_custom_world(&c, "Three, renamed", "third.org", "9000")
             .unwrap());

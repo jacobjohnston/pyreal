@@ -598,6 +598,7 @@ impl DungeonHunt {
     /// sight, and its spot is kept until the character has been there.
     pub fn observe(&mut self, now: f64, monsters: &[HuntMonster], known: impl Fn(u32) -> bool) {
         let mut live = BTreeSet::new();
+        let mut grown = BTreeSet::new();
         for c in monsters {
             if c.cell >> 16 != self.landblock {
                 continue;
@@ -605,6 +606,7 @@ impl DungeonHunt {
             live.insert(c.id);
             if !self.sightings.contains_key(&c.id) {
                 let haunt = self.found(now, c);
+                grown.insert(haunt);
                 self.sightings.insert(
                     c.id,
                     Sighting {
@@ -679,6 +681,13 @@ impl DungeonHunt {
                 x.in_view_since = None;
             }
         }
+        // The most held at once, counted once this sighting's departures are gone: one that
+        // took the place of one gone isn't a pair.
+        for cell in grown {
+            if let Some(h) = self.haunts.get_mut(&cell) {
+                h.max_live = h.max_live.max(h.live);
+            }
+        }
     }
 
     /// The sighting's cell is in view and the character close by on its level: a monster there
@@ -729,9 +738,6 @@ impl DungeonHunt {
             }
         }
         h.live += 1;
-        if h.live > h.max_live {
-            h.max_live = h.live;
-        }
         h.empty_since = None;
         h.cell
     }
@@ -1420,7 +1426,7 @@ impl DungeonHunt {
             } else {
                 format!(" ({})", g.why)
             };
-            self.say(format!("→ {}{why}", describe(&g)));
+            self.say(format!("Going to {}{why}", describe(&g)));
         }
         Decision {
             act: Act::Walk,

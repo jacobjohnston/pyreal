@@ -35,15 +35,14 @@ pub enum Group {
 
 /// Why a row does nothing, and so is not on the page.
 pub mod why {
-    pub const RIGHT_CLICK_MOUSE_LOOK: &str = "It turned the classic interface's right-click mouse \
-        look on or off; this client has no such mode.";
-    pub const STRETCH_UI: &str = "It turned the classic interface's stretched layout on or off; \
-        this client has no such layout.";
-    pub const AUTO_CREATE_SHORTCUTS: &str = "Only the classic interface made a shortcut of an \
-        item used.";
-    pub const CANCEL: &str = "Escape is this interface's own cancel key, and it is not bound.";
-    pub const REPEAT_MESSAGE: &str = "This interface's chat entry brings back earlier lines with \
-        the Up and Down arrows.";
+    pub const RIGHT_CLICK_MOUSE_LOOK: &str = "Pyreal does not support the original client's \
+        right-click mouse look.";
+    pub const STRETCH_UI: &str = "Pyreal does not support the original client's stretched \
+        interface.";
+    pub const AUTO_CREATE_SHORTCUTS: &str = "The original client created shortcuts automatically \
+        when items were used. Pyreal does not support this feature.";
+    pub const CANCEL: &str = "Escape cancels the current action and cannot be rebound.";
+    pub const REPEAT_MESSAGE: &str = "Press Up or Down in chat to recall previous messages.";
 }
 
 /// The actions with no place in the interface, which its key page leaves out: the camera views
@@ -608,6 +607,7 @@ pub const ROWS: &[Row] = &[
     row(M::OWN, "AutomationPanic", G::Other, "Panic: Stop All and Go to Peace"),
     row(M::OWN, "ToggleTravel", G::Panels, "Navigate"),
     row(M::OWN, "ToggleRynthSuite", G::Panels, "RynthSuite"),
+    row(M::OWN, "ToggleDreamWeave", G::Panels, "DreamWeave"),
     row(M::UI, "ToggleHelp", G::Other, "Help"),
     row(M::UI, "TogglePluginManager", G::Other, "Display Plugin Manager"),
     row(M::UI, "LOGOUT", G::Other, "End Character Session"),
@@ -804,7 +804,7 @@ mod tests {
             );
             assert!(!r.label.is_empty(), "{}", r.action_name);
         }
-        assert_eq!(ROWS.len(), 374);
+        assert_eq!(ROWS.len(), 375);
     }
 
     #[test]

@@ -626,7 +626,7 @@ impl Creation {
                 p,
                 ctx,
                 "Character Creation",
-                "You have not spent all your attribute credits. Create this character anyway?",
+                "Create this character with unspent attribute credits?",
                 &["Create", "Cancel"],
             ) {
                 Some(0) => {
@@ -702,7 +702,7 @@ impl Creation {
     /// Send the character, in the first free slot of the account.
     fn send(&mut self, state: &GameState, out: &mut Outcome) {
         if !self.state.set_name(self.name.trim()) {
-            self.status = Some("That name cannot be used.".into());
+            self.status = Some("That name is unusable.".into());
             return;
         }
         let Some(slot) = state.free_slot else {
@@ -1154,12 +1154,12 @@ impl Creation {
         let f = self.features;
         let mut rule = match (f.creation_credit_carry_over, f.skill_alteration) {
             (true, true) => "Skill credits you leave unspent are kept for later.".to_owned(),
-            (true, false) => "Skill credits you leave unspent are kept for later. A \
-                              specialization chosen now is permanent."
+            (true, false) => "You keep unspent skill credits. Skills you specialize now stay \
+                              specialized permanently."
                 .to_owned(),
-            (false, true) => "This world loses skill credits you leave unspent.".to_owned(),
-            (false, false) => "This world loses skill credits you leave unspent, and a \
-                               specialization chosen now is permanent."
+            (false, true) => "Unspent skill credits are lost on this server.".to_owned(),
+            (false, false) => "Unspent skill credits are lost on this server. Specializations \
+                               selected now are permanent."
                 .to_owned(),
         };
         if self.era == EraId::Eor {
@@ -1184,7 +1184,7 @@ impl Creation {
         y += 6.0 * k;
         let foot = p.wrap(
             &small,
-            "Choosing a profession sets your attributes and skills. You can change them on the \
+            "A profession sets your starting attributes and skills. You can adjust them on the \
              next pages.",
             r.w,
         );
@@ -1484,8 +1484,8 @@ impl Creation {
                 p,
                 &mut y,
                 &text,
-                "Choose every attribute and skill yourself on the next two pages. A character \
-                 built this way carries the title Adventurer.",
+                "Choose your own attributes and skills on the next two pages. You will start with \
+                 the Adventurer title.",
                 8.0,
             );
         }
@@ -1499,10 +1499,10 @@ impl Creation {
                 let credits = match (left > 0, self.features.creation_credit_carry_over) {
                     (false, _) => format!("Uses {used} of {total} skill credits."),
                     (true, true) => {
-                        format!("Uses {used} of {total} skill credits and keeps {left} for later.")
+                        format!("Uses {used} of {total} skill credits. The remaining {left} are available for later use.")
                     }
                     (true, false) => format!(
-                        "Uses {used} of {total} skill credits and leaves {left}, which are lost."
+                        "Uses {used} of {total} skill credits. The remaining {left} will be lost."
                     ),
                 };
                 para(p, &mut y, &small, &credits, 6.0);

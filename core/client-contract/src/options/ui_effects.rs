@@ -10,8 +10,8 @@ pub const UI_BLUR: &str = crate::options::names::UI_BLUR;
 pub const BLUR_CAPTION: &str = "UI Blur";
 
 /// What the check box does, for the row's tooltip.
-pub const BLUR_NOTE: &str = "Blurs the content behind a window, a menu or the chat so its text is \
-                             easier to read.";
+pub const BLUR_NOTE: &str = "Blur the background behind windows, menus and chat for easier \
+                             reading.";
 
 /// Register the check box in the option value store, on.
 pub fn register() -> usize {

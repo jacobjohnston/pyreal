@@ -313,7 +313,7 @@ fn the_gate_refuses_auto_heal_and_a_refusal_after_switching_on_stops_it() {
     assert!(run
         .printed()
         .iter()
-        .any(|l| l.contains("This server does not allow Auto-Heal.")));
+        .any(|l| l.contains("This server blocks Auto-Heal.")));
     run.host()
         .set_world_policy_from(policy(BotRule::Allow), origin.clone());
     on(&mut run);

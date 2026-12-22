@@ -144,10 +144,10 @@ impl Windows {
             let reach = crate::ui::sense::REACH as i32;
             let line = if sense.names.is_empty() {
                 format!(
-                    "Add a name to look for anything with that name within {reach} metres of you."
+                    "Add a name to look for anything with that name within {reach} meters of you."
                 )
             } else {
-                format!("Nothing with those names is within {reach} metres of you.")
+                format!("Nothing with those names is within {reach} meters of you.")
             };
             p.text(&dim, x, y + 4.0 * k, &line);
         }

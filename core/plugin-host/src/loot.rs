@@ -520,7 +520,7 @@ pub struct ReadError(pub String);
 
 impl std::fmt::Display for ReadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "the loot profile does not read: {}", self.0)
+        write!(f, "could not read the loot profile: {}", self.0)
     }
 }
 
@@ -729,6 +729,24 @@ fn read_req(ty: i64, l: &mut Lines<'_>) -> Result<Req, ReadError> {
 }
 
 impl Profile {
+    /// The character's facts that the rules read (free pack slots, level, skills), as one number
+    /// that changes when one of them does.
+    #[must_use]
+    pub fn character_key(&self, ch: &Character) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for q in self.rules.iter().flat_map(|r| &r.reqs) {
+            match q {
+                Req::PackSlotsGe(_) => (0u8, ch.main_pack_free).hash(&mut h),
+                Req::LevelGe(_) | Req::LevelLe(_) => (1u8, ch.level).hash(&mut h),
+                Req::SkillGe(_, s) => (2u8, *s, ch.skills.get(s).map(|v| v.0)).hash(&mut h),
+                Req::BaseSkill(s, ..) => (3u8, *s, ch.skills.get(s).map(|v| v.1)).hash(&mut h),
+                _ => {}
+            }
+        }
+        h.finish()
+    }
+
     /// Read a profile's text.
     ///
     /// # Errors

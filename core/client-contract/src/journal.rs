@@ -128,7 +128,9 @@ pub fn my_quests_line(text: &str) -> Option<MyQuestsLine> {
     }
     let (name, rest) = text.split_once(" - ")?;
     let (solves, rest) = rest.split_once(" solves (")?;
-    let (last, rest) = rest.split_once(")\"")?;
+    // Some servers put a space between the time and the message.
+    let (last, rest) = rest.split_once(')')?;
+    let rest = rest.trim_start().strip_prefix('"')?;
     let (message, rest) = rest.rsplit_once('"')?;
     let mut tail = rest.split_whitespace();
     let max_solves = tail.next()?.parse().ok()?;
@@ -218,7 +220,7 @@ pub fn timer_ready_line(name: &str) -> String {
 /// The chat line when a quest's timer runs out.
 #[must_use]
 pub fn quest_ready_line(title: &str) -> String {
-    format!("You may complete {title} again.")
+    format!("You can repeat {title} now.")
 }
 
 /// One journal page.

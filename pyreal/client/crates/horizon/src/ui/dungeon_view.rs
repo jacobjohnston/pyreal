@@ -643,6 +643,12 @@ pub fn world(block: u16, (x, y): (f32, f32), z: f32) -> MapSpot {
 /// then the nearest.
 #[must_use]
 pub fn floor_under(scene: &Scene<'_>, spot: (f32, f32)) -> Option<f32> {
+    floor_cell_under(scene, spot).map(|(_, z)| z)
+}
+
+/// The room (its low 16 bits) and floor height under `spot`, as [`floor_under`] picks the level.
+#[must_use]
+pub fn floor_cell_under(scene: &Scene<'_>, spot: (f32, f32)) -> Option<(u16, f32)> {
     let mut order: Vec<usize> = (0..scene.floors.levels.len())
         .filter(|l| {
             scene
@@ -653,7 +659,7 @@ pub fn floor_under(scene: &Scene<'_>, spot: (f32, f32)) -> Option<f32> {
     order.sort_by_key(|l| l.abs_diff(scene.level));
     order
         .into_iter()
-        .find_map(|l| scene.floors.floor_z(l, spot))
+        .find_map(|l| scene.floors.floor_cell(l, spot))
 }
 
 /// The steps of `nav` as they stand on the floors of `scene`; none while its route is off.
@@ -999,7 +1005,7 @@ pub fn step_tip(nav: &NavView, floors: &Floors, s: &Placed) -> (String, Vec<Stri
     }
     if let Some((l, z)) = s.level {
         lines.push(format!(
-            "Level {}, height {z:.1} metres.",
+            "Level {}, height {z:.1} meters.",
             floors.levels.len() - l
         ));
     }

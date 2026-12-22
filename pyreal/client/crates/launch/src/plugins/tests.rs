@@ -241,7 +241,7 @@ fn a_release_needing_a_newer_dereth_is_listed_but_not_installed() {
             .install(OTHER, "org.example.later", &later)
             .unwrap_err()
             .to_string(),
-        "Meter needs a newer Dereth (plugin API 0.9)"
+        "Meter requires a newer client with plugin API 0.9"
     );
 }
 
@@ -363,7 +363,7 @@ fn an_update_is_a_newer_release_and_the_setting_decides_which_apply_on_their_own
     shelf.set_auto_update(AutoUpdate::None).expect("set");
     assert_eq!(
         shelf.said_waiting().as_deref(),
-        Some("2 plugin updates are waiting.")
+        Some("2 plugin updates available.")
     );
     let waits = shelf.view().installed[1].update.clone().expect("waiting");
     assert_eq!(
@@ -785,7 +785,7 @@ Updated Meter to 1.1.0."
         asked.push(d.url);
     }
     assert_eq!(asked, [FIRST_PARTY, OTHER]);
-    assert_eq!(walk.said(&shelf), "1 plugin update is waiting.");
+    assert_eq!(walk.said(&shelf), "1 plugin update available.");
 }
 
 // ----- folders on this computer -------------------------------------------------------------------
@@ -925,7 +925,7 @@ fn a_folder_whose_plugins_are_all_further_down_is_refused() {
     assert_eq!(
         refused.unwrap_err().to_string(),
         format!(
-            "{} has no plugin.toml, and neither do the folders in it",
+            "No plugin.toml file was found in {} or its subfolders",
             code.display()
         )
     );
@@ -941,11 +941,11 @@ fn a_folder_whose_plugins_are_all_further_down_is_refused() {
     let view = shelf.view();
     assert_eq!(
         view.local[0].problem.as_deref(),
-        Some("This folder no longer holds a plugin.")
+        Some("No plugin found in this folder.")
     );
     assert_eq!(
         view.local[1].problem.as_deref(),
-        Some("This folder is not there any more.")
+        Some("Folder no longer exists.")
     );
     assert!(shelf.offered_packages().is_empty());
 }
@@ -1022,7 +1022,7 @@ fn of_two_plugins_on_this_computer_with_one_id_the_first_on_the_list_is_loaded()
     assert_eq!(taken, [false, true, false]);
     assert_eq!(
         shelf.view().local[2].problem.as_deref(),
-        Some("Its plugins are listed under another folder on the list.")
+        Some("These plugins already appear under another folder.")
     );
 }
 
@@ -1043,7 +1043,7 @@ fn taking_a_folder_off_the_list_deletes_nothing_and_a_folder_with_no_plugin_says
     assert_eq!(view.local[0].name, "mine");
     assert_eq!(
         view.local[0].problem.as_deref(),
-        Some("This folder no longer holds a plugin.")
+        Some("No plugin found in this folder.")
     );
     assert!(shelf.offered_packages().is_empty());
     let gone = dir.0.join("gone");
@@ -1052,7 +1052,7 @@ fn taking_a_folder_off_the_list_deletes_nothing_and_a_folder_with_no_plugin_says
     std::fs::remove_dir_all(&gone).expect("removed");
     assert_eq!(
         shelf.view().local[1].problem.as_deref(),
-        Some("This folder is not there any more.")
+        Some("Folder no longer exists.")
     );
     // A manifest that does not read says why, and is still offered: the client says so too.
     let broken = dir.0.join("broken");
@@ -1064,7 +1064,7 @@ fn taking_a_folder_off_the_list_deletes_nothing_and_a_folder_with_no_plugin_says
         view.local[2]
             .problem
             .as_deref()
-            .is_some_and(|p| p.starts_with("Its plugin.toml does not read")),
+            .is_some_and(|p| p.starts_with("The plugin.toml file could not be read")),
         "{:?}",
         view.local[2]
     );
@@ -1283,6 +1283,6 @@ fn a_plugin_needing_a_feature_this_client_lacks_says_which_and_does_not_install(
     shelf.add_local(&folder).expect("added");
     assert_eq!(
         shelf.view().local[0].problem.as_deref(),
-        Some("It needs craft.newer, which this Pyreal does not have yet.")
+        Some("This plugin requires craft.newer, which this version of Pyreal does not support.")
     );
 }

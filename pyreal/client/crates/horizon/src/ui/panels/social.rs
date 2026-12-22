@@ -397,7 +397,7 @@ impl Windows {
             if friends.is_empty() {
                 // A 1999 world's server keeps the list and tells it in chat.
                 let empty = if state.wire_1999 {
-                    "This world keeps the list. Show List asks for it."
+                    "Select Show List to request the list from the server."
                 } else {
                     "No friends yet."
                 };

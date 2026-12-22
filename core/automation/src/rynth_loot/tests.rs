@@ -211,7 +211,7 @@ fn a_corpse_whose_way_set_off_a_trap_is_left_and_one_past_lava_is_still_looted()
     assert!(
         notes(&e)
             .iter()
-            .any(|n| n.ends_with("was left because the way to it set off the Tusker's Friend.")),
+            .any(|n| n.ends_with("after triggering the Tusker's Friend on approach.")),
         "{:?}",
         notes(&e)
     );
@@ -694,7 +694,9 @@ fn a_corpse_that_never_opens_is_given_up_and_the_next_one_looted() {
     e.run(150);
     assert_eq!(taken(&e), [SWORD]);
     assert!(
-        notes(&e).iter().any(|n| n.contains("given up")),
+        notes(&e)
+            .iter()
+            .any(|n| n.contains("Retrying in 30 seconds")),
         "{:?}",
         notes(&e)
     );
@@ -1011,6 +1013,53 @@ fn rares_mode_takes_rares_and_needed_mana_stones_only() {
     let mut got = taken(&e);
     got.sort_unstable();
     assert_eq!(got, [RING, CLOAK]);
+}
+
+#[test]
+fn rares_mode_takes_only_the_stones_the_items_list_names_with_tapping_off_too() {
+    let mut inv = inventory(20);
+    put(&mut inv, thing(STONE, "Aligned Mana Stone", ME));
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of a Drudge", 2.0),
+        vec![
+            thing(SWORD, "Aligned Mana Stone", CORPSE),
+            thing(CLOAK, "Greater Mana Stone", CORPSE),
+        ],
+    );
+    let settings = RynthSettings {
+        rares_mode: true,
+        mana_tapping: false,
+        mana_stones_keep: 2,
+        ..RynthSettings::default()
+    };
+    let mut e = with(settings.clone(), inv.clone());
+    e.engine
+        .set_option(
+            BotFeature::Loot,
+            "rynth_stone_names",
+            "Aligned Mana Stone\nMana Charge",
+        )
+        .expect("taken");
+    e.run(80);
+    assert_eq!(taken(&e), [SWORD], "the named stone, under the keep count");
+
+    // At the keep count of named stones, none; with none named and tapping off, none either.
+    let mut e = with(
+        RynthSettings {
+            mana_stones_keep: 1,
+            ..settings.clone()
+        },
+        inv.clone(),
+    );
+    e.engine
+        .set_option(BotFeature::Loot, "rynth_stone_names", "Aligned Mana Stone")
+        .expect("taken");
+    e.run(80);
+    assert!(taken(&e).is_empty(), "{:?}", taken(&e));
+    let mut e = with(settings, inv);
+    e.run(80);
+    assert!(taken(&e).is_empty(), "{:?}", taken(&e));
 }
 
 #[test]
@@ -2430,7 +2479,7 @@ fn a_nearby_chest_whose_way_set_off_a_trap_is_left_for_good() {
     e.run(300);
     assert!(
         notes(&e).iter().any(|n| n
-            .ends_with("the Chest was left because the way to it set off the Tusker's Friend.")),
+            .ends_with("the Chest was left because approaching it triggered the Tusker's Friend.")),
         "{:?}",
         notes(&e)
     );

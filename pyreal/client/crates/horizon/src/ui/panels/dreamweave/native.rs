@@ -1,11 +1,12 @@
 //! The DreamWeave window in the client's own look: a header with the character and when it was
-//! read, and seven pages (Overview, Quests, Abilities, Bank, Mule, Leaderboards, Server) of cards,
+//! read, and eight pages (Overview, Quests, Abilities, Bank, Mule, Market, Leaderboards, Server) of cards,
 //! lists and buttons that act, each sending DreamWeave's own command.
 
 pub mod guide_page;
+pub mod market_page;
 pub mod mule_page;
 
-use super::{abilities, boards, guide, mule, quests, server, web, xp_bonus, DreamWeave};
+use super::{abilities, boards, guide, quests, server, web, xp_bonus, DreamWeave};
 use crate::art::Family;
 use crate::draw::Rect;
 use crate::ui::game::GameState;
@@ -15,31 +16,34 @@ use crate::ui::quiet::Ask;
 use crate::ui::Outcome;
 
 /// The pages, in their tabs' order.
-pub const PAGES: [&str; 7] = [
+pub const PAGES: [&str; 8] = [
     "Overview",
     "Quests",
     "Abilities",
     "Bank",
     "Mule",
+    "Market",
     "Leaderboards",
     "Server",
 ];
 
 /// Each page's mark on its tab: one of the interface's own pieces.
-const PAGE_MARKS: [&str; 7] = [
+const PAGE_MARKS: [&str; 8] = [
     "menu.character",
     "menu.journal",
     "menu.spellbook",
     "icon.coins",
     "icon.chest",
+    "icon.bag",
     "menu.allegiance",
     "menu.settings",
 ];
 
-/// The Quests, Mule and Leaderboards pages' places among the pages.
+/// The Quests, Mule, Market and Leaderboards pages' places among the pages.
 pub const QUESTS_PAGE: usize = 1;
 pub const MULE_PAGE: usize = 4;
-pub const BOARDS_PAGE: usize = 5;
+pub const MARKET_PAGE: usize = 5;
+pub const BOARDS_PAGE: usize = 6;
 
 /// The Bank page's amount and character boxes.
 pub const AMOUNT_FIELD: u32 = 0x0D57_0001;
@@ -131,6 +135,10 @@ impl DreamWeave {
             Ask::MuleSalvage => "Reading your mule's setting".to_owned(),
             Ask::MuleStatus => "Reading your mule's level".to_owned(),
             Ask::MuleSearch => "Searching the mules".to_owned(),
+            Ask::MarketSearch => "Searching the in-game market".to_owned(),
+            Ask::MarketVault => "Loading items from your mule".to_owned(),
+            Ask::MarketMine => "Loading your listings".to_owned(),
+            Ask::MarketHistory => "Loading your market history".to_owned(),
         }
     }
 
@@ -213,6 +221,7 @@ impl DreamWeave {
             2 => self.abilities_page(p, ctx, inner, &mut pg, &st, out),
             3 => self.bank_page(p, ctx, inner, pg, &st, out),
             MULE_PAGE => self.mule_page(p, ctx, inner, &mut pg, &st, out),
+            MARKET_PAGE => self.market_page(p, ctx, inner, &mut pg, &st),
             BOARDS_PAGE => self.boards_page(p, ctx, inner, &pg, &st),
             _ => self.server_page(p, ctx, inner, &st, out),
         }
@@ -235,6 +244,7 @@ impl DreamWeave {
             }
             3 => self.want(Ask::Bank),
             MULE_PAGE => self.mule_shown(),
+            MARKET_PAGE => self.market_shown(),
             BOARDS_PAGE => self.want(Ask::Board(self.board)),
             _ => {}
         }
@@ -391,15 +401,6 @@ impl DreamWeave {
         );
         if kit::button(p, ctx, b, "Deposit", true) {
             self.deposit_asked = true;
-        }
-        // DreamWeave says where the mule may come: its storage in town, a fighter elsewhere.
-        let mule = Rect::new(b.x - 128.0 * k, b.y, 120.0 * k, b.h);
-        if kit::button(p, ctx, mule, "Summon Mule", true) {
-            self.mule.say("/mule".to_owned());
-        }
-        if ctx.over(&mule) {
-            let tip = mule::summon_tip(self.mule.area.as_deref());
-            self.tip = Some(("Summon Mule".to_owned(), tip));
         }
         // Class ability points.
         let c = pad(cards[2], k);
@@ -2507,8 +2508,7 @@ fn share_tip(rewards: &[String], span: Option<u64>, level: u32) -> Option<(Strin
     let mut says = vec![
         "This reward pays a share of the experience from your level to the next.".to_owned(),
         if span == 0 {
-            "Your character is at the top of DreamWeave's level chart, so it pays nothing more."
-                .to_owned()
+            "You have reached DreamWeave's level cap. No further level rewards.".to_owned()
         } else {
             format!(
                 "For this character at level {level} it is worth {} XP.",

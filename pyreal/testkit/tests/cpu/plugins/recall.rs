@@ -1,6 +1,6 @@
 //! The recalls the client's automation makes by itself, through the real client over a scripted
 //! world: Recall On Death by a spell once the character is back, and Recall When Low On
-//! Components pausing the run and recalling to the lifestone.
+//! Components stopping the run and recalling to the lifestone.
 
 use pyreal_plugin_api::BotFeature;
 use pyreal_plugin_host::automation::Ask;
@@ -116,7 +116,7 @@ fn with_no_recall_chosen_a_death_never_recalls() {
 }
 
 #[test]
-fn low_components_pause_the_run_and_recall_to_the_lifestone_until_it_lands() {
+fn low_components_stop_the_run_and_recall_to_the_lifestone_until_it_lands() {
     let (mut run, _dir) = rig(
         "low-components",
         "recall_low_components = true\nlow_scarabs = 2\nlow_tapers = 10\n",
@@ -145,7 +145,7 @@ fn low_components_pause_the_run_and_recall_to_the_lifestone_until_it_lands() {
     };
     assert!(!lines(&mut run)
         .iter()
-        .any(|l| l.starts_with("Low on components")));
+        .any(|l| l.starts_with("Low components")));
     if let Some(w) = run
         .world_mut()
         .weenie_mut(pyreal_primitives::ObjectId(SCARABS))
@@ -156,9 +156,16 @@ fn low_components_pause_the_run_and_recall_to_the_lifestone_until_it_lands() {
     let log = lines(&mut run);
     assert!(
         log.contains(
-            &"Low on components (Lead Scarab 2): paused, recalling to the lifestone.".to_owned()
+            &"Low components (Lead Scarab 2). Macro stopped, recalling to the lifestone."
+                .to_owned()
         ),
         "{log:?}"
+    );
+    // Stopped as RynthAi stops the macro, not paused: off until the player starts it again.
+    let phase = run.host().automation().expect("engine").engine.phase();
+    assert!(
+        matches!(phase, pyreal_automation::Phase::Stopped(_)),
+        "{phase:?}"
     );
     assert_eq!(said(&run), 1, "{:?}", run.sent());
     // Refused (too busy with a cast, say), it is tried again 8 s on.

@@ -736,7 +736,7 @@ fn a_starvation_turn_is_said_once_while_a_held_action_keeps_it_waiting() {
     {
         let mut b = heal.script.borrow_mut();
         b.want = Some("health is low".into());
-        b.repeat = Some(action(ActionKind::Cast, "going into the magic stance"));
+        b.repeat = Some(action(ActionKind::Cast, "going into magic mode"));
     }
     // Auto-Heal chooses afresh after a hold, as the live one does.
     r.auto.add(Box::new(Shaped {

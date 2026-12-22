@@ -671,8 +671,7 @@ impl MetaFace {
                 warn,
                 "Not saved",
                 0,
-                "This meta has no file yet. Save As names one, and after that every change saves on its own."
-                    .to_owned(),
+                "Use Save As to name this meta. Further changes save automatically.".to_owned(),
                 true,
             );
         }

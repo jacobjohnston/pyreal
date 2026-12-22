@@ -306,7 +306,7 @@ fn a_failed_send_offers_to_try_again() {
     h.ui.windows.bug_report.view.can_send = true;
     type_into(&mut h, &state, "Title", "Trees flicker");
     h.ui.windows.bug_report.view.status = Status::Failed {
-        message: "The report couldn't reach the Pyreal website.".into(),
+        message: "The Pyreal website did not respond.".into(),
         retry: true,
     };
     h.frame(&state);
@@ -330,7 +330,7 @@ fn a_refused_report_offers_a_new_one() {
     let mut h = opened(&state);
     h.ui.windows.bug_report.view.can_send = true;
     h.ui.windows.bug_report.view.status = Status::Failed {
-        message: "Bug reports are closed for now.".into(),
+        message: "The report service is temporarily closed.".into(),
         retry: false,
     };
     h.frame(&state);

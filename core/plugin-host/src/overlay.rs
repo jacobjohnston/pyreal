@@ -334,7 +334,7 @@ impl Marker {
             x => x
                 .as_f64()
                 .filter(|m| m.is_finite() && (0.0..=500.0).contains(m))
-                .ok_or_else(|| bad(format!("{k} is a number of metres from 0 to 500"))),
+                .ok_or_else(|| bad(format!("{k} is a number of meters from 0 to 500"))),
         };
         let radius = metres("radius", 1.0)?;
         let height = metres(

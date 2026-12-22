@@ -439,7 +439,7 @@ fn a_teleport_the_hunt_did_not_make_out_of_the_area_pauses_it_until_the_characte
     assert!(
         b.log()
             .iter()
-            .any(|l| l.contains("A teleport it didn't make left the character 1000 metres")),
+            .any(|l| l.contains("A teleport it didn't make moved you 1000 m from the center.")),
         "{:?}",
         b.log()
     );
@@ -450,7 +450,7 @@ fn a_teleport_the_hunt_did_not_make_out_of_the_area_pauses_it_until_the_characte
     assert!(b
         .log()
         .iter()
-        .any(|l| l.ends_with("The character is back in the area, so it goes on.")));
+        .any(|l| l.ends_with("Back in the hunting area. Resuming.")));
 }
 
 /// The player's own trip from Travel that ends outside the area pauses it the same way.
@@ -472,7 +472,7 @@ fn the_player_s_trip_from_travel_ending_out_of_the_area_pauses_it() {
     assert!(
         b.log()
             .iter()
-            .any(|l| l.contains("Your trip from Travel left the character 300 metres")),
+            .any(|l| l.contains("Your trip from Travel moved you 300 m from the center.")),
         "{:?}",
         b.log()
     );

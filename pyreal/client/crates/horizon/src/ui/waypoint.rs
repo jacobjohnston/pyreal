@@ -337,10 +337,13 @@ impl Waypoints {
         match command {
             WaypointCommand::Show => match &self.active {
                 Some(w) => match &w.name {
-                    Some(name) => format!("The waypoint is {name} at {}.", place_text(w.ns, w.ew)),
-                    None => format!("The waypoint is at {}.", place_text(w.ns, w.ew)),
+                    Some(name) => format!(
+                        "The current waypoint is {name} at {}.",
+                        place_text(w.ns, w.ew)
+                    ),
+                    None => format!("The current waypoint is at {}.", place_text(w.ns, w.ew)),
                 },
-                None => "No waypoint is set.".to_owned(),
+                None => "No waypoint set.".to_owned(),
             },
             WaypointCommand::Set { .. } if self.exploring => NONE_EXPLORING.to_owned(),
             WaypointCommand::Set { ns, ew, name } => {
@@ -355,9 +358,9 @@ impl Waypoints {
                 let was = self.active.is_some();
                 self.clear();
                 if was {
-                    "The waypoint is cleared.".to_owned()
+                    "Waypoint cleared.".to_owned()
                 } else {
-                    "No waypoint is set.".to_owned()
+                    "No waypoint set.".to_owned()
                 }
             }
         }
@@ -613,7 +616,7 @@ mod tests {
         let arrived = again.arrive((41.6 - 9.0 / METRES_PER_UNIT, 33.9));
         assert_eq!(arrived.map(|a| a.label()), Some("The well".to_owned()));
         assert!(!dir.join(file_name("127.0.0.1:9000|Ardent")).exists());
-        assert_eq!(again.command(WaypointCommand::Show), "No waypoint is set.");
+        assert_eq!(again.command(WaypointCommand::Show), "No waypoint set.");
         assert_eq!(parse("ns=1\nname=x\n"), None, "no east");
         std::fs::remove_dir_all(&dir).ok();
     }

@@ -451,7 +451,7 @@ impl Session {
         if opts.auto_accept && !opts.trusted && !self.added.is_empty() {
             let who = self.partner_name.clone();
             self.say(format!(
-                "you have to accept this one. {who} has no profile of their own and isn't on your \
+                "you need to accept this one. {who} has no profile of their own and is not on your \
                  auto-accept list."
             ));
         }

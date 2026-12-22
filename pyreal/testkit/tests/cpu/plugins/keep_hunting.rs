@@ -139,7 +139,7 @@ fn a_death_through_the_client_comes_back_with_vitae_walks_back_and_takes_the_cor
     let order = [
         at("Death recovery: Died around 42.1N 33.6E to a Drudge Skulker."),
         at("Death recovery: Came back to life with 5 percent vitae."),
-        at("Death recovery: Walked back 120 metres to where the character died."),
+        at("Death recovery: Walked 120 meters back to the location of death."),
         at("Corpse recovery: Took 2 items back from the corpse."),
         at("Death recovery: Back where the hunt began"),
     ];
@@ -168,14 +168,14 @@ fn the_way_back_is_the_clients_cheapest_journey_walking_a_portal_or_a_recall() {
             LIFESTONE,
             vec![],
             vec![],
-            "Walked back 120 metres",
+            "Walked 120 meters back",
         ),
         (
             "a portal",
             far,
             vec![portal((far.0, far.1 + 0.02), near_hunt)],
             vec![],
-            "Went back by 1 portal, walking",
+            "Returned to the location of death via 1 portal, including",
         ),
         (
             "a recall",
@@ -186,7 +186,7 @@ fn the_way_back_is_the_clients_cheapest_journey_walking_a_portal_or_a_recall() {
                 to: pyreal_plugin_host::places::from_coords(near_hunt.0, near_hunt.1, 0.0)
                     .expect("on the map"),
             }],
-            "Went back by 1 recall",
+            "Returned to the location of death via 1 recall",
         ),
     ] {
         let (mut run, mut dir) = rig(&format!("keep-hunting-way-{}", name.replace(' ', "-")), "");
@@ -229,7 +229,7 @@ fn the_corpse_is_left_where_the_world_does_not_allow_looting_through_the_client(
     run.advance(120.0);
     assert!(has(
         &mut run,
-        "Corpse recovery: The corpse was left because this server does not allow Auto-Loot."
+        "Corpse recovery: The corpse was left because this server blocks Auto-Loot."
     ));
     assert_ne!(run.container_of(0x8000_0921), Some(SCRIPTED_PLAYER));
     assert!(

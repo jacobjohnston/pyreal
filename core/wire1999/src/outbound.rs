@@ -45,10 +45,10 @@ pub const TEXT_MAX: usize = 65_534;
 /// The chat type of the lines this module tells the player.
 pub const REFUSAL_TEXT_TYPE: u32 = 0x1A;
 /// Told when an action has no 1999 form.
-pub const NOT_IN_THIS_WORLD: &str = "That action is not available in this world.";
+pub const NOT_IN_THIS_WORLD: &str = "That action is unavailable in this world.";
 /// Told when text has a character the 1999 wire cannot carry.
 pub const TEXT_NOT_SENDABLE: &str =
-    "That text has a character this world cannot take, so it was not sent.";
+    "The text was not sent. It contains a character that this server does not support.";
 /// Told when text is longer than the 1999 wire allows.
 pub const TEXT_TOO_LONG: &str = "That text is too long for this world, so it was not sent.";
 

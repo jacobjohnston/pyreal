@@ -2189,16 +2189,16 @@ fn solid(t: &toml::Table) -> Result<ManifestMaterial, ManifestError> {
     let colour = match t.get("colour").and_then(toml::Value::as_str).map(str::trim) {
         Some(c) => match u32::from_str_radix(c.trim_start_matches("0x"), 16) {
             Ok(c) => c,
-            Err(_) => return fail(format!("colour {c:?} is not 0x and eight hex digits")),
+            Err(_) => return fail(format!("color {c:?} is not 0x and eight hex digits")),
         },
-        None => return fail("no colour"),
+        None => return fail("no color"),
     };
     #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     // Metres, well inside both types' range.
     let size = match t.get("size") {
         Some(toml::Value::Float(f)) if *f >= 0.05 && *f <= 100.0 => *f as f32,
         Some(toml::Value::Integer(i)) if (1..=100).contains(i) => *i as f32,
-        _ => return fail("size is not a number of metres from 0.05 to 100"),
+        _ => return fail("size is not a number of meters from 0.05 to 100"),
     };
     material_with(
         t,
@@ -2443,10 +2443,10 @@ fn light(t: &toml::Table) -> Result<ManifestLight, ManifestError> {
                 {
                     Some([r, g, b])
                 }
-                _ => return fail("colour is not three numbers from 0 to 1, one above 0"),
+                _ => return fail("color is not three numbers from 0 to 1, one above 0"),
             }
         }
-        Some(_) => return fail("colour is not three numbers from 0 to 1, one above 0"),
+        Some(_) => return fail("color is not three numbers from 0 to 1, one above 0"),
     };
     Ok(ManifestLight {
         object,
@@ -2910,7 +2910,7 @@ fn colour(t: &toml::Table, key: &str) -> Result<Option<[f32; 3]>, ManifestError>
         .filter(|h| h.len() == 6)
         .and_then(|h| u32::from_str_radix(h, 16).ok());
     let Some(hex) = hex else {
-        return fail(format!("{key} is not a colour as \"#RRGGBB\""));
+        return fail(format!("{key} is not a color as \"#RRGGBB\""));
     };
     let channel = |shift: u32| {
         let c = f32::from(u8::try_from((hex >> shift) & 0xFF).unwrap_or(0)) / 255.0;
@@ -3287,10 +3287,10 @@ fn dated(t: &toml::Table) -> Result<ManifestModel, ManifestError> {
                 (Some(x), Some(y)) if (0.0..=192.0).contains(&x) && (0.0..=192.0).contains(&y) => {
                     [x as f32, y as f32]
                 }
-                _ => return fail("at is not two block metres from 0 to 192"),
+                _ => return fail("at is not two block meters from 0 to 192"),
             }
         }
-        _ => return fail("at is not two block metres from 0 to 192"),
+        _ => return fail("at is not two block meters from 0 to 192"),
     };
     let within = number(t, "within")?.unwrap_or(2.0);
     if !(0.01..=50.0).contains(&within) {

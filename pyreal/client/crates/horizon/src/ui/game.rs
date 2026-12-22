@@ -417,6 +417,8 @@ pub struct Spell {
     /// What the icon is composed with: the first component's power and the spell's bitfield.
     pub icon_power: u32,
     pub bitfield: u32,
+    /// What the spell is about, which its tab's filters go by.
+    pub topic: Option<pyreal_client_contract::spellbook::SpellTopic>,
 }
 
 /// An administrator's teleport aimed over the world: the place under the pointer and what the
@@ -586,6 +588,8 @@ pub struct GameState {
     pub xp_this: Option<u64>,
     /// Nothing more is owed for a level: the last level, or the cap.
     pub xp_capped: bool,
+    /// The total experience that reaches each level, by level, from the game's table.
+    pub level_totals: std::sync::Arc<[u64]>,
     pub pyreals: u64,
     pub burden: Option<f32>,
     pub vitae: Option<f32>,
@@ -959,7 +963,7 @@ impl GameState {
         if self.allows_feature(key) {
             return None;
         }
-        let mut why = "This world turns this off.".to_owned();
+        let mut why = "Disabled by the server.".to_owned();
         if let Some(note) = self.world_policy.notes.as_deref().map(str::trim) {
             if !note.is_empty() {
                 why.push(' ');
@@ -1321,7 +1325,7 @@ mod world_feature_tests {
         assert!(state.allows_feature("dungeon_map"));
         assert_eq!(
             state.feature_refusal("sense").as_deref(),
-            Some("This world turns this off. Finding things past the radar is not allowed here.")
+            Some("Disabled by the server. Finding things past the radar is not allowed here.")
         );
     }
 }

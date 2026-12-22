@@ -211,10 +211,10 @@ pub fn num(v: f64) -> String {
     }
 }
 
-/// "9% -> 10.62%": the value with no skill, then with it.
+/// "9% to 10.62%": the value with no skill, then with it.
 #[must_use]
 pub fn pair(row: &Row, base: f64, with: f64) -> String {
-    format!("{} -> {}", row.text(base), row.text(with))
+    format!("{} to {}", row.text(base), row.text(with))
 }
 
 /// A number the skill does not change.

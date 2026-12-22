@@ -621,10 +621,7 @@ impl Fletcher {
         } else if !tier.is_empty() {
             self.reset(
                 now,
-                &format!(
-                    "There is no ammunition and there are no bundles of {tier}. Ammo to make is \
-                     {tier} only."
-                ),
+                &format!("Out of ammunition and {tier} bundles. Crafting is limited to {tier}."),
                 false,
             );
         } else {

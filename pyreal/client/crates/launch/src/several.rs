@@ -51,10 +51,11 @@ impl WorldRule {
 }
 
 /// What a held character's row says when its world allows one character at a time.
-pub const ONE_AT_A_TIME: &str = "This server does not allow more than one character at a time.";
+pub const ONE_AT_A_TIME: &str =
+    "This server allows you to log in with only one character at a time.";
 
 /// What a held character's row says when another character of its account plays.
-pub const ONE_PER_ACCOUNT: &str = "An account can have only one character in the world at a time.";
+pub const ONE_PER_ACCOUNT: &str = "You can log in with only one character per account at a time.";
 
 /// Whether a ticked character plays.
 #[derive(Debug, Clone, PartialEq, Eq)]

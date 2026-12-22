@@ -553,7 +553,7 @@ pub fn read_route(folder: &Path, name: &str) -> Option<Vec<String>> {
     let inside = path
         .components()
         .all(|c| !matches!(c, std::path::Component::ParentDir));
-    if !inside {
+    if !inside || !super::files::stays_inside(name) {
         return None;
     }
     let text = std::fs::read_to_string(&path).ok()?;
@@ -665,7 +665,7 @@ impl MetaSaver {
     ) -> bool {
         if path.is_empty() {
             return self.refuse(
-                "Not saved, because this meta has no file yet. Save As names one, and after that every change saves on its own.",
+                "Changes not saved. Use Save As to name this meta and enable autosave.",
                 path,
                 change,
             );

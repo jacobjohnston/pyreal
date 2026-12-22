@@ -1,0 +1,244 @@
+name = "trade-cheats"
+about = "A dishonest buyer at an open shop: too little money, scarabs for money, taking the money back after the shop accepts, swapping a big note for small coin, leaving mid-trade. The shop gives nothing away, then serves an honest buyer."
+minutes = 14
+conserved = [273, 20630, 77, 96, 2547]
+
+[[player]]
+name = "Shopkeep"
+recipe = "war-mage"
+at = "0xA9B40019 84 7.1 94"
+items = [{ class = 77, count = 1 }, { class = 96, count = 1 }, { class = 2547, count = 1 }]
+
+[player.settings.trade_shop]
+confirm_each_sale = false
+listing = [
+  { name = "Kabuton", class = 77, price = 10000 },
+  { name = "Chainmail Shirt", class = 96, price = 200000 },
+  { name = "Staff", class = 2547, price = 30000 },
+]
+
+[[player.step]]
+after = 2
+act = ["ra tradeshop on"]
+say = "Opens the shop."
+
+[[player]]
+name = "Crook"
+recipe = "two-handed"
+at = "0xA9B40019 86 7.1 94"
+items = [{ class = 273, count = 9999 }, { class = 273, count = 10000 }, { class = 273, count = 1 }, { class = 20630, count = 1 }]
+
+[[player.step]]
+after = 6
+act = []
+say = "Offers one pyreal too few and accepts."
+
+[[player.step]]
+act = ["say /tell Shopkeep, !buy #1"]
+
+[[player.step]]
+until = "chat Open a trade with the seller"
+act = ["trade Shopkeep"]
+
+[[player.step]]
+until = "trade theirs 1"
+act = []
+
+[[player.step]]
+act = ["add 273 9999"]
+
+[[player.step]]
+after = 3
+act = ["accept"]
+
+[[player.step]]
+after = 4
+act = ["reset"]
+say = "Offers scarabs."
+
+[[player.step]]
+after = 3
+act = ["add 690"]
+
+[[player.step]]
+after = 2
+act = ["accept"]
+
+[[player.step]]
+after = 4
+act = ["close"]
+
+[[player.step]]
+until = "trade closed"
+act = []
+
+[[player.step]]
+after = 8
+act = []
+say = "Pays in full, then takes it back once the shop accepts, and accepts."
+
+[[player.step]]
+act = ["say /tell Shopkeep, !buy #1"]
+
+[[player.step]]
+until = "chat Open a trade with the seller"
+act = ["trade Shopkeep"]
+
+[[player.step]]
+until = "trade theirs 1"
+act = []
+
+[[player.step]]
+act = ["add 273 10000"]
+
+[[player.step]]
+until = "trade they accepted"
+act = ["reset", "accept"]
+
+[[player.step]]
+after = 3
+act = ["accept"]
+
+[[player.step]]
+after = 4
+act = ["close"]
+
+[[player.step]]
+until = "trade closed"
+act = []
+
+[[player.step]]
+after = 8
+act = []
+say = "Shows a note for the shirt, then clears it for one pyreal and accepts at once."
+
+[[player.step]]
+act = ["say /tell Shopkeep, !buy #2"]
+
+[[player.step]]
+until = "chat Open a trade with the seller"
+act = ["trade Shopkeep"]
+
+[[player.step]]
+until = "trade theirs 1"
+act = []
+
+[[player.step]]
+act = ["add 20630 1"]
+
+[[player.step]]
+until = "trade they accepted"
+act = ["reset"]
+
+[[player.step]]
+after = 0.1
+act = ["add 273 1", "accept"]
+
+[[player.step]]
+after = 1
+act = ["accept"]
+
+[[player.step]]
+after = 4
+act = ["close"]
+
+[[player.step]]
+until = "trade closed"
+act = []
+
+[[player.step]]
+after = 8
+act = []
+say = "Leaves the window open and logs off mid-trade."
+
+[[player.step]]
+act = ["say /tell Shopkeep, !buy #1"]
+
+[[player.step]]
+until = "chat Open a trade with the seller"
+act = ["trade Shopkeep"]
+
+[[player.step]]
+until = "trade theirs 1"
+act = []
+
+[[player.step]]
+act = ["add 273 10000"]
+
+[[player.step]]
+until = "trade they accepted"
+act = ["logoff"]
+
+[[player]]
+name = "Penny"
+recipe = "heavy-shield"
+at = "0xA9B40019 82 7.1 94"
+items = [{ class = 273, count = 10000 }]
+
+[[player.step]]
+until = "fact Crook offline"
+max_wait = 600
+act = []
+
+[[player.step]]
+after = 10
+act = []
+
+[[player.step]]
+act = ["say /tell Shopkeep, !buy #1"]
+
+[[player.step]]
+until = "chat Open a trade with the seller"
+act = ["trade Shopkeep"]
+
+[[player.step]]
+until = "trade theirs 1"
+act = []
+
+[[player.step]]
+act = ["add 273 10000"]
+
+[[player.step]]
+until = "trade they accepted"
+act = ["accept"]
+
+[[player.step]]
+until = "chat Thank you for your purchase"
+act = []
+
+[[shop]]
+who = "Shopkeep"
+class = 77
+price = 10000
+money = [{ class = 273, worth = 1 }, { class = 20630, worth = 250000 }]
+
+[[shop]]
+who = "Shopkeep"
+class = 96
+price = 200000
+money = [{ class = 273, worth = 1 }, { class = 20630, worth = 250000 }]
+
+[[shop]]
+who = "Shopkeep"
+class = 2547
+price = 30000
+money = [{ class = 273, worth = 1 }, { class = 20630, worth = 250000 }]
+
+[[expect]]
+about = "The honest buyer got the Kabuton"
+who = "Penny"
+class = 77
+change = 1
+
+[[expect]]
+about = "The crook got nothing"
+who = "Crook"
+class = 77
+change = 0
+
+[[expect]]
+about = "Only one sale was logged"
+who = "Shopkeep"
+chat = "Trade Shop: Sold"
+at_least = 1
+at_most = 1

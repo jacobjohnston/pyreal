@@ -788,7 +788,7 @@ impl FarTerrain {
             })
         };
         let heights = texture("far heights", wgpu::TextureFormat::R32Float, mips);
-        let colours = texture("far colours", wgpu::TextureFormat::Rgba8UnormSrgb, mips);
+        let colours = texture("far colors", wgpu::TextureFormat::Rgba8UnormSrgb, mips);
         let write = |t: &wgpu::Texture, level: u32, size: u32, bytes: &[u8], texel: u32| {
             gpu.queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
@@ -881,7 +881,7 @@ impl FarTerrain {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("far colours"),
+            label: Some("far colors"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,

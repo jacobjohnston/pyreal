@@ -177,15 +177,11 @@ mod tests {
         for (name, want) in [
             (
                 "report",
-                "@report - Prints a debug line with diagnostic information about where you are \
-                 (@loc), what you're looking at (camera values), and various client rendering \
-                 state. Please include this when reporting bugs.\n",
+                "@report - Print a debug line with diagnostic information about where you are (@loc), what you are looking at (camera values), and various client rendering state. Please include this when reporting bugs.\n",
             ),
             (
                 "minreport",
-                "@minreport - Prints a short debug line with only where you are (@loc), what \
-                 you're looking at (camera values), the draw distance and the size of the window \
-                 and the 3D view. It is copied to the clipboard, like @report.\n",
+                "@minreport - Print a short debug line with only where you are (@loc), what you are looking at (camera values), the draw distance and the size of the window and the 3D view. It is copied to the clipboard, like @report.\n",
             ),
             (
                 "/perfcapture",

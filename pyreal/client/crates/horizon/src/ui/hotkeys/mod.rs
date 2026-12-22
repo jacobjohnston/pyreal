@@ -433,7 +433,7 @@ impl Hotkeys {
             Verb::List => {
                 let f = &self.file;
                 if f.bindings.is_empty() {
-                    lines.push("No hotkeys. Add one in Settings on the Hotkeys tab (/rc hotkeys) or with /rc hotkey add <combo> <action or /command>.".to_owned());
+                    lines.push("No hotkeys assigned. Open Hotkeys in Settings (/rc hotkeys) or type /rc hotkey add <combo> <action or /command>.".to_owned());
                     return lines;
                 }
                 lines.push(if f.enabled {
@@ -498,7 +498,7 @@ impl Hotkeys {
                     "No hotkey was held back.".to_owned()
                 } else {
                     format!(
-                        "The last hotkey held back was held because {}.",
+                        "The last hotkey was blocked because {}.",
                         self.last_gate.says()
                     )
                 });
@@ -510,7 +510,8 @@ impl Hotkeys {
             Verb::Off => {
                 self.set_enabled(false);
                 lines.push(
-                    "Hotkeys off. They are kept, and /rc hotkey on turns them back on.".to_owned(),
+                    "Hotkeys disabled. Your bindings are saved. Type /rc hotkey on to enable them."
+                        .to_owned(),
                 );
             }
             Verb::Add {

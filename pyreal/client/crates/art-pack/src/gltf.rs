@@ -933,7 +933,7 @@ pub fn decode(
                     .iter()
                     .map(|v| Vec4::new(v[0], v[1], v[2], 1.0))
                     .collect(),
-                Some(_) => return Err(format!("{at}: colours that do not match")),
+                Some(_) => return Err(format!("{at}: colors that do not match")),
                 None => vec![Vec4::ONE; count],
             };
             let tangents: Vec<Vec4> = match read_attr("TANGENT")? {

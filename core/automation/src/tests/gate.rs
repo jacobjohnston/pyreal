@@ -30,7 +30,7 @@ fn a_feature_the_server_refuses_cannot_be_turned_on_and_stays_refused() {
     r.world
         .set_policy(&[(BotFeature::Combat, BotRule::Deny)], &[]);
     let e = r.on(BotFeature::Combat).unwrap_err();
-    assert_eq!(e, "This server does not allow Auto-Combat.");
+    assert_eq!(e, "This server blocks Auto-Combat.");
     assert!(!r.auto.is_on(BotFeature::Combat));
     assert_eq!(r.state("combat"), ActivityState::Refused(e.clone()));
     r.run(3.0, 0.1);
@@ -38,7 +38,7 @@ fn a_feature_the_server_refuses_cannot_be_turned_on_and_stays_refused() {
     assert_eq!(r.state("combat"), ActivityState::Refused(e));
     assert_eq!(
         r.lines(LineKind::Refusal),
-        ["Auto-Combat was not turned on. This server does not allow Auto-Combat."]
+        ["Auto-Combat was not turned on. This server blocks Auto-Combat."]
     );
     assert_eq!(r.auto.phase(), Phase::Off);
 }
@@ -51,7 +51,7 @@ fn a_feature_needing_a_denied_domain_is_refused_with_the_domains_sentence() {
         .set_policy(&[], &[(AutoDomain::Combat, DomainRule::Deny)]);
     assert_eq!(
         r.on(BotFeature::Combat).unwrap_err(),
-        "This server does not allow automated fighting."
+        "This server blocks automated fighting."
     );
 }
 
@@ -145,10 +145,10 @@ fn an_attended_feature_waits_when_the_player_is_away_and_resumes_on_input() {
     assert_eq!(st.held, Some(Held::Away));
     assert_eq!(
         st.line,
-        "Paused until you are back at the keyboard. This server allows Auto-Buff, Auto-Heal and Auto-Combat only while you are at the keyboard."
+        "Paused until you return to the keyboard. This server requires attended play for Auto-Buff, Auto-Heal and Auto-Combat."
     );
     assert!(r.lines(LineKind::Stop).contains(
-        &"Auto-Combat waits until you are back at the keyboard. This server allows it only while you are at the keyboard, and you have been away for 10 minutes.".to_owned()
+        &"Auto-Combat paused after 10 minutes of inactivity. This server requires attended play. The feature resumes automatically when you return to the keyboard.".to_owned()
     ));
     r.world.outstanding.clear();
     let sent = r.world.sent.len();
@@ -159,8 +159,7 @@ fn an_attended_feature_waits_when_the_player_is_away_and_resumes_on_input() {
     assert!(!r.auto.status().feature(BotFeature::Combat).unwrap().away);
     assert_eq!(r.auto.status().held, None);
     assert!(r.lines(LineKind::Note).contains(
-        &"Auto-Buff, Auto-Heal and Auto-Combat resumed because you are back at the keyboard."
-            .to_owned()
+        &"Auto-Buff, Auto-Heal and Auto-Combat resumed. You are back at the keyboard.".to_owned()
     ));
     assert_eq!(r.world.sent.len(), sent + 1);
 }
@@ -213,7 +212,7 @@ fn a_policy_that_makes_a_feature_attended_mid_run_holds_it_once_the_player_is_aw
     assert_eq!(f.gate, GateKind::AtTheKeyboard);
     assert_eq!(
         f.sentence.as_deref(),
-        Some("This server allows Auto-Combat only while you are at the keyboard.")
+        Some("This server requires attended play for Auto-Combat.")
     );
     assert!(f.away);
     assert!(f.on, "it waits, still on");
@@ -234,8 +233,8 @@ fn turning_player_killer_stops_features_a_server_refuses_to_player_killers() {
     assert_eq!(
         r.world.told,
         [
-            "This server does not allow automation while your character is a player killer. Auto-Buff has stopped.",
-            "This server does not allow automation while your character is a player killer. Auto-Heal has stopped."
+            "This server blocks automation while you are PK. Auto-Buff has stopped.",
+            "This server blocks automation while you are PK. Auto-Heal has stopped."
         ]
     );
     r.world.obs.player_killer = false;
@@ -253,7 +252,7 @@ fn a_player_killer_cannot_turn_on_a_feature_the_server_refuses_to_player_killers
     r.tick();
     assert_eq!(
         r.on(BotFeature::SelfBuff).unwrap_err(),
-        "This server does not allow automation while your character is a player killer."
+        "This server blocks automation while you are PK."
     );
     assert!(r.world.told.is_empty(), "the window says it, not the chat");
 }
@@ -271,13 +270,11 @@ fn an_action_in_a_denied_domain_is_refused_and_the_activity_hears_why() {
     assert!(r.world.sent.is_empty());
     assert_eq!(
         b.borrow().answers,
-        [Answer::Refused(
-            "This server does not allow automated chat.".into()
-        )]
+        [Answer::Refused("This server blocks automated chat.".into())]
     );
     assert_eq!(
         r.lines(LineKind::Refusal),
-        ["buff: saying it is buffing was refused. This server does not allow automated chat."]
+        ["buff: saying it is buffing was refused. This server blocks automated chat."]
     );
 }
 

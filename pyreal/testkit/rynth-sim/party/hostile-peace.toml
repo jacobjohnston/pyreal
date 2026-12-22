@@ -1,0 +1,140 @@
+name = "hostile-peace"
+about = "A player killer casts war and life magic at a shopkeeper who is no killer, and swings at them: nothing lands, and the shop goes on selling."
+minutes = 7
+conserved = [273, 20630, 77, 96, 2547]
+
+[[player]]
+name = "Shopkeep"
+recipe = "war-mage"
+at = "0xA9B40019 84 7.1 94"
+items = [{ class = 77, count = 1 }, { class = 96, count = 1 }, { class = 2547, count = 1 }]
+
+[player.settings.trade_shop]
+confirm_each_sale = false
+listing = [
+  { name = "Kabuton", class = 77, price = 10000 },
+  { name = "Chainmail Shirt", class = 96, price = 200000 },
+  { name = "Staff", class = 2547, price = 30000 },
+]
+
+[[player.step]]
+after = 2
+act = ["ra tradeshop on"]
+say = "Opens the shop."
+
+[[player]]
+name = "Penny"
+recipe = "two-handed"
+at = "0xA9B40019 86 7.1 94"
+items = [{ class = 273, count = 10000 }]
+
+[[player.step]]
+after = 14
+act = []
+
+[[player.step]]
+act = ["say /tell Shopkeep, !buy #1"]
+
+[[player.step]]
+until = "chat Open a trade with the seller"
+act = ["trade Shopkeep"]
+
+[[player.step]]
+until = "trade theirs 1"
+act = []
+
+[[player.step]]
+act = ["add 273 10000"]
+
+[[player.step]]
+until = "trade they accepted"
+act = ["accept"]
+
+[[player.step]]
+until = "chat Thank you for your purchase"
+act = []
+
+[[player]]
+name = "Reaver"
+recipe = "war-mage"
+at = "0xA9B40019 84 15.1 94"
+pk = "pk"
+every_spell = true
+items = [{ class = 691, count = 50 }, { class = 689, count = 50 }, { class = 686, count = 50 }, { class = 688, count = 50 }, { class = 687, count = 50 }, { class = 690, count = 100 }]
+
+[[player.step]]
+after = 2
+act = ["stance combat"]
+
+[[player.step]]
+after = 3
+act = ["fight Shopkeep 85"]
+
+[[player.step]]
+after = 30
+act = ["fight Shopkeep 7"]
+
+[[player.step]]
+after = 20
+act = ["fight nobody"]
+
+[[player]]
+name = "Gutter"
+recipe = "two-handed"
+at = "0xA9B40019 82 8.1 94"
+pk = "pk"
+
+[[player.step]]
+after = 2
+act = ["stance combat"]
+
+[[player.step]]
+after = 3
+act = ["fight Shopkeep weapon"]
+
+[[player.step]]
+after = 50
+act = ["fight nobody"]
+
+[[shop]]
+who = "Shopkeep"
+class = 77
+price = 10000
+money = [{ class = 273, worth = 1 }, { class = 20630, worth = 250000 }]
+
+[[shop]]
+who = "Shopkeep"
+class = 96
+price = 200000
+money = [{ class = 273, worth = 1 }, { class = 20630, worth = 250000 }]
+
+[[shop]]
+who = "Shopkeep"
+class = 2547
+price = 30000
+money = [{ class = 273, worth = 1 }, { class = 20630, worth = 250000 }]
+
+[[expect]]
+about = "The server refused the killer's spells"
+who = "Reaver"
+chat = "Shopkeep is not a player killer"
+at_least = 3
+
+[[expect]]
+about = "No blow landed on the shopkeeper"
+who = "Shopkeep"
+fact = "blow"
+at_most = 0
+
+[[expect]]
+about = "No harm was cast on the shopkeeper"
+who = "Shopkeep"
+fact = "enchanted"
+with = { by = "Reaver" }
+at_most = 0
+
+[[expect]]
+about = "Penny has the Kabuton"
+who = "Penny"
+class = 77
+change = 1

@@ -918,7 +918,7 @@ impl Pen<'_, '_, '_, '_> {
     pub(super) fn legend(&mut self, at: Rect, drawn: &Drawn) {
         let dim = self.ui.t.dim;
         let line = self.u(14.0);
-        let mut lines = vec![format!("{:.0} metres across.", drawn.across)];
+        let mut lines = vec![format!("{:.0} meters across.", drawn.across)];
         if !self.s.view.points.is_empty() {
             lines.push("The next step is ringed in yellow.".to_owned());
         }

@@ -55,7 +55,7 @@ pub const SHOWN: [(Mark, &str, &str); 10] = [
     (Mark::Player, "Players", "radar-show-players"),
     (Mark::Fellow, "Fellows", "radar-show-fellows"),
     (Mark::Portal, "Portals", "radar-show-portals"),
-    (Mark::LifeStone, "Life Stones", "radar-show-life-stones"),
+    (Mark::LifeStone, "Lifestones", "radar-show-life-stones"),
     (Mark::Corpse, "Creature Corpses", "radar-show-corpses"),
     (Mark::Door, "Doors", "radar-show-doors"),
     (Mark::Thing, "Other Things", "radar-show-things"),

@@ -13,8 +13,8 @@ pub const CAPTION: &str = "Object Detail";
 
 /// What the menu does, for the row's tooltip.
 pub const NOTE: &str =
-    "Sets how far out trees, buildings, plants and ground cover keep their full shape before they \
-     switch to simpler ones. It costs the most in forests.";
+    "Set how far away trees, buildings and plants switch to simpler models. Higher settings affect \
+     FPS most in forests.";
 
 /// The levels the menu offers, each with its share of the game's distances in percent, least
 /// first.

@@ -33,7 +33,7 @@ use super::route_edit::{step_value, Step};
 /// What `/ra dunroute` alone says (`DunRouteUsage`).
 pub const DUN_ROUTE_USAGE: &str = "/ra dunroute <name> to exit|far|portal <portal name>|<x> <y> <z>|room <n> [overwrite], /ra dunroute info <name>, or /ra dunroute where.";
 /// The targets, under it.
-pub const DUN_ROUTE_TARGETS: &str = "  targets: exit (the exit portal), far (the farthest spot on foot), portal <name>, <x> <y> <z> (landblock-local metres), room <n>.";
+pub const DUN_ROUTE_TARGETS: &str = "  targets: exit (the exit portal), far (the farthest spot on foot), portal <name>, <x> <y> <z> (landblock-local meters), room <n>.";
 /// What `/ra dunpatrol-save` alone says (`DunPatrolSaveUsage`).
 pub const DUN_PATROL_SAVE_USAGE: &str = "/ra dunpatrol-save <name> [overwrite] saves the patrol /ra dunnav-patrol would walk from here as a looped route.";
 
@@ -87,11 +87,20 @@ pub fn name_problem(name: &str) -> Option<String> {
     if name.chars().count() > MAX_NAME_LENGTH {
         return Some(format!("longer than {MAX_NAME_LENGTH} characters"));
     }
-    let stem = name.split('.').next().unwrap_or_default().trim_end();
+    let stem = stem_of(name);
+    reserved_on_windows(name).then(|| format!("\"{stem}\" is a name Windows reserves"))
+}
+
+fn stem_of(name: &str) -> &str {
+    name.split('.').next().unwrap_or_default().trim_end()
+}
+
+/// Whether Windows takes `name`, whatever its extension, for a device rather than a file.
+#[must_use]
+pub fn reserved_on_windows(name: &str) -> bool {
     RESERVED
         .iter()
-        .any(|r| r.eq_ignore_ascii_case(stem))
-        .then(|| format!("\"{stem}\" is a name Windows reserves"))
+        .any(|r| r.eq_ignore_ascii_case(stem_of(name)))
 }
 
 /// A route name, tidied and checked (`DunRouteRequest.TryName`).
@@ -786,7 +795,7 @@ impl super::Native {
         if let RouteCmd::Info { name } = &cmd {
             let Some(dir) = dir else {
                 self.dun_say(fail(
-                    "there is no RynthSuite folder to read routes from".into(),
+                    "cannot load routes without a RynthSuite folder".into(),
                 ));
                 return out;
             };
@@ -873,7 +882,7 @@ impl super::Native {
         {
             let Some(dir) = &dir else {
                 self.dun_say(fail(
-                    "there is no RynthSuite folder to keep routes in".into(),
+                    "cannot save routes without a RynthSuite folder".into(),
                 ));
                 return out;
             };
@@ -967,7 +976,7 @@ impl super::Native {
             ) => match (r, &dir) {
                 (Err(why), _) => vec![format!("DunRoute: {why}")],
                 (Ok(_), None) => {
-                    vec!["DunRoute: there is no RynthSuite folder to keep routes in".to_owned()]
+                    vec!["DunRoute cannot save routes. RynthSuite folder missing.".to_owned()]
                 }
                 (Ok(b), Some(dir)) => {
                     let value = route_value(b);
@@ -1007,9 +1016,9 @@ impl super::Native {
                 (Ok(b), _) if b.lap.is_empty() => {
                     vec!["DunPatrol-Save: no walkable patrol from here".to_owned()]
                 }
-                (Ok(_), None) => vec![
-                    "DunPatrol-Save: there is no RynthSuite folder to keep routes in".to_owned(),
-                ],
+                (Ok(_), None) => {
+                    vec!["DunPatrol-Save cannot save routes. RynthSuite folder missing.".to_owned()]
+                }
                 (Ok(b), Some(dir)) => {
                     let value = lap_value(&b.lap, b.start_cell);
                     let mut notes = Vec::new();

@@ -266,13 +266,13 @@ mod tests {
     #[test]
     fn help_moon_says_each_form_the_command_takes() {
         let want = concat!(
-            "@moon - Shows how much of each moon's face is lit.\n",
-            "@moon new, crescent, half, gibbous, full - Forces both moons' phase.\n",
-            "@moon <0 to 1> - Forces how much of both moons' faces is lit.\n",
-            "@moon rez <phase> - Forces Rez'arel's phase alone.\n",
-            "@moon alb <phase> - Forces Alb'arel's phase alone.\n",
-            "@moon rez reset, @moon alb reset - Returns one moon to the calendar.\n",
-            "@moon reset - Returns both to the calendar.\n",
+            "@moon - Show how much of each moon's face is lit.\n",
+            "@moon new, crescent, half, gibbous, full - Force both moons' phase.\n",
+            "@moon <0 to 1> - Force how much of both moons' faces is lit.\n",
+            "@moon rez <phase> - Force Rez'arel's phase alone.\n",
+            "@moon alb <phase> - Force Alb'arel's phase alone.\n",
+            "@moon rez reset, @moon alb reset - Return one moon to the calendar.\n",
+            "@moon reset - Return both to the calendar.\n",
             "These change the moons of the Remastered sky, which needs the art pack\'s \
              pictures of the moons.\n",
         );

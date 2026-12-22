@@ -277,7 +277,7 @@ fn thread_0169s_cell_walk_goes_round_its_posts_and_pillars() {
             .any(|i| i.kind == "cell-walk");
         let (inside, through) = placed_hits(&map, &route);
         println!(
-            "0169 patrol (floor map {floor_map}): {} points, {inside} inside an object, {through} leg(s) through one; {} walked round, {} with no way round",
+            "0169 patrol (floor map {floor_map}): {} points, {inside} inside an object, {through} leg(s) through one; {} walked round, {} with no path around",
             route.points.len(),
             log.holes_walked_round,
             log.holes_left

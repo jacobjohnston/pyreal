@@ -44,8 +44,10 @@ impl AfterDeath {
     #[must_use]
     pub const fn words(self) -> &'static str {
         match self {
-            Self::GoBack => "Rebuff, go back and take the corpse back",
-            Self::LeaveCorpse => "Rebuff and go back, leaving the corpse",
+            Self::GoBack => "Rebuff and return to recover items from the corpse",
+            Self::LeaveCorpse => {
+                "Rebuff and return to the location of death without recovering items"
+            }
             Self::Stop => "Stop",
         }
     }

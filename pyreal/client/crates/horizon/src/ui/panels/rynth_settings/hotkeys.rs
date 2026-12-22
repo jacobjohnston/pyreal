@@ -76,7 +76,7 @@ impl Pen<'_, '_, '_, '_> {
             self.lines(
                 r,
                 y,
-                "No hotkeys yet. Add hotkey picks a key and what it does.",
+                "Choose Add hotkey to assign a key and action.",
                 t.faint,
             );
         }
@@ -264,7 +264,7 @@ impl Pen<'_, '_, '_, '_> {
         let action = hotkeys::find(&b.action);
         let warn = if !b.is_command() && action.is_none() {
             Some(format!(
-                "Pyreal doesn't know the action '{}'. It is kept and never fires.",
+                "Unknown action '{}'. Pyreal saves it but will not run it.",
                 b.action
             ))
         } else if let Some(why) = action.and_then(|a| a.does.err()) {
@@ -276,9 +276,9 @@ impl Pen<'_, '_, '_, '_> {
                 "Never fires, as a hotkey higher in the list has {combo}."
             ))
         } else if b.is_command() && b.command.trim().is_empty() {
-            Some("No chat command yet. Edit it to add one.".to_owned())
+            Some("Edit to add a chat command.".to_owned())
         } else if action.is_some_and(|a| a.has_param()) && b.command.trim().is_empty() {
-            Some("No state picked yet. Edit it to pick one.".to_owned())
+            Some("Edit to select a meta state.".to_owned())
         } else {
             None
         };
@@ -369,7 +369,7 @@ impl Pen<'_, '_, '_, '_> {
             r,
             *y,
             "Action",
-            "What the key does. It runs a built-in action or any chat command, such as /ra start.",
+            "Assign a built-in action or a chat command such as /ra start.",
         );
         let picked = if e.is_command() {
             None
@@ -565,7 +565,7 @@ impl Pen<'_, '_, '_, '_> {
     }
 
     /// The list of actions, open under the Action box: Chat command, the built-ins Pyreal can do,
-    /// and the More bot actions under their own heading.
+    /// and the More macro actions under their own heading.
     fn action_list(&mut self, r: Rect, y: &mut f32, e: &mut Editor) {
         let t = self.ui.t;
         let item_h = self.u(ITEM_H);
@@ -611,7 +611,7 @@ impl Pen<'_, '_, '_, '_> {
                 if self.ui.ctx.over_quiet(&head) {
                     self.ui.tip(
                         group,
-                        &["More of what the bot can do on a key, by the names VirindiTank's hotkeys use. Start and stop, Combat, Buffing, Navigation, Looting and Force rebuff are the built-ins above."],
+                        &["Additional macro actions use Virindi Tank hotkey names. Start, stop, Combat, Buffing, Navigation, Looting and Force rebuff are listed above."],
                     );
                 }
                 at += item_h;

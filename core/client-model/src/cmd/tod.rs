@@ -159,9 +159,9 @@ mod tests {
     #[test]
     fn help_tod_says_each_form_the_command_takes() {
         let want = concat!(
-            "@tod - Shows the current time of day and if it is forced locally.\n",
-            "@tod <0 to 1> - Forces the time of day and lets it run from there.\n",
-            "@tod midnight, dawn, noon, dusk - Forces the time of day and lets it run from there.\n",
+            "@tod - Show the current time of day and if it is forced locally.\n",
+            "@tod <0 to 1> - Force the time of day and let it run from there.\n",
+            "@tod midnight, dawn, noon, dusk - Force the time of day and let it run from there.\n",
             "@tod reset - Restore natural time of day set by the world timeline.\n",
         );
         let c = crate::cmd::CommandInterp::new();

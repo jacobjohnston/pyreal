@@ -16,8 +16,8 @@ use pyreal_primitives::ObjectId;
 use crate::persist::CharacterSet;
 
 /// What character select tells the player when [`PregameView::newer_pyreal_needed`].
-pub const NEWER_PYREAL_NEEDED: &str = "This world needs a newer version of Pyreal. The world list \
-    shows the newest version with a Download button when one is out.";
+pub const NEWER_PYREAL_NEEDED: &str = "This server requires a newer version of Pyreal. The server \
+    list displays a Download button when a newer release is available.";
 
 /// What the application knows and the pre-game screens read out of globals.
 ///

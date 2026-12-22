@@ -425,7 +425,7 @@ impl Windows {
             in_use: loot.profile,
             refused: g.is_refused().then(|| {
                 g.sentence()
-                    .unwrap_or_else(|| "This world doesn't allow Auto-Loot.".into())
+                    .unwrap_or_else(|| "This server blocks Auto-Loot.".into())
             }),
             target: state.target.as_ref().map(|t| (t.id.0, t.name.clone())),
             now: ctx.time,

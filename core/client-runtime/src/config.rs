@@ -502,6 +502,9 @@ pub struct Config {
     /// line in turn as the chat window's Send does (so `@` and `/` commands are commands). Like
     /// `--cast` it is this rebuild's switch and not one the retail client has.
     pub say: Vec<String>,
+    /// `--horizon-open <window>`, any number of times: the Horizon interface opens each window,
+    /// by the name `WindowId::from_name` reads, once the world is up. This rebuild's switch.
+    pub horizon_open: Vec<String>,
     /// `--use <object id | closest | logout>`, any number of times: after any `--say` lines, use
     /// each in turn, six seconds apart, as a double-click uses it (a door's id twice opens and
     /// closes it); `closest` is the closest compass item, selected by its key's action, and
@@ -640,6 +643,7 @@ impl Default for Config {
             linger: 0.0,
             cast: None,
             say: Vec::new(),
+            horizon_open: Vec::new(),
             use_targets: Vec::new(),
             real_time: false,
             simulated_time: false,
@@ -1080,6 +1084,11 @@ const REBUILD_SWITCHES: &[Switch] = &[
     },
     Switch {
         long: "say",
+        short: None,
+        arity: Arity::Required,
+    },
+    Switch {
+        long: "horizon-open",
         short: None,
         arity: Arity::Required,
     },
@@ -1651,6 +1660,7 @@ impl Config {
         // The one switch that collects rather than stores: started afresh, so a second pass over
         // the same command line leaves it as the first did.
         self.say.clear();
+        self.horizon_open.clear();
         self.set_at.clear();
         self.action_at.clear();
         self.perf_capture_at.clear();
@@ -1754,7 +1764,7 @@ impl Config {
             ("real-time", "simulated-time"),
         ] {
             if both(a, b) {
-                return Err(ConfigError::new(format!("--{a} cannot be used with --{b}")));
+                return Err(ConfigError::new(format!("--{a} is unusable with --{b}")));
             }
         }
         if let (Some(block), Some(cell)) = (landblock, self.start_cell) {
@@ -2077,6 +2087,7 @@ impl Config {
                 );
             }
             "say" => self.say.push(v.to_owned()),
+            "horizon-open" => self.horizon_open.push(v.to_owned()),
             "use" => {
                 let id = v.strip_prefix("0x").map(|h| u32::from_str_radix(h, 16));
                 if v != "closest" && v != "logout" && !matches!(id, Some(Ok(_))) {
@@ -2248,10 +2259,10 @@ impl Config {
     /// [`ConfigError`] when either the account or the host is empty.
     pub fn require_account_and_host(&self) -> Result<(), ConfigError> {
         if self.account.is_empty() {
-            return Err(ConfigError::new("You must specify an account name"));
+            return Err(ConfigError::new("Enter an account name"));
         }
         if self.host.is_empty() {
-            return Err(ConfigError::new("You must specify a host name"));
+            return Err(ConfigError::new("Enter a host name"));
         }
         Ok(())
     }

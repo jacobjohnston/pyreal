@@ -252,9 +252,7 @@ pub fn is_pet_name(name: &str) -> bool {
 
 /// "Fire Banshee" of "Fire Banshee Essence (250)", the part the pet is named after.
 fn base_name(essence: &str) -> String {
-    let lower = essence.to_ascii_lowercase();
-    let cut = lower.find(" essence").filter(|i| *i > 0);
-    cut.map_or(essence, |i| &essence[..i]).trim().to_owned()
+    super::device::essence_base(essence).to_owned()
 }
 
 /// Whether the pet `pet` is named for the essence `essence`.
@@ -650,7 +648,7 @@ impl State {
             return None;
         }
         if care.cosmetic_pet.trim().is_empty() {
-            "No cosmetic pet is ticked.".clone_into(&mut cc.cosmetic_status);
+            "No cosmetic pet selected.".clone_into(&mut cc.cosmetic_status);
             return None;
         }
         if let Some(p) = Self::own_pet(field) {
@@ -758,7 +756,7 @@ impl State {
             None => self.chosen_essence(field, role),
         };
         let Some(d) = d.cloned() else {
-            let line = format!("No {} pet is ticked.", role.name().to_ascii_lowercase());
+            let line = format!("No {} pet selected.", role.name().to_ascii_lowercase());
             self.press_said(line);
             return None;
         };

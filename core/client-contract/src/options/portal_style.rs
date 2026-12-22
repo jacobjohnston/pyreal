@@ -12,9 +12,8 @@ pub const CAPTION: &str = "Portal Style";
 
 /// What the menu does, for the row's tooltip.
 pub const NOTE: &str =
-    "Sets how portals look in the world and while you travel. Original shows the original game's \
-     swirl. Enhanced draws a whirl of smoke in each portal's color and flies you through a \
-     tunnel of light.";
+    "Original uses AC's portal swirl. Enhanced adds smoke in the portal's color and a tunnel of \
+     light during travel.";
 
 /// The original swirl.
 pub const ORIGINAL: i32 = 0;

@@ -1,13 +1,16 @@
 //! Make kits in Auto-Combat's tick, as RynthAi's Crafting tab ticks its `KitRunner` and
 //! `RynthAiPlugin.Kits.cs` its Make kits when low. A run by hand goes with Auto-Combat off or
 //! the run stopped. Make kits when low goes with the run going, after the ammunition crafter,
-//! and holds the turn while it gets ready or works, on the same rules as Make ammo when low.
+//! and holds the turn while it gets ready or works, on the same rules as Make ammo when low. The
+//! tinkering calculator's plan is applied the same way as a run by hand
+//! ([`crate::tinker::runner`]), and goes before a kit run.
 
 use std::time::Duration;
 
 use super::fletching::when_low::{self, Facts, Step as LowStep, StopKind};
 use super::{fletching, State};
 use crate::kits::{self, Do, Kits, Look, Question, Skill, Stack};
+use crate::tinker::runner::{self as tinker_run, Ask as TinkerAsk, Runner as TinkerRunner};
 use crate::world::Observation;
 
 /// The Crafting tab's kit settings, as the host hands them over.
@@ -43,6 +46,10 @@ pub struct Kitting {
     decided: Option<LowStep>,
     /// The last thing sent.
     sent: Option<Do>,
+    /// The tinkering calculator's plan applied, one asked for, and the last thing it sent.
+    pub tinker: TinkerRunner,
+    tinker_asked: Option<TinkerAsk>,
+    tinker_sent: Option<Do>,
 }
 
 /// The skill the character has, as the planner reads it.
@@ -73,6 +80,18 @@ fn health(world: &Observation) -> Option<u32> {
 }
 
 fn kit_action<C: From<crate::command::Command>>(d: &Do) -> crate::action::Action<C> {
+    craft_action(d, "crafting kits", "a kit")
+}
+
+fn tinker_action<C: From<crate::command::Command>>(d: &Do) -> crate::action::Action<C> {
+    craft_action(d, "tinkering", "a tinkering attempt")
+}
+
+fn craft_action<C: From<crate::command::Command>>(
+    d: &Do,
+    doing: &str,
+    one: &str,
+) -> crate::action::Action<C> {
     use crate::action::{Action, ActionKind};
     use crate::command::Command;
     use pyreal_plugin_api::AutoDomain;
@@ -82,14 +101,14 @@ fn kit_action<C: From<crate::command::Command>>(d: &Do) -> crate::action::Action
                 item: *item,
                 target: *target,
             },
-            format!("making kits: {what}"),
+            format!("{doing}: {what}"),
         ),
         Do::Answer { question, yes } => (
             Command::Confirm {
                 question: *question,
                 yes: *yes,
             },
-            "answering the server's chance for a kit".to_owned(),
+            format!("responding to the server's success chance prompt for {one}"),
         ),
     };
     Action::command(
@@ -121,9 +140,32 @@ impl State {
         }
     }
 
-    /// A run by hand is asked for or going.
+    fn tinker_look<'a>(
+        world: &'a Observation,
+        now: Duration,
+        skill: &'a dyn Fn(u32) -> Skill,
+        run_on: bool,
+    ) -> tinker_run::Look<'a> {
+        tinker_run::Look {
+            now,
+            items: &world.tinker_items,
+            bags: &world.tinker_bags,
+            skill,
+            bonus: world.tinker_bonus,
+            peace: peace(world),
+            health: health(world),
+            place: world.position,
+            busy: world.character.as_deref().is_some_and(|c| c.busy),
+            run_on,
+            lines: &world.craft_lines,
+            questions: &world.craft_questions,
+        }
+    }
+
+    /// A run by hand is asked for or going, a kit run or tinkering.
     pub(in crate::combat) fn kits_asked(&self) -> bool {
-        self.kitting.asked.is_some() || self.kitting.kits.running()
+        let k = &self.kitting;
+        k.asked.is_some() || k.kits.running() || k.tinker_asked.is_some() || k.tinker.running()
     }
 
     /// Every tick: a hit and a move noted, and a when-low run stopped at once by a fight,
@@ -215,6 +257,12 @@ impl State {
     ) -> Option<String> {
         let k = &mut self.kitting;
         k.decided = None;
+        if k.tinker.running() {
+            // Tinkering stops on its next tick, as the run is going.
+            let skill = skill_of(world);
+            let look = Self::tinker_look(world, now, &skill, true);
+            k.tinker.tick(&look);
+        }
         if k.kits.running() {
             if !k.kits.auto_running() {
                 // A run by hand stops on its next tick, as the run is going.
@@ -286,6 +334,9 @@ impl State {
         now: Duration,
     ) -> Option<crate::action::Action<C>> {
         let skill = skill_of(world);
+        if let Some(a) = self.tinker_off_duty(world, now, &skill) {
+            return Some(a);
+        }
         let look = Self::kit_look(world, now, &skill, false);
         let k = &mut self.kitting;
         if let Some(limit) = k.asked.take() {
@@ -305,6 +356,29 @@ impl State {
         Some(a)
     }
 
+    /// Tinkering asked for starts, then goes: what it sends, if anything.
+    fn tinker_off_duty<C: From<crate::command::Command>>(
+        &mut self,
+        world: &Observation,
+        now: Duration,
+        skill: &dyn Fn(u32) -> Skill,
+    ) -> Option<crate::action::Action<C>> {
+        let look = Self::tinker_look(world, now, skill, false);
+        let k = &mut self.kitting;
+        if let Some(ask) = k.tinker_asked.take() {
+            let why = k.tinker.start(&ask, &look);
+            if !why.is_empty() {
+                k.tinker
+                    .lines
+                    .push(format!("Tinkering cannot start because {why}."));
+            }
+        }
+        let d = k.tinker.tick(&look)?;
+        let a = tinker_action(&d);
+        k.tinker_sent = Some(d);
+        Some(a)
+    }
+
     /// The host's answer to what the run sent last.
     pub(in crate::combat) fn kits_answered(
         &mut self,
@@ -313,17 +387,24 @@ impl State {
     ) {
         use crate::activity::Answer;
         let k = &mut self.kitting;
+        let refused = match answer {
+            Answer::Done => None,
+            Answer::TimedOut => Some(("no answer came".to_owned(), true)),
+            Answer::Failed(w) | Answer::Refused(w) => {
+                Some((w.clone(), answer.is_soft() || w.contains("busy")))
+            }
+        };
+        let refused = refused.as_ref().map(|(w, soft)| (w.as_str(), *soft));
+        if let Some(d) = k.tinker_sent.take() {
+            if matches!(d, Do::UseOn { .. }) {
+                k.tinker.answered(refused, now);
+            }
+            return;
+        }
         let Some(Do::UseOn { .. }) = k.sent.take() else {
             return;
         };
-        match answer {
-            Answer::Done => {}
-            Answer::TimedOut => k.kits.answered(Some(("no answer came", true)), now),
-            Answer::Failed(w) | Answer::Refused(w) => {
-                let soft = answer.is_soft() || w.contains("busy");
-                k.kits.answered(Some((w.as_str(), soft)), now);
-            }
-        }
+        k.kits.answered(refused, now);
     }
 
     /// The want held the turn for kits.
@@ -337,6 +418,34 @@ impl super::CombatHandle {
     /// tick with the run stopped.
     pub fn kits_make(&self, limit: u32) {
         self.s.borrow_mut().kitting.asked = Some(limit);
+    }
+
+    /// Apply the tinkering calculator's plan for `ask`. It starts on the next tick with the run
+    /// stopped.
+    pub fn tinker_apply(&self, ask: TinkerAsk) {
+        self.s.borrow_mut().kitting.tinker_asked = Some(ask);
+    }
+
+    /// Stop tinkering, by the player.
+    pub fn tinker_stop(&self) -> bool {
+        let mut s = self.s.borrow_mut();
+        let asked = s.kitting.tinker_asked.take().is_some();
+        let was = asked || s.kitting.tinker.running();
+        s.kitting.tinker.stop("you stopped it", StopKind::User);
+        was
+    }
+
+    /// Tinkering as the Crafting window and `/ra tinker` say it.
+    #[must_use]
+    pub fn tinker_view(&self) -> TinkerRunView {
+        let s = self.s.borrow();
+        let t = &s.kitting.tinker;
+        TinkerRunView {
+            running: t.running() || s.kitting.tinker_asked.is_some(),
+            item: t.item(),
+            status: t.status().to_owned(),
+            last: t.last().to_owned(),
+        }
     }
 
     /// Stop the run going, by the player.
@@ -393,6 +502,7 @@ impl super::CombatHandle {
         let k = &mut s.kitting.kits;
         let mut out = std::mem::take(&mut k.lines);
         out.append(&mut k.auto.lines);
+        out.append(&mut s.kitting.tinker.lines);
         out
     }
 
@@ -401,7 +511,19 @@ impl super::CombatHandle {
         let mut s = self.s.borrow_mut();
         s.kitting.asked = None;
         s.kitting.kits.logged_out(now);
+        s.kitting.tinker_asked = None;
+        s.kitting.tinker.logged_out();
     }
+}
+
+/// Tinkering, as the Crafting window shows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TinkerRunView {
+    /// A run goes, or one is asked for and starts on the next tick.
+    pub running: bool,
+    pub item: Option<u32>,
+    pub status: String,
+    pub last: String,
 }
 
 /// Make kits, as the Crafting window shows it.
