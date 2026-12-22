@@ -15,6 +15,9 @@
 //!   the last place it was seen at: round the corner it turned, not into the wall. Where the host
 //!   cannot tell whether the line is clear, the trail is followed too.
 //!
+//! Portals the object did not take are passed [`portals::PASS`] wide: the way laid past one is
+//! laid out at that, and the aim is steered round one in the way ([`Chase::set_portals`]).
+//!
 //! The follower turns while it runs, and stops to turn only at a corner sharper than 45° (as a
 //! move along does). Near the range the character eases off to a walk while the object moves away,
 //! and runs again once it has fallen back a metre behind the range; it stands only within the
@@ -26,6 +29,8 @@ use pyreal_navigation::{FollowConfig, Follower, NavPath, Steer, Waypoint};
 use pyreal_primitives::Position;
 
 use crate::places;
+
+pub mod portals;
 
 /// Seconds of the object's changes of place its pace is reckoned over.
 pub const PACE_SECS: f64 = 1.5;
@@ -104,6 +109,10 @@ pub struct Chase {
     walking: bool,
     /// Whether the character stands within the range.
     standing: bool,
+    /// The portals the way keeps wide of.
+    portals: Vec<portals::Portal>,
+    /// Whether the run is braked short of a portal.
+    braked: bool,
 }
 
 /// `p` moved `dx`, `dy` metres on the ground.
@@ -113,6 +122,13 @@ fn shifted(p: &Position, dx: f64, dy: f64) -> Position {
     out.frame.origin.x += dx as f32;
     out.frame.origin.y += dy as f32;
     out
+}
+
+/// `p` moved out of the keep-out of each of `keep` it lies in.
+fn wide(keep: &[portals::Portal], p: &Position) -> Position {
+    let g = places::global(p);
+    let (x, y) = portals::clear_of(g, keep);
+    shifted(p, x - g.0, y - g.1)
 }
 
 fn ground_from(a: &Position, b: &Position) -> (f64, f64) {
@@ -132,6 +148,22 @@ impl Chase {
     #[must_use]
     pub const fn walking(&self) -> bool {
         self.walking
+    }
+
+    /// The portals the way keeps wide of from now: those about but the one the object took.
+    pub fn set_portals(&mut self, portals: Vec<portals::Portal>) {
+        self.portals = portals;
+    }
+
+    /// The portals the way keeps wide of.
+    #[must_use]
+    pub fn portals(&self) -> &[portals::Portal] {
+        &self.portals
+    }
+
+    /// Notes whether the run is braked short of a portal: `true` when that changed.
+    pub fn brake(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.braked, on) != on
     }
 
     /// The steering, once set out: its route ends where the character is headed.
@@ -330,9 +362,13 @@ impl Chase {
             if lead > LEAD_MOST {
                 (lx, ly) = (lx * LEAD_MOST / lead, ly * LEAD_MOST / lead);
             }
-            shifted(&leader, lx, ly)
+            let ahead = shifted(&leader, lx, ly);
+            // Round a portal in the way, and short of one the aim is by.
+            let g = places::global(&ahead);
+            let (x, y) = portals::pass(places::global(me), (g.0, g.1), &self.portals);
+            shifted(&ahead, x - g.0, y - g.1)
         } else {
-            leader
+            wide(&self.portals, &leader)
         };
         let f = self.follower.get_or_insert_with(|| {
             let path = NavPath {
@@ -355,14 +391,14 @@ impl Chase {
         } else {
             // Out of sight: the way round goes from where it was last seen, along where it went.
             if let Some(seen) = self.in_sight.take() {
-                f.lay_before_end(seen);
+                f.lay_before_end(wide(&self.portals, &seen));
                 self.laid = Some(seen);
             }
             if self
                 .laid
                 .is_none_or(|l| places::ground_distance(&l, &at) >= TRAIL_STEP)
             {
-                f.lay_before_end(at);
+                f.lay_before_end(wide(&self.portals, &at));
                 self.laid = Some(at);
             }
             f.forget_passed();

@@ -244,6 +244,7 @@ pub const fn on_foot() -> TravelAllow {
         fall_share: 0.0,
         ends_when_stuck: false,
         cross_traps: true,
+        retry_portals: true,
     }
 }
 
@@ -275,35 +276,62 @@ pub fn portals(frame: &HookFrame<'_>) -> Vec<Position> {
         .collect()
 }
 
-/// The nearest object in the world named `name` or with `name` in its name (any case), within
-/// `within` metres of the character, as RynthAi's portal, person and vendor points look
-/// (`FirePortalNpcUse`): the character itself is never one.
+/// How far from the character a follow looks for portals, metres.
+const FOLLOW_PORTALS: f64 = 60.0;
+
+/// The portals within [`FOLLOW_PORTALS`] of `me`, for a follow to keep wide of.
+#[must_use]
+pub fn portals_by(frame: &HookFrame<'_>, me: &Position) -> Vec<crate::chase::portals::Portal> {
+    frame
+        .world
+        .tables
+        .weenies
+        .iter()
+        .filter(|(_, w)| crate::reads::class_of(w).0 == 14)
+        .filter_map(|(id, w)| {
+            let at = frame.places.object(id)?;
+            (places::ground_distance(me, &at) <= FOLLOW_PORTALS).then(|| {
+                crate::chase::portals::Portal {
+                    id,
+                    at: places::global(&at),
+                    name: w.pwd.name.clone(),
+                }
+            })
+        })
+        .collect()
+}
+
+/// The object in the world named `name` or with `name` in its name (any case), within `within`
+/// metres of the character, as RynthAi's portal, person and vendor points look
+/// (`FirePortalNpcUse`): of several, the one named exactly, then the one nearest `spot` where the
+/// step kept its object's, then the nearest (`NavTargetPick`). The character itself is never one.
 #[must_use]
 pub fn nearest_named(
     frame: &HookFrame<'_>,
     name: &str,
     within: f64,
+    spot: Option<&pyreal_automation::Place>,
 ) -> Option<pyreal_primitives::ObjectId> {
+    use pyreal_automation::hunt::target_pick::{self, Candidate};
     let me = frame.places.player()?;
     let player = frame.world.player;
-    frame
+    let mut found: Vec<Candidate> = frame
         .world
         .tables
         .physics
         .iter()
-        .filter(|(id, _)| {
-            Some(*id) != player
-                && frame
-                    .world
-                    .weenie(*id)
-                    .is_some_and(|w| pyreal_automation::hunt::name_matches(&w.pwd.name, name))
-        })
+        .filter(|(id, _)| Some(*id) != player)
         .filter_map(|(id, _)| {
-            let d = places::distance(&me, &frame.places.object(id)?);
-            (d <= within).then_some((d, id))
+            let exact = target_pick::name_match(&frame.world.weenie(id)?.pwd.name, name)?;
+            let at = frame.places.object(id)?;
+            let d = places::distance(&me, &at);
+            let place = crate::automation::inventory::place_of(&at);
+            (d <= within).then(|| Candidate::new(id.0, exact, d, Some(&place), spot))
         })
-        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1 .0.cmp(&b.1 .0)))
-        .map(|(_, id)| id)
+        .collect();
+    // The same pick each time where two tie.
+    found.sort_by_key(|c| c.id);
+    target_pick::pick(&found).map(|k| pyreal_primitives::ObjectId(found[k].id))
 }
 
 /// The least distance on the ground from `p` to the segment `a`–`b`, metres.
@@ -385,6 +413,16 @@ pub fn by_trap(traps: &[(Position, f64)], at: &Position) -> bool {
 
 /// How much further than a trap's reach the native automation walks where it would run, metres.
 pub const WALK_BY_TRAP: f64 = 4.0;
+
+/// How far a walk that ends beside a trap goes on the forward key, metres: further, it runs.
+pub const WALK_UP_TO_TRAP: f64 = 6.0;
+
+/// Whether a straight walk from `here` to `target` is walked rather than run: a short one that
+/// ends within [`WALK_BY_TRAP`] of a trap's reach.
+#[must_use]
+pub fn walks_up_to_trap(traps: &[(Position, f64)], here: &Position, target: &Position) -> bool {
+    places::ground_distance(here, target) < WALK_UP_TO_TRAP && near_trap(traps, target)
+}
 
 /// Whether `at` lies within [`WALK_BY_TRAP`] of the reach of one of `traps` on its level.
 #[must_use]
@@ -495,7 +533,7 @@ pub fn near_portal(portals: &[Position], a: &Position, b: &Position) -> bool {
 }
 
 /// The place `metres` from `from` on `heading` (degrees clockwise from north), at its height.
-fn ahead(from: &Position, heading: f64, metres: f64) -> Position {
+pub(super) fn ahead(from: &Position, heading: f64, metres: f64) -> Position {
     let r = heading.to_radians();
     let (dx, dy) = (
         pyreal_primitives::num::math::sin(r) * metres,

@@ -86,6 +86,10 @@ pub struct Beat {
     pub walls: Vec<Wall>,
     pub doors: Vec<Door>,
     pub portals: Vec<Portal>,
+    /// Objects a Use When Passing list may name (a Crystal, a switch): id, name, place.
+    pub listed: Vec<(u32, String, Place)>,
+    /// The listed objects used, in turn.
+    pub used: Vec<u32>,
     /// Places a walk can't get into: each a middle and a radius.
     pub stuck: Vec<(Place, f32)>,
     /// Places a walk can't get into and arrives short of, as the travel arrives at the nearest
@@ -205,6 +209,8 @@ impl Beat {
             walls: Vec::new(),
             doors: Vec::new(),
             portals: Vec::new(),
+            listed: Vec::new(),
+            used: Vec::new(),
             stuck: Vec::new(),
             short: Vec::new(),
             slope: 0.0,
@@ -460,6 +466,19 @@ impl Beat {
         fixtures.retain(|f| f.distance <= 30.0);
         fixtures.sort_by(|a, b| a.distance.total_cmp(&b.distance));
         self.fight.field.fixtures = fixtures;
+        self.fight.field.portals = self.portals.iter().map(|p| p.at).collect();
+        let listed = self
+            .listed
+            .iter()
+            .filter(|(_, _, at)| at.distance(&here) <= 30.0)
+            .map(|(id, name, at)| crate::combat::Listed {
+                id: *id,
+                name: name.clone(),
+                place: *at,
+                in_sight: at.indoors().then(|| self.sight(&here, at)),
+            })
+            .collect();
+        self.fight.field.listed = listed;
         let lockpick = self
             .fight
             .character
@@ -869,6 +888,10 @@ impl Beat {
                             now + Duration::from_secs(1),
                             Later::Open(door),
                         ));
+                    } else if self.listed.iter().any(|(l, _, _)| *l == target) {
+                        self.fight.world.hold(id);
+                        self.used.push(target);
+                        self.fight.world.answer(id, Ok(()));
                     } else if let Some(p) = self.portals.iter().find(|p| p.id == target) {
                         self.fight.world.hold(id);
                         let to = p.to;
@@ -941,15 +964,27 @@ impl Beat {
                     }
                     self.fight.world.answer(id, Ok(()));
                 }
-                // The nearest portal, person or vendor with the name in theirs, at any distance.
-                Command::UseNamed { name, .. } => {
+                // The portal, person or vendor with the name in theirs, at any distance, picked
+                // as the client picks (`target_pick`).
+                Command::UseNamed { name, spot, .. } => {
                     self.fight.world.hold(id);
                     let here = self.here();
-                    let portal = self
+                    let found: Vec<_> = self
                         .portals
                         .iter()
-                        .filter(|p| crate::hunt::name_matches(&p.name, &name))
-                        .min_by(|a, b| a.at.distance(&here).total_cmp(&b.at.distance(&here)))
+                        .filter_map(|p| {
+                            let exact = crate::hunt::target_pick::name_match(&p.name, &name)?;
+                            Some(crate::hunt::target_pick::Candidate::new(
+                                p.id,
+                                exact,
+                                f64::from(p.at.distance(&here)),
+                                Some(&p.at),
+                                spot.as_ref(),
+                            ))
+                        })
+                        .collect();
+                    let portal = crate::hunt::target_pick::pick(&found)
+                        .and_then(|k| self.portals.iter().find(|p| p.id == found[k].id))
                         .map(|p| p.to);
                     let person = self
                         .people

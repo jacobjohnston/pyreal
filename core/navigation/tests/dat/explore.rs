@@ -19,8 +19,8 @@ use pyreal_navigation::dungeon::pathfinder::cell_at_xyz;
 use pyreal_navigation::dungeon::portals::{nearest_approach, without_openings};
 use pyreal_navigation::dungeon::rooms::room_middle;
 use pyreal_navigation::dungeon::{
-    build_patrol_route, dungeon_map, find_ledges, opening_pairs, DungeonMap, Graph, LaidRoute,
-    PatrolLog, PatrolPoint, PatrolPortal,
+    build_patrol_route, dungeon_map, find_ledges, find_path, opening_pairs, DungeonMap, Graph,
+    LaidRoute, PatrolLog, PatrolPoint, PatrolPortal,
 };
 use pyreal_navigation::{NavConfig, NavSource};
 
@@ -711,6 +711,37 @@ fn thread_5456_a_doorway_closed_whole_keeps_the_walk_out_of_the_rooms_behind_it(
     }
 }
 
+// LedgeTests.Real0192: the map closes the ledges of 0x0192, the bridges' ledges into the pits'
+// air cells too (the near-side floor fix of 2026-12-05).
+#[test]
+fn thread_0192_map_closes_the_bridges_ledges_into_the_pits_air() {
+    const BLOCK: u16 = 0x0192;
+    let map = map_of(&cells_source(), BLOCK);
+    let note = map.ledge_note.as_deref().unwrap_or("");
+    println!("0192: {note}");
+    assert!(
+        note.starts_with("24 ledge(s)") && note.contains("23 closed"),
+        "24 ledges, 23 closed: {note}"
+    );
+    let n = &map.graph[&cell(BLOCK, 0x01C4)].neighbors;
+    assert!(
+        !n.contains(&cell(BLOCK, 0x01C6)),
+        "019201C4 -> 019201C6 (the report's) closed"
+    );
+    assert!(
+        !n.contains(&cell(BLOCK, 0x01C3)) && !n.contains(&cell(BLOCK, 0x01C5)),
+        "019201C4 -> the pit's air cells 01C3 and 01C5 closed"
+    );
+    let foot = find_path(cell(BLOCK, 0x01C4), cell(BLOCK, 0x01C6), &map.graph, None);
+    assert!(
+        foot.len() > 6
+            && !foot.contains(&cell(BLOCK, 0x01C3))
+            && !foot.contains(&cell(BLOCK, 0x01C5)),
+        "01C4 to the pit floor 01C6 on foot goes round by the stairs ({} cells)",
+        foot.len()
+    );
+}
+
 // LedgeTests: the explore's walk never steps from one side of a ledge of 0x0192 to the other.
 #[test]
 fn thread_0192_explore_never_steps_over_a_ledge() {
@@ -730,6 +761,8 @@ fn thread_0192_explore_never_steps_over_a_ledge() {
         (0x0192_01CA, 0x0192_01CD),
         (0x0192_01D0, 0x0192_01D2),
         (0x0192_01D0, 0x0192_01D3),
+        (0x0192_01C4, 0x0192_01C3),
+        (0x0192_01C4, 0x0192_01C5),
     ]
     .into_iter()
     .collect();

@@ -281,6 +281,7 @@ mod tests {
                 Waypoint::Portal {
                     at: place(20.0),
                     name: "Portal".into(),
+                    spot: None,
                 },
                 Waypoint::Recall {
                     spell: 48,

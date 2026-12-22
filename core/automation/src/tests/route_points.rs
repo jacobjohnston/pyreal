@@ -52,6 +52,7 @@ fn a_portal_point_stands_still_then_uses_the_portal_holding_its_name_from_afar()
         Waypoint::Portal {
             at: Beat::off(6.0, 0.0),
             name: "the Hills".into(),
+            spot: None,
         },
         Waypoint::Walk(FAR.offset(10.0, 0.0)),
     ]);
@@ -82,6 +83,51 @@ fn a_portal_point_stands_still_then_uses_the_portal_holding_its_name_from_afar()
     );
     assert_eq!(said(&b, "Went through the Hills."), 1, "{:?}", b.log());
     assert_eq!(used_named(&b), 1, "used once");
+}
+
+/// `NavTargetPick`: of two portals of the point's name in sight, the one standing where the point
+/// kept its portal is used, not the one nearer the character; with no spot kept, the nearer.
+#[test]
+fn a_portal_point_uses_the_same_named_portal_at_its_spot() {
+    let (near, kept) = (Beat::off(9.0, 0.0), Beat::off(14.0, 0.0));
+    for (spot, used) in [(Some(kept), 0x7100_0002), (None, 0x7100_0001)] {
+        let route = once(vec![
+            Waypoint::Walk(Beat::off(5.0, 0.0)),
+            Waypoint::Portal {
+                at: Beat::off(6.0, 0.0),
+                name: "Portal to the Hills".into(),
+                spot,
+            },
+            Waypoint::Walk(FAR.offset(10.0, 0.0)),
+        ]);
+        let mut b = Beat::new(vec![]);
+        for (id, at) in [(0x7100_0001, near), (0x7100_0002, kept)] {
+            b.portals.push(Portal {
+                id,
+                name: "Portal to the Hills".into(),
+                at,
+                to: FAR,
+            });
+        }
+        route_on(&mut b, route);
+        assert!(
+            b.run_until(30.0, |b| b
+                .commands()
+                .iter()
+                .any(|c| matches!(c, Command::Use(_)))),
+            "{:?}",
+            b.log()
+        );
+        let first = b
+            .commands()
+            .iter()
+            .find_map(|c| match c {
+                Command::Use(id) => Some(*id),
+                _ => None,
+            })
+            .expect("a use");
+        assert_eq!(first, used, "spot {spot:?}");
+    }
 }
 
 /// `RecallTimeoutNear` and `RecallTimeoutFar`: a recall that takes the character nowhere in a
@@ -372,6 +418,7 @@ fn a_walk_short_of_a_portal_walked_into_leaves_it_to_the_portal_point_which_goes
         Waypoint::Portal {
             at,
             name: "Glenden Wood Dungeon".into(),
+            spot: None,
         },
         Waypoint::Walk(after),
     ]);
@@ -408,6 +455,7 @@ fn a_walk_into_the_next_portal_counts_as_using_it_and_the_route_goes_on_after_it
         Waypoint::Portal {
             at,
             name: "Glenden Wood Dungeon".into(),
+            spot: None,
         },
         Waypoint::Walk(after),
     ]);

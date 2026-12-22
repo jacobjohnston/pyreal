@@ -70,7 +70,7 @@ use pyreal_plugin_api::Value;
 use pyreal_primitives::{ObjectId, Position};
 
 use crate::actions::Settled;
-use crate::chase::{Chase, Drive};
+use crate::chase::{self, Chase, Drive};
 use crate::overlay::Anchor;
 use crate::places;
 
@@ -79,7 +79,7 @@ mod route_leg;
 mod slide;
 pub use escape::{
     by_trap, crosses_trap, in_trap, near_portal, nearest_named, on_foot, portals, runs_on_to,
-    short_of_trap, stop_short_of_trap, traps, PORTAL_KEEP_OUT, TRAP_SWAY,
+    short_of_trap, stop_short_of_trap, traps, walks_up_to_trap, PORTAL_KEEP_OUT, TRAP_SWAY,
 };
 use route_leg::RouteLeg;
 
@@ -152,6 +152,12 @@ const DOOR_OPENED_SKIP: f64 = 60.0;
 const DOOR_LOCKED_SKIP: f64 = 30.0;
 /// Uses of a door that stays shut before the cooldown (`DoorMaxAttempts`).
 const DOOR_ATTEMPTS: u32 = 3;
+/// A follow opens only a door shut right in front of the character, this near along its way
+/// (RynthAi's 2.5 yards, `FollowDoorYd`), and shut this many seconds with the character at it
+/// (`FollowDoorWaitMs`): the leader opens the doors, and a use on top of theirs shuts the door
+/// again.
+pub const FOLLOW_DOOR: f64 = 2.29;
+pub const FOLLOW_DOOR_WAIT: f64 = 1.0;
 /// The server's answer to a use: too busy (`DoorTooBusyErr`).
 const DOOR_TOO_BUSY: u32 = 0x1D;
 
@@ -216,9 +222,12 @@ pub enum Goal {
         points: Vec<Position>,
         range: f64,
     },
+    /// Follow `object` within `range`; through the portal it takes when `portals`
+    /// ([`chase::portals::Lead`]).
     Follow {
         object: ObjectId,
         range: f64,
+        portals: bool,
     },
     /// Face `heading`: turned to as the client turns, or set on the body at once (`at_once`).
     Face {
@@ -325,12 +334,33 @@ struct Running {
     door: Option<(ObjectId, f64, u32)>,
     /// A follow's reckoning of its object and its steering.
     chase: Option<Chase>,
+    /// A follow's look out for the portal its object takes, and whether it uses that portal: the
+    /// server's walk into it and the teleport don't end the follow.
+    lead: Option<chase::portals::Lead>,
+    portal_use: bool,
     /// A hunt's straight walk: how it gets itself unstuck.
     walk: Option<escape::Escape>,
     /// A route's leg: its steering.
     leg: Option<RouteLeg>,
     /// A walk that opens doors as it goes.
     opens: Option<OpensDoors>,
+    /// A short walk to beside a trap, walked on the forward key rather than run.
+    walked_up: bool,
+}
+
+/// Where the town `name` stands on the game's map, metres across the world: a portal named for it
+/// ("Portal to Holtburg") comes out near it.
+fn town(
+    map: Option<&[pyreal_client_contract::panels::map::MapPlace]>,
+    name: &str,
+) -> Option<(f64, f64)> {
+    use pyreal_client_contract::panels::map::MapPlaceKind;
+    let p = map?
+        .iter()
+        .find(|p| p.kind == MapPlaceKind::Town && p.name.eq_ignore_ascii_case(name))?;
+    let at = places::from_map(p.ns, p.ew, 0.0)?;
+    let (x, y, _) = places::global(&at);
+    Some((x, y))
 }
 
 /// The appraised property a door's lock is picked against (its resistance, as an appraisal
@@ -366,6 +396,8 @@ struct Journey {
     travel: u64,
     /// Whether the host draws it.
     show: bool,
+    /// Where it may end sooner, and within how many metres ([`Nav::journey_ends_within`]).
+    near: Option<(Position, f64)>,
 }
 
 /// A dungeon patrol the travel built: the patrol or why there is none, with the lines its build
@@ -432,6 +464,8 @@ pub struct Nav {
     left_doors: std::collections::BTreeMap<ObjectId, f64>,
     /// The door a walk is opening, as RynthAi's `DoorInteractionController` opens one.
     door_work: Option<DoorWork>,
+    /// The shut door in front of a follow, and since when.
+    follow_door: Option<(ObjectId, f64)>,
     /// The doors the opener gave up on because the server said they are locked, since the
     /// dungeon patrol last asked ([`Nav::take_door_refusals`]).
     door_refusals: Vec<ObjectId>,
@@ -578,9 +612,12 @@ impl Nav {
             before,
             door: None,
             chase: None,
+            lead: None,
+            portal_use: false,
             walk: None,
             leg: None,
             opens: None,
+            walked_up: false,
         });
         old.map(|r| settled(&r, Err("replaced".into())))
     }
@@ -608,6 +645,15 @@ impl Nav {
     pub fn steer_as_walk(&mut self, steering: Steering) {
         if let Some(r) = self.running.as_mut() {
             r.leg = Some(RouteLeg::walk(steering));
+        }
+    }
+
+    /// The straight walk just started is a short one to beside a trap: it goes on the forward key
+    /// (walked, by [`escape::WALK_BY_TRAP`]) and not under the run lock. A run let go of a moment
+    /// after it began plays its run cycle out at full speed, metres past where it stopped.
+    pub fn walk_up(&mut self) {
+        if let Some(r) = self.running.as_mut() {
+            r.walked_up = true;
         }
     }
 
@@ -741,6 +787,8 @@ impl Nav {
         let allow = TravelAllow {
             cross_traps: allow.cross_traps
                 && !(self.keep_off_traps && plugin == crate::automation::NATIVE),
+            // Automation's own journeys wait a refused portal out, as they always have.
+            retry_portals: allow.retry_portals && plugin != crate::automation::NATIVE,
             ..allow
         };
         self.travel_out.push(TravelRequest::Go {
@@ -753,8 +801,30 @@ impl Nav {
             id,
             travel,
             show,
+            near: None,
         });
         out
+    }
+
+    /// The journey just started ends within `range` of `to` once the body can walk straight there,
+    /// as a straight walk does: a monster's own body may hold the spot itself.
+    pub fn journey_ends_within(&mut self, to: Position, range: f64) {
+        if let Some(j) = self.journey.as_mut() {
+            j.near = Some((to, range));
+        }
+    }
+
+    /// The journey near enough to where it goes ([`Self::journey_ends_within`]), stopped as done.
+    fn journey_near(&mut self, frame: &HookFrame<'_>) -> Option<Settled> {
+        let (to, range) = self.journey.as_ref()?.near?;
+        let here = frame.places.player()?;
+        let distance = places::distance(&here, &to);
+        if distance > range || !self.goes_straight(frame, &here, &to, frame.local_time) {
+            return None;
+        }
+        let mut done = self.end_journey("near enough")?;
+        done.result = Ok(Value::map().with("distance", (distance * 10.0).round() / 10.0));
+        Some(done)
     }
 
     /// Start a walk through `places` in turn for `plugin` as action `id`, without stopping
@@ -1118,6 +1188,7 @@ impl Nav {
                 }
             }
         }
+        settled_out.extend(self.journey_near(frame));
         (settled_out, events)
     }
 
@@ -1425,7 +1496,8 @@ impl Nav {
         // Using a door may have the server turn the character to it: a move along opening one
         // carries on.
         let at_door = self.running.as_ref().is_some_and(|r| r.door.is_some());
-        if frame.server_moving && !at_door {
+        let at_portal = self.running.as_ref().is_some_and(|r| r.portal_use);
+        if frame.server_moving && !at_door && !at_portal {
             self.chain = None;
             // The server is moving the character: nothing of the host's may fight it.
             let owner = self.run_owner.clone();
@@ -1463,6 +1535,13 @@ impl Nav {
         }
         let mut r = self.running.take()?;
         let plugin = r.plugin.clone();
+        // Through the leader's portal: the follow waits out portal space, and goes on from where
+        // the character comes out.
+        if r.portal_use && frame.session.portal_space {
+            r.seen = now;
+            self.running = Some(r);
+            return None;
+        }
         let Some(me) = frame.places.player() else {
             return if now - r.started > 1.0 {
                 self.run(frame, &plugin, false);
@@ -1562,7 +1641,7 @@ impl Nav {
                             }
                             self.arrived(&r, now);
                             Some(Ok(Value::map().with("distance", (d * 10.0).round() / 10.0)))
-                        } else if !escaping && self.open_near(&mut r, frame, &me, &at, now) {
+                        } else if !escaping && self.open_near(&mut r, frame, &me, &at, false, now) {
                             r.best = Some((d, now));
                             None
                         } else if r.walk.is_some() {
@@ -1705,7 +1784,11 @@ impl Nav {
                 }
                 Some(_) => None,
             },
-            Goal::Follow { object, range } => match frame.places.object(object) {
+            Goal::Follow {
+                object,
+                range,
+                portals: false,
+            } => match frame.places.object(object) {
                 None if now - r.seen > LOST_SECS => {
                     self.run(frame, &plugin, false);
                     Self::let_go_of(frame, &mut self.held);
@@ -1718,25 +1801,17 @@ impl Nav {
                 Some(at) => {
                     r.seen = now;
                     if !stopping {
-                        let sight = frame.places;
-                        let drive = r.chase.get_or_insert_with(Chase::default).step(
-                            &me,
-                            at,
-                            frame.places.moving(object),
-                            range,
-                            now,
-                            |a, b| {
-                                sight.sight(
-                                    &places::raised(a, places::SIGHT_HEIGHT),
-                                    &places::raised(b, places::SIGHT_HEIGHT),
-                                )
-                            },
-                        );
-                        self.drive(frame, &plugin, drive);
+                        let moving = frame.places.moving(object);
+                        self.chase_after(&mut r, frame, &me, at, moving, range, None, now);
                     }
                     None
                 }
             },
+            Goal::Follow {
+                object,
+                range,
+                portals: true,
+            } => self.follow_through_portals(&mut r, frame, &me, object, range, stopping, now),
         };
         match end {
             Some(result) => {
@@ -1753,6 +1828,181 @@ impl Nav {
         }
     }
 
+    /// One frame of a follow's chase after `at` (`moving` as its object's movement says), within
+    /// `range`, keeping wide of the portals about but `taken`, and braked short of one.
+    #[allow(clippy::too_many_arguments)]
+    fn chase_after(
+        &mut self,
+        r: &mut Running,
+        frame: &mut HookFrame<'_>,
+        me: &Position,
+        at: Position,
+        moving: Option<bool>,
+        range: f64,
+        taken: Option<ObjectId>,
+        now: f64,
+    ) {
+        if self.door_before_follower(r, frame, me, now) {
+            return;
+        }
+        let plugin = r.plugin.clone();
+        let sight = frame.places;
+        let mut keep = escape::portals_by(frame, me);
+        keep.retain(|p| Some(p.id) != taken);
+        let chase = r.chase.get_or_insert_with(Chase::default);
+        chase.set_portals(keep);
+        let mut drive = chase.step(me, at, moving, range, now, |a, b| {
+            sight.sight(
+                &places::raised(a, places::SIGHT_HEIGHT),
+                &places::raised(b, places::SIGHT_HEIGHT),
+            )
+        });
+        // A run that would carry the body into a portal stops short of it, and goes on once the
+        // way is clear.
+        let heading = drive.face.map_or(places::heading(me), f64::from);
+        let ahead = chase::portals::brake_ahead(self.slide.speed(), self.slide.run_on(now));
+        let into = drive
+            .run
+            .then(|| chase::portals::into(places::global(me), heading, ahead, chase.portals()))
+            .flatten()
+            .map(|p| p.id);
+        if chase.brake(into.is_some()) {
+            if let Some(p) = into {
+                cat_log!(
+                    info,
+                    "nav",
+                    LogCat::Navigation,
+                    "follow: stopped before portal {:08X} because the leader did not use it",
+                    p.0
+                );
+            }
+        }
+        if into.is_some() {
+            drive.run = false;
+            drive.walk = false;
+        }
+        self.drive(frame, &plugin, drive);
+    }
+
+    /// A follow that opens doors uses one shut right in front of the character
+    /// ([`FOLLOW_DOOR`]) once it has stood shut [`FOLLOW_DOOR_WAIT`], one opened lately too; a door
+    /// beside its way, or farther on, is left to the leader (RynthAi's
+    /// `FindDoorShutBeforeFollower`). `true` while the door holds the follow.
+    fn door_before_follower(
+        &mut self,
+        r: &mut Running,
+        frame: &mut HookFrame<'_>,
+        me: &Position,
+        now: f64,
+    ) -> bool {
+        let Some(doors) = r.opens else {
+            self.follow_door = None;
+            return false;
+        };
+        let ahead = escape::ahead(me, places::heading(me), FOLLOW_DOOR);
+        let doors = OpensDoors {
+            range: doors.range.min(FOLLOW_DOOR),
+            on_path: true,
+        };
+        if self.door_work.is_none() {
+            let shut = self.door_to_open(r, frame, me, &ahead, doors, true, now);
+            match (shut, self.follow_door) {
+                (Some(d), Some((was, _))) if d == was => {}
+                (Some(d), _) => self.follow_door = Some((d, now)),
+                (None, _) => self.follow_door = None,
+            }
+            if self
+                .follow_door
+                .is_none_or(|(_, since)| now - since < FOLLOW_DOOR_WAIT)
+            {
+                return false;
+            }
+        }
+        let r_opens = r.opens;
+        r.opens = Some(doors);
+        let held = self.open_near(r, frame, me, &ahead, true, now);
+        r.opens = r_opens;
+        if !held {
+            self.follow_door = None;
+        }
+        held
+    }
+
+    /// One frame of a follow that takes the portal its object takes (RynthAi's follow): the
+    /// chase while the object is in sight; when it vanishes or is seen far off, its portal is
+    /// walked to and used ([`chase::portals::Lead`]). It ends `lost` only with nothing of the
+    /// object to go on for [`LOST_SECS`], and no less than [`chase::portals::GONE_SECS`].
+    #[allow(clippy::too_many_arguments)]
+    fn follow_through_portals(
+        &mut self,
+        r: &mut Running,
+        frame: &mut HookFrame<'_>,
+        me: &Position,
+        object: ObjectId,
+        range: f64,
+        stopping: bool,
+        now: f64,
+    ) -> Option<Result<Value, String>> {
+        use chase::portals::Do;
+        let plugin = r.plugin.clone();
+        let leader = frame.places.object(object);
+        let portals = escape::portals_by(frame, me);
+        let map = frame.map_places;
+        let lead = r.lead.get_or_insert_with(chase::portals::Lead::default);
+        let doing = lead.step(
+            now,
+            places::global(me),
+            leader,
+            frame.places.walks_to(object),
+            &portals,
+            |name| town(map, name),
+        );
+        for line in lead.take_notes() {
+            cat_log!(info, "nav", LogCat::Navigation, "follow: {line}");
+        }
+        let (busy, last) = (lead.busy(), lead.last());
+        r.portal_use = matches!(doing, Do::Use { .. }) || (r.portal_use && busy);
+        if lead.sees() || busy {
+            r.seen = now;
+        }
+        let lost = LOST_SECS.max(chase::portals::GONE_SECS + 1.0);
+        match doing {
+            Do::Chase => {
+                if let (Some(at), false) = (leader, stopping) {
+                    let moving = frame.places.moving(object);
+                    self.chase_after(r, frame, me, at, moving, range, None, now);
+                }
+            }
+            Do::ToLast | Do::Wait if now - r.seen > lost => {
+                self.run(frame, &plugin, false);
+                Self::let_go_of(frame, &mut self.held);
+                return Some(Err("lost".to_owned()));
+            }
+            // Right up to their last spot, where a portal near it comes into view.
+            Do::ToLast => match last {
+                Some(at) if !stopping => {
+                    self.chase_after(r, frame, me, at, Some(false), 1.0, None, now);
+                }
+                _ => self.drive(frame, &plugin, Drive::default()),
+            },
+            Do::ToPortal(p) => match frame.places.object(p) {
+                Some(at) if !stopping => {
+                    let near = chase::portals::USE_NEAR * 0.6;
+                    self.chase_after(r, frame, me, at, Some(false), near, Some(p), now);
+                }
+                _ => self.drive(frame, &plugin, Drive::default()),
+            },
+            Do::Use { portal, send } => {
+                self.drive(frame, &plugin, Drive::default());
+                if send {
+                    frame.request(pyreal_client_contract::UiRequest::Use(portal));
+                }
+            }
+            Do::Wait => self.drive(frame, &plugin, Drive::default()),
+        }
+        None
+    }
+
     /// A straight walk's steering this frame: a route's leg as RynthAi steers one, else turning
     /// in place and running.
     fn drive_walk(
@@ -1767,10 +2017,14 @@ impl Nav {
         if let Some(leg) = r.leg.as_mut() {
             let drive = leg.drive(me, at, range, now);
             let plugin = r.plugin.clone();
-            self.run(frame, &plugin, drive.run);
+            if r.walked_up {
+                self.set_held(frame, NavKey::Forward, drive.run);
+            } else {
+                self.run(frame, &plugin, drive.run);
+            }
             // Running already, the run is asked for again now and then, as RynthAi's heartbeat
             // does.
-            if drive.run_again && frame.places.autorun() {
+            if drive.run_again && frame.places.autorun() && !r.walked_up {
                 frame.nav(NavRequest::Autorun(true));
             }
             if let Some(heading) = drive.heading {
@@ -1899,6 +2153,7 @@ impl Nav {
     /// opened is left alone for [`DOOR_OPENED_SKIP`], a locked one for [`DOOR_LOCKED_SKIP`]. A door
     /// only a lever works, and the keys and lockpicks, are left to the hunt. It never ends the
     /// walk.
+    /// `following`: a follow's door, which takes one opened lately too ([`Self::door_to_open`]).
     #[allow(clippy::cast_possible_truncation)]
     fn open_near(
         &mut self,
@@ -1906,6 +2161,7 @@ impl Nav {
         frame: &mut HookFrame<'_>,
         me: &Position,
         at: &Position,
+        following: bool,
         now: f64,
     ) -> bool {
         // A door asked for ([`Self::ask_door`]) is opened whether the walk opens doors or not.
@@ -1938,7 +2194,7 @@ impl Nav {
             if now - self.last_portal < DOOR_POST_PORTAL {
                 return false;
             }
-            let Some(door) = self.door_to_open(r, frame, me, at, doors, now) else {
+            let Some(door) = self.door_to_open(r, frame, me, at, doors, following, now) else {
                 return false;
             };
             cat_log!(info, "nav", LogCat::Doors, "door {:08X}: targeted", door.0);
@@ -2211,11 +2467,13 @@ impl Nav {
             range,
             on_path: true,
         };
-        self.door_to_open(r, frame, &me, &at, doors, frame.local_time)
+        self.door_to_open(r, frame, &me, &at, doors, false, frame.local_time)
     }
 
     /// The shut door a walk opens next: the nearest in range, on its way when it opens only those
-    /// (`FindClosedDoorOnPath`, `FindNearestClosedDoor`).
+    /// (`FindClosedDoorOnPath`, `FindNearestClosedDoor`). `following`, one opened lately is taken
+    /// too, a locked one still not.
+    #[allow(clippy::too_many_arguments)]
     fn door_to_open(
         &self,
         r: &Running,
@@ -2223,6 +2481,7 @@ impl Nav {
         me: &Position,
         at: &Position,
         doors: OpensDoors,
+        following: bool,
         now: f64,
     ) -> Option<ObjectId> {
         let open = |id: ObjectId| crate::reads::open(frame, id) == Some(true);
@@ -2250,7 +2509,8 @@ impl Nav {
                 crate::reads::class_of(w).1 == "Door"
                     && crate::automation::combat::lever_only(w.pwd.useability) != Some(true)
                     && !open(*id)
-                    && !self.door_left_alone(*id, now)
+                    && !(self.door_left_alone(*id, now)
+                        && (!following || self.locked_doors.contains(id)))
             })
             .filter_map(|(id, _)| {
                 let place = frame.places.object(id)?;
@@ -2299,7 +2559,8 @@ impl Nav {
                         let (x, y, _) = places::global(&at);
                         let t = ((x - ax) * dx + (y - ay) * dy) / len2;
                         let across = ((x - ax - t * dx).powi(2) + (y - ay - t * dy).powi(2)).sqrt();
-                        let near = places::ground_distance(me, &at);
+                        // By height too: a dungeon's floors can have doors over one another.
+                        let near = places::distance(me, &at);
                         (t > 0.0 && across <= DOOR_ACROSS && near <= DOOR_NEAR)
                             .then_some((near, id))
                     })

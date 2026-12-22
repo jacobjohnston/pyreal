@@ -60,8 +60,8 @@ pub fn find_ledges(graph: &Graph, geo: &DungeonGeometry) -> Vec<DungeonLedge> {
                 continue;
             };
             let (nx, ny) = d.normal_from(n.cell); // out of n, into nb
-            let ha = floor_inside(geo, n.cell, d, -nx, -ny, lowest);
-            let hb = floor_inside(geo, nb, d, nx, ny, lowest);
+            let ha = floor_inside(geo, n.cell, d, -nx, -ny, lowest, nb);
+            let hb = floor_inside(geo, nb, d, nx, ny, lowest, n.cell);
             let (Some(a), Some(b)) = (ha, hb) else {
                 continue;
             };
@@ -105,6 +105,9 @@ pub fn lowest_look(graph: &Graph) -> f64 {
 
 /// The floor just inside the opening on the cell's side, its own or, with none, any under it,
 /// looked for as deep as `lowest` (NaN keeps to the 18 m of the down heights) (`FloorInside`).
+/// A floor found there that is `near`'s own (the cell on the other side) is followed out to its
+/// end, and the side is judged past it: Thread 0x0192's bridges run their floor 0.7 m past their
+/// openings into the pits' air, and Tiny Hive's tubes 2.8 m on to a far floor at the same height.
 fn floor_inside(
     geo: &DungeonGeometry,
     cell: u32,
@@ -112,6 +115,7 @@ fn floor_inside(
     ux: f64,
     uy: f64,
     lowest: f64,
+    near: u32,
 ) -> Option<f64> {
     for inset in LEDGE_INSETS {
         let (x, y) = (d.x + ux * inset, d.y + uy * inset);
@@ -129,7 +133,7 @@ fn floor_inside(
         for dz in LEDGE_DOWN_REFS {
             if let Some(h) = geo.try_floor_height(x, y, d.z + dz, LEDGE_DOWN_BAND) {
                 if h <= d.z + 0.6 {
-                    return Some(h);
+                    return judged_floor(geo, near, d, (ux, uy), inset, h, lowest);
                 }
             }
         }
@@ -141,15 +145,74 @@ fn floor_inside(
     // as before.
     for inset in LEDGE_INSETS {
         let (x, y) = (d.x + ux * inset, d.y + uy * inset);
-        let mut z = d.z + LEDGE_DOWN_REFS[LEDGE_DOWN_REFS.len() - 1] - JUMP_DOWN_STEP;
-        while z >= lowest {
-            if let Some(h) = geo.try_floor_height(x, y, z, LEDGE_DOWN_BAND) {
-                if h <= d.z + 0.6 {
-                    return Some(h);
+        if let Some(h) = floor_deeper(geo, x, y, d.z, lowest) {
+            return judged_floor(geo, near, d, (ux, uy), inset, h, lowest);
+        }
+    }
+    None
+}
+
+/// The first floor under (x, y) past the 18 m of the down heights, as deep as `lowest`.
+fn floor_deeper(geo: &DungeonGeometry, x: f64, y: f64, dz: f64, lowest: f64) -> Option<f64> {
+    let mut z = dz + LEDGE_DOWN_REFS[LEDGE_DOWN_REFS.len() - 1] - JUMP_DOWN_STEP;
+    while z >= lowest {
+        if let Some(h) = geo.try_floor_height(x, y, z, LEDGE_DOWN_BAND) {
+            if h <= dz + 0.6 {
+                return Some(h);
+            }
+        }
+        z -= JUMP_DOWN_STEP;
+    }
+    None
+}
+
+/// The near cell's floor past an opening is followed this far (metres from it) for its end
+/// (`NearFloorRunMax`).
+const NEAR_FLOOR_RUN_MAX: f64 = 5.0;
+/// ... in steps this long (`NearFloorRunStep`).
+const NEAR_FLOOR_RUN_STEP: f64 = 0.2;
+
+/// `h`, found `from` metres out, unless it is `near`'s own floor: then the first floor under the
+/// spot just past where that floor ends, or none when it runs on past [`NEAR_FLOOR_RUN_MAX`]
+/// (`NearSideFloor`, `PastNearFloor`).
+fn judged_floor(
+    geo: &DungeonGeometry,
+    near: u32,
+    d: &Doorway,
+    (ux, uy): (f64, f64),
+    from: f64,
+    h: f64,
+    lowest: f64,
+) -> Option<f64> {
+    let (x, y) = (d.x + ux * from, d.y + uy * from);
+    let near_side = near != 0
+        && geo
+            .try_cell_floor_height(near, x, y, h)
+            .is_some_and(|nh| (nh - h).abs() < 0.05);
+    if !near_side {
+        return Some(h);
+    }
+    let mut r = from + NEAR_FLOOR_RUN_STEP;
+    while r <= NEAR_FLOOR_RUN_MAX + 1e-9 {
+        let (x, y) = (d.x + ux * r, d.y + uy * r);
+        r += NEAR_FLOOR_RUN_STEP;
+        if geo
+            .try_cell_floor_height(near, x, y, h)
+            .is_some_and(|nh| (nh - h).abs() < 0.5)
+        {
+            continue; // still on it
+        }
+        for dz in LEDGE_DOWN_REFS {
+            if let Some(f) = geo.try_floor_height(x, y, d.z + dz, LEDGE_DOWN_BAND) {
+                if f <= d.z + 0.6 {
+                    return Some(f);
                 }
             }
-            z -= JUMP_DOWN_STEP;
         }
+        if lowest.is_nan() {
+            return None;
+        }
+        return floor_deeper(geo, x, y, d.z, lowest);
     }
     None
 }
@@ -314,7 +377,9 @@ pub fn close_ledges_of(graph: &mut Graph, geo: &DungeonGeometry) -> Option<Strin
 #[cfg(test)]
 mod tests {
     //! `LedgeTests.cs`: a high room and a low room 6 m under it joined by a ledge, with stairs
-    //! round and without. The retail-data test of Thread 0x0192 is left to a later port.
+    //! round and without; a bridge's floor past its opening into a pit's air, and a tube's floor
+    //! running on to a far floor at its height. Thread 0x0192 on the retail data is in
+    //! `tests/dat/explore.rs`.
 
     use std::collections::{HashMap, VecDeque};
 
@@ -357,6 +422,39 @@ mod tests {
                 vec![v(x0, y0, z), v(x1, y0, z), v(x1, y1, z), v(x0, y1, z)],
             ));
             id
+        }
+
+        /// A cell with no floor of its own (the air over a pit).
+        fn air(&mut self, x0: f64, y0: f64, x1: f64, y1: f64) -> u32 {
+            let id = self.next;
+            self.next += 1;
+            self.graph.insert(
+                id,
+                Node {
+                    cell: id,
+                    x: (x0 + x1) / 2.0,
+                    y: (y0 + y1) / 2.0,
+                    z: 0.0,
+                    neighbors: Vec::new(),
+                    visible: None,
+                    on_floor: false,
+                },
+            );
+            id
+        }
+
+        /// A floor of the cell's over (x0, y0)-(x1, y1), outside its box or not.
+        fn add_floor(&mut self, id: u32, x0: f64, y0: f64, x1: f64, y1: f64, z: f64) {
+            self.floors.push((
+                id,
+                vec![v(x0, y0, z), v(x1, y0, z), v(x1, y1, z), v(x0, y1, z)],
+            ));
+        }
+
+        /// Cells stacked (a floor portal): a graph link only.
+        fn stack(&mut self, upper: u32, lower: u32) {
+            self.graph.get_mut(&upper).unwrap().neighbors.push(lower);
+            self.graph.get_mut(&lower).unwrap().neighbors.push(upper);
         }
 
         fn open(&mut self, a: u32, b: u32, q: Vec<Vec3>) {
@@ -488,5 +586,53 @@ mod tests {
             "{note}"
         );
         assert!(note.contains("7E7E0100>7E7E0101 6.0 m"), "{note}");
+    }
+
+    fn empty() -> Dungeon {
+        Dungeon {
+            graph: Graph::new(),
+            portals: Vec::new(),
+            floors: Vec::new(),
+            next: 0x7E7E_0100,
+        }
+    }
+
+    /// Thread 0x0192's bridges (019201C4): floor 0 to x 10.7, an opening at x 10 into the pit's
+    /// air, the pit's floor at -6.
+    #[test]
+    fn bridge_lip_is_a_ledge() {
+        let mut d = empty();
+        let bridge = d.cell(0.0, 0.0, 10.0, 10.0, 0.0);
+        d.add_floor(bridge, 10.0, 0.0, 10.7, 10.0, 0.0); // the lip past the opening
+        let air = d.air(10.0, 0.0, 20.0, 10.0);
+        let pit = d.cell(10.0, 0.0, 20.0, 10.0, -6.0);
+        d.open_x(bridge, air, 10.0, 3.0, 7.0, 0.0);
+        d.stack(air, pit);
+        let ledges = find_ledges(&d.graph, &d.geo());
+        assert!(
+            ledges.len() == 1
+                && ledges[0].high == bridge
+                && ledges[0].low == air
+                && (ledges[0].step - 6.0).abs() < 0.01,
+            "bridge -> air, 6 m: {ledges:?}"
+        );
+    }
+
+    /// Tiny Hive's tubes (0289015x): the tube's floor runs 2.8 m past its opening at x 5, the far
+    /// cell's own floor goes on from x 7.8 at the same height, and a level 24 m down under both.
+    #[test]
+    fn tube_floor_running_on_is_no_ledge() {
+        let mut d = empty();
+        let tube = d.cell(0.0, 0.0, 5.0, 10.0, 0.0);
+        d.add_floor(tube, 5.0, 0.0, 7.8, 10.0, 0.0);
+        let far = d.air(5.0, 0.0, 15.0, 10.0);
+        d.add_floor(far, 7.8, 0.0, 15.0, 10.0, 0.0);
+        d.cell(0.0, 0.0, 15.0, 10.0, -24.0);
+        d.open_x(tube, far, 5.0, 3.0, 7.0, 0.0);
+        let ledges = find_ledges(&d.graph, &d.geo());
+        assert!(
+            ledges.is_empty(),
+            "the floor goes on at its height: {ledges:?}"
+        );
     }
 }

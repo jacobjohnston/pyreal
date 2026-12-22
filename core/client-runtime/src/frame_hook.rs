@@ -496,6 +496,11 @@ pub trait Places {
     fn moving(&self, _id: pyreal_primitives::ObjectId) -> Option<bool> {
         None
     }
+    /// What an object's latest movement walks or turns it to: what its player clicked to use,
+    /// called off by its own next step. `None` where none has come, or it cannot tell.
+    fn walks_to(&self, _id: pyreal_primitives::ObjectId) -> Option<pyreal_primitives::ObjectId> {
+        None
+    }
     /// Whether an object the server placed in the world is out of it now: it stands in no cell
     /// (its cell was let go and it waits for it to come back, or its block is not whole yet), so
     /// it is not drawn, and neither is what it holds. `false` for one in a container, for the
@@ -703,6 +708,10 @@ impl Places for StreamPlaces<'_> {
 
     fn moving(&self, id: pyreal_primitives::ObjectId) -> Option<bool> {
         self.objects.presence(id).and_then(|p| p.moving)
+    }
+
+    fn walks_to(&self, id: pyreal_primitives::ObjectId) -> Option<pyreal_primitives::ObjectId> {
+        self.objects.presence(id).and_then(|p| p.walks_to)
     }
 
     fn out_of_world(&self, id: pyreal_primitives::ObjectId) -> bool {

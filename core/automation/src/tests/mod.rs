@@ -8,6 +8,7 @@ mod combat;
 mod combat_attacks;
 mod combat_rynthai;
 mod combat_stalls;
+mod combat_swaps;
 mod combat_targets;
 mod components;
 mod follow;
@@ -29,6 +30,7 @@ mod shop_window;
 mod status;
 mod switches;
 mod turns;
+mod use_passing;
 mod watchdog;
 mod weakness;
 

@@ -150,8 +150,14 @@ pub enum Command {
     /// Stop the character where it stands: the walk under way and the run lock let go, as after
     /// a teleport (RynthAi's `StopCompletely`).
     Stop,
-    /// Use the nearest object named `name` within `within` metres (a person to talk to).
-    UseNamed { name: String, within: f32 },
+    /// Use the object named `name` within `within` metres (a person to talk to): the one named
+    /// exactly first, then the one nearest `spot` where the step kept its object's, then the
+    /// nearest ([`crate::hunt::target_pick`]).
+    UseNamed {
+        name: String,
+        within: f32,
+        spot: Option<Place>,
+    },
     /// Split `count` off a carried stack, into the main pack.
     Split { item: u32, count: u32 },
     /// Open a trade with a player.

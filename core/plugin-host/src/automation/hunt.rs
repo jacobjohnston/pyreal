@@ -17,6 +17,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use pyreal_automation::hunt::use_passing;
 use pyreal_automation::{
     Area, Coverage, HuntPick, HuntSettings, Place, RoomSpot, Rooms, Route, RouteKind, Steering,
     Waypoint,
@@ -113,6 +114,14 @@ pub struct WhereToHunt {
     /// dungeon hunt making its rounds, to the monsters and back to where they were found as they
     /// come due. Off, the fixed lap through every room.
     pub follows_monsters: bool,
+    /// A follow (Follow and Assist, a follow route) takes the portal its leader takes, as
+    /// RynthAi's follow does. Pyreal's own switch; off, it waits for the leader to come back.
+    pub follow_portals: bool,
+    /// The objects a route uses once as it passes them, whole names separated by commas;
+    /// empty for off (RynthAi's Use When Passing).
+    pub use_names: String,
+    /// How near such an object must be, yards (RynthAi's Use Reach).
+    pub use_reach: f32,
 }
 
 impl Default for WhereToHunt {
@@ -145,6 +154,9 @@ impl Default for WhereToHunt {
             traverse_traps: false,
             wall_distance: HuntSettings::default().wall_distance,
             follows_monsters: true,
+            follow_portals: false,
+            use_names: String::new(),
+            use_reach: HuntSettings::default().use_reach,
         }
     }
 }
@@ -182,6 +194,8 @@ impl WhereToHunt {
             sight: self.sight.clamp(SIGHT.0, SIGHT.1),
             avoid_floors: self.avoid_floors,
             wall_distance: self.wall_distance.clamp(WALL_DISTANCE.0, WALL_DISTANCE.1),
+            use_names: use_passing::parse_names(&self.use_names),
+            use_reach: use_passing::clamp_reach(self.use_reach),
             ..HuntSettings::default()
         }
     }
@@ -298,6 +312,7 @@ pub fn where_to_hunt(text: &str) -> (WhereToHunt, Option<String>) {
         ("avoid_floors", &mut w.avoid_floors),
         ("traverse_traps", &mut w.traverse_traps),
         ("follows_monsters", &mut w.follows_monsters),
+        ("follow_portals", &mut w.follow_portals),
     ] {
         if let Some(on) = doc.get(key).and_then(toml::Value::as_bool) {
             *field = on;
@@ -308,10 +323,18 @@ pub fn where_to_hunt(text: &str) -> (WhereToHunt, Option<String>) {
         ("look_in", LOOK_IN, &mut w.look_in),
         ("sight", SIGHT, &mut w.sight),
         ("wall_distance", WALL_DISTANCE, &mut w.wall_distance),
+        (
+            "use_reach",
+            use_passing::REACH_YARDS_BOUNDS,
+            &mut w.use_reach,
+        ),
     ] {
         if let Some(v) = number(&doc, key) {
             *field = v.clamp(low, high);
         }
+    }
+    if let Some(names) = doc.get("use_names").and_then(toml::Value::as_str) {
+        w.use_names = names.trim().to_owned();
     }
     if let Some(n) = doc.get("dead_ends").and_then(toml::Value::as_integer) {
         let n = n.clamp(0, i64::from(DEAD_ENDS_MOST));
@@ -352,7 +375,7 @@ pub fn where_to_hunt(text: &str) -> (WhereToHunt, Option<String>) {
             (Some(cell), Some(x), Some(y), Some(z)) => {
                 w.centre = Some(Place { cell, x, y, z });
             }
-            _ => why = Some(format!("{FILE}: the centre needs a cell, x, y and z.")),
+            _ => why = Some(format!("{FILE}: the center needs a cell, x, y and z.")),
         }
     }
     (w, why)
@@ -420,6 +443,7 @@ pub fn where_to_hunt_toml(w: &WhereToHunt) -> String {
             w.follows_monsters,
             usual.follows_monsters,
         ),
+        ("follow_portals", w.follow_portals, usual.follow_portals),
     ] {
         if on != was {
             doc.insert(key.into(), on.into());
@@ -430,10 +454,14 @@ pub fn where_to_hunt_toml(w: &WhereToHunt) -> String {
         ("look_in", w.look_in, usual.look_in),
         ("sight", w.sight, usual.sight),
         ("wall_distance", w.wall_distance, usual.wall_distance),
+        ("use_reach", w.use_reach, usual.use_reach),
     ] {
         if (v - was).abs() > f32::EPSILON {
             doc.insert(key.into(), hundredths(v).into());
         }
+    }
+    if !w.use_names.trim().is_empty() {
+        doc.insert("use_names".into(), w.use_names.trim().into());
     }
     if w.dead_ends != usual.dead_ends {
         doc.insert("dead_ends".into(), i64::from(w.dead_ends).into());
@@ -475,6 +503,18 @@ fn place_of(v: &Value) -> Option<Place> {
             z,
         }
     }))
+}
+
+/// Where a step's object stands, as its route file kept it: none for a step written without one,
+/// all zeros (`NavTargetPick.HasSpot`).
+fn spot_of(v: &Value) -> Option<Place> {
+    let (ns, ew) = (v.get("ns").as_f64(), v.get("ew").as_f64());
+    if let (Some(ns), Some(ew)) = (ns, ew) {
+        if !pyreal_automation::hunt::target_pick::has_spot(ns, ew) {
+            return None;
+        }
+    }
+    place_of(v)
 }
 
 /// A route value, as [`crate::navfile::parse`] reads one, as the engine's route named `name`.
@@ -528,6 +568,7 @@ pub fn route_of(v: &Value, name: &str) -> Result<Route, String> {
                     || pyreal_automation::UNNAMED_PORTAL.to_owned(),
                     str::to_owned,
                 ),
+                spot: spot_of(p.get("exit")),
             },
             ("recall", _) => match p.get("spell").as_i64().and_then(|n| u32::try_from(n).ok()) {
                 Some(spell) => Waypoint::Recall { spell, at },
@@ -581,6 +622,11 @@ pub fn route_of(v: &Value, name: &str) -> Result<Route, String> {
 /// # Errors
 /// The file can't be read, or isn't a route to walk.
 pub fn load_route(dir: &Path, name: &str) -> Result<Arc<Route>, String> {
+    if !super::files::stays_inside(name) {
+        return Err(format!(
+            "No route named {name} was found in the routes folder."
+        ));
+    }
     let bytes = pyreal_client_runtime::platform::files::read(&dir.join(name))
         .map_err(|e| format!("{name} could not be read: {e}"))?;
     let text = std::str::from_utf8(&bytes).map_err(|e| format!("{name} could not be read: {e}"))?;
@@ -670,7 +716,7 @@ pub fn fence_of(
     words: &str,
     here: Option<&Place>,
 ) -> Result<Option<pyreal_automation::hunt::Fence>, String> {
-    const HOW: &str = "A fence is <x> <y> <radius> [walk], in global metres, or here <radius> \
+    const HOW: &str = "A fence is <x> <y> <radius> [walk], in global meters, or here <radius> \
                        [walk], or off.";
     let words: Vec<&str> = words.split_whitespace().collect();
     match words.first().map(|w| w.to_ascii_lowercase()) {
@@ -702,7 +748,7 @@ pub fn fence_of(
     let most = RADIUS_MOST as f32;
     let radius = n(rest[0])?;
     if radius < 1.0 || radius > most {
-        return Err(format!("A fence's radius is 1 to {RADIUS_MOST} metres."));
+        return Err(format!("A fence's radius is 1 to {RADIUS_MOST} meters."));
     }
     let walk = match rest.get(1) {
         Some(w) => n(w)?.max(radius),
@@ -734,7 +780,7 @@ fn metres_of(value: &str, lo: u32, hi: u32) -> Result<u32, String> {
             let x = x.round().clamp(f64::from(lo), f64::from(hi));
             u32::try_from(pyreal_primitives::num::to_i64_f64(x)).unwrap_or(lo)
         })
-        .ok_or_else(|| format!("It is a number of metres, {lo} to {hi}."))
+        .ok_or_else(|| format!("It is a number of meters, {lo} to {hi}."))
 }
 
 impl super::Native {
@@ -759,12 +805,12 @@ impl super::Native {
                 if w.radius == 0 {
                     "Hunt Radius is anywhere.".to_owned()
                 } else {
-                    format!("Hunt Radius is {} metres.", w.radius)
+                    format!("Hunt Radius is {} meters.", w.radius)
                 }
             }
             "outdoorhuntrange" => {
                 w.range = metres_of(value, RANGE.0, RANGE.1)?;
-                format!("Hunt Range is {} metres.", w.range)
+                format!("Hunt Range is {} meters.", w.range)
             }
             "outdoorhuntroam" => {
                 w.roam = on_of(value)?;
@@ -931,10 +977,21 @@ mod tests {
             traverse_traps: true,
             wall_distance: 1.75,
             follows_monsters: false,
+            follow_portals: true,
+            use_names: "Crystal, Lever".into(),
+            use_reach: 7.5,
         };
         let (back, why) = where_to_hunt(&where_to_hunt_toml(&w));
         assert_eq!(why, None);
         assert_eq!(back, w);
+        // Use When Passing: off with no names, the reach kept to 1 to 20 yards.
+        assert_eq!(
+            where_to_hunt("").0.settings().use_names,
+            Vec::<String>::new()
+        );
+        let s = where_to_hunt("use_names = \" Crystal ,, Lever \"\nuse_reach = 50").0;
+        assert_eq!(s.settings().use_names, ["Crystal", "Lever"]);
+        assert!((s.use_reach - 20.0).abs() < f32::EPSILON);
         assert!(
             where_to_hunt("").0.follows_monsters,
             "Patrol Follows Monsters starts on"
@@ -944,6 +1001,10 @@ mod tests {
             "Attack Through Doors starts on"
         );
         assert!(!where_to_hunt("").0.on_login, "Hunt On Login starts off");
+        assert!(
+            !where_to_hunt("").0.follow_portals,
+            "Follow Through Portals starts off"
+        );
         assert!(
             !where_to_hunt("").0.patrol_on_login,
             "Patrol On Login starts off"
@@ -978,7 +1039,7 @@ post_portal = 99
         let (_, why) = where_to_hunt("centre = { cell = 5 }\n");
         assert_eq!(
             why.as_deref(),
-            Some("hunt.toml: the centre needs a cell, x, y and z.")
+            Some("hunt.toml: the center needs a cell, x, y and z.")
         );
         let (w, why) = where_to_hunt("coverage = \"explore\"\n");
         assert_eq!(
@@ -1126,6 +1187,28 @@ Leader
             route_of(&p, "Waits"),
             Err("Waits has no point to walk to.".into())
         );
+    }
+
+    /// A portal step keeps where its portal stands, the file's object place, to tell same-named
+    /// portals apart (`NavTargetPick`); one written with none, or at 0, 0, has none.
+    #[test]
+    fn a_portal_point_keeps_its_portals_spot() {
+        let all = "uTank2 NAV 1.2\n1\n3\n0\n1\n2\n0.01\n0\n1\n1\n2\n0\n0\n77\n6\n1\n2\n0\n0\nA Portal\n14\nFalse\n3\n4\n0.02\n";
+        let r = route_of(&crate::navfile::parse(all).expect("reads"), "Spots").expect("a route");
+        assert!(matches!(r.points[1], Waypoint::Portal { spot: None, .. }));
+        let Waypoint::Portal { spot: Some(s), .. } = &r.points[2] else {
+            panic!("a portal with a spot: {:?}", r.points[2]);
+        };
+        let at = super::super::inventory::position_of(s);
+        let (ns, ew) = crate::places::coords(&at).expect("outdoors");
+        assert!(
+            (ns - 4.0).abs() < 1e-3 && (ew - 3.0).abs() < 1e-3,
+            "{ns} {ew}"
+        );
+        let zero =
+            "uTank2 NAV 1.2\n1\n2\n0\n1\n2\n0.01\n0\n6\n1\n2\n0\n0\nA Portal\n14\nFalse\n0\n0\n0\n";
+        let r = route_of(&crate::navfile::parse(zero).expect("reads"), "Zero").expect("a route");
+        assert!(matches!(r.points[1], Waypoint::Portal { spot: None, .. }));
     }
 
     #[test]

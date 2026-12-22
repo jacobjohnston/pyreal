@@ -179,6 +179,14 @@ struct Scene {
     /// leader moves the moment it starts or stops; and what the latest said.
     motion: bool,
     leader_moving: Option<bool>,
+    /// Portals about, with their names.
+    portals: Vec<(ObjectId, Position, &'static str)>,
+    /// The leader is out of the follower's client's sight, and what it last clicked.
+    leader_gone: bool,
+    leader_walks_to: Option<ObjectId>,
+    /// A door, and whether it stands open.
+    door: Option<Position>,
+    door_open: bool,
 }
 
 impl Places for Scene {
@@ -187,11 +195,25 @@ impl Places for Scene {
     }
 
     fn object(&self, id: ObjectId) -> Option<Position> {
-        (id == LEADER).then_some(self.leader)
+        if id == LEADER {
+            return (!self.leader_gone).then_some(self.leader);
+        }
+        if id == DOOR {
+            return self.door;
+        }
+        self.portals.iter().find(|p| p.0 == id).map(|p| p.1)
+    }
+
+    fn ethereal(&self, id: ObjectId) -> Option<bool> {
+        (id == DOOR && self.door.is_some()).then_some(self.door_open)
     }
 
     fn moving(&self, id: ObjectId) -> Option<bool> {
         self.leader_moving.filter(|_| id == LEADER)
+    }
+
+    fn walks_to(&self, id: ObjectId) -> Option<ObjectId> {
+        self.leader_walks_to.filter(|_| id == LEADER)
     }
 
     fn autorun(&self) -> bool {
@@ -226,7 +248,52 @@ impl Scene {
             lock_asked: None,
             motion: false,
             leader_moving: None,
+            portals: Vec::new(),
+            leader_gone: false,
+            leader_walks_to: None,
+            door: None,
+            door_open: false,
         }
+    }
+
+    /// A portal named `name` at `(x, y)`.
+    fn portal(&mut self, id: u32, at: (f64, f64), name: &'static str) {
+        self.portals
+            .push((ObjectId(id), place(at.0, at.1, 0.0), name));
+    }
+
+    /// The world the follower's client knows: the scene's portals and door.
+    fn world(&self) -> World {
+        let mut world = World::new();
+        if self.door.is_some() {
+            let mut w = pyreal_client_model::Weenie::new(DOOR);
+            w.pwd.name = "Door".into();
+            w.pwd.bitfield = 0x1000;
+            w.valid = true;
+            world.tables.weenies.insert(DOOR, w);
+        }
+        for &(id, _, name) in &self.portals {
+            let mut w = pyreal_client_model::Weenie::new(id);
+            w.pwd.name = name.into();
+            w.pwd.bitfield = 0x0004_0000;
+            w.valid = true;
+            world.tables.weenies.insert(id, w);
+        }
+        world
+    }
+
+    /// The nearest the body came to the portal `id`, metres, over `log`.
+    fn nearest(&self, log: &Log, id: u32) -> f64 {
+        let at = self
+            .portals
+            .iter()
+            .find(|p| p.0 == ObjectId(id))
+            .map(|p| xy(&p.1))
+            .expect("the portal");
+        log.at
+            .iter()
+            .map(|&(x, y)| ((x - at.0).powi(2) + (y - at.1).powi(2)).sqrt())
+            .fold(f64::MAX, f64::min)
     }
 
     /// Carry the body on by `dt` seconds.
@@ -375,7 +442,7 @@ fn follow(
     fps: f64,
 ) -> Log {
     let view = NoView;
-    let world = World::new();
+    let world = scene.world();
     let table = CommandInterp::new();
     let mut nav = Nav::default();
     let mut log = Log::default();
@@ -389,6 +456,7 @@ fn follow(
             Goal::Follow {
                 object: LEADER,
                 range,
+                portals: false,
             },
             now
         )
@@ -857,5 +925,569 @@ fn a_follower_told_its_leader_stopped_stands_back_before_the_leaders_place_shows
                 .all(|f| !f.3),
             "{length} m: it stands once the leader stands"
         );
+    }
+}
+
+/// The leader runs north past a portal a metre and a half off its way: the follower passes it at
+/// the keep-out, with lines of sight known (straight after it) and not (along its way), and keeps
+/// up (RynthAi's "portals the leader ran past are passed 4 yd wide").
+#[test]
+fn a_follower_passes_wide_of_a_portal_its_leader_runs_past() {
+    for sight in [true, false] {
+        let mut scene = Scene::new((0.0, -8.0, 0.0), (0.0, 0.0));
+        scene.sight_known = sight;
+        scene.portal(0x7018_A07D, (1.5, 30.0), "Portal to Holtburg");
+        let course = Course::legs((0.0, 0.0), 0.0, &[(0.0, 80.0)]);
+        let secs = 0.5 + course.length() / 8.5;
+        let log = follow(&mut scene, &course, 0.5, 8.5, 3.0, secs, 30.0);
+        let nearest = scene.nearest(&log, 0x7018_A07D);
+        assert!(
+            nearest >= crate::chase::portals::PASS - 0.6,
+            "lines of sight known: {sight}: it came {nearest:.2} m from the portal"
+        );
+        if sight {
+            assert!(
+                log.stops_while_moving(1.0).is_empty(),
+                "straight after it, it never stops: stops at {:?}",
+                log.stops
+            );
+        }
+        let (_, worst) = log.gap(2.0, secs);
+        assert!(worst <= 14.0, "it keeps up: worst gap {worst:.1} m");
+    }
+}
+
+/// The leader stops a metre beside a portal (as a hub's crowd does) and then runs on east: the
+/// follower never runs into the portal, and follows them on (RynthAi's
+/// `FollowBrakesForPortal`).
+#[test]
+fn a_follower_never_runs_into_a_portal_its_leader_stops_beside_and_follows_on() {
+    for fps in [30.0, 10.0] {
+        let mut scene = Scene::new((0.0, -10.0, 0.0), (0.0, 0.0));
+        scene.portal(0x7018_A07D, (0.0, 25.0), "Portal to Holtburg");
+        let course = Course::legs((0.0, 0.0), 0.0, &[(0.0, 25.6), (90.0, 1.0)]);
+        let log = follow(&mut scene, &course, 0.5, 8.5, 3.0, 8.0, fps);
+        let nearest = scene.nearest(&log, 0x7018_A07D);
+        assert!(
+            nearest > crate::chase::portals::TOUCH + 0.2,
+            "at {fps} fps it came {nearest:.2} m from the portal"
+        );
+        // Then on east, 30 m.
+        let mut on = Scene::new((0.0, 0.0, 0.0), (1.0, 25.6));
+        on.me = scene.me;
+        on.portals = scene.portals.clone();
+        let course = Course::legs((1.0, 25.6), 90.0, &[(0.0, 30.0)]);
+        let log = follow(&mut on, &course, 0.5, 6.0, 3.0, 8.0, fps);
+        assert!(
+            on.nearest(&log, 0x7018_A07D) > crate::chase::portals::TOUCH + 0.2,
+            "at {fps} fps it kept off the portal going on"
+        );
+        let (x, _) = xy(&on.me);
+        assert!(
+            x > 20.0,
+            "at {fps} fps it followed them on east: at {x:.1} m"
+        );
+    }
+}
+
+/// A follow that takes the leader's portal, frame by frame at 30 fps, the leader put where a test
+/// puts it: what it used, and how it ended.
+struct PortalRig {
+    scene: Scene,
+    nav: Nav,
+    now: f64,
+    uses: Vec<ObjectId>,
+    towns: Vec<pyreal_client_contract::panels::map::MapPlace>,
+    log: Log,
+    ended: Option<crate::actions::Settled>,
+}
+
+const DT: f64 = 1.0 / 30.0;
+/// Where the leader comes out of a portal: far off to the north-east.
+const FAR_SIDE: (f64, f64) = (3000.0, 6000.0);
+
+impl PortalRig {
+    /// The leader runs north from the follower's 6 m ahead to 24 m north at 6 m a second, with
+    /// the portals `portals` about, and the follower after it.
+    fn new(portals: &[(u32, (f64, f64), &'static str)]) -> Self {
+        let mut scene = Scene::new((0.0, -6.0, 0.0), (0.0, 0.0));
+        for &(id, at, name) in portals {
+            scene.portal(id, at, name);
+        }
+        let mut nav = Nav::default();
+        assert!(nav
+            .start(
+                PLUGIN,
+                1,
+                Goal::Follow {
+                    object: LEADER,
+                    range: 3.0,
+                    portals: true,
+                },
+                0.0
+            )
+            .is_none());
+        let mut rig = Self {
+            scene,
+            nav,
+            now: 0.0,
+            uses: Vec::new(),
+            towns: Vec::new(),
+            log: Log::default(),
+            ended: None,
+        };
+        rig.run_to((0.0, 24.0), 6.0);
+        assert!(rig.scene.autorun, "rig: following");
+        rig
+    }
+
+    /// A town on the game's map at `(x, y)`.
+    fn town(&mut self, name: &str, at: (f64, f64)) {
+        let (ns, ew) = places::coords(&place(at.0, at.1, 0.0)).expect("outdoors");
+        self.towns
+            .push(pyreal_client_contract::panels::map::MapPlace {
+                kind: pyreal_client_contract::panels::map::MapPlaceKind::Town,
+                name: name.to_owned(),
+                ns,
+                ew,
+            });
+    }
+
+    fn frame(&mut self) {
+        self.now += DT;
+        let now = self.now;
+        self.scene.lock_frame(&mut self.log, now);
+        self.scene.carry(DT);
+        let view = NoView;
+        let world = self.scene.world();
+        let table = CommandInterp::new();
+        let mut frame = HookFrame::new(&view, &world, &table, now, now, &[], &[])
+            .with_places(&self.scene)
+            .with_map_places(Some(&self.towns));
+        if let Some(s) = self.nav.step(&mut frame) {
+            self.ended = Some(s);
+        }
+        let out = frame.into_output();
+        for r in &out.requests {
+            if let pyreal_client_contract::UiRequest::Use(id) = r {
+                self.uses.push(*id);
+            }
+        }
+        self.scene.apply(&out.nav, &mut self.log, now);
+        self.log.at.push(xy(&self.scene.me));
+    }
+
+    fn run(&mut self, secs: f64) {
+        let end = self.now + secs;
+        while self.now < end && self.ended.is_none() {
+            self.frame();
+        }
+    }
+
+    /// The leader runs to `to` at `pace`, its place heard every fifth of a second.
+    fn run_to(&mut self, to: (f64, f64), pace: f64) {
+        let from = xy(&self.scene.leader);
+        let length = ((to.0 - from.0).powi(2) + (to.1 - from.1).powi(2)).sqrt();
+        let heading = pyreal_primitives::num::math::atan2(to.0 - from.0, to.1 - from.1)
+            .to_degrees()
+            .rem_euclid(360.0);
+        let start = self.now;
+        let mut heard = f64::MIN;
+        while self.ended.is_none() {
+            let s = ((self.now - start) * pace).min(length);
+            if self.now - heard >= 0.2 - 1e-9 {
+                let t = if length > 0.0 { s / length } else { 1.0 };
+                self.scene.leader = place(
+                    from.0 + (to.0 - from.0) * t,
+                    from.1 + (to.1 - from.1) * t,
+                    heading,
+                );
+                heard = self.now;
+            }
+            if s >= length {
+                break;
+            }
+            self.frame();
+        }
+    }
+
+    /// The leader shows at `at` at once (out of a portal or a recall, or back).
+    fn leader_at(&mut self, at: (f64, f64)) {
+        self.scene.leader_gone = false;
+        self.scene.leader = place(at.0, at.1, 0.0);
+    }
+
+    /// Whether the follower used `id`, and nothing else.
+    fn used_only(&self, id: u32) -> bool {
+        !self.uses.is_empty() && self.uses.iter().all(|u| *u == ObjectId(id))
+    }
+
+    /// The follower comes out of the portal beside the leader on the far side.
+    fn through(&mut self) {
+        self.scene.me = place(FAR_SIDE.0 - 6.0, FAR_SIDE.1, 0.0);
+        self.scene.autorun = false;
+    }
+}
+
+const PORTAL: u32 = 0x7018_A07D;
+const BESIDE: u32 = 0x7018_A07E;
+
+/// RynthAi's `FollowPortal`: the leader runs north and comes out far off; the portal 6 m on from
+/// their last spot is walked to and used, not from 9 m off. With
+/// the portal known only once the follower nears their last spot, it is found then. Out the other
+/// side, the follow goes on after them.
+#[test]
+fn a_follower_takes_the_portal_its_leader_took_and_follows_on_from_the_far_side() {
+    for known in [true, false] {
+        let mut rig = PortalRig::new(if known {
+            &[(PORTAL, (0.0, 30.0), "Portal to Holtburg")]
+        } else {
+            &[]
+        });
+        let (_, was) = xy(&rig.scene.me);
+        rig.leader_at(FAR_SIDE);
+        rig.run(0.3);
+        assert!(rig.uses.is_empty(), "known {known}: not used from 9 m off");
+        let (x, y) = xy(&rig.scene.me);
+        assert!(
+            y > was + 1.5 && x.abs() < 1.0,
+            "known {known}: on north to where they were, not after them: {was:.1} to {y:.1}"
+        );
+        if !known {
+            rig.scene.portal(PORTAL, (0.0, 30.0), "Portal to Holtburg");
+        }
+        rig.run(3.0);
+        assert!(
+            rig.used_only(PORTAL),
+            "known {known}: used once near: {:?}",
+            rig.uses
+        );
+        let (x, y) = xy(&rig.scene.me);
+        assert!(
+            ((x * x + (y - 30.0).powi(2)).sqrt()) <= 5.5,
+            "known {known}: used from beside it, at {x:.1}, {y:.1}"
+        );
+        assert!(rig.ended.is_none(), "known {known}: {:?}", rig.ended);
+        // Through, and after them on the far side.
+        rig.through();
+        rig.run(0.5);
+        rig.run_to((FAR_SIDE.0, FAR_SIDE.1 + 30.0), 6.0);
+        rig.run(1.5);
+        let gap = places::ground_distance(&rig.scene.me, &rig.scene.leader);
+        assert!(
+            rig.ended.is_none() && gap <= 5.0,
+            "known {known}: followed on, {gap:.1} m off"
+        );
+    }
+}
+
+/// RynthAi's `FollowPortalChoice`, the risk of a hub's portals 4 to 5 m apart (the 12-20
+/// report): a portal beside their last spot, off their way, and one ahead on it. The one ahead is
+/// taken, the other never touched, and the choice stands.
+#[test]
+fn of_two_portals_close_together_the_one_on_the_leaders_way_is_taken_and_the_other_kept_off() {
+    let mut rig = PortalRig::new(&[
+        (PORTAL, (0.0, 29.0), "Portal to Holtburg"),
+        (BESIDE, (4.0, 22.0), "Portal to Kryst"),
+    ]);
+    rig.leader_at(FAR_SIDE);
+    rig.run(6.0);
+    assert!(rig.used_only(PORTAL), "{:?}", rig.uses);
+    assert!(
+        rig.scene.nearest(&rig.log, BESIDE) > crate::chase::portals::TOUCH + 0.2,
+        "the portal beside is kept off: {:.2} m",
+        rig.scene.nearest(&rig.log, BESIDE)
+    );
+}
+
+/// RynthAi's `FollowPortalByPlace`: they run north for Kara's portal and turn off into
+/// Holtburg's beside it. Coming out in Holtburg says it was Holtburg's; with the towns not known,
+/// the one ahead as before.
+#[test]
+fn where_the_leader_came_out_says_which_of_two_portals_it_took() {
+    for known in [true, false] {
+        let mut rig = PortalRig::new(&[
+            (PORTAL, (0.0, 29.0), "Portal to Kara"),
+            (BESIDE, (5.0, 27.0), "Portal to Holtburg"),
+        ]);
+        if known {
+            rig.town("Holtburg", (FAR_SIDE.0 + 200.0, FAR_SIDE.1));
+            rig.town("Kara", (0.0, -6000.0));
+        }
+        rig.run_to((0.0, 24.5), 6.0);
+        rig.leader_at(FAR_SIDE);
+        rig.run(6.0);
+        let want = if known { BESIDE } else { PORTAL };
+        assert!(rig.used_only(want), "towns known {known}: {:?}", rig.uses);
+    }
+}
+
+/// RynthAi's `FollowClickedPortal`: the portal the leader clicked is the one, named for no town
+/// too; called off by their own step, or named for another town than they came out in, the one
+/// ahead.
+#[test]
+fn the_portal_the_leader_clicked_is_the_one_it_took() {
+    for (what, clicked, then_off, beside_name, want) in [
+        ("walking to it", Some(BESIDE), false, "Deep Cave", BESIDE),
+        (
+            "called off by their own step",
+            Some(BESIDE),
+            true,
+            "Deep Cave",
+            PORTAL,
+        ),
+        (
+            "named for another town",
+            Some(BESIDE),
+            false,
+            "Portal to Kara",
+            PORTAL,
+        ),
+        ("nothing clicked", None, false, "Deep Cave", PORTAL),
+    ] {
+        let mut rig = PortalRig::new(&[
+            (PORTAL, (0.0, 29.0), "Facility Hub"),
+            (BESIDE, (6.0, 23.0), beside_name),
+        ]);
+        rig.town("Kara", (0.0, -6000.0));
+        rig.scene.leader_walks_to = clicked.map(ObjectId);
+        rig.run(0.1);
+        if then_off {
+            rig.scene.leader_walks_to = None;
+        }
+        rig.run_to((0.0, 24.5), 6.0);
+        rig.leader_at(FAR_SIDE);
+        rig.run(6.0);
+        assert!(rig.used_only(want), "{what}: {:?}", rig.uses);
+    }
+}
+
+/// RynthAi's `FollowOutOfSight`: out of sight beside a portal (a log out) isn't through it, and
+/// nothing is used; seen far off a moment later, they took it, and so does the follower.
+#[test]
+fn a_leader_gone_out_of_sight_by_a_portal_is_followed_through_it_only_once_seen_far_off() {
+    for teleported in [false, true] {
+        let mut rig = PortalRig::new(&[(PORTAL, (0.0, 27.0), "Portal to Holtburg")]);
+        rig.scene.leader_gone = true;
+        rig.run(1.5);
+        assert!(
+            rig.uses.is_empty(),
+            "out of sight 3 m from a portal: not used"
+        );
+        if teleported {
+            rig.leader_at(FAR_SIDE);
+        }
+        rig.run(8.0);
+        assert_eq!(
+            rig.uses.contains(&ObjectId(PORTAL)),
+            teleported,
+            "teleported {teleported}: {:?}",
+            rig.uses
+        );
+        if !teleported {
+            assert!(
+                matches!(&rig.ended, Some(s) if s.result.as_ref().is_err_and(|e| e == "lost")),
+                "nothing of them: lost, for the follow's owner to wait: {:?}",
+                rig.ended
+            );
+        }
+    }
+}
+
+/// RynthAi's `FollowRecalled`: a leader who recalled, with no portal by where they were, isn't
+/// run after; nothing is used, and once their last spot shows no portal for a while the follow
+/// ends lost.
+#[test]
+fn a_leader_who_recalled_is_not_run_after() {
+    let mut rig = PortalRig::new(&[(PORTAL, (40.0, 24.0), "Portal to Holtburg")]);
+    rig.leader_at(FAR_SIDE);
+    rig.run(20.0);
+    assert!(rig.uses.is_empty(), "{:?}", rig.uses);
+    let (x, y) = xy(&rig.scene.me);
+    assert!(
+        x.abs() < 5.0 && y < 26.0,
+        "it went no farther than their last spot: {x:.1}, {y:.1}"
+    );
+    assert!(
+        matches!(&rig.ended, Some(s) if s.result.as_ref().is_err_and(|e| e == "lost")),
+        "{:?}",
+        rig.ended
+    );
+}
+
+/// A leader seen far off for a moment and then back where they were took no portal: the
+/// follower goes on after them and uses nothing.
+#[test]
+fn a_leader_back_where_it_was_took_no_portal() {
+    let mut rig = PortalRig::new(&[(PORTAL, (0.0, 30.0), "Portal to Holtburg")]);
+    rig.leader_at(FAR_SIDE);
+    rig.run(0.1);
+    rig.leader_at((0.0, 24.0));
+    rig.run(0.5);
+    rig.run_to((-20.0, 24.0), 6.0);
+    rig.run(2.0);
+    assert!(rig.uses.is_empty(), "{:?}", rig.uses);
+    let gap = places::ground_distance(&rig.scene.me, &rig.scene.leader);
+    assert!(
+        rig.ended.is_none() && gap <= 5.0,
+        "followed on, {gap:.1} m off"
+    );
+}
+
+/// The 12-20 report's hub: five portals in a row 4.5 m apart. The leader lines up with the one
+/// right of the middle and runs up to it, clicked or straight into it, and comes out far off: the
+/// follower uses that one, and comes no nearer another than its touch. (A turn into another one
+/// at the last moment is told by the click or the town it comes out in, as above.)
+#[test]
+fn in_a_hub_of_portals_close_together_the_follower_takes_the_leaders_and_touches_no_other() {
+    const ROW: [(u32, f64); 5] = [
+        (0x7018_A080, -9.0),
+        (0x7018_A081, -4.5),
+        (0x7018_A082, 0.0),
+        (0x7018_A083, 4.5),
+        (0x7018_A084, 9.0),
+    ];
+    const NAMES: [&str; 5] = [
+        "Portal to Kara",
+        "Portal to Holtburg",
+        "Portal to Shoushi",
+        "Portal to Yaraq",
+        "Portal to Cragstone",
+    ];
+    for clicked in [true, false] {
+        let row: Vec<(u32, (f64, f64), &'static str)> = ROW
+            .iter()
+            .zip(NAMES)
+            .map(|(&(id, x), name)| (id, (x, 34.0), name))
+            .collect();
+        let mut rig = PortalRig::new(&row);
+        let (taken, tx) = ROW[3];
+        if clicked {
+            rig.scene.leader_walks_to = Some(ObjectId(taken));
+        }
+        rig.run_to((tx, 24.0), 6.0);
+        rig.run_to((tx, 30.5), 6.0);
+        rig.leader_at(FAR_SIDE);
+        rig.run(6.0);
+        assert!(rig.used_only(taken), "clicked {clicked}: {:?}", rig.uses);
+        for &(id, _) in ROW.iter().filter(|p| p.0 != taken) {
+            let near = rig.scene.nearest(&rig.log, id);
+            assert!(
+                near > crate::chase::portals::TOUCH + 0.2,
+                "clicked {clicked}: came {near:.2} m from {id:08X}"
+            );
+        }
+    }
+}
+
+/// A follow by a door, frame by frame at 30 fps: the body faces north at the origin and the
+/// leader stands 2.5 m on, so it stays put; `door` stands where a test puts it. The uses of it.
+struct DoorRig {
+    scene: Scene,
+    nav: Nav,
+    now: f64,
+    uses: usize,
+    log: Log,
+}
+
+const DOOR: ObjectId = ObjectId(0x7A00_0001);
+
+impl DoorRig {
+    fn new(door: (f64, f64), opens: bool) -> Self {
+        let mut scene = Scene::new((0.0, 0.0, 0.0), (0.0, 2.5));
+        scene.door = Some(place(door.0, door.1, 0.0));
+        let mut nav = Nav::default();
+        assert!(nav
+            .start(
+                PLUGIN,
+                1,
+                Goal::Follow {
+                    object: LEADER,
+                    range: 3.0,
+                    portals: false,
+                },
+                0.0
+            )
+            .is_none());
+        if opens {
+            nav.open_doors_on_walk(super::OpensDoors {
+                range: 4.5,
+                on_path: false,
+            });
+        }
+        Self {
+            scene,
+            nav,
+            now: 0.0,
+            uses: 0,
+            log: Log::default(),
+        }
+    }
+
+    fn run(&mut self, secs: f64) {
+        let end = self.now + secs;
+        while self.now < end {
+            self.now += DT;
+            let now = self.now;
+            self.scene.carry(DT);
+            let view = NoView;
+            let world = self.scene.world();
+            let table = CommandInterp::new();
+            let mut frame =
+                HookFrame::new(&view, &world, &table, now, now, &[], &[]).with_places(&self.scene);
+            assert!(self.nav.step(&mut frame).is_none());
+            let out = frame.into_output();
+            self.uses += out
+                .requests
+                .iter()
+                .filter(|r| matches!(r, pyreal_client_contract::UiRequest::Use(o) if *o == DOOR))
+                .count();
+            self.scene.apply(&out.nav, &mut self.log, now);
+        }
+    }
+}
+
+/// RynthAi's `DoorTests.WhileFollowing`: following, only a door shut right in front is opened,
+/// and only once it has stood shut a second (the leader's use opens it first, and one on top of
+/// theirs shuts it); one opened a moment ago that shut again is opened again. A door beside the
+/// way, one 4.5 m on, and any with Open Doors off are left alone.
+#[test]
+fn a_follower_opens_only_a_door_shut_right_in_front_of_it_for_a_second() {
+    let mut a = DoorRig::new((0.0, 2.0), true);
+    // Past the moment after portal space when no door is used.
+    a.scene.door_open = true;
+    a.run(2.0);
+    a.scene.door_open = false;
+    a.run(0.7);
+    assert_eq!(
+        a.uses, 0,
+        "a shut door in front: left to the leader at first"
+    );
+    a.scene.door_open = true;
+    a.run(3.0);
+    assert_eq!(a.uses, 0, "they opened it: never touched");
+    // It shuts itself in the follower's face.
+    a.scene.door_open = false;
+    a.run(0.8);
+    assert_eq!(a.uses, 0, "shut again: a second's patience");
+    a.run(0.4);
+    assert_eq!(a.uses, 1, "then opened");
+    a.scene.door_open = true;
+    a.run(0.5);
+    a.scene.door_open = false;
+    a.run(2.5);
+    assert_eq!(
+        a.uses, 2,
+        "shut once more within the minute: opened again, not passed over"
+    );
+
+    for (door, opens, why) in [
+        ((2.0, 0.0), true, "a door beside the way"),
+        ((0.0, 4.5), true, "a door 4.5 m on, not reached yet"),
+        ((0.0, 2.0), false, "Open Doors off"),
+    ] {
+        let mut r = DoorRig::new(door, opens);
+        r.run(4.0);
+        assert_eq!(r.uses, 0, "{why}: left alone");
     }
 }

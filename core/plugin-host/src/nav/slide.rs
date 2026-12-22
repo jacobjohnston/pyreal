@@ -100,6 +100,12 @@ impl Slide {
         self.secs
     }
 
+    /// How fast it runs, metres a second, averaged.
+    #[must_use]
+    pub const fn speed(&self) -> f64 {
+        self.speed
+    }
+
     /// How far on it would run if the run were let go now, metres: none standing, or with no
     /// slide worth the name measured; and just set off, no longer than it has run.
     #[must_use]

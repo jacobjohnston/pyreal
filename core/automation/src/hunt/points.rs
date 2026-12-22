@@ -314,6 +314,13 @@ fn landblock(cell: u32) -> u16 {
 }
 
 impl Points {
+    /// Whether a portal, recall or a person's or vendor's visit is under way.
+    pub(super) const fn busy(&self) -> bool {
+        self.teleport.is_some() || self.visit.is_some()
+    }
+}
+
+impl Points {
     /// Whether a route portal or recall point owns a teleport under way or just made, so the
     /// route-wide teleport watch leaves it to that point.
     pub(super) fn owns_teleport(&self) -> bool {
@@ -544,11 +551,11 @@ impl State {
         }
         let line = match moved {
             None => format!(
-                "Point {} had already taken you through before the route stopped, so it goes on.",
+                "The teleport at point {} completed before the route stopped. Resuming at the next point.",
                 i + 1
             ),
             Some(m) => format!(
-                "Point {} went off while the route was held (you moved {m:.0} metres), so it goes on.",
+                "Point {} triggered while paused (you moved {m:.0} m). Resuming.",
                 i + 1
             ),
         };
@@ -575,9 +582,9 @@ impl State {
             Waypoint::Recall { spell, .. } => Some(*spell),
             _ => None,
         };
-        let name = match point {
-            Waypoint::Portal { name, .. } => name.clone(),
-            _ => String::new(),
+        let (name, spot) = match point {
+            Waypoint::Portal { name, spot, .. } => (name.clone(), *spot),
+            _ => (String::new(), None),
         };
         let here = w.position;
         let post = self.settings.post_portal;
@@ -656,7 +663,7 @@ impl State {
                 }
                 match recall {
                     Some(spell) => self.cast_recall(i, spell, w, now),
-                    None => self.use_portal(i, &name, w, now),
+                    None => self.use_portal(i, &name, spot.as_ref(), w, now),
                 }
             }
         }
@@ -719,7 +726,7 @@ impl State {
         let secs = ACTION_TIMEOUT.as_secs();
         if let Some((far, metres)) = self.next_walk_beyond(route, i, here, Self::off_track()) {
             self.stop_route(format!(
-                "{what} did not take you anywhere in {secs} seconds, and the next point, {}, is {metres:.0} metres away, so the route stopped.",
+                "{what} did not take you anywhere in {secs} seconds, and the next point, {}, is {metres:.0} meters away, so the route stopped.",
                 far + 1
             ));
             return Step::Done("the teleport didn't happen".into());
@@ -804,12 +811,14 @@ impl State {
         );
     }
 
-    /// The portal's use, the nearest of its name in sight, else of its name anywhere, looked for
-    /// again until a use goes out (`FirePortalNpcUse`).
+    /// The portal's use, of its name in sight, else of its name anywhere, looked for again until
+    /// a use goes out (`FirePortalNpcUse`). Of several, the one named exactly, then the one
+    /// nearest the portal's `spot`, then the nearest ([`super::target_pick`]).
     fn use_portal<C: From<Command>>(
         &mut self,
         i: usize,
         name: &str,
+        spot: Option<&Place>,
         w: &Observation,
         now: Duration,
     ) -> Step<C> {
@@ -826,17 +835,29 @@ impl State {
         t.tried_at = Some(now);
         let unnamed = name == super::UNNAMED_PORTAL;
         let seen = w.field.as_ref().and_then(|f| {
-            f.fixtures
+            let mut found: Vec<(&crate::combat::Fixture, super::target_pick::Candidate)> = f
+                .fixtures
                 .iter()
-                .filter(|x| {
-                    if unnamed {
-                        x.kind == crate::combat::FixtureKind::Portal
+                .filter_map(|x| {
+                    let exact = if unnamed {
+                        (x.kind == crate::combat::FixtureKind::Portal).then_some(true)
                     } else {
-                        name_matches(&x.name, name)
-                    }
+                        super::target_pick::name_match(&x.name, name)
+                    }?;
+                    let c = super::target_pick::Candidate::new(
+                        x.id,
+                        exact,
+                        f64::from(x.distance),
+                        Some(&x.place),
+                        spot,
+                    );
+                    Some((x, c))
                 })
-                .min_by(|a, b| a.distance.total_cmp(&b.distance).then(a.id.cmp(&b.id)))
-                .map(|x| (x.id, x.distance))
+                .collect();
+            // The same pick each time where two tie.
+            found.sort_by_key(|(x, _)| x.id);
+            let cs: Vec<_> = found.iter().map(|(_, c)| *c).collect();
+            super::target_pick::pick(&cs).map(|k| (found[k].0.id, found[k].0.distance))
         });
         t.portal = seen;
         let command = match seen {
@@ -851,6 +872,7 @@ impl State {
             None => Command::UseNamed {
                 name: name.to_owned(),
                 within: f32::INFINITY,
+                spot: spot.copied(),
             },
         };
         self.sent = Some(Sent::Portal);
@@ -935,6 +957,7 @@ impl State {
         &mut self,
         i: usize,
         name: &str,
+        spot: Option<Place>,
         w: &Observation,
         now: Duration,
     ) -> Step<C> {
@@ -981,6 +1004,7 @@ impl State {
                 C::from(Command::UseNamed {
                     name: name.to_owned(),
                     within: f32::INFINITY,
+                    spot,
                 }),
                 format!("using the {who} {name}"),
             ));

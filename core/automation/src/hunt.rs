@@ -43,6 +43,8 @@ use crate::world::{Observation, Place};
 pub(crate) mod following;
 
 mod points;
+pub mod target_pick;
+pub mod use_passing;
 
 pub use points::{
     classify_area, name_matches, recall_retry, AreaCheck, Landblock, AREA_CELL_REACH,
@@ -121,8 +123,13 @@ pub enum Waypoint {
     Doorway(Place),
     /// Wait there.
     Pause(Duration),
-    /// Use the portal of this name standing there, and go through.
-    Portal { at: Place, name: String },
+    /// Use the portal of this name standing there, and go through. `spot` is where the portal
+    /// itself stands, as the route file kept it, to tell same-named portals apart.
+    Portal {
+        at: Place,
+        name: String,
+        spot: Option<Place>,
+    },
     /// Cast this recall spell, and wait to land; where the route file put the point, when it
     /// did.
     Recall { spell: u32, at: Option<Place> },
@@ -258,6 +265,9 @@ impl HuntPick {
 
 /// How far off a monster an outdoor hunt walks to, metres: Auto-Combat takes it from there.
 const HUNT_NEAR: f32 = 12.0;
+/// A monster this near a portal, metres across, is no pick of the hunt's, as a walk to it ends in
+/// the portal (RynthAi's `HuntPortalKeepAwayM`). Auto-Combat still fights it once in range.
+pub const HUNT_PORTAL_KEEP: f32 = 8.0;
 
 /// How far an outdoor hunt looks for monsters, metres (192 yards).
 const HUNT_RANGE: f32 = 175.0;
@@ -451,7 +461,7 @@ impl Fence {
     #[must_use]
     pub fn words(&self) -> String {
         format!(
-            "a fence of {} metres {}",
+            "a fence of {} meters {}",
             self.radius.round(),
             crate::away::where_words(Some(&self.middle(0.0)))
         )
@@ -855,7 +865,7 @@ impl Area {
         if self.anywhere() {
             "anywhere from".to_owned()
         } else {
-            format!("within {} metres of", self.radius.round())
+            format!("within {} meters of", self.radius.round())
         }
     }
 }
@@ -925,6 +935,11 @@ pub struct HuntSettings {
     /// The Patrol key's way of hunting an area (RynthAi's Dungeon Patrol). A dungeon's rooms are
     /// walked lap after lap with no revisit wait, and nothing is walked outside a dungeon.
     pub patrol: bool,
+    /// The objects a route uses once as it passes them, by whole name (RynthAi's Use When
+    /// Passing); none for off ([`use_passing`]).
+    pub use_names: Vec<String>,
+    /// How near a listed object must be to be used, yards (RynthAi's Use Reach).
+    pub use_reach: f32,
 }
 
 impl Default for HuntSettings {
@@ -953,6 +968,8 @@ impl Default for HuntSettings {
             pick: HuntPick::Nearest,
             range: HUNT_RANGE,
             roam: true,
+            use_names: Vec::new(),
+            use_reach: use_passing::REACH_YARDS,
         }
     }
 }
@@ -999,6 +1016,8 @@ enum Sent {
     Visit,
     /// The walk on through the last point before an area change.
     Grace,
+    /// A listed object used as the route passes it.
+    Passing,
     /// The stop after a teleport.
     Settle,
 }
@@ -1191,6 +1210,12 @@ struct State {
     area_speaks: bool,
     notes: Vec<(bool, String)>,
     shown: Vec<(bool, String)>,
+    /// Use When Passing's use under way and the objects used lately.
+    passing: use_passing::UsePassing,
+    /// When the objects about are next looked through for one to use.
+    passing_look_at: Duration,
+    /// The objects said to be behind a wall, each once.
+    passing_walled: BTreeSet<u32>,
 }
 
 type Shared = Rc<RefCell<State>>;
@@ -1807,7 +1832,7 @@ impl State {
         if self.area_paused {
             if !outside && !self.in_dungeon(&h) {
                 self.area_paused = false;
-                self.note("The character is back in the area, so it goes on.");
+                self.note("Back in the hunting area. Resuming.");
             }
             return;
         }
@@ -1830,7 +1855,7 @@ impl State {
             "A teleport it didn't make"
         };
         let line = format!(
-            "{how} left the character {} metres from the area's middle, so it paused. It goes on when the character is back in the area, or when you turn it off and on again.",
+            "{how} moved you {} m from the center. Return to the hunting area or toggle the feature off and on to resume.",
             h.across(&c).round()
         );
         self.note(line);
@@ -2436,11 +2461,11 @@ impl State {
         } else if pick.is_some() {
             "its lock did not give"
         } else if pulled > 0 {
-            "none of the levers seen opened it, and there is no lockpick to pick it with"
+            "none of the nearby levers worked and you have no lockpick"
         } else if !d.keys.is_empty() {
-            "no key fits it and there is no lockpick to pick it with"
+            "no matching key or lockpick"
         } else {
-            "there is no lever by it and no lockpick to pick it with"
+            "no nearby lever or lockpick"
         };
         self.note(format!("The {} would not open: {why}.", d.name));
         self.shut.insert(d.door);
@@ -2485,7 +2510,7 @@ impl State {
         };
         let next = match (c.caster, c.pack_casters.first()) {
             (Some(_), _) => step(
-                "going into the magic stance to recall",
+                "switching to magic mode to recall",
                 Command::Fight(true),
                 ActionKind::Mode,
             ),
@@ -2495,7 +2520,7 @@ impl State {
                 ActionKind::Use,
             ),
             (None, None) => {
-                self.cannot_cast_yet(i, "there is no wand, staff or orb to cast it with");
+                self.cannot_cast_yet(i, "you need a wand, staff or orb to cast it");
                 return Some(Step::Working);
             }
         };
@@ -2852,6 +2877,17 @@ impl<C: From<Command>> Activity<C> for RouteHunt {
         true
     }
 
+    /// A walk stops for a listed object come within reach (Use When Passing), and that object's
+    /// use stops when it leaves the world.
+    fn lets_go(&mut self, view: &View<'_>) -> bool {
+        let mut s = self.s.borrow_mut();
+        match s.sent {
+            Some(Sent::Walk | Sent::Leg(_)) => s.passing_look(view.world, view.now),
+            Some(Sent::Passing) => s.passing_left(view.world),
+            _ => false,
+        }
+    }
+
     fn set_live(&mut self, live: bool) {
         let mut s = self.s.borrow_mut();
         s.route_live = live;
@@ -2919,6 +2955,15 @@ impl<C: From<Command>> Activity<C> for RouteHunt {
         };
         if route.kind == RouteKind::Follow {
             return s.follow(&route, w, now);
+        }
+        // A listed object being used as the route passes it, or one come within reach.
+        if let Some(step) = s.passing_use(w, now) {
+            return step;
+        }
+        if s.passing_look(w, now) {
+            if let Some(step) = s.passing_use(w, now) {
+                return step;
+            }
         }
         // A teleport's stand, the way back after a pause, and the walks waited for.
         if let Some(step) = s.route_turn(w, now) {
@@ -3106,7 +3151,9 @@ impl<C: From<Command>> Activity<C> for RouteHunt {
             }
             Waypoint::Vendor { at, name, .. } | Waypoint::Npc { at, name } => {
                 if s.visiting(&route, i) {
-                    return s.visit(i, &name, w, now);
+                    // A person's step keeps where they stand, to tell same-named people apart.
+                    let spot = matches!(&route.points[i], Waypoint::Npc { .. }).then_some(at);
+                    return s.visit(i, &name, spot, w, now);
                 }
                 if let Some(step) = s.area_hold(&route, i, &at, w, now) {
                     return step;
@@ -3153,6 +3200,16 @@ impl<C: From<Command>> Activity<C> for RouteHunt {
         let sent = s.sent.take();
         s.here = view.world.position;
         match (sent, answer) {
+            (Some(Sent::Passing), a) => {
+                s.passing_answered(a);
+                After::More
+            }
+            // A walk stopped for a listed object to use: no try toward passing the point over.
+            (Some(Sent::Walk | Sent::Leg(_)), Answer::Failed(why))
+                if why == LET_GO && s.passing.using().is_some() =>
+            {
+                After::More
+            }
             (_, Answer::Refused(why)) => {
                 s.say(format!("Held: {why}"), true);
                 After::Failed(why.clone())
@@ -3852,8 +3909,9 @@ impl AreaHunt {
 
     /// The monsters the hunt may walk to: in the area and the fence, farther than
     /// [`HUNT_NEAR`] and within the range (the one walked to within [`HUNT_KEEP`] times it), not
-    /// on another floor out of sight, not past a spot a walk got stuck at, and of those
-    /// Auto-Combat would fight, at its highest priority.
+    /// on another floor out of sight, not past a spot a walk got stuck at, not within
+    /// [`HUNT_PORTAL_KEEP`] of a portal unless the player selected it, and of those Auto-Combat
+    /// would fight, at its highest priority.
     fn candidates<'a>(
         s: &State,
         f: &'a crate::combat::Field,
@@ -3887,6 +3945,11 @@ impl AreaHunt {
                         && (m.seen() || (p.z - here.z).abs() <= HUNT_RISE)
                         && !s.passes_snag(here, &p, now)
                 })
+            })
+            .filter(|m| {
+                f.selected == Some(m.id)
+                    || m.place
+                        .is_none_or(|p| !f.portals.iter().any(|x| x.across(&p) <= HUNT_PORTAL_KEEP))
             })
             .filter(|m| priority(m).is_some())
             .collect();
@@ -4001,7 +4064,10 @@ impl AreaHunt {
                         continue;
                     }
                     if length > most {
-                        let why = format!("the walk round to it is {} metres", length.round());
+                        let why = format!(
+                            "the walking distance to the monster is {} m",
+                            length.round()
+                        );
                         left.push((*id, name, why));
                         continue;
                     }
@@ -4287,7 +4353,7 @@ impl<C: From<Command>> Activity<C> for AreaHunt {
         let placed = !view.world.portal_space && !view.world.recalling;
         if s.settings.patrol {
             if outdoors && placed && !std::mem::replace(&mut s.said_outside, true) {
-                s.note("The patrol walks a dungeon, so it waits while you are outside one.");
+                s.note("Enter a dungeon to resume patrol.");
             } else if !outdoors {
                 s.said_outside = false;
             }
