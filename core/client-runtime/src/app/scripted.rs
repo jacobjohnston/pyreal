@@ -441,6 +441,7 @@ impl<S: Shell> App<S> {
                 || self.actions.player_movement()
                 || self.orbit_pending.iter().any(crate::actions::is_movement),
             fizzled: std::mem::take(&mut self.travel_fizzles) > 0,
+            too_recent: std::mem::take(&mut self.travel_too_recent),
             object: &object,
             use_of: &use_of,
             hand_backs,
@@ -502,7 +503,10 @@ impl<S: Shell> App<S> {
                 TravelCommand::Face(heading) => self.steer_heading(heading),
                 TravelCommand::Use(id) => self.submit_requests(vec![UiRequest::Use(id)]),
                 TravelCommand::Wield(item) => self.submit_requests(vec![UiRequest::Inventory(
-                    pyreal_client_contract::view::InventoryIntent::Wield { item },
+                    pyreal_client_contract::view::InventoryIntent::Wield {
+                        item,
+                        wear_armor: false,
+                    },
                 )]),
                 TravelCommand::ToggleCombat => {
                     self.submit_requests(vec![UiRequest::ToggleCombatMode]);

@@ -3,6 +3,15 @@
 use super::*;
 
 impl<S: Shell> App<S> {
+    /// Hand the teleport state the player's own states the object stream accepted, in order. After
+    /// each message the session delivers, and once a frame for any a queued message delivered when
+    /// its object arrived.
+    pub(super) fn teleport_take_player_states(&mut self) {
+        for state in self.objects.take_player_states() {
+            self.teleport.player_state_set(state);
+        }
+    }
+
     /// Whether a teleport is under way, from its first message until the world has faded back in
     /// and the cells round the landing are in. The destination loads a few milliseconds a frame,
     /// so these frames are never slowed in the background.
@@ -529,7 +538,7 @@ impl<S: Shell> App<S> {
                         // committed the destination. Publish that live membership before the
                         // queued landscape release asks ObjectStream which cell the player left;
                         // the ordinary post-physics publication is later than this edge.
-                        self.objects.publish_physics_cells(&character.world);
+                        self.objects.publish_physics_cells(&mut character.world);
                         world.release_landscape_for_teleport(pos.cell.landblock());
                         self.blocking_for_cells = true;
                     }
@@ -558,7 +567,7 @@ impl<S: Shell> App<S> {
                         }
                     });
                     if character.position().cell != previous_cell {
-                        self.objects.publish_physics_cells(&character.world);
+                        self.objects.publish_physics_cells(&mut character.world);
                     }
                     if far {
                         world.world_mut().follow_character_now();

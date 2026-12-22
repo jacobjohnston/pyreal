@@ -525,6 +525,10 @@ pub struct Presence {
     /// kept once applied, so a reader learns of a stop when the movement arrives rather than from
     /// its position going still.
     pub moving: Option<bool>,
+    /// What the object's latest movement walks or turns it to (a `MoveToObject` or
+    /// `TurnToObject`): what its player clicked to use, as the server tells everyone round. Its
+    /// own next step (an autonomous movement) calls it off; `None` until one comes.
+    pub walks_to: Option<ObjectId>,
     /// The object description — part swaps, texture-map swaps, and the shift palette.
     ///
     /// Object-description unpacking opens by clearing the description, so this always *replaces* rather than
@@ -555,6 +559,19 @@ pub fn moves_over_ground(
             )
         }),
         _ => false,
+    }
+}
+
+/// What an object walks or turns to after `movement`, from `was` before it: the target of a
+/// `MoveToObject` or `TurnToObject`; none after an autonomous step of its own; else as it was.
+fn walks_to(movement: &MovementBuffer, was: Option<ObjectId>) -> Option<ObjectId> {
+    use pyreal_protocol::movement::{movement_type, MoveToArm};
+    match movement.body.decode_move_to() {
+        Ok(Some(
+            MoveToArm::MoveToObject { target, .. } | MoveToArm::TurnToObject { target, .. },
+        )) => Some(target),
+        _ if movement.body.movement_type == movement_type::INVALID && movement.autonomous => None,
+        _ => was,
     }
 }
 
@@ -624,6 +641,7 @@ impl Default for Presence {
             position_from_create: false,
             pending_movement: None,
             moving: None,
+            walks_to: None,
             objdesc: pyreal_protocol::types::ObjDesc::default(),
         }
     }
@@ -683,6 +701,9 @@ pub struct ObjectStream {
     /// rather than in two independent end-of-batch passes.
     /// App drains this before its later scene snapshot synchronization.
     player_motion_dispatches: Vec<PlayerMotionDispatch>,
+    /// The player's own physics state words the server set (`0xF74B`) past their stamp gate, in
+    /// arrival order, for the teleport state. [`Self::take_player_states`] is the drain.
+    player_states: Vec<u32>,
     /// `autonomy_level != 2`, the one
     /// question vector-update handling asks of the command interpreter.
     ///
@@ -769,6 +790,7 @@ impl ObjectStream {
             hook_lock_answers: Vec::new(),
             script_events: Vec::new(),
             player_motion_dispatches: Vec::new(),
+            player_states: Vec::new(),
             // `autonomy_level = 2` initially, so using the server position is false.
             use_position_from_server: false,
             stats: ObjectStats::default(),
@@ -1036,7 +1058,16 @@ impl ObjectStream {
     /// `pub` rather than `pub(crate)` because it is one of the three steps
     /// [`crate::app::App::frame`] runs per frame, and a station that has to show a reader and the
     /// body agreeing *on one frame* has to be able to run that frame in the production order.
-    pub fn publish_physics_cells(&mut self, world: &pyreal_physics::PhysicsWorld) {
+    pub fn publish_physics_cells(&mut self, world: &mut pyreal_physics::PhysicsWorld) {
+        // A server object that walked into a block whose static objects are not in yet waits out
+        // of the world for it, and enters again where it walked to, not back at the last position
+        // the server sent.
+        for (id, position) in self.physics.hold_out_of_blocks_loaded_ahead(world) {
+            if let Some(p) = self.presences.get_mut(&id) {
+                p.position = Some(position);
+                p.server_position = Some(position);
+            }
+        }
         let cells: Vec<_> = self
             .world
             .tables
@@ -1315,6 +1346,7 @@ impl ObjectStream {
                 self.stats.removes += 1;
                 if self.world.player == Some(id) {
                     self.player_motion_dispatches.clear();
+                    self.player_states.clear();
                 }
             }
             if queue_ui {
@@ -1536,6 +1568,11 @@ impl ObjectStream {
             }
         });
         last
+    }
+
+    /// Take the player's own physics state words the server set since the last call, in order.
+    pub fn take_player_states(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.player_states)
     }
 
     /// Consume accepted local-body calls exactly once, including the latest movement snapshot
@@ -2393,6 +2430,7 @@ impl ObjectStream {
                                 .push(PlayerMotionDispatch::Movement(movement.clone()));
                         }
                         e.moving = Some(moves_over_ground(&movement.body, self.command_numbering));
+                        e.walks_to = walks_to(&movement, e.walks_to);
                         e.pending_movement = Some(movement);
                         self.stats.create_movements += 1;
                     }
@@ -2461,12 +2499,13 @@ impl ObjectStream {
     /// applied out of order would not merge wrongly, it would reinstate an entire earlier state —
     /// a door that re-closes because its "open" arrived late.
     ///
-    /// **The `waiting_for_teleport` clause is not reproduced here and the reason is structural.**
-    /// It is about the *player's* body, and this build's player is [`crate::character::Character`],
+    /// **The `waiting_for_teleport` clause is the teleport state's.** A state of the player's that
+    /// passes the stamp gate is queued for it ([`Self::take_player_states`]). The word lands in
+    /// this table but not on his body: this build's player is [`crate::character::Character`],
     /// which [`crate::object_physics::ObjectPhysics::sync`] excludes by construction so that the
     /// client keeps one physics body for him rather than two. **22 of the corpus's 57 `0xF74B`
-    /// are about the player** — the teleport hide (`HIDDEN_PS | IGNORE_COLLISIONS_PS`) and the
-    /// unhide that ends it — and they land in this table but not on his body.
+    /// are about the player**: the teleport hide (`HIDDEN_PS | IGNORE_COLLISIONS_PS`) and the
+    /// unhide.
     fn set_state(&mut self, m: &ItemSetState) {
         let Some(e) = self.presences.get_mut(&m.id) else {
             // The session's gate parks a `0xF74B` for an unknown object on that object's id, so
@@ -2482,6 +2521,9 @@ impl ObjectStream {
             return;
         }
         e.state_ts = m.timestamps.event;
+        if self.world.player == Some(m.id) {
+            self.player_states.push(m.state);
+        }
         // **One word, written once and stored once.** State handling
         // reaches exactly one state word, and the object manager's two readers of bit 0
         // (visible-list update and cell release) read that same
@@ -3000,6 +3042,7 @@ impl ObjectStream {
         let moving = moves_over_ground(&buf.body, self.command_numbering);
         if let Some(e) = self.presences.get_mut(&id) {
             e.moving = Some(moving);
+            e.walks_to = walks_to(&buf, e.walks_to);
             e.pending_movement = Some(buf);
         }
         self.stats.movement_updates += 1;
@@ -3138,6 +3181,7 @@ impl ObjectStream {
         // A teleport destination whose session has been torn down names a body that no
         // longer exists.
         self.player_motion_dispatches.clear();
+        self.player_states.clear();
         let mut fresh = new_world();
         fresh.magic.preserve_receipt_serials_from(&self.world.magic);
         self.world.journal.set_identity(None);
@@ -3178,6 +3222,74 @@ const SOUND_OPEN_FAIL_DUE_TO_LOCK: i32 = 0x94;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A `MoveToObject` or `TurnToObject` names what the object walks or turns to; its own next
+    /// step calls it off, and a movement the server made keeps it.
+    #[test]
+    fn an_objects_walk_to_something_is_kept_until_its_own_next_step() {
+        use pyreal_protocol::movement::{
+            movement_type, MoveToArm, MovementBody, MovementParameters,
+        };
+        let buf = |movement_type: u8, unhandled: Vec<u8>, autonomous: bool| MovementBuffer {
+            movement_timestamp: 0,
+            server_control_timestamp: 0,
+            autonomous,
+            body: MovementBody {
+                movement_type,
+                interpreted: (movement_type == movement_type::INVALID).then(Default::default),
+                unhandled,
+                ..MovementBody::default()
+            },
+        };
+        let portal = ObjectId(0x7018_A07D);
+        let to = MovementBody::encode_move_to(&MoveToArm::MoveToObject {
+            target: portal,
+            origin: pyreal_protocol::types::Origin {
+                objcell_id: 0xA9B4_0020,
+                origin: pyreal_protocol::types::Vec3 {
+                    x: 1.0,
+                    y: 2.0,
+                    z: 0.0,
+                },
+            },
+            params: MovementParameters::MoveTo {
+                bitfield: MovementParameters::DEFAULT_BITFIELD,
+                distance_to_object: 0.6,
+                min_distance: 0.0,
+                fail_distance: f32::MAX,
+                speed: 1.0,
+                walk_run_threshold: MovementParameters::DEFAULT_WALK_RUN_THRESHOLD,
+                desired_heading: 0.0,
+            },
+            run_rate: 1.0,
+        });
+        let turn = MovementBody::encode_move_to(&MoveToArm::TurnToObject {
+            target: portal,
+            desired_heading: 90.0,
+            params: MovementParameters::TurnTo {
+                bitfield: 0,
+                speed: 1.0,
+                desired_heading: 90.0,
+            },
+        });
+        let walk = buf(movement_type::MOVE_TO_OBJECT, to, false);
+        assert_eq!(walks_to(&walk, None), Some(portal));
+        assert_eq!(
+            walks_to(&buf(movement_type::TURN_TO_OBJECT, turn, false), None),
+            Some(portal)
+        );
+        assert_eq!(
+            walks_to(&buf(movement_type::INVALID, Vec::new(), true), Some(portal)),
+            None
+        );
+        assert_eq!(
+            walks_to(
+                &buf(movement_type::INVALID, Vec::new(), false),
+                Some(portal)
+            ),
+            Some(portal)
+        );
+    }
     use pyreal_protocol::types::{physicsdesc::flags, ObjDesc, PhysicsDesc, PublicWeenieDesc};
     use pyreal_protocol::{write_body, Message};
 

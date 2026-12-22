@@ -5,8 +5,9 @@
 //! a swear, a house payment, `@die`, the vendor's unfinished basket, a pop-up message, a web link
 //! clicked in chat, a journey that would leave the Training Academy -- arrive as queues on [`crate::interaction::Interaction`]. [`DialogService::service`](crate::dialogs::DialogService::service) turns them into
 //! [`Question`](crate::dialogs::Question)s, runs each answer's rule when the player answers, and answers **No** on the way
-//! out when the server withdraws a question it asked. What a question looks like, and how a UI
-//! queues several of them, is the front end's: it implements [`DialogPresenter`](crate::dialogs::DialogPresenter).
+//! out when the server withdraws one of its own questions or a swear; a fellowship invitation it
+//! withdraws closes with nothing sent. What a question looks like, and how a UI queues several of
+//! them, is the front end's: it implements [`DialogPresenter`](crate::dialogs::DialogPresenter).
 //!
 //! The order of [`DialogService::service`](crate::dialogs::DialogService::service) is the client's own, step for step, and it is one
 //! function so that every front end gets it: questions that arrive while no world screen is up are
@@ -140,7 +141,8 @@ enum Rule {
     },
     /// A patron asked to accept a swear: answered either way.
     AcceptSwear { context_id: u32 },
-    /// A fellowship invitation: answered either way.
+    /// A fellowship invitation: answered either way, and closed unanswered when the server
+    /// withdraws it.
     FellowshipRequest { context_id: u32 },
     /// `@die`: a yes dies.
     Die,
@@ -329,12 +331,16 @@ impl DialogService {
             ui.close(id);
             self.open.retain(|(q, _)| *q != id);
         }
-        // **The server's withdrawal.** It closes the question while the slot is still set, so
-        // the close answers **No** on the way out: a server that withdraws one of its questions
-        // hears a refusal. A fellowship withdrawal matches on the type alone, any context.
+        // **The server's withdrawal**, matched on the question's type and number. One of the
+        // server's own questions, or a swear, closes while its slot is still set, so the close
+        // answers **No** on the way out: a server that withdraws one hears a refusal. A
+        // fellowship invitation closes with nothing sent: the server has dropped it. The final
+        // client left that box up, and showed no later invitation meanwhile.
         for (confirmation_type, context_id) in aborts {
             let found = self.open.iter().position(|(_, r)| match *r {
-                Rule::FellowshipRequest { .. } => confirmation_type == 4,
+                Rule::FellowshipRequest { context_id: c } => {
+                    confirmation_type == 4 && c == context_id
+                }
                 Rule::ServerConfirmation {
                     confirmation_type: t,
                     context_id: c,
@@ -348,11 +354,12 @@ impl DialogService {
             });
             let Some(at) = found else {
                 // A question that waited for the world screen and is withdrawn before it shows
-                // is never shown, and the server hears the same No.
+                // is never shown, and the server hears the same No, but for an invitation.
                 let waiting = if confirmation_type == 4 {
-                    fellowship.first().map(|(c, _)| *c).inspect(|_| {
-                        fellowship.remove(0);
-                    })
+                    fellowship
+                        .iter()
+                        .position(|(c, _)| *c == context_id)
+                        .map(|at| fellowship.remove(at).0)
                 } else if let Some(at) = self
                     .offers
                     .iter()
@@ -367,7 +374,9 @@ impl DialogService {
                 };
                 match waiting {
                     Some(c) => {
-                        interaction.confirm_server_confirmation(confirmation_type, c, false);
+                        if confirmation_type != 4 {
+                            interaction.confirm_server_confirmation(confirmation_type, c, false);
+                        }
                         interaction.stats.confirmations_aborted += 1;
                     }
                     None => interaction.stats.confirmations_aborts_unmatched += 1,
@@ -375,12 +384,9 @@ impl DialogService {
                 continue;
             };
             let (id, rule) = self.open[at].clone();
-            // The context answered with is the slot's, not the withdrawal's.
-            let answered_context = match rule {
-                Rule::FellowshipRequest { context_id } => context_id,
-                _ => context_id,
-            };
-            interaction.confirm_server_confirmation(confirmation_type, answered_context, false);
+            if !matches!(rule, Rule::FellowshipRequest { .. }) {
+                interaction.confirm_server_confirmation(confirmation_type, context_id, false);
+            }
             interaction.stats.confirmations_aborted += 1;
             ui.close(id);
             self.open.retain(|(q, _)| *q != id);
@@ -952,6 +958,115 @@ mod tests {
             opcode: M::OPCODE,
             blob,
         }
+    }
+
+    /// `m` arriving from the server, handled as the client handles each message.
+    fn arrives<M: pyreal_protocol::Message>(
+        inter: &mut Interaction,
+        world: &mut pyreal_client_model::World,
+        m: &M,
+    ) {
+        let events = [ui_event(m)];
+        crate::interaction::apply_events_at_boundary(
+            inter,
+            &events,
+            world,
+            None,
+            &mut |_, _, _| {},
+        );
+    }
+
+    /// The server withdraws fellowship invitation `context`.
+    fn withdrawn(context: u32) -> pyreal_protocol::comms::CharacterConfirmationDone {
+        pyreal_protocol::comms::CharacterConfirmationDone {
+            confirmation_type: 4,
+            context_id: context,
+        }
+    }
+
+    /// `name`'s fellowship invitation `context`.
+    fn invitation(
+        context: u32,
+        name: &str,
+    ) -> pyreal_protocol::comms::CharacterConfirmationRequest {
+        pyreal_protocol::comms::CharacterConfirmationRequest {
+            confirmation_type: 4,
+            context_id: context,
+            text: name.into(),
+        }
+    }
+
+    #[test]
+    fn a_fellowship_invitation_the_server_withdraws_closes_its_box_and_sends_nothing() {
+        let (mut inter, mut world, mut service, mut boxes) = invited(false);
+        assert_eq!(boxes.shown.len(), 1);
+        arrives(&mut inter, &mut world, &withdrawn(0x95));
+        service.service(Some(&mut boxes), &mut inter, &mut world, LocalTime(2.0));
+        assert!(boxes.shown.is_empty(), "the box closed");
+        assert!(answers(&mut inter).is_empty(), "no No sent");
+        assert_eq!(inter.stats.confirmations_aborted, 1);
+        let e = world.character_questions.ended.back().expect("ended");
+        assert_eq!(
+            (e.context, e.by, e.yes),
+            (0x95, pyreal_client_model::questions::Ender::Server, None)
+        );
+    }
+
+    #[test]
+    fn a_withdrawal_naming_another_invitation_leaves_the_box_and_its_question_open() {
+        let mut game = invited(false);
+        {
+            let (inter, world, service, boxes) = &mut game;
+            arrives(inter, world, &withdrawn(0x77));
+            service.service(Some(boxes), inter, world, LocalTime(2.0));
+            assert_eq!(boxes.shown.len(), 1, "the box stays");
+            assert!(answers(inter).is_empty(), "nothing sent");
+            assert!(world.character_questions.get(0x95).is_some());
+            assert_eq!(inter.stats.confirmations_aborts_unmatched, 1);
+        }
+        answer(&mut game, Some(true));
+        assert_eq!(answers(&mut game.0), [(4, 0x95, 1)], "still answered");
+    }
+
+    #[test]
+    fn a_new_invitation_after_a_withdrawal_opens_its_own_box() {
+        let mut game = invited(false);
+        {
+            let (inter, world, service, boxes) = &mut game;
+            arrives(inter, world, &withdrawn(0x95));
+            service.service(Some(boxes), inter, world, LocalTime(2.0));
+            arrives(inter, world, &invitation(0x96, "Carol"));
+            service.service(Some(boxes), inter, world, LocalTime(3.0));
+            assert_eq!(boxes.shown.len(), 1);
+            assert_eq!(
+                boxes.shown[0].prompt,
+                Prompt::FellowshipRequest {
+                    name: "Carol".to_owned()
+                }
+            );
+        }
+        answer(&mut game, Some(true));
+        assert_eq!(answers(&mut game.0), [(4, 0x96, 1)]);
+    }
+
+    #[test]
+    fn an_invitation_withdrawn_before_the_world_screen_is_up_is_never_shown_nor_answered() {
+        let mut inter = Interaction::new();
+        let mut world = pyreal_client_model::World::new();
+        let mut service = DialogService::default();
+        let mut boxes = Boxes::default();
+        arrives(&mut inter, &mut world, &invitation(0x95, "Bob"));
+        arrives(&mut inter, &mut world, &invitation(0x96, "Carol"));
+        arrives(&mut inter, &mut world, &withdrawn(0x96));
+        service.service(Some(&mut boxes), &mut inter, &mut world, LocalTime(1.0));
+        assert_eq!(
+            boxes.shown[0].prompt,
+            Prompt::FellowshipRequest {
+                name: "Bob".to_owned()
+            },
+            "the other invitation is still asked"
+        );
+        assert!(answers(&mut inter).is_empty(), "nothing sent");
     }
 
     /// A Yes/No question from the world, as the server words an Advocate's offer.

@@ -788,6 +788,44 @@ fn a_walk_that_opens_doors_uses_one_in_range_and_leaves_a_locked_one() {
     assert_eq!(walk_by_a_door((8.0, 10.0), any, false), (0, true));
 }
 
+/// A move along north uses the shut door on its own floor, not one under it a little nearer on the
+/// map.
+#[test]
+fn a_move_along_uses_the_door_on_its_own_floor() {
+    let (view, table) = (NoView, CommandInterp::new());
+    let (below, here) = (ObjectId(0x7200_0001), ObjectId(0x7200_0002));
+    let mut world = World::new();
+    let mut scene = Scene::new(Vec::new());
+    for (id, ahead, height) in [(below, 0.8, -6.0), (here, 1.0, 0.0)] {
+        let mut it = pyreal_client_model::Weenie::new(id);
+        it.pwd.name = "Door".into();
+        it.pwd.bitfield = 0x1000;
+        it.valid = true;
+        world.tables.weenies.insert(id, it);
+        let mut at = place(0.0, ahead, 0.0);
+        at.frame.origin.z += height;
+        scene.objects.insert(id, at);
+    }
+    let mut nav = Nav::default();
+    let goal = super::Goal::MoveAlong {
+        points: vec![place(0.0, 20.0, 0.0)],
+        range: 1.0,
+    };
+    assert!(nav.start("another", 1, goal, 0.0).is_none());
+    let mut frame = HookFrame::new(&view, &world, &table, 0.1, 0.1, &[], &[]).with_places(&scene);
+    nav.step(&mut frame);
+    let used: Vec<ObjectId> = frame
+        .into_output()
+        .requests
+        .iter()
+        .filter_map(|r| match r {
+            pyreal_client_contract::UiRequest::Use(o) => Some(*o),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(used, [here]);
+}
+
 /// While the server has control (it walks the character to something the player used), a walk
 /// presses nothing and asks no turn, and goes on afterwards as if the wait had not been.
 #[test]
@@ -1021,6 +1059,55 @@ fn the_walk_key_by_a_trap_is_let_go_of_once_the_body_stands_still() {
     );
 }
 
+/// A short walk to beside a trap goes on the forward key, not under the run lock: a run let go
+/// of a moment after it began played its run cycle out, 2.7 m on onto the plate (the simulator,
+/// the Tusker Holding's entrance). A longer walk, or one far from a trap, runs.
+#[test]
+fn a_short_walk_to_beside_a_trap_is_walked_not_run() {
+    let traps = vec![(place(0.0, 6.0, 0.0), 1.87)];
+    assert!(crate::nav::walks_up_to_trap(
+        &traps,
+        &place(0.0, 0.0, 0.0),
+        &place(0.0, 3.0, 0.0)
+    ));
+    assert!(!crate::nav::walks_up_to_trap(
+        &traps,
+        &place(0.0, -10.0, 0.0),
+        &place(0.0, 3.0, 0.0)
+    ));
+    assert!(!crate::nav::walks_up_to_trap(
+        &traps,
+        &place(20.0, 0.0, 0.0),
+        &place(23.0, 0.0, 0.0)
+    ));
+    let controls = |walk_up: bool| {
+        let (view, world, table) = (NoView, World::new(), CommandInterp::new());
+        let scene = Scene::new(Vec::new());
+        let mut nav = Nav::default();
+        assert!(nav
+            .start_walk(PLUGIN, 1, place(0.0, 3.0, 0.0), 0.5, Vec::new(), 0.0)
+            .is_none());
+        nav.steer_as_walk(pyreal_automation::Steering::default());
+        if walk_up {
+            nav.walk_up();
+        }
+        let mut asked = Vec::new();
+        for i in 1..10 {
+            let now = f64::from(i) / 30.0;
+            let mut frame =
+                HookFrame::new(&view, &world, &table, now, now, &[], &[]).with_places(&scene);
+            let _ = nav.step(&mut frame);
+            asked.extend(frame.into_output().nav);
+        }
+        (
+            asked.contains(&NavRequest::Hold(NavKey::Forward, true)),
+            asked.contains(&NavRequest::Autorun(true)),
+        )
+    };
+    assert_eq!(controls(true), (true, false), "walked on the forward key");
+    assert_eq!(controls(false), (false, true), "run under the run lock");
+}
+
 /// A thing lying within a trap's reach, sway and a use's reach on its floor is by the trap.
 #[test]
 fn a_thing_within_a_traps_reach_sway_and_a_use_is_by_it() {
@@ -1094,6 +1181,65 @@ fn the_native_automations_journeys_keep_off_traps_when_told() {
         false,
     );
     assert!(crossing(&mut nav), "another plugin's journey is its own");
+}
+
+/// A plugin's journey uses a portal again that was refused as too soon after a teleport; the
+/// native automation's waits it out.
+#[test]
+fn only_the_native_automations_journeys_do_not_use_a_refused_portal_again() {
+    use pyreal_client_runtime::travel::{TravelAllow, TravelTarget};
+    let mut nav = Nav::default();
+    for (plugin, again) in [("another", true), (crate::automation::NATIVE, false)] {
+        nav.start_journey(
+            plugin,
+            1,
+            TravelTarget::Place(place(0.0, 5.0, 0.0)),
+            TravelAllow::default(),
+            true,
+        );
+        let Some(TravelRequest::Go { allow, .. }) = nav.travel_out.last() else {
+            panic!("{:?}", nav.travel_out.last());
+        };
+        assert_eq!(allow.retry_portals, again, "{plugin}");
+    }
+}
+
+/// Private issue 8: a walk gone round as a journey went for the very spot a monster stood on, and
+/// circled it. It ends within its range, though not through a wall.
+#[test]
+fn a_journey_ends_within_its_range_once_the_way_there_is_clear() {
+    use pyreal_client_runtime::travel::TravelTarget;
+    let (view, world, table) = (NoView, World::new(), CommandInterp::new());
+    let news = TravelStatus::default();
+    let to = place(0.0, 5.0, 0.0);
+    for (range, walls, from, ends) in [
+        (Some(2.0), vec![], 3.5, true),
+        (Some(2.0), vec![], 2.5, false),
+        (Some(2.0), vec![((-1.0, 4.0), (1.0, 4.0))], 3.5, false),
+        (None, vec![], 3.5, false),
+    ] {
+        let mut scene = Scene::new(walls);
+        scene.put(0.0, from, 0.0);
+        let mut nav = Nav::default();
+        nav.start_journey(
+            PLUGIN,
+            1,
+            TravelTarget::Place(to),
+            crate::nav::on_foot(),
+            false,
+        );
+        if let Some(r) = range {
+            nav.journey_ends_within(to, r);
+        }
+        let frame = HookFrame::new(&view, &world, &table, 0.0, 0.0, &[], &[])
+            .with_places(&scene)
+            .with_travel(&news, None);
+        let (settled, _) = nav.travel_news(&frame);
+        assert_eq!(settled.iter().any(|s| s.result.is_ok()), ends, "{from}");
+        assert_eq!(nav.works_on(PLUGIN, 1), !ends, "{from}");
+        let cancelled = matches!(nav.travel_out.last(), Some(TravelRequest::Cancel { .. }));
+        assert_eq!(cancelled, ends, "{from}");
+    }
 }
 
 /// In a dungeon, a route's leg whose straight walk on to its point is no longer clear goes round

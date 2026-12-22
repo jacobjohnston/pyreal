@@ -84,6 +84,9 @@ pub struct TravelAllow {
     /// The server's known traps are crossed where no way round is shorter by their cost; off,
     /// never, and a goal past them is not reached ([`pyreal_navigation::NavConfig::traps_block`]).
     pub cross_traps: bool,
+    /// A portal the server refuses because the last teleport was too recent is used once more
+    /// when the time is up; off, it is waited out as any other refusal.
+    pub retry_portals: bool,
 }
 
 impl Default for TravelAllow {
@@ -96,6 +99,7 @@ impl Default for TravelAllow {
             fall_share: 0.0,
             ends_when_stuck: false,
             cross_traps: true,
+            retry_portals: true,
         }
     }
 }
@@ -577,6 +581,9 @@ pub struct TravelInput<'a> {
     pub player_input: bool,
     /// Whether a spell the character cast fizzled since the last step.
     pub fizzled: bool,
+    /// Whether the server refused a portal since the last step because the last teleport was too
+    /// recent ([`TELEPORTED_TOO_RECENTLY`]).
+    pub too_recent: bool,
     /// Where an object is.
     pub object: &'a dyn Fn(ObjectId) -> Option<Position>,
     /// What a walk to use an object needs to know of it.
@@ -838,6 +845,8 @@ struct Trip {
     /// Whether the journey was planned again because only a drop led on from a walk: once the
     /// walk's places are built, its floors no walk joins are told apart.
     drop_replanned: bool,
+    /// The wait between one portal's landing and the next portal's use.
+    cooldown: Cooldown,
     /// Recalls that did not land on this trip: not offered again.
     disabled: BTreeSet<Recall>,
     /// Where portals stand that no walk reaches from the land the trip walked on (a portal on a
@@ -871,6 +880,17 @@ struct Trip {
     /// A journey that ends when stuck: where the body was at the last look, and when the next
     /// look is due (game seconds).
     watch: Option<(Position, f64)>,
+}
+
+/// How a trip stands with the server's wait between two portals, in wall seconds.
+#[derive(Debug, Clone, Copy, Default)]
+struct Cooldown {
+    /// When a portal last set the character down.
+    landed: Option<f64>,
+    /// When the portal just refused is used again.
+    retry: Option<f64>,
+    /// The portal being waited for has had its second use.
+    retried: bool,
 }
 
 /// How many times a journey is planned again before it gives up.
@@ -929,6 +949,14 @@ pub fn use_reach(use_radius: Option<f32>, object_radius: f32, body_radius: f32) 
 pub const PORTAL_RECALL: u32 = 2645;
 /// The server's word that a cast fizzled (`Communication_WeenieError` code).
 pub const FIZZLED: u32 = 0x0402;
+/// The server's word that a portal was used too soon after the last teleport.
+pub const TELEPORTED_TOO_RECENTLY: u32 = 0x04A7;
+/// Wall seconds after a portal's landing that the next one is used again: the server counts 3.5
+/// from the end of portal space, and has to hear of the landing first.
+const PORTAL_COOLDOWN: f64 = 3.75;
+/// The least wall seconds between a refused use and the next: a portal both touched and used is
+/// refused twice.
+const PORTAL_RETRY_LEAST: f64 = 0.5;
 /// The server's answers to a portal's use that are that portal's own refusal (`WeenieError`
 /// codes): player killer status, expansion, quest, advocate, players, level too low or too high.
 pub const PORTAL_REFUSALS: [u32; 9] = [
@@ -2839,7 +2867,7 @@ impl Travel {
             return;
         }
         if self.wall - since > READY_WAIT {
-            self.recall_failed(here, recall, "could not go into the magic stance", out);
+            self.recall_failed(here, recall, "could not go into magic mode", out);
             return;
         }
         let (mut wielded, mut toggled) = (wielded, toggled);
@@ -3650,6 +3678,9 @@ impl Travel {
         if input.fizzled {
             self.fizzled(&p, &mut out);
         }
+        if input.too_recent {
+            self.portal_too_recent(&p, &mut out);
+        }
         self.trip_frame(&p, input.idle, &mut out);
         out
     }
@@ -3753,12 +3784,24 @@ impl Travel {
         }
         let id = self.trip.as_ref().map_or(0, |t| t.id);
         match outcome {
-            TeleportOutcome::Waiting => {}
+            TeleportOutcome::Waiting => {
+                let due = self.trip.as_ref().and_then(|t| t.cooldown.retry);
+                if let (Awaited::Portal(s), Some(due)) = (what, due) {
+                    if idle && self.wall >= due {
+                        self.retry_portal(p, s, out);
+                    }
+                }
+            }
             TeleportOutcome::Landed(p) => {
                 // Set down somewhere new: a portal no walk reached from where the body was may be
                 // a walk away from here.
                 if let Some(t) = self.trip.as_mut() {
                     t.unwalkable.clear();
+                    t.cooldown = Cooldown {
+                        landed: matches!(what, Awaited::Portal(_) | Awaited::WalkedInto(_))
+                            .then_some(self.wall),
+                        ..Cooldown::default()
+                    };
                 }
                 let t = unix_now();
                 let name = self.character.name.clone();
@@ -3900,6 +3943,7 @@ impl Travel {
                         trip.stats.refusals += 1;
                         trip.stats.replans += 1;
                         trip.step = None;
+                        trip.cooldown = Cooldown::default();
                         if trip.stats.replans > MAX_REPLANS {
                             self.end(out, Some(p), Some("too_many_replans"));
                             return;
@@ -3944,6 +3988,59 @@ impl Travel {
             wielded: true,
             toggled: false,
         });
+    }
+
+    /// The server refused the portal being waited for because the last teleport was too recent: it
+    /// is used once more when the time is up. Refused so again, the journey ends saying so, and
+    /// nothing is kept against the portal, which would have taken the character a moment later.
+    fn portal_too_recent(&mut self, p: &Position, out: &mut Vec<TravelCommand>) {
+        let wall = self.wall;
+        let Some(t) = self.trip.as_mut().filter(|t| t.allow.retry_portals) else {
+            return;
+        };
+        let Some(Step::Wait {
+            what: Awaited::Portal(s),
+            ..
+        }) = &t.step
+        else {
+            return;
+        };
+        if t.cooldown.retry.is_some() {
+            return;
+        }
+        if t.cooldown.retried {
+            tracing::warn!(target: "travel", "portal {:?} is still too soon after a teleport", s.name);
+            self.end(out, Some(p), Some("teleported_too_recently"));
+            return;
+        }
+        let due =
+            (t.cooldown.landed.unwrap_or(wall) + PORTAL_COOLDOWN).max(wall + PORTAL_RETRY_LEAST);
+        tracing::info!(
+            target: "travel",
+            "portal {:?} is too soon after a teleport; using it again in {:.1} s",
+            s.name,
+            due - wall
+        );
+        t.cooldown.retry = Some(due);
+    }
+
+    /// Use the portal `s` again, the wait after the last teleport over.
+    fn retry_portal(&mut self, p: &Position, s: &PortalSighting, out: &mut Vec<TravelCommand>) {
+        if let Some(t) = self.trip.as_mut() {
+            t.cooldown.retry = None;
+            t.cooldown.retried = true;
+        }
+        let Some(seen) = self.portal_near(&s.position, 2.0).cloned() else {
+            if let Some(t) = self.trip.as_mut() {
+                t.step = None;
+            }
+            self.carry_on(p, out, Some(format!("lost sight of portal {}", s.name)));
+            return;
+        };
+        tracing::info!(target: "travel", "using portal {:?} again", s.name);
+        out.push(TravelCommand::Use(seen.id));
+        let wait = self.wait(Awaited::Portal(seen.sighting), p);
+        self.set_step(wait);
     }
 
     /// The class of the portal the journey's current leg goes through: an object of that class
@@ -4349,6 +4446,7 @@ impl Trip {
             lock_answers: BTreeSet::new(),
             tried_again: BTreeSet::new(),
             drop_replanned: false,
+            cooldown: Cooldown::default(),
             disabled: BTreeSet::new(),
             unwalkable: Vec::new(),
             route_dirty: None,
@@ -5045,6 +5143,141 @@ mod tests {
 
     /// A walk at a door: the clock turned by hand, half a second a frame, and the routes answered
     /// by hand, as the planning would with the door planned round or not.
+    /// A journey waiting at the second of two portals, 2 s after the first set the character down,
+    /// that uses a refused portal again or not (`again`).
+    mod at_a_second_portal {
+        use super::*;
+
+        pub(super) const PORTAL: ObjectId = ObjectId(0x7A9B_4080);
+
+        pub(super) fn at(x: f32) -> Position {
+            Position::new(
+                CellId(0x0106_0104),
+                Frame::new(Vec3::new(x, 0.0, 0.0), Quat::IDENTITY),
+            )
+        }
+
+        pub(super) fn sighting() -> PortalSighting {
+            PortalSighting {
+                wcid: Some(1234),
+                name: String::from("Second Portal"),
+                position: at(1.0),
+            }
+        }
+
+        pub(super) fn waiting(again: bool) -> Travel {
+            let mut travel = Travel::new(StoreFiles::default());
+            travel.planning = Some(Planning::held());
+            travel.sighted.push(PortalSeen {
+                id: PORTAL,
+                sighting: sighting(),
+            });
+            let allow = TravelAllow {
+                retry_portals: again,
+                ..TravelAllow::default()
+            };
+            let target = TravelTarget::Place(at(90.0));
+            travel.trip = Some(Trip::new(1, Purpose::Go, target, allow, 0.0, 0.0));
+            // The first portal lands at 10 s, and the walk to the second takes 2 s.
+            travel.wall = 10.0;
+            let first = Awaited::WalkedInto(PortalSighting {
+                name: String::from("First Portal"),
+                position: at(-60.0),
+                wcid: None,
+            });
+            let Step::Wait { watch, .. } = travel.wait(first.clone(), &at(-60.0)) else {
+                unreachable!()
+            };
+            travel.wait_frame(&at(0.0), true, &first, &watch, &mut Vec::new());
+            travel.wall = 12.0;
+            let mut out = Vec::new();
+            travel.use_portal(&at(0.0), &at(1.0), &mut out);
+            assert_eq!(uses(&out), 1, "premise: the portal is used");
+            travel
+        }
+
+        pub(super) fn uses(out: &[TravelCommand]) -> usize {
+            out.iter()
+                .filter(|c| matches!(c, TravelCommand::Use(id) if *id == PORTAL))
+                .count()
+        }
+
+        /// Frames four times a second until `until`, the body at `p`: the portal's uses.
+        pub(super) fn frames(travel: &mut Travel, p: &Position, until: f64) -> usize {
+            let mut out = Vec::new();
+            while travel.wall < until {
+                travel.wall += 0.25;
+                travel.trip_frame(p, true, &mut out);
+            }
+            uses(&out)
+        }
+
+        pub(super) fn refused(travel: &Travel) -> bool {
+            travel.portals.portals().iter().any(|e| e.retired.is_some())
+        }
+
+        pub(super) fn failed(travel: &mut Travel) -> Option<String> {
+            travel.take_events().into_iter().find_map(|e| match e {
+                TravelEvent::Failed { reason, .. } => Some(reason),
+                _ => None,
+            })
+        }
+    }
+
+    #[test]
+    fn a_portal_refused_too_soon_after_another_is_used_again_when_the_time_is_up() {
+        use at_a_second_portal::*;
+        let mut travel = waiting(true);
+        travel.portal_too_recent(&at(0.0), &mut Vec::new());
+        // Touched and used, the portal is refused twice.
+        travel.portal_too_recent(&at(0.0), &mut Vec::new());
+        assert_eq!(frames(&mut travel, &at(0.0), 13.5), 0, "not before");
+        assert_eq!(frames(&mut travel, &at(0.0), 20.0), 1, "once more after it");
+        assert!(!refused(&travel), "nothing is kept against the portal");
+        // This time it sends the character on, and is learned.
+        travel.take_events();
+        travel.trip_frame(&at(80.0), true, &mut Vec::new());
+        let events = travel.take_events();
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                TravelEvent::Learned { what: Learned::Portal { name, .. }, .. }
+                    if name == "Second Portal"
+            )),
+            "{events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, TravelEvent::Failed { .. })),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn a_portal_refused_too_soon_twice_ends_the_journey_and_is_not_kept_as_refused() {
+        use at_a_second_portal::*;
+        let mut travel = waiting(true);
+        travel.portal_too_recent(&at(0.0), &mut Vec::new());
+        assert_eq!(frames(&mut travel, &at(0.0), 14.0), 1);
+        travel.portal_too_recent(&at(0.0), &mut Vec::new());
+        assert!(travel.trip.is_none());
+        assert_eq!(
+            failed(&mut travel).as_deref(),
+            Some("teleported_too_recently")
+        );
+        assert!(!refused(&travel));
+    }
+
+    #[test]
+    fn a_journey_that_does_not_use_a_portal_again_waits_the_refusal_out() {
+        use at_a_second_portal::*;
+        let mut travel = waiting(false);
+        travel.portal_too_recent(&at(0.0), &mut Vec::new());
+        assert_eq!(frames(&mut travel, &at(0.0), 28.0), 0);
+        assert!(refused(&travel), "kept as refused, as before");
+    }
+
     mod at_a_door {
         use super::*;
 
@@ -5938,6 +6171,7 @@ mod tests {
                     world: Some(String::from("frames")),
                     player_input: false,
                     fizzled: false,
+                    too_recent: false,
                     object: &object,
                     use_of: &|_| None,
                     hand_backs: Vec::new(),
@@ -6055,6 +6289,7 @@ mod tests {
                 world: Some(String::from("use range")),
                 player_input: false,
                 fizzled: false,
+                too_recent: false,
                 object: &object,
                 use_of: &use_of,
                 hand_backs: Vec::new(),
@@ -6151,6 +6386,7 @@ mod tests {
                 world: Some(String::from("rooms")),
                 player_input: false,
                 fizzled: false,
+                too_recent: false,
                 object: &object,
                 use_of: &|_| None,
                 hand_backs: Vec::new(),
@@ -6267,6 +6503,7 @@ mod tests {
                     world: Some(String::from("patrol")),
                     player_input: false,
                     fizzled: false,
+                    too_recent: false,
                     object: &object,
                     use_of: &|_| None,
                     hand_backs: Vec::new(),

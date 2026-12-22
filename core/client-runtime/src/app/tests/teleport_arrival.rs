@@ -160,8 +160,8 @@ fn play_script_type(id: ObjectId, script_type: i32) -> SessionEvent {
 }
 
 /// One message as the frame's object step hands it on: to the object tables, to the teleport
-/// state (told when the player's position was accepted), then the player's own teleport and
-/// movement tail.
+/// state (told when the player's position was accepted, and his states), then the player's own
+/// teleport and movement tail.
 pub(super) fn object_step(app: &mut App<NullShell>, shell: &mut NullShell, event: &SessionEvent) {
     let now = LocalTime(app.timer.cur_time);
     let accepted = app.objects.stats.player_positions_accepted;
@@ -170,6 +170,7 @@ pub(super) fn object_step(app: &mut App<NullShell>, shell: &mut NullShell, event
     if app.objects.stats.player_positions_accepted > accepted {
         app.teleport.player_position_accepted();
     }
+    app.teleport_take_player_states();
     app.player_teleport_use_time(shell);
 }
 
@@ -1223,5 +1224,140 @@ fn a_play_script_for_an_object_in_no_cell_is_dropped_and_plays_once_it_has_one()
         assert!(app.frame(&mut shell));
         frames += 1;
         assert!(frames < 60, "the effect never ran on a body in its cell");
+    }
+}
+
+/// Where the player's body stands: its cell and its place in it.
+fn standing(app: &App<NullShell>) -> (u32, Vec3) {
+    let p = app
+        .world
+        .as_ref()
+        .expect("a world")
+        .character
+        .as_ref()
+        .expect("a body")
+        .position();
+    (p.cell.0, p.frame.origin)
+}
+
+/// Behaviour: world.teleport.a-teleport-to-where-the-player-stands-ends-like-any-other
+///
+/// **A teleport to the very place the player stands plays the portal tunnel and ends it, as one
+/// anywhere else does.** Logged in at Holtburg and standing still, the server sends what an
+/// administrator's teleport to that spot brings: `Effects_PlayerTeleport` (`0xF751`), the player's
+/// `Movement_PositionEvent` (`0xF748`) at the spot he stands on with the teleport stamp advanced,
+/// and the `Item_SetState` (`0xF74B`) that hides him. The tunnel plays, ends on the world, and the
+/// client says once that it has arrived; the body is where it stood.
+#[test]
+#[cfg_attr(
+    not(feature = "retail-dats"),
+    ignore = "reads the retail dats: --features retail-dats"
+)]
+fn a_teleport_to_where_the_player_stands_plays_the_tunnel_and_ends_it() {
+    let (mut app, mut shell) = logged_in();
+    for _ in 0..30 {
+        assert!(app.frame(&mut shell));
+    }
+    let (cell, at) = standing(&app);
+    let arrived = app.teleport.login_completes;
+
+    object_step(&mut app, &mut shell, &teleport_coming());
+    object_step(&mut app, &mut shell, &teleport_to(cell, at, 1));
+    object_step(&mut app, &mut shell, &state_of(PLAYER, HIDDEN_WORD, 1));
+    assert!(app.frame(&mut shell));
+    assert!(
+        app.teleport.anim.state.is_tunnel(),
+        "the teleport starts the tunnel: {:?}",
+        app.teleport.anim.state
+    );
+    through_the_tunnel(&mut app, &mut shell);
+    assert!(!app.teleport.teleport_in_progress(), "the teleport is over");
+    assert_eq!(
+        app.teleport.tunnels_played, 2,
+        "one tunnel for the teleport"
+    );
+    assert_eq!(
+        app.teleport.login_completes,
+        arrived + 1,
+        "the client says once that it has arrived"
+    );
+    let (now_cell, now_at) = standing(&app);
+    assert_eq!(now_cell, cell, "the body is in the cell it stood in");
+    assert!(
+        (now_at.x - at.x).abs() < 0.05 && (now_at.y - at.y).abs() < 0.05,
+        "the body is where it stood: {now_at:?} against {at:?}"
+    );
+}
+
+/// Behaviour: world.teleport.the-servers-unhide-ends-the-wait-for-a-teleport
+///
+/// **While the client waits for a teleport to land, the server unhiding the player ends the wait,
+/// as a position with a newer teleport stamp does.** Logged in at Holtburg, the server sends
+/// `Effects_PlayerTeleport` (`0xF751`) and the `Item_SetState` (`0xF74B`) that hides the player,
+/// and then, with no position of his to follow, the one that unhides him. The tunnel the teleport
+/// started ends on the world and the client says it has arrived. A hide alone, or a state that
+/// is not newer than the one held, ends nothing.
+#[test]
+#[cfg_attr(
+    not(feature = "retail-dats"),
+    ignore = "reads the retail dats: --features retail-dats"
+)]
+fn the_servers_unhide_ends_the_wait_for_a_teleport_with_no_position() {
+    let (mut app, mut shell) = logged_in();
+    let arrived = app.teleport.login_completes;
+
+    object_step(&mut app, &mut shell, &teleport_coming());
+    object_step(&mut app, &mut shell, &state_of(PLAYER, HIDDEN_WORD, 2));
+    // An unhide older than the hide is refused, and refused it ends nothing.
+    object_step(&mut app, &mut shell, &state_of(PLAYER, SHOWN_WORD, 1));
+    let until = app.timer.cur_time + 10.0;
+    while app.timer.cur_time < until {
+        assert!(app.frame(&mut shell));
+    }
+    assert!(
+        app.teleport.teleport_in_progress(),
+        "a hide, or a stale unhide, does not end the wait"
+    );
+    assert!(app.teleport.anim.state.is_tunnel(), "still in the tunnel");
+
+    object_step(&mut app, &mut shell, &state_of(PLAYER, SHOWN_WORD, 3));
+    through_the_tunnel(&mut app, &mut shell);
+    assert!(!app.teleport.teleport_in_progress(), "the teleport is over");
+    assert_eq!(
+        app.teleport.login_completes,
+        arrived + 1,
+        "the client says it has arrived"
+    );
+}
+
+/// The server's word that a portal was used too soon after a teleport reaches the travel, with the
+/// use's end or as an error of its own; another refusal is not taken for it.
+#[test]
+#[cfg_attr(
+    not(feature = "retail-dats"),
+    ignore = "reads the retail dats: --features retail-dats"
+)]
+fn a_portal_used_too_soon_after_a_teleport_is_told_to_the_travel() {
+    fn ui_event<M: pyreal_protocol::Message>(m: &M) -> SessionEvent {
+        SessionEvent::UiEvent {
+            opcode: M::OPCODE,
+            blob: pyreal_protocol::write_blob(m).expect("encodes"),
+        }
+    }
+    let (mut app, mut shell) = logged_in();
+    let too_soon = crate::travel::TELEPORTED_TOO_RECENTLY;
+    let done = |failure_type| ui_event(&pyreal_protocol::objects::ItemUseDone { failure_type });
+    let error =
+        |error_type| ui_event(&pyreal_protocol::comms::CommunicationWeenieError { error_type });
+    for (event, told) in [
+        (done(too_soon), true),
+        (error(too_soon), true),
+        (done(crate::travel::PORTAL_REFUSALS[0]), false),
+    ] {
+        app.travel_too_recent = false;
+        app.held_events.push_back(event);
+        let now = LocalTime(app.timer.cur_time);
+        app.deliver_session_events(&mut shell, now);
+        assert_eq!(app.travel_too_recent, told);
     }
 }

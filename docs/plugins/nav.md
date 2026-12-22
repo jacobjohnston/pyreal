@@ -295,8 +295,9 @@ fails `no_path` (nothing known reaches the target), `no_target`, `no_route` (a w
 `door_shut` (a door on the way would not open, locked or blocked, and no walk goes round it: the
 last `door` leg names it), `only_by_drop: …` (only a drop the body would not land from unhurt, or
 within `max_fall_health_share`, leads on), `drop_blocked: …` (the body could not leave the ledge of
-a drop), `drop_failed: …`, `stuck`, `too_many_replans`, `interrupted` (the player moved the
-character), `dead` (the character died), `stopped` (`nav.stop()`),
+a drop), `drop_failed: …`, `stuck`, `too_many_replans`, `teleported_too_recently` (the server refused a
+portal so soon after another teleport, and again when it was used once more), `interrupted` (the
+player moved the character), `dead` (the character died), `stopped` (`nav.stop()`),
 `replaced`, `declined` (the player said no to leaving the Academy), or at a hand-back `no_token`
 (the person gave no token), `not_taken` (they would not take it back) or `not_sent_on`. A journey
 is a movement: one runs at a time across all plugins, and starting any movement replaces it.

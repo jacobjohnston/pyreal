@@ -39,7 +39,7 @@ applied what settled it, after that frame's state events.
 | `busy` | it waited more than 30 seconds for its turn |
 | `refused (0x…)`, `refused (words)` | the server refused it: the number is the reason it gave, or, where the server answers in words, its own words (a friend add of a name no character has fails `refused (That character does not exist.)`) |
 | `failed (0x…)` | a use or a cast was acknowledged as failed, with the reason |
-| `refused by the client` | the client's own checks stopped it: nothing was sent (a use while busy, an item already moving, a spell the character cannot cast) |
+| `refused by the client` | the client's own checks stopped it: nothing was sent (a use while busy, an item already moving, a spell the character cannot cast). It may carry the check that stopped it in brackets, `refused by the client (why)`, so match the prefix |
 | `target_gone` | an attack's target stopped being the selection before the attack was answered: its swing was dropped, or canceled if it had gone out, and never lands on what is selected now ([automation](automation.md)) |
 | `denied_by_world` | the world does not allow the action's automation domain without a gesture |
 | `automation_running` | the client's own automation works in the action's domain, or moves the character, and the action had no gesture behind it ([automation](automation.md#the-control-lease-automation)) |
@@ -73,7 +73,7 @@ Movements, pre-game operations and HTTPS requests are settled by their own signa
 | `items.merge(id, target [, count])` | a merge | the stack has shrunk or gone | 10 s | as `items.move` |
 | `items.drop(id)` | a drop | the item is on the ground or gone | 10 s | `craft` |
 | `items.give(id, target [, count])` | a give | the item has left, or its stack has shrunk | 10 s | `trade` |
-| `items.wield(id)` | a wield (or wear) where the item goes | the player wields it | 10 s | `combat` for a weapon, caster or ammunition; else `craft` |
+| `items.wield(id)` | a wield where the item goes; armor and clothing are worn on all they cover | the player wields it | 10 s | `combat` for a weapon, caster or ammunition; else `craft` |
 | `items.unwield(id)` | a put-in-container to the main pack | as `items.move` | 10 s | as `items.wield` |
 | `items.inscribe(id, text)` | an inscription | at once | 2 s | `craft` |
 | `items.salvage(ids [, tool])` | the salvage of the items, with the pack's salvaging tool when none is named | every item has left the pack (salvaged into bags), or the use is acknowledged | 10 s | `craft` |
@@ -86,7 +86,7 @@ Movements, pre-game operations and HTTPS requests are settled by their own signa
 | `trade.open(player)` | a use of the player, which opens a trade | the trade is open | 20 s | `trade` |
 | `trade.add(id)` | an add to the trade | the item is on the player's side | 10 s | `trade` |
 | `trade.accept()`, `decline()`, `reset()`, `close()` | the matching trade message | the trade shows it | 10 s | `trade` |
-| `social.fellowship_create(name [, share_xp])` and the other fellowship actions | the matching fellowship message | the fellowship shows it | 10 s | `social` |
+| `social.fellowship_create(name [, share_xp])` and the other fellowship actions | the matching fellowship message; a recruit or a leadership the client would not send fails `refused by the client`, naming the check that stopped it in brackets: `(not in a fellowship)` when the character is in none, a recruit of a target that is not a player the client knows `(not a player)`, a leadership of the character itself `(the character itself)`, or of one not in the character's fellowship `(not a member)` | the fellowship shows it | 10 s | `social` |
 | `social.friend_add(name)`, `friend_remove(id)` | the matching friends message | the friends list shows it | 10 s | `social` |
 | `social.answer(question, yes)` | the answer to a question put to the character (`social.question`: a fellowship invitation, an allegiance sworn to it, a Yes/No after the player's own give or use), as the player's click on the game's box sends it; the box closes. A question already answered, by the player or another plugin, or taken back fails as `no_such_question` | the question is answered | 2 s | `social` |
 | `character.raise_skill(id)`, `raise_attribute(id)`, `raise_vital(id)` | a raise by one, at its experience cost | the level has risen | 10 s | only with a gesture |

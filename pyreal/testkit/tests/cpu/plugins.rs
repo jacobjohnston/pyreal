@@ -78,6 +78,8 @@ pyreal_testkit::scenarios! {
     scenario_a_refusal_of_something_the_character_said_settles_no_action => a_refusal_of_something_the_character_said_settles_no_action ["plugins.actions.a-refusal-of-something-the-character-said-settles-no-action"],
     scenario_a_refusal_of_the_action_itself_fails_it_with_its_reason => a_refusal_of_the_action_itself_fails_it_with_its_reason ["plugins.actions.a-refusal-of-the-action-itself-fails-it-with-its-reason"],
     scenario_a_friend_add_of_a_name_no_character_has_fails_with_the_servers_words => a_friend_add_of_a_name_no_character_has_fails_with_the_servers_words ["plugins.actions.a-friend-add-of-a-name-no-character-has-fails-with-the-servers-words"],
+    scenario_a_fellowship_recruit_the_client_would_not_send_fails_naming_the_check_that_stopped_it => a_fellowship_recruit_the_client_would_not_send_fails_naming_the_check_that_stopped_it ["plugins.actions.a-fellowship-recruit-the-client-would-not-send-fails-naming-the-check-that-stopped-it"],
+    scenario_a_fellowship_leadership_the_client_would_not_send_fails_naming_the_check_that_stopped_it => a_fellowship_leadership_the_client_would_not_send_fails_naming_the_check_that_stopped_it ["plugins.actions.a-fellowship-leadership-the-client-would-not-send-fails-naming-the-check-that-stopped-it"],
     scenario_an_item_used_on_a_target_sends_one_use_with_target_and_a_wielded_caster_stays_in_hand => an_item_used_on_a_target_sends_one_use_with_target_and_a_wielded_caster_stays_in_hand ["plugins.actions.an-item-used-on-a-target-sends-one-use-with-target-and-a-wielded-caster-stays-in-hand"],
     scenario_an_appraisal_settles_its_promise_with_what_it_told => an_appraisal_settles_its_promise_with_what_it_told ["plugins.actions.an-appraisal-settles-its-promise-with-what-it-told"],
     scenario_without_a_gesture_an_action_needs_its_domain_and_the_worlds_leave => without_a_gesture_an_action_needs_its_domain_and_the_worlds_leave ["plugins.actions.without-a-gesture-an-action-needs-its-domain-and-the-worlds-leave"],
@@ -597,6 +599,200 @@ end)
     );
     note_asserted(
         "plugins.actions.a-friend-add-of-a-name-no-character-has-fails-with-the-servers-words",
+    );
+}
+
+/// The server puts the character in a fellowship named Hunters, led by `leader` (id and name),
+/// with the character and `fellows` (id and name) as its members.
+fn fellowship(run: &mut PluginRun, leader: (u32, &str), fellows: &[(u32, &str)]) {
+    use pyreal_protocol::social::{Fellow, Fellowship, FellowshipFullUpdate, FellowshipLocks};
+    let me = pyreal_testkit::plugins::SCRIPTED_PLAYER;
+    let fellow = |id: u32, name: &str| {
+        (
+            id,
+            Fellow {
+                name: name.into(),
+                level: 10,
+                ..Fellow::default()
+            },
+        )
+    };
+    let mut entries = vec![fellow(me, "Tester")];
+    if leader.0 != me {
+        entries.push(fellow(leader.0, leader.1));
+    }
+    for &(id, name) in fellows {
+        entries.push(fellow(id, name));
+    }
+    run.server_says(&[pyreal_testkit::plugins::ui_event(&FellowshipFullUpdate(
+        Fellowship {
+            members: pyreal_protocol::archive::PackedHash {
+                table_size: 16,
+                entries,
+            },
+            name: "Hunters".into(),
+            leader: pyreal_primitives::ObjectId(leader.0),
+            share_xp: 1,
+            even_xp_split: 0,
+            open_fellow: 1,
+            locked: 0,
+            fellows_departed: pyreal_protocol::archive::PackedHash::default(),
+            locks: FellowshipLocks::default(),
+        },
+    ))]);
+}
+
+/// A fellowship recruit the client's own checks would not send fails at once, with nothing sent,
+/// naming the check that stopped it: the character in no fellowship, or a target the client does
+/// not know as a player, whether out of sight or one the world holds that is not a player.
+fn a_fellowship_recruit_the_client_would_not_send_fails_naming_the_check_that_stopped_it() {
+    use pyreal_rules::weenie::{bitfield, item_type};
+    use pyreal_testkit::plugins::{ScriptedObject, SCRIPTED_PLAYER};
+    const BOB: u32 = 0x5000_0002;
+    const MONSTER: u32 = 0x8000_0C01;
+    const OUT_OF_SIGHT: u32 = 0x5000_0BAD;
+    let main = r#"
+local function act_on(name, p)
+	task.spawn(function()
+		print(name, pawait(p))
+	end)
+end
+commands.add("recruit", "", function(args) act_on("recruit", social.fellowship_recruit(tonumber(args))) end)
+"#;
+    let package = Package {
+        origin: "fellows".into(),
+        files: [
+            (
+                "plugin.toml".to_owned(),
+                b"id = \"test.fellows\"\nname = \"Fellows\"\nversion = \"1.0.0\"\napi = \"0.7\"\n"
+                    .to_vec(),
+            ),
+            ("main.lua".to_owned(), main.as_bytes().to_vec()),
+        ]
+        .into(),
+    };
+    let mut run = PluginRun::new();
+    run.load(package);
+    run.scripted_world(
+        "Tester",
+        vec![
+            ScriptedObject {
+                id: BOB,
+                name: "Bob".into(),
+                obj_type: item_type::CREATURE,
+                bitfield: bitfield::PLAYER,
+                place: Some((42.2, 33.80002)),
+                ..ScriptedObject::default()
+            },
+            ScriptedObject {
+                id: MONSTER,
+                name: "Drudge Skulker".into(),
+                obj_type: item_type::CREATURE,
+                place: Some((42.2, 33.80003)),
+                ..ScriptedObject::default()
+            },
+        ],
+    );
+    run.advance(0.5);
+    // In no fellowship: a recruit fails saying the character is in none.
+    run.type_line(&format!("/recruit {BOB}"));
+    run.advance(0.5);
+    // In a fellowship: a target the client doesn't know as a player fails saying it is not one,
+    // out of sight or one the world holds that is not a player.
+    fellowship(&mut run, (SCRIPTED_PLAYER, "Tester"), &[]);
+    run.type_line(&format!("/recruit {OUT_OF_SIGHT}"));
+    run.advance(0.5);
+    run.type_line(&format!("/recruit {MONSTER}"));
+    run.advance(0.5);
+    assert_eq!(
+        run.console("test.fellows"),
+        [
+            "recruit\tfalse\trefused by the client (not in a fellowship)",
+            "recruit\tfalse\trefused by the client (not a player)",
+            "recruit\tfalse\trefused by the client (not a player)",
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    );
+    note_asserted(
+        "plugins.actions.a-fellowship-recruit-the-client-would-not-send-fails-naming-the-check-that-stopped-it",
+    );
+}
+
+/// A fellowship leadership the client's own checks would not send fails at once, with nothing
+/// sent, naming the check that stopped it: the character in no fellowship, the leadership of the
+/// character itself in a fellowship led by another, or of one not in the character's fellowship.
+fn a_fellowship_leadership_the_client_would_not_send_fails_naming_the_check_that_stopped_it() {
+    use pyreal_rules::weenie::{bitfield, item_type};
+    use pyreal_testkit::plugins::{ScriptedObject, SCRIPTED_PLAYER};
+    const BOB: u32 = 0x5000_0002;
+    const CAROL: u32 = 0x5000_0003;
+    let main = r#"
+local function act_on(name, p)
+	task.spawn(function()
+		print(name, pawait(p))
+	end)
+end
+commands.add("leader", "", function(args) act_on("leader", social.fellowship_leader(tonumber(args))) end)
+"#;
+    let package = Package {
+        origin: "fellows".into(),
+        files: [
+            (
+                "plugin.toml".to_owned(),
+                b"id = \"test.fellows\"\nname = \"Fellows\"\nversion = \"1.0.0\"\napi = \"0.7\"\n"
+                    .to_vec(),
+            ),
+            ("main.lua".to_owned(), main.as_bytes().to_vec()),
+        ]
+        .into(),
+    };
+    let mut run = PluginRun::new();
+    run.load(package);
+    run.scripted_world(
+        "Tester",
+        vec![
+            ScriptedObject {
+                id: BOB,
+                name: "Bob".into(),
+                obj_type: item_type::CREATURE,
+                bitfield: bitfield::PLAYER,
+                place: Some((42.2, 33.80002)),
+                ..ScriptedObject::default()
+            },
+            ScriptedObject {
+                id: CAROL,
+                name: "Carol".into(),
+                obj_type: item_type::CREATURE,
+                bitfield: bitfield::PLAYER,
+                place: Some((42.2, 33.80003)),
+                ..ScriptedObject::default()
+            },
+        ],
+    );
+    run.advance(0.5);
+    // In no fellowship: a leadership fails saying the character is in none.
+    run.type_line(&format!("/leader {BOB}"));
+    run.advance(0.5);
+    // In a fellowship led by Bob: the character itself fails saying so, and one not in the
+    // fellowship fails saying it is not a member.
+    fellowship(&mut run, (BOB, "Bob"), &[]);
+    run.type_line(&format!("/leader {SCRIPTED_PLAYER}"));
+    run.advance(0.5);
+    run.type_line(&format!("/leader {CAROL}"));
+    run.advance(0.5);
+    assert_eq!(
+        run.console("test.fellows"),
+        [
+            "leader\tfalse\trefused by the client (not in a fellowship)",
+            "leader\tfalse\trefused by the client (the character itself)",
+            "leader\tfalse\trefused by the client (not a member)",
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    );
+    note_asserted(
+        "plugins.actions.a-fellowship-leadership-the-client-would-not-send-fails-naming-the-check-that-stopped-it",
     );
 }
 

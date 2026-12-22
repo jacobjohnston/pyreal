@@ -337,6 +337,7 @@ impl<S: Shell> App<S> {
             nav_spells: None,
             nav_academies: None,
             travel_fizzles: 0,
+            travel_too_recent: false,
             held_events: std::collections::VecDeque::new(),
             teleport_hold: None,
             messages_began: None,

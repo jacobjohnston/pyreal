@@ -414,6 +414,7 @@ impl<S: Shell> App<S> {
         self.land_floors = None;
         self.nav_academies = None;
         self.travel_fizzles = 0;
+        self.travel_too_recent = false;
         self.travel.end_session();
         self.held_events.clear();
         self.teleport_hold = None;

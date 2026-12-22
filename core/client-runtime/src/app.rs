@@ -741,6 +741,8 @@ pub struct App<S: Shell> {
     nav_academies: Option<Vec<u16>>,
     /// Spells that fizzled since the travel's last step.
     travel_fizzles: usize,
+    /// Whether a portal was refused as too soon after a teleport since the travel's last step.
+    travel_too_recent: bool,
     /// Messages held while portal space comes up, then fed in a few at a time: the destination
     /// loads behind a portal already on screen. See [`Self::deliver_session_events`].
     held_events: std::collections::VecDeque<pyreal_client_net::client_session::SessionEvent>,
@@ -1602,6 +1604,12 @@ fn counts_as_portal(bitfield: u32, wcid: u32, also: Option<u32>) -> bool {
     bitfield & PORTAL != 0 || also.is_some_and(|c| c != 0 && c == wcid)
 }
 
+/// Whether a route takes no notice of a body in `state`: one passed through, unless it is a `way`
+/// (a door or a portal), and a missile in flight, gone before a way round it is walked.
+fn passes_by(state: pyreal_physics::PhysicsState, way: bool) -> bool {
+    state.is_missile() || (state.is_ethereal() && !way)
+}
+
 /// The world's objects as `--nav-proof` obstacles: every door, open when its body is ethereal,
 /// every portal (which the driver keeps off unless the walk starts or ends at it), every other
 /// solid body, and every creature (which the driver keeps only while it stands or ambles near the
@@ -1632,7 +1640,7 @@ fn nav_obstacles(
         let door = w.pwd.bitfield & DOOR != 0;
         let portal = w.pwd.bitfield & PORTAL != 0;
         let open = o.state.is_ethereal();
-        if open && !door && !portal {
+        if passes_by(o.state, door || portal) {
             continue;
         }
         let kind = if portal {
@@ -1665,6 +1673,21 @@ fn nav_obstacles(
 #[cfg(test)]
 #[path = "resolution_app_tests.rs"]
 mod resolution_app_tests;
+
+#[cfg(test)]
+mod passes_by_tests {
+    use super::passes_by;
+    use pyreal_physics::PhysicsState;
+
+    /// Private issue 8: each rock an Obsidian Hurler threw sent the walk round it by a new route.
+    #[test]
+    fn a_rock_in_flight_is_no_obstacle_and_one_lying_there_is() {
+        assert!(passes_by(PhysicsState(0x0002_0648), false));
+        assert!(!passes_by(PhysicsState(0x0002_0408), false));
+        assert!(passes_by(PhysicsState(0x0000_0004), false));
+        assert!(!passes_by(PhysicsState(0x0000_0004), true));
+    }
+}
 
 #[cfg(test)]
 mod nav_traps_tests {

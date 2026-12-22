@@ -297,6 +297,7 @@ impl<S: Shell> App<S> {
             // Low-Power draws no world, so the device places none of the destination meanwhile.
             || (!low && self.present.loading_destination())
             || !self.held_events.is_empty();
+        self.teleport_take_player_states();
         self.teleport.step_world_view(blocking);
         // The sound world step: sets the listener, fires the animation sound hooks and runs
         // the ambient sounds. Low-Power has no sound.
@@ -354,8 +355,8 @@ impl<S: Shell> App<S> {
             // Low-Power steps no far animation: nothing is drawn.
             world.world_mut().far_animation = !low;
             world.update(input, char_input, now, dt);
-            if let Some(c) = world.character() {
-                self.objects.publish_physics_cells(&c.world);
+            if let Some(c) = world.world_mut().character.as_mut() {
+                self.objects.publish_physics_cells(&mut c.world);
             }
             // The real camera, whose swept
             // sphere replaces the debug chase camera `world.update` just placed. It runs here

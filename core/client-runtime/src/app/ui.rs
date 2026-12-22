@@ -191,6 +191,7 @@ impl<S: Shell> App<S> {
                     fall_share: 0.0,
                     ends_when_stuck: false,
                     cross_traps: true,
+                    retry_portals: true,
                 };
                 self.travel.request(if go {
                     TravelRequest::Go { id, target, allow }

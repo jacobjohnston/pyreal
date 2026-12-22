@@ -323,6 +323,11 @@ const SPELL_BENEFICIAL: u32 = 0x4;
 /// The spell table's flag of a spell cast only on oneself.
 const SPELL_SELF_TARGETED: u32 = 0x8;
 
+/// Whether `plugin` is part of RynthSuite: its automation, or the runner of its metas.
+fn of_rynthsuite(plugin: &str) -> bool {
+    plugin == crate::automation::NATIVE || plugin == crate::automation::metas::RUNNER
+}
+
 /// Plan the action `name` with `args`, against the frame's state.
 ///
 /// # Errors
@@ -643,7 +648,10 @@ pub fn plan(name: &str, args: &Value, frame: &HookFrame<'_>) -> Result<Plan, Cal
             };
             one(
                 Kind::Wield(item),
-                UiRequest::Inventory(InventoryIntent::Wield { item }),
+                UiRequest::Inventory(InventoryIntent::Wield {
+                    item,
+                    wear_armor: true,
+                }),
                 Some(domain),
             )
         }
@@ -1519,7 +1527,7 @@ impl ActionQueue {
     ///
     /// # Errors
     /// The plugin has too many actions queued.
-    pub fn push(&mut self, plugin: &str, plan: Plan, now: f64) -> Result<i64, CallError> {
+    pub fn push(&mut self, plugin: &str, mut plan: Plan, now: f64) -> Result<i64, CallError> {
         let queued = self.queue.iter().filter(|q| q.plugin == plugin).count();
         if queued >= MAX_QUEUED {
             return Err(CallError::Failed(format!(
@@ -1528,6 +1536,14 @@ impl ActionQueue {
         }
         if plugin == crate::automation::metas::RUNNER && plan.kind == Kind::FellowshipCreate {
             self.meta_fellowship = true;
+        }
+        // RynthSuite puts armor on a slot at a time, as it always has.
+        if of_rynthsuite(plugin) {
+            for r in &mut plan.requests {
+                if let UiRequest::Inventory(InventoryIntent::Wield { wear_armor, .. }) = r {
+                    *wear_armor = false;
+                }
+            }
         }
         self.next_id += 1;
         self.queue.push_back(Queued {
@@ -2058,6 +2074,13 @@ fn client_refused(s: &Sent, frame: &HookFrame<'_>) -> Option<Result<Value, Strin
         .then(|| Err("refused by the client".to_owned()))
 }
 
+/// An action the client's own check, `why`, kept it from sending, by the first frame after it was
+/// asked for. RynthSuite's own actions run out their time instead, as they always have.
+fn not_sent(s: &Sent, why: &str) -> Option<Result<Value, String>> {
+    (s.frames == 1 && !of_rynthsuite(&s.q.plugin))
+        .then(|| Err(format!("refused by the client ({why})")))
+}
+
 /// An attack's state this frame. The server answers an attack request with no message of its
 /// own: a swing ends with attack-done, `0` when the sequence goes on (the next swing is announced
 /// by commence-attack) and `ActionCancelled` (`0x0036`) when the sequence ends, which is also how
@@ -2330,7 +2353,19 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
             .fellowship()
             .is_some_and(|f| f.members.iter().any(|m| m.id == t))
             .then_some(Ok(Value::Nil))
-            .or_else(|| refused(frame, &[t]).map(Err)),
+            .or_else(|| refused(frame, &[t]).map(Err))
+            .or_else(|| {
+                // The client invites only a player it knows, into a fellowship the character is
+                // in; for any other it sends nothing, and the failure names the check.
+                let why = if w.fellowship.is_none() {
+                    "not in a fellowship"
+                } else if !weenie(t).is_some_and(|x| x.is_player()) {
+                    "not a player"
+                } else {
+                    return None;
+                };
+                not_sent(s, why)
+            }),
         Kind::FellowshipDismiss(t) => (!view
             .fellowship()
             .is_some_and(|f| f.members.iter().any(|m| m.id == t)))
@@ -2338,7 +2373,18 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
         Kind::FellowshipLeader(t) => view
             .fellowship()
             .is_some_and(|f| f.leader == t)
-            .then_some(Ok(Value::Nil)),
+            .then_some(Ok(Value::Nil))
+            .or_else(|| {
+                // The client hands the leadership only to another member of the character's
+                // fellowship; for any other it sends nothing, and the failure names the check.
+                let why = match &w.fellowship {
+                    None => "not in a fellowship",
+                    Some(_) if player == Some(t) => "the character itself",
+                    Some(f) if !f.members.contains_key(&t) => "not a member",
+                    Some(_) => return None,
+                };
+                not_sent(s, why)
+            }),
         Kind::FellowshipOpenness => {
             let now = view.fellowship().map(|f| f.open_fellow);
             (now != s.base.fellowship_open).then_some(Ok(Value::Nil))
@@ -2458,6 +2504,54 @@ mod tests {
         );
         q.set_own_give_gap(0.0);
         assert!(!q.own_give_waits("pyreal.metas", &give, 10.0));
+    }
+
+    #[test]
+    fn a_plugins_wield_wears_armor_whole_and_rynthsuites_does_not() {
+        use pyreal_client_contract::view::InventoryIntent;
+        let wield = |wear_armor| {
+            UiRequest::Inventory(InventoryIntent::Wield {
+                item: ObjectId(1),
+                wear_armor,
+            })
+        };
+        for (plugin, whole) in [
+            ("someone.helper", true),
+            (crate::automation::NATIVE, false),
+            (crate::automation::metas::RUNNER, false),
+        ] {
+            let mut q = ActionQueue::default();
+            let plan = super::Plan {
+                kind: Kind::Wield(ObjectId(1)),
+                requests: vec![wield(true)],
+                domain: None,
+                gesture_only: false,
+            };
+            q.push(plugin, plan, 0.0).expect("queued");
+            assert_eq!(q.queue[0].plan.requests, [wield(whole)], "{plugin}");
+        }
+    }
+
+    #[test]
+    fn an_unsent_fellowship_action_fails_at_once_for_a_plugin_and_not_for_rynthsuite() {
+        for (plugin, fails) in [
+            ("someone.helper", true),
+            (crate::automation::NATIVE, false),
+            (crate::automation::metas::RUNNER, false),
+        ] {
+            let mut q = ActionQueue::default();
+            q.push(plugin, cancel_attack(), 0.0).expect("queued");
+            let sent = Sent {
+                q: q.queue.pop_front().expect("queued"),
+                at: 0.0,
+                frames: 1,
+                locked: false,
+                base: Baseline::default(),
+                error: None,
+            };
+            let why = super::not_sent(&sent, "not a player");
+            assert_eq!(why.is_some(), fails, "{plugin}");
+        }
     }
 
     #[test]

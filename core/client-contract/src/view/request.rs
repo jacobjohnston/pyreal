@@ -983,6 +983,11 @@ pub enum UiRequest {
     FellowshipUpdateRequest {
         on: bool,
     },
+    /// The same feed for the automation, which needs the fellows' vitals with no panel up: it stays
+    /// on while either wants it.
+    FellowshipWatch {
+        on: bool,
+    },
     /// Create the named fellowship with the requested XP-sharing state — event `0x00A2`, the Create button `0x10000274`.
     ///
     /// `share_xp` is the state of the check box on this same tab, read at
@@ -1152,6 +1157,7 @@ pub enum InventoryIntent {
         target: ObjectId,
         amount: u32,
     },
-    /// Wield or wear `item` where it goes, as a drop on the paper doll does (`0x001A`).
-    Wield { item: ObjectId },
+    /// Wield or wear `item` where it goes, as a drop on the paper doll does (`0x001A`): with
+    /// `wear_armor`, armor on all it covers, and without, on the first free slot of it.
+    Wield { item: ObjectId, wear_armor: bool },
 }

@@ -1779,6 +1779,8 @@ impl<S: Shell> App<S> {
                 let (Outcome::WeenieError { code } | Outcome::UseDone { failure: code }) = o else {
                     continue;
                 };
+                // One used too soon after the last teleport, for the travel to use again.
+                self.travel_too_recent |= code == crate::travel::TELEPORTED_TOO_RECENTLY;
                 if crate::travel::PORTAL_REFUSALS.contains(&code) {
                     let reason =
                         pyreal_client_contract::chat::failure::handle_failure_event(code, "")
@@ -1820,6 +1822,7 @@ impl<S: Shell> App<S> {
             if self.objects.stats.player_positions_accepted > positions_accepted {
                 self.teleport.player_position_accepted();
             }
+            self.teleport_take_player_states();
             // A teleport just began: the portal the player stands at, for one walked into.
             if !teleporting && self.teleport.teleport_in_progress() {
                 let character = self.world.as_ref().and_then(|w| w.character.as_ref());
