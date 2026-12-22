@@ -19,6 +19,7 @@ C:\Games\Pyreal\RynthSuite\                the suite folder (see below)
   <ServerName>/                 the server's name; its folders are all made at login
     Character/<character>.toml  one character's settings, the lists it uses, what it keeps
     Character/<character> damage.txt  what its attack spells did to each monster, for the kill shot
+    Character/<character>/TradeShopSales.log  the Trade Shop's sales, one line each, as RynthAi writes them
     Character/Profiles/         named settings profiles, shared between characters
     Character/Lists/<kind>/     lists shared between characters (monsters, heal)
     Meta/                       *.met, *.af: metas, as VTank and RynthAi write them
@@ -134,7 +135,10 @@ families = ["Blood Drinker", "Defender"]
                              # stamina_kit_min_chance (70), kits_in_magic (on: kits are used in
                              # the magic stance too)
                              # health_others_below, stamina_others_below, mana_others_below
-                             # (Heal, Re-stam, Infuse Others; 0 off), recovery_retry_ms (1000)
+                             # (Heal, Re-stam, Infuse Others; 0 off), heal_others (on),
+                             # others_range (20 metres), infuse_own_mana_above (50),
+                             # health_others_to, stamina_others_to, mana_others_to (0 off),
+                             # recovery_retry_ms (1000)
 [auto_loot]                  # profile (a file in Loot/) and the looter's rynth_ keys (below)
 [auto_sell]                  # read no more: Auto-Sell keeps its defaults (below)
 [follow]                     # leader, lead, range, reach, assist, the vitals' lines, buffs
@@ -513,8 +517,11 @@ corpse and door ranges are yards.
 RynthAi's: `HealAt`, `RestamAt`, `GetManaAt`, `KitMinSuccessPct`, `TopOffHP`, `TopOffStam`,
 `TopOffMana`, `EmergencyHealAt`, `StaminaToHealthAt`, `StaminaToHealthMinStamina` and `RestamTo` to
 Auto-Heal's lines and chance; `StaminaKitMinSuccessPct` to `stamina_kit_min_chance` and
-`UseKitsInMagicMode` to `kits_in_magic`; `HealOthersAt`, `RestamOthersAt` and `InfuseOthersAt` (which RynthAi
-saves and never acts on) to `health_others_below`, `stamina_others_below` and `mana_others_below`;
+`UseKitsInMagicMode` to `kits_in_magic`; `HealOthersAt`, `RestamOthersAt` and `InfuseOthersAt` to
+`health_others_below`, `stamina_others_below` and `mana_others_below`, only from a profile that
+has `HealOthersOn` (an older RynthAi saved the lines and never acted on them), with `HealOthersOn`
+to `heal_others`, `HealOthersRange` to `others_range`, `InfuseOthersMinOwnMana` to
+`infuse_own_mana_above` and `HealOthersTo`, `RestamOthersTo` and `InfuseOthersTo` to the `_others_to` lines;
 `RecoveryRetryMs` to `recovery_retry_ms` (under 1000 is 1000: Pyreal casts at most once a second); `RebuffSecondsRemaining` to `auto_buff.rebuff_minutes`,
 `RebuffTopOffSecondsRemaining` to `refresh_minutes`, `RebuffWhenIdle` (with
 `RebuffIdleMarginMinutes`) to `idle_minutes` (off is 0) and `CastBuffsOverItemBuffs` to
@@ -573,6 +580,7 @@ automation answers the common ones. A plugin that claims one of these verbs answ
 | `/vt loot load <name>` (`lootprofile`, `looting`) | Auto-Loot loots by `Loot/<name>.utl` |
 | `/vt forcebuff`, `/vt cancelforcebuff`, `/vt cancelbuff` | Auto-Buff casts every buff again (once it is on), or leaves off doing that |
 | `/vt setattackbar <0 to 1>` | Auto-Combat's power, set (not automatic) |
+| `/ra tradeshop` (`on`, `off`, `status`, `list`, `add <price> [name]`, `remove <#>`, `price <#> <pyreals>`, `accept`, `decline`, `mode1`, `mode2`, `confirm on\|off`, `keys <pyreals>`, `rates`, `advertise on\|off\|now\|channel <name>\|every <minutes>\|prefix <text>`, `show`, `hide`) | RynthAi's Trade Shop and its window. Its settings and listings are the character file's `[trade_shop]`; the shop's switch is never kept. A meta or a route can't turn the shop on, accept a sale or turn Confirm Each Sale off |
 | `/ub autotrade`, `/ra autotrade` (`on`, `off`, `stop`, `status`, `<file>.utl`, `autoaccept add\|addg\|adds\|remove\|removeg\|removes <name>`, `autoaccept list`), `/ub opt set AutoTrade.<Enabled\|TestMode\|Think\|OnlyFromMainPack\|AutoAccept> true\|false` | RynthAi's AutoTrade: fills the open trade window by a loot profile in `AutoTrade/`. A meta or a route can't turn auto accept on or add an auto-accept name |
 
 A value is read as VTank writes it: `true`, `on`, `yes` or a number not 0 is on; a distance up to 1
@@ -638,7 +646,7 @@ times in a minute, until portal space or a new landblock has lasted 3 seconds. T
 recall step uses the same recall; with none chosen it passes over that step.
 
 With `recall_low_components` on, a run in which tapers (all kinds together) fall to `low_tapers`,
-or any one kind of scarab but Diamond falls to `low_scarabs`, is paused and recalls to the
+or any one kind of scarab but Diamond falls to `low_scarabs`, is stopped and recalls to the
 lifestone, once a run. A recall the game refuses (too busy with a cast, say) is tried again every 8
 seconds, at most 5 times in a minute, until it lands. A kind counts only once it has been seen in the pack during that run, and a
 line of 0 is off.

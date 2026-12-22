@@ -350,16 +350,35 @@ impl Mana {
 
 impl RynthLoot {
     /// A mana stone on a corpse: taken up to the keep count. `None` when the stone rule does
-    /// not apply and the item is judged as any other.
+    /// not apply and the item is judged as any other. Where the Items list names stones, only
+    /// those count and are taken, with Mana Stone Tapping off too (`IsManaStone`).
     pub(super) fn stone_wanted(&self, inv: &Inventory, t: &Thing) -> Option<bool> {
-        if !self.settings.mana_tapping || !is_stone(&t.name) {
+        let named = &self.stone_names;
+        if (!self.settings.mana_tapping && named.is_empty()) || !self.counts_as_stone(&t.name) {
             return None;
         }
         if inv.carried().any(|o| is_eternal(&o.name)) && !is_eternal(&t.name) {
             return Some(false);
         }
-        let held = inv.carried().filter(|o| is_stone(&o.name)).count();
+        let held = inv
+            .carried()
+            .filter(|o| self.counts_as_stone(&o.name))
+            .count();
         Some(held < self.settings.mana_stones_keep as usize)
+    }
+
+    /// A mana stone to the looter: an Eternal charge always; else one the Items list names, or
+    /// with none named, any stone or charge.
+    fn counts_as_stone(&self, name: &str) -> bool {
+        if self.stone_names.is_empty() {
+            is_stone(name)
+        } else {
+            is_eternal(name)
+                || self
+                    .stone_names
+                    .iter()
+                    .any(|n| n.eq_ignore_ascii_case(name.trim()))
+        }
     }
 
     /// An item no rule matched, taken to be drained: one at a time, with an empty stone ready.

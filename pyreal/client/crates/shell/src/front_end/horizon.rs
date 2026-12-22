@@ -28,6 +28,7 @@ pub(super) fn build_horizon<H: Host>(cx: &mut Cx<'_, H>) -> HorizonFrontEnd {
     // `--enter-world`: the screens log in (`-u`, else the first), or make the character `-r`
     // names first; then each `--say` line is said in the world.
     let config = cx.config();
+    options.open.extend(config.horizon_open.iter().cloned());
     if config.enter_world {
         options.auto_login = true;
         options.immediate_entry = config.hosted_entry;

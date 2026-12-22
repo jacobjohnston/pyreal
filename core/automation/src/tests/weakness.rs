@@ -1223,3 +1223,28 @@ fn a_casters_bonus_and_rending_count_for_its_own_element_and_never_lift_a_share_
         0.75
     ));
 }
+
+#[test]
+fn slayer_type_40_from_the_tables() {
+    // A creature not appraised, or recorded as 40 "Unknown", takes its table row's species.
+    let hit = [1.0; 8];
+    let world = table(
+        "Test World",
+        vec![
+            row(Some(10), "Drudge Ravener", Some(3), hit),
+            row(Some(11), "Lag Beast", Some(40), hit),
+        ],
+    );
+    let w = Weakness {
+        world: Some(world),
+        ..Weakness::default()
+    };
+    assert_eq!(w.species_of(Some(10), "Drudge Ravener", None), Some(3));
+    assert_eq!(w.species_of(Some(10), "Drudge Ravener", Some(40)), Some(3));
+    assert_eq!(w.species_of(None, "Drudge Ravener", Some(0)), Some(3));
+    // The live type wins; a row of another name is not this creature's.
+    assert_eq!(w.species_of(Some(10), "Drudge Ravener", Some(14)), Some(14));
+    assert_eq!(w.species_of(Some(10), "Gromnie", None), None);
+    assert_eq!(w.species_of(Some(11), "Lag Beast", None), Some(40));
+    assert_eq!(w.species_of(Some(99), "Banderling", Some(40)), Some(40));
+}

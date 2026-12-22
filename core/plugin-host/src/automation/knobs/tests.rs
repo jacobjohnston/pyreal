@@ -73,6 +73,7 @@ const VALUES: &[(&str, &str)] = &[
     ("buff.cast_interval_ms", "650"),
     ("combat.give_up_seconds", "95"),
     ("combat.swap_gain_percent", "35"),
+    ("combat.swaps_per_minute", "9"),
     ("combat.keep_weapon_under_percent", "15"),
     ("combat.off_hand", "shield"),
     ("combat.bow_speed", "31.5"),
@@ -85,6 +86,7 @@ const VALUES: &[(&str, &str)] = &[
     ("combat.spell_arc_length", "45"),
     ("combat.kite_metres", "14"),
     ("combat.pet_monsters", "4"),
+    ("combat.pet_refill_at", "5"),
     ("buff.make_rations_below", "12"),
     ("combat.pet_range", "33"),
     ("combat.disengage", "44"),
@@ -94,6 +96,11 @@ const VALUES: &[(&str, &str)] = &[
     ("combat.wall_targets", "6"),
     ("heal.min_chance", "73"),
     ("heal.stamina_kit_min_chance", "45"),
+    ("heal.others_range", "35"),
+    ("heal.infuse_own_mana_above", "60"),
+    ("heal.health_others_to", "90"),
+    ("heal.stamina_others_to", "80"),
+    ("heal.mana_others_to", "70"),
     ("combat.switch_wait_ms", "1200"),
     ("safe.leave_on_death", "logout"),
     ("recall.after_death", "spell"),
@@ -104,6 +111,8 @@ const VALUES: &[(&str, &str)] = &[
     ("recall.low_scarabs", "9"),
     ("hunt.coverage", "sweep"),
     ("hunt.wall_metres", "1.5"),
+    ("hunt.use_names", "Crystal, Lever"),
+    ("hunt.use_reach", "7.5"),
     ("combat.approach", "6"),
     ("routes.portal_pause_ms", "2500"),
     ("routes.breadcrumb_spacing", "4.5"),
@@ -141,6 +150,11 @@ const VALUES: &[(&str, &str)] = &[
     ("combat.env_step", "8"),
     ("combat.env_closest", "5"),
     ("combat.env_skip", "60"),
+    ("buffbot.max_queue", "7"),
+    ("buffbot.range", "35"),
+    ("buffbot.keyword", "bb please"),
+    ("buffbot.allow", "Mule One, Friend Name"),
+    ("buffbot.buffs", "Strength Self, Armor Self"),
 ];
 
 fn all(n: &Native) -> BTreeMap<&'static str, String> {
@@ -247,11 +261,17 @@ fn a_value_out_of_range_is_brought_into_it_and_a_wrong_one_is_refused() {
         ("combat.bow_speed", "900", "80"),
         ("heal.min_chance", "250", "100"),
         ("heal.stamina_kit_min_chance", "250", "100"),
+        ("heal.others_range", "500", "200"),
+        ("heal.others_range", "0", "1"),
         ("combat.switch_wait_ms", "9000", "3000"),
         ("combat.melee_power", "49.6", "50"),
         // The most is 4 m since the floor map (2026-12-14); it was 2 m.
         ("hunt.wall_metres", "9", "4"),
         ("hunt.wall_metres", "0.1", "0.5"),
+        // Use When Passing's names are trimmed, and its reach kept to 1 to 20 yards.
+        ("hunt.use_names", " Crystal ,, switch ", "Crystal, switch"),
+        ("hunt.use_reach", "50", "20"),
+        ("hunt.use_reach", "0", "1"),
     ] {
         n.set_knob(key, written).expect("taken");
         assert_eq!(all(&n)[key], held, "{key} {written}");
@@ -492,4 +512,45 @@ fn all_six_shapes_ticked_are_saved_by_name_and_found_again_at_the_next_login() {
     let again = s.login();
     assert_eq!(default_shapes(&again), Shape::ALL);
     assert_eq!(shape_rows(&again), ["yes"; 6]);
+}
+
+#[test]
+fn ra_healothers_turns_heal_others_on_and_off_and_is_kept() {
+    let s = Scratch::new();
+    let mut n = s.login();
+    let word = |w: &str| {
+        let words: Vec<String> = w.split_whitespace().map(str::to_owned).collect();
+        crate::botwords::read("ra", &words).expect("reads")
+    };
+    assert_eq!(all(&n)["heal.heal_others"], "no", "off at the start");
+    // A line set while it is off does not turn it on, now or at the next login.
+    n.set_heal("health_others_below", "50").expect("taken");
+    assert_eq!(all(&n)["heal.heal_others"], "no");
+    drop(n);
+    let mut n = s.login();
+    assert_eq!(all(&n)["heal.heal_others"], "no", "still off");
+    n.answer_word("ra", word("healothers on"), false)
+        .expect("taken");
+    drop(n);
+    let mut n = s.login();
+    assert_eq!(all(&n)["heal.heal_others"], "yes", "kept");
+    let said = n
+        .answer_word("ra", word("healothers off"), false)
+        .expect("taken");
+    assert_eq!(said, "Heal Others is disabled.");
+    drop(n);
+    let mut n = s.login();
+    assert_eq!(all(&n)["heal.heal_others"], "no", "kept");
+    let said = n
+        .answer_word("ra", word("healothers"), false)
+        .expect("taken");
+    assert!(said.starts_with("Heal Others is enabled."), "{said}");
+    let said = n
+        .answer_word("ra", word("healothers status"), true)
+        .expect("reads");
+    assert!(
+        said.starts_with("Heal Others is enabled.")
+            && said.ends_with("No fellowship members or other local characters detected."),
+        "{said}"
+    );
 }

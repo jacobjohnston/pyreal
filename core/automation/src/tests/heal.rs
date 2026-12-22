@@ -602,7 +602,7 @@ fn a_heal_that_never_raises_the_vital_is_tried_again_and_left_after_five() {
     assert_eq!(kits, 5, "{:?}", commands(&r));
     assert!(commands(&r).contains(&used(HEALTH_POTION)));
     assert!(notes(&r).contains(
-        &"Gifted Healing Kit did not restore health 5 times in a row. It is tried again in 2 minutes."
+        &"Gifted Healing Kit did not restore health 5 consecutive times. Retrying in 2 minutes."
             .to_owned()
     ));
 }
@@ -699,7 +699,7 @@ fn a_use_the_client_keeps_refusing_is_left_after_five() {
     }
     assert_eq!(commands(&r), vec![used(HEALTH_POTION); 5]);
     assert!(notes(&r).contains(
-        &"The client would not use Health Potion 5 times in a row. It is tried again in 2 minutes."
+        &"The client would not use Health Potion 5 consecutive times. Retrying in 2 minutes."
             .to_owned()
     ));
 }
@@ -794,6 +794,18 @@ fn a_kit_is_used_on_the_character_itself_in_the_heal_domain() {
     assert_eq!(commands(&r), [kit(GIFTED_KIT)]);
     assert_eq!(a.domain, Some(AutoDomain::Heal));
     assert_eq!(a.what, "using Gifted Healing Kit on health");
+}
+
+#[test]
+fn a_one_click_kit_is_used_with_a_plain_use() {
+    let mut c = with_kits();
+    c.health = HURT;
+    for r in &mut c.restoratives {
+        r.one_click = r.id == GIFTED_KIT;
+    }
+    let mut r = rig(&c);
+    r.after(0.5);
+    assert_eq!(commands(&r), [used(GIFTED_KIT)]);
 }
 
 #[test]
@@ -1132,9 +1144,10 @@ fn at_the_keyboard_auto_heal_waits_while_the_player_is_away() {
     set(&mut r, &c);
     r.run(3.0, 0.5);
     assert!(commands(&r).is_empty());
-    assert!(r.lines(LineKind::Stop).iter().any(|l| l.starts_with(
-        "Auto-Heal waits until you are back at the keyboard. This server allows it only while you are at the keyboard"
-    )));
+    assert!(r
+        .lines(LineKind::Stop)
+        .iter()
+        .any(|l| l.starts_with("Auto-Heal paused after")));
     // Back: it heals.
     r.auto.note_input(crate::InputKind::Other);
     r.run(1.0, 0.5);
@@ -1382,6 +1395,63 @@ fn health_is_topped_off_between_fights_and_kept_to_its_fight_line_in_one() {
     set(&mut r, &c);
     r.run(1.5, 0.5);
     assert_eq!(commands(&r), [kit(GIFTED_KIT)]);
+}
+
+/// Auto-Loot with a corpse near to loot: the controller's looting turn.
+struct Looter;
+
+impl crate::activity::Activity<String> for Looter {
+    fn id(&self) -> &str {
+        "looter"
+    }
+
+    fn name(&self) -> &str {
+        "Looter"
+    }
+
+    fn priority(&self) -> crate::activity::Priority {
+        crate::activity::Priority::Loot
+    }
+
+    fn feature(&self) -> Option<BotFeature> {
+        Some(BotFeature::Loot)
+    }
+
+    fn want(&mut self, _: &crate::activity::View<'_>) -> Option<crate::Want> {
+        Some(crate::Want::looting(
+            "The Corpse of Drudge Skulker is near.",
+        ))
+    }
+
+    fn next(
+        &mut self,
+        _: &crate::activity::View<'_>,
+        _: &mut crate::clock::Budget<'_>,
+    ) -> crate::activity::Step<String> {
+        crate::activity::Step::Working
+    }
+
+    fn answered(
+        &mut self,
+        _: &crate::Answer,
+        _: &crate::activity::View<'_>,
+    ) -> crate::activity::After {
+        crate::activity::After::More
+    }
+}
+
+// RynthAi's CheckVitals: Heal At holds in a fight only when it is no looting turn, so with a
+// corpse near to loot health is topped off before the walk to it.
+#[test]
+fn on_a_looting_turn_health_is_topped_off_with_a_monster_in_range() {
+    let mut c = with_kits();
+    c.health = (320, 400);
+    let mut r = fighting(&c, HealSettings::default(), Some(10.0));
+    r.auto.add(Box::new(Looter));
+    r.on(BotFeature::Loot).expect("allowed");
+    r.run(1.5, 0.5);
+    assert_eq!(commands(&r), [kit(GIFTED_KIT)]);
+    assert_eq!(r.auto.current(), Some("auto-heal"));
 }
 
 /// Auto-Combat's word on Drain Health, as a test sets it.
@@ -2627,6 +2697,7 @@ fn helper() -> Character {
 
 fn others(health: u32, stamina: u32, mana: u32) -> HealSettings {
     HealSettings {
+        heal_others: true,
         health_others_below: health,
         stamina_others_below: stamina,
         mana_others_below: mana,
@@ -2670,11 +2741,17 @@ fn heal_others_casts_a_heal_on_a_fellow_under_its_line() {
 #[test]
 fn heal_others_is_off_by_default_and_leaves_fellows_out_of_reach_or_sight_or_dead() {
     let c = helper();
-    // Off: the lines are 0.
-    let mut r = rig_with(&c, HealSettings::default());
-    among(&mut r, vec![fellow(50, 10, 10, 5.0)]);
-    r.run(5.0, 0.5);
-    assert!(r.world.sent.is_empty(), "{:?}", commands(&r));
+    // Off: the switch, and the lines at 0.
+    let lines_alone = HealSettings {
+        heal_others: HealSettings::default().heal_others,
+        ..others(50, 50, 50)
+    };
+    for s in [HealSettings::default(), lines_alone] {
+        let mut r = rig_with(&c, s);
+        among(&mut r, vec![fellow(50, 10, 10, 5.0)]);
+        r.run(5.0, 0.5);
+        assert!(r.world.sent.is_empty(), "{:?}", commands(&r));
+    }
     // Beyond 20 metres, out of sight, or dead.
     let far = fellow(150, 300, 200, 25.0);
     let unseen = crate::follow::Mate {
@@ -2735,6 +2812,94 @@ fn its_own_heal_goes_before_a_fellows_and_a_fellow_healed_is_given_time_to_show_
 }
 
 #[test]
+fn heal_others_switch_off_leaves_the_lines_alone_and_its_range_is_a_setting() {
+    use crate::follow::sample::LEADER;
+    let c = helper();
+    let off = HealSettings {
+        heal_others: false,
+        ..others(50, 50, 50)
+    };
+    let mut r = rig_with(&c, off);
+    among(&mut r, vec![fellow(150, 60, 40, 5.0)]);
+    r.run(5.0, 0.5);
+    assert!(r.world.sent.is_empty(), "{:?}", commands(&r));
+    // 25 metres off: past the usual 20, within a range of 30.
+    let wide = HealSettings {
+        others_range: 30,
+        ..others(50, 0, 0)
+    };
+    let mut r = rig_with(&c, wide);
+    among(&mut r, vec![fellow(150, 300, 200, 25.0)]);
+    r.run(1.0, 0.5);
+    assert_eq!(commands(&r), [cast_at(heal_other(&c), LEADER)]);
+}
+
+#[test]
+fn infuse_others_waits_while_its_own_mana_is_not_over_the_floor() {
+    use crate::follow::sample::LEADER;
+    let c = helper();
+    for (floor, casts) in [(100, false), (99, true)] {
+        let s = HealSettings {
+            infuse_own_mana_above: floor,
+            ..others(0, 0, 30)
+        };
+        let mut r = rig_with(&c, s);
+        among(&mut r, vec![fellow(400, 300, 40, 5.0)]);
+        r.run(1.0, 0.5);
+        let infused = commands(&r).contains(&cast_at(95, LEADER));
+        assert_eq!(infused, casts, "floor {floor}: {:?}", commands(&r));
+    }
+}
+
+#[test]
+fn top_off_to_keeps_helping_a_fellow_after_its_line_until_it_is_reached() {
+    use crate::follow::sample::LEADER;
+    let c = helper();
+    let other = cast_at(heal_other(&c), LEADER);
+    let s = HealSettings {
+        health_others_to: 90,
+        ..others(50, 0, 0)
+    };
+    let mut r = rig_with(&c, s.clone());
+    among(&mut r, vec![fellow(150, 300, 200, 5.0)]);
+    r.run(1.0, 0.5);
+    assert_eq!(commands(&r), std::slice::from_ref(&other), "the dip");
+    r.world.answer_last(Ok(()));
+    // Over the line now, under 90%: helped again once the cast has had time to show.
+    among(&mut r, vec![fellow(250, 300, 200, 5.0)]);
+    r.run(4.0, 0.5);
+    assert_eq!(
+        &commands(&r)[1..],
+        std::slice::from_ref(&other),
+        "topped off"
+    );
+    r.world.answer_last(Ok(()));
+    among(&mut r, vec![fellow(370, 300, 200, 5.0)]);
+    r.run(8.0, 0.5);
+    assert_eq!(commands(&r).len(), 2, "90% reached: {:?}", commands(&r));
+
+    // A cast that brings no gain ends the run.
+    let mut r = rig_with(&c, s);
+    among(&mut r, vec![fellow(150, 300, 200, 5.0)]);
+    r.run(1.0, 0.5);
+    r.world.answer_last(Ok(()));
+    among(&mut r, vec![fellow(250, 300, 200, 5.0)]);
+    r.run(4.0, 0.5);
+    r.world.answer_last(Ok(()));
+    r.run(8.0, 0.5);
+    assert_eq!(commands(&r).len(), 2, "no gain: {:?}", commands(&r));
+
+    // Without it, one heal a dip.
+    let mut r = rig_with(&c, others(50, 0, 0));
+    among(&mut r, vec![fellow(150, 300, 200, 5.0)]);
+    r.run(1.0, 0.5);
+    r.world.answer_last(Ok(()));
+    among(&mut r, vec![fellow(250, 300, 200, 5.0)]);
+    r.run(8.0, 0.5);
+    assert_eq!(commands(&r), [other], "no top-off");
+}
+
+#[test]
 fn heal_others_lines_are_settings_of_auto_heal() {
     let mut s = HealSettings::default();
     for (key, v) in [
@@ -2752,8 +2917,19 @@ fn heal_others_lines_are_settings_of_auto_heal() {
         ),
         (55, 25, 15)
     );
+    assert!(!s.heals_others(), "off until switched on");
+    s.set("heal_others", "yes").expect("taken");
     assert!(s.heals_others());
-    assert!(!HealSettings::default().heals_others());
+    s.set("heal_others", "no").expect("taken");
+    assert!(!s.heals_others(), "the switch");
+    s.set("health_others_to", "40").expect("taken");
+    assert_eq!(s.others_to(Vital::Health), 0, "not above its line: off");
+    s.set("health_others_to", "80").expect("taken");
+    assert_eq!(s.others_to(Vital::Health), 80);
+    s.set("others_range", "500").expect("taken");
+    assert_eq!(s.others_range, 200);
+    s.set("infuse_own_mana_above", "65").expect("taken");
+    assert_eq!(s.infuse_own_mana_above, 65);
     s.set("recovery_retry_ms", "200").expect("taken");
     assert_eq!(s.recovery_retry_ms, 1000, "never under a second");
     s.set("recovery_retry_ms", "9000").expect("taken");
@@ -2806,7 +2982,7 @@ fn a_heal_refused_for_mana_is_tried_again_after_recovery_retry_with_mana_convers
     assert!(
         r.lines(LineKind::Note)
             .iter()
-            .any(|l| l.contains("Heal Self VI: not enough mana. It is tried again every 2000 ms")),
+            .any(|l| l.contains("Heal Self VI needs more mana. Retrying every 2000 ms")),
         "{:?}",
         r.lines(LineKind::Note)
     );
@@ -2814,9 +2990,9 @@ fn a_heal_refused_for_mana_is_tried_again_after_recovery_retry_with_mana_convers
     r.world.answer_last(Ok(()));
     r.run(1.0, 0.5);
     assert!(
-        r.lines(LineKind::Note)
-            .iter()
-            .any(|l| l.contains("Heal Self VI went through after 1 cast refused for mana")),
+        r.lines(LineKind::Note).iter().any(|l| l.contains(
+            "Heal Self VI succeeded after the server rejected 1 cast for insufficient mana"
+        )),
         "{:?}",
         r.lines(LineKind::Note)
     );
@@ -3156,6 +3332,65 @@ fn use_dispel_items_uses_a_rune_or_a_gromnie_as_vtank_does() {
     let mut r = rig_with(&c, s);
     r.after(0.5);
     assert_eq!(commands(&r), [used(GROMNIE)]);
+}
+
+#[test]
+fn dispel_item_stayed_on() {
+    let s = HealSettings {
+        use_dispel_items: true,
+        ..HealSettings::default()
+    };
+    let mut c = vulnerable(5);
+    c.dispel_items = vec![(RUNE, "Rune of Dispel".into())];
+    let mut r = rig_with(&c, s);
+    r.after(0.5);
+    assert_eq!(commands(&r), [used(RUNE)]);
+    r.world.answer_last(Ok(()));
+    // The rune did not take it off: never used on it again, as RynthAi's.
+    r.run(30.0, 0.5);
+    assert_eq!(
+        commands(&r),
+        [used(RUNE)],
+        "the rune is not used over and over"
+    );
+    assert!(said(
+        &r,
+        "Fire Vulnerability remained active after using Rune of Dispel. Auto-Heal will skip dispel items for this effect for the rest of the session."
+    ));
+    // Another Vulnerability is still dispelled.
+    let other = c.book.catalogue.spells[&(FIRE_VULN + 3)].clone();
+    c.effects.push(crate::character::Effect {
+        spell: other.id,
+        category: other.family.category,
+        difficulty: other.difficulty,
+        left: Some(Duration::from_secs(50)),
+        source: Some(0x8000_0001),
+    });
+    set(&mut r, &c);
+    r.run(2.0, 0.5);
+    assert_eq!(commands(&r), [used(RUNE), used(RUNE)]);
+}
+
+#[test]
+fn dispel_item_that_works_is_used_again() {
+    let s = HealSettings {
+        use_dispel_items: true,
+        ..HealSettings::default()
+    };
+    let mut c = vulnerable(5);
+    c.dispel_items = vec![(RUNE, "Rune of Dispel".into())];
+    let mut r = rig_with(&c, s);
+    r.after(0.5);
+    r.world.answer_last(Ok(()));
+    let on = c.effects.clone();
+    c.effects.clear();
+    set(&mut r, &c);
+    r.run(6.0, 0.5);
+    // The same Vulnerability cast again later is dispelled again.
+    c.effects = on;
+    set(&mut r, &c);
+    r.run(2.0, 0.5);
+    assert_eq!(commands(&r), [used(RUNE), used(RUNE)]);
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -3511,7 +3746,7 @@ fn the_recall_is_cast_again_every_3_seconds_until_portal_space_then_the_run_stop
     assert!(
         r.lines(LineKind::Stop)
             .iter()
-            .any(|l| l.starts_with("The failsafe's Lifestone Recall went through")),
+            .any(|l| l.starts_with("Emergency Lifestone Recall succeeded after")),
         "{:?}",
         r.lines(LineKind::Stop)
     );
@@ -3530,7 +3765,7 @@ fn a_recall_with_no_portal_space_is_given_up_and_the_heals_go_on() {
     assert_eq!(recalls(&r), 3, "three casts at most: {:?}", commands(&r));
     assert!(
         r.lines(LineKind::Note).iter().any(|l| l.ends_with(
-            "The failsafe saw no portal space after 3 cast(s) of Lifestone Recall, which were refused or fizzled. Healing goes on, and the next recall waits at least 30 s."
+            "No portal space after 3 failed or fizzled casts of Lifestone Recall. Healing goes on, and the next recall waits at least 30 s."
         )),
         "{:?}",
         r.lines(LineKind::Note)

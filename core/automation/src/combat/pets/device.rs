@@ -72,8 +72,8 @@ impl PetKind {
     }
 }
 
-/// Whether `name` is a pet essence's. It ends in "Essence", or in "Essence (50)" with its
-/// level. An item that only has the word in it ("Essence of ...", "Scroll of Gift of Essence")
+/// Whether `name` is a pet essence's. It ends in "Essence" (or "Essense"), or in "Essence (50)"
+/// with its level. An item that only has the word in it ("Essence of ...", "Scroll of Gift of Essence")
 /// is none.
 #[must_use]
 pub fn is_essence_name(name: &str) -> bool {
@@ -87,7 +87,21 @@ pub fn is_essence_name(name: &str) -> bool {
         }
     }
     let lower = n.to_ascii_lowercase();
-    lower.ends_with(" essence") && !lower.starts_with("scroll of ")
+    ENDINGS.iter().any(|e| lower.ends_with(e)) && !lower.starts_with("scroll of ")
+}
+
+/// The endings of a pet essence's name: " Essence", and " Essense" as Conquest spells it.
+const ENDINGS: [&str; 2] = [" essence", " essense"];
+
+/// The part of an essence's name before its ending, the part its pet is named after: "Fire
+/// Banshee" of "Fire Banshee Essence (250)", "Coal Fist" of "Coal Fist Essense".
+pub(crate) fn essence_base(name: &str) -> &str {
+    let lower = name.to_ascii_lowercase();
+    ENDINGS
+        .iter()
+        .find_map(|e| lower.find(e).filter(|i| *i > 0))
+        .map_or(name, |i| &name[..i])
+        .trim()
 }
 
 /// A pet essence the character carries.
@@ -186,6 +200,16 @@ mod tests {
         assert!(!is_essence_name("Duo Summon Gem"));
         assert!(!is_essence_name("Fire Essence (fifty)"));
         assert!(!is_essence_name(""));
+        assert!(is_essence_name("Coal Fist Essense"));
+        assert!(is_essence_name("Coal Fist ESSENSE (50)"));
+    }
+
+    #[test]
+    fn the_base_name_is_cut_at_either_spelling_of_essence() {
+        assert_eq!(essence_base("Fire Banshee Essence (250)"), "Fire Banshee");
+        assert_eq!(essence_base("Coal Fist Essense"), "Coal Fist");
+        assert_eq!(essence_base("  Common Golem essence  "), "Common Golem");
+        assert_eq!(essence_base("Duo Summon Gem"), "Duo Summon Gem");
     }
 
     #[test]

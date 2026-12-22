@@ -208,6 +208,19 @@ impl Table {
         self.by_name.get(&name.to_lowercase()).copied()
     }
 
+    /// The species of a creature's row: by its weenie class id when the row there bears its
+    /// name, else the first row of its name.
+    #[must_use]
+    pub fn species_of(&self, wcid: Option<u32>, name: &str) -> Option<u32> {
+        let row = match wcid {
+            Some(w) => self.by_wcid.get(&w).map(|i| &self.rows[*i]),
+            None => self.rows.iter().find(|r| r.name.eq_ignore_ascii_case(name)),
+        };
+        row.filter(|r| r.name.eq_ignore_ascii_case(name))
+            .and_then(|r| r.species)
+            .filter(|s| *s > 0)
+    }
+
     /// The mean of the rows of `species`.
     #[must_use]
     pub fn species(&self, species: u32) -> Option<Shares> {
@@ -413,6 +426,21 @@ impl Weakness {
             .map(|s| (s, Origin::Species))
     }
 
+    /// A creature's species: `live` where it is a real type, else the world's or Pyreal's table's
+    /// (a creature recorded as 40 "Unknown" or not yet appraised), as RynthAi's.
+    #[must_use]
+    pub fn species_of(&self, wcid: Option<u32>, name: &str, live: Option<u32>) -> Option<u32> {
+        let live = live.filter(|s| *s > 0);
+        if live.is_some_and(|s| s != crate::combat::creature_type::UNKNOWN) {
+            return live;
+        }
+        self.world
+            .as_ref()
+            .and_then(|t| t.species_of(wcid, name))
+            .or_else(|| self.pyreal.and_then(|t| t.species_of(wcid, name)))
+            .or(live)
+    }
+
     /// Whether this world has a creature named `name`, as its tables and learned rows know:
     /// `None` with no table to ask.
     #[must_use]
@@ -432,7 +460,7 @@ impl Weakness {
     /// The row for `monster`.
     #[must_use]
     pub fn of(&self, monster: &Monster) -> Option<(Shares, Origin)> {
-        self.row(monster.wcid, &monster.name, monster.species)
+        self.row(monster.wcid, &monster.name, monster.kind())
     }
 }
 

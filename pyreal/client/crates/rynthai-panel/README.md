@@ -87,10 +87,10 @@ maps and the Mini Remote's item slots are not drawn.
 - **Recharge drawer.** RynthAi keeps these on its settings window's Recharge tab, with No
   recharge for now in its menu and two of them on Spell Combat. Here they are one drawer in two
   columns, its tab on the right edge, writing Auto-Heal's own settings. The menu's Disable recharging is never saved.
-- **Heal, Re-stam and Infuse Others.** RynthAi saves these lines and never acts on them. Here they
-  work as Virindi Tank's helper lines did: a fellow or another of your own characters, in view
-  within 20 metres, is healed, revitalized or given mana with the Other spells under each line.
-  Your own vitals come first.
+- **Heal, Re-stam and Infuse Others.** As RynthAi's Heal Others: a fellow or another of your own
+  characters, in view within Heal Others Range (20 metres to start), is healed, revitalized or
+  given mana with the Other spells under each line, and topped off to the Top Off To lines. Your
+  own vitals come first. The switch starts on, since the lines start at 0.
 - **Recovery Retry.** Pyreal casts at most once a second, so it runs from 1000 ms; RynthAi's 200
   to 1000 are 1000 here.
 - **Pets.** RynthAi's Mini Remote Pets tab is the Items window's Pets section, beside the

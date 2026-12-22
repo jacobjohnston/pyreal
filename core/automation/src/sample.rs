@@ -217,6 +217,7 @@ pub fn restorative(
         restoration: (kind == RestorativeKind::Kit).then_some(100),
         count,
         read: true,
+        one_click: false,
     }
 }
 

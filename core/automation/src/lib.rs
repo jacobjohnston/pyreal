@@ -68,6 +68,7 @@ pub mod sell;
 pub mod server_status;
 pub mod shop;
 pub mod status;
+pub mod tinker;
 pub mod watchdog;
 pub mod weakness;
 pub mod world;

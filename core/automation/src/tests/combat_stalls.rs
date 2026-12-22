@@ -7,6 +7,7 @@ use std::rc::Rc;
 use pyreal_plugin_api::combat::{CombatEvent, DamageType, Side};
 use pyreal_plugin_api::BotFeature;
 
+use crate::character::Stance;
 use crate::combat::{
     Arm, CombatSettings, Monster, MonsterRule, MonsterRules, OffHand, Weaknesses, Weapon,
     WeaponChoice,
@@ -140,8 +141,10 @@ fn a_monster_nothing_reaches_is_left_after_about_three_and_a_half_seconds() {
     on(&mut g);
     g.run(150);
     assert!(g.struck().iter().all(|id| *id == 1), "{:?}", g.struck());
-    // One hurting the character is never left for it.
-    let mut h = Fight::new(rules(vec![]), pair());
+    // One next to the character and hurting it is never left for it.
+    let mut near = pair();
+    near[0] = monster(1, "Drudge Skulker", 1.5);
+    let mut h = Fight::new(rules(vec![]), near);
     h.ghosts = vec![1];
     on(&mut h);
     for _ in 0..15 {
@@ -331,7 +334,7 @@ fn a_monster_hitting_you_that_no_bolt_reaches_is_walked_round_to_not_cast_at_for
     );
     assert!(logged(
         &f,
-        "Nothing sent at Drudge Skulker reaches it while it hits you, so it is walked round to."
+        "Repositioning. Drudge Skulker can hit you, but your attacks cannot reach it."
     ));
     assert!(!logged(&f, "is left alone"));
     // In sight as the client sees it, the walk is not let go at once.
@@ -383,8 +386,9 @@ fn an_attack_the_server_never_answers_is_cancelled_and_sent_again_after_six_seco
 #[test]
 fn the_stall_ladder_sends_again_chooses_again_goes_to_peace_and_takes_the_weapon_up_again_then_rests(
 ) {
-    // It hurts the character, so it is never left; nothing the character sends lands.
-    let mut f = Fight::new(rules(vec![]), vec![monster(1, "Drudge Skulker", 3.0)]);
+    // It is next to the character and hurts it, so it is never left; nothing the character sends
+    // lands.
+    let mut f = Fight::new(rules(vec![]), vec![monster(1, "Drudge Skulker", 1.5)]);
     f.ghosts = vec![1];
     let me = f.character.id;
     on(&mut f);
@@ -444,6 +448,107 @@ fn the_stall_ladder_sends_again_chooses_again_goes_to_peace_and_takes_the_weapon
         f.run(1);
     }
     assert!(count(&f, &Command::CancelAttack) > cancels);
+}
+
+/// Run `ticks` with monster `id` hitting the character twice a second.
+fn hit_for(f: &mut Fight, id: u32, ticks: usize) {
+    for tick in 0..ticks {
+        if tick % 5 == 0 {
+            f.hit_by(id);
+        }
+        f.run(1);
+    }
+}
+
+/// Run with monster `id` hitting the character until `text` is logged; the ticks it took.
+fn hit_until(f: &mut Fight, id: u32, text: &str) -> usize {
+    let mut ticks = 0;
+    while !logged(f, text) {
+        assert!(ticks < 4000, "never {text}: {:?}", f.commands());
+        hit_for(f, id, 1);
+        ticks += 1;
+    }
+    ticks
+}
+
+#[test]
+fn a_monster_the_walk_never_reaches_is_left_though_it_hits_the_character_and_longer_each_time() {
+    // Private issue 8: behind a wall, its own reach goes through and the walk to it stops short.
+    let mut f = Fight::new(
+        rules(vec![]),
+        vec![
+            monster(1, "Obsidian Gigas", 3.0),
+            monster(2, "Banderling Scout", 9.0),
+        ],
+    );
+    f.ghosts = vec![1];
+    f.tough(2, 100_000);
+    on(&mut f);
+    let why = "the walk to it got no nearer than 3.0 meters, so a wall may be in the way.";
+    let ticks = hit_until(
+        &mut f,
+        1,
+        &format!("Obsidian Gigas is left alone for a minute: {why}"),
+    );
+    assert!((85..=110).contains(&ticks), "left after {ticks}");
+    // The attack on it is stopped, the weapon stays in hand, and the next monster is fought.
+    let cmds = f.commands();
+    assert_eq!(count(&f, &Command::CancelAttack), 2, "{cmds:?}");
+    assert!(!cmds.contains(&Command::Fight(false)), "{cmds:?}");
+    let before = f.struck().len();
+    hit_for(&mut f, 1, 500);
+    assert_eq!(f.character.stance, Stance::Melee);
+    assert!(f.struck()[before..].iter().all(|id| *id == 2));
+    assert!(f.struck().len() > before);
+    // It is tried again after the minute, and left for longer.
+    f.field.monsters.retain(|m| m.id == 1);
+    let rests = |f: &mut Fight| {
+        let (mut rest, mut longest) = (0, 0);
+        for _ in 0..2400 {
+            let sent = f.struck().len();
+            hit_for(f, 1, 1);
+            rest = if f.struck().len() > sent { 0 } else { rest + 1 };
+            longest = longest.max(rest);
+        }
+        longest
+    };
+    let longest = rests(&mut f);
+    assert!((1190..=1260).contains(&longest), "rested {longest}");
+}
+
+#[test]
+fn a_walk_that_gets_nearer_is_no_reason_to_leave_a_monster() {
+    let mut f = Fight::new(rules(vec![]), vec![monster(1, "Obsidian Gigas", 9.0)]);
+    f.ghosts = vec![1];
+    on(&mut f);
+    // Each step closes a metre, then it stands next to the monster.
+    for _ in 0..20 {
+        let m = &mut f.field.monsters[0];
+        m.distance = (m.distance - 1.0).max(1.8);
+        hit_for(&mut f, 1, 10);
+    }
+    assert!(!logged(&f, "is left alone"));
+    assert!(logged(&f, "so the fight goes to peace and back"));
+}
+
+#[test]
+fn after_five_monsters_no_walk_reached_with_no_blow_between_the_ladder_goes_on() {
+    let names = ["One", "Two", "Three", "Four", "Five", "Six"];
+    let mut f = Fight::new(
+        rules(vec![]),
+        (1..)
+            .zip(names)
+            .map(|(id, n)| monster(id, n, 2.9 + 0.1 * id as f32))
+            .collect(),
+    );
+    f.ghosts = (1..=6).collect();
+    on(&mut f);
+    for (id, name) in (1..).zip(&names[..5]) {
+        hit_until(&mut f, id, &format!("{name} is left alone for a minute"));
+    }
+    let peace = "Still no blow landed on Six, so the fight goes to peace and back.";
+    hit_until(&mut f, 6, peace);
+    assert!(!logged(&f, "Six is left alone"));
 }
 
 #[test]
@@ -514,7 +619,7 @@ fn out_of_range_and_unknown_target_answers_act_at_once() {
     assert!(struck[1..].iter().all(|id| *id == 2), "{struck:?}");
     assert!(logged(
         &f,
-        "Drudge Skulker is out of reach of the attack, so it waits until it comes nearer."
+        "Waiting for Drudge Skulker to come within attack range."
     ));
     // Two metres nearer is not enough; three is.
     f.field.monsters[0].distance = 8.0;
@@ -661,7 +766,7 @@ fn a_shield_comes_off_for_a_caster_or_two_hander_and_goes_back_on_beside_the_swo
     f.tough(1, 100_000);
     let me = f.character.id;
     on(&mut f);
-    f.run(40);
+    f.run(60);
     let cmds = f.commands();
     let off = Command::Take {
         item: BUCKLER,
@@ -879,6 +984,31 @@ fn a_slayer_of_the_monsters_kind_comes_before_the_table() {
     on(&mut h);
     h.run(10);
     assert!(!h.commands().contains(&Command::Wield(AXE)));
+}
+
+#[test]
+fn slayer_type_40() {
+    const DRUDGE: u32 = 3;
+    let fight = |name: &str, species: Option<u32>| {
+        let mut f = Fight::new(rules(vec![]), vec![monster(1, name, 3.0)]);
+        f.field
+            .weapons
+            .iter_mut()
+            .find(|w| w.id == AXE)
+            .expect("axe")
+            .slayer = Some((DRUDGE, Some(1.5)));
+        f.field.monsters[0].species = species;
+        on(&mut f);
+        f.run(10);
+        f.commands().first() == Some(&Command::Wield(AXE))
+    };
+    // 40 "Unknown" takes the type its name says, as RynthAi's.
+    assert!(fight("Drudge Ravener", Some(40)));
+    // A real type wins over the name; a name that says nothing leaves 40.
+    assert!(!fight("Drudge Ravener", Some(14)));
+    assert!(!fight("Lag Beast", Some(40)));
+    // No type known is never guessed from the name.
+    assert!(!fight("Drudge Ravener", None));
 }
 
 #[test]
@@ -1115,7 +1245,7 @@ fn the_items_lists_caster_and_shield_are_taken_first_and_leave_the_weapons_to_pi
     assert_eq!(f.commands().first(), Some(&Command::Wield(WAND)));
     let mut g = fight(listed(&["Bone Wand", "Sword Sold Long Ago"]));
     on(&mut g);
-    g.run(20);
+    g.run(30);
     assert_eq!(
         g.commands().first(),
         Some(&Command::Wield(BONE)),

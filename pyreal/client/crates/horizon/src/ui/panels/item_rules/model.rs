@@ -1,6 +1,8 @@
 //! What the Items window decides without drawing: each weapon's group, the consumable kinds and
 //! their names, what Remove Missing and Add From Pack change, and a row moved within its group.
 
+use std::collections::BTreeMap;
+
 use super::{Carried, CarriedKind};
 
 /// The consumable kinds in the order the type list offers them, with the name each shows; the
@@ -121,8 +123,8 @@ pub fn in_pack(names: &[String], name: &str) -> bool {
     names.iter().any(|n| n.eq_ignore_ascii_case(name))
 }
 
-/// Whether `name` is a pet essence's, as RynthAi's `IsPetEssenceName`. It ends in "Essence", or
-/// in "Essence (50)" with its level. "Essence of ..." is none.
+/// Whether `name` is a pet essence's, as RynthAi's `IsPetEssenceName`. It ends in "Essence" (or
+/// Conquest's "Essense"), or in "Essence (50)" with its level. "Essence of ..." is none.
 #[must_use]
 pub fn is_essence_name(name: &str) -> bool {
     let mut n = name.trim();
@@ -132,7 +134,7 @@ pub fn is_essence_name(name: &str) -> bool {
         }
     }
     let lower = n.to_ascii_lowercase();
-    lower.ends_with(" essence") && !lower.starts_with("scroll of ")
+    (lower.ends_with(" essence") || lower.ends_with(" essense")) && !lower.starts_with("scroll of ")
 }
 
 /// A consumable's kind as its name says it, as RynthAi's Add Selected Consumable guesses it.
@@ -188,15 +190,28 @@ pub fn without_missing(
     (weapons, consumables)
 }
 
-/// The lists after Add From Pack: every weapon carried (the one wielded first), healing kit,
-/// lockpick and pet essence not listed yet, at the end.
+/// The lists after Add From Pack: each weapon carried (the one wielded first), healing kit,
+/// lockpick and pet essence not listed yet, at the end, with the names in `unusable` left out and
+/// said with why, as "Axe (needs level 80)".
 #[must_use]
 pub fn with_pack(
     weapons: &[String],
     consumables: &[(String, String)],
     all: &[Carried],
     pack: &[String],
-) -> (Vec<String>, Vec<(String, String)>) {
+    unusable: &BTreeMap<String, String>,
+) -> (Vec<String>, Vec<(String, String)>, Vec<String>) {
+    let mut left_out: Vec<String> = Vec::new();
+    let mut usable = |n: &str| {
+        let Some(why) = unusable.get(&n.trim().to_lowercase()) else {
+            return true;
+        };
+        let line = format!("{} ({})", n.trim(), needs(why));
+        if !left_out.contains(&line) {
+            left_out.push(line);
+        }
+        false
+    };
     let mut w = weapons.to_vec();
     let mut held: Vec<&Carried> = all
         .iter()
@@ -212,7 +227,7 @@ pub fn with_pack(
         .collect();
     held.sort_by_key(|c| !c.held);
     for c in held {
-        if !in_pack(&w, &c.name) {
+        if !in_pack(&w, &c.name) && usable(&c.name) {
             w.push(c.name.clone());
         }
     }
@@ -221,14 +236,44 @@ pub fn with_pack(
         out.iter().any(|(o, _)| o.eq_ignore_ascii_case(n.trim()))
     };
     for c in all.iter().filter(|c| c.kind == CarriedKind::Essence) {
-        if !listed(&out, &c.name) {
+        if !listed(&out, &c.name) && usable(&c.name) {
             out.push((c.name.clone(), "pet".to_owned()));
         }
     }
     for n in pack {
-        if pack_takes(n) && !listed(&out, n) && carried(all, n).is_none() {
+        if pack_takes(n) && !listed(&out, n) && carried(all, n).is_none() && usable(n) {
             out.push((n.clone(), kind_of_name(n).to_owned()));
         }
     }
-    (w, out)
+    (w, out, left_out)
+}
+
+/// "needs level 80" of "it needs level 80.".
+fn needs(why: &str) -> &str {
+    let why = why.trim().trim_end_matches('.');
+    why.strip_prefix("it ").unwrap_or(why)
+}
+
+/// What Add From Pack says it did: how many it added, and the names it left out with why.
+#[must_use]
+pub fn from_pack_said(added: usize, left_out: &[String]) -> String {
+    let added = match added {
+        0 => "Nothing more in the packs to add.".to_owned(),
+        1 => "Added 1 item from the packs.".to_owned(),
+        n => format!("Added {n} items from the packs."),
+    };
+    match left_out.len() {
+        0 => added,
+        n => {
+            let shown = left_out
+                .iter()
+                .take(8)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            let more = if n > 8 { " and more" } else { "" };
+            let s = if n == 1 { "" } else { "s" };
+            format!("{added} Skipped {n} unusable item{s}: {shown}{more}.")
+        }
+    }
 }

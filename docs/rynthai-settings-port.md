@@ -2,7 +2,7 @@
 
 Written by the `rynth_settings` window's audit from the tables the window draws from, so it matches the window: do not edit it by hand. A row is ported when it is bound to a Pyreal setting that the window reads and writes live. Every other row is drawn greyed with Not ported yet, and the sentence below says what Pyreal is missing. Stable releases, built without the `rynth-unported` feature, leave those rows and the counts out (RELEASING.md).
 
-303 of 303 settings are ported; 0 are not.
+328 of 328 settings are ported; 0 are not.
 
 | Tab | Ported | Settings |
 | --- | --- | --- |
@@ -10,12 +10,12 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Game Client | 1 | 1 |
 | Hotkeys | 1 | 1 |
 | General | 23 | 23 |
-| Recharge | 16 | 16 |
-| Combat | 60 | 60 |
+| Recharge | 25 | 25 |
+| Combat | 64 | 64 |
 | Spell Combat | 23 | 23 |
 | Ranges | 7 | 7 |
-| Navigation | 43 | 43 |
-| Buffing | 38 | 38 |
+| Navigation | 46 | 46 |
+| Buffing | 47 | 47 |
 | Looting | 42 | 42 |
 | Inventory | 16 | 16 |
 | Vendoring | 15 | 15 |
@@ -35,9 +35,9 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Look: Text | Color, default #D8E1E8 | yes | RynthSuite's Custom color: text. Type a color as #RRGGBB. Used while the Theme is Custom, and kept on this PC. |
 | Look: Muted text | Color, default #8497A8 | yes | RynthSuite's Custom color: muted text. Type a color as #RRGGBB. Used while the Theme is Custom, and kept on this PC. |
 | Look: Reset Colors | Button "Use RynthCore's" | yes | sets the Custom colors to the color scheme's. Sets the Custom colors to the ones Pyreal's color scheme gives. |
-| Text Size (in-game panels): All Panels | Choice of 100%, 110%, 120%, 130%, 140%, 150%, 160%, 170%, 180%, 190%, 250%, default 100% | yes | Pyreal Options: Interface Scale. Pyreal's Interface Scale: the size of every window and the HUD together, in the steps the game window's size allows. |
+| Text Size (in-game panels): Interface Text Size | Choice of 75%, 90%, 100%, 110%, 125%, 150%, 175%, 200%, default 100% | yes | Pyreal Options: Interface Scale. Pyreal's Interface Scale: the size of every window and the HUD together, in the steps the game window's size allows. |
 | Your Vitals: Lock your vitals plate | On/off, default on | yes | the HUD Layout window. Off opens Pyreal's HUD Layout window, where every HUD element can be moved. On saves the layout and closes it. |
-| Window Layout: Remember Open Windows and Positions | On/off, default on | yes | the Settings window's Interface page: Remember Open Windows and Positions. Kept on this PC. Popped-out windows and the RynthAi dashboard keep their own places. |
+| Window Layout: Remember Window Layout | On/off, default on | yes | the Settings window's Interface page: Remember Window Layout. Kept on this PC. Popped-out windows and the RynthAi dashboard keep their own places. |
 | Window Layout: Reset This Character's Layout | Button "Reset..." | yes | opens the HUD Layout window. Opens Pyreal's HUD Layout window: Default there puts the HUD back, then Save. |
 | Window Layout: Bring Windows Back | Button "Bring here" | yes | docks every popped-out panel. Docks every popped-out panel back into the game window. |
 
@@ -58,30 +58,30 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
 | Starting Up: Patrol On Login | On/off, default off | yes | Where to Hunt: patrol on login. As in RynthAi, one or the other with Hunt On Login: ticking it clears Hunt On Login. |
-| Starting Up: Hunt On Login | On/off, default off | yes | Where to Hunt: on login. An area hunt with Auto-Combat starts at login. As in RynthAi, it doesn't start in a dungeon, and ticking it clears Patrol On Login. |
-| Between Fights: Peace Mode When Idle | On/off, default off | yes | Auto-Combat (combat.peace_when_idle). With Auto-Combat on, peace mode two seconds after the last fight. On until turned off. |
-| Between Fights: Weapons Back After Heals | On/off, default off | yes | Auto-Heal (heal.weapons_back). Auto-Heal's: the weapons held last in a melee or missile stance go back after its own heal, restam or remana spell, a second on, with nothing to fight. It gives up after 15 seconds. |
-| Between Fights: Keep Hunting After Death | On/off, default off | yes | the Keep Hunting While I Am Away switch. Pyreal's Keep Hunting While I Am Away, for any hunt: after a death it waits for the respawn and the buffs, takes the corpse back and goes back to where the hunt began. |
-| Safety Stops: Escape Acid and Lava | On/off, default on | yes | Staying Safe (safe.escape_hazards). A hunt walks back out of lava and acid. |
-| Safety Stops: Stop Macro On Death | On/off, default off | yes | Staying Safe: after a death is Stop. Off, after a death the run rebuffs, goes back and takes the corpse back. |
-| Safety Stops: Leave Game On Death | Choice of Off, Log out, Exit the game, default Off | yes | Staying Safe (safe.leave_on_death). Log out also ticks Stop Macro On Death and logs out at least a minute after the stop. Exit the game does the same and then closes the game. That log out follows other stops you didn't ask for too. |
-| Safety Stops: Stop Macro On No Components | On/off, default off | yes | Staying Safe (safe.components_stop). Stops automation after 3 refusals for missing components within a minute, or when a component carried at the start runs out. Off until turned on. |
+| Starting Up: Hunt On Login | On/off, default off | yes | Where to Hunt: on login. Start Outdoor Hunt with Auto-Combat at login only if the character is outdoors. Enabling this option clears Patrol On Login. |
+| Between Fights: Peace Mode When Idle | On/off, default off | yes | Auto-Combat (combat.peace_when_idle). With Auto-Combat enabled, switch to peace mode two seconds after combat ends. On by default. |
+| Between Fights: Weapons Back After Heals | On/off, default off | yes | Auto-Heal (heal.weapons_back). After Auto-Heal casts a spell to restore health, stamina or mana, wait one second before re-equipping the last melee or missile weapons if no targets are available. Stop trying after 15 seconds. Kits and potions do not trigger this action. |
+| Between Fights: Keep Hunting After Death | On/off, default off | yes | the Keep Hunting While I Am Away switch. Keep Hunting While I Am Away applies to all hunts. After death, the macro waits for respawn and rebuffing, then returns to where the hunt left off or the start of the hunt. Travel Back To My Corpse controls whether it recovers items first. |
+| Safety Stops: Escape Acid and Lava | On/off, default on | yes | Staying Safe (safe.escape_hazards). Move out of lava and acid during Auto-Combat, route hunts and area hunts. |
+| Safety Stops: Stop Macro On Death | On/off, default off | yes | Staying Safe: after a death is Stop. When Stop Macro On Death is turned off, the macro rebuffs and returns to recover items after death. An existing setting to leave the corpse remains in effect. |
+| Safety Stops: Leave Game On Death | Choice of Off, Log out, Exit the game, default Off | yes | Staying Safe (safe.leave_on_death). Log out enables Stop Macro On Death and waits at least a minute after the macro stops before logging out. Exit the game also closes the client. Both apply to other automatic stops. |
+| Safety Stops: Stop Macro On No Components | On/off, default off | yes | Staying Safe (safe.components_stop). Stop automation after three missing component errors in one minute or when you run out of a component you started with. Off by default. |
 | Safety Stops: Recall When Low On Components | On/off, default off | yes | Keep Hunting's recalls (recall.low_components) |
 | Safety Stops: Low Tapers At | Whole number 0 to 500, default 10 | yes | Keep Hunting's recalls (recall.low_tapers) |
 | Safety Stops: Low Scarabs At | Whole number 0 to 50, default 2 | yes | Keep Hunting's recalls (recall.low_scarabs) |
-| Safety Stops: Stop Macro When Pack Full | On/off, default off | yes | Staying Safe (safe.pack_full_stops). Stops the run when the packs are full and Auto-Sell is off or can't sell. Off, only looting stops. |
-| On Death: Recall On Death | Choice of Off, Cast a recall spell, Use a recall item, default Off | yes | Keep Hunting's recalls (recall.after_death). The way back to the hunt after a death. |
+| Safety Stops: Stop Macro When Pack Full | On/off, default off | yes | Staying Safe (safe.pack_full_stops). Stop the macro when your packs are full and Auto-Sell is off or cannot sell. When disabled, only looting stops. |
+| On Death: Recall On Death | Choice of Off, Cast a recall spell, Use a recall item, default Off | yes | Keep Hunting's recalls (recall.after_death). Return method after death. |
 | On Death: Recall Spell | Choice of Primary Portal Recall (48), default Primary Portal Recall (48) | yes | Keep Hunting's recalls (recall.spell) |
-| On Death: Recall Item | Text, default empty | yes | Keep Hunting's recalls (recall.item). The item's name, or a part of it, as your packs show it. |
-| Fellowship: Auto Fellowship Management | On/off, default off | yes | Fellowship management (fellow.manage). Only the setting below uses it. No one is invited or dismissed. Off until turned on. |
-| Fellowship: Open fellowship on create | On/off, default on | yes | Fellowship management (fellow.open_on_create). A fellowship a meta creates is opened once you lead it. |
-| Chat Messages: Show Loot Pickups | On/off, default off | yes | The engine (chat.loot_pickups). Off by default in Pyreal, whose chat had none of these lines. |
-| Chat Messages: Show Loot Rule | On/off, default off | yes | The engine (chat.loot_rule). Shown only with Show Loot Details on too, as RynthAi has it. Off by default in Pyreal. |
-| Chat Messages: Show Loot Details | On/off, default off | yes | The engine (chat.loot_details). Off by default in Pyreal. |
-| Chat Messages: Show Casting | On/off, default off | yes | The engine (chat.casting). Auto-Buff's buffs and Auto-Combat's debuffs. |
-| Chat Messages: Show Progress Notes | On/off, default off | yes | The engine (chat.progress). Off by default in Pyreal. |
+| On Death: Recall Item | Text, default empty | yes | Keep Hunting's recalls (recall.item). Enter all or part of the item's name as it appears in your pack. |
+| Fellowship: Auto Fellowship Management | On/off, default off | yes | Fellowship management (fellow.manage). Only affects the setting below. Does not invite or dismiss anyone. Off by default. |
+| Fellowship: Open fellowship on create | On/off, default on | yes | Fellowship management (fellow.open_on_create). Open a fellowship created by a meta once you become leader. |
+| Chat Messages: Show Loot Pickups | On/off, default off | yes | The engine (chat.loot_pickups). Off by default. |
+| Chat Messages: Show Loot Rule | On/off, default off | yes | The engine (chat.loot_rule). Requires Show Loot Details. Off by default. |
+| Chat Messages: Show Loot Details | On/off, default off | yes | The engine (chat.loot_details). Off by default. |
+| Chat Messages: Show Casting | On/off, default off | yes | The engine (chat.casting). Buffs from Auto-Buff and debuffs from Auto-Combat. |
+| Chat Messages: Show Progress Notes | On/off, default off | yes | The engine (chat.progress). Off by default. |
 
-## Recharge (16 of 16 ported)
+## Recharge (25 of 25 ported)
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
@@ -92,17 +92,26 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Idle Top-Off with No Targets in Range: Top HP | Whole number 0 to 100, default 95 | yes | the dashboard's top-hp |
 | Idle Top-Off with No Targets in Range: Top Stam | Whole number 0 to 100, default 95 | yes | the dashboard's top-stam |
 | Idle Top-Off with No Targets in Range: Top Mana | Whole number 0 to 100, default 95 | yes | the dashboard's top-mana |
-| Kits & Potions: Use Potions | On/off, default on | yes | Auto-Heal (heal.use_potions). Off, Auto-Heal drinks no potion for any vital. |
-| Kits & Potions: Make Field Rations Below | Whole number 0 to 100, default 5 | yes | Auto-Buff (buff.make_rations_below). Auto-Buff cooks them with the Cooking Pot, as RynthAi, while Auto-Buff is on and out of a fight. |
-| Kits & Potions: Use Kits In Magic Mode | On/off, default on | yes | Auto-Heal (heal.kits_in_magic). Off, in the magic stance the next way of healing goes. |
+| Kits & Potions: Use Potions | On/off, default on | yes | Auto-Heal (heal.use_potions). When off, Auto-Heal never uses potions. |
+| Kits & Potions: Make Field Rations Below | Whole number 0 to 100, default 5 | yes | Auto-Buff (buff.make_rations_below). Auto-Buff cooks them with the Cooking Pot outside combat. |
+| Kits & Potions: Use Kits In Magic Mode | On/off, default on | yes | Auto-Heal (heal.kits_in_magic). When off, try the next healing method in magic mode. |
 | Kits & Potions: Peace Mode For Kits | On/off, default off | yes | Auto-Heal (heal.peace_for_kits). As in RynthAi, the stance stays while combat holds it because no heal is landing. |
 | Kits & Potions: Emergency Heal At | Whole number 0 to 100, default 30 | yes | the dashboard's emergency-heal-at |
 | Kits & Potions: Stamina To Health At | Whole number 0 to 100, default 30 | yes | the dashboard's stamina-to-health-at |
 | Kits & Potions: Stamina To Health Min Stamina | Whole number 0 to 100, default 20 | yes | the dashboard's stamina-to-health-min-stamina |
 | Kits & Potions: Kit Min Success % | Whole number 0 to 100, default 70 | yes | Auto-Heal (heal.min_chance). As in RynthAi, a healing kit is used only when its chance to work reaches this. Stamina kits have their own line. |
-| Kits & Potions: Stamina Kit Min Success % | Whole number 0 to 100, default 70 | yes | Auto-Heal (heal.stamina_kit_min_chance). As in RynthAi, a stamina kit whose chance to work is under this is never used. |
+| Kits & Potions: Stamina Kit Min Success % | Whole number 0 to 100, default 70 | yes | Auto-Heal (heal.stamina_kit_min_chance). Skip stamina kits with a success chance below this threshold. |
+| Heal Others (%): Heal Others | On/off, default on | yes | Auto-Heal (heal.heal_others). Disabled by default. Set at least one threshold above 0 to begin. All three default to 0. Heal Others also applies to your characters on other local clients. |
+| Heal Others (%): Heal Others At | Whole number 0 to 100, default 50 | yes | the dashboard's heal-others. The default is 0. |
+| Heal Others (%): Re-stam Others At | Whole number 0 to 100, default 10 | yes | the dashboard's restam-others. The default is 0. |
+| Heal Others (%): Infuse Others At | Whole number 0 to 100, default 10 | yes | the dashboard's infuse-others. The default is 0. |
+| Heal Others (%): Minimum Mana for Infusion (%) | Whole number 0 to 100, default 50 | yes | Auto-Heal (heal.infuse_own_mana_above) |
+| Heal Others (%): Heal Others Range (m) | Whole number 1 to 200, default 20 | yes | Auto-Heal (heal.others_range). The default is 20 m, the same as Follow and Assist. |
+| Heal Others (%): Heal Others Top Off To | Whole number 0 to 100, default 0 | yes | Auto-Heal (heal.health_others_to). Top Off stops after 30 seconds without a cast or when a cast fails to restore the vital. |
+| Heal Others (%): Re-stam Others Top Off To | Whole number 0 to 100, default 0 | yes | Auto-Heal (heal.stamina_others_to) |
+| Heal Others (%): Infuse Others Top Off To | Whole number 0 to 100, default 0 | yes | Auto-Heal (heal.mana_others_to) |
 
-## Combat (60 of 60 ported)
+## Combat (64 of 64 ported)
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
@@ -118,50 +127,54 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Attack Power & Height: Then attack | Choice of Attack Height setting, Low, Medium, High, default Attack Height setting | yes | Auto-Combat (combat.dirty_then) |
 | Variable Power (monster rules): Variable Min % | Whole number 0 to 100, default 50 | yes | Auto-Combat (combat.varied_min) |
 | Variable Power (monster rules): Variable Max % | Whole number 0 to 100, default 100 | yes | Auto-Combat (combat.varied_max) |
-| Targeting: Targeting | Choice of Lowest health, Closest, Farthest, Least turning, default Lowest health | yes | Auto-Combat (combat.ranking). The ways of choosing among monsters of one priority. The last is Pyreal's own. |
+| Targeting: Targeting | Choice of Lowest health, Closest, Farthest, Least turning, default Lowest health | yes | Auto-Combat (combat.ranking). Choose between monsters with equal priority. The last option is unique to Pyreal. |
 | Targeting: Target Lock | On/off, default on | yes | Auto-Combat (combat.target_lock) |
-| Targeting: Fight selected monster first | On/off, default off | yes | Auto-Combat (combat.selected_first). It is fought ahead of every priority, out to the disengage range. |
+| Targeting: Fight selected monster first | On/off, default off | yes | Auto-Combat (combat.selected_first). Prioritize this target over all others up to disengage range. |
 | Targeting: Melee through walls | On/off, default on | yes | Auto-Combat (combat.melee_through_walls) |
-| Targeting: No melee on monsters in lava or acid | On/off, default on | yes | Auto-Combat (combat.melee_off_hazards). Pyreal's own. |
+| Targeting: No melee on monsters in lava or acid | On/off, default on | yes | Auto-Combat (combat.melee_off_hazards). Pyreal only. |
 | Targeting: Debuff every monster in range before attacking | On/off, default off | yes | Auto-Combat (combat.debuff_all) |
-| Targeting: Attempts Before Blacklist | Whole number 1 to 20, default 3 | yes | Auto-Combat (combat.tries). Attacks that do nothing before the monster is left alone for the time below. |
+| Targeting: Attempts Before Blacklist | Whole number 1 to 20, default 3 | yes | Auto-Combat (combat.tries). Number of ineffective attacks before ignoring the monster for the duration below. |
 | Targeting: Blacklist Timeout (sec) | Whole number 5 to 120, default 30 | yes | Auto-Combat (combat.unreached_seconds) |
-| Targeting: No Progress Timeout (sec) | Whole number 0 to 300, default 0 | yes | Auto-Combat (combat.give_up_seconds). 0 never gives up; any other value is ten seconds at the least. |
-| Targeting: Cast Settle (ms) | Whole number 500 to 5000, default 1500 | yes | Auto-Combat (combat.attack_settle_ms). How long an attack is given to show its effect before it counts as doing nothing. |
+| Targeting: No Progress Timeout (sec) | Whole number 0 to 300, default 0 | yes | Auto-Combat (combat.give_up_seconds). Set to 0 to keep trying indefinitely. The minimum timeout is 10 seconds. |
+| Targeting: Cast Settle (ms) | Whole number 500 to 5000, default 1500 | yes | Auto-Combat (combat.attack_settle_ms). How long to wait before counting an attack as ineffective. |
+| Weapon Swaps: Fast Weapon Swap | On/off, default on | yes | Auto-Combat (combat.fast_swap). Applies to Auto-Combat when switching to or from a casting weapon. Each step waits for the previous server response. Auto-Buff and Auto-Heal use the standard weapon swap. |
+| Weapon Swaps: Weapon Swaps Per Minute | Whole number 0 to 30, default 4 | yes | Auto-Combat (combat.swaps_per_minute) |
 | Weapon Swaps: Weakness Swap Min Gain % | Whole number 0 to 200, default 20 | yes | Auto-Combat (combat.swap_gain_percent) |
 | Weapon Swaps: Slayer Must Match Element | On/off, default off | yes | Auto-Combat (combat.slayer_element) |
 | Weapon Swaps: No Swap Under Target Health % | Whole number 0 to 100, default 25 | yes | Auto-Combat (combat.keep_weapon_under_percent) |
-| Weapon Swaps: Wait After Target Switch (ms) | Whole number 0 to 3000, default 750 | yes | Auto-Combat (combat.switch_wait_ms). The attack waits with the swap. |
+| Weapon Swaps: Wait After Target Switch (ms) | Whole number 0 to 3000, default 750 | yes | Auto-Combat (combat.switch_wait_ms). Wait for the swap before attacking. |
 | Weapon Swaps: Off-hand Default | Choice of Auto, Shield, Weapon, None, default Auto | yes | Auto-Combat (combat.off_hand) |
-| Line Of Sight: Enable Raycasting | On/off, default on | yes | Auto-Combat (combat.sight). Pyreal looks for anything between you and a monster. Off, every monster counts as in sight. |
-| Line Of Sight: Show Line of Sight | On/off, default off | yes | the line of sight drawn to the combat target. Pyreal paints a line to the combat target on the ground, green when clear and red when blocked. Lines to Other Monsters draws the others'. |
+| Debuff While Armed: Swap to a Casting Weapon for Debuffs | On/off, default on | yes | Auto-Combat (combat.debuff_swap). Auto-Combat uses its debuff casting weapon. Debuff-only rules equip it regardless of this setting. |
+| Debuff While Armed: Skip Swaps Under Attack | On/off, default on | yes | Auto-Combat (combat.debuff_swap_unhit) |
+| Line Of Sight: Enable Raycasting | On/off, default on | yes | Auto-Combat (combat.sight). Check line of sight to monsters. When off, treat all monsters as visible. |
+| Line Of Sight: Show Line of Sight | On/off, default off | yes | the line of sight drawn to the combat target. Draw a line on the ground to your target. Green means clear, red means blocked. Enable Lines to Other Monsters to see more targets. |
 | Line Of Sight: Lines to Other Monsters | On/off, default off | yes | the lines of sight drawn to the other monsters |
-| Line Of Sight: Use Arcs for Missile LoS | On/off, default off | yes | Auto-Combat (combat.missile_arcs). On in Pyreal until turned off. |
+| Line Of Sight: Use Arcs for Missile LoS | On/off, default off | yes | Auto-Combat (combat.missile_arcs). On by default. |
 | Line Of Sight: Bow | Number 10 to 60, default 25 | yes | Auto-Combat (combat.bow_speed) |
 | Line Of Sight: Crossbow | Number 10 to 80, default 40 | yes | Auto-Combat (combat.crossbow_speed) |
-| Line Of Sight: Atlatl | Number 10 to 60, default 22 | yes | Auto-Combat (combat.thrown_speed). Atlatls and every other thrown weapon. |
+| Line Of Sight: Atlatl | Number 10 to 60, default 22 | yes | Auto-Combat (combat.thrown_speed). Includes atlatls and other thrown weapons. |
 | Line Of Sight: Magic Arc | Number 10 to 60, default 40 | yes | Auto-Combat (combat.arc_speed) |
-| Line Of Sight: Arrow Arc Height | Number 0 to 3, default 0.5 | yes | Auto-Combat (combat.arrow_arc_height). RynthAi's Arc Clearance. Short shots that hardly rise are judged by the straight line. |
-| Line Of Sight: Arrow Arc Length | Number 0 to 200, default 0 | yes | Auto-Combat (combat.arrow_arc_length). Pyreal's own. |
-| Line Of Sight: Spell Arc Height | Number 0 to 3, default 0 | yes | Auto-Combat (combat.spell_arc_height). Pyreal's own. |
-| Line Of Sight: Spell Arc Length | Number 0 to 200, default 0 | yes | Auto-Combat (combat.spell_arc_length). Pyreal's own. |
-| Line Of Sight: LoS Debug Log | On/off, default off | yes | Auto-Combat (combat.los_log). Each monster a missile or an arc spell can't reach is written to the Raycast category's trace and the character's log, with what stands in the way, once each time that changes. |
-| Hitting the Environment: Missile Response | Choice of Off, Move closer, New target, Move closer, then new target, default Off | yes | Auto-Combat (combat.env_missile). Off leaves Pyreal's own rule: a monster that no arrow, bolt or spell reaches in three tries is left for 30 seconds. |
-| Hitting the Environment: Magic Response | Choice of Off, Move closer, New target, Move closer, then new target, default Off | yes | Auto-Combat (combat.env_magic). The server says nothing of a spell that stops at a wall, so a spell that brings no hit, resist or evade counts as one. |
+| Line Of Sight: Arrow Arc Height | Number 0 to 3, default 0.5 | yes | Auto-Combat (combat.arrow_arc_height). Matches RynthAi's Arc Clearance. Use a straight line for short shots with minimal arc. |
+| Line Of Sight: Arrow Arc Length | Number 0 to 200, default 0 | yes | Auto-Combat (combat.arrow_arc_length). Pyreal only. |
+| Line Of Sight: Spell Arc Height | Number 0 to 3, default 0 | yes | Auto-Combat (combat.spell_arc_height). Pyreal only. |
+| Line Of Sight: Spell Arc Length | Number 0 to 200, default 0 | yes | Auto-Combat (combat.spell_arc_length). Pyreal only. |
+| Line Of Sight: LoS Debug Log | On/off, default off | yes | Auto-Combat (combat.los_log). Log what is blocking a missile or arc spell in the Raycast trace and character log. Record each monster again only when the obstruction changes. |
+| Hitting the Environment: Missile Response | Choice of Off, Move closer, New target, Move closer, then new target, default Off | yes | Auto-Combat (combat.env_missile). When disabled, Pyreal uses Attempts Before Blacklist and Blacklist Timeout for unreachable targets. By default, three failed shots or spells cause the macro to skip the monster for 30 seconds. |
+| Hitting the Environment: Magic Response | Choice of Off, Move closer, New target, Move closer, then new target, default Off | yes | Auto-Combat (combat.env_magic). The server does not report spells that hit walls. Count any cast without a hit, resist or evade as blocked. |
 | Hitting the Environment: Hits to trip | Whole number 1 to 10, default 2 | yes | Auto-Combat (combat.env_hits) |
 | Hitting the Environment: Window (s) | Whole number 5 to 120, default 20 | yes | Auto-Combat (combat.env_window) |
 | Hitting the Environment: Move closer by (m) | Whole number 1 to 30, default 6 | yes | Auto-Combat (combat.env_step) |
 | Hitting the Environment: Closest (m) | Whole number 1 to 30, default 3 | yes | Auto-Combat (combat.env_closest) |
 | Hitting the Environment: Skip target (s) | Whole number 5 to 300, default 30 | yes | Auto-Combat (combat.env_skip) |
-| Missile Ammo Crafting: Enable Missile Crafting | On/off, default on | yes | Auto-Combat (combat.missile_crafting). When the launcher in hand has nothing to shoot, it makes ammunition from the bundles carried. |
+| Missile Ammo Crafting: Enable Missile Crafting | On/off, default on | yes | Auto-Combat (combat.missile_crafting). When your equipped weapon runs out of ammunition, craft more from bundles in your packs. |
 | Missile Ammo Crafting: Ammo to Make | Choice of 49 choices, default Highest available | yes | Auto-Combat (combat.ammo_kind) |
 | Missile Ammo Crafting: Make Ammo When Low | On/off, default off | yes | Auto-Combat (combat.make_ammo_when_low) |
 | Missile Ammo Crafting: When Fewer Than | Whole number 1 to 5000, default 100 | yes | Auto-Combat (combat.make_ammo_below) |
 | Missile Ammo Crafting: Make Up To | Whole number 1 to 10000, default 500 | yes | Auto-Combat (combat.make_ammo_up_to) |
-| Missile Ammo Crafting: Make Ammo Now | Button "Make Now" | yes | sends Auto-Combat a command. Auto-Combat says in chat whether it starts. |
+| Missile Ammo Crafting: Make Ammo Now | Button "Make Now" | yes | sends Auto-Combat a command. Report in chat whether Auto-Combat started crafting ammunition. |
 | Missile Ammo Crafting: Stop Making Ammo | Button "Stop" | yes | sends Auto-Combat a command |
 | Missile Ammo Crafting: Ammo Status | Button "Say It" | yes | sends Auto-Combat a command |
-| Pull Away (Kite): Pull Distance (m) | Whole number 3 to 100, default 20 | yes | Auto-Combat (combat.kite_metres). Used by monsters whose rule says to pull away. |
+| Pull Away (Kite): Pull Distance (m) | Whole number 3 to 100, default 20 | yes | Auto-Combat (combat.kite_metres). Applies to monsters whose rules call for backing away. |
 | Pull Away (Kite): Tag Before Fleeing | On/off, default on | yes | Auto-Combat (combat.kite_tag_first) |
 | Pets: Summon Pets | On/off, default off | yes | Auto-Combat (combat.summon) |
 | Pets: Pet Min Monsters | Whole number 1 to 20, default 1 | yes | Auto-Combat (combat.pet_monsters) |
@@ -177,14 +190,14 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Attack Spell Shapes (Default monster): Use bolts | On/off, default on | yes | The monster rule for anything else (shape.bolt). Whether the monster rule for anything else may cast this shape. War and Void Magic try rings, walls and, with Blast Range set, blasts first, then arcs, streaks, blasts and bolts. |
 | Attack Spell Shapes (Default monster): Use rings when monsters crowd | On/off, default off | yes | The monster rule for anything else (shape.ring). Whether the monster rule for anything else may cast this shape. War and Void Magic try rings, walls and, with Blast Range set, blasts first, then arcs, streaks, blasts and bolts. |
 | Attack Spell Shapes (Default monster): Use walls when monsters line up | On/off, default off | yes | The monster rule for anything else (shape.wall). Whether the monster rule for anything else may cast this shape. War and Void Magic try rings, walls and, with Blast Range set, blasts first, then arcs, streaks, blasts and bolts. |
-| Attack Spell Shapes (Default monster): Per monster | Button "Open Monsters" | yes | opens the Monsters window. Opens Pyreal's Monsters window. |
-| Casting: Attack Spell Delay (ms) | Whole number 0 to 5000, default 1500 | yes | Auto-Combat (combat.spell_delay_ms). Debuff casts are spaced by it too. A new target waits a third of a second at the most. |
-| Casting: Cast Dispel Self | On/off, default off | yes | Auto-Heal (heal.cast_dispel_self). Auto-Heal casts it, after its own vitals and before others'. RynthAi only saves it for metas; this is VTank's rule. |
-| Casting: Use Dispel Items | On/off, default off | yes | Auto-Heal (heal.use_dispel_items). Auto-Heal uses them, after Cast Dispel Self. RynthAi only saves it for metas; this is VTank's rule. |
+| Attack Spell Shapes (Default monster): Per monster | Button "Open Monsters" | yes | opens the Monsters window. Open the Monsters window. |
+| Casting: Attack Spell Delay (ms) | Whole number 0 to 5000, default 1500 | yes | Auto-Combat (combat.spell_delay_ms). This interval also applies to debuffs. The maximum delay for the first spell against a new target is 300 ms. |
+| Casting: Cast Dispel Self | On/off, default off | yes | Auto-Heal (heal.cast_dispel_self). Auto-Heal casts this after restoring your vitals and before healing others, as in VTank. RynthAi only stores it for metas. |
+| Casting: Use Dispel Items | On/off, default off | yes | Auto-Heal (heal.use_dispel_items). Auto-Heal uses these after Cast Dispel Self, as in VTank. RynthAi only stores them for metas. |
 | Ring Spell Override: Min Ring Targets | Whole number 1 to 20, default 4 | yes | Auto-Combat (combat.ring_targets) |
-| Blast Spell Override: Blast Range (m) | Whole number 0 to 100, default 0 | yes | the dashboard's blast. RynthAi's combat "yards" are the game's metres, as Pyreal's are. |
+| Blast Spell Override: Blast Range (m) | Whole number 0 to 100, default 0 | yes | the dashboard's blast. RynthAi's combat "yards" are the game's meters, as Pyreal's are. |
 | Blast Spell Override: Min Blast Targets | Whole number 1 to 20, default 3 | yes | Auto-Combat (combat.blast_targets) |
-| Wall Spell Override: Wall Range (m) | Whole number 0 to 100, default 0 | yes | Auto-Combat (combat.wall_range). RynthAi's combat "yards" are the game's metres, as Pyreal's are. |
+| Wall Spell Override: Wall Range (m) | Whole number 0 to 100, default 0 | yes | Auto-Combat (combat.wall_range). RynthAi's combat "yards" are the game's meters, as Pyreal's are. |
 | Wall Spell Override: Min Wall Targets | Whole number 1 to 20, default 3 | yes | Auto-Combat (combat.wall_targets) |
 | Spell Difficulty (Min Buffed Skill): Level 1 | Whole number 1 to 500, default 35 | yes | Auto-Combat (combat.level_1). Level I is always cast, whatever its number. |
 | Spell Difficulty (Min Buffed Skill): Level 2 | Whole number 1 to 500, default 85 | yes | Auto-Combat (combat.level_2) |
@@ -199,20 +212,21 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
-| Standard Ranges (Meters): Monster Range | Whole number 1 to 200, default 50 | yes | the dashboard's monster-range. RynthAi's combat "yards" are the game's metres, as Pyreal's are. |
-| Standard Ranges (Meters): Ring Range | Whole number 1 to 50, default 5 | yes | the dashboard's ring-range. RynthAi's combat "yards" are the game's metres, as Pyreal's are. |
-| Standard Ranges (Meters): Approach Range | Whole number 1 to 50, default 2 | yes | the dashboard's approach-range. RynthAi's combat "yards" are the game's metres, as Pyreal's are. |
-| Standard Ranges (Meters): Disengage Range | Whole number 0 to 200, default 0 | yes | Auto-Combat (combat.disengage). RynthAi's combat "yards" are the game's metres, as Pyreal's are. |
-| Corpse Acquisition (Yards): Corpse Max (yd) | Number 0.5 to 50, default 10 | yes | the dashboard's corpse-range. Kept in yards, as RynthAi does. |
-| Corpse Acquisition (Yards): Corpse Min (yd) | Number 0.5 to 20, default 2 | yes | The Rynth looter (rynth.range_min_yards). How near the looter walks to a corpse, never farther than Corpse Max. |
-| Corpse Acquisition (Yards): Walk to Corpse Min before opening | On/off, default on | yes | The Rynth looter (rynth.walk_to_corpse_min). On by default in Pyreal, whose walk steers round known traps. Off, it goes straight to the server's walk. |
+| Standard Ranges (Meters): Monster Range | Whole number 1 to 200, default 50 | yes | the dashboard's monster-range. RynthAi's combat "yards" are the game's meters, as Pyreal's are. |
+| Standard Ranges (Meters): Ring Range | Whole number 1 to 50, default 5 | yes | the dashboard's ring-range. RynthAi's combat "yards" are the game's meters, as Pyreal's are. |
+| Standard Ranges (Meters): Approach Range | Whole number 1 to 50, default 2 | yes | the dashboard's approach-range. RynthAi's combat "yards" are the game's meters, as Pyreal's are. |
+| Standard Ranges (Meters): Disengage Range | Whole number 0 to 200, default 0 | yes | Auto-Combat (combat.disengage). RynthAi's combat "yards" are the game's meters, as Pyreal's are. |
+| Corpse Acquisition (Yards): Corpse Max (yd) | Number 0.5 to 50, default 10 | yes | the dashboard's corpse-range. Stored in yards for RynthAi compatibility. |
+| Corpse Acquisition (Yards): Corpse Min (yd) | Number 0.5 to 20, default 2 | yes | The Rynth looter (rynth.range_min_yards). How close to get before looting a corpse. Capped at Corpse Max. |
+| Corpse Acquisition (Yards): Walk to Corpse Min before opening | On/off, default on | yes | The Rynth looter (rynth.walk_to_corpse_min). Before opening a corpse, move within Corpse Min. Pyreal avoids known traps on the way. When disabled, the server handles movement after the open request. Enabled by default. |
 
-## Navigation (43 of 43 ported)
+## Navigation (46 of 46 ported)
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
 | Boost Nav Priority | On/off, default off | yes | Where to Hunt: boost nav priority |
-| Nav point reach (m) | Number 0.5 to 20, default 1.5 | yes | the dashboard's nav-reach. A tenth of a metre at the least, as the dashboard sets it. |
+| Nav point reach (m) | Number 0.5 to 20, default 1.5 | yes | the dashboard's nav-reach. The minimum distance is 0.5 meters. Adjust in increments of 0.1 meters. |
+| Follow Through Portals | On/off, default off | yes | Where to Hunt (hunt.follow_portals). In Pyreal, you can disable portal use while following. RynthAi follows the leader through portals automatically. |
 | Nav Marker Display: Breadcrumbs | On/off, default on | yes | the breadcrumb trail switch. The one switch for the trail: on, it is kept and drawn on the ground and on the Navigation window's map. How far apart the breadcrumbs are laid and how many are kept are under Route Recording. |
 | Nav Marker Display: Ring Thickness | Number 1 to 16, default 6 | yes | the navigation marks' ring thickness |
 | Nav Marker Display: Line Thickness | Number 1 to 16, default 6 | yes | the navigation marks' line thickness |
@@ -229,11 +243,13 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Navmesh View: Red Walls | On/off, default off | yes | that coloring's ground that can't be crossed. Pyreal colors the steep ground and the water itself, with a stronger edge where it meets walkable ground. |
 | Navmesh View: Mesh Radius | Whole number 10 to 150, default 60 | yes | that coloring's reach |
 | Navmesh View: Mesh Detail | Whole number 200 to 7000, default 3000 | yes | that coloring's most triangles. The nearest triangles of the land are kept first. Pyreal draws them on the ground itself, so there is no buffer to share. |
-| Doors: Open Doors While Navigating | On/off, default off | yes | Where to Hunt: open doors. Off, Pyreal still opens a door a walk is stopped at. |
+| Doors: Open Doors While Navigating | On/off, default off | yes | Where to Hunt: open doors. When off, Pyreal still opens doors blocking your path. |
 | Doors: Door Detection Range (yd) | Number 0.1 to 70, default 5 | yes | Where to Hunt: door range |
 | Doors: Only Doors On My Path | On/off, default off | yes | Where to Hunt: only doors on my path |
-| Doors: Auto-Unlock Doors | On/off, default off | yes | Where to Hunt: unlock doors. The keys carried are tried, then a lockpick. On unless turned off. |
+| Doors: Auto-Unlock Doors | On/off, default off | yes | Where to Hunt: unlock doors. Try keys in your packs before using a lockpick. On by default. |
 | Doors: Attack Through Doors | On/off, default on | yes | Where to Hunt (hunt.attack_through_doors). A locked door gets no key or lockpick from it. Those are tried when a route's walk fails at the door. |
+| Use When Passing: Objects | Text, default empty | yes | Where to Hunt (hunt.use_names) |
+| Use When Passing: Activation Range (yd) | Number 1 to 20, default 5 | yes | Where to Hunt (hunt.use_reach) |
 | Getting Back On Route: Go To Closest Waypoint | On/off, default on | yes | Where to Hunt: go to closest waypoint. A route started again still begins as Pyreal begins one. |
 | Dungeon Patrol: Coverage | Choice of Whole dungeon, Loops only, Everything, Sweep (by sight), default Whole dungeon | yes | Where to Hunt (hunt.coverage). Dead ends are counted over Pyreal's rooms. Once through, then stop is Pyreal's own. |
 | Dungeon Patrol: Sight Distance (m) | Number 5 to 60, default 20 | yes | Where to Hunt: sight distance |
@@ -241,7 +257,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Dungeon Patrol: Patrol Follows Monsters | On/off, default on | yes | Where to Hunt (hunt.follows_monsters). It runs the dungeon hunt's rounds (/ra dunhunt rounds) under the name Dungeon Patrol. Explore chosen under Coverage still explores. |
 | Dungeon Patrol: Avoid Lava/Acid Floors | On/off, default on | yes | Where to Hunt (hunt.avoid_floors). The floor pictures are listed in HazardTextures.txt in Pyreal's RynthSuite folder, as RynthAi lists them. /ra hazard learnhere adds one. |
 | Dungeon Patrol: Traverse Known Traps | On/off, default off | yes | Where to Hunt (hunt.traverse_traps) |
-| Dungeon Patrol: Distance From Walls (m) | Number 0.5 to 4, default 2.5 | yes | Where to Hunt (hunt.wall_metres). Kept in metres. |
+| Dungeon Patrol: Distance From Walls (m) | Number 0.5 to 4, default 2.5 | yes | Where to Hunt (hunt.wall_metres). Kept in meters. |
 | Dungeon Patrol: Walk Into Rooms From (m) | Number 3 to 40, default 10 | yes | Where to Hunt: walk into rooms from. A room this big across is never skipped as a dead end. |
 | Outdoor Hunt: Hunt Range (m) | Number 10 to 2000, default 60 | yes | Where to Hunt: range. Whole meters (RynthAi's yards are the game's meters). |
 | Outdoor Hunt: Hunt Radius (m) | Number 0 to 2000, default 0 | yes | Where to Hunt: radius. Whole meters; 0 is anywhere. |
@@ -253,9 +269,9 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Steering: Sweep Detect Mult | Number 0.5 to 10, default 2.5 | yes | Where to Hunt: sweep detect |
 | Steering: Lookahead (m) | Number 0 to 30, default 4 | yes | Where to Hunt: lookahead |
 | Steering: Turn Rate (deg/s) | Number 30 to 720, default 270 | yes | Where to Hunt: turn rate |
-| Steering: Post-Portal Delay (s) | Number 0 to 30, default 4 | yes | Where to Hunt: post-portal delay. A route stands this long after a teleport, its own portal and recall points included. |
+| Steering: Post-Portal Delay (s) | Number 0 to 30, default 4 | yes | Where to Hunt: post-portal delay. Pause the route for this long after teleporting, including portals and recalls on the route. |
 
-## Buffing (38 of 38 ported)
+## Buffing (47 of 47 ported)
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
@@ -271,24 +287,24 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Use fellowship buffs in a fellowship | On/off, default off | yes | Auto-Buff (buff.fellowship). Off until turned on, since the buffs land on other players. |
 | Buffs Left Out | Button "List in chat" | yes | lists the left out buffs in chat |
 | Buff Spell Interval (ms) | Whole number 100 to 1500, default 400 | yes | Auto-Buff (buff.cast_interval_ms) |
-| Use Buff Items | On/off, default on | yes | Auto-Buff (buff.use_items). Off until turned on. Items are used only while Auto-Buff is on and out of a fight. |
+| Use Buff Items | On/off, default on | yes | Auto-Buff (buff.use_items). Off by default. Items are used only while Auto-Buff is on and out of a fight. |
 | Buff with the best melee-defense wand | On/off, default off | yes | Auto-Buff (buff.wand_defense). A caster whose melee defense isn't known until it is looked at counts as none. |
-| Protections (untick to skip): Armor | On/off, default on | yes | Auto-Buff (buff.cast.armor). Unticked, Auto-Buff never casts it. |
-| Protections (untick to skip): Fire Protection | On/off, default on | yes | Auto-Buff (buff.cast.fire_protection). Unticked, Auto-Buff never casts it. |
-| Protections (untick to skip): Cold Protection | On/off, default on | yes | Auto-Buff (buff.cast.cold_protection). Unticked, Auto-Buff never casts it. |
-| Protections (untick to skip): Acid Protection | On/off, default on | yes | Auto-Buff (buff.cast.acid_protection). Unticked, Auto-Buff never casts it. |
-| Protections (untick to skip): Lightning Protection | On/off, default on | yes | Auto-Buff (buff.cast.lightning_protection). Unticked, Auto-Buff never casts it. |
-| Protections (untick to skip): Blade Protection | On/off, default on | yes | Auto-Buff (buff.cast.blade_protection). Unticked, Auto-Buff never casts it. |
-| Protections (untick to skip): Piercing Protection | On/off, default on | yes | Auto-Buff (buff.cast.piercing_protection). Unticked, Auto-Buff never casts it. |
-| Protections (untick to skip): Bludgeoning Protection | On/off, default on | yes | Auto-Buff (buff.cast.bludgeoning_protection). Unticked, Auto-Buff never casts it. |
-| Banes (untick to skip): Impenetrability | On/off, default on | yes | Auto-Buff (buff.cast.impenetrability). Unticked, Auto-Buff never casts it. |
-| Banes (untick to skip): Flame Bane | On/off, default on | yes | Auto-Buff (buff.cast.flame_bane). Unticked, Auto-Buff never casts it. |
-| Banes (untick to skip): Frost Bane | On/off, default on | yes | Auto-Buff (buff.cast.frost_bane). Unticked, Auto-Buff never casts it. |
-| Banes (untick to skip): Acid Bane | On/off, default on | yes | Auto-Buff (buff.cast.acid_bane). Unticked, Auto-Buff never casts it. |
-| Banes (untick to skip): Lightning Bane | On/off, default on | yes | Auto-Buff (buff.cast.lightning_bane). Unticked, Auto-Buff never casts it. |
-| Banes (untick to skip): Blade Bane | On/off, default on | yes | Auto-Buff (buff.cast.blade_bane). Unticked, Auto-Buff never casts it. |
-| Banes (untick to skip): Piercing Bane | On/off, default on | yes | Auto-Buff (buff.cast.piercing_bane). Unticked, Auto-Buff never casts it. |
-| Banes (untick to skip): Bludgeoning Bane | On/off, default on | yes | Auto-Buff (buff.cast.bludgeoning_bane). Unticked, Auto-Buff never casts it. |
+| Protections (untick to skip): Armor | On/off, default on | yes | Auto-Buff (buff.cast.armor). When unchecked, Auto-Buff skips this spell. |
+| Protections (untick to skip): Fire Protection | On/off, default on | yes | Auto-Buff (buff.cast.fire_protection). When unchecked, Auto-Buff skips this spell. |
+| Protections (untick to skip): Cold Protection | On/off, default on | yes | Auto-Buff (buff.cast.cold_protection). When unchecked, Auto-Buff skips this spell. |
+| Protections (untick to skip): Acid Protection | On/off, default on | yes | Auto-Buff (buff.cast.acid_protection). When unchecked, Auto-Buff skips this spell. |
+| Protections (untick to skip): Lightning Protection | On/off, default on | yes | Auto-Buff (buff.cast.lightning_protection). When unchecked, Auto-Buff skips this spell. |
+| Protections (untick to skip): Blade Protection | On/off, default on | yes | Auto-Buff (buff.cast.blade_protection). When unchecked, Auto-Buff skips this spell. |
+| Protections (untick to skip): Piercing Protection | On/off, default on | yes | Auto-Buff (buff.cast.piercing_protection). When unchecked, Auto-Buff skips this spell. |
+| Protections (untick to skip): Bludgeoning Protection | On/off, default on | yes | Auto-Buff (buff.cast.bludgeoning_protection). When unchecked, Auto-Buff skips this spell. |
+| Banes (untick to skip): Impenetrability | On/off, default on | yes | Auto-Buff (buff.cast.impenetrability). When unchecked, Auto-Buff skips this spell. |
+| Banes (untick to skip): Flame Bane | On/off, default on | yes | Auto-Buff (buff.cast.flame_bane). When unchecked, Auto-Buff skips this spell. |
+| Banes (untick to skip): Frost Bane | On/off, default on | yes | Auto-Buff (buff.cast.frost_bane). When unchecked, Auto-Buff skips this spell. |
+| Banes (untick to skip): Acid Bane | On/off, default on | yes | Auto-Buff (buff.cast.acid_bane). When unchecked, Auto-Buff skips this spell. |
+| Banes (untick to skip): Lightning Bane | On/off, default on | yes | Auto-Buff (buff.cast.lightning_bane). When unchecked, Auto-Buff skips this spell. |
+| Banes (untick to skip): Blade Bane | On/off, default on | yes | Auto-Buff (buff.cast.blade_bane). When unchecked, Auto-Buff skips this spell. |
+| Banes (untick to skip): Piercing Bane | On/off, default on | yes | Auto-Buff (buff.cast.piercing_bane). When unchecked, Auto-Buff skips this spell. |
+| Banes (untick to skip): Bludgeoning Bane | On/off, default on | yes | Auto-Buff (buff.cast.bludgeoning_bane). When unchecked, Auto-Buff skips this spell. |
 | Buff Difficulty (Min Buffed Skill): Level 1 | Whole number 1 to 500, default 35 | yes | Auto-Buff (buff.level_1). Level I is always cast, whatever its number. |
 | Buff Difficulty (Min Buffed Skill): Level 2 | Whole number 1 to 500, default 85 | yes | Auto-Buff (buff.level_2) |
 | Buff Difficulty (Min Buffed Skill): Level 3 | Whole number 1 to 500, default 135 | yes | Auto-Buff (buff.level_3) |
@@ -297,6 +313,15 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Buff Difficulty (Min Buffed Skill): Level 6 | Whole number 1 to 500, default 285 | yes | Auto-Buff (buff.level_6) |
 | Buff Difficulty (Min Buffed Skill): Level 7 | Whole number 1 to 500, default 335 | yes | Auto-Buff (buff.level_7) |
 | Buff Difficulty (Min Buffed Skill): Level 8 | Whole number 1 to 500, default 435 | yes | Auto-Buff (buff.level_8) |
+| Buff Bot: Accept buff requests by tell | On/off, default off | yes | Buff Bot (buffbot.enabled). Buff Bot and Trade Shop each send at most one reply every 1.2 seconds. Server restrictions may apply. |
+| Buff Bot: Keyword | Text, default buffs | yes | Buff Bot (buffbot.keyword) |
+| Buff Bot: Range | Number 2 to 60, default 20 | yes | Buff Bot (buffbot.range) |
+| Buff Bot: Queue Limit | Whole number 1 to 50, default 10 | yes | Buff Bot (buffbot.max_queue) |
+| Buff Bot: Allow Requests From Anyone | On/off, default on | yes | Buff Bot (buffbot.anyone) |
+| Buff Bot: My Fellowship | On/off, default on | yes | Buff Bot (buffbot.fellowship) |
+| Buff Bot: My Allegiance | On/off, default off | yes | Buff Bot (buffbot.allegiance) |
+| Buff Bot: Allowed Characters | Text, default empty | yes | Buff Bot (buffbot.allow) |
+| Buff Bot: Buffs to Cast | Text, default empty | yes | Buff Bot (buffbot.buffs). Cast the highest level of each spell your character knows. |
 
 ## Looting (42 of 42 ported)
 
@@ -308,9 +333,9 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Loot Mode | Choice of Profile, Rares and needed mana stones only, default Profile | yes | The Rynth looter (rynth.loot_mode) |
 | Loot Only Rare Corpses | On/off, default off | yes | The Rynth looter (rynth.only_rare_corpses) |
 | Learn Unknown Spells | On/off, default on | yes | The Rynth looter (rynth.read_unknown_scrolls) |
-| Pickup with macro off | On/off, default on | yes | The Rynth looter (rynth.pickup_chests). Off until turned on. It only takes, by the looter's rules, from a chest you open while Looting is off. |
+| Pickup with macro off | On/off, default on | yes | The Rynth looter (rynth.pickup_chests). Off by default. It only takes, by the looter's rules, from a chest you open while Looting is off. |
 | Leave the chest open | On/off, default off | yes | The Rynth looter (rynth.pickup_leave_open) |
-| Loot Nearby Chests | On/off, default off | yes | The Rynth looter (rynth.nearby_chests). Pyreal goes to a chest only while no corpse is waiting. A chest whose way set off a trap is left for as long as it is there, and one lying where a floor hurt you is not gone to. |
+| Loot Nearby Chests | On/off, default off | yes | The Rynth looter (rynth.nearby_chests). Loot corpses before chests. Skip chests on floor tiles that previously caused damage. If approaching a chest triggers a trap, ignore that chest until it disappears. |
 | Chest relock wait (s) | Whole number 5 to 600, default 125 | yes | The Rynth looter (rynth.chest_relock_seconds). The wait of the chest looter with keys. |
 | Stop Looting When Pack Full | On/off, default on | yes | The Rynth looter (rynth.stop_when_pack_full) |
 | Jump When Looting | On/off, default off | yes | The Rynth looter (rynth.jump_loot). Each item from a corpse is taken in a small jump, which a server with jump looting allowed lets skip the bend-down. It never jumps in a fight, for a chest, or with stamina or health low. |
@@ -333,10 +358,10 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Loot By Name: Radius (yd) | Number 3 to 200, default 30 | yes | The Rynth looter (rynth.loot_name_radius_yards) |
 | Corpse Ownership: Loot From | Choice of My Kills Only, Fellowship Kills, All Corpses, default My Kills Only | yes | The Rynth looter (rynth.loot_from) |
 | Corpse Ownership: Recover My Corpse | On/off, default on | yes | The Rynth looter (rynth.own_corpse) |
-| Corpse Ownership: Travel Back To My Corpse | On/off, default off | yes | Staying Safe (safe.travel_back). On, Keep Hunting goes back for the corpse after a death. Off, it still goes back to hunt and leaves the corpse. |
-| Corpse Ownership: Where Is My Corpse | Button "Say in chat" | yes | sets the map's waypoint on your corpse. Sets the map's waypoint on your last corpse and opens the map. |
-| Corpse Ownership: Go To My Corpse | Button "Go" | yes | walks to your corpse. Only a corpse outdoors. Navigate plans the way there and walks it once. |
-| Corpse Ownership: Stop Going To My Corpse | Button "Stop" | yes | stops the walk to your corpse |
+| Corpse Ownership: Travel Back To My Corpse | On/off, default off | yes | Staying Safe (safe.travel_back). Keep Hunting returns to the location of death before resuming the hunt. Enable this option to recover items from the corpse during the return trip. |
+| Corpse Ownership: Where Is My Corpse | Button "Say in chat" | yes | sets a waypoint at the recorded outdoor corpse location and opens the map. Open the map and set a waypoint at your last recorded outdoor corpse location. |
+| Corpse Ownership: Go To My Corpse | Button "Go" | yes | requests a route to the recorded outdoor corpse location and starts travel when the route is ready. Navigate plans and follows a single route to the recorded corpse location. Available only for outdoor deaths. |
+| Corpse Ownership: Stop Travel to My Corpse | Button "Stop" | yes | cancels pending travel to your corpse or stops the trip in progress, turning off Nav without interrupting other RynthSuite features |
 | Loot Timers (ms): Optimized defaults | Button "Use optimized defaults" | yes | sets the Rynth looter's loot timers to their defaults. Sets the six loot timers the Rynth looter reads to RynthAi's defaults. |
 | Loot Timers (ms): Content Settle | Whole number 0 to 5000, default 100 | yes | The Rynth looter (rynth.content_settle_ms) |
 | Loot Timers (ms): Empty Corpse Wait | Whole number 0 to 5000, default 300 | yes | The Rynth looter (rynth.empty_corpse_ms) |
@@ -349,7 +374,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
-| Packs: Enable Autostack | On/off, default on | yes | The Rynth looter (rynth.auto_stack). The looter joins part stacks. |
+| Packs: Enable Autostack | On/off, default on | yes | The Rynth looter (rynth.auto_stack). Auto Stack combines partial stacks while the macro is running, even when Auto-Loot is off. Stacking pauses while a corpse is open. |
 | Packs: Enable Autocram | On/off, default off | yes | The Rynth looter (rynth.auto_cram) |
 | Packs: Tidy Packs Now | Button "Stack and cram" | yes | tidies the main pack. Tidies the main pack: part stacks joined and the pack put in order; while loot sorting is on, items its rules name go to their side packs. |
 | Packs: Item Counts on Screen | Button "Inventory HUDs..." | yes | turns on Item Counts and opens the inventory. Turns on Pyreal's Item Counts and opens the inventory: right-click an item and choose to count it on screen. |
@@ -390,9 +415,9 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
-| Logging & Debugging: Debug to chat | On/off, default off | yes | Diagnostics (diag.debug_to_chat). The lines of the categories ticked below also go to the chat, each with its category in brackets. Kept for each character. |
+| Logging & Debugging: Debug to chat | On/off, default off | yes | Diagnostics (diag.debug_to_chat). The lines of the categories checked below also go to the chat, each with its category in brackets. Kept for each character. |
 | Logging & Debugging: Log Folder | Button "Open" | yes | opens the automation log's folder. Opens the folder of the automation logs, one file for each character. |
-| Trace Per Category: Categories | Trace categories | yes | Diagnostics (diag.trace). Each ticked category writes its lines to Trace, in the automation log folder, one file for each category and day for each character. A category set to Info also writes them to the character's log, which LoS Debug Log does for Raycast. |
+| Trace Per Category: Categories | Trace categories | yes | Diagnostics (diag.trace). Each checked category writes its lines to Trace, in the automation log folder, one file for each category and day for each character. A category set to Info also writes them to the character's log, which LoS Debug Log does for Raycast. |
 
 ## Left out on purpose
 
@@ -401,6 +426,7 @@ These RynthAi rows are not drawn or counted.
 | Row | Why |
 | --- | --- |
 | Interface: RynthAi Dashboard Look | Pyreal keeps one dashboard look. Its Settings window and dashboard reach everything the Classic look's tabs hold. |
+| Interface: All Panels | Interface Text Size sets Pyreal's Interface Scale. RynthCore applies All Panels scaling on top of it. |
 | Interface: Shortcut bar size | Pyreal scales its interface elements itself, so RynthSuite's size choices for the retail toolbar's place have nothing to size. |
 | Interface: Game panel buttons size | Pyreal scales its interface elements itself, so RynthSuite's size choices for the retail toolbar's place have nothing to size. |
 | Interface: Selection size | Pyreal scales its interface elements itself, so RynthSuite's size choices for the retail toolbar's place have nothing to size. |

@@ -336,6 +336,8 @@ pub enum PetsAsk {
     Monsters(u32),
     /// Refill an empty essence with an Encapsulated Spirit.
     Refill(bool),
+    /// Between fights, refill one at or under this many charges too; 0 only empty ones.
+    RefillAt(u32),
     /// The element preferred where a rule names none, by key; `None` by the monster's weakness.
     Element(Option<String>),
     /// How far a pull-away drags a monster, metres.

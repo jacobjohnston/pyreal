@@ -106,6 +106,8 @@ pub(crate) enum ToEngine {
     Word(Vec<String>),
     /// Open the plugin panel.
     PluginPanel,
+    /// Start on the Navigation window.
+    NavStart,
 }
 
 /// A request of the window's as the engine takes it.
@@ -167,6 +169,8 @@ pub(crate) fn ask_of(r: AutomationRequest) -> ToEngine {
         AutomationRequest::Knob(key, value) => return ToEngine::Knob(key, value),
         AutomationRequest::Word(words) => return ToEngine::Word(words),
         AutomationRequest::PluginPanel => return ToEngine::PluginPanel,
+        AutomationRequest::NavStart => return ToEngine::NavStart,
+        AutomationRequest::EndNavigation => Ask::EndNavigation,
     })
 }
 
@@ -268,6 +272,7 @@ pub(crate) fn pets_tab_view(n: &Native) -> Option<PetsTabView> {
         summon: s.summon,
         monsters: s.pet_monsters,
         refill: s.pet_refill,
+        refill_at: s.pet_refill_at,
         element: s.pet_element.map(|d| d.key().to_owned()),
     })
 }
@@ -303,6 +308,7 @@ pub(crate) fn item_lists_view(n: &Native) -> ItemsView {
                 .map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
         })
     };
+    let unusable = n.field().map(|f| f.unusable.clone()).unwrap_or_default();
     let carried = n
         .field()
         .map(|f| {
@@ -349,6 +355,7 @@ pub(crate) fn item_lists_view(n: &Native) -> ItemsView {
         recharge: l.recharge,
         recharge_below: l.recharge_below,
         carried,
+        unusable,
         pets: pets_tab_view(n),
     }
 }
@@ -415,8 +422,168 @@ fn crafting_view(
         below: s.kits_below,
         up_to: s.kits_up_to,
         auto_status: n.kits_auto_doing(),
+        tinker: tinker_view(n),
     }
 }
+
+/// The Crafting window's tinkering calculator, as the run controller has it.
+fn tinker_view(
+    n: &pyreal_plugin_host::automation::Native,
+) -> pyreal_horizon::ui::panels::automation::TinkerView {
+    use pyreal_automation::tinker::{self, Bench, Kind};
+    use pyreal_horizon::ui::panels::automation::{
+        TinkerItemRow, TinkerRow, TinkerStepRow, TinkerView,
+    };
+    use pyreal_plugin_host::automation::tinkering;
+    let s = n.tinker_seen();
+    let items = s
+        .items
+        .iter()
+        .map(|i| {
+            let tinks = match (i.tinks, i.imbued) {
+                (Some(t), Some(true)) => format!("{t} tinks, imbued"),
+                (Some(t), _) => format!("{t} tinks"),
+                (None, _) => "unassessed, estimated at 0 tinks".to_owned(),
+            };
+            TinkerItemRow {
+                id: i.id,
+                name: i.name.clone(),
+                about: format!("Workmanship {:.2}, {tinks}.", i.workmanship),
+                unassessed: i.tinks.is_none(),
+            }
+        })
+        .collect();
+    let rows = s
+        .bench
+        .salvage()
+        .iter()
+        .map(|r| {
+            let bags = if r.material == tinker::REND {
+                s.items
+                    .get(s.item.unwrap_or(0))
+                    .and_then(|i| tinker::rend_for(i.damage_type))
+                    .and_then(|g| s.bags.get(&g).copied())
+                    .unwrap_or(0)
+            } else {
+                s.bags.get(&r.material).copied().unwrap_or(0)
+            };
+            TinkerRow {
+                material: r.material,
+                name: r.name.to_owned(),
+                effect: r.effect.to_owned(),
+                tink: r.kind == Kind::Tink,
+                imbue: r.kind == Kind::Imbue,
+                count: s.counts.get(&r.material).copied().unwrap_or(0),
+                bags,
+            }
+        })
+        .collect();
+    let steps = s
+        .steps
+        .iter()
+        .map(|st| TinkerStepRow {
+            name: st.name().to_owned(),
+            tinks: st.tinks,
+            bag: st
+                .bag
+                .map_or_else(|| "-".to_owned(), |(_, w)| format!("{w:.2}")),
+            chance: st.chance.map_or_else(
+                || {
+                    let mut why = st.why.clone();
+                    if let Some(c) = why.get_mut(..1) {
+                        c.make_ascii_uppercase();
+                    }
+                    format!("{why}.")
+                },
+                |c| format!("{}%", tinker::percent(c)),
+            ),
+            blocked: st.chance.is_none(),
+            under: st.chance.is_some_and(|c| tinker::percent(c) < s.floor),
+        })
+        .collect();
+    let item = s.item.and_then(|i| s.items.get(i));
+    let apply_off = if s.run_on {
+        "Stop the macro before tinkering.".to_owned()
+    } else if s.run.running {
+        "Tinkering is in progress.".to_owned()
+    } else if item.is_none() {
+        "No item selected for tinkering.".to_owned()
+    } else if s.steps.is_empty() {
+        "Select the number of bags to apply for each salvage type.".to_owned()
+    } else if item.is_some_and(|i| i.tinks.is_none()) {
+        "Assess the item to determine its tink count.".to_owned()
+    } else if !s
+        .steps
+        .iter()
+        .any(|st| st.chance.is_some_and(|c| tinker::percent(c) >= s.floor))
+    {
+        format!("No step meets the minimum success chance of {}%.", s.floor)
+    } else {
+        String::new()
+    };
+    TinkerView {
+        bench: Bench::ALL.iter().position(|b| *b == s.bench).unwrap_or(0),
+        items,
+        item: s.item,
+        rows,
+        steps,
+        all: tinkering::all_text(&s.steps),
+        skills: s.skills.join(", "),
+        assessing: s.assessing,
+        floor: s.floor,
+        running: s.run.running,
+        status: s.run.status.clone(),
+        last: s.run.last.clone(),
+        apply_off,
+    }
+}
+/// RynthSuite's Trade Shop window, as the run controller has it.
+fn trade_shop_view(n: &Native) -> pyreal_horizon::ui::panels::automation::TradeShopView {
+    use pyreal_horizon::ui::panels::automation::{TradeShopRow, TradeShopSale, TradeShopView};
+    use pyreal_plugin_host::automation::trade_shop::{Channel, Mode};
+    let f = n.trade_shop_facts();
+    TradeShopView {
+        on: f.on,
+        status: f.status,
+        sale: f.prompt.map(|p| TradeShopSale {
+            buyer: p.buyer,
+            item: p.item,
+            price: p.price,
+            price_words: p.price_words,
+            paid: p.paid,
+            text_listing: p.mode == Mode::Text,
+        }),
+        text_listings: f.mode == Mode::Text,
+        confirm_each_sale: f.confirm_each_sale,
+        rows: f
+            .listings
+            .into_iter()
+            .map(|l| TradeShopRow {
+                label: l.label,
+                price: l.price,
+                enabled: l.enabled,
+                pays: l.pays,
+                held_by: l.held_by,
+            })
+            .collect(),
+        take_pyreals: f.rates.pyreals,
+        take_notes: f.rates.notes,
+        take_keys: f.rates.keys,
+        pyreals_per_key: f.rates.per_key,
+        rates_line: f.rates_line,
+        advertise: f.advertise,
+        channel: Channel::ALL
+            .iter()
+            .position(|c| *c == f.channel)
+            .unwrap_or(0),
+        advertise_minutes: f.advertise_minutes,
+        prefix: f.prefix,
+        sales: f.sales,
+        refused: f.refused,
+        adverts_refused: f.adverts_refused,
+    }
+}
+
 /// The scroll window's lists from the engine's.
 fn scribe_view(n: &Native) -> Option<ScribeView> {
     let seen = n.scribe_seen()?;
@@ -741,6 +908,7 @@ fn pets_change(a: PetsAsk) -> pyreal_plugin_host::automation::combat::PetsAndKit
         PetsAsk::Range(m) => P::PetRange(metres(m)),
         PetsAsk::Monsters(n) => P::PetMonsters(n),
         PetsAsk::Refill(b) => P::PetRefill(b),
+        PetsAsk::RefillAt(n) => P::PetRefillAt(n),
         PetsAsk::Element(e) => P::PetElement(
             e.as_deref()
                 .and_then(pyreal_plugin_api::combat::DamageType::from_key),
@@ -851,9 +1019,7 @@ pub(crate) fn hunt_view(n: &Native) -> HuntView {
             .unwrap_or_default()
     } else if n.engine.is_on(BotFeature::CombatRoam) {
         p.rooms
-            .map(|(seen, all)| {
-                format!("Patrolling the rooms: {seen} of {all} visited this round.{laps}")
-            })
+            .map(|(seen, all)| format!("Visited {seen} of {all} rooms this round.{laps}"))
             .unwrap_or_default()
     } else {
         String::new()
@@ -882,8 +1048,8 @@ pub(crate) fn hunt_view(n: &Native) -> HuntView {
                 .as_ref()
                 .map_or_else(String::new, |s| format!(", from its state {s}"));
             match &m.route {
-                Some(r) => format!("The meta chooses where to hunt. Now: the route {r}{from}."),
-                None => "The meta chooses where to hunt. Now it walks no route.".to_owned(),
+                Some(r) => format!("The meta is running route {r}{from}."),
+                None => "The meta controls hunting. No route is active.".to_owned(),
             }
         }),
     }
@@ -1191,6 +1357,7 @@ impl AutomationSurface {
         view.scribe = scribe_view(native);
         view.pet = Some(pet_remote_view(native));
         view.crafting = Some(crafting_view(native));
+        view.trade_shop = Some(trade_shop_view(native));
         view.timed = native.timed_rows().map(|list| {
             list.into_iter()
                 .map(|r| pyreal_horizon::ui::panels::automation::TimedRow {
@@ -1389,6 +1556,65 @@ mod tests {
     /// Every command a RynthSuite Settings row, its note or its gap names is one Pyreal answers:
     /// a bot word the automation reads (one a meta's lines answer counts), or the game's own.
     #[test]
+    fn find_a_features_commands_and_opens_are_words_pyreal_answers() {
+        use pyreal_horizon::ui::panels::find_feature::catalog::CATALOG;
+        use pyreal_plugin_host::botwords::{read, BOT_VERBS, META_ONLY};
+        let answered = |verb: &str, words: &[String]| {
+            let first = words.first().map(String::as_str).unwrap_or_default();
+            META_ONLY.contains(&(verb, first))
+                || read(verb, words).map_or_else(
+                    |e| {
+                        !e.starts_with("The client's automation doesn't answer")
+                            && !e.contains("is not available here")
+                    },
+                    |_| true,
+                )
+        };
+        // A command's verb and up to three words after it, a choice's first and a slot filled.
+        let parts = |text: &str| -> (String, Vec<String>) {
+            let mut w = text.split_whitespace().take(4).map(|w| {
+                let w = w
+                    .trim_start_matches('[')
+                    .split('|')
+                    .next()
+                    .unwrap_or_default();
+                let w = w.trim_end_matches(|c: char| ".,;:)]".contains(c));
+                if w.starts_with('<') { "1" } else { w }.to_owned()
+            });
+            (w.next().unwrap_or_default(), w.collect())
+        };
+        let mut checked = 0;
+        let mut wrong = Vec::new();
+        for e in CATALOG.iter() {
+            for c in e.command.split(" | ") {
+                let Some(rest) = c.trim().strip_prefix('/') else {
+                    continue;
+                };
+                // "/ub <command>" stands for the family, not one word.
+                if rest.contains("<command>") {
+                    continue;
+                }
+                let (verb, words) = parts(rest);
+                if BOT_VERBS.contains(&verb.as_str()) {
+                    checked += 1;
+                    if !answered(&verb, &words) {
+                        wrong.push(format!("{}: {c}", e.id));
+                    }
+                }
+            }
+            if let Some(w) = e.open.strip_prefix("ra:") {
+                let words: Vec<String> = w.split_whitespace().map(str::to_owned).collect();
+                checked += 1;
+                if !answered("ra", &words) {
+                    wrong.push(format!("{}: open {}", e.id, e.open));
+                }
+            }
+        }
+        assert!(checked > 50, "{checked}");
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
     fn the_settings_windows_tooltips_name_only_commands_pyreal_answers() {
         use pyreal_horizon::ui::panels::rynth_settings::{ports, tabs};
         use pyreal_plugin_host::botwords::{read, BOT_VERBS, META_ONLY};
@@ -1446,6 +1672,24 @@ mod tests {
         }
         assert!(named > 20, "{named}");
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The Navigation window's Start and the card's End Navigation reach the engine as their own
+    /// asks; Stop is Hunting a route turned off.
+    #[test]
+    fn start_and_end_navigation_go_to_the_engine() {
+        assert_eq!(ask_of(AutomationRequest::NavStart), ToEngine::NavStart);
+        assert_eq!(
+            ask_of(AutomationRequest::EndNavigation),
+            ToEngine::Ask(Ask::EndNavigation)
+        );
+        assert_eq!(
+            ask_of(AutomationRequest::Switch {
+                feature: BotFeature::CombatRoute,
+                on: false
+            }),
+            ToEngine::Ask(Ask::Switch(BotFeature::CombatRoute, false))
+        );
     }
 
     /// A row's request goes to the engine by name, and the window is told the engine's settings,

@@ -71,6 +71,11 @@ const STRUCTURE: u32 = 92;
 const MAX_STRUCTURE: u32 = 91;
 const USE_REQUIRES_SKILL: u32 = 366;
 const USE_REQUIRES_SKILL_SPEC: u32 = 368;
+/// Int properties 369, the level an item's use asks, and 48, the skill a weapon is fought with.
+const USE_REQUIRES_LEVEL: u32 = 369;
+const WEAPON_SKILL: u32 = 48;
+/// The Lockpick skill.
+const LOCKPICK_SKILL: u32 = 23;
 const UI_EFFECTS: u32 = 18;
 const BOND_LEVEL: u32 = 9053;
 const STORED_POTENCY: u32 = 9056;
@@ -689,6 +694,84 @@ pub fn unmet(sets: &[(i64, i64, i64)], who: &Wielder) -> Option<String> {
     None
 }
 
+/// What an item is to [`use_unmet`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gear {
+    /// A melee or missile weapon, fought with its own skill.
+    Weapon,
+    Lockpick,
+    /// A caster, a kit or an essence.
+    Other,
+}
+
+/// Why `who` can't use the item `id` of the kind `gear`, in words, as RynthAi's Add From Pack
+/// leaves it out: an unmet wield requirement, a weapon's skill or Lockpick untrained, a skill its
+/// use asks trained or specialized, or the level its use asks. What is not known counts as met.
+#[must_use]
+pub fn use_unmet(
+    world: &pyreal_client_model::World,
+    id: ObjectId,
+    who: &Wielder,
+    gear: Gear,
+) -> Option<String> {
+    if let Some(why) = unmet(&wield_sets(world, id), who) {
+        return Some(why);
+    }
+    let int = |k| crate::reads::int(world, id, k);
+    use_short(
+        who,
+        match gear {
+            Gear::Weapon => int(WEAPON_SKILL),
+            Gear::Lockpick => Some(i64::from(LOCKPICK_SKILL)),
+            Gear::Other => None,
+        },
+        int(USE_REQUIRES_SKILL),
+        int(USE_REQUIRES_SKILL_SPEC),
+        int(USE_REQUIRES_LEVEL),
+    )
+}
+
+/// [`use_unmet`]'s skill and level tests: `skill` and `trained` must be trained, `spec`
+/// specialized, and `level` no more than the character's.
+#[must_use]
+pub fn use_short(
+    who: &Wielder,
+    skill: Option<i64>,
+    trained: Option<i64>,
+    spec: Option<i64>,
+    level: Option<i64>,
+) -> Option<String> {
+    let short = |s: Option<i64>, need: u32| {
+        let s = u32::try_from(s?).ok().filter(|s| *s != 0)?;
+        let (.., sac, name) = who.skills.get(&s)?;
+        let how = if need >= 3 { "specialized" } else { "trained" };
+        (*sac < need).then(|| format!("{name} must be {how}."))
+    };
+    short(skill, 2)
+        .or_else(|| short(trained, 2))
+        .or_else(|| short(spec, 3))
+        .or_else(|| {
+            let need = level.filter(|n| *n > 0)?;
+            (who.level > 0 && who.level < need).then(|| format!("it needs level {need}."))
+        })
+}
+
+/// Notes a carried copy of `name`, with why it can't be used: a name is left out of Add From
+/// Pack only while none of its copies can be used.
+fn note_use(uses: &mut BTreeMap<String, Option<String>>, name: &str, why: Option<String>) {
+    use std::collections::btree_map::Entry;
+    match uses.entry(name.to_lowercase()) {
+        Entry::Vacant(e) => {
+            e.insert(why);
+        }
+        Entry::Occupied(mut e) => {
+            if why.is_none() {
+                e.insert(None);
+            }
+        }
+    }
+}
+
 /// The game's ammunition type a launcher or a stack of ammunition takes by its name, where its
 /// description does not say: crossbows and quarrels (or bolts) 2, atlatls and darts 4, bows and
 /// arrows 1.
@@ -814,6 +897,9 @@ pub struct Fighting {
     /// The essences the Items list names, lower case. An item of one of these names is read as a
     /// pet essence whatever it is called.
     pet_names: Vec<String>,
+    /// Use When Passing's names, and its reach in metres, for [`Field::listed`].
+    use_names: Vec<String>,
+    use_reach: f32,
 }
 
 impl Default for Fighting {
@@ -833,6 +919,8 @@ impl Default for Fighting {
             far_at: None,
             struck: BTreeMap::new(),
             pet_names: Vec::new(),
+            use_names: Vec::new(),
+            use_reach: 0.0,
         }
     }
 }
@@ -850,6 +938,13 @@ impl Fighting {
             .map(|n| n.trim().to_ascii_lowercase())
             .filter(|n| !n.is_empty())
             .collect();
+    }
+
+    /// The objects Use When Passing names and its reach in metres: those near are listed in the
+    /// field, with their sight looked at indoors within the reach.
+    pub fn set_use_names(&mut self, names: &[String], reach: f32) {
+        names.clone_into(&mut self.use_names);
+        self.use_reach = reach;
     }
 
     /// Judge sight by `rules` from now: what was swept by others is swept again.
@@ -961,6 +1056,10 @@ impl Fighting {
                     });
                     continue;
                 }
+                // Someone else's pet, which the game lets no one strike.
+                if w.pwd.pet_owner.is_some_and(|o| o.0 != 0) {
+                    continue;
+                }
                 let at = frame.places.object(id);
                 let off = at
                     .as_ref()
@@ -1022,6 +1121,8 @@ impl Fighting {
                 });
             }
             field.fixtures = fixtures(frame, &here, self.reach);
+            field.portals = portals(frame);
+            field.listed = listed(frame, &here, &self.use_names, self.use_reach);
         }
         if far_due {
             self.far = far;
@@ -1054,6 +1155,7 @@ impl Fighting {
                     .is_some_and(|c| world.weenie(c).and_then(|c| c.pwd.container_id) == Some(me))
         };
         let who = Wielder::of(frame);
+        let mut uses: BTreeMap<String, Option<String>> = BTreeMap::new();
         for (id, w) in world.tables.weenies.iter() {
             let held = w.pwd.wielder_id == Some(me);
             if !held && !in_pack(w) {
@@ -1084,6 +1186,11 @@ impl Fighting {
                     .any(|n| w.pwd.name.eq_ignore_ascii_case(n));
                 let read = essence_read(world, id, w, listed);
                 if let Some(p) = pet_device(id.0, &w.pwd.name, &read) {
+                    note_use(
+                        &mut uses,
+                        &w.pwd.name,
+                        use_unmet(world, id, &who, Gear::Other),
+                    );
                     field.pets.push(p);
                     continue;
                 }
@@ -1123,6 +1230,16 @@ impl Fighting {
                         count,
                     });
             }
+            let bits = w.pwd.bitfield;
+            if bits & (bitfield::HEALER | bitfield::LOCKPICK) != 0 {
+                let gear = if bits & bitfield::LOCKPICK != 0 {
+                    Gear::Lockpick
+                } else {
+                    Gear::Other
+                };
+                let why = (!held).then(|| use_unmet(world, id, &who, gear)).flatten();
+                note_use(&mut uses, &w.pwd.name, why);
+            }
             let t = w.inq_type();
             let arm = if t & item_type::CASTER != 0 {
                 Arm::Caster
@@ -1149,6 +1266,13 @@ impl Fighting {
                     crate::reads::float(world, id, SLAYER_BONUS).map(|b| b as f32),
                 )
             });
+            let gear = if arm == Arm::Caster {
+                Gear::Other
+            } else {
+                Gear::Weapon
+            };
+            let why = (!held).then(|| use_unmet(world, id, &who, gear)).flatten();
+            note_use(&mut uses, &w.pwd.name, why);
             field.weapons.push(Weapon {
                 id: id.0,
                 name: w.pwd.name.clone(),
@@ -1169,6 +1293,10 @@ impl Fighting {
                     .filter(|m| *m > 0.0),
             });
         }
+        field.unusable = uses
+            .into_iter()
+            .filter_map(|(name, why)| why.map(|why| (name, why)))
+            .collect();
         field.weapons.sort_by_key(|w| w.id);
         field.ammo.sort_by_key(|a| a.id);
         field.shields.sort_by_key(|sh| sh.id);
@@ -1277,7 +1405,7 @@ impl Fighting {
         }
         if self.aim == Aim::Hand && self.rules.melee_through_walls {
             let cell_of = |id: u32| frame.places.object(ObjectId(id)).map(|p| p.cell);
-            melee_through_walls(here.cell, &cell_of, &mut field.monsters);
+            field.through_walls = melee_through_walls(here.cell, &cell_of, &mut field.monsters);
         }
         arc_limits(self.aim, &self.rules, &mut field.monsters);
     }
@@ -1316,22 +1444,26 @@ fn blocked_line(aim: Aim, straight: bool, clear: bool, lob: Option<bool>) -> Opt
 /// thin dungeon wall, where the line of sight is stricter than the swing (RynthAi's "Melee through
 /// walls"). Without it a monster at arm's length behind a corner was walked round to, which with
 /// several about turned the character in circles. Not across a building's outer wall, one of the
-/// two inside and the other out: that is left to the hunt, which goes in by the door.
+/// two inside and the other out: that is left to the hunt, which goes in by the door. Answers those
+/// it counted in sight.
 ///
 /// [`SightRules::MELEE_THROUGH`]: pyreal_automation::SightRules::MELEE_THROUGH
 fn melee_through_walls(
     here: pyreal_primitives::CellId,
     cell_of: &dyn Fn(u32) -> Option<pyreal_primitives::CellId>,
     monsters: &mut [Monster],
-) {
+) -> std::collections::BTreeSet<u32> {
+    let mut through = std::collections::BTreeSet::new();
     for m in monsters {
         if m.in_sight != Some(false) || m.distance > pyreal_automation::SightRules::MELEE_THROUGH {
             continue;
         }
         if cell_of(m.id).is_some_and(|c| c.is_outdoor() == here.is_outdoor()) {
             m.in_sight = Some(true);
+            through.insert(m.id);
         }
     }
+    through
 }
 
 /// Past its arc's length a missile or an arc spell is no shot, and the character goes closer. This
@@ -1360,7 +1492,8 @@ const MAX_DISENGAGE: f32 = 250.0;
 /// `height`, `power`, `weapon`, `weapons`, `caster`, `selected_first`, `off_hand`, `debuff_all`,
 /// `ranking`, `target_lock`, `spell_margin`, `drain_under_percent`, `keep_weapon_under_percent`,
 /// `give_up_seconds` (0 never), `tries`, `unreached_seconds`, `attack_settle_ms`,
-/// `swap_gain_percent`, `switch_wait_ms`, `slayer_element`, `melee_off_hazards`, `spell_delay_ms`,
+/// `swap_gain_percent`, `switch_wait_ms`, `slayer_element`, `fast_swap`, `swaps_per_minute`,
+/// `debuff_swap`, `debuff_swap_unhit`, `melee_off_hazards`, `spell_delay_ms`,
 /// `peace_when_idle`, the `[sight]`, `[environment]`,
 /// `[stay_alive]`, `[kite]`, `[summons]` and `[ammo]` tables, and
 /// the `[[monster]]` rules (each with its `style`, `shapes` and `spells`, `expression`, `kite`,
@@ -1541,6 +1674,18 @@ pub fn combat_settings(text: &str) -> (CombatSettings, Option<String>) {
     if let Some(b) = doc.get("slayer_element").and_then(toml::Value::as_bool) {
         s.slayer_element = b;
     }
+    if let Some(b) = doc.get("fast_swap").and_then(toml::Value::as_bool) {
+        s.fast_swap = b;
+    }
+    if let Some(n) = whole("swaps_per_minute", 0, 30) {
+        s.swaps_per_minute = n;
+    }
+    if let Some(b) = doc.get("debuff_swap").and_then(toml::Value::as_bool) {
+        s.debuff_swap = b;
+    }
+    if let Some(b) = doc.get("debuff_swap_unhit").and_then(toml::Value::as_bool) {
+        s.debuff_swap_unhit = b;
+    }
     if let Some(n) = whole("spell_delay_ms", 0, 5000) {
         s.spell_delay = std::time::Duration::from_millis(n.into());
     }
@@ -1704,6 +1849,9 @@ pub fn combat_settings(text: &str) -> (CombatSettings, Option<String>) {
         }
         if let Some(b) = t.get("refill").and_then(toml::Value::as_bool) {
             s.pet_refill = b;
+        }
+        if let Some(n) = int(t, "refill_at") {
+            s.pet_refill_at = u32::try_from(n.clamp(0, i64::from(PET_REFILL_AT_MOST))).unwrap_or(0);
         }
         match text_of(t, "element").as_deref().map(str::trim) {
             None | Some("" | "any" | "auto") => {}
@@ -1992,6 +2140,13 @@ pub fn combat_toml(s: &CombatSettings) -> String {
             .into(),
     );
     doc.insert("slayer_element".into(), s.slayer_element.into());
+    doc.insert("fast_swap".into(), s.fast_swap.into());
+    doc.insert(
+        "swaps_per_minute".into(),
+        i64::from(s.swaps_per_minute).into(),
+    );
+    doc.insert("debuff_swap".into(), s.debuff_swap.into());
+    doc.insert("debuff_swap_unhit".into(), s.debuff_swap_unhit.into());
     doc.insert("melee_off_hazards".into(), s.melee_off_hazards.into());
     doc.insert(
         "spell_delay_ms".into(),
@@ -2049,6 +2204,7 @@ pub fn combat_toml(s: &CombatSettings) -> String {
     summons.insert("range".into(), num(s.pet_range));
     summons.insert("monsters".into(), i64::from(s.pet_monsters).into());
     summons.insert("refill".into(), s.pet_refill.into());
+    summons.insert("refill_at".into(), i64::from(s.pet_refill_at).into());
     summons.insert(
         "element".into(),
         s.pet_element.map_or("any", DamageType::key).into(),
@@ -2169,6 +2325,9 @@ pub fn combat_toml(s: &CombatSettings) -> String {
     toml::to_string(&doc).unwrap_or_default()
 }
 
+/// The most charges Refill at or below takes, as RynthAi's.
+pub const PET_REFILL_AT_MOST: u32 = 999;
+
 /// A change from the Monsters window to the summoner's or the pull's settings.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PetsAndKite {
@@ -2178,6 +2337,8 @@ pub enum PetsAndKite {
     /// How many monsters within it call for a pet.
     PetMonsters(u32),
     PetRefill(bool),
+    /// Refill an essence between fights at or under this many charges; 0 only empty ones.
+    PetRefillAt(u32),
     /// The element summoned for where a monster's rule names none; `None` lets the table choose.
     PetElement(Option<DamageType>),
     /// How far a monster is pulled, metres.
@@ -2199,6 +2360,7 @@ impl PetsAndKite {
                 s.pet_monsters = n.clamp(*r.start(), *r.end());
             }
             Self::PetRefill(b) => s.pet_refill = b,
+            Self::PetRefillAt(n) => s.pet_refill_at = n.min(PET_REFILL_AT_MOST),
             Self::PetElement(e) => s.pet_element = e,
             Self::KiteMetres(m) => {
                 s.kite_metres = m.clamp(pyreal_automation::combat::kite::LEAST_PULL, 100.0);
@@ -2300,6 +2462,71 @@ fn fixtures(frame: &HookFrame<'_>, here: &pyreal_primitives::Position, reach: f3
     out
 }
 
+/// Where every portal the client knows of stands.
+fn portals(frame: &HookFrame<'_>) -> Vec<pyreal_automation::Place> {
+    let world = frame.world;
+    world
+        .tables
+        .weenies
+        .iter()
+        .filter(|(_, w)| crate::reads::class_of(w).1 == "Portal")
+        .filter_map(|(id, _)| frame.places.object(id).map(|at| place_of(&at)))
+        .collect()
+}
+
+/// The objects within [`FIXTURE_RANGE`] whose whole name is one of `names`, for Use When Passing.
+/// Indoors, within `reach` metres, the line to each is looked at, walls only: the object itself
+/// and creatures never block it (`UseWhenPassingInSight`).
+fn listed(
+    frame: &HookFrame<'_>,
+    here: &pyreal_primitives::Position,
+    names: &[String],
+    reach: f32,
+) -> Vec<pyreal_automation::combat::Listed> {
+    use pyreal_automation::hunt::use_passing::is_listed;
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let world = frame.world;
+    let mut out = Vec::new();
+    for (id, w) in world.tables.weenies.iter() {
+        if Some(id) == world.player
+            || held(w.pwd.container_id, frame.places.object(id).is_some())
+            || !is_listed(&w.pwd.name, names)
+        {
+            continue;
+        }
+        let Some(at) = frame.places.object(id) else {
+            continue;
+        };
+        let distance = pyreal_primitives::position::distance(here, &at);
+        if distance > FIXTURE_RANGE {
+            continue;
+        }
+        let in_sight = (at.cell.0 & 0xFFFF >= 0x0100 && distance <= reach + 1.0)
+            .then(|| {
+                let eye = |p| crate::places::raised(p, crate::places::SIGHT_HEIGHT);
+                let ask = pyreal_client_runtime::frame_hook::SightAsk {
+                    margin: 0.0,
+                    creatures: false,
+                    except: vec![id],
+                };
+                frame
+                    .places
+                    .sight_detail(&eye(here), &eye(&at), &ask)
+                    .map(|s| s.clear)
+            })
+            .flatten();
+        out.push(pyreal_automation::combat::Listed {
+            id: id.0,
+            name: w.pwd.name.clone(),
+            place: place_of(&at),
+            in_sight,
+        });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2319,6 +2546,53 @@ mod tests {
             let frame = HookFrame::new(&NoView, &world, &table, 0.0, 0.0, &[], &[]);
             assert_eq!(Fighting::default().build(&frame).selected, fought);
         }
+    }
+
+    /// Someone else's pet is no monster to fight, as RynthAi's IsPlayerOrPet has it, and it is
+    /// none of the character's own pets either.
+    #[test]
+    fn another_player_s_pet_is_not_fought() {
+        use pyreal_primitives::{CellId, Frame, ObjectId, Position};
+        #[derive(Debug)]
+        struct NoView;
+        impl pyreal_client_contract::GameView for NoView {}
+        struct Here;
+        impl pyreal_client_runtime::frame_hook::Places for Here {
+            fn player(&self) -> Option<Position> {
+                Some(Position::new(CellId(0x5D45_0231), Frame::default()))
+            }
+            fn object(&self, _: ObjectId) -> Option<Position> {
+                Some(Position::new(CellId(0x5D45_0231), Frame::default()))
+            }
+            fn autorun(&self) -> bool {
+                false
+            }
+        }
+        const ME: ObjectId = ObjectId(1);
+        let mut world = pyreal_client_model::World::new();
+        world.player = Some(ME);
+        for (id, name, owner) in [
+            (10, "Plated Tusker", None),
+            (11, "Vessa's Elemental", Some(ObjectId(2))),
+            (12, "Elemental", Some(ME)),
+            (13, "Rampager", Some(ObjectId(0))),
+        ] {
+            let mut w = pyreal_client_model::weenie::Weenie::new(ObjectId(id));
+            w.pwd.name = name.into();
+            w.pwd.obj_type = item_type::CREATURE;
+            w.pwd.bitfield = bitfield::ATTACKABLE;
+            w.pwd.pet_owner = owner;
+            world.tables.weenies.insert(ObjectId(id), w);
+        }
+        let table = pyreal_client_model::cmd::CommandInterp::new();
+        let frame = HookFrame::new(&NoView, &world, &table, 0.0, 0.0, &[], &[]).with_places(&Here);
+        let field = Fighting::default().build(&frame);
+        let ids = |m: &[Monster]| m.iter().map(|m| m.id).collect::<Vec<_>>();
+        assert_eq!(ids(&field.monsters), [10, 13]);
+        assert_eq!(
+            field.pets_out.iter().map(|p| p.id).collect::<Vec<_>>(),
+            [12]
+        );
     }
 
     #[test]
@@ -2410,7 +2684,8 @@ mod tests {
             at(4, 1.0, None),
         ];
         let cell_of = |id: u32| Some(if id == 3 { outside } else { dungeon });
-        melee_through_walls(dungeon, &cell_of, &mut monsters);
+        let through = melee_through_walls(dungeon, &cell_of, &mut monsters);
+        assert_eq!(through, [1].into());
         let seen: Vec<_> = monsters.iter().map(|m| m.in_sight).collect();
         assert_eq!(seen, [Some(true), Some(false), Some(false), None]);
     }
@@ -2709,6 +2984,51 @@ cosmetic_again = 9000
         assert_eq!(ammo_by_name("Atlatl"), Some(4));
         assert_eq!(ammo_by_name("Greater Atlatl Dart"), Some(4));
         assert_eq!(ammo_by_name("Jagged Sword"), None);
+    }
+
+    #[test]
+    fn add_from_pack_leaves_out_gear_whose_skill_or_level_the_character_lacks() {
+        let mut who = Wielder {
+            level: 50,
+            ..Wielder::default()
+        };
+        who.skills.insert(44, (300, 340, 2, "Heavy Weapons".into()));
+        who.skills.insert(23, (10, 10, 1, "Lockpick".into()));
+        who.skills.insert(54, (200, 200, 2, "Summoning".into()));
+        assert_eq!(use_short(&who, Some(44), None, None, None), None);
+        assert_eq!(
+            use_short(&who, Some(23), None, None, None).as_deref(),
+            Some("Lockpick must be trained.")
+        );
+        assert_eq!(use_short(&who, None, Some(54), None, None), None);
+        assert_eq!(
+            use_short(&who, None, None, Some(54), None).as_deref(),
+            Some("Summoning must be specialized.")
+        );
+        assert_eq!(
+            use_short(&who, None, None, None, Some(80)).as_deref(),
+            Some("it needs level 80.")
+        );
+        // A skill or level not known is no reason.
+        assert_eq!(use_short(&who, Some(99), Some(0), None, Some(0)), None);
+        let unread = Wielder::default();
+        assert_eq!(use_short(&unread, Some(44), None, None, Some(80)), None);
+
+        // A name is left out only while none of its copies can be used.
+        let mut uses = BTreeMap::new();
+        note_use(&mut uses, "Axe", Some("it needs level 80.".into()));
+        note_use(
+            &mut uses,
+            "Lockpick",
+            Some("Lockpick must be trained.".into()),
+        );
+        note_use(&mut uses, "axe", None);
+        note_use(&mut uses, "Lockpick", Some("it needs level 9.".into()));
+        assert_eq!(uses.get("axe"), Some(&None));
+        assert_eq!(
+            uses.get("lockpick"),
+            Some(&Some("Lockpick must be trained.".to_owned()))
+        );
     }
 
     #[test]

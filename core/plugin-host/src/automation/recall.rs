@@ -26,7 +26,7 @@ pub const PRIMARY_PORTAL_RECALL: u32 = 48;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecallSettings {
     pub after_death: Way,
-    /// Pause and recall to the lifestone when the components run low.
+    /// Stop and recall to the lifestone when the components run low.
     pub low_components: bool,
     /// Tapers of every kind together at or under this are low; 0 is off.
     pub low_tapers: u32,

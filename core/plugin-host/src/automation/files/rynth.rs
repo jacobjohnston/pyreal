@@ -33,7 +33,7 @@ pub fn read(text: &str) -> Result<(Kind, Json), String> {
     }
     let v: Json = serde_json::from_str(text).map_err(|e| {
         format!(
-            "it does not read as JSON at line {}, column {}: {e}",
+            "invalid JSON at line {}, column {}: {e}",
             e.line(),
             e.column()
         )
@@ -534,7 +534,7 @@ enum Conv {
     Fellows,
 }
 
-const OPTIONS: [(&str, &str, &str, Conv); 100] = [
+const OPTIONS: [(&str, &str, &str, Conv); 115] = [
     (
         "PeaceModeWhenIdle",
         "auto_combat",
@@ -651,6 +651,55 @@ const OPTIONS: [(&str, &str, &str, Conv); 100] = [
         Conv::Percent,
     ),
     ("RestamTo", "auto_heal", "restam_to", Conv::Percent),
+    ("HealOthersOn", "auto_heal", "heal_others", Conv::Bool),
+    (
+        "HealOthersAt",
+        "auto_heal",
+        "health_others_below",
+        Conv::Percent,
+    ),
+    (
+        "RestamOthersAt",
+        "auto_heal",
+        "stamina_others_below",
+        Conv::Percent,
+    ),
+    (
+        "InfuseOthersAt",
+        "auto_heal",
+        "mana_others_below",
+        Conv::Percent,
+    ),
+    (
+        "HealOthersTo",
+        "auto_heal",
+        "health_others_to",
+        Conv::Percent,
+    ),
+    (
+        "RestamOthersTo",
+        "auto_heal",
+        "stamina_others_to",
+        Conv::Percent,
+    ),
+    (
+        "InfuseOthersTo",
+        "auto_heal",
+        "mana_others_to",
+        Conv::Percent,
+    ),
+    (
+        "InfuseOthersMinOwnMana",
+        "auto_heal",
+        "infuse_own_mana_above",
+        Conv::Percent,
+    ),
+    (
+        "HealOthersRange",
+        "auto_heal",
+        "others_range",
+        Conv::Whole(1, 200),
+    ),
     ("KitMinSuccessPct", "auto_heal", "min_chance", Conv::Percent),
     (
         "StaminaKitMinSuccessPct",
@@ -827,6 +876,26 @@ const OPTIONS: [(&str, &str, &str, Conv); 100] = [
         "slayer_element",
         Conv::Bool,
     ),
+    // RynthAi saves Fast Weapon Swap under a new name; its old "FastWeaponSwap" no longer loads.
+    ("FastWeaponSwapOn", "auto_combat", "fast_swap", Conv::Bool),
+    (
+        "WeaponSwapsPerMinute",
+        "auto_combat",
+        "swaps_per_minute",
+        Conv::Whole(0, 30),
+    ),
+    (
+        "DebuffWithWandInMelee",
+        "auto_combat",
+        "debuff_swap",
+        Conv::Bool,
+    ),
+    (
+        "DebuffWandSkipWhenHit",
+        "auto_combat",
+        "debuff_swap_unhit",
+        Conv::Bool,
+    ),
     (
         "WieldUnlistedWandWhenNoneListed",
         "auto_combat",
@@ -935,6 +1004,13 @@ const OPTIONS: [(&str, &str, &str, Conv); 100] = [
     ("NavResumeNearest", "hunt", "closest_waypoint", Conv::Bool),
     ("BoostNavPriority", "hunt", "boost_nav", Conv::Bool),
     ("OpenDoors", "hunt", "open_doors", Conv::Bool),
+    ("NavUseNames", "hunt", "use_names", Conv::Text),
+    (
+        "NavUseReachYards",
+        "hunt",
+        "use_reach",
+        Conv::Number(100, 2000),
+    ),
     (
         "OpenDoorRange",
         "hunt",
@@ -988,7 +1064,7 @@ const SWITCHES: [&str; 5] = [
 ];
 
 /// RynthAi's lists that come in, besides the monster rules, and the settings read with others.
-const LISTS: [&str; 28] = [
+const LISTS: [&str; 29] = [
     "DunPatrolWallOneMetre",
     "EnableRaycasting",
     "UseArcs",
@@ -1003,6 +1079,7 @@ const LISTS: [&str; 28] = [
     "CustomPetRange",
     "PetMinMonsters",
     "PetAutoRefill",
+    "PetRefillAtCharges",
     "KitePullMeters",
     "KiteTagFirst",
     "DisabledBuffs",
@@ -1229,6 +1306,14 @@ fn pets_and_kite(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
             .map(toml::Value::from),
     );
     sub(
+        "summons",
+        "refill_at",
+        "PetRefillAtCharges",
+        get("PetRefillAtCharges")
+            .and_then(int)
+            .map(|n| n.clamp(0, 999).into()),
+    );
+    sub(
         "kite",
         "metres",
         "KitePullMeters",
@@ -1264,7 +1349,7 @@ const OFF_UNTIL_ASKED: [(&str, &str, &str); 3] = [
 ];
 
 /// Fields RynthAi saves and never reads: not carried, and not listed as left out.
-const INERT: [&str; 31] = [
+const INERT: [&str; 28] = [
     "MacroSettingsIdx",
     "T11ItemAugsOverride",
     "FeatureServerNames",
@@ -1293,11 +1378,10 @@ const INERT: [&str; 31] = [
     "UsePyrealRefillPath",
     "AutoCaptureEnabled",
     "CaptureLensIndex",
-    // RynthAi keeps these percents but never heals others.
-    "HealOthersAt",
-    "RestamOthersAt",
-    "InfuseOthersAt",
 ];
+
+/// RynthAi's Heal Others lines, which a RynthAi without the switch kept but never acted on.
+const HELPER_LINES: [&str; 3] = ["HealOthersAt", "RestamOthersAt", "InfuseOthersAt"];
 
 /// Fields that are another player's words, a key or a log, never read.
 const PRIVATE: [&str; 3] = ["TradeShop", "AutoTrade", "Chat"];
@@ -1450,6 +1534,11 @@ pub fn bundle(kind: Kind, v: &Json, names: &dyn WorldNames) -> Bundle {
                 let k = key.as_str();
                 if PRIVATE.iter().any(|p| k.starts_with(p))
                     || INERT.iter().any(|i| i.eq_ignore_ascii_case(k))
+                {
+                    continue;
+                }
+                if HELPER_LINES.iter().any(|h| h.eq_ignore_ascii_case(k))
+                    && !o.keys().any(|x| x.eq_ignore_ascii_case("HealOthersOn"))
                 {
                     continue;
                 }

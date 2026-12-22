@@ -246,6 +246,7 @@ fn pauses_wait_portals_are_used_and_other_points_are_passed_over_and_said() {
             Waypoint::Portal {
                 at: Beat::off(20.0, 0.0),
                 name: "Portal to the Hills".into(),
+                spot: None,
             },
             Waypoint::Walk(far.offset(10.0, 0.0)),
         ],
@@ -481,6 +482,7 @@ fn a_route_that_goes_on_starts_at_the_nearest_point_to_walk_to_never_at_a_step()
                 Waypoint::Portal {
                     at: here,
                     name: "Portal to the Hills".into(),
+                    spot: None,
                 },
                 Waypoint::Walk(near),
             ],
@@ -716,19 +718,19 @@ fn a_teleport_the_route_did_not_make_stands_it_a_moment_and_its_next_leg_turns_f
 #[test]
 fn a_follow_route_follows_its_character_within_the_arrive_distance() {
     // RynthAi's follow-type route file: FollowTarget on the character it names.
+    let leader = |id: u32| {
+        Arc::new(Route {
+            name: "Leader".into(),
+            kind: RouteKind::Follow,
+            points: vec![Waypoint::Follow {
+                name: "Leader".into(),
+                id,
+            }],
+        })
+    };
     let follows = |id: u32| {
         let mut b = Beat::new(vec![]);
-        route_on(
-            &mut b,
-            Arc::new(Route {
-                name: "Leader".into(),
-                kind: RouteKind::Follow,
-                points: vec![Waypoint::Follow {
-                    name: "Leader".into(),
-                    id,
-                }],
-            }),
-        );
+        route_on(&mut b, leader(id));
         b.run(3);
         b.commands()
             .into_iter()
@@ -742,6 +744,15 @@ fn a_follow_route_follows_its_character_within_the_arrive_distance() {
     assert_eq!(follows(77).first(), Some(&(77, arrive)));
     // No one by that name in view and no id to go by: it stands.
     assert!(follows(0).is_empty());
+    // By name, whoever they are to the player; before the id, which may be of another session.
+    let mut b = Beat::new(vec![]);
+    b.fight.world.obs.people = vec![("Someone".into(), 5), ("leader".into(), 78)];
+    route_on(&mut b, leader(77));
+    b.run(3);
+    assert!(b.commands().contains(&Command::Follow {
+        object: 78,
+        range: arrive
+    }));
 }
 
 #[test]
@@ -921,6 +932,80 @@ fn an_outdoor_hunt_walks_to_the_nearest_monster_it_sees_beyond_auto_combats_reac
 }
 
 #[test]
+fn an_outdoor_hunt_leaves_a_monster_beside_a_portal_unless_it_is_selected() {
+    let by_portal = Beat::at(0x8000_0011, "Drudge Skulker", Beat::off(-35.0, 0.0));
+    let farther = Beat::at(0x8000_0012, "Drudge Skulker", Beat::off(45.0, 0.0));
+    let mut b = hunt_by(crate::hunt::HuntPick::Nearest, vec![by_portal, farther]);
+    b.portals.push(crate::sample_hunt::Portal {
+        id: 0x7000_0001,
+        name: "Portal to Holtburg".into(),
+        at: Beat::off(-28.0, 0.0),
+        to: Beat::off(500.0, 500.0),
+    });
+    b.switch(BotFeature::Combat, true).expect("allowed");
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    assert!(
+        b.run_until(30.0, |b| !b.walks().is_empty()),
+        "{:?}",
+        b.log()
+    );
+    let first = b.walks()[0];
+    assert!(
+        first.across(&Beat::off(45.0, 0.0)) < 1.0,
+        "the one away from the portal: {first:?}"
+    );
+    // Selected, it is walked to.
+    let by_portal = Beat::at(0x8000_0011, "Drudge Skulker", Beat::off(-35.0, 0.0));
+    let farther = Beat::at(0x8000_0012, "Drudge Skulker", Beat::off(45.0, 0.0));
+    let mut b = hunt_by(crate::hunt::HuntPick::Nearest, vec![by_portal, farther]);
+    b.portals.push(crate::sample_hunt::Portal {
+        id: 0x7000_0001,
+        name: "Portal to Holtburg".into(),
+        at: Beat::off(-28.0, 0.0),
+        to: Beat::off(500.0, 500.0),
+    });
+    b.fight.field.selected = Some(0x8000_0011);
+    b.switch(BotFeature::Combat, true).expect("allowed");
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    assert!(
+        b.run_until(30.0, |b| !b.walks().is_empty()),
+        "{:?}",
+        b.log()
+    );
+    let first = b.walks()[0];
+    assert!(
+        first.across(&Beat::off(-35.0, 0.0)) < 1.0,
+        "the selected one: {first:?}"
+    );
+}
+
+/// The portal is past the 30 metres doors and portals are listed within when the walk is chosen.
+#[test]
+fn an_outdoor_hunt_knows_a_portal_beside_a_monster_far_off() {
+    let by_portal = Beat::at(0x8000_0011, "Drudge Skulker", Beat::off(-50.0, 0.0));
+    let farther = Beat::at(0x8000_0012, "Drudge Skulker", Beat::off(55.0, 0.0));
+    let mut b = hunt_by(crate::hunt::HuntPick::Nearest, vec![by_portal, farther]);
+    b.portals.push(crate::sample_hunt::Portal {
+        id: 0x7000_0001,
+        name: "Portal to Holtburg".into(),
+        at: Beat::off(-45.0, 0.0),
+        to: Beat::off(500.0, 500.0),
+    });
+    b.switch(BotFeature::Combat, true).expect("allowed");
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    assert!(
+        b.run_until(30.0, |b| !b.walks().is_empty()),
+        "{:?}",
+        b.log()
+    );
+    let first = b.walks()[0];
+    assert!(
+        first.across(&Beat::off(55.0, 0.0)) < 1.0,
+        "the one away from the portal: {first:?}"
+    );
+}
+
+#[test]
 fn an_outdoor_hunt_by_pack_walks_to_the_biggest_group() {
     let lone = Beat::at(0x8000_0021, "Drudge Skulker", Beat::off(-30.0, 0.0));
     let pack = (0..3)
@@ -1051,7 +1136,7 @@ fn an_outdoor_hunt_leaves_a_monster_whose_walk_is_far_longer_than_its_range() {
     assert_eq!(walked_to(&b), ["Banderling"], "{:?}", b.log());
     assert!(
         b.log().iter().any(|l| l.contains(
-            "Leaving the Drudge Skulker alone for two minutes: the walk round to it is 400 metres."
+            "Leaving the Drudge Skulker alone for two minutes: the walking distance to the monster is 400 m."
         )),
         "{:?}",
         b.log()
@@ -1319,7 +1404,7 @@ fn a_fence_keeps_the_hunts_picks_and_roaming_inside_it() {
     assert!(
         b.log()
             .iter()
-            .any(|l| l.contains("The hunt keeps inside a fence of 30 metres")),
+            .any(|l| l.contains("The hunt keeps inside a fence of 30 meters")),
         "{:?}",
         b.log()
     );
@@ -1396,7 +1481,7 @@ fn roaming_begins_where_the_character_stands_when_no_middle_is_set() {
     let ok = b
         .log()
         .iter()
-        .any(|l| l.starts_with("Hunting an area: Hunting within 60 metres of "));
+        .any(|l| l.starts_with("Hunting an area: Hunting within 60 meters of "));
     assert!(ok, "{:?}", b.log());
 }
 
@@ -1887,8 +1972,7 @@ fn a_door_that_wont_open_is_opened_by_its_lever_else_picked_and_never_passed_ove
     let mut b = through_a_door(false, None);
     b.run_for(60.0);
     assert!(b.here().across(&beyond) > 3.0);
-    let said =
-        "The Iron Door would not open: there is no lever by it and no lockpick to pick it with.";
+    let said = "The Iron Door would not open: no nearby lever or lockpick.";
     assert!(b.log().iter().any(|l| l.contains(said)), "{:?}", b.log());
     // RynthAi never passes the point over: the walk keeps at it.
     assert!(
@@ -1958,7 +2042,7 @@ fn route_and_area_are_gated_refused_at_the_keyboard_and_unknown() {
     let why = b
         .switch(BotFeature::CombatRoute, true)
         .expect_err("refused");
-    assert_eq!(why, "This server does not allow Hunting a route.");
+    assert_eq!(why, "This server blocks Hunting a route.");
     assert!(!b.fight.engine.is_on(BotFeature::CombatRoute));
     assert!(
         b.switch(BotFeature::CombatRoam, true).is_ok(),
@@ -2646,7 +2730,7 @@ fn a_recall_point_takes_the_magic_stance_first_and_with_no_caster_is_passed_over
     assert!(b
         .log()
         .iter()
-        .any(|l| l.contains("there is no wand, staff or orb to cast it with")));
+        .any(|l| l.contains("you need a wand, staff or orb to cast it")));
 }
 
 #[test]
@@ -2868,6 +2952,7 @@ fn a_named_portal_point_uses_no_other_portal_and_stops_when_the_route_goes_on_fa
             Waypoint::Portal {
                 at: Beat::off(5.0, 0.0),
                 name: "Portal to the Mine".into(),
+                spot: None,
             },
             Waypoint::Walk(dungeon(30.0)),
         ],
@@ -3110,7 +3195,7 @@ fn the_patrol_waits_outside_a_dungeon_instead_of_roaming() {
     assert!(
         b.log()
             .iter()
-            .any(|l| l.contains("waits while you are outside one")),
+            .any(|l| l.contains("Enter a dungeon to resume patrol.")),
         "{:?}",
         b.log()
     );

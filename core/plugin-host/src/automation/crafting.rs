@@ -374,7 +374,7 @@ impl Native {
     }
 
     /// The run going, which is RynthAi's macro running for Make kits.
-    fn kits_run_on(&self) -> bool {
+    pub(crate) fn kits_run_on(&self) -> bool {
         self.world.obs.run_going && self.engine.is_on(pyreal_plugin_api::BotFeature::Combat)
     }
 

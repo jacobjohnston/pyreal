@@ -352,12 +352,19 @@ pub fn asker(word: &Word) -> Asker {
         // The lists read; the rest change the player's commands or send one.
         Word::Timed(args) if super::timed::word_only_reads(args) => return Asker::Anyone,
         Word::Timed(_) => return Asker::Runner,
+        // The status and lists read; the rest run the player's shop.
+        Word::TradeShop(args) if super::trade_shop::only_reads(args) => return Asker::Anyone,
+        Word::TradeShop(_) => return Asker::Runner,
         Word::Kits(args) if super::crafting::kits_only_reads(args) => return Asker::Anyone,
         Word::Kits(_) => BotFeature::Macros,
+        Word::Tinker(args) if super::tinkering::only_calculates(args) => return Asker::Anyone,
+        Word::Tinker(_) => BotFeature::Macros,
         Word::AutoConfirm(args) if super::crafting::autoconfirm_only_reads(args) => {
             return Asker::Anyone
         }
         Word::AutoConfirm(_) => return Asker::Runner,
+        Word::HealOthers(Some(crate::botwords::HealOthersWord::Status)) => return Asker::Anyone,
+        Word::HealOthers(_) => BotFeature::Vitals,
         Word::Set(f, _) => *f,
         Word::Hunt(..) => BotFeature::CombatRoam,
         Word::NavLoad(_) => BotFeature::CombatRoute,
@@ -555,8 +562,11 @@ impl Native {
             Word::Ammo(args) => self.ammo_word(&args),
             Word::MetaMgr(args) => self.meta_manager_word(&args),
             Word::Timed(args) => self.timed_word(&args),
+            Word::TradeShop(args) => self.trade_shop_word(&args, !by_meta),
             Word::Kits(args) => self.kits_word(&args),
+            Word::Tinker(args) => self.tinker_word(&args),
             Word::AutoConfirm(args) => self.autoconfirm_word(&args),
+            Word::HealOthers(how) => self.heal_others_word(how),
             // The window opens or closes, which says it.
             Word::PetsWindow(how) => {
                 self.pets_window = Some(how);
@@ -571,6 +581,93 @@ impl Native {
                 Ok(String::new())
             }
         }
+    }
+
+    /// RynthAi's `/ra healothers`: Heal Others on, off or toggled, kept in the character's file;
+    /// or its lines, its range and the fellows known.
+    ///
+    /// # Errors
+    /// The world does not allow Auto-Heal, or the setting was not kept.
+    pub fn heal_others_word(
+        &mut self,
+        how: Option<crate::botwords::HealOthersWord>,
+    ) -> Result<String, String> {
+        use crate::botwords::HealOthersWord as H;
+        let s = &self.in_force.heal;
+        let on = match how {
+            Some(H::Status) => return Ok(self.heal_others_status()),
+            Some(H::On) => true,
+            Some(H::Off) => false,
+            None => !s.heal_others,
+        };
+        self.set_heal("heal_others", if on { "yes" } else { "no" })?;
+        let s = &self.in_force.heal;
+        Ok(if on {
+            format!(
+                "Heal Others is enabled. Cast Heal Other below {}% health, Revitalize Other below \
+                 {}% stamina and Infuse Mana Other below {}% mana. A threshold of 0 disables that \
+                 spell. Range: {} m.",
+                s.health_others_below, s.stamina_others_below, s.mana_others_below, s.others_range
+            )
+        } else {
+            "Heal Others is disabled.".to_owned()
+        })
+    }
+
+    /// `/ra healothers status`.
+    fn heal_others_status(&self) -> String {
+        let s = &self.in_force.heal;
+        let mut out = format!(
+            "Heal Others is {}. Health threshold: {}%. Stamina threshold: {}%. Mana threshold: \
+             {}%. Infuse Mana Other requires your mana to exceed {}%. Range: {} m.",
+            if s.heal_others { "enabled" } else { "disabled" },
+            s.health_others_below,
+            s.stamina_others_below,
+            s.mana_others_below,
+            s.infuse_own_mana_above,
+            s.others_range
+        );
+        let tops: Vec<String> = pyreal_automation::Vital::ALL
+            .iter()
+            .filter(|v| s.others_to(**v) > 0)
+            .map(|v| format!("{} to {}%", v.name(), s.others_to(*v)))
+            .collect();
+        if !tops.is_empty() {
+            out.push_str(&format!(" Top Off targets: {}.", tops.join(", ")));
+        }
+        let mates: Vec<String> = self
+            .world
+            .obs
+            .party
+            .as_deref()
+            .into_iter()
+            .flat_map(|p| p.mates.iter())
+            .filter(|m| m.fellow || m.local)
+            .map(|m| {
+                let pct = |v| {
+                    m.vitals
+                        .and_then(|x| x.percent(v))
+                        .map_or_else(|| "?".to_owned(), |p| format!("{p}%"))
+                };
+                format!(
+                    "{}: health {}, stamina {}, mana {}{}",
+                    m.name,
+                    pct(pyreal_automation::Vital::Health),
+                    pct(pyreal_automation::Vital::Stamina),
+                    pct(pyreal_automation::Vital::Mana),
+                    if m.in_view { "" } else { ", not in view" }
+                )
+            })
+            .collect();
+        if mates.is_empty() {
+            out.push_str(" No fellowship members or other local characters detected.");
+        } else {
+            out.push_str(&format!(
+                " Fellowship members and other local characters: {}.",
+                mates.join("; ")
+            ));
+        }
+        out
     }
 
     /// RynthAi's `/ra petelement`. With nothing, the Pet element setting and what each essence on
@@ -717,7 +814,10 @@ impl Native {
             LootWord::Why => {
                 let frame = frame.ok_or(TYPE_IT)?;
                 let item = frame.view.selection().ok_or("Select an item first.")?;
-                let mut lines = self.looting.why(frame, &settings, item);
+                let named = super::items::stone_names(&super::items::assist_rows(
+                    &self.doc.section("items"),
+                ));
+                let mut lines = self.looting.why(frame, &settings, &named, item);
                 // What the looter itself said when it left one.
                 if let Some(w) = frame.world.weenie(item) {
                     let left = format!("Left the {} in ", w.pwd.name);
@@ -837,7 +937,7 @@ impl Native {
                 let said = match key {
                     "range" => {
                         c.range = (num() as f32).clamp(2.0, super::combat::MAX_RANGE);
-                        format!("Auto-Combat's range is {} metres.", c.range)
+                        format!("Auto-Combat's range is {} meters.", c.range)
                     }
                     "height" => {
                         c.height = match v.as_str() {
@@ -862,7 +962,7 @@ impl Native {
                         let r = pyreal_automation::PET_RANGE;
                         c.pet_range = (num() as f32).clamp(*r.start(), *r.end());
                         format!(
-                            "Monsters are counted for a pet within {} metres.",
+                            "Monsters are counted for a pet within {} meters.",
                             c.pet_range
                         )
                     }
@@ -876,7 +976,7 @@ impl Native {
                     "approach" => {
                         let (near, far) = super::combat::APPROACH_RANGE;
                         c.approach = (num() as f32).clamp(near, far);
-                        format!("Auto-Combat's approach range is {} metres.", c.approach)
+                        format!("Auto-Combat's approach range is {} meters.", c.approach)
                     }
                     "peace_when_idle" => {
                         c.peace_when_idle = v == "yes";
@@ -957,7 +1057,7 @@ impl Native {
                 let mut w = self.where_to_hunt.clone();
                 w.arrive = m;
                 self.hunt.set_settings(w.settings());
-                Ok(format!("The nav reach is {m} metres."))
+                Ok(format!("The nav reach is {m} meters."))
             }
             Target::Hunt(key) => {
                 let on = v == "yes";
@@ -1037,7 +1137,7 @@ impl Native {
             }
         };
         let Some(f) = &self.files else {
-            return Err("There is no RynthSuite folder to read routes from.".into());
+            return Err("Routes could not be loaded. The RynthSuite folder is missing.".into());
         };
         // A route loaded is a new route, even the one already walked: it starts where a new one
         // starts (RynthAi takes the loaded route as another).

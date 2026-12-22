@@ -223,16 +223,21 @@ fn capped<T: Ord>(set: &mut BTreeSet<T>) -> &mut BTreeSet<T> {
     set
 }
 
-/// Whether `pet` is named for `essence`, by the part before " Essence". That is "Fire Moar" of
-/// "Fire Moar Essence (50)".
+/// Whether `pet` is named for `essence`, by the part before " Essence" (or " Essense"). That is "Fire Moar" of
+/// "Fire Moar Essence (50)", or a whole word of it the server named the pet by alone, as
+/// "`<name>`'s Golem" of "Sandstone Golem Essence".
 fn named_for(pet: &str, essence: &str) -> bool {
-    let lower = essence.to_ascii_lowercase();
-    let base = lower
-        .find(" essence")
-        .filter(|i| *i > 0)
-        .map_or(lower.as_str(), |i| &lower[..i])
+    let base = device::essence_base(essence).to_ascii_lowercase();
+    let base = base.as_str();
+    let pet = pet.to_ascii_lowercase();
+    if base.len() >= 3 && pet.contains(base) {
+        return true;
+    }
+    let own = pet
+        .find("'s ")
+        .map_or(pet.as_str(), |k| &pet[k + 3..])
         .trim();
-    base.len() >= 3 && pet.to_ascii_lowercase().contains(base)
+    own.len() >= 3 && format!(" {base} ").contains(&format!(" {own} "))
 }
 
 const fn seconds(d: Duration) -> u64 {
@@ -306,7 +311,8 @@ impl State {
             Doing::Refilling => {
                 let s = &self.summons;
                 let spent = s.spirit != 0 && !field.spirits.contains(&s.spirit);
-                if spent || Self::charges_of(&field, s.device).is_some_and(|n| n > 0) {
+                let before = s.pre.unwrap_or(0);
+                if spent || Self::charges_of(&field, s.device).is_some_and(|n| n > before) {
                     let (id, line) = (s.device, format!("The {} is refilled.", s.device_name));
                     self.pet_detail(line);
                     self.summons.said_empty.remove(&id);
@@ -413,8 +419,8 @@ impl State {
                 s.shared_said = s.shared_until;
                 s.go_idle();
                 self.pet_detail(format!(
-                    "The server refused the {name} as used too recently. Every essence shares the \
-                     summon cooldown, so the same essence is tried again in {} seconds.",
+                    "{name} is on cooldown. All essences share a summon timer. Retrying in {} \
+                     seconds.",
                     seconds(TOO_RECENTLY_AGAIN)
                 ));
             }
@@ -438,7 +444,7 @@ impl State {
                         .contains(&name.to_ascii_lowercase())
                 {
                     self.summons.parked.remove(&device);
-                    self.mark_unusable(&name, "the server says it cannot be used");
+                    self.mark_unusable(&name, "the server says it is unusable");
                     self.summons.go_idle();
                 }
             }
@@ -548,8 +554,8 @@ impl State {
 
     /// Whether `p` holds the pet slot. It holds it when it came from the summoner's own summon
     /// (it showed after the use and was not out before it), was out when the server said a pet is
-    /// already active, or is named for an essence on the list. A passive pet or one from an essence
-    /// never listed holds nothing.
+    /// already active, or is named for an essence on the list or a combat essence carried, as one
+    /// summoned by hand. A passive pet or one from no essence of the character's holds nothing.
     fn holds_slot(&mut self, field: &Field, p: &PetOut, now: Duration) -> bool {
         let s = &mut self.summons;
         if s.passive_pets.contains(&p.id) {
@@ -562,19 +568,25 @@ impl State {
             capped(&mut s.slot_pets).insert(p.id);
             return true;
         }
-        self.named_for_listed(field, &p.name)
+        self.named_for_own(field, &p.name)
     }
 
-    fn named_for_listed(&self, field: &Field, pet: &str) -> bool {
-        self.settings.pets.iter().any(|n| {
-            let n = n.trim();
-            let passive = field.pets.iter().any(|d| {
-                d.name.eq_ignore_ascii_case(n)
-                    && (d.kind == PetKind::NotCombat
-                        || self.summons.learned_not_combat.contains(&d.id))
-            });
-            !n.is_empty() && !passive && named_for(pet, n)
-        })
+    fn named_for_own(&self, field: &Field, pet: &str) -> bool {
+        let carried = field.pets.iter().any(|d| {
+            d.kind != PetKind::NotCombat
+                && !self.summons.learned_not_combat.contains(&d.id)
+                && named_for(pet, &d.name)
+        });
+        carried
+            || self.settings.pets.iter().any(|n| {
+                let n = n.trim();
+                let passive = field.pets.iter().any(|d| {
+                    d.name.eq_ignore_ascii_case(n)
+                        && (d.kind == PetKind::NotCombat
+                            || self.summons.learned_not_combat.contains(&d.id))
+                });
+                !n.is_empty() && !passive && named_for(pet, n)
+            })
     }
 
     /// A live pet out that holds the slot.
@@ -751,16 +763,24 @@ impl State {
         true
     }
 
-    /// The listed essences that summon combat pets, in the list's order. One the server said
+    /// The listed essences that summon combat pets, in the list's order, with each carried copy of
+    /// a listed name so a dry, resting or cooling copy hands over to the next. One the server said
     /// cannot be used is left out, one that is no combat pet essence is skipped and said once,
     /// and one not appraised yet is asked for its appraisal and waits for it once.
     fn combat_devices(&mut self, field: &Field, now: Duration) -> Vec<PetDevice> {
         let mut out: Vec<PetDevice> = Vec::new();
         let names: Vec<String> = self.settings.pets.clone();
-        for n in names.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
-            let Some(d) = field.pets.iter().find(|p| p.name.eq_ignore_ascii_case(n)) else {
-                continue;
-            };
+        let copies = names
+            .iter()
+            .map(|n| n.trim())
+            .filter(|n| !n.is_empty())
+            .flat_map(|n| {
+                field
+                    .pets
+                    .iter()
+                    .filter(move |p| p.name.eq_ignore_ascii_case(n))
+            });
+        for d in copies {
             if out.iter().any(|o| o.id == d.id)
                 || self.summons.unusable.contains(&d.name.to_ascii_lowercase())
             {
@@ -898,6 +918,9 @@ impl State {
         if route_boosted {
             return None;
         }
+        if let Some(a) = self.top_up_due(field, c, now) {
+            return Some(a);
+        }
         if out {
             // A cosmetic pet in the slot makes way for the fight. The summon waits for it to go.
             if self.pets_monsters_near(field) {
@@ -1006,8 +1029,8 @@ impl State {
             // an empty essence is refused at no cost and that refusal then parks it.
             if !self.summons.said_empty.contains(&id) {
                 self.pet_detail(format!(
-                    "The {} reads empty and nothing refills it. The server has not called it \
-                     empty, so it is tried once.",
+                    "The {} appears empty and cannot be refilled. Trying once because the server \
+                     has not confirmed it is empty.",
                     d.name
                 ));
                 return self.issue_summon(field, &d, None, c, now);
@@ -1047,6 +1070,57 @@ impl State {
             C::from(Command::Use(d.id)),
             format!("summoning a pet from the {}", d.name),
         ))
+    }
+
+    /// Refill at or below: with no monster within Pet Range, the first essence at or under
+    /// [`crate::combat::CombatSettings::pet_refill_at`] charges is refilled, as RynthAi's (0 leaves it to the
+    /// empty ones in a fight).
+    fn top_up_due<C: From<Command>>(
+        &mut self,
+        field: &Field,
+        c: &Character,
+        now: Duration,
+    ) -> Option<Action<C>> {
+        let at = self.settings.pet_refill_at;
+        if !self.settings.pet_refill || at == 0 || !c.skill(SUMMONING).trained {
+            return None;
+        }
+        let range = self.settings.pet_range.max(1.0);
+        if field
+            .monsters
+            .iter()
+            .any(|m| m.distance <= range && self.scanned(field, m))
+        {
+            return None;
+        }
+        let spirit = field.spirits.first().copied()?;
+        for d in self.combat_devices(field, now) {
+            if self.summons.parked.get(&d.id).is_some_and(|t| now < *t)
+                || self.summons.server_said_full(d.id, now)
+            {
+                continue;
+            }
+            let Some(n) = d.charges.filter(|n| *n <= at) else {
+                continue;
+            };
+            // None right after two or more is a read still coming in.
+            if n == 0 && self.summons.last_charges.get(&d.id).is_some_and(|l| *l > 1) {
+                continue;
+            }
+            if self.refill_looping(&d, now) {
+                continue;
+            }
+            self.pet_detail(format!(
+                "The {} has {n} charges remaining, at or below the refill threshold of {at}. Refilling between fights.",
+                d.name
+            ));
+            let a = self.issue_refill(&d, spirit, c, now);
+            if a.is_some() {
+                self.summons.pre = Some(n);
+            }
+            return a;
+        }
+        None
     }
 
     fn issue_refill<C: From<Command>>(
@@ -1091,8 +1165,7 @@ impl State {
         self.summons.refills.remove(&d.id);
         self.summons.parked.insert(d.id, now + REFILL_LOOP_REST);
         self.pet_detail(format!(
-            "The {} was refilled {n} times in {} seconds and still reads empty, so it waits {} \
-             minutes.",
+            "The {} still appears empty after {n} refills in {} seconds. Retrying in {} minutes.",
             d.name,
             seconds(now.saturating_sub(since)),
             seconds(REFILL_LOOP_REST) / 60

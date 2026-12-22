@@ -338,7 +338,7 @@ fn the_cast_switch_names_the_spell_a_scripted_entry_casts() {
     assert!(parse(&["--cast", "blood"]).is_err());
 }
 
-/// `--say` lines and `--use` targets are kept in the order given.
+/// `--say` lines, `--use` targets and `--horizon-open` windows are kept in the order given.
 #[test]
 fn the_say_switch_keeps_each_line_in_order() {
     let c = parse(&["--say", "@level 2", "--say", "hello there"]).expect("parses");
@@ -359,6 +359,8 @@ fn the_say_switch_keeps_each_line_in_order() {
     let c = parse(&["--use", "0x7A9B0000", "--use", "closest", "--use", "logout"]).expect("parses");
     assert_eq!(c.use_targets, ["0x7A9B0000", "closest", "logout"]);
     assert!(parse(&["--use", "door"]).is_err());
+    let c = parse(&["--horizon-open", "crafting", "--horizon-open", "tinkering"]).expect("parses");
+    assert_eq!(c.horizon_open, ["crafting", "tinkering"]);
 }
 
 // Oracle: the complete supported switch table and its per-switch behavior.

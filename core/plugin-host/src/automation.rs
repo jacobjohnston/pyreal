@@ -28,6 +28,7 @@ mod areas;
 pub mod auto_vendor;
 pub mod autotrade;
 pub mod away;
+pub mod buff_bot;
 pub mod combat;
 pub mod crafting;
 mod deaths;
@@ -62,6 +63,8 @@ pub mod scribe;
 pub mod shop;
 pub mod through_doors;
 pub mod timed;
+pub mod tinkering;
+pub mod trade_shop;
 mod walks;
 pub mod weakness;
 
@@ -193,6 +196,8 @@ pub enum Ask {
     Switch(BotFeature, bool),
     /// A toggle on a feature's row pressed in or out, by its place on the row.
     Toggle(BotFeature, u8, bool),
+    /// The player ended navigation: Hunting a route off, with no route or patrol kept.
+    EndNavigation,
 }
 
 /// The engine's world in the game: what the frame said, filled before each tick, and what the
@@ -901,6 +906,19 @@ pub fn follow_settings(text: &str) -> (FollowSettings, Option<String>) {
     (s, None)
 }
 
+/// The other players about, by name and object id.
+fn people(frame: &HookFrame<'_>) -> Vec<(String, u32)> {
+    let me = frame.world.player;
+    frame
+        .world
+        .tables
+        .weenies
+        .iter()
+        .filter(|(id, w)| Some(*id) != me && w.is_player() && frame.places.object(*id).is_some())
+        .map(|(id, w)| (w.pwd.name.trim().to_owned(), id.0))
+        .collect()
+}
+
 /// Auto-Heal's settings for the character, from its `[auto_heal]` table: `health_below`,
 /// `stamina_below` and `mana_below` in percent (the fight lines), the `_idle_below` and
 /// `_emergency_below` lines of each, `stamina_to_health_below`, `stamina_to_health_stamina` and
@@ -909,7 +927,8 @@ pub fn follow_settings(text: &str) -> (FollowSettings, Option<String>) {
 /// `methods` (an order of "kits", "spells", "potions" and "food"), `min_chance` and
 /// `stamina_kit_min_chance` in percent, `skill_margin`, `[[item]]` rows naming the kits,
 /// potions and food to use first, `health_others_below`, `stamina_others_below` and
-/// `mana_others_below` in percent (Heal, Re-stam and Infuse Others; 0 off) and
+/// `mana_others_below` in percent (Heal, Re-stam and Infuse Others; 0 off), `heal_others`,
+/// `others_range` in metres, `infuse_own_mana_above` and the `_others_to` lines in percent, and
 /// `recovery_retry_ms` (1000 to 5000). A file without the newer keys keeps their defaults.
 #[must_use]
 pub fn heal_settings(text: &str) -> (HealSettings, Option<String>) {
@@ -948,10 +967,20 @@ pub fn heal_settings(text: &str) -> (HealSettings, Option<String>) {
         ("health_others_below", &mut s.health_others_below),
         ("stamina_others_below", &mut s.stamina_others_below),
         ("mana_others_below", &mut s.mana_others_below),
+        ("health_others_to", &mut s.health_others_to),
+        ("stamina_others_to", &mut s.stamina_others_to),
+        ("mana_others_to", &mut s.mana_others_to),
+        ("infuse_own_mana_above", &mut s.infuse_own_mana_above),
     ] {
         if let Some(p) = percent(key) {
             *line = p;
         }
+    }
+    // A file from before the switch heals others by its lines alone.
+    s.heal_others = s.health_others_below + s.stamina_others_below + s.mana_others_below > 0;
+    if let Some(m) = doc.get("others_range").and_then(toml::Value::as_integer) {
+        let (lo, hi) = pyreal_automation::heal::OTHERS_RANGE_BOUNDS.into_inner();
+        s.others_range = u32::try_from(m.clamp(i64::from(lo), i64::from(hi))).unwrap_or(lo);
     }
     if let Some(ms) = doc
         .get("recovery_retry_ms")
@@ -968,6 +997,7 @@ pub fn heal_settings(text: &str) -> (HealSettings, Option<String>) {
         ("weapons_back", &mut s.weapons_back),
         ("cast_dispel_self", &mut s.cast_dispel_self),
         ("use_dispel_items", &mut s.use_dispel_items),
+        ("heal_others", &mut s.heal_others),
         ("failsafe", &mut s.failsafe),
         ("failsafe_recall", &mut s.failsafe_recall),
     ] {
@@ -1050,7 +1080,7 @@ pub struct Native {
     pub character: String,
     clock: Arc<dyn Clock>,
     /// The host's action ids of the engine's actions still queued or out, and the engine's.
-    in_flight: BTreeMap<i64, ActionId>,
+    pub(crate) in_flight: BTreeMap<i64, ActionId>,
     /// The route leg last handed to the navigation: the host's id and the engine's.
     leg_walk: Option<(i64, ActionId)>,
     /// Where floors hurt the character since the travel was last told.
@@ -1157,6 +1187,12 @@ pub struct Native {
     /// The shop window opened on another player's shop.
     browsing: Option<shop::Browsing>,
     autotrade: autotrade::AutoTrade,
+    /// RynthSuite's Trade Shop: off at each login.
+    trade_shop: trade_shop::TradeShop,
+    /// The game was asked to keep the fellows' vitals up to date.
+    watching_fellows: bool,
+    /// RynthSuite's buff bot.
+    buff_bot: buff_bot::BuffBotHost,
     /// RynthAi's Diagnostics settings, and the levels last handed to the log.
     diag: diag::DiagSettings,
     /// RynthAi's Crafting tab: its settings, and Auto-confirm crafting's state.
@@ -1164,6 +1200,8 @@ pub struct Native {
     pub auto_confirm: crafting::AutoConfirm,
     /// When the Crafting window's pack was last read.
     kits_looked: f64,
+    /// The tinkering calculator's reads of the pack.
+    pub tinker: tinkering::Tinkering,
     /// Chat Messages lines left out of the chat, for the metas to hear.
     pub meta_heard: Vec<String>,
     /// RynthAi's Timed Commands: the three lists and when each runs; loaded at the first frame
@@ -1423,7 +1461,7 @@ impl Native {
             "auto-vendor.toml",
             auto_vendor::settings,
         ));
-        let rynth = RynthLoot::new(rynth);
+        let rynth = RynthLoot::new(rynth).with_stone_names(items::stone_names(&listed));
         let chest_shown = rynth.chest_shown();
         let salvage_shown = rynth.salvage_shown();
         let per_day = rynth.per_day_shared();
@@ -1463,7 +1501,8 @@ impl Native {
                 Err(why) => route_trouble = Some(why),
             }
         }
-        let follow: FollowSettings = settings_file(dir, "follow.toml", follow_settings);
+        let mut follow: FollowSettings = settings_file(dir, "follow.toml", follow_settings);
+        follow.take_portals = where_to_hunt.follow_portals;
         for a in follow_and_assist::<Command>(follow.clone()) {
             engine.add(a);
         }
@@ -1483,6 +1522,9 @@ impl Native {
         }
         away.set_resume(hunt_handle.resume());
         let autotrade = autotrade::AutoTrade::new(&doc);
+        let trade_shop = trade_shop::TradeShop::new(&doc);
+        let buff_bot = buff_bot::BuffBotHost::new(&doc);
+        engine.add(buff_bot.holder());
         let diag = diag::DiagSettings::from_table(&doc.section(diag::SECTION));
         let crafting = crafting::CraftSettings::from_table(&doc.section(crafting::SECTION));
         combat_handle.set_kit_settings(crafting.kits(), Duration::ZERO);
@@ -1599,10 +1641,14 @@ impl Native {
             fellow,
             browsing: None,
             autotrade,
+            trade_shop,
+            watching_fellows: false,
+            buff_bot,
             diag,
             crafting,
             auto_confirm: crafting::AutoConfirm::default(),
             kits_looked: f64::NEG_INFINITY,
+            tinker: tinkering::Tinkering::default(),
             meta_heard: Vec::new(),
             traced: None,
             timed: timed::TimedCommandSet::default(),
@@ -1738,6 +1784,12 @@ impl Native {
             self.hunt.set_route(route);
         }
         let chosen = w.route != self.where_to_hunt.route;
+        if w.follow_portals != self.where_to_hunt.follow_portals {
+            let on = if w.follow_portals { "yes" } else { "no" };
+            if let Err(why) = self.engine.set_option(BotFeature::Follow, "portals", on) {
+                cat_log!(warn, "automation", LogCat::General, "{why}");
+            }
+        }
         self.hunt.set_area(w.area());
         self.hunt.set_settings(w.settings());
         self.where_to_hunt = w;
@@ -1931,9 +1983,10 @@ impl Native {
             } else {
                 ""
             };
-            self.engine.pause_because(
+            // RynthAi stops the macro here, so the run stays off until the player starts it.
+            self.engine.stop_because(
                 &mut self.world,
-                &format!("Low on components ({low}): paused{then}."),
+                &format!("Low components ({low}). Macro stopped{then}."),
             );
         }
     }
@@ -1973,7 +2026,7 @@ impl Native {
                     None => {
                         self.world
                             .told
-                            .push(format!("There is no {name} in the pack to recall with."));
+                            .push(format!("You need {name} in your pack to recall."));
                         return;
                     }
                 }
@@ -2440,9 +2493,14 @@ impl Native {
             _ if key == "recovery_retry_ms" => {
                 i64::from(self.in_force.heal.recovery_retry_ms).into()
             }
+            _ if key == "others_range" => i64::from(self.in_force.heal.others_range).into(),
             n => i64::from(n.parse::<u32>().map_or(0, |p| p.min(100))).into(),
         };
         let mut t = self.doc.section("auto_heal");
+        // A Heal Others line kept with no switch beside it reads as on.
+        if !t.contains_key("heal_others") {
+            t.insert("heal_others".into(), self.in_force.heal.heal_others.into());
+        }
         t.insert(key.into(), kept);
         self.doc.set_section("auto_heal", t);
         self.keep_settings("Auto-Heal")
@@ -2503,6 +2561,7 @@ impl Native {
             .and_then(|word| match word {
                 // A route is not the player typing, which AutoTrade's accepting asks for.
                 crate::botwords::Word::AutoTrade(args) => self.trade_command(&args, false),
+                crate::botwords::Word::TradeShop(args) => self.trade_shop_word(&args, false),
                 word => self.answer_word(&verb, word, false),
             })
             .unwrap_or_else(|why| why)
@@ -2914,6 +2973,18 @@ impl Native {
         });
     }
 
+    /// Keeps the fellows' vitals coming while Heal Others or Follow and Assist runs in a
+    /// fellowship: the server sends them only to a client that asked.
+    fn watch_fellows(&mut self, frame: &mut HookFrame<'_>) {
+        let wanted = self.engine.is_on(BotFeature::Follow)
+            || (self.engine.is_on(BotFeature::Vitals) && self.in_force.heal.heals_others());
+        let on = wanted && frame.view.fellowship().is_some();
+        if on != self.watching_fellows {
+            self.watching_fellows = on;
+            frame.request(pyreal_client_contract::UiRequest::FellowshipWatch { on });
+        }
+    }
+
     /// Who is about: the fellows, the player's characters the other clients said they are, where
     /// each is and what is known of it; and the heals on others the character knows.
     fn party(&self, frame: &HookFrame<'_>) -> Party {
@@ -3057,7 +3128,39 @@ impl Native {
 
     /// A request from the window or a key, carried out at the next tick.
     pub fn ask(&mut self, ask: Ask) {
+        // Hunting a route turned off by the player ends navigation.
+        let ask = match ask {
+            Ask::Switch(BotFeature::CombatRoute, false) => Ask::EndNavigation,
+            a => a,
+        };
         self.asks.push(ask);
+    }
+
+    /// Start on the Navigation window: the saved route open there made the one Hunting a route
+    /// follows, Hunting a route turned on, and a paused run resumed.
+    pub fn start_navigation(&mut self) {
+        if self.engine.meta().is_none() && !self.nav_is_hunts() {
+            if let Some(file) = self.route_edit.file.clone() {
+                self.nav_follow(&file);
+            }
+        }
+        // Hunting an area and Hunting a route are not on together.
+        if self.engine.is_on(BotFeature::CombatRoam) {
+            self.asks.push(Ask::Switch(BotFeature::CombatRoam, false));
+        }
+        self.asks.push(Ask::Switch(BotFeature::CombatRoute, true));
+        if matches!(self.engine.phase(), pyreal_automation::Phase::Paused { .. }) {
+            self.asks.push(Ask::Resume);
+        }
+    }
+
+    /// Navigation ended: no route chosen, the Patrol key off, and the route held dropped.
+    fn end_navigation(&mut self) {
+        let mut w = self.where_to_hunt.clone();
+        w.route = None;
+        w.patrol = false;
+        self.set_where_to_hunt(w);
+        self.drop_route();
     }
 
     /// One frame: the requests and the input since the last, the frame's facts, the policy, one
@@ -3094,6 +3197,8 @@ impl Native {
         }
         if !self.inputs.is_empty() {
             self.autotrade.note_input(frame.local_time);
+            self.trade_shop.note_input(frame.local_time);
+            self.buff_bot.note_input(frame.local_time);
         }
         for input in std::mem::take(&mut self.inputs) {
             self.engine.note_input(input);
@@ -3185,11 +3290,15 @@ impl Native {
         self.fellow_step(asked, frame, actions);
         // After `carry_out`, whose halt would drop what AutoTrade had just queued.
         self.trade_step(frame, actions, chat_out);
+        self.trade_shop_step(frame, chat_out);
+        self.watch_fellows(frame);
+        self.buff_bot_step(frame, actions, chat_out);
         self.recalls(frame, actions, chat_out);
         // After the engine's halt from the pause is carried out, so it drops nothing of the job's.
         self.scribe_step(frame, actions);
         self.scribe_look(frame);
         self.auto_confirm_step(frame);
+        self.tinker_step(frame);
         // RynthAi's Chat Messages: a kind shown in the chat while its switch is on; the metas
         // hear every line either way.
         for (kind, line) in self.engine.take_routine() {
@@ -3324,11 +3433,13 @@ impl Native {
                 self.scribe_abort("everything was stopped");
                 self.engine.stop_all(&mut self.world);
                 self.stop_patrols("everything was stopped");
+                self.end_navigation();
             }
             Ask::Panic => {
                 self.scribe_abort("everything was stopped");
                 self.engine.panic(&mut self.world);
                 self.stop_patrols("everything was stopped");
+                self.end_navigation();
             }
             Ask::Switch(f, on) => {
                 // A route walked to its end starts over at step 1 when turned on again.
@@ -3370,6 +3481,10 @@ impl Native {
             Ask::Toggle(f, i, on) => {
                 self.engine.set_toggle(f, usize::from(i), on);
                 self.kept.toggled(f, i, on);
+            }
+            Ask::EndNavigation => {
+                self.carry_ask(Ask::Switch(BotFeature::CombatRoute, false));
+                self.end_navigation();
             }
         }
         if matches!(ask, Ask::StopAll | Ask::Panic) {
@@ -3517,7 +3632,8 @@ impl Native {
             self.in_flight.clear();
         }
         // An action the engine stopped waiting for leaves the host's queue, so the next is not
-        // held behind it. The rest of the queue and the navigation are left alone.
+        // held behind it, and a walk of its own stops, else it would pull the character from the
+        // next. The rest of the queue and any other movement are left alone.
         for id in std::mem::take(&mut self.world.timed_out) {
             let host = self
                 .in_flight
@@ -3526,6 +3642,9 @@ impl Native {
             if let Some(h) = host {
                 self.in_flight.remove(&h);
                 actions.drop_action(NATIVE, h);
+                if nav.works_on(NATIVE, h) {
+                    let _ = nav.stop(NATIVE);
+                }
             }
         }
         if std::mem::take(&mut self.world.peace) {
@@ -3776,6 +3895,9 @@ impl Native {
                     } else {
                         nav.steer_as_walk(self.where_to_hunt.steering);
                     }
+                    if here.is_some_and(|h| crate::nav::walks_up_to_trap(&traps, &h, &target)) {
+                        nav.walk_up();
+                    }
                     // The dungeon hunt's walks open a closed door near on their way, Open Doors on
                     // or not (`AskForDoorAhead`).
                     let hunt_walk = self.dun_hunt.walks(self.hunt.route().as_ref()).then_some(
@@ -3796,11 +3918,12 @@ impl Native {
                         }
                     }
                 } else {
-                    let target = pyreal_client_runtime::travel::TravelTarget::Place(target);
+                    let goal = pyreal_client_runtime::travel::TravelTarget::Place(target);
                     let on_foot = crate::nav::on_foot();
-                    for s in nav.start_journey(NATIVE, host_id, target, on_foot, false) {
+                    for s in nav.start_journey(NATIVE, host_id, goal, on_foot, false) {
                         actions.settle_later(s);
                     }
+                    nav.journey_ends_within(target, f64::from(within));
                 }
                 continue;
             }
@@ -3862,12 +3985,13 @@ impl Native {
             }
             // A route's person to talk to: the nearest of that name, used.
             let cmd = match cmd {
-                Command::UseNamed { name, within } => {
-                    match crate::nav::nearest_named(frame, &name, f64::from(within)) {
+                Command::UseNamed { name, within, spot } => {
+                    match crate::nav::nearest_named(frame, &name, f64::from(within), spot.as_ref())
+                    {
                         Some(object) => Command::Use(object.0),
                         None => {
                             let why = if within.is_finite() {
-                                format!("no {name} within {within:.0} metres")
+                                format!("no {name} within {within:.0} meters")
                             } else {
                                 format!("no {name} in sight")
                             };
@@ -3998,6 +4122,7 @@ impl Native {
                         crate::nav::Goal::Follow {
                             object,
                             range: f64::from(range),
+                            portals: self.where_to_hunt.follow_portals,
                         }
                     }
                     _ => crate::nav::Goal::MoveTo {
@@ -4005,8 +4130,13 @@ impl Native {
                         range: f64::from(range),
                     },
                 };
+                let follows = matches!(goal, crate::nav::Goal::Follow { .. });
                 if let Some(s) = nav.start(NATIVE, host_id, goal, now) {
                     actions.settle_later(s);
+                }
+                // With Open Doors on, a follow opens a door shut right in front of it.
+                if let Some(doors) = self.where_to_hunt.opens_doors().filter(|_| follows) {
+                    nav.open_doors_on_walk(doors);
                 }
                 continue;
             }
@@ -4120,6 +4250,7 @@ impl Native {
         self.last_health = health;
         for (host_id, r) in std::mem::take(&mut self.settled) {
             self.trade_settled(host_id, &r);
+            self.buff_bot_settled(host_id);
             self.settle(host_id, r);
         }
         // The character is read only while automation is in use: the era's catalogue costs a
@@ -4136,6 +4267,7 @@ impl Native {
         {
             self.kits_looked = frame.local_time;
             self.kits_observe(frame);
+            self.tinker_observe(frame);
         }
         let due = self
             .built
@@ -4187,6 +4319,7 @@ impl Native {
         // Recharge Items with the macro off reads it too.
         let read = in_use
             || ammo_asked
+            || self.tell_features_on()
             || self.need_asked.load(std::sync::atomic::Ordering::Relaxed)
             || self.engine.off_duty_wanted();
         if read && due {
@@ -4197,6 +4330,12 @@ impl Native {
                 if self.engine.is_on(BotFeature::Follow) || others || !self.asks.is_empty() {
                     self.world.obs.party = Some(Arc::new(self.party(frame)));
                 }
+                // Whom a follow route may name.
+                self.world.obs.people = if self.engine.is_on(BotFeature::CombatRoute) {
+                    people(frame)
+                } else {
+                    Vec::new()
+                };
                 let c = Arc::new(c);
                 self.world.obs.components_out =
                     self.away_host.components_out(&c, self.engine.any_on());
@@ -4245,7 +4384,19 @@ impl Native {
                 .cloned()
                 .collect();
             self.fighting.set_pet_names(&names);
+            let hunt = self.where_to_hunt.settings();
+            self.fighting.set_use_names(
+                &hunt.use_names,
+                pyreal_automation::hunt::use_passing::reach_metres(hunt.use_reach),
+            );
             let mut field = self.fighting.build(frame);
+            // Not appraised yet, or 40 "Unknown": the weakness tables' species, as RynthAi's.
+            {
+                let t = self.weakness.shared.borrow();
+                for m in &mut field.monsters {
+                    m.species = t.species_of(m.wcid, &m.name, m.species);
+                }
+            }
             field.hazard_cells = self.dun_patrol.hazards.get_hazard_cells();
             field
                 .hazard_cells
@@ -4801,7 +4952,14 @@ fn restorative_of(
         restoration,
         count: w.pwd.stack_size.map_or(1, u32::from),
         read,
+        one_click: kind == RestorativeKind::Kit && one_click(w.pwd.useability),
     })
+}
+
+/// Whether an item's useability (int 16) names a use and no target, as a one-click kit's does.
+fn one_click(useability: Option<u32>) -> bool {
+    useability
+        .is_some_and(|u| u != 0 && u & pyreal_client_model::weenie::item_useable::TARGET_MASK == 0)
 }
 
 /// A worn item's mana and the most it holds, as last appraised.
@@ -4968,8 +5126,19 @@ mod tests {
     use pyreal_automation::{Clock, FakeClock, Log, Method, Vital, VitalEffect, Vitals, WallTime};
     use pyreal_plugin_api::{BotFeature, Value};
 
-    use super::{follow_settings, heal_settings, may_wield, vital_spell_of, Native, NATIVE, WHERE};
+    use super::{
+        follow_settings, heal_settings, may_wield, one_click, vital_spell_of, Native, NATIVE, WHERE,
+    };
     use crate::peers::PeerMessage;
+
+    #[test]
+    fn a_kit_whose_use_names_no_target_is_one_click() {
+        // A retail kit is used from the pack on oneself or another.
+        assert!(!one_click(Some(0x000A_0008)));
+        assert!(one_click(Some(0x0000_0008)));
+        assert!(!one_click(Some(0)));
+        assert!(!one_click(None));
+    }
 
     fn native() -> Native {
         let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(WallTime {
@@ -5030,7 +5199,7 @@ mod tests {
         let mut n = native();
         assert_eq!(
             n.meta_setting("ApproachDistance", "7").as_deref(),
-            Ok("Auto-Combat's approach range is 7 metres.")
+            Ok("Auto-Combat's approach range is 7 meters.")
         );
         assert!((n.combat.settings().approach - 7.0).abs() < f32::EPSILON);
         assert!(n.meta_setting("CastDispelSelf", "true").is_ok());
@@ -5274,6 +5443,22 @@ mod tests {
         assert_eq!(may_wield(Some(&at_level(100))), Some(true));
         assert_eq!(may_wield(Some(&AppraisalView::default())), Some(true));
         assert_eq!(may_wield(None), None, "not appraised yet");
+    }
+
+    /// A file from before Heal Others had its switch heals others by its lines alone, and goes on
+    /// doing so.
+    #[test]
+    fn heal_others_starts_off_and_stays_on_where_a_line_was_set_before_its_switch() {
+        for (text, on) in [
+            ("", false),
+            ("health_others_below = 0\n", false),
+            ("health_others_below = 40\n", true),
+            ("mana_others_below = 20\n", true),
+            ("heal_others = false\nhealth_others_below = 40\n", false),
+            ("heal_others = true\n", true),
+        ] {
+            assert_eq!(heal_settings(text).0.heal_others, on, "{text:?}");
+        }
     }
 
     #[test]

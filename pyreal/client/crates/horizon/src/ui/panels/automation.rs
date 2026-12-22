@@ -111,7 +111,75 @@ pub struct KitRow {
     pub blocked: String,
 }
 
-/// RynthSuite's Crafting window: Auto-confirm crafting and Make Kits.
+/// The tinkering calculator's benches, in its tab order.
+pub const TINKER_BENCHES: [&str; 6] = ["Armor", "Melee", "Missile", "Caster", "Jewelry", "Items"];
+
+/// One salvage the bench applies, as the calculator's table shows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TinkerRow {
+    /// The salvage's material id, as `/ra tinker count` takes it.
+    pub material: u32,
+    pub name: String,
+    pub effect: String,
+    /// Repeatable, so the count goes up to 10; otherwise it is on or off.
+    pub tink: bool,
+    pub imbue: bool,
+    pub count: u32,
+    /// The full bags of it in the pack.
+    pub bags: u32,
+}
+
+/// One of the bench's items in the pack.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TinkerItemRow {
+    pub id: u32,
+    pub name: String,
+    /// Its workmanship and tinks, in words.
+    pub about: String,
+    /// Its tinks are not known until it is assessed.
+    pub unassessed: bool,
+}
+
+/// One planned application: what, at how many tinks, with which bag, and its chance or why it
+/// has none.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TinkerStepRow {
+    pub name: String,
+    pub tinks: u32,
+    pub bag: String,
+    pub chance: String,
+    /// It has no chance.
+    pub blocked: bool,
+    /// Its chance is under Min Chance, so Apply leaves it out.
+    pub under: bool,
+}
+
+/// The Crafting window's tinkering calculator.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TinkerView {
+    /// The bench, by its place in [`TINKER_BENCHES`].
+    pub bench: usize,
+    pub items: Vec<TinkerItemRow>,
+    pub item: Option<usize>,
+    pub rows: Vec<TinkerRow>,
+    pub steps: Vec<TinkerStepRow>,
+    /// The chance the whole plan works, in a sentence; empty with one step or none.
+    pub all: String,
+    /// The bench's skills, in words.
+    pub skills: String,
+    /// Assessments still to ask.
+    pub assessing: usize,
+    /// Min Chance: Apply tries no step under it.
+    pub floor: u32,
+    /// Tinkering goes, what it does and how the last run went.
+    pub running: bool,
+    pub status: String,
+    pub last: String,
+    /// Why Apply can't be used now, empty when it can.
+    pub apply_off: String,
+}
+
+/// RynthSuite's Crafting window: Auto-confirm crafting, Make Kits and the tinkering calculator.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CraftingView {
     pub auto_confirm: bool,
@@ -131,6 +199,60 @@ pub struct CraftingView {
     pub below: u32,
     pub up_to: u32,
     pub auto_status: String,
+    pub tinker: TinkerView,
+}
+
+/// One Trade Shop listing as its window shows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TradeShopRow {
+    pub label: String,
+    pub price: u64,
+    /// For sale; off, listed but not sold.
+    pub enabled: bool,
+    /// The ways to pay it, in words.
+    pub pays: String,
+    /// For a text listing, who holds it.
+    pub held_by: String,
+}
+
+/// The Trade Shop's sale waiting for the player's Accept Sale.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TradeShopSale {
+    pub buyer: String,
+    pub item: String,
+    pub price: u64,
+    /// The ways to pay it, in words.
+    pub price_words: String,
+    pub paid: String,
+    /// A text listing, handed over by the player after the trade.
+    pub text_listing: bool,
+}
+
+/// RynthSuite's Trade Shop window.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TradeShopView {
+    pub on: bool,
+    pub status: String,
+    pub sale: Option<TradeShopSale>,
+    pub text_listings: bool,
+    pub confirm_each_sale: bool,
+    pub rows: Vec<TradeShopRow>,
+    pub take_pyreals: bool,
+    pub take_notes: bool,
+    pub take_keys: bool,
+    pub pyreals_per_key: u64,
+    /// What it takes, in words.
+    pub rates_line: String,
+    pub advertise: bool,
+    /// The channel's place in the window's list: Trade, General, LFG, Roleplay, Society, Local.
+    pub channel: usize,
+    pub advertise_minutes: u32,
+    pub prefix: String,
+    /// The last sales, newest last.
+    pub sales: Vec<String>,
+    /// Why the world doesn't allow the shop, or its adverts.
+    pub refused: Option<String>,
+    pub adverts_refused: Option<String>,
 }
 
 /// What the run controller hands the windows each frame. The gate is not here: each window reads
@@ -172,6 +294,8 @@ pub struct AutomationView {
     pub timed: [Vec<TimedRow>; 3],
     /// RynthSuite's Crafting window, once a character is in the world.
     pub crafting: Option<CraftingView>,
+    /// RynthSuite's Trade Shop window, once a character is in the world.
+    pub trade_shop: Option<TradeShopView>,
 }
 
 /// The Mini Remote's pet line.
@@ -231,6 +355,10 @@ pub enum AutomationRequest {
     /// Open the plugin panel (`/plugin`), which lists the Lua scripts and plugins: RynthAi's Lua
     /// button.
     PluginPanel,
+    /// Start on the Navigation window: its route walked, with RynthSuite running.
+    NavStart,
+    /// End Navigation: Hunting a route off, with no route or patrol kept.
+    EndNavigation,
 }
 
 /// A row of the RynthAi panel's Loaded files drawer, whose files have a file menu.

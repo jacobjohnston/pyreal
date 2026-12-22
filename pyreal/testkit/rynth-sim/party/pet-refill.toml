@@ -1,0 +1,55 @@
+name = "pet-refill"
+about = "A summoner's pet fights in Holtburg. Between fights her essence is refilled with an Encapsulated Spirit once it holds 49 charges or fewer."
+minutes = 6
+# The helper makes the monsters: a developer's character goes by another name, and by other settings.
+console_after = ["set-accountaccess sim1 Developer"]
+
+[[player]]
+name = "Vessa"
+recipe = "summoner"
+at = "0xA9B40019 84 7.1 94"
+every_spell = true
+items = [{ class = 48959 }, { class = 49485, count = 5 }, { class = 691, count = 50 }, { class = 689, count = 50 }, { class = 686, count = 50 }, { class = 688, count = 50 }, { class = 687, count = 50 }, { class = 690, count = 100 }]
+
+[player.settings.auto_combat.summons]
+summon = true
+refill = true
+refill_at = 49
+essences = ["Fire Elemental Essence (50)"]
+
+[[player.step]]
+after = 3
+act = ["on vitals", "on combat"]
+
+[[player.step]]
+after = 200
+act = []
+
+[[player]]
+name = "Penny"
+recipe = "two-handed"
+at = "0xA9B40019 86 5.1 94"
+
+[[player.step]]
+after = 6
+act = ["say @create 2576", "say @create 2576", "say @create 2576"]
+
+[[player.step]]
+after = 80
+act = ["say @create 2576", "say @create 2576", "say @create 2576"]
+
+[[player.step]]
+after = 80
+act = []
+
+[[expect]]
+about = "The summoner called her pet"
+who = "Vessa"
+log = "summoning a pet from the Fire Elemental Essence (50)"
+at_least = 1
+
+[[expect]]
+about = "The server refilled the essence"
+who = "Vessa"
+log = "is refilled, as the server says"
+at_least = 1

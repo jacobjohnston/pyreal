@@ -415,6 +415,40 @@ fn an_empty_essence_is_refilled_from_a_spirit_then_summoned_from() {
 }
 
 #[test]
+fn refill_at_or_below_tops_an_essence_up_between_fights_only() {
+    let low = |at: u32| {
+        let mut f = summoner(CombatSettings {
+            pet_refill_at: at,
+            ..CombatSettings::default()
+        });
+        f.field.pets[0].charges = Some(3);
+        f.field.spirits = vec![SPIRIT];
+        f
+    };
+    // No monster near: refilled at 3 charges with the line at 5, and nothing summoned.
+    let mut f = low(5);
+    f.field.monsters.clear();
+    on(&mut f);
+    f.run(40);
+    assert_eq!(refills(&f), 1, "{:?}", f.commands());
+    assert_eq!(uses(&f, ESSENCE), 0);
+    // At 0, or over the line, it waits to be empty.
+    for at in [0, 2] {
+        let mut f = low(at);
+        f.field.monsters.clear();
+        on(&mut f);
+        f.run(40);
+        assert_eq!(refills(&f), 0, "line {at}: {:?}", f.commands());
+    }
+    // A monster near: the pet is summoned, not refilled.
+    let mut f = low(5);
+    on(&mut f);
+    f.run(40);
+    assert_eq!(refills(&f), 0, "{:?}", f.commands());
+    assert_eq!(uses(&f, ESSENCE), 1);
+}
+
+#[test]
 fn an_essence_the_server_calls_empty_with_no_spirit_waits_for_one() {
     let mut f = summoner(CombatSettings::default());
     f.field.pets[0].charges = Some(0);
@@ -430,6 +464,27 @@ fn an_essence_the_server_calls_empty_with_no_spirit_waits_for_one() {
     f.run(300);
     assert_eq!(refills(&f), 1);
     assert_eq!(uses(&f, ESSENCE), 2, "{:?}", f.commands());
+}
+
+#[test]
+fn a_dry_essence_hands_over_to_another_carried_copy_of_its_name() {
+    const COPY: u32 = ESSENCE + 0x10;
+    let mut f = summoner(CombatSettings::default());
+    f.field.pets[0].charges = Some(0);
+    f.field.pets.push(essence(COPY, FIRE, 10, DamageType::Fire));
+    on(&mut f);
+    f.run(100);
+    assert_eq!(uses(&f, COPY), 1, "{:?}", f.commands());
+    assert!(uses(&f, ESSENCE) <= 1, "the dry one is tried once at most");
+    assert_eq!(refills(&f), 0, "no spirit carried");
+
+    // The first copy resting after its use, the next copy is not held back by it.
+    let mut f = summoner(CombatSettings::default());
+    f.field.pets.push(essence(COPY, FIRE, 10, DamageType::Fire));
+    on(&mut f);
+    unheard(&mut f, 12);
+    assert_eq!(uses(&f, ESSENCE), 1, "{:?}", f.commands());
+    assert_eq!(uses(&f, COPY), 1, "{:?}", f.commands());
 }
 
 #[test]
@@ -468,7 +523,10 @@ fn a_summon_refused_as_too_recent_tries_the_same_essence_again_in_five_seconds()
     on(&mut f);
     f.run(20);
     assert_eq!(uses(&f, ESSENCE), 1, "{:?}", f.commands());
-    assert!(logged(&f, "as used too recently"));
+    assert!(logged(
+        &f,
+        "is on cooldown. All essences share a summon timer."
+    ));
     f.run(50);
     assert_eq!(uses(&f, COLD_ESSENCE), 0, "no other essence is tried");
     assert_eq!(
@@ -509,7 +567,7 @@ fn refills_that_still_read_empty_rest_the_essence_five_minutes() {
     on(&mut f);
     unheard(&mut f, 90);
     assert_eq!(refills(&f), 2, "{:?}", f.commands());
-    assert!(logged(&f, "still reads empty, so it waits 5 minutes"));
+    assert!(logged(&f, "still appears empty after"));
     unheard(&mut f, 510);
     let n = refills(&f);
     assert!((2..=4).contains(&n), "{n} refills in ten minutes");
@@ -535,6 +593,60 @@ fn a_pet_out_that_is_none_of_the_summoners_does_not_stop_a_summon() {
     on(&mut f);
     f.run(30);
     assert_eq!(uses(&f, ESSENCE), 0);
+}
+
+#[test]
+fn a_pet_named_by_part_of_its_essence_or_summoned_by_hand_holds_the_slot() {
+    const GOLEM: &str = "Sandstone Golem Essence (50)";
+    // Named by one word of a listed essence's name.
+    let mut f = summoner(CombatSettings {
+        pets: vec![GOLEM.to_owned()],
+        ..CombatSettings::default()
+    });
+    f.field.pets = vec![essence(ESSENCE, GOLEM, 10, DamageType::Bludgeon)];
+    f.field.pets_out = vec![pet_out(0x0900_0003, "Ethangar's Golem")];
+    on(&mut f);
+    f.run(30);
+    assert_eq!(uses(&f, ESSENCE), 0, "{:?}", f.commands());
+
+    // Summoned by hand from a combat essence carried and never listed.
+    let mut f = summoner(CombatSettings::default());
+    f.field
+        .pets
+        .push(essence(COLD_ESSENCE, GOLEM, 10, DamageType::Bludgeon));
+    f.field.pets_out = vec![pet_out(0x0900_0004, "Ethangar's Golem")];
+    on(&mut f);
+    f.run(30);
+    assert_eq!(uses(&f, ESSENCE), 0, "{:?}", f.commands());
+
+    // A word that is only part of one in the essence's name is no match.
+    let mut f = summoner(CombatSettings::default());
+    f.field.pets_out = vec![pet_out(0x0900_0005, "Ethangar's Nat")];
+    f.serving = false;
+    on(&mut f);
+    f.run(20);
+    assert_eq!(uses(&f, ESSENCE), 1, "{:?}", f.commands());
+}
+
+#[test]
+fn an_essense_as_conquest_spells_it_is_summoned_from_and_its_pet_holds_the_slot() {
+    const COAL: &str = "Coal Fist Essense";
+    let listed = || CombatSettings {
+        pets: vec![COAL.to_owned()],
+        ..CombatSettings::default()
+    };
+    let mut f = summoner(listed());
+    f.field.pets = vec![essence(ESSENCE, COAL, 10, DamageType::Fire)];
+    on(&mut f);
+    f.run(20);
+    assert_eq!(uses(&f, ESSENCE), 1, "{:?}", f.commands());
+
+    let mut f = summoner(listed());
+    f.field.pets = vec![essence(ESSENCE, COAL, 10, DamageType::Fire)];
+    f.field.pets_out = vec![pet_out(0x0900_0006, "Ethangar's Coal Fist")];
+    on(&mut f);
+    f.run(30);
+    assert_eq!(uses(&f, ESSENCE), 0, "{:?}", f.commands());
 }
 
 #[test]
@@ -643,6 +755,80 @@ fn drudge(id: u32, metres: f32) -> Monster {
 }
 
 #[test]
+fn species_by_name() {
+    let with = Matching::default();
+    let yes = |e: &str, m: &Monster| holds(e, m, &with);
+    let m = drudge(1, 4.0);
+    assert!(yes("species==Drudge", &m));
+    assert!(yes("species!=Olthoi", &m));
+    // A name with a space is quoted.
+    let wasp = Monster {
+        species: Some(9),
+        ..monster(2, "Phyntos Wasp", 4.0)
+    };
+    assert!(yes("species==\"Phyntos Wasp\"", &wasp));
+    // 40 "Unknown" takes the type its name says; with no keyword it is Unknown.
+    let ravener = Monster {
+        species: Some(40),
+        ..monster(3, "Drudge Ravener", 4.0)
+    };
+    assert!(yes("species==drudge", &ravener));
+    let beast = Monster {
+        species: Some(40),
+        ..monster(4, "Lag Beast", 4.0)
+    };
+    assert!(yes("species==Unknown", &beast));
+    // Not known: empty, so no type matches.
+    let unknown = monster(5, "Drudge Skulker", 4.0);
+    assert!(!yes("species==Drudge", &unknown));
+    assert!(yes("species==\"\"", &unknown));
+}
+
+#[test]
+fn the_creature_types_page_lists_each_type() {
+    use crate::combat::creature_type;
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/creature-types.md");
+    let page = std::fs::read_to_string(path).expect("the page is there");
+    let listed: Vec<&str> = page
+        .lines()
+        .filter(|l| l.starts_with("| ") && l.as_bytes()[2].is_ascii_digit())
+        .collect();
+    let types: Vec<String> = (1..)
+        .map(|k| (k, creature_type::name(k)))
+        .take_while(|(k, n)| *n != format!("type {k}"))
+        .map(|(k, n)| format!("| {k} | {n} |"))
+        .collect();
+    assert_eq!(listed, types);
+}
+
+#[test]
+fn species_by_number() {
+    let with = Matching::default();
+    let yes = |e: &str, m: &Monster| holds(e, m, &with);
+    let m = drudge(1, 4.0);
+    for e in ["species==3", "Species == 3", "3==species", "species!=1"] {
+        assert!(yes(e, &m), "{e}");
+    }
+    for e in ["species!=3", "species==1", "1==species", "species==40"] {
+        assert!(!yes(e, &m), "{e}");
+    }
+    assert!(yes("species==3 && species==Drudge", &m));
+    assert!(yes("species==1 || species==3", &m));
+    // 40 "Unknown" takes the type its name says, as by name.
+    let ravener = Monster {
+        species: Some(40),
+        ..monster(3, "Drudge Ravener", 4.0)
+    };
+    assert!(yes("species==3", &ravener));
+    // Not known: 0.
+    let unknown = monster(5, "Drudge Skulker", 4.0);
+    assert!(!yes("species==3", &unknown));
+    assert!(yes("species!=3", &unknown));
+    assert!(yes("species==0", &unknown));
+}
+
+#[test]
 fn match_expressions_read_as_vtank_and_rynthai_read_them() {
     let m = drudge(1, 4.0);
     let with = Matching::default();
@@ -650,8 +836,8 @@ fn match_expressions_read_as_vtank_and_rynthai_read_them() {
     assert!(yes("range<5"));
     assert!(!yes("range>5"));
     assert!(yes("maxhp>=120 && typeid==7"));
-    assert!(yes("species==3 || false"));
-    assert!(!yes("species==4 || false"));
+    assert!(yes("species==drudge || false"));
+    assert!(!yes("species==mosswart || false"));
     assert!(
         yes("name#drudge"),
         "without regular expressions, a part of the name"

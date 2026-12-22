@@ -213,8 +213,9 @@ pub struct DispelSpell {
 }
 
 /// The Vulnerabilities on `c` that run out (a worn item's own spell never comes off), with the
-/// family's name.
-fn vulnerabilities(c: &Character) -> Vec<(String, u32)> {
+/// family's name, the difficulty and the spell. Only these are dispelled, so Mire Foot and Vitae
+/// never are, as RynthAi's `BuffManager.Dispel`.
+fn vulnerabilities(c: &Character) -> Vec<(String, u32, u32)> {
     let cat = &c.book.catalogue;
     let mut out = Vec::new();
     for name in VULNERABILITIES {
@@ -224,7 +225,11 @@ fn vulnerabilities(c: &Character) -> Vec<(String, u32)> {
             .iter()
             .filter(|e| e.left.is_some() && cats.contains(&e.category))
         {
-            out.push((name.trim_end_matches(" Other").to_owned(), e.difficulty));
+            out.push((
+                name.trim_end_matches(" Other").to_owned(),
+                e.difficulty,
+                e.spell,
+            ));
         }
     }
     out
@@ -271,6 +276,8 @@ pub struct Restorative {
     pub count: u32,
     /// Its appraisal has been read.
     pub read: bool,
+    /// A kit whose use names no target, as a server's one-click kits: used with a plain use.
+    pub one_click: bool,
 }
 
 /// How an era works out a healing kit's chance: the skill is multiplied by the trained or
@@ -488,6 +495,17 @@ pub struct HealSettings {
     pub health_others_below: u32,
     pub stamina_others_below: u32,
     pub mana_others_below: u32,
+    /// Heal Others' switch, off to start as RynthAi's: none of the three lines is acted on.
+    pub heal_others: bool,
+    /// How far in metres another character may be for the Other spells (Heal Others Range).
+    pub others_range: u32,
+    /// Infuse Others only while the character's own mana is over this percent.
+    pub infuse_own_mana_above: u32,
+    /// Top Off To: one cast on under a line is followed by more until the vital reaches these
+    /// percents; one not above its line is off.
+    pub health_others_to: u32,
+    pub stamina_others_to: u32,
+    pub mana_others_to: u32,
     /// Recovery Retry: after the server refuses a recovery spell (a heal, Revitalize, Stamina to
     /// Health or Stamina to Mana) for mana, it is tried again after this many milliseconds, while
     /// Mana Conversion's roll may let it through. Within [`RECOVERY_RETRY_MS`].
@@ -534,6 +552,12 @@ impl Default for HealSettings {
             health_others_below: 0,
             stamina_others_below: 0,
             mana_others_below: 0,
+            heal_others: false,
+            others_range: OTHERS_RANGE,
+            infuse_own_mana_above: 50,
+            health_others_to: 0,
+            stamina_others_to: 0,
+            mana_others_to: 0,
             recovery_retry_ms: *RECOVERY_RETRY_MS.start(),
             weapons_back: false,
             cast_dispel_self: false,
@@ -554,8 +578,11 @@ const RECOVERY_STALE: Duration = Duration::from_secs(7);
 /// The Mana Conversion skill, as the skill table numbers it: trained, a cast's cost is rolled and
 /// may come under what the spell table says.
 pub const MANA_CONVERSION: u32 = 0x10;
-/// Spells on another character wait until it is this close, in metres, as Follow and Assist's.
-pub const OTHERS_REACH: f32 = 20.0;
+/// Heal Others Range's usual metres, as Follow and Assist's reach, and its bounds.
+pub const OTHERS_RANGE: u32 = 20;
+pub const OTHERS_RANGE_BOUNDS: std::ops::RangeInclusive<u32> = 1..=200;
+/// A top-off run with no cast for this long is over, as RynthAi's.
+const TOP_OFF_HOLD: Duration = Duration::from_secs(30);
 /// After a cast on another character, its vitals are given this long to show it before another.
 const OTHERS_SETTLE: Duration = Duration::from_secs(3);
 /// The most stamina refills in one run up to the Re-stam To line.
@@ -634,10 +661,29 @@ impl HealSettings {
         }
     }
 
-    /// Whether any of the others' lines is set: Auto-Heal then needs to know who is about.
+    /// The percent another character's `v` is topped off to after a cast under its line; 0 off.
+    #[must_use]
+    pub const fn others_to(&self, v: Vital) -> u32 {
+        let (line, to) = match v {
+            Vital::Health => (self.health_others_below, self.health_others_to),
+            Vital::Stamina => (self.stamina_others_below, self.stamina_others_to),
+            Vital::Mana => (self.mana_others_below, self.mana_others_to),
+        };
+        if line > 0 && to > line {
+            to
+        } else {
+            0
+        }
+    }
+
+    /// Whether Heal Others is on with any of its lines set: Auto-Heal then needs to know who is
+    /// about.
     #[must_use]
     pub const fn heals_others(&self) -> bool {
-        self.health_others_below > 0 || self.stamina_others_below > 0 || self.mana_others_below > 0
+        self.heal_others
+            && (self.health_others_below > 0
+                || self.stamina_others_below > 0
+                || self.mana_others_below > 0)
     }
 
     /// The least chance in percent method `m` needs for `v` before a surer one later goes first.
@@ -697,6 +743,23 @@ impl HealSettings {
             "health_others_below" => &mut self.health_others_below,
             "stamina_others_below" => &mut self.stamina_others_below,
             "mana_others_below" => &mut self.mana_others_below,
+            "health_others_to" => &mut self.health_others_to,
+            "stamina_others_to" => &mut self.stamina_others_to,
+            "mana_others_to" => &mut self.mana_others_to,
+            "infuse_own_mana_above" => &mut self.infuse_own_mana_above,
+            "heal_others" => {
+                self.heal_others = yes()?;
+                return Ok(());
+            }
+            "others_range" => {
+                let m = value
+                    .trim()
+                    .parse::<u32>()
+                    .map_err(|_| format!("Enter {key} in meters."))?;
+                self.others_range =
+                    m.clamp(*OTHERS_RANGE_BOUNDS.start(), *OTHERS_RANGE_BOUNDS.end());
+                return Ok(());
+            }
             "recovery_retry_ms" => {
                 let ms = value
                     .trim()
@@ -961,7 +1024,7 @@ impl Unusable {
             Self::NoPotion(v) => format!("No potion that restores {} is in the pack.", v.name()),
             Self::PotionsOff => "No potion is drunk because Use Potions is off.".to_owned(),
             Self::NoFood(v) => format!("No food that restores {} is in the pack.", v.name()),
-            Self::MagicStance => "Kits wait while the character is in the magic stance.".to_owned(),
+            Self::MagicStance => "Kit use paused in magic mode.".to_owned(),
         }
     }
 
@@ -1050,6 +1113,18 @@ impl VitalPlan {
 }
 
 /// Each restorative's vital and boost, from its own appraisal or another of the same name's.
+/// The use of `kit` on the character: a plain use for a one-click kit, which takes no target.
+fn kit_use(c: &Character, kit: u32) -> Command {
+    if c.restoratives.iter().any(|r| r.id == kit && r.one_click) {
+        Command::Use(kit)
+    } else {
+        Command::UseOn {
+            item: kit,
+            target: c.id,
+        }
+    }
+}
+
 fn known(c: &Character) -> Vec<Restorative> {
     let read: BTreeMap<&str, &Restorative> = c
         .restoratives
@@ -1290,6 +1365,8 @@ struct Dispel {
     /// For the spell, the caster from the pack to hold first.
     swap: Option<u32>,
     vulnerability: String,
+    /// For an item, the Vulnerabilities' spells it is used on.
+    on: Vec<u32>,
 }
 
 /// A cast on another character: who, its object, the vital, the spell and the vital's percent.
@@ -1436,6 +1513,8 @@ struct Settling {
 const SETTLE: Duration = Duration::from_secs(4);
 /// How long a dispel is given to show before another.
 const DISPEL_SETTLE: Duration = Duration::from_secs(3);
+/// How long after a dispel item's use the Vulnerabilities it was for are looked at again.
+const DISPEL_VERIFY: Duration = Duration::from_millis(2500);
 /// Weapons Back After Heals waits this long after a vitals spell, as another may follow.
 const REARM_SETTLE: Duration = Duration::from_secs(1);
 /// ...and gives up this long after it first could go, as RynthAi's.
@@ -1529,8 +1608,15 @@ pub struct AutoHeal {
     position: Option<Place>,
     /// When a cast on another character's vital may go again, by its name and the vital.
     others_rest: BTreeMap<(String, Vital), Duration>,
+    /// Top Off To's runs, by the name and the vital: the percent at the last cast and its time.
+    others_top_off: BTreeMap<(String, Vital), (u32, Duration)>,
     /// No dispel until then: the last one is given a moment to show.
     dispel_rest: Duration,
+    /// A dispel item's use to look at then: the item and the Vulnerabilities' spells it was for.
+    dispel_check: Option<(Duration, String, Vec<u32>)>,
+    /// Vulnerabilities that stayed on after a dispel item: none is used on them again this
+    /// session, as RynthAi's.
+    dispel_stays: BTreeSet<u32>,
     /// The weapons last held in a melee or missile stance (Weapons Back After Heals).
     fight_hands: Hands,
     /// When a heal, restam or remana spell of its own last went out.
@@ -1589,7 +1675,10 @@ impl AutoHeal {
             party: None,
             position: None,
             others_rest: BTreeMap::new(),
+            others_top_off: BTreeMap::new(),
             dispel_rest: Duration::ZERO,
+            dispel_check: None,
+            dispel_stays: BTreeSet::new(),
             fight_hands: Hands::default(),
             vital_cast_at: None,
             rearmed_for: None,
@@ -1663,7 +1752,7 @@ impl AutoHeal {
         }
         let vulns = vulnerabilities(c);
         // The easiest Vulnerability on: a dispel no weaker takes it off.
-        let (vulnerability, easiest) = vulns.iter().min_by_key(|(_, d)| *d).cloned()?;
+        let (vulnerability, easiest, _) = vulns.iter().min_by_key(|(_, d, _)| *d).cloned()?;
         if s.cast_dispel_self
             && self.hold_casting.is_none()
             && c.skill(School::Life.skill()).trained
@@ -1692,15 +1781,22 @@ impl AutoHeal {
                         act: Act::Cast(sp.id),
                         swap,
                         vulnerability,
+                        on: Vec::new(),
                     });
                 }
             }
         }
         if s.use_dispel_items {
+            // One that stayed on after an item is left to run out.
+            let vulns: Vec<_> = vulns
+                .iter()
+                .filter(|(_, _, sp)| !self.dispel_stays.contains(sp))
+                .collect();
             for (name, hardest) in DISPEL_ITEMS {
-                if !vulns.iter().any(|(_, d)| *d <= hardest) {
+                let on: Vec<_> = vulns.iter().filter(|(_, d, _)| *d <= hardest).collect();
+                let Some(first) = on.first() else {
                     continue;
-                }
+                };
                 if let Some((id, n)) = c
                     .dispel_items
                     .iter()
@@ -1710,15 +1806,32 @@ impl AutoHeal {
                         what: n.clone(),
                         act: Act::Item(*id),
                         swap: None,
-                        vulnerability: vulns
-                            .iter()
-                            .find(|(_, d)| *d <= hardest)
-                            .map_or(vulnerability, |(v, _)| v.clone()),
+                        vulnerability: first.0.clone(),
+                        on: on.iter().map(|(_, _, sp)| *sp).collect(),
                     });
                 }
             }
         }
         None
+    }
+
+    /// A dispel item's Vulnerabilities still on once it had time to work are set aside for the
+    /// session, so no item is used on them again.
+    fn dispel_verify(&mut self, c: &Character, now: Duration) {
+        let Some((at, item, on)) = self.dispel_check.take() else {
+            return;
+        };
+        if now < at {
+            self.dispel_check = Some((at, item, on));
+            return;
+        }
+        for (name, _, sp) in vulnerabilities(c) {
+            if on.contains(&sp) && self.dispel_stays.insert(sp) {
+                self.notes.push(format!(
+                    "{name} remained active after using {item}. Auto-Heal will skip dispel items for this effect for the rest of the session."
+                ));
+            }
+        }
     }
 
     /// The next step of a dispel: hold a caster and go into the magic stance for the spell, or
@@ -1770,7 +1883,7 @@ impl AutoHeal {
                         ActionKind::Mode,
                         AutoDomain::Heal,
                         Command::Fight(true),
-                        "going into the magic stance to dispel",
+                        "switching to magic mode to dispel",
                     ));
                 }
                 self.sent = Some(Sent::Dispel(d));
@@ -1899,6 +2012,7 @@ impl AutoHeal {
         }
         self.bad_casters.retain(|_, (t, _)| *t > now);
         self.others_rest.retain(|_, t| *t > now);
+        self.end_top_offs(now);
         self.vit.parked.retain(|_, (t, _)| *t > now);
         if self
             .recovery
@@ -1977,6 +2091,7 @@ impl AutoHeal {
         // What no longer holds may be said again when it does.
         self.said.retain(|l| notes.contains(l));
         // Its own vitals first; then a dispel, as VTank's rules go; then the others'.
+        self.dispel_verify(c, now);
         if self.job.is_none() && self.wait.is_none() && self.hold_all.is_none() {
             self.job = self.dispel_job(c, hold, now).map(Job::Dispel);
         }
@@ -2121,7 +2236,7 @@ impl AutoHeal {
             match self.recall_unready(c, now) {
                 None => {
                     self.notes.push(
-                        "Auto-Heal casts Lifestone Recall and holds the turn until it goes."
+                        "Auto-Heal casts Lifestone Recall and retains priority until the spell takes effect."
                             .to_owned(),
                     );
                     self.recall = Some(Recall {
@@ -2200,7 +2315,7 @@ impl AutoHeal {
             _ => format!("drinking {} while a heal spell lands", choice.what),
         };
         let cmd = match choice.act {
-            Act::Kit(item) => Command::UseOn { item, target: c.id },
+            Act::Kit(item) => kit_use(c, item),
             Act::Item(item) | Act::Cast(item) => Command::Use(item),
         };
         if matches!(choice.act, Act::Item(_)) {
@@ -2243,12 +2358,12 @@ impl AutoHeal {
                     r.wait.as_str()
                 };
                 format!(
-                    "The failsafe's Lifestone Recall couldn't be cast in {} s ({seen})",
+                    "Emergency Lifestone Recall was not cast within {} seconds ({seen})",
                     RECALL_GIVE_UP.as_secs()
                 )
             } else {
                 format!(
-                    "The failsafe saw no portal space after {} cast(s) of Lifestone Recall, which were refused or fizzled",
+                    "No portal space after {} failed or fizzled casts of Lifestone Recall",
                     r.sends
                 )
             };
@@ -2294,7 +2409,7 @@ impl AutoHeal {
                 ActionKind::Mode,
                 AutoDomain::Heal,
                 Command::Fight(true),
-                "going into the magic stance to recall",
+                "switching to magic mode to recall",
             )));
         }
         r.sends += 1;
@@ -2319,8 +2434,9 @@ impl AutoHeal {
     }
 
     /// Heal, Re-stam and Infuse Others: the fellow or other character of the player's in view and
-    /// within reach whose health, then stamina, then mana is furthest under its line, with the
-    /// Other spell for it; and what keeps one under its line from being restored.
+    /// within Heal Others Range whose health, then stamina, then mana is furthest under its line,
+    /// with the Other spell for it; then, with none under a line, one being topped off; and what
+    /// keeps one under its line from being restored.
     fn others_job(
         &self,
         c: &Character,
@@ -2335,68 +2451,109 @@ impl AutoHeal {
         let (Some(party), Some(me)) = (&self.party, self.position) else {
             return (None, said);
         };
-        for v in Vital::ALL {
-            let line = s.others_line(v);
-            if line == 0 {
-                continue;
-            }
-            let mut low: Vec<(u32, &crate::follow::Mate, u32)> = party
-                .mates
-                .iter()
-                .filter(|m| m.in_view && (m.fellow || m.local))
-                .filter_map(|m| {
-                    let id = m.id?;
-                    let place = m.place?;
-                    if crate::follow::distance(&me, &place) > OTHERS_REACH {
-                        return None;
-                    }
-                    let vitals = m.vitals?;
-                    let pct = vitals.percent(v)?;
-                    // One whose health is gone is dead: no heal lands on it.
-                    let alive = vitals.percent(Vital::Health).is_some_and(|h| h > 0);
-                    let resting = self
-                        .others_rest
-                        .get(&(m.name.to_lowercase(), v))
-                        .is_some_and(|t| now < *t);
-                    (alive && pct < line && !resting).then_some((pct, m, id))
-                })
-                .collect();
-            low.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name.cmp(&b.1.name)));
-            // A caster is taken up from the pack for another's health, and for its stamina or
-            // mana only out of a fight, as for the character's own.
-            let hold = hold.filter(|_| v == Vital::Health || !c.fighting);
-            // The one lowest is the one asked about; what stands in its way leaves this vital.
-            if let Some((pct, m, target)) = low.into_iter().next() {
-                match spell_for_other_holding(c, s, v, hold) {
-                    Ok(choice) => {
-                        let restance = choice.swap.is_some() || c.stance != Stance::Magic;
-                        if !(self.set_aside.contains_key(&choice.what)
-                            || (self.heal_hold && restance))
-                        {
-                            return (
-                                Some(Other {
-                                    name: m.name.clone(),
-                                    target,
-                                    vital: v,
-                                    choice,
-                                    percent: pct,
-                                }),
-                                said,
-                            );
+        // Infuse Mana Other gives away the character's own mana: only while it can spare it.
+        let spare_mana = c.mana.1 > 0 && vitals::pct(c.mana) > s.infuse_own_mana_above;
+        let reach = f32::from(u16::try_from(s.others_range).unwrap_or(u16::MAX));
+        for topping in [false, true] {
+            for v in Vital::ALL {
+                let line = s.others_line(v);
+                let to = s.others_to(v);
+                if line == 0 || (topping && to == 0) || (v == Vital::Mana && !spare_mana) {
+                    continue;
+                }
+                let mut low: Vec<(u32, &crate::follow::Mate, u32)> = party
+                    .mates
+                    .iter()
+                    .filter(|m| m.in_view && (m.fellow || m.local))
+                    .filter_map(|m| {
+                        let id = m.id?;
+                        let place = m.place?;
+                        if crate::follow::distance(&me, &place) > reach {
+                            return None;
                         }
-                    }
-                    Err(why) => {
-                        said.push(format!(
-                            "{}'s {} is under the others' line, but {}",
-                            m.name,
-                            v.name(),
-                            lower_first(&why.sentence())
-                        ));
+                        let vitals = m.vitals?;
+                        let pct = vitals.percent(v)?;
+                        // One whose health is gone is dead: no heal lands on it.
+                        let alive = vitals.percent(Vital::Health).is_some_and(|h| h > 0);
+                        let key = (m.name.to_lowercase(), v);
+                        let resting = self.others_rest.get(&key).is_some_and(|t| now < *t);
+                        let wanted = if topping {
+                            pct >= line && pct < to && self.others_top_off.contains_key(&key)
+                        } else {
+                            pct < line
+                        };
+                        (alive && wanted && !resting).then_some((pct, m, id))
+                    })
+                    .collect();
+                low.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name.cmp(&b.1.name)));
+                // A caster is taken up from the pack for another's health, and for its stamina or
+                // mana only out of a fight, as for the character's own.
+                let hold = hold.filter(|_| v == Vital::Health || !c.fighting);
+                // The one lowest is the one asked about; what stands in its way leaves this vital.
+                if let Some((pct, m, target)) = low.into_iter().next() {
+                    match spell_for_other_holding(c, s, v, hold) {
+                        Ok(choice) => {
+                            let restance = choice.swap.is_some() || c.stance != Stance::Magic;
+                            if !(self.set_aside.contains_key(&choice.what)
+                                || (self.heal_hold && restance))
+                            {
+                                return (
+                                    Some(Other {
+                                        name: m.name.clone(),
+                                        target,
+                                        vital: v,
+                                        choice,
+                                        percent: pct,
+                                    }),
+                                    said,
+                                );
+                            }
+                        }
+                        Err(why) if !topping => {
+                            said.push(format!(
+                                "{}'s {} is under the others' line, but {}",
+                                m.name,
+                                v.name(),
+                                lower_first(&why.sentence())
+                            ));
+                        }
+                        Err(_) => {}
                     }
                 }
             }
         }
         (None, said)
+    }
+
+    /// Ends the top-off runs that reached their percent, had no cast for [`TOP_OFF_HOLD`], showed
+    /// no gain once the last cast settled, or whose character is gone or dead, as RynthAi's.
+    fn end_top_offs(&mut self, now: Duration) {
+        if self.others_top_off.is_empty() {
+            return;
+        }
+        let s = &self.settings;
+        let party = self.party.clone();
+        let rest = &self.others_rest;
+        self.others_top_off.retain(|(name, v), (at_cast, cast_at)| {
+            let to = s.others_to(*v);
+            if !s.heals_others() || to == 0 || now.saturating_sub(*cast_at) > TOP_OFF_HOLD {
+                return false;
+            }
+            let Some(vitals) = party.as_ref().and_then(|p| {
+                p.mates
+                    .iter()
+                    .find(|m| m.name.eq_ignore_ascii_case(name))
+                    .and_then(|m| m.vitals)
+            }) else {
+                return false;
+            };
+            let (Some(pct), Some(health)) = (vitals.percent(*v), vitals.percent(Vital::Health))
+            else {
+                return false;
+            };
+            let settling = rest.get(&(name.clone(), *v)).is_some_and(|t| now < *t);
+            health > 0 && pct < to && (settling || pct > *at_cast)
+        });
     }
 
     /// The server refused a recovery spell for mana. True when it is tried again soon, as
@@ -2437,8 +2594,8 @@ impl AutoHeal {
         }
         if refusals == 1 {
             self.notes.push(format!(
-                "{}: not enough mana. It is tried again every {ms} ms while Mana Conversion may \
-                 lower its cost, at most {RECOVERY_REFUSALS} times.",
+                "{} needs more mana. Retrying every {ms} ms up to {RECOVERY_REFUSALS} times in \
+                 case Mana Conversion lowers the cost.",
                 choice.what
             ));
         }
@@ -2453,7 +2610,7 @@ impl AutoHeal {
         let secs = now.saturating_sub(r.started).as_secs_f32();
         self.notes.push(match how {
             Ok(what) => format!(
-                "{what} went through after {} refused for mana, in {secs:.1} seconds.",
+                "{what} succeeded after the server rejected {} for insufficient mana ({secs:.1} seconds).",
                 plural(r.refusals, "cast")
             ),
             Err(why) => format!(
@@ -2654,10 +2811,7 @@ impl AutoHeal {
                 Step::Act(command(
                     ActionKind::Use,
                     AutoDomain::Heal,
-                    Command::UseOn {
-                        item: kit,
-                        target: c.id,
-                    },
+                    kit_use(c, kit),
                     &what,
                 ))
             }
@@ -2704,7 +2858,7 @@ impl AutoHeal {
                         ActionKind::Mode,
                         AutoDomain::Heal,
                         Command::Fight(true),
-                        "going into the magic stance to heal",
+                        "switching to magic mode to heal",
                     ));
                 }
                 self.vit.last_cast = Some(now);
@@ -2848,7 +3002,7 @@ impl AutoHeal {
                     &choice.what,
                     now,
                     &format!(
-                        "The client would not use {} {{tries}} times in a row. It is tried again in 2 minutes.",
+                        "The client would not use {} {{tries}} consecutive times. Retrying in 2 minutes.",
                         choice.what
                     ),
                 );
@@ -2862,7 +3016,7 @@ impl AutoHeal {
                     &choice.what,
                     now,
                     &format!(
-                        "{} failed {{tries}} times in a row. It is tried again in 2 minutes.",
+                        "{} failed {{tries}} consecutive times. Retrying in 2 minutes.",
                         choice.what
                     ),
                 );
@@ -3106,7 +3260,7 @@ impl<C: From<Command>> Activity<C> for AutoHeal {
         }
         if self.recall.is_some() {
             return Some(Want::urgent(
-                "Lifestone Recall goes, as no heal has landed under the emergency line.",
+                "Casting Lifestone Recall. Health is below the emergency threshold and no heal landed.",
             ));
         }
         if self.jump_due {
@@ -3240,7 +3394,7 @@ impl<C: From<Command>> Activity<C> for AutoHeal {
                         now,
                         120,
                         format!(
-                            "{} did not restore {} {tries} times in a row. It is tried again in 2 minutes.",
+                            "{} did not restore {} {tries} consecutive times. Retrying in 2 minutes.",
                             s.what,
                             s.vital.name()
                         ),
@@ -3306,7 +3460,7 @@ impl<C: From<Command>> Activity<C> for AutoHeal {
                         ActionKind::Mode,
                         AutoDomain::Heal,
                         Command::Fight(true),
-                        "going into the magic stance to heal another",
+                        "switching to magic mode to heal another",
                     ));
                 }
                 let what = format!(
@@ -3363,6 +3517,10 @@ impl<C: From<Command>> Activity<C> for AutoHeal {
                 self.dispel_rest = now + DISPEL_SETTLE;
                 let Some(why) = failure else {
                     self.tries.remove(&d.what);
+                    if matches!(d.act, Act::Item(_)) {
+                        self.dispel_check =
+                            Some((now + DISPEL_VERIFY, d.what.clone(), d.on.clone()));
+                    }
                     self.notes.push(format!(
                         "Auto-Heal {} for {}.",
                         match d.act {
@@ -3387,7 +3545,7 @@ impl<C: From<Command>> Activity<C> for AutoHeal {
                     &d.what,
                     now,
                     &format!(
-                        "{} failed {{tries}} times in a row ({}). It is tried again in 2 minutes.",
+                        "{} failed {{tries}} consecutive times ({}). Retrying in 2 minutes.",
                         d.what,
                         why.trim_end_matches('.')
                     ),
@@ -3418,6 +3576,9 @@ impl<C: From<Command>> Activity<C> for AutoHeal {
                 let Some(why) = failure else {
                     // Its vitals are given a moment to show the cast before another.
                     self.tries.remove(&o.choice.what);
+                    if self.settings.others_to(o.vital) > 0 {
+                        self.others_top_off.insert(rest.clone(), (o.percent, now));
+                    }
                     self.others_rest.insert(rest, now + OTHERS_SETTLE);
                     return After::More;
                 };
@@ -3444,7 +3605,7 @@ impl<C: From<Command>> Activity<C> for AutoHeal {
                         &o.choice.what,
                         now,
                         &format!(
-                            "{} failed {{tries}} times in a row. It is tried again in 2 minutes.",
+                            "{} failed {{tries}} consecutive times. Retrying in 2 minutes.",
                             o.choice.what
                         ),
                     );
@@ -3530,7 +3691,10 @@ impl<C: From<Command>> Activity<C> for AutoHeal {
         }
         self.in_range = view.world.threat.in_range;
         self.combat_on = view.world.threat.combat_on;
-        self.looting = view.world.looting;
+        if self.looting != view.world.looting {
+            self.looting = view.world.looting;
+            self.last_look = None;
+        }
         if self.buff_run != view.world.buff_run {
             self.buff_run = view.world.buff_run;
             self.last_look = None;
@@ -3541,7 +3705,7 @@ impl<C: From<Command>> Activity<C> for AutoHeal {
             if self.portal_space {
                 let ms = view.now.saturating_sub(r.started).as_millis();
                 self.stop_run = Some(format!(
-                    "The failsafe's Lifestone Recall went through {ms} ms after it started, after {} cast(s), so automation is paused.",
+                    "Emergency Lifestone Recall succeeded after {ms} ms and {} cast(s). Automation paused.",
                     r.sends
                 ));
             } else {

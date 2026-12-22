@@ -511,3 +511,83 @@ fn a_kit_is_made_by_hand_in_two_combines_through_the_client() {
         run.printed()
     );
 }
+
+#[test]
+fn the_tinkering_calculators_plan_is_applied_through_the_client_after_an_assessment() {
+    use pyreal_automation::tinker::material::STEEL;
+    const CAP: u32 = 0x8000_0F31;
+    const BAG: u32 = 0x8000_0F32;
+    let mut run = world(&[]);
+    run.spawn(vec![
+        ScriptedObject {
+            id: CAP,
+            name: "Leather Cap".into(),
+            obj_type: item_type::ARMOR,
+            container: Some(SCRIPTED_PLAYER),
+            workmanship: Some(5.0),
+            material: Some(52),
+            ints: vec![(105, 5)],
+            ..ScriptedObject::default()
+        },
+        // The scripted character's skills are not read, so the bag is one that can't fail.
+        ScriptedObject {
+            id: BAG,
+            name: "Foolproof Steel".into(),
+            obj_type: item_type::TINKERING_MATERIAL,
+            container: Some(SCRIPTED_PLAYER),
+            material: Some(STEEL),
+            workmanship: Some(8.0),
+            structure: Some(100),
+            target_type: Some(item_type::ARMOR),
+            ..item(BAG, "Foolproof Steel")
+        },
+    ]);
+    run.advance(1.5);
+    run.type_line("/ra tinker count steel 1");
+    // The cap's tinks are not known yet, so nothing is applied before it is assessed.
+    run.type_line("/ra tinker apply");
+    run.advance(1.0);
+    assert!(!used_on(&run, BAG, CAP), "{:?}", run.sent());
+    assert!(
+        printed(
+            &run,
+            "Select Assess to determine the tink count for the Leather Cap."
+        ),
+        "{:#?}",
+        run.printed()
+    );
+    run.type_line("/ra tinker assess");
+    run.advance(2.0);
+    run.type_line("/ra tinker apply");
+    run.advance(1.0);
+    assert!(
+        used_on(&run, BAG, CAP),
+        "{:?} {:#?}",
+        run.sent(),
+        run.printed()
+    );
+    run.remove(BAG);
+    server_line(
+        &mut run,
+        "Tester successfully applies the Steel Salvage (workmanship 8.00) to the Leather Cap.",
+    );
+    run.advance(2.0);
+    assert!(
+        printed(
+            &run,
+            "Tinkering: 1 bag of salvage applied to the Leather Cap. Tinkering stopped because all \
+             planned steps have been attempted."
+        ),
+        "{:#?}",
+        run.printed()
+    );
+    // Its tinks changed, so it is assessed again by itself once the run ends.
+    let asked = |run: &PluginRun| {
+        run.sent()
+            .iter()
+            .filter(|l| l.as_str() == format!("appraise {CAP:#x}"))
+            .count()
+    };
+    run.advance(1.5);
+    assert_eq!(asked(&run), 2, "{:?}", run.sent());
+}

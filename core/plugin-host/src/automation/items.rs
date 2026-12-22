@@ -112,6 +112,12 @@ fn tidy(names: Vec<String>) -> Vec<String> {
     out
 }
 
+/// The stones and charges the Items list names, which the looter counts as its mana stones.
+#[must_use]
+pub fn stone_names(listed: &[(String, String)]) -> Vec<String> {
+    names_of(listed, &RECHARGE_KINDS)
+}
+
 /// What Recharge Items refills from: the stones and charges listed, else the file's own sources.
 #[must_use]
 pub fn recharge_sources(listed: &[(String, String)], own: &[String]) -> Vec<String> {
@@ -305,6 +311,13 @@ impl Native {
         }
         self.in_force.heal.items = items;
         let (buff, _) = super::buff_settings(&self.doc.feature_text("auto-buff.toml"));
+        if let Err(why) = self.engine.set_option(
+            BotFeature::Loot,
+            "rynth_stone_names",
+            &stone_names(&listed).join("\n"),
+        ) {
+            cat_log!(warn, "automation", LogCat::Combat, "{why}");
+        }
         let sources = recharge_sources(&listed, &buff.recharge.sources);
         if let Err(why) = self.engine.set_option(
             BotFeature::SelfBuff,

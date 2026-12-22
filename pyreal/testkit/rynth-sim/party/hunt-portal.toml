@@ -1,0 +1,57 @@
+name = "hunt-portal"
+about = "A hunt keeps off the portals: Marcus roams Holtburg with a rabbit in the open and a cow beside the Town Network portal. He takes the rabbit and never walks to the cow. Auto-Combat may still fight it if roaming brings him within its range."
+minutes = 6
+console_after = ["set-accountaccess sim0 Developer", "set-accountaccess sim1 Developer"]
+
+[[player]]
+name = "Vessa"
+recipe = "summoner"
+at = "0xA9B40003 14.4 49 78.2"
+
+[[player.step]]
+after = 4
+act = ["say @create 618"]
+say = "Puts a cow beside the portal."
+
+[[player]]
+name = "Penny"
+recipe = "two-handed"
+at = "0xA9B40019 84 7.1 94"
+
+[[player.step]]
+after = 4
+act = ["say @create 2567"]
+say = "Puts a rabbit in the open."
+
+[[player]]
+name = "Marcus"
+recipe = "heavy-shield"
+at = "0xA9B40019 80 12.1 94"
+
+[player.settings.auto_combat]
+range = 8
+
+[player.settings.hunt]
+radius = 120
+range = 100
+
+[[player.step]]
+after = 12
+act = ["on combat", "on combat_roam"]
+
+[[player.step]]
+after = 240
+act = []
+
+[[expect]]
+about = "He took the animal in the open"
+who = "Marcus"
+fact = "kill"
+with = { name = "Brown Rabbit" }
+at_least = 1
+
+[[expect]]
+about = "He never went for the cow by the portal"
+who = "Marcus"
+log = "walking to the Cow"
+at_most = 0

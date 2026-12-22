@@ -4,7 +4,8 @@
 //! Values are text, as theirs are: a number where both sides read as one, else compared without
 //! case. Operators, lowest first: `||`, `&&`, the comparisons `== != < > <= >=` and `#` (the left
 //! matches the regular expression on the right, without case), `+ -`, `* / %`, and `( )`.
-//! Variables: `true`, `false`, `name`, `species` (the creature type number), `typeid` (its weenie
+//! Variables: `true`, `false`, `name`, `species` (the creature type's name, empty where it is not
+//! known; its number where it is compared with one, which RynthAi has not), `typeid` (its weenie
 //! class), `maxhp`, `range` (metres), `hasshield` (always 0: a monster's wielded items are not
 //! seen) and `metastate`. Anything else is itself; a quoted text is itself with spaces.
 
@@ -150,8 +151,23 @@ impl Reader<'_> {
         left
     }
 
+    /// A sum, and whether it is `species` alone.
+    fn operand(&mut self) -> (String, bool) {
+        let start = self.at;
+        let value = self.sum();
+        let species = self.text[start..self.at]
+            .trim()
+            .eq_ignore_ascii_case("species");
+        (value, species)
+    }
+
+    /// The creature type's number, 0 where it is not known.
+    fn species_number(&self) -> String {
+        self.m.kind().unwrap_or(0).to_string()
+    }
+
     fn comparison(&mut self) -> String {
-        let left = self.sum();
+        let (mut left, left_species) = self.operand();
         self.space();
         let op = if self.op("==") {
             "=="
@@ -170,9 +186,15 @@ impl Reader<'_> {
         } else {
             return left;
         };
-        let right = self.sum();
+        let (mut right, right_species) = self.operand();
         if op == "#" {
             return yes(self.with.matches(&left, &right));
+        }
+        // Rules written before `species` was a name compare it with a number.
+        if left_species && number(&right).is_some() {
+            left = self.species_number();
+        } else if right_species && number(&left).is_some() {
+            right = self.species_number();
         }
         let order = match (number(&left), number(&right)) {
             (Some(l), Some(r)) => l.partial_cmp(&r),
@@ -284,7 +306,8 @@ impl Reader<'_> {
             }
             "maxhp" => m.max_health.unwrap_or(0).to_string(),
             "typeid" => m.wcid.unwrap_or(0).to_string(),
-            "species" => m.species.unwrap_or(0).to_string(),
+            // The type's name, as RynthAi's: `species==Drudge`, `species=="Phyntos Wasp"`.
+            "species" => m.kind().map(super::creature_type::name).unwrap_or_default(),
             "hasshield" => "0".to_owned(),
             _ => token.to_owned(),
         }

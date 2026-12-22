@@ -18,6 +18,7 @@ use pyreal_plugin_api::BotFeature;
 
 use super::autotrade::{name_pattern, TradeSettings};
 use super::away::{AfterDeath, StaySafe};
+use super::buff_bot::{split_names, BuffBotSettings, MAX_QUEUE, RANGE_METRES};
 use super::fellow::FellowSettings;
 use super::hunt::WhereToHunt;
 use super::recall::{RecallSettings, Way, PRIMARY_PORTAL_RECALL};
@@ -52,6 +53,8 @@ pub struct Settings {
     pub hunt: WhereToHunt,
     pub vendor: VendorSettings,
     pub trade: TradeSettings,
+    /// RynthSuite's buff bot, kept in `[buff_bot]`.
+    pub buff_bot: BuffBotSettings,
     pub fellow: FellowSettings,
     /// Route recording and the breadcrumb trail, kept in `[routes]`.
     pub routes: super::route_edit::RouteRecording,
@@ -71,6 +74,8 @@ pub enum Group {
     Hunt,
     Vendor,
     Trade,
+    /// RynthSuite's buff bot, which the world gates by its own `[bots] buff_bot` key.
+    BuffBot,
     Fellow,
     /// Route recording and the breadcrumb trail.
     Routes,
@@ -93,6 +98,7 @@ impl Group {
             | Self::Recall
             | Self::Hunt
             | Self::Trade
+            | Self::BuffBot
             | Self::Routes
             | Self::Diag => None,
         }
@@ -544,6 +550,9 @@ pub static KNOBS: &[Knob] = &[
     flags!("combat.selected_first", Combat, combat.selected_first),
     flags!("combat.debuff_all", Combat, combat.debuff_all),
     flags!("combat.slayer_element", Combat, combat.slayer_element),
+    flags!("combat.fast_swap", Combat, combat.fast_swap),
+    flags!("combat.debuff_swap", Combat, combat.debuff_swap),
+    flags!("combat.debuff_swap_unhit", Combat, combat.debuff_swap_unhit),
     flags!("combat.unlisted_casters", Combat, combat.unlisted_casters),
     flags!("combat.melee_off_hazards", Combat, combat.melee_off_hazards),
     flags!("combat.los_log", Combat, combat.sight.log),
@@ -634,6 +643,13 @@ pub static KNOBS: &[Knob] = &[
         combat.swap_gain_percent,
         0,
         200
+    ),
+    wholes!(
+        "combat.swaps_per_minute",
+        Combat,
+        combat.swaps_per_minute,
+        0,
+        30
     ),
     times!(
         "combat.switch_wait_ms",
@@ -732,6 +748,13 @@ pub static KNOBS: &[Knob] = &[
     flags!("combat.kite_tag_first", Combat, combat.kite_tag_first),
     flags!("combat.summon", Combat, combat.summon),
     wholes!("combat.pet_monsters", Combat, combat.pet_monsters, 1, 20),
+    wholes!(
+        "combat.pet_refill_at",
+        Combat,
+        combat.pet_refill_at,
+        0,
+        super::combat::PET_REFILL_AT_MOST
+    ),
     reals!("combat.pet_range", Combat, combat.pet_range, 1.0, 50.0),
     // Missile ammunition crafting and Make ammo when low.
     flags!("combat.missile_crafting", Combat, combat.ammo.craft),
@@ -787,6 +810,30 @@ pub static KNOBS: &[Knob] = &[
     flags!("heal.weapons_back", Heal, heal.weapons_back),
     flags!("heal.cast_dispel_self", Heal, heal.cast_dispel_self),
     flags!("heal.use_dispel_items", Heal, heal.use_dispel_items),
+    flags!("heal.heal_others", Heal, heal.heal_others),
+    wholes!(
+        "heal.others_range",
+        Heal,
+        heal.others_range,
+        *pyreal_automation::heal::OTHERS_RANGE_BOUNDS.start(),
+        *pyreal_automation::heal::OTHERS_RANGE_BOUNDS.end()
+    ),
+    wholes!(
+        "heal.infuse_own_mana_above",
+        Heal,
+        heal.infuse_own_mana_above,
+        0,
+        100
+    ),
+    wholes!("heal.health_others_to", Heal, heal.health_others_to, 0, 100),
+    wholes!(
+        "heal.stamina_others_to",
+        Heal,
+        heal.stamina_others_to,
+        0,
+        100
+    ),
+    wholes!("heal.mana_others_to", Heal, heal.mana_others_to, 0, 100),
     wholes!("heal.min_chance", Heal, heal.min_chance, 0, 100),
     wholes!(
         "heal.stamina_kit_min_chance",
@@ -905,6 +952,7 @@ pub static KNOBS: &[Knob] = &[
     flags!("hunt.avoid_floors", Hunt, hunt.avoid_floors),
     flags!("hunt.traverse_traps", Hunt, hunt.traverse_traps),
     flags!("hunt.follows_monsters", Hunt, hunt.follows_monsters),
+    flags!("hunt.follow_portals", Hunt, hunt.follow_portals),
     flags!("hunt.attack_through_doors", Hunt, hunt.attack_through_doors),
     reals!(
         "hunt.wall_metres",
@@ -912,6 +960,27 @@ pub static KNOBS: &[Knob] = &[
         hunt.wall_distance,
         super::hunt::WALL_DISTANCE.0,
         super::hunt::WALL_DISTANCE.1
+    ),
+    // Use When Passing: whole names separated by commas, and the reach in yards.
+    knob(
+        "hunt.use_names",
+        Group::Hunt,
+        |s| s.hunt.use_names.clone(),
+        |s, v| {
+            let names = pyreal_automation::hunt::use_passing::parse_names(v);
+            if names.join(", ").chars().count() > 256 || v.chars().any(char::is_control) {
+                return Err("Enter names on one line, up to 256 characters total.".to_owned());
+            }
+            s.hunt.use_names = names.join(", ");
+            Ok(())
+        },
+    ),
+    reals!(
+        "hunt.use_reach",
+        Hunt,
+        hunt.use_reach,
+        pyreal_automation::hunt::use_passing::REACH_YARDS_BOUNDS.0,
+        pyreal_automation::hunt::use_passing::REACH_YARDS_BOUNDS.1
     ),
     // Route recording and the breadcrumb trail (RynthAi's NavOverlaySettings).
     flags!("routes.record_portals", Routes, routes.record_portals),
@@ -1204,6 +1273,58 @@ pub static KNOBS: &[Knob] = &[
         50,
         2000
     ),
+    // The buff bot.
+    flags!("buffbot.enabled", BuffBot, buff_bot.enabled),
+    flags!("buffbot.anyone", BuffBot, buff_bot.anyone_may_ask),
+    flags!("buffbot.fellowship", BuffBot, buff_bot.allow_fellowship),
+    flags!("buffbot.allegiance", BuffBot, buff_bot.allow_allegiance),
+    wholes!(
+        "buffbot.max_queue",
+        BuffBot,
+        buff_bot.max_queue,
+        1,
+        MAX_QUEUE
+    ),
+    knob(
+        "buffbot.range",
+        Group::BuffBot,
+        |s| s.buff_bot.range().to_string(),
+        |s, v| {
+            s.buff_bot.range = number(v)?.clamp(RANGE_METRES.0, RANGE_METRES.1);
+            Ok(())
+        },
+    ),
+    knob(
+        "buffbot.keyword",
+        Group::BuffBot,
+        |s| s.buff_bot.keyword.clone(),
+        |s, v| {
+            let k = v.trim();
+            if k.chars().count() > 32 || k.chars().any(char::is_control) {
+                return Err("Enter a keyword on one line, up to 32 characters.".to_owned());
+            }
+            k.clone_into(&mut s.buff_bot.keyword);
+            Ok(())
+        },
+    ),
+    knob(
+        "buffbot.allow",
+        Group::BuffBot,
+        |s| s.buff_bot.allow.join(", "),
+        |s, v| {
+            s.buff_bot.allow = split_names(v);
+            Ok(())
+        },
+    ),
+    knob(
+        "buffbot.buffs",
+        Group::BuffBot,
+        |s| s.buff_bot.buffs.join(", "),
+        |s, v| {
+            s.buff_bot.buffs = split_names(v);
+            Ok(())
+        },
+    ),
     // Diagnostics.
     flags!("diag.debug_to_chat", Diag, diag.debug_to_chat),
     flags!("chat.loot_pickups", Diag, diag.chat.loot_pickups),
@@ -1259,6 +1380,7 @@ impl Native {
             hunt: self.where_to_hunt.clone(),
             vendor: self.vendor_settings(),
             trade: self.trade_settings(),
+            buff_bot: self.buff_bot_settings(),
             fellow: self.fellow.settings,
             routes: self.route_edit.recording_settings(),
             diag: self.diag_settings(),
@@ -1331,6 +1453,7 @@ impl Native {
             }
             Group::Vendor => self.set_vendor_settings(now.vendor),
             Group::Trade => self.set_trade_settings(now.trade),
+            Group::BuffBot => self.set_buff_bot_settings(now.buff_bot),
             Group::Fellow => self.set_fellow_settings(now.fellow),
             Group::Routes => {
                 self.route_edit.set_recording_settings(now.routes);

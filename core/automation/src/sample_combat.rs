@@ -309,6 +309,7 @@ impl Fight {
             .collect();
         let field = Field {
             monsters,
+            through_walls: std::collections::BTreeSet::new(),
             selected: None,
             weapons: vec![
                 weapon(SWORD, "Jagged Sword", Arm::Melee, DamageType::Slash, true),
@@ -320,12 +321,15 @@ impl Fight {
             shields: Vec::new(),
             spells: spells(),
             fixtures: Vec::new(),
+            portals: Vec::new(),
+            listed: Vec::new(),
             unlisted: Vec::new(),
             pets: Vec::new(),
             spirits: Vec::new(),
             pets_out: Vec::new(),
             hazard_cells: std::collections::BTreeSet::new(),
             fletching: Vec::new(),
+            unusable: std::collections::BTreeMap::new(),
         };
         let mut f = Self {
             clock,
@@ -825,29 +829,32 @@ impl Fight {
                     return Err("unknown spell".into());
                 };
                 self.character.mana.0 = self.character.mana.0.saturating_sub(sp.mana);
+                // A spell does its mean damage, a bolt the sample's blow.
+                let mean = sp.damage.map_or(self.blow, |(lo, hi)| {
+                    i32::try_from((lo + hi) / 2).unwrap_or(0)
+                });
+                // A ring needs no target: it hits everything near the caster.
+                if let SpellKind::Attack(Shape::Ring, d) = sp.kind {
+                    let near: Vec<u32> = self
+                        .field
+                        .monsters
+                        .iter()
+                        .filter(|m| m.distance <= 5.0)
+                        .map(|m| m.id)
+                        .collect();
+                    for id in near {
+                        self.strike(id, mean, d);
+                    }
+                    return Ok(());
+                }
                 let Some(t) = *target else { return Ok(()) };
                 let name = self
                     .field
                     .monster(t)
                     .map(|m| m.name.clone())
                     .unwrap_or_default();
-                // A spell does its mean damage, a bolt the sample's blow.
-                let mean = sp.damage.map_or(self.blow, |(lo, hi)| {
-                    i32::try_from((lo + hi) / 2).unwrap_or(0)
-                });
                 match sp.kind {
-                    SpellKind::Attack(Shape::Ring, d) => {
-                        let near: Vec<u32> = self
-                            .field
-                            .monsters
-                            .iter()
-                            .filter(|m| m.distance <= 5.0)
-                            .map(|m| m.id)
-                            .collect();
-                        for id in near {
-                            self.strike(id, mean, d);
-                        }
-                    }
+                    SpellKind::Attack(Shape::Ring, _) => {}
                     SpellKind::Attack(_, d) => {
                         let blow = self.blow;
                         self.strike(t, blow, d);

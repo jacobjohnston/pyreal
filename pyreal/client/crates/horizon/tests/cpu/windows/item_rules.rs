@@ -4,6 +4,7 @@
 //! the rest, and follows the text rules. An instrument draws it into PNG files for a person to
 //! look at.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use pyreal_client_contract::UiRequest;
@@ -58,6 +59,7 @@ fn lists() -> ItemsView {
         recharge: true,
         recharge_below: 25,
         pets: None,
+        unusable: BTreeMap::new(),
         carried: vec![
             carried(1, "Iron Sword", CarriedKind::Melee, true, Some("Slash")),
             carried(2, "Fire Axe", CarriedKind::Melee, false, Some("Fire")),
@@ -314,6 +316,39 @@ fn remove_missing_and_add_from_pack_change_both_lists() {
 }
 
 #[test]
+fn add_from_pack_leaves_out_what_the_character_cannot_use_and_says_why() {
+    let state = world();
+    let mut h = opened(&state);
+    let unusable = BTreeMap::from([
+        (
+            "longbow".to_owned(),
+            "Missile Weapons must be trained.".to_owned(),
+        ),
+        (
+            "intricate lockpick".to_owned(),
+            "Lockpick must be trained.".to_owned(),
+        ),
+    ]);
+    h.ui.windows.item_rules.set_view(ItemsView {
+        unusable,
+        ..lists()
+    });
+    h.frame(&state);
+    click(&mut h, &state, "Add From Pack");
+    let all = asked(&mut h);
+    assert_eq!(all.len(), 1, "no weapon is added: {all:?}");
+    let ItemsAsk::Consumables(c) = &all[0] else {
+        panic!("the consumables: {all:?}")
+    };
+    assert!(c.contains(&("Frost K'nath Essence (50)".into(), "pet".into())));
+    assert!(!c.iter().any(|(n, _)| n == "Intricate Lockpick"), "{c:?}");
+    let said = "Added 1 item from the packs. Skipped 2 unusable items: Longbow \
+                (Missile Weapons must be trained), Intricate Lockpick (Lockpick must be trained).";
+    assert!(shows(&h, said));
+    assert_eq!(breaks_text_rules(said), None);
+}
+
+#[test]
 fn a_shields_no_buff_and_a_consumables_type_are_asked_for() {
     let state = world();
     let mut h = opened(&state);
@@ -515,6 +550,7 @@ fn every_control_is_big_enough_and_every_line_follows_the_text_rules() {
 fn the_model_guesses_kinds_by_name_and_keeps_moves_within_a_kind() {
     assert_eq!(model::kind_of_name("Frost K'nath Essence (50)"), "pet");
     assert_eq!(model::kind_of_name("Common Golem Essence"), "pet");
+    assert_eq!(model::kind_of_name("Coal Fist Essense"), "pet");
     assert_ne!(model::kind_of_name("Essence of Zerzelikyr"), "pet");
     assert_eq!(model::kind_of_name("Plentiful Healing Kit"), "kit");
     assert_eq!(model::kind_of_name("Mana Stone"), "stone");
@@ -649,6 +685,7 @@ fn pets() -> PetsTabView {
         summon: true,
         monsters: 2,
         refill: true,
+        refill_at: 0,
         element: None,
     }
 }
@@ -759,6 +796,22 @@ fn the_pets_section_lists_the_type_shown_with_three_lines_and_asks_for_each_chan
         [pyreal_horizon::ui::panels::automation::CombatRequest::Pets(
             pyreal_horizon::ui::panels::automation::PetsAsk::Summon(false)
         )]
+    );
+    // Refill at or below, typed.
+    click(&mut h, &state, "pet refill at");
+    h.input.chars = "3".chars().collect();
+    h.frame(&state);
+    h.input.keys.push(vk::ENTER);
+    h.frame(&state);
+    h.frame(&state);
+    let combat = h.ui.windows.automation.combat_requests().to_vec();
+    assert_eq!(
+        combat.last(),
+        Some(
+            &pyreal_horizon::ui::panels::automation::CombatRequest::Pets(
+                pyreal_horizon::ui::panels::automation::PetsAsk::RefillAt(3)
+            )
+        )
     );
     // Scan pack appraises every essence.
     let r = control(&h, "pet scan");

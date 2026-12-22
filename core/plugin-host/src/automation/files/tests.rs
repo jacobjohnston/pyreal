@@ -261,7 +261,7 @@ fn a_file_from_a_newer_pyreal_is_refused_with_a_line_and_never_written_over() {
     assert!(layout::read_doc("format = \"one\"\n").is_err());
     assert!(layout::read_doc("format = 1\n[x\n")
         .unwrap_err()
-        .contains("does not read"));
+        .contains("could not read it"));
     assert!(layout::read_doc("format = 1\n").is_ok());
 }
 
@@ -603,11 +603,7 @@ fn settings_go_to_options_by_vtank_name_and_every_option_left_out_is_named() {
         "IdleCraftCount_HealthKits",
         "SpellCompMin-Critical",
     ] {
-        assert_eq!(
-            left.get(name),
-            Some(&"Pyreal has no setting for this yet"),
-            "{name}"
-        );
+        assert_eq!(left.get(name), Some(&"Unsupported setting"), "{name}");
     }
     assert_eq!(
         left.get("EnableCombat"),
@@ -1185,7 +1181,7 @@ fn rynthai_kite_pets_expressions_own_debuffs_and_off_hand_items_come_in() {
         "ConsumableRules": [{"Id": 7, "Name": "Frost K'nath Essence (50)", "Type": "Pet"},
             {"Id": 8, "Name": "Healing Kit", "Type": "HealthKit"}],
         "SummonPets": true, "CustomPetRange": 8, "PetMinMonsters": 2, "PetAutoRefill": false,
-        "KitePullMeters": 15, "KiteTagFirst": false,
+        "PetRefillAtCharges": 4000, "KitePullMeters": 15, "KiteTagFirst": false,
         "MonsterRules": [
             {"Name": "Default", "Kite": "Pull away", "OffhandId": 1000},
             {"Name": "Drudge", "MatchExpression": "maxhp>100", "Kite": "Off",
@@ -1198,6 +1194,7 @@ fn rynthai_kite_pets_expressions_own_debuffs_and_off_hand_items_come_in() {
     assert!(s.summon && !s.pet_refill);
     assert!((s.pet_range - 8.0).abs() < 0.01);
     assert_eq!(s.pet_monsters, 2);
+    assert_eq!(s.pet_refill_at, 999, "within RynthAi's bounds");
     assert_eq!(s.pets, vec!["Frost K'nath Essence (50)".to_owned()]);
     assert!((s.kite_metres - 15.0).abs() < 0.01);
     assert!(!s.kite_tag_first);
@@ -1623,6 +1620,8 @@ fn rynthai_sight_debuff_swap_and_blacklist_settings_come_in() {
             "DebuffAllBeforeAttacking": true, "WeaponSwapMinGainPct": 35,
             "BlacklistAttempts": 4, "BlacklistCastSettleMs": 2000, "BlacklistTimeoutSec": 45,
             "PetElement": "Electric", "SlayerMatchesElement": true,
+            "FastWeaponSwapOn": false, "WeaponSwapsPerMinute": 6, "DebuffWithWandInMelee": false,
+            "DebuffWandSkipWhenHit": false,
             "WieldUnlistedWandWhenNoneListed": false}"#,
     )
     .expect("reads");
@@ -1654,12 +1653,16 @@ fn rynthai_sight_debuff_swap_and_blacklist_settings_come_in() {
     assert_eq!(combat["summons"]["element"].as_str(), Some("lightning"));
     assert_eq!(combat["slayer_element"].as_bool(), Some(true));
     assert_eq!(combat["unlisted_casters"].as_bool(), Some(false));
+    assert_eq!(combat["fast_swap"].as_bool(), Some(false));
+    assert_eq!(combat["swaps_per_minute"].as_integer(), Some(6));
     // And Auto-Combat reads them back.
     let text = toml::to_string(&toml::Value::Table(combat.clone())).expect("written");
     let (s, problem) = crate::automation::combat::combat_settings(&text);
     assert!(problem.is_none(), "{problem:?}");
     assert!(!s.sight.on && !s.sight.melee_through_walls && s.debuff_all);
     assert!(s.slayer_element && !s.unlisted_casters);
+    assert!(!s.fast_swap && !s.debuff_swap && !s.debuff_swap_unhit);
+    assert_eq!(s.swaps_per_minute, 6);
     assert_eq!(s.tries, 4);
 }
 
@@ -1756,8 +1759,38 @@ fn rynthai_kit_modes_and_field_rations_come_in() {
 }
 
 #[test]
+fn rynthai_heal_others_comes_into_auto_heal_with_its_switch() {
+    let (kind, v) = rynth::read(
+        r#"{"HealOthersOn": false, "HealOthersAt": 50, "RestamOthersAt": 10,
+            "InfuseOthersAt": 15, "HealOthersRange": 300, "InfuseOthersMinOwnMana": 40,
+            "HealOthersTo": 80, "RestamOthersTo": 0, "InfuseOthersTo": 60}"#,
+    )
+    .expect("reads");
+    let b = rynth::bundle(kind, &v, &dereth());
+    assert!(b.left_out.is_empty(), "{:?}", b.left_out);
+    let heal = &b.sections["auto_heal"];
+    let (s, why) = crate::automation::heal_settings(&toml::to_string(heal).expect("text"));
+    assert!(why.is_none());
+    assert!(!s.heal_others);
+    assert_eq!(
+        (
+            s.health_others_below,
+            s.stamina_others_below,
+            s.mana_others_below,
+            s.others_range,
+            s.infuse_own_mana_above
+        ),
+        (50, 10, 15, 200, 40)
+    );
+    assert_eq!(
+        (s.health_others_to, s.stamina_others_to, s.mana_others_to),
+        (80, 0, 60)
+    );
+}
+
+#[test]
 fn rynthai_helper_lines_stay_out_and_recovery_retry_comes_into_auto_heal() {
-    // RynthAi keeps the others percents but never heals others, so they carry nothing.
+    // A RynthAi without Heal Others' switch kept these percents but never acted on them.
     let (kind, v) = rynth::read(
         r#"{"HealOthersAt": 50, "RestamOthersAt": 10, "InfuseOthersAt": 15,
             "RecoveryRetryMs": 200}"#,
@@ -2520,7 +2553,7 @@ fn a_rows_settings_take_effect_at_once_are_kept_as_import_keeps_them_and_are_ref
     let why = n.set_loot(LootChange::Tidy(false)).expect_err("refused");
     assert_eq!(
         why,
-        "This server does not allow Auto-Loot. The server says: \"No looting bots.\""
+        "This server blocks Auto-Loot. The server says: \"No looting bots.\""
     );
     let after = std::fs::read_to_string(s.0.join("RynthSuite/Thistledown/Character/Mira.toml"))
         .expect("kept");
@@ -2886,7 +2919,8 @@ fn rynthai_navigation_settings_come_into_the_hunts_file() {
         "OpenDoors": true, "OpenDoorRange": 8, "OpenDoorsOnPathOnly": true,
         "AutoUnlockDoors": false, "DunPatrolCoverage": 3, "DunPatrolSkipDeadEnds": 4,
         "DunPatrolLookInSize": 15, "DunPatrolSightYd": 99, "DunPatrolAvoidFloors": false,
-        "DunPatrolWallDistance": 1.25}"#;
+        "DunPatrolWallDistance": 1.25, "NavUseNames": " Crystal, Lever ",
+        "NavUseReachYards": 7.5}"#;
     let (kind, v) = rynth::read(json).expect("reads");
     let b = rynth::bundle(kind, &v, &dereth());
     let t = b.sections.get("hunt").cloned().expect("a hunt section");
@@ -2913,6 +2947,9 @@ fn rynthai_navigation_settings_come_into_the_hunts_file() {
     assert_eq!((w.dead_ends, w.look_in, w.sight), (4, 15.0, 60.0));
     assert!(!w.avoid_floors, "Avoid Lava/Acid Floors off");
     assert_eq!(w.wall_distance, 1.25);
+    // Use When Passing.
+    assert_eq!(w.use_names, "Crystal, Lever");
+    assert_eq!(w.use_reach, 7.5);
     // Distance From Walls out of RynthAi's 0.5 to 4 (2 before the floor map, 2026-12-14), and
     // the floors left on.
     let (kind, v) = rynth::read(r#"{"DunPatrolAvoidFloors": true, "DunPatrolWallDistance": 9}"#)

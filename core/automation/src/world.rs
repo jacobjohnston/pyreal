@@ -136,6 +136,8 @@ pub struct Observation {
     pub inventory: Option<Arc<Inventory>>,
     /// Who is about, for Follow and Assist: fellows and the player's other characters.
     pub party: Option<Arc<Party>>,
+    /// The other players in view, by name and object id, while a route is hunted.
+    pub people: Vec<(String, u32)>,
     /// The monsters about and the character's weapons and combat spells, for Auto-Combat.
     pub field: Option<Arc<Field>>,
     /// What the fights did since the last tick, monsters told by object id.
@@ -158,6 +160,11 @@ pub struct Observation {
     pub kit_pack: Vec<crate::kits::Stack>,
     /// The craft questions about the character's own combines the server asked.
     pub craft_questions: Vec<crate::kits::Question>,
+    /// The tinkering calculator's items with a workmanship and full salvage bags, not worn, and
+    /// the augmentations its chances count.
+    pub tinker_items: Vec<crate::tinker::Item>,
+    pub tinker_bags: Vec<crate::tinker::Bag>,
+    pub tinker_bonus: crate::tinker::Bonus,
     /// Journeys the world finished since the last tick, with the answer to their action.
     pub journeys: Vec<Journey>,
     /// The rooms of the dungeon the character is in, once the world has found them.
@@ -228,6 +235,7 @@ impl Default for Observation {
             character: None,
             inventory: None,
             party: None,
+            people: Vec::new(),
             field: None,
             combat: Vec::new(),
             fight_lines: Vec::new(),
@@ -238,6 +246,9 @@ impl Default for Observation {
             craft_lines: Vec::new(),
             kit_pack: Vec::new(),
             craft_questions: Vec::new(),
+            tinker_items: Vec::new(),
+            tinker_bags: Vec::new(),
+            tinker_bonus: crate::tinker::Bonus::default(),
             journeys: Vec::new(),
             rooms: None,
             portal_space: false,
