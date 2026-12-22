@@ -170,7 +170,7 @@ fn a_line_the_horizon_interface_sends_reaches_the_game_and_its_answer_reaches_th
 
 #[test]
 #[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
-fn a_spellbook_filter_the_horizon_interface_sets_is_the_game_s_filter() {
+fn a_spellbook_filter_sent_through_the_horizon_interface_is_the_game_s_filter() {
     let state = std::env::temp_dir().join(format!("pyreal-horizon-filter-{}", std::process::id()));
     let mut c = Client::new(&state);
     let mask = pyreal_client_contract::spellbook::DEFAULT_SPELL_FILTERS
@@ -2336,6 +2336,7 @@ fn the_classic_layout_binds_the_original_game_s_keys_and_the_interface_s_own_on_
     assert_eq!(does(0x2C, ALT), ["HideInterface"], "Alt+Z");
     assert_eq!(does(0x58, SHIFT), ["ToggleBugReport"], "Shift+F12");
     assert_eq!(does(0x13, CTRL), ["ToggleRynthSuite"], "Ctrl+R");
+    assert_eq!(does(0x20, CTRL), ["ToggleDreamWeave"], "Ctrl+D");
     assert_eq!(does(0x58, CTRL), ["CaptureScreenshot"], "Ctrl+F12");
     assert_eq!(does(0x25, CTRL), ["MarkKeep"], "Ctrl+K");
     assert_eq!(does(0x2F, 0), ["LookAtFront"], "V");
@@ -2475,7 +2476,7 @@ fn a_classic_player_s_own_keys_are_read_back_at_the_next_start() {
 
 #[test]
 #[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
-fn the_modern_layout_keeps_alt_z_shift_f12_and_ctrl_r() {
+fn the_modern_layout_keeps_alt_z_shift_f12_ctrl_r_and_ctrl_d() {
     use crate::input::horizon_scheme::{CTRL, SHIFT};
     let state = std::env::temp_dir().join(format!("pyreal-modern-own-{}", std::process::id()));
     let mut c = Client::new(&state);
@@ -2491,6 +2492,12 @@ fn the_modern_layout_keeps_alt_z_shift_f12_and_ctrl_r() {
         bindings_of(&live, &live, 0x13, 0),
         ["MovementRunLock"],
         "R alone"
+    );
+    assert_eq!(bindings_of(&live, &live, 0x20, CTRL), ["ToggleDreamWeave"]);
+    assert_eq!(
+        bindings_of(&live, &live, 0x20, 0),
+        ["MovementTurnRight"],
+        "D alone"
     );
     c.finish();
     let _ = std::fs::remove_dir_all(&state);

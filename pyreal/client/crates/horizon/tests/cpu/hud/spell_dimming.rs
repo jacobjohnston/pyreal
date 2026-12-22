@@ -17,6 +17,7 @@ fn spell(id: u32, name: &str) -> Spell {
         ac_icon: 0,
         icon_power: 0,
         bitfield: 0,
+        topic: None,
     }
 }
 
@@ -69,7 +70,10 @@ fn a_spell_slot_s_tooltip_says_why_it_is_dimmed() {
     let mut h = Harness::new(HorizonOptions::default());
     assert_eq!(
         tip_over(&mut h, &state, 0),
-        ["Spell", "You have no Lead Scarab."]
+        [
+            "Spell",
+            "A required spell component is missing: Lead Scarab."
+        ]
     );
     assert_eq!(
         tip_over(&mut h, &state, 1),
@@ -153,7 +157,10 @@ fn a_spell_slot_names_an_untrained_school_in_red() {
     assert_eq!(h.ui.hud.shown_tip_colours(), [0, UNTRAINED_TEXT]);
     assert_eq!(
         tip_over(&mut h, &state, 0),
-        ["Spell", "You have no Lead Scarab."],
+        [
+            "Spell",
+            "A required spell component is missing: Lead Scarab."
+        ],
         "a trained school"
     );
     // A Life spell with no Life Magic among the skills, lacking a component too.
@@ -162,7 +169,7 @@ fn a_spell_slot_names_an_untrained_school_in_red() {
         tip_over(&mut h, &state, 0),
         [
             "Spell",
-            "You have no Lead Scarab.",
+            "A required spell component is missing: Lead Scarab.",
             "You are not trained in Life Magic."
         ]
     );

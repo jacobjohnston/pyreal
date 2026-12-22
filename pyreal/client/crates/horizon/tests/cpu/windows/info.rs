@@ -16,7 +16,7 @@ const STRENGTH_SELF: u32 = 2;
 const FIRST_ICON: (f32, f32) = (1628.0 + 16.0, 44.0 + 16.0);
 
 fn caster() -> GameState {
-    let mut state = GameState {
+    GameState {
         in_world: true,
         name: "Tester".into(),
         combat_mode: MAGIC,
@@ -29,12 +29,11 @@ fn caster() -> GameState {
             ac_icon: 0,
             icon_power: 0,
             bitfield: 0,
+            topic: None,
         }],
         spell_tabs: vec![vec![FLAME_BOLT]],
         ..GameState::default()
-    };
-    state.world_services.spell_filters = pyreal_client_contract::spellbook::DEFAULT_SPELL_FILTERS;
-    state
+    }
 }
 
 fn right_click(h: &mut Harness, state: &GameState, at: (f32, f32)) {
@@ -92,7 +91,7 @@ fn a_right_click_on_a_spellbook_row_identifies_it_without_casting_or_choosing_it
     // The first row of the list, as the Spellbook lays it out (its body inset as the window's).
     let ((w, wh), _) = WindowId::Actions.geometry();
     let body = Rect::new(x + 12.0, y + BODY_TOP, w - 24.0, wh - BODY_TOP - 10.0);
-    let list = spell_list_rect(body, 1.0, true);
+    let list = spell_list_rect(body, 1.0);
     right_click(&mut h, &state, (list.x + 60.0, list.y + 20.0));
     assert!(h.ui.windows.is_open(WindowId::SpellInfo));
     let out = h.frame(&state);

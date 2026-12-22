@@ -358,6 +358,7 @@ pub fn snapshot<S: Shell>(
         g.xp_this = Some(xp.into_level);
         g.xp_next = Some(xp.level_span);
         g.xp_capped = xp.shows_infinity();
+        g.level_totals = shared_level_totals(v.level_totals());
         // DreamWeave's levels go on past the table's last, by its own chart.
         if crate::ui::panels::dreamweave::on_dreamweave(&g) {
             if let Some((into, span)) =
@@ -454,6 +455,7 @@ pub fn snapshot<S: Shell>(
         }
     }
     // The spellbook and the spell bar's tabs.
+    let era = v.era().map(|e| e.era).unwrap_or_default();
     g.spells = v
         .spellbook()
         .iter()
@@ -468,6 +470,9 @@ pub fn snapshot<S: Shell>(
             ac_icon: s.icon.map_or(0, |d| d.0),
             icon_power: s.icon_power,
             bitfield: s.bitfield,
+            topic: v.spell_category(s.id).and_then(|category| {
+                pyreal_client_contract::spellbook::spell_topic(era, s.school, category)
+            }),
         })
         .collect();
     // The banks the world has: the others keep their spells for a world that has them.
@@ -1316,6 +1321,22 @@ fn next_skill_credit(level_credits: &[u32], g: &GameState) -> crate::ui::game::N
         Some((level, credits)) => NextSkillCredit::At { level, credits },
         None if crate::ui::panels::dreamweave::on_dreamweave(g) => NextSkillCredit::Unknown,
         None => NextSkillCredit::None,
+    }
+}
+
+/// The level table shared between frames, copied only when it changes.
+fn shared_level_totals(table: &[u64]) -> std::sync::Arc<[u64]> {
+    static LAST: std::sync::Mutex<Option<std::sync::Arc<[u64]>>> = std::sync::Mutex::new(None);
+    let Ok(mut last) = LAST.lock() else {
+        return table.into();
+    };
+    match last.as_ref() {
+        Some(a) if **a == *table => a.clone(),
+        _ => {
+            let a: std::sync::Arc<[u64]> = table.into();
+            *last = Some(a.clone());
+            a
+        }
     }
 }
 

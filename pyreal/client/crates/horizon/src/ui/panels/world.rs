@@ -59,8 +59,6 @@ pub struct WorldServices {
     pub barber: Option<BarberView>,
     /// The last formula the game confirmed made a spell.
     pub research_success: Option<ResearchSuccess>,
-    /// The spellbook's filter, kept by the server.
-    pub spell_filters: u32,
 }
 
 /// Read the world's services from the game.
@@ -89,7 +87,6 @@ pub fn read(view: &dyn GameView) -> WorldServices {
         minigame: view.minigame(),
         barber: view.barber(),
         research_success: view.research_success(),
-        spell_filters: view.spell_filters(),
     }
 }
 

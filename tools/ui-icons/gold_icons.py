@@ -13,6 +13,9 @@ gold, the one the menu icons were matched by:
 4. Grit: a slight, fine grain and faint mottling, added after the tone so it stays small.
 5. A dark brown rim round the shape; then 96, 64 and 32 px with a light sharpen.
 
+The Spellbook's numerals and filter marks are etched instead (`make_etched`): a pale
+floor with shaded walls, a dark rim and a lit lip, for drawing over a picture.
+
 An icon whose name ends in `-red` is for a step that cannot be taken back: the same light, coloured
 from near-black up through the red of the interface's danger buttons.
 
@@ -447,6 +450,180 @@ def power():
     return body, detail
 
 
+def update():
+    # An arrow down into an open tray, seen from the front.
+    body = (f'<rect x="160" y="28" width="64" height="150" rx="10" {W}/>'
+            f'<polygon points="96,170 288,170 192,272" {W}/>'
+            f'<rect x="36" y="300" width="312" height="52" rx="14" {W}/>'
+            f'<rect x="36" y="216" width="52" height="136" rx="14" {W}/>'
+            f'<rect x="296" y="216" width="52" height="136" rx="14" {W}/>')
+    # A groove down the arrow into its head, and the tray's floor meeting its walls.
+    detail = (line(192, 48, 192, 236, 7)
+              + '<polyline points="122,184 192,256 262,184" fill="none" stroke="white" stroke-width="5"/>'
+              + line(88, 304, 296, 304, 7) + line(62, 236, 62, 326, 4) + line(322, 236, 322, 326, 4))
+    return body, detail
+
+
+def numeral(text):
+    """A Roman numeral of I and V: stems and a V with one thin stroke, joined by a thin bar along the
+    top and the bottom. Upright edges are on multiples of 12, whole pixels at every size."""
+    px = 12
+    stem, thin, gap = 2 * px, 14, 2 * px
+    vee = 8 * px if text == "V" else 7 * px
+    top, foot = 10 * px, 22 * px
+    left = x = 192 - (sum(vee if c == "V" else stem for c in text)
+                      + sum(px if "V" in pair else gap for pair in zip(text, text[1:]))) / 2
+    body = ""
+    for i, c in enumerate(text):
+        if c == "V":
+            tip = x + vee / 2
+            body += (f'<polygon points="{x},{top} {x + stem + 4},{top} {tip + 8},{foot} {tip - 8},{foot}" {W}/>'
+                     f'<polygon points="{x + vee - thin - 2},{top} {x + vee},{top} {tip + 8},{foot} {tip - 4},{foot}" {W}/>')
+            x += vee
+        else:
+            body += f'<rect x="{x}" y="{top}" width="{stem}" height="{foot - top}" {W}/>'
+            x += stem
+        x += px if "V" in text[i:i + 2] else gap
+    right = x - (px if text[-1] == "V" else gap)
+    for y in (top - px, foot):
+        body += f'<rect x="{left - px}" y="{y}" width="{right - left + 2 * px}" height="{px}" {W}/>'
+    return body, ""
+
+
+def poly(*pts):
+    return f'<polygon points="{" ".join(f"{x:.1f},{y:.1f}" for x, y in pts)}" {W}/>'
+
+
+def path(d):
+    return f'<path d="{d}" fill="white" fill-rule="evenodd"/>'
+
+
+def bust(cx, top, r):
+    """A head of radius `r` and shoulders under it."""
+    y = top + 2 * r + 12
+    return (f'<circle cx="{cx}" cy="{top + r}" r="{r}" {W}/>'
+            + path(f"M{cx - 1.9 * r:.0f} {y + 2.1 * r:.0f} Q{cx - 1.9 * r:.0f} {y} {cx} {y} "
+                   f"Q{cx + 1.9 * r:.0f} {y} {cx + 1.9 * r:.0f} {y + 2.1 * r:.0f} Z"))
+
+
+def filter_slashing():
+    return path("M298 78 Q318 214 146 266 L122 242 Q250 196 298 78 Z") + poly(
+        (96, 224), (112, 208), (180, 276), (164, 292)) + f'<polygon points="{bar(130, 258, 88, 300, 26)}" {W}/>'
+
+
+def filter_piercing():
+    return (poly((304, 80), (272, 208), (236, 172), (176, 112))
+            + f'<polygon points="{bar(228, 156, 92, 292, 26)}" {W}/>')
+
+
+def filter_bludgeoning():
+    """A war hammer."""
+    return (f'<polygon points="{bar(166, 82, 302, 218, 84)}" {W}/>'
+            f'<polygon points="{bar(214, 170, 88, 296, 32)}" {W}/>')
+
+
+def filter_fire():
+    return path("M204 66 Q216 124 262 164 Q300 200 290 246 Q276 314 192 316 Q108 314 94 246 "
+                "Q86 200 124 162 Q130 198 156 206 Q148 130 204 66 Z "
+                "M196 204 Q158 236 156 262 Q158 292 192 294 Q228 292 230 262 Q230 234 196 204 Z")
+
+
+def filter_cold():
+    body = ""
+    for i in range(6):
+        t = math.pi * i / 3 - math.pi / 2
+        c, sn = math.cos(t), math.sin(t)
+        body += f'<polygon points="{bar(192, 192, 192 + 122 * c, 192 + 122 * sn, 20)}" {W}/>'
+        for side in (-1, 1):
+            u = t + side * math.pi / 4
+            x, y = 192 + 66 * c, 192 + 66 * sn
+            body += f'<polygon points="{bar(x, y, x + 46 * math.cos(u), y + 46 * math.sin(u), 16)}" {W}/>'
+    return body
+
+
+def filter_acid():
+    """A drop and a smaller one apart from it."""
+    return path("M162 72 Q236 176 236 222 Q232 288 162 290 Q92 288 88 222 Q88 176 162 72 Z") + path(
+        "M280 224 Q308 264 308 282 Q306 308 280 308 Q254 308 252 282 Q252 264 280 224 Z")
+
+
+def filter_lightning():
+    return poly((236, 66), (112, 212), (184, 212), (146, 318), (276, 164), (202, 164))
+
+
+def filter_no_element():
+    """A heart: most Life spells of no element heal or drain."""
+    return path("M192 304 Q84 224 84 154 Q86 96 140 94 Q178 96 192 134 Q206 96 244 94 Q298 96 300 154 "
+                "Q300 224 192 304 Z")
+
+
+def filter_self():
+    return bust(192, 78, 46)
+
+
+def filter_other():
+    """Two figures apart."""
+    return bust(118, 106, 34) + bust(266, 106, 34)
+
+
+def filter_attributes():
+    """A flexed arm."""
+    return path("M108 92 Q134 74 164 88 L170 122 L144 138 L150 190 Q196 142 246 166 Q300 196 290 262 "
+                "Q240 312 152 296 Q104 286 98 236 Q92 160 108 92 Z")
+
+
+def filter_skills():
+    """An open book."""
+    return (path("M180 122 Q136 92 78 104 L78 272 Q136 262 180 292 Z")
+            + path("M204 122 Q248 92 306 104 L306 272 Q248 262 204 292 Z"))
+
+
+def filter_weapons():
+    return (f'<polygon points="{bar(274, 110, 148, 236, 34)}" {W}/>' + poly((300, 84), (286, 122), (262, 98))
+            + f'<polygon points="{bar(108, 212, 172, 276, 24)}" {W}/>'
+            + f'<polygon points="{bar(134, 250, 92, 292, 26)}" {W}/>')
+
+
+def filter_armor():
+    """A shield with a cross of straps cut out."""
+    return path("M192 72 L294 108 L286 200 Q270 280 192 318 Q114 280 98 200 L90 108 Z "
+                "M182 102 L118 124 L122 178 L182 178 Z M202 102 L266 124 L262 178 L202 178 Z "
+                "M182 198 L125 198 Q138 254 182 286 Z M202 198 L259 198 Q246 254 202 286 Z")
+
+
+def filter_portals():
+    pts = []
+    for i in range(121):
+        t = i / 120 * 4.4 * math.pi
+        r = 8 + 108 * i / 120
+        pts.append(f"{192 + r * math.cos(t):.1f},{192 + r * math.sin(t):.1f}")
+    return f'<polyline points="{" ".join(pts)}" fill="none" stroke="white" stroke-width="24"/>'
+
+
+def filter_locks():
+    return path("M104 176 L280 176 L280 302 L104 302 Z M180 208 A22 22 0 1 1 204 208 L210 270 L174 270 Z") + (
+        '<path d="M136 178 L136 140 Q138 86 192 84 Q246 86 248 140 L248 178" fill="none" stroke="white" '
+        'stroke-width="26"/>')
+
+
+def filter_nether():
+    """A bolt with its tail."""
+    return (f'<circle cx="236" cy="148" r="60" {W}/>' + poly((186, 114), (270, 198), (84, 300))
+            )
+
+
+def filter_over_time():
+    """An hourglass."""
+    return (f'<rect x="108" y="74" width="168" height="26" {W}/><rect x="108" y="284" width="168" height="26" {W}/>'
+            + poly((126, 108), (258, 108), (206, 192), (258, 276), (126, 276), (178, 192)))
+
+
+def filter_weakening():
+    """Two chevrons down."""
+    return "".join(poly((92, y), (192, y + 72), (292, y), (292, y + 44), (192, y + 116), (92, y + 44))
+                   for y in (88, 178))
+
+
 ICONS = {"coins": coins, "hourglass": hourglass, "luminance": luminance, "stamp": stamp,
          "key": key, "note": note, "swords": swords,
          # The Admin window's pages and cards.
@@ -457,8 +634,19 @@ ICONS = {"coins": coins, "hourglass": hourglass, "luminance": luminance, "stamp"
          "cuirass": cuirass, "quill": quill, "bag": bag, "plus": plus,
          # The menu bar's sub-menus.
          "rynth": rynth, "house": house, "layout": layout, "beetle": beetle, "power": power,
+         # The front door's notice of a newer release.
+         "update": update,
          # In red, for a step that cannot be taken back.
          "bin-red": waste_bin}
+# The Spellbook's level filters, etched into each level's spell background.
+ETCHED = {f"numeral-{n.lower()}": (lambda n=n: numeral(n))
+          for n in ("I", "II", "III", "IV", "V", "VI", "VII", "VIII")}
+# The Spellbook's filters for one school, etched into an orb in the filter's colour.
+ETCHED.update({f"filter-{f.replace('_', '-')}": (lambda f=f: (globals()[f"filter_{f}"](), ""))
+               for f in ("slashing", "piercing", "bludgeoning", "fire", "cold", "acid", "lightning", "no_element",
+                         "self", "other", "attributes", "skills", "weapons", "armor", "portals", "locks",
+                         "nether", "over_time", "weakening")})
+ICONS.update(ETCHED)
 
 
 def gold_ramp(manifest, out):
@@ -545,8 +733,54 @@ def make(name, ramp):
         run(f"magick {w}-384.png -filter Lanczos -resize {size}x{size} -unsharp 0x0.6+0.4+0 {w}-{size}.png")
 
 
+def centred(w, shrink):
+    """`w`'s mask at `shrink` percent, moved so the middle of its bounds and of its mass, taken
+    together, is the middle of the icon."""
+    run(f"magick {w}-a.png -resize {shrink}% -gravity center -background black -extent {N}x{N} +repage {w}-a.png")
+    small = 96
+    raw = subprocess.run(["magick", f"{w}-a.png", "-resize", f"{small}x{small}", "-depth", "8", "gray:-"],
+                         capture_output=True, check=True).stdout
+    lit = [(i % small + 0.5, i // small + 0.5, v) for i, v in enumerate(raw) if v > 100]
+    mass = sum(v for _, _, v in lit)
+    move = []
+    for axis in (0, 1):
+        at = [p[axis] for p in lit]
+        middle = ((min(at) + max(at)) / 2 + sum(p[axis] * p[2] for p in lit) / mass) / 2
+        move.append(round((small / 2 - middle) * N / small))
+    run(f"magick {w}-a.png -roll {move[0]:+d}{move[1]:+d} {w}-a.png")
+
+
+def make_etched(name):
+    """`name`'s shape cut into what it is drawn over: a pale, neutral floor shaded by its upper
+    left walls, a dark rim that parts it from an orb of any colour, and a lit lower right lip."""
+    body, _ = ICONS[name]()
+    w = f"{WORK}/{name}"
+    with open(f"{w}.svg", "w") as f:
+        f.write(f'<svg xmlns="http://www.w3.org/2000/svg" width="{N}" height="{N}">{body}</svg>')
+    run(f"magick -background none {w}.svg -alpha extract {w}-a.png")
+    if not name.startswith("numeral-"):
+        centred(w, 81)
+
+    def layer(fill, mask):
+        return (f"\\( -size {N}x{N} {fill} \\( {mask} \\) -alpha off -compose copyopacity -composite \\) "
+                "-compose over -composite ")
+
+    run(f"magick {w}-a.png -write mpr:shape -morphology Dilate Disk:12 -write mpr:rim -delete 0 "
+        f"-size {N}x{N} xc:none "
+        + layer("xc:white", "mpr:rim -roll +5+5 -blur 0x2 -evaluate multiply 0.4")
+        + layer('xc:"#08080c"', "mpr:rim -blur 0x1 -evaluate multiply 0.9")
+        + layer('-define gradient:angle=135 gradient:"#cfcdc7"-"#ffffff"', "mpr:shape")
+        + layer("xc:black", "\\( mpr:shape -roll +6+6 -negate -blur 0x2 \\) mpr:shape -compose multiply "
+                "-composite -evaluate multiply 0.6")
+        + f"{w}-384.png")
+    # Whole pixels averaged and nothing sharpened, so the numerals' edges stay on theirs.
+    for size in (96, 64, 32):
+        run(f"magick {w}-384.png -filter Box -resize {size}x{size} {w}-{size}.png")
+
+
 def pack(names, manifest):
-    """Each icon into the three atlases: in place when the manifest has it, else below the last piece."""
+    """Each icon into the three atlases: in place when the manifest has it, else after the last piece,
+    on a new row below it once the row reaches the atlas's edge."""
     size = {"1": 32, "2": 64, "3": 96}
     for scale in ("1", "2", "3"):
         bottom = max(p["at"][scale][2] + p["at"][scale][4] for p in manifest["pieces"].values() if scale in p["at"])
@@ -555,12 +789,20 @@ def pack(names, manifest):
             at = p["at"].get(scale)
             if at and at[2] >= bottom - size[scale] - 4 and at[2] + at[4] == bottom:
                 x = max(x, at[1] + at[3] + 4)
-        cmd = ["magick", f"{PIECES}/atlas-{scale}-0.png"]
+        atlas = f"{PIECES}/atlas-{scale}-0.png"
+        width = int(subprocess.run(["magick", "identify", "-format", "%w", atlas],
+                                   capture_output=True, check=True, text=True).stdout)
+        y = bottom - size[scale] if x > 2 else bottom + 4
+        cmd = ["magick", atlas]
         for name in names:
             piece = manifest["pieces"].setdefault(f"icon.{name}", {"size": [32.0, 32.0], "at": {}})
             if scale not in piece["at"]:
-                piece["at"][scale] = [0, x, bottom + 4 if x == 2 else bottom - size[scale], size[scale], size[scale]]
+                # A new row below the last piece once the row reaches the atlas's edge.
+                if x + size[scale] > width - 2:
+                    x, y = 2, bottom + 4
+                piece["at"][scale] = [0, x, y, size[scale], size[scale]]
                 x += size[scale] + 4
+                bottom = max(bottom, y + size[scale])
             _, px, py, w, _ = piece["at"][scale]
             cmd += [f"{WORK}/{name}-{w}.png", "-geometry", f"+{px}+{py}", "-compose", "copy", "-composite"]
         subprocess.run(cmd + [f"PNG32:{PIECES}/atlas-{scale}-0.png"], check=True)
@@ -586,7 +828,10 @@ def main():
     red = f"{WORK}/red.ppm"
     red_ramp(ramp, red)
     for name in names:
-        make(name, red if name.endswith("-red") else ramp)
+        if name in ETCHED:
+            make_etched(name)
+        else:
+            make(name, red if name.endswith("-red") else ramp)
     if a.preview:
         menu = []
         for m in MENU:

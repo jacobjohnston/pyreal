@@ -75,6 +75,11 @@ pub trait AcArt {
     /// A spell's icon as the game's spellbook composes it: the power level's background under
     /// the icon, the wash its bitfield picks, and its badge.
     fn ac_spell(&self, icon: u32, power: u32, bitfield: u32) -> Option<Sprite>;
+    /// The background the game draws under spell icons of power level `power`, alone, from the
+    /// End of Retail files whatever the world's era.
+    fn ac_spell_background(&self, power: u32) -> Option<Sprite>;
+    /// The game's grey spell background in `colour`, its brightest parts still white.
+    fn ac_spell_orb(&self, colour: u32) -> Option<Sprite>;
     /// A spell component's icon as the game's magic window draws it: its opaque white outline
     /// turned opaque black.
     fn ac_component(&self, icon: u32) -> Option<Sprite>;
@@ -143,6 +148,29 @@ impl AcArt for Art {
         composite(self, &store, recipe)
     }
 
+    fn ac_spell_background(&self, power: u32) -> Option<Sprite> {
+        let key = format!("spell-background:{power}");
+        if let Some(hit) = self.lookup(&key) {
+            return hit;
+        }
+        // The End of Retail files, beside an older world too: only they have the table.
+        let store = ac_store(self)?.interface_files();
+        self.cached(&key, || spell_background(&store, power))
+    }
+
+    fn ac_spell_orb(&self, colour: u32) -> Option<Sprite> {
+        let key = format!("spell-orb:{colour:08x}");
+        if let Some(hit) = self.lookup(&key) {
+            return hit;
+        }
+        let store = ac_store(self)?.interface_files();
+        self.cached(&key, || {
+            let mut orb = spell_background(&store, GREY_ORB_POWER)?;
+            recolour(&mut orb.bgra, colour);
+            Some(orb)
+        })
+    }
+
     fn ac_component(&self, icon: u32) -> Option<Sprite> {
         use pyreal_ui_logic::icon::SurfaceOp;
         icon_replacing(self, icon, SurfaceOp::OPAQUE_WHITE, SurfaceOp::OPAQUE_BLACK)
@@ -156,6 +184,53 @@ impl AcArt for Art {
     fn ac_plain_icon(&self, icon: u32) -> Option<Sprite> {
         // A colour no icon holds, so nothing is replaced.
         icon_replacing(self, icon, 0x0001_0203, 0x0001_0203)
+    }
+}
+
+/// The power level whose spell background is closest to grey.
+const GREY_ORB_POWER: u32 = 3;
+
+/// The background under spell icons of power level `power`, from the End of Retail files `store`.
+fn spell_background(store: &pyreal_dat::RetailDatStore, power: u32) -> Option<Image> {
+    use pyreal_ui_logic::items::icon_background as bg;
+    let did = pyreal_client_runtime::assets::enum_did(store, bg::SPELL_BACKGROUND_GROUP, power)?;
+    pyreal_scene::textures::TextureStore::new(store)
+        .bgra8(did)
+        .ok()
+        .map(|d| Image {
+            width: d.width,
+            height: d.height,
+            bgra: d.pixels.concat(),
+        })
+}
+
+/// Every texel's brightness in `colour`: `colour` itself two thirds of the way up, white at the
+/// brightest.
+fn recolour(bgra: &mut [u8], colour: u32) {
+    let light = |px: &[u8; 4]| {
+        0.114 * f32::from(px[0]) + 0.587 * f32::from(px[1]) + 0.299 * f32::from(px[2])
+    };
+    let texels = bgra.as_chunks_mut::<4>().0;
+    let top = texels
+        .iter()
+        .filter(|px| px[3] > 0)
+        .map(&light)
+        .fold(1.0, f32::max);
+    let full = colour.to_le_bytes();
+    for px in texels {
+        let l = light(px) / top;
+        for (c, of) in px.iter_mut().zip(full).take(3) {
+            let of = f32::from(of);
+            let v = if l < 0.66 {
+                of * l / 0.66
+            } else {
+                of + (255.0 - of) * (l - 0.66) / 0.34
+            };
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            {
+                *c = v.round().clamp(0.0, 255.0) as u8;
+            }
+        }
     }
 }
 

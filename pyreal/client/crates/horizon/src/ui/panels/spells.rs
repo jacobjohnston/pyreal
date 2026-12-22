@@ -3,15 +3,18 @@
 //! be done with it: put it on the current spell bar (a double-click or a drag to a slot of the
 //! bar does the same, as the game's spellbook does), or forget it after a question.
 //!
-//! The spellbook's level filter is the game's, kept by the server: a level switched off hides its
-//! spells, on worlds whose spellbook has a filter. The tabs follow the world's era: Void magic only where the world has it, a Create
-//! Spell tab where it has spell research, and a Research tab of level VIII scrolls where it has
-//! level VIII spells.
+//! Each school's tab has filters of its own: the levels the world has, then the school's kinds of
+//! spell. One switched off hides its spells there. The client keeps them, not the server
+//! ([`super::spell_filters`]). The tabs follow the world's era: Void magic only where the world
+//! has it, a Create Spell tab where it has spell research, and a Research tab of level VIII
+//! scrolls where it has level VIII spells.
 
 use crate::art::AcArt as _;
+use pyreal_client_contract::spellbook::SpellTopic;
 use pyreal_client_contract::UiRequest;
 use pyreal_presentation::spell as words;
 
+use super::spell_filters::{level_bit, Off};
 use super::Windows;
 use crate::art::Family;
 use crate::draw::{Rect, WHITE};
@@ -21,7 +24,7 @@ use crate::ui::paint::{Align, Painter, TextStyle};
 use crate::ui::Outcome;
 
 /// The schools, as the tabs name them, with the game's school numbers.
-const SCHOOLS: [(&str, u32); 5] = [
+pub(super) const SCHOOLS: [(&str, u32); 5] = [
     ("War", 1),
     ("Life", 2),
     ("Item", 3),
@@ -80,68 +83,328 @@ const LIST_TOP: f32 = 74.0;
 
 /// How far the row of level filters sits below the list's top, in layout units: the list starts
 /// that much lower where the world has the filter.
-const LEVELS_H: f32 = 26.0;
+const LEVELS_H: f32 = 38.0;
 
 /// The room under the list and the details, in layout units.
 const LIST_FOOT: f32 = 4.0;
 
-/// The row of level filters in the Spellbook's `body`, at scale `k`: under the search box.
+/// How far the filters' icons start from the row's left edge, in layout units: over the listed
+/// spells' icons.
+const FILTERS_AT: f32 = 4.0;
+
+/// The width of All's box and label at the row's right end, in layout units.
+const ALL_W: f32 = 46.0;
+
+/// A filter icon's side, in layout units.
+const LEVEL_ICON: f32 = 30.0;
+
+/// The side of a mark etched into an orb, in layout units: the size its piece is drawn at.
+const MARK: f32 = 32.0;
+
+/// How far a mark sits from the orb's middle, right and down, in layout units: the orbs are lit
+/// from the upper left, so their middle looks to be there.
+const MARK_SHIFT: f32 = -1.0;
+
+/// The gap between two filter icons, in layout units.
+const LEVEL_GAP: f32 = 6.0;
+
+/// The gap between two groups of filters, a line down its middle, in layout units.
+const GROUP_GAP: f32 = 17.0;
+
+/// What a level filter switched off is drawn through: dimmed, and a little less under the
+/// pointer.
+const LEVEL_OFF_TINT: u32 = 0xFF50_5050;
+const LEVEL_OFF_HOVER_TINT: u32 = 0xFF80_8080;
+
+/// The filters' icons in the row `r` at scale `k`, from its left end: `groups` of so many squares,
+/// the levels first.
 #[must_use]
-pub fn spell_level_row(body: Rect, k: f32) -> Rect {
-    Rect::new(body.x, body.y + (LIST_TOP - 2.0) * k, body.w, 20.0 * k)
+pub fn spell_filter_rects(r: Rect, k: f32, groups: &[usize]) -> Vec<Vec<Rect>> {
+    let side = (LEVEL_ICON * k).round();
+    let y = (r.y + (r.h - side) / 2.0).round();
+    let mut x = r.x + FILTERS_AT * k;
+    groups
+        .iter()
+        .map(|count| {
+            let group = (0..*count)
+                .map(|_| {
+                    let icon = Rect::new(x.round(), y, side, side);
+                    x += (LEVEL_ICON + LEVEL_GAP) * k;
+                    icon
+                })
+                .collect();
+            x += (GROUP_GAP - LEVEL_GAP) * k;
+            group
+        })
+        .collect()
 }
 
-/// The spell list in the Spellbook's `body`, at scale `k`: under the row of level filters where
-/// the world has them, else under the search box.
+/// All's box and label in the row `r` at scale `k`: at its right end.
 #[must_use]
-pub fn spell_list_rect(body: Rect, k: f32, level_filters: bool) -> Rect {
-    let top = if level_filters {
-        LIST_TOP + LEVELS_H
-    } else {
-        LIST_TOP
+pub fn spell_all_filter_rect(r: Rect, k: f32) -> Rect {
+    Rect::new(r.right() - ALL_W * k, r.y, ALL_W * k, r.h)
+}
+
+/// The power level whose spell icon background stands for `level`: the one most of the level's
+/// spells carry. Levels VI and VII each span two powers; VIII is the tenth.
+#[must_use]
+pub const fn level_icon_power(level: u32) -> u32 {
+    match level {
+        7 => 8,
+        8 => 10,
+        _ => level,
+    }
+}
+
+/// One level filter at `r`: the level's spell icon background with its numeral etched in, lit
+/// while `on` and dimmed while off. Whether it was clicked.
+fn level_icon(
+    p: &mut Painter<'_>,
+    ctx: &mut Ctx<'_>,
+    r: Rect,
+    level: u32,
+    label: &str,
+    on: bool,
+) -> bool {
+    let ground = p.art.ac_spell_background(level_icon_power(level));
+    let piece = format!("icon.numeral-{}", label.to_lowercase());
+    orb_switch(p, ctx, r, ground.as_ref(), (&piece, label), on)
+}
+
+/// A switch at `r` drawn as an orb with a mark etched in: the piece `mark.0`, or the words
+/// `mark.1` without it. Lit while `on` and dimmed while off. Whether it was clicked.
+fn orb_switch(
+    p: &mut Painter<'_>,
+    ctx: &mut Ctx<'_>,
+    r: Rect,
+    orb: Option<&crate::art::Sprite>,
+    mark: (&str, &str),
+    on: bool,
+) -> bool {
+    let k = p.scale;
+    let over = ctx.over(&r);
+    let tint = match (on, over && ctx.input.down[0], over) {
+        (true, true, _) => 0xFFC8_C8C8,
+        (true, false, _) => WHITE,
+        (false, _, true) => LEVEL_OFF_HOVER_TINT,
+        (false, _, false) => LEVEL_OFF_TINT,
     };
+    match orb {
+        Some(orb) => p.sprite(orb, r, tint),
+        None => p.fill(r, 0xFF46_3C2C),
+    }
+    if let Some(piece) = p.piece(mark.0) {
+        // At its own size, so its pixels stay whole.
+        let mark = MARK * k;
+        let at = |from: f32, side: f32| (from + (side - mark) / 2.0 + MARK_SHIFT * k).round();
+        let at = Rect::new(at(r.x, r.w), at(r.y, r.h), mark, mark);
+        p.sprite(&piece, at, tint);
+    } else {
+        let style = TextStyle::new(Family::Heading, 14.0, tint).edge(0xFF00_0000);
+        p.text_in(&style, r, Align::Centre, mark.1);
+    }
+    over && ctx.input.clicked(&r)
+}
+
+/// One of a school's own filters: its name, its icon's piece and colour, and what it lets through.
+struct SchoolFilter {
+    label: &'static str,
+    piece: &'static str,
+    colour: u32,
+    passes: Passes,
+}
+
+/// What a school's filter lets through.
+#[derive(Clone, Copy)]
+enum Passes {
+    /// Spells cast on the caster, and a fellowship's.
+    Self_,
+    /// Spells cast on others, and a fellowship's.
+    Other,
+    Topic(SpellTopic),
+}
+
+impl Passes {
+    fn lets(self, s: &crate::ui::game::Spell) -> bool {
+        // The bitfield's `SelfTargeted` and `FellowshipSpell`.
+        const SELF: u32 = 0x8;
+        const FELLOWSHIP: u32 = 0x2000;
+        match self {
+            Self::Self_ => s.bitfield & (SELF | FELLOWSHIP) != 0,
+            Self::Other => s.bitfield & SELF == 0 || s.bitfield & FELLOWSHIP != 0,
+            Self::Topic(t) => s.topic == Some(t),
+        }
+    }
+}
+
+const fn filter(
+    label: &'static str,
+    piece: &'static str,
+    colour: u32,
+    passes: Passes,
+) -> SchoolFilter {
+    SchoolFilter {
+        label,
+        piece,
+        colour,
+        passes,
+    }
+}
+
+const fn topic(
+    label: &'static str,
+    piece: &'static str,
+    colour: u32,
+    topic: SpellTopic,
+) -> SchoolFilter {
+    filter(label, piece, colour, Passes::Topic(topic))
+}
+
+/// The orbs' colours: bare metal for the weapons' damage types, bronze for what is no element.
+const STEEL: u32 = 0xFFB4_BAC4;
+const BRONZE: u32 = 0xFFC0_9058;
+const NETHER: u32 = 0xFFA0_58E0;
+
+const AIMS: [SchoolFilter; 2] = [
+    filter("Self", "icon.filter-self", BRONZE, Passes::Self_),
+    filter("Other", "icon.filter-other", BRONZE, Passes::Other),
+];
+
+/// The seven elements, then what has none: Life's filters, and War's without the last.
+const ELEMENTS_AND_NONE: [SchoolFilter; 8] = [
+    topic(
+        "Slashing",
+        "icon.filter-slashing",
+        STEEL,
+        SpellTopic::Slashing,
+    ),
+    topic(
+        "Piercing",
+        "icon.filter-piercing",
+        STEEL,
+        SpellTopic::Piercing,
+    ),
+    topic(
+        "Bludgeoning",
+        "icon.filter-bludgeoning",
+        STEEL,
+        SpellTopic::Bludgeoning,
+    ),
+    topic("Fire", "icon.filter-fire", 0xFFFF_7A1E, SpellTopic::Fire),
+    topic("Cold", "icon.filter-cold", 0xFF5C_CCFF, SpellTopic::Cold),
+    topic("Acid", "icon.filter-acid", 0xFF7C_D62E, SpellTopic::Acid),
+    topic(
+        "Lightning",
+        "icon.filter-lightning",
+        0xFFF0_D040,
+        SpellTopic::Lightning,
+    ),
+    topic(
+        "No Element",
+        "icon.filter-no-element",
+        0xFFF0_6080,
+        SpellTopic::NoElement,
+    ),
+];
+
+/// A school's own filters, in groups.
+fn school_filters(school: u32) -> &'static [&'static [SchoolFilter]] {
+    const KINDS: [SchoolFilter; 2] = [
+        topic(
+            "Attributes",
+            "icon.filter-attributes",
+            BRONZE,
+            SpellTopic::Attribute,
+        ),
+        topic("Skills", "icon.filter-skills", BRONZE, SpellTopic::Skill),
+    ];
+    const ITEMS: [SchoolFilter; 4] = [
+        topic("Weapons", "icon.filter-weapons", BRONZE, SpellTopic::Weapon),
+        topic("Armor", "icon.filter-armor", BRONZE, SpellTopic::Armor),
+        topic("Portals", "icon.filter-portals", BRONZE, SpellTopic::Portal),
+        topic("Locks", "icon.filter-locks", BRONZE, SpellTopic::Lock),
+    ];
+    const VOID: [SchoolFilter; 3] = [
+        topic(
+            "Nether Damage",
+            "icon.filter-nether",
+            NETHER,
+            SpellTopic::NetherDamage,
+        ),
+        topic(
+            "Damage Over Time",
+            "icon.filter-over-time",
+            NETHER,
+            SpellTopic::DamageOverTime,
+        ),
+        topic(
+            "Weakening",
+            "icon.filter-weakening",
+            NETHER,
+            SpellTopic::Weakening,
+        ),
+    ];
+    const WAR: &[&[SchoolFilter]] = &[ELEMENTS_AND_NONE.split_at(7).0];
+    match school {
+        1 => WAR,
+        2 => &[&AIMS, &ELEMENTS_AND_NONE],
+        3 => &[&ITEMS],
+        4 => &[&AIMS, &KINDS],
+        5 => &[&VOID],
+        _ => &[],
+    }
+}
+
+/// Each group of `school`'s filters, every filter with its bit in the switches.
+fn filter_groups(school: u32) -> impl Iterator<Item = Vec<(u16, &'static SchoolFilter)>> {
+    let mut bit = 1;
+    school_filters(school).iter().map(move |group| {
+        let bits = std::iter::successors(Some(bit), |b| Some(b << 1));
+        bit <<= group.len();
+        bits.zip(*group).collect()
+    })
+}
+
+/// The bits of all of `school`'s filters.
+fn school_bits(school: u32) -> u16 {
+    filter_groups(school)
+        .flatten()
+        .fold(0, |m, (bit, _)| m | bit)
+}
+
+/// Whether `s` shows with its school's filters `off`: a filter hides its spells, and one that two
+/// of a group let through goes with the last of them.
+fn passes_switches(s: &crate::ui::game::Spell, school: u32, off: u16) -> bool {
+    filter_groups(school).all(|group| {
+        let of = group
+            .iter()
+            .filter(|(_, f)| f.passes.lets(s))
+            .fold(0, |m, (bit, _)| m | bit);
+        of == 0 || of & !off != 0
+    })
+}
+
+/// The row of filters in the Spellbook's `body`, at scale `k`: under the search box.
+#[must_use]
+pub fn spell_level_row(body: Rect, k: f32) -> Rect {
+    Rect::new(
+        body.x,
+        body.y + (LIST_TOP - 2.0) * k,
+        body.w,
+        (LEVEL_ICON + 2.0) * k,
+    )
+}
+
+/// The spell list in the Spellbook's `body`, at scale `k`: under the row of level filters.
+#[must_use]
+pub fn spell_list_rect(body: Rect, k: f32) -> Rect {
+    let top = LIST_TOP + LEVELS_H;
     Rect::new(
         body.x,
         body.y + top * k,
         body.w * LIST_SHARE,
         body.h - (top + LIST_FOOT) * k,
     )
-}
-
-/// Whether the level filter's All switch is ticked: every level offered is shown.
-fn all_levels_on(mask: u32, offered: u32) -> bool {
-    offered != 0 && mask & offered == offered
-}
-
-/// The game's filter after All is clicked: every offered level cleared when All is ticked, else
-/// every one set. The school bits stay as they are.
-fn all_levels_clicked(mask: u32, offered: u32) -> u32 {
-    if all_levels_on(mask, offered) {
-        mask & !offered
-    } else {
-        mask | offered
-    }
-}
-
-/// Where each of a row's switches starts, from its left edge: the first at the edge, the last
-/// ending at `row_w`, the gaps between them equal and at least `min_gap`.
-fn spread(widths: &[f32], row_w: f32, min_gap: f32) -> Vec<f32> {
-    let used: f32 = widths.iter().sum();
-    #[allow(clippy::cast_precision_loss)]
-    let gap = if widths.len() > 1 {
-        ((row_w - used) / (widths.len() - 1) as f32).max(min_gap)
-    } else {
-        0.0
-    };
-    let mut x = 0.0;
-    widths
-        .iter()
-        .map(|w| {
-            let at = x;
-            x += w + gap;
-            at
-        })
-        .collect()
 }
 
 /// The level a search word names, written as the spellbook writes levels (`viii`) or as a
@@ -168,7 +431,7 @@ fn added_to_bar_text(state: &GameState, spell_id: u32, tab: usize) -> String {
         .find(|s| s.id == spell_id)
         .map_or("The spell", |s| s.name.as_str());
     format!(
-        "{name} is on spell bar {}. The spell bar shows in the magic stance.",
+        "{name} is on spell bar {}. Switch to magic mode to see it.",
         tab + 1
     )
 }
@@ -276,7 +539,7 @@ impl Windows {
         );
         let tab = offered[self.actions_tab.min(offered.len() - 1)].1;
         if tab != Tab::Components {
-            self.leave_components(state, out);
+            self.leave_components(ctx, state, out);
         }
         let school_tab = match tab {
             Tab::Components => {
@@ -298,14 +561,7 @@ impl Windows {
             Tab::School(i) => i,
         };
         let (school_name, school) = SCHOOLS[school_tab];
-        // The tab is the school: of the game's filter only the levels apply, and none at all
-        // on a world whose spellbook has no filter.
-        let w = &state.world_services;
-        let levels = if !state.in_world || w.era_ui.spell_filter_panel {
-            w.spell_filters
-        } else {
-            u32::MAX
-        };
+        let off = self.spell_filters.off(school_tab);
         // The search box across the window under the tabs.
         let search = Rect::new(body.x, body.y + 32.0 * k, body.w, SEARCH_H * k);
         kit::filter_box(
@@ -322,18 +578,16 @@ impl Windows {
             .spells
             .iter()
             .filter(|s| s.school == school)
-            .filter(|s| levels & pyreal_client_contract::spellbook::level_mask(s.level) != 0)
+            .filter(|s| level_bit(s.level) & !off.levels != 0)
+            .filter(|s| passes_switches(s, school, off.own))
             .filter(|s| search_matches(&s.name, s.level, school_name, &needle))
             .collect();
         spells.sort_by(|a, b| a.level.cmp(&b.level).then(a.name.cmp(&b.name)));
         let name = TextStyle::new(Family::Body, 13.0, ctx.colours.text()).edge(ctx.colours.edge());
         let dim = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
-        // The level filters under the search box, where the world has them.
-        let filters = !state.in_world || w.era_ui.spell_filter_panel;
-        if filters {
-            self.spell_filters(p, ctx, state, spell_level_row(body, k), out);
-        }
-        let area = spell_list_rect(body, k, filters);
+        // The filters under the search box.
+        self.draw_spell_filters(p, ctx, state, school_tab, spell_level_row(body, k));
+        let area = spell_list_rect(body, k);
         let row_h = 40.0 * k;
         #[allow(clippy::cast_precision_loss)]
         let content = row_h * spells.len() as f32;
@@ -590,66 +844,86 @@ impl Windows {
         }
     }
 
-    /// The spellbook's level filter: All, then each level the world has. A switch, box and label
-    /// alike, flips its level's bit of the game's filter, which the server keeps and the list
-    /// follows; All is ticked while every level is and sets or clears them all.
-    fn spell_filters(
+    /// The open school tab's filters, a lit or dimmed icon each, a line between the groups: a level
+    /// for each the world has, its numeral on the background the game gives that level's spell
+    /// icons, then the school's own. A click switches one on this tab. All, at the right end, is
+    /// ticked while every one on the tab is on, and switches them all on or off.
+    fn draw_spell_filters(
         &mut self,
         p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
         state: &GameState,
+        tab: usize,
         r: Rect,
-        out: &mut Outcome,
     ) {
         use pyreal_client_contract::spellbook::level_mask;
         let k = p.scale;
-        let w = &state.world_services;
-        let mask = w.spell_filters;
-        let dim = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
-        if state.in_world && !w.era_ui.spell_filter_panel {
-            return;
-        }
-        let levels: Vec<(&str, u32)> = LEVELS
-            .iter()
-            .enumerate()
-            .map(|(i, label)| (*label, level_mask(u32::try_from(i + 1).unwrap_or(1))))
-            .filter(|&(_, bit)| bit != 0 && (!state.in_world || w.era_ui.spell_filter(bit)))
+        let era = state.world_services.era_ui;
+        let mut off = self.spell_filters.off(tab);
+        let levels: Vec<(u32, &str)> = (1..)
+            .zip(LEVELS)
+            .filter(|(level, _)| !state.in_world || era.spell_filter(level_mask(*level)))
             .collect();
-        let offered = levels.iter().fold(0, |m, &(_, bit)| m | bit);
-        let switches: Vec<(&str, u32)> = std::iter::once(("All", offered)).chain(levels).collect();
-        let box_w = 20.0 * k;
-        let text_x = 24.0 * k;
-        let widths: Vec<f32> = switches
-            .iter()
-            .map(|(label, _)| text_x + p.measure(&dim, label))
+        let school = SCHOOLS[tab].1;
+        let groups: Vec<_> = filter_groups(school).collect();
+        let sizes: Vec<usize> = std::iter::once(levels.len())
+            .chain(groups.iter().map(Vec::len))
             .collect();
-        for (i, (x, &(label, bits))) in spread(&widths, r.w - 4.0 * k, 4.0 * k)
-            .into_iter()
-            .zip(&switches)
-            .enumerate()
-        {
-            let at = r.x + x;
-            let on = if i == 0 {
-                all_levels_on(mask, offered)
-            } else {
-                mask & bits != 0
-            };
-            let boxed = kit::checkbox(p, ctx, Rect::new(at, r.y, box_w, r.h), on);
-            let label_r = Rect::new(at + box_w + 2.0 * k, r.y, widths[i] - box_w, r.h);
-            p.text(&dim, at + text_x, r.y + 2.0 * k, label);
-            // The label answers the pointer, but its box is the one stop for the pad.
-            let labelled = ctx.over_quiet(&label_r) && ctx.input.clicked(&label_r);
-            if boxed.is_some() || labelled {
-                let mask = if i == 0 {
-                    all_levels_clicked(mask, offered)
-                } else if on {
-                    mask & !bits
-                } else {
-                    mask | bits
-                };
-                out.requests.push(UiRequest::SetSpellbookFilter { mask });
+        let rects = spell_filter_rects(r, k, &sizes);
+        for pair in rects.windows(2) {
+            if let (Some(a), Some(b)) = (pair[0].last(), pair[1].first()) {
+                let wide = k.round().max(1.0);
+                let x = ((a.right() + b.x - wide) / 2.0).round();
+                p.fill(Rect::new(x, a.y, wide, a.h), super::tracker::RULE);
             }
         }
+        let (level_rects, school_rects) = rects.split_at(1);
+        for (&icon, &(level, label)) in level_rects[0].iter().zip(&levels) {
+            let bit = level_bit(level);
+            if level_icon(p, ctx, icon, level, label, off.levels & bit == 0) {
+                off.levels ^= bit;
+            }
+            if ctx.input.hover(&icon) {
+                self.tip = Some((format!("Level {label}"), Vec::new()));
+            }
+        }
+        for (&icon, (bit, f)) in school_rects.iter().flatten().zip(groups.iter().flatten()) {
+            let on = off.own & bit == 0;
+            let orb = p.art.ac_spell_orb(f.colour);
+            if orb_switch(p, ctx, icon, orb.as_ref(), (f.piece, &f.label[..1]), on) {
+                off.own ^= bit;
+            }
+            if ctx.input.hover(&icon) {
+                self.tip = Some((f.label.into(), Vec::new()));
+            }
+        }
+        // All, its box and label alike.
+        let all_on = off == Off::default();
+        let all = spell_all_filter_rect(r, k);
+        let box_w = 20.0 * k;
+        let boxed = kit::checkbox(p, ctx, Rect::new(all.x, all.y, box_w, all.h), all_on);
+        let from = 24.0 * k;
+        let dim = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
+        let words = Rect::new(all.x + from, all.y, all.w - from, all.h);
+        p.text_in(&dim, words, Align::Left, "All");
+        let label = Rect::new(
+            all.x + box_w + 2.0 * k,
+            all.y,
+            all.w - box_w - 2.0 * k,
+            all.h,
+        );
+        let labelled = ctx.over_quiet(&label) && ctx.input.clicked(&label);
+        if boxed.is_some() || labelled {
+            off = if all_on {
+                Off {
+                    levels: levels.iter().fold(0, |m, (level, _)| m | level_bit(*level)),
+                    own: school_bits(school),
+                }
+            } else {
+                Off::default()
+            };
+        }
+        self.spell_filters.set(tab, off);
     }
 
     /// Adds a spell to the end of the open tab; one the tab already holds moves there.
@@ -843,57 +1117,6 @@ mod tests {
         assert!(m("Vigor Self III", 3, "vi"));
         assert!(m("Strength Self I", 1, "i"), "still a level");
         assert!(!m("Strength Self II", 2, "i"));
-    }
-
-    #[test]
-    fn all_ticks_every_level_or_clears_them_and_follows_one_level_switched() {
-        use pyreal_client_contract::spellbook::{level_mask, school_mask, DEFAULT_SPELL_FILTERS};
-        // A world without level VIII: All counts I to VII.
-        let offered = (1..=7).fold(0, |m, l| m | level_mask(l));
-        let schools = DEFAULT_SPELL_FILTERS & !(0x1FF << 4);
-        let every = schools | offered;
-        assert!(all_levels_on(every, offered));
-        assert_eq!(
-            all_levels_clicked(every, offered),
-            schools,
-            "ticked: clears every level"
-        );
-        assert_eq!(
-            all_levels_clicked(schools, offered),
-            every,
-            "none: ticks every level"
-        );
-        let one_off = every & !level_mask(3);
-        assert!(
-            !all_levels_on(one_off, offered),
-            "one level cleared clears All"
-        );
-        assert_eq!(
-            all_levels_clicked(one_off, offered),
-            every,
-            "some: ticks every level"
-        );
-        assert!(
-            all_levels_on(one_off | level_mask(3), offered),
-            "ticked again, All follows"
-        );
-        assert_eq!(
-            all_levels_clicked(every & !school_mask(1), offered) & school_mask(1),
-            0,
-            "a school switched off stays off"
-        );
-    }
-
-    #[test]
-    fn the_level_switches_share_the_row_with_equal_gaps() {
-        let at = spread(&[40.0, 30.0, 34.0, 46.0], 300.0, 4.0);
-        assert_eq!(at, [0.0, 90.0, 170.0, 254.0]);
-        assert!(
-            (at[3] + 46.0 - 300.0).abs() < 1e-3,
-            "the last ends at the row's edge"
-        );
-        let tight = spread(&[100.0, 100.0], 150.0, 4.0);
-        assert_eq!(tight, [0.0, 104.0], "never closer than the least gap");
     }
 
     #[test]

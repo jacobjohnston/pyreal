@@ -989,7 +989,6 @@ fn draw_the_hud_with_vitals_and_a_fellowship_for_a_person_to_look_at() {
             .collect();
     }
     // The spellbook's spells, every school and level shown.
-    state.world_services.spell_filters = pyreal_client_contract::spellbook::DEFAULT_SPELL_FILTERS;
     let schools = [
         "",
         "Flame Bolt",
@@ -1013,6 +1012,7 @@ fn draw_the_hud_with_vitals_and_a_fellowship_for_a_person_to_look_at() {
             ac_icon: 0,
             icon_power: 0,
             bitfield: 0,
+            topic: None,
         })
         .collect();
     if env("PYREAL_UI_HUD_EFFECTS").is_some() {
@@ -2096,7 +2096,7 @@ fn draw_the_skill_groups_shop_row_rank_and_exp_cap_for_a_person_to_look_at() {
             .targets
             .iter()
             .map(|t| t.rect)
-            .filter(|t| (t.w - 26.0).abs() < 0.5 && (t.h - 22.0).abs() < 0.5)
+            .filter(|t| (t.w - t.h).abs() < 0.5 && (t.h - 22.0).abs() < 0.5)
             .max_by(|a, b| a.x.total_cmp(&b.x))
             .expect("the + button");
         click(&mut h, plus, true);
@@ -5053,7 +5053,8 @@ fn draw_the_bug_report_window_for_a_person_to_look_at() {
         (
             "failed",
             Status::Failed {
-                message: "The report couldn't reach the Pyreal website. Check your connection and try again.".into(),
+                message: "The Pyreal website did not respond. Check your connection and try again."
+                    .into(),
                 retry: true,
             },
         ),
@@ -7440,6 +7441,7 @@ fn draw_the_spell_bar_s_dimmed_slots_for_a_person_to_look_at() {
                 pyreal_client_contract::spellbook::power_component(b.raw_comps[0], b.comp_key),
             ),
             bitfield: b.bitfield,
+            topic: None,
         });
         if let Some(w) = why(name) {
             state.spell_unready.insert(*sid, w);
@@ -7543,7 +7545,6 @@ fn draw_an_untrained_school_s_spell_lines_for_a_person_to_look_at() {
         skills: vec![skill(34, 2), skill(31, 2), skill(33, 1)],
         ..GameState::default()
     };
-    state.world_services.spell_filters = pyreal_client_contract::spellbook::DEFAULT_SPELL_FILTERS;
     let mut heal = None;
     for name in names {
         let (sid, b) = table
@@ -7563,6 +7564,7 @@ fn draw_an_untrained_school_s_spell_lines_for_a_person_to_look_at() {
             ac_icon: b.icon,
             icon_power,
             bitfield: b.bitfield,
+            topic: None,
         });
         heal = Some((
             *sid,
@@ -7632,6 +7634,337 @@ fn draw_an_untrained_school_s_spell_lines_for_a_person_to_look_at() {
     state.spells.push(learned);
     settle(&mut book, &state);
     write(&dir.join("untrained-spellbook.png"), &book, &art);
+}
+
+/// Not a claim: the Spellbook's War tab with a spell of each level and the row of level filters,
+/// levels II and V switched off, at `PYREAL_UI_SCALE` (default 1), into
+/// `<PYREAL_UI_SHOTS>/spellbook-levels-<era>-<scale>.png`, and all levels on into
+/// `spellbook-levels-<era>-<scale>-all.png`, and with level III off too and the pointer on it into
+/// `spellbook-levels-<era>-<scale>-tip.png`. `spellbook-levels-<era>-<scale>-rects.txt` says where
+/// the filters and the listed spells' icons are in them. `PYREAL_MAP_DATS` names the data files;
+/// `PYREAL_UI_ERA` is `eor` (default), `2005` or `1999`, whose worlds need End of Retail's data
+/// files in `PYREAL_UI_LATER_DATS`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS and PYREAL_MAP_DATS"]
+fn draw_the_spellbook_level_filters_for_a_person_to_look_at() {
+    use pyreal_assets::Decode as _;
+    use pyreal_client_contract::spellbook::power_component;
+    use pyreal_horizon::art::AcArt as _;
+    use pyreal_horizon::ui::game::Spell;
+    use pyreal_horizon::ui::kit::BODY_TOP;
+    use pyreal_primitives::AssetSource as _;
+    let env = |k| std::env::var_os(k).filter(|v| !v.is_empty());
+    let (Some(dir), Some(dats)) = (env("PYREAL_UI_SHOTS"), env("PYREAL_MAP_DATS")) else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    store::init();
+    let scale: f32 = std::env::var("PYREAL_UI_SCALE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1.0);
+    let era = std::env::var("PYREAL_UI_ERA").unwrap_or_else(|_| "eor".into());
+    let profile = match era.as_str() {
+        "2005" => pyreal_primitives::EraId::Infiltration,
+        "1999" => pyreal_primitives::EraId::Launch,
+        _ => pyreal_primitives::EraId::Eor,
+    };
+    let store = if pyreal_dat::holds_classic_dats(Path::new(&dats)) {
+        // An older world reads its interface from the End of Retail files beside it.
+        let later =
+            env("PYREAL_UI_LATER_DATS").expect("PYREAL_UI_LATER_DATS names End of Retail's");
+        pyreal_dat::RetailDatStore::open_classic_with_modern(Path::new(&dats), Path::new(&later))
+    } else {
+        pyreal_dat::RetailDatStore::open_dir(Path::new(&dats))
+    }
+    .expect("the data files open");
+    let id = pyreal_primitives::DataId(0x0E00_000E);
+    let table = pyreal_assets::tables::SpellTable::decode_payload_in(
+        store.era_of(id),
+        id,
+        &store.read(id).expect("the spell table"),
+    )
+    .expect("the spell table decodes");
+    let art = Arc::new(Art::new(Arc::new(
+        pyreal_horizon::pieces::Pieces::built_in(),
+    )));
+    art.set_ac_store(Arc::new(store));
+    // A War spell of each level, Flame Bolt where the level has one.
+    let mut by_level: Vec<Option<Spell>> = vec![None; 9];
+    let mut rows: Vec<_> = table.spells.iter().filter(|(_, b)| b.school == 1).collect();
+    rows.sort_by_key(|(_, b)| (!b.name.contains("Flame Bolt"), b.name.clone()));
+    for (sid, b) in rows {
+        let icon_power =
+            pyreal_rules::magic::scarab_power_level(power_component(b.raw_comps[0], b.comp_key));
+        let level = pyreal_rules::magic::spell_level_by_rough_heuristic(icon_power);
+        let Some(slot) = by_level
+            .get_mut(level as usize)
+            .filter(|s| s.is_none() && level > 0)
+        else {
+            continue;
+        };
+        *slot = Some(Spell {
+            charge: None,
+            id: *sid,
+            name: b.name.clone(),
+            school: b.school,
+            level,
+            ac_icon: b.icon,
+            icon_power,
+            bitfield: b.bitfield,
+            topic: None,
+        });
+    }
+    let mut state = GameState {
+        in_world: true,
+        name: "Tester".into(),
+        combat_mode: pyreal_client_contract::combat_mode::NONCOMBAT,
+        spells: by_level.into_iter().flatten().collect(),
+        spell_tabs: vec![Vec::new()],
+        ..GameState::default()
+    };
+    state.world_services.era_ui = pyreal_client_contract::era::EraUiFacts::for_profile(profile);
+    let mut h = Harness {
+        ui: HorizonUi::new(
+            Arc::clone(&art),
+            pyreal_horizon::options::HorizonOptions {
+                scale: Some(scale),
+                ..Default::default()
+            },
+        ),
+        list: DrawList::default(),
+        input: InputFrame::default(),
+        screen: (W as f32 * scale.max(1.0), H as f32 * scale.max(1.0)),
+    };
+    h.move_to(1.0, 1.0);
+    h.frame(&state);
+    h.ui.windows.open(WindowId::Actions, 0.0);
+    settle(&mut h, &state);
+    let (x, y) =
+        h.ui.windows
+            .state(WindowId::Actions)
+            .pos
+            .expect("the spellbook was drawn");
+    let ((w, wh), _) = WindowId::Actions.geometry();
+    let part = Some(pyreal_horizon::draw::Rect::new(
+        x - 12.0 * scale,
+        y - 12.0 * scale,
+        (w + 24.0) * scale,
+        (wh + 48.0) * scale,
+    ));
+    let name = format!("spellbook-levels-{era}-{scale}");
+    let levels_off = |h: &mut Harness, levels: &[u32]| {
+        use pyreal_horizon::ui::panels::spell_filters::{level_bit, Off};
+        let levels = levels.iter().fold(0, |m, l| m | level_bit(*l));
+        h.ui.windows.spell_filters.set(0, Off { levels, own: 0 });
+    };
+    levels_off(&mut h, &[2, 5]);
+    settle(&mut h, &state);
+    write_part(&dir.join(format!("{name}.png")), &h, &art, part);
+    levels_off(&mut h, &[]);
+    settle(&mut h, &state);
+    write_part(&dir.join(format!("{name}-all.png")), &h, &art, part);
+    let body = pyreal_horizon::draw::Rect::new(
+        x + 12.0 * scale,
+        y + BODY_TOP * scale,
+        (w - 24.0) * scale,
+        (wh - BODY_TOP - 10.0) * scale,
+    );
+    let row = pyreal_horizon::ui::panels::spell_level_row(body, scale);
+    let filters = pyreal_horizon::ui::panels::spell_filter_rects(row, scale, &[8]).remove(0);
+    // Where the filters and the listed spells' icons are in the pictures, a line each:
+    // `filter|spell <level> x y w h`.
+    let list = pyreal_horizon::ui::panels::spell_list_rect(body, scale);
+    let (ox, oy) = (x - 12.0 * scale, y - 12.0 * scale);
+    let mut rects = String::new();
+    for (level, r) in (1..).zip(&filters) {
+        rects += &format!("filter {level} {} {} {} {}\n", r.x - ox, r.y - oy, r.w, r.h);
+    }
+    for (i, s) in state.spells.iter().enumerate() {
+        rects += &format!(
+            "spell {} {} {} {} {}\n",
+            s.level,
+            list.x + 4.0 * scale - ox,
+            list.y + (i as f32 * 40.0 + 2.0) * scale - oy,
+            34.0 * scale,
+            34.0 * scale
+        );
+    }
+    std::fs::write(dir.join(format!("{name}-rects.txt")), rects).expect("the rects' file");
+    // The pointer on level III's filter, switched off.
+    let iii = filters[2];
+    levels_off(&mut h, &[2, 3, 5]);
+    h.move_to(iii.x + iii.w / 2.0, iii.y + iii.h / 2.0);
+    settle(&mut h, &state);
+    write_part(&dir.join(format!("{name}-tip.png")), &h, &art, part);
+}
+
+/// Not a claim: the Spellbook's tab for each school with its level VI spells and its own filters:
+/// all on into `<PYREAL_UI_SHOTS>/spellbook-<school>-<era>-<scale>.png`, and with some off and the
+/// pointer on the last one into `...-off.png`. The variables are those of
+/// [`draw_the_spellbook_level_filters_for_a_person_to_look_at`].
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS and PYREAL_MAP_DATS"]
+fn draw_the_spellbook_school_filters_for_a_person_to_look_at() {
+    use pyreal_assets::Decode as _;
+    use pyreal_client_contract::spellbook::{power_component, spell_topic};
+    use pyreal_horizon::art::AcArt as _;
+    use pyreal_horizon::draw::Rect;
+    use pyreal_horizon::ui::game::Spell;
+    use pyreal_horizon::ui::kit::BODY_TOP;
+    use pyreal_horizon::ui::panels::{spell_filter_rects, spell_level_row};
+    use pyreal_primitives::{AssetSource as _, EraId};
+    let env = |k| std::env::var_os(k).filter(|v| !v.is_empty());
+    let (Some(dir), Some(dats)) = (env("PYREAL_UI_SHOTS"), env("PYREAL_MAP_DATS")) else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    store::init();
+    let scale: f32 = std::env::var("PYREAL_UI_SCALE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1.0);
+    let era = std::env::var("PYREAL_UI_ERA").unwrap_or_else(|_| "eor".into());
+    let profile = match era.as_str() {
+        "2005" => EraId::Infiltration,
+        "1999" => EraId::Launch,
+        _ => EraId::Eor,
+    };
+    let store = if pyreal_dat::holds_classic_dats(Path::new(&dats)) {
+        let later =
+            env("PYREAL_UI_LATER_DATS").expect("PYREAL_UI_LATER_DATS names End of Retail's");
+        pyreal_dat::RetailDatStore::open_classic_with_modern(Path::new(&dats), Path::new(&later))
+    } else {
+        pyreal_dat::RetailDatStore::open_dir(Path::new(&dats))
+    }
+    .expect("the data files open");
+    let id = pyreal_primitives::DataId(0x0E00_000E);
+    let table = pyreal_assets::tables::SpellTable::decode_payload_in(
+        store.era_of(id),
+        id,
+        &store.read(id).expect("the spell table"),
+    )
+    .expect("the spell table decodes");
+    let art = Arc::new(Art::new(Arc::new(
+        pyreal_horizon::pieces::Pieces::built_in(),
+    )));
+    art.set_ac_store(Arc::new(store));
+    let mut state = GameState {
+        in_world: true,
+        name: "Tester".into(),
+        combat_mode: pyreal_client_contract::combat_mode::NONCOMBAT,
+        spell_tabs: vec![Vec::new()],
+        ..GameState::default()
+    };
+    for (sid, b) in table.spells.iter().filter(|(_, b)| b.name.ends_with(" VI")) {
+        let icon_power =
+            pyreal_rules::magic::scarab_power_level(power_component(b.raw_comps[0], b.comp_key));
+        state.spells.push(Spell {
+            charge: None,
+            id: *sid,
+            name: b.name.clone(),
+            school: b.school,
+            level: 6,
+            ac_icon: b.icon,
+            icon_power,
+            bitfield: b.bitfield,
+            topic: spell_topic(profile, b.school, b.category),
+        });
+    }
+    state.world_services.era_ui = pyreal_client_contract::era::EraUiFacts::for_profile(profile);
+    // Each tab, its groups' sizes, and what is off: the group and the icon in it.
+    type Picks = &'static [(usize, usize)];
+    let tabs: [(&str, &[usize], Picks); 5] = [
+        ("war", &[7], &[(0, 3)]),
+        ("life", &[2, 8], &[(0, 0), (1, 3), (1, 4)]),
+        ("item", &[4], &[(0, 1)]),
+        ("creature", &[2, 2], &[(0, 1), (1, 0)]),
+        ("void", &[3], &[(0, 1)]),
+    ];
+    for (tab, (school, groups, picks)) in tabs.into_iter().enumerate() {
+        if school == "void" && profile != EraId::Eor {
+            continue;
+        }
+        let mut h = Harness {
+            ui: HorizonUi::new(
+                Arc::clone(&art),
+                pyreal_horizon::options::HorizonOptions {
+                    scale: Some(scale),
+                    ..Default::default()
+                },
+            ),
+            list: DrawList::default(),
+            input: InputFrame::default(),
+            screen: (W as f32 * scale.max(1.0), H as f32 * scale.max(1.0)),
+        };
+        h.move_to(1.0, 1.0);
+        h.frame(&state);
+        h.ui.windows.open(WindowId::Actions, 0.0);
+        settle(&mut h, &state);
+        let (x, y) =
+            h.ui.windows
+                .state(WindowId::Actions)
+                .pos
+                .expect("the spellbook was drawn");
+        let ((w, wh), _) = WindowId::Actions.geometry();
+        let part = Some(Rect::new(
+            x - 12.0 * scale,
+            y - 12.0 * scale,
+            (w + 24.0) * scale,
+            (wh + 48.0) * scale,
+        ));
+        let body = Rect::new(
+            x + 12.0 * scale,
+            y + BODY_TOP * scale,
+            (w - 24.0) * scale,
+            (wh - BODY_TOP - 10.0) * scale,
+        );
+        let labels = ["War", "Life", "Item", "Creature", "Void", "Components"];
+        let labels: Vec<&str> = labels
+            .into_iter()
+            .filter(|l| *l != "Void" || profile == EraId::Eor)
+            .collect();
+        let mut scratch = DrawList::default();
+        let heads = pyreal_horizon::ui::kit::tab_rects_for(
+            &pyreal_horizon::ui::paint::Painter {
+                list: &mut scratch,
+                art: &art,
+                scale,
+                screen: h.screen,
+                fade: 1.0,
+            },
+            Rect::new(body.x, body.y, body.w, 26.0 * scale),
+            &labels,
+            0,
+        );
+        let press = |h: &mut Harness, r: Rect| {
+            h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+            h.input.down[0] = true;
+            h.input.pressed[0] = true;
+            h.frame(&state);
+            h.input.down[0] = false;
+            h.input.released[0] = true;
+            h.frame(&state);
+        };
+        press(&mut h, heads[tab]);
+        h.move_to(1.0, 1.0);
+        settle(&mut h, &state);
+        let name = format!("spellbook-{school}-{era}-{scale}");
+        write_part(&dir.join(format!("{name}.png")), &h, &art, part);
+        let levels = (1..=8)
+            .map(pyreal_client_contract::spellbook::level_mask)
+            .filter(|bit| state.world_services.era_ui.spell_filter(*bit))
+            .count();
+        let groups = [&[levels], groups].concat();
+        let icons = spell_filter_rects(spell_level_row(body, scale), scale, &groups);
+        for (group, i) in picks {
+            press(&mut h, icons[*group + 1][*i]);
+        }
+        settle(&mut h, &state);
+        write_part(&dir.join(format!("{name}-off.png")), &h, &art, part);
+    }
 }
 
 /// Tidy Pack on a messy main pack: before, with the pointer on Tidy, its menu row, part way with
@@ -9938,9 +10271,9 @@ fn draw_command_button_colours_for_a_person_to_look_at() {
     h.move_to(0.0, 0.0);
     settle(&mut h, &state);
     write(&dir.join("command-button-colours-editing.png"), &h, &art);
-    let r = control(&h, "colour 0");
+    let r = control(&h, "color 0");
     press(&mut h, &state, r);
-    let r = control(&h, "colour Violet");
+    let r = control(&h, "color Violet");
     h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
     settle(&mut h, &state);
     write(&dir.join("command-button-colours-palette.png"), &h, &art);
@@ -10457,6 +10790,73 @@ fn draw_the_world_list_for_a_person_to_look_at() {
     }
 }
 
+/// The world list with a newer release at 1920x1080, 1280x800, 1366x768 and 800x600 at 100%,
+/// 2880x1800 at 150% and 3840x2160 at 200%, into `<PYREAL_UI_SHOTS>/update-notice-<w>x<h>-<scale>.png`, and the
+/// top of the sign-in's column at 1920x1080 at eight moments of the notice's glow, into
+/// `update-glow-<n>.png`. `PYREAL_UI_SET=low_power` draws the glow as Low-Power Mode shows it.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_update_notice_for_a_person_to_look_at() {
+    use crate::screens::play_several::{four, view};
+    use pyreal_horizon::front_door::UpdateNotice;
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let low_power = std::env::var("PYREAL_UI_SET").is_ok_and(|v| v.contains("low_power"));
+    let state = GameState {
+        low_power_for: low_power.then_some(60.0),
+        ..GameState::default()
+    };
+    let harness = |screen: (f32, f32), step: f32| {
+        let mut v = view(Vec::new(), four());
+        v.update = Some(UpdateNotice {
+            version: "0.6.0".into(),
+        });
+        let mut h = Harness::with_built_in_art();
+        h.screen = screen;
+        h.ui.options.scale = Some(step);
+        h.ui.front_door = Some(v);
+        h.move_to(4.0, 4.0);
+        h
+    };
+    for (screen, step) in [
+        ((1920.0, 1080.0), 1.0),
+        ((1280.0, 800.0), 1.0),
+        ((1366.0, 768.0), 1.0),
+        ((800.0, 600.0), 1.0),
+        ((2880.0, 1800.0), 1.5),
+        ((3840.0, 2160.0), 2.0),
+    ] {
+        let mut h = harness(screen, step);
+        let art = Arc::clone(&h.ui.art);
+        settle(&mut h, &state);
+        write(
+            &dir.join(format!(
+                "update-notice-{}x{}-{step}.png",
+                screen.0, screen.1
+            )),
+            &h,
+            &art,
+        );
+    }
+    let mut h = harness((1920.0, 1080.0), 1.0);
+    let art = Arc::clone(&h.ui.art);
+    settle(&mut h, &state);
+    let column = pyreal_horizon::draw::Rect::new(1480.0, 70.0, 420.0, 180.0);
+    for n in 0..8 {
+        h.ui.time = 100.0 + f64::from(n) * 0.5;
+        h.frame(&state);
+        write_part(
+            &dir.join(format!("update-glow-{n}.png")),
+            &h,
+            &art,
+            Some(column),
+        );
+    }
+}
+
 /// The sign-in for a world with three accounts kept, with their list closed and open, and the
 /// question its minus asks, into `<PYREAL_UI_SHOTS>/sign-in-{accounts,accounts-open,remove-account}.png`.
 #[test]
@@ -10513,7 +10913,7 @@ fn draw_play_several_and_the_clients_list_for_a_person_to_look_at() {
     };
     let dir = std::path::PathBuf::from(dir);
     std::fs::create_dir_all(&dir).expect("the pictures' folder");
-    let deny = "This server does not allow more than one character at a time.";
+    let deny = "This server allows you to log in with only one character at a time.";
     let character = |world: &str, account: &str, name: &str, note: Option<&str>| CharacterRow {
         world_slug: world.to_lowercase(),
         world: world.into(),
@@ -10545,7 +10945,7 @@ fn draw_play_several_and_the_clients_list_for_a_person_to_look_at() {
                 .several_drawn
                 .controls
                 .iter()
-                .find(|(n, _)| n == &format!("tick {name}"))
+                .find(|(n, _)| n == &format!("select {name}"))
                 .map(|(_, r)| *r)
                 .expect("a row");
         h.move_to(tick.x + 4.0, tick.y + 4.0);
@@ -10929,7 +11329,7 @@ fn draw_a_spell_dragged_from_the_spellbook_in_peace_for_a_person_to_look_at() {
         input: InputFrame::default(),
         screen: (W as f32, H as f32),
     };
-    let mut state = GameState {
+    let state = GameState {
         in_world: true,
         name: "Tester".into(),
         combat_mode: pyreal_client_contract::combat_mode::NONCOMBAT,
@@ -10942,6 +11342,7 @@ fn draw_a_spell_dragged_from_the_spellbook_in_peace_for_a_person_to_look_at() {
             ac_icon: 0,
             icon_power: 0,
             bitfield: 0,
+            topic: None,
         }],
         spell_tabs: vec![Vec::new()],
         spell_detail: Some((
@@ -10954,7 +11355,6 @@ fn draw_a_spell_dragged_from_the_spellbook_in_peace_for_a_person_to_look_at() {
         )),
         ..GameState::default()
     };
-    state.world_services.spell_filters = pyreal_client_contract::spellbook::DEFAULT_SPELL_FILTERS;
     h.frame(&state);
     h.ui.windows.open(WindowId::Actions, 0.0);
     settle(&mut h, &state);
@@ -10966,7 +11366,7 @@ fn draw_a_spell_dragged_from_the_spellbook_in_peace_for_a_person_to_look_at() {
     let ((w, wh), _) = WindowId::Actions.geometry();
     let body =
         pyreal_horizon::draw::Rect::new(x + 12.0, y + BODY_TOP, w - 24.0, wh - BODY_TOP - 10.0);
-    let list = pyreal_horizon::ui::panels::spell_list_rect(body, 1.0, true);
+    let list = pyreal_horizon::ui::panels::spell_list_rect(body, 1.0);
     // Flame Bolt pressed in the list and carried down to just over the shortcut bar.
     let (to_x, to_y) = (W as f32 / 2.0 - 200.0, H as f32 - 112.0);
     h.move_to(list.x + 60.0, list.y + 20.0);
@@ -11038,6 +11438,7 @@ fn draw_the_spell_bar_over_the_shortcut_bar_for_a_person_to_look_at() {
                 pyreal_client_contract::spellbook::power_component(b.raw_comps[0], b.comp_key),
             ),
             bitfield: b.bitfield,
+            topic: None,
         })
         .collect();
     let shortcuts: Vec<Shortcut> = comps
@@ -13679,5 +14080,169 @@ fn draw_the_research_tab_for_a_person_to_look_at() {
                 .find(|(id, _)| *id == WindowId::Actions)
                 .map(|(_, r)| r);
         write_part(&dir.join(file), &h, &art, r);
+    }
+}
+
+/// Not a claim: Find a Feature by group, with a group open, and with words typed, into
+/// `<PYREAL_UI_SHOTS>/find-feature-*.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_find_a_feature_window_for_a_person_to_look_at() {
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let state = GameState {
+        in_world: true,
+        name: "Tester".into(),
+        ..GameState::default()
+    };
+    let art = Arc::new(Art::new(Arc::new(
+        pyreal_horizon::pieces::Pieces::built_in(),
+    )));
+    let mut h = Harness {
+        ui: HorizonUi::new(Arc::clone(&art), Default::default()),
+        list: DrawList::default(),
+        input: InputFrame::default(),
+        screen: (W as f32, H as f32),
+    };
+    h.frame(&state);
+    h.ui.windows.open(WindowId::FindFeature, 0.0);
+    let settle = |h: &mut Harness| {
+        for _ in 0..30 {
+            h.frame(&state);
+        }
+    };
+    settle(&mut h);
+    write(&dir.join("find-feature-groups.png"), &h, &art);
+    h.ui.windows.find_feature.open_groups.insert("Help".into());
+    settle(&mut h);
+    write(&dir.join("find-feature-help-open.png"), &h, &art);
+    h.ui.windows.find_feature.set_query("loot rares");
+    settle(&mut h);
+    write(&dir.join("find-feature-typed.png"), &h, &art);
+}
+
+/// Not a claim: a set breastplate on the shortcut bar, the pointer resting on it, at scale 1.0 and
+/// 2.0, into `<PYREAL_UI_SHOTS>/shortcut-item-tip-{1,2}x.png`. `PYREAL_MAP_DATS` names the data
+/// files for the icons.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_a_shortcut_s_item_details_for_a_person_to_look_at() {
+    use pyreal_client_contract::view::{AppraisalSpellView, AppraisalView, MagicInfoView};
+    use pyreal_horizon::art::AcArt as _;
+    use pyreal_horizon::ui::appraisals::Appraised;
+    use pyreal_horizon::ui::game::{ExaminePane, Examined, Item, Shortcut};
+    use pyreal_primitives::ObjectId;
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    store::init();
+    let art = Arc::new(Art::new(Arc::new(
+        pyreal_horizon::pieces::Pieces::built_in(),
+    )));
+    if let Some(dats) = std::env::var_os("PYREAL_MAP_DATS").map(std::path::PathBuf::from) {
+        let store = pyreal_dat::RetailDatStore::open_dir(&dats).expect("the data files open");
+        art.set_ac_store(Arc::new(store));
+    }
+    let id = ObjectId(0x8000_0600);
+    let plate = Item {
+        id,
+        name: "Soldier's Breastplate".into(),
+        ac_icon: Some(0x0600_1366),
+        stack: Some(1),
+        equip_locations: 0x200,
+        ..Item::default()
+    };
+    let spell = |name: &str, description: &str| AppraisalSpellView {
+        resolved: true,
+        name: name.into(),
+        description: description.into(),
+        ..AppraisalSpellView::default()
+    };
+    let view = AppraisalView {
+        success: true,
+        delivery: 1,
+        value: Some(4800),
+        burden: Some(900),
+        valid_locations: 0x200,
+        armor_level: Some(220),
+        armor_mods: Some([1.0, 0.8, 1.2, 0.6, 0.4, 0.6, 0.0, 0.4]),
+        workmanship: Some(8),
+        equipment_set_id: Some(0x0D),
+        magic: MagicInfoView {
+            spells: Some(vec![
+                spell(
+                    "Impenetrability IV",
+                    "Improves a shield or piece of armor's armor value by 150 points.",
+                ),
+                spell(
+                    "Strength Self V",
+                    "Increases the wielder's Strength by 30 points.",
+                ),
+            ]),
+            spellcraft: Some(250),
+            cur_mana: Some(900),
+            max_mana: Some(1000),
+            mana_rate: Some(-0.05),
+            ..MagicInfoView::default()
+        },
+        ..AppraisalView::default()
+    };
+    let detail = Examined {
+        id,
+        pane: ExaminePane::Item,
+        title: plate.name.clone(),
+        runs: pyreal_presentation::appraisal::item_description_runs(&view)
+            .into_iter()
+            .map(|r| (r.text, r.same_line, r.color))
+            .collect(),
+        ..Examined::default()
+    };
+    let state = GameState {
+        in_world: true,
+        name: "Tester".into(),
+        shortcuts: vec![Shortcut {
+            index: 3,
+            name: plate.name.clone(),
+            object: Some(id),
+            spell: None,
+            ac_icon: plate.ac_icon,
+            cooldown: None,
+            look: Some(plate.clone()),
+        }],
+        pack: vec![plate],
+        appraised: vec![Appraised::of(id, &view, detail)],
+        ..GameState::default()
+    };
+    for (step, name) in [
+        (1.0, "shortcut-item-tip-1x.png"),
+        (2.0, "shortcut-item-tip-2x.png"),
+    ] {
+        let mut h = Harness {
+            ui: HorizonUi::new(Arc::clone(&art), Default::default()),
+            list: DrawList::default(),
+            input: InputFrame::default(),
+            screen: if step > 1.0 {
+                (2560.0, 1440.0)
+            } else {
+                (W as f32, H as f32)
+            },
+        };
+        h.ui.options.scale = Some(step);
+        settle(&mut h, &state);
+        let r =
+            h.ui.hud
+                .drop_slots
+                .iter()
+                .find(|(_, s)| *s == 3)
+                .map(|(r, _)| *r)
+                .expect("the slot is on screen");
+        h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+        settle(&mut h, &state);
+        write(&dir.join(name), &h, &art);
     }
 }

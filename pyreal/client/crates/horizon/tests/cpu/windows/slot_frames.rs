@@ -86,7 +86,6 @@ fn carrying() -> GameState {
     };
     state.world_services.features.spell_research = true;
     state.world_services.era_ui.void_magic = true;
-    state.world_services.spell_filters = pyreal_client_contract::spellbook::DEFAULT_SPELL_FILTERS;
     state
 }
 

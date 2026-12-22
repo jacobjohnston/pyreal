@@ -5,10 +5,10 @@ use pyreal_primitives::{DataId, EraFeatures, EraId};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EraUiFacts {
     pub void_magic: bool,
+    /// The world has level VII spells.
+    pub spell_level_seven: bool,
     pub spell_level_eight: bool,
     pub spell_favorite_tabs: usize,
-    /// The spellbook filters its rows by school and level.
-    pub spell_filter_panel: bool,
 }
 impl Default for EraUiFacts {
     fn default() -> Self {
@@ -21,21 +21,21 @@ impl EraUiFacts {
         match profile {
             EraId::Eor => Self {
                 void_magic: true,
+                spell_level_seven: true,
                 spell_level_eight: true,
                 spell_favorite_tabs: 8,
-                spell_filter_panel: true,
             },
             EraId::Launch => Self {
                 void_magic: false,
+                spell_level_seven: false,
                 spell_level_eight: false,
                 spell_favorite_tabs: 7,
-                spell_filter_panel: false,
             },
             EraId::Infiltration => Self {
                 void_magic: false,
+                spell_level_seven: true,
                 spell_level_eight: false,
                 spell_favorite_tabs: 7,
-                spell_filter_panel: true,
             },
         }
     }
@@ -54,6 +54,7 @@ impl EraUiFacts {
     pub const fn spell_filter(self, bit: u32) -> bool {
         match bit {
             0x2000 => self.void_magic,
+            0x400 => self.spell_level_seven,
             0x800 => self.spell_level_eight,
             _ => true,
         }
@@ -284,9 +285,9 @@ mod tests {
             early.era_ui(),
             EraUiFacts {
                 void_magic: false,
+                spell_level_seven: true,
                 spell_level_eight: false,
                 spell_favorite_tabs: 7,
-                spell_filter_panel: true,
             }
         );
         let mut late = world(EraId::Eor);
@@ -295,9 +296,9 @@ mod tests {
             late.era_ui(),
             EraUiFacts {
                 void_magic: true,
+                spell_level_seven: true,
                 spell_level_eight: true,
                 spell_favorite_tabs: 8,
-                spell_filter_panel: true,
             }
         );
         late.era.announced_features.set("luminance", false);
@@ -327,12 +328,17 @@ mod tests {
     fn magic_controls_read_independent_facts() {
         let facts = EraUiFacts {
             void_magic: false,
+            spell_level_seven: true,
             spell_level_eight: true,
             spell_favorite_tabs: 7,
-            spell_filter_panel: true,
         };
         assert!(!facts.spell_filter(0x2000));
         assert!(facts.spell_filter(0x800));
+        assert!(facts.spell_filter(0x400));
+        assert!(
+            !EraUiFacts::for_profile(EraId::Launch).spell_filter(0x400),
+            "no level VII in 1999"
+        );
         let facts = EraUiFacts {
             void_magic: true,
             spell_level_eight: false,
@@ -458,9 +464,9 @@ mod tests {
         let custom = GameSnapshot {
             resolved_era_ui: Some(EraUiFacts {
                 void_magic: false,
+                spell_level_seven: true,
                 spell_level_eight: true,
                 spell_favorite_tabs: 7,
-                spell_filter_panel: true,
             }),
             ..Default::default()
         };
