@@ -139,8 +139,10 @@ fn fight_outranks_a_begun_corpse(pace: &Pace) -> Report {
     let came = sim.now();
     let d = sim.spawn_near(&MobSpec { hp: 60, ..drudge() }, 0.0, 12.0);
     let mut dead = None;
+    // Dead at the kill: during the death motion that follows, the corpse wait lets Auto-Loot
+    // go on, as RynthAi's death wait gives Looting the tick.
     sim.run_until(60.0, |s| {
-        let gone = !s.world.mobs.contains_key(&d);
+        let gone = s.world.mobs.get(&d).is_none_or(|m| m.hp <= 0.0);
         if gone {
             dead = Some(s.now());
         }

@@ -61,6 +61,7 @@ mod follow;
 mod gridhash;
 mod journey;
 mod land_areas;
+mod land_way;
 mod mesh;
 pub mod passability;
 mod path;

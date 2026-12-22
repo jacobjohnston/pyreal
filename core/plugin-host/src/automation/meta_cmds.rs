@@ -170,6 +170,14 @@ pub fn picker_files(dir: &Path) -> Vec<(String, String)> {
     out
 }
 
+/// `text` with its first letter a capital.
+fn sentence(text: &str) -> String {
+    let mut c = text.chars();
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
+}
+
 impl Metas {
     /// The meta in `path` read for editing: its rules, routes and file. False, with the reason
     /// in `why`, when it has no rules and is not a blank meta.
@@ -296,6 +304,28 @@ impl Metas {
         self.edit.saver.refuse(why, &p, op);
     }
 
+    /// Saves and hands the runner the rules after an edit, when the runner reads them; else puts
+    /// back the rules as they were (`before`) and refuses the edit with the reader's error. A meta
+    /// that didn't read before the edit is saved as before.
+    fn commit(
+        &mut self,
+        change: &str,
+        before: (Vec<MetaRule>, Navs, Vec<u64>),
+        said: &mut Vec<String>,
+    ) {
+        if let Err(e) = meta_edit::runner_meta(&self.edit.rules, &self.edit.navs) {
+            if meta_edit::runner_meta(&before.0, &before.1).is_ok() {
+                (self.edit.rules, self.edit.navs, self.edit.uids) = before;
+                let why = format!("The change could not be saved. {}", sentence(&e));
+                self.refuse(&why, change);
+                said.push(why);
+                return;
+            }
+        }
+        said.extend(self.autosave(change));
+        self.push_rules(false);
+    }
+
     fn report_apply(&mut self, ok: bool, text: String) -> String {
         let a = &mut self.edit.apply;
         a.seq += 1;
@@ -307,6 +337,11 @@ impl Metas {
     /// Applies `cmd`. The lines to say in chat.
     pub fn apply(&mut self, cmd: MetaCmd) -> Vec<String> {
         let mut said = Vec::new();
+        let before = (
+            self.edit.rules.clone(),
+            self.edit.navs.clone(),
+            self.edit.uids.clone(),
+        );
         match cmd {
             MetaCmd::SetDebug(on) => self.edit.debug = on,
             MetaCmd::SetState(s) => {
@@ -336,9 +371,14 @@ impl Metas {
                 });
                 if loaded.rules.is_empty() {
                     let why = w.unwrap_or_else(|| ". Check the syntax.".into());
-                    said.push(
-                        self.report_apply(false, format!("Source not applied. 0 rules read{why}")),
-                    );
+                    said.push(self.report_apply(
+                        false,
+                        format!("The source could not be applied. 0 rules read{why}"),
+                    ));
+                } else if let Err(e) = meta_edit::runner_meta(&loaded.rules, &loaded.navs) {
+                    // Only rules the runner reads replace the meta and its file.
+                    let why = format!("The source could not be applied. {}", sentence(&e));
+                    said.push(self.report_apply(false, why));
                 } else {
                     let n = loaded.rules.len();
                     self.edit.rules = loaded.rules;
@@ -359,8 +399,7 @@ impl Metas {
                 let uid = self.edit.new_uid();
                 self.edit.uids.push(uid);
                 let n = self.edit.rules.len();
-                said.extend(self.autosave(&format!("add_rule (now {n} rules)")));
-                self.push_rules(false);
+                self.commit(&format!("add_rule (now {n} rules)"), before, &mut said);
             }
             MetaCmd::UpdateRule {
                 index,
@@ -377,8 +416,7 @@ impl Metas {
                 }
                 self.embed_picked(&rule, Some(&was));
                 replace_rule(&mut self.edit.rules, index, rule);
-                said.extend(self.autosave(&format!("update_rule {}", index + 1)));
-                self.push_rules(false);
+                self.commit(&format!("update_rule {}", index + 1), before, &mut said);
             }
             MetaCmd::DeleteRule(index) => {
                 if !self.edit.has(index) {
@@ -388,8 +426,7 @@ impl Metas {
                 }
                 self.edit.rules.remove(index);
                 self.edit.uids.remove(index);
-                said.extend(self.autosave(&format!("delete_rule {}", index + 1)));
-                self.push_rules(false);
+                self.commit(&format!("delete_rule {}", index + 1), before, &mut said);
             }
             MetaCmd::MoveUp(index) | MetaCmd::MoveDown(index) => {
                 let up = matches!(cmd, MetaCmd::MoveUp(_));
@@ -402,8 +439,7 @@ impl Metas {
                 if let Some(other) = self.edit.same_state_neighbour(index, up) {
                     self.edit.rules.swap(index, other);
                     self.edit.uids.swap(index, other);
-                    said.extend(self.autosave(&format!("{op} {}", index + 1)));
-                    self.push_rules(false);
+                    self.commit(&format!("{op} {}", index + 1), before, &mut said);
                 } else {
                     let p = self.edit.path.clone();
                     self.edit.saver.note(
@@ -428,8 +464,7 @@ impl Metas {
                         self.edit.rules.swap(index, o);
                         self.edit.uids.swap(index, o);
                         let dir = if up { "up" } else { "down" };
-                        said.extend(self.autosave(&format!("move_rule {} {dir}", index + 1)));
-                        self.push_rules(false);
+                        self.commit(&format!("move_rule {} {dir}", index + 1), before, &mut said);
                     }
                     None => {
                         let p = self.edit.path.clone();
@@ -458,8 +493,7 @@ impl Metas {
                 self.edit.rules.insert(index + 1, rule);
                 let uid = self.edit.new_uid();
                 self.edit.uids.insert(index + 1, uid);
-                said.extend(self.autosave(&format!("duplicate_rule {}", index + 1)));
-                self.push_rules(false);
+                self.commit(&format!("duplicate_rule {}", index + 1), before, &mut said);
             }
             MetaCmd::SetRuleEnabled(index, on) => {
                 if !self.edit.has(index) {
@@ -468,8 +502,11 @@ impl Metas {
                     return said;
                 }
                 self.edit.rules[index].enabled = on;
-                said.extend(self.autosave(&format!("set_rule_enabled {}", index + 1)));
-                self.push_rules(false);
+                self.commit(
+                    &format!("set_rule_enabled {}", index + 1),
+                    before,
+                    &mut said,
+                );
             }
         }
         said
@@ -729,6 +766,75 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Source the runner can't read, such as a count that isn't a number, is refused with the
+    /// reader's error, and the rules and the file stay as they were.
+    #[test]
+    fn applying_source_the_runner_cant_read_leaves_the_meta_and_its_file_alone() {
+        let (dir, mut m) = folder("invalid-item-count", &[]);
+        let file = "count.af";
+        let path = dir.join(file);
+        let valid = "STATE: {Default} ~~ {\n\tIF:\tItemCountGE 2 {Opal}\n\t\tDO:\tNone\n~~ }\n";
+        std::fs::write(&path, valid).unwrap();
+        m.choose(file).unwrap();
+        m.to_runner.clear();
+        let before = std::fs::read(&path).unwrap();
+        let rules = m.edit.rules.clone();
+        let seq = m.edit.apply.seq;
+
+        let said = m.apply(MetaCmd::SetSource(valid.replace("GE 2", "GE abc")));
+        let after = std::fs::read(&path).unwrap();
+        let mut fresh = Metas::default();
+        fresh.dir = Some(dir.clone());
+        let reload = fresh.choose(file);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(m.edit.apply.seq > seq);
+        assert!(!m.edit.apply.ok, "{said:?}");
+        assert!(m.edit.apply.text.contains("not a whole number"), "{said:?}");
+        assert_eq!(after, before);
+        assert!(m.edit.rules == rules);
+        assert!(m.to_runner.is_empty());
+        assert!(reload.is_ok(), "{reload:?}");
+    }
+
+    /// A rule edit the runner can't read, such as a count that isn't a number, is refused with the
+    /// reader's error, and the rules and the file stay as they were.
+    #[test]
+    fn a_rule_edit_the_runner_cant_read_leaves_the_meta_and_its_file_alone() {
+        let (dir, mut m) = folder("invalid-rule-edit", &[]);
+        let file = "count.af";
+        let path = dir.join(file);
+        let valid = "STATE: {Default} ~~ {\n\tIF:\tItemCountGE 2 {Opal}\n\t\tDO:\tNone\n~~ }\n";
+        std::fs::write(&path, valid).unwrap();
+        m.choose(file).unwrap();
+        m.to_runner.clear();
+        let before = std::fs::read(&path).unwrap();
+        let rules = m.edit.rules.clone();
+        let bad = meta_edit::af_read::read(&valid.replace("GE 2", "GE abc"))
+            .rules
+            .remove(0);
+
+        let added = m.apply(MetaCmd::AddRule(bad.clone()));
+        let updated = m.apply(MetaCmd::UpdateRule {
+            index: 0,
+            rule: bad,
+            keep_name: false,
+        });
+        let after = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        for said in [&added, &updated] {
+            assert!(
+                said.iter().any(|l| l.contains("not a whole number")),
+                "{said:?}"
+            );
+        }
+        assert!(!m.edit.saver.last.ok);
+        assert_eq!(after, before);
+        assert!(m.edit.rules == rules);
+        assert!(m.to_runner.is_empty());
+    }
+
     #[test]
     fn applying_source_puts_its_rules_in_place_and_starts_the_state_again() {
         let (dir, mut m) = folder("source", &["hunt.af"]);
@@ -743,7 +849,7 @@ mod tests {
         let said = m.apply(MetaCmd::SetSource("nothing here".into()));
         assert_eq!(
             said,
-            ["Source not applied. 0 rules read. Check the syntax."]
+            ["The source could not be applied. 0 rules read. Check the syntax."]
         );
         assert!(!m.edit.apply.ok);
         let said = m.apply(MetaCmd::SetSource(String::new()));

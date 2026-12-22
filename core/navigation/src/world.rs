@@ -1,6 +1,6 @@
 //! The planner: regions built on first use and kept, the objects that come and go, and the plan.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use pyreal_physics::globals::FLOOR_Z;
@@ -291,6 +291,10 @@ pub struct NavWorld<S> {
     pub(crate) failed: HashMap<crate::task::FailKey, NoPath>,
     /// Places were taken out ([`Self::block_ahead`]) and not yet put back.
     pub(crate) blocked: bool,
+    /// The sides between terrain triangles that a window's search could not cross, from one it
+    /// reached to one it did not: the way over the land ([`crate::land_way`]) does not cross them
+    /// either.
+    pub(crate) way_blocked: HashSet<(crate::land_way::Tri, crate::land_way::Tri)>,
     /// The serial number the last region built was given.
     pub(crate) serial: u64,
     /// The stretches of floor of each dungeon region asked about, by its serial: a label per
@@ -319,6 +323,7 @@ impl<S: NavSource> NavWorld<S> {
             pools: BTreeSet::new(),
             failed: HashMap::new(),
             blocked: false,
+            way_blocked: HashSet::new(),
             serial: 0,
             sets: std::cell::RefCell::new(HashMap::new()),
             ledges: std::cell::RefCell::new(HashMap::new()),
@@ -900,6 +905,7 @@ impl<S: NavSource> NavWorld<S> {
     /// Forget every region in a landblock: its cells were released or changed.
     pub fn forget_landblock(&mut self, landblock: u16) {
         self.failed.clear();
+        self.way_blocked.clear();
         let (x, y) = block_xy(u32::from(landblock));
         self.regions.retain(|r| {
             let inside = r.window().map_or(r.origin == (x, y), |(x0, y0, x1, y1)| {

@@ -33,13 +33,13 @@ const NEAREST_CELLS: i32 = 6;
 const BLOCKS: usize = 255;
 
 /// Land cells on a side of a landblock.
-const CELLS: usize = 8;
+pub(crate) const CELLS: usize = 8;
 
 /// Triangles in a landblock.
-const TRIANGLES: usize = 2 * CELLS * CELLS;
+pub(crate) const TRIANGLES: usize = 2 * CELLS * CELLS;
 
 /// A land cell's side, metres.
-const CELL_LENGTH: f32 = 24.0;
+pub(crate) const CELL_LENGTH: f32 = 24.0;
 
 /// A landblock's side, metres.
 const BLOCK_LENGTH: f32 = 192.0;
@@ -71,7 +71,7 @@ pub struct LandAreas {
 
 /// The triangle of a land cell that owns one of its edges: south and north are always the first
 /// and second; west and east follow the diagonal.
-const fn edge_owner(split: bool, edge: Edge) -> usize {
+pub(crate) const fn edge_owner(split: bool, edge: Edge) -> usize {
     match edge {
         Edge::South => 0,
         Edge::North => 1,
@@ -93,7 +93,7 @@ const fn edge_owner(split: bool, edge: Edge) -> usize {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum Edge {
+pub(crate) enum Edge {
     South,
     North,
     West,
@@ -101,8 +101,36 @@ enum Edge {
 }
 
 /// The index of triangle `which` of land cell `x, y` in its landblock.
-const fn triangle(x: usize, y: usize, which: usize) -> usize {
+pub(crate) const fn triangle(x: usize, y: usize, which: usize) -> usize {
     2 * (CELLS * x + y) + which
+}
+
+/// Which of a landblock's triangles are walked on, and its land cells' diagonals (`8 * x + y`);
+/// `None` for a landblock not laid out in 8 by 8 cells.
+pub(crate) fn walked(
+    block: &LandblockCollision,
+    wade: bool,
+) -> Option<([bool; TRIANGLES], [bool; CELLS * CELLS])> {
+    if block.side_polygon_count as usize != CELLS || block.polygons.len() != TRIANGLES {
+        return None;
+    }
+    let all_water = block.water_type == WaterType::EntirelyWater;
+    let mut walked = [false; TRIANGLES];
+    for cx in 0..CELLS {
+        for cy in 0..CELLS {
+            let wet =
+                !wade && block.cell_water.get(CELLS * cx + cy) == Some(&WaterType::EntirelyWater);
+            for which in 0..2 {
+                let t = triangle(cx, cy, which);
+                walked[t] = !all_water && !wet && block.polygons[t].plane.normal.z >= FLOOR_Z;
+            }
+        }
+    }
+    let mut split = [false; CELLS * CELLS];
+    for (k, s) in split.iter_mut().enumerate() {
+        *s = block.split.get(k).copied().unwrap_or(false);
+    }
+    Some((walked, split))
 }
 
 /// Union-find over labels.
@@ -198,25 +226,9 @@ impl LandAreaBuild {
 
     /// Label one landblock's triangles and join them to its west and south neighbours'.
     fn read(&mut self, x: usize, y: usize, block: &LandblockCollision) {
-        if block.side_polygon_count as usize != CELLS || block.polygons.len() != TRIANGLES {
+        let Some((walked, split)) = walked(block, self.wade) else {
             return;
-        }
-        let all_water = block.water_type == WaterType::EntirelyWater;
-        let mut walked = [false; TRIANGLES];
-        for cx in 0..CELLS {
-            for cy in 0..CELLS {
-                let wet = !self.wade
-                    && block.cell_water.get(CELLS * cx + cy) == Some(&WaterType::EntirelyWater);
-                for which in 0..2 {
-                    let t = triangle(cx, cy, which);
-                    walked[t] = !all_water && !wet && block.polygons[t].plane.normal.z >= FLOOR_Z;
-                }
-            }
-        }
-        let mut split = [false; CELLS * CELLS];
-        for (k, s) in split.iter_mut().enumerate() {
-            *s = block.split.get(k).copied().unwrap_or(false);
-        }
+        };
         // Within the block: the two halves of a cell, and each cell with its east and north ones.
         #[allow(clippy::cast_possible_truncation)]
         let mut local: Vec<u32> = (0..TRIANGLES as u32).collect();

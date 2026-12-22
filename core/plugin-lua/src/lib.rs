@@ -319,11 +319,22 @@ impl LuauInstance {
         let leaving = budget.clone();
         let c = clock.clone();
         let left = lua.create_function(move |_, ()| Ok(leaving.left_ms(c.now())))?;
+        // A load's time for the entry in progress, from now: the bindings' alone, for the meta
+        // runner, which loads a meta once.
+        let loading = budget.clone();
+        let c = clock.clone();
+        let load_ms = limits.call_budget_ms.max(0.0) * LOAD_BUDGETS;
+        let load_time = lua.create_function(move |_, ()| {
+            loading
+                .deadline
+                .set(Some(c.now() + Duration::from_secs_f64(load_ms / 1000.0)));
+            Ok(load_ms)
+        })?;
         let (api, dispatch, new_entry): (Table, Function, Function) = lua
             .load(PRELUDE)
             .set_name("=bindings")
             .set_mode(ChunkMode::Text)
-            .call((hostcall, compile, traceback, libraries, left))?;
+            .call((hostcall, compile, traceback, libraries, left, load_time))?;
         let globals = lua.globals();
         let mut api_names = Vec::new();
         for pair in api.pairs::<String, mlua::Value>() {

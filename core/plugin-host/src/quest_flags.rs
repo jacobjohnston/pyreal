@@ -7,7 +7,8 @@
 //! <name> - <solves> solves (<last solved, Unix seconds>)"<message>" <max solves> <delay seconds>
 //! ```
 //!
-//! (a server with no record of a flag's limits ends the line at the closing parenthesis), or with
+//! (some servers put a space before the message, and a server with no record of a flag's limits ends
+//! the line at the closing parenthesis), or with
 //! one line saying the list is empty, or one saying it does not share it. Nothing in the answer
 //! marks its end, so the host asks a second thing right behind it: a command no server has
 //! ([`BOUND`]), whose answer naming it ([`BOUND_ANSWER`]) a server sends after the whole list, as it
@@ -139,6 +140,8 @@ fn read_flag(text: &str) -> Option<Flag> {
         max_solves: None,
         delay: None,
     };
+    // Some servers put a space between the time and the message.
+    let tail = tail.trim_start();
     if tail.is_empty() {
         return Some(flag);
     }
@@ -382,6 +385,7 @@ mod tests {
     use super::{read_flag, read_line, Answer, Line, Reader, Why, BOUND_ANSWER, EMPTY};
 
     const ACE_LINE: &str = "a - 1 solves (10)\"A\" 5 60";
+    const CONQUEST_LINE: &str = "falatacotdepotquest_completed - 178 solves (1797602179) \"Player has completed the Falatacot Depot Quest\" -1 72000";
     const ACE_END: &str = "Unknown command: quests-end";
 
     fn w(id: i64) -> (String, i64) {
@@ -403,6 +407,15 @@ mod tests {
         assert_eq!(odd.message.as_deref(), Some("say \"hi\" - twice"));
         assert_eq!((odd.max_solves, odd.delay), (Some(-1), Some(72_000)));
         assert_eq!(odd.ready_at(), Some(72_100));
+        // Conquest puts a space between the time and the message.
+        let spaced = read_flag(CONQUEST_LINE).expect("Conquest's line");
+        assert_eq!(spaced.name, "falatacotdepotquest_completed");
+        assert_eq!((spaced.solves, spaced.last_solved), (178, 1_797_602_179));
+        assert_eq!(
+            spaced.message.as_deref(),
+            Some("Player has completed the Falatacot Depot Quest")
+        );
+        assert_eq!((spaced.max_solves, spaced.delay), (Some(-1), Some(72_000)));
         // A server with no record of the flag's limits ends at the parenthesis.
         let bare = read_flag("killtaskmites - 3 solves (500)").expect("the bare line");
         assert_eq!(
@@ -455,6 +468,18 @@ mod tests {
             Some((vec!["a".to_owned(), "b".to_owned()], 105))
         );
         assert!(!r.asking());
+    }
+
+    #[test]
+    fn a_list_with_a_space_before_each_message_is_read_and_kept_out_of_the_chat() {
+        let mut r = Reader::default();
+        r.ask(0.0, w(1));
+        let h = r.hear(0.5, 100, [(0, CONQUEST_LINE), (15, ACE_END)]);
+        assert_eq!(h.hide, [0, 1]);
+        match r.answer() {
+            Some(Answer::Shared { flags, .. }) => assert_eq!(flags.len(), 1),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

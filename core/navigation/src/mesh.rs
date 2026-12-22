@@ -21,6 +21,9 @@ use crate::vmath::dist;
 /// No node: where a way starts.
 const NONE: u32 = u32::MAX;
 
+/// How many places apart [`MeshSearch::reached`] reads a patch's places, less than a land cell.
+const REACHED_STEP: usize = 32;
+
 /// A node's bookkeeping.
 #[derive(Debug, Clone, Copy)]
 struct Entry {
@@ -134,6 +137,42 @@ impl MeshSearch {
             search.open.push(Open { f, node: start });
         }
         search
+    }
+
+    /// Places the search settled: each place searched one by one, and a grid of each patch's places
+    /// ([`REACHED_STEP`] apart, its edges included), which a way crosses whole.
+    pub(crate) fn reached(&self, region: &Region) -> Vec<u32> {
+        let mut out = Vec::new();
+        for (&node, e) in &self.book {
+            if !e.closed {
+                continue;
+            }
+            if node >= self.patches {
+                if let Some(&p) = self.loose_places.get((node - self.patches) as usize) {
+                    out.push(p);
+                }
+                continue;
+            }
+            let Some(patch) = region.patches.get(node as usize) else {
+                continue;
+            };
+            let (x0, y0) = (i32::from(patch.x0), i32::from(patch.y0));
+            let (x1, y1) = (x0 + i32::from(patch.w) - 1, y0 + i32::from(patch.h) - 1);
+            let along = |a: i32, b: i32| {
+                (a..=b)
+                    .step_by(REACHED_STEP)
+                    .chain(std::iter::once(b))
+                    .collect::<Vec<_>>()
+            };
+            for &ix in &along(x0, x1) {
+                for &iy in &along(y0, y1) {
+                    if let Some(p) = region.patch_place(node, ix, iy) {
+                        out.push(p);
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// The node a clear place is searched as: its patch, or itself where its patch is searched

@@ -77,7 +77,9 @@ struct Death {
 /// What an item's verdict was judged on: it is judged again when any of these change.
 /// Its class, stack and appraisal, and how many spells the character knows (a spell learned can
 /// change what a scroll or a component is to the profile).
-type Stamp = (u32, u32, u64, usize);
+/// What a kept verdict was judged on: the item's class, stack size, appraisal, the count of known
+/// spells, its own facts and the character's facts the profile reads.
+type Stamp = (u32, u32, u64, usize, (bool, bool, bool), u64);
 
 /// One rule of a loot profile in plain words.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,6 +120,9 @@ pub struct Looting {
     deaths: BTreeMap<ObjectId, Death>,
     /// Each corpse's source as its death told it, decided when it is first seen.
     corpses: BTreeMap<ObjectId, Source>,
+    /// The pets seen, by name: their owner's name and how near the owner is to the character
+    /// (2 itself, 1 a fellow, 0 another), so a pet's kill is its owner's (RynthAi's pet kills).
+    pet_owners: BTreeMap<String, (String, u8)>,
     /// Items still to judge at the last build.
     pub backlog: usize,
     /// Items judged at the last build.
@@ -291,24 +296,17 @@ impl Looting {
             inv.capacity = u32::try_from(cap.max(0)).unwrap_or(0);
             inv.coins = u64::try_from(q.inq_int(COIN_VALUE).max(0)).unwrap_or(0);
         }
-        // Marks on carried items also mark items of their class and name elsewhere: Junk always,
-        // Keep with Loot Items Marked Keep on or no profile (Keep marks only).
-        let like_kept = self.like_kept || self.profile.is_none();
-        let mut by_kind: BTreeMap<(u32, String), Mark> = BTreeMap::new();
-        for (id, m) in &self.marks {
-            if *m == Mark::Keep && !like_kept {
-                continue;
-            }
-            if let Some(w) = world.weenie(ObjectId(*id)) {
-                by_kind.insert((w.pwd.wcid, w.pwd.name.clone()), *m);
-            }
-        }
+        let by_kind = self.kind_marks(world, self.like_kept);
         let ch = self.matcher_character(frame);
         let viii = self.viii_needs(frame);
         let known = world
             .player_qualities()
             .and_then(|q| q.spell_book.as_ref())
             .map_or(0, std::collections::BTreeMap::len);
+        let ch_key = self
+            .profile
+            .as_ref()
+            .map_or(0, |(_, p)| p.character_key(&ch));
         let mut budget = JUDGE_PER_FRAME;
         let mut backlog = 0;
         let mut judged = 0;
@@ -357,7 +355,6 @@ impl Looting {
                     .then(|| by_kind.get(&(w.pwd.wcid, w.pwd.name.clone())).copied())
                     .flatten()
             });
-            let stamp: Stamp = (w.pwd.wcid, stack, world.appraisal.delivery(id), known);
             let unknown_spell = pyreal_client_model::inventory::scrolls::scroll_spell(&w.pwd)
                 .filter(|s| world.knows_spell(*s) == Some(false));
             let learn = learn_of(frame, &w.pwd);
@@ -367,6 +364,14 @@ impl Looting {
                 learnable: learn.is_some(),
                 viii_needed: viii_need.is_some_and(|n| n > 0),
             };
+            let stamp: Stamp = (
+                w.pwd.wcid,
+                stack,
+                world.appraisal.delivery(id),
+                known,
+                (facts.unknown_spell, facts.learnable, facts.viii_needed),
+                ch_key,
+            );
             let judgement = match self.verdicts.get(&id) {
                 Some((s, j)) if *s == stamp => Some(j.clone()),
                 _ if is_pack || worn => Some(Judgement::new(Verdict::Leave, None)),
@@ -507,11 +512,33 @@ impl Looting {
         let fellowship = fellows.is_some();
         let my_name = world.weenie(me).map(|w| bare_name(&w.pwd.name).to_owned());
         let mine = my_name.as_ref().map(|n| format!("{CORPSE_OF}{n}"));
+        let is_fellow = |name: &str| {
+            fellows
+                .as_ref()
+                .is_some_and(|f| f.members.iter().any(|m| bare_name(&m.name) == name))
+        };
         let mut containers = Vec::new();
         let mut vendors = Vec::new();
         for (id, w) in world.tables.weenies.iter() {
             if id == me || w.pwd.container_id.is_some() || w.pwd.wielder_id.is_some() {
                 continue;
+            }
+            if let Some(owner) = w.pwd.pet_owner.filter(|o| o.0 != 0) {
+                let owner_name = world
+                    .weenie(owner)
+                    .map(|o| bare_name(&o.pwd.name).to_owned());
+                if let Some(owner_name) = owner_name {
+                    let rank = if owner == me {
+                        2
+                    } else {
+                        u8::from(is_fellow(&owner_name))
+                    };
+                    let pet = bare_name(&w.pwd.name).to_owned();
+                    // A stranger's pet of the same name never takes a nearer owner's place.
+                    if self.pet_owners.get(&pet).is_none_or(|(_, r)| *r <= rank) {
+                        self.pet_owners.insert(pet, (owner_name, rank));
+                    }
+                }
             }
             let Some(at) = frame.places.object(id) else {
                 continue;
@@ -526,12 +553,12 @@ impl Looting {
                 let described = world.appraisal.get(id).is_some();
                 let desc = crate::reads::string(world, id, LONG_DESC).unwrap_or_default();
                 let killer = killer_of(&desc);
-                let by_me = killer.is_some() && killer.as_deref() == my_name.as_deref();
-                let by_fellow = killer.as_deref().is_some_and(|k| {
-                    fellows
-                        .as_ref()
-                        .is_some_and(|f| f.members.iter().any(|m| bare_name(&m.name) == k))
+                let owner = killer.as_deref().and_then(|k| {
+                    pet_kill_owner(k, my_name.as_deref(), &is_fellow, &self.pet_owners)
                 });
+                let credited = owner.as_deref().or(killer.as_deref());
+                let by_me = credited.is_some() && credited == my_name.as_deref();
+                let by_fellow = credited.is_some_and(is_fellow);
                 let guess = *self.corpses.entry(id).or_insert_with(|| {
                     Self::source_of(&mut self.deaths, id, &w.pwd.name, &at, fellowship)
                 });
@@ -815,12 +842,38 @@ impl Looting {
         (items, focus)
     }
 
+    /// The marks that items of a class and name take from marked items of their kind: Junk always,
+    /// Keep with Loot Items Marked Keep on or no profile. Junk wins where the two conflict.
+    fn kind_marks(
+        &self,
+        world: &pyreal_client_model::World,
+        like_kept: bool,
+    ) -> BTreeMap<(u32, String), Mark> {
+        let like_kept = like_kept || self.profile.is_none();
+        let mut by_kind: BTreeMap<(u32, String), Mark> = BTreeMap::new();
+        for (id, m) in &self.marks {
+            if *m == Mark::Keep && !like_kept {
+                continue;
+            }
+            if let Some(w) = world.weenie(ObjectId(*id)) {
+                let e = by_kind
+                    .entry((w.pwd.wcid, w.pwd.name.clone()))
+                    .or_insert(*m);
+                if *m == Mark::Junk {
+                    *e = Mark::Junk;
+                }
+            }
+        }
+        by_kind
+    }
+
     /// "Why wasn't this looted?": what the Rynth looter makes of `item`, and how, in lines for
     /// the player.
     pub(crate) fn why(
         &mut self,
         frame: &HookFrame<'_>,
         settings: &RynthSettings,
+        named: &[String],
         item: ObjectId,
     ) -> Vec<String> {
         let world = frame.world;
@@ -847,15 +900,10 @@ impl Looting {
         }
         // A mark on this item, or on a carried one of its kind.
         let own = self.marks.get(&item.0).copied();
-        let like_kept = settings.loot_like_kept || self.profile.is_none();
         let kind = || {
-            self.marks.iter().find_map(|(id, m)| {
-                (*m == Mark::Junk || like_kept)
-                    .then(|| world.weenie(ObjectId(*id)))
-                    .flatten()
-                    .filter(|o| o.pwd.wcid == w.pwd.wcid && o.pwd.name == name)
-                    .map(|_| *m)
-            })
+            self.kind_marks(world, settings.loot_like_kept)
+                .get(&(w.pwd.wcid, name.clone()))
+                .copied()
         };
         let line = match own {
             Some(Mark::Keep) => Some("You marked it Keep, so it is taken.".to_owned()),
@@ -873,7 +921,13 @@ impl Looting {
             lines.push(line);
             return lines;
         }
-        let stone = settings.mana_tapping && pyreal_automation::is_mana_stone(&name);
+        // The Items list's stones are the looter's where it names any, tapping off too.
+        let stone = if named.is_empty() {
+            settings.mana_tapping && pyreal_automation::is_mana_stone(&name)
+        } else {
+            name.to_ascii_lowercase().starts_with("eternal mana")
+                || named.iter().any(|n| n.eq_ignore_ascii_case(name.trim()))
+        };
         if settings.rares_mode && !stone {
             lines.push(
                 "Loot Mode is rares: only rares and needed mana stones are taken.".to_owned(),
@@ -1105,6 +1159,24 @@ fn bare_name(name: &str) -> &str {
     name.trim().trim_start_matches(['+', '@', '#']).trim()
 }
 
+/// Whose kill a corpse killed by `killer` is when `killer` is a pet: the owner seen, else the X of
+/// an "X's Y" name that is the character or a fellow. `None` for the character's or a fellow's
+/// own kill, or a killer that is no pet known.
+fn pet_kill_owner(
+    killer: &str,
+    me: Option<&str>,
+    is_fellow: &dyn Fn(&str) -> bool,
+    pets: &BTreeMap<String, (String, u8)>,
+) -> Option<String> {
+    if Some(killer) == me || is_fellow(killer) {
+        return None;
+    }
+    pets.get(killer).map(|(o, _)| o.clone()).or_else(|| {
+        let (x, _) = killer.split_once("'s ")?;
+        (Some(x) == me || is_fellow(x)).then(|| x.to_owned())
+    })
+}
+
 /// X in a corpse's "Killed by X." line, without the rare sentence the server may add to it.
 #[must_use]
 pub fn killer_of(desc: &str) -> Option<String> {
@@ -1302,6 +1374,215 @@ mod tests {
     use pyreal_client_model::Weenie;
     use pyreal_primitives::ObjectId;
     use pyreal_rules::weenie::{bitfield, item_type};
+
+    /// A Keep rule that needs free pack slots judges an item again once their count changes.
+    #[test]
+    fn a_kept_verdict_is_judged_again_when_the_free_pack_slots_change() {
+        use super::{HookFrame, Looting};
+        use pyreal_client_model::{cmd::CommandInterp, objects::ObjectInventory, World};
+
+        const PLAYER: ObjectId = ObjectId(1);
+        const CHEST: ObjectId = ObjectId(2);
+        const GEM: ObjectId = ObjectId(5);
+
+        #[derive(Debug)]
+        struct Pack(Vec<ObjectId>);
+
+        impl pyreal_client_contract::GameView for Pack {
+            fn player(&self) -> Option<ObjectId> {
+                Some(PLAYER)
+            }
+            fn items_capacity(&self, _: ObjectId) -> Option<i32> {
+                Some(7)
+            }
+            fn container_contents(&self, id: ObjectId) -> &[ObjectId] {
+                if id == PLAYER {
+                    &self.0
+                } else {
+                    &[]
+                }
+            }
+        }
+
+        let mut world = World::new();
+        world.player = Some(PLAYER);
+        world.ground_object = Some(CHEST);
+        let mut gem = Weenie::new(GEM);
+        gem.pwd.name = "Opal".into();
+        gem.pwd.wcid = 77;
+        gem.pwd.obj_type = item_type::GEM;
+        gem.pwd.container_id = Some(CHEST);
+        gem.valid = true;
+        world.tables.weenies.insert(GEM, gem);
+        world.tables.inventories.insert(
+            CHEST,
+            ObjectInventory {
+                container: CHEST,
+                items: vec![GEM],
+                ..Default::default()
+            },
+        );
+
+        // One Keep rule, requiring at least five free main-pack slots (1001).
+        let new_looter = || {
+            let mut loot = Looting::new();
+            let profile = "UTL\r\n1\r\n1\r\nRoom\r\n\r\n0;1;1001\r\n3\r\n5\r\n";
+            loot.set_profile("Room.utl", Some(profile));
+            assert!(loot.profile_error.is_none());
+            loot
+        };
+        let table = CommandInterp::new();
+        let verdict = |loot: &mut Looting, used: usize, time: f64| {
+            let pack = Pack([ObjectId(3), ObjectId(4), ObjectId(6)][..used].to_vec());
+            let frame = HookFrame::new(&pack, &world, &table, time, time, &[], &[]);
+            loot.build(&frame).items[&GEM.0]
+                .judged
+                .as_ref()
+                .unwrap()
+                .verdict
+        };
+
+        // Independent looters give the control verdict for each pack state.
+        let mut gaining = new_looter();
+        let mut losing = new_looter();
+        let four_free = verdict(&mut gaining, 3, 1.0);
+        let five_free = verdict(&mut losing, 2, 1.0);
+        assert_eq!((four_free, five_free), (Verdict::Leave, Verdict::Keep));
+
+        // Keep each cache warm and change only the main pack's occupancy.
+        let gained = verdict(&mut gaining, 2, 2.0);
+        let lost = verdict(&mut losing, 3, 2.0);
+        assert_eq!((gained, lost), (five_free, four_free));
+    }
+
+    /// `/ra loot why` and chest pickup read conflicting marks on carried copies alike: Junk wins.
+    #[test]
+    fn loot_why_agrees_with_pickup_and_junk_wins_when_carried_marks_conflict() {
+        use super::{Container, HookFrame, Looting, Mark, RynthSettings, Source};
+        use pyreal_automation::{ChestPickup, Command, PickupStep};
+        use pyreal_client_model::{cmd::CommandInterp, objects::ObjectInventory, World};
+        use std::time::Duration;
+
+        #[derive(Debug)]
+        struct Pack;
+        impl pyreal_client_contract::GameView for Pack {
+            fn player(&self) -> Option<ObjectId> {
+                Some(ObjectId(1))
+            }
+            fn container_contents(&self, id: ObjectId) -> &[ObjectId] {
+                if id == ObjectId(1) {
+                    &[ObjectId(3), ObjectId(4)]
+                } else {
+                    &[]
+                }
+            }
+        }
+
+        // Two carried copies and one unmarked copy in an open chest.
+        let mut world = World::new();
+        world.player = Some(ObjectId(1));
+        world.ground_object = Some(ObjectId(2));
+        for (id, owner) in [(3, 1), (4, 1), (5, 2)] {
+            let mut item = Weenie::new(ObjectId(id));
+            item.valid = true;
+            item.pwd.name = "Opal".into();
+            item.pwd.wcid = 77;
+            item.pwd.obj_type = item_type::GEM;
+            item.pwd.container_id = Some(ObjectId(owner));
+            world.tables.weenies.insert(ObjectId(id), item);
+        }
+        world.tables.inventories.insert(
+            ObjectId(2),
+            ObjectInventory {
+                container: ObjectId(2),
+                items: vec![ObjectId(5)],
+                ..Default::default()
+            },
+        );
+        let table = CommandInterp::new();
+        let frame = HookFrame::new(&Pack, &world, &table, 1.0, 1.0, &[], &[]);
+        let settings = RynthSettings {
+            loot_like_kept: true,
+            pickup_chests: true,
+            ..Default::default()
+        };
+        let mut mismatches = Vec::new();
+        for (low, high) in [
+            (Mark::Keep, Mark::Keep),
+            (Mark::Junk, Mark::Junk),
+            (Mark::Keep, Mark::Junk),
+            (Mark::Junk, Mark::Keep),
+        ] {
+            let mut loot = Looting::new();
+            loot.set_marks([(3, low), (4, high)].into_iter().collect());
+            let why = loot.why(&frame, &settings, &[], ObjectId(5)).join(" ");
+            let mut chest_loot = loot.for_pickup();
+            chest_loot.set_like_kept(settings.loot_like_kept);
+            let mut inv = chest_loot.build(&frame);
+            // Supply the open chest and a ready client without a live session.
+            inv.ready = true;
+            inv.containers.push(Container {
+                id: 2,
+                name: "Chest".into(),
+                source: Source::Chest,
+                distance: 1.0,
+                open: true,
+                items: vec![5],
+                described: false,
+                killer: None,
+                rare: false,
+                locked: false,
+                place: None,
+                use_radius: None,
+                resist: None,
+                pick_percent: None,
+            });
+            let mut pickup = ChestPickup::new(&settings, 2, Duration::ZERO);
+            assert!(matches!(
+                pickup.step(&inv, Duration::ZERO),
+                PickupStep::Wait
+            ));
+            let action = match pickup.step(&inv, settings.content_settle) {
+                PickupStep::Send(Command::Take { item: 5, .. }, _) => "taken",
+                PickupStep::Done { took: 0, .. } => "left",
+                other => panic!("unexpected pickup step: {other:?}"),
+            };
+            let junk = low == Mark::Junk || high == Mark::Junk;
+            assert_eq!(
+                action,
+                if junk { "left" } else { "taken" },
+                "{low:?} {high:?}"
+            );
+            if !why.contains(&format!("are {action}")) {
+                mismatches.push((low, high, action, why));
+            }
+        }
+        assert!(mismatches.is_empty(), "{mismatches:#?}");
+    }
+
+    #[test]
+    fn a_pets_kill_is_its_owners() {
+        let mut pets = std::collections::BTreeMap::new();
+        pets.insert("Golem".to_owned(), ("Mira".to_owned(), 2));
+        pets.insert("Bobs Wisp".to_owned(), ("Bob".to_owned(), 1));
+        let fellow = |n: &str| n == "Bob";
+        let owner = |k: &str| super::pet_kill_owner(k, Some("Mira"), &fellow, &pets);
+        assert_eq!(
+            owner("Golem").as_deref(),
+            Some("Mira"),
+            "seen with its owner"
+        );
+        assert_eq!(owner("Bobs Wisp").as_deref(), Some("Bob"));
+        assert_eq!(
+            owner("Mira's Sandstone Golem").as_deref(),
+            Some("Mira"),
+            "by its name"
+        );
+        assert_eq!(owner("Bob's Wisp").as_deref(), Some("Bob"));
+        assert_eq!(owner("Zed's Wisp"), None, "a stranger's");
+        assert_eq!(owner("Mira"), None, "the character's own kill");
+        assert_eq!(owner("Drudge Skulker"), None);
+    }
 
     #[test]
     fn a_corpses_killer_is_read_from_its_description_without_the_rare_sentence() {

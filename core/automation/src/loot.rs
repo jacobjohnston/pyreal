@@ -134,7 +134,7 @@ pub(crate) const USE_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long looting waits after the policy or the client refuses an action.
 pub(crate) const REFUSED_HOLD: Duration = Duration::from_secs(60);
 /// How long after a blow, a miss or a spell at the character it counts as under attack.
-const ATTACKED_QUIET: Duration = Duration::from_secs(4);
+pub(crate) const ATTACKED_QUIET: Duration = Duration::from_secs(4);
 /// How long a monster that attacked the character counts as engaged with it while it stands in
 /// sight.
 const ENGAGED_FOR: Duration = Duration::from_secs(30);

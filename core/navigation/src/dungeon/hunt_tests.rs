@@ -968,6 +968,56 @@ fn rounds_learn_how_long_a_spot_takes_to_fill_again() {
 }
 
 #[test]
+fn rounds_dont_count_a_monster_and_the_one_in_its_place_as_a_pair() {
+    let d = Sample::new();
+    let mid = d.hall[1][1];
+    let walk = d.walk(mid);
+    assert!(walk[&d.nook] < walk[&d.side]);
+    let side = |id| mob(id, "Side Mob", d.side, 45.0, 5.0, 1);
+    let run = |second: &[HuntMonster]| {
+        let mut hunt = started(true);
+        // Explore the sample dungeon first so there are no new cells to scout.
+        for &cell in d.graph.keys() {
+            d.see_from(&mut hunt, T0, cell);
+        }
+        d.see_from(&mut hunt, T0, d.c2);
+        let nook = mob(MOB_C, "Nook Mob", d.nook, 15.0, 52.0, 1);
+        hunt.observe(T0, &[nook], |_| false);
+        hunt.observe(T0 + 1.0, NONE, |id| id == MOB_C);
+
+        d.see_from(&mut hunt, T0 + 2.0, d.e1);
+        hunt.observe(T0 + 2.0, &[side(MOB_A)], |_| false);
+        // If A is missing it is confirmed gone, not just out of sight.
+        hunt.observe(T0 + 3.0, second, |id| id == MOB_A);
+        let h = hunt.haunt_at(d.side).unwrap();
+        let (live, peak) = (h.live, h.max_live);
+        assert!(h.empty_since.is_none());
+        assert!(h.hi_sec == 0.0, "no empty interval was observed");
+        hunt.observe(T0 + 4.0, NONE, |_| true);
+
+        // Both rooms are due. No first-hop penalty or pending monster targets.
+        let now = T0 + 400.0;
+        d.see_from(&mut hunt, now, mid);
+        hunt.observe(now, NONE, |_| false);
+        let goal = hunt
+            .tick(now, &d.graph, &walk, mid, d.mid(mid), NONE, false, None)
+            .goal;
+        assert_eq!(goal.kind, GoalKind::Haunt);
+        let room = match goal.cell {
+            c if c == d.nook => "near nook",
+            c if c == d.side => "far side room",
+            c => panic!("unexpected destination {c:08X}"),
+        };
+        (live, peak, room, goal.gain)
+    };
+
+    // Repeated sighting, genuine pair, then a replacement in a single update.
+    assert_eq!(run(&[side(MOB_A)]), (1, 1, "near nook", 1));
+    assert_eq!(run(&[side(MOB_A), side(MOB_B)]), (2, 2, "far side room", 2));
+    assert_eq!(run(&[side(MOB_B)]), (1, 1, "near nook", 1));
+}
+
+#[test]
 fn rounds_of_two_spots_due_take_the_one_straight_on() {
     let d = Sample::new();
     let (mid, north) = (d.hall[1][1], d.hall[1][2]);

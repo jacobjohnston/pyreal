@@ -244,13 +244,17 @@ impl<S: NavSource> NavWorld<S> {
         Ok(self.insert(region))
     }
 
-    /// The middle of the farthest landblock along the corridor from `from` toward `to` that a
-    /// window round both it and `from` still holds, on the ground.
+    /// The farthest place along the way over the land from `from` toward `to`
+    /// ([`crate::land_way`]) that a window round both it and `from` still holds, on the ground.
+    /// Where the land gives no way, the middle of the farthest such landblock along the corridor.
     fn window_edge(&self, from: &Position, to: &Position) -> Result<Position, NoPath> {
+        if let Some(at) = self.way_aim(from, to, None) {
+            return Ok(at);
+        }
         let a = block_xy(from.cell.0 >> 16);
+        let reach = self.config.max_blocks - 1 - 2 * self.config.margin_blocks;
         let b = block_xy(to.cell.0 >> 16);
         let chain = self.corridor(a, b).ok_or(NoPath::Unreachable)?;
-        let reach = self.config.max_blocks - 1 - 2 * self.config.margin_blocks;
         let next = chain
             .iter()
             .rev()
@@ -275,6 +279,91 @@ impl<S: NavSource> NavWorld<S> {
         Ok(Position::new(
             block,
             pyreal_primitives::Frame::new(Vec3::new(96.0, 96.0, z), Quat::IDENTITY),
+        ))
+    }
+
+    /// The farthest place along the way over the land from `from` toward `to` that a window round
+    /// both it and `from` holds, on the ground. With `leaving`, only when the way goes outside that
+    /// window of landblocks: a search in it found nothing, and the land goes round outside it.
+    fn way_aim(
+        &self,
+        from: &Position,
+        to: &Position,
+        leaving: Option<(i32, i32, i32, i32)>,
+    ) -> Option<Position> {
+        let a = block_xy(from.cell.0 >> 16);
+        let reach = self.config.max_blocks - 1 - 2 * self.config.margin_blocks;
+        let land = |id| self.source.landblock(id);
+        let way = crate::land_way::land_way(
+            &land,
+            self.config.wade,
+            &self.way_blocked,
+            world_xy(from),
+            world_xy(to),
+        )?;
+        let block_of = |p: &(f32, f32)| (floor_to_i32(p.0 / 192.0), floor_to_i32(p.1 / 192.0));
+        if let Some((x0, y0, x1, y1)) = leaving {
+            let inside = |(bx, by): (i32, i32)| (x0..=x1).contains(&bx) && (y0..=y1).contains(&by);
+            if way.iter().all(|p| inside(block_of(p))) {
+                return None;
+            }
+        }
+        let within = |p: &&(f32, f32)| {
+            let (bx, by) = block_of(p);
+            (bx - a.0).abs() <= reach && (by - a.1).abs() <= reach
+        };
+        let far = way.iter().take_while(within).last().copied()?;
+        if way.len() < 2 {
+            return None;
+        }
+        self.on_ground(far)
+    }
+
+    /// After a search in outdoor region `i` reached only `reached` and not the goal: the sides
+    /// between a terrain triangle of the region it reached and one it did not are not crossed from
+    /// now, and the place to aim at along the way found again, if a new way goes round them.
+    fn go_round(
+        &mut self,
+        i: usize,
+        reached: &[u32],
+        from: &Position,
+        to: &Position,
+    ) -> Option<Position> {
+        let region = &self.regions[i];
+        let window = region.window()?;
+        let points: Vec<((f32, f32), f32)> = reached
+            .iter()
+            .map(|&p| region.position(p))
+            .filter(|p| p.cell.0 & 0xFFFF < 0x100)
+            .map(|p| world_xy(&p))
+            .collect();
+        let land = |id| self.source.landblock(id);
+        let sides = crate::land_way::unreached_sides(&land, self.config.wade, &points, window);
+        if sides.iter().all(|s| self.way_blocked.contains(s)) {
+            return None;
+        }
+        if self.way_blocked.len() + sides.len() > MAX_WAY_BLOCKED {
+            self.way_blocked.clear();
+        }
+        self.way_blocked.extend(sides);
+        self.way_aim(from, to, None)
+    }
+
+    /// The ground at `p` (metres from the world's corner), in its land cell.
+    fn on_ground(&self, p: (f32, f32)) -> Option<Position> {
+        let (bx, by) = (floor_to_i32(p.0 / 192.0), floor_to_i32(p.1 / 192.0));
+        let id = u16::try_from((bx << 8) | by).ok()?;
+        #[allow(clippy::cast_precision_loss)]
+        let mut o = Vec3::new(p.0 - bx as f32 * 192.0, p.1 - by as f32 * 192.0, 0.0);
+        let mut cell = CellId((u32::from(id) << 16) | 1);
+        pyreal_physics::landdefs::adjust_to_outside(&mut cell, &mut o);
+        let land = self.source.landblock(pyreal_primitives::LandblockId(id))?;
+        let poly = land.find_terrain_poly(cell.index(), o)?;
+        o.z = -(poly.plane.d + poly.plane.normal.x * o.x + poly.plane.normal.y * o.y)
+            / poly.plane.normal.z;
+        Some(Position::new(
+            cell,
+            pyreal_primitives::Frame::new(o, Quat::IDENTITY),
         ))
     }
 
@@ -488,7 +577,28 @@ impl<S: NavSource> NavWorld<S> {
                                 task.phase = phase;
                                 continue;
                             }
-                            None => return Some(Self::failed(task, NoPath::Unreachable)),
+                            None => {
+                                // Outdoors, the land may go round outside the window, or round
+                                // what the window's search could not reach: along it.
+                                let window = self.regions[i]
+                                    .window()
+                                    .filter(|_| task.corridor && task.whole);
+                                let aim = window.and_then(|w| {
+                                    self.way_aim(&task.from, &task.to, Some(w)).or_else(|| {
+                                        let reached = search.reached(&self.regions[i]);
+                                        self.go_round(i, &reached, &task.from, &task.to)
+                                    })
+                                });
+                                let Some(aim) = aim else {
+                                    return Some(Self::failed(task, NoPath::Unreachable));
+                                };
+                                task.to = aim;
+                                task.snap = Some((48.0, true));
+                                task.want = Want::Route;
+                                task.whole = false;
+                                task.phase = Phase::Locate;
+                                continue;
+                            }
                         }
                     };
                     task.phase = Phase::Pull {
@@ -635,6 +745,23 @@ impl FailKey {
 }
 
 /// The outdoor cell holding the middle of block `id`, (96, 96).
+/// The most sides between triangles the way over the land is kept from crossing before they are
+/// all let go.
+const MAX_WAY_BLOCKED: usize = 20_000;
+
+/// An outdoor place in metres from the world's corner, and its height.
+#[allow(clippy::cast_precision_loss)]
+fn world_xy(p: &Position) -> ((f32, f32), f32) {
+    let (bx, by) = block_xy(p.cell.0 >> 16);
+    (
+        (
+            bx as f32 * 192.0 + p.frame.origin.x,
+            by as f32 * 192.0 + p.frame.origin.y,
+        ),
+        p.frame.origin.z,
+    )
+}
+
 fn block_middle(id: u16) -> CellId {
     let mut cell = CellId((u32::from(id) << 16) | 1);
     let mut o = Vec3::new(96.0, 96.0, 0.0);

@@ -30,7 +30,7 @@ pub use holds::BACK_AFTER;
 pub use lease::{Lease, LeaseNews};
 
 /// Said once a session when Boost Nav Priority keeps a fight or a corpse waiting behind a route.
-pub const BOOST_NAV_NOTICE: &str = "Boost Nav Priority is on, so while a route runs the bot only follows it and neither hunts nor loots. Turn it off to hunt along the route.";
+pub const BOOST_NAV_NOTICE: &str = "Boost Nav Priority pauses combat and looting while following a route. Turn it off to hunt along the way.";
 
 /// How long movement and casting wait after the player's last input that takes the controls
 /// ([`PLAYER_YIELD_SECS`], RynthAi's PlayerHoldMaxMs); each new input asks again.
@@ -227,6 +227,8 @@ enum Ending {
         who: String,
         players: bool,
     },
+    /// Stopped by the client itself, the line saying why.
+    Because(String),
     /// The Automations switch in Options was turned off.
     Disabled,
     Panic,
@@ -900,6 +902,14 @@ impl<W: World> Automation<W> {
         self.paused = None;
     }
 
+    /// [`Self::stop_all`] by the client itself, the log saying `why` in place of "Stopped by you."
+    pub fn stop_because(&mut self, world: &mut W, why: &str) {
+        if !self.on.is_empty() || !self.leases.is_empty() || self.meta.is_some() {
+            self.end(world, Ending::Because(why.to_owned()));
+        }
+        self.paused = None;
+    }
+
     /// Stop every feature and ask for peace mode.
     pub fn panic(&mut self, world: &mut W) {
         self.end(world, Ending::Panic);
@@ -925,7 +935,7 @@ impl<W: World> Automation<W> {
             self.away_since = None;
             self.line(
                 LineKind::Note,
-                &format!("{names} resumed because you are back at the keyboard."),
+                &format!("{names} resumed. You are back at the keyboard."),
             );
         }
         // The Automation tab's bar says the player has the controls; the log names what started
@@ -1094,6 +1104,8 @@ impl<W: World> Automation<W> {
             let a = &self.slots[i].activity;
             self.runs(i) && a.class() == Priority::Travel && a.priority() < Priority::Combat
         });
+        // The looting turn before the activities see the tick: Auto-Heal's lines go by it.
+        obs.looting = self.looting;
         let view = View { now, world: &obs };
         for i in 0..self.slots.len() {
             let on = match self.slots[i].activity.feature() {
@@ -1248,7 +1260,6 @@ impl<W: World> Automation<W> {
         }
         self.heals_yield = self.heal_hold.released(now);
         obs.heal_hold = self.heals_yield;
-        obs.looting = self.looting;
         self.kit_turn = !self.last_sent_vitals
             && self
                 .last_vitals_at
@@ -1432,7 +1443,8 @@ impl<W: World> Automation<W> {
         let mut waiter = None;
         for (j, w) in &wants {
             let j = *j;
-            if fights_first && self.fights(j) {
+            // A want that waits for the loot (the corpse wait) never cuts into it.
+            if fights_first && self.fights(j) && !w.waits_for_loot {
                 cut_in = Some(j);
                 break;
             }
@@ -1616,7 +1628,7 @@ impl<W: World> Automation<W> {
                             self.line(
                                 LineKind::Stop,
                                 &format!(
-                                    "{} waits until you are back at the keyboard. This server allows it only while you are at the keyboard, and you have been away for {}.",
+                                    "{} paused after {} of inactivity. This server requires attended play. The feature resumes automatically when you return to the keyboard.",
                                     f.name(),
                                     spoken(world.policy().bots.attended_for())
                                 ),
@@ -2618,6 +2630,7 @@ impl<W: World> Automation<W> {
             Ending::Player { who, players } => {
                 format!("Stopped by {who}.") + &self.stop_tail("stopped", *players)
             }
+            Ending::Because(why) => why.clone() + &self.stop_tail("stopped", false),
             Ending::Disabled => "Stopped because RynthSuite was turned off.".to_owned(),
             Ending::Panic => {
                 "Stopped by the panic key. Peace mode was asked for.".to_owned()
@@ -2625,7 +2638,10 @@ impl<W: World> Automation<W> {
             }
             Ending::Hard(stop) => stop.sentence(),
         };
-        if !matches!(ending, Ending::Player { .. } | Ending::Disabled) {
+        if !matches!(
+            ending,
+            Ending::Player { .. } | Ending::Because(_) | Ending::Disabled
+        ) {
             world.peace();
         }
         self.stop_lease_holders();
@@ -2642,7 +2658,7 @@ impl<W: World> Automation<W> {
         self.stopped = Some(sentence);
         self.hard = match ending {
             Ending::Hard(stop) => Some(stop),
-            Ending::Player { .. } | Ending::Disabled | Ending::Panic => None,
+            Ending::Player { .. } | Ending::Because(_) | Ending::Disabled | Ending::Panic => None,
         };
     }
 
@@ -2850,7 +2866,7 @@ impl<W: World> Automation<W> {
         }
         if !self.away.is_empty() && self.on.iter().all(|f| self.away.contains(f)) {
             return format!(
-                "Paused until you are back at the keyboard. This server allows {} only while you are at the keyboard.",
+                "Paused until you return to the keyboard. This server requires attended play for {}.",
                 names(&self.away)
             );
         }

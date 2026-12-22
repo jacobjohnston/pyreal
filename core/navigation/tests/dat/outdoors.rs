@@ -485,6 +485,46 @@ fn a_route_seven_landblocks_long_is_walked_one_window_at_a_time() {
     assert!(gap < 1.0, "the body reached the goal");
 }
 
+/// A route that must go round: the Singular Obsidian Repository's entrance stands on a plateau
+/// climbed only from the south, four landblocks south of where this starts. The windows follow the
+/// walked ground round by the south, and a window whose search can't reach the goal sends the way
+/// round what it couldn't reach. (Reported in jacobjohnston/pyreal#15.)
+#[test]
+fn a_long_route_to_a_plateau_goes_round_to_the_side_it_is_climbed_from() {
+    let mut d = outdoors(0x2D3A, 5);
+    let at = |c: u32, x: f32, y: f32, z: f32| {
+        Position::new(
+            CellId(c),
+            Frame::new(
+                pyreal_primitives::Vec3::new(x, y, z),
+                pyreal_primitives::Quat::IDENTITY,
+            ),
+        )
+    };
+    let from = at(0x2D3D_001D, 95.962, 96.393, 25.701);
+    let entrance = at(0x2E39_001D, 87.0, 99.5, 117.333);
+    let mut here = from;
+    let mut blocks = Vec::new();
+    for hop in 1..=8 {
+        let (path, last) = d
+            .nav
+            .plan_toward(&here, &entrance)
+            .unwrap_or_else(|e| panic!("window {hop}: {e:?}"));
+        here = path.waypoints.last().expect("a route has an end").position;
+        blocks.push(here.cell.0 >> 16);
+        if last {
+            break;
+        }
+    }
+    println!("windows end in {blocks:04X?}");
+    let gap = pyreal_navigation::global_distance(&here, &entrance);
+    assert!(gap < 1.0, "the route ends {gap:.2} m from the entrance");
+    assert!(
+        blocks.iter().any(|b| b & 0xFF < 0x39),
+        "the way goes round south of the plateau"
+    );
+}
+
 /// A route planned a second time is planned as the first was. The first, too long for one window,
 /// builds a window along the way and ends at its far edge; that window covers the goal (a room in
 /// a Holtburg shop) only with its edge, so the second is not searched for in it, where the way to

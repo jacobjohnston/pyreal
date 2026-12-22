@@ -2,11 +2,85 @@
 --
 -- This chunk runs once per VM, before the sandbox is sealed. It receives the host call, a compiler
 -- for the plugin's own modules, the traceback function, the sources of the host's libraries
--- written in Lua and a function answering the milliseconds of its budget the entry in progress has
--- left, and returns the API table (whose entries become read-only globals) and the event
--- dispatcher (which the engine keeps and never exposes).
+-- written in Lua, a function answering the milliseconds of its budget the entry in progress has
+-- left and one giving the entry a load's time from now (for the host's own meta runner; it answers
+-- the milliseconds), and returns the API table (whose entries become read-only globals) and the
+-- event dispatcher (which the engine keeps and never exposes).
 
-local hostcall, compile, traceback, libraries, budget_left = ...
+local hostcall, compile, traceback, libraries, budget_left, load_time = ...
+
+-- The library's `string.find` of a plain text, `string.split` and `table.move` run to their end in
+-- one step the time budget cannot stop, so work too long for one step is done here in several.
+do
+	local find, split, move = string.find, string.split, table.move
+	local STEP = 2 ^ 27 -- most bytes compared in one step
+	local MOST = 2 ^ 24 -- more elements than a plugin's memory holds
+
+	local function text(v, n, name)
+		local kind = type(v)
+		if kind ~= "string" and kind ~= "number" then
+			error(string.format("invalid argument #%d to '%s' (string expected, got %s)", n, name, kind), 3)
+		end
+	end
+
+	-- The first place of `p`, as it is, in `s` from `at` on.
+	local function seek(s, p, at)
+		local size = #p
+		local places = math.max(1, STEP // size)
+		while at + size - 1 <= #s do
+			local i = find(string.sub(s, at, at + places + size - 2), p, 1, true)
+			if i then
+				return at + i - 1
+			end
+			at += places
+		end
+		return nil
+	end
+
+	string.find = function(s, p, init, plain)
+		if type(s) ~= "string" or type(p) ~= "string" then
+			text(s, 1, "find")
+			text(p, 2, "find")
+		elseif #s * #p > STEP
+			and (init == nil or type(init) == "number")
+			and (plain or not find(p, "[%^%$%*%+%?%.%(%[%%%-]"))
+		then
+			local at = if init == nil or init == 0 then 1
+				elseif init < 0 then math.max(1, #s + init + 1)
+				else init
+			local i = seek(s, p, math.floor(at))
+			if i then
+				return i, i + #p - 1
+			end
+			return nil
+		end
+		return find(s, p, init, plain)
+	end
+
+	string.split = function(s, by)
+		if type(s) ~= "string" then
+			text(s, 1, "split")
+		elseif type(by) == "string" and #s * #by > STEP then
+			local out, at = {}, 1
+			while true do
+				local i = seek(s, by, at)
+				table.insert(out, string.sub(s, at, (i or #s + 1) - 1))
+				if not i then
+					return out
+				end
+				at = i + #by
+			end
+		end
+		return split(s, by)
+	end
+
+	table.move = function(from, first, last, to, into)
+		if type(first) == "number" and type(last) == "number" and last - first >= MOST then
+			error("too many elements to move", 2)
+		end
+		return move(from, first, last, to, into)
+	end
+end
 
 local api = {}
 local handlers = {} -- event name -> list of functions, in registration order
@@ -1550,7 +1624,7 @@ api.os = {
 	end,
 	time = function(t)
 		if t ~= nil then
-			error("os.time(table) is not available to plugins", 2)
+			error("os.time(table) is unavailable to plugins", 2)
 		end
 		return hostcall("time.unix")
 	end,
@@ -2399,6 +2473,10 @@ builtin["dereth.meta"] = function()
 		if type(value) ~= "string" then
 			return M.set_option(name, value)
 		end
+		-- The two literals VTank writes most need no expression.
+		if value == "0" or value == "1" then
+			return M.set_option(name, tonumber(value))
+		end
 		local ok, e = pcall(X.compile, value)
 		if not ok then
 			return M.set_option(name, value)
@@ -2489,7 +2567,11 @@ builtin["dereth.meta"] = function()
 					local ok, s = pcall(function()
 						return (scope == "pvars" and api.store.character or api.store.global)[key]
 					end)
-					return ok and s ~= nil and s[k] or nil
+					-- A saved `false` is a value, not a missing one.
+					if not ok or s == nil then
+						return nil
+					end
+					return s[k]
 				end,
 				__clear = function()
 					pcall(function()
@@ -3020,9 +3102,11 @@ builtin["dereth.meta"] = function()
 	-- `read_met` answers them), checked by VTank's rule (each rule runs at most once per stay in its
 	-- state). `opts` go to `meta.new` (`every`, `need_to_buff`, `engine`: the macro the meta drives,
 	-- see `automation.md`); `opts.start` picks the first state (else `Default`, else the first
-	-- rule's). What the import could not carry is listed in the meta's `unsupported`, each once.
+	-- rule's); `opts.pause` is called between its rules and expressions, for a task to sleep in.
+	-- What the import could not carry is listed in the meta's `unsupported`, each once.
 	function M.load_met(text, opts)
 		opts = opts or {}
+		local pause = opts.pause or function() end
 		local navlib = api.require("dereth.nav")
 		local file = type(text) == "table" and text or hostcall("meta.parse", text)
 		local unsupported, seen = {}, {}
@@ -3040,13 +3124,36 @@ builtin["dereth.meta"] = function()
 			end
 			return nil
 		end
+		-- A builder's result for a source, kept for this load: each evaluates against the meta's
+		-- environment when it runs, so rules with the same expression share one.
+		local builds = {}
 		local function compiled(kind, builder, arg)
+			local cache = builds[builder]
+			if cache == nil then
+				cache = {}
+				builds[builder] = cache
+			elseif cache[arg] ~= nil then
+				return cache[arg]
+			end
+			pause()
 			local ok, f = pcall(builder, arg)
 			if ok then
+				cache[arg] = f
 				return f
+			end
+			-- Stopped by the time budget, the expression is not at fault.
+			if budget_left() <= 0 then
+				error(f, 0)
 			end
 			missing(kind .. ": " .. tostring(f))
 			return nil
+		end
+		-- Conditions the import could not carry; a `Not` over one stays false rather than matching.
+		local broken = setmetatable({}, { __mode = "k" })
+		local function unusable()
+			local c = M.never()
+			broken[c] = true
+			return c
 		end
 		local cond, act
 		function cond(e)
@@ -3056,13 +3163,23 @@ builtin["dereth.meta"] = function()
 			elseif k == "always" then
 				return M.always()
 			elseif k == "all" or k == "any" then
-				local parts = {}
+				local parts, bad = {}, false
 				for _, x in ipairs(d or {}) do
-					table.insert(parts, cond(x))
+					local c = cond(x)
+					bad = bad or broken[c] == true
+					table.insert(parts, c)
 				end
-				return (k == "all" and M.all or M.any)(table.unpack(parts))
+				local c = (k == "all" and M.all or M.any)(table.unpack(parts))
+				if bad then
+					broken[c] = true
+				end
+				return c
 			elseif k == "no" then
-				return M.no(cond((d or {})[1] or { kind = "never" }))
+				local c = cond((d or {})[1] or { kind = "never" })
+				if broken[c] then
+					return unusable()
+				end
+				return M.no(c)
 			elseif k == "chat_match" then
 				return M.chat_regex(tostring(d))
 			elseif k == "chat_capture" then
@@ -3123,10 +3240,10 @@ builtin["dereth.meta"] = function()
 			elseif k == "route_distance_ge" then
 				return M.route_distance_ge(tonumber(field(d, "dist", "d")) or tonumber(d) or 0)
 			elseif k == "expr" then
-				return compiled("expression", M.expr, tostring(field(d, "e") or "")) or M.never()
+				return compiled("expression", M.expr, tostring(field(d, "e") or "")) or unusable()
 			end
 			missing("condition " .. tostring(k))
-			return M.never()
+			return unusable()
 		end
 		function act(e)
 			local k, d = e.kind, e.data
@@ -3184,6 +3301,7 @@ builtin["dereth.meta"] = function()
 		end
 		local states, first_state, rule_ids = {}, nil, {}
 		for n, r in ipairs(file.rules) do
+			pause()
 			local s = tostring(r.state)
 			first_state = first_state or s
 			states[s] = states[s] or {}
@@ -3216,6 +3334,7 @@ builtin["dereth.meta"] = function()
 			end
 		end
 		for _, r in ipairs(file.rules) do
+			pause()
 			touch(r.action)
 		end
 		local start = opts.start or (states.Default and "Default") or first_state or "Default"
@@ -3722,6 +3841,30 @@ builtin["pyreal.metas_runner"] = function()
 	local fired = {} -- the rules that ran, by place in the file -> when
 	local seen_last -- the last rule that ran, as last seen
 	local polls = 0
+	local asks = {} -- what the host asked, not answered yet
+	local worker -- the task answering them
+
+	-- A meta is loaded once, so its load has a plugin's load time in place of an entry's, and a
+	-- large one is spread over frames: its task sleeps after each slice.
+	local SLICE_MS = 4
+	local STOPPED = "its loading was stopped for taking too long"
+	local full = 0
+
+	local function pause()
+		if budget_left() < full - SLICE_MS then
+			api.task.sleep(0)
+			full = load_time()
+		end
+	end
+
+	-- The meta of the rules `parsed`, or nil and why not.
+	local function load_rules(parsed, start)
+		local ok, meta = pcall(metalib.load_met, parsed, { engine = engine, start = start, pause = pause })
+		if ok then
+			return meta
+		end
+		return nil, budget_left() > 0 and tostring(meta) or STOPPED
+	end
 
 	-- `given`: the meta as the host read it, with the routes it walks from the routes folder.
 	local function load(name, text, given)
@@ -3734,9 +3877,9 @@ builtin["pyreal.metas_runner"] = function()
 			err = tostring(parsed)
 			return
 		end
-		local ok2, meta = pcall(metalib.load_met, parsed, { engine = engine })
-		if not ok2 then
-			err = tostring(meta)
+		local meta, why = load_rules(parsed)
+		if meta == nil then
+			err = why
 			return
 		end
 		m, file, loaded = meta, parsed, name
@@ -3854,9 +3997,9 @@ builtin["pyreal.metas_runner"] = function()
 		elseif a.kind == "rules" then
 			-- The Meta panel edited the rules. The state, its clocks and the watchdog stay, and a
 			-- rule that ran in this stay stays ran (`keep`: each new place in the file, the old).
-			local ok, meta = pcall(metalib.load_met, a.meta, { engine = engine, start = m.state })
-			if not ok then
-				err = tostring(meta)
+			local meta, why = load_rules(a.meta, m.state)
+			if meta == nil then
+				err = why
 				return
 			end
 			local had = {}
@@ -3891,13 +4034,32 @@ builtin["pyreal.metas_runner"] = function()
 		end
 	end
 
+	-- The host's asks answered in their order, over as many entries as they take.
+	local function answer()
+		worker = coroutine.running()
+		while #asks > 0 do
+			ask(table.remove(asks, 1))
+		end
+		worker = nil
+		publish()
+	end
+
 	api.task.every(293, function()
+		full = load_time()
 		local p = hostcall("automation.metas_poll")
 		if p == nil then
 			return
 		end
 		for _, a in ipairs(p.asks or {}) do
-			ask(a)
+			table.insert(asks, a)
+		end
+		if worker ~= nil and coroutine.status(worker) == "dead" then
+			-- Stopped with no word of its own.
+			worker, err = nil, STOPPED
+			publish()
+		end
+		if worker == nil and #asks > 0 then
+			api.task.spawn(answer)
 		end
 		if m ~= nil then
 			if p.on and not m:running() then
@@ -3918,7 +4080,7 @@ builtin["pyreal.metas_runner"] = function()
 			end
 		end
 		polls = polls + 1
-		if p.asks ~= nil and #p.asks > 0 or polls % 3 == 0 then
+		if polls % 3 == 0 then
 			publish()
 		end
 	end)
