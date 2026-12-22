@@ -1,0 +1,2328 @@
+{
+  "area": "RynthCore",
+  "features": [
+    {
+      "id": "core.bar",
+      "name": "RynthCore bar",
+      "plugin": "RynthCore",
+      "group": "Windows",
+      "summary": "The row of icons that opens every Rynth window. Hover an icon for its name; an icon whose window is open is lit. Click it again to close the window.",
+      "where": [
+        "RynthCore bar"
+      ],
+      "keywords": [
+        "toolbar",
+        "icon bar",
+        "menu",
+        "overlay",
+        "buttons",
+        "rc bar",
+        "launcher bar",
+        "where are the windows",
+        "icons"
+      ]
+    },
+    {
+      "id": "core.bar-move",
+      "name": "Drag here to move the bar",
+      "plugin": "RynthCore",
+      "group": "Windows",
+      "summary": "Drag the dotted grip at the bar's left end to put the bar anywhere on the screen. Each character remembers where it was.",
+      "where": [
+        "RynthCore bar > grip (dotted handle) > drag"
+      ],
+      "keywords": [
+        "move bar",
+        "drag bar",
+        "bar position",
+        "reposition",
+        "grip"
+      ]
+    },
+    {
+      "id": "core.bar-fold",
+      "name": "Fold the bar to this button",
+      "plugin": "RynthCore",
+      "group": "Windows",
+      "summary": "The small arrow beside the grip folds the bar down to just the grip and the arrow; click it again (Show the bar) to get the icons back.",
+      "where": [
+        "RynthCore bar > arrow beside the grip",
+        "RynthCore bar (folded) > Show the bar"
+      ],
+      "keywords": [
+        "collapse bar",
+        "hide bar",
+        "minimize bar",
+        "shrink bar",
+        "caret",
+        "bar gone",
+        "icons missing"
+      ]
+    },
+    {
+      "id": "core.bar-reset",
+      "name": "Reset Overlay Bar",
+      "plugin": "RynthCore",
+      "group": "Windows",
+      "summary": "Moves the RynthCore bar back to the top-left corner when it was dragged off the screen and you can't reach it.",
+      "where": [
+        "RynthCore launcher > Runtime > Recovery Actions > Reset Overlay Bar",
+        "Chat > /rc resetbar"
+      ],
+      "command": "/rc resetbar",
+      "keywords": [
+        "bar off screen",
+        "lost bar",
+        "bar missing",
+        "can't find bar",
+        "bar gone",
+        "barreset",
+        "recover bar"
+      ]
+    },
+    {
+      "id": "core.bar-size",
+      "name": "Bar size",
+      "plugin": "RynthCore",
+      "group": "Windows",
+      "summary": "Makes the RynthCore bar's icons bigger or smaller, apart from the windows' own text size.",
+      "where": [
+        "RynthCore bar > right-click the grip > Bar size",
+        "RynthCore bar > Ctrl+wheel over the bar",
+        "Settings > Interface > RynthCore Toolbar > Toolbar"
+      ],
+      "command": "/rc ui barsize [0-10|+|-|status]",
+      "keywords": [
+        "bigger icons",
+        "smaller icons",
+        "icon size",
+        "bar scale",
+        "toolbar size",
+        "zoom bar"
+      ]
+    },
+    {
+      "id": "core.bar-rows",
+      "name": "Toolbar Rows",
+      "plugin": "RynthCore",
+      "group": "Windows",
+      "summary": "Spreads the bar's icons over up to six rows, and sets the most icons one row may hold.",
+      "where": [
+        "RynthCore bar > right-click the grip > Rows",
+        "RynthCore bar > right-click the grip > Icons per row",
+        "Settings > Interface > RynthCore Toolbar > Toolbar Rows",
+        "Settings > Interface > RynthCore Toolbar > Toolbar Icons Per Row"
+      ],
+      "command": "/rc ui barrows [1-6|+|-|status] | /rc ui baricons [2-30|none|+|-|status]",
+      "open": "/rc settings Interface",
+      "keywords": [
+        "two rows",
+        "multiple rows",
+        "wrap icons",
+        "vertical bar",
+        "icons per row",
+        "barrows",
+        "baricons",
+        "bar layout"
+      ]
+    },
+    {
+      "id": "core.bar-popout",
+      "name": "Pop the bar out into its own floating window",
+      "plugin": "RynthCore",
+      "group": "Windows",
+      "summary": "Moves the RynthCore bar out of the game window into a window of its own (for example on another monitor). The same button docks it back.",
+      "where": [
+        "RynthCore bar > pop-out button (square with arrow, at the end of the first row)"
+      ],
+      "command": "/rc ui popout bar | /rc ui redock bar",
+      "keywords": [
+        "pop out bar",
+        "dock bar",
+        "second monitor",
+        "floating bar",
+        "detach bar"
+      ]
+    },
+    {
+      "id": "core.bar-dropdowns",
+      "name": "Bar icon dropdown",
+      "plugin": "RynthCore",
+      "group": "Windows",
+      "summary": "Some plugins' bar icons drop a column of quick buttons when you rest the mouse on them. Click one to run it; clicking the icon itself still opens the window.",
+      "where": [
+        "RynthCore bar > rest the mouse on a plugin's icon"
+      ],
+      "keywords": [
+        "bar menu",
+        "hover menu",
+        "quick buttons",
+        "dropdown",
+        "submenu",
+        "barmenu"
+      ]
+    },
+    {
+      "id": "core.engine-reload",
+      "name": "Engine reload (RL)",
+      "plugin": "RynthCore",
+      "group": "Help",
+      "summary": "Reloads RynthCore and its plugins from disk without closing the game, for example after an update or when a window misbehaves.",
+      "where": [
+        "RynthCore bar > reload button (circling arrows)",
+        "Settings > Hotkeys > Add hotkey > Action > Reload the engine"
+      ],
+      "command": "/rc rl",
+      "keywords": [
+        "reload",
+        "rl",
+        "restart plugins",
+        "refresh",
+        "hot reload",
+        "update without restart",
+        "reload plugins"
+      ]
+    },
+    {
+      "id": "core.status",
+      "name": "Status",
+      "plugin": "RynthCore",
+      "group": "Help",
+      "summary": "RynthCore's version, the game window and plugin folder, every loaded plugin and whether it had an error.",
+      "where": [
+        "RynthCore bar > Status icon"
+      ],
+      "open": "/rc ui open Status",
+      "keywords": [
+        "version",
+        "which version",
+        "plugins loaded",
+        "plugin errors",
+        "about",
+        "build",
+        "info"
+      ]
+    },
+    {
+      "id": "core.log",
+      "name": "Log",
+      "plugin": "RynthCore",
+      "group": "Help",
+      "summary": "RynthCore's most recent log lines, live, with Auto-scroll and Clear. Handy when something isn't working.",
+      "where": [
+        "RynthCore bar > Log icon",
+        "Log > Auto-scroll",
+        "Log > Clear"
+      ],
+      "open": "/rc ui open Log",
+      "keywords": [
+        "log",
+        "errors",
+        "debug",
+        "console",
+        "what happened",
+        "messages"
+      ]
+    },
+    {
+      "id": "core.panel-popout",
+      "name": "Pop out into a floating window",
+      "plugin": "RynthCore",
+      "group": "Windows",
+      "summary": "Moves a window out of the game into its own window that you can put anywhere, even on another monitor. Dock back puts it in the game again.",
+      "where": [
+        "(any window) > title bar > pop-out button",
+        "(popped-out window) > title bar > Dock back into the game window",
+        "Radar > right-click > Pop out"
+      ],
+      "command": "/rc ui popout <window> | /rc ui redock <window>",
+      "keywords": [
+        "pop out",
+        "popout",
+        "undock",
+        "dock",
+        "redock",
+        "second monitor",
+        "separate window",
+        "detach",
+        "floating"
+      ]
+    },
+    {
+      "id": "core.panel-text-size",
+      "name": "Text size",
+      "plugin": "RynthCore",
+      "group": "Windows",
+      "summary": "Makes a window's text and buttons bigger or smaller, in 10% steps: that window alone, or every window at once.",
+      "where": [
+        "(any window) > title bar > Text size (Aa button)",
+        "(any window) > Ctrl+wheel",
+        "(any window) > title bar > Text size (Aa button) > Use for all windows",
+        "Settings > Interface > Text Size (in-game panels) > All Panels",
+        "Settings > Interface > Text Size (in-game panels) > Size Each Panel Separately"
+      ],
+      "open": "/rc settings Interface",
+      "keywords": [
+        "font size",
+        "bigger text",
+        "smaller text",
+        "zoom",
+        "scale",
+        "ui scale",
+        "readable",
+        "tiny text",
+        "dpi"
+      ]
+    },
+    {
+      "id": "core.panel-move-resize",
+      "name": "DRAG",
+      "plugin": "RynthCore",
+      "group": "Windows",
+      "summary": "Drag a window by its title bar (DRAG) to move it, and by the grip in its bottom-right corner to resize it. Windows reopen where you left them.",
+      "where": [
+        "(any window) > title bar > DRAG",
+        "(any window) > bottom-right corner grip"
+      ],
+      "keywords": [
+        "move window",
+        "resize",
+        "window size",
+        "drag window",
+        "position",
+        "bigger window"
+      ]
+    },
+    {
+      "id": "core.open-window-by-name",
+      "name": "/rc ui open",
+      "plugin": "RynthCore",
+      "group": "Windows",
+      "summary": "Opens, closes, pops out or docks any RynthCore window by its title, from chat, a hotkey or a meta. /rc ui list shows the windows.",
+      "where": [
+        "Chat > /rc ui open <window>"
+      ],
+      "command": "/rc ui list | /rc ui open|close|popout|redock <window>",
+      "keywords": [
+        "open window",
+        "close window",
+        "command",
+        "show panel",
+        "window list"
+      ]
+    },
+    {
+      "id": "core.settings-interface",
+      "name": "Interface",
+      "plugin": "RynthCore",
+      "group": "Settings",
+      "summary": "How Rynth looks on this PC: the dashboard look, the colour theme, text sizes, the bar, hiding the game's own bars, your vitals plate and window layout.",
+      "where": [
+        "Settings > Interface"
+      ],
+      "open": "/rc settings Interface",
+      "keywords": [
+        "display",
+        "ui",
+        "look",
+        "appearance",
+        "interface settings",
+        "display settings"
+      ]
+    },
+    {
+      "id": "core.theme",
+      "name": "Theme",
+      "plugin": "RynthCore",
+      "group": "Settings",
+      "summary": "The colours of every RynthCore window: RynthCore's own, a preset, or your own colours. Save your colours under a name to pick them on every character.",
+      "where": [
+        "Settings > Interface > Look > Theme",
+        "Settings > Interface > Look > Save colours as",
+        "Settings > Interface > Look > Reset Colours",
+        "Settings > Interface > Look > Saved scheme > Delete it"
+      ],
+      "open": "/rc settings Interface",
+      "keywords": [
+        "colors",
+        "colours",
+        "color scheme",
+        "skin",
+        "dark mode",
+        "accent",
+        "ember",
+        "verdant",
+        "amethyst",
+        "crimson",
+        "slate",
+        "brass",
+        "volt",
+        "ivory",
+        "custom colours"
+      ]
+    },
+    {
+      "id": "core.hide-retail-vitals",
+      "name": "Hide retail vitals bar",
+      "plugin": "RynthCore",
+      "group": "HUD",
+      "summary": "Hides the game's own health, stamina and mana bars; your RynthVision plate and the RynthAi dashboard show them instead. Saved for this PC.",
+      "where": [
+        "Settings > Interface > Hide The Game's Own > Hide retail vitals bar"
+      ],
+      "command": "/rc ui retailvitals [on|off|status]",
+      "open": "/rc settings Interface",
+      "keywords": [
+        "hide health bar",
+        "hide vitals",
+        "retail ui",
+        "retail bars",
+        "health stamina mana",
+        "clean ui"
+      ]
+    },
+    {
+      "id": "core.hide-retail-toolbar",
+      "name": "Hide retail toolbar",
+      "plugin": "RynthCore",
+      "group": "HUD",
+      "summary": "Hides the game's toolbar: combat button, panel buttons, selection health, backpack, shortcut slots and the box to type how many to buy or split. Shortcut keys keep working. Saved for this PC.",
+      "where": [
+        "Settings > Interface > Hide The Game's Own > Hide retail toolbar"
+      ],
+      "command": "/rc ui retailtoolbar [on|off|status]",
+      "open": "/rc settings Interface",
+      "keywords": [
+        "hide toolbar",
+        "retail ui",
+        "shortcut bar",
+        "quickslots",
+        "hotbar",
+        "clean ui",
+        "replace toolbar",
+        "regular ui",
+        "backpack button",
+        "bulk buy",
+        "quantity box"
+      ]
+    },
+    {
+      "id": "core.loot-window",
+      "name": "Rynth loot window",
+      "plugin": "RynthCore",
+      "group": "Inventory",
+      "summary": "A Rynth window for the corpse or chest you open: its items with icons and tooltips. Click to take one, drag it onto a pack, or Loot all. Off by default.",
+      "where": [
+        "Settings > Interface > Hide The Game's Own > Rynth loot window",
+        "Inventory > menu > Rynth loot window"
+      ],
+      "command": "/rc ui lootwindow [on|off|status]",
+      "open": "/rc settings Interface",
+      "keywords": [
+        "loot window",
+        "corpse",
+        "chest",
+        "loot all",
+        "take all",
+        "retail ui",
+        "replace loot window",
+        "container"
+      ]
+    },
+    {
+      "id": "core.hide-retail-loot",
+      "name": "Hide AC's loot window",
+      "plugin": "RynthCore",
+      "group": "Inventory",
+      "summary": "While the Rynth loot window shows, it covers the game's own loot window. The game's window stays open underneath, so the container stays open.",
+      "where": [
+        "Settings > Interface > Hide The Game's Own > Hide AC's loot window",
+        "Inventory > menu > Hide AC's loot window",
+        "Rynth loot window > menu > Hide AC's loot window"
+      ],
+      "command": "/rc ui retailloot [on|off|status]",
+      "open": "/rc settings Interface",
+      "keywords": [
+        "hide loot window",
+        "retail loot",
+        "retail ui",
+        "corpse window",
+        "clean ui"
+      ]
+    },
+    {
+      "id": "core.hide-retail-spellbar",
+      "name": "Hide retail spell bar",
+      "plugin": "RynthCore",
+      "group": "HUD",
+      "summary": "Hides the game's spell bar (its favourite-spell tabs and cast button) in magic mode. Casting, the spell keys and RynthAi keep working; the melee bar still shows. Saved for this PC.",
+      "where": [
+        "Settings > Interface > Hide The Game's Own > Hide retail spell bar"
+      ],
+      "command": "/rc ui retailspellbar [on|off|status]",
+      "open": "/rc settings Interface",
+      "keywords": [
+        "hide spell bar",
+        "spellbar",
+        "magic bar",
+        "favorite spells",
+        "favourite spells",
+        "spell tabs",
+        "retail ui",
+        "clean ui",
+        "replace spell bar",
+        "casting bar"
+      ]
+    },
+    {
+      "id": "core.spell-bar",
+      "name": "Spell bar",
+      "plugin": "RynthCore",
+      "group": "Windows",
+      "summary": "Your spell bar's favourites in a small window: the game's eight tabs, same spells and order. Hover for the name, click to cast. Change them on the game's bar (the pencil shows it).",
+      "where": [
+        "Settings > Interface > In The Retail Toolbar's Place > Spell bar",
+        "Spell bar > pencil (Edit in AC's bar)",
+        "Settings > Hotkeys > Open/close the Rynth spell bar"
+      ],
+      "command": "/rc spellbar [show|hide|toggle|status]",
+      "open": "/rc spellbar show",
+      "keywords": [
+        "spell bar",
+        "spellbar",
+        "favorite spells",
+        "favourite spells",
+        "cast spells",
+        "click to cast",
+        "spell hotbar",
+        "magic bar",
+        "spell tabs",
+        "sleek spell bar"
+      ]
+    },
+    {
+      "id": "core.lock-vitals-plate",
+      "name": "Lock your vitals plate",
+      "plugin": "RynthCore",
+      "group": "HUD",
+      "summary": "Untick it to drag your own health, stamina and mana bars anywhere on the screen, then tick it to lock them there.",
+      "where": [
+        "Settings > Interface > Your Vitals > Lock your vitals plate",
+        "Settings > Interface > Your Vitals > Grey out what debuffs take",
+        "Vision > Nameplates > Your plate > Lock position"
+      ],
+      "command": "/rv plates self lock on|off",
+      "open": "/rc settings Interface",
+      "keywords": [
+        "move health bars",
+        "move vitals",
+        "unlock plate",
+        "my bars",
+        "drag plate",
+        "vitals position",
+        "debuff grey"
+      ]
+    },
+    {
+      "id": "core.remember-layout",
+      "name": "Remember Open Windows and Positions",
+      "plugin": "RynthCore",
+      "group": "Windows",
+      "summary": "Reopens your Rynth windows where you left them. Turn it off to start every session with the windows closed and keep the saved layout untouched.",
+      "where": [
+        "Settings > Interface > Window Layout > Remember Open Windows and Positions",
+        "Settings > Interface > Window Layout > Save Layout Now"
+      ],
+      "open": "/rc settings Interface",
+      "keywords": [
+        "save layout",
+        "window positions",
+        "windows reopen",
+        "remember windows",
+        "layout reset on login"
+      ]
+    },
+    {
+      "id": "core.layout-per-character",
+      "name": "Panel Layout Per Character",
+      "plugin": "RynthCore",
+      "group": "Windows",
+      "summary": "Each character keeps its own window places, so clients on one PC don't move each other's windows. Pick the layout new characters start from, or reset one.",
+      "where": [
+        "Settings > Interface > Window Layout > Panel Layout Per Character",
+        "Settings > Interface > Window Layout > Layout for New Characters",
+        "Settings > Interface > Window Layout > Reset This Character's Layout"
+      ],
+      "command": "/rc layout [status] | default | reset [confirm]",
+      "open": "/rc settings Interface",
+      "keywords": [
+        "layout",
+        "multibox",
+        "windows moved",
+        "per character",
+        "default layout",
+        "reset layout",
+        "window positions"
+      ]
+    },
+    {
+      "id": "core.bring-windows-back",
+      "name": "Bring Windows Back",
+      "plugin": "RynthCore",
+      "group": "Windows",
+      "summary": "Moves every popped-out window (panels, a popped-out bar) onto the game window and saves them there: for windows lost off the game window or behind another one.",
+      "where": [
+        "Settings > Interface > Window Layout > Bring Windows Back"
+      ],
+      "command": "/rc layout here",
+      "open": "/rc settings Interface",
+      "keywords": [
+        "lost windows",
+        "windows off screen",
+        "find windows",
+        "pop out",
+        "popped out",
+        "outside the game window",
+        "reset windows",
+        "recenter"
+      ]
+    },
+    {
+      "id": "core.settings-game-client",
+      "name": "Game Client",
+      "plugin": "RynthCore",
+      "group": "Settings",
+      "summary": "The game window and client: borderless, window position, FPS and the video patch, background identify, disconnects and updates, and which server this is.",
+      "where": [
+        "Settings > Game Client"
+      ],
+      "open": "/rc settings Game Client",
+      "keywords": [
+        "client settings",
+        "performance",
+        "game window",
+        "misc"
+      ]
+    },
+    {
+      "id": "core.borderless",
+      "name": "Borderless Windowed",
+      "plugin": "RynthCore",
+      "group": "Settings",
+      "summary": "Hides the game window's title bar and borders while it stays windowed.",
+      "where": [
+        "Settings > Game Client > Game Window > Borderless Windowed"
+      ],
+      "open": "/rc settings Game Client",
+      "keywords": [
+        "borderless",
+        "fullscreen windowed",
+        "no title bar",
+        "window border",
+        "frameless"
+      ]
+    },
+    {
+      "id": "core.remember-game-window",
+      "name": "Remember Game Window Position",
+      "plugin": "RynthCore",
+      "group": "Settings",
+      "summary": "Saves each character's game window position and size and puts it back after you log in.",
+      "where": [
+        "Settings > Game Client > Game Window > Remember Game Window Position"
+      ],
+      "open": "/rc settings Game Client",
+      "keywords": [
+        "window position",
+        "window size",
+        "multibox",
+        "arrange windows",
+        "monitor",
+        "client position"
+      ]
+    },
+    {
+      "id": "core.video-patch",
+      "name": "Video patch",
+      "plugin": "RynthCore",
+      "group": "Settings",
+      "summary": "Stops drawing the 3D world (always, or only while another window has focus) to save CPU and GPU; the game and the bot keep running.",
+      "where": [
+        "Settings > Game Client > Performance > Video patch",
+        "Settings > Game Client > Performance > Frame cap while patched"
+      ],
+      "command": "/rc video [status|enable|disable|off|world|unfocused|all|fps <n>]",
+      "open": "/rc settings Game Client",
+      "keywords": [
+        "videopatch",
+        "ub videopatch",
+        "black screen",
+        "save cpu",
+        "gpu",
+        "performance",
+        "lag",
+        "multibox",
+        "background clients",
+        "fps"
+      ]
+    },
+    {
+      "id": "core.background-identify",
+      "name": "Background Identify",
+      "plugin": "RynthCore",
+      "group": "Settings",
+      "summary": "How much the client identifies on its own. All: everything in view (monster levels on every plate). Limited: what you select, and your pack slowly. Off: nothing.",
+      "where": [
+        "Settings > Game Client > Performance > Background Identify"
+      ],
+      "command": "/rc autoid [all|limited|off]",
+      "open": "/rc settings Game Client",
+      "keywords": [
+        "autoid",
+        "auto id",
+        "appraise",
+        "identify",
+        "assess",
+        "monster level",
+        "traffic",
+        "lag"
+      ]
+    },
+    {
+      "id": "core.close-on-disconnect",
+      "name": "Close Client on Server Disconnect",
+      "plugin": "RynthCore",
+      "group": "Settings",
+      "summary": "When the game shows \"The server has disconnected\", the client closes itself 5 seconds later so the launcher's Auto Launch can start it again.",
+      "where": [
+        "Settings > Game Client > Disconnects And Updates > Close Client on Server Disconnect"
+      ],
+      "open": "/rc settings Game Client",
+      "keywords": [
+        "disconnect",
+        "dc",
+        "server down",
+        "relaunch",
+        "auto relogin",
+        "reconnect",
+        "crash"
+      ]
+    },
+    {
+      "id": "core.hold-reloads",
+      "name": "Hold reloads while in the world",
+      "plugin": "RynthCore",
+      "group": "Settings",
+      "summary": "When a new RynthCore build arrives, waits to reload until you log out or reach character select (up to the time you set) instead of mid-session.",
+      "where": [
+        "Settings > Game Client > Disconnects And Updates > Hold reloads while in the world",
+        "Settings > Game Client > Disconnects And Updates > Give up holding after (min)"
+      ],
+      "open": "/rc settings Game Client",
+      "keywords": [
+        "update",
+        "auto reload",
+        "reload crash",
+        "delay reload",
+        "wait for logout"
+      ]
+    },
+    {
+      "id": "core.server-picker",
+      "name": "Server",
+      "plugin": "RynthCore",
+      "group": "Server",
+      "summary": "Which server this character counts as: Auto detects it, or pick one to force it on for this character. Server plugins and their options follow it.",
+      "where": [
+        "Settings > Game Client > Server > Server"
+      ],
+      "command": "/rc server [<server> auto|on|off] | pick <server>|auto | /rc ilt [auto|on|off]",
+      "open": "/rc diagnostics",
+      "keywords": [
+        "server detection",
+        "force server",
+        "wrong server",
+        "infinite leaftide",
+        "ilt",
+        "aelrynth",
+        "custom server",
+        "server features",
+        "serverpick"
+      ]
+    },
+    {
+      "id": "core.hotkeys",
+      "name": "Add hotkey",
+      "plugin": "RynthCore",
+      "group": "Settings",
+      "summary": "Bind a key (with Ctrl, Alt, Shift) to a built-in action, like start the macro or open a window, or to any chat command. Works at once in every client on this PC.",
+      "where": [
+        "Settings > Hotkeys > Your Hotkeys > Add hotkey",
+        "Settings > Hotkeys > Your Hotkeys > (a hotkey) > Edit",
+        "Settings > Hotkeys > Your Hotkeys > (a hotkey) > Remove this hotkey"
+      ],
+      "command": "/rc hotkey list | add <combo> <action or /command> | remove <combo> | enable|disable <combo> | actions | status | on|off",
+      "open": "/rc hotkeys",
+      "keywords": [
+        "keybind",
+        "key binding",
+        "shortcut key",
+        "bind key",
+        "macro key",
+        "f1",
+        "keyboard",
+        "hotkeys"
+      ]
+    },
+    {
+      "id": "core.hotkeys-on",
+      "name": "Hotkeys On",
+      "plugin": "RynthCore",
+      "group": "Settings",
+      "summary": "Switches every RynthCore hotkey off or on at once (they're kept). Each hotkey also has its own on/off box.",
+      "where": [
+        "Settings > Hotkeys > Hotkeys On"
+      ],
+      "command": "/rc hotkey on|off",
+      "open": "/rc hotkeys",
+      "keywords": [
+        "disable hotkeys",
+        "keys not working",
+        "turn off keybinds"
+      ]
+    },
+    {
+      "id": "core.insert-releases-ui",
+      "name": "Insert Key Releases the UI",
+      "plugin": "RynthCore",
+      "group": "Settings",
+      "summary": "Insert switches between UI and GAME: in GAME every click goes through the Rynth windows to the game. Press Insert again to get the windows back.",
+      "where": [
+        "Settings > Hotkeys > Insert Key Releases the UI"
+      ],
+      "open": "/rc hotkeys",
+      "keywords": [
+        "insert",
+        "click through",
+        "clicks pass through",
+        "ui capture",
+        "game mode",
+        "can't click game"
+      ]
+    },
+    {
+      "id": "core.ui-frame-cost",
+      "name": "Time the UI frame's parts",
+      "plugin": "RynthCore",
+      "group": "Help",
+      "summary": "Times every window as it draws and logs the slowest parts of a slow frame. Breakdown prints which windows took the time.",
+      "where": [
+        "Settings > Diagnostics > UI Frame Cost > Time the UI frame's parts",
+        "Settings > Diagnostics > UI Frame Cost > Slow frame (ms)",
+        "Settings > Diagnostics > UI Frame Cost > Breakdown"
+      ],
+      "command": "/rc uicost [on|off|<ms>|now|status]",
+      "open": "/rc settings Diagnostics",
+      "keywords": [
+        "lag",
+        "slow",
+        "stutter",
+        "fps drop",
+        "performance",
+        "uicost",
+        "which window is slow"
+      ]
+    },
+    {
+      "id": "core.radar",
+      "name": "Radar",
+      "plugin": "RynthCore",
+      "group": "HUD",
+      "summary": "A radar of everything around you: monsters, players, NPCs, portals, doors, corpses, walls and floors. Wheel zooms, hover a dot for its name and distance.",
+      "where": [
+        "RynthCore bar > Radar icon",
+        "Mini Remote > Map",
+        "Settings > Hotkeys > Add hotkey > Action > Open/close Radar"
+      ],
+      "open": "/rc ui open Radar",
+      "keywords": [
+        "minimap",
+        "radar",
+        "dots",
+        "compass",
+        "virindi radar",
+        "map around me",
+        "nearby",
+        "blips",
+        "zoom"
+      ]
+    },
+    {
+      "id": "core.radar-settings",
+      "name": "Radar Settings",
+      "plugin": "RynthCore",
+      "group": "HUD",
+      "summary": "The radar's look: rotate with you, gold rim, round or square, opacity, zoom, and the world map's picture behind it outdoors.",
+      "where": [
+        "Radar > Radar settings (gear button)",
+        "Radar > right-click > Radar settings...",
+        "Radar > right-click > Rotate with player",
+        "Radar Settings > Round radar",
+        "Radar Settings > World map behind the radar (outdoors)"
+      ],
+      "open": "/rc ui open Radar",
+      "keywords": [
+        "radar options",
+        "rotate",
+        "north up",
+        "round",
+        "circle",
+        "opacity",
+        "transparent",
+        "gold rim",
+        "zoom",
+        "world map background"
+      ]
+    },
+    {
+      "id": "core.radar-click-through",
+      "name": "Docked click-through (dots still work; Ctrl for the rest)",
+      "plugin": "RynthCore",
+      "group": "HUD",
+      "summary": "Clicks on the radar go to the game, except on a dot; hold Ctrl to move or resize it. The wheel can still zoom the radar.",
+      "where": [
+        "Radar Settings > Docked click-through (dots still work; Ctrl for the rest)",
+        "Radar Settings > Mouse wheel still zooms the radar"
+      ],
+      "open": "/rc ui open Radar",
+      "keywords": [
+        "click through",
+        "clickthrough",
+        "radar blocks clicks",
+        "ctrl",
+        "pass through"
+      ]
+    },
+    {
+      "id": "core.radar-highlight-selected",
+      "name": "Highlight the selected object",
+      "plugin": "RynthCore",
+      "group": "HUD",
+      "summary": "Rings what you have selected on the radar, in a colour you pick; when it's off the picture an arrow on the edge points to it. Can keep its label showing.",
+      "where": [
+        "Radar Settings > Highlight the selected object",
+        "Radar Settings > Highlight the selected object > Show its label"
+      ],
+      "open": "/rc ui open Radar",
+      "keywords": [
+        "selected target",
+        "find target",
+        "where is my target",
+        "arrow",
+        "ring",
+        "selection"
+      ]
+    },
+    {
+      "id": "core.radar-range-rings",
+      "name": "Monster Range ring",
+      "plugin": "RynthCore",
+      "group": "HUD",
+      "summary": "Draws a ring on the radar at RynthAi's Monster Range (what the bot will attack), and a second at its Ring Range for ring spells.",
+      "where": [
+        "Radar Settings > Monster Range ring",
+        "Radar Settings > Ring Range ring"
+      ],
+      "open": "/rc ui open Radar",
+      "keywords": [
+        "attack range",
+        "monster range",
+        "ring range",
+        "range circle",
+        "how far"
+      ]
+    },
+    {
+      "id": "core.radar-markers",
+      "name": "Show (click a swatch to change its colour)",
+      "plugin": "RynthCore",
+      "group": "HUD",
+      "summary": "Pick which kinds show on the radar (monsters, players, fellows, NPCs, vendors, pets, corpses, lifestones, portals, doors, items on the ground), their colours, sizes and names.",
+      "where": [
+        "Radar Settings > Show (click a swatch to change its colour)",
+        "Radar Settings > Reset colours",
+        "Radar Settings > Reset sizes and names"
+      ],
+      "open": "/rc ui open Radar",
+      "keywords": [
+        "radar colors",
+        "radar colours",
+        "legend",
+        "dot size",
+        "hide players",
+        "show corpses",
+        "show portals",
+        "items on ground",
+        "names on radar",
+        "vendors"
+      ]
+    },
+    {
+      "id": "core.click-to-select",
+      "name": "Click a dot to select it",
+      "plugin": "RynthCore",
+      "group": "HUD",
+      "summary": "Left-click a radar dot, a monster's nameplate, a Sense row or an NPC's name to select that object in the game, as clicking it in the world does.",
+      "where": [
+        "Radar Settings > Click a dot to select it",
+        "Vision > Nameplates > Monster plates > Click a plate to select",
+        "Sense > click a row"
+      ],
+      "command": "/rv plates click [on|off]",
+      "keywords": [
+        "click to select",
+        "select monster",
+        "select target",
+        "target from radar",
+        "click nameplate",
+        "click select"
+      ]
+    },
+    {
+      "id": "core.sense",
+      "name": "Sense",
+      "plugin": "RynthCore",
+      "group": "HUD",
+      "summary": "Type a name and Sense lists every matching object the client knows, however far away: direction, distance and coordinates, nearest first. Click a row to select it.",
+      "where": [
+        "RynthCore bar > Sense icon (binoculars)",
+        "Settings > Hotkeys > Add hotkey > Action > Open/close Sense"
+      ],
+      "command": "/rc sense",
+      "open": "/rc ui open Sense",
+      "keywords": [
+        "virindi sense",
+        "vsense",
+        "find npc",
+        "find monster",
+        "rare mob",
+        "watch list",
+        "track",
+        "where is",
+        "locate",
+        "spawn"
+      ]
+    },
+    {
+      "id": "core.sense-names",
+      "name": "Name to watch for (* and ? wildcards)",
+      "plugin": "RynthCore",
+      "group": "HUD",
+      "summary": "Add a name to Sense's watch list. Each name is a chip: click it to switch it off or on, = for an exact match, X removes it. Use * and ? to match whole names.",
+      "where": [
+        "Sense > Name to watch for (* and ? wildcards) > Add",
+        "Sense > (a name chip) > click to switch on/off",
+        "Sense > (a name chip) > X"
+      ],
+      "open": "/rc ui open Sense",
+      "keywords": [
+        "add name",
+        "wildcard",
+        "watch",
+        "remove name",
+        "search name"
+      ]
+    },
+    {
+      "id": "core.sense-exact",
+      "name": "Exact match (whole name, any case)",
+      "plugin": "RynthCore",
+      "group": "HUD",
+      "summary": "A Sense name that matches only that whole name, any case: Drake finds Drake but not Dragon's Isle Drake. Set per name; saved with the list.",
+      "where": [
+        "Sense > Exact (beside Add)",
+        "Sense > (a name chip) > =",
+        "Sense > (a name chip) > right-click > Exact match (whole name, any case)"
+      ],
+      "open": "/rc ui open Sense",
+      "keywords": [
+        "exact",
+        "exact name",
+        "whole name",
+        "full name",
+        "only this name",
+        "match type",
+        "contains",
+        "partial match"
+      ]
+    },
+    {
+      "id": "core.sense-add-selected",
+      "name": "Add selected",
+      "plugin": "RynthCore",
+      "group": "HUD",
+      "summary": "Puts the selected monster's, NPC's or item's exact name on Sense's watch list.",
+      "where": [
+        "Sense > Add selected (crosshair button)"
+      ],
+      "command": "/rc sense addselected [contains]",
+      "open": "/rc ui open Sense",
+      "keywords": [
+        "add selected",
+        "add target",
+        "selected monster",
+        "this monster",
+        "crosshair"
+      ]
+    },
+    {
+      "id": "core.sense-import",
+      "name": "Import my Virindi Sense list",
+      "plugin": "RynthCore",
+      "group": "HUD",
+      "summary": "Adds the names from your Virindi Sense list (Documents\\Decal Plugins\\Virindi Sense\\patterns.txt) to Sense's watch list.",
+      "where": [
+        "Sense > Import (file button)",
+        "Sense > Import my Virindi Sense list (an empty list)"
+      ],
+      "command": "/rc sense import [file]",
+      "open": "/rc ui open Sense",
+      "keywords": [
+        "virindi sense",
+        "vsense",
+        "patterns.txt",
+        "import",
+        "bring over",
+        "copy list"
+      ]
+    },
+    {
+      "id": "core.sense-alerts",
+      "name": "Alerts",
+      "plugin": "RynthCore",
+      "group": "HUD",
+      "summary": "A chat line and/or a beep when Sense finds a new match. Works with the Sense window closed.",
+      "where": [
+        "Sense > Alerts (gear button) > Chat line",
+        "Sense > Alerts (gear button) > System beep"
+      ],
+      "open": "/rc ui open Sense",
+      "keywords": [
+        "beep",
+        "sound",
+        "alarm",
+        "notify",
+        "notification",
+        "alert when spawn",
+        "ping"
+      ]
+    },
+    {
+      "id": "core.sense-compact",
+      "name": "Sense compact view",
+      "plugin": "RynthCore",
+      "group": "HUD",
+      "summary": "Shows only Sense's matches without a frame, or folds it to one line (\"Sense: N\"); clicks go through to the game except on the rows.",
+      "where": [
+        "Sense > compact button (arrows in)",
+        "Sense > collapse button (arrow up)",
+        "Sense (compact) > back to the full panel"
+      ],
+      "command": "/rc sense compact on|off | collapse on|off | view full|compact|collapsed",
+      "open": "/rc ui open Sense",
+      "keywords": [
+        "small sense",
+        "minimal",
+        "compact",
+        "collapse",
+        "one line",
+        "frameless"
+      ]
+    },
+    {
+      "id": "core.inventory",
+      "name": "Inventory",
+      "plugin": "RynthCore",
+      "group": "Inventory",
+      "summary": "Your packs in a Rynth window: every pack, what you wear, burden and pyreals, search and filters, and drag-and-drop to move, equip, drop or give.",
+      "where": [
+        "RynthCore bar > Inventory icon",
+        "Mini Remote > Inventory",
+        "Settings > Hotkeys > Add hotkey > Action > Open/close Inventory"
+      ],
+      "command": "/rc inventory",
+      "open": "/rc ui open Inventory",
+      "keywords": [
+        "pack",
+        "backpack",
+        "bags",
+        "items",
+        "inventory window",
+        "side packs",
+        "worn",
+        "equipment"
+      ]
+    },
+    {
+      "id": "core.inventory-classic",
+      "name": "Classic look (the retail inventory window)",
+      "plugin": "RynthCore",
+      "group": "Inventory",
+      "summary": "Switches the Inventory between Modern and a Classic look drawn with the game's own pictures, like the retail pack window. Classic has Bigger and Smaller.",
+      "where": [
+        "Inventory > Classic look button",
+        "Inventory (Classic) > Modern look",
+        "Inventory (Classic) > Bigger / Smaller"
+      ],
+      "open": "/rc ui open Inventory",
+      "keywords": [
+        "retail look",
+        "old style",
+        "modern",
+        "classic",
+        "inventory size",
+        "skin"
+      ]
+    },
+    {
+      "id": "core.inventory-ac-bags",
+      "name": "Use AC's own bags",
+      "plugin": "RynthCore",
+      "group": "Inventory",
+      "summary": "RynthCore never hides the game's inventory: its Inventory window is an extra one. This closes it and opens AC's own bags (the retail backpack) again.",
+      "where": [
+        "Inventory > right-click the title bar > Use AC's own bags",
+        "Inventory > ... (more) > Use AC's own bags",
+        "Settings > Inventory > AC's Own Bags > Use AC's bags",
+        "Settings > Interface > Hide The Game's Own > AC's own bags"
+      ],
+      "command": "/rc inv ac",
+      "open": "/rc settings Inventory",
+      "keywords": [
+        "regular bags",
+        "retail inventory",
+        "old ui",
+        "regular ui",
+        "normal inventory",
+        "original inventory",
+        "backpack",
+        "bag",
+        "ac inventory",
+        "default ui",
+        "get my bags back"
+      ]
+    },
+    {
+      "id": "core.inventory-vendor-buy",
+      "name": "Buy several from a vendor",
+      "plugin": "RynthCore",
+      "group": "Inventory",
+      "summary": "At a vendor, drag an item from the vendor's list onto the Inventory window: a box asks how many (it starts at the toolbar's number), shows the cost, and buys them.",
+      "where": [
+        "Inventory > drag a vendor's item onto it > Buy N"
+      ],
+      "command": "/rc vendor buy <id|sel> [amount]",
+      "keywords": [
+        "bulk buy",
+        "buy in bulk",
+        "buy many",
+        "buy amount",
+        "quantity",
+        "how many",
+        "vendor",
+        "shop",
+        "store",
+        "purchase"
+      ]
+    },    {
+      "id": "core.inventory-search",
+      "name": "Search names",
+      "plugin": "RynthCore",
+      "group": "Inventory",
+      "summary": "Find items in your packs by name, sort them (pack order, name, value, burden, type, stack) and show one kind (weapons, armor, jewelry, comps, salvage...).",
+      "where": [
+        "Inventory > Search names",
+        "Inventory > Sort the items",
+        "Inventory > All / Weapons / Armor / Jewelry / Usable / Comps / Salvage / Misc",
+        "Inventory (Classic) > Search, sort and filter (funnel)"
+      ],
+      "open": "/rc ui open Inventory",
+      "keywords": [
+        "find item",
+        "search inventory",
+        "sort",
+        "filter",
+        "category",
+        "where is my item"
+      ]
+    },
+    {
+      "id": "core.inventory-attribute-filter",
+      "name": "Filter by item attributes",
+      "plugin": "RynthCore",
+      "group": "Inventory",
+      "summary": "Show only items that match rules like armor level, ratings, spells or slot. Identify asks the server about the items the rules still need.",
+      "where": [
+        "Inventory > attribute filter button > Filter on",
+        "Inventory > attribute filter button > Clear rules",
+        "Inventory > attribute filter button > Identify"
+      ],
+      "open": "/rc ui open Inventory",
+      "keywords": [
+        "armor level",
+        "al",
+        "ratings",
+        "crit damage",
+        "cantrips",
+        "spells on item",
+        "filter",
+        "mule",
+        "find gear"
+      ]
+    },
+    {
+      "id": "core.inventory-use-equip",
+      "name": "Equip",
+      "plugin": "RynthCore",
+      "group": "Inventory",
+      "summary": "Double-click an item to use it; drag it to Equip (or click Equip) to wear or wield it.",
+      "where": [
+        "Inventory > double-click an item",
+        "Inventory > right-click an item > Use",
+        "Inventory > right-click an item > Equip",
+        "Inventory > Equip"
+      ],
+      "open": "/rc ui open Inventory",
+      "keywords": [
+        "use item",
+        "wield",
+        "wear",
+        "equip",
+        "double click"
+      ]
+    },
+    {
+      "id": "core.inventory-split",
+      "name": "Split...",
+      "plugin": "RynthCore",
+      "group": "Inventory",
+      "summary": "Split a stack: pick how many and which pack they go into.",
+      "where": [
+        "Inventory > right-click a stack > Split..."
+      ],
+      "open": "/rc ui open Inventory",
+      "keywords": [
+        "split stack",
+        "unstack",
+        "divide",
+        "partial stack"
+      ]
+    },
+    {
+      "id": "core.inventory-move",
+      "name": "Move to",
+      "plugin": "RynthCore",
+      "group": "Inventory",
+      "summary": "Move an item to another pack from its menu, or drag it onto a pack. With Pack order sort you can drag items to reorder a pack.",
+      "where": [
+        "Inventory > right-click an item > Move to",
+        "Inventory > drag an item onto a pack"
+      ],
+      "open": "/rc ui open Inventory",
+      "keywords": [
+        "move item",
+        "side pack",
+        "reorder",
+        "transfer",
+        "drag and drop"
+      ]
+    },
+    {
+      "id": "core.inventory-drop-give",
+      "name": "Give",
+      "plugin": "RynthCore",
+      "group": "Inventory",
+      "summary": "Give items to the creature, NPC or player you have selected, or drop them on the ground: drag to Give or Drop, or use the menu.",
+      "where": [
+        "Inventory > Give",
+        "Inventory > Drop",
+        "Inventory > right-click an item > Drop",
+        "Inventory > right-click an item > Give"
+      ],
+      "open": "/rc ui open Inventory",
+      "keywords": [
+        "give item",
+        "trade",
+        "hand in",
+        "turn in",
+        "drop item",
+        "npc give"
+      ]
+    },
+    {
+      "id": "core.inventory-multi-select",
+      "name": "Select all shown",
+      "plugin": "RynthCore",
+      "group": "Inventory",
+      "summary": "Ctrl+click or Shift+click to pick several items, or Select all shown, then drop, give or move them all at once. Stop halts the run.",
+      "where": [
+        "Inventory > right-click > Select all shown",
+        "Inventory > Ctrl+click / Shift+click items",
+        "Inventory > right-click > Drop N items",
+        "Inventory > right-click > Give N items to",
+        "Inventory > right-click > Move N items to"
+      ],
+      "open": "/rc ui open Inventory",
+      "keywords": [
+        "multi select",
+        "several items",
+        "bulk give",
+        "bulk drop",
+        "mass move",
+        "select many"
+      ]
+    },
+    {
+      "id": "core.inventory-add-loot-rule",
+      "name": "Add to loot profile...",
+      "plugin": "RynthCore",
+      "group": "Looting",
+      "summary": "Makes a RynthAi loot rule for the item you right-click, with a preview first.",
+      "where": [
+        "Inventory > right-click an item > Add to loot profile..."
+      ],
+      "open": "/rc ui open Inventory",
+      "keywords": [
+        "loot rule",
+        "keep this",
+        "loot this item",
+        "add rule",
+        "loot filter"
+      ]
+    },
+    {
+      "id": "core.inventory-add-mini-remote",
+      "name": "Add to Mini Remote",
+      "plugin": "RynthCore",
+      "group": "Inventory",
+      "summary": "Puts the item in a Mini Remote slot (the first empty one or the slot you pick) so one click uses it.",
+      "where": [
+        "Inventory > right-click an item > Add to Mini Remote > First empty slot",
+        "Inventory > right-click an item > Add to Mini Remote > (a slot)"
+      ],
+      "open": "/rc ui open Inventory",
+      "keywords": [
+        "quick slot",
+        "hotbar",
+        "use button",
+        "remote slot"
+      ]
+    },
+    {
+      "id": "core.inventory-add-item-count",
+      "name": "Add to item count HUD",
+      "plugin": "RynthCore",
+      "group": "Inventory",
+      "summary": "Tracks how many of the item you carry on RynthAi's floating item count HUD.",
+      "where": [
+        "Inventory > right-click an item > Add to item count HUD"
+      ],
+      "command": "/ra itemhud add <item name>",
+      "open": "/rc ui open Inventory",
+      "keywords": [
+        "count",
+        "track item",
+        "how many",
+        "ammo count",
+        "comps count"
+      ]
+    },
+    {
+      "id": "core.inventory-burden",
+      "name": "Burden",
+      "plugin": "RynthCore",
+      "group": "Inventory",
+      "summary": "The Inventory's top line shows your burden as a percent of what you can carry (amber near full, red over) and your pyreals.",
+      "where": [
+        "Inventory > burden (scales icon)",
+        "Inventory > pyreals (coins icon)"
+      ],
+      "open": "/rc ui open Inventory",
+      "keywords": [
+        "burden",
+        "weight",
+        "encumbrance",
+        "overloaded",
+        "pyreals",
+        "money",
+        "gold"
+      ]
+    },
+    {
+      "id": "core.item-count",
+      "name": "Item Count",
+      "plugin": "RynthCore",
+      "group": "Inventory",
+      "summary": "A list of items you choose by name, each with how many you carry (worn ones too). Type a name, count the selected item, or drag one onto the window.",
+      "where": [
+        "Inventory > Item Count (bag button)",
+        "Inventory (Classic) > Count",
+        "Item Count > Item name > Add",
+        "Item Count > Count the selected item",
+        "Settings > Hotkeys > Add hotkey > Action > Open/close Item Count"
+      ],
+      "command": "/rc itemcount",
+      "open": "/rc ui open Item Count",
+      "keywords": [
+        "count items",
+        "how many",
+        "ammo",
+        "arrows",
+        "comps",
+        "scarabs",
+        "tapers",
+        "item tracker",
+        "itemhud"
+      ]
+    },
+    {
+      "id": "core.mini-remote-sections",
+      "name": "Show the sections rail",
+      "plugin": "RynthCore",
+      "group": "Windows",
+      "summary": "The Mini Remote's column of sections: Session Stats, Map, Skills, Combat, Nav, Inventory, Crafting, Spells, Chat, Friends, Fellowship, Pets and plugins' own, each showing their windows.",
+      "where": [
+        "Mini Remote > sections rail (left column)",
+        "Mini Remote > right-click the rail > Show the sections rail",
+        "Mini Remote > right-click the rail > (a section)"
+      ],
+      "command": "/rc miniremote [show|hide|toggle|tab <tab>|section <id>]",
+      "open": "/rc miniremote show",
+      "keywords": [
+        "sections",
+        "mini remote tabs",
+        "session stats",
+        "map section",
+        "rail",
+        "side tabs",
+        "all in one window"
+      ]
+    },
+    {
+      "id": "core.mini-remote-slots",
+      "name": "Set to the selected item",
+      "plugin": "RynthCore",
+      "group": "Windows",
+      "summary": "Without RynthAi, the Mini Remote is a grid of item slots: click one to use its item, drag an item on, and right-click for more or fewer slots and box size.",
+      "where": [
+        "Mini Remote > right-click a slot > Set to the selected item",
+        "Mini Remote > right-click a slot > Clear slot",
+        "Mini Remote > right-click a slot > More slots",
+        "Mini Remote > right-click a slot > Bigger boxes",
+        "Mini Remote > Ctrl+wheel over the slots"
+      ],
+      "open": "/rc miniremote show",
+      "keywords": [
+        "quick use",
+        "item slots",
+        "hotbar",
+        "use item",
+        "slot size",
+        "add slot"
+      ]
+    },
+    {
+      "id": "core.skills",
+      "name": "Skills",
+      "plugin": "RynthCore",
+      "group": "Character",
+      "summary": "Your skills, attributes and vitals with buffed and base values, XP for the next raise and the buffs on each, grouped like the retail window. Search and sort.",
+      "where": [
+        "RynthCore bar > Skills icon (when RynthOracle isn't installed)",
+        "Oracle > Skills",
+        "Mini Remote > Skills",
+        "Skills > Attributes & Vitals",
+        "Skills > Search skills"
+      ],
+      "command": "/rc skills [show|hide|toggle]",
+      "open": "/rc skills show",
+      "keywords": [
+        "character window",
+        "attributes",
+        "vitals",
+        "skill points",
+        "unassigned xp",
+        "skill credits",
+        "luminance",
+        "buffed skill"
+      ]
+    },
+    {
+      "id": "core.raise-skills",
+      "name": "+1",
+      "plugin": "RynthCore",
+      "group": "Character",
+      "summary": "Raise a skill, attribute or vital with your unassigned XP: +1 now, or the arrow beside it for +10, +100 or Max, each with its cost. Train spends skill credits.",
+      "where": [
+        "Skills > (a row) > +1",
+        "Skills > (a row) > arrow beside +1 > +10 / +100 / Max",
+        "Skills > (a row) > Train",
+        "Oracle > Skills > (a row) > +1"
+      ],
+      "open": "/rc skills show",
+      "keywords": [
+        "raise skill",
+        "spend xp",
+        "level up skill",
+        "train skill",
+        "max skill",
+        "raise attribute",
+        "spend experience"
+      ]
+    },
+    {
+      "id": "core.flight-recorder",
+      "name": "/rc flightdump",
+      "plugin": "RynthCore",
+      "group": "Help",
+      "summary": "Saves the last few minutes of what the client and server said to a file in the Logs folder, with your note, to send with a problem report.",
+      "where": [
+        "Chat > /rc flightdump"
+      ],
+      "command": "/rc flightdump [note] | /rc flight [status|mark <text>|on|off|auto on|off]",
+      "keywords": [
+        "bug report",
+        "capture",
+        "record",
+        "logs",
+        "crash",
+        "send to staff",
+        "flight recorder"
+      ]
+    },
+    {
+      "id": "core.unlock-actions",
+      "name": "/rc unlockactions",
+      "plugin": "RynthCore",
+      "group": "Help",
+      "summary": "When items won't use, equip or move (\"you're too busy\"), this clears the client's stuck item state. /rc actionstate shows what is blocking.",
+      "where": [
+        "Chat > /rc unlockactions",
+        "Chat > /rc actionstate"
+      ],
+      "command": "/rc unlockactions | /rc actionstate",
+      "keywords": [
+        "stuck",
+        "too busy",
+        "busy",
+        "can't use items",
+        "can't equip",
+        "frozen inventory",
+        "unlock",
+        "item stuck"
+      ]
+    },
+    {
+      "id": "core.vtank-clear",
+      "name": "/rc vtank clear",
+      "plugin": "RynthCore",
+      "group": "Help",
+      "summary": "With Decal + RynthCore: tells RynthAi that VTank was stopped with its own button, so RynthAi's macro can start again.",
+      "where": [
+        "Chat > /rc vtank clear"
+      ],
+      "command": "/rc vtank [clear]",
+      "keywords": [
+        "vtank",
+        "virindi tank",
+        "macro won't start",
+        "decal",
+        "yield"
+      ]
+    },
+    {
+      "id": "core.quit",
+      "name": "/rc quit",
+      "plugin": "RynthCore",
+      "group": "Help",
+      "summary": "Closes the game client cleanly, as its close button does; the character logs off.",
+      "where": [
+        "Chat > /rc quit"
+      ],
+      "command": "/rc quit",
+      "keywords": [
+        "exit",
+        "close game",
+        "quit game",
+        "log off",
+        "shut down client"
+      ]
+    },
+    {
+      "id": "core.shortcut-slots",
+      "name": "/rc shortcuts",
+      "plugin": "RynthCore",
+      "group": "Inventory",
+      "summary": "Lists your 18 game shortcut slots with what is in each and its keys; can use a slot, put the selected item in one, or empty one.",
+      "where": [
+        "Chat > /rc shortcuts"
+      ],
+      "command": "/rc shortcuts [use <1-18> | set <1-18> [id] | clear <1-18>]",
+      "keywords": [
+        "quickslots",
+        "shortcut bar",
+        "hotbar",
+        "toolbar slots",
+        "use slot"
+      ]
+    },
+    {
+      "id": "core.keymap",
+      "name": "/rc keymap",
+      "plugin": "RynthCore",
+      "group": "Settings",
+      "summary": "Changes the game's own key bindings from chat, so every client on the PC follows; check says whether a key is free first.",
+      "where": [
+        "Chat > /rc keymap"
+      ],
+      "command": "/rc keymap check|bind|unbind <action> <key> | dump",
+      "keywords": [
+        "keymap",
+        "game keys",
+        "rebind",
+        "key binding",
+        "keyboard layout",
+        "quickslot key"
+      ]
+    },
+    {
+      "id": "core.set-title",
+      "name": "/rc title",
+      "plugin": "RynthCore",
+      "group": "Character",
+      "summary": "Shows the character title with that number over your head.",
+      "where": [
+        "Chat > /rc title <title id>"
+      ],
+      "command": "/rc title <title id>",
+      "keywords": [
+        "title",
+        "character title",
+        "change title",
+        "display title"
+      ]
+    },
+    {
+      "id": "core.rc-commands",
+      "name": "/rc",
+      "plugin": "RynthCore",
+      "group": "Help",
+      "summary": "Typed alone, lists RynthCore's chat commands. Every /rc command answers in chat with what changed, or why not and how to type it.",
+      "where": [
+        "Chat > /rc"
+      ],
+      "command": "/rc <command>",
+      "keywords": [
+        "commands",
+        "help",
+        "command list",
+        "rc help",
+        "slash commands"
+      ]
+    },
+    {
+      "id": "core.launcher-launch",
+      "name": "LAUNCH",
+      "plugin": "RynthCore",
+      "group": "Launcher",
+      "summary": "Starts the game for your checked launch targets, logs each account in and loads RynthCore.",
+      "where": [
+        "RynthCore launcher > LAUNCH",
+        "RynthCore launcher > Launcher > Quick Actions > Launch Checked Targets",
+        "RynthCore launcher > Launcher > Quick Actions > Launch Primary Pair"
+      ],
+      "keywords": [
+        "start game",
+        "launch",
+        "play",
+        "log in",
+        "start client",
+        "login"
+      ]
+    },
+    {
+      "id": "core.launcher-auto-launch",
+      "name": "Auto Launch",
+      "plugin": "RynthCore",
+      "group": "Launcher",
+      "summary": "Launches your checked targets when the launcher starts and starts them again if they drop offline or crash.",
+      "where": [
+        "RynthCore launcher > Auto Launch"
+      ],
+      "keywords": [
+        "auto relog",
+        "relaunch",
+        "auto login",
+        "reconnect",
+        "keep online",
+        "crash restart",
+        "auto relogin"
+      ]
+    },
+    {
+      "id": "core.launcher-targets",
+      "name": "Launch Targets",
+      "plugin": "RynthCore",
+      "group": "Launcher",
+      "summary": "Tick the accounts to launch and pick the character each one logs in as. The row also shows whether it's online.",
+      "where": [
+        "RynthCore launcher > Launcher > Launch Targets",
+        "RynthCore launcher > Launcher > Launch Targets > Select Character...",
+        "RynthCore launcher > Launcher > Launch Targets > Select All",
+        "RynthCore launcher > Launcher > Quick Actions > Add Primary To Targets"
+      ],
+      "keywords": [
+        "which character",
+        "auto login character",
+        "multibox",
+        "accounts to launch",
+        "character select"
+      ]
+    },
+    {
+      "id": "core.launcher-onlogin",
+      "name": "OnLogin",
+      "plugin": "RynthCore",
+      "group": "Launcher",
+      "summary": "Chat commands each character runs after it logs in (for example /fellow open or /ra start), and how long to wait first.",
+      "where": [
+        "RynthCore launcher > Launcher > Launch Targets > OnLogin",
+        "OnLogin > Add a character",
+        "OnLogin > Wait after login (ms):",
+        "OnLogin > Refresh from cache"
+      ],
+      "keywords": [
+        "login commands",
+        "on login",
+        "startup commands",
+        "auto commands",
+        "run on login",
+        "login script"
+      ]
+    },
+    {
+      "id": "core.launcher-injection-mode",
+      "name": "Decal + RynthCore (experimental)",
+      "plugin": "RynthCore",
+      "group": "Launcher",
+      "summary": "Per account: launch with RynthCore, plain Decal, Decal and RynthCore together (Decal plugins beside Rynth's windows), or Headless (no game window).",
+      "where": [
+        "RynthCore launcher > Launcher > Launch Targets > (account) > RynthCore / Decal / Decal + RynthCore (experimental) / Headless (experimental)"
+      ],
+      "keywords": [
+        "decal",
+        "vtank",
+        "virindi",
+        "utilitybelt",
+        "injection",
+        "mode",
+        "decal bridge",
+        "both"
+      ]
+    },
+    {
+      "id": "core.launcher-accounts",
+      "name": "Add Account",
+      "plugin": "RynthCore",
+      "group": "Launcher",
+      "summary": "Save an account for a server: name, password (saved encrypted for your Windows user), the character it logs in as and an alias.",
+      "where": [
+        "RynthCore launcher > Launcher > Account Profiles > Add Account",
+        "RynthCore launcher > Launcher > Account Profiles > Edit Selected",
+        "Add Account > Log in as",
+        "Add Account > Clear saved password"
+      ],
+      "keywords": [
+        "account",
+        "password",
+        "login",
+        "add account",
+        "alias",
+        "edit account",
+        "delete account"
+      ]
+    },
+    {
+      "id": "core.launcher-userprefs",
+      "name": "Per-account UserPreferences.ini stash (optional)",
+      "plugin": "RynthCore",
+      "group": "Launcher",
+      "summary": "Gives an account its own game preferences file, so its chat tabs, keys and game window layout are kept apart from your other accounts.",
+      "where": [
+        "Add Account > Per-account UserPreferences.ini stash (optional) > Browse...",
+        "Add Account > Snapshot live"
+      ],
+      "keywords": [
+        "userpreferences",
+        "game settings per account",
+        "chat tabs",
+        "keybinds per account",
+        "retail ui layout"
+      ]
+    },
+    {
+      "id": "core.launcher-servers",
+      "name": "Add Server",
+      "plugin": "RynthCore",
+      "group": "Launcher",
+      "summary": "Add a game server to launch to: pick a known one or type its host, port and emulator.",
+      "where": [
+        "RynthCore launcher > Launcher > Server Profiles > Add Server",
+        "Add Server > Known server",
+        "Add Server > Enable Rodat"
+      ],
+      "keywords": [
+        "server",
+        "add server",
+        "host",
+        "port",
+        "ace",
+        "gdle",
+        "emulator",
+        "server list"
+      ]
+    },
+    {
+      "id": "core.launcher-updates",
+      "name": "Check for updates",
+      "plugin": "RynthCore",
+      "group": "Launcher",
+      "summary": "Checks for a new RynthCore and plugins, shows what's new and installs it; Cancel stops a download without leaving anything half-installed.",
+      "where": [
+        "RynthCore launcher > Launcher > Updates > Check for updates",
+        "RynthCore launcher > Plugins > Updates on the Launcher tab"
+      ],
+      "keywords": [
+        "update",
+        "new version",
+        "patch",
+        "upgrade",
+        "what's new",
+        "changelog",
+        "download"
+      ]
+    },
+    {
+      "id": "core.launcher-rollback",
+      "name": "Roll back…",
+      "plugin": "RynthCore",
+      "group": "Launcher",
+      "summary": "Go back to an earlier RynthCore release if this one broke something; your settings and profiles stay. Updates then wait for a newer release.",
+      "where": [
+        "RynthCore launcher > Launcher > Updates > Roll back…"
+      ],
+      "keywords": [
+        "rollback",
+        "downgrade",
+        "previous version",
+        "undo update",
+        "older version"
+      ]
+    },
+    {
+      "id": "core.launcher-auto-update-plugins",
+      "name": "Update plugins automatically",
+      "plugin": "RynthCore",
+      "group": "Launcher",
+      "summary": "Installs plugin updates on its own; a running bot keeps its version until the game restarts.",
+      "where": [
+        "RynthCore launcher > Plugins > Updates > Update plugins automatically (a running bot keeps its version until AC restarts)"
+      ],
+      "keywords": [
+        "auto update",
+        "plugin updates",
+        "automatic"
+      ]
+    },
+    {
+      "id": "core.launcher-plugins",
+      "name": "Plugins",
+      "plugin": "RynthCore",
+      "group": "Launcher",
+      "summary": "The plugins RynthCore loads: untick one to skip it, X takes it out of the list (its files stay), Add Plugin adds any other plugin file.",
+      "where": [
+        "RynthCore launcher > Plugins > Plugins",
+        "RynthCore launcher > Plugins > Add Plugin"
+      ],
+      "keywords": [
+        "enable plugin",
+        "disable plugin",
+        "plugin list",
+        "remove plugin",
+        "add plugin",
+        "turn off plugin",
+        "missing window"
+      ]
+    },
+    {
+      "id": "core.launcher-available-plugins",
+      "name": "Available plugins",
+      "plugin": "RynthCore",
+      "group": "Launcher",
+      "summary": "RynthSuite plugins you don't have yet, with Install. They show after the first update check.",
+      "where": [
+        "RynthCore launcher > Plugins > Available plugins > Install"
+      ],
+      "keywords": [
+        "install plugin",
+        "get plugin",
+        "new plugins",
+        "download plugin",
+        "rynthvision",
+        "rynthnav",
+        "rynthlua"
+      ]
+    },
+    {
+      "id": "core.launcher-server-plugins",
+      "name": "Server plugins",
+      "plugin": "RynthCore",
+      "group": "Launcher",
+      "summary": "Extras for one game server each; RynthCore loads one only when you connect to its server. Install new ones from Available server plugins.",
+      "where": [
+        "RynthCore launcher > Server plugins > Your server plugins",
+        "RynthCore launcher > Server plugins > Available server plugins"
+      ],
+      "keywords": [
+        "server plugin",
+        "ilt",
+        "aelrynth",
+        "dreamweave",
+        "conquest",
+        "server features",
+        "custom server"
+      ]
+    },
+    {
+      "id": "core.launcher-map-packs",
+      "name": "World map detail",
+      "plugin": "RynthCore",
+      "group": "Launcher",
+      "summary": "Download sharper pictures for the in-game World Map. The map uses the best one you have installed.",
+      "where": [
+        "RynthCore launcher > Launcher > World map detail > Download",
+        "RynthCore launcher > Launcher > World map detail > Update",
+        "RynthCore launcher > Launcher > World map detail > Remove"
+      ],
+      "keywords": [
+        "map pack",
+        "world map",
+        "hd map",
+        "map quality",
+        "sharper map",
+        "map download",
+        "blurry map"
+      ]
+    },
+    {
+      "id": "core.launcher-usage-stats",
+      "name": "Usage statistics",
+      "plugin": "RynthCore",
+      "group": "Launcher",
+      "summary": "Choose whether to send an anonymous usage report once a day; Show what is sent shows the report.",
+      "where": [
+        "RynthCore launcher > Plugins > Usage statistics > Help improve RynthCore: send an anonymous usage report once a day",
+        "RynthCore launcher > Plugins > Usage statistics > Show what is sent"
+      ],
+      "keywords": [
+        "telemetry",
+        "privacy",
+        "anonymous",
+        "usage report",
+        "opt out",
+        "tracking"
+      ]
+    },
+    {
+      "id": "core.launcher-paths",
+      "name": "AC Client Path",
+      "plugin": "RynthCore",
+      "group": "Launcher",
+      "summary": "Where your game is installed and where RynthCore is, plus extra launch arguments added to every launch.",
+      "where": [
+        "RynthCore launcher > Runtime > Paths > AC Client Path",
+        "RynthCore launcher > Runtime > Paths > Engine Path",
+        "RynthCore launcher > Runtime > Paths > Extra Launch Arguments",
+        "RynthCore launcher > Runtime > Paths > Save Runtime Paths"
+      ],
+      "keywords": [
+        "acclient",
+        "game folder",
+        "install path",
+        "launch arguments",
+        "command line",
+        "game not found"
+      ]
+    },
+    {
+      "id": "core.launcher-multiple-clients",
+      "name": "Allow multiple clients",
+      "plugin": "RynthCore",
+      "group": "Launcher",
+      "summary": "Lets the launcher run more than one game client at a time.",
+      "where": [
+        "RynthCore launcher > Runtime > Launch Behavior > Allow multiple clients"
+      ],
+      "keywords": [
+        "multibox",
+        "multiple accounts",
+        "two clients",
+        "boxing",
+        "multi client"
+      ]
+    },
+    {
+      "id": "core.launcher-skip-intro",
+      "name": "Skip intro videos",
+      "plugin": "RynthCore",
+      "group": "Launcher",
+      "summary": "Skips the game's intro videos and login logos so the client gets to login faster.",
+      "where": [
+        "RynthCore launcher > Runtime > Launch Behavior > Skip intro videos",
+        "RynthCore launcher > Runtime > Launch Behavior > Skip login logos"
+      ],
+      "keywords": [
+        "intro",
+        "movies",
+        "splash",
+        "logos",
+        "faster login",
+        "skip video"
+      ]
+    },
+    {
+      "id": "core.launcher-auto-inject",
+      "name": "Auto-inject into externally-launched AC",
+      "plugin": "RynthCore",
+      "group": "Launcher",
+      "summary": "Loads RynthCore into game clients started by other launchers, or into one already running (Inject Into Running AC).",
+      "where": [
+        "RynthCore launcher > Runtime > Launch Behavior > Auto-inject into externally-launched AC",
+        "RynthCore launcher > Runtime > Launch Behavior > Auto inject after launch",
+        "RynthCore launcher > Runtime > Launch Behavior > Inject all running AC sessions",
+        "RynthCore launcher > Runtime > Recovery Actions > Inject Into Running AC"
+      ],
+      "keywords": [
+        "inject",
+        "thwarglauncher",
+        "thwarg",
+        "ubloader",
+        "decal launcher",
+        "attach",
+        "already running"
+      ]
+    },
+    {
+      "id": "core.launcher-window-titles",
+      "name": "Rewrite AC window titles per account",
+      "plugin": "RynthCore",
+      "group": "Launcher",
+      "summary": "Names each game window \"Account / Character @ Server\" so you can tell your clients apart on the taskbar.",
+      "where": [
+        "RynthCore launcher > Runtime > Launch Behavior > Rewrite AC window titles per account"
+      ],
+      "keywords": [
+        "window title",
+        "taskbar",
+        "multibox",
+        "rename window",
+        "which client"
+      ]
+    },
+    {
+      "id": "core.launcher-crash-relaunch",
+      "name": "Crash-relaunch limit per window",
+      "plugin": "RynthCore",
+      "group": "Launcher",
+      "summary": "How many times Auto Launch restarts a crashing client in a given number of minutes, and the gap between launches.",
+      "where": [
+        "RynthCore launcher > Runtime > Launch Behavior > Crash-relaunch limit per window",
+        "RynthCore launcher > Runtime > Launch Behavior > Crash-relaunch window (minutes)",
+        "RynthCore launcher > Runtime > Launch Behavior > Inter-launch stagger (ms)"
+      ],
+      "keywords": [
+        "crash loop",
+        "relaunch",
+        "stagger",
+        "launch delay",
+        "restart limit"
+      ]
+    },
+    {
+      "id": "core.launcher-kill-stuck",
+      "name": "Kill stuck clients (pre- and post-login)",
+      "plugin": "RynthCore",
+      "group": "Launcher",
+      "summary": "Closes clients the launcher started that never reach the world, or sit logged out or disconnected, for longer than the timeout.",
+      "where": [
+        "RynthCore launcher > Runtime > Launch Behavior > Kill stuck clients (pre- and post-login)",
+        "RynthCore launcher > Runtime > Launch Behavior > Stuck-client timeout (seconds)"
+      ],
+      "keywords": [
+        "stuck",
+        "frozen",
+        "hung client",
+        "char select",
+        "disconnected",
+        "timeout"
+      ]
+    },
+    {
+      "id": "core.launcher-logging",
+      "name": "Logging level (applies live)",
+      "plugin": "RynthCore",
+      "group": "Launcher",
+      "summary": "How much RynthCore writes to its log, and per category for the engine and RynthAi. Changes apply to running clients at once.",
+      "where": [
+        "RynthCore launcher > Runtime > Launch Behavior > Logging level (applies live)",
+        "RynthCore launcher > Runtime > Logging > Engine categories",
+        "RynthCore launcher > Runtime > Logging > RynthAi categories"
+      ],
+      "keywords": [
+        "log level",
+        "debug",
+        "trace",
+        "verbose",
+        "logs",
+        "quiet"
+      ]
+    },
+    {
+      "id": "core.launcher-fix-permissions",
+      "name": "Fix folder permissions",
+      "plugin": "RynthCore",
+      "group": "Launcher",
+      "summary": "When metas, navs, loot or settings won't save: gives your Windows account write access to the RynthSuite and RynthCore folders (one admin prompt).",
+      "where": [
+        "RynthCore launcher > Runtime > Recovery Actions > Fix folder permissions"
+      ],
+      "keywords": [
+        "won't save",
+        "settings not saving",
+        "access denied",
+        "read only",
+        "permissions",
+        "controlled folder access",
+        "defender"
+      ]
+    },
+    {
+      "id": "core.launcher-decal",
+      "name": "Check Decal bridge",
+      "plugin": "RynthCore",
+      "group": "Launcher",
+      "summary": "For Decal + RynthCore: checks whether the bridge will load in a new client; Repair Decal fixes Decal plugins that don't show up.",
+      "where": [
+        "RynthCore launcher > Runtime > Recovery Actions > Check Decal bridge",
+        "RynthCore launcher > Runtime > Recovery Actions > Repair Decal"
+      ],
+      "keywords": [
+        "decal",
+        "decal plugins missing",
+        "bridge",
+        "vtank not loading",
+        "repair"
+      ]
+    },
+    {
+      "id": "core.launcher-headless",
+      "name": "Headless clients",
+      "plugin": "RynthCore",
+      "group": "Launcher",
+      "summary": "Experimental: characters that play with no game window. This window shows what each is doing, its chat and log, and takes commands.",
+      "where": [
+        "RynthCore launcher > Headless clients",
+        "RynthCore launcher > Runtime > Paths > Show headless clients",
+        "RynthCore launcher > Runtime > Paths > Log out headless clients",
+        "Headless clients > Start macro"
+      ],
+      "keywords": [
+        "headless",
+        "no window",
+        "background bot",
+        "low resources",
+        "windowless"
+      ]
+    },
+    {
+      "id": "core.launcher-sessions",
+      "name": "Live Sessions",
+      "plugin": "RynthCore",
+      "group": "Launcher",
+      "summary": "The game clients running now and their state, beside every launcher tab.",
+      "where": [
+        "RynthCore launcher > Session State > Live Sessions",
+        "RynthCore launcher > Runtime > Recovery Actions > Refresh Sessions"
+      ],
+      "keywords": [
+        "running clients",
+        "online",
+        "sessions",
+        "status"
+      ]
+    },
+    {
+      "id": "core.launcher-activity",
+      "name": "Activity",
+      "plugin": "RynthCore",
+      "group": "Launcher",
+      "summary": "What the launcher has done: launches, profile edits, updates and messages.",
+      "where": [
+        "RynthCore launcher > Activity"
+      ],
+      "keywords": [
+        "launcher log",
+        "history",
+        "what happened",
+        "messages"
+      ]
+    },
+    {
+      "id": "core.launcher-memory",
+      "name": "Memory",
+      "plugin": "RynthCore",
+      "group": "Launcher",
+      "summary": "A memory chart for each running client, with growth rates, to spot a client that keeps growing. Export CSV saves the numbers.",
+      "where": [
+        "RynthCore launcher > Memory",
+        "RynthCore launcher > Memory > Snapshot Now",
+        "RynthCore launcher > Memory > Export CSV"
+      ],
+      "keywords": [
+        "memory leak",
+        "ram",
+        "out of memory",
+        "memory usage",
+        "handles"
+      ]
+    },
+    {
+      "id": "core.launcher-imgui",
+      "name": "ImGui panels (preview)",
+      "plugin": "RynthCore",
+      "group": "Launcher",
+      "summary": "The switch for RynthCore's in-game windows. If no Rynth window or bar shows in the game, check that it's on.",
+      "where": [
+        "RynthCore launcher > Runtime > Engine Settings > ImGui panels (preview)"
+      ],
+      "keywords": [
+        "no bar",
+        "no windows",
+        "overlay missing",
+        "ui missing",
+        "imgui",
+        "nothing shows"
+      ]
+    }
+  ]
+}

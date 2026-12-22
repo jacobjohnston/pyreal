@@ -1,0 +1,109 @@
+{
+  "area": "RynthInventory",
+  "features": [
+    {
+      "id": "inv.global-inventory",
+      "name": "Global Inventory",
+      "plugin": "RynthInventory",
+      "group": "Inventory",
+      "summary": "Every item on every one of your characters in one searchable list, saved as each character logs in. Find which character has an item without logging around.",
+      "where": ["Inventory > GInv", "RynthCore bar > Script windows > Global Inventory"],
+      "command": "/ginv",
+      "keywords": ["ginv", "global inventory", "all characters", "alts", "mules", "item search", "where is my item", "inventory database", "Mag-Tools inventory", "UtilityBelt", "VTank"]
+    },
+    {
+      "id": "inv.search",
+      "name": "Search",
+      "plugin": "RynthInventory",
+      "group": "Inventory",
+      "summary": "Type part of an item's name to find it across all your characters. Can also match materials, armor sets and spells, like legendary strength.",
+      "where": ["Global Inventory > Search", "Global Inventory > Search > Spells and material too"],
+      "command": "/ginv <text>",
+      "keywords": ["find item", "lookup", "search items", "spell search", "armor set", "material", "cantrip"]
+    },
+    {
+      "id": "inv.filters",
+      "name": "Category",
+      "plugin": "RynthInventory",
+      "group": "Inventory",
+      "summary": "Narrow the list by server, by character and by item category, sort it by name, character, count, value, burden or last seen, and group items by name.",
+      "where": ["Global Inventory > Search > All servers", "Global Inventory > Search > Character", "Global Inventory > Search > Category", "Global Inventory > Search > Sort", "Global Inventory > Search > Group by name"],
+      "keywords": ["filter", "sort", "by character", "by server", "value", "burden", "count", "total"]
+    },
+    {
+      "id": "inv.equipped",
+      "name": "Equipped",
+      "plugin": "RynthInventory",
+      "group": "Inventory",
+      "summary": "Include the items your characters are wearing and wielding in the search.",
+      "where": ["Global Inventory > Search > Equipped"],
+      "keywords": ["worn", "wielded", "gear", "armor", "equipment"]
+    },
+    {
+      "id": "inv.storage",
+      "name": "Storage",
+      "plugin": "RynthInventory",
+      "group": "Inventory",
+      "summary": "Include items in storage: house chests and other containers your characters opened. Storage is only updated when a character opens it.",
+      "where": ["Global Inventory > Search > Storage"],
+      "keywords": ["house storage", "chest", "storage chest", "vault", "bank", "containers"]
+    },
+    {
+      "id": "inv.keep-storage",
+      "name": "Record a container as storage",
+      "plugin": "RynthInventory",
+      "group": "Inventory",
+      "summary": "Open a container that isn't counted as storage, then type the command while it is open: its items are recorded every time it is opened.",
+      "where": ["Chat > /ginv keep"],
+      "command": "/ginv keep",
+      "keywords": ["keep", "add storage", "remember chest", "track container", "storage chest"]
+    },
+    {
+      "id": "inv.item-details",
+      "name": "Item details",
+      "plugin": "RynthInventory",
+      "group": "Inventory",
+      "summary": "Click a row to see the item's details and which characters hold it; on the character you're playing, clicking also selects the item in game.",
+      "where": ["Global Inventory > Search > click a row"],
+      "keywords": ["details", "spells", "workmanship", "who has", "holders", "select item"]
+    },
+    {
+      "id": "inv.characters",
+      "name": "Characters",
+      "plugin": "RynthInventory",
+      "group": "Inventory",
+      "summary": "Each character the Global Inventory knows, by server, with when it was last saved. Forget removes a character you no longer play.",
+      "where": ["Global Inventory > Characters", "Global Inventory > Characters > Forget"],
+      "keywords": ["forget character", "remove character", "delete alt", "stale", "last seen"]
+    },
+    {
+      "id": "inv.rescan",
+      "name": "Rescan now",
+      "plugin": "RynthInventory",
+      "group": "Inventory",
+      "summary": "Scans this character's items again and saves within a few seconds. Reload files reads every character's saved items again.",
+      "where": ["Global Inventory > Characters > Rescan now", "Global Inventory > Characters > Reload files"],
+      "command": "/ginv scan | /ginv reload",
+      "keywords": ["rescan", "refresh", "update", "reload", "save"]
+    },
+    {
+      "id": "inv.icons",
+      "name": "Icons",
+      "plugin": "RynthInventory",
+      "group": "Inventory",
+      "summary": "Shows each item's icon in the list.",
+      "where": ["Global Inventory > Characters > Icons"],
+      "keywords": ["pictures", "item icons", "images"]
+    },
+    {
+      "id": "inv.help",
+      "name": "Global Inventory commands",
+      "plugin": "RynthInventory",
+      "group": "Help",
+      "summary": "Prints the Global Inventory's commands in chat. Status says how many items and storage containers were saved for this character.",
+      "where": ["Chat > /ginv help"],
+      "command": "/ginv help | /ginv status",
+      "keywords": ["help", "usage", "commands", "status"]
+    }
+  ]
+}

@@ -1,0 +1,298 @@
+{
+  "area": "RynthOracle",
+  "features": [
+    {
+      "id": "oracle.window",
+      "name": "Oracle",
+      "plugin": "RynthOracle",
+      "group": "Quests",
+      "summary": "Your character's quest book: quests and their timers, character overview, skills, augmentations, society, titles, Void timers and fellowship, one tab each.",
+      "where": ["RynthCore bar > Oracle icon"],
+      "command": "/ro",
+      "keywords": ["Oracle of Dereth", "quest tracker", "quest log", "quest book", "flags", "myquests", "character info"]
+    },
+    {
+      "id": "oracle.help",
+      "name": "RynthOracle commands",
+      "plugin": "RynthOracle",
+      "group": "Help",
+      "summary": "Lists every RynthOracle chat command in chat. The status command says which server it thinks this is and how many quest flags it has read.",
+      "where": ["Oracle > About > Commands"],
+      "command": "/ro help | /ro status",
+      "keywords": ["help", "commands", "usage", "status"]
+    },
+    {
+      "id": "oracle.quests",
+      "name": "Quests",
+      "plugin": "RynthOracle",
+      "group": "Quests",
+      "summary": "Every quest with whether you've done it, when it's ready again, how many times you've solved it and what it rewards. Click a quest for its details and directions.",
+      "where": ["RynthCore bar > Oracle icon > Quests"],
+      "keywords": ["quest list", "quest timers", "cooldown", "flags", "done quests", "ready", "solves", "myquests", "repeatable", "one-time"]
+    },
+    {
+      "id": "oracle.read-quest-flags",
+      "name": "Refresh",
+      "plugin": "RynthOracle",
+      "group": "Quests",
+      "summary": "Reads your quest flags from the server now, the same as typing /myquests. The server answers once a minute.",
+      "where": ["Oracle > Quests > Refresh"],
+      "command": "/ro quests",
+      "keywords": ["myquests", "refresh quests", "read flags", "update", "reload quests"]
+    },
+    {
+      "id": "oracle.quest-search",
+      "name": "Search",
+      "plugin": "RynthOracle",
+      "group": "Quests",
+      "summary": "Find quests by flag or name and narrow the list: done, not done, repeatable, one-time, tracked, kill tasks, flags no list knows. Sort by ready soonest and more.",
+      "where": ["Oracle > Quests > Search", "Oracle > Quests > Show", "Oracle > Quests > Sort"],
+      "keywords": ["find quest", "filter quests", "kill task", "kill counter", "not in list", "sort quests"]
+    },
+    {
+      "id": "oracle.quest-details",
+      "name": "Print in chat",
+      "plugin": "RynthOracle",
+      "group": "Quests",
+      "summary": "Click a quest to open its details under the list: flag, status, solves, notes, wiki and video links. Print in chat sends them to your chat.",
+      "where": ["Oracle > Quests > click a quest > Print in chat"],
+      "keywords": ["quest info", "wiki", "walkthrough", "guide", "notes", "how to"]
+    },
+    {
+      "id": "oracle.quest-go-to",
+      "name": "Go (auto nav)",
+      "plugin": "RynthOracle",
+      "group": "Navigation",
+      "summary": "From a quest's details, have RynthNav walk you to the place its notes give coordinates for, just plan the route, or point the arrow at it.",
+      "where": ["Oracle > Quests > click a quest > Go to > Go (auto nav)", "Oracle > Quests > click a quest > Go to > Route", "Oracle > Quests > click a quest > Go to > Arrow"],
+      "keywords": ["travel to quest", "directions", "navigate", "coords", "auto travel", "GoArrow", "arrow"]
+    },
+    {
+      "id": "oracle.quest-rewards",
+      "name": "Save rewards",
+      "plugin": "RynthOracle",
+      "group": "Quests",
+      "summary": "Record what a quest gave you (XP %, luminance %, coins, trinkets, medallions, powders, MMDs) so the Rewards column shows it next time.",
+      "where": ["Oracle > Quests > click a quest > Rewards > Save rewards"],
+      "keywords": ["rewards", "loot", "xp reward", "mmd", "coins", "trinkets", "medallions", "powder"]
+    },
+    {
+      "id": "oracle.track-quest",
+      "name": "Track",
+      "plugin": "RynthOracle",
+      "group": "Quests",
+      "summary": "Mark a quest to keep an eye on it: it shows in the Quest Timers window with its time left. Tick the * column or the Track button.",
+      "where": ["Oracle > Quests > * column", "Oracle > Quests > click a quest > Track", "Oracle > Quests > Tracked"],
+      "keywords": ["favourite quest", "watch quest", "star", "pin quest", "tracked quests"]
+    },
+    {
+      "id": "oracle.quest-timers",
+      "name": "Quest Timers",
+      "plugin": "RynthOracle",
+      "group": "Quests",
+      "summary": "A small window with the quests you track and the time left on each. Click a quest to print it in chat; x stops tracking it.",
+      "where": ["Oracle > Quests > Show quest timers"],
+      "command": "/ro timers",
+      "keywords": ["timers", "cooldowns", "quest timer", "countdown", "ready timer", "flag timers"]
+    },
+    {
+      "id": "oracle.timer-alerts",
+      "name": "Say in chat when a quest timer comes up",
+      "plugin": "RynthOracle",
+      "group": "Quests",
+      "summary": "Prints a line in chat the moment a tracked quest's cooldown ends. Can also watch every quest you hold.",
+      "where": ["Oracle > About > Settings > Say in chat when a quest timer comes up", "Oracle > About > Settings > ...for every quest you hold, not just tracked ones"],
+      "keywords": ["alert", "notify", "reminder", "timer done", "quest ready", "alarm"]
+    },
+    {
+      "id": "oracle.legendary-quests",
+      "name": "Legendary",
+      "plugin": "RynthOracle",
+      "group": "Quests",
+      "summary": "The 30 Legendary Key quests: which you have, which are ready to run again, and your count toward the reward of 500,000 luminance and a Legendary Key.",
+      "where": ["Oracle > Quests > Show > Legendary", "Oracle > Quests > Trackers only"],
+      "command": "/ro legendary",
+      "open": "/ro legendary",
+      "keywords": ["legendary key", "john", "legendary quests", "30 quests", "lum reward", "key quests"]
+    },
+    {
+      "id": "oracle.markers",
+      "name": "Markers",
+      "plugin": "RynthOracle",
+      "group": "Quests",
+      "summary": "The 100 exploration markers: how many you've found, the next one to find with its location, and directions there.",
+      "where": ["Oracle > Quests > Show > Markers", "Oracle > Quests > Trackers only"],
+      "command": "/ro markers",
+      "open": "/ro markers",
+      "keywords": ["exploration markers", "explorer", "marker hunt", "100 markers", "discover"]
+    },
+    {
+      "id": "oracle.trackers",
+      "name": "Trackers only",
+      "plugin": "RynthOracle",
+      "group": "Quests",
+      "summary": "Shows only the trackers, with their progress above the list: the Legendary Key quests and the exploration markers.",
+      "where": ["Oracle > Quests > Trackers only"],
+      "command": "/ro trackers",
+      "open": "/ro trackers",
+      "keywords": ["progress", "collection", "checklist"]
+    },
+    {
+      "id": "oracle.character",
+      "name": "Character",
+      "plugin": "RynthOracle",
+      "group": "Character",
+      "summary": "Level, XP to next level, unassigned XP, skill credits, luminance, deaths, vitae and enlightenment, plus your buffs and the session's rates.",
+      "where": ["RynthCore bar > Oracle icon > Character"],
+      "command": "/ro character",
+      "open": "/ro character",
+      "keywords": ["character sheet", "char info", "level", "xp to level", "skill credits", "vitae", "enlightenment", "deaths"]
+    },
+    {
+      "id": "oracle.character-status",
+      "name": "Status",
+      "plugin": "RynthOracle",
+      "group": "Buffs",
+      "summary": "Whether your buffs are up, house and beer buffs, pages, rares, cloak and surge spells, and every buff and debuff on you with its time left.",
+      "where": ["Oracle > Character > Status", "Oracle > Character > Buffs and debuffs"],
+      "open": "/ro character",
+      "keywords": ["buffs", "buff timers", "debuffs", "spell timers", "beer", "house buff", "rares", "cloak", "surge"]
+    },
+    {
+      "id": "oracle.session",
+      "name": "Session",
+      "plugin": "RynthOracle",
+      "group": "Character",
+      "summary": "The hunting session from RynthAi: XP, luminance and kills with their rates. Session Stats opens the full numbers in the Mini Remote.",
+      "where": ["Oracle > Character > Session", "Oracle > Character > Session > Session Stats"],
+      "open": "/ro character",
+      "keywords": ["xp per hour", "session stats", "tracker", "rates"]
+    },
+    {
+      "id": "oracle.skills",
+      "name": "Skills",
+      "plugin": "RynthOracle",
+      "group": "Character",
+      "summary": "Raise and train skills from the Oracle window. The Attributes and Progress tabs show attributes, vitals and progression planners.",
+      "where": ["RynthCore bar > Oracle icon > Skills", "RynthCore bar > Oracle icon > Attributes", "RynthCore bar > Oracle icon > Progress"],
+      "command": "/ro skills|attributes|progress",
+      "open": "/ro skills",
+      "keywords": ["skills", "train skill", "raise skill", "spend xp", "attributes", "vitals", "progression", "planner", "specialize"]
+    },
+    {
+      "id": "oracle.augs",
+      "name": "Augs",
+      "plugin": "RynthOracle",
+      "group": "Character",
+      "summary": "Every augmentation with whether you have it, what it does and what it costs, plus the augmentation gem quests and their timers.",
+      "where": ["RynthCore bar > Oracle icon > Augs"],
+      "keywords": ["augmentations", "augs", "aug gems", "luminance augs", "seer", "aura"]
+    },
+    {
+      "id": "oracle.society",
+      "name": "Society",
+      "plugin": "RynthOracle",
+      "group": "Quests",
+      "summary": "Your society and rank, ribbons toward the next rank, and the society quests with today's status.",
+      "where": ["RynthCore bar > Oracle icon > Society"],
+      "keywords": ["society", "celestial hand", "eldrytch web", "radiant blood", "ribbons", "rank", "society quests"]
+    },
+    {
+      "id": "oracle.titles",
+      "name": "Titles",
+      "plugin": "RynthOracle",
+      "group": "Character",
+      "summary": "Every title with whether you hold it and where it comes from. Search them and show only held or not held.",
+      "where": ["RynthCore bar > Oracle icon > Titles", "Oracle > Titles > Search"],
+      "keywords": ["titles", "character title", "earn title"]
+    },
+    {
+      "id": "oracle.cantrips",
+      "name": "Cantrips",
+      "plugin": "RynthOracle",
+      "group": "Character",
+      "summary": "Which cantrip raises each attribute, vital and skill, and the levels it comes in (Minor to Legendary), from the spell table. Search it; click a row to print its cantrips in chat.",
+      "where": ["RynthCore bar > Oracle icon > Cantrips", "Oracle > Cantrips > Search"],
+      "keywords": ["cantrips", "legendary", "epic", "major", "minor", "attributes", "skills", "vitals", "which cantrip"]
+    },
+    {
+      "id": "oracle.void",
+      "name": "Void",
+      "plugin": "RynthOracle",
+      "group": "Combat",
+      "summary": "Timers for your Corrosion, Corruption and Destructive Curse on each target, plus Surge of Destruction. Can show in a small window of its own.",
+      "where": ["RynthCore bar > Oracle icon > Void", "Oracle > Void > Show the Void window"],
+      "command": "/ro void",
+      "keywords": ["void magic", "dots", "damage over time", "corrosion", "corruption", "destructive curse", "spell timers"]
+    },
+    {
+      "id": "oracle.void-window-auto",
+      "name": "Show the Void window for characters with Void Magic",
+      "plugin": "RynthOracle",
+      "group": "Combat",
+      "summary": "Opens the small Void timers window by itself on characters that have Void Magic trained.",
+      "where": ["Oracle > About > Settings > Show the Void window for characters with Void Magic"],
+      "keywords": ["void timers", "auto show", "void window"]
+    },
+    {
+      "id": "oracle.fellowship",
+      "name": "Fellowship",
+      "plugin": "RynthOracle",
+      "group": "Fellowship",
+      "summary": "Your fellowship's name and members with their levels.",
+      "where": ["RynthCore bar > Oracle icon > Fellowship"],
+      "command": "/ro fellowship",
+      "open": "/ro fellowship",
+      "keywords": ["fellow", "fship", "party", "group", "members"]
+    },
+    {
+      "id": "oracle.ask",
+      "name": "Ask",
+      "plugin": "RynthOracle",
+      "group": "Quests",
+      "summary": "Ask a question about a quest and get the best matching notes from RynthOracle's own quest list and quest guide, each with where it comes from. Click one to open that quest. Searches on this PC only.",
+      "where": ["RynthCore bar > Oracle icon > Ask"],
+      "keywords": ["ask", "lore", "quest help", "question", "search notes", "where do I", "how do I", "quest helper"]
+    },
+    {
+      "id": "oracle.ask-ai",
+      "name": "AI answers",
+      "plugin": "RynthOracle",
+      "group": "Quests",
+      "summary": "Off by default. With your own API key, sends each question and its notes to the provider you pick (OpenRouter by default) for an answer from those notes. The key is stored encrypted.",
+      "where": ["Oracle > Ask > AI answers"],
+      "keywords": ["ai", "chatgpt", "openrouter", "openai", "llm", "api key", "assistant", "lore helper"]
+    },
+    {
+      "id": "oracle.about",
+      "name": "About",
+      "plugin": "RynthOracle",
+      "group": "Settings",
+      "summary": "RynthOracle's settings, which server it thinks this is, and the quest list with a check for a newer one.",
+      "where": ["RynthCore bar > Oracle icon > About"],
+      "command": "/ro about",
+      "open": "/ro about",
+      "keywords": ["settings", "options", "credits", "quest list version", "server"]
+    },
+    {
+      "id": "oracle.read-at-login",
+      "name": "Read quest flags when you log in",
+      "plugin": "RynthOracle",
+      "group": "Settings",
+      "summary": "Asks the server for your quest flags once after login so the quest pages have data. Can also hide the replies to its own requests.",
+      "where": ["Oracle > About > Settings > Read quest flags when you log in", "Oracle > About > Settings > Hide the replies to RynthOracle's own requests"],
+      "open": "/ro about",
+      "keywords": ["auto myquests", "login", "spam", "hide myquests"]
+    },
+    {
+      "id": "oracle.quest-list-update",
+      "name": "Check for a newer list now",
+      "plugin": "RynthOracle",
+      "group": "Settings",
+      "summary": "Downloads the newest master quest list, or checks for it once a day. Go back to the bundled list if a download is wrong.",
+      "where": ["Oracle > About > Quest list > Check for a newer list now", "Oracle > About > Settings > Check once a day for a newer quest list", "Oracle > About > Quest list > Go back to the bundled list"],
+      "open": "/ro about",
+      "keywords": ["update quests", "quest database", "download", "new quests"]
+    }
+  ]
+}

@@ -116,3 +116,26 @@ fn one_quit_intent_sends_the_leadership_transfer_before_the_quit() {
     );
     assert!(matches!(sent.as_slice(), [Request::FellowshipQuit(quit)] if quit.disband == 1));
 }
+
+#[test]
+fn the_fellows_vitals_keep_coming_while_the_panel_or_the_automation_wants_them() {
+    let (mut world, mut interaction) = actors();
+    let mut asked = |r: UiRequest| -> Vec<bool> {
+        deliver(&mut world, &mut interaction, vec![r])
+            .iter()
+            .filter_map(|r| match r {
+                Request::FellowshipUpdateRequest(m) => Some(m.on != 0),
+                _ => None,
+            })
+            .collect()
+    };
+    let shown = |on| UiRequest::FellowshipUpdateRequest { on };
+    let watched = |on| UiRequest::FellowshipWatch { on };
+    assert_eq!(asked(watched(true)), [true]);
+    // The panel closing takes nothing from the automation, nor the other way round.
+    assert_eq!(asked(shown(true)), [true]);
+    assert!(asked(shown(false)).is_empty());
+    assert_eq!(asked(shown(true)), [true]);
+    assert!(asked(watched(false)).is_empty());
+    assert_eq!(asked(shown(false)), [false]);
+}

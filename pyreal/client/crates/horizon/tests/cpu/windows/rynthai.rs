@@ -1252,6 +1252,52 @@ fn active_gear_in_the_options_menu_opens_the_items_window() {
 }
 
 #[test]
+fn global_inventory_in_the_char_menu_opens_its_window() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    assert!(!h.ui.windows.is_open(WindowId::GlobalInventory));
+    char_menu(&mut h, &state);
+    let item = control(&h, "menu Global Inventory");
+    click(&mut h, &state, item);
+    assert!(h.ui.windows.is_open(WindowId::GlobalInventory));
+}
+
+#[test]
+fn the_mini_remotes_translate_key_opens_chat_translate_and_says_where_lines_go() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    drawer_open(&mut h, &state, "tab remote");
+    let key = control(&h, "remote Translate");
+    h.move_to(key.x + key.w / 2.0, key.y + key.h / 2.0);
+    for _ in 0..40 {
+        h.frame(&state);
+    }
+    let tip =
+        h.ui.windows
+            .tip()
+            .map(|(_, lines)| lines.join(" "))
+            .unwrap_or_default();
+    assert!(
+        tip.contains("Messages are sent to Google Cloud Translation for translation."),
+        "{tip}"
+    );
+    click(&mut h, &state, key);
+    assert!(h.ui.windows.is_open(WindowId::Translate));
+}
+
+#[test]
+fn trade_shop_in_the_options_menu_opens_its_window() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    assert!(!h.ui.windows.is_open(WindowId::TradeShop));
+    options_row(&mut h, &state, "Trade Shop");
+    assert!(h.ui.windows.is_open(WindowId::TradeShop));
+}
+
+#[test]
 fn timed_commands_in_the_options_menu_opens_its_window() {
     let state = in_world();
     let mut h = harness(ColourScheme::Horizon);
@@ -1259,6 +1305,16 @@ fn timed_commands_in_the_options_menu_opens_its_window() {
     assert!(!h.ui.windows.is_open(WindowId::TimedCommands));
     options_row(&mut h, &state, "Timed Commands");
     assert!(h.ui.windows.is_open(WindowId::TimedCommands));
+}
+
+#[test]
+fn find_a_feature_in_the_options_menu_opens_its_window() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    assert!(!h.ui.windows.is_open(WindowId::FindFeature));
+    options_row(&mut h, &state, "Find a Feature");
+    assert!(h.ui.windows.is_open(WindowId::FindFeature));
 }
 
 #[test]
@@ -1480,8 +1536,8 @@ fn the_options_menu_opens_and_its_switches_change_what_shows() {
 }
 
 /// The menu items and keys with nothing behind them in Pyreal.
-const UNPORTED_OPTIONS: [&str; 2] = ["Find a Feature", "Trade Shop"];
-const UNPORTED_CHAR: [&str; 1] = ["Global Inventory"];
+const UNPORTED_OPTIONS: [&str; 0] = [];
+const UNPORTED_CHAR: [&str; 0] = [];
 
 #[test]
 fn the_dashboard_leaves_out_what_isnt_ported_without_rynth_unported() {
@@ -1514,20 +1570,14 @@ fn the_dashboard_leaves_out_what_isnt_ported_without_rynth_unported() {
             assert_eq!(has(&h, &format!("menu {item}")), shown, "{item} {shown}");
         }
         assert!(has(&h, "menu Character") && has(&h, "menu Inventory") && has(&h, "menu Pets"));
+        assert!(has(&h, "menu Global Inventory"));
         h.ui.windows.rynthai.state.popup = None;
         h.frame(&state);
         drawer_open(&mut h, &state, "tab remote");
-        assert_eq!(has(&h, "remote Translate"), shown);
-        // Without Translate the two Rebuff keys share its room.
+        // Translate is ported: its key shares the row with the two Rebuff keys either way.
         let rebuff = control(&h, "remote Rebuff");
-        let cfb = control(&h, "remote Full CFB");
-        let room = cfb.right() - rebuff.x;
-        if shown {
-            let translate = control(&h, "remote Translate");
-            assert!((translate.w - rebuff.w).abs() < 1.0);
-        } else {
-            assert!((rebuff.w - cfb.w).abs() < 1.0 && rebuff.w > room / 2.0 - 4.0);
-        }
+        let translate = control(&h, "remote Translate");
+        assert!((translate.w - rebuff.w).abs() < 1.0);
     }
 }
 

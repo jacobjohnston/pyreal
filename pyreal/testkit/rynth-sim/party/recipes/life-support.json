@@ -1,0 +1,97 @@
+{
+ "version": 2,
+ "hash": "lvl90 life-support",
+ "level": 90,
+ "plan": {
+  "innate": [
+   10,
+   100,
+   10,
+   10,
+   100,
+   100
+  ],
+  "specialized": [
+   "LifeMagic",
+   "CreatureEnchantment"
+  ],
+  "trained": [
+   "ManaConversion",
+   "ItemEnchantment",
+   "WarMagic",
+   "ArcaneLore",
+   "MeleeDefense",
+   "Healing"
+  ],
+  "weights": {
+   "MeleeDefense": 88,
+   "LifeMagic": 100,
+   "CreatureEnchantment": 100,
+   "Focus": 75,
+   "Self": 75,
+   "ItemEnchantment": 74,
+   "ManaConversion": 72,
+   "Endurance": 64,
+   "Strength": 64,
+   "Quickness": 59,
+   "Coordination": 51,
+   "Health": 65,
+   "Mana": 59,
+   "Stamina": 57,
+   "MagicDefense": 60,
+   "Run": 58,
+   "ArcaneLore": 44,
+   "Loyalty": 39,
+   "Jump": 31,
+   "WarMagic": 70,
+   "Healing": 50
+  },
+  "other": 0
+ },
+ "heritage": 11,
+ "gender": 1,
+ "gear": "better",
+ "place_tier": 4,
+ "seed": 9008,
+ "items": [
+  {
+   "class": 22449,
+   "count": 1
+  },
+  {
+   "class": 632,
+   "count": 1
+  },
+  {
+   "class": 15268,
+   "count": 1
+  },
+  {
+   "class": 15269,
+   "count": 1
+  },
+  {
+   "class": 15270,
+   "count": 1
+  },
+  {
+   "class": 15271,
+   "count": 1
+  },
+  {
+   "class": 690,
+   "count": 20
+  },
+  {
+   "class": 20631,
+   "count": 100
+  },
+  {
+   "class": 8897,
+   "count": 20
+  }
+ ],
+ "extras": {
+  "quest_credits": true
+ }
+}

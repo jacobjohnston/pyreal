@@ -93,7 +93,7 @@ pub fn file_verbs(k: FileKind, in_use: bool) -> Vec<(FileVerb, Option<String>)> 
             ]
         }
         FileKind::Buffs => {
-            let entries = "Buff profiles are entries in one list in the character's settings, so they have no file of their own. Pyreal has no buff profile editor yet.";
+            let entries = "Buff profiles share a list in character settings. They have no separate files. Pyreal cannot edit them yet.";
             vec![
                 not(FileVerb::Save, entries),
                 not(FileVerb::SaveAs, entries),
@@ -161,6 +161,10 @@ pub fn flat_glyph(id: WindowId) -> Option<pyreal_rynthai_panel::glyphs::Glyph> {
         WindowId::CommandButtons => Glyph::SquaresFour,
         WindowId::TimedCommands => Glyph::Hourglass,
         WindowId::Crafting => Glyph::Flask,
+        WindowId::TradeShop => Glyph::Coins,
+        WindowId::FindFeature => Glyph::Magnifier,
+        WindowId::GlobalInventory => Glyph::Globe,
+        WindowId::Translate => Glyph::TextAa,
         WindowId::Meta | WindowId::MetaRule => Glyph::FileCode,
         _ => return None,
     })
@@ -186,6 +190,10 @@ pub const fn follows_size(id: WindowId) -> bool {
             | WindowId::CommandButtons
             | WindowId::TimedCommands
             | WindowId::Crafting
+            | WindowId::TradeShop
+            | WindowId::FindFeature
+            | WindowId::GlobalInventory
+            | WindowId::Translate
             | WindowId::Meta
             | WindowId::MetaRule
     )
@@ -258,6 +266,10 @@ const fn place(w: Window) -> Option<WindowId> {
         Window::CommandButtons => WindowId::CommandButtons,
         Window::TimedCommands => WindowId::TimedCommands,
         Window::Crafting => WindowId::Crafting,
+        Window::TradeShop => WindowId::TradeShop,
+        Window::FindFeature => WindowId::FindFeature,
+        Window::GlobalInventory => WindowId::GlobalInventory,
+        Window::Translate => WindowId::Translate,
         Window::DreamWeave => WindowId::DreamWeave,
         Window::Sorting => WindowId::LootSorting,
         Window::Settings => WindowId::RynthSettings,
@@ -273,15 +285,13 @@ const fn place(w: Window) -> Option<WindowId> {
         Window::ReportProblem => WindowId::BugReport,
         // RynthSuite's Meta panel.
         Window::Meta => WindowId::Meta,
-        // Trade shop opened the Automation window, which is gone. Item Counts, the
-        // Experience Tracker and the plugin panel are answered apart (`rynthai_has`).
-        Window::TradeShop | Window::ExperienceTracker | Window::Plugins | Window::ItemCounts => {
-            return None
-        }
+        // Item Counts, the Experience Tracker and the plugin panel are answered apart
+        // (`rynthai_has`).
+        Window::ExperienceTracker | Window::Plugins | Window::ItemCounts => return None,
     })
 }
 
-const ALL_WINDOWS: [Window; 28] = [
+const ALL_WINDOWS: [Window; 31] = [
     Window::Monsters,
     Window::Buffing,
     Window::Routes,
@@ -304,6 +314,9 @@ const ALL_WINDOWS: [Window; 28] = [
     Window::CommandButtons,
     Window::TimedCommands,
     Window::Crafting,
+    Window::FindFeature,
+    Window::GlobalInventory,
+    Window::Translate,
     Window::TradeShop,
     Window::ExperienceTracker,
     Window::QuestTimers,
@@ -472,7 +485,7 @@ impl Windows {
                 on: on(f),
                 not: if g.is_refused() {
                     g.sentence()
-                        .or_else(|| Some("This world doesn't allow it.".to_owned()))
+                        .or_else(|| Some("Blocked by the server.".to_owned()))
                 } else {
                     held.map(|h| {
                         format!(
@@ -674,6 +687,7 @@ impl Windows {
             pet: pet_name(a.pet.as_ref()),
             pet_note: pet_note(a.pet.as_ref()),
             pet_summon: a.pet.as_ref().filter(|_| state.in_world).map(|p| p.summon),
+            translate: Some(self.translate.remote()),
         };
         let sort_refused = super::sort::refusal(state);
         // The looter's Loot Mode, for the star by the loot profile.
@@ -887,7 +901,7 @@ impl Windows {
                 not: if away_gate.is_refused() {
                     away_gate
                         .sentence()
-                        .or_else(|| Some("This world doesn't allow it.".to_owned()))
+                        .or_else(|| Some("Blocked by the server.".to_owned()))
                 } else {
                     None
                 },
@@ -1076,12 +1090,16 @@ impl Windows {
     }
 
     /// End Navigation on the Navigation card: a route or a dungeon patrol that automation walks
-    /// stopped, as the RynthAi panel's Patrol key and route list stop them; the waypoint is kept.
+    /// stopped and Hunting a route turned off, as its switch turned off does; the waypoint is kept.
     pub(crate) fn end_navigation(&mut self) {
-        if self.automation.view.combat.hunt.patrol {
-            self.patrol_chosen(false);
+        let a = &mut self.automation.view;
+        a.combat.hunt.patrol = false;
+        a.combat.hunt.route = None;
+        a.combat.hunt.has_route = false;
+        if let Some(v) = a.features.get_mut(&BotFeature::CombatRoute) {
+            v.on = false;
         }
-        self.no_route();
+        self.automation.request(AutomationRequest::EndNavigation);
     }
 
     /// Set the route list to none and stop the route being walked, shown at once and asked of

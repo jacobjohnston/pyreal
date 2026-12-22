@@ -1,0 +1,115 @@
+{
+  "area": "RynthTracker",
+  "features": [
+    {
+      "id": "tracker.window",
+      "name": "Tracker",
+      "plugin": "RynthTracker",
+      "group": "HUD",
+      "summary": "A small window with your hunting session: time played, XP and luminance per hour, kills per hour, totals, XP per kill and deaths. It counts the same session as RynthAi.",
+      "where": ["RynthCore bar > Tracker icon"],
+      "open": "/rc ui open Tracker",
+      "keywords": ["xp tracker", "exp", "experience", "session", "stats", "statistics", "per hour", "rate", "xp/hr", "lum/hr", "kills", "hud", "meter", "Mag-Tools", "UtilityBelt"]
+    },
+    {
+      "id": "tracker.xp-per-hour",
+      "name": "XP/hr",
+      "plugin": "RynthTracker",
+      "group": "Character",
+      "summary": "Experience per hour and the session's experience total. At the level cap it says max level instead of 0.",
+      "where": ["RynthCore bar > Tracker icon > XP/hr", "RynthCore bar > Tracker icon > XP"],
+      "open": "/rc ui open Tracker",
+      "keywords": ["xp", "exp", "experience", "xp per hour", "exp/hour", "leveling", "level up"]
+    },
+    {
+      "id": "tracker.lum-per-hour",
+      "name": "Lum/hr",
+      "plugin": "RynthTracker",
+      "group": "Character",
+      "summary": "Luminance per hour, luminance earned in the last five minutes, and the session's luminance total.",
+      "where": ["RynthCore bar > Tracker icon > Lum/hr", "RynthCore bar > Tracker icon > Lum/5m", "RynthCore bar > Tracker icon > Lum"],
+      "open": "/rc ui open Tracker",
+      "keywords": ["lum", "luminance", "lum per hour", "lum rate", "last 5 minutes", "lum/5m"]
+    },
+    {
+      "id": "tracker.kills",
+      "name": "Kls/hr",
+      "plugin": "RynthTracker",
+      "group": "Hunting",
+      "summary": "Kills per hour, total kills this session and XP per kill. Kills made by rings, walls and other area spells are counted too.",
+      "where": ["RynthCore bar > Tracker icon > Kls/hr", "RynthCore bar > Tracker icon > Kills", "RynthCore bar > Tracker icon > XP/kl"],
+      "open": "/rc ui open Tracker",
+      "keywords": ["kills per hour", "kill count", "kill counter", "xp per kill", "kph", "body count", "monsters killed"]
+    },
+    {
+      "id": "tracker.deaths",
+      "name": "Deaths",
+      "plugin": "RynthTracker",
+      "group": "Death",
+      "summary": "How many times you died this session. The number turns from green to red after a death.",
+      "where": ["RynthCore bar > Tracker icon > Deaths"],
+      "open": "/rc ui open Tracker",
+      "keywords": ["death count", "died", "dead", "vitae"]
+    },
+    {
+      "id": "tracker.pass-up",
+      "name": "Pass/hr",
+      "plugin": "RynthTracker",
+      "group": "Character",
+      "summary": "Luminance your vassals pass up to you, per hour and in total. Only shows on servers where the luminance bank can be read.",
+      "where": ["RynthCore bar > Tracker icon > Pass/hr", "RynthCore bar > Tracker icon > Pass-up"],
+      "open": "/rc ui open Tracker",
+      "keywords": ["pass up", "passup", "allegiance", "vassals", "patron", "bank", "luminance bank"]
+    },
+    {
+      "id": "tracker.reset",
+      "name": "Reset the session stats",
+      "plugin": "RynthTracker",
+      "group": "HUD",
+      "summary": "Starts the session over: time, totals and rates go back to zero. RynthAi's session restarts with it.",
+      "where": ["RynthCore bar > Tracker icon > Reset (curved arrow button)"],
+      "open": "/rc ui open Tracker",
+      "keywords": ["reset", "clear", "restart", "zero", "new session", "start over"]
+    },
+    {
+      "id": "tracker.stats-menu",
+      "name": "Show on the Tracker",
+      "plugin": "RynthTracker",
+      "group": "HUD",
+      "summary": "Pick which rows the Tracker shows: tick or untick each stat, or Show all to bring every row back.",
+      "where": ["RynthCore bar > Tracker icon > gear button > Show on the Tracker", "RynthCore bar > Tracker icon > gear button > Show all"],
+      "open": "/rc ui open Tracker",
+      "keywords": ["hide stats", "choose stats", "rows", "customize", "options", "settings"]
+    },
+    {
+      "id": "tracker.text-only",
+      "name": "Text only",
+      "plugin": "RynthTracker",
+      "group": "HUD",
+      "summary": "Shows just the numbers on screen, with no frame or background. Hover the numbers for Reset, the stats menu and the button that brings the frame back.",
+      "where": ["RynthCore bar > Tracker icon > Text only (Aa button)", "Tracker (text only) > Show the Tracker's frame again (squares button)"],
+      "open": "/rc ui open Tracker",
+      "keywords": ["ledger", "bare", "no background", "transparent", "overlay", "minimal", "numbers only", "frameless"]
+    },
+    {
+      "id": "tracker.click-through",
+      "name": "Click-through (text only)",
+      "plugin": "RynthTracker",
+      "group": "HUD",
+      "summary": "With text only on, every click goes to the game even over the numbers. Hold Ctrl to move the Tracker or reach its buttons.",
+      "where": ["RynthCore bar > Tracker icon > gear button > Click-through (text only)", "Tracker (text only) > lock button"],
+      "open": "/rc ui open Tracker",
+      "keywords": ["click through", "lock", "pass clicks", "ctrl drag", "ignore mouse"]
+    },
+    {
+      "id": "tracker.opacity",
+      "name": "Tracker background opacity",
+      "plugin": "RynthTracker",
+      "group": "HUD",
+      "summary": "The slider in the Tracker's title row makes its background lighter or darker, from fully clear to solid.",
+      "where": ["RynthCore bar > Tracker icon > slider beside the Tracker title"],
+      "open": "/rc ui open Tracker",
+      "keywords": ["opacity", "transparency", "alpha", "background", "see through", "fade"]
+    }
+  ]
+}

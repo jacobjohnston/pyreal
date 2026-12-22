@@ -19,6 +19,7 @@
 pub mod analysis;
 pub mod chat;
 pub mod clock;
+pub mod party;
 pub mod pipe;
 pub mod report;
 pub mod scenario;
@@ -159,7 +160,15 @@ pub fn run(
         ));
     }
     let time = clock::SharedTime::default();
-    let mut app = build_app(paths, &settings, &character, &time, s.interface)?;
+    let mut app = build_app(
+        paths,
+        &settings,
+        &character,
+        "sim",
+        None,
+        &time,
+        s.interface,
+    )?;
     // The chat the client shows, copied for the run's record.
     let chat_lines: std::rc::Rc<std::cell::RefCell<Vec<String>>> = std::rc::Rc::default();
     if let Some(host) = app.install_frame_hook(Box::new(chat::NoHook)) {
@@ -475,11 +484,14 @@ fn server_addr(port: u8) -> SocketAddr {
 }
 
 /// The client: headless on `SimPresentation` and the run's clock, entering the world as
-/// `character`, with the plugin host installed and the interface when `interface`.
+/// `character` of `account`, with the plugin host installed, the world's `policy` file and the
+/// interface when `interface`.
 fn build_app(
     paths: &RunPaths,
     settings: &Path,
     character: &str,
+    account: &str,
+    policy: Option<String>,
     time: &clock::SharedTime,
     interface: bool,
 ) -> Result<App, String> {
@@ -493,8 +505,8 @@ fn build_app(
         dat_dir: paths.dats.clone(),
         preferences_file: settings.join("UserPreferences.ini"),
         preferences_named: true,
-        account: "sim".into(),
-        account_as_typed: "sim".into(),
+        account: account.into(),
+        account_as_typed: account.into(),
         vg_password: "sim".into(),
         host: SIM_HOST.into(),
         port: u32::from(SIM_PORT),
@@ -526,7 +538,7 @@ fn build_app(
         offered_dirs: Vec::new(),
         bundled_dir: None,
         watch: false,
-        policy: None,
+        policy,
         policy_source: None,
         server_host: Some(SIM_HOST.into()),
         weakness_table: None,

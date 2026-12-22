@@ -1,0 +1,88 @@
+name = "heal-fellow"
+about = "Heal Others: a player killer shoots at a fellow, whom Auto-Heal keeps up, and a stranger beside her is left alone."
+minutes = 6
+
+[[player]]
+name = "Mender"
+recipe = "life-support"
+at = "0xA9B40019 84 7.1 94"
+pk = "pk"
+every_spell = true
+
+[player.settings.auto_heal]
+heal_others = true
+health_others_below = 80
+
+[[player.step]]
+after = 3
+act = ["fellowship Menders", "on vitals"]
+
+[[player.step]]
+until = "chat You have created the Fellowship"
+act = []
+
+[[player.step]]
+after = 2
+act = ["recruit Penny"]
+[[player]]
+name = "Penny"
+recipe = "two-handed"
+at = "0xA9B40019 86 7.1 94"
+pk = "pk"
+
+[[player.step]]
+act = ["join"]
+
+[[player.step]]
+until = "chat recruited into the Menders"
+act = []
+
+[[player]]
+name = "Marcus"
+recipe = "heavy-shield"
+at = "0xA9B40019 82 7.1 94"
+pk = "pk"
+
+[[player]]
+name = "Reaver"
+recipe = "archer"
+at = "0xA9B40019 86 15.1 94"
+pk = "pk"
+
+[[player.step]]
+after = 14
+act = ["fight Marcus weapon"]
+say = "Shoots the stranger first."
+
+[[player.step]]
+after = 12
+act = ["fight Penny weapon"]
+say = "Then the fellow."
+
+[[player.step]]
+after = 60
+act = ["fight nobody"]
+
+[[expect]]
+about = "The fellow stood far more shots than her health alone does"
+who = "Penny"
+fact = "blow"
+at_least = 25
+
+[[expect]]
+about = "Mender healed the fellow"
+who = "Penny"
+chat = "Mender casts Heal Other"
+at_least = 2
+
+[[expect]]
+about = "The stranger was shot"
+who = "Marcus"
+fact = "blow"
+at_least = 2
+
+[[expect]]
+about = "Mender never healed the stranger"
+who = "Marcus"
+chat = "Mender casts Heal Other"
+at_most = 0

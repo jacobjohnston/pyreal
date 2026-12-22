@@ -1,0 +1,318 @@
+{
+  "area": "RynthChat",
+  "features": [
+    {
+      "id": "chat.window",
+      "name": "Chat",
+      "plugin": "RynthChat",
+      "group": "Chat",
+      "summary": "A chat window that replaces the game's chatbox: tabs, search, colours, unread counts and your name highlighted. Type in it with Enter.",
+      "where": ["RynthCore bar > Chat icon"],
+      "open": "/rc ui open Chat",
+      "keywords": ["chatbox", "chat box", "chat window", "messages", "text", "log", "Decal chat", "UtilityBelt chat", "VTank chat"]
+    },
+    {
+      "id": "chat.tabs",
+      "name": "Chat tabs",
+      "plugin": "RynthChat",
+      "group": "Chat",
+      "summary": "Lines are sorted into tabs: All, Chat, Channels, System, Combat, Rynth, Items and Other. Each tab shows how many lines you haven't read.",
+      "where": ["Chat > the tab buttons", "Chat > Channels button (when tabs are not across the top)"],
+      "open": "/rc ui open Chat",
+      "keywords": ["tabs", "channels", "combat tab", "system tab", "unread", "filter chat", "chat filter", "spam"]
+    },
+    {
+      "id": "chat.new-tab",
+      "name": "New tab",
+      "plugin": "RynthChat",
+      "group": "Chat",
+      "summary": "Make your own tab, then fill it with a rule: right-click a line and pick Move them to, or set it up in Filters.",
+      "where": ["Chat > + (New tab)", "Chat > right-click a line > Move them to > New tab…"],
+      "open": "/rc ui open Chat",
+      "keywords": ["custom tab", "add tab", "create tab", "my tab"]
+    },
+    {
+      "id": "chat.tab-menu",
+      "name": "Mark as read",
+      "plugin": "RynthChat",
+      "group": "Chat",
+      "summary": "Right-click a tab to mark it read, mark every tab read, open it in its own window, rename or delete your own tabs, or edit its rules.",
+      "where": ["Chat > right-click a tab > Mark as read", "Chat > right-click a tab > Mark all tabs read", "Chat > right-click a tab > Rename…", "Chat > right-click a tab > Delete tab"],
+      "open": "/rc ui open Chat",
+      "keywords": ["rename tab", "delete tab", "remove tab", "unread", "clear unread"]
+    },
+    {
+      "id": "chat.extra-windows",
+      "name": "New chat window",
+      "plugin": "RynthChat",
+      "group": "Chat",
+      "summary": "Show a tab in a chat window of its own, so Combat or Tells can sit apart from the main chat. Up to six extra windows, Chat 2 to Chat 7.",
+      "where": ["Chat > New chat window (window button)", "Chat > right-click a tab > Open in new window"],
+      "command": "/rc chatwindow [list] | open [tab] | close <2-7|all> | tab <2-7> <tab>",
+      "keywords": ["second chat", "extra chat", "split chat", "multiple chat windows", "pop out tab", "chat 2", "separate window"]
+    },
+    {
+      "id": "chat.search",
+      "name": "Search…",
+      "plugin": "RynthChat",
+      "group": "Chat",
+      "summary": "Type in the search box to show only the lines in this tab that contain your words.",
+      "where": ["Chat > Search… box"],
+      "open": "/rc ui open Chat",
+      "keywords": ["find", "search chat", "find text", "lookup", "grep"]
+    },
+    {
+      "id": "chat.copy",
+      "name": "Copy line",
+      "plugin": "RynthChat",
+      "group": "Chat",
+      "summary": "Drag across chat text to select it, a few words or many lines; it is copied as you let go, and Ctrl+C copies it again. Or right-click a line and pick Copy line.",
+      "where": ["Chat > drag across the text", "Chat > right-click a line > Copy selection", "Chat > right-click a line > Copy line"],
+      "open": "/rc ui open Chat",
+      "keywords": ["copy", "clipboard", "select text", "highlight text", "paste", "ctrl c", "ctrl+c", "mouse selection"]
+    },
+    {
+      "id": "chat.copy-item",
+      "name": "Copy item as one line",
+      "plugin": "RynthChat",
+      "group": "Chat",
+      "summary": "Right-click an item's info lines in chat to copy the whole item on one line, ready to paste. Item Info's Layout: One line (Mag-Tools) prints every item on one line.",
+      "where": ["Chat > right-click an item info line > Copy item as one line"],
+      "open": "/rc ui open Chat",
+      "keywords": ["item id", "full id", "item info", "appraisal", "share item", "one line", "mag tools", "link item"]
+    },
+    {
+      "id": "chat.emotes",
+      "name": "Emotes in the chat line",
+      "plugin": "RynthChat",
+      "group": "Chat",
+      "summary": "The chat line works like the game's own: /me or /e text emotes, *wave* and the other action emotes, and every @ or / command the game knows.",
+      "where": ["Chat > the chat line (press Enter, type /me waves)"],
+      "open": "/rc ui open Chat",
+      "keywords": ["emote", "/me", "/e", "@e", "@emote", "*wave*", "action emote", "snow angel", "roleplay", "rp", "commands", "@loc"]
+    },
+    {
+      "id": "chat.line-rules",
+      "name": "Lines like this",
+      "plugin": "RynthChat",
+      "group": "Chat",
+      "summary": "Right-click a line to move lines like it to a tab, also show them in another tab, hide them, or colour or highlight them.",
+      "where": ["Chat > right-click a line > Move them to", "Chat > right-click a line > Also show them in", "Chat > right-click a line > Hide them", "Chat > right-click a line > Colour them…", "Chat > right-click a line > Highlight them…"],
+      "open": "/rc ui open Chat",
+      "keywords": ["hide spam", "mute", "block", "ignore", "spam filter", "move lines", "colour line", "highlight line"]
+    },
+    {
+      "id": "chat.filters",
+      "name": "ChatFilters",
+      "plugin": "RynthChat",
+      "group": "Chat",
+      "summary": "The chat's rule editor: rules that move, copy, hide or colour lines by plain text or regex, per channel, run top to bottom. Test a line and make a rule from it.",
+      "where": ["RynthCore bar > ChatFilters icon", "Chat > Filters (funnel button)", "Chat > right-click a line > Edit rules…"],
+      "open": "/rc ui open ChatFilters",
+      "keywords": ["filters", "rules", "regex", "regular expression", "chat filter", "spam filter", "hide lines", "route lines", "colour rules", "Decal filters"]
+    },
+    {
+      "id": "chat.standard-filters",
+      "name": "Standard filters",
+      "plugin": "RynthChat",
+      "group": "Chat",
+      "summary": "Ready-made filters for common game spam such as spell words, evades and busy messages. Tick one to hide those lines or pick a tab to move them to.",
+      "where": ["ChatFilters > Standard filters (button)", "ChatFilters > Standard filters (section)"],
+      "open": "/rc ui open ChatFilters",
+      "keywords": ["spam", "spell words", "evade", "busy", "presets", "hide spam", "quiet chat", "less spam"]
+    },
+    {
+      "id": "chat.hide-in-retail",
+      "name": "Hidden lines are hidden in the retail chat too",
+      "plugin": "RynthChat",
+      "group": "Chat",
+      "summary": "A line your rules or standard filters hide also stays out of the game's own chat window.",
+      "where": ["ChatFilters > Standard filters (section) > Hidden lines are hidden in the retail chat too"],
+      "open": "/rc ui open ChatFilters",
+      "keywords": ["hide in game chat", "retail chat", "suppress"]
+    },
+    {
+      "id": "chat.import-export-rules",
+      "name": "Export",
+      "plugin": "RynthChat",
+      "group": "Chat",
+      "summary": "Copy all your chat rules and tabs to the clipboard to share or keep, and add rules someone shared with Import.",
+      "where": ["ChatFilters > Export", "ChatFilters > Import"],
+      "open": "/rc ui open ChatFilters",
+      "keywords": ["share rules", "import", "backup", "copy rules", "clipboard"]
+    },
+    {
+      "id": "chat.test-line",
+      "name": "Make rule",
+      "plugin": "RynthChat",
+      "group": "Chat",
+      "summary": "Paste a chat line into the test box to see which rules match it, then make a rule that matches it.",
+      "where": ["ChatFilters > Test a line > Make rule"],
+      "open": "/rc ui open ChatFilters",
+      "keywords": ["test rule", "try regex", "check filter"]
+    },
+    {
+      "id": "chat.settings",
+      "name": "Chat settings",
+      "plugin": "RynthChat",
+      "group": "Chat",
+      "summary": "The chat's options: font size, background, how many lines it keeps, tabs across the top, timestamps, auto-scroll, log to file, click-through and minimal mode.",
+      "where": ["Chat > Chat settings (gear button)"],
+      "open": "/rc ui open Chat",
+      "keywords": ["options", "font", "text size", "opacity", "transparency", "background", "history", "scrollback", "lines kept"]
+    },
+    {
+      "id": "chat.hide-retail-chat",
+      "name": "Hide retail chat (Enter types here)",
+      "plugin": "RynthChat",
+      "group": "Chat",
+      "summary": "Hides the game's own chatbox so Enter types into RynthChat. Off: the game's chatbox shows and Enter types there.",
+      "where": ["Chat > Chat settings (gear button) > Hide retail chat (Enter types here)"],
+      "open": "/rc ui open Chat",
+      "keywords": ["retail chat", "hide chatbox", "game chat", "enter key", "default chat", "original chat"]
+    },
+    {
+      "id": "chat.timestamps",
+      "name": "Timestamps",
+      "plugin": "RynthChat",
+      "group": "Chat",
+      "summary": "Shows the time each line arrived at the start of the line.",
+      "where": ["Chat > Chat settings (gear button) > Timestamps"],
+      "open": "/rc ui open Chat",
+      "keywords": ["time", "clock", "time stamp"]
+    },
+    {
+      "id": "chat.log-to-file",
+      "name": "Log to file",
+      "plugin": "RynthChat",
+      "group": "Chat",
+      "summary": "Saves your chat to a log file for each character, in the RynthCore ChatLogs folder in AppData.",
+      "where": ["Chat > Chat settings (gear button) > Log to file"],
+      "open": "/rc ui open Chat",
+      "keywords": ["chat log", "save chat", "logging", "record chat", "history file"]
+    },
+    {
+      "id": "chat.click-through",
+      "name": "Click-through (hold Ctrl to interact)",
+      "plugin": "RynthChat",
+      "group": "Chat",
+      "summary": "Clicks pass through the docked chat to the game. Hold Ctrl to use the chat.",
+      "where": ["Chat > Chat settings (gear button) > Click-through (hold Ctrl to interact)"],
+      "open": "/rc ui open Chat",
+      "keywords": ["click through", "pass clicks", "lock chat", "ctrl"]
+    },
+    {
+      "id": "chat.minimal-mode",
+      "name": "Minimal mode (hold Ctrl for the top)",
+      "plugin": "RynthChat",
+      "group": "Chat",
+      "summary": "Hides a chat window's top (tabs, search, buttons, title bar and frame) so only the lines and the input show. Hold Ctrl to bring it back. Each chat window has its own switch.",
+      "where": ["Chat > Chat settings (gear button) > Minimal mode (hold Ctrl for the top)", "Chat 2 to Chat 7 > gear button > Minimal mode (hold Ctrl for the top)", "Settings > Interface > Chat Windows"],
+      "open": "/rc ui open Chat",
+      "command": "/rc chat minimal [on|off|status] [all|main|2-7]",
+      "keywords": ["minimal", "hide header", "hide title bar", "hide tabs", "no frame", "borderless chat", "clean chat", "compact chat", "ctrl", "chat top"]
+    },
+    {
+      "id": "chat.chat-history",
+      "name": "Chat history",
+      "plugin": "RynthChat",
+      "group": "Chat",
+      "summary": "How many lines the chat keeps across all tabs, up to 10,000. Lowering it drops the oldest lines.",
+      "where": ["Chat > Chat settings (gear button) > Chat history"],
+      "open": "/rc ui open Chat",
+      "keywords": ["scrollback", "lines", "buffer", "memory", "history length"]
+    },
+    {
+      "id": "chat.player-chat-history",
+      "name": "Player chat history",
+      "plugin": "RynthChat",
+      "group": "Chat",
+      "summary": "How many player lines the chat keeps (tells, say, fellowship, allegiance, channels), up to 20,000. They stay even when combat and system lines fill Chat history.",
+      "where": ["Chat > Chat settings (gear button) > Player chat history"],
+      "open": "/rc ui open Chat",
+      "keywords": ["tells gone", "lost tells", "allegiance history", "fellowship history", "keep tells", "chat disappears", "scrollback", "retail chat history"]
+    },
+    {
+      "id": "chat.channels-all-player-chat",
+      "name": "Channels shows all player chat",
+      "plugin": "RynthChat",
+      "group": "Chat",
+      "summary": "The Channels tab shows every line players type: tells (yours too), say, emotes, fellowship, allegiance and every channel. Off: only the channel lines.",
+      "where": ["Chat > Chat settings (gear button) > Channels shows all player chat"],
+      "open": "/rc ui open Chat",
+      "keywords": ["all chat", "player chat", "tells tab", "one chat tab", "chat only", "no spam tab", "conversation"]
+    },
+    {
+      "id": "chat.highlight-my-name",
+      "name": "Highlight my name",
+      "plugin": "RynthChat",
+      "group": "Chat",
+      "summary": "When another player says your character's name (or a word you add), the name is highlighted, the line tinted and the tab's count turns gold. Can also beep.",
+      "where": ["Chat > Chat settings (gear button) > Highlight my name", "Chat > Chat settings (gear button) > Also highlight (comma-separated):", "Chat > Chat settings (gear button) > Beep when mentioned"],
+      "open": "/rc ui open Chat",
+      "keywords": ["mention", "mentioned", "ping", "alert", "notify", "sound", "beep", "keywords", "name alert"]
+    },
+    {
+      "id": "chat.retail-colours",
+      "name": "Retail colours",
+      "plugin": "RynthChat",
+      "group": "Chat",
+      "summary": "Each kind of line in the game's own colour: magic blue, combat red, tells yellow, system purple, allegiance orange.",
+      "where": ["Chat > Chat settings (gear button) > Line colours > Retail colours"],
+      "open": "/rc ui open Chat",
+      "keywords": ["colors", "colours", "game colours", "original colours", "AC colours"]
+    },
+    {
+      "id": "chat.line-colours",
+      "name": "Line colours",
+      "plugin": "RynthChat",
+      "group": "Chat",
+      "summary": "Pick your own colour for each kind of chat line, each channel and each tab, or reset them all.",
+      "where": ["Chat > Chat settings (gear button) > Line colours", "Chat > Chat settings (gear button) > Line colours > Reset all colours"],
+      "open": "/rc ui open Chat",
+      "keywords": ["colors", "colours", "custom colour", "tell colour", "channel colour", "theme"]
+    },
+    {
+      "id": "chat.tell",
+      "name": "Tell",
+      "plugin": "RynthChat",
+      "group": "Chat",
+      "summary": "Select a player or NPC in the game, then click Tell to start a /tell to them. In the chat line, /r replies and /rt retells.",
+      "where": ["Chat > Tell"],
+      "open": "/rc ui open Chat",
+      "keywords": ["whisper", "private message", "pm", "reply", "retell", "/tell", "/r"]
+    },
+    {
+      "id": "chat.discord",
+      "name": "Discord",
+      "plugin": "RynthChat",
+      "group": "Chat",
+      "summary": "Copies this character's chat to Discord channels by webhook or bot: pick which channels and tabs go where, keywords, pacing and a send log.",
+      "where": ["Chat > Chat settings (gear button) > Discord…"],
+      "command": "/rc discord [on|off|status|window|test [route]|resume [route]]",
+      "open": "/rc ui open Discord",
+      "keywords": ["discord relay", "webhook", "bot", "forward chat", "mirror chat", "phone", "alerts"]
+    },
+    {
+      "id": "chat.discord-routes",
+      "name": "Add route",
+      "plugin": "RynthChat",
+      "group": "Chat",
+      "summary": "A route is one Discord channel and the chat it receives: what players say by channel, whole tabs, keywords and its own pacing. Send test posts one line.",
+      "where": ["Discord > Routes > Add route", "Discord > Routes > Send test"],
+      "open": "/rc ui open Discord",
+      "keywords": ["discord channel", "webhook url", "channel id", "test discord"]
+    },
+    {
+      "id": "chat.discord-settings",
+      "name": "Copy this character's chat to Discord",
+      "plugin": "RynthChat",
+      "group": "Chat",
+      "summary": "Turns the Discord relay on for this character only. The Settings tab sets skip own lines, timestamps, a [Character] tag, queue and log size.",
+      "where": ["Discord > Copy this character's chat to Discord", "Discord > Settings", "Discord > Log"],
+      "command": "/rc discord [on|off|status|window|test [route]|resume [route]]",
+      "open": "/rc ui open Discord",
+      "keywords": ["discord on", "relay on", "discord log"]
+    }
+  ]
+}

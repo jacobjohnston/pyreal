@@ -130,7 +130,8 @@ pub fn change_character_settings(
         Ok(text) => text
             .parse()
             .map_err(|e| format!("{}: {e}", file.display()))?,
-        Err(_) => toml::Table::new(),
+        // A file without its format line is refused.
+        Err(_) => toml::Table::from_iter([("format".to_owned(), toml::Value::Integer(1))]),
     };
     for (section, keys) in changes {
         let toml::Value::Table(keys) = keys else {

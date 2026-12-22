@@ -2,12 +2,12 @@
 //!
 //! The client with RynthSuite and the `empyrean-sim` server run headless on one virtual clock. It
 //! prints a line each game minute and writes `results.json` and `events.jsonl` to the run's
-//! folder.
+//! folder. `party/<scenario>` runs several players' clients in one world.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use pyreal_testkit::rynth_sim::{self, scenario, RunPaths, Scenario};
+use pyreal_testkit::rynth_sim::{self, party, scenario, RunPaths, Scenario};
 
 const USAGE: &str = "usage: pyreal-rynth-sim <scenario or file.toml> --server <empyrean-sim> \
 --pack <world.pack> [--dats DIR] [--out DIR] [--character backup] [--minutes M] [--seed S] [--what-if no-traps] [--set section.key=value]... [--rule key=value]... \
@@ -88,6 +88,15 @@ fn main() -> ExitCode {
                         }
                     }
                 }
+                if let Ok(entries) = std::fs::read_dir(party::script::folder()) {
+                    let mut names: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+                    names.sort();
+                    for p in names {
+                        if let Ok(p) = party::Party::read(&p) {
+                            println!("party/{:<18} {}", p.name, p.about);
+                        }
+                    }
+                }
                 return ExitCode::SUCCESS;
             }
             other if !other.starts_with('-') => name = Some(other.to_owned()),
@@ -106,6 +115,30 @@ fn main() -> ExitCode {
     } else {
         scenario::folder().join(format!("{name}.toml"))
     };
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    let support = home.join("Library/Application Support");
+    let run_name = path.file_stem().unwrap_or_default().to_string_lossy();
+    let paths = RunPaths {
+        server,
+        dats: dats.unwrap_or_else(pyreal_dat::testing::dat_dir),
+        pack,
+        out: out.unwrap_or_else(|| {
+            PathBuf::from("target/rynth-sim").join(format!("{run_name}-{seed}"))
+        }),
+        player_settings: support.join("Pyreal"),
+        player_suite: support.join("RynthSuite"),
+    };
+    if path.parent().is_some_and(|p| p.ends_with("party")) {
+        return match party::Party::read(&path) {
+            Ok(mut p) => {
+                p.minutes = minutes.unwrap_or(p.minutes);
+                ended(party::run(&p, &paths, seed, quiet))
+            }
+            Err(e) => fail(&e),
+        };
+    }
     let mut s = match Scenario::read(&path) {
         Ok(s) => s,
         Err(e) => return fail(&e),
@@ -128,21 +161,11 @@ fn main() -> ExitCode {
             return fail(&e);
         }
     }
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default();
-    let support = home.join("Library/Application Support");
-    let paths = RunPaths {
-        server,
-        dats: dats.unwrap_or_else(pyreal_dat::testing::dat_dir),
-        pack,
-        out: out.unwrap_or_else(|| {
-            PathBuf::from("target/rynth-sim").join(format!("{}-{seed}", s.name))
-        }),
-        player_settings: support.join("Pyreal"),
-        player_suite: support.join("RynthSuite"),
-    };
-    match rynth_sim::run(&s, &paths, seed, quiet) {
+    ended(rynth_sim::run(&s, &paths, seed, quiet))
+}
+
+fn ended(results: Result<rynth_sim::report::Results, String>) -> ExitCode {
+    match results {
         Ok(r) => {
             println!("{}", r.summary);
             println!("results: {}", r.path.display());

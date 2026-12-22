@@ -1,0 +1,147 @@
+{
+  "area": "RynthVision",
+  "features": [
+    {
+      "id": "vision.window",
+      "name": "Vision",
+      "plugin": "RynthVision",
+      "group": "HUD",
+      "summary": "The Vision window: terrain overlays, nameplates, combat text and the dungeon light, each on its own tab.",
+      "where": ["RynthCore bar > Vision icon (eye)"],
+      "command": "/rv [radar | slopes | water] (show or hide) | watertypes | debug | light ... (/rv light help)",
+      "open": "/rc ui open Vision",
+      "keywords": ["overlay", "overlays", "visuals", "3d", "world drawing", "SkunkVision"]
+    },
+    {
+      "id": "vision.radar-ring",
+      "name": "Radar range ring",
+      "plugin": "RynthVision",
+      "group": "HUD",
+      "summary": "Draws a ring on the ground around you at your radar's range, so you can see how far the radar reaches. Colour, thickness, height and range can be set.",
+      "where": ["Vision > Terrain > Radar range ring", "Vision > Terrain > Radar range:"],
+      "command": "/rv radar",
+      "open": "/rc ui open Vision",
+      "keywords": ["range ring", "circle", "radius", "aggro range", "radar circle", "distance ring"]
+    },
+    {
+      "id": "vision.unclimbable-slopes",
+      "name": "Unclimbable slopes",
+      "plugin": "RynthVision",
+      "group": "Navigation",
+      "summary": "Paints ground too steep to walk up, so you can see where you or the bot would get stuck.",
+      "where": ["Vision > Terrain > Unclimbable slopes"],
+      "command": "/rv slopes",
+      "open": "/rc ui open Vision",
+      "keywords": ["slope", "steep", "hill", "cliff", "stuck", "can't climb", "terrain", "walkable"]
+    },
+    {
+      "id": "vision.impassable-water",
+      "name": "Impassable water",
+      "plugin": "RynthVision",
+      "group": "Navigation",
+      "summary": "Paints deep water you can't walk through, so routes around lakes and rivers are easy to see.",
+      "where": ["Vision > Terrain > Impassable water", "Vision > Terrain > Water terrain types"],
+      "command": "/rv water",
+      "open": "/rc ui open Vision",
+      "keywords": ["water", "lake", "river", "ocean", "swim", "deep water", "stuck", "terrain"]
+    },
+    {
+      "id": "vision.overlay-colours",
+      "name": "Colors (hex AARRGGBB) and opacity",
+      "plugin": "RynthVision",
+      "group": "HUD",
+      "summary": "Set the colour and opacity of the slope, water and radar ring overlays, and tune how far around you they draw.",
+      "where": ["Vision > Terrain > Colors (hex AARRGGBB) and opacity", "Vision > Terrain > Tuning"],
+      "open": "/rc ui open Vision",
+      "keywords": ["colour", "color", "opacity", "transparency", "thickness", "radius", "tuning"]
+    },
+    {
+      "id": "vision.dungeon-light",
+      "name": "Dungeon light",
+      "plugin": "RynthVision",
+      "group": "HUD",
+      "summary": "Lights up dark dungeons on your screen only. Set the strength, where it applies (dungeons, indoors or everywhere) and its colour (white, torch, moon).",
+      "where": ["Vision > Light > Dungeon light: ON/OFF", "Vision > Light > Strength", "Vision > Light > Where", "Vision > Light > Colour"],
+      "command": "/rv light [on|off] | 0-100 (strength) | dungeons|indoors|everywhere | color RRGGBB|white|torch|moon | show | status",
+      "open": "/rv light show",
+      "keywords": ["brightness", "dark", "bright", "gamma", "ambient", "lighting", "night", "SkunkVision", "torch", "fullbright", "see in dark"]
+    },
+    {
+      "id": "vision.monster-nameplates",
+      "name": "Show monster nameplates",
+      "plugin": "RynthVision",
+      "group": "HUD",
+      "summary": "Health bars and names over monsters, with HP numbers, level, weakness and distance. Click a plate to select that monster.",
+      "where": ["Vision > Nameplates > Monster plates > Show monster nameplates", "Vision > Nameplates > On the plate"],
+      "command": "/rv plates [on|off]",
+      "open": "/rc ui open Vision",
+      "keywords": ["nameplates", "health bars", "hp bars", "monster health", "enemy hp", "plates", "floating names", "target health"]
+    },
+    {
+      "id": "vision.npc-player-names",
+      "name": "Names over NPCs, players and portals",
+      "plugin": "RynthVision",
+      "group": "HUD",
+      "summary": "Names over NPCs and vendors, other players (with health bars once known) and portals. Click a name to select it.",
+      "where": ["Vision > Nameplates > Names over NPCs, players and portals > NPC names", "Vision > Nameplates > Names over NPCs, players and portals > Player names", "Vision > Nameplates > Names over NPCs, players and portals > Portal names"],
+      "command": "/rv plates npcs [on|off] | players [on|off] | portals [on|off]",
+      "open": "/rc ui open Vision",
+      "keywords": ["npc names", "vendor names", "player names", "portal names", "labels", "find portal"]
+    },
+    {
+      "id": "vision.debuff-icons",
+      "name": "Debuff icons",
+      "plugin": "RynthVision",
+      "group": "Combat",
+      "summary": "Your own debuffs on each monster as icons on its plate, each with a line that runs out with the spell.",
+      "where": ["Vision > Nameplates > Debuffs > Debuff icons"],
+      "command": "/rv plates debuffs [on|off] | debuffs size <50-200%>",
+      "open": "/rc ui open Vision",
+      "keywords": ["debuffs", "vulns", "vulnerability", "imperil", "spell timers", "debuff timers"]
+    },
+    {
+      "id": "vision.your-plate",
+      "name": "Show your plate",
+      "plugin": "RynthVision",
+      "group": "HUD",
+      "summary": "Your own health, stamina and mana bars, fixed on screen or following your character, with numbers, your name and debuffs on you.",
+      "where": ["Vision > Nameplates > Your plate > Show your plate"],
+      "command": "/rv plates self [numbers|name|firstperson|lock|debuffs|lost] [on|off] | self fixed|follow|unlock|reset",
+      "open": "/rc ui open Vision",
+      "keywords": ["vitals", "vitals hud", "my health", "health bar", "stamina", "mana", "self plate", "player bars"]
+    },
+    {
+      "id": "vision.nameplate-look",
+      "name": "Look",
+      "plugin": "RynthVision",
+      "group": "HUD",
+      "summary": "Size, opacity and height of all plates, keep them on screen, hide them behind walls and fade them with distance.",
+      "where": ["Vision > Nameplates > Look", "Vision > Nameplates > Look > Reset all to defaults"],
+      "command": "/rv plates scale <x> | opacity <x> | lift <m> | walls [on|off] | fade [on|off] | reset",
+      "open": "/rc ui open Vision",
+      "keywords": ["scale", "size", "opacity", "behind walls", "fade", "reset nameplates"]
+    },
+    {
+      "id": "vision.combat-numbers",
+      "name": "Show combat numbers",
+      "plugin": "RynthVision",
+      "group": "Combat",
+      "summary": "Floating numbers over monsters and over you: damage you deal and take, crits, heals, kill bursts and stamina or mana restores.",
+      "where": ["Vision > Combat text > Combat numbers > Show combat numbers"],
+      "command": "/rv plates numbers [dealt|taken|heals|kills] [on|off]",
+      "open": "/rc ui open Vision",
+      "keywords": ["damage numbers", "floating text", "scrolling combat text", "sct", "crit", "dps", "hits"]
+    },
+    {
+      "id": "vision.gains",
+      "name": "Show gains",
+      "plugin": "RynthVision",
+      "group": "HUD",
+      "summary": "Rising text over your head when you earn experience or luminance.",
+      "where": ["Vision > Combat text > Gains > Show gains"],
+      "command": "/rv plates gains [xp|lum] [on|off]",
+      "open": "/rc ui open Vision",
+      "keywords": ["xp popup", "experience text", "lum text", "floating xp"]
+    }
+  ]
+}

@@ -124,6 +124,9 @@ pub enum Window {
     TradeShop,
     TimedCommands,
     Crafting,
+    FindFeature,
+    GlobalInventory,
+    Translate,
     /// Pyreal's Experience Tracker on the HUD: open while it shows.
     ExperienceTracker,
     /// The Journal on its Timers tab.
@@ -285,6 +288,9 @@ pub struct Remote {
     pub pet_note: Option<(String, PetTone)>,
     /// Auto-Combat summons combat pets: the row's Pet switch. None hides it.
     pub pet_summon: Option<bool>,
+    /// Chat Translate: whether it translates, and its key's tooltip; `None` where the host has
+    /// none.
+    pub translate: Option<(bool, String)>,
 }
 
 /// The colour of the Mini Remote's pet note, as RynthAi colours it.

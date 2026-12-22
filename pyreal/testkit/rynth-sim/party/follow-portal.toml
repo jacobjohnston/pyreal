@@ -1,0 +1,58 @@
+name = "follow-portal"
+about = "Follow Through Portals: Penny's follow route names Vessa, who journeys from Holtburg through a portal; Penny takes the portal after her and is beside her again."
+minutes = 12
+
+[[player]]
+name = "Vessa"
+recipe = "summoner"
+at = "0xA9B40019 84 7.1 94"
+
+[[player.step]]
+after = 8
+act = ["journey 0x9FA4003F"]
+say = "Sets out for Glenden Wood."
+
+[[player.step]]
+until = "world out"
+max_wait = 400
+act = []
+
+[[player.step]]
+until = "world in"
+act = []
+
+[[player.step]]
+until = "sees Penny"
+max_wait = 60
+act = []
+
+[[player]]
+name = "Penny"
+recipe = "two-handed"
+at = "0xA9B40019 86 7.1 94"
+
+[player.files]
+"Nav/Follow Vessa.nav" = "uTank2 NAV 1.2\r\n3\r\nVessa\r\n0\r\n"
+
+[player.settings.hunt]
+route = "Follow Vessa.nav"
+follow_portals = true
+
+[[player.step]]
+after = 4
+act = ["on combat_route"]
+say = "Follows Vessa."
+
+[[player.step]]
+until = "world out"
+max_wait = 400
+act = []
+
+[[player.step]]
+until = "world in"
+act = []
+
+[[player.step]]
+until = "sees Vessa"
+max_wait = 60
+act = []

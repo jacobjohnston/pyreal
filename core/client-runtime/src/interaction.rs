@@ -637,6 +637,10 @@ pub struct Interaction {
     /// [`Self::pending_server_confirmations`] because retail's two dialog contexts are separate:
     /// an invitation and an "are you sure" can be on screen at once.
     pub pending_fellowship_requests: Vec<(u32, String)>,
+    /// The fellows' vitals are wanted by the fellowship panel or the party bars, and by the
+    /// automation.
+    fellows_shown: bool,
+    fellows_watched: bool,
     /// `0x0276 Character_ConfirmationDone`, as `(ConfirmationType, context id)` —
     /// relayed by the confirmation-done handler's single notice call.
     pending_confirmation_aborts: Vec<(i32, u32)>,

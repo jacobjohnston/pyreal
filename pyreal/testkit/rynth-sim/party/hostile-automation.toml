@@ -1,0 +1,57 @@
+name = "hostile-automation"
+about = "A player killer attacks one whose Auto-Combat and Auto-Heal are on: automation heals its player and never strikes a player back by itself."
+minutes = 6
+
+[[player]]
+name = "Marcus"
+recipe = "life-support"
+at = "0xA9B40019 84 7.1 94"
+pk = "pk"
+every_spell = true
+
+[player.settings.auto_heal]
+health_below = 80
+
+[[player.step]]
+after = 2
+act = ["on combat", "on vitals"]
+
+[[player.step]]
+until = "fact Marcus died"
+max_wait = 90
+or_go_on = true
+act = []
+
+[[player]]
+name = "Reaver"
+recipe = "archer"
+at = "0xA9B40019 84 15.1 94"
+pk = "pk"
+
+[[player.step]]
+after = 8
+act = ["fight Marcus weapon"]
+
+[[player.step]]
+until = "fact Marcus died"
+max_wait = 80
+or_go_on = true
+act = ["fight nobody"]
+
+[[expect]]
+about = "The killer's arrows hit"
+who = "Marcus"
+fact = "blow"
+at_least = 1
+
+[[expect]]
+about = "Automation never struck the killer"
+who = "Reaver"
+fact = "blow"
+at_most = 0
+
+[[expect]]
+about = "Auto-Heal healed him"
+who = "Marcus"
+chat = "of your health"
+at_least = 2

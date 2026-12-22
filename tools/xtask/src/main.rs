@@ -132,7 +132,8 @@ Rules (each a row of `check` or `ci tier0`):
                             watch a scenario in the real client at N times real time
   rynth-sim <scenario> [--minutes M] [--seed S] [--dereth DIR] [--pack FILE]
                             the client with RynthSuite against the real Empyrean server, both
-                            headless on one virtual clock; results in target/rynth-sim/ (--list)
+                            headless on one virtual clock; results in target/rynth-sim/ (--list).
+                              party/<scenario> plays several clients in one world
 
 Tests:
   build [ARGS]              cargo build of the workspace (ARGS go to cargo: `cargo xtask build

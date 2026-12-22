@@ -110,7 +110,7 @@ pub fn frame(ui: &mut Ui<'_, '_, '_>, view: &View, state: &mut State, out: &mut 
                     "Move to the right edge"
                 },
                 "",
-                "This drawer's tab goes to the dashboard's other edge.",
+                "Move this tab to the opposite edge of the dashboard.",
                 Act::Drawer(d),
             )];
             list(ui, state, out, at, 170.0, &items)
@@ -319,7 +319,7 @@ fn list(
 
 /// The options menu's Pop out row, or its Dock row while the dashboard is out.
 fn pop_out_item(view: &View) -> Item {
-    let tip = "Pop the dashboard out into a window of its own.";
+    let tip = "Open the dashboard in a separate window.";
     match (&view.pop_out.not, view.pop_out.on) {
         (Some(why), _) => Item::new(
             Glyph::ArrowSquareOut,
@@ -365,16 +365,16 @@ fn options_items(view: &View, state: &State) -> (Vec<Item>, Vec<Item>) {
         Item::new(
             Glyph::Magnifier,
             "Find a Feature",
-            "",
-            "Find a feature: search every setting and window by name.",
-            Act::Unported,
+            "/ra find",
+            "Open Find a Feature to search by name or function and go directly to a result.",
+            open_or_unported(Window::FindFeature),
         ),
         pop_out_item(view),
         Item::new(
             Glyph::Info,
             "Why Is It Doing That?",
             "",
-            "Says in chat what the bot is doing and why.",
+            "Says in chat what the macro is doing and why.",
             Act::Ask(Request::Why),
         ),
         switch_item(view, Glyph::Crosshair, Setting::FightSelected),
@@ -392,7 +392,7 @@ fn options_items(view: &View, state: &State) -> (Vec<Item>, Vec<Item>) {
             Glyph::Hourglass,
             "Timed Commands",
             "",
-            "Opens the Timed Commands window: chat commands said every so many seconds.",
+            "Set chat commands to run at regular intervals.",
             open_or_unported(Window::TimedCommands),
         ),
         Item::new(
@@ -406,14 +406,14 @@ fn options_items(view: &View, state: &State) -> (Vec<Item>, Vec<Item>) {
             Glyph::Coins,
             "Trade Shop",
             "",
-            "Sell from a shop of your own.",
+            "Open Trade Shop to sell items and respond to buyers' tells.",
             open_or_unported(Window::TradeShop),
         ),
         Item::new(
             Glyph::Sword,
             "Dirty Fighting Heights",
             "",
-            "Opens the Settings window on its Combat tab, where the Dirty Fighting rows set the attack heights.",
+            "Open Combat settings to choose attack heights for Dirty Fighting.",
             if has(Window::DirtyFighting) {
                 Act::Ask(Request::Open(Window::DirtyFighting))
             } else {
@@ -424,7 +424,7 @@ fn options_items(view: &View, state: &State) -> (Vec<Item>, Vec<Item>) {
             Glyph::X,
             "Clear Busy",
             "",
-            "Clears the client's busy state when it sticks and stops your character.",
+            "Clear the busy state and stop the character at its current location.",
             Act::Ask(Request::ClearBusy),
         ),
         Item::new(
@@ -441,7 +441,7 @@ fn options_items(view: &View, state: &State) -> (Vec<Item>, Vec<Item>) {
             Glyph::Info,
             "Show Bot Activity",
             on(state.prefs.show_activity),
-            "The line under the header: what the bot does now.",
+            "Show the macro's current action below the header.",
             Act::Prefs(|s| s.prefs.show_activity = !s.prefs.show_activity),
         ),
         Item::new(
@@ -505,7 +505,7 @@ fn replenish_item(view: &View) -> Item {
         Glyph::Cross,
         "Replenish Vitals",
         hint,
-        "Health, stamina and mana are restored as your settings say. Turned off, none of them are until you turn it back on. Your settings are kept, and Emergency Heal At still heals.\nThe Recharge drawer has a box for each.",
+        "Automatically restore health, stamina and mana. Toggle each vital under Recharge. Turning this off keeps your settings and leaves Emergency Heal At active.",
         if ticked.is_empty() {
             Act::None
         } else {
@@ -687,7 +687,7 @@ fn char_items(view: &View) -> Vec<Item> {
             Glyph::Hourglass,
             "Quest Timers",
             "",
-            "Opens the Journal on its Timers tab, which says when each quest can be done again.",
+            "Open Timers in the Journal to see when you can repeat each quest.",
             if view.has(Window::QuestTimers) {
                 Act::Ask(Request::Open(Window::QuestTimers))
             } else {
@@ -698,7 +698,7 @@ fn char_items(view: &View) -> Vec<Item> {
             Glyph::Heart,
             "Pets",
             "/ra pets",
-            "Opens the Items window at its Pets section, with the essences you carry, the combat pets' summon order and the healing and cosmetic pets.",
+            "Open Pets in the Items window to view essences, combat pet summon order, healing pets and cosmetic pets.",
             if view.has(Window::Pets) {
                 Act::Ask(Request::Open(Window::Pets))
             } else {
@@ -723,7 +723,7 @@ fn char_items(view: &View) -> Vec<Item> {
             Glyph::SortAscending,
             "Item Count",
             "",
-            "Turns on Item Counts and opens the Inventory. Right-click an item there and choose to count it on the screen.",
+            "Enable Item Counts and open Inventory. Right-click an item to track it on screen.",
             if view.has(Window::ItemCounts) {
                 Act::Ask(Request::Open(Window::ItemCounts))
             } else {
@@ -733,9 +733,13 @@ fn char_items(view: &View) -> Vec<Item> {
         Item::new(
             Glyph::Globe,
             "Global Inventory",
-            "",
-            "Every character's items.",
-            Act::Unported,
+            "/ra ginv",
+            "Search Global Inventory for items carried or equipped by your characters and items in storage containers they have opened.",
+            if view.has(Window::GlobalInventory) {
+                Act::Ask(Request::Toggle(Window::GlobalInventory))
+            } else {
+                Act::Unported
+            },
         ),
     ];
     // A server's own window shows only on its server.
@@ -863,7 +867,7 @@ fn file_items(view: &View, kind: FileKind) -> Vec<Item> {
             Glyph::Files,
             "Save As",
             "",
-            &format!("Save the {word} in use under another name; that one is in use after."),
+            &format!("Save the current {word} under a new name and switch to the copy."),
             act(
                 FileVerb::SaveAs,
                 open(Popup::Name(kind, FileVerb::SaveAs), ""),
@@ -890,7 +894,7 @@ fn file_items(view: &View, kind: FileKind) -> Vec<Item> {
             Glyph::X,
             "Move to Deleted",
             "",
-            &format!("Move the {word} in use to the Deleted folder beside it."),
+            &format!("Move the current {word} to the adjacent Deleted folder."),
             act(
                 FileVerb::Delete,
                 open(Popup::Confirm(kind, FileVerb::Delete), ""),
@@ -1078,7 +1082,7 @@ fn confirm(
     let (title, line, yes) = match verb {
         FileVerb::Delete => (
             format!("Move {current} to Deleted?"),
-            "It can be moved back out of the Deleted folder.",
+            "You can restore it from the Deleted folder.",
             "Move",
         ),
         FileVerb::SaveAs => (
@@ -1088,7 +1092,7 @@ fn confirm(
         ),
         _ => (
             format!("Read {current} again?"),
-            "What changed since it was last saved is put back.",
+            "Discard changes since the last save.",
             "Reload",
         ),
     };

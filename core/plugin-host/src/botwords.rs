@@ -94,10 +94,17 @@ pub enum Word {
     /// RynthAi's `/ra timed` with the words after it: Timed Commands
     /// ([`crate::automation::timed`]).
     Timed(Vec<String>),
+    /// RynthAi's `/ra tradeshop` with the words after it: the Trade Shop
+    /// ([`crate::automation::trade_shop`]).
+    TradeShop(Vec<String>),
     /// RynthAi's `/ra kits` with the words after it: Make kits and Make kits when low.
     Kits(Vec<String>),
     /// RynthAi's `/ra autoconfirm` with the words after it: Auto-confirm crafting.
     AutoConfirm(Vec<String>),
+    /// RynthAi's `/ra healothers`: Heal Others on, off, toggled (none) or its status.
+    HealOthers(Option<HealOthersWord>),
+    /// `/ra tinker` with the words after it: the Crafting window's tinkering calculator.
+    Tinker(Vec<String>),
     /// A word Auto-Heal answers by its own setting `key` with `value`, saying later what came of
     /// it: RynthAi's `/ra recharge` and its one-touch `/ra heal`, `/ra stam` and `/ra mana`.
     Vitals {
@@ -105,6 +112,17 @@ pub enum Word {
         value: &'static str,
     },
 }
+
+/// What `/ra healothers` asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HealOthersWord {
+    On,
+    Off,
+    Status,
+}
+
+/// How `/ra healothers` is typed.
+pub const HEAL_OTHERS_USAGE: &str = "/ra healothers [on|off|status]";
 
 /// How `/ra norecharge` is typed.
 pub const NO_RECHARGE_USAGE: &str = "/ra norecharge [hp|stam|mana|all] [on|off]";
@@ -354,11 +372,36 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
         ("ra", "ammo") => Ok(Word::Ammo(words.get(1..).unwrap_or_default().to_vec())),
         ("ra", "metamgr") => Ok(Word::MetaMgr(words.get(1..).unwrap_or_default().to_vec())),
         ("ra", "timed") => Ok(Word::Timed(words.get(1..).unwrap_or_default().to_vec())),
+        ("ra", "tradeshop") => Ok(Word::TradeShop(words.get(1..).unwrap_or_default().to_vec())),
         // The chat box answers it as it is typed, from the Journal's Spawns tab.
+        ("ra", "find") => Err(
+            "Enter /ra find directly in chat to open Find a Feature with your search terms.".into(),
+        ),
+        ("ra", "ginv") => Err(
+            "Enter /ra ginv directly in chat to use Global Inventory.".into(),
+        ),
+        ("ra", "translate") => Err(
+            "Enter /ra translate directly in chat to use Chat Translate.".into(),
+        ),
         ("ra", "mobwhere") => Err(
             "Type /ra mobwhere yourself: the Journal's Spawns tab answers it in the chat.".into(),
         ),
         ("ra", "kits") => Ok(Word::Kits(words.get(1..).unwrap_or_default().to_vec())),
+        // RynthAi's `/ra combat on|off`, the Combat switch; alone it says how it stands.
+        ("ra", "combat") => match w(1).as_str() {
+            "" => Ok(Word::Get(BotFeature::Combat)),
+            "on" | "1" | "true" => Ok(Word::Set(BotFeature::Combat, true)),
+            "off" | "0" | "false" => Ok(Word::Set(BotFeature::Combat, false)),
+            _ => Err("Usage: /ra combat on|off".to_owned()),
+        },
+        ("ra", "healothers") => match w(1).as_str() {
+            "" | "toggle" => Ok(Word::HealOthers(None)),
+            "on" | "1" | "true" => Ok(Word::HealOthers(Some(HealOthersWord::On))),
+            "off" | "0" | "false" => Ok(Word::HealOthers(Some(HealOthersWord::Off))),
+            "status" | "list" | "?" => Ok(Word::HealOthers(Some(HealOthersWord::Status))),
+            _ => Err(format!("Usage: {HEAL_OTHERS_USAGE}")),
+        },
+        ("ra", "tinker") => Ok(Word::Tinker(words.get(1..).unwrap_or_default().to_vec())),
         ("ra", "autoconfirm") => Ok(Word::AutoConfirm(
             words.get(1..).unwrap_or_default().to_vec(),
         )),
@@ -681,6 +724,29 @@ mod tests {
         assert_eq!(scribe("scribe readafter off"), ok(S::ReadAfter(false)));
         assert!(scribe("scribe make").is_err());
         assert!(scribe("scribe readafter maybe").is_err());
+    }
+
+    #[test]
+    fn the_heal_others_word_reads_on_off_toggle_and_status() {
+        use super::HealOthersWord as H;
+        let ho = |s: &str| read("ra", &words(s));
+        assert_eq!(ho("healothers"), Ok(Word::HealOthers(None)));
+        assert_eq!(ho("healothers on"), Ok(Word::HealOthers(Some(H::On))));
+        assert_eq!(ho("healothers OFF"), Ok(Word::HealOthers(Some(H::Off))));
+        assert_eq!(
+            ho("healothers status"),
+            Ok(Word::HealOthers(Some(H::Status)))
+        );
+        assert!(ho("healothers maybe").is_err());
+    }
+
+    #[test]
+    fn the_combat_word_turns_the_combat_switch() {
+        let ra = |s: &str| read("ra", &words(s));
+        assert_eq!(ra("combat on"), Ok(Word::Set(BotFeature::Combat, true)));
+        assert_eq!(ra("combat OFF"), Ok(Word::Set(BotFeature::Combat, false)));
+        assert_eq!(ra("combat"), Ok(Word::Get(BotFeature::Combat)));
+        assert!(ra("combat maybe").is_err());
     }
 
     #[test]

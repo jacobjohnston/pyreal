@@ -1,0 +1,95 @@
+{
+ "version": 2,
+ "hash": "lvl90 heavy-shield",
+ "level": 90,
+ "plan": {
+  "innate": [
+   100,
+   60,
+   100,
+   50,
+   10,
+   10
+  ],
+  "specialized": [
+   "HeavyWeapons",
+   "MeleeDefense",
+   "Shield",
+   "DirtyFighting"
+  ],
+  "trained": [
+   "Healing",
+   "ArcaneLore",
+   "MissileWeapons",
+   "ItemEnchantment",
+   "CreatureEnchantment",
+   "LifeMagic",
+   "ManaConversion"
+  ],
+  "weights": {
+   "MeleeDefense": 89,
+   "Strength": 76,
+   "Coordination": 74,
+   "Quickness": 68,
+   "Endurance": 66,
+   "Focus": 62,
+   "Self": 57,
+   "Health": 65,
+   "Stamina": 53,
+   "Mana": 39,
+   "LifeMagic": 73,
+   "CreatureEnchantment": 70,
+   "ItemEnchantment": 70,
+   "ArcaneLore": 63,
+   "ManaConversion": 63,
+   "DirtyFighting": 60,
+   "Shield": 70,
+   "MagicDefense": 56,
+   "Healing": 54,
+   "Run": 49,
+   "Loyalty": 46,
+   "Jump": 28,
+   "HeavyWeapons": 100,
+   "MissileWeapons": 25
+  },
+  "other": 0
+ },
+ "heritage": 4,
+ "gender": 1,
+ "gear": "better",
+ "place_tier": 4,
+ "seed": 9002,
+ "items": [
+  {
+   "class": 22449,
+   "count": 1
+  },
+  {
+   "class": 632,
+   "count": 1
+  },
+  {
+   "class": 15268,
+   "count": 1
+  },
+  {
+   "class": 15269,
+   "count": 1
+  },
+  {
+   "class": 15270,
+   "count": 1
+  },
+  {
+   "class": 690,
+   "count": 20
+  },
+  {
+   "class": 20631,
+   "count": 60
+  }
+ ],
+ "extras": {
+  "quest_credits": true
+ }
+}

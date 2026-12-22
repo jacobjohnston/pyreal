@@ -1,0 +1,311 @@
+{
+  "area": "RynthLua",
+  "features": [
+    {
+      "id": "lua.lua-window",
+      "name": "Lua",
+      "plugin": "RynthLua",
+      "group": "Scripts",
+      "summary": "The Lua window: your scripts, their consoles and a script editor. The top line shows how many scripts are running.",
+      "where": ["RynthCore bar > Lua", "RynthAi dashboard > Lua", "Settings > Hotkeys > Action > Open/close Lua"],
+      "open": "/rc ui open Lua",
+      "keywords": ["lua", "scripts", "scripting", "ub lua", "ub script", "utilitybelt", "utility belt", "script panel", "lua panel", "lua window", "rynthlua", "code"]
+    },
+    {
+      "id": "lua.script-list",
+      "name": "Scripts",
+      "plugin": "RynthLua",
+      "group": "Scripts",
+      "summary": "Every script you have, with a green dot on the running ones and its description. Click a row to see that script's console below.",
+      "where": ["Lua > Scripts"],
+      "command": "/lua list",
+      "open": "/rc ui open Lua",
+      "keywords": ["script list", "my scripts", "list scripts", "which scripts", "running scripts", "installed scripts", "description"]
+    },
+    {
+      "id": "lua.start-script",
+      "name": "Run",
+      "plugin": "RynthLua",
+      "group": "Scripts",
+      "summary": "Starts a script from its file. Several scripts can run at once; starting one that already runs restarts it.",
+      "where": ["Lua > Scripts > Run"],
+      "command": "/lua start <script>",
+      "open": "/rc ui open Lua",
+      "keywords": ["start", "run script", "start script", "launch", "load script", "play", "execute", "/lua run"]
+    },
+    {
+      "id": "lua.stop-script",
+      "name": "Stop",
+      "plugin": "RynthLua",
+      "group": "Scripts",
+      "summary": "Stops a running script. Its windows close and anything it set up (chat commands, queued actions) goes with it.",
+      "where": ["Lua > Scripts > Stop", "Lua > Editor > Stop"],
+      "command": "/lua stop <script>|all",
+      "open": "/rc ui open Lua",
+      "keywords": ["stop", "end script", "kill script", "halt", "cancel", "turn off script"]
+    },
+    {
+      "id": "lua.stop-all",
+      "name": "Stop all",
+      "plugin": "RynthLua",
+      "group": "Scripts",
+      "summary": "Stops every running script at once. The button shows while two or more scripts are running.",
+      "where": ["Lua > Stop all"],
+      "command": "/lua stop all",
+      "open": "/rc ui open Lua",
+      "keywords": ["stop everything", "stop all scripts", "kill all", "panic", "/lua stop"]
+    },
+    {
+      "id": "lua.restart-script",
+      "name": "Restart",
+      "plugin": "RynthLua",
+      "group": "Scripts",
+      "summary": "Stops a running script and starts it again from its file, for example after you changed it.",
+      "where": ["Lua > Scripts > Restart"],
+      "command": "/lua restart <script>",
+      "open": "/rc ui open Lua",
+      "keywords": ["reload script", "rerun", "restart script", "refresh script", "reset script"]
+    },
+    {
+      "id": "lua.autostart",
+      "name": "Auto: off",
+      "plugin": "RynthLua",
+      "group": "Scripts",
+      "summary": "Starts a script by itself when you log in: on every character, or on this character only. Other scripts stop at logout.",
+      "where": ["Lua > Scripts > Auto: off > Every character (global)", "Lua > Scripts > Auto: off > This character", "Lua > Scripts > Auto: all > Off"],
+      "command": "/lua autostart <script> none|global|character",
+      "open": "/rc ui open Lua",
+      "keywords": ["autostart", "auto start", "autorun", "auto run", "start at login", "on login", "startup", "always run", "global", "per character", "Auto: char", "Auto: all"]
+    },
+    {
+      "id": "lua.console",
+      "name": "Console",
+      "plugin": "RynthLua",
+      "group": "Scripts",
+      "summary": "Each script's own output and errors, with the line number of a mistake. Copy puts it on the clipboard; Clear empties it.",
+      "where": ["Lua > Scripts > Console > Copy", "Lua > Scripts > Console > Clear", "Lua > Editor > Console"],
+      "open": "/rc ui open Lua",
+      "keywords": ["output", "log", "print", "errors", "error message", "debug", "script error", "copy output", "clear output", "line number"]
+    },
+    {
+      "id": "lua.exec-in-script",
+      "name": "Exec",
+      "plugin": "RynthLua",
+      "group": "Scripts",
+      "summary": "Type a line of Lua and run it inside the running script you selected, to check or change its values while it runs.",
+      "where": ["Lua > Scripts > Exec"],
+      "command": "/lua execin <script> <code>",
+      "open": "/rc ui open Lua",
+      "keywords": ["execin", "run line", "immediate", "repl", "type code", "change variable", "inspect script"]
+    },
+    {
+      "id": "lua.exec",
+      "name": "/lua exec",
+      "plugin": "RynthLua",
+      "group": "Scripts",
+      "summary": "Runs a bit of Lua typed straight into chat as a throwaway script. Its output goes to the Lua window's console.",
+      "where": ["Chat bar > /lua exec"],
+      "command": "/lua exec <code>",
+      "keywords": ["exec", "run code", "one line", "chat lua", "quick code", "test code", "/ub lexec", "lexec"]
+    },
+    {
+      "id": "lua.editor",
+      "name": "Editor",
+      "plugin": "RynthLua",
+      "group": "Scripts",
+      "summary": "A Lua editor with coloured code. Run tries what you typed straight away; Stop ends it. Unsaved text is kept for next time.",
+      "where": ["Lua > Editor", "Lua > Editor > Run"],
+      "open": "/rc ui open Lua",
+      "keywords": ["edit script", "write script", "code editor", "notepad", "syntax highlight", "editor tab", "try code", "scratch"]
+    },
+    {
+      "id": "lua.open-in-editor",
+      "name": "Open in editor",
+      "plugin": "RynthLua",
+      "group": "Scripts",
+      "summary": "Opens the selected script in the Editor tab so you can change it. For a folder script it opens the main file.",
+      "where": ["Lua > Scripts > Open in editor"],
+      "open": "/rc ui open Lua",
+      "keywords": ["edit", "open script", "change script", "modify", "view code", "index.lua"]
+    },
+    {
+      "id": "lua.save-script",
+      "name": "Save",
+      "plugin": "RynthLua",
+      "group": "Scripts",
+      "summary": "Type a name in the Script name box and press Save: the editor's text becomes a script that shows in the Scripts list.",
+      "where": ["Lua > Editor > Save"],
+      "open": "/rc ui open Lua",
+      "keywords": ["save script", "script name", "name script", "store", "keep script", "file"]
+    },
+    {
+      "id": "lua.new-script",
+      "name": "New",
+      "plugin": "RynthLua",
+      "group": "Scripts",
+      "summary": "Clears the editor and the name box to start a new script.",
+      "where": ["Lua > Editor > New"],
+      "open": "/rc ui open Lua",
+      "keywords": ["new script", "blank", "create script", "make script", "empty editor"]
+    },
+    {
+      "id": "lua.delete-script",
+      "name": "Delete",
+      "plugin": "RynthLua",
+      "group": "Scripts",
+      "summary": "Removes the named script from the list. It isn't destroyed: the file is kept as a backup. Folder scripts are deleted in Explorer.",
+      "where": ["Lua > Editor > Delete"],
+      "open": "/rc ui open Lua",
+      "keywords": ["delete script", "remove script", "trash", "erase", "backup", "bak", "undelete"]
+    },
+    {
+      "id": "lua.script-windows",
+      "name": "Script windows",
+      "plugin": "RynthLua",
+      "group": "HUD",
+      "summary": "Scripts can draw their own windows: trackers, settings forms, lists with buttons. Open or close them from the bar; your choice is kept per character.",
+      "where": ["RynthCore bar > Script windows > (script name) > (window title)"],
+      "command": "/lua hud show|hide|toggle <script>/<hud>",
+      "keywords": ["hud", "huds", "lua hud", "ub hud", "views", "script window", "overlay", "tracker", "scripts menu", "show hud", "hide hud", "toggle hud", "imgui"]
+    },
+    {
+      "id": "lua.script-window-list",
+      "name": "/lua hud list",
+      "plugin": "RynthLua",
+      "group": "HUD",
+      "summary": "Lists every script window in chat, marked when it is shown, has an error, or is left out of the bar's menu.",
+      "where": ["Chat bar > /lua hud list"],
+      "command": "/lua hud list",
+      "keywords": ["list huds", "which huds", "hud names", "find hud", "missing hud", "script windows list"]
+    },
+    {
+      "id": "lua.script-window-popout",
+      "name": "Pop out into a floating window",
+      "plugin": "RynthLua",
+      "group": "Windows",
+      "summary": "Moves a script window out of the game into its own window you can put anywhere, even a second monitor. It remembers that and where.",
+      "where": ["(script window) > Pop out into a floating window", "(script window) > Dock back into the game window"],
+      "keywords": ["pop out", "popout", "pop-out", "undock", "dock", "second monitor", "detach", "separate window", "floating", "hud pop out"]
+    },
+    {
+      "id": "lua.script-window-errors",
+      "name": "Script window errors",
+      "plugin": "RynthLua",
+      "group": "HUD",
+      "summary": "When a script window's code fails, it keeps its last picture with the error in red on top, and the script's console says why.",
+      "where": ["(script window)", "Lua > Scripts > Console"],
+      "open": "/rc ui open Lua",
+      "keywords": ["hud error", "red text", "broken hud", "hud stopped", "window frozen", "hud not updating"]
+    },
+    {
+      "id": "lua.memory-guard",
+      "name": "Memory guard",
+      "plugin": "RynthLua",
+      "group": "Scripts",
+      "summary": "Stops a script that uses memory so fast it would crash the game, and says so in chat and in its console. Fix it, then start it again.",
+      "where": ["Chat (the stop message)", "Lua > Scripts > Console"],
+      "open": "/rc ui open Lua",
+      "keywords": ["out of memory", "memory", "crash", "client crash", "script stopped", "oom", "memory leak", "safety", "protection"]
+    },
+    {
+      "id": "lua.no-freeze",
+      "name": "Scripts can't freeze the game",
+      "plugin": "RynthLua",
+      "group": "Scripts",
+      "summary": "Scripts share a small slice of time each game tick, so a busy or stuck loop slows its script down instead of freezing your client.",
+      "where": ["Lua > Scripts"],
+      "open": "/rc ui open Lua",
+      "keywords": ["lag", "freeze", "hang", "stuck", "infinite loop", "performance", "fps", "cpu", "slow"]
+    },
+    {
+      "id": "lua.resume-after-reload",
+      "name": "Scripts resume after a reload",
+      "plugin": "RynthLua",
+      "group": "Scripts",
+      "summary": "After a reload of RynthCore or RynthLua, the scripts you started by hand start again by themselves, along with your autostart ones.",
+      "where": ["RynthCore bar > Engine reload (RL)", "Lua > Scripts"],
+      "open": "/rc ui open Lua",
+      "keywords": ["reload", "hot reload", "RL", "resume", "scripts gone", "scripts stopped after reload", "keep running", "restore"]
+    },
+    {
+      "id": "lua.examples",
+      "name": "Example - Hello",
+      "plugin": "RynthLua",
+      "group": "Help",
+      "summary": "Three starter scripts come with RynthLua: Example - Hello, Example - Wisp Essence and Example - Tells. Run them or open them to learn.",
+      "where": ["Lua > Scripts > Example - Hello", "Lua > Scripts > Example - Wisp Essence", "Lua > Scripts > Example - Tells"],
+      "open": "/rc ui open Lua",
+      "keywords": ["example", "examples", "sample", "starter", "demo", "tutorial", "learn lua", "wisp", "essence", "tells", "hello world"]
+    },
+    {
+      "id": "lua.script-folder",
+      "name": "Scripts folder",
+      "plugin": "RynthLua",
+      "group": "Scripts",
+      "summary": "Scripts live in C:\\Games\\RynthSuite\\RynthLua\\Scripts: one file each, or a folder with an index.lua for bigger scripts.",
+      "where": ["Lua > Scripts", "C:\\Games\\RynthSuite\\RynthLua\\Scripts"],
+      "open": "/rc ui open Lua",
+      "keywords": ["where are scripts", "install script", "add script", "copy script", "folder", "file location", "index.lua", "script.json", "download script"]
+    },
+    {
+      "id": "lua.utilitybelt-scripts",
+      "name": "UtilityBelt scripts",
+      "plugin": "RynthLua",
+      "group": "Scripts",
+      "summary": "Lua made for UtilityBelt mostly runs as it is, script windows included; usually only the lines that load modules need changing.",
+      "where": ["Lua > Scripts", "Lua > Editor"],
+      "open": "/rc ui open Lua",
+      "keywords": ["ub", "ub lua", "ub script", "utilitybelt", "utility belt", "decal", "port script", "convert", "compatible", "ub views", "ubviews"]
+    },
+    {
+      "id": "lua.script-commands",
+      "name": "Script commands",
+      "plugin": "RynthLua",
+      "group": "Scripts",
+      "summary": "Running scripts can add their own chat commands. Type them as the script says, or after /lua; /lua with nothing shows the ones there now.",
+      "where": ["Chat bar > /lua"],
+      "command": "/lua <command> [args]",
+      "keywords": ["custom command", "slash command", "chat command", "script command", "my command", "register command"]
+    },
+    {
+      "id": "lua.help",
+      "name": "/lua",
+      "plugin": "RynthLua",
+      "group": "Help",
+      "summary": "Shows every Lua chat command and the commands your running scripts added.",
+      "where": ["Chat bar > /lua"],
+      "command": "/lua help",
+      "keywords": ["help", "commands", "usage", "lua commands", "?"]
+    },
+    {
+      "id": "lua.meta-start-script",
+      "name": "/ra lua",
+      "plugin": "RynthLua",
+      "group": "Metas",
+      "summary": "Start, stop or restart scripts from a RynthAi meta's chat command action, or by typing it. Works with every /lua command.",
+      "where": ["Chat bar > /ra lua"],
+      "command": "/ra lua start <script>",
+      "keywords": ["meta", "vtank", "chat command action", "meta starts script", "run script from meta", "ra lua", "/ra lua stop"]
+    },
+    {
+      "id": "lua.rynthai-from-scripts",
+      "name": "RynthAi: loaded",
+      "plugin": "RynthLua",
+      "group": "Scripts",
+      "summary": "With RynthAi loaded, scripts can use its macro, navigation and meta features and help choose its attacks and heals.",
+      "where": ["Lua > RynthAi: loaded", "Lua > RynthAi: not loaded"],
+      "open": "/rc ui open Lua",
+      "keywords": ["rynthai", "macro", "bot", "nav", "meta", "combat hook", "attack handler", "heal handler", "control bot"]
+    },
+    {
+      "id": "lua.write-your-own",
+      "name": "Write your own scripts",
+      "plugin": "RynthLua",
+      "group": "Help",
+      "summary": "Make your own scripts: react to chat, kills and vitals, use items, cast spells, read what's around you, save settings and draw windows.",
+      "where": ["Lua > Editor", "RynthSuite docs > RYNTHLUA.md"],
+      "open": "/rc ui open Lua",
+      "keywords": ["api", "documentation", "docs", "reference", "how to", "scripting guide", "functions", "events", "programming", "vs code", "autocomplete"]
+    }
+  ]
+}

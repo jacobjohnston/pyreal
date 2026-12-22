@@ -1,0 +1,4825 @@
+{
+  "area": "RynthAi",
+  "features": [
+    {
+      "id": "ai.find-a-feature",
+      "name": "Find a Feature",
+      "plugin": "RynthAi",
+      "group": "Help",
+      "summary": "Search every RynthSuite feature by name or by what it does, and open the place it lives.",
+      "where": [
+        "Dashboard ⋯ > Find a feature"
+      ],
+      "command": "/ra find [words]",
+      "open": "/ra find",
+      "keywords": [
+        "search",
+        "help",
+        "where is",
+        "how do i",
+        "lookup",
+        "find"
+      ]
+    },
+    {
+      "id": "ai.why",
+      "name": "Why is it doing that?",
+      "plugin": "RynthAi",
+      "group": "Help",
+      "summary": "A one-line diagnosis in chat: why the bot is standing idle, or what it is attacking and why.",
+      "where": [
+        "Dashboard ⋯ > Why is it doing that?",
+        "Dashboard > bot activity line (click)"
+      ],
+      "command": "/ra why",
+      "keywords": [
+        "idle",
+        "stuck",
+        "standing still",
+        "not attacking",
+        "not doing anything",
+        "afk",
+        "diagnose",
+        "broken"
+      ]
+    },
+    {
+      "id": "ai.clear-busy",
+      "name": "Clear busy",
+      "plugin": "RynthAi",
+      "group": "Help",
+      "summary": "When the hourglass stays and nothing can be used, clear the busy state. Panic also cancels the attack, goes to peace and stops moving.",
+      "where": [
+        "Dashboard ⋯ > Clear busy"
+      ],
+      "command": "/ra clearbusy | /ra panic",
+      "keywords": [
+        "hourglass",
+        "busy",
+        "stuck",
+        "too busy",
+        "frozen",
+        "can't use",
+        "reset",
+        "panic"
+      ]
+    },
+    {
+      "id": "ai.report-problem",
+      "name": "Report a Problem or Feature",
+      "plugin": "RynthAi",
+      "group": "Help",
+      "summary": "Tell the staff what went wrong or what you'd like; your recent log can go with it (View shows what is sent).",
+      "where": [
+        "Dashboard ⋯ > Report a Problem or Feature",
+        "Dashboard > REPORT A PROBLEM OR FEATURE",
+        "Settings > Report a problem",
+        "Dashboard ⋯ > Show Report button",
+        "RynthCore bar > right-click the grip > Report a problem..."
+      ],
+      "command": "/rc report",
+      "open": "/rc report",
+      "keywords": [
+        "bug",
+        "bug report",
+        "issue",
+        "crash",
+        "suggestion",
+        "feature request",
+        "idea",
+        "feedback",
+        "staff",
+        "support"
+      ]
+    },
+    {
+      "id": "ai.ra-help",
+      "name": "RynthAi commands",
+      "plugin": "RynthAi",
+      "group": "Help",
+      "summary": "Lists RynthAi's chat commands; /ra vtkeys lists the VTank-style ones.",
+      "where": [
+        "Chat command (no button)"
+      ],
+      "command": "/ra help",
+      "keywords": [
+        "commands",
+        "command list",
+        "/ra",
+        "usage",
+        "chat commands"
+      ]
+    },
+    {
+      "id": "ai.version",
+      "name": "RynthAi version",
+      "plugin": "RynthAi",
+      "group": "Help",
+      "summary": "Shows RynthAi's version and build date and the engine it runs on; /ra server says which server RynthCore thinks this is.",
+      "where": [
+        "Chat command (no button)"
+      ],
+      "command": "/ra version | /ra server",
+      "keywords": [
+        "build",
+        "update",
+        "which version",
+        "server",
+        "world"
+      ]
+    },
+    {
+      "id": "ai.logs-debug",
+      "name": "Logs and debugging",
+      "plugin": "RynthAi",
+      "group": "Help",
+      "summary": "Turn debug lines in chat on or off, pick which categories are traced, and open or tidy the log folder.",
+      "where": [
+        "Settings > Diagnostics > Debug to chat",
+        "Settings > Diagnostics > Log Folder"
+      ],
+      "command": "/ra debug [on|off] | /ra trace [status|list|all|<category> on|off] | /ra logs [open|prune|flush|file]",
+      "open": "/rc settings Diagnostics",
+      "keywords": [
+        "log",
+        "logs",
+        "debug",
+        "trace",
+        "log file",
+        "diagnostics"
+      ]
+    },
+    {
+      "id": "ai.dashboard",
+      "name": "RynthAi dashboard",
+      "plugin": "RynthAi",
+      "group": "Windows",
+      "summary": "RynthAi's main window: Run/Stop, the five system keys, what the bot is doing, your target and vitals, and buttons to every RynthAi window.",
+      "where": [
+        "RynthCore bar > RynthAi"
+      ],
+      "keywords": [
+        "main window",
+        "bot window",
+        "vtank",
+        "virindi tank",
+        "hud",
+        "macro window",
+        "panel",
+        "remote"
+      ]
+    },
+    {
+      "id": "ai.run-stop",
+      "name": "RUN / STOP",
+      "plugin": "RynthAi",
+      "group": "Settings",
+      "summary": "Starts or stops the macro. Pause stops it and starts it again after the seconds you give (60 by default).",
+      "where": [
+        "Dashboard > RUN",
+        "Classic look > Options > Run Macro",
+        "Mini Remote > Toggles > Macro"
+      ],
+      "command": "/ra start | /ra stop | /ra pause [sec]",
+      "keywords": [
+        "start",
+        "stop",
+        "pause",
+        "resume",
+        "macro",
+        "bot",
+        "turn on",
+        "turn off",
+        "go",
+        "afk"
+      ]
+    },
+    {
+      "id": "ai.combat-key",
+      "name": "Combat",
+      "plugin": "RynthAi",
+      "group": "Combat",
+      "summary": "Turns fighting on or off. Right-click the key for the Monsters panel.",
+      "where": [
+        "Dashboard > Combat key",
+        "Classic look > Options > Enable Combat",
+        "Mini Remote > Toggles > Combat"
+      ],
+      "settings": [
+        "EnableCombat"
+      ],
+      "keywords": [
+        "fight",
+        "attack",
+        "kill",
+        "combat on",
+        "combat off",
+        "pk"
+      ]
+    },
+    {
+      "id": "ai.buffing-key",
+      "name": "Buffing",
+      "plugin": "RynthAi",
+      "group": "Buffs",
+      "summary": "Turns buffing on or off. Right-click the key for the buffing settings.",
+      "where": [
+        "Dashboard > Buffing key",
+        "Settings > Buffing > Enable Buffing",
+        "Classic look > Buffs > Buffing",
+        "Mini Remote > Toggles > Buff"
+      ],
+      "open": "/rc settings Buffing",
+      "settings": [
+        "EnableBuffing"
+      ],
+      "keywords": [
+        "buff",
+        "buffs on",
+        "buffs off",
+        "self buff"
+      ]
+    },
+    {
+      "id": "ai.navigation-key",
+      "name": "Navigation",
+      "plugin": "RynthAi",
+      "group": "Navigation",
+      "summary": "Turns route following on or off. Right-click the key for the Nav panel.",
+      "where": [
+        "Dashboard > Navigation key",
+        "Classic look > Options > Enable Navigation",
+        "Mini Remote > Toggles > Nav"
+      ],
+      "settings": [
+        "EnableNavigation"
+      ],
+      "keywords": [
+        "nav",
+        "route",
+        "walk",
+        "move",
+        "navigation on"
+      ]
+    },
+    {
+      "id": "ai.looting-key",
+      "name": "Looting",
+      "plugin": "RynthAi",
+      "group": "Looting",
+      "summary": "Turns looting on or off. Right-click the key for the Loot Editor on the loot profile in use.",
+      "where": [
+        "Dashboard > Looting key",
+        "Settings > Looting > Enable Looting",
+        "Classic look > Loot > Looting",
+        "Mini Remote > Toggles > Loot"
+      ],
+      "open": "/rc settings Looting",
+      "settings": [
+        "EnableLooting"
+      ],
+      "keywords": [
+        "loot",
+        "loot on",
+        "loot off",
+        "corpses"
+      ]
+    },
+    {
+      "id": "ai.meta-key",
+      "name": "Meta",
+      "plugin": "RynthAi",
+      "group": "Metas",
+      "summary": "Turns the meta (your rules) on or off. Right-click the key for the Meta panel.",
+      "where": [
+        "Dashboard > Meta key",
+        "Classic look > Options > Enable Meta",
+        "Mini Remote > Toggles > Meta"
+      ],
+      "settings": [
+        "EnableMeta"
+      ],
+      "keywords": [
+        "meta on",
+        "meta off",
+        "macro rules",
+        "vtank meta",
+        "state"
+      ]
+    },
+    {
+      "id": "ai.force-rebuff",
+      "name": "Force rebuff",
+      "plugin": "RynthAi",
+      "group": "Buffs",
+      "summary": "Recasts all your buffs now. Right-click the button (or Cancel) stops a force rebuff.",
+      "where": [
+        "Dashboard > Force rebuff button",
+        "Classic look > Options > Force Buff",
+        "Classic look > Buffs > Rebuff all",
+        "Mini Remote > Rebuff > FB"
+      ],
+      "command": "/ra forcebuff | /ra cancelforcebuff | /ra buff force|cancel",
+      "keywords": [
+        "rebuff",
+        "rebuff all",
+        "recast",
+        "refresh buffs",
+        "buff now",
+        "fb",
+        "cfb",
+        "cancel buff"
+      ]
+    },
+    {
+      "id": "ai.bot-activity",
+      "name": "Show bot activity",
+      "plugin": "RynthAi",
+      "group": "HUD",
+      "summary": "The line under the dashboard header with what the bot is doing and the meta's state. Click it for the diagnosis.",
+      "where": [
+        "Dashboard ⋯ > Show bot activity"
+      ],
+      "keywords": [
+        "status line",
+        "doing",
+        "state",
+        "activity",
+        "meta state"
+      ]
+    },
+    {
+      "id": "ai.dashboard-footer",
+      "name": "Show FPS and timers",
+      "plugin": "RynthAi",
+      "group": "HUD",
+      "summary": "The dashboard footer with the frame rate and how long the bot and the client have been up.",
+      "where": [
+        "Dashboard ⋯ > Show FPS and timers"
+      ],
+      "keywords": [
+        "fps",
+        "frame rate",
+        "uptime",
+        "timer",
+        "footer"
+      ]
+    },
+    {
+      "id": "ai.dashboard-look",
+      "name": "Opacity and size",
+      "plugin": "RynthAi",
+      "group": "Windows",
+      "summary": "Make the dashboard more or less see-through, or bigger or smaller (Ctrl+wheel on its header).",
+      "where": [
+        "Dashboard ⋯ > OPACITY",
+        "Dashboard ⋯ > SIZE"
+      ],
+      "settings": [
+        "BgOpacity"
+      ],
+      "keywords": [
+        "transparent",
+        "transparency",
+        "opacity",
+        "bigger",
+        "smaller",
+        "zoom",
+        "scale",
+        "text size"
+      ]
+    },
+    {
+      "id": "ai.dashboard-lock",
+      "name": "Lock and minimize the dashboard",
+      "plugin": "RynthAi",
+      "group": "Windows",
+      "summary": "Lock the dashboard in place, or fold it to its header.",
+      "where": [
+        "Dashboard > lock button",
+        "Dashboard > minimize button"
+      ],
+      "settings": [
+        "WindowLocked",
+        "DashboardMinimized"
+      ],
+      "keywords": [
+        "lock",
+        "unlock",
+        "move",
+        "minimize",
+        "collapse",
+        "expand"
+      ]
+    },
+    {
+      "id": "ai.dashboard-pop-out",
+      "name": "Pop out",
+      "plugin": "RynthAi",
+      "group": "Windows",
+      "summary": "Moves the dashboard out of the game window into a floating window of its own; Dock puts it back.",
+      "where": [
+        "Dashboard ⋯ > Pop out",
+        "Dashboard ⋯ > Dock"
+      ],
+      "keywords": [
+        "pop out",
+        "dock",
+        "undock",
+        "second monitor",
+        "floating",
+        "separate window"
+      ]
+    },
+    {
+      "id": "ai.classic-look",
+      "name": "Classic look",
+      "plugin": "RynthAi",
+      "group": "Windows",
+      "summary": "The retail-style dashboard with tabs: Options, Profiles, Vitals, Monsters, Items, Consumables, Buffs, Route, Meta, Loot and Advanced (every setting, searchable).",
+      "where": [
+        "Dashboard ⋯ > Classic look",
+        "Settings > Interface > RynthAi Dashboard Look"
+      ],
+      "command": "/rc dashboard classic|modern|tab <name>",
+      "keywords": [
+        "retail",
+        "old look",
+        "classic",
+        "vtank look",
+        "tabs",
+        "modern",
+        "tuning"
+      ]
+    },
+    {
+      "id": "ai.target-bar",
+      "name": "Target bar",
+      "plugin": "RynthAi",
+      "group": "HUD",
+      "summary": "Shows the target's name and health at the bottom of the dashboard (the monster you select, or the one being fought).",
+      "where": [
+        "Dashboard > target button"
+      ],
+      "keywords": [
+        "target",
+        "target health",
+        "enemy health",
+        "selected"
+      ]
+    },
+    {
+      "id": "ai.target-stamina-mana",
+      "name": "Show Target Stamina / Mana",
+      "plugin": "RynthAi",
+      "group": "HUD",
+      "summary": "Also shows the target's stamina and mana, when it has been identified.",
+      "where": [
+        "Settings > Interface > Show Target Stamina / Mana"
+      ],
+      "open": "/rc settings Interface",
+      "settings": [
+        "ShowTargetStaminaMana"
+      ],
+      "keywords": [
+        "target mana",
+        "target stamina",
+        "appraise",
+        "monster mana"
+      ]
+    },
+    {
+      "id": "ai.vitals-bars",
+      "name": "Your vitals",
+      "plugin": "RynthAi",
+      "group": "HUD",
+      "summary": "Shows your health, stamina and mana bars at the bottom of the dashboard.",
+      "where": [
+        "Dashboard > vitals button"
+      ],
+      "keywords": [
+        "health",
+        "hp",
+        "stamina",
+        "mana",
+        "vitals",
+        "bars"
+      ]
+    },
+    {
+      "id": "ai.ranges-drawer",
+      "name": "RANGES drawer",
+      "plugin": "RynthAi",
+      "group": "Settings",
+      "summary": "Slide-out with the monster you select (its rule and weapon) and the main ranges: monster, nav point reach, ring, approach, blast, corpse.",
+      "where": [
+        "Dashboard > RANGES drawer"
+      ],
+      "settings": [
+        "MonsterRange",
+        "FollowNavMin",
+        "RingRange",
+        "ApproachRange",
+        "BlastRange",
+        "CorpseApproachRangeMax"
+      ],
+      "keywords": [
+        "range",
+        "distance",
+        "yards",
+        "slide out",
+        "drawer"
+      ]
+    },
+    {
+      "id": "ai.loaded-files",
+      "name": "LOADED FILES drawer",
+      "plugin": "RynthAi",
+      "group": "Settings",
+      "summary": "Pick the settings profile, nav route, loot profile, meta, buff profile and window layout in use; each row's ... button saves, copies, renames or opens the folder.",
+      "where": [
+        "Dashboard > LOADED FILES drawer",
+        "Dashboard > LOADED FILES drawer > LAYOUT (named window layouts)"
+      ],
+      "command": "/rc layout save <name> | load <name> | list | delete <name>",
+      "settings": [
+        "CurrentNavPath",
+        "NavProfileIdx",
+        "CurrentLootPath",
+        "LootProfileIdx",
+        "CurrentMetaPath",
+        "MetaProfileIdx",
+        "CurrentBuffProfilePath",
+        "BuffProfileIdx"
+      ],
+      "keywords": [
+        "files",
+        "load",
+        "nav file",
+        "loot file",
+        "meta file",
+        "profile",
+        "picker",
+        "window layout",
+        "save layout",
+        "load layout",
+        "open folder",
+        "utl",
+        ".nav",
+        ".met",
+        ".af"
+      ]
+    },
+    {
+      "id": "ai.settings-profiles",
+      "name": "Settings profile",
+      "plugin": "RynthAi",
+      "group": "Settings",
+      "summary": "Each character's settings save on their own; save them as a named profile, load another, rename it or move it to Deleted.",
+      "where": [
+        "Dashboard > LOADED FILES drawer > PROFILE",
+        "Classic look > Profiles > Settings profile"
+      ],
+      "command": "/ra settings loadchar <name> | savechar <name> | save | saveas <name> | rename <name> | delete | folder | list",
+      "settings": [
+        "SelectedProfile"
+      ],
+      "keywords": [
+        "profile",
+        "copy settings",
+        "character settings",
+        "save settings",
+        "load settings",
+        "vtank profile",
+        "per character",
+        "backup"
+      ]
+    },
+    {
+      "id": "ai.my-settings",
+      "name": "MY SETTINGS drawer",
+      "plugin": "RynthAi",
+      "group": "Settings",
+      "summary": "The settings you pinned, to change them without opening Settings. Right-click any setting to pin it, or use + in the drawer.",
+      "where": [
+        "Dashboard > MY SETTINGS drawer"
+      ],
+      "keywords": [
+        "pin",
+        "favourite",
+        "favorite",
+        "quick settings",
+        "shortcut"
+      ]
+    },
+    {
+      "id": "ai.settings-panel",
+      "name": "Settings",
+      "plugin": "RynthAi",
+      "group": "Settings",
+      "summary": "Every RynthAi setting, by tab: General, Recharge, Combat, Spell Combat, Ranges, Navigation, Buffing, Looting, Inventory, Vendoring.",
+      "where": [
+        "Dashboard > Settings",
+        "Classic look > Advanced"
+      ],
+      "open": "/rc settings",
+      "keywords": [
+        "options",
+        "advanced settings",
+        "config",
+        "configure",
+        "preferences",
+        "tuning",
+        "vtank options"
+      ],
+      "command": "/rc settings [tab]"
+    },
+    {
+      "id": "ai.character-windows",
+      "name": "Character windows",
+      "plugin": "RynthAi",
+      "group": "Character",
+      "summary": "Right-click Char for Character, Mini Remote, Spells, Quests, Quest Timers, Pets, Crafting, Fellowship, Skills, Inventory and more.",
+      "where": [
+        "Dashboard > Char (right-click)",
+        "Mini Remote > right-click > Character"
+      ],
+      "keywords": [
+        "char",
+        "character",
+        "skills",
+        "quests",
+        "inventory",
+        "item count",
+        "global inventory",
+        "characters"
+      ]
+    },
+    {
+      "id": "ai.monsters-panel",
+      "name": "Monsters",
+      "plugin": "RynthAi",
+      "group": "Combat",
+      "summary": "Rules per monster: priority, weapon, damage type, off hand, pet and debuffs, with what RynthAi has learned (health, weaknesses, kills, seconds per kill).",
+      "where": [
+        "Dashboard > Monsters",
+        "Dashboard > Combat key (right-click)",
+        "Classic look > Monsters"
+      ],
+      "open": "/rc ui open Damage",
+      "settings": [
+        "MonsterRules"
+      ],
+      "keywords": [
+        "monster rules",
+        "vtank monsters",
+        "monsters tab",
+        "damage panel",
+        "weakness",
+        "priority",
+        "weapon per monster",
+        "mob",
+        "mobs"
+      ]
+    },
+    {
+      "id": "ai.monster-detail",
+      "name": "Monster Detail",
+      "plugin": "RynthAi",
+      "group": "Combat",
+      "summary": "Everything learned about one monster (weaknesses, accuracy, damage, damage taken) and its rule. Click a monster's name in Monsters.",
+      "where": [
+        "Monsters > a monster's name",
+        "RANGES drawer > Edit"
+      ],
+      "open": "/rc ui open Monster Detail",
+      "keywords": [
+        "monster info",
+        "weak to",
+        "resist",
+        "damage taken",
+        "match expression",
+        "extra vuln"
+      ]
+    },
+    {
+      "id": "ai.monster-debuffs",
+      "name": "Debuffs",
+      "plugin": "RynthAi",
+      "group": "Combat",
+      "summary": "Which debuffs to cast on a monster before fighting it: vulns, imperil, yield, festering and the others, or your own list.",
+      "where": [
+        "Monsters > Debuffs",
+        "Classic look > Monsters > Debuffs"
+      ],
+      "keywords": [
+        "debuff",
+        "vuln",
+        "vulnerability",
+        "imperil",
+        "yield",
+        "fester",
+        "corrosion",
+        "corruption",
+        "curse",
+        "broadside",
+        "gravity well",
+        "void"
+      ]
+    },
+    {
+      "id": "ai.spell-shapes",
+      "name": "Spell shapes",
+      "plugin": "RynthAi",
+      "group": "Combat",
+      "summary": "Which war or void spell shapes a monster gets: bolt, streak, arc, ring, blast or wall.",
+      "where": [
+        "Settings > Spell Combat > Attack Spell Shapes (Default monster)",
+        "Monster Detail > Shapes",
+        "Classic look > Monsters > Spells"
+      ],
+      "keywords": [
+        "bolt",
+        "streak",
+        "arc",
+        "ring",
+        "blast",
+        "wall",
+        "war magic",
+        "void magic",
+        "spells",
+        "mage",
+        "war spell type",
+        "spell type",
+        "streaks instead of bolts"
+      ]
+    },
+    {
+      "id": "ai.use-streaks",
+      "name": "Use streaks instead of bolts",
+      "plugin": "RynthAi",
+      "group": "Combat",
+      "summary": "Cast streaks (or arcs or blasts) instead of bolts at every monster without its own setting. Each monster can still have its own shapes.",
+      "where": [
+        "Settings > Spell Combat > Use streaks instead of bolts",
+        "Settings > Spell Combat > Use arcs instead of bolts",
+        "Settings > Spell Combat > Use blasts instead of bolts",
+        "Settings > Spell Combat > Per monster > Open Monsters"
+      ],
+      "open": "/rc settings Spell Combat",
+      "keywords": [
+        "streak",
+        "streaks",
+        "bolt",
+        "bolts",
+        "arc",
+        "arcs",
+        "blast",
+        "ring",
+        "wall",
+        "war spell type",
+        "void spell type",
+        "spell type",
+        "spell shape",
+        "war magic",
+        "void magic",
+        "default monster",
+        "mage"
+      ]
+    },
+    {
+      "id": "ai.ring-blast-wall",
+      "name": "Ring, blast and wall spells",
+      "plugin": "RynthAi",
+      "group": "Combat",
+      "summary": "When rings, blasts and walls are cast instead of single-target spells: how many monsters must be close, and how far.",
+      "where": [
+        "Settings > Spell Combat > Min Ring Targets",
+        "Settings > Spell Combat > Blast Range (yd)",
+        "Settings > Spell Combat > Wall Range (yd)"
+      ],
+      "open": "/rc settings Spell Combat",
+      "settings": [
+        "MinRingTargets",
+        "BlastRange",
+        "MinBlastTargets",
+        "WallRange",
+        "MinWallTargets"
+      ],
+      "keywords": [
+        "ring",
+        "aoe",
+        "area",
+        "blast",
+        "wall",
+        "multiple monsters",
+        "pack"
+      ]
+    },
+    {
+      "id": "ai.attack-power-height",
+      "name": "Attack Power & Height",
+      "plugin": "RynthAi",
+      "group": "Combat",
+      "summary": "How hard and how high melee and missile attacks go, Recklessness, and the range Variable power uses in monster rules.",
+      "where": [
+        "Settings > Combat > Attack Power & Height",
+        "Settings > Combat > Variable Power (monster rules)"
+      ],
+      "command": "/ra power <0-100|auto> | /ra meleelow | /ra meleemid | /ra meleehigh",
+      "open": "/rc settings Combat",
+      "settings": [
+        "UseRecklessness",
+        "MeleeAttackPower",
+        "MissileAttackPower",
+        "MeleeAttackHeight",
+        "MissileAttackHeight",
+        "VariablePowerMin",
+        "VariablePowerMax"
+      ],
+      "keywords": [
+        "power bar",
+        "attack bar",
+        "recklessness",
+        "high",
+        "medium",
+        "low",
+        "attack height",
+        "setattackbar"
+      ]
+    },
+    {
+      "id": "ai.dirty-fighting",
+      "name": "Dirty Fighting heights",
+      "plugin": "RynthAi",
+      "group": "Combat",
+      "summary": "Attack at the height of the next Dirty Fighting effect the target lacks, then a height you choose. Needs Dirty Fighting trained.",
+      "where": [
+        "Dashboard ⋯ > Dirty Fighting heights",
+        "Dirty Fighting window > Dirty Fighting rotation",
+        "Settings > Combat > Dirty Fighting rotation"
+      ],
+      "command": "/ra dfheight [on|off|status|window]",
+      "open": "/ra dfheight window",
+      "settings": [
+        "DfHeightRotation",
+        "DfHeightOrder",
+        "DfDefaultHeight"
+      ],
+      "keywords": [
+        "df",
+        "dirty fighting",
+        "bleed",
+        "attack height",
+        "rotation"
+      ]
+    },
+    {
+      "id": "ai.fight-the-monster-i-select",
+      "name": "Fight the monster I select",
+      "plugin": "RynthAi",
+      "group": "Combat",
+      "summary": "In a fight, the monster you select is fought first, until it dies, can't be reached, or you select another.",
+      "where": [
+        "Dashboard ⋯ > Fight the monster I select",
+        "Settings > Combat > Fight the monster I select"
+      ],
+      "command": "/ra fightselected [on|off]",
+      "open": "/rc settings Combat",
+      "settings": [
+        "FightSelectedTarget"
+      ],
+      "keywords": [
+        "select",
+        "target",
+        "focus",
+        "attack my target",
+        "priority target",
+        "manual target"
+      ]
+    },
+    {
+      "id": "ai.targeting",
+      "name": "Targeting",
+      "plugin": "RynthAi",
+      "group": "Combat",
+      "summary": "Which monster is fought next (lowest health, closest, farthest, least turning), Target Lock, and when a monster that can't be hurt is skipped.",
+      "where": [
+        "Settings > Combat > Targeting",
+        "Settings > Combat > Target Lock"
+      ],
+      "command": "/ra targetlock [off]",
+      "open": "/rc settings Combat",
+      "settings": [
+        "TargetSelection",
+        "TargetLock",
+        "BlacklistAttempts",
+        "BlacklistTimeoutSec",
+        "TargetNoProgressTimeoutSec",
+        "BlacklistCastSettleMs"
+      ],
+      "keywords": [
+        "target selection",
+        "closest",
+        "lowest health",
+        "blacklist",
+        "skip monster",
+        "target lock",
+        "stuck target"
+      ]
+    },
+    {
+      "id": "ai.melee-through-walls",
+      "name": "Melee through walls",
+      "plugin": "RynthAi",
+      "group": "Combat",
+      "summary": "Melee reaches a monster within 4 m even when the line of sight test says a wall is in the way, but not across a building's wall. Off: a monster behind a wall is out of sight however close it is.",
+      "where": [
+        "Settings > Combat > Targeting > Melee through walls"
+      ],
+      "command": "/ra meleewalls [on|off]",
+      "open": "/rc settings Combat",
+      "settings": [
+        "MeleeThroughWalls"
+      ],
+      "keywords": [
+        "wall",
+        "walls",
+        "line of sight",
+        "los",
+        "behind a wall",
+        "melee",
+        "swinging at a wall"
+      ]
+    },
+    {
+      "id": "ai.no-recharge",
+      "name": "No recharge for now",
+      "plugin": "RynthAi",
+      "group": "Healing",
+      "summary": "Holds health, stamina and mana recharge (their lines held at 0) so no wand comes out for them mid-fight; your settings come back on release. Emergency Heal At still heals.",
+      "where": [
+        "Dashboard: click HP, ST or MN by the bars (one vital), right-click for all three",
+        "Dashboard ⋯ > No recharge for now"
+      ],
+      "command": "/ra norecharge [hp|stam|mana|all] [on|off]",
+      "keywords": [
+        "recharge",
+        "no recharge",
+        "hold recharge",
+        "pause healing",
+        "stop healing",
+        "restam",
+        "mana",
+        "wand",
+        "threads",
+        "rechargehold"
+      ]
+    },
+    {
+      "id": "ai.debuff-all-first",
+      "name": "Debuff every monster in range before attacking",
+      "plugin": "RynthAi",
+      "group": "Combat",
+      "summary": "Each monster in range gets its Monsters-rule debuffs (Imperil, vulns, Void ones), nearest first, before anything is attacked; pets come out after. One that comes later is debuffed between attacks.",
+      "where": [
+        "Dashboard ⋯ > Debuff every monster first",
+        "Settings > Combat > Targeting > Debuff every monster in range before attacking"
+      ],
+      "command": "/ra debuffall [on|off]",
+      "open": "/rc settings Combat",
+      "settings": [
+        "DebuffAllBeforeAttacking"
+      ],
+      "keywords": [
+        "debuff",
+        "debuffs",
+        "vuln",
+        "vulns",
+        "vulnerability",
+        "imperil",
+        "pets",
+        "void",
+        "debuff all",
+        "before attacking"
+      ]
+    },
+    {
+      "id": "ai.debuff-wand-melee",
+      "name": "Swap to a wand for debuffs",
+      "plugin": "RynthAi",
+      "group": "Combat",
+      "summary": "With a melee weapon or a launcher in hand, a monster's due debuffs are cast with the wand: peace, the wand out, the debuffs, then the weapons back. Once per monster a fight. On by default.",
+      "where": [
+        "Settings > Combat > Debuffs With a Weapon > Swap to a wand for debuffs"
+      ],
+      "command": "/ra debuffwand [on|off|status]",
+      "open": "/rc settings Combat",
+      "settings": [
+        "DebuffWithWandInMelee"
+      ],
+      "keywords": [
+        "debuff",
+        "debuffs",
+        "melee",
+        "missile",
+        "bow",
+        "wand",
+        "swap",
+        "imperil",
+        "vuln",
+        "vulns",
+        "debuffs in melee",
+        "weapon in hand"
+      ]
+    },
+    {
+      "id": "ai.debuff-wand-skip-hit",
+      "name": "Not while a monster is hitting you",
+      "plugin": "RynthAi",
+      "group": "Combat",
+      "summary": "With Swap to a wand for debuffs on: no wand swap while a monster is hitting you in melee; the fight goes on with the weapon. On by default.",
+      "where": [
+        "Settings > Combat > Debuffs With a Weapon > Not while a monster is hitting you"
+      ],
+      "command": "/ra debuffwand hit [on|off]",
+      "open": "/rc settings Combat",
+      "settings": [
+        "DebuffWandSkipWhenHit"
+      ],
+      "keywords": [
+        "debuff wand",
+        "being hit",
+        "monster on me",
+        "melee",
+        "swap"
+      ]
+    },
+    {
+      "id": "ai.ghosts",
+      "name": "Ghost monsters",
+      "plugin": "RynthAi",
+      "group": "Combat",
+      "summary": "Lists monsters the client shows but the server doesn't have, removes them, or makes them targetable again; /ra ghost marks the selected one.",
+      "where": [
+        "Chat command (no button)"
+      ],
+      "command": "/ra ghosts [clear|forget] | /ra ghost",
+      "keywords": [
+        "ghost",
+        "phantom",
+        "can't attack",
+        "invisible monster",
+        "stuck attacking"
+      ]
+    },
+    {
+      "id": "ai.weapon-swaps",
+      "name": "Weapon Swaps",
+      "plugin": "RynthAi",
+      "group": "Combat",
+      "summary": "When RynthAi swaps weapons for a monster, by weakness and by what it saw hit hardest: the gain needed, the wait after a target switch, and whether a slayer must also have the wanted element.",
+      "where": [
+        "Settings > Combat > Weapon Swaps",
+        "Classic settings window > Melee Combat > Weapon Swaps Per Minute"
+      ],
+      "open": "/rc settings Combat",
+      "settings": [
+        "WeaponSwapMinGainPct",
+        "WeaponSwapMinHealthPct",
+        "WeaponSwapSettleMs",
+        "WeaponSwapsPerMinute",
+        "SlayerMatchesElement"
+      ],
+      "keywords": [
+        "swap",
+        "slayer",
+        "weapon swap",
+        "weakness",
+        "element",
+        "switch weapon"
+      ]
+    },
+    {
+      "id": "ai.fast-weapon-swap",
+      "name": "Fast Weapon Swap",
+      "plugin": "RynthAi",
+      "group": "Combat",
+      "summary": "Swaps weapons without the extra stance changes. On by default.",
+      "where": [
+        "Chat command (no button)"
+      ],
+      "command": "/mt opt set FastWeaponSwap <true|false>",
+      "settings": [
+        "FastWeaponSwap"
+      ],
+      "keywords": [
+        "swap",
+        "fast swap",
+        "weapon swap",
+        "stance"
+      ]
+    },
+    {
+      "id": "ai.off-hand",
+      "name": "Off-hand Default",
+      "plugin": "RynthAi",
+      "group": "Combat",
+      "summary": "What goes in the off hand: Auto, a shield, a second weapon or nothing, for every monster or per monster rule; Prefer Dual Wield for Auto.",
+      "where": [
+        "Settings > Combat > Off-hand Default",
+        "Settings > Combat > Prefer Dual Wield",
+        "Monsters > Offhand"
+      ],
+      "command": "/ra offhand [auto|shield|weapon|none] [rule] | /ra offhand default <rule> | /ra offhand dual on|off",
+      "open": "/rc settings Combat",
+      "settings": [
+        "OffhandDefault",
+        "PreferDualWield"
+      ],
+      "keywords": [
+        "shield",
+        "dual wield",
+        "offhand",
+        "two weapons",
+        "sword and board"
+      ]
+    },
+    {
+      "id": "ai.equip-for",
+      "name": "Equip for a monster",
+      "plugin": "RynthAi",
+      "group": "Combat",
+      "summary": "Wields the weapon and off hand set on a monster's rule (VTank's equipitemsfor).",
+      "where": [
+        "Monsters > Weapon"
+      ],
+      "command": "/ra equipfor <monster name>",
+      "keywords": [
+        "equipitemsfor",
+        "wield",
+        "equip weapon",
+        "vtank"
+      ]
+    },
+    {
+      "id": "ai.line-of-sight",
+      "name": "Line Of Sight",
+      "plugin": "RynthAi",
+      "group": "Combat",
+      "summary": "Checks walls and terrain before shooting or casting, with arcs for bows, crossbows, atlatls and arc spells.",
+      "where": [
+        "Settings > Combat > Line Of Sight"
+      ],
+      "open": "/rc settings Combat",
+      "settings": [
+        "EnableRaycasting",
+        "UseArcs",
+        "BowArcVelocity",
+        "CrossbowArcVelocity",
+        "AtlatlArcVelocity",
+        "MagicArcVelocity",
+        "MissileArcClearance",
+        "LosDebugLog"
+      ],
+      "keywords": [
+        "los",
+        "raycast",
+        "raycasting",
+        "walls",
+        "arc",
+        "bow",
+        "crossbow",
+        "atlatl",
+        "missile",
+        "shooting walls"
+      ]
+    },
+    {
+      "id": "ai.show-los-line",
+      "name": "Show Line of Sight",
+      "plugin": "RynthAi",
+      "group": "Combat",
+      "summary": "A line from you to the combat target: green when the line-of-sight check says clear, red when blocked, with a yellow marker where it hit. A testing aid; off by default.",
+      "where": [
+        "Settings > Combat > Line Of Sight > Show Line of Sight"
+      ],
+      "command": "/ra losline [on|off]",
+      "open": "/rc settings Combat",
+      "settings": [
+        "ShowLosLine"
+      ],
+      "keywords": [
+        "los line",
+        "line of sight",
+        "raycast",
+        "show raycast",
+        "blocked",
+        "behind a wall",
+        "through walls",
+        "won't attack",
+        "debug targeting",
+        "overlay"
+      ]
+    },
+    {
+      "id": "ai.hitting-the-environment",
+      "name": "Hitting the Environment",
+      "plugin": "RynthAi",
+      "group": "Combat",
+      "summary": "What to do when missiles or spells keep hitting a wall: move closer, or skip the target for a while.",
+      "where": [
+        "Settings > Combat > Hitting the Environment"
+      ],
+      "open": "/rc settings Combat",
+      "settings": [
+        "MissileEnvironmentResponse",
+        "MagicEnvironmentResponse",
+        "EnvironmentImpactLimit",
+        "EnvironmentImpactWindowSec",
+        "EnvironmentApproachMeters",
+        "EnvironmentMinDistance",
+        "EnvironmentSkipSec"
+      ],
+      "keywords": [
+        "hit wall",
+        "missed",
+        "wall",
+        "obstacle",
+        "move closer"
+      ]
+    },
+    {
+      "id": "ai.kite",
+      "name": "Pull Away (Kite)",
+      "plugin": "RynthAi",
+      "group": "Combat",
+      "summary": "For monster rules set to kite: how far to pull away, and whether to tag the monster first.",
+      "where": [
+        "Settings > Combat > Pull Away (Kite)",
+        "Monster Detail > Kite"
+      ],
+      "open": "/rc settings Combat",
+      "settings": [
+        "KitePullMeters",
+        "KiteTagFirst"
+      ],
+      "keywords": [
+        "kite",
+        "kiting",
+        "pull",
+        "run away",
+        "flee"
+      ]
+    },
+    {
+      "id": "ai.native-attack",
+      "name": "Use Native Attack",
+      "plugin": "RynthAi",
+      "group": "Combat",
+      "summary": "Attacks through the client's own combat, so it turns to face the target naturally.",
+      "where": [
+        "Settings > Combat > Use Native Attack"
+      ],
+      "open": "/rc settings Combat",
+      "settings": [
+        "UseNativeAttack"
+      ],
+      "keywords": [
+        "attack",
+        "turn",
+        "face target",
+        "backwards"
+      ]
+    },
+    {
+      "id": "ai.spell-casting",
+      "name": "Casting",
+      "plugin": "RynthAi",
+      "group": "Combat",
+      "summary": "Time between war and void casts at one target, and when a stuck cast is broken.",
+      "where": [
+        "Settings > Spell Combat > Attack Spell Delay (ms)"
+      ],
+      "open": "/rc settings Spell Combat",
+      "settings": [
+        "AttackSpellIntervalMs"
+      ],
+      "keywords": [
+        "cast speed",
+        "spell delay",
+        "too busy",
+        "fizzle",
+        "stuck cast",
+        "mage"
+      ]
+    },
+    {
+      "id": "ai.dispel",
+      "name": "Dispel",
+      "plugin": "RynthAi",
+      "group": "Combat",
+      "summary": "Cast Dispel Self, use dispel items, and VTank's M. Charges When Off (saved for VTank users).",
+      "where": [
+        "Settings > Spell Combat > Cast Dispel Self",
+        "Settings > Spell Combat > Use Dispel Items",
+        "Classic look > Options > Summon Pets"
+      ],
+      "open": "/rc settings Spell Combat",
+      "settings": [
+        "CastDispelSelf",
+        "UseDispelItems",
+        "MChargesWhenOff"
+      ],
+      "keywords": [
+        "dispel",
+        "debuffed",
+        "remove debuff",
+        "m charges"
+      ]
+    },
+    {
+      "id": "ai.spell-difficulty",
+      "name": "Spell Difficulty (Min Buffed Skill)",
+      "plugin": "RynthAi",
+      "group": "Combat",
+      "summary": "The buffed skill needed for each spell level (1 to 8) before RynthAi casts that level in combat.",
+      "where": [
+        "Settings > Spell Combat > Spell Difficulty (Min Buffed Skill)"
+      ],
+      "open": "/rc settings Spell Combat",
+      "settings": [
+        "MinSkillLevelTier1",
+        "MinSkillLevelTier2",
+        "MinSkillLevelTier3",
+        "MinSkillLevelTier4",
+        "MinSkillLevelTier5",
+        "MinSkillLevelTier6",
+        "MinSkillLevelTier7",
+        "MinSkillLevelTier8"
+      ],
+      "keywords": [
+        "spell level",
+        "tier",
+        "level 7",
+        "level 8",
+        "skill",
+        "fizzle"
+      ]
+    },
+    {
+      "id": "ai.ranges",
+      "name": "Ranges",
+      "plugin": "RynthAi",
+      "group": "Combat",
+      "summary": "How far monsters are fought (Monster Range), ring range, how close to walk in, when a locked target is dropped, and how close to walk to corpses.",
+      "where": [
+        "Settings > Ranges",
+        "Classic look > Options > Monster Range",
+        "Dashboard > RANGES drawer"
+      ],
+      "open": "/rc settings Ranges",
+      "settings": [
+        "MonsterRange",
+        "RingRange",
+        "ApproachRange",
+        "MonsterDisengageRange",
+        "CorpseApproachRangeMax",
+        "CorpseApproachRangeMin",
+        "WalkToCorpseMin",
+        "MaxMonRange"
+      ],
+      "keywords": [
+        "range",
+        "distance",
+        "monster range",
+        "attack range",
+        "approach",
+        "disengage",
+        "corpse range",
+        "walk to corpse",
+        "yards"
+      ]
+    },
+    {
+      "id": "ai.items-panel",
+      "name": "Items",
+      "plugin": "RynthAi",
+      "group": "Combat",
+      "summary": "Your weapons (with their element), shields and consumables for RynthAi to use; Add Selected adds the item you select.",
+      "where": [
+        "Dashboard > Items",
+        "Classic look > Items"
+      ],
+      "command": "/ra items fill | /ra items clean",
+      "open": "/rc ui open Items",
+      "settings": [
+        "ItemRules",
+        "ConsumableRules",
+        "WieldUnlistedWandWhenNoneListed"
+      ],
+      "keywords": [
+        "weapons",
+        "weapon list",
+        "consumables",
+        "healing kits",
+        "wand",
+        "vtank items",
+        "gear",
+        "add weapon"
+      ]
+    },
+    {
+      "id": "ai.missile-ammo-crafting",
+      "name": "Missile Ammo Crafting",
+      "plugin": "RynthAi",
+      "group": "Crafting",
+      "summary": "Makes arrows, quarrels or darts from your pack when you run low.",
+      "where": [
+        "Settings > Combat > Enable Missile Crafting"
+      ],
+      "open": "/rc settings Combat",
+      "settings": [
+        "EnableMissileCrafting",
+        "MissileCraftAmmoThreshold",
+        "MissileCraftTier"
+      ],
+      "keywords": [
+        "arrows",
+        "ammo",
+        "quarrels",
+        "darts",
+        "fletching",
+        "craft arrows"
+      ]
+    },
+    {
+      "id": "ai.make-ammo-when-low",
+      "name": "Make ammo when low",
+      "plugin": "RynthAi",
+      "group": "Crafting",
+      "summary": "Between fights, with no monster near, makes arrows, quarrels or darts from your bundles when you carry fewer than N, up to M. Never goes to peace mode in a fight.",
+      "where": [
+        "Mini Remote > Crafting > Ammo > Make ammo when low",
+        "Mini Remote > Crafting > Ammo > Make ammo now"
+      ],
+      "command": "/ra ammo [status|make|stop|show|auto [on|off|below N|upto M]]",
+      "open": "/ra ammo show",
+      "settings": [
+        "MakeAmmoWhenLow",
+        "MakeAmmoBelow",
+        "MakeAmmoUpTo"
+      ],
+      "keywords": [
+        "arrows",
+        "ammo",
+        "quarrels",
+        "bolts",
+        "darts",
+        "fletching",
+        "smart fletch",
+        "low on arrows",
+        "auto ammo",
+        "make arrows"
+      ]
+    },
+    {
+      "id": "ai.rebuff-timing",
+      "name": "Rebuff When Idle",
+      "plugin": "RynthAi",
+      "group": "Buffs",
+      "summary": "When buffs are recast: under how many seconds left, also refreshing ones close to running out, early while nothing is near, and whether a dispelled buff is recast mid-fight.",
+      "where": [
+        "Settings > Buffing > Rebuff When Idle",
+        "Settings > Buffing > Rebuff With (seconds left)",
+        "Settings > Buffing > Recast dispelled buffs in a fight",
+        "Classic look > Options > Rebuff When Idle"
+      ],
+      "open": "/rc settings Buffing",
+      "settings": [
+        "RebuffWhenIdle",
+        "RebuffSecondsRemaining",
+        "RebuffTopOffSecondsRemaining",
+        "RebuffIdleMarginMinutes",
+        "RecastDispelledInFight"
+      ],
+      "keywords": [
+        "rebuff",
+        "dispelled buffs",
+        "buff timer",
+        "refresh buffs",
+        "idle",
+        "buff early"
+      ]
+    },
+    {
+      "id": "ai.cast-buffs-over-items",
+      "name": "Cast buffs even when an item gives them",
+      "plugin": "RynthAi",
+      "group": "Buffs",
+      "summary": "Casts your own buff even when worn gear already gives it (for servers where yours is stronger).",
+      "where": [
+        "Settings > Buffing > Cast buffs even when an item gives them"
+      ],
+      "open": "/rc settings Buffing",
+      "settings": [
+        "CastBuffsOverItemBuffs"
+      ],
+      "keywords": [
+        "item buffs",
+        "cantrip",
+        "gear buffs",
+        "augments"
+      ]
+    },
+    {
+      "id": "ai.buff-wand-defense",
+      "name": "Buff with the best melee-defense wand",
+      "plugin": "RynthAi",
+      "group": "Buffs",
+      "summary": "When buffing takes a wand out, it takes the listed caster with the highest melee defense bonus (also the wand Swap to a wand for debuffs uses). Off by default.",
+      "where": [
+        "Settings > Buffing > Buff with the best melee-defense wand"
+      ],
+      "command": "/ra buffwanddefense [on|off|status]",
+      "open": "/rc settings Buffing",
+      "settings": [
+        "BuffWandPrefersDefense"
+      ],
+      "keywords": [
+        "buff wand",
+        "wand",
+        "melee defense",
+        "defense",
+        "which wand",
+        "caster"
+      ]
+    },
+    {
+      "id": "ai.skip-unusable-buffs",
+      "name": "Skip buffs this character can't use",
+      "plugin": "RynthAi",
+      "group": "Buffs",
+      "summary": "Leaves out weapon buffs a character has no weapon for; Buffs Left Out lists them.",
+      "where": [
+        "Settings > Buffing > Skip buffs this character can't use",
+        "Settings > Buffing > Buffs Left Out"
+      ],
+      "command": "/ra buff skipped",
+      "open": "/rc settings Buffing",
+      "settings": [
+        "SkipUnusableBuffs"
+      ],
+      "keywords": [
+        "blood drinker",
+        "heart seeker",
+        "swift killer",
+        "spirit drinker",
+        "hermetic link",
+        "defender",
+        "skipped buffs"
+      ]
+    },
+    {
+      "id": "ai.fellowship-buffs",
+      "name": "Use fellowship buffs in a fellowship",
+      "plugin": "RynthAi",
+      "group": "Buffs",
+      "summary": "In a fellowship, casts a buff's fellowship version (Conclave, Clutch, Chants, Wards) so every member gets it.",
+      "where": [
+        "Settings > Buffing > Use fellowship buffs in a fellowship"
+      ],
+      "open": "/rc settings Buffing",
+      "settings": [
+        "UseFellowshipBuffs"
+      ],
+      "keywords": [
+        "fellowship",
+        "fellow buffs",
+        "conclave",
+        "wards",
+        "group buffs"
+      ]
+    },
+    {
+      "id": "ai.buff-spell-interval",
+      "name": "Buff Spell Interval (ms)",
+      "plugin": "RynthAi",
+      "group": "Buffs",
+      "summary": "Time between buff casts. Lower is faster; under 200 ms can fizzle or drop casts on a laggy server.",
+      "where": [
+        "Settings > Buffing > Buff Spell Interval (ms)"
+      ],
+      "open": "/rc settings Buffing",
+      "settings": [
+        "SpellCastIntervalMs"
+      ],
+      "keywords": [
+        "buff speed",
+        "fast buff",
+        "cast delay",
+        "lag"
+      ]
+    },
+    {
+      "id": "ai.fast-buff-chain",
+      "name": "Chain buffs on the server's answer",
+      "plugin": "RynthAi",
+      "group": "Buffs",
+      "summary": "Starts the next buff as soon as the server answers the last one, for faster buffing.",
+      "where": [
+        "Chat command (no button)"
+      ],
+      "command": "/mt opt set FastBuffChain <true|false>",
+      "settings": [
+        "FastBuffChain"
+      ],
+      "keywords": [
+        "fast buff",
+        "buff speed",
+        "chain"
+      ]
+    },
+    {
+      "id": "ai.prots-banes",
+      "name": "Protections and Banes",
+      "plugin": "RynthAi",
+      "group": "Buffs",
+      "summary": "Untick a protection or bane to leave it out of buffing.",
+      "where": [
+        "Settings > Buffing > Protections (untick to skip)",
+        "Settings > Buffing > Banes (untick to skip)"
+      ],
+      "open": "/rc settings Buffing",
+      "settings": [
+        "DisabledBuffs"
+      ],
+      "keywords": [
+        "prot",
+        "prots",
+        "bane",
+        "banes",
+        "impen",
+        "impenetrability",
+        "armor buff",
+        "skip buff"
+      ]
+    },
+    {
+      "id": "ai.buff-lists",
+      "name": "Extra Buff Spells and Blacklisted Families",
+      "plugin": "RynthAi",
+      "group": "Buffs",
+      "summary": "Add spells buffing casts on top of its list, or blacklist spell families it never casts or waits on.",
+      "where": [
+        "Classic look > Buffs > Extra Buff Spells",
+        "Classic look > Buffs > Blacklisted Families"
+      ],
+      "command": "/rc dashboard tab buffs",
+      "settings": [
+        "ExtraBuffSpellIds",
+        "BlacklistedBuffFamilies"
+      ],
+      "keywords": [
+        "extra buff",
+        "add buff",
+        "blacklist",
+        "never cast",
+        "buff family",
+        "skip buff"
+      ]
+    },
+    {
+      "id": "ai.buff-difficulty",
+      "name": "Buff Difficulty (Min Buffed Skill)",
+      "plugin": "RynthAi",
+      "group": "Buffs",
+      "summary": "The buffed skill needed for each buff level (1 to 8) before RynthAi casts that level.",
+      "where": [
+        "Settings > Buffing > Buff Difficulty (Min Buffed Skill)"
+      ],
+      "open": "/rc settings Buffing",
+      "settings": [
+        "BuffMinSkillLevelTier1",
+        "BuffMinSkillLevelTier2",
+        "BuffMinSkillLevelTier3",
+        "BuffMinSkillLevelTier4",
+        "BuffMinSkillLevelTier5",
+        "BuffMinSkillLevelTier6",
+        "BuffMinSkillLevelTier7",
+        "BuffMinSkillLevelTier8"
+      ],
+      "keywords": [
+        "buff level",
+        "tier",
+        "level 7",
+        "level 8",
+        "skill"
+      ]
+    },
+    {
+      "id": "ai.spells-window",
+      "name": "RynthAi Spells",
+      "plugin": "RynthAi",
+      "group": "Buffs",
+      "summary": "The spell list by school, level and target, and the buff profile editor: build a list of buffs and use it for buffing.",
+      "where": [
+        "Dashboard > Char (right-click) > Spells",
+        "Dashboard > LOADED FILES drawer > BUFFS",
+        "Settings > Buffing > Buff Profiles",
+        "Mini Remote > right-click > Character > Spells",
+        "Classic look > Buffs > Spells"
+      ],
+      "command": "/ra spells [show|hide]",
+      "open": "/ra spells show",
+      "settings": [
+        "ShowSpellsWindow"
+      ],
+      "keywords": [
+        "spells",
+        "spell list",
+        "spellbook",
+        "buff list",
+        "known spells",
+        "catalog"
+      ]
+    },
+    {
+      "id": "ai.buff-profiles",
+      "name": "Buff Profile",
+      "plugin": "RynthAi",
+      "group": "Buffs",
+      "summary": "Your own buff lists: save several, pick the one buffing uses (Use for buffing), or go back to the built-in list.",
+      "where": [
+        "RynthAi Spells > Buff Profile > Use for buffing",
+        "Dashboard > LOADED FILES drawer > BUFFS",
+        "Classic look > Buffs > Profile"
+      ],
+      "command": "/ra buffprofile [list] | none | <name>",
+      "open": "/ra spells show",
+      "settings": [
+        "CurrentBuffProfilePath",
+        "BuffProfileIdx"
+      ],
+      "keywords": [
+        "buff profile",
+        "buff list",
+        "custom buffs",
+        "which buffs",
+        "built-in list",
+        "vtank buffs"
+      ]
+    },
+    {
+      "id": "ai.buff-items",
+      "name": "Use Buff Items",
+      "plugin": "RynthAi",
+      "group": "Buffs",
+      "summary": "Uses Asheron's Benediction, Blackmoor's Favor and items you add when their buff isn't on you; untick one to keep it from being used.",
+      "where": [
+        "Settings > Buffing > Use Buff Items",
+        "RynthAi Spells > Buff Items"
+      ],
+      "command": "/ra buffitems [list|allow|block|add|addselected|remove|repeat|open]",
+      "open": "/ra buffitems open",
+      "settings": [
+        "UseBuffItems",
+        "BlockedBuffItems",
+        "CustomBuffItems"
+      ],
+      "keywords": [
+        "benediction",
+        "blackmoor's favor",
+        "buff item",
+        "potion buff",
+        "use item buff"
+      ]
+    },
+    {
+      "id": "ai.buff-shield",
+      "name": "Buff the shield",
+      "plugin": "RynthAi",
+      "group": "Buffs",
+      "summary": "Whether RynthAi buffs your shield; No buff on a shield row in Items leaves that shield out.",
+      "where": [
+        "Items > Shield row > No buff",
+        "Classic look > Items > No buff"
+      ],
+      "command": "/ra buffs unbuffable [clear] | /mt opt set BuffShield <true|false>",
+      "settings": [
+        "BuffShield"
+      ],
+      "keywords": [
+        "shield",
+        "shield buff",
+        "impen shield",
+        "no buff"
+      ]
+    },
+    {
+      "id": "ai.buff-timers",
+      "name": "Buffs on you",
+      "plugin": "RynthAi",
+      "group": "Buffs",
+      "summary": "Every spell on you now with its time left, soonest first, harmful ones on top.",
+      "where": [
+        "Classic look > Buffs > On you now"
+      ],
+      "command": "/ra buffs",
+      "keywords": [
+        "buff timers",
+        "time left",
+        "enchantments",
+        "active buffs",
+        "debuffs on me"
+      ]
+    },
+    {
+      "id": "ai.recharge",
+      "name": "Recharge",
+      "plugin": "RynthAi",
+      "group": "Healing",
+      "summary": "When to heal, restore stamina and get mana in a fight, as % of each vital. Set them on the Classic look's Vitals tab.",
+      "where": [
+        "Settings > Recharge > Heal At",
+        "Settings > Recharge > Re-stam At",
+        "Settings > Recharge > Get Mana At",
+        "Classic look > Vitals"
+      ],
+      "open": "/rc settings Recharge",
+      "settings": [
+        "HealAt",
+        "RestamAt",
+        "RestamTo",
+        "GetManaAt"
+      ],
+      "keywords": [
+        "heal",
+        "healing",
+        "hp",
+        "stamina",
+        "mana",
+        "restam",
+        "vitals",
+        "heal at",
+        "low health"
+      ]
+    },
+    {
+      "id": "ai.top-off",
+      "name": "Idle Top-Off",
+      "plugin": "RynthAi",
+      "group": "Healing",
+      "summary": "Tops your health, stamina and mana up to these % when no monster is in range; /ra recharge does one top-off now.",
+      "where": [
+        "Settings > Recharge > Top HP",
+        "Settings > Recharge > Top Stam",
+        "Settings > Recharge > Top Mana"
+      ],
+      "command": "/ra recharge",
+      "open": "/rc settings Recharge",
+      "settings": [
+        "TopOffHP",
+        "TopOffStam",
+        "TopOffMana"
+      ],
+      "keywords": [
+        "top off",
+        "full health",
+        "regen",
+        "rest",
+        "idle heal"
+      ]
+    },
+    {
+      "id": "ai.kits-potions",
+      "name": "Kits & Potions",
+      "plugin": "RynthAi",
+      "group": "Healing",
+      "summary": "Use potions and healing kits (with a least chance to work), kits in magic mode, peace mode for kits, and cooking field rations.",
+      "where": [
+        "Settings > Recharge > Kits & Potions"
+      ],
+      "open": "/rc settings Recharge",
+      "settings": [
+        "UsePotions",
+        "UseKitsInMagicMode",
+        "PeaceModeForKits",
+        "KitMinSuccessPct",
+        "StaminaKitMinSuccessPct",
+        "MakeRationsBelow"
+      ],
+      "keywords": [
+        "healing kit",
+        "kit",
+        "potion",
+        "pots",
+        "field rations",
+        "food",
+        "stamina kit"
+      ]
+    },
+    {
+      "id": "ai.emergency-heal",
+      "name": "Emergency Heal At",
+      "plugin": "RynthAi",
+      "group": "Healing",
+      "summary": "At this health % RynthAi heals before anything else; Stamina To Health turns stamina into health when low.",
+      "where": [
+        "Settings > Recharge > Emergency Heal At",
+        "Settings > Recharge > Stamina To Health At"
+      ],
+      "open": "/rc settings Recharge",
+      "settings": [
+        "EmergencyHealAt",
+        "EmergencyHealOn",
+        "StaminaToHealthAt",
+        "StaminaToHealthOn",
+        "StaminaToHealthMinStamina"
+      ],
+      "keywords": [
+        "emergency",
+        "low health",
+        "dying",
+        "stamina to health",
+        "panic heal"
+      ]
+    },
+    {
+      "id": "ai.one-touch-heal",
+      "name": "One-touch heal",
+      "plugin": "RynthAi",
+      "group": "Healing",
+      "summary": "Uses the best kit, spell or potion for that vital right now, whatever the Recharge lines say.",
+      "where": [
+        "Settings > Hotkeys"
+      ],
+      "command": "/ra heal | /ra stam | /ra mana",
+      "keywords": [
+        "onetouchheal",
+        "heal me",
+        "quick heal",
+        "hotkey",
+        "restam"
+      ]
+    },
+    {
+      "id": "ai.stop-macro-on-death",
+      "name": "Stop Macro On Death",
+      "plugin": "RynthAi",
+      "group": "Death",
+      "summary": "Stops the macro when you die.",
+      "where": [
+        "Settings > General > Stop Macro On Death"
+      ],
+      "open": "/rc settings General",
+      "settings": [
+        "StopMacroOnDeath"
+      ],
+      "keywords": [
+        "die",
+        "died",
+        "death",
+        "dead",
+        "stop"
+      ]
+    },
+    {
+      "id": "ai.leave-game-on-death",
+      "name": "Leave Game On Death",
+      "plugin": "RynthAi",
+      "group": "Death",
+      "summary": "After a death while the macro runs, once you are back at the lifestone, stop the macro and log out or close the game.",
+      "where": [
+        "Settings > General > Leave Game On Death"
+      ],
+      "settings": [
+        "LeaveGameOnDeath"
+      ],
+      "keywords": ["logout", "log off", "quit", "exit", "close the game", "death", "died", "afk", "safety"]
+    },
+    {
+      "id": "ai.recall-on-death",
+      "name": "Recall On Death",
+      "plugin": "RynthAi",
+      "group": "Death",
+      "summary": "After you die and come back, cast a recall spell or use a recall item, e.g. to get back to your hunting spot.",
+      "where": [
+        "Settings > General > Recall On Death",
+        "Settings > General > Recall Spell",
+        "Settings > General > Recall Item"
+      ],
+      "open": "/rc settings General",
+      "settings": [
+        "DeathRecallMode",
+        "DeathRecallSpellId",
+        "DeathRecallItem"
+      ],
+      "keywords": [
+        "die",
+        "died",
+        "death",
+        "recall",
+        "portal recall",
+        "lifestone",
+        "respawn",
+        "go back"
+      ]
+    },
+    {
+      "id": "ai.recover-my-corpse",
+      "name": "Recover My Corpse",
+      "plugin": "RynthAi",
+      "group": "Death",
+      "summary": "When your own corpse is in loot range, open it and take everything back, whatever the loot profile says.",
+      "where": [
+        "Settings > Looting > Recover My Corpse"
+      ],
+      "open": "/rc settings Looting",
+      "settings": [
+        "LootOwnCorpse"
+      ],
+      "keywords": [
+        "corpse",
+        "my corpse",
+        "loot my corpse",
+        "died",
+        "death items",
+        "get my stuff back"
+      ]
+    },
+    {
+      "id": "ai.travel-back-to-corpse",
+      "name": "Travel Back To My Corpse",
+      "plugin": "RynthAi",
+      "group": "Death",
+      "summary": "After a death, walk back to where you died (outdoors, needs RynthNav), fight on the way, and recover the corpse.",
+      "where": [
+        "Settings > Looting > Travel Back To My Corpse",
+        "Settings > Looting > Where Is My Corpse",
+        "Settings > Looting > Go To My Corpse"
+      ],
+      "command": "/ra owncorpse [go|stop]",
+      "open": "/rc settings Looting",
+      "settings": [
+        "TravelToOwnCorpse"
+      ],
+      "keywords": [
+        "corpse run",
+        "die",
+        "died",
+        "death",
+        "where did i die",
+        "corpse location",
+        "mycorpse"
+      ]
+    },
+    {
+      "id": "ai.keep-hunting-after-death",
+      "name": "Keep Hunting After Death",
+      "plugin": "RynthAi",
+      "group": "Death",
+      "summary": "After a death the Outdoor Hunt starts again once you're back up, and the Dungeon Patrol carries on.",
+      "where": [
+        "Outdoor Hunt window > Keep Hunting After Death"
+      ],
+      "command": "/ra hunt death [on|off]",
+      "open": "/ra hunt panel",
+      "settings": [
+        "KeepHuntingAfterDeath"
+      ],
+      "keywords": [
+        "die",
+        "died",
+        "dead",
+        "death",
+        "respawn",
+        "lifestone",
+        "patrol",
+        "hunt",
+        "continue"
+      ]
+    },
+    {
+      "id": "ai.escape-acid-lava",
+      "name": "Escape Acid and Lava",
+      "plugin": "RynthAi",
+      "group": "Death",
+      "summary": "Walks straight out of acid or lava, and remembers the spot so the patrol avoids it.",
+      "where": [
+        "Settings > General > Escape Acid and Lava"
+      ],
+      "open": "/rc settings General",
+      "settings": [
+        "EscapeHazards"
+      ],
+      "keywords": [
+        "acid",
+        "lava",
+        "hazard",
+        "floor damage",
+        "burning",
+        "hotspot"
+      ]
+    },
+    {
+      "id": "ai.low-components",
+      "name": "Recall When Low On Components",
+      "plugin": "RynthAi",
+      "group": "Settings",
+      "summary": "Stop the macro when out of spell components, or recall when tapers or scarabs run low.",
+      "where": [
+        "Settings > General > Stop Macro On No Components",
+        "Settings > General > Show No Components Warning",
+        "Settings > General > Recall When Low On Components"
+      ],
+      "open": "/rc settings General",
+      "settings": [
+        "StopMacroOnNoComponents",
+        "ShowNoComponentsWarning",
+        "LowCompsRecall",
+        "LowCompsTaperMin",
+        "LowCompsScarabMin"
+      ],
+      "keywords": [
+        "components",
+        "comps",
+        "tapers",
+        "scarabs",
+        "out of comps",
+        "restock",
+        "out of components",
+        "warning",
+        "popup"
+      ]
+    },
+    {
+      "id": "ai.pack-full",
+      "name": "Pack full",
+      "plugin": "RynthAi",
+      "group": "Inventory",
+      "summary": "Stop looting, or stop the macro, when your packs are full.",
+      "where": [
+        "Settings > Looting > Stop Looting When Pack Full",
+        "Settings > General > Stop Macro When Pack Full"
+      ],
+      "open": "/rc settings General",
+      "settings": [
+        "StopLootingWhenPackFull",
+        "StopMacroWhenPackFull"
+      ],
+      "keywords": [
+        "full pack",
+        "inventory full",
+        "no room",
+        "burden",
+        "pack full"
+      ]
+    },
+    {
+      "id": "ai.start-macro-on-login",
+      "name": "Start Macro On Login",
+      "plugin": "RynthAi",
+      "group": "Settings",
+      "summary": "Starts the macro when you log in.",
+      "where": [
+        "Settings > General > Start Macro On Login"
+      ],
+      "open": "/rc settings General",
+      "settings": [
+        "StartMacroOnLogin"
+      ],
+      "keywords": [
+        "login",
+        "log in",
+        "auto start",
+        "autostart",
+        "relog"
+      ]
+    },
+    {
+      "id": "ai.peace-mode-when-idle",
+      "name": "Peace Mode When Idle",
+      "plugin": "RynthAi",
+      "group": "Combat",
+      "summary": "Goes back to peace mode when nothing is left to fight.",
+      "where": [
+        "Settings > General > Peace Mode When Idle",
+        "Classic look > Options > Peace Mode When Idle"
+      ],
+      "open": "/rc settings General",
+      "settings": [
+        "PeaceModeWhenIdle"
+      ],
+      "keywords": [
+        "peace",
+        "peace mode",
+        "idle",
+        "unwield",
+        "combat mode"
+      ]
+    },
+    {
+      "id": "ai.weapons-back-after-heals",
+      "name": "Weapons Back After Heals",
+      "plugin": "RynthAi",
+      "group": "Combat",
+      "summary": "After a heal or restore with no monster to fight, puts your last fight's weapons back on.",
+      "where": [
+        "Settings > General > Weapons Back After Heals"
+      ],
+      "open": "/rc settings General",
+      "settings": [
+        "RearmAfterVitals"
+      ],
+      "keywords": [
+        "rearm",
+        "wield",
+        "weapon",
+        "after heal"
+      ]
+    },
+    {
+      "id": "ai.yield-to-vtank",
+      "name": "Yield to VTank",
+      "plugin": "RynthAi",
+      "group": "Settings",
+      "summary": "With Decal: stops RynthAi's macro when VTank's starts, so only one bot runs.",
+      "where": [
+        "Settings > General > Yield to VTank"
+      ],
+      "command": "/ra vtankyield [on|off]",
+      "open": "/rc settings General",
+      "settings": [
+        "YieldToVTank"
+      ],
+      "keywords": [
+        "vtank",
+        "virindi tank",
+        "decal",
+        "both bots",
+        "conflict"
+      ]
+    },
+    {
+      "id": "ai.fps-limit",
+      "name": "Enable FPS Limit",
+      "plugin": "RynthAi",
+      "group": "Settings",
+      "summary": "Caps the frame rate, lower when the game window isn't in front, to save CPU and GPU.",
+      "where": [
+        "Settings > Game Client > Enable FPS Limit"
+      ],
+      "open": "/rc settings Game Client",
+      "settings": [
+        "EnableFPSLimit",
+        "TargetFPSFocused",
+        "TargetFPSBackground"
+      ],
+      "keywords": [
+        "fps",
+        "frame rate",
+        "cpu",
+        "gpu",
+        "lag",
+        "performance",
+        "background"
+      ]
+    },
+    {
+      "id": "ai.hide-retail-radar",
+      "name": "Hide retail radar",
+      "plugin": "RynthAi",
+      "group": "HUD",
+      "summary": "Hides the game's own radar.",
+      "where": [
+        "Settings > Interface > Hide retail radar",
+        "Radar > Radar settings > Hide the retail radar"
+      ],
+      "open": "/rc settings Interface",
+      "settings": [
+        "SuppressRetailRadar"
+      ],
+      "keywords": [
+        "radar",
+        "minimap",
+        "retail ui",
+        "hide"
+      ]
+    },
+    {
+      "id": "ai.hide-retail-power-bar",
+      "name": "Hide retail power bar",
+      "plugin": "RynthAi",
+      "group": "HUD",
+      "summary": "Hides the game's own attack power bar.",
+      "where": [
+        "Settings > Interface > Hide retail power bar"
+      ],
+      "open": "/rc settings Interface",
+      "settings": [
+        "SuppressRetailPowerbar"
+      ],
+      "keywords": [
+        "power bar",
+        "attack bar",
+        "retail ui",
+        "hide"
+      ]
+    },
+    {
+      "id": "ai.outdoor-hunt",
+      "name": "Outdoor Hunt",
+      "plugin": "RynthAi",
+      "group": "Hunting",
+      "summary": "Hunt outdoors from where you stand: walk from monster to monster round obstacles, into buildings by their doors; with nothing in range it roams Hunt Radius. Needs RynthNav.",
+      "where": [
+        "Dashboard > Hunt",
+        "Dashboard > Hunt (right-click) > Outdoor Hunt window",
+        "Outdoor Hunt window > Start hunting here",
+        "Outdoor Hunt window > Roam when nothing is in range"
+      ],
+      "command": "/ra hunt [start|stop|status|panel]",
+      "settings": [
+        "OutdoorHuntRoam"
+      ],
+      "open": "/ra hunt panel",
+      "keywords": [
+        "hunt",
+        "farm",
+        "grind",
+        "auto hunt",
+        "roam",
+        "outdoors",
+        "xp",
+        "exp",
+        "level"
+      ]
+    },
+    {
+      "id": "ai.hunt-range-radius",
+      "name": "Hunt Range and Hunt Radius",
+      "plugin": "RynthAi",
+      "group": "Hunting",
+      "summary": "Hunt Range: how far the hunt goes for the next monster. Hunt Radius: how far from where it started it may roam (0 = anywhere).",
+      "where": [
+        "Outdoor Hunt window > Hunt Range",
+        "Outdoor Hunt window > Hunt Radius",
+        "Settings > Navigation > Hunt Range (yd)",
+        "Settings > Navigation > Hunt Radius (yd)"
+      ],
+      "command": "/ra hunt range <yd> | /ra hunt radius <yd, 0 = anywhere>",
+      "open": "/ra hunt panel",
+      "settings": [
+        "OutdoorHuntRange",
+        "OutdoorHuntRadius"
+      ],
+      "keywords": [
+        "range",
+        "radius",
+        "leash",
+        "stay close",
+        "roam",
+        "distance"
+      ]
+    },
+    {
+      "id": "ai.hunt-go-for",
+      "name": "Go for",
+      "plugin": "RynthAi",
+      "group": "Hunting",
+      "summary": "What the hunt picks next: the nearest monster, the biggest pack, or the pack worth the most XP (learned per kill).",
+      "where": [
+        "Outdoor Hunt window > Go for",
+        "Settings > Navigation > Go for"
+      ],
+      "command": "/ra hunt pick [nearest|pack|xp]",
+      "open": "/ra hunt panel",
+      "settings": [
+        "OutdoorHuntPick"
+      ],
+      "keywords": [
+        "nearest",
+        "biggest pack",
+        "most xp",
+        "best xp",
+        "pack",
+        "dense",
+        "pick"
+      ]
+    },
+    {
+      "id": "ai.monster-locations",
+      "name": "Track Monster Locations",
+      "plugin": "RynthAi",
+      "group": "Hunting",
+      "summary": "Notes where each monster is first seen on this server, for the World Map's Mobs layer, the Atlas's Mob places and /ra mobwhere. Off by default.",
+      "where": [
+        "Settings > Navigation > Monster Locations",
+        "World Map > Show > Mobs"
+      ],
+      "command": "/ra mobwhere [name] | /ra mobwhere track [on|off]",
+      "settings": [
+        "TrackMobLocations"
+      ],
+      "keywords": [
+        "mob locations",
+        "where monsters are",
+        "spawn",
+        "hunt area",
+        "mobwhere",
+        "monster map"
+      ]
+    },
+    {
+      "id": "ai.hunt-on-login",
+      "name": "Hunt On Login",
+      "plugin": "RynthAi",
+      "group": "Hunting",
+      "summary": "Starts the Outdoor Hunt when you log in (instead of Patrol On Login).",
+      "where": [
+        "Outdoor Hunt window > Hunt On Login",
+        "Settings > General > Hunt On Login"
+      ],
+      "command": "/ra hunt login [on|off]",
+      "open": "/ra hunt panel",
+      "settings": [
+        "HuntOnLogin"
+      ],
+      "keywords": [
+        "login",
+        "log in",
+        "auto start",
+        "relog",
+        "hunt"
+      ]
+    },
+    {
+      "id": "ai.dungeon-patrol",
+      "name": "Dungeon Patrol",
+      "plugin": "RynthAi",
+      "group": "Hunting",
+      "summary": "Hunts a whole dungeon with no nav file: a loop through it that avoids lava and acid. Its settings say how much it covers.",
+      "where": [
+        "Dashboard > Patrol",
+        "Dashboard > PATROL & ROUTES drawer > Start patrol",
+        "Nav > Dungeon Patrol",
+        "Settings > Navigation > Dungeon Patrol"
+      ],
+      "command": "/ra dunnav-patrol",
+      "open": "/rc settings Navigation",
+      "settings": [
+        "DunPatrolCoverage",
+        "DunPatrolSkipDeadEnds",
+        "DunPatrolAvoidFloors",
+        "DunPatrolWallDistance",
+        "DunPatrolLookInSize",
+        "DunPatrolSightYd"
+      ],
+      "keywords": [
+        "patrol",
+        "dungeon",
+        "auto nav",
+        "no nav file",
+        "clear dungeon",
+        "farm dungeon",
+        "sweep",
+        "dunnav"
+      ]
+    },
+    {
+      "id": "ai.dungeon-explore",
+      "name": "Dungeon Explore",
+      "plugin": "RynthAi",
+      "group": "Navigation",
+      "summary": "Walks through every room of the dungeon once, dead ends too, then stops; fights and loots as set.",
+      "where": [
+        "Chat command (no button)"
+      ],
+      "command": "/ra dunnav-explore [stop|status]",
+      "keywords": [
+        "explore",
+        "every room",
+        "map the dungeon",
+        "dungeon",
+        "dunnav",
+        "find portals",
+        "find chests"
+      ]
+    },
+    {
+      "id": "ai.dungeon-walk-to",
+      "name": "Dungeon Walk To",
+      "plugin": "RynthAi",
+      "group": "Navigation",
+      "summary": "Walks to an object (or a cell: dunnav-to cell <cell>) in this dungeon on the dungeon map, on any floor; fights and loots on the way as set.",
+      "where": [
+        "Chat command (no button)"
+      ],
+      "command": "/ra dunnav-to <object id> | cell <cell> [name]",
+      "keywords": [
+        "walk to",
+        "go to",
+        "object",
+        "dungeon",
+        "dunnav",
+        "other floor"
+      ]
+    },
+    {
+      "id": "ai.patrol-on-login",
+      "name": "Patrol On Login",
+      "plugin": "RynthAi",
+      "group": "Hunting",
+      "summary": "Starts the Dungeon Patrol when you log in inside a dungeon (instead of Hunt On Login).",
+      "where": [
+        "Settings > General > Patrol On Login"
+      ],
+      "open": "/rc settings General",
+      "settings": [
+        "PatrolOnLogin"
+      ],
+      "keywords": [
+        "login",
+        "log in",
+        "auto start",
+        "relog",
+        "patrol"
+      ]
+    },
+    {
+      "id": "ai.hazards",
+      "name": "Hazard cells",
+      "plugin": "RynthAi",
+      "group": "Hunting",
+      "summary": "Mark the dungeon cell you stand in as lava or acid so the patrol avoids it, unmark it, or clear the recorded ones.",
+      "where": [
+        "Dashboard > PATROL & ROUTES drawer > Mark cell as hazard",
+        "Dashboard > PATROL & ROUTES drawer > RECORDED HAZARDS"
+      ],
+      "command": "/ra hazard add|del|list|near",
+      "keywords": [
+        "lava",
+        "acid",
+        "hazard",
+        "avoid",
+        "floor damage",
+        "dangerous"
+      ]
+    },
+    {
+      "id": "ai.monster-stats",
+      "name": "Monster Stats",
+      "plugin": "RynthAi",
+      "group": "Hunting",
+      "summary": "Per kind of monster since login: how often it evades and resists you and you it, hits, spells, kills and XP per kill.",
+      "where": [
+        "Mini Remote > Session stats > Monster stats"
+      ],
+      "command": "/ra mstats [monster] | list | reset | show | hide",
+      "open": "/ra mstats show",
+      "keywords": [
+        "evade",
+        "resist",
+        "hit rate",
+        "kills",
+        "statistics",
+        "stats",
+        "combat stats",
+        "xp per kill"
+      ]
+    },
+    {
+      "id": "ai.xp-report",
+      "name": "XP report",
+      "plugin": "RynthAi",
+      "group": "Hunting",
+      "summary": "Says your session XP, XP per hour, the 5-minute rate and the time to your next level (or to a level you name) in chat. A line only you see.",
+      "where": [
+        "Chat: /ra xp or /ub xp"
+      ],
+      "command": "/ra xp [level] | /ub xp [level]",
+      "keywords": [
+        "xp",
+        "xp per hour",
+        "experience",
+        "time to level",
+        "eta",
+        "level up",
+        "xp report"
+      ]
+    },
+    {
+      "id": "ai.session-stats",
+      "name": "Session stats",
+      "plugin": "RynthAi",
+      "group": "Hunting",
+      "summary": "XP, luminance and kills this session and per hour. Reset XP starts over; Report puts them in chat.",
+      "where": [
+        "Mini Remote > Session stats",
+        "Dashboard > MINI REMOTE drawer > Session stats"
+      ],
+      "keywords": [
+        "xp",
+        "xp per hour",
+        "xph",
+        "exp",
+        "luminance",
+        "lum",
+        "kills",
+        "xpmeter",
+        "rates"
+      ]
+    },
+    {
+      "id": "ai.nav-panel",
+      "name": "Nav",
+      "plugin": "RynthAi",
+      "group": "Navigation",
+      "summary": "The route editor: start or stop, route type, add waypoints, portals, recalls, chat and pauses, edit, reorder and save the route.",
+      "where": [
+        "Dashboard > Navigation key (right-click)",
+        "Classic look > Route > Nav"
+      ],
+      "open": "/rc ui open Nav",
+      "keywords": [
+        "nav",
+        "route",
+        "waypoints",
+        "vtank nav",
+        "nav editor",
+        "path",
+        "circular",
+        "linear",
+        "once",
+        "follow route"
+      ]
+    },
+    {
+      "id": "ai.nav-files",
+      "name": "Nav files",
+      "plugin": "RynthAi",
+      "group": "Navigation",
+      "summary": "Load, save, copy, rename or delete nav routes (.nav files in NavProfiles); restart runs the route from its first point.",
+      "where": [
+        "Dashboard > LOADED FILES drawer > NAV",
+        "Nav > Select nav file...",
+        "Nav > Save As",
+        "Classic look > Route"
+      ],
+      "command": "/ra nav save [name] | load <name> | new <name> | saveas <name> | rename <name> | delete | folder | list | restart",
+      "keywords": [
+        "nav file",
+        ".nav",
+        "load nav",
+        "save nav",
+        "vtank nav",
+        "/vt nav load",
+        "route file"
+      ]
+    },
+    {
+      "id": "ai.route-waypoints",
+      "name": "Add Waypoint",
+      "plugin": "RynthAi",
+      "group": "Navigation",
+      "summary": "Adds a point where you stand to the route, or a portal, recall, chat command or pause step.",
+      "where": [
+        "Nav > Add Waypoint",
+        "Nav > Add Portal",
+        "Nav > Add Recall",
+        "Nav > Add Chat",
+        "Classic look > Route > Add"
+      ],
+      "command": "/ra addnavpt | /ra navaddpt",
+      "keywords": [
+        "waypoint",
+        "add point",
+        "portal",
+        "recall",
+        "chat command",
+        "pause",
+        "nav point"
+      ]
+    },
+    {
+      "id": "ai.record-route",
+      "name": "Record route",
+      "plugin": "RynthAi",
+      "group": "Navigation",
+      "summary": "Records your walk as a route; Route from Trail turns your breadcrumbs into one.",
+      "where": [
+        "Nav > Record route",
+        "Nav > Route from Trail...",
+        "Classic look > Route > Record"
+      ],
+      "command": "/ra navrec [on|off]",
+      "keywords": [
+        "record",
+        "recording",
+        "make route",
+        "create nav",
+        "trail"
+      ]
+    },
+    {
+      "id": "ai.breadcrumbs",
+      "name": "Breadcrumbs",
+      "plugin": "RynthAi",
+      "group": "Navigation",
+      "summary": "Leaves a trail of where you've walked, drawn in the world; it can become a route, walked again or back the way you came, and saved under a name.",
+      "where": [
+        "Nav > Breadcrumbs",
+        "Nav > Tools > Breadcrumb trail (Walk it again, Walk it back)",
+        "Settings > Navigation > Breadcrumbs",
+        "Classic look > Route > Trail"
+      ],
+      "command": "/ra navtrail [on|off|toggle|clear|route [name]|back [name]]",
+      "open": "/rc settings Navigation",
+      "keywords": [
+        "trail",
+        "breadcrumb",
+        "where i walked",
+        "path history",
+        "route from breadcrumbs",
+        "backtrack",
+        "save trail as nav"
+      ]
+    },
+    {
+      "id": "ai.route-overlay",
+      "name": "Route overlay",
+      "plugin": "RynthAi",
+      "group": "Navigation",
+      "summary": "Draws the route in the world: rings, lines, waypoint labels and a guide line to the next point.",
+      "where": [
+        "Nav > Route overlay",
+        "Settings > Navigation > Route Overlay",
+        "Settings > Navigation > Nav Marker Display",
+        "Classic look > Route > Path"
+      ],
+      "command": "/ra navoverlay [on|off]",
+      "open": "/rc settings Navigation",
+      "settings": [
+        "NavOverlay",
+        "NavRingStyle",
+        "NavRingThickness",
+        "NavLineThickness",
+        "NavHeightOffset",
+        "NavSlopeSink",
+        "NavLabelMode",
+        "NavGuideLine"
+      ],
+      "keywords": [
+        "overlay",
+        "show route",
+        "rings",
+        "lines",
+        "markers",
+        "3d",
+        "waypoint labels",
+        "guide line"
+      ]
+    },
+    {
+      "id": "ai.terrain-passability",
+      "name": "Show Terrain Passability",
+      "plugin": "RynthAi",
+      "group": "Navigation",
+      "summary": "Shows which ground is too steep to walk, near the route.",
+      "where": [
+        "Settings > Navigation > Show Terrain Passability"
+      ],
+      "open": "/rc settings Navigation",
+      "settings": [
+        "ShowTerrainPassability"
+      ],
+      "keywords": [
+        "slope",
+        "steep",
+        "terrain",
+        "walkable",
+        "cliff"
+      ]
+    },
+    {
+      "id": "ai.nav-hud",
+      "name": "Nav HUD",
+      "plugin": "RynthAi",
+      "group": "Navigation",
+      "summary": "A small window with the route's state.",
+      "where": [
+        "Chat command (no button)"
+      ],
+      "command": "/ra navhud [on|off]",
+      "keywords": [
+        "nav window",
+        "route status",
+        "hud"
+      ]
+    },
+    {
+      "id": "ai.boost-nav-priority",
+      "name": "Boost Nav Priority",
+      "plugin": "RynthAi",
+      "group": "Navigation",
+      "summary": "While a route runs, only navigate: no hunting or looting. Buffs and heals still run.",
+      "where": [
+        "Settings > Navigation > Boost Nav Priority",
+        "Classic look > Options > Boost Nav Priority"
+      ],
+      "command": "/ra navprio [on|off] | /ra navlootprio [on|off]",
+      "open": "/rc settings Navigation",
+      "settings": [
+        "BoostNavPriority"
+      ],
+      "keywords": [
+        "navprio",
+        "nav priority",
+        "don't fight",
+        "run through",
+        "travel",
+        "vtank navboost"
+      ]
+    },
+    {
+      "id": "ai.nav-point-reach",
+      "name": "Nav point reach (yd)",
+      "plugin": "RynthAi",
+      "group": "Navigation",
+      "summary": "How close you must get to a waypoint before going on to the next; follow stops this close too.",
+      "where": [
+        "Settings > Navigation > Nav point reach (yd)",
+        "Nav > Nav point reach (yd)",
+        "Dashboard > RANGES drawer",
+        "Classic look > Options > Follow/Nav"
+      ],
+      "open": "/rc settings Navigation",
+      "settings": [
+        "FollowNavMin"
+      ],
+      "keywords": [
+        "follownavmin",
+        "navclosestoprange",
+        "waypoint distance",
+        "follow distance",
+        "reach"
+      ]
+    },
+    {
+      "id": "ai.doors",
+      "name": "Open Doors While Navigating",
+      "plugin": "RynthAi",
+      "group": "Navigation",
+      "summary": "Opens closed doors on the way, only those on your path if you like, and unlocks locked ones: a carried key first, then a lockpick.",
+      "where": [
+        "Settings > Navigation > Open Doors While Navigating",
+        "Settings > Navigation > Auto-Unlock Doors"
+      ],
+      "open": "/rc settings Navigation",
+      "settings": [
+        "OpenDoors",
+        "OpenDoorRange",
+        "OpenDoorsOnPathOnly",
+        "AutoUnlockDoors"
+      ],
+      "keywords": [
+        "door",
+        "doors",
+        "unlock",
+        "lockpick",
+        "key",
+        "vtank doors"
+      ]
+    },
+    {
+      "id": "ai.go-to-closest-waypoint",
+      "name": "Go To Closest Waypoint",
+      "plugin": "RynthAi",
+      "group": "Navigation",
+      "summary": "After a fight, loot or start, head for the closest waypoint instead of the one it was heading for.",
+      "where": [
+        "Settings > Navigation > Go To Closest Waypoint"
+      ],
+      "open": "/rc settings Navigation",
+      "settings": [
+        "NavResumeNearest"
+      ],
+      "keywords": [
+        "resume",
+        "closest",
+        "nearest waypoint",
+        "back on route"
+      ]
+    },
+    {
+      "id": "ai.find-way-back",
+      "name": "Find A Way Back When Stuck",
+      "plugin": "RynthAi",
+      "group": "Navigation",
+      "summary": "When stuck, or wandered off the route, plan a way back with the dungeon map or RynthNav.",
+      "where": [
+        "Chat command (no button)"
+      ],
+      "command": "/mt opt set NavRecoveryEnabled <true|false>",
+      "settings": [
+        "NavRecoveryEnabled",
+        "NavOffTrackYards",
+        "NavMaxDetourAttempts"
+      ],
+      "keywords": [
+        "stuck",
+        "unstuck",
+        "lost",
+        "off route",
+        "detour",
+        "recovery"
+      ]
+    },
+    {
+      "id": "ai.steering",
+      "name": "Steering",
+      "plugin": "RynthAi",
+      "group": "Navigation",
+      "summary": "How the character turns and runs along a route: stop-and-turn angle, dead zone, lookahead, turn rate and the pause after a portal.",
+      "where": [
+        "Settings > Navigation > Steering"
+      ],
+      "open": "/rc settings Navigation",
+      "settings": [
+        "NavStopTurnAngle",
+        "NavResumeTurnAngle",
+        "NavDeadZone",
+        "NavSweepMult",
+        "NavLookaheadYards",
+        "NavTurnRateDegPerSec",
+        "NavTier1TurnSpeed",
+        "PostPortalDelaySec",
+        "NavShortcutYards",
+        "MovementMode"
+      ],
+      "keywords": [
+        "turn",
+        "turning",
+        "zigzag",
+        "overshoot",
+        "portal delay",
+        "movement"
+      ]
+    },
+    {
+      "id": "ai.tier2-tuning",
+      "name": "Tier 2 Tuning",
+      "plugin": "RynthAi",
+      "group": "Navigation",
+      "summary": "Speed, stop distance and range for the long-distance walking mode.",
+      "where": [
+        "Settings > Navigation > Tier 2 Tuning"
+      ],
+      "open": "/rc settings Navigation",
+      "settings": [
+        "T2Speed",
+        "T2WalkWithinYd",
+        "T2DistanceTo",
+        "T2ReissueMs",
+        "T2MaxRangeYd",
+        "T2MaxLandblocks"
+      ],
+      "keywords": [
+        "movement mode",
+        "speed",
+        "long distance"
+      ]
+    },
+    {
+      "id": "ai.follow",
+      "name": "Follow",
+      "plugin": "RynthAi",
+      "group": "Fellowship",
+      "summary": "Follows the fellowship leader, or a character you name, instead of a route: in their footsteps, and through the portal they took.",
+      "where": [
+        "Chat command (no button)"
+      ],
+      "command": "/ra follow [on|off|status|<name>]",
+      "keywords": [
+        "follow",
+        "follow leader",
+        "ub follow",
+        "navfollow",
+        "tag along",
+        "leader"
+      ]
+    },
+    {
+      "id": "ai.nav-heading",
+      "name": "Run on a heading",
+      "plugin": "RynthAi",
+      "group": "Navigation",
+      "summary": "Runs to the point that far away on a compass heading (0 north, 90 east), e.g. for a treasure map.",
+      "where": [
+        "Chat command (no button)"
+      ],
+      "command": "/ra navheading <degrees> <yards>",
+      "keywords": [
+        "heading",
+        "compass",
+        "direction",
+        "treasure map",
+        "north",
+        "go to"
+      ]
+    },
+    {
+      "id": "ai.dungeon-goto",
+      "name": "Go to coordinates in a dungeon",
+      "plugin": "RynthAi",
+      "group": "Navigation",
+      "summary": "Walks to the given coordinates through the dungeon, no nav file needed.",
+      "where": [
+        "Chat command (no button)"
+      ],
+      "command": "/ra dunnav <NS> <EW>",
+      "keywords": [
+        "dunnav",
+        "coordinates",
+        "coords",
+        "go to",
+        "dungeon nav"
+      ]
+    },
+    {
+      "id": "ai.dungeon-routes",
+      "name": "Saved dungeon routes",
+      "plugin": "RynthAi",
+      "group": "Navigation",
+      "summary": "Saves a nav from here to the exit, the far end, a portal, a room or a spot, or the patrol's loop; the drawer lists them.",
+      "where": [
+        "Dashboard > PATROL & ROUTES drawer > SAVED ROUTES"
+      ],
+      "command": "/ra dunroute <name> to exit|far|portal <name>|<x> <y> <z>|room <n> [overwrite] | /ra dunroute info <name> | where | /ra dunpatrol-save <name> [overwrite]",
+      "keywords": [
+        "route",
+        "exit",
+        "dungeon route",
+        "save patrol",
+        "portal",
+        "way out"
+      ]
+    },
+    {
+      "id": "ai.dungeon-map",
+      "name": "Dungeon Map",
+      "plugin": "RynthAi",
+      "group": "Navigation",
+      "summary": "A large map of the dungeon you're in: floors, portals, doors, monsters and your route, which you can edit on the map.",
+      "where": [
+        "Dashboard > Map"
+      ],
+      "open": "/rc ui open Dungeon Map",
+      "keywords": [
+        "map",
+        "dungeon map",
+        "floor",
+        "level",
+        "where am i",
+        "edit route",
+        "minimap"
+      ]
+    },
+    {
+      "id": "ai.jump",
+      "name": "Jump",
+      "plugin": "RynthAi",
+      "group": "Navigation",
+      "summary": "Jumps, with an optional heading, direction and hold time.",
+      "where": [
+        "Chat command (no button)"
+      ],
+      "command": "/ra jump[swzxc] [heading] [holdtime]",
+      "keywords": [
+        "jump",
+        "hop",
+        "mt jump"
+      ]
+    },
+    {
+      "id": "ai.loot-profile",
+      "name": "Loot profile",
+      "plugin": "RynthAi",
+      "group": "Looting",
+      "summary": "The loot rules RynthAi loots by (VTank .utl files work). Pick one, or make, copy and rename them.",
+      "where": [
+        "Dashboard > LOADED FILES drawer > LOOT",
+        "Classic look > Loot",
+        "Settings > Looting > Loot Profile",
+        "Mini Remote > Loot"
+      ],
+      "command": "/ra loot new <name> | saveas <name> | rename <name> | delete | folder | edit",
+      "settings": [
+        "CurrentLootPath",
+        "LootProfileIdx"
+      ],
+      "keywords": [
+        "loot profile",
+        "utl",
+        ".utl",
+        "vtank loot",
+        "lootsnob",
+        "loot rules",
+        "/vt loot load",
+        "pickup"
+      ]
+    },
+    {
+      "id": "ai.loot-editor",
+      "name": "Loot Editor",
+      "plugin": "RynthAi",
+      "group": "Looting",
+      "summary": "Edit the loot profile in game: rules, their actions (Keep, Keep #, Salvage, Sell, Read) and conditions; drop an item on it to add a rule.",
+      "where": [
+        "Dashboard > Looting key (right-click)",
+        "Dashboard > LOADED FILES drawer > LOOT > Loot Editor",
+        "Classic look > Loot > Editor"
+      ],
+      "command": "/ra loot add [keep|keep N|salvage|sell|read] [name|like] [t11] [preview]",
+      "open": "/rc ui open Loot Editor",
+      "keywords": [
+        "loot editor",
+        "loot rules",
+        "add rule",
+        "keep",
+        "salvage",
+        "sell",
+        "virindi loot editor",
+        "edit loot"
+      ]
+    },
+    {
+      "id": "ai.loot-why",
+      "name": "Why this loot rule?",
+      "plugin": "RynthAi",
+      "group": "Looting",
+      "summary": "Which loot rule takes the selected item and why the rules above it didn't; corpsecheck says whether a corpse would be looted.",
+      "where": [
+        "Loot Editor > Why this loot rule?",
+        "Classic look > Loot > Why?"
+      ],
+      "command": "/ra loot why [window] | /ra corpsecheck | /ra lootcheck [on|off] | /ra testitem | /ra lootcheckinv [profile]",
+      "keywords": [
+        "check my packs",
+        "didn't pick up",
+        "inventory against loot profile",
+        "loot test",
+        "not looting",
+        "test item",
+        "which rule",
+        "why didn't it loot",
+        "why loot"
+      ]
+    },
+    {
+      "id": "ai.loot-per-day",
+      "name": "Keep # per day",
+      "plugin": "RynthAi",
+      "group": "Looting",
+      "summary": "A Keep # rule that loots at most N picked up in any 24 h, counted per character by pickups, not the pack: for items with a pick-up timer that get used or sold, like treasure maps.",
+      "where": [
+        "Loot Editor > a Keep # rule > Per day",
+        "Loot Editor > a Keep # rule > Reset count"
+      ],
+      "command": "/ra loot today [clear <rule>|clear all]",
+      "keywords": [
+        "daily limit",
+        "keep per day",
+        "loot limit",
+        "pick up timer",
+        "per day",
+        "treasure map",
+        "two a day"
+      ]
+    },
+    {
+      "id": "ai.loot-mode",
+      "name": "Loot Mode",
+      "plugin": "RynthAi",
+      "group": "Looting",
+      "summary": "Loot by the loot profile, or only rares and the mana stones you need (the profile isn't used).",
+      "where": [
+        "Settings > Looting > Loot Mode",
+        "Dashboard > LOADED FILES drawer > LOOT"
+      ],
+      "command": "/ra loot mode [profile|rares]",
+      "open": "/rc settings Looting",
+      "settings": [
+        "LootMode"
+      ],
+      "keywords": [
+        "rares",
+        "rares only",
+        "mana stones",
+        "loot nothing",
+        "loot mode"
+      ]
+    },
+    {
+      "id": "ai.boost-loot-priority",
+      "name": "Boost Loot Priority",
+      "plugin": "RynthAi",
+      "group": "Looting",
+      "summary": "Loots each kill before starting the next fight.",
+      "where": [
+        "Settings > Looting > Boost Loot Priority",
+        "Classic look > Options > Boost Loot Priority"
+      ],
+      "command": "/ra lootprio [on|off]",
+      "open": "/rc settings Looting",
+      "settings": [
+        "BoostLootPriority"
+      ],
+      "keywords": [
+        "loot first",
+        "lootprio",
+        "loot priority",
+        "corpses first"
+      ]
+    },
+    {
+      "id": "ai.loot-only-rare-corpses",
+      "name": "Loot Only Rare Corpses",
+      "plugin": "RynthAi",
+      "group": "Looting",
+      "summary": "VTank's option of this name, kept with the profile.",
+      "where": [
+        "Settings > Looting > Loot Only Rare Corpses",
+        "Classic look > Options > Loot Only Rare Corpses"
+      ],
+      "open": "/rc settings Looting",
+      "settings": [
+        "LootOnlyRareCorpses"
+      ],
+      "keywords": [
+        "rare",
+        "rares",
+        "rare corpse"
+      ]
+    },
+    {
+      "id": "ai.learn-unknown-spells",
+      "name": "Learn Unknown Spells",
+      "plugin": "RynthAi",
+      "group": "Looting",
+      "summary": "Loots scrolls of spells you can learn but don't know, and reads them when it's safe.",
+      "where": [
+        "Settings > Looting > Learn Unknown Spells"
+      ],
+      "open": "/rc settings Looting",
+      "settings": [
+        "ReadUnknownScrolls"
+      ],
+      "keywords": [
+        "scroll",
+        "scrolls",
+        "learn spell",
+        "read scroll",
+        "spellbook"
+      ]
+    },
+    {
+      "id": "ai.chest-pickup",
+      "name": "Pickup with macro off",
+      "plugin": "RynthAi",
+      "group": "Looting",
+      "summary": "Loots a chest you open by hand even with the macro off, and leaves it open unless you untick Leave the chest open.",
+      "where": [
+        "Settings > Looting > Pickup with macro off",
+        "Settings > Looting > Leave the chest open",
+        "Settings > Looting > Chest relock wait (s)"
+      ],
+      "open": "/rc settings Looting",
+      "settings": [
+        "LootChestsMacroOff",
+        "LootChestsMacroOffLeaveOpen",
+        "ChestRelockWaitSec"
+      ],
+      "keywords": [
+        "chest",
+        "chests",
+        "loot chest",
+        "open chest",
+        "manual loot"
+      ]
+    },
+    {
+      "id": "ai.nearby-chests",
+      "name": "Loot Nearby Chests",
+      "plugin": "RynthAi",
+      "group": "Looting",
+      "summary": "While botting and not fighting, opens chests in loot range and loots them by your loot profile; a locked one gets a key that fits or a lockpick.",
+      "where": [
+        "Settings > Looting > Loot Nearby Chests"
+      ],
+      "command": "/ra chests",
+      "open": "/rc settings Looting",
+      "settings": [
+        "LootNearbyChests"
+      ],
+      "keywords": [
+        "chest",
+        "chests",
+        "loot chest",
+        "open chest",
+        "locked chest",
+        "key",
+        "lockpick",
+        "pick lock"
+      ]
+    },
+    {
+      "id": "ai.chest-looter",
+      "name": "Chest looter",
+      "plugin": "RynthAi",
+      "group": "Looting",
+      "summary": "Pick a chest and a key: it opens the chest, loots it by your loot profile, and goes again until you run out of keys.",
+      "where": [
+        "RynthCore bar > Item Tool > Chest looter"
+      ],
+      "command": "/ra itemtool chest set|key|start|stop|status | /ra itemtool relock <seconds>",
+      "open": "/rc ui open Item Tool",
+      "settings": [
+        "ChestRelockWaitSec"
+      ],
+      "keywords": [
+        "chest",
+        "key",
+        "keys",
+        "loot chest",
+        "vault",
+        "chest key",
+        "item tool"
+      ]
+    },
+    {
+      "id": "ai.jump-when-looting",
+      "name": "Jump When Looting",
+      "plugin": "RynthAi",
+      "group": "Looting",
+      "summary": "Jumps while looting a corpse.",
+      "where": [
+        "Settings > Looting > Jump When Looting"
+      ],
+      "open": "/rc settings Looting",
+      "settings": [
+        "LootJumpEnabled",
+        "LootJumpHeight"
+      ],
+      "keywords": [
+        "jump",
+        "loot jump"
+      ]
+    },
+    {
+      "id": "ai.ground-loot",
+      "name": "Loot Items On Ground",
+      "plugin": "RynthAi",
+      "group": "Looting",
+      "summary": "Also picks up loose items on the ground that match the loot profile.",
+      "where": [
+        "Settings > Looting > Loot Items On Ground"
+      ],
+      "command": "/ra groundloot [on|off|status|scan]",
+      "open": "/rc settings Looting",
+      "settings": [
+        "EnableGroundLoot"
+      ],
+      "keywords": [
+        "ground",
+        "floor items",
+        "pick up",
+        "dropped items"
+      ]
+    },
+    {
+      "id": "ai.loot-by-name",
+      "name": "Loot By Name",
+      "plugin": "RynthAi",
+      "group": "Looting",
+      "summary": "Anything in the world with one of these names is used while botting: a chest is opened, an item picked up. *part* matches part of a name.",
+      "where": [
+        "Settings > Looting > Loot By Name"
+      ],
+      "command": "/ra lootname add|remove|list|radius|clear <name>",
+      "open": "/rc settings Looting",
+      "settings": [
+        "LootByNames",
+        "LootByNameRadius"
+      ],
+      "keywords": [
+        "by name",
+        "quest item",
+        "chest name",
+        "pick up by name"
+      ]
+    },
+    {
+      "id": "ai.loot-chat",
+      "name": "Loot Chat",
+      "plugin": "RynthAi",
+      "group": "Looting",
+      "summary": "Turn off the loot lines in chat: which rule an item matches (\"Pyreal: [Keep] Pyreal\") and each item looted (\"Looted [Keep] Pyreal\"). Metas still see the Looted line.",
+      "where": [
+        "Settings > General > Chat Messages"
+      ],
+      "open": "/rc settings General",
+      "settings": [
+        "ChatLootRule",
+        "ChatLootPickups"
+      ],
+      "keywords": [
+        "loot spam",
+        "looted line",
+        "quiet loot",
+        "chat spam",
+        "loot rule chat"
+      ]
+    },
+    {
+      "id": "ai.chat-messages",
+      "name": "Chat Messages",
+      "plugin": "RynthAi",
+      "group": "Chat",
+      "summary": "Choose which routine RynthAi lines show in chat: loot details (on by default), Casting lines (off), progress notes (on). A line that is off goes to the log; metas still see it.",
+      "where": [
+        "Settings > General > Chat Messages"
+      ],
+      "open": "/rc settings General",
+      "settings": [
+        "ChatLootDetails",
+        "ChatCasting",
+        "ChatStatus"
+      ],
+      "keywords": [
+        "chat spam",
+        "quiet chat",
+        "casting lines",
+        "nothing on corpse",
+        "less chat",
+        "shorten chat"
+      ]
+    },
+    {
+      "id": "ai.corpse-ownership",
+      "name": "Loot From",
+      "plugin": "RynthAi",
+      "group": "Looting",
+      "summary": "Whose corpses are looted: only your kills, the fellowship's, or all corpses.",
+      "where": [
+        "Settings > Looting > Loot From"
+      ],
+      "open": "/rc settings Looting",
+      "settings": [
+        "LootOwnership",
+        "MineOnly"
+      ],
+      "keywords": [
+        "my kills",
+        "fellowship kills",
+        "all corpses",
+        "kill steal",
+        "ownership",
+        "mine only"
+      ]
+    },
+    {
+      "id": "ai.loot-timers",
+      "name": "Loot Timers (ms)",
+      "plugin": "RynthAi",
+      "group": "Looting",
+      "summary": "How long the looter waits at each step of opening and emptying a corpse; Optimized defaults puts them back.",
+      "where": [
+        "Settings > Looting > Loot Timers (ms)"
+      ],
+      "open": "/rc settings Looting",
+      "settings": [
+        "LootInterItemDelayMs",
+        "LootContentSettleMs",
+        "LootEmptyCorpseMs",
+        "LootClosingDelayMs",
+        "LootAssessWindowMs",
+        "LootRetryTimeoutMs",
+        "LootOpenRetryMs",
+        "LootCorpseTimeoutMs"
+      ],
+      "keywords": [
+        "loot speed",
+        "slow loot",
+        "corpse timeout",
+        "loot delay"
+      ]
+    },
+    {
+      "id": "ai.loot-this",
+      "name": "Loot this container",
+      "plugin": "RynthAi",
+      "group": "Looting",
+      "summary": "Loots the corpse or chest you have open now.",
+      "where": [
+        "Chat command (no button)"
+      ],
+      "command": "/ra lootthis",
+      "keywords": [
+        "lootthiscont",
+        "loot open corpse",
+        "loot chest now"
+      ]
+    },
+    {
+      "id": "ai.autovendor",
+      "name": "AutoVendor",
+      "plugin": "RynthAi",
+      "group": "Vendors",
+      "summary": "At a vendor, sells what your loot profile marks Sell and buys what it lists (UtilityBelt's AutoVendor). Test Mode only prints what it would do.",
+      "where": [
+        "Settings > Vendoring > Enabled",
+        "Settings > Vendoring > Test Mode (only print what it would do)",
+        "Settings > Vendoring > Buy",
+        "Settings > Vendoring > Sell"
+      ],
+      "command": "/ub autovendor [profile.utl|cancel]",
+      "open": "/rc settings Vendoring",
+      "settings": [
+        "AutoVendorEnabled",
+        "AutoVendorEnableBuying",
+        "AutoVendorEnableSelling",
+        "AutoVendorTestMode",
+        "AutoVendorThink",
+        "AutoVendorShowMerchantInfo",
+        "AutoVendorOnlyFromMainPack",
+        "AutoVendorTries",
+        "AutoVendorTriesTime"
+      ],
+      "keywords": [
+        "sell",
+        "vendor",
+        "buy",
+        "merchant",
+        "utl",
+        "ub autovendor",
+        "utilitybelt",
+        "sell junk",
+        "restock"
+      ]
+    },
+    {
+      "id": "ai.vendor-commands",
+      "name": "Vendor commands",
+      "plugin": "RynthAi",
+      "group": "Vendors",
+      "summary": "Open the nearest vendor, add items to buy or sell, then buy or sell them all (UtilityBelt and Mag-Tools style).",
+      "where": [
+        "Chat command (no button)"
+      ],
+      "command": "/ub vendor open[p] <name|id|selected> | opencancel | addbuy[p]/addsell[p] [n] <item> | buyall | sellall | clearbuy | clearsell",
+      "keywords": [
+        "vendor",
+        "sell all",
+        "buy all",
+        "mt vendor",
+        "open vendor",
+        "utl"
+      ]
+    },
+    {
+      "id": "ai.autotrade",
+      "name": "AutoTrade",
+      "plugin": "RynthAi",
+      "group": "Vendors",
+      "summary": "When a trade opens, adds the items your loot profile picks and can accept trades from names you list (UtilityBelt's AutoTrade).",
+      "where": [
+        "Chat command (no button)"
+      ],
+      "command": "/ra autotrade ... | /ub autotrade ... | /ra trade [state|open <name>|add <id|sel>|accept|decline|reset|close]",
+      "settings": [
+        "AutoTradeEnabled",
+        "AutoTradeTestMode",
+        "AutoTradeThink",
+        "AutoTradeOnlyFromMainPack",
+        "AutoTradeAutoAccept",
+        "AutoTradeAutoAcceptChars"
+      ],
+      "keywords": [
+        "trade",
+        "auto accept",
+        "give items",
+        "mule",
+        "ub autotrade"
+      ]
+    },
+    {
+      "id": "ai.buff-bot",
+      "name": "Buff bot",
+      "plugin": "RynthAi",
+      "group": "Buffing",
+      "summary": "Opt-in: a player who tells you the keyword (default \"buffs\") is queued and buffed with the other-cast versions of your buff list; pauses while fighting, drops anyone out of range, answers by tell.",
+      "where": [
+        "Settings > Buffing > Buff bot"
+      ],
+      "settings": [
+        "BuffBot"
+      ],
+      "keywords": [
+        "buffbot",
+        "buff bot",
+        "buff others",
+        "tell buffs"
+      ]
+    },
+    {
+      "id": "ai.trade-shop",
+      "name": "Trade Shop",
+      "plugin": "RynthAi",
+      "group": "Vendors",
+      "summary": "A shop run from tells: buyers !list and !buy, the shop puts the item in the trade window and checks the payment. Off at login; asks before each sale.",
+      "where": [
+        "Trade Shop window",
+        "Dashboard ⋯ > Trade shop"
+      ],
+      "command": "/ra tradeshop [on|off|status|list|add <price> [name]|remove <#>|price <#> <py>|accept|decline|mode1|mode2|confirm on|off|keys <py>|advertise ...]",
+      "open": "/ra tradeshop",
+      "settings": [
+        "TradeShop"
+      ],
+      "keywords": [
+        "shop",
+        "store",
+        "storefront",
+        "sell",
+        "vendor bot",
+        "trade bot",
+        "price list",
+        "wts",
+        "advertise"
+      ]
+    },
+    {
+      "id": "ai.give-commands",
+      "name": "Give commands",
+      "plugin": "RynthAi",
+      "group": "Inventory",
+      "summary": "Give items to a player by exact, partial or regex name, one stack or all of them, or every item a loot profile matches.",
+      "where": [
+        "Chat command (no button)"
+      ],
+      "command": "/ra give[a][p|xp|pp|r] [count] <item> to <player> | /ra ig[p] <lootProfile> to <player> | /ra givea... stop",
+      "keywords": [
+        "give",
+        "hand over",
+        "transfer",
+        "mule",
+        "trade items",
+        "ub give",
+        "mt give"
+      ]
+    },
+    {
+      "id": "ai.quick-give",
+      "name": "Quick give",
+      "plugin": "RynthAi",
+      "group": "Inventory",
+      "summary": "Select an item and a player or NPC: every such item in your packs is handed over, one at a time. Amount gives only so many a round; Every repeats the round every N seconds.",
+      "where": [
+        "RynthCore bar > Item Tool > Quick give"
+      ],
+      "command": "/ra itemtool giveitem|givetarget|give|givestop|givestatus|giveamount <n>|giveevery <s>",
+      "open": "/rc ui open Item Tool",
+      "settings": [
+        "GiveQueueIntervalMs"
+      ],
+      "keywords": [
+        "give all",
+        "hand in",
+        "turn in",
+        "npc",
+        "give to npc"
+      ]
+    },
+    {
+      "id": "ai.give-interval",
+      "name": "Give Interval (ms)",
+      "plugin": "RynthAi",
+      "group": "Inventory",
+      "summary": "Time between gives when handing over many items.",
+      "where": [
+        "Settings > Inventory > Give Interval (ms)"
+      ],
+      "open": "/rc settings Inventory",
+      "settings": [
+        "GiveQueueIntervalMs"
+      ],
+      "keywords": [
+        "give speed",
+        "give delay"
+      ]
+    },
+    {
+      "id": "ai.use-select-commands",
+      "name": "Use and select commands",
+      "plugin": "RynthAi",
+      "group": "Inventory",
+      "summary": "Use or select an item by name, in your packs or on the ground (partial names too), or use one item on another.",
+      "where": [
+        "Chat command (no button)"
+      ],
+      "command": "/ra use[i|l][p] <name> [on <name2>] | /ra select[i|l][p] <name>",
+      "keywords": [
+        "use item",
+        "select",
+        "ub use",
+        "mt use",
+        "usei",
+        "usep"
+      ]
+    },
+    {
+      "id": "ai.autostack-autocram",
+      "name": "Enable Autostack",
+      "plugin": "RynthAi",
+      "group": "Inventory",
+      "summary": "Stacks matching items and crams them into side packs (Autocram stands down while RynthSort's auto-sort is on).",
+      "where": [
+        "Settings > Inventory > Enable Autostack",
+        "Settings > Inventory > Enable Autocram",
+        "Settings > Inventory > Tidy Packs Now",
+        "Classic look > Options > Enable Autostack",
+        "Classic look > Options > Enable Autocram"
+      ],
+      "open": "/rc settings Inventory",
+      "settings": [
+        "EnableAutostack",
+        "EnableAutocram"
+      ],
+      "keywords": [
+        "stack",
+        "cram",
+        "autocram",
+        "autostack",
+        "sort",
+        "packs",
+        "tidy",
+        "organize"
+      ]
+    },
+    {
+      "id": "ai.unbox-aetheria",
+      "name": "Unbox Aetheria When Idle",
+      "plugin": "RynthAi",
+      "group": "Inventory",
+      "summary": "With nothing to do, uses an Aetheria Mana Stone on each Coalesced Aetheria to reveal its sigil.",
+      "where": [
+        "Settings > Inventory > Unbox Aetheria When Idle",
+        "Settings > Inventory > Unbox Aetheria Now"
+      ],
+      "command": "/ra aetheria [status|unbox|on|off]",
+      "open": "/rc settings Inventory",
+      "settings": [
+        "UnboxAetheriaWhenIdle"
+      ],
+      "keywords": [
+        "aetheria",
+        "coalesced",
+        "sigil",
+        "reveal",
+        "unbox"
+      ]
+    },
+    {
+      "id": "ai.mana-stones",
+      "name": "Mana Stone Tapping",
+      "plugin": "RynthAi",
+      "group": "Inventory",
+      "summary": "Drains loot into mana stones for your gear, and keeps a number of stones in your pack.",
+      "where": [
+        "Items > Mana Stone Tapping",
+        "Classic look > Consumables > Tap mana stones"
+      ],
+      "open": "/rc ui open Items",
+      "settings": [
+        "EnableManaTapping",
+        "ManaTapMinMana",
+        "ManaStoneKeepCount",
+        "ManaTapMacroOff"
+      ],
+      "keywords": [
+        "mana stone",
+        "tap",
+        "tapping",
+        "macro off",
+        "mana charge",
+        "recharge gear",
+        "item mana"
+      ]
+    },
+    {
+      "id": "ai.item-info",
+      "name": "Describe Items When Selected",
+      "plugin": "RynthAi",
+      "group": "Inventory",
+      "summary": "Prints a Mag-Tools style line about an item when you select it: its stats, spells and value.",
+      "where": [
+        "Settings > Inventory > Describe Items When Selected",
+        "Settings > Inventory > Item Info Options",
+        "RynthAi Item Info > Describe items when selected"
+      ],
+      "command": "/ra iteminfo [<item name>|me|on|off|settings|...]",
+      "open": "/rc settings Inventory",
+      "settings": [
+        "ItemInfoSettings"
+      ],
+      "keywords": [
+        "item info",
+        "appraise",
+        "mag-tools",
+        "mt",
+        "item stats",
+        "id",
+        "identify",
+        "describe"
+      ]
+    },
+    {
+      "id": "ai.item-info-window",
+      "name": "RynthAi Item Info",
+      "plugin": "RynthAi",
+      "group": "Inventory",
+      "summary": "Which items are described, which fields and ratings, the layout, the chat type and colours, and describing looted items in chat.",
+      "where": [
+        "Settings > Inventory > Item Info Options"
+      ],
+      "command": "/ra iteminfo settings",
+      "keywords": [
+        "item info options",
+        "loot lines",
+        "describe looted items",
+        "chat colour",
+        "ratings"
+      ]
+    },
+    {
+      "id": "ai.inventory-huds",
+      "name": "Inventory HUDs",
+      "plugin": "RynthAi",
+      "group": "HUD",
+      "summary": "A floating pack item count HUD, and the Mini Remote as its own window; pick the items it counts.",
+      "where": [
+        "Settings > Inventory > Floating HUDs",
+        "Mini Remote > Options > Inventory HUDs setup..."
+      ],
+      "command": "/ra huds [show|hide] | /ra itemhud [show|hide|add <item name>]",
+      "open": "/ra huds show",
+      "keywords": [
+        "item count",
+        "hud",
+        "count items",
+        "pack count",
+        "item hud",
+        "floating"
+      ]
+    },
+    {
+      "id": "ai.property-dump",
+      "name": "Property dump",
+      "plugin": "RynthAi",
+      "group": "Inventory",
+      "summary": "Lists every property of the selected object (or yourself), for writing loot rules and metas.",
+      "where": [
+        "Chat command (no button)"
+      ],
+      "command": "/ra dumpprops [0xId] | /ra propertydump",
+      "keywords": [
+        "properties",
+        "item properties",
+        "loot rule",
+        "dump",
+        "inspect"
+      ]
+    },
+    {
+      "id": "ai.salvage",
+      "name": "Combine Salvage Bags",
+      "plugin": "RynthAi",
+      "group": "Crafting",
+      "summary": "Combines partial salvage bags, also during salvaging, and salvages without opening the salvage panel.",
+      "where": [
+        "Settings > Inventory > Combine Salvage Bags",
+        "Settings > Inventory > Combine Bags During Salvage",
+        "Settings > Inventory > Salvage Without The Panel",
+        "Settings > Inventory > Loot Salvage Without A UST"
+      ],
+      "open": "/rc settings Inventory",
+      "settings": [
+        "EnableCombineSalvage",
+        "CombineBagsDuringSalvage",
+        "SalvageWithoutPanel",
+        "LootSalvageWithoutUst"
+      ],
+      "keywords": [
+        "salvage",
+        "salvage bags",
+        "combine",
+        "ust",
+        "salvaging",
+        "autosalvage"
+      ]
+    },
+    {
+      "id": "ai.salvage-timers",
+      "name": "Salvage Timers (ms)",
+      "plugin": "RynthAi",
+      "group": "Crafting",
+      "summary": "How long salvaging waits at each step, first time and after.",
+      "where": [
+        "Settings > Inventory > Salvage Timers (ms) - First / Fast"
+      ],
+      "open": "/rc settings Inventory",
+      "settings": [
+        "SalvageOpenDelayFirstMs",
+        "SalvageOpenDelayFastMs",
+        "SalvageAddDelayFirstMs",
+        "SalvageAddDelayFastMs",
+        "SalvageSalvageDelayMs",
+        "SalvageResultDelayFirstMs",
+        "SalvageResultDelayFastMs"
+      ],
+      "keywords": [
+        "salvage speed",
+        "salvage delay"
+      ]
+    },
+    {
+      "id": "ai.tinkering",
+      "name": "Crafting",
+      "plugin": "RynthAi",
+      "group": "Crafting",
+      "summary": "Tinkering benches: retail tinks, your own rows and the server's salvage, run in batches with a least chance to succeed.",
+      "where": [
+        "Dashboard > Char (right-click) > Crafting",
+        "Mini Remote > Crafting"
+      ],
+      "open": "/rc miniremote tab crafting",
+      "keywords": [
+        "tinker",
+        "tinkering",
+        "imbue",
+        "craft",
+        "salvage",
+        "tinks",
+        "weapon tinker",
+        "armor tinker"
+      ]
+    },
+    {
+      "id": "ai.auto-confirm-crafting",
+      "name": "Auto-confirm crafting",
+      "plugin": "RynthAi",
+      "group": "Crafting",
+      "summary": "Says Yes to the craft-chance prompt for crafts and tinks you start by hand, when the chance is at least the % you set.",
+      "where": [
+        "Mini Remote > Crafting > Auto-confirm crafting"
+      ],
+      "command": "/ra autoconfirm [on|off|<percent 50-100>|status]",
+      "open": "/rc miniremote tab crafting",
+      "settings": [
+        "AutoConfirmCraft",
+        "AutoConfirmCraftPercent"
+      ],
+      "keywords": [
+        "confirm",
+        "yes",
+        "craft dialog",
+        "chance to succeed",
+        "popup",
+        "auto yes"
+      ]
+    },
+    {
+      "id": "ai.make-kits",
+      "name": "Make kits",
+      "plugin": "RynthAi",
+      "group": "Crafting",
+      "summary": "Makes Plentiful Healing Kits from Soft Bandages, Treated Hyssop and Treated Mandrake, one combine at a time, with a chance floor. Macro off only.",
+      "where": [
+        "Mini Remote > Crafting > Kits > Make kits"
+      ],
+      "command": "/ra kits [status|make [N]|stop|floor <0-100>|show]",
+      "open": "/ra kits show",
+      "keywords": [
+        "plentiful",
+        "healing kit",
+        "kits",
+        "bandages",
+        "hyssop",
+        "mandrake",
+        "craft kits"
+      ]
+    },
+    {
+      "id": "ai.make-kits-when-low",
+      "name": "Make kits when low",
+      "plugin": "RynthAi",
+      "group": "Crafting",
+      "summary": "With the macro on and no monster near, makes Plentiful Healing Kits when you carry fewer than N, up to M a run, at the Min chance % floor.",
+      "where": [
+        "Mini Remote > Crafting > Kits > Make kits when low"
+      ],
+      "command": "/ra kits auto [status|on|off|below N|upto M]",
+      "open": "/ra kits show",
+      "settings": [
+        "MakeKitsWhenLow",
+        "MakeKitsBelow",
+        "MakeKitsUpTo"
+      ],
+      "keywords": [
+        "plentiful",
+        "healing kit",
+        "kits",
+        "auto kits",
+        "make kits",
+        "low on kits",
+        "craft kits"
+      ]
+    },
+    {
+      "id": "ai.meta-panel",
+      "name": "Meta",
+      "plugin": "RynthAi",
+      "group": "Metas",
+      "summary": "The meta editor: rules grouped by state, each condition and action, a source view of the .af text, and the Meta Manager schedule.",
+      "where": [
+        "Dashboard > Meta key (right-click)",
+        "Classic look > Meta > New Rule"
+      ],
+      "open": "/rc ui open Meta",
+      "settings": [
+        "MetaRules"
+      ],
+      "keywords": [
+        "meta",
+        "metas",
+        "vtank meta",
+        "meta editor",
+        "rules",
+        "states",
+        "macro rules",
+        "metaf",
+        ".met",
+        ".af",
+        "condition",
+        "action"
+      ]
+    },
+    {
+      "id": "ai.meta-files",
+      "name": "Meta files",
+      "plugin": "RynthAi",
+      "group": "Metas",
+      "summary": "Load, make, save, copy, rename or delete metas (VTank .met and RynthAi .af in MetaFiles); repair fills empty CallState rules from the .met.",
+      "where": [
+        "Dashboard > LOADED FILES drawer > META",
+        "Meta > Save As",
+        "Classic look > Meta"
+      ],
+      "command": "/ra meta load <name> | new <name> | save | saveas <name> | rename <name> | delete | folder | list | repair",
+      "settings": [
+        "CurrentMetaPath",
+        "MetaProfileIdx"
+      ],
+      "keywords": [
+        "load meta",
+        ".met",
+        ".af",
+        "vtank meta",
+        "/vt meta load",
+        "callstate"
+      ]
+    },
+    {
+      "id": "ai.meta-state",
+      "name": "Meta state",
+      "plugin": "RynthAi",
+      "group": "Metas",
+      "summary": "Switch the meta to another state; with no state it lists the loaded meta's states.",
+      "where": [
+        "Classic look > Meta",
+        "Dashboard > Meta key"
+      ],
+      "command": "/ra setmetastate <state>",
+      "keywords": [
+        "setmetastate",
+        "state",
+        "vt setmetastate",
+        "default state"
+      ]
+    },
+    {
+      "id": "ai.meta-debug",
+      "name": "Meta debug",
+      "plugin": "RynthAi",
+      "group": "Metas",
+      "summary": "Shows in chat which meta rules fire.",
+      "where": [
+        "Meta > Debug"
+      ],
+      "settings": [
+        "MetaDebug"
+      ],
+      "keywords": [
+        "debug meta",
+        "meta not working",
+        "trace",
+        "rules firing"
+      ]
+    },
+    {
+      "id": "ai.meta-manager",
+      "name": "Meta Manager",
+      "plugin": "RynthAi",
+      "group": "Metas",
+      "summary": "Loads a meta when a timer or a /myquests quest timer runs out, so a character can go from one quest to the next.",
+      "where": [
+        "Meta > Schedule"
+      ],
+      "command": "/ra metamgr on|off|status|poll [min]|start <#> [min]|stop <#>|reset <#|all>",
+      "open": "/rc ui open Meta",
+      "keywords": [
+        "schedule",
+        "quest timer",
+        "myquests",
+        "timer",
+        "switch meta",
+        "rotation"
+      ]
+    },
+    {
+      "id": "ai.resume-meta-after-reload",
+      "name": "Resume Meta After Reload",
+      "plugin": "RynthAi",
+      "group": "Metas",
+      "summary": "After a plugin reload, the meta carries on in the state it was in.",
+      "where": [
+        "Settings > General > Resume Meta After Reload"
+      ],
+      "open": "/rc settings General",
+      "settings": [
+        "ResumeMetaOnReload"
+      ],
+      "keywords": [
+        "reload",
+        "update",
+        "resume",
+        "keep state"
+      ]
+    },
+    {
+      "id": "ai.meta-expressions",
+      "name": "Meta expressions and variables",
+      "plugin": "RynthAi",
+      "group": "Metas",
+      "summary": "Try a meta expression, and list the session, persistent and global variables.",
+      "where": [
+        "Chat command (no button)"
+      ],
+      "command": "/ra mexec <expression> | /ra listvars | /ra listpvars | /ra listgvars",
+      "keywords": [
+        "mexec",
+        "expression",
+        "variables",
+        "vars",
+        "pvars",
+        "gvars",
+        "ub mexec"
+      ]
+    },
+    {
+      "id": "ai.meta-options",
+      "name": "Meta options",
+      "plugin": "RynthAi",
+      "group": "Metas",
+      "summary": "Read or change a RynthAi setting by its VTank or Mag-Tools option name, as metas do.",
+      "where": [
+        "Chat command (no button)"
+      ],
+      "command": "/mt opt list | get <option> | set <option> <value> | /vt opt set <option> <value>",
+      "keywords": [
+        "mt opt",
+        "vt opt",
+        "ub opt",
+        "option",
+        "setting",
+        "vtank option"
+      ]
+    },
+    {
+      "id": "ai.vtank-commands",
+      "name": "VTank commands",
+      "plugin": "RynthAi",
+      "group": "Metas",
+      "summary": "VTank's /vt commands work without VTank: option toggles, meta, nav and loot loading, setmetastate, equipitemsfor.",
+      "where": [
+        "Chat command (no button)"
+      ],
+      "command": "/vt opt|meta load|nav load|loot load|setmetastate|equipitemsfor|setattackbar ...",
+      "keywords": [
+        "vt",
+        "vtank",
+        "virindi tank",
+        "/vt",
+        "decal"
+      ]
+    },
+    {
+      "id": "ai.utilitybelt-commands",
+      "name": "UtilityBelt commands",
+      "plugin": "RynthAi",
+      "group": "Metas",
+      "summary": "UtilityBelt's /ub commands that metas use (autovendor, vendor, autotrade, give, use, mexec, follow and more) work without UtilityBelt.",
+      "where": [
+        "Chat command (no button)"
+      ],
+      "command": "/ub <command>",
+      "keywords": [
+        "ub",
+        "utilitybelt",
+        "utility belt",
+        "utl",
+        "/ub"
+      ]
+    },
+    {
+      "id": "ai.magtools-commands",
+      "name": "Mag-Tools commands",
+      "plugin": "RynthAi",
+      "group": "Metas",
+      "summary": "Mag-Tools' /mt commands work: opt, combatstate, face, cast, use, select, give, loot, drop, equip, fellow, jump, vendor and more.",
+      "where": [
+        "Chat command (no button)"
+      ],
+      "command": "/mt <command>",
+      "keywords": [
+        "mt",
+        "mag-tools",
+        "magtools",
+        "/mt",
+        "mt fellow",
+        "mt face"
+      ]
+    },
+    {
+      "id": "ai.vtank-hotkeys",
+      "name": "VTank-style commands",
+      "plugin": "RynthAi",
+      "group": "Metas",
+      "summary": "VTank's hotkey actions as commands and hotkeys: target lock, recharge, loot this, melee height, nav and loot priority.",
+      "where": [
+        "Settings > Hotkeys"
+      ],
+      "command": "/ra vtkeys",
+      "keywords": [
+        "hotkeys",
+        "vtank hotkeys",
+        "keybind",
+        "shortcut",
+        "targetlock",
+        "navprio"
+      ]
+    },
+    {
+      "id": "ai.lua",
+      "name": "Lua",
+      "plugin": "RynthAi",
+      "group": "Scripts",
+      "summary": "Run Lua scripts (the RynthLua plugin); /ra lua passes the command on.",
+      "where": [
+        "Dashboard > Lua"
+      ],
+      "command": "/ra lua run <name> | stop | list | exec <code>",
+      "keywords": [
+        "lua",
+        "script",
+        "scripting",
+        "rynthlua",
+        "automation"
+      ]
+    },
+    {
+      "id": "ai.auto-fellowship",
+      "name": "Auto Fellowship Management",
+      "plugin": "RynthAi",
+      "group": "Fellowship",
+      "summary": "Manages your fellowship for you, and can open the fellowship window when one is made.",
+      "where": [
+        "Settings > General > Auto Fellowship Management",
+        "Settings > General > Open fellowship on create",
+        "Classic look > Options > Auto Fellowship Management"
+      ],
+      "open": "/rc settings General",
+      "settings": [
+        "AutoFellowMgmt",
+        "OpenFellowOnCreate"
+      ],
+      "keywords": [
+        "fellow",
+        "fellowship",
+        "fellow management",
+        "recruit",
+        "group",
+        "party"
+      ]
+    },
+    {
+      "id": "ai.fellowship",
+      "name": "Fellowship",
+      "plugin": "RynthAi",
+      "group": "Fellowship",
+      "summary": "Your fellowship: members, leader, XP sharing; the commands answer who's in it, the leader, and whether a name is a member.",
+      "where": [
+        "Dashboard > Char (right-click) > Fellowship",
+        "Mini Remote > Fellowship"
+      ],
+      "command": "/ra fellow [status|leader|count|names|open|locked|sharexp|ismember <name>]",
+      "keywords": [
+        "fellow",
+        "fellowship",
+        "group",
+        "party",
+        "members",
+        "share xp"
+      ]
+    },
+    {
+      "id": "ai.summon-pets",
+      "name": "Summon Pets",
+      "plugin": "RynthAi",
+      "group": "Pets",
+      "summary": "Summons a combat pet when enough monsters are near, and refills empty (or nearly empty) essences with Encapsulated Spirits, also while you play by hand.",
+      "where": [
+        "Settings > Combat > Summon Pets",
+        "Settings > Combat > Pet Min Monsters",
+        "Settings > Combat > Pet Refill At Charges",
+        "Settings > Combat > Pet Refill While Manual",
+        "Classic look > Options > Summon Pets",
+        "Mini Remote > Pets"
+      ],
+      "open": "/rc settings Combat",
+      "settings": [
+        "SummonPets",
+        "PetMinMonsters",
+        "CustomPetRange",
+        "PetAutoRefill",
+        "PetRefillAtCharges",
+        "PetRefillWhileManual"
+      ],
+      "keywords": [
+        "pet",
+        "pets",
+        "summon",
+        "essence",
+        "combat pet",
+        "encapsulated spirit",
+        "summoning"
+      ]
+    },
+    {
+      "id": "ai.pet-element",
+      "name": "Pet element",
+      "plugin": "RynthAi",
+      "group": "Pets",
+      "summary": "The element combat pets are summoned for: Any (each monster's own choice, its weakness included) or one element. A summon that holds two pets counts for both of their elements.",
+      "where": [
+        "Mini Remote > Pets > Combat > Pet element"
+      ],
+      "command": "/ra petelement [status|any|<element>]",
+      "open": "/rc miniremote tab pets",
+      "settings": [
+        "PetElement"
+      ],
+      "keywords": [
+        "pet element",
+        "elemental pet",
+        "summon element",
+        "duo pet",
+        "duo summon gem",
+        "fire pet",
+        "cold pet"
+      ]
+    },
+    {
+      "id": "ai.pets-tab",
+      "name": "Pets",
+      "plugin": "RynthAi",
+      "group": "Pets",
+      "summary": "Your pet essences: summon or despawn one, the pet roster, and the healing pet that comes out when your health is low.",
+      "where": [
+        "Dashboard > Char (right-click) > Pets",
+        "Mini Remote > Pets"
+      ],
+      "open": "/rc miniremote tab pets",
+      "keywords": [
+        "pet",
+        "essence",
+        "roster",
+        "healing pet",
+        "cosmetic pet",
+        "despawn"
+      ]
+    },
+    {
+      "id": "ai.mini-remote",
+      "name": "Mini Remote",
+      "plugin": "RynthAi",
+      "group": "Windows",
+      "summary": "UtilityBelt-style remote: session rates, attack target, summon, item slots, toggles, rebuff and translate; its Options pick the sections.",
+      "where": [
+        "RynthCore bar > Mini Remote",
+        "Dashboard > MINI REMOTE drawer",
+        "Dashboard > Char (right-click) > Mini Remote"
+      ],
+      "command": "/ra remote [show|hide] | /ra hub open <section>",
+      "open": "/rc miniremote show",
+      "keywords": [
+        "remote",
+        "ub remote",
+        "utilitybelt",
+        "mini remote",
+        "quick bar"
+      ]
+    },
+    {
+      "id": "ai.mini-remote-item-slots",
+      "name": "Item slots",
+      "plugin": "RynthAi",
+      "group": "HUD",
+      "summary": "A grid of quick-use items: click to use, right-click to set or clear, or drag an item onto a slot.",
+      "where": [
+        "Mini Remote > Item slots",
+        "Mini Remote > ⚙ > Item slots"
+      ],
+      "keywords": [
+        "quick use",
+        "hotbar",
+        "slots",
+        "use item",
+        "shortcut",
+        "potion slot"
+      ]
+    },
+    {
+      "id": "ai.chat-translate",
+      "name": "Chat Translate",
+      "plugin": "RynthAi",
+      "group": "Chat",
+      "summary": "Translates incoming chat into your language and what you send into theirs, per channel.",
+      "where": [
+        "Mini Remote > Translate",
+        "Mini Remote > ⚙ > Translate"
+      ],
+      "command": "/ra translate [on|off|in|out|window|send <lang>|recv <lang>|swap|test <text>]",
+      "open": "/ra translate window",
+      "keywords": [
+        "translate",
+        "translation",
+        "language",
+        "foreign",
+        "spanish",
+        "german",
+        "chinese",
+        "tr"
+      ]
+    },
+    {
+      "id": "ai.active-gear",
+      "name": "Active gear",
+      "plugin": "RynthAi",
+      "group": "Character",
+      "summary": "Which worn items have their magic on, their mana and how long it lasts; Check items identifies them.",
+      "where": [
+        "Dashboard ⋯ > Active gear"
+      ],
+      "command": "/ra gear [show|hide|check|list]",
+      "open": "/ra gear",
+      "keywords": [
+        "gear",
+        "mana",
+        "item mana",
+        "cantrips",
+        "equipment",
+        "worn items",
+        "running out of mana"
+      ]
+    },
+    {
+      "id": "ai.refresh-quests",
+      "name": "Refresh quest timers",
+      "plugin": "RynthAi",
+      "group": "Quests",
+      "summary": "Asks the server for your quest timers (/myquests) again.",
+      "where": [
+        "Chat command (no button)"
+      ],
+      "command": "/ra myquests | /ra refreshquests",
+      "keywords": [
+        "myquests",
+        "quest timers",
+        "quest flags"
+      ]
+    },
+    {
+      "id": "ai.quit-client",
+      "name": "Close the client",
+      "plugin": "RynthAi",
+      "group": "Character",
+      "summary": "Closes the game client.",
+      "where": [
+        "Chat command (no button)"
+      ],
+      "command": "/ra quit | /ra exit",
+      "keywords": [
+        "quit",
+        "exit",
+        "close",
+        "log out"
+      ]
+    },
+    {
+      "id": "ai.timed-commands",
+      "name": "Timed commands",
+      "plugin": "RynthAi",
+      "group": "Metas",
+      "summary": "Chat commands sent every so many seconds, for this character, this server or all your characters, like Mag-Tools' periodic commands.",
+      "where": [
+        "Dashboard ⋯ > Timed commands"
+      ],
+      "command": "/ra timed [server|all] list | add <seconds> <command> | remove <n> | on <n> | off <n> | run <n>",
+      "open": "/ra timed show",
+      "keywords": [
+        "periodic",
+        "repeat",
+        "every",
+        "interval",
+        "timer",
+        "schedule",
+        "magtools",
+        "mag-tools",
+        "mt",
+        "automatic"
+      ]
+    },
+    {
+      "id": "ai.acmaps-maps",
+      "name": "ACMAPS Maps",
+      "plugin": "RynthAi",
+      "group": "Navigation",
+      "summary": "Your own ACMAPS dungeon maps in game, as GoArrow showed them: the map of the dungeon you're in, zoom and drag, and your arrow on it once placed.",
+      "where": [
+        "Dashboard > Map (right-click)",
+        "Dashboard ⋯ > ACMAPS maps"
+      ],
+      "command": "/ra acmaps [folder <path>|scan|announce on|off|hide]",
+      "open": "/ra acmaps",
+      "keywords": [
+        "acmaps",
+        "goarrow",
+        "dungeon map",
+        "quest map",
+        "map pack",
+        "annotated map",
+        "levers",
+        "quest items",
+        "dungeons.txt"
+      ]
+    },
+    {
+      "id": "ai.acmaps-place",
+      "name": "Place me here",
+      "plugin": "RynthAi",
+      "group": "Navigation",
+      "summary": "Puts your arrow on an ACMAPS map: stand somewhere you can find on the map, press it and click that spot. Once per floor, saved with the map.",
+      "where": [
+        "ACMAPS Maps > Place me here",
+        "ACMAPS Maps > Clear floor"
+      ],
+      "open": "/ra acmaps",
+      "keywords": [
+        "calibrate",
+        "position",
+        "arrow",
+        "where am i",
+        "scale",
+        "align map",
+        "follow me"
+      ]
+    },
+    {
+      "id": "ai.acmaps-folder",
+      "name": "ACMAPS maps folder",
+      "plugin": "RynthAi",
+      "group": "Navigation",
+      "summary": "Where your ACMAPS map pack is (the images named by landblock and dungeons.txt): Browse to choose it, Scan after adding maps.",
+      "where": [
+        "ACMAPS Maps > Folder > Browse...",
+        "ACMAPS Maps > Folder > Scan"
+      ],
+      "command": "/ra acmaps folder <path>",
+      "open": "/ra acmaps",
+      "keywords": [
+        "map folder",
+        "dungeon map cache",
+        "import maps",
+        "map pack",
+        "goarrow maps"
+      ]
+    },
+    {
+      "id": "ai.acmaps-announce",
+      "name": "Say in chat when a dungeon has an ACMAPS map",
+      "plugin": "RynthAi",
+      "group": "Navigation",
+      "summary": "A chat line as you enter a dungeon your ACMAPS folder has a map for. Off unless you turn it on.",
+      "where": [
+        "ACMAPS Maps > Folder > Say in chat when a dungeon has an ACMAPS map"
+      ],
+      "command": "/ra acmaps announce on|off",
+      "open": "/ra acmaps",
+      "keywords": [
+        "announce",
+        "map available",
+        "notify",
+        "chat line"
+      ]
+    },
+    {
+      "id": "ai.use-when-passing",
+      "name": "Use When Passing",
+      "plugin": "RynthAi",
+      "group": "Navigation",
+      "summary": "While a route runs, a listed object within reach is used once and the route goes on.",
+      "where": [
+        "Settings > Navigation > Use When Passing > Objects"
+      ],
+      "command": "",
+      "open": "/rc settings Navigation",
+      "settings": [
+        "NavUseNames",
+        "NavUseReachYards"
+      ],
+      "keywords": [
+        "use",
+        "passing",
+        "crystal",
+        "lever",
+        "route",
+        "nav"
+      ]
+    },
+    {
+      "id": "ai.command-buttons",
+      "name": "Command Buttons",
+      "plugin": "RynthAi",
+      "group": "Chat",
+      "summary": "A window of buttons you make, each sending one chat line as if typed: /ra start, an emote like *wave*, @home, /lua start a script. For this character, this server or all.",
+      "where": [
+        "Dashboard ⋯ > Command buttons"
+      ],
+      "command": "/ra buttons [server|all] list | add <label> = <command> | remove <n> | press <n or label>",
+      "open": "/ra buttons show",
+      "keywords": [
+        "macro",
+        "macros",
+        "hotbar",
+        "quick buttons",
+        "custom buttons",
+        "command bar",
+        "shortcut",
+        "one click",
+        "emote",
+        "jump",
+        "chat command",
+        "button",
+        "buttons",
+        "vtank buttons",
+        "favourite commands"
+      ]
+    },
+    {
+      "id": "ai.command-buttons-edit",
+      "name": "Edit the buttons",
+      "plugin": "RynthAi",
+      "group": "Chat",
+      "summary": "Add, remove and move Command Buttons; give each a label, its chat line, a colour, and Ask (it asks before it sends). Columns and button size are here too.",
+      "where": [
+        "Command Buttons > pencil (Edit)",
+        "Command Buttons > right-click a button"
+      ],
+      "command": "/ra buttons edit",
+      "open": "/ra buttons edit",
+      "keywords": [
+        "label",
+        "rename",
+        "colour",
+        "color",
+        "confirm",
+        "ask first",
+        "reorder",
+        "columns",
+        "size",
+        "width",
+        "height",
+        "grid",
+        "layout",
+        "remove button",
+        "add button",
+        "Add button"
+      ]
+    },
+    {
+      "id": "ai.command-buttons-copy",
+      "name": "Copy from",
+      "plugin": "RynthAi",
+      "group": "Chat",
+      "summary": "Copies another character's Command Buttons (same server) into this character's buttons, after the ones it has. Nothing is replaced.",
+      "where": [
+        "Command Buttons > pencil (Edit) > this character's tab > Copy from"
+      ],
+      "open": "/ra buttons edit",
+      "keywords": [
+        "copy buttons",
+        "share buttons",
+        "other character",
+        "alt",
+        "same buttons",
+        "import"
+      ]
+    },
+    {
+      "id": "ai.day-night",
+      "name": "Day/Night",
+      "plugin": "RynthAi",
+      "group": "HUD",
+      "summary": "A small timer: day or night in Dereth now and the real minutes to the next dawn or dusk. Clear background; /ra daynight box puts it on a dark box.",
+      "where": [
+        "RynthCore bar > Day/Night (sun icon)",
+        "Settings > Interface > In The Retail Toolbar's Place > Day/Night timer"
+      ],
+      "command": "/ra daynight [show|hide|clear|box]",
+      "open": "/ra daynight show",
+      "settings": ["DayNightBox"],
+      "keywords": ["dusk", "dawn", "night", "day", "clock", "time", "sunrise", "sunset", "timer", "Dereth time", "nighttime"]
+    },
+    {
+      "id": "ai.heal-others",
+      "name": "Heal Others",
+      "plugin": "RynthAi",
+      "group": "Healing",
+      "summary": "Heals, restams and gives mana to fellowship members under the set percentages. Off by default. Optional Top Off To lines keep helping a member who dipped until the vital reaches them.",
+      "where": [
+        "Settings > Recharge > Heal Others - fellowship members (%) > Heal Others"
+      ],
+      "command": "/ra healothers [on|off|status] | /ra healother",
+      "open": "/rc settings Recharge",
+      "settings": [
+        "HealOthersOn",
+        "HealOthersRange",
+        "InfuseOthersMinOwnMana",
+        "HealOthersTo",
+        "RestamOthersTo",
+        "InfuseOthersTo"
+      ],
+      "keywords": [
+        "heal other",
+        "fellowship",
+        "restam",
+        "infuse",
+        "mana",
+        "healer",
+        "top off others"
+      ]
+    },
+    {
+      "id": "ai.first-run-setup",
+      "name": "First-Run Setup",
+      "plugin": "RynthAi",
+      "group": "Settings",
+      "summary": "A few questions that set up a new character: how you fight, weapons, distances, ammo, kits, buffs and looting. Done saves a profile named after the character; Skip changes nothing.",
+      "where": [
+        "Opens by itself for a character with no settings profile of its own name"
+      ],
+      "command": "/ra setup",
+      "open": "/ra setup",
+      "keywords": [
+        "setup",
+        "first run",
+        "new character",
+        "wizard",
+        "getting started"
+      ]
+    }
+  ]
+}

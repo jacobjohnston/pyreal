@@ -71,6 +71,26 @@ pub struct Appraised {
     pub spell_untrained_school: Option<u32>,
     /// The requirement lines the character did not meet, as the details were built.
     pub unmet: pyreal_presentation::equip::Unmet,
+    /// The gear ratings it has, by their property id, for Global Inventory's search.
+    pub ratings: Vec<(u32, i32)>,
+    /// Its value and burden, where the appraisal says.
+    pub value: Option<i32>,
+    pub burden: Option<i32>,
+}
+
+/// The gear ratings an appraisal shows, by property id: the thirteen rows, then Vitality.
+#[must_use]
+pub fn gear_ratings(view: &AppraisalView) -> Vec<(u32, i32)> {
+    const VITALITY: u32 = 0x17B;
+    let rows = pyreal_presentation::appraisal::GEAR_RATING_ROWS;
+    view.gear_ratings
+        .iter()
+        .enumerate()
+        .filter_map(|(i, v)| {
+            let key = rows.get(i).map_or(VITALITY, |(k, _)| *k);
+            v.filter(|v| *v != 0).map(|v| (key, v))
+        })
+        .collect()
 }
 
 impl Appraised {
@@ -92,6 +112,9 @@ impl Appraised {
             spell_known: view.spell_known,
             spell_untrained_school: view.spell_untrained_school,
             unmet: pyreal_presentation::equip::unmet(view),
+            ratings: gear_ratings(view),
+            value: view.value,
+            burden: view.burden,
         }
     }
 

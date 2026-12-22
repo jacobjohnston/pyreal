@@ -2,7 +2,7 @@
 //! stuck, portal jumps, kills, loot and what led up to a death from the server's facts.
 
 use pyreal_testkit::rynth_sim::report::Recorder;
-use pyreal_testkit::rynth_sim::{scenario, Scenario};
+use pyreal_testkit::rynth_sim::{party, scenario, Scenario};
 use serde_json::{json, Value};
 
 /// A fresh folder of this test's own.
@@ -28,6 +28,10 @@ fn every_carried_scenario_reads_and_names_only_real_features() {
     let mut n = 0;
     for e in std::fs::read_dir(scenario::folder()).expect("the scenarios folder") {
         let path = e.expect("an entry").path();
+        // The scenarios of several clients, read below.
+        if path.is_dir() {
+            continue;
+        }
         let s = Scenario::read(&path).unwrap_or_else(|e| panic!("{e}"));
         for step in &s.steps {
             Scenario::features(&step.on).unwrap_or_else(|e| panic!("{}: {e}", s.name));
@@ -36,6 +40,19 @@ fn every_carried_scenario_reads_and_names_only_real_features() {
         n += 1;
     }
     assert!(n >= 1, "no scenario is carried");
+}
+
+#[test]
+fn every_carried_party_scenario_reads() {
+    let mut n = 0;
+    for e in std::fs::read_dir(party::script::folder()).expect("the party folder") {
+        let path = e.expect("an entry").path();
+        if path.extension().is_some_and(|x| x == "toml") {
+            party::script::Party::read(&path).unwrap_or_else(|e| panic!("{e}"));
+            n += 1;
+        }
+    }
+    assert!(n >= 1, "no party scenario is carried");
 }
 
 #[test]

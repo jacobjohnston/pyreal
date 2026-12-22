@@ -1,0 +1,76 @@
+name = "trade-accept-list"
+about = "AutoTrade's Auto Accept: a trade is accepted from the name on the list, and from nobody else."
+minutes = 6
+conserved = [273, 77]
+
+[[player]]
+name = "Marcus"
+recipe = "heavy-shield"
+at = "0xA9B40019 84 7.1 94"
+
+[player.settings.auto_trade]
+enabled = true
+auto_accept = true
+accept_from = ["Penny"]
+
+[[player]]
+name = "Penny"
+recipe = "two-handed"
+at = "0xA9B40019 86 7.1 94"
+items = [{ class = 273, count = 10000 }]
+
+[[player.step]]
+after = 5
+act = ["trade Marcus"]
+
+[[player.step]]
+until = "trade open"
+act = ["add 273 10000"]
+
+[[player.step]]
+after = 2
+act = ["accept"]
+say = "Hands over pyreals; Marcus's side accepts by itself."
+
+[[player.step]]
+until = "chat Trade Complete"
+act = ["close"]
+
+[[player]]
+name = "Crook"
+recipe = "archer"
+at = "0xA9B40019 82 7.1 94"
+items = [{ class = 77, count = 1 }]
+
+[[player.step]]
+until = "fact Penny lost"
+act = []
+
+[[player.step]]
+after = 10
+act = ["trade Marcus"]
+
+[[player.step]]
+until = "trade open"
+act = ["add 77"]
+
+[[player.step]]
+after = 2
+act = ["accept"]
+say = "Not on the list."
+
+[[player.step]]
+after = 20
+act = ["close"]
+
+[[expect]]
+about = "Marcus has Penny's pyreals"
+who = "Marcus"
+class = 273
+change = 10000
+
+[[expect]]
+about = "Marcus took nothing of Crook's"
+who = "Marcus"
+class = 77
+change = 0

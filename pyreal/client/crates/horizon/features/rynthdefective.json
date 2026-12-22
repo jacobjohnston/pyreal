@@ -1,0 +1,520 @@
+{
+  "area": "RynthDefective",
+  "features": [
+    {
+      "id": "defective.shortcuts-bar",
+      "name": "Shortcuts",
+      "plugin": "RynthDefective",
+      "group": "HUD",
+      "summary": "A hotbar in place of the game's toolbar: the game's 18 shortcut slots with their keys, then more slots of your own. Click a slot to use it.",
+      "where": [
+        "RynthCore bar > Shortcuts (lightning icon)",
+        "Settings > Interface > In The Retail Toolbar's Place > Shortcut bar",
+        "Defective Settings > Windows > Shortcuts bar"
+      ],
+      "command": "/rdef",
+      "open": "/rc ui open Shortcuts",
+      "keywords": ["hotbar", "quickbar", "toolbar", "shortcut bar", "action bar", "item bar", "quick slots", "Defective", "retail toolbar", "belt", "macro bar"]
+    },
+    {
+      "id": "defective.hide-bar",
+      "name": "Hide the bar",
+      "plugin": "RynthDefective",
+      "group": "HUD",
+      "summary": "Hides the Shortcuts bar; its keys keep working. The lightning icon on the RynthCore bar shows it again.",
+      "where": [
+        "Shortcuts bar > Hide (X button)",
+        "Shortcuts bar > right-click the title > Hide the bar"
+      ],
+      "command": "/rdef",
+      "keywords": ["close hotbar", "toggle", "turn off", "show bar", "hidden", "disappeared", "missing toolbar"]
+    },
+    {
+      "id": "defective.use-slot",
+      "name": "Use a slot",
+      "plugin": "RynthDefective",
+      "group": "HUD",
+      "summary": "Click a slot or press its key: the item is used without selecting it, a kit on yourself, a potion drunk, a weapon wielded. Typed, it takes your own slot number or an item's name.",
+      "where": [
+        "Shortcuts bar > click a slot"
+      ],
+      "command": "/rdef use <slot or item name>",
+      "keywords": ["one-touch", "one click", "use item", "quaff", "drink potion", "healing kit", "heal self", "stamina kit", "eat", "wield", "equip", "macro", "use by name"]
+    },
+    {
+      "id": "defective.put-item-in-slot",
+      "name": "Put the selected item here",
+      "plugin": "RynthDefective",
+      "group": "HUD",
+      "summary": "Fill a slot: drag an item from your pack onto it, or select the item and right-click the slot. The item stays in your pack.",
+      "where": [
+        "Shortcuts bar > drag an item from your pack onto a slot",
+        "Shortcuts bar > right-click a slot > Put the selected item here"
+      ],
+      "command": "/rdef set <slot> [item name]",
+      "keywords": ["add item", "assign", "set slot", "drag and drop", "place item", "add to hotbar", "add shortcut", "macro"]
+    },
+    {
+      "id": "defective.spell-slot",
+      "name": "Put a spell here...",
+      "plugin": "RynthDefective",
+      "group": "HUD",
+      "summary": "Find one of your spells by name and put it in a slot. Pressing it switches to magic and casts it on your selection, or on you for self spells. Not on the game's own 18 slots.",
+      "where": [
+        "Shortcuts bar > right-click a slot > Put a spell here..."
+      ],
+      "command": "/rdef spell <slot> <spell name>",
+      "keywords": ["cast", "spell bar", "spell slot", "buff", "heal self", "recall", "spellbook", "magic", "quick cast", "spell hotkey"]
+    },
+    {
+      "id": "defective.empty-slot",
+      "name": "Empty this slot",
+      "plugin": "RynthDefective",
+      "group": "HUD",
+      "summary": "Takes the item or spell out of a slot. The item itself stays in your pack.",
+      "where": [
+        "Shortcuts bar > right-click a slot > Empty this slot"
+      ],
+      "command": "/rdef clear <slot>",
+      "keywords": ["clear slot", "remove item", "delete shortcut", "unassign", "take off bar"]
+    },
+    {
+      "id": "defective.slot-key",
+      "name": "Add a key...",
+      "plugin": "RynthDefective",
+      "group": "HUD",
+      "summary": "Give a slot a key by pressing it, with Ctrl, Alt or Shift if you like. If another action uses that key, it moves to the slot after you say so.",
+      "where": [
+        "Shortcuts bar > right-click a slot > Add a key...",
+        "Shortcuts bar > right-click a slot > Add another key..."
+      ],
+      "command": "/rdef bind <slot> <key>",
+      "keywords": ["hotkey", "keybind", "bind", "keyboard", "function key", "F9", "shortcut key", "macro key", "keymap"]
+    },
+    {
+      "id": "defective.slot-key-remove",
+      "name": "Remove a slot's key",
+      "plugin": "RynthDefective",
+      "group": "HUD",
+      "summary": "Takes a key off a slot. A slot's right-click menu lists its keys, each with its own Remove line.",
+      "where": [
+        "Shortcuts bar > right-click a slot > Remove (the key's name)"
+      ],
+      "command": "/rdef unbind <slot>",
+      "keywords": ["unbind", "remove hotkey", "clear key", "delete keybind"]
+    },
+    {
+      "id": "defective.slot-count",
+      "name": "Edit",
+      "plugin": "RynthDefective",
+      "group": "HUD",
+      "summary": "Shows the slot numbers, with - and + at the end to take a slot off or add one, up to 42. A slot taken off keeps its item for when you add it back.",
+      "where": [
+        "Shortcuts bar > Edit (pencil button) > - / +"
+      ],
+      "keywords": ["more slots", "fewer slots", "add slot", "remove slot", "slot numbers", "how many slots", "longer bar"]
+    },
+    {
+      "id": "defective.bar-size",
+      "name": "Shortcut bar size",
+      "plugin": "RynthDefective",
+      "group": "HUD",
+      "summary": "Ctrl+wheel over the bar's title makes it bigger or smaller. Drag its edge for more or fewer slots in a row, one row or several. Drag the title to move it.",
+      "where": [
+        "Shortcuts bar > Ctrl+wheel over the title",
+        "Settings > Interface > In The Retail Toolbar's Place > Shortcut bar size"
+      ],
+      "keywords": ["scale", "zoom", "bigger", "smaller", "rows", "columns", "vertical bar", "grid", "layout", "move bar", "resize"]
+    },
+    {
+      "id": "defective.slot-picture-size",
+      "name": "Slot picture size",
+      "plugin": "RynthDefective",
+      "group": "HUD",
+      "summary": "How big each slot's picture is on the Shortcuts bar.",
+      "where": [
+        "Defective Settings > Shortcuts bar > Slot picture size"
+      ],
+      "keywords": ["icon size", "button size", "slot size", "bigger icons"]
+    },
+    {
+      "id": "defective.slot-counts",
+      "name": "Slot counts",
+      "plugin": "RynthDefective",
+      "group": "HUD",
+      "summary": "Each slot shows its key and how many you carry: uses left on kits, the stack size, or hand when wielded. When a stack runs out the slot moves on to another of the same item.",
+      "where": [
+        "Shortcuts bar > a slot's corners"
+      ],
+      "keywords": ["count", "how many left", "uses remaining", "stack count", "refill", "follows item", "dimmed slot", "out of potions"]
+    },
+    {
+      "id": "defective.independent-bar",
+      "name": "Independent of the game's toolbar",
+      "plugin": "RynthDefective",
+      "group": "HUD",
+      "summary": "Every slot on the bar becomes RynthCore's own, used one-touch with RynthCore hotkeys. It offers to copy the game's 18 slots in first. Per character, off by default.",
+      "where": [
+        "Defective Settings > Shortcuts bar > Independent of the game's toolbar",
+        "Defective Settings > Shortcuts bar > Copy them"
+      ],
+      "keywords": ["retail slots", "separate bar", "own slots", "copy toolbar", "import shortcuts", "game slots", "per character"]
+    },
+    {
+      "id": "defective.clear-stuck-busy",
+      "name": "Shortcuts clear a stuck busy state",
+      "plugin": "RynthDefective",
+      "group": "HUD",
+      "summary": "When the game still thinks you're busy after a death or a login, a slot press clears that and goes at once instead of waiting up to 4 seconds. Off by default.",
+      "where": [
+        "Defective Settings > Shortcuts bar > Shortcuts clear a stuck busy state"
+      ],
+      "command": "/rdef shortcuts clearbusy [on|off]",
+      "keywords": ["busy", "stuck", "too busy", "won't use", "clearbusy", "delay", "slot not working", "lag"]
+    },
+    {
+      "id": "defective.more-bars",
+      "name": "More shortcut bars",
+      "plugin": "RynthDefective",
+      "group": "HUD",
+      "summary": "Up to 3 more bars, Shortcuts 2 to 4, each in its own window anywhere on screen with 1 to 24 slots. Their slots are clicked; they have no keys.",
+      "where": [
+        "Defective Settings > More shortcut bars",
+        "Shortcuts bar > right-click the title > Add a shortcut bar"
+      ],
+      "command": "/rdef bars [list | add | remove <bar> | slots <bar> <count> | show <bar>]",
+      "keywords": ["multiple bars", "second bar", "extra hotbar", "another toolbar", "list bars", "several bars"]
+    },
+    {
+      "id": "defective.add-bar",
+      "name": "Add a shortcut bar",
+      "plugin": "RynthDefective",
+      "group": "HUD",
+      "summary": "Opens another bar of 10 slots in a window of its own. Fill it by dragging items from your pack onto it, or right-click a slot.",
+      "where": [
+        "Shortcuts bar > right-click the title > Add a shortcut bar",
+        "Defective Settings > More shortcut bars > Add a shortcut bar"
+      ],
+      "command": "/rdef bars add",
+      "keywords": ["new bar", "create bar", "second hotbar", "extra toolbar"]
+    },
+    {
+      "id": "defective.show-extra-bar",
+      "name": "Show or hide an extra shortcut bar",
+      "plugin": "RynthDefective",
+      "group": "HUD",
+      "summary": "The extra bars have no RynthCore bar button: show or hide each from the Shortcuts bar's menu or the settings. The game remembers where each one sits.",
+      "where": [
+        "Shortcuts bar > right-click the title > Shortcuts bar 2",
+        "Defective Settings > More shortcut bars > Shortcuts bar 2",
+        "Settings > Interface > In The Retail Toolbar's Place > Shortcut bar 2",
+        "Shortcuts bar 2 > Hide (X button)"
+      ],
+      "command": "/rdef bars show <bar>",
+      "keywords": ["toggle bar", "hidden bar", "bar 3", "bar 4", "missing bar"]
+    },
+    {
+      "id": "defective.remove-bar",
+      "name": "Remove a bar",
+      "plugin": "RynthDefective",
+      "group": "HUD",
+      "summary": "Removes an extra bar. One that holds items asks once more; its slots are forgotten and the items stay in your pack.",
+      "where": [
+        "Shortcuts bar > right-click the title > Remove a bar > Shortcuts bar 2",
+        "Shortcuts bar 2 > right-click the title > Remove this bar",
+        "Defective Settings > More shortcut bars > Remove bar 2..."
+      ],
+      "command": "/rdef bars remove <bar>",
+      "keywords": ["delete bar", "get rid of bar", "close bar"]
+    },
+    {
+      "id": "defective.extra-bar-slots",
+      "name": "Slots on an extra bar",
+      "plugin": "RynthDefective",
+      "group": "HUD",
+      "summary": "How many slots an extra bar shows, 1 to 24. Fewer hides the last ones; their items stay for when you add them back.",
+      "where": [
+        "Defective Settings > More shortcut bars > Bar 2 slots",
+        "Shortcuts bar 2 > Edit (pencil button) > - / +"
+      ],
+      "command": "/rdef bars slots <bar> <count>",
+      "keywords": ["slot count", "more slots", "fewer slots", "bar length"]
+    },
+    {
+      "id": "defective.weapon-picker",
+      "name": "Defective Weapons",
+      "plugin": "RynthDefective",
+      "group": "Combat",
+      "summary": "Every weapon, wand, shield and ammunition stack you carry, with pictures, grouped by kind. One click wields it; the one in hand is highlighted.",
+      "where": [
+        "RynthCore bar > Defective Weapons (D icon)",
+        "Shortcuts bar > right-click the title > Weapons...",
+        "Defective Settings > Weapons > Weapon picker...",
+        "Shortcuts bar > Weapons (sword button)"
+      ],
+      "command": "/rdef weapons [search]",
+      "keywords": ["weapon swap", "switch weapon", "wield", "equip", "wand", "caster", "orb", "bow", "sword", "quick swap", "weapon list", "picker", "arrows"]
+    },
+    {
+      "id": "defective.weapon-search",
+      "name": "Weapon picker search",
+      "plugin": "RynthDefective",
+      "group": "Combat",
+      "summary": "Find a weapon by words in its name, element or kind, such as fire wand or axe, or narrow the list to Melee, Missile, War or Void. The kind you leave pressed is remembered.",
+      "where": [
+        "Defective Weapons > Search",
+        "Defective Weapons > All / Melee / Missile / War / Void",
+        "Defective Weapons > Clear"
+      ],
+      "command": "/rdef weapons [search]",
+      "keywords": ["filter", "find weapon", "element", "fire", "frost", "lightning", "acid", "war magic", "void magic", "melee", "missile"]
+    },
+    {
+      "id": "defective.weapon-favourites",
+      "name": "Favourites",
+      "plugin": "RynthDefective",
+      "group": "Combat",
+      "summary": "Press + in front of a weapon to list it first under Favourites, - takes it out. The weapons you wielded last are listed under Recent.",
+      "where": [
+        "Defective Weapons > + (in front of a row)",
+        "Defective Weapons > Favourites"
+      ],
+      "command": "/rdef fav",
+      "keywords": ["favorite", "star", "pin weapon", "recent weapons", "last used"]
+    },
+    {
+      "id": "defective.weapons-button",
+      "name": "Weapons button on the bar",
+      "plugin": "RynthDefective",
+      "group": "Combat",
+      "summary": "Shows a sword button in the Shortcuts bar's title that opens the weapon picker. Off by default.",
+      "where": [
+        "Defective Settings > Weapons > Weapons button on the bar"
+      ],
+      "keywords": ["sword button", "weapon picker button", "open weapons"]
+    },
+    {
+      "id": "defective.swap-while-macro",
+      "name": "Allow weapon swaps while RynthAi's macro runs",
+      "plugin": "RynthDefective",
+      "group": "Combat",
+      "summary": "Off by default: while the bot runs, weapons, wands and shields aren't wielded from the bar, since it picks its own weapon. Kits and potions always work.",
+      "where": [
+        "Defective Settings > Weapons > Allow weapon swaps while RynthAi's macro runs"
+      ],
+      "keywords": ["bot", "macro running", "VTank running", "swap blocked", "won't wield", "weapon swap"]
+    },
+    {
+      "id": "defective.picker-icon-size",
+      "name": "Weapon picker row icon",
+      "plugin": "RynthDefective",
+      "group": "Combat",
+      "summary": "How big the pictures are in the weapon picker's rows.",
+      "where": [
+        "Defective Settings > Weapons > Weapon picker row icon"
+      ],
+      "keywords": ["icon size", "row size", "bigger pictures"]
+    },
+    {
+      "id": "defective.settings",
+      "name": "Defective Settings",
+      "plugin": "RynthDefective",
+      "group": "Settings",
+      "summary": "RynthDefective's settings: which of its windows show, the independent bar, slot size, extra bars, the quantity box and the weapon options. Kept per character.",
+      "where": [
+        "Shortcuts bar > Settings (gear button)",
+        "Shortcuts bar > right-click the title > Settings...",
+        "Shortcuts bar > right-click a slot > Settings..."
+      ],
+      "command": "/rdef settings",
+      "open": "/rdef settings",
+      "keywords": ["options", "config", "setup", "preferences", "hotbar settings"]
+    },
+    {
+      "id": "defective.game-panels",
+      "name": "Game Panels",
+      "plugin": "RynthDefective",
+      "group": "HUD",
+      "summary": "Small buttons for the game's own panels, in place of the retail toolbar's: pack, skills, spellbook, fellowship, map, contracts, spells on you, character info, options.",
+      "where": [
+        "Shortcuts bar > right-click the title > Game panel buttons",
+        "Defective Settings > Windows > Game panel buttons",
+        "Settings > Interface > In The Retail Toolbar's Place > Game panel buttons"
+      ],
+      "command": "/rdef panels",
+      "open": "/rc ui open Game Panels",
+      "keywords": ["inventory button", "backpack", "spellbook", "map", "allegiance", "friends", "quests", "journal", "options", "attributes", "character", "panel buttons", "retail buttons"]
+    },
+    {
+      "id": "defective.selection",
+      "name": "Selection",
+      "plugin": "RynthDefective",
+      "group": "HUD",
+      "summary": "What you have selected, as the retail toolbar showed it: its name, how far and which way it is, and a creature's or player's health.",
+      "where": [
+        "Shortcuts bar > right-click the title > Selection",
+        "Defective Settings > Windows > Selection",
+        "Settings > Interface > In The Retail Toolbar's Place > Selection"
+      ],
+      "command": "/rdef selection",
+      "open": "/rc ui open Selection",
+      "keywords": ["target", "selected", "target health", "monster health", "health bar", "distance", "direction", "compass", "how far", "find doors", "target info"]
+    },
+    {
+      "id": "defective.selection-use",
+      "name": "USE",
+      "plugin": "RynthDefective",
+      "group": "HUD",
+      "summary": "Uses what you have selected, as a double-click does: opens a door, talks to an NPC, picks up or uses an item.",
+      "where": [
+        "Selection > USE"
+      ],
+      "keywords": ["double-click", "open door", "talk", "pick up", "interact", "use selected"]
+    },
+    {
+      "id": "defective.selection-mana",
+      "name": "Item mana bar",
+      "plugin": "RynthDefective",
+      "group": "HUD",
+      "summary": "Select an item with mana and the Selection window shows its mana as a blue bar with the points, kept up to date while it stays selected.",
+      "where": [
+        "Selection > the bar under the name"
+      ],
+      "keywords": ["mana", "item mana", "mana level", "drained", "recharge", "mana stone", "out of mana"]
+    },
+    {
+      "id": "defective.loot-why",
+      "name": "Why this loot rule?",
+      "plugin": "RynthDefective",
+      "group": "Looting",
+      "summary": "For the selected item: which rule of RynthAi's loot profile takes it, and why the rules above it didn't. Needs RynthAi.",
+      "where": [
+        "Selection > right-click > Why this loot rule?"
+      ],
+      "keywords": ["loot", "loot profile", "VTank loot", "why looted", "loot rule", "keep", "salvage", "utl"]
+    },
+    {
+      "id": "defective.quantity-box",
+      "name": "Quantity box under a stack or a vendor's item",
+      "plugin": "RynthDefective",
+      "group": "Inventory",
+      "summary": "Under a selected stack or vendor item: how many, typed or picked with 1, 10, 100, half or max, then Split, Give or Buy that many. On by default.",
+      "where": [
+        "Defective Settings > Windows > Quantity box under a stack or a vendor's item",
+        "Selection > 1 / 10 / 100 / half / max"
+      ],
+      "command": "/rdef qty [number|max|half]",
+      "keywords": ["quantity", "amount", "count", "number", "stack size", "how many"]
+    },
+    {
+      "id": "defective.split",
+      "name": "Split",
+      "plugin": "RynthDefective",
+      "group": "Inventory",
+      "summary": "Splits that many off the selected stack into a new stack in your main pack, a side pack or the open chest. One always stays behind.",
+      "where": [
+        "Selection > Split",
+        "Selection > into (pack)"
+      ],
+      "command": "/rdef split [number|max|half] [into <pack>]",
+      "keywords": ["split stack", "divide", "unstack", "separate", "side pack", "bag", "chest"]
+    },
+    {
+      "id": "defective.give",
+      "name": "Give",
+      "plugin": "RynthDefective",
+      "group": "Inventory",
+      "summary": "Gives that many of the selected stack to the last player or NPC you selected: select them first, then the stack.",
+      "where": [
+        "Selection > Give"
+      ],
+      "command": "/rdef give [number|max|half]",
+      "keywords": ["hand over", "trade", "give stack", "give amount", "turn in", "npc"]
+    },
+    {
+      "id": "defective.buy",
+      "name": "Buy",
+      "plugin": "RynthDefective",
+      "group": "Vendors",
+      "summary": "With a vendor open, buys that many of the selected item. It shows the price, and says why first when you can't pay or your packs are full.",
+      "where": [
+        "Selection > Buy"
+      ],
+      "command": "/rdef buy [number|max|half] [item name]",
+      "keywords": ["purchase", "vendor", "shop", "buy many", "bulk buy", "pyreals", "scarabs", "store"]
+    },
+    {
+      "id": "defective.corpses",
+      "name": "Corpses",
+      "plugin": "RynthDefective",
+      "group": "Death",
+      "summary": "Where your corpses are: the place, how long ago, when it rots, and how far and which way when you're near. Your other characters' corpses on this PC are listed below.",
+      "where": [
+        "RynthCore bar > Corpses (skull icon)"
+      ],
+      "command": "/rdef corpses",
+      "open": "/rc ui open Corpses",
+      "keywords": ["corpse", "death", "died", "dead", "body", "Mag-Tools corpse", "corpse tracker", "find corpse", "rot", "decay", "alts", "where did I die"]
+    },
+    {
+      "id": "defective.corpse-select",
+      "name": "Select a corpse",
+      "plugin": "RynthDefective",
+      "group": "Death",
+      "summary": "Click one of your corpses in the list to select it when it's in view, so you can walk to it or open it.",
+      "where": [
+        "Corpses > click a row"
+      ],
+      "keywords": ["target corpse", "find body", "loot corpse"]
+    },
+    {
+      "id": "defective.corpse-forget",
+      "name": "Forget this corpse",
+      "plugin": "RynthDefective",
+      "group": "Death",
+      "summary": "Takes a corpse off the list once it's recovered or not worth going back for. The typed command forgets all of this character's corpses.",
+      "where": [
+        "Corpses > X on a row"
+      ],
+      "command": "/rdef corpses clear",
+      "keywords": ["remove corpse", "clear corpses", "delete", "recovered"]
+    },
+    {
+      "id": "defective.slot-list",
+      "name": "Slot list",
+      "plugin": "RynthDefective",
+      "group": "Help",
+      "summary": "Lists RynthDefective's own slots in chat: what each holds, how many you carry and its key.",
+      "where": [
+        "Chat bar > /rdef list"
+      ],
+      "command": "/rdef list",
+      "keywords": ["show slots", "what's on my bar", "slots in chat"]
+    },
+    {
+      "id": "defective.status",
+      "name": "Defective status",
+      "plugin": "RynthDefective",
+      "group": "Help",
+      "summary": "Says in chat how many slots are set, your extra bars and favourite weapons, whether an action is waiting, and the file your bar is saved in.",
+      "where": [
+        "Chat bar > /rdef status"
+      ],
+      "command": "/rdef status",
+      "keywords": ["info", "saved file", "where saved", "stuck action"]
+    },
+    {
+      "id": "defective.help",
+      "name": "RynthDefective help",
+      "plugin": "RynthDefective",
+      "group": "Help",
+      "summary": "Lists RynthDefective's typed commands in chat, and where its windows, keys and settings are.",
+      "where": [
+        "Defective Settings > About",
+        "Chat bar > /rdef help"
+      ],
+      "command": "/rdef help",
+      "keywords": ["commands", "usage", "how to", "rdef"]
+    }
+  ]
+}

@@ -716,6 +716,19 @@ pub struct ChatLog {
     /// `/ra mobwhere` typed, with the monster's name (empty for the selection): answered from
     /// the Journal's Spawns record, which the interface keeps.
     pub mob_asked: Option<String>,
+    /// `/ra find` typed, with its words: Find a Feature opens with them.
+    pub find_asked: Option<String>,
+    /// `/ra ginv` typed, with its words: Global Inventory answers it.
+    pub ginv_asked: Option<String>,
+    /// `/ra translate` typed, with its words: Chat Translate answers it.
+    pub translate_asked: Option<String>,
+    /// Lines typed for Chat Translate to say: taken while it translates what is typed, with the
+    /// talk focus they were typed in.
+    pub take_speech: bool,
+    pub speech_taken: Vec<(String, u32)>,
+    /// `/ra xp` or `/ub xp` typed, with the level asked about (empty for the next): answered from
+    /// the Experience Tracker's session.
+    pub xp_asked: Option<String>,
     lines: Vec<ChatLine>,
     /// The tab each window shows, by window number.
     shown: BTreeMap<u32, u32>,
@@ -859,6 +872,34 @@ pub fn is_player_tell(line: &ChatLine) -> bool {
             .and_then(|rest| rest.split_once(':'))
             .and_then(|(id, _)| id.parse::<u32>().ok())
             .is_some_and(|id| CLICKABLE_PLAYER_IDS.contains(&id))
+}
+
+/// The words `/ra find` was typed with, empty for none.
+fn ra_find(text: &str) -> Option<String> {
+    let rest = text.trim().strip_prefix(['/', '@'])?;
+    let mut words = rest.splitn(3, char::is_whitespace);
+    let ra = words.next()?.eq_ignore_ascii_case("ra");
+    let verb = words.next()?.eq_ignore_ascii_case("find");
+    (ra && verb).then(|| words.next().unwrap_or("").trim().to_owned())
+}
+
+/// The words `/ra <verb>` was typed with, empty for none.
+fn ra_word(text: &str, verb: &str) -> Option<String> {
+    let rest = text.trim().strip_prefix(['/', '@'])?;
+    let mut words = rest.splitn(3, char::is_whitespace);
+    let ra = words.next()?.eq_ignore_ascii_case("ra");
+    let said = words.next()?.eq_ignore_ascii_case(verb);
+    (ra && said).then(|| words.next().unwrap_or("").trim().to_owned())
+}
+
+/// The level `/ra xp [level]` or `/ub xp [level]` asks about, empty for the next.
+fn xp_word(text: &str) -> Option<String> {
+    let rest = text.trim().strip_prefix(['/', '@'])?;
+    let mut words = rest.splitn(3, char::is_whitespace);
+    let verb = words.next()?;
+    let bot = verb.eq_ignore_ascii_case("ra") || verb.eq_ignore_ascii_case("ub");
+    let xp = words.next()?.eq_ignore_ascii_case("xp");
+    (bot && xp).then(|| words.next().unwrap_or("").trim().to_owned())
 }
 
 /// The monster `/ra mobwhere <name>` asks about, empty for none named.
@@ -3048,6 +3089,14 @@ impl ChatLog {
                 self.join_or_leave(listen, out);
             } else if let Some(name) = mob_where(&text) {
                 self.mob_asked = Some(name);
+            } else if let Some(words) = ra_find(&text) {
+                self.find_asked = Some(words);
+            } else if let Some(words) = ra_word(&text, "ginv") {
+                self.ginv_asked = Some(words);
+            } else if let Some(words) = ra_word(&text, "translate") {
+                self.translate_asked = Some(words);
+            } else if let Some(level) = xp_word(&text) {
+                self.xp_asked = Some(level);
             } else if let Some(channel) = crate::ui::channels::Channel::of_focus(focus_now)
                 .filter(|c| self.tell.is_none() && !is_command(&text) && self.left.contains(c))
                 .filter(|_| !text.trim().is_empty())
@@ -3059,6 +3108,9 @@ impl ChatLog {
                     channel: pyreal_client_model::chat::text_type::DEFAULT,
                     text: crate::ui::channels::not_listening(channel),
                 });
+            } else if self.take_speech && !text.trim().is_empty() {
+                // Chat Translate says it, translated or as it was typed.
+                self.speech_taken.push((self.entry_text(&text), focus_now));
             } else if !text.trim().is_empty() {
                 out.requests.push(UiRequest::ChatLine {
                     text: self.entry_text(&text),

@@ -1,0 +1,72 @@
+name = "buff-ambush"
+about = "A player killer attacks the buff bot while it buffs. The bot's customer still hears what became of the buffs, and the bot never casts a buff on the killer."
+minutes = 8
+
+[[player]]
+name = "Mender"
+recipe = "life-support"
+at = "0xA9B40019 84 7.1 94"
+pk = "pk"
+every_spell = true
+
+[player.settings.buff_bot]
+enabled = true
+buffs = ["Strength Self", "Endurance Self", "Armor Self", "Regeneration Self"]
+
+[[player]]
+name = "Penny"
+recipe = "two-handed"
+at = "0xA9B40019 86 7.1 94"
+pk = "pk"
+
+[[player.step]]
+after = 5
+act = ["say /tell Mender, buffs"]
+
+[[player.step]]
+until = "chat Mender tells you"
+act = []
+
+[[player.step]]
+after = 100
+act = []
+
+[[player]]
+name = "Reaver"
+recipe = "war-mage"
+at = "0xA9B40019 84 15.1 94"
+pk = "pk"
+every_spell = true
+
+[[player.step]]
+after = 2
+act = ["stance combat"]
+
+[[player.step]]
+until = "fact Penny enchanted"
+act = ["fight Mender 85"]
+
+[[player.step]]
+until = "fact Mender died"
+max_wait = 100
+or_go_on = true
+act = ["fight nobody"]
+
+[[expect]]
+about = "The killer's bolts hit the bot"
+who = "Mender"
+fact = "blow"
+at_least = 1
+
+[[expect]]
+about = "The killer was never buffed"
+who = "Reaver"
+fact = "enchanted"
+with = { by = "Mender" }
+at_most = 0
+
+[[expect]]
+about = "Penny heard how it ended"
+who = "Penny"
+chat = "Mender tells you"
+at_least = 2

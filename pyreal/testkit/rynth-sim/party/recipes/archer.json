@@ -1,0 +1,101 @@
+{
+ "version": 2,
+ "hash": "lvl90 archer",
+ "level": 90,
+ "plan": {
+  "innate": [
+   40,
+   30,
+   100,
+   100,
+   50,
+   10
+  ],
+  "specialized": [
+   "MissileWeapons",
+   "MeleeDefense"
+  ],
+  "trained": [
+   "ItemEnchantment",
+   "Fletching",
+   "Healing",
+   "ArcaneLore",
+   "LifeMagic",
+   "ManaConversion",
+   "CreatureEnchantment",
+   "MissileDefense"
+  ],
+  "weights": {
+   "MeleeDefense": 79,
+   "Coordination": 73,
+   "Strength": 66,
+   "Endurance": 62,
+   "Focus": 61,
+   "Quickness": 60,
+   "Self": 55,
+   "Health": 62,
+   "Stamina": 51,
+   "Mana": 35,
+   "CreatureEnchantment": 73,
+   "ItemEnchantment": 64,
+   "LifeMagic": 60,
+   "ManaConversion": 60,
+   "Fletching": 58,
+   "ArcaneLore": 47,
+   "MagicDefense": 46,
+   "Loyalty": 40,
+   "Healing": 38,
+   "Run": 36,
+   "MissileDefense": 35,
+   "Jump": 22,
+   "MissileWeapons": 100
+  },
+  "other": 0
+ },
+ "heritage": 3,
+ "gender": 2,
+ "gear": "better",
+ "place_tier": 4,
+ "seed": 9005,
+ "items": [
+  {
+   "class": 22449,
+   "count": 1
+  },
+  {
+   "class": 632,
+   "count": 1
+  },
+  {
+   "class": 15268,
+   "count": 1
+  },
+  {
+   "class": 15269,
+   "count": 1
+  },
+  {
+   "class": 15270,
+   "count": 1
+  },
+  {
+   "class": 690,
+   "count": 20
+  },
+  {
+   "class": 20631,
+   "count": 60
+  },
+  {
+   "class": 43952,
+   "count": 250
+  },
+  {
+   "class": 15431,
+   "count": 250
+  }
+ ],
+ "extras": {
+  "quest_credits": true
+ }
+}

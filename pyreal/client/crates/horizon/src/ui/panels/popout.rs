@@ -79,6 +79,10 @@ pub const fn kept_name(id: WindowId) -> Option<&'static str> {
         WindowId::CommandButtons => "command-buttons",
         WindowId::TimedCommands => "timed-commands",
         WindowId::Crafting => "crafting",
+        WindowId::TradeShop => "trade-shop",
+        WindowId::FindFeature => "find-feature",
+        WindowId::GlobalInventory => "global-inventory",
+        WindowId::Translate => "translate",
         WindowId::Meta => "meta",
         WindowId::MetaRule => "meta-rule",
         WindowId::DreamWeave => "dreamweave",
@@ -114,6 +118,10 @@ pub(super) const fn reopens(id: WindowId) -> bool {
             | WindowId::CommandButtons
             | WindowId::TimedCommands
             | WindowId::Crafting
+            | WindowId::TradeShop
+            | WindowId::FindFeature
+            | WindowId::GlobalInventory
+            | WindowId::Translate
             | WindowId::Meta
             | WindowId::RynthAi
     )
@@ -859,10 +867,7 @@ pub fn draw(
         let pane = panes.by_id.entry(id).or_default();
         pane.size = windows.popped_size(game, id);
         let width = id.geometry().0 .0 * game.scale;
-        pane.title = format!(
-            "{} \u{2014} Pyreal",
-            Windows::window_title(game, state, id, width)
-        );
+        pane.title = format!("{} - Pyreal", Windows::window_title(game, state, id, width));
         pane.list.clear();
         pane.doll = None;
         pane.moving = false;

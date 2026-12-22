@@ -1,0 +1,70 @@
+name = "fellow-hunt"
+about = "A summoner and a fighter hunt a dungeon in one fellowship: her pet comes out, she heals him, and he leaves her pet alone."
+minutes = 14
+
+[[player]]
+name = "Vessa"
+recipe = "summoner"
+at = "0x5D450231 62.0466 -2.9796 0.005"
+every_spell = true
+items = [{ class = 48959 }, { class = 691, count = 50 }, { class = 689, count = 50 }, { class = 686, count = 50 }, { class = 688, count = 50 }, { class = 687, count = 50 }, { class = 690, count = 100 }]
+
+[player.settings.auto_heal]
+heal_others = true
+health_others_below = 80
+
+[player.settings.auto_combat.summons]
+summon = true
+essences = ["Fire Elemental Essence (50)"]
+
+[[player.step]]
+after = 3
+act = ["fellowship Hunters", "on vitals", "on combat"]
+
+[[player.step]]
+until = "chat You have created the Fellowship"
+act = []
+
+[[player.step]]
+after = 2
+act = ["recruit Marcus"]
+
+[[player.step]]
+after = 600
+act = []
+
+[[player]]
+name = "Marcus"
+recipe = "heavy-shield"
+at = "0x5D450231 60.0466 -2.9796 0.005"
+
+[[player.step]]
+act = ["join"]
+
+[[player.step]]
+until = "chat recruited into the Hunters"
+act = ["on vitals", "on combat", "on combat_roam"]
+
+[[expect]]
+about = "Something was killed"
+who = "Marcus"
+fact = "kill"
+at_least = 1
+
+[[expect]]
+about = "The summoner called her pet"
+who = "Vessa"
+log = "summoning a pet from the Fire Elemental Essence (50)"
+at_least = 1
+
+[[expect]]
+about = "She healed the fighter"
+who = "Vessa"
+chat = "points of health to Marcus"
+at_least = 1
+
+[[expect]]
+about = "The fighter never went for her pet"
+who = "Marcus"
+log = "Vessa's Elemental"
+at_most = 0

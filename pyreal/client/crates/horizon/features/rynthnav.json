@@ -1,0 +1,607 @@
+{
+  "area": "RynthNav",
+  "features": [
+    {
+      "id": "nav.panel",
+      "name": "RynthNav",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "The RynthNav window: walk your character to a place or coordinates, plan trips with portals and recalls, browse every place in the Atlas, and point an arrow at a target.",
+      "where": ["RynthCore bar > RynthNav icon"],
+      "open": "/rc ui open RynthNav",
+      "keywords": ["GoArrow", "navigation", "travel", "auto walk", "autorun", "pathing", "pathfinding", "nav window", "go arrow", "rnav"]
+    },
+    {
+      "id": "nav.go",
+      "name": "Go",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "Type a place, a dungeon, a town or coordinates and RynthNav walks you there. For a dungeon it walks into the entrance portal. Uses portals and recalls when those are switched on.",
+      "where": [
+        "RynthCore bar > RynthNav icon > Go tab > DESTINATION box > Go",
+        "RynthCore bar > RynthNav icon > Atlas tab > a place's play button",
+        "RynthCore bar > RynthNav icon > Atlas tab > click a place > Go",
+        "RynthCore bar > RynthNav icon > Arrow tab > Go",
+        "RynthNav Arrow > play button"
+      ],
+      "command": "/rnav go <place|coords>",
+      "open": "/rc ui open RynthNav",
+      "keywords": ["goto", "go to", "walk to", "run to", "travel", "coords", "coordinates", "loc", "destination", "auto walk", "autorun", "dungeon", "town", "GoArrow", "nav to"]
+    },
+    {
+      "id": "nav.route",
+      "name": "Route",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "Plans the quickest trip to a place, with the portals, Town Network and recalls it would take, and lists the steps without walking. The current step is highlighted while you travel.",
+      "where": [
+        "RynthCore bar > RynthNav icon > Go tab > Route",
+        "RynthCore bar > RynthNav icon > Atlas tab > click a place > Route",
+        "RynthNav Arrow > Plan button"
+      ],
+      "command": "/rnav route <place|coords>",
+      "open": "/rc ui open RynthNav",
+      "keywords": ["plan", "trip", "itinerary", "steps", "directions", "how do I get to", "portal route", "travel plan", "fastest way", "town network"]
+    },
+    {
+      "id": "nav.stop",
+      "name": "Stop",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "Stops RynthNav walking you anywhere and halts any movement it started.",
+      "where": [
+        "RynthCore bar > RynthNav icon > Go tab > Stop",
+        "RynthCore bar > RynthNav icon > Arrow tab > Stop",
+        "RynthCore bar > RynthNav icon > status line > stop button",
+        "RynthNav Arrow > stop button"
+      ],
+      "command": "/rnav stop",
+      "open": "/rc ui open RynthNav",
+      "keywords": ["cancel", "halt", "stop walking", "abort", "quit travel"]
+    },
+    {
+      "id": "nav.use-portals-and-recalls",
+      "name": "Use portals and recalls",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "When on, Go and Route take portals, the Town Network and recalls if that is quicker than walking. On by default. Off: walking only. The choice is kept between sessions.",
+      "where": ["RynthCore bar > RynthNav icon > Go tab > Use portals and recalls"],
+      "command": "/rnav portals on|off",
+      "open": "/rc ui open RynthNav",
+      "keywords": ["portal routing", "portals", "town network", "teleport", "shortcut", "walk only"]
+    },
+    {
+      "id": "nav.recalls",
+      "name": "Recalls",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "Lets planned trips cast the recall spells you know (and lifestone or house recall) when quicker. Typed alone it lists the recalls trips can use and where they land.",
+      "where": ["RynthCore bar > RynthNav icon > Go tab > Recalls"],
+      "command": "/rnav recalls [on|off]",
+      "open": "/rc ui open RynthNav",
+      "keywords": ["recall", "lifestone recall", "portal recall", "house recall", "mansion recall", "@lifestone", "tie recall", "spell", "teleport"]
+    },
+    {
+      "id": "nav.avoid-portals",
+      "name": "Avoid portals",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "Keeps the walk this far from every portal that isn't the next step, so you don't get teleported by accident. Turn it on or off and set the distance.",
+      "where": ["RynthCore bar > RynthNav icon > Go tab > Avoid portals"],
+      "command": "/rnav avoid portals on|off|<m>",
+      "open": "/rc ui open RynthNav",
+      "keywords": ["avoid list", "portal avoidance", "accidental portal", "teleported", "keep away", "distance"]
+    },
+    {
+      "id": "nav.avoid-walls",
+      "name": "Avoid walls",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "Swings the walk this far wide of building and wall corners so you don't get stuck on them. Turn it on or off and set the distance.",
+      "where": ["RynthCore bar > RynthNav icon > Go tab > Avoid walls"],
+      "command": "/rnav avoid walls on|off|<m>",
+      "open": "/rc ui open RynthNav",
+      "keywords": ["stuck", "corners", "buildings", "clearance", "wall hugging", "obstacles"]
+    },
+    {
+      "id": "nav.corner-reach",
+      "name": "Corner reach",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "How close you must get to a bend in the path before turning for the next one. Bigger turns earlier and cuts corners. Typing the avoid command alone shows all avoid settings.",
+      "where": ["RynthCore bar > RynthNav icon > Go tab > Corner reach"],
+      "command": "/rnav avoid corners <m>",
+      "open": "/rc ui open RynthNav",
+      "keywords": ["cut corners", "turn early", "waypoint radius", "smooth walking", "avoid settings"]
+    },
+    {
+      "id": "nav.path-markers",
+      "name": "Path markers",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "Draws the planned trip on the ground: rings, lines, and the portals, recalls and goal in their own colours. They go when the trip ends, you press Stop, or you reach a plan's goal.",
+      "where": ["RynthCore bar > RynthNav icon > Go tab > Path markers"],
+      "command": "/rnav markers on|off",
+      "open": "/rc ui open RynthNav",
+      "keywords": ["3d markers", "ground markers", "waypoint rings", "show route", "draw path", "visual route", "VTank route lines", "turn off markers"]
+    },
+    {
+      "id": "nav.clear-markers",
+      "name": "Clear the trip's markers",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "Takes the planned trip's rings, lines and labels off the ground now (a route planned to an NPC or a quest spot stays until you get there). Path markers stays on for the next trip.",
+      "where": ["RynthCore bar > RynthNav icon > Go tab > Clear the trip's markers"],
+      "command": "/rnav markers clear",
+      "open": "/rc ui open RynthNav",
+      "keywords": ["remove markers", "clear route", "markers won't go away", "red marker", "stuck overlay", "clear overlay", "reset markers"]
+    },
+    {
+      "id": "nav.marker-labels",
+      "name": "Labels",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "Shows names over the portal, recall, Town Network and goal markers of the trip drawn on the ground.",
+      "where": ["RynthCore bar > RynthNav icon > Go tab > Path markers row > Labels"],
+      "command": "/rnav markers labels on|off",
+      "open": "/rc ui open RynthNav",
+      "keywords": ["marker names", "text", "path markers"]
+    },
+    {
+      "id": "nav.guide-line",
+      "name": "Guide line",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "Draws a line on the ground from your feet to the next waypoint of the trip.",
+      "where": ["RynthCore bar > RynthNav icon > Go tab > Path markers row > Guide line"],
+      "command": "/rnav markers guide on|off",
+      "open": "/rc ui open RynthNav",
+      "keywords": ["line to waypoint", "pointer", "which way", "direction line"]
+    },
+    {
+      "id": "nav.show-navmesh",
+      "name": "Show navmesh",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "Draws the walkable ground around you, dungeons included: green where RynthNav can walk, red walls where it can't (buildings, cliffs, steep slopes). Stays on until turned off.",
+      "where": ["RynthCore bar > RynthNav icon > Go tab > Show navmesh", "Settings > Navigation > Navmesh View > Show Navmesh"],
+      "command": "/rnav mesh on|off",
+      "open": "/rc ui open RynthNav",
+      "keywords": ["mesh view", "walkable", "navigation mesh", "why stuck", "can't walk", "debug walking", "overlay", "impassable", "grid on the wall", "red walls", "turn off overlay"]
+    },
+    {
+      "id": "nav.navmesh-options",
+      "name": "Mesh radius",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "Options for the drawn walkable ground: the green floor and red walls on or off, how far around you it is drawn, and how much detail it uses.",
+      "where": [
+        "RynthCore bar > RynthNav icon > Go tab > Show navmesh row > Green",
+        "RynthCore bar > RynthNav icon > Go tab > Show navmesh row > Red walls",
+        "RynthCore bar > RynthNav icon > Go tab > Mesh radius",
+        "RynthCore bar > RynthNav icon > Go tab > Mesh detail",
+        "Settings > Navigation > Navmesh View"
+      ],
+      "command": "/rnav mesh floor on|off | walls on|off | radius <m> | triangles <n>",
+      "open": "/rc ui open RynthNav",
+      "keywords": ["mesh detail", "triangles", "green floor", "red walls", "draw distance", "navmesh"]
+    },
+    {
+      "id": "nav.navmesh-view",
+      "name": "Navmesh View",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "RynthNav's navmesh switches in Settings: Show Navmesh, Green Floor, Red Walls, Mesh Radius and Mesh Detail, the same switches as the RynthNav window's Go tab.",
+      "where": [
+        "Settings > Navigation > Navmesh View > Show Navmesh",
+        "Settings > Navigation > Navmesh View > Green Floor",
+        "Settings > Navigation > Navmesh View > Red Walls",
+        "Settings > Navigation > Navmesh View > Mesh Radius (m)",
+        "Settings > Navigation > Navmesh View > Mesh Detail (triangles)"
+      ],
+      "command": "/rnav mesh on|off | floor on|off | walls on|off | radius <m> | triangles <n>",
+      "open": "/rc settings Navigation",
+      "keywords": ["navmesh", "navmesh settings", "mesh view", "walkable", "show navmesh", "turn off overlay", "red walls", "green floor", "settings"]
+    },
+    {
+      "id": "nav.save-as-nav-route",
+      "name": "Save as nav route",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "Saves the last planned trip as a RynthAi nav route, with walks as waypoints and portals and recalls as steps. RynthAi then lists it in its Nav picker.",
+      "where": [
+        "RynthCore bar > RynthNav icon > Go tab > ROUTE > SAVE AS NAV ROUTE > Save",
+        "RynthCore bar > RynthNav icon > Go tab > ROUTE > SAVE AS NAV ROUTE > Replace"
+      ],
+      "command": "/rnav saveroute [name] [overwrite]",
+      "open": "/rc ui open RynthNav",
+      "keywords": ["export route", "nav file", "VTank nav", "make nav", "record route", "save route", "nav profile"]
+    },
+    {
+      "id": "nav.make-route",
+      "name": "makeroute",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "Plans a trip to a place and saves it straight away as a RynthAi nav route, without walking it. Typed command only.",
+      "where": ["Chat box > /rnav makeroute"],
+      "command": "/rnav makeroute <name> to <place|coords> [overwrite]",
+      "keywords": ["route maker", "make nav", "create route", "nav file", "VTank nav", "travel route", "make route"]
+    },
+    {
+      "id": "nav.make-loop",
+      "name": "makeloop",
+      "plugin": "RynthNav",
+      "group": "Hunting",
+      "summary": "Makes a circular hunting route around you or a spot, on walkable ground and clear of buildings and portals, and saves it as a RynthAi nav route. Typed command only.",
+      "where": ["Chat box > /rnav makeloop"],
+      "command": "/rnav makeloop <name> [at <coords>|here] radius <yards 20-250> [points <3-16>] [overwrite]",
+      "keywords": ["hunting loop", "circle route", "circular nav", "farm route", "patrol loop", "route maker", "make loop", "VTank circular"]
+    },
+    {
+      "id": "nav.make-path",
+      "name": "makepath",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "Makes a RynthAi nav route through coordinates you list, in order, each leg a real walkable path. Can loop, go back and forth, or run once. Typed command only.",
+      "where": ["Chat box > /rnav makepath"],
+      "command": "/rnav makepath <name> [loop|line|once] <coords>; <coords>; ... [overwrite]",
+      "keywords": ["waypoints", "route through points", "linear nav", "custom route", "route maker", "make path"]
+    },
+    {
+      "id": "nav.route-info",
+      "name": "routeinfo",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "Describes a saved nav route: its type, points, walking length, where it starts and how far that is from you, and the portals and recalls it uses. Typed command only.",
+      "where": ["Chat box > /rnav routeinfo"],
+      "command": "/rnav routeinfo <name>",
+      "keywords": ["nav info", "route details", "check route", "route length", "nav file"]
+    },
+    {
+      "id": "nav.recalls-and-portal-ties",
+      "name": "Recalls and portal ties",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "Shows your portal ties, where each of your recalls lands, and the recalls trips can use. Your own recalls are learned as you use them.",
+      "where": ["RynthCore bar > RynthNav icon > Go tab > RECALLS AND PORTAL TIES"],
+      "command": "/rnav recalls",
+      "open": "/rc ui open RynthNav",
+      "keywords": ["portal tie", "primary tie", "secondary tie", "lifestone", "house recall", "where recall lands", "recall list"]
+    },
+    {
+      "id": "nav.portal-tie",
+      "name": "Primary (tie 1)",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "After you tie to a portal, answer which tie it was (primary or secondary) so trips can use that tie recall. Standing at or selecting a tied portal also works.",
+      "where": [
+        "RynthCore bar > RynthNav icon > Go tab > RECALLS AND PORTAL TIES > Primary (tie 1)",
+        "RynthCore bar > RynthNav icon > Go tab > RECALLS AND PORTAL TIES > Secondary (tie 2)"
+      ],
+      "command": "/rnav tie 1|2",
+      "open": "/rc ui open RynthNav",
+      "keywords": ["portal tie", "tie recall", "secondary tie", "tie 2", "which tie", "link portal"]
+    },
+    {
+      "id": "nav.my-lifestone",
+      "name": "My lifestone is the one selected",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "Select the lifestone you are tied to, or stand at it, then click so trips can use Lifestone Recall without you casting it once first.",
+      "where": ["RynthCore bar > RynthNav icon > Go tab > RECALLS AND PORTAL TIES > My lifestone is the one selected"],
+      "command": "/rnav tie lifestone",
+      "open": "/rc ui open RynthNav",
+      "keywords": ["lifestone recall", "bind", "attune", "lifestone tie", "ls"]
+    },
+    {
+      "id": "nav.forget-tie",
+      "name": "tie clear",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "Forgets where a portal tie or your lifestone lands, so trips stop using that recall until it is learned again. Typed command only.",
+      "where": ["Chat box > /rnav tie clear"],
+      "command": "/rnav tie clear 1|2|lifestone",
+      "keywords": ["forget tie", "reset tie", "wrong tie", "clear lifestone"]
+    },
+    {
+      "id": "nav.prefer-aphus",
+      "name": "aphus",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "When on, trips enter the Town Network only by Recall Aphus Lassel if you know it, instead of the nearest network portal. Typed command only.",
+      "where": ["Chat box > /rnav aphus"],
+      "command": "/rnav aphus on|off",
+      "keywords": ["Aphus Lassel", "town network", "recall", "town network portal"]
+    },
+    {
+      "id": "nav.info",
+      "name": "Info",
+      "plugin": "RynthNav",
+      "group": "Help",
+      "summary": "Shows where you are, whether the map data for this area is installed, and the state of the route data. Look here when RynthNav won't walk somewhere.",
+      "where": ["RynthCore bar > RynthNav icon > Go tab > INFO, LOAD / TEST, MOVEMENT"],
+      "open": "/rc ui open RynthNav",
+      "keywords": ["not walking", "no tile", "map data", "troubleshoot", "navdata", "position", "missing tiles", "download map"]
+    },
+    {
+      "id": "nav.movement-pad",
+      "name": "Move",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "On-screen buttons to run forward, walk back, turn left or right, and stop. Tap once to start, tap again to stop.",
+      "where": ["RynthCore bar > RynthNav icon > Go tab > INFO, LOAD / TEST, MOVEMENT > MOVE"],
+      "open": "/rc ui open RynthNav",
+      "keywords": ["d-pad", "dpad", "arrows", "manual movement", "run", "turn", "joystick"]
+    },
+    {
+      "id": "nav.atlas",
+      "name": "Atlas",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "Every place in Dereth: towns, dungeons, portals, lifestones, vendors, NPCs and landmarks. Search by name and type, with coordinates and distance from you.",
+      "where": ["RynthCore bar > RynthNav icon > Atlas tab > Search"],
+      "command": "/rnav atlas <search>",
+      "open": "/rc ui open RynthNav",
+      "keywords": ["places", "locations", "find place", "where is", "dungeon list", "town list", "portal list", "coords lookup", "GoArrow locations", "database"]
+    },
+    {
+      "id": "nav.atlas-nearby",
+      "name": "Nearby",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "Lists the places on the map nearest to you first, with their distance.",
+      "where": ["RynthCore bar > RynthNav icon > Atlas tab > Nearby"],
+      "open": "/rc ui open RynthNav",
+      "keywords": ["near me", "closest", "around me", "nearest lifestone", "nearest town", "nearest portal"]
+    },
+    {
+      "id": "nav.place-details",
+      "name": "Place details",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "Click a place in the Atlas for its details: type, coordinates, level, whether it needs a quest flag or is closed, and where a portal goes.",
+      "where": ["RynthCore bar > RynthNav icon > Atlas tab > click a place"],
+      "open": "/rc ui open RynthNav",
+      "keywords": ["portal destination", "where does this portal go", "dungeon level", "quest flag", "info"]
+    },
+    {
+      "id": "nav.favorites",
+      "name": "Favorites",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "Star places to keep them handy. Your favorites show under the destination box and in the Atlas's Favorites list.",
+      "where": [
+        "RynthCore bar > RynthNav icon > Atlas tab > Favorites",
+        "RynthCore bar > RynthNav icon > Atlas tab > a place's star",
+        "RynthCore bar > RynthNav icon > Go tab > star next to the destination",
+        "RynthCore bar > RynthNav icon > Arrow tab > Star"
+      ],
+      "command": "/rnav fav [place]",
+      "open": "/rc ui open RynthNav",
+      "keywords": ["bookmark", "star", "saved places", "favourite", "fav"]
+    },
+    {
+      "id": "nav.recent",
+      "name": "Recent",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "Places you recently pointed the arrow at, planned or went to. Forget them all with one button; favorites stay.",
+      "where": [
+        "RynthCore bar > RynthNav icon > Atlas tab > Recent",
+        "RynthCore bar > RynthNav icon > Atlas tab > Recent > Forget recent places"
+      ],
+      "command": "/rnav recent [clear]",
+      "open": "/rc ui open RynthNav",
+      "keywords": ["history", "last places", "clear history", "recently visited"]
+    },
+    {
+      "id": "nav.arrow",
+      "name": "Arrow",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "Points an arrow at a place or coordinates, turning as you turn, with the distance and compass direction. Like GoArrow.",
+      "where": [
+        "RynthCore bar > RynthNav icon > Arrow tab > POINT THE ARROW AT > Set",
+        "RynthCore bar > RynthNav icon > Go tab > Arrow",
+        "RynthCore bar > RynthNav icon > Atlas tab > a place's arrow button"
+      ],
+      "command": "/rnav arrow <place|coords>",
+      "open": "/rc ui open RynthNav",
+      "keywords": ["GoArrow", "compass", "pointer", "direction", "heading", "which way", "coords", "bearing", "distance"]
+    },
+    {
+      "id": "nav.arrow-overlay",
+      "name": "RynthNav Arrow",
+      "plugin": "RynthNav",
+      "group": "HUD",
+      "summary": "A small arrow window to drag anywhere or pop out: one target, where it came from (Chat coords, Route, Arrow) and an x to clear it; a place box, Plan, Go, Stop and the trip's steps.",
+      "where": ["RynthCore bar > RynthNav icon > Arrow tab > Show"],
+      "open": "/rc ui open RynthNav Arrow",
+      "keywords": ["GoArrow", "arrow window", "overlay", "hud arrow", "compass", "floating arrow", "hide arrow"]
+    },
+    {
+      "id": "nav.arrow-off",
+      "name": "Clear",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "Turns the arrow off and forgets its target.",
+      "where": ["RynthCore bar > RynthNav icon > Arrow tab > Clear"],
+      "command": "/rnav arrow off",
+      "open": "/rc ui open RynthNav",
+      "keywords": ["arrow off", "remove arrow", "clear target", "reset arrow"]
+    },
+    {
+      "id": "nav.clear-target",
+      "name": "Clear target",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "Forgets the target: stops a walk, drops the planned route, turns the arrow off. The arrow window holds one target; a new one (chat coordinates, a plan, Go) replaces the old.",
+      "where": ["RynthNav Arrow > x beside the target's name at the top"],
+      "command": "/rnav clear",
+      "open": "/rc ui open RynthNav Arrow",
+      "keywords": ["clear target", "two targets", "wrong target", "forget route", "reset arrow window", "stop and clear", "newest target"]
+    },
+    {
+      "id": "nav.arrow-via-route",
+      "name": "Via route",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "Points the arrow along a planned trip: at each portal and recall in turn, then at the place itself, so you can travel by hand.",
+      "where": ["RynthCore bar > RynthNav icon > Arrow tab > POINT THE ARROW AT > Via route"],
+      "command": "/rnav arrow route <place>",
+      "open": "/rc ui open RynthNav",
+      "keywords": ["arrow route", "step by step", "manual travel", "GoArrow route", "portal directions"]
+    },
+    {
+      "id": "nav.arrival-radius",
+      "name": "Arrives within",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "How close you must get for the arrow to count you as arrived.",
+      "where": ["RynthCore bar > RynthNav icon > Arrow tab > Arrives within"],
+      "command": "/rnav arrive <yards 2-200>",
+      "open": "/rc ui open RynthNav",
+      "keywords": ["arrival distance", "arrive radius", "close enough", "yards"]
+    },
+    {
+      "id": "nav.world-map",
+      "name": "World Map",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "An interactive map of Dereth with you, the planned trip, the walking path and the Atlas's places. Drag to pan, wheel to zoom, double-click to come back to you.",
+      "where": [
+        "RynthCore bar > RynthNav icon > Map",
+        "RynthCore bar > RynthAi icon > World",
+        "Mini Map > right-click > Open the World Map"
+      ],
+      "open": "/rc ui open World Map",
+      "keywords": ["map", "world map", "Dereth map", "atlas map", "overview", "where am I", "big map"]
+    },
+    {
+      "id": "nav.world-map-view",
+      "name": "Follow",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "World Map view buttons: Follow keeps you centred, Rotate turns the map so the way you face is up, and minus, plus and Fit zoom out, in, or to the whole world.",
+      "where": [
+        "World Map > Follow",
+        "World Map > Rotate",
+        "World Map > Fit"
+      ],
+      "open": "/rc ui open World Map",
+      "keywords": ["rotate", "zoom", "fit", "centre on me", "center", "north up", "heading up"]
+    },
+    {
+      "id": "nav.world-map-show",
+      "name": "Show",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "Choose what the maps show: towns, dungeons, portals, lifestones, vendors and other places, labels, the route, the walking path, a grid, your other characters, buildings and roads, and map detail.",
+      "where": ["World Map > Show"],
+      "open": "/rc ui open World Map",
+      "keywords": ["layers", "map filter", "grid", "labels", "buildings", "roads", "other characters", "map detail", "HD map", "hide icons"]
+    },
+    {
+      "id": "nav.world-map-find",
+      "name": "Find a place",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "Type a place's name on the World Map; pick a result to centre on it, zoom in and ring it.",
+      "where": ["World Map > Find a place"],
+      "open": "/rc ui open World Map",
+      "keywords": ["search map", "locate", "find town", "find dungeon", "where is"]
+    },
+    {
+      "id": "nav.map-go-here",
+      "name": "Go here",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "Click a spot or a place on the World Map (or right-click the Mini Map) to walk there, plan a route there, point the arrow there, or copy its coordinates.",
+      "where": [
+        "World Map > click the map > Go here",
+        "World Map > click the map > Route here",
+        "World Map > click the map > Arrow here",
+        "World Map > click the map > Copy coordinates",
+        "Mini Map > right-click > Go here"
+      ],
+      "open": "/rc ui open World Map",
+      "keywords": ["click to move", "click map", "copy coords", "route here", "arrow here", "map menu"]
+    },
+    {
+      "id": "nav.mini-map",
+      "name": "Mini Map",
+      "plugin": "RynthNav",
+      "group": "HUD",
+      "summary": "A small map window that follows you and turns with you. Wheel zooms, drag pans, double-click comes back to you; right-click for Follow me, Rotate with me, zoom and Go here.",
+      "where": ["RynthCore bar > RynthNav icon > Mini"],
+      "open": "/rc ui open Mini Map",
+      "keywords": ["minimap", "radar map", "small map", "corner map", "follow me", "rotate with me"]
+    },
+    {
+      "id": "nav.chat-coordinates",
+      "name": "Arrow to",
+      "plugin": "RynthNav",
+      "group": "Chat",
+      "summary": "Coordinates in chat are links: click to point the arrow there (the arrow window says Chat coords), Ctrl+click to walk there, or right-click the line for Arrow to, Route to and Go to.",
+      "where": [
+        "Chat window > click coordinates in a line",
+        "Chat window > right-click a line > Arrow to",
+        "Chat window > right-click a line > Route to",
+        "Chat window > right-click a line > Go to"
+      ],
+      "keywords": ["chat coords", "clickable coordinates", "link", "ctrl click", "coords in chat", "GoArrow"]
+    },
+    {
+      "id": "nav.go-inside",
+      "name": "Go to someone inside a dungeon",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "Go to a person, vendor or lifestone the Atlas has inside a dungeon: RynthNav takes the portal in (or a recall you know), then RynthAi walks the dungeon map to their room.",
+      "where": [
+        "RynthCore bar > RynthNav icon > Go tab > DESTINATION box > Go",
+        "RynthCore bar > RynthNav icon > Atlas tab > a person's play button",
+        "RynthCore bar > RynthNav icon > Go tab > Walk inside dungeons"
+      ],
+      "command": "/rnav go <name> | inside walk on|off",
+      "open": "/rc ui open RynthNav",
+      "keywords": ["npc in dungeon", "person inside", "quest giver", "vendor in dungeon", "find npc", "inside", "bur", "walk to npc"]
+    },
+    {
+      "id": "nav.keep-to-path",
+      "name": "Keep to the path",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "Walks keep to the trip's path, the one the path markers draw, instead of finding their own way across fields and round buildings.",
+      "where": ["RynthCore bar > RynthNav icon > Go tab > Keep to the path"],
+      "command": "/rnav follow on|off",
+      "open": "/rc ui open RynthNav",
+      "keywords": ["follow path", "wanders off", "stay on route", "follow markers", "trip path", "off the path"]
+    },
+    {
+      "id": "nav.custom-portals",
+      "name": "This server's own portals",
+      "plugin": "RynthNav",
+      "group": "Navigation",
+      "summary": "Portals a custom server added: Scan writes down the ones around you, and once you've taken one its landing is learned and routes use it.",
+      "where": [
+        "RynthCore bar > RynthNav icon > Go tab > THIS SERVER'S OWN PORTALS > Scan here",
+        "RynthCore bar > RynthNav icon > Go tab > THIS SERVER'S OWN PORTALS > Use them in routes",
+        "RynthCore bar > RynthNav icon > Go tab > THIS SERVER'S OWN PORTALS > List in chat",
+        "RynthCore bar > RynthNav icon > Go tab > THIS SERVER'S OWN PORTALS > Clear"
+      ],
+      "command": "/rnav portals scan [yd] | list | forget <name> | clear confirm | custom on|off",
+      "open": "/rc ui open RynthNav",
+      "keywords": ["custom portal", "server portal", "learn portal", "scan portals", "new portal", "portal not in routes", "custom server"]
+    },
+    {
+      "id": "nav.help",
+      "name": "/rnav help",
+      "plugin": "RynthNav",
+      "group": "Help",
+      "summary": "Lists every RynthNav typed command in chat with what it does.",
+      "where": ["Chat box > /rnav help"],
+      "command": "/rnav help",
+      "keywords": ["commands", "command list", "rnav", "usage"]
+    }
+  ]
+}

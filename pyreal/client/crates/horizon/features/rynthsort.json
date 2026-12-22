@@ -1,0 +1,202 @@
+{
+  "area": "RynthSort",
+  "features": [
+    {
+      "id": "sort.window",
+      "name": "RynthSort",
+      "plugin": "RynthSort",
+      "group": "Inventory",
+      "summary": "Keeps your packs tidy: each kind of item goes to the side pack you choose. Your packs as slot grids of real items; drag one onto a pack to send it there; see what a sort would move first.",
+      "where": ["Inventory > Sort", "Chat > /rsort"],
+      "command": "/rsort [on | off | now | tidy | clean | unpack [pack] | back | add <pack> | status]",
+      "keywords": ["sort", "sorter", "pack sorter", "organize", "organise", "tidy", "inventory sort", "cram", "auto cram", "item sorter", "bags", "backpack", "Mag-Tools", "UtilityBelt", "drag and drop", "find an item", "search"]
+    },
+    {
+      "id": "sort.help",
+      "name": "RynthSort commands",
+      "plugin": "RynthSort",
+      "group": "Help",
+      "summary": "Prints RynthSort's commands in chat. Status says what it is doing now.",
+      "where": ["Chat > /rsort help"],
+      "command": "/rsort help | /rsort status",
+      "keywords": ["help", "usage", "commands", "status"]
+    },
+    {
+      "id": "sort.auto-sort",
+      "name": "Auto-sort",
+      "plugin": "RynthSort",
+      "group": "Inventory",
+      "summary": "Keeps every pack sorted as you play: new items go to their pack after a short wait, and items in the wrong pack move to theirs. Starts off until you turn it on.",
+      "where": ["RynthSort > Auto-sort"],
+      "command": "/rsort on | off",
+      "keywords": ["auto sort", "automatic", "keep sorted", "loot sorting", "auto cram", "autocram"]
+    },
+    {
+      "id": "sort.starter-layouts",
+      "name": "Starter layouts",
+      "plugin": "RynthSort",
+      "group": "Inventory",
+      "summary": "Ready-made rules (Everyday, Hunting, Crafting, Just the basics) fitted to the packs you carry. See where things go first; nothing moves until you sort.",
+      "where": ["RynthSort > Layouts"],
+      "keywords": ["preset", "presets", "default rules", "quick setup", "setup", "template", "layout", "start"]
+    },
+    {
+      "id": "sort.moves",
+      "name": "Next moves",
+      "plugin": "RynthSort",
+      "group": "Inventory",
+      "summary": "What a sort would move now (each item, its rule and its pack), what is left alone and why, and what happened lately. Packs go by name; two with the same name also get their number.",
+      "where": ["RynthSort > Next moves", "RynthSort > Left alone", "RynthSort > Activity"],
+      "keywords": ["preview", "what will move", "dry run", "log", "history", "waiting", "activity", "feed", "next moves"]
+    },
+    {
+      "id": "sort.sort-now",
+      "name": "Sort now",
+      "plugin": "RynthSort",
+      "group": "Inventory",
+      "summary": "Sorts every pack right now, without waiting for new items to settle.",
+      "where": ["RynthSort > Sort now"],
+      "command": "/rsort now",
+      "keywords": ["tidy", "sort once", "organize now"]
+    },
+    {
+      "id": "sort.clean-packs",
+      "name": "Clean",
+      "plugin": "RynthSort",
+      "group": "Inventory",
+      "summary": "Sorts now, and side-pack items that no rule wants go back to the main pack.",
+      "where": ["RynthSort > Clean"],
+      "command": "/rsort clean",
+      "keywords": ["clean", "cleanup", "reset packs", "unsorted"]
+    },
+    {
+      "id": "sort.put-back",
+      "name": "Put back",
+      "plugin": "RynthSort",
+      "group": "Inventory",
+      "summary": "Undoes the last sort: the items it moved go back to the packs they came from. Auto-sort turns off first so nothing moves again.",
+      "where": ["RynthSort > Put back", "RynthSort > Moves > Put back"],
+      "command": "/rsort back",
+      "keywords": ["undo", "revert", "move back", "undo sort"]
+    },
+    {
+      "id": "sort.empty-side-packs",
+      "name": "Empty side packs",
+      "plugin": "RynthSort",
+      "group": "Inventory",
+      "summary": "Moves everything from your side packs (or one pack) into the main pack. Auto-sort turns off first so nothing moves back.",
+      "where": ["RynthSort > Settings > Empty side packs"],
+      "command": "/rsort unpack [pack]",
+      "keywords": ["unpack", "empty pack", "dump pack", "move to main pack"]
+    },
+    {
+      "id": "sort.pack-rules",
+      "name": "+ Add a rule",
+      "plugin": "RynthSort",
+      "group": "Inventory",
+      "summary": "What goes in each pack: type part of a name, pick a kind, or drag an item onto it from here, RynthCore's Inventory or the game's (all that kind, only that name, or just once). A chip's x takes it out.",
+      "where": ["RynthSort > a pack > + Add a rule", "RynthSort > a pack > + Add a rule > Items whose name has", "RynthSort > drag an item onto a pack", "Inventory > drag an item onto a RynthSort pack", "RynthSort > a rule chip > x"],
+      "keywords": ["rules", "sort rules", "item class", "category", "name filter", "which pack", "pack rules", "what goes here", "drag", "drop", "chip", "name rule", "kind", "add rule", "typed name", "add a kind"]
+    },
+    {
+      "id": "sort.fold-packs",
+      "name": "Fold packs",
+      "plugin": "RynthSort",
+      "group": "Inventory",
+      "summary": "Fold a pack card to its header, bar, job and rules, without its slots; Fold all or Open all beside SIDE PACKS. Saved with the character.",
+      "where": ["RynthSort > a pack > fold arrow", "RynthSort > SIDE PACKS > Fold all", "RynthSort > SIDE PACKS > Open all"],
+      "keywords": ["collapse", "fold", "hide slots", "smaller", "compact", "open all", "fold all", "expand"]
+    },
+    {
+      "id": "sort.pack-jobs",
+      "name": "A job for a pack",
+      "plugin": "RynthSort",
+      "group": "Inventory",
+      "summary": "Give a pack a job: Salvage (what RynthAi's loot profile salvages), Sell (what its AutoVendor sells) or Mule (what its AutoTrade gives your mule). Needs RynthAi; the pack says when it can't.",
+      "where": ["RynthSort > a pack > the job button beside its count"],
+      "keywords": ["job", "salvage", "sell", "vendor", "autovendor", "mule", "give", "autotrade", "trade", "junk", "RynthAi", "loot profile"]
+    },
+    {
+      "id": "sort.full-pack",
+      "name": "When a pack is full",
+      "plugin": "RynthSort",
+      "group": "Inventory",
+      "summary": "A full pack's bar turns red. Give a kind an Overflow pack and items go there when the first is full; else a red line and one chat line per sort say what didn't fit.",
+      "where": ["RynthSort > a pack > + Add a rule > Overflow", "RynthSort > the red line under the header"],
+      "keywords": ["full", "pack full", "no room", "overflow", "second pack", "spill", "didn't fit", "capacity", "warning"]
+    },
+    {
+      "id": "sort.add-selected",
+      "name": "The item selected in the game",
+      "plugin": "RynthSort",
+      "group": "Inventory",
+      "summary": "Puts the item selected in the game into a pack's rules by its name, so items called that go to that pack.",
+      "where": ["RynthSort > a pack > + Add a rule > The item selected in the game"],
+      "command": "/rsort add <pack>",
+      "keywords": ["add item", "this item", "selected item", "rule from item"]
+    },
+    {
+      "id": "sort.merge-rules",
+      "name": "Merge rules",
+      "plugin": "RynthSort",
+      "group": "Inventory",
+      "summary": "Joins a pack's rules that are on into one rule with all their kinds and names.",
+      "where": ["RynthSort (older RynthCore) > Packs > Pack (number) > Merge rules"],
+      "keywords": ["combine rules", "join rules"]
+    },
+    {
+      "id": "sort.select-pack",
+      "name": "Select in game",
+      "plugin": "RynthSort",
+      "group": "Inventory",
+      "summary": "Selects that side pack in the game so you can see which of your packs it is.",
+      "where": ["RynthSort > a pack's number badge", "RynthSort > click an item > Select in game"],
+      "keywords": ["which pack", "find pack", "highlight pack"]
+    },
+    {
+      "id": "sort.leave-alone",
+      "name": "Leave items I use alone",
+      "plugin": "RynthSort",
+      "group": "Inventory",
+      "summary": "Items you move, select, drag, take off or pick up are not sorted for a few minutes (3 by default; 0 turns it off). Sort them too ends it early.",
+      "where": ["RynthSort > Settings > Leave items I use alone for", "RynthSort > click an item > Leave it alone", "RynthSort > Left alone > Sort it"],
+      "keywords": ["hold", "keep", "don't move", "working with", "in use", "leave my items"]
+    },
+    {
+      "id": "sort.order-in-packs",
+      "name": "Put items in order inside packs",
+      "plugin": "RynthSort",
+      "group": "Inventory",
+      "summary": "Puts like items side by side, A to Z by name, in every pack. Group by kind first orders by item kind and then by name.",
+      "where": ["RynthSort > Settings > Put items in order inside packs", "RynthSort > Settings > Group by kind first"],
+      "keywords": ["alphabetical", "a-z", "order", "arrange", "stack", "group by type"]
+    },
+    {
+      "id": "sort.handy-front",
+      "name": "Keep handy items at the front of the main pack",
+      "plugin": "RynthSort",
+      "group": "Inventory",
+      "summary": "Healing kits, mana stones, food, potions and elixirs sit in the main pack's first slots. Edit the list; items you are using stay put. Off until you turn it on.",
+      "where": ["RynthSort > Settings > Keep handy items at the front of the main pack"],
+      "keywords": ["handy", "quick access", "front", "first slots", "healing kits", "kits", "potions", "elixirs", "food", "mana stones", "consumables", "reach"]
+    },
+    {
+      "id": "sort.sort-during-fights",
+      "name": "Sort during fights",
+      "plugin": "RynthSort",
+      "group": "Inventory",
+      "summary": "Lets items move while RynthAi fights, between its attacks and casts. Off: nothing moves in combat.",
+      "where": ["RynthSort > Settings > Sort during fights"],
+      "keywords": ["combat", "fighting", "bot", "macro"]
+    },
+    {
+      "id": "sort.timing",
+      "name": "Wait before new loot moves",
+      "plugin": "RynthSort",
+      "group": "Inventory",
+      "summary": "How long a new item sits in the main pack before it is moved, and the pause between two moves.",
+      "where": ["RynthSort > Settings > Wait before new loot moves", "RynthSort > Settings > Pause between moves"],
+      "keywords": ["delay", "wait", "speed", "gap", "timing"]
+    }
+  ]
+}

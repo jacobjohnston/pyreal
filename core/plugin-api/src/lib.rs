@@ -42,7 +42,10 @@ pub mod ui;
 pub mod value;
 pub mod version;
 
-pub use bots::{gate, published_rule, BotFeature, BotPolicy, BotRule, Gate, GateContext, Reason};
+pub use bots::{
+    gate, published_rule, tell_gate, BotFeature, BotPolicy, BotRule, Gate, GateContext, Reason,
+    TellFeature,
+};
 pub use capability::{Backing, HostCapability};
 pub use combat::{AttackKind, CombatEvent, DamageType, Height, Side};
 pub use engine::{

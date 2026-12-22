@@ -57,7 +57,11 @@ the meta readers, writer and commands (`core/plugin-host/src/automation/meta_edi
 (`core/navigation/src/dungeon/floor_map.rs`, `hunt.rs`), the walker's slide
 (`core/plugin-host/src/nav/slide.rs`) and Attack Through Doors
 (`core/plugin-host/src/automation/through_doors.rs`) are ports of RynthAi's `DungeonFloorMap`,
-`DungeonHunt`, `NavigationEngine.Slide.cs` and its door handling. Both are under the MIT licence:
+`DungeonHunt`, `NavigationEngine.Slide.cs` and its door handling. Find a Feature
+(`pyreal/client/crates/horizon/src/ui/panels/find_feature/`) is a port of RynthAi's
+`FeatureSearch.cs` and `FeatureSearchWindow.cs`, and its catalogue is the author's own feature list
+(`pyreal/client/crates/horizon/features/rynth*.json`, which he gave to Pyreal), with Pyreal's
+changes in `pyreal.json` beside it. Both are under the MIT licence:
 
 ```text
 Copyright (c) 2025 tombohar (RynthSuite)

@@ -1,0 +1,130 @@
+{
+  "area": "RynthNet",
+  "features": [
+    {
+      "id": "net.characters",
+      "name": "Characters",
+      "plugin": "RynthNet",
+      "group": "Windows",
+      "summary": "Your other characters running on this PC: health, stamina and mana, what each is doing, where it is and how far away. Click a row to select that character.",
+      "where": ["RynthCore bar > Characters icon"],
+      "command": "/rc characters",
+      "open": "/rc ui open Characters",
+      "keywords": ["multibox", "multi-box", "boxing", "alts", "other clients", "team", "group", "party", "vitals", "status", "dual log"]
+    },
+    {
+      "id": "net.characters-view",
+      "name": "Minimal",
+      "plugin": "RynthNet",
+      "group": "Windows",
+      "summary": "The Characters window as one line per character with no frame, or the full window with every column (pencil button) to move or resize it.",
+      "where": ["Characters > Minimal (arrows-in button)", "Characters (minimal) > Edit (pencil button)"],
+      "command": "/rn view [minimal|full]",
+      "open": "/rc ui open Characters",
+      "keywords": ["compact", "full view", "columns", "small", "frameless", "edit layout"]
+    },
+    {
+      "id": "net.characters-menu",
+      "name": "Follow me",
+      "plugin": "RynthNet",
+      "group": "Fellowship",
+      "summary": "Right-click a character to select it, have it follow you or stop following, or start or stop its macro.",
+      "where": ["Characters > right-click a row > Select", "Characters > right-click a row > Follow me", "Characters > right-click a row > Stop following", "Characters > right-click a row > Start macro", "Characters > right-click a row > Stop macro"],
+      "command": "/rn tell <character>[,] <command>",
+      "open": "/rc ui open Characters",
+      "keywords": ["follow", "stick", "start bot", "stop bot", "control alt", "remote control"]
+    },
+    {
+      "id": "net.follow-me",
+      "name": "Everyone: follow me",
+      "plugin": "RynthNet",
+      "group": "Fellowship",
+      "summary": "Every other character on this PC follows you, or only those with a tag.",
+      "where": ["Characters > Everyone follow me (footprints button)", "Characters > right-click a row > Everyone: follow me"],
+      "command": "/rn followme [tag]",
+      "open": "/rc ui open Characters",
+      "keywords": ["follow", "follow all", "stick", "train", "convoy", "come here"]
+    },
+    {
+      "id": "net.use-selection",
+      "name": "Everyone: use my selection",
+      "plugin": "RynthNet",
+      "group": "Fellowship",
+      "summary": "The other characters use what you have selected, such as a portal, a door or an NPC, so everyone goes through together.",
+      "where": ["Characters > right-click a row > Everyone: use my selection"],
+      "command": "/rn usesel [tag]",
+      "open": "/rc ui open Characters",
+      "keywords": ["use portal", "all use", "take portal", "open door", "talk npc", "usesel"]
+    },
+    {
+      "id": "net.broadcast",
+      "name": "Send a command to your other characters",
+      "plugin": "RynthNet",
+      "group": "Chat",
+      "summary": "Run a chat command on every other character on this PC, on all of them including this one, or only on those with a tag. A delay staggers them.",
+      "where": ["Chat > /rn bc"],
+      "command": "/rn bc [delayMs] <command> | /rn bca [delayMs] <command> | /rn bct <tag[,tag]> [delayMs] <command>",
+      "keywords": ["broadcast", "bc", "bct", "ub bc", "UtilityBelt broadcast", "all clients", "multibox", "send to all"]
+    },
+    {
+      "id": "net.ub-broadcast",
+      "name": "UtilityBelt broadcast commands",
+      "plugin": "RynthNet",
+      "group": "Chat",
+      "summary": "UtilityBelt's network commands work too, so old metas and habits still run on every client, including this one.",
+      "where": ["Chat > /ub bc"],
+      "command": "/ub bc [millisecondDelay] <command> | /ub bct <tag,tag|\"some tag\"> [millisecondDelay] <command> | /ub netclients",
+      "keywords": ["UtilityBelt", "ub", "ub bc", "ub bct", "netclients", "meta compatibility"]
+    },
+    {
+      "id": "net.tell",
+      "name": "Send a command to one character",
+      "plugin": "RynthNet",
+      "group": "Chat",
+      "summary": "Run a chat command on one of your other characters by name. Put a comma after a name with spaces.",
+      "where": ["Chat > /rn tell"],
+      "command": "/rn tell <character>[,] <command>",
+      "keywords": ["remote command", "control alt", "one client", "tell alt"]
+    },
+    {
+      "id": "net.list",
+      "name": "List clients",
+      "plugin": "RynthNet",
+      "group": "Chat",
+      "summary": "Lists your clients in chat with their tags, vitals and bot state, or only those with a tag.",
+      "where": ["Chat > /rn list"],
+      "command": "/rn list [tag]",
+      "keywords": ["clients", "who is online", "netclients", "list alts"]
+    },
+    {
+      "id": "net.tags",
+      "name": "Tags",
+      "plugin": "RynthNet",
+      "group": "Chat",
+      "summary": "Give this character tags such as healer or tank, so commands can go only to the characters with a tag.",
+      "where": ["Chat > /rn tag"],
+      "command": "/rn tag [list | add <tag> | remove <tag> | clear]",
+      "keywords": ["tag", "group", "role", "healer", "tank", "team"]
+    },
+    {
+      "id": "net.remote-commands",
+      "name": "Remote commands",
+      "plugin": "RynthNet",
+      "group": "Settings",
+      "summary": "Choose whether this character runs commands your other characters send, and which: allow and deny lists, and which senders are trusted. Can log received commands to chat.",
+      "where": ["Chat > /rn remote"],
+      "command": "/rn remote on|off|default | /rn remote log on|off | /rn allow|deny|trust [list | add <x> | remove <x> | clear]",
+      "keywords": ["permissions", "security", "block commands", "allow list", "deny list", "whitelist", "blacklist", "trust"]
+    },
+    {
+      "id": "net.status",
+      "name": "RynthNet commands",
+      "plugin": "RynthNet",
+      "group": "Help",
+      "summary": "Lists RynthNet's commands in chat. Status shows this client: how many other clients it sees and whether it runs their commands.",
+      "where": ["Chat > /rn help"],
+      "command": "/rn help | /rn status",
+      "keywords": ["help", "usage", "status"]
+    }
+  ]
+}
