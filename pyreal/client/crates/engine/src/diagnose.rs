@@ -5,7 +5,8 @@
 //! `half` draws the big bodies whole without the half-size pass, `lamps` leaves the lamps out of
 //! the marched vapour's light, `labels` names each translucent draw in Direct3D's removal
 //! record without a reset this week, and `mirrors` draws metal and mirrors without mirroring
-//! what stands round them (metal as before mirrors).
+//! what stands round them (metal as before mirrors). `marched` draws soft vapour the old way, marched a
+//! body at a time, in place of [`crate::vapour`]'s sum.
 
 use std::sync::OnceLock;
 
@@ -25,6 +26,8 @@ pub struct Diagnose {
     pub labels: bool,
     /// Metal and mirrors drawn without mirroring what stands round them.
     pub no_mirrors: bool,
+    /// Soft vapour marched, not summed ([`crate::vapour`]).
+    pub marched: bool,
 }
 
 impl Diagnose {
@@ -38,6 +41,7 @@ impl Diagnose {
                 "lamps" => d.no_lamps = true,
                 "labels" => d.labels = true,
                 "mirrors" => d.no_mirrors = true,
+                "marched" => d.marched = true,
                 w => {
                     if let Some(k) = crate::puffs::KIND_NAMES.iter().position(|n| *n == w) {
                         d.kinds |= 1 << k;
@@ -68,6 +72,7 @@ impl Diagnose {
             (self.no_lamps, "lamps"),
             (self.labels, "labels"),
             (self.no_mirrors, "mirrors"),
+            (self.marched, "marched"),
         ] {
             if on {
                 out.push(w);

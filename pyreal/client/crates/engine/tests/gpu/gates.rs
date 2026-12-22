@@ -2,10 +2,14 @@
 
 use pyreal_engine::Gpu;
 
-/// The portal shader's functions `gate_hides`, `gate_arm` and `gate_bell` and the constants they
-/// read, as `gates.wgsl` has them.
+/// The portal shader's functions the tests ask and the constants they read, as `gates.wgsl` has
+/// them, with the noise they stand in for.
 fn functions() -> String {
-    let source = include_str!("../../src/shaders/gates.wgsl");
+    let source = concat!(
+        include_str!("../../src/shaders/gates.wgsl"),
+        include_str!("../../src/shaders/particles.wgsl"),
+        include_str!("../../src/shaders/smoke.wgsl")
+    );
     let line = |name: &str| {
         let from = source.find(&format!("const {name}:")).expect(name);
         let to = source[from..].find('\n').expect("its end") + from;
@@ -22,6 +26,11 @@ fn functions() -> String {
         function("gate_hides"),
         function("gate_arm"),
         function("gate_bell"),
+        function("smoke_hash"),
+        function("smoke_value"),
+        function("smokes_fbm3"),
+        function("gate_value"),
+        function("gate_fbm3"),
     ]
     .join("\n")
 }
@@ -156,5 +165,29 @@ fn a_portals_arms_never_give_nan_in_their_troughs() {
             .take(5)
             .collect();
         assert!(bad.is_empty(), "{call}: {bad:?}");
+    }
+}
+
+/// A portal's noise is the smoke's: its cheaper form gives the same clouds.
+#[test]
+fn a_portals_noise_is_the_smokes() {
+    let asked: Vec<[f32; 3]> = (0..4096_u16)
+        .map(|i| {
+            let k = f32::from(i);
+            [k * 0.037 - 40.0, k * 0.023 - 12.0, 97.0 - k * 0.061]
+        })
+        .collect();
+    for (own, smokes) in [
+        ("gate_value(a.xyz)", "smoke_value(a.xyz)"),
+        ("gate_fbm3(a.xyz)", "smokes_fbm3(a.xyz)"),
+    ] {
+        let (own, smokes) = (run(own, &asked), run(smokes, &asked));
+        let most = own
+            .iter()
+            .zip(&smokes)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max);
+        assert!(most < 0.02, "{most}");
+        assert!(smokes.iter().any(|v| *v > 0.6) && smokes.iter().any(|v| *v < 0.4));
     }
 }

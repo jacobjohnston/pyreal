@@ -125,19 +125,25 @@ const WISP_STEPS: i32 = 40;
 // strongly each glows.
 const ACID_THICKNESS: f32 = 3.2;
 // The most a metre of it takes, so a newborn ball a few centimetres wide is not a dark speck.
-const ACID_DENSEST: f32 = 6.0;
+const ACID_DENSEST: f32 = 3.5;
 // How strong a ball is at full weight, for its glow and how much of it the churn keeps.
-const ACID_STRENGTH: f32 = 2.0;
+const ACID_STRENGTH: f32 = 1.2;
 const ACID_ALBEDO: vec3<f32> = vec3<f32>(0.16, 0.8, 0.12);
 const ACID_EDGE: vec3<f32> = vec3<f32>(0.02, 0.45, 0.12);
 const ACID_HEART: vec3<f32> = vec3<f32>(0.2, 1.0, 0.1);
 const ACID_GLOW: vec2<f32> = vec2<f32>(0.02, 0.15);
 // How much of the lamps' light it takes: its own glow lamp stands inside it.
 const ACID_LAMPS: f32 = 0.1;
-// Its churn: noise cells a metre, how fast it rises and boils.
+// Its churn: noise cells a metre, how fast it rolls down and boils.
 const ACID_CHURN_SCALE: f32 = 3.8;
-const ACID_RISE: f32 = 0.35;
+const ACID_FALL: f32 = 0.35;
 const ACID_BOIL: f32 = 0.25;
+// Heavier than air: how far a ball sinks over its life, metres (past retail's slow rise), and how
+// much wider than round it has spread by its end.
+const ACID_SINK: f32 = 0.9;
+const ACID_SPREAD: f32 = 1.15;
+// How fast its bubbles rise through it.
+const ACID_BUBBLE_RISE: f32 = 0.35;
 // Its bubbles: cells a metre, how many cells hold one, how fast one swells and bursts, and the
 // glow of its skin.
 const ACID_BUBBLE_SCALE: f32 = 6.5;
@@ -219,7 +225,14 @@ struct PuffOut {
 // Particle `i` as a ball: its centre and reach.
 fn puff_ball(i: u32) -> vec4<f32> {
     let p = particles[i];
-    return vec4<f32>(p.m0.w, p.m1.w, p.m2.w, p.m0.x * PUFF_SIZE);
+    var b = vec4<f32>(p.m0.w, p.m1.w, p.m2.w, p.m0.x * PUFF_SIZE);
+    // Acid sinks and spreads as it ages, falling faster as it goes.
+    if (select((p.material >> 23u) & PUFF_KINDS, PUFF_ONLY, PUFF_ONLY != PUFF_KINDS) == 0u) {
+        let age = puff_age(i);
+        b.z -= ACID_SINK * age * (0.4 + 0.6 * age);
+        b.w *= mix(1.0, ACID_SPREAD, age);
+    }
+    return b;
 }
 
 // Where particle `i`'s body stands (the particles carry it in their transforms' empty entries).
@@ -487,28 +500,14 @@ fn puff_bounds(i: u32) -> vec4<f32> {
     mid /= n;
     var lo = vec2<f32>(1e9);
     var hi = vec2<f32>(-1e9);
-    // Vapour and smoke draw nothing past their balls: each ball by its outline. A portal reaches
-    // to its balls' boxes.
-    let outlined = kind != GATE_KIND;
+    // Nothing is drawn past the balls: each ball by its outline.
     for (var k = 0u; k < count; k++) {
         let b = puff_reach(first + k, kind);
         if (b.w <= 0.0 || distance(b.xyz, mid) > PUFF_STRAY) {
             continue;
         }
-        if (outlined) {
-            if (!puff_outline(b, &lo, &hi)) {
-                return vec4<f32>(-1.0, -1.0, 1.0, 1.0);
-            }
-            continue;
-        }
-        for (var c = 0u; c < 8u; c++) {
-            let o = vec3<f32>(f32(c & 1u), f32((c >> 1u) & 1u), f32((c >> 2u) & 1u)) * 2.0 - 1.0;
-            let h = frame.view_proj * vec4<f32>(b.xyz + o * b.w, 1.0);
-            if (h.w <= 0.05) {
-                return vec4<f32>(-1.0, -1.0, 1.0, 1.0);
-            }
-            lo = min(lo, h.xy / h.w);
-            hi = max(hi, h.xy / h.w);
+        if (!puff_outline(b, &lo, &hi)) {
+            return vec4<f32>(-1.0, -1.0, 1.0, 1.0);
         }
     }
     return vec4<f32>(max(lo, vec2<f32>(-1.0)), min(hi, vec2<f32>(1.0)));
@@ -794,7 +793,7 @@ fn acid_shape(at: vec3<f32>, rho: f32) -> vec4<f32> {
     let time = frame.wind.w;
     let x = (at - puff_from) / puff_scale;
     var q = x * ACID_CHURN_SCALE;
-    q.z -= time * ACID_RISE;
+    q.z += time * ACID_FALL;
     let w0 = smoke_value(q * 0.6 + vec3<f32>(0.0, 0.0, time * ACID_BOIL)) - 0.5;
     let w = vec3<f32>(w0, -w0 * 0.7, w0 * 0.5) + vec3<f32>(sin(q.z * 1.3 + time * 0.7), cos(q.x * 1.1 - time * 0.6), 0.0) * 0.25;
     let n = puff_fbm3(q + w * 1.6 + vec3<f32>(0.0, 0.0, time * ACID_BOIL));
@@ -814,7 +813,7 @@ fn acid_shape(at: vec3<f32>, rho: f32) -> vec4<f32> {
     // Not on a body many metres wide (a pillar), where they would be rings a metre across.
     if (rho > 0.5 && keep > 0.0 && puff_scale < 2.0) {
         var b = x * ACID_BUBBLE_SCALE;
-        b.z -= time * ACID_RISE * ACID_BUBBLE_SCALE * 0.6;
+        b.z -= time * ACID_BUBBLE_RISE * ACID_BUBBLE_SCALE * 0.6;
         let cell = floor(b);
         let f = b - cell;
         for (var k = 0u; k < 8u; k++) {

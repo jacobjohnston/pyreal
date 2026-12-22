@@ -25,6 +25,7 @@ mod shore;
 mod skin;
 mod sky_line;
 mod temporal;
+mod vapour;
 mod vapour_half;
 mod vendor_scale;
 mod water;

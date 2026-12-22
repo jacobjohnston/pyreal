@@ -168,7 +168,8 @@ pub mod source {
             include_str!("shaders/beams.wgsl"),
             include_str!("shaders/bolts.wgsl"),
             include_str!("shaders/haze.wgsl")
-        )
+        ) + "\n"
+            + include_str!("shaders/vapour.wgsl")
     }
 
     #[must_use]
@@ -517,8 +518,19 @@ pub fn graph_decl() -> GraphDecl {
             PassDecl::new("haze", PassKind::Render)
                 .reads(&["depth", "hdr", "particles"])
                 .writes(&["hdr"]),
-            PassDecl::new("vapour half", PassKind::Render)
+            PassDecl::new("vapor light", PassKind::Render)
                 .reads(&[
+                    "materials",
+                    "particles",
+                    "shadow-atlas",
+                    "lamps",
+                    "clusters",
+                    "probes",
+                ])
+                .writes(&["ball-light"]),
+            PassDecl::new("vapor half", PassKind::Render)
+                .reads(&[
+                    "ball-light",
                     "depth",
                     "materials",
                     "sky-tables",
@@ -740,12 +752,13 @@ pub struct View<'a> {
 const SLIM_OBJECTS: &[(&str, f64)] = &[("HAS_FACE", 0.0), ("HAS_PROJECTED", 0.0)];
 /// `puffs.wgsl`'s `PUFF_ONLY` for each of [`crate::puffs::MARCHED_ALONE`].
 #[allow(clippy::cast_lossless)] // a kind's number, in a const
-const PUFF_ALONE: [&[(&str, f64)]; 5] = [
+const PUFF_ALONE: [&[(&str, f64)]; 6] = [
     &[("PUFF_ONLY", crate::puffs::MARCHED_ALONE[0] as f64)],
     &[("PUFF_ONLY", crate::puffs::MARCHED_ALONE[1] as f64)],
     &[("PUFF_ONLY", crate::puffs::MARCHED_ALONE[2] as f64)],
     &[("PUFF_ONLY", crate::puffs::MARCHED_ALONE[3] as f64)],
     &[("PUFF_ONLY", crate::puffs::MARCHED_ALONE[4] as f64)],
+    &[("PUFF_ONLY", crate::puffs::MARCHED_ALONE[5] as f64)],
 ];
 
 /// The drawn pixels a level's mean triangle edge must cover before it gives way to the next: the
@@ -1445,6 +1458,9 @@ struct Targets {
     /// and the lights' group they are marched with (its own picture left out).
     vapour_view: wgpu::TextureView,
     vapour_light_group: wgpu::BindGroup,
+    /// The balls' light and the group it is found with ([`crate::vapour`]; a texel without it).
+    ball_light_view: wgpu::TextureView,
+    ball_light_group: wgpu::BindGroup,
     /// The order-independent translucency's sum and revealage, and the pass laying it over.
     oit_views: [wgpu::TextureView; 3],
     oit_group: wgpu::BindGroup,
@@ -1815,6 +1831,10 @@ pub struct Renderer {
     /// [`crate::puffs::MARCHED_ALONE`]'s pipelines, at half size and among the translucent.
     puff_half_alone: Vec<wgpu::RenderPipeline>,
     puff_sorted_alone: Vec<wgpu::RenderPipeline>,
+    /// The summed vapour's ([`crate::vapour`]), none where it is all marched: the balls' light, the
+    /// bodies summed small, and the small picture laid in.
+    vapour_pipelines: Vec<wgpu::RenderPipeline>,
+    vapour_noise: wgpu::Texture,
     /// Glacier ice ([`PipelineKind::Ice`]).
     ice_pipeline: wgpu::RenderPipeline,
     /// Ice that leaves its depth unwritten ([`flags::SEE_THROUGH`](crate::asset::material::flags)),
@@ -2867,9 +2887,18 @@ impl Renderer {
                 texture(17, wgpu::TextureSampleType::Float { filterable: true }),
                 texture(18, wgpu::TextureSampleType::Float { filterable: true }),
                 // The big vapour bodies marched at half size ([`crate::puffs::half_bodies`]).
-                texture(19, wgpu::TextureSampleType::Float { filterable: false }),
+                texture(19, wgpu::TextureSampleType::Float { filterable: true }),
                 // The mirrors' traced rays.
                 texture(20, wgpu::TextureSampleType::Float { filterable: false }),
+                // The balls' light and the baked noise ([`crate::vapour`]).
+                lit(texture(
+                    21,
+                    wgpu::TextureSampleType::Float { filterable: false },
+                )),
+                lit(texture(
+                    22,
+                    wgpu::TextureSampleType::Float { filterable: true },
+                )),
             ],
         });
         // The translucent surfaces' and particles' pipelines: lit as the opaque world is, their
@@ -3448,7 +3477,11 @@ impl Renderer {
         // Vapour, drawn with the ice over what is behind it ([`crate::particles::Look::Puff`]).
         // In the ice stage (under `oit`), and among the translucent with the added light's target
         // (`sorted`), which it leaves alone.
-        let puff = |label: &'static str, sorted: bool, only: &'static [(&'static str, f64)]| {
+        let puff_with = |label: &'static str,
+                         sorted: bool,
+                         vertex: &'static str,
+                         fragment: &'static str,
+                         only: &'static [(&'static str, f64)]| {
             job!(
                 jobs,
                 [gpu, forward_layout, forward_module],
@@ -3457,7 +3490,7 @@ impl Renderer {
                     layout: Some(&forward_layout),
                     vertex: wgpu::VertexState {
                         module: &forward_module,
-                        entry_point: Some("vs_puff"),
+                        entry_point: Some(vertex),
                         compilation_options: Default::default(),
                         buffers: &[],
                     },
@@ -3472,7 +3505,7 @@ impl Renderer {
                     multisample: Default::default(),
                     fragment: Some(wgpu::FragmentState {
                         module: &forward_module,
-                        entry_point: Some("fs_puff"),
+                        entry_point: Some(fragment),
                         compilation_options: wgpu::PipelineCompilationOptions {
                             constants: only,
                             ..Default::default()
@@ -3523,6 +3556,7 @@ impl Renderer {
                 })
             )
         };
+        let puff = |label, sorted, only| puff_with(label, sorted, "vs_puff", "fs_puff", only);
         let puff_pipeline = puff("puffs", false, &[]);
         let puff_sorted_pipeline = puff("puffs sorted", true, &[]);
         // The kinds marched alone, each by its own: a shader holding one kind's code is lighter.
@@ -3561,6 +3595,71 @@ impl Renderer {
                 })
             )
         };
+        let marched = crate::diagnose::get().marched;
+        let vapour_pass = |label: &'static str, vertex: &'static str, fragment: &'static str| {
+            job!(
+                jobs,
+                [gpu, forward_layout, forward_module],
+                gpu.render_pipeline(wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&forward_layout),
+                    vertex: wgpu::VertexState {
+                        module: &forward_module,
+                        entry_point: Some(vertex),
+                        compilation_options: Default::default(),
+                        buffers: &[],
+                    },
+                    primitive: wgpu::PrimitiveState::default(),
+                    depth_stencil: None,
+                    multisample: Default::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: &forward_module,
+                        entry_point: Some(fragment),
+                        compilation_options: Default::default(),
+                        targets: &[Some(HDR.into())],
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            )
+        };
+        let vapour_pipelines: Vec<_> = if marched {
+            Vec::new()
+        } else {
+            vec![
+                vapour_pass("vapor balls' light", "vs_vapour_light", "fs_vapour_light"),
+                vapour_pass("vapor summed", "vs_vapour", "fs_vapour"),
+                puff_with("vapor laid", true, "vs_vapour", "fs_vapour_laid", &[]),
+            ]
+        };
+        let baked = !marched;
+        let vapour_noise = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("vapor noise"),
+            size: wgpu::Extent3d {
+                width: if baked { crate::vapour::NOISE.0 } else { 1 },
+                height: if baked { crate::vapour::NOISE.1 } else { 1 },
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: HDR,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        if baked {
+            gpu.queue.write_texture(
+                vapour_noise.as_image_copy(),
+                &crate::vapour::noise(),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(crate::vapour::NOISE.0 * 8),
+                    rows_per_image: None,
+                },
+                vapour_noise.size(),
+            );
+        }
         let puff_half_pipeline = puff_half(&[]);
         let puff_half_alone: Vec<_> = PUFF_ALONE.iter().map(|only| puff_half(only)).collect();
         // The lamps' rays: the G-buffer's depth and normals, the world's top level, the
@@ -4473,6 +4572,8 @@ impl Renderer {
             puff_half_pipeline: puff_half_pipeline.wait(),
             puff_sorted_pipeline: puff_sorted_pipeline.wait(),
             puff_half_alone: puff_half_alone.into_iter().map(|p| p.wait()).collect(),
+            vapour_pipelines: vapour_pipelines.into_iter().map(|p| p.wait()).collect(),
+            vapour_noise,
             puff_sorted_alone: puff_sorted_alone.into_iter().map(|p| p.wait()).collect(),
             oit_pipelines,
             faded_depth_pipelines,
@@ -4912,25 +5013,39 @@ impl Renderer {
                 layout: &self.water_merge_layout,
                 entries: &[view(0, &behind_view)],
             });
-            // The big vapour bodies' quarters, at frames large enough to march them at half size.
-            let (vw, vh) = if width * height >= crate::puffs::HALF_PIXELS {
+            // The summed vapour's small picture, or the big bodies' quarters where it is marched, at
+            // frames large enough to march them at half size.
+            let marched = crate::diagnose::get().marched;
+            let (vw, vh) = if !marched {
+                crate::vapour::size(width, height)
+            } else if width * height >= crate::puffs::HALF_PIXELS {
                 crate::puffs::half_size(width, height)
             } else {
                 (2, 2)
             };
-            let vapour = plain_target(gpu, "vapour at half size", HDR, vw, vh);
+            let vapour = plain_target(gpu, "vapor at half size", HDR, vw, vh);
             let vapour_bytes = crate::memory::texture_bytes(&vapour);
             let vapour_view = vapour.create_view(&Default::default());
-            let vapour_none = plain_target(gpu, "no vapour", HDR, 1, 1);
+            let vapour_none = plain_target(gpu, "no vapor", HDR, 1, 1);
             let vapour_none_view = vapour_none.create_view(&Default::default());
+            #[allow(clippy::cast_possible_truncation)] // a few thousand
+            let (bw, bh) = if marched {
+                (1, 1)
+            } else {
+                (crate::vapour::BALLS as u32, crate::vapour::ROWS)
+            };
+            let ball_light = plain_target(gpu, "vapor balls' light", HDR, bw, bh);
+            let ball_light_view = ball_light.create_view(&Default::default());
+            let noise_view = self.vapour_noise.create_view(&Default::default());
             // The ice's lights read the depth behind it, as it writes its own; the vapour marched
             // at half size, the frame's depth with no picture of itself.
             let light_groups = [
-                (&views[T_DEPTH], &vapour_view),
-                (&behind_view, &vapour_view),
-                (&views[T_DEPTH], &vapour_none_view),
+                (&views[T_DEPTH], &vapour_view, &ball_light_view),
+                (&behind_view, &vapour_view, &ball_light_view),
+                (&views[T_DEPTH], &vapour_none_view, &ball_light_view),
+                (&views[T_DEPTH], &vapour_none_view, &vapour_none_view),
             ]
-            .map(|(depth, vapour)| {
+            .map(|(depth, vapour, balls)| {
                 gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("light"),
                     layout: &self.light_layout,
@@ -4959,10 +5074,12 @@ impl Renderer {
                         view(18, &self.water.sim_views[1]),
                         view(19, vapour),
                         view(20, &mirror_rays_view),
+                        view(21, balls),
+                        view(22, &noise_view),
                     ],
                 })
             });
-            let [light_group, ice_group, vapour_light_group] = light_groups;
+            let [light_group, ice_group, vapour_light_group, ball_light_group] = light_groups;
             let oit_targets = [
                 plain_target(gpu, "oit sum", OIT_ACCUM, width, height),
                 plain_target(gpu, "oit revealage", OIT_REVEAL, width, height),
@@ -5086,6 +5203,7 @@ impl Renderer {
             textures.push(clouds_history);
             textures.push(vapour);
             textures.push(vapour_none);
+            textures.push(ball_light);
             textures.push(added);
             let bytes = textures
                 .iter()
@@ -5123,6 +5241,8 @@ impl Renderer {
                 ice_group,
                 vapour_view,
                 vapour_light_group,
+                ball_light_view,
+                ball_light_group,
                 oit_views,
                 oit_group,
                 ldr,
@@ -5134,7 +5254,7 @@ impl Renderer {
                 bytes,
                 vapour_bytes,
             });
-            self.temporal.reset();
+            // The temporal history stays: it is the output's size, and a render scale's step keeps it.
         }
         self.targets
             .as_ref()
@@ -6084,7 +6204,10 @@ impl Renderer {
         let half_runs: Vec<(crate::particles::PuffRun, u32)> =
             match (view.particles, self.targets.as_ref()) {
                 (Some(p), Some(t))
-                    if !self.oit && !puff_runs.is_empty() && !crate::diagnose::get().no_half =>
+                    if !self.oit
+                        && self.vapour_pipelines.is_empty()
+                        && !puff_runs.is_empty()
+                        && !crate::diagnose::get().no_half =>
                 {
                     // A body lit by a strike stays whole: its flash marks the upscaler's mask.
                     let bodies: Vec<(u8, Vec<(glam::Vec3, f32)>)> = puff_runs
@@ -6102,6 +6225,73 @@ impl Renderer {
                 }
                 _ => Vec::new(),
             };
+        // The soft bodies summed, not marched: each run's group, and each group's columns.
+        let mut soft_runs: Vec<Option<usize>> = vec![None; puff_runs.len()];
+        let mut soft_draws: Vec<(u32, u32)> = Vec::new();
+        if let Some(p) = view
+            .particles
+            .filter(|_| !self.oit && !self.vapour_pipelines.is_empty())
+        {
+            let mut others: Vec<f32> = batches.iter().map(|b| b.distance).collect();
+            others.extend(sorted.iter().map(|s| s.2));
+            // A body lit by a strike is marched, with the light in it.
+            let balls: Vec<u32> = puff_runs
+                .iter()
+                .map(|&run| {
+                    let n = u32::try_from(p.run_balls(run).len()).unwrap_or(0);
+                    let summed = n == run.1 && crate::vapour::soft(p.run_kind(run));
+                    if summed {
+                        n
+                    } else {
+                        0
+                    }
+                })
+                .collect();
+            let (mut mapped, mut at, mut far) = (Vec::new(), Vec::new(), Vec::new());
+            for (k, held) in crate::vapour::held(&balls).into_iter().enumerate() {
+                let run = puff_runs[k];
+                if held {
+                    mapped.push((run.0, run.1));
+                    at.push(k);
+                    far.push(run.2);
+                } else {
+                    others.push(run.2);
+                }
+            }
+            let mut column = 0;
+            for (k, g) in crate::vapour::groups(&far, &others, crate::vapour::GROUPS)
+                .into_iter()
+                .enumerate()
+            {
+                if soft_draws.len() <= g {
+                    soft_draws.push((column, column));
+                }
+                column += mapped[k].1;
+                soft_draws[g].1 = column;
+                soft_runs[at[k]] = Some(g);
+            }
+            if column > 0 {
+                let map = crate::vapour::map(&mapped);
+                let (y, width, height) = crate::vapour::map_place(&map);
+                gpu.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        origin: wgpu::Origin3d { x: 0, y, z: 0 },
+                        ..self.vapour_noise.as_image_copy()
+                    },
+                    &map,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(width * 8),
+                        rows_per_image: None,
+                    },
+                    wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+        }
         if let Some(p) = view.particles.filter(|_| {
             !batches.is_empty() || blobs.1 > 0 || hazes.1 > 0 || puffs.1 > 0 || bolts.1 > 0
         }) {
@@ -7030,7 +7220,7 @@ impl Renderer {
                 // Out of order-independent blending it is sorted among the translucent.
                 if self.oit && puffs.1 > 0 {
                     if labelled {
-                        pass.insert_debug_marker(&format!("vapour x{}", puffs.1));
+                        pass.insert_debug_marker(&format!("vapor x{}", puffs.1));
                     }
                     pass.set_pipeline(&self.puff_pipeline);
                     pass.draw(0..6, puffs.0..puffs.0 + puffs.1);
@@ -7088,13 +7278,53 @@ impl Renderer {
         } else {
             rec.skip("haze", PassKind::Render);
         }
-        if half_runs.is_empty() {
-            rec.skip("vapour half", PassKind::Render);
+        // The balls' columns `from`..`to` and slot, as `vs_vapour` reads them.
+        let soft_word = |g: usize| {
+            let (from, to) = soft_draws[g];
+            from | to << 12 | u32::try_from(g).unwrap_or(0) << 24
+        };
+        if soft_draws.is_empty() {
+            rec.skip("vapor light", PassKind::Render);
         } else {
+            let mut pass = rec.render(
+                "vapor light",
+                &[clear(&t.ball_light_view, wgpu::Color::TRANSPARENT)],
+                None,
+            );
+            pass.set_bind_group(0, &self.frame_group, &[]);
+            pass.set_bind_group(1, &self.scene_group, &[]);
+            pass.set_bind_group(2, &material_group, &[]);
+            pass.set_bind_group(3, &t.ball_light_group, &[]);
+            pass.set_pipeline(&self.vapour_pipelines[0]);
+            let columns = soft_draws.last().map_or(1, |d| d.1);
+            pass.set_scissor_rect(0, 0, columns, crate::vapour::ROWS);
+            pass.draw(0..3, 0..1);
+            drop(pass);
+            let mut pass = rec.render(
+                "vapor half",
+                &[clear(&t.vapour_view, wgpu::Color::BLACK)],
+                None,
+            );
+            pass.set_bind_group(0, &self.frame_group, &[]);
+            pass.set_bind_group(1, &self.scene_group, &[]);
+            pass.set_bind_group(2, &material_group, &[]);
+            pass.set_bind_group(3, &t.vapour_light_group, &[]);
+            pass.set_pipeline(&self.vapour_pipelines[1]);
+            for g in 0..soft_draws.len() {
+                let (x, y, w, h) = crate::vapour::slot(t.width, t.height, g);
+                pass.set_viewport(x, y, w, h, 0.0, 1.0);
+                let v = soft_word(g);
+                pass.draw(0..6, v..v + 1);
+            }
+        }
+        if half_runs.is_empty() && soft_draws.is_empty() {
+            rec.skip("vapor half", PassKind::Render);
+        }
+        if !half_runs.is_empty() {
             // The big vapour bodies, each marched at half size into its quarter (the rest cleared
             // to show nothing), then laid in from it in their place among the translucent.
             let mut pass = rec.render(
-                "vapour half",
+                "vapor half",
                 &[clear(
                     &t.vapour_view,
                     wgpu::Color {
@@ -7203,6 +7433,17 @@ impl Renderer {
                         fall = farther;
                         current = None;
                     }
+                }
+                if let Some(g) = soft_runs.get(r).copied().flatten().filter(|_| vapour) {
+                    // Its whole group, in the place of the farthest.
+                    if r == 0 || !soft_runs[..r].contains(&Some(g)) {
+                        pass.set_pipeline(&self.vapour_pipelines[2]);
+                        let v = soft_word(g);
+                        pass.draw(0..6, v..v + 1);
+                    }
+                    r += 1;
+                    current = None;
+                    continue;
                 }
                 if vapour {
                     let (first, count, _) = runs[r];

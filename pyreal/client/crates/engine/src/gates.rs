@@ -696,6 +696,19 @@ mod tests {
         assert!(m.x_axis.x * crate::puffs::PUFF_SIZE >= g.radius);
     }
 
+    /// All of the funnel lies within its radius of its middle, so within the outline of its ball,
+    /// past which the shader draws nothing.
+    #[test]
+    fn a_funnel_lies_within_its_ball() {
+        let g = gate();
+        for i in 0..=100_u8 {
+            let out = f32::from(i) / 100.0;
+            let far = pyreal_primitives::num::math::hypotf(out * g.radius, sunk(out, g.radius));
+            assert!(far <= g.radius * 1.0001, "{out}: {far}");
+        }
+        assert!(ball(&g).matrix3.x_axis.x * crate::puffs::PUFF_SIZE > g.radius);
+    }
+
     /// A portal's colour is deepened with its hue kept, so an orange portal stays orange and not
     /// red, and is as bright as its light says.
     #[test]

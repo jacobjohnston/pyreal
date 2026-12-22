@@ -105,6 +105,30 @@ fn gate_sunk(out: f32, radius: f32) -> f32 {
     return -GATE_FUNNEL * radius * x * x;
 }
 
+// `smoke_value`, its cell's eight corners hashed together: the same noise for less work.
+fn gate_value(p: vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = fract(i * 0.1031);
+    let b = fract((i + 1.0) * 0.1031);
+    let x = vec4<f32>(a.x, b.x, a.x, b.x);
+    let y = vec4<f32>(a.y, a.y, b.y, b.y);
+    let flat = y * (y + 31.32);
+    let low = x * (a.z + 31.32) + flat + a.z * (x + 31.32);
+    let high = x * (b.z + 31.32) + flat + b.z * (x + 31.32);
+    let c = mix(fract(((x + low) + (y + low)) * (a.z + low)), fract(((x + high) + (y + high)) * (b.z + high)), u.z);
+    let r = mix(c.xz, c.yw, u.x);
+    return mix(r.x, r.y, u.y);
+}
+
+// `smokes_fbm3` of it.
+fn gate_fbm3(p: vec3<f32>) -> f32 {
+    let q = vec3<f32>(p.y * 1.6 + p.x * 1.2, p.x * 1.6 - p.y * 1.2, p.z * 1.7) + 11.3;
+    let r = vec3<f32>(q.y * 1.6 + q.x * 1.2, q.x * 1.6 - q.y * 1.2, q.z * 1.7) + 11.3;
+    return (0.5 * gate_value(p) + 0.25 * gate_value(q) + 0.125 * gate_value(r)) / 0.875;
+}
+
 // Its smoke at `q` (from its middle, metres): extinction a metre (x) and glow (y).
 fn gate_at(q: vec3<f32>, axis: vec3<f32>, u: vec3<f32>, v: vec3<f32>, radius: f32, seed: f32,
            time: f32) -> vec2<f32> {
@@ -121,8 +145,8 @@ fn gate_at(q: vec3<f32>, axis: vec3<f32>, u: vec3<f32>, v: vec3<f32>, radius: f3
     let turn = angle - GATE_WHIRL.x * out + time * GATE_WHIRL.y;
     let ring = smokes_cs(turn) * GATE_RING;
     let nq = vec3<f32>(ring, (out + time * GATE_WHIRL.z) * GATE_CELLS + along * cells * 0.5) + seed;
-    let warp = vec3<f32>(smoke_value(nq * 0.6 + 3.1), smoke_value(nq * 0.6 + 8.7), 0.5) - 0.5;
-    let n = smokes_fbm3(nq + warp * 1.4);
+    let warp = vec3<f32>(gate_value(nq * 0.6 + 3.1), gate_value(nq * 0.6 + 8.7), 0.5) - 0.5;
+    let n = gate_fbm3(nq + warp * 1.4);
     // Its arms in sets, each set turning at its own rate and as strong as it is, so arms slide
     // past and over one another. Each arm its own: its curve bends as it winds, it is wider or
     // thinner than the next, swelling and narrowing along its length, and it ends at its own reach,
@@ -199,10 +223,20 @@ fn gate_layer(in: PuffOut, axis: vec3<f32>, own: vec3<f32>) -> vec4<f32> {
     // Seen face on, the ray crosses the funnel nearly along its axis, where its smoke hardly
     // changes: it is read where the ray meets the funnel's face, through its whole thickness there.
     let dn = dot(dir, axis);
-    if (dn > -0.05) {
+    // No part of the funnel lies farther than its radius from its middle.
+    let off = cross(c - eye, dir);
+    if (dn > -0.05 || dot(off, off) >= radius * radius) {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
     let to = dot(c - eye, axis);
+    // Only what stands before its rim hides it: a doorway's back, behind its sunk heart, never shows
+    // through it, and the floor before it still cuts its foot. Where it is hidden whole, no more is
+    // worked out.
+    let lead = GATE_PROUD.y * radius / abs(dn);
+    let clear_of = smoothstep(-lead, lead, wall - to / dn);
+    if (clear_of <= 0.0) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
     // The first place the ray meets the funnel's face, between its rim's plane and its heart's depth:
     // stepped for the first crossing, then halved down to it.
     var near = to / dn;
@@ -234,6 +268,14 @@ fn gate_layer(in: PuffOut, axis: vec3<f32>, own: vec3<f32>) -> vec4<f32> {
     if (t <= 0.0 || s >= 1.0) {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
+    // Kept near its own plane as retail's swirl is, the more so the more nearly it is seen face on.
+    let square = max(dot(own, normalize(eye - c)), 0.0);
+    let proud = radius * (GATE_PROUD.x * (1.0 - s) + (1.0 - square));
+    let kept = 1.0 - smoothstep(proud, proud + GATE_PROUD.y * radius, dot(q, own));
+    let before = clear_of * kept;
+    if (before <= 0.0) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
     let u = normalize(cross(axis, vec3<f32>(0.0, 0.0, 1.0)) + vec3<f32>(1e-4, 1e-4, 0.0));
     let v = cross(axis, u);
     // Its smoke along the ray in front of its middle and behind it, each through half its
@@ -245,14 +287,6 @@ fn gate_layer(in: PuffOut, axis: vec3<f32>, own: vec3<f32>) -> vec4<f32> {
     let fade = exp(GATE_DEPTH * GATE_DEPTH);
     let here = vec2<f32>((a.x + b.x) * 0.5 * fade, (a.y + b.y) * 0.5);
     let span = thick / abs(dn);
-    // Kept near its own plane as retail's swirl is, the more so the more nearly it is seen face on.
-    let square = max(dot(own, normalize(eye - c)), 0.0);
-    let proud = radius * (GATE_PROUD.x * (1.0 - s) + (1.0 - square));
-    let kept = 1.0 - smoothstep(proud, proud + GATE_PROUD.y * radius, dot(q, own));
-    // Only what stands before its rim hides it: a doorway's back, behind its sunk heart, never shows
-    // through it, and the floor before it still cuts its foot.
-    let lead = GATE_PROUD.y * radius / abs(dn);
-    let before = smoothstep(-lead, lead, wall - min(t, to / dn)) * kept;
     let through = exp(-here.x * span * 1.7724539 * before);
     // Its body: darker where its walls turn away from the eye and from the light above; brighter
     // down its throat toward its core and on its lip. The arms lie over it, shaded alike in part.
@@ -317,15 +351,18 @@ fn gate_line(in: PuffOut, e: vec3<f32>, own: vec3<f32>, share: f32) -> vec4<f32>
     if (t <= 0.0 || reach <= 1e-3 || abs(y) > reach * 1.15) {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
-    // Narrowing toward its ends as its disc does, its wisps drawn along it toward its middle.
-    let span = sqrt(max(1.0 - (y / reach) * (y / reach), 0.0));
-    let wide = max(half * mix(0.35, 1.0, span), 1e-3);
-    let n = smokes_fbm3(vec3<f32>((abs(y) + time * GATE_DRIFT) * GATE_CELLS * 1.5, x / radius * 4.0, seed));
-    let band = exp(-(x * x) / (wide * wide)) * smoothstep(reach * 1.15, reach * 0.85, abs(y));
-    let amount = band * (0.45 + 0.9 * n) * smoothstep(0.0, 0.3, share);
     // Only what stands before it hides it, so the floor still cuts its foot.
     let lead = GATE_PROUD.y * radius;
     let before = smoothstep(-lead, lead, ice_room(in.clip.xy, 0.0) - t);
+    if (before <= 0.0) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    // Narrowing toward its ends as its disc does, its wisps drawn along it toward its middle.
+    let span = sqrt(max(1.0 - (y / reach) * (y / reach), 0.0));
+    let wide = max(half * mix(0.35, 1.0, span), 1e-3);
+    let n = gate_fbm3(vec3<f32>((abs(y) + time * GATE_DRIFT) * GATE_CELLS * 1.5, x / radius * 4.0, seed));
+    let band = exp(-(x * x) / (wide * wide)) * smoothstep(reach * 1.15, reach * 0.85, abs(y));
+    let amount = band * (0.45 + 0.9 * n) * smoothstep(0.0, 0.3, share);
     let light = tint * GATE_LINE.z * GATE_GLOW * lit * amount * before;
     return vec4<f32>(additive_light(light, 0.0, c), 1.0 - GATE_LINE.w * amount * before);
 }
