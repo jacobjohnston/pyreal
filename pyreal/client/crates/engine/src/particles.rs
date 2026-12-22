@@ -472,6 +472,8 @@ pub struct Particles {
     /// The object being gathered is lit by the pack's own lights, which stand in for the glow its
     /// particles carry.
     pub own_lights: bool,
+    /// The object the body being gathered is drawn as (its instances carry it), nought for none.
+    pub object: u32,
     /// The object being gathered is out of view, its lights still lit: a thing the player holds,
     /// seen from their eyes.
     pub unseen: bool,
@@ -562,6 +564,8 @@ pub struct Particles {
     /// haze, ring spells' fronts and an Acid Stream's liquid ([`crate::spell_fire`] and the rest);
     /// off, they are retail's pictures.
     pub spells: bool,
+    /// The Rolling Death balls seen lately and what they shed ([`crate::rolling_death`]).
+    pub rolling: crate::rolling_death::Trails,
     /// Whether a ring spell's waves are drawn as one spinning ring ([`crate::spell_ring::hoop`])
     /// in place of their bands; this frame's waves, and each wave's ring (by body) as last drawn.
     pub hoops: bool,
@@ -641,6 +645,7 @@ impl Default for Particles {
             show: crate::appear::Show::Whole,
             colour: None,
             own_lights: false,
+            object: 0,
             unseen: false,
             coloured: HashMap::new(),
             coloured_drawn: HashMap::new(),
@@ -680,6 +685,7 @@ impl Default for Particles {
             heads: HashMap::new(),
             waves: HashMap::new(),
             spells: true,
+            rolling: crate::rolling_death::Trails::default(),
             hoops: true,
             pieces: Vec::new(),
             rounds: HashMap::new(),
@@ -1077,7 +1083,7 @@ impl Particles {
             .get(run.0 as usize)
             .and_then(|&(i, _)| self.drawn.get(i))
             .map_or(0, |d| d.sprite);
-        format!("vapour {kind} {sprite:#010X} x{}", run.1)
+        format!("vapor {kind} {sprite:#010X} x{}", run.1)
     }
 
     /// A host for setup `setup` at `frame` (render space) and `scale`, in cell slot `cell`, a part
@@ -1325,6 +1331,13 @@ impl Particles {
             .chain(ring_pictures(
                 driver.particles.iter().map(|e| sprite_of(&e.info)),
             ))
+            .chain(
+                crate::rolling_death::element(driver)
+                    .filter(|_| self.spells)
+                    .map_or(&[][..], crate::rolling_death::pictures)
+                    .iter()
+                    .map(|&g| DataId(g)),
+            )
             .filter(|g| !self.sprites.contains_key(&g.0))
             .collect();
         out.sort_by_key(|g| g.0);
@@ -1584,6 +1597,7 @@ impl Particles {
             self.spell_frost(driver, cell, offset, eye);
             self.spell_force(driver, cell, offset, eye, stands);
             self.spell_ring(driver, cell, eye, stands);
+            self.rolling_death(driver, cell, eye, stands);
         }
         // A body with a volume has lightning in it ([`crate::bolts`]).
         let clouded = self.smoke && roles.iter().any(|r| matches!(r, Some(Role::Volume(_))));
@@ -2293,6 +2307,7 @@ impl Particles {
         self.drip(eye);
         self.embers(eye);
         self.lava_sparks(eye);
+        self.rolling_trails(eye);
         for d in std::mem::take(&mut self.external) {
             self.live += 1;
             let at = Vec3::from(d.transform.translation);
@@ -2469,6 +2484,7 @@ impl Particles {
             u32::try_from(self.instances.len()).unwrap_or(0) - first,
         );
         self.strike_segments();
+        self.rolling_lamps();
         self.cpu_ms += started.elapsed().as_secs_f64() * 1e3;
     }
 
@@ -2730,6 +2746,290 @@ impl Particles {
                         .push(crate::lamps::place(&source, &at, cell, u32::MAX));
                 }
             }
+        }
+    }
+
+    /// A Rolling Death ball on `driver` shedding its element ([`crate::rolling_death`]), its
+    /// middle at `stands`: its flames and arcs riding it this frame; what it sheds is drawn by
+    /// [`Self::rolling_trails`]. A ball that has burst (its part hidden) sheds nothing.
+    fn rolling_death(&mut self, driver: &MotionDriver, cell: u32, eye: Vec3, stands: Vec3) {
+        use crate::rolling_death as rd;
+        let Some(element) = rd::element(driver) else {
+            return;
+        };
+        let body = std::ptr::from_ref(driver) as usize;
+        #[allow(clippy::cast_possible_truncation)] // a body's seed
+        let seed = body as u32;
+        // A ball hidden by its impact bursts in its colour, and takes its own arcs with it.
+        if crate::body::whole_hidden(driver) {
+            self.rolling.burst(seed, self.clock);
+            self.strikes.retain(|_, s| s.body != body);
+            return;
+        }
+        if stands.distance(eye) > rd::DISTANCE {
+            return;
+        }
+        // A ball dissolving once it burst or went sheds nothing, and its fire and arcs die with it.
+        let going = matches!(self.show, crate::appear::Show::Going { .. });
+        let whole = if going { self.show.shown() } else { 1.0 };
+        // One dissolving, with no impact of its own, bursts as it begins to.
+        if going {
+            self.rolling.burst(seed, self.clock);
+        }
+        let rolled = self.rolling.roll(
+            seed,
+            element,
+            stands,
+            rd::radius(driver),
+            cell,
+            self.clock,
+            rd::Shows {
+                puffs: self.smoke,
+                flames: self.fire_bodies,
+                going,
+                whole,
+                object: self.object,
+            },
+        );
+        for (s, mut arc) in rolled.arcs {
+            if self.strikes.contains_key(&s)
+                || self.strikes.len() >= crate::bolts::MOST
+                || self.strikes.values().filter(|s| s.body == body).count() >= rd::ARCS_MOST
+            {
+                continue;
+            }
+            (arc.born, arc.life, arc.body, arc.strength, arc.crackle) = (
+                self.clock,
+                rd::ARC_LIFE,
+                body,
+                rd::ARC_STRENGTH * whole,
+                true,
+            );
+            self.strikes.insert(s, arc);
+        }
+    }
+
+    /// Steps what the Rolling Death balls shed to this frame and draws it: their puffs as each
+    /// ball's volume, their embers, motes and sparks as balls of light ([`crate::rolling_death`]).
+    fn rolling_trails(&mut self, eye: Vec3) {
+        use crate::rolling_death as rd;
+        let now = self.clock;
+        self.rolling.step(now);
+        let near = |at: Vec3| crate::spell_ring::near_fade(at.distance(eye));
+        for p in &self.rolling.puffs {
+            let Some(Some(sprite)) = self.sprites.get(&p.sprite) else {
+                continue;
+            };
+            let age = p.age(now).clamp(0.0, 1.0);
+            let reach = p.reach(age);
+            let distance = p.at.distance(eye);
+            if distance > rd::DISTANCE {
+                continue;
+            }
+            let group = rd::GROUP | p.trail;
+            let scale = reach / crate::puffs::PUFF_SIZE;
+            let largest = p.radius.1 / crate::puffs::PUFF_SIZE;
+            let mut transform = Affine3A::from_scale_rotation_translation(
+                Vec3::splat(scale),
+                glam::Quat::IDENTITY,
+                p.at,
+            );
+            let mut alpha = rd::strength(p.kind, age);
+            if p.kind == crate::puffs::SMOKE {
+                transform.matrix3.y_axis.z = largest;
+                self.coloured.insert(group, rd::SOOT);
+            }
+            anchor(&mut transform, p.anchor);
+            transform.matrix3.x_axis.y = largest;
+            alpha *= near(p.at).max(0.0);
+            if alpha <= 0.01 || sprite.half <= 0.0 {
+                continue;
+            }
+            self.external.push(Drawn {
+                sprite: p.sprite,
+                transform,
+                alpha,
+                cell: p.cell,
+                distance,
+                light: false,
+                look: Look::Puff(p.kind),
+                age,
+                seed: p.seed,
+                group,
+            });
+            // Frost's mist whirls flakes and glints of ice, as a frost elemental's snow does.
+            if p.kind == crate::puffs::FROST {
+                #[allow(clippy::cast_possible_truncation)] // a puff's seconds
+                let seconds = (now - p.born) as f32;
+                for f in crate::rime::flakes(p.seed, seconds, age, reach, distance) {
+                    if f.alpha <= 1e-3 {
+                        continue;
+                    }
+                    let at = p.at + f.offset;
+                    self.external.push(Drawn {
+                        sprite: p.sprite,
+                        transform: Affine3A::from_scale_rotation_translation(
+                            Vec3::splat(f.radius / sprite.half.max(1e-3)),
+                            glam::Quat::IDENTITY,
+                            at,
+                        ),
+                        alpha: f.alpha,
+                        cell: p.cell,
+                        distance: at.distance(eye),
+                        light: false,
+                        look: Look::Flake(u8::from(f.glint)),
+                        age,
+                        seed: p.seed,
+                        group,
+                    });
+                }
+            }
+        }
+        // The fire balls' flames, fire puffs each on its own card.
+        for f in &self.rolling.flames {
+            let Some(Some(sprite)) = self.sprites.get(&f.sprite) else {
+                continue;
+            };
+            let age = f.age(now).clamp(0.0, 1.0);
+            let distance = f.at.distance(eye);
+            if distance > rd::DISTANCE {
+                continue;
+            }
+            self.external.push(Drawn {
+                sprite: f.sprite,
+                transform: Affine3A::from_scale_rotation_translation(
+                    Vec3::splat(f.reach(age) / sprite.half.max(1e-3)),
+                    glam::Quat::IDENTITY,
+                    f.at,
+                ),
+                alpha: 1.0,
+                cell: f.cell,
+                distance,
+                light: false,
+                look: Look::Fire,
+                age,
+                seed: f.seed,
+                group: 0x4000_0000,
+            });
+        }
+        let embers = self.rolling.embers.iter().map(|e| {
+            let (colour, shows) = e.glow(e.age(now));
+            (
+                e.sprite,
+                e.at,
+                e.radius,
+                e.cell,
+                e.seed,
+                colour,
+                shows,
+                crate::spell_fire::EMBER_STRENGTH,
+            )
+        });
+        let sparks = self.rolling.sparks.iter().map(|s| {
+            let (colour, shows) = s.glow(s.age(now));
+            (
+                s.sprite,
+                s.at,
+                s.radius,
+                s.cell,
+                s.seed,
+                colour,
+                shows,
+                crate::lava::SPARK_STRENGTH,
+            )
+        });
+        // Each burst's flash: a ball of its colour swelling and dying away.
+        let flashes = self.rolling.bursts.iter().map(|b| {
+            let (radius, colour, strength, _) = b.flash(b.age(now));
+            let s = rd::SPARK_PICTURE;
+            (s, b.at, radius, b.cell, b.trail, colour, 1.0, strength)
+        });
+        let lights: Vec<_> = embers.chain(sparks).chain(flashes).collect();
+        for (id, at, radius, cell, seed, colour, shows, strength) in lights {
+            let Some(Some(sprite)) = self.sprites.get(&id) else {
+                continue;
+            };
+            let shows = shows * near(at);
+            if shows <= 0.01 || strength <= 0.01 {
+                continue;
+            }
+            self.external.push(Drawn {
+                sprite: id,
+                transform: Affine3A::from_scale_rotation_translation(
+                    Vec3::splat(radius / sprite.half.max(1e-3)),
+                    glam::Quat::IDENTITY,
+                    at,
+                ),
+                alpha: shows,
+                cell,
+                distance: at.distance(eye),
+                light: false,
+                look: heat(colour, strength),
+                age: 0.0,
+                seed,
+                group: 0x4000_0000,
+            });
+        }
+        // A lightning ball's burst throws arcs all round for a moment, held where it burst.
+        let bursts = self.rolling.bursts.clone();
+        for b in &bursts {
+            let body = rd::BURST_BODY - b.trail as usize;
+            for (s, mut arc) in b.arcs(now) {
+                if self.strikes.contains_key(&s) || self.strikes.len() >= crate::bolts::MOST {
+                    continue;
+                }
+                (arc.born, arc.life, arc.body, arc.strength, arc.crackle) =
+                    (now, rd::ARC_LIFE, body, rd::ARC_STRENGTH, true);
+                self.strikes.insert(s, arc);
+            }
+            let mut mine: Vec<(u32, f32)> = self
+                .strikes
+                .iter()
+                .filter(|(_, s)| s.body == body)
+                .map(|(&seed, s)| {
+                    #[allow(clippy::cast_possible_truncation)] // a share of a strike's life
+                    let age = ((now - s.born) / f64::from(s.life)) as f32;
+                    (seed, age)
+                })
+                .filter(|&(_, age)| (0.0..1.0).contains(&age))
+                .collect();
+            mine.sort_by_key(|m| m.0);
+            for (seed, age) in mine {
+                let strength = self.strikes.get(&seed).map_or(0.0, |s| s.strength);
+                let flash = crate::spell_lightning::flicker(age, seed) * strength;
+                let glow = crate::bolts::glow(age) * strength;
+                self.struck
+                    .push((rd::GROUP | b.trail, b.at, seed, flash, b.cell, glow));
+            }
+        }
+    }
+
+    /// The Rolling Death balls' bursts' light, with the strikes' flashes ([`Self::flashes`]).
+    fn rolling_lamps(&mut self) {
+        use crate::rolling_death as rd;
+        let now = self.clock;
+        for b in &self.rolling.bursts {
+            let (_, colour, _, light) = b.flash(b.age(now));
+            if light <= 1e-3 {
+                continue;
+            }
+            let size = b.radius / 1.8;
+            let source = crate::lamps::LampSource {
+                client_offset: None,
+                kind: crate::lamps::LampKind::Flame,
+                offset: Vec3::ZERO,
+                colour: crate::spell_fire::light(colour),
+                intensity: rd::BURST_LAMP.0 * light,
+                falloff: rd::BURST_LAMP.1 * size,
+                flicker: crate::lamps::Flicker::Steady,
+                shadows: false,
+            };
+            self.flashes.push(crate::lamps::place(
+                &source,
+                &Affine3A::from_translation(b.at),
+                b.cell,
+                u32::MAX,
+            ));
         }
     }
 
@@ -3210,6 +3510,12 @@ impl Particles {
         }
     }
 
+    /// The suit for `driver` as its parts stand now, fitted to their mesh boxes
+    /// ([`prepare_box`]), from those already fitted where it can be.
+    pub fn fit(&mut self, driver: &MotionDriver) -> crate::spell_armor::Shell {
+        fit(&self.part_boxes, &mut self.fitted, driver)
+    }
+
     /// An armour spell on `driver` drawn as a suit of armour ([`crate::spell_armor`]): the casts
     /// its emitters show begin suits fitted to it, and its suits' pieces are drawn with their
     /// light. Which of its emitters are a drawn cast's retail pictures, by place, are left out.
@@ -3265,32 +3571,7 @@ impl Particles {
             if suits.len() >= sa::BODY_MOST || suits.iter().any(|u| u.began == began) {
                 continue;
             }
-            let to_body = place.inverse();
-            // Each part shelled as it stands, in the body's own frame.
-            let boxes: Vec<sa::PartBox> = driver
-                .part_array
-                .parts
-                .iter()
-                .enumerate()
-                .filter_map(|(k, p)| {
-                    let (lo, hi) = (*self.part_boxes.get(&p.gfxobj_id.0)?)?;
-                    let s = Vec3::new(p.gfxobj_scale.x, p.gfxobj_scale.y, p.gfxobj_scale.z);
-                    Some(sa::PartBox {
-                        part: k,
-                        lo: lo * s,
-                        hi: hi * s,
-                        place: to_body * crate::asset::object::frame_affine(&p.pos),
-                    })
-                })
-                .collect();
-            let (height, radius) = driver
-                .part_array
-                .setup
-                .as_ref()
-                .map_or((0.0, 0.0), |s| (s.height, s.radius));
-            let shell = self
-                .fitted
-                .shell(&boxes, height, radius, driver.part_array.scale.z);
+            let shell = fit(&self.part_boxes, &mut self.fitted, driver);
             #[allow(clippy::cast_possible_truncation)] // a seed from the clock's bits
             let seed = body ^ (began.to_bits() as u32).wrapping_mul(0x9E37_79B9);
             // Its level, from the intensity its script was played at.
@@ -4352,6 +4633,38 @@ pub fn prepare_tint(engine: &mut crate::Engine, store: &RetailDatStore, palette:
         })
         .and_then(|(_, _, px)| crate::sparks::colour_of(&px));
     engine.particles.tints.insert(palette.0, colour);
+}
+
+/// [`Particles::fit`], from the part boxes read and the suits already fitted.
+fn fit(
+    part_boxes: &HashMap<u32, Option<(Vec3, Vec3)>>,
+    fitted: &mut crate::spell_armor::Fitted,
+    driver: &MotionDriver,
+) -> crate::spell_armor::Shell {
+    let to_body = crate::asset::object::frame_affine(&driver.particle_parent_frame()).inverse();
+    // Each part as it stands, in the body's own frame.
+    let boxes: Vec<crate::spell_armor::PartBox> = driver
+        .part_array
+        .parts
+        .iter()
+        .enumerate()
+        .filter_map(|(k, p)| {
+            let (lo, hi) = (*part_boxes.get(&p.gfxobj_id.0)?)?;
+            let s = Vec3::new(p.gfxobj_scale.x, p.gfxobj_scale.y, p.gfxobj_scale.z);
+            Some(crate::spell_armor::PartBox {
+                part: k,
+                lo: lo * s,
+                hi: hi * s,
+                place: to_body * crate::asset::object::frame_affine(&p.pos),
+            })
+        })
+        .collect();
+    let (height, radius) = driver
+        .part_array
+        .setup
+        .as_ref()
+        .map_or((0.0, 0.0), |s| (s.height, s.radius));
+    fitted.shell(&boxes, height, radius, driver.part_array.scale.z)
 }
 
 /// Reads body part `gfx`'s box, once, for an armour spell's suit ([`Particles::part_boxes`]).

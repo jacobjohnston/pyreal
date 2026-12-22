@@ -2336,7 +2336,7 @@ fn every_vital_and_aura_spark_is_a_sigil_and_no_other_is() {
                             );
                         }
                         // Impenetrability and Brittlemail: the armour plate.
-                        0x8E | 0x8F => assert_eq!(sigils, vec![(Shape::Hexagon, true)], "{at}"),
+                        0x8E | 0x8F => assert_eq!(sigils, vec![(Shape::Triangle, true)], "{at}"),
                         0x39..=0x44 => {
                             #[allow(clippy::cast_possible_truncation)]
                             let shape = auras[((later - 0x39) / 2) as usize];
@@ -2390,5 +2390,155 @@ fn the_pillars_glow_stands_on_their_columns() {
                 "{setup:#010X}: {cap:?} is {off} m off the column's {mid:?}"
             );
         }
+    }
+}
+
+/// An armour spell's suit keeps to the body it lands on, whatever its size: on a player, a
+/// Drudge, a Lugian, a Tusker, an Olthoi, the big four-legged beast and a rat, each in its combat
+/// stance with a player standing at its reach (the two setups' radii apart, or just clear of the
+/// beast's legs, which reach past its radius), every plate lies within the body's own mesh boxes
+/// (and the suit's gap and a plate past them) and none on the player beside it.
+#[test]
+fn a_big_creatures_armour_keeps_to_its_own_body() {
+    use pyreal_animation::MotionCommand;
+    use pyreal_engine::asset::object::frame_affine;
+    use pyreal_engine::body::Body;
+    use pyreal_engine::spell_armor::plates;
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let assets: Arc<dyn AnimAssets> = Arc::new(DatAnimAssets::new(Arc::clone(&store)));
+    let mut particles = Particles::default();
+    // A body of `setup` moving by `table` at `scale` in its combat stance, at `at`.
+    let stand = |particles: &mut Particles, setup: u32, table: u32, scale: f32, at: Vec3| {
+        let frame = Frame::new(at, Quat::IDENTITY);
+        let mut body = Body::new(Arc::clone(&assets), DataId(setup), None, frame).expect("a body");
+        if table != 0 {
+            assert!(body.driver.set_motion_table(DataId(table)), "{table:#X}");
+        }
+        body.driver.scale = scale;
+        body.driver
+            .part_array
+            .set_scale_internal(Vec3::new(scale, scale, scale));
+        if let Some(c) = MotionCommand::from_name("HandCombat") {
+            let _ = body.command(c);
+        }
+        body.advance(0.6);
+        let _ = body.pose();
+        for p in &body.driver.part_array.parts {
+            pyreal_engine::particles::prepare_box(particles, &store, p.gfxobj_id);
+        }
+        body
+    };
+    // Each part's mesh box where it stands: its own frame from the world's, and its corners.
+    let boxes = |body: &Body, parts: &Particles| -> Vec<(glam::Affine3A, glam::Vec3, glam::Vec3)> {
+        body.driver
+            .part_array
+            .parts
+            .iter()
+            .filter_map(|p| {
+                let (lo, hi) = (*parts.part_boxes.get(&p.gfxobj_id.0)?)?;
+                let s = glam::Vec3::new(p.gfxobj_scale.x, p.gfxobj_scale.y, p.gfxobj_scale.z);
+                let to_part = frame_affine(&p.pos).inverse();
+                Some((to_part, lo * s, hi * s))
+            })
+            .collect()
+    };
+    // Player: an Aluvian man; then the creatures (setup, motion table, scale).
+    let man = (0x0200_0001, 0x0900_0001, 1.0);
+    // How far his mesh reaches toward a creature beside him.
+    let his_lo = {
+        let him = stand(&mut particles, man.0, man.1, 1.0, Vec3::new(0.0, 0.0, 0.0));
+        boxes(&him, &particles)
+            .iter()
+            .flat_map(|(to_part, lo, hi)| {
+                let to_world = to_part.inverse();
+                [*lo, *hi].map(|c| to_world.transform_point3(c).x)
+            })
+            .fold(0.0, f32::min)
+    };
+    for (name, (setup, table, scale)) in [
+        ("player", man),
+        ("drudge", (0x0200_0034, 0x0900_0008, 0.95)),
+        ("lugian", (0x0200_0038, 0x0900_0006, 1.0)),
+        ("tusker", (0x0200_0964, 0x0900_000C, 1.0)),
+        ("olthoi", (0x0200_0419, 0x0900_0002, 1.2)),
+        ("beast", (0x0200_1162, 0, 1.0)),
+        ("rat", (0x0200_003D, 0x0900_000E, 2.1)),
+    ] {
+        let body = stand(
+            &mut particles,
+            setup,
+            table,
+            scale,
+            Vec3::new(100.0, 100.0, 0.0),
+        );
+        let took = std::time::Instant::now();
+        let shell = particles.fit(&body.driver);
+        let took = took.elapsed();
+        let place = frame_affine(&body.driver.particle_parent_frame());
+        let to_body = place.inverse();
+        let laid = plates(&shell, |k| match k {
+            Some(k) => body
+                .driver
+                .part_array
+                .parts
+                .get(k)
+                .map(|p| to_body * frame_affine(&p.pos)),
+            None => Some(glam::Affine3A::IDENTITY),
+        });
+        assert!(laid.len() > 20, "{name}: {} plates", laid.len());
+        // Within the body's own mesh boxes, the gap and a plate.
+        let (lo, hi) = boxes(&body, &particles)
+            .iter()
+            .flat_map(|(to_part, lo, hi)| {
+                let to_world = to_part.inverse();
+                (0..8).map(move |c| {
+                    to_body.transform_point3(to_world.transform_point3(glam::Vec3::new(
+                        if c & 1 == 0 { lo.x } else { hi.x },
+                        if c & 2 == 0 { lo.y } else { hi.y },
+                        if c & 4 == 0 { lo.z } else { hi.z },
+                    )))
+                })
+            })
+            .fold(
+                (glam::Vec3::splat(f32::MAX), glam::Vec3::splat(f32::MIN)),
+                |(l, m), p| (l.min(p), m.max(p)),
+            );
+        let reach = 0.05 * shell.size + laid.iter().map(|p| p.half.y).fold(0.0, f32::max);
+        for p in &laid {
+            assert!(
+                p.at.cmpge(lo - reach).all() && p.at.cmple(hi + reach).all(),
+                "{name}: {p:?} past {lo} {hi}"
+            );
+        }
+        // A player at its reach: the two setups' radii apart, or just clear of its mesh and the
+        // suit's gap where they reach into his (the beast's legs).
+        let radius = |s: u32| assets.setup(DataId(s)).map_or(0.5, |d| d.radius);
+        let apart =
+            (radius(setup) * scale + radius(man.0)).max(hi.x + 0.05 * shell.size - his_lo + 0.02);
+        let other = stand(
+            &mut particles,
+            man.0,
+            man.1,
+            1.0,
+            Vec3::new(100.0 + apart, 100.0, 0.0),
+        );
+        let theirs = boxes(&other, &particles);
+        for p in &laid {
+            let w = place.transform_point3(p.at);
+            let on = theirs.iter().any(|(to_part, lo, hi)| {
+                let q = to_part.transform_point3(w);
+                q.cmpge(*lo).all() && q.cmple(*hi).all()
+            });
+            assert!(!on, "{name}: a plate at {w} on the player {apart} m off");
+        }
+        let wide = laid
+            .iter()
+            .map(|p| p.at.truncate().length())
+            .fold(0.0, f32::max);
+        println!(
+            "{name}: {} plates, size {:.2}, body {lo} {hi}, suit reaches {wide:.2} m, player {apart:.2} m off, fitted in {took:?}",
+            laid.len(),
+            shell.size
+        );
     }
 }

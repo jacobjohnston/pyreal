@@ -102,3 +102,34 @@ fn a_one_part_objects_whole_model_follows_its_turned_part() {
         "the fletching forge keeps its heading: {fletching}"
     );
 }
+
+/// Stone Fists' and Demon Fists' strike body (the pack draws its setup whole as a boulder), at its
+/// weenie's scale with its script table: its whole model shows as it flies and is hidden once the
+/// impact's hide script makes its parts no-draw, as retail hides them.
+#[test]
+fn a_spell_piece_drawn_whole_is_hidden_at_its_impact() {
+    const SHOCKWAVE_STRIKE: DataId = DataId(0x0200_087C);
+    const ITS_TABLE: DataId = DataId(0x3400_0079);
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let assets: Arc<dyn AnimAssets> = Arc::new(DatAnimAssets::new(Arc::clone(&store)));
+    let at = Frame::new(Vec3::new(100.0, 100.0, 40.0), Quat::IDENTITY);
+    let mut body = Body::new(Arc::clone(&assets), SHOCKWAVE_STRIKE, None, at).expect("the rock");
+    body.driver.script_table = Some(ITS_TABLE);
+    body.driver.scale = 18.8;
+    body.driver
+        .part_array
+        .set_scale_internal(Vec3::new(18.8, 18.8, 18.8));
+    assert!(body.driver.play_script_type(0x4, 1.0), "its launch plays");
+    body.advance(0.1);
+    assert!(
+        !pyreal_engine::body::whole_hidden(&body.driver),
+        "it shows in flight"
+    );
+    // The impact's hide (`0x5A` from February 2005 on, `0x59` before): NoDraw and lights off.
+    assert!(body.driver.play_script_type(0x5A, 1.0), "its hide plays");
+    body.advance(0.1);
+    assert!(
+        pyreal_engine::body::whole_hidden(&body.driver),
+        "its model goes with its parts"
+    );
+}

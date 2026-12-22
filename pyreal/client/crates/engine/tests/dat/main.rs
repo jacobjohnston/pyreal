@@ -16,6 +16,7 @@ mod later_rooms;
 mod lava;
 mod ooze;
 mod particles;
+mod rolling_death;
 mod scroll;
 mod snowed;
 mod variants;

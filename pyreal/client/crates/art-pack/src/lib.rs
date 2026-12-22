@@ -2797,13 +2797,6 @@ impl ArtPack {
     }
 }
 
-/// Whether a pack's model for `id` lies over its retail object instead of replacing it: a bed of
-/// embers in a retail basin or fire pit.
-#[must_use]
-pub fn lays_over(id: DataId) -> bool {
-    matches!(id.0, 0x0200_0285 | 0x0200_0354)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

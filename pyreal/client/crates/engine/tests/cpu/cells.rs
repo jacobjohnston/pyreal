@@ -348,3 +348,32 @@ fn a_point_past_a_rooms_walls_is_near_no_room() {
     assert_eq!(g.room_near(a, Vec3::new(2.0, 9.0, 1.0)), None);
     assert_eq!(g.cell_near(a, Vec3::new(-1.0, 2.0, 1.0)), a);
 }
+
+/// What a Rolling Death ball sheds and throws is seen through the room it flies into, not cut off
+/// at the edge of the room it left; past every room it keeps the room it was last in.
+#[test]
+fn what_a_rolling_ball_throws_is_seen_in_the_room_it_flies_into() {
+    use pyreal_engine::rolling_death::{rehome, Trails};
+    let g = house();
+    let a = g.slot_of(0x0100).expect("room a");
+    let b = g.slot_of(0x0101).expect("room b");
+    let ember = |at: Vec3| pyreal_engine::spell_fire::Ember {
+        at,
+        velocity: Vec3::ZERO,
+        born: 0.0,
+        life: 1.0,
+        radius: 0.05,
+        seed: 1,
+        cell: a,
+        fire: Vec3::ONE,
+        sprite: 0,
+        cold: false,
+    };
+    let mut t = Trails::default();
+    t.embers.push(ember(Vec3::new(2.0, 2.0, 1.0)));
+    t.embers.push(ember(Vec3::new(2.0, 6.0, 1.0)));
+    t.embers.push(ember(Vec3::new(-1.0, 2.0, 1.0)));
+    rehome(&mut t, &g);
+    let cells: Vec<u32> = t.embers.iter().map(|e| e.cell).collect();
+    assert_eq!(cells, vec![a, b, a]);
+}

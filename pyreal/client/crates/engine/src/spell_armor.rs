@@ -1,7 +1,8 @@
 //! Life Magic's armour and protection spells with the enhanced looks: Armor or an element's
-//! Protection gathers hexagonal plates in its retail colour that fly in and fall into place as a
-//! honeycomb capsule round the whole body over [`SECONDS`] ([`assemble`]); Imperil or a Vulnerability
-//! shows that capsule whole, then bursts it into shards of magic shrapnel ([`shatter`]). The higher
+//! Protection gathers triangular plates in its retail colour that fly in and fall into place as a
+//! faceted shell close round the body's own shape over [`SECONDS`] ([`assemble`]), its corners
+//! riding the body's parts so it bends as they move ([`shell`], [`plates`]); Imperil or a
+//! Vulnerability shows that shell whole, then bursts it into shards of magic shrapnel ([`shatter`]). The higher
 //! the spell's level, the more solid its armour ([`opacity`]). Retail's own pictures for the cast
 //! are left out while it is drawn ([`dressing`]).
 //!
@@ -169,28 +170,25 @@ pub const LAMP_FALLOFF: f32 = 0.8;
 pub const BODY_MOST: usize = 3;
 pub const REACH: f32 = 60.0;
 
-/// The pill round a body: how far out from the body's box it reaches, a share of its half widths
-/// and a share of the body's size; its flattest round, its shorter half over its longer; a plate's
-/// share of its place (the gap between plates).
-const MARGIN: f32 = 1.15;
-const PAD: f32 = 0.03;
-const FLATTEST: f32 = 0.75;
-const FILL: f32 = 0.9;
-/// How much of its lower end the capsule sinks into the ground, so it bows in under the feet.
-const SINK: f32 = 0.3;
-/// How much bigger the pill grows, at most, to hold every corner of the body; how many turns a
-/// row of plates tries.
-const GROW: f32 = 2.0;
-const TURNS: u32 = 8;
-/// The sizes a plate tries, biggest first, where a whole one would lie over another.
-const SIZES: [f32; 6] = [1.0, 0.9, 0.8, 0.7, 0.6, 0.5];
-/// The smaller sizes a plate filling a hole may also take.
-const SMALLER: [f32; 2] = [0.45, 0.4];
-/// How many more places round a row the hole filling tries than the row has plates.
-const FINER: u32 = 6;
-/// How wide a plate is meant to be, over the body's size, and the most plates a suit has.
-const PLATE: f32 = 0.11;
+/// How far the plates stand off the body, over its size, and at least how far, metres; how far
+/// round a joint the parts' shapes melt together, over its size; how much of each part box's
+/// thinnest half its corners are rounded by.
+const GAP: f32 = 0.035;
+const GAP_LEAST: f32 = 0.03;
+const MELT: f32 = 0.06;
+const ROUND: f32 = 0.8;
+/// How many places round and along the body its wrap is measured at; the most steps a ray takes
+/// in to the body.
+const ROUND_STEPS: usize = 48;
+const ALONG_STEPS: usize = 96;
+const MARCH: u32 = 64;
+/// How many times its wrap is smoothed.
+const SMOOTHING: u32 = 4;
+/// How long a plate's sides are meant to be, over the body's size, and the most plates a suit has.
+const PLATE: f32 = 0.126;
 pub const MOST_PLATES: usize = 240;
+/// A plate's share of its place (the gap between plates).
+const FILL: f32 = 0.9;
 
 /// Whether a cast raises the armour or lowers it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -261,24 +259,30 @@ pub struct PartBox {
     pub place: Affine3A,
 }
 
-/// A plate on the body: which part it rides on (`None` the body itself, as a pill's do), its
-/// middle, its way out (unit) and its way toward the pill's far end (unit) in that frame, its half
-/// width and half height, metres, and how far up the body it was at the cast (0 at the feet, 1 at
-/// the top).
+/// A triangular plate: its corners in its suit's [`Shell::corners`], its base's two then its
+/// point, whether its point is up the body, and how far up the body it was at the cast (0 at the
+/// feet, 1 at the top).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Mount {
-    pub part: Option<usize>,
-    pub at: Vec3,
-    pub normal: Vec3,
-    pub up: Vec3,
-    pub half: Vec2,
+pub struct Facet {
+    pub corners: [u32; 3],
+    pub up: bool,
     pub along: f32,
 }
 
-/// A body's suit: its plates, and the body's largest extent and middle at the cast.
+/// A plate's corner: the part it rides on (`None` the body itself) and its place in that part's
+/// frame. Plates side by side share corners, so the suit bends with the body and never parts.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Corner {
+    pub part: Option<usize>,
+    pub at: Vec3,
+}
+
+/// A body's suit: its plates, their corners, and the body's largest extent and middle at the
+/// cast.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shell {
-    pub mounts: Vec<Mount>,
+    pub facets: Vec<Facet>,
+    pub corners: Vec<Corner>,
     pub size: f32,
     pub middle: Vec3,
 }
@@ -316,374 +320,533 @@ impl Fitted {
     }
 }
 
-/// The suit for a body of `parts`: a pill round the whole body, its longest way through the pill's
-/// ends, laid with a honeycomb of hexagonal plates, none on another, none under its feet. A body
-/// with no parts read is a box from its setup's `height` and `radius` at `scale`.
+/// The suit for a body of `parts`: triangular plates laid close round the body's own shape, edge to
+/// edge, none under its feet, each corner riding on the part it lies on. A body with no parts read
+/// is a box from its setup's `height` and `radius` at `scale`.
 #[must_use]
 pub fn shell(parts: &[PartBox], height: f32, radius: f32, scale: f32) -> Shell {
+    let wrap = Wrap::round(parts, height, radius, scale);
     // A long body takes bigger plates, so no suit draws more than [`MOST_PLATES`].
-    let first = shell_of(parts, height, radius, scale, PLATE);
+    let first = wrap.lay(PLATE);
     #[allow(clippy::cast_precision_loss)]
-    let over = first.mounts.len() as f32 / MOST_PLATES as f32;
+    let over = first.facets.len() as f32 / MOST_PLATES as f32;
     if over <= 1.0 {
         return first;
     }
     let mut plate = PLATE * over.sqrt();
     loop {
-        let mut s = shell_of(parts, height, radius, scale, plate);
-        if s.mounts.len() <= MOST_PLATES || plate > 1.0 {
-            // Past that, its middle first.
-            s.mounts.truncate(MOST_PLATES);
+        let s = wrap.lay(plate);
+        if s.facets.len() <= MOST_PLATES {
             return s;
         }
-        plate *= 1.15;
+        plate *= 1.1;
     }
 }
 
-/// The angles round an ellipse of half extents `half` that part its length into `n` equal steps,
-/// shifted by `shift` of a step, and its whole length.
-fn even_round(half: Vec2, n: u32, shift: f32) -> (Vec<f32>, f32) {
-    const STEPS: usize = 96;
-    let point = |t: f32| Vec2::new(math::cosf(t) * half.x, math::sinf(t) * half.y);
-    let mut run = Vec::with_capacity(STEPS + 1);
-    run.push(0.0);
-    for k in 1..=STEPS {
-        #[allow(clippy::cast_precision_loss)]
-        let (t0, t1) = (
-            (k - 1) as f32 / STEPS as f32 * std::f32::consts::TAU,
-            k as f32 / STEPS as f32 * std::f32::consts::TAU,
-        );
-        run.push(run[k - 1] + point(t0).distance(point(t1)));
-    }
-    let total = run[STEPS];
-    #[allow(clippy::cast_precision_loss)]
-    let angles = (0..n)
-        .map(|j| {
-            let want = ((j as f32 + shift) / n as f32).rem_euclid(1.0) * total;
-            let k = run.partition_point(|&r| r <= want).clamp(1, STEPS);
-            let f = (want - run[k - 1]) / (run[k] - run[k - 1]).max(1e-9);
-            (k as f32 - 1.0 + f) / STEPS as f32 * std::f32::consts::TAU
-        })
-        .collect();
-    (angles, total)
-}
-
-fn shell_of(parts: &[PartBox], height: f32, radius: f32, scale: f32, plate: f32) -> Shell {
-    let scale = if scale > 0.0 { scale } else { 1.0 };
-    let h = if height > 0.1 { height } else { HUMAN } * scale;
-    let r = if radius > 0.05 {
-        radius * scale
-    } else {
-        0.35 * h
-    };
-    let own = [PartBox {
-        part: usize::MAX,
-        lo: Vec3::new(-0.5 * r, -0.35 * r, 0.0),
-        hi: Vec3::new(0.5 * r, 0.35 * r, h),
-        place: Affine3A::IDENTITY,
-    }];
-    let parts = if parts.is_empty() { &own[..] } else { parts };
-    let (lo, hi) = parts
-        .iter()
-        .flat_map(|b| (0..8).map(move |c| b.place.transform_point3(corner(b, c))))
-        .fold(
-            (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
-            |(l, m), p| (l.min(p), m.max(p)),
-        );
-    let size = (hi - lo).max_element().max(0.1);
-    let tall = (hi.z - lo.z).max(1e-3);
-    let corners: Vec<Vec3> = parts
-        .iter()
-        .flat_map(|b| (0..8).map(move |c| b.place.transform_point3(corner(b, c))))
-        .collect();
-    let pill = Pill::standing(&corners, lo, hi, size);
-    // A honeycomb: hexagons about [`PLATE`] of the body's size across, a point up and down, each
-    // row half a plate round from the last and set so their edges meet. Rows from the ground up,
-    // so the capsule's sides are whole and its top takes what fits.
-    let ground = pill.ground(lo.z);
-    let (_, round) = even_round(pill.half, 1, 0.0);
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a few plates
-    let n = (round / (plate * size)).round().max(3.0) as u32;
-    #[allow(clippy::cast_precision_loss)]
-    let wide = round / n as f32;
-    let tip = wide / 3f32.sqrt();
-    let step = 1.5 * tip;
-    let length = pill.length();
-    let plate_at = |s: f32, th: f32, f: f32| {
-        let (at, normal, up) = pill.point(s, th);
-        Mount {
-            part: None,
-            at,
-            normal,
-            up,
-            half: Vec2::new(0.5 * wide, tip) * FILL * f,
-            along: ((at.z - lo.z) / tall).clamp(0.0, 1.0),
-        }
-    };
-    let row_of = |s: f32| {
-        let (ring, _, into) = pill.at(s);
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a few plates
-        let here = ((ring * round / wide).round() as u32).max(1);
-        (here, into)
-    };
-    let mut laid = Laid::new(2.0 * tip * FILL);
-    let most = num::floor_to_i32((length - ground) / step);
-    for k in 0..=most {
-        #[allow(clippy::cast_precision_loss)]
-        let s = ground + k as f32 * step;
-        let (here, into) = row_of(s);
-        // A side row half a plate round from the last; a row of the top turned where it leaves
-        // the fewest holes between the rows already laid.
-        let turns = if into == 0.0 { 1 } else { TURNS };
-        let mut best: Vec<Mount> = Vec::new();
-        for turn in 0..turns {
-            #[allow(clippy::cast_precision_loss)]
-            let shift = 0.5 * k.rem_euclid(2) as f32 + turn as f32 / TURNS as f32;
-            let (angles, _) = even_round(pill.half, here, shift);
-            let mut row: Vec<Mount> = Vec::new();
-            for th in angles {
-                // As big as fits, down to the smallest of [`SIZES`].
-                let fits = SIZES.iter().find_map(|&f| {
-                    let plate = plate_at(s, th, f);
-                    (!laid.clashes(&plate) && !row.iter().any(|m| overlap(m, &plate)))
-                        .then_some(plate)
-                });
-                row.extend(fits);
-            }
-            let cover = |r: &[Mount]| r.iter().map(|m| m.half.x * m.half.y).sum::<f32>();
-            if cover(&row) > cover(&best) {
-                best = row;
-            }
-            if best.len() == here as usize && best.iter().all(|m| m.half.y >= tip * FILL * 0.999) {
-                break;
-            }
-        }
-        for m in best {
-            laid.add(m);
-        }
-    }
-    // Then what holes are left, on the rows and at quarters between them, each filled with the
-    // biggest plate that fits.
-    for k in 0..=4 * most + 3 {
-        #[allow(clippy::cast_precision_loss)]
-        let s = (ground + 0.25 * k as f32 * step).min(length);
-        let (here, _) = row_of(s);
-        let (angles, _) = even_round(pill.half, here * FINER, 0.0);
-        for th in angles {
-            // Most places are covered already: where the smallest will not fit, none will.
-            if laid.clashes(&plate_at(s, th, SMALLER[SMALLER.len() - 1])) {
-                continue;
-            }
-            let fits = SIZES
-                .iter()
-                .chain(&SMALLER)
-                .map(|&f| plate_at(s, th, f))
-                .find(|p| !laid.clashes(p));
-            if let Some(p) = fits {
-                laid.add(p);
-            }
-        }
-    }
-    Shell {
-        mounts: laid.mounts,
-        size,
-        middle: (lo + hi) * 0.5,
-    }
-}
-
-/// The plates laid so far, and which lie in each cell of a grid as wide as two of the biggest
-/// plates are tall, so a plate is checked only against those near it.
-struct Laid {
-    mounts: Vec<Mount>,
-    cell: f32,
-    cells: std::collections::HashMap<[i32; 3], Vec<usize>>,
-}
-
-impl Laid {
-    fn new(cell: f32) -> Self {
-        Self {
-            mounts: Vec::new(),
-            cell: cell.max(1e-4),
-            cells: std::collections::HashMap::new(),
-        }
-    }
-
-    fn key(&self, p: Vec3) -> [i32; 3] {
-        (p / self.cell).floor().as_ivec3().to_array()
-    }
-
-    /// Whether `m` lies over a plate already laid.
-    fn clashes(&self, m: &Mount) -> bool {
-        let [x, y, z] = self.key(m.at);
-        (-1..=1).any(|dx| {
-            (-1..=1).any(|dy| {
-                (-1..=1).any(|dz| {
-                    self.cells
-                        .get(&[x + dx, y + dy, z + dz])
-                        .is_some_and(|v| v.iter().any(|&j| overlap(&self.mounts[j], m)))
-                })
-            })
-        })
-    }
-
-    fn add(&mut self, m: Mount) {
-        let k = self.key(m.at);
-        self.cells.entry(k).or_default().push(self.mounts.len());
-        self.mounts.push(m);
-    }
-}
-
-/// An upright pill round a body, in the body's frame: its middle, the half widths of its round,
-/// how far its straight side runs up and down from the middle and how deep its rounded ends are.
-/// A body's is a capsule standing on the ground with part of its lower end under it.
+/// A part as the suit is fitted to it: its box in its own frame, its corners rounded, and the
+/// sphere round it in the body's frame.
 #[derive(Clone, Copy)]
-struct Pill {
+struct Blob {
+    part: Option<usize>,
+    to_part: Affine3A,
     middle: Vec3,
-    half: Vec2,
+    half: Vec3,
+    round: f32,
+    centre: Vec3,
+    reach: f32,
+}
+
+impl Blob {
+    fn of(b: &PartBox) -> Self {
+        let middle = (b.lo + b.hi) * 0.5;
+        let half = ((b.hi - b.lo) * 0.5).max(Vec3::splat(1e-3));
+        Self {
+            part: (b.part != usize::MAX).then_some(b.part),
+            to_part: b.place.inverse(),
+            middle,
+            half,
+            round: ROUND * half.min_element(),
+            centre: b.place.transform_point3(middle),
+            reach: half.length(),
+        }
+    }
+
+    /// How far body-frame point `p` is outside it (less than nothing inside).
+    fn distance(&self, p: Vec3) -> f32 {
+        let q = (self.to_part.transform_point3(p) - self.middle).abs() - (self.half - self.round);
+        q.max(Vec3::ZERO).length() + q.max_element().min(0.0) - self.round
+    }
+}
+
+/// How far `p` is outside the parts, melted together over `melt` where they meet.
+fn outside(blobs: &[Blob], p: Vec3, melt: f32) -> f32 {
+    let mut d = f32::MAX;
+    for b in blobs {
+        // Never nearer than the sphere round it: one that far off changes nothing.
+        if d < f32::MAX && (p - b.centre).length() - b.reach > d + melt {
+            continue;
+        }
+        let e = b.distance(p);
+        d = if d == f32::MAX {
+            e
+        } else {
+            let h = (melt - (d - e).abs()).max(0.0) / melt;
+            d.min(e) - h * h * melt * 0.25
+        };
+    }
+    d
+}
+
+/// The body's wrap: the parts' shape a gap out, as rays from an upright line through its middle
+/// meet it, first sideways up the line from its feet, then over the top from the line's top.
+/// `points` holds where each ray of [`ALONG_STEPS`] + 1 rows of [`ROUND_STEPS`] meets it, and
+/// `run` how far up the wrap each row is on the mean of its outlines.
+struct Wrap {
+    blobs: Vec<Blob>,
+    foot: Vec3,
     side: f32,
     end: f32,
+    points: Vec<Vec3>,
+    run: Vec<f32>,
+    lo: Vec3,
+    tall: f32,
+    size: f32,
 }
 
-impl Pill {
-    /// A capsule round a body standing on the ground at the bottom of its box `lo`..`hi`: its
-    /// round the body's footprint, its ends rounded, its lower one [`SINK`] of its depth under the
-    /// ground, then grown to hold every one of `corners`.
-    fn standing(corners: &[Vec3], lo: Vec3, hi: Vec3, size: f32) -> Self {
-        let e = hi - lo;
-        let half = Vec2::new(e.x, e.y) * 0.5 * MARGIN + Vec2::splat(PAD * size);
-        let half = half.max(Vec2::splat(half.max_element() * FLATTEST));
-        let top = e.z + PAD * size;
-        let end = half.max_element().min(top / (2.0 - SINK));
-        let sink = SINK * end;
-        let side = (0.5 * (top + sink) - end).max(0.0);
+impl Wrap {
+    fn round(parts: &[PartBox], height: f32, radius: f32, scale: f32) -> Self {
+        let scale = if scale > 0.0 { scale } else { 1.0 };
+        let h = if height > 0.1 { height } else { HUMAN } * scale;
+        let r = if radius > 0.05 {
+            radius * scale
+        } else {
+            0.35 * h
+        };
+        let own = [PartBox {
+            part: usize::MAX,
+            lo: Vec3::new(-0.5 * r, -0.35 * r, 0.0),
+            hi: Vec3::new(0.5 * r, 0.35 * r, h),
+            place: Affine3A::IDENTITY,
+        }];
+        let parts = if parts.is_empty() { &own[..] } else { parts };
+        let (lo, hi) = parts
+            .iter()
+            .flat_map(|b| (0..8).map(move |c| b.place.transform_point3(corner(b, c))))
+            .fold(
+                (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
+                |(l, m), p| (l.min(p), m.max(p)),
+            );
+        let size = (hi - lo).max_element().max(0.1);
+        let tall = (hi.z - lo.z).max(1e-3);
+        let gap = (GAP * size).max(GAP_LEAST);
+        let melt = MELT * size;
+        let blobs: Vec<Blob> = parts.iter().map(Blob::of).collect();
         let middle = (lo + hi) * 0.5;
-        Self {
-            middle: Vec3::new(middle.x, middle.y, lo.z - sink + end + side),
-            half,
+        let foot = Vec3::new(middle.x, middle.y, lo.z);
+        let end = (0.5 * (hi.x - lo.x).max(hi.y - lo.y)).clamp(0.05, 0.5 * tall);
+        let side = (tall - end).max(0.0);
+        let far = (hi - lo).length() + 2.0 * gap;
+        let mut wrap = Self {
+            blobs,
+            foot,
             side,
             end,
-        }
-        .holding(corners)
-    }
-
-    /// How far along its outline from its bottom it comes up through the ground at height `z`.
-    fn ground(&self, z: f32) -> f32 {
-        let (mut a, mut b) = (0.0, 0.5 * self.length());
-        for _ in 0..24 {
-            let s = 0.5 * (a + b);
-            if self.middle.z + self.at(s).1 < z {
-                a = s;
-            } else {
-                b = s;
-            }
-        }
-        b
-    }
-
-    /// Grown about its middle, by no more than [`GROW`], until it holds `points`.
-    fn holding(self, points: &[Vec3]) -> Self {
-        let grown = |f: f32| Self {
-            half: self.half * f,
-            side: self.side * f,
-            end: self.end * f,
-            ..self
+            points: Vec::with_capacity((ALONG_STEPS + 1) * ROUND_STEPS),
+            run: Vec::with_capacity(ALONG_STEPS + 1),
+            lo,
+            tall,
+            size,
         };
-        let holds = |p: &Self| points.iter().all(|&q| p.holds(q));
-        if holds(&self) {
-            return self;
-        }
-        let (mut small, mut big) = (1.0, GROW);
-        for _ in 0..12 {
-            let f = 0.5 * (small + big);
-            if holds(&grown(f)) {
-                big = f;
+        let length = side + end * std::f32::consts::FRAC_PI_2;
+        for j in 0..=ALONG_STEPS {
+            #[allow(clippy::cast_precision_loss)]
+            let u = length * j as f32 / ALONG_STEPS as f32;
+            let reach: Vec<Option<f32>> = (0..ROUND_STEPS)
+                .map(|i| {
+                    let (o, d) = wrap.ray(u, theta(i));
+                    // In from far out to where the wrap is first met.
+                    let mut t = far;
+                    for _ in 0..MARCH {
+                        let f = outside(&wrap.blobs, o + d * t, melt) - gap;
+                        if f < 1e-3 * size {
+                            return Some(t.max(0.0));
+                        }
+                        t -= f.max(1e-3 * size);
+                        if t < 0.0 {
+                            return None;
+                        }
+                    }
+                    None
+                })
+                .collect();
+            // Each row's outline seen from above taken round its outside, over the gaps between
+            // legs and between an arm and the body: a ray then meets that outline.
+            let flat = wrap.ray(u, 0.0).1.truncate().length();
+            let reach: Vec<Option<f32>> = if flat > 0.25 {
+                let seen: Vec<Vec2> = (0..ROUND_STEPS)
+                    .filter_map(|i| {
+                        let (_, d) = wrap.ray(u, theta(i));
+                        Some((d * reach[i]?).truncate())
+                    })
+                    .collect();
+                let hull = hull(seen);
+                (0..ROUND_STEPS)
+                    .map(|i| {
+                        let way = Vec2::new(math::cosf(theta(i)), math::sinf(theta(i)));
+                        let r = out_to(&hull, way).or(reach[i].map(|t| t * flat))?;
+                        Some(r.max(reach[i].map_or(0.0, |t| t * flat)) / flat)
+                    })
+                    .collect()
             } else {
-                small = f;
+                reach
+            };
+            // A ray that meets nothing (between two legs) is bridged straight across from the
+            // rays either side that do.
+            let met: Vec<usize> = (0..ROUND_STEPS).filter(|&i| reach[i].is_some()).collect();
+            let hit = |i: usize| {
+                let (o, d) = wrap.ray(u, theta(i));
+                o + d * reach[i].unwrap_or(0.0)
+            };
+            let row: Vec<Vec3> = (0..ROUND_STEPS)
+                .map(|i| {
+                    if reach[i].is_some() || met.is_empty() {
+                        return hit(i);
+                    }
+                    let after = met
+                        .iter()
+                        .find(|&&m| m > i)
+                        .or(met.first())
+                        .copied()
+                        .unwrap_or(i);
+                    let before = met
+                        .iter()
+                        .rev()
+                        .find(|&&m| m < i)
+                        .or(met.last())
+                        .copied()
+                        .unwrap_or(i);
+                    let span = |a: usize, b: usize| (b + ROUND_STEPS - a) % ROUND_STEPS;
+                    let (a, b) = (span(before, i), span(i, after));
+                    #[allow(clippy::cast_precision_loss)]
+                    let w = a as f32 / (a + b).max(1) as f32;
+                    hit(before).lerp(hit(after), w)
+                })
+                .collect();
+            wrap.points.extend(row);
+            let up = if j == 0 {
+                0.0
+            } else {
+                let (a, b) = (
+                    &wrap.points[(j - 1) * ROUND_STEPS..j * ROUND_STEPS],
+                    &wrap.points[j * ROUND_STEPS..],
+                );
+                #[allow(clippy::cast_precision_loss)]
+                let mean =
+                    a.iter().zip(b).map(|(p, q)| p.distance(*q)).sum::<f32>() / ROUND_STEPS as f32;
+                wrap.run[j - 1] + mean
+            };
+            wrap.run.push(up);
+        }
+        wrap.smooth(gap, melt);
+        wrap
+    }
+
+    /// Its bumps from ray to ray smoothed out [`SMOOTHING`] times, never into the body, and how
+    /// far up each row is measured again.
+    fn smooth(&mut self, gap: f32, melt: f32) {
+        let n = ROUND_STEPS;
+        for _ in 0..SMOOTHING {
+            let was = self.points.clone();
+            // Its ground row round its feet alone; its top, where the rays meet, as it is.
+            for j in 0..ALONG_STEPS {
+                for i in 0..n {
+                    let at = |j: usize, i: usize| was[j * n + i];
+                    let round = at(j, (i + 1) % n) + at(j, (i + n - 1) % n);
+                    let mean = if j == 0 {
+                        round * 0.5
+                    } else {
+                        (round + at(j - 1, i) + at(j + 1, i)) * 0.25
+                    };
+                    let p = at(j, i).lerp(mean, 0.5);
+                    if outside(&self.blobs, p, melt) > 0.5 * gap {
+                        self.points[j * n + i] = p;
+                    }
+                }
             }
         }
-        grown(big)
+        for j in 1..=ALONG_STEPS {
+            let (a, b) = (
+                &self.points[(j - 1) * n..j * n],
+                &self.points[j * n..(j + 1) * n],
+            );
+            #[allow(clippy::cast_precision_loss)]
+            let mean = a.iter().zip(b).map(|(p, q)| p.distance(*q)).sum::<f32>() / n as f32;
+            self.run[j] = self.run[j - 1] + mean;
+        }
     }
 
-    /// Whether body-frame point `p` is inside it.
-    fn holds(&self, p: Vec3) -> bool {
-        let r = p - self.middle;
-        let (u, v) = (r.x / self.half.x, r.y / self.half.y);
-        let beyond = (r.z.abs() - self.side).max(0.0) / self.end.max(1e-6);
-        u * u + v * v + beyond * beyond <= 1.0
+    /// The ray `u` along the line and `th` round: where it starts and its way.
+    fn ray(&self, u: f32, th: f32) -> (Vec3, Vec3) {
+        let flat = Vec3::new(math::cosf(th), math::sinf(th), 0.0);
+        if u <= self.side {
+            return (self.foot + Vec3::Z * u, flat);
+        }
+        let a = ((u - self.side) / self.end).min(std::f32::consts::FRAC_PI_2);
+        (
+            self.foot + Vec3::Z * self.side,
+            flat * math::cosf(a) + Vec3::Z * math::sinf(a),
+        )
     }
 
-    /// Its outline from one end to the other, measured on its mean round.
+    /// How far up the wrap its top is.
     fn length(&self) -> f32 {
-        let m = 0.5 * (self.half.x + self.half.y);
-        2.0 * self.side
-            + std::f32::consts::PI
-                * 0.5
-                * (m + self.end)
-                * (1.0
-                    + 3.0 * ((m - self.end) / (m + self.end)).powi(2)
-                        / (10.0 + (4.0 - 3.0 * ((m - self.end) / (m + self.end)).powi(2)).sqrt()))
+        self.run[ALONG_STEPS]
     }
 
-    /// `s` along its outline from its bottom: how wide its round is there (1 its sides), how far
-    /// up from its middle, and how far into a rounded end (0 on its sides).
-    fn at(&self, s: f32) -> (f32, f32, f32) {
-        let cap = 0.5 * (self.length() - 2.0 * self.side);
-        let (sign, d) = if s < cap {
-            (-1.0, cap - s)
-        } else if s > cap + 2.0 * self.side {
-            (1.0, s - cap - 2.0 * self.side)
+    /// Where on it `s` up and `th` round is.
+    fn spot(&self, s: f32, th: f32) -> Vec3 {
+        let s = s.clamp(0.0, self.length());
+        let j = self.run.partition_point(|&r| r <= s).clamp(1, ALONG_STEPS);
+        let f = (s - self.run[j - 1]) / (self.run[j] - self.run[j - 1]).max(1e-9);
+        #[allow(clippy::cast_precision_loss)]
+        let x = th.rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU * ROUND_STEPS as f32;
+        let i0 = num::floor_to_i32(x).rem_euclid(num::to_i32(ROUND_STEPS as f32));
+        #[allow(clippy::cast_sign_loss)] // rem_euclid
+        let i0 = i0 as usize;
+        let i1 = (i0 + 1) % ROUND_STEPS;
+        #[allow(clippy::cast_precision_loss)]
+        let g = x - x.floor();
+        let at = |j: usize, i: usize| self.points[j * ROUND_STEPS + i];
+        let row = |j: usize| at(j, i0).lerp(at(j, i1), g);
+        row(j - 1).lerp(row(j), f)
+    }
+
+    /// The angles round its outline `s` up that part that outline into `n` equal steps, shifted
+    /// by `shift` of a step, and the outline's whole length.
+    fn even_round(&self, s: f32, n: u32, shift: f32) -> (Vec<f32>, f32) {
+        let mut run = Vec::with_capacity(ROUND_STEPS + 1);
+        run.push(0.0);
+        for k in 1..=ROUND_STEPS {
+            let (a, b) = (self.spot(s, theta(k - 1)), self.spot(s, theta(k)));
+            run.push(run[k - 1] + a.distance(b));
+        }
+        let total = run[ROUND_STEPS];
+        #[allow(clippy::cast_precision_loss)]
+        let angles = (0..n)
+            .map(|j| {
+                let want = ((j as f32 + shift) / n as f32).rem_euclid(1.0) * total;
+                let k = run.partition_point(|&r| r <= want).clamp(1, ROUND_STEPS);
+                let f = (want - run[k - 1]) / (run[k] - run[k - 1]).max(1e-9);
+                (k as f32 - 1.0 + f) / ROUND_STEPS as f32 * std::f32::consts::TAU
+            })
+            .collect();
+        (angles, total)
+    }
+
+    /// Its triangles: bands up it from the ground, each a ring of triangles about `plate` of the
+    /// body's size along each side, points up and down in turn, their corners on the rings at the
+    /// band's foot and top, so they cover it whole whatever its shape.
+    fn lay(&self, plate: f32) -> Shell {
+        let (lo, tall, size) = (self.lo, self.tall, self.size);
+        let wide = plate * size;
+        let length = self.length();
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a few bands
+        let bands = ((length / (wide * 0.866_025_4)).round() as u32).max(1);
+        // Each ring's corners, evenly round it, every other ring half a side round, and where
+        // round it each is (a share of its turn).
+        #[allow(clippy::cast_precision_loss)]
+        let rings: Vec<(Vec<Vec3>, Vec<f32>)> = (0..=bands)
+            .map(|k| {
+                let s = length * k as f32 / bands as f32;
+                let (_, round) = self.even_round(s, 1, 0.0);
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a few
+                let n = if k == bands {
+                    1
+                } else {
+                    ((round / wide).round() as u32).max(3)
+                };
+                let shift = 0.5 * (k % 2) as f32;
+                let (angles, _) = self.even_round(s, n, shift);
+                let at = angles.iter().map(|&th| self.spot(s, th)).collect();
+                let share = (0..n).map(|j| (j as f32 + shift) / n as f32).collect();
+                (at, share)
+            })
+            .collect();
+        let mut laid = Vec::new();
+        // Each ring's first corner among them all.
+        let firsts: Vec<usize> = rings
+            .iter()
+            .scan(0, |n, (r, _)| {
+                let at = *n;
+                *n += r.len();
+                Some(at)
+            })
+            .collect();
+        for k in 0..bands as usize {
+            let ((a, fa), (b, fb)) = (&rings[k], &rings[k + 1]);
+            #[allow(clippy::cast_possible_truncation)] // a few hundred corners
+            let (ia, ib) = (
+                |i: usize| (firsts[k] + i % a.len()) as u32,
+                |j: usize| (firsts[k + 1] + j % b.len()) as u32,
+            );
+            let (na, nb) = (a.len(), b.len());
+            // The top ring's corner nearest the foot's first, then each step to whichever
+            // ring's next corner comes first round.
+            let start = (0..nb)
+                .min_by(|&x, &y| {
+                    let d = |j: usize| (fb[j] - fa[0] + 0.5).rem_euclid(1.0) - 0.5;
+                    d(x).abs().total_cmp(&d(y).abs())
+                })
+                .unwrap_or(0);
+            let first = fa[0] + ((fb[start] - fa[0] + 0.5).rem_euclid(1.0) - 0.5);
+            #[allow(clippy::cast_precision_loss)]
+            let (at_a, at_b) = (
+                |i: usize| fa[0] + i as f32 / na as f32,
+                |j: usize| first + j as f32 / nb as f32,
+            );
+            let (mut i, mut j) = (0, 0);
+            while i < na || j < nb {
+                let up = j == nb || (i < na && at_a(i + 1) <= at_b(j + 1));
+                let c = if up {
+                    i += 1;
+                    [ia(i - 1), ia(i), ib(start + j)]
+                } else {
+                    j += 1;
+                    [ib(start + j - 1), ib(start + j), ia(i)]
+                };
+                let corner = |n: u32| {
+                    let n = n as usize;
+                    let k = firsts.partition_point(|&f| f <= n) - 1;
+                    rings[k].0[n - firsts[k]]
+                };
+                let [p, q, r] = c.map(corner);
+                // None with no area (two corners at the top in one).
+                if triangle(p, q, r, up, 0.0).is_some() {
+                    laid.push(Facet {
+                        corners: c,
+                        up,
+                        along: (((p + q + r).z / 3.0 - lo.z) / tall).clamp(0.0, 1.0),
+                    });
+                }
+            }
+        }
+        let corners = rings.iter().flat_map(|(r, _)| r.iter().copied()).collect();
+        Shell {
+            facets: laid,
+            corners: self.ridden(corners),
+            size,
+            middle: Vec3::new(self.foot.x, self.foot.y, lo.z + 0.5 * tall),
+        }
+    }
+
+    /// Each corner on the part nearest it, in that part's frame.
+    fn ridden(&self, corners: Vec<Vec3>) -> Vec<Corner> {
+        corners
+            .into_iter()
+            .map(|at| match self.nearest(at) {
+                Some(&Blob {
+                    part: Some(k),
+                    to_part,
+                    ..
+                }) => Corner {
+                    part: Some(k),
+                    at: to_part.transform_point3(at),
+                },
+                _ => Corner { part: None, at },
+            })
+            .collect()
+    }
+
+    /// The part nearest body-frame point `p`, which a plate there rides on.
+    fn nearest(&self, p: Vec3) -> Option<&Blob> {
+        self.blobs
+            .iter()
+            .min_by(|a, b| a.distance(p).total_cmp(&b.distance(p)))
+    }
+}
+
+/// The plate for triangle `p`, `q` (its base, on one ring) and `r` (its point, on the next ring
+/// up if `up`, else down), `along` the body, drawn [`FILL`] of its size about its middle; none if
+/// it has no area.
+fn triangle(p: Vec3, q: Vec3, r: Vec3, up: bool, along: f32) -> Option<Plate> {
+    let middle = (p + q + r) / 3.0;
+    let [p, q, r] = [p, q, r].map(|c| middle + (c - middle) * FILL);
+    let base = (p + q) * 0.5;
+    let rise = (r - base) * 0.5;
+    let side = q - p;
+    // Out: across its base and up to its point, turned out for one pointing down.
+    let normal = side.cross(r - base).try_normalize()? * if up { 1.0 } else { -1.0 };
+    let way =
+        (rise - side.normalize_or_zero() * side.normalize_or_zero().dot(rise)).try_normalize()?;
+    let across = normal.cross(way);
+    let half = Vec2::new(0.5 * side.length(), rise.dot(way));
+    if half.min_element() < 1e-5 {
+        return None;
+    }
+    Some(Plate {
+        at: base + rise,
+        normal,
+        up: way,
+        half,
+        along,
+        lean: rise.dot(across) / half.x,
+    })
+}
+
+/// The convex outline round `points`, its corners in turn.
+fn hull(mut points: Vec<Vec2>) -> Vec<Vec2> {
+    points.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    points.dedup_by(|a, b| a.distance(*b) < 1e-5);
+    if points.len() < 3 {
+        return points;
+    }
+    let turn = |o: Vec2, a: Vec2, b: Vec2| (a - o).perp_dot(b - o);
+    let mut out: Vec<Vec2> = Vec::with_capacity(2 * points.len());
+    for pass in [false, true] {
+        let start = out.len();
+        let walk = |p: Vec2, out: &mut Vec<Vec2>| {
+            while out.len() >= start + 2 && turn(out[out.len() - 2], out[out.len() - 1], p) <= 0.0 {
+                out.pop();
+            }
+            out.push(p);
+        };
+        if pass {
+            points.iter().rev().for_each(|&p| walk(p, &mut out));
         } else {
-            return (1.0, s - cap - self.side, 0.0);
-        };
-        // Round the end, an angle in its quarter outline.
-        let a = (d / cap.max(1e-6)).clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2;
-        let into = math::sinf(a) * self.end;
-        (math::cosf(a), sign * (self.side + into), sign * into)
+            points.iter().for_each(|&p| walk(p, &mut out));
+        }
+        out.pop();
     }
-
-    /// Where on it `s` along and `th` round is, its way out and its way up its outline.
-    fn point(&self, s: f32, th: f32) -> (Vec3, Vec3, Vec3) {
-        let (a, u, v) = (Vec3::Z, Vec3::X, Vec3::Y);
-        let spot = |s: f32| {
-            let (ring, x, _) = self.at(s);
-            self.middle
-                + a * x
-                + u * (math::cosf(th) * self.half.x * ring)
-                + v * (math::sinf(th) * self.half.y * ring)
-        };
-        let (ring, _, into) = self.at(s);
-        let at = spot(s);
-        let flat =
-            u * (math::cosf(th) * ring / self.half.x) + v * (math::sinf(th) * ring / self.half.y);
-        let normal = (flat + a * (into / (self.end * self.end).max(1e-9)))
-            .try_normalize()
-            .unwrap_or(a);
-        let ds = 0.01 * self.end.max(1e-3);
-        let up = (spot(s + ds) - spot(s - ds)).try_normalize().unwrap_or(a);
-        let up = (up - normal * normal.dot(up))
-            .try_normalize()
-            .unwrap_or_else(|| normal.any_orthonormal_vector());
-        (at, normal, up)
-    }
+    out
 }
 
-/// Whether hexagonal plates `a` and `b` lie over each other, seen on either one's face.
-fn overlap(a: &Mount, b: &Mount) -> bool {
-    over(a, b) || over(b, a)
+/// How far out from the middle along `way` (unit) the outline `hull` lies, at its farthest.
+fn out_to(hull: &[Vec2], way: Vec2) -> Option<f32> {
+    let n = hull.len();
+    if n < 2 {
+        return hull.first().map(|p| p.dot(way)).filter(|&r| r > 0.0);
+    }
+    (0..n)
+        .filter_map(|k| {
+            let (a, b) = (hull[k], hull[(k + 1) % n]);
+            let e = b - a;
+            let den = way.perp_dot(e);
+            if den.abs() < 1e-9 {
+                return None;
+            }
+            // Where the ray from the middle crosses edge a..b.
+            let t = a.perp_dot(e) / den;
+            let w = a.perp_dot(way) / den;
+            (t > 0.0 && (-1e-5..=1.0 + 1e-5).contains(&w)).then_some(t)
+        })
+        .reduce(f32::max)
 }
 
-/// Whether `b`'s middle is within the hexagon, as tall as both, that holds every middle `b` would
-/// touch `a` at, on `a`'s face.
-fn over(a: &Mount, b: &Mount) -> bool {
-    let d = b.at - a.at;
-    let reach = a.half.y + b.half.y;
-    if d.length() >= reach {
-        return false;
-    }
-    let across = a.normal.cross(a.up);
-    let (x, y) = (d.dot(across).abs(), d.dot(a.up).abs());
-    let flat = 3f32.sqrt() * 0.5 * reach;
-    x < flat - 1e-4 && 0.5 * x + 3f32.sqrt() * 0.5 * y < flat - 1e-4
+/// The angle of ray `i` of [`ROUND_STEPS`] round the line.
+fn theta(i: usize) -> f32 {
+    #[allow(clippy::cast_precision_loss)]
+    let t = i as f32 / ROUND_STEPS as f32 * std::f32::consts::TAU;
+    t
 }
 
 /// Corner `c` (0 to 7) of part `b`'s box in its own frame.
@@ -695,8 +858,9 @@ fn corner(b: &PartBox, c: u32) -> Vec3 {
     )
 }
 
-/// A plate where its part stands now, in the body's frame: its middle, its way out (unit), its way
-/// along its part (unit), its half width and half height, metres, and how far up the body it was.
+/// A plate where its corners stand now, in the body's frame: its middle, its way out (unit), its
+/// way up (unit, toward its point), its half width and half height, metres, how far up the body it
+/// was, and its point's lean, a share of its half width across from over its base's middle.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Plate {
     pub at: Vec3,
@@ -704,6 +868,7 @@ pub struct Plate {
     pub up: Vec3,
     pub half: Vec2,
     pub along: f32,
+    pub lean: f32,
 }
 
 impl Plate {
@@ -712,35 +877,40 @@ impl Plate {
     pub fn across(&self) -> Vec3 {
         self.normal.cross(self.up)
     }
+
+    /// Its half extents across and up as drawn, up leaning to its point.
+    #[must_use]
+    pub fn sides(&self) -> (Vec3, Vec3) {
+        let across = self.across() * self.half.x;
+        (across, self.up * self.half.y + across * self.lean)
+    }
 }
 
-/// The suit's plates where their parts stand now: `place` gives each part's place in the body's
-/// frame (`None` the body itself); a plate whose part has none is left out.
+/// The suit's plates where their corners' parts stand now: `place` gives each part's place in the
+/// body's frame (`None` the body itself); a plate with a corner whose part has none is left out.
 #[must_use]
 pub fn plates(shell: &Shell, place: impl Fn(Option<usize>) -> Option<Affine3A>) -> Vec<Plate> {
-    shell
-        .mounts
+    let corners: Vec<Option<Vec3>> = shell
+        .corners
         .iter()
-        .filter_map(|m| {
-            let p = place(m.part)?;
-            let normal = p.transform_vector3(m.normal).try_normalize()?;
-            // Upright as the part turns, square to the way out.
-            let up = p.transform_vector3(m.up);
-            let up = (up - normal * normal.dot(up)).try_normalize()?;
-            Some(Plate {
-                at: p.transform_point3(m.at),
-                normal,
-                up,
-                half: m.half,
-                along: m.along,
-            })
+        .map(|c| Some(place(c.part)?.transform_point3(c.at)))
+        .collect();
+    shell
+        .facets
+        .iter()
+        .filter_map(|f| {
+            let [p, q, r] = f
+                .corners
+                .map(|n| corners.get(n as usize).copied().flatten());
+            triangle(p?, q?, r?, f.up, f.along)
         })
         .collect()
 }
 
 /// One piece of a suit as drawn: its middle in the body's frame, its half extents across and up
-/// (their lengths the piece's half width and half height), its way out (unit), its shape (0 whole,
-/// 1 and 2 the halves either side of the line from its top point to its bottom), how much of it
+/// (their lengths the piece's half width and half height, up to its point), its way out (unit), its
+/// shape (0 whole, 1 and 2 the halves either side of the line from its point to its base's
+/// middle), how much of it
 /// shows and how bright its edge flashes, each 0 to 1.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Piece {
@@ -840,8 +1010,8 @@ pub fn assemble(plates: &[Plate], size: f32, seed: u32, t: f32) -> Vec<Piece> {
         }
         out.push(Piece {
             at,
-            across: twist * p.across() * p.half.x * grow,
-            up: twist * p.up * p.half.y * grow,
+            across: twist * p.sides().0 * grow,
+            up: twist * p.sides().1 * grow,
             normal: twist * p.normal,
             shape: 0,
             shows: smooth(0.0, 0.18, u) * fade,
@@ -872,8 +1042,8 @@ pub fn shatter(plates: &[Plate], size: f32, seed: u32, t: f32) -> Vec<Piece> {
                 let crack = smooth(BURST * 0.4, BURST, t) * roll(s, 20 + beat);
                 Piece {
                     at: p.at,
-                    across: p.across() * p.half.x,
-                    up: p.up * p.half.y,
+                    across: p.sides().0,
+                    up: p.sides().1,
                     normal: p.normal,
                     shape: 0,
                     shows,
@@ -906,8 +1076,8 @@ pub fn shatter(plates: &[Plate], size: f32, seed: u32, t: f32) -> Vec<Piece> {
             let shrink = 1.0 - 0.45 * tau / life;
             out.push(Piece {
                 at,
-                across: spin * p.across() * p.half.x * shrink,
-                up: spin * p.up * p.half.y * shrink,
+                across: spin * p.sides().0 * shrink,
+                up: spin * p.sides().1 * shrink,
                 normal: spin * p.normal,
                 shape: half,
                 shows: 1.0 - smooth(0.35, 1.0, tau / life),
@@ -1014,110 +1184,37 @@ mod tests {
         })
     }
 
-    /// The share of the suit's pill, above the feet, that no plate covers.
-    fn bare(parts: &[PartBox], s: &Shell) -> f32 {
-        let corners: Vec<Vec3> = parts
-            .iter()
-            .flat_map(|b| (0..8).map(move |c| b.place.transform_point3(corner(b, c))))
-            .collect();
-        let lo = corners.iter().fold(Vec3::splat(f32::MAX), |l, p| l.min(*p));
-        let hi = corners.iter().fold(Vec3::splat(f32::MIN), |m, p| m.max(*p));
-        let pill = Pill::standing(&corners, lo, hi, s.size);
-        let (mut seen, mut missed) = (0u32, 0u32);
-        for a in 0..60 {
-            for t in 0..72 {
-                #[allow(clippy::cast_precision_loss)]
-                let (at, _, _) = pill.point(
-                    pill.length() * (a as f32 + 0.5) / 60.0,
-                    t as f32 / 72.0 * std::f32::consts::TAU,
-                );
-                if at.z < lo.z {
-                    continue;
-                }
-                seen += 1;
-                // Within a plate's place: the plate and its share of the gap round it.
-                let covered = s.mounts.iter().any(|m| {
-                    let d = at - m.at;
-                    let r = m.half.y / FILL;
-                    let (x, y) = (d.dot(m.normal.cross(m.up)).abs(), d.dot(m.up).abs());
-                    let flat = 3f32.sqrt() * 0.5 * r;
-                    d.length() < 1.2 * r && x < flat && 0.5 * x + 3f32.sqrt() * 0.5 * y < flat
-                });
-                missed += u32::from(!covered);
-            }
-        }
-        #[allow(clippy::cast_precision_loss)]
-        let share = missed as f32 / seen.max(1) as f32;
-        share
+    /// How far `p` is outside `parts` as the suit sees them.
+    fn off(parts: &[PartBox], p: Vec3) -> f32 {
+        let blobs: Vec<Blob> = parts.iter().map(Blob::of).collect();
+        outside(&blobs, p, 1e-3)
     }
 
     #[test]
-    fn the_suit_is_a_pill_round_the_whole_body() {
+    fn the_suit_wraps_close_round_the_body() {
         for parts in [man(1.0), man(0.65), man(1.8), beast()] {
             let s = shell(&parts, 0.0, 0.0, 1.0);
-            assert!(s.mounts.len() > 20);
-            for m in &s.mounts {
-                // On the body itself, facing out, none under its feet.
-                assert_eq!(m.part, None);
-                assert!(m.normal.dot(m.at - s.middle) > 0.0, "{m:?}");
-                assert!(m.normal.dot(m.up).abs() < 1e-3);
-                assert!(m.at.z >= 0.0);
+            assert!(s.facets.len() > 20);
+            let gap = (GAP * s.size).max(GAP_LEAST);
+            // Its corners on the wrap, never under the feet nor in the body.
+            for c in &s.corners {
+                let k = c.part.and_then(|k| parts.iter().find(|p| p.part == k));
+                let at = k.map_or(c.at, |p| p.place.transform_point3(c.at));
+                assert!(at.z >= -1e-4, "{at}");
+                assert!(off(&parts, at) > 0.25 * gap, "{} {at}", off(&parts, at));
             }
-            // Every corner of the body above its feet is inside: the plate facing out past it
-            // is further out than it.
-            for b in &parts {
-                for c in 0..8 {
-                    let p = b.place.transform_point3(corner(b, c));
-                    if p.z < 0.3 * s.size {
-                        continue;
-                    }
-                    let out = (p - s.middle).normalize();
-                    let wall = s
-                        .mounts
-                        .iter()
-                        .max_by(|x, y| x.normal.dot(out).total_cmp(&y.normal.dot(out)))
-                        .unwrap();
-                    assert!(
-                        (wall.at - s.middle).dot(out) > (p - s.middle).dot(out) - 0.05 * s.size,
-                        "part {} corner {c}",
-                        b.part
-                    );
-                }
+            // Its plates flat between them, facing away from the body.
+            let plates = at_cast(&s, &parts);
+            let mut near = 0;
+            for p in &plates {
+                let d = off(&parts, p.at);
+                assert!(d > -0.5 * p.half.max_element(), "{d} {p:?}");
+                assert!(off(&parts, p.at + p.normal * gap) > d, "{p:?}");
+                assert!(p.normal.dot(p.up).abs() < 1e-3);
+                near += usize::from(d < 2.5 * gap);
             }
-        }
-        // It meets the ground bowed in under the body, its lowest plates still round the feet.
-        for parts in [man(1.0), beast()] {
-            let s = shell(&parts, 0.0, 0.0, 1.0);
-            let low = s.mounts.iter().fold(f32::MAX, |l, m| l.min(m.at.z));
-            let widest = |near: f32| {
-                s.mounts
-                    .iter()
-                    .filter(|m| (m.at.z - near).abs() < 0.05 * s.size)
-                    .map(|m| (m.at - s.middle).truncate().length())
-                    .fold(0.0, f32::max)
-            };
-            assert!(widest(low) < 0.95 * widest(s.middle.z), "{low}");
-        }
-        for parts in [man(1.0), beast()] {
-            let s = shell(&parts, 0.0, 0.0, 1.0);
-            let low = s.mounts.iter().fold(f32::MAX, |l, m| l.min(m.at.z));
-            let ring = s.mounts.iter().filter(|m| m.at.z < low + 0.15 * s.size);
-            let (rlo, rhi) = ring.fold(
-                (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
-                |(l, h), m| (l.min(m.at), h.max(m.at)),
-            );
-            assert!(low < 0.1 * s.size, "{low}");
-            for b in &parts {
-                for c in 0..8 {
-                    let p = b.place.transform_point3(corner(b, c));
-                    if p.z < 0.05 * s.size {
-                        assert!(
-                            p.x > rlo.x && p.x < rhi.x && p.y > rlo.y && p.y < rhi.y,
-                            "{p}"
-                        );
-                    }
-                }
-            }
+            // Most a gap off the body (the rest bridge the hollows between its parts).
+            assert!(near * 10 > plates.len() * 8, "{near} of {}", plates.len());
         }
         // A long body takes bigger plates.
         let mut many = beast();
@@ -1131,11 +1228,50 @@ mod tests {
                 [x, 0.0, 1.4],
             ));
         }
-        assert!(shell(&many, 0.0, 0.0, 1.0).mounts.len() <= MOST_PLATES);
+        assert!(shell(&many, 0.0, 0.0, 1.0).facets.len() <= MOST_PLATES);
         // The plates grow with the body.
-        let small = shell(&man(0.65), 0.0, 0.0, 1.0).mounts[0].half;
-        let big = shell(&man(1.8), 0.0, 0.0, 1.0).mounts[0].half;
-        assert!(big.x > small.x && big.y > small.y);
+        let mean = |k: f32| {
+            let parts = man(k);
+            let p = at_cast(&shell(&parts, 0.0, 0.0, 1.0), &parts);
+            #[allow(clippy::cast_precision_loss)]
+            let n = p.len() as f32;
+            p.iter().map(|p| p.half.x).sum::<f32>() / n
+        };
+        assert!(mean(1.8) > 2.0 * mean(0.65));
+    }
+
+    #[test]
+    fn a_big_creatures_suit_keeps_to_its_own_body() {
+        // A Lugian's size and a four-legged beast, a man standing a step from each.
+        for (parts, step) in [(man(1.8), 0.5), (man(2.4), 0.6), (beast(), 0.5)] {
+            let s = shell(&parts, 0.0, 0.0, 1.0);
+            let plates = at_cast(&s, &parts);
+            let gap = (GAP * s.size).max(GAP_LEAST);
+            let (lo, hi) = parts
+                .iter()
+                .flat_map(|b| (0..8).map(move |c| b.place.transform_point3(corner(b, c))))
+                .fold(
+                    (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
+                    |(l, m), p| (l.min(p), m.max(p)),
+                );
+            // Every plate, corners and all, inside the body's own box and its gap.
+            let reach = gap + plates.iter().map(|p| p.half.y).fold(0.0, f32::max);
+            for p in &plates {
+                assert!(
+                    p.at.cmpge(lo - reach).all() && p.at.cmple(hi + reach).all(),
+                    "{p:?} past {lo} {hi}"
+                );
+            }
+            // And none on the man beside it.
+            let mut other = man(1.0);
+            let x = hi.x + step + 0.3;
+            for b in &mut other {
+                b.place = Affine3A::from_translation(Vec3::new(x, 0.0, 0.0)) * b.place;
+            }
+            for p in &plates {
+                assert!(off(&other, p.at) > 0.05, "{p:?} on the man at {x}");
+            }
+        }
     }
 
     #[test]
@@ -1152,67 +1288,88 @@ mod tests {
 
     #[test]
     fn the_suit_has_the_creatures_shape() {
-        // A man's capsule is tall and narrow, a beast's long and low.
-        let extent = |s: &Shell| {
-            s.mounts.iter().fold(
+        // A man's suit is tall and narrow, a beast's long and low.
+        let laid = |parts: &[PartBox]| at_cast(&shell(parts, 0.0, 0.0, 1.0), parts);
+        let extent = |p: &[Plate]| {
+            p.iter().fold(
                 (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
                 |(l, h), m| (l.min(m.at), h.max(m.at)),
             )
         };
-        let (lo, hi) = extent(&shell(&man(1.0), 0.0, 0.0, 1.0));
+        let (lo, hi) = extent(&laid(&man(1.0)));
         assert!(hi.z - lo.z > 1.5 * (hi.x - lo.x));
-        let (lo, hi) = extent(&shell(&beast(), 0.0, 0.0, 1.0));
+        let (lo, hi) = extent(&laid(&beast()));
         assert!(hi.y - lo.y > 1.3 * (hi.z - lo.z));
         // How far up the body each plate is.
-        let m = shell(&man(1.0), 0.0, 0.0, 1.0);
-        let low = m
-            .mounts
-            .iter()
-            .min_by(|a, b| a.at.z.total_cmp(&b.at.z))
-            .unwrap();
-        let high = m
-            .mounts
-            .iter()
-            .max_by(|a, b| a.at.z.total_cmp(&b.at.z))
-            .unwrap();
-        assert!(low.along < 0.1 && high.along > 0.9);
+        let m = laid(&man(1.0));
+        let low = m.iter().min_by(|a, b| a.at.z.total_cmp(&b.at.z)).unwrap();
+        let high = m.iter().max_by(|a, b| a.at.z.total_cmp(&b.at.z)).unwrap();
+        assert!(low.along < 0.1 && high.along > 0.9, "{low:?} {high:?}");
     }
 
     #[test]
-    fn the_suit_stays_with_the_body() {
+    fn the_plates_bend_with_the_parts_they_cover() {
         let parts = man(1.0);
         let s = shell(&parts, 0.0, 0.0, 1.0);
         let still = at_cast(&s, &parts);
-        // The right arm swings forward; the suit stays as it is round the body.
-        let swung = plates(&s, |k| match k {
-            Some(4) => Some(Affine3A::from_rotation_x(1.2)),
-            Some(_) => None,
-            None => Some(Affine3A::IDENTITY),
+        assert_eq!(still.len(), s.facets.len());
+        assert!(s.corners.iter().all(|c| c.part.is_some()));
+        // The right arm swings forward about its shoulder: the plates with a corner on it move,
+        // the rest stay, and the suit stays whole.
+        let shoulder = Vec3::new(0.24, 0.0, 1.5);
+        let swing = Affine3A::from_translation(shoulder)
+            * Affine3A::from_rotation_x(1.2)
+            * Affine3A::from_translation(-shoulder);
+        let swung = plates(&s, |k| {
+            let k = k?;
+            let p = parts.iter().find(|p| p.part == k)?.place;
+            Some(if k == 4 { swing * p } else { p })
         });
-        assert_eq!(still, swung);
-        assert_eq!(still.len(), s.mounts.len());
+        assert_eq!(swung.len(), still.len());
+        let on_arm = |f: &Facet| {
+            f.corners
+                .iter()
+                .any(|&c| s.corners[c as usize].part == Some(4))
+        };
+        assert!(s.facets.iter().any(on_arm));
+        for ((f, a), b) in s.facets.iter().zip(&still).zip(&swung) {
+            assert_eq!(on_arm(f), a.at.distance(b.at) > 1e-4, "{f:?}");
+        }
     }
 
     #[test]
-    fn the_plates_meet_in_a_honeycomb_and_never_overlap() {
+    fn the_plates_meet_edge_to_edge() {
         for parts in [man(1.0), man(0.65), man(1.8), beast()] {
             let s = shell(&parts, 0.0, 0.0, 1.0);
-            let full = s.mounts[0].half;
-            for (k, a) in s.mounts.iter().enumerate() {
-                // Hexagons, as wide as their flats and as tall as their points, none bigger than
-                // the middle row's and none less than two fifths.
-                assert!((a.half.x / a.half.y - 3f32.sqrt() * 0.5).abs() < 1e-4);
-                assert!(a.half.y <= full.y + 1e-5 && a.half.y >= 0.4 * full.y - 1e-5);
-                for b in &s.mounts[k + 1..] {
-                    assert!(!overlap(a, b), "{a:?} {b:?}");
+            // Each side is two plates' (one's along the ground), so the suit has no holes.
+            let mut sides: std::collections::BTreeMap<(u32, u32), u32> =
+                std::collections::BTreeMap::new();
+            for f in &s.facets {
+                let [a, b, c] = f.corners;
+                assert!(a != b && b != c && a != c, "{f:?}");
+                for (x, y) in [(a, b), (b, c), (c, a)] {
+                    *sides.entry((x.min(y), x.max(y))).or_default() += 1;
                 }
             }
-            // Many plates are their full size (a capsule's rounded ends take smaller ones).
-            let whole = s.mounts.iter().filter(|m| m.half == full).count();
-            assert!(3 * whole > s.mounts.len(), "{whole} of {}", s.mounts.len());
-            // And little of it bare, counting the gap round each plate as covered.
-            let bare = bare(&parts, &s);
-            assert!(bare < 0.18, "{bare}");
+            let place = |n: u32| {
+                let c = s.corners[n as usize];
+                c.part
+                    .and_then(|k| parts.iter().find(|p| p.part == k))
+                    .map_or(c.at, |p| p.place.transform_point3(c.at))
+            };
+            for (&(x, y), &n) in &sides {
+                if n == 1 {
+                    assert!(place(x).z.max(place(y).z) < 0.02 * s.size, "{x} {y}");
+                } else {
+                    assert_eq!(n, 2, "{x} {y}");
+                }
+            }
+            // Its plates near the same size: none a sliver.
+            let plates = at_cast(&s, &parts);
+            #[allow(clippy::cast_precision_loss)]
+            let mean = plates.iter().map(|p| p.half.x).sum::<f32>() / plates.len() as f32;
+            let thin = plates.iter().filter(|p| p.half.y < 0.2 * mean).count();
+            assert!(thin * 20 < plates.len(), "{thin} of {}", plates.len());
         }
     }
 
@@ -1220,9 +1377,9 @@ mod tests {
     fn a_body_with_no_parts_takes_a_shell_from_its_setup() {
         let s = shell(&[], 1.84, 0.68, 1.0);
         assert!((s.size - 1.84).abs() < 1e-3);
-        assert!(!s.mounts.is_empty() && s.mounts.iter().all(|m| m.part.is_none()));
+        assert!(!s.facets.is_empty() && s.corners.iter().all(|c| c.part.is_none()));
         let plates = plates(&s, |_| Some(Affine3A::IDENTITY));
-        assert_eq!(plates.len(), s.mounts.len());
+        assert_eq!(plates.len(), s.facets.len());
         assert!((shell(&[], 0.0, 0.0, 1.0).size - HUMAN).abs() < 1e-3);
     }
 

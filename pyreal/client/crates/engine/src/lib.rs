@@ -110,6 +110,7 @@ pub mod puffs;
 pub mod renderer;
 pub mod rime;
 pub mod roles;
+pub mod rolling_death;
 pub mod rt;
 pub mod scene;
 pub mod shadows;
@@ -133,6 +134,7 @@ pub mod spell_sigil;
 pub mod stream;
 pub mod temporal;
 pub mod terrain;
+pub mod vapour;
 pub mod vendor_scale;
 pub mod water;
 pub mod wear_patterns;
@@ -740,8 +742,15 @@ impl Engine {
         if self.particles.on {
             self.particles.step(self.renderer.clock, camera.position);
             self.particles.pose(&mut self.scene);
+            crate::rolling_death::rehome(&mut self.particles.rolling, &self.cells);
             self.particles
                 .collect(camera.position, &camera.frustum(aspect), seen);
+            crate::rolling_death::place(
+                &mut self.particles.rolling,
+                &mut self.scene,
+                &mut self.cells,
+                self.renderer.clock,
+            );
             if let Some(l) = &self.land {
                 self.particles.lay_beams(|p| l.drawn_offset(p));
             }

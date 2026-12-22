@@ -7,9 +7,8 @@
 //!   in red, green and blue ([`flags::PACKED_SURFACE`](crate::asset::material::flags)); its kind
 //!   (for its metal) comes from its grit ([`material_kind`]), and its metal map says where it is
 //!   a metal ([`flags::HAS_METAL`](crate::asset::material::flags)).
-//! - **Models**: a pack model is drawn in place of the retail object of the same id (alongside it
-//!   for the few that lie over one, [`lays_over`]), its levels of detail linked as a degrade chain
-//!   at the pack's distances.
+//! - **Models**: a pack model is drawn in place of the retail object of the same id, its levels of
+//!   detail linked as a degrade chain at the pack's distances.
 //! - **Ground**: a pack ground material's picture is laid for the terrain types it covers, at its
 //!   own size in metres; its normal and surface, and a steep material's picture, go with it.
 //! - **The rest** is the open pack's ([`EnginePack::pack`]): its lights ([`crate::lamps`]),
@@ -21,7 +20,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use pyreal_art_pack::images::{BlockFormat, Image};
-pub use pyreal_art_pack::{lays_over, ArtPack, MaterialPart, PackLod, PackMaterial, PackModel};
+pub use pyreal_art_pack::{ArtPack, MaterialPart, PackLod, PackMaterial, PackModel};
 use pyreal_assets::art_pack::{DrawsOn, Fingerprint, Ground};
 use pyreal_primitives::DataId;
 

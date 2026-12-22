@@ -65,6 +65,15 @@ pub struct Pose {
     pub facing: Option<f32>,
     pub time: Option<f64>,
     pub stride: Option<(f32, f32)>,
+    /// Metres a second it climbs (falls when negative) beside its stride, facing along its flight
+    /// as a projectile does: it keeps no height over the ground.
+    pub fall: Option<f32>,
+    /// Its weenie's script table, which its Launch and Explode scripts come from.
+    pub table: Option<u32>,
+    /// Its Launch script played when it is made, at this intensity (a spell projectile's).
+    pub launch: Option<f32>,
+    /// Seconds its default script runs before the first frame ([`SCRIPT_PREROLL`] when not given).
+    pub preroll: Option<f64>,
     /// Swung round where it was put, its length pointing out (a weapon in a swing): the radius its
     /// foot keeps, metres, and degrees a second.
     pub swing: Option<(f32, f32)>,
@@ -105,7 +114,7 @@ pub struct Pose {
 }
 
 /// A body spec's `;KEY=VALUE` tail (`stance`, `motion`, `facing`, `time`, `stride`, `swing`, `dress`,
-/// `wear`, `script=SCRIPT@SECONDS`, the last three repeated, `lift`, `translucency`, `state`, `fade`,
+/// `wear`, `script=SCRIPT@SECONDS`, the last three repeated, `lift`, `fall`, `table`, `launch`, `preroll`, `translucency`, `state`, `fade`,
 /// `appear`, `vanish`, `hit`, `dissolve`, `id`, `placement`, `wcid`, `hidden`), split from the rest.
 fn pose(spec: &str) -> Result<(&str, Pose), String> {
     let mut it = spec.split(';');
@@ -122,6 +131,10 @@ fn pose(spec: &str) -> Result<(&str, Pose), String> {
             "facing" => p.facing = Some(n(v)?),
             "time" => p.time = Some(f64::from(n(v)?)),
             "lift" => p.lift = Some(n(v)?),
+            "fall" => p.fall = Some(n(v)?),
+            "table" => p.table = Some(hex(v)?),
+            "launch" => p.launch = Some(n(v)?),
+            "preroll" => p.preroll = Some(f64::from(n(v)?)),
             "translucency" => p.translucency = Some(n(v)?),
             "state" => p.state = Some(hex(v)?),
             "fade" => p.fade = Some(n(v)?),
@@ -562,8 +575,15 @@ pub fn make(
     }
     // Its default script (queued by its setup; a water golem's body is its emitters), run in its
     // idle long enough to fill them along the path its parts take.
+    if let Some(t) = spec.pose.table {
+        body.driver.script_table = Some(DataId(t));
+    }
     if scripted {
-        run(&mut body, SCRIPT_PREROLL);
+        run(&mut body, spec.pose.preroll.unwrap_or(SCRIPT_PREROLL));
+    }
+    if let Some(i) = spec.pose.launch {
+        // PlayScript Launch, which a server sends as it makes a spell projectile.
+        let _ = body.driver.play_script_type(0x4, i);
     }
     for c in [style, motion].into_iter().flatten() {
         let err = body.command(c);
@@ -693,7 +713,9 @@ pub fn gather(
             .filter(|_| b.skinned.is_none())
             .and_then(|p| p.rainbow(b.setup))
             .map(|p| pyreal_engine::pack::brew_colour(engine.renderer.clock, p));
-        if !b.driver.particles.is_empty() {
+        // A Rolling Death ball has no emitters, only what it sheds.
+        let rolling = pyreal_engine::rolling_death::element(&b.driver).is_some();
+        if !b.driver.particles.is_empty() || rolling {
             for g in engine.particles.missing_sprites(&b.driver) {
                 pyreal_engine::particles::prepare_sprite(engine, loader, store, g);
             }
@@ -711,6 +733,7 @@ pub fn gather(
             engine.particles.show = b.show;
             engine.particles.colour = colour;
             engine.particles.own_lights = own_lights;
+            engine.particles.object = b.object;
             engine.particles.gather(
                 &b.driver,
                 b.cell,
@@ -723,6 +746,7 @@ pub fn gather(
             engine.particles.show = pyreal_engine::appear::Show::Whole;
             engine.particles.colour = None;
             engine.particles.own_lights = false;
+            engine.particles.object = 0;
         }
         if b.setup.0 != 0 {
             // A whole pack model that follows its part carries its lamps with it.
@@ -804,7 +828,7 @@ pub fn place_all(
         b.draw_skin(engine, loader);
         let pick = ids.get(k).copied().flatten().unwrap_or(b.object);
         let packed = whole(engine, loader, store, b, pick, block);
-        if packed && !pyreal_engine::pack::lays_over(b.setup) {
+        if packed {
             b.remove(&mut engine.scene);
             n = 0;
         }
@@ -841,6 +865,26 @@ pub fn place_all(
     }
 }
 
+/// A body's whole model: its instance, its least scale and where its one part rests.
+type Whole = (u32, f32, Option<glam::Affine3A>);
+
+std::thread_local! {
+    /// Each body drawn whole as the pack's model, by its object number.
+    static WHOLE: std::cell::RefCell<std::collections::HashMap<u32, Whole>> =
+        std::cell::RefCell::default();
+}
+
+/// Where a body drawn whole stands, at `least` scale or more.
+fn whole_frame(b: &Body, least: f32, rest: Option<glam::Affine3A>) -> glam::Affine3A {
+    let scale = b.driver.scale.max(least);
+    // A one-part body's model follows its part as its motion table turns it.
+    rest.and_then(|rest| pyreal_engine::body::whole_with_part(&b.driver, rest, scale))
+        .unwrap_or_else(|| {
+            pyreal_engine::asset::object::frame_affine(&b.frame)
+                * glam::Affine3A::from_scale(glam::Vec3::splat(scale))
+        })
+}
+
 /// Draws a body the pack has a model for whole as that model, at the body's scale, as the client
 /// draws a server's object, its look picked by `pick`; whether it did.
 fn whole(
@@ -857,24 +901,34 @@ fn whole(
     let Some(mesh) = loader.pack_object(engine, store, b.setup, pick, Some(block)) else {
         return false;
     };
-    let scale = b
-        .driver
-        .scale
-        .max(loader.pack_least_scale(store, b.setup, pick, Some(block)));
-    // A one-part body's model follows its part as its motion table turns it.
-    let frame = pyreal_engine::body::resting_part(store, b.setup)
-        .and_then(|rest| pyreal_engine::body::whole_with_part(&b.driver, rest, scale))
-        .unwrap_or_else(|| {
-            pyreal_engine::asset::object::frame_affine(&b.frame)
-                * glam::Affine3A::from_scale(glam::Vec3::splat(scale))
-        });
+    let least = loader.pack_least_scale(store, b.setup, pick, Some(block));
+    let rest = pyreal_engine::body::resting_part(store, b.setup);
+    let frame = whole_frame(b, least, rest);
     let word = pyreal_engine::scene::faded(b.cell, 0.0);
-    engine
-        .scene
-        .add_dynamic(pyreal_engine::scene::Instance::at(
-            mesh, frame, b.object, word,
-        ))
-        .is_ok()
+    let Ok(i) = engine.scene.add_dynamic(pyreal_engine::scene::Instance::at(
+        mesh, frame, b.object, word,
+    )) else {
+        return false;
+    };
+    WHOLE.with(|w| w.borrow_mut().insert(b.object, (i, least, rest)));
+    true
+}
+
+/// Moves each body's whole model with it, as the client poses it each frame, and takes it away
+/// once its parts are hidden.
+fn pose_whole(engine: &mut Engine, b: &Body) {
+    WHOLE.with(|w| {
+        let mut w = w.borrow_mut();
+        let Some(&(i, least, rest)) = w.get(&b.object) else {
+            return;
+        };
+        if pyreal_engine::body::whole_hidden(&b.driver) {
+            engine.scene.remove_instance(i);
+            w.remove(&b.object);
+        } else {
+            engine.scene.set_transform(i, whole_frame(b, least, rest));
+        }
+    });
 }
 
 /// Advances every body `seconds` and moves its parts, placing again a body whose hidden part
@@ -892,6 +946,7 @@ pub fn advance(
         if b.update(&mut engine.scene) {
             b.place(engine, loader, store);
         }
+        pose_whole(engine, b);
         b.draw_skin(engine, loader);
     }
     stand(engine, bodies);

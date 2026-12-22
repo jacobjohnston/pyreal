@@ -153,6 +153,14 @@ pub fn resting_part(store: &RetailDatStore, setup: DataId) -> Option<Affine3A> {
     }
 }
 
+/// Whether the pack's whole model of an object is hidden as retail hides its parts: every part
+/// no-draw, as a NoDraw state or hook leaves a spell projectile at its impact.
+#[must_use]
+pub fn whole_hidden(driver: &MotionDriver) -> bool {
+    let parts = &driver.part_array.parts;
+    !parts.is_empty() && parts.iter().all(|p| p.no_draw())
+}
+
 /// Where the pack's whole model of a one-part object stands, at `scale` times the object's own,
 /// as its motion table turns or moves its part from `rest` ([`resting_part`]), as retail's part
 /// is drawn. `None` for an object of several parts.

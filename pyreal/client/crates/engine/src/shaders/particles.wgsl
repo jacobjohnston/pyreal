@@ -375,7 +375,7 @@ fn smoke_seen(in: PartOut, soft: f32) -> Seen {
     var out: Seen;
     out.additive = false;
     // It swells into being rather than appearing whole.
-    let a = smoothstep(0.0, 0.6, d) * smoothstep(0.0, 0.08, age) * in.alpha * SMOKE_OPACITY * soft;
+    let a = smoothstep(0.0, 1.0, d) * smoothstep(0.0, 0.08, age) * in.alpha * SMOKE_OPACITY * soft;
     out.colour = vec4<f32>(through_air(lit, in.world, dir, indoor), a);
     return out;
 }
@@ -523,7 +523,7 @@ const SHARD: u32 = 4097u;
 const SHARD_BODY: f32 = 0.4;
 const SHARD_SHEEN: f32 = 0.8;
 const SHARD_RIM: f32 = 1.5;
-const SHARD_RIM_WIDTH: f32 = 0.1;
+const SHARD_RIM_WIDTH: f32 = 0.07;
 const SHARD_FLASH: f32 = 1.2;
 // How much deeper its face's shade is than its colour (a power on it).
 const SHARD_DEEP: f32 = 2.2;
@@ -539,10 +539,10 @@ fn is_shard(flags: u32) -> bool {
     return (flags & 4099u) == SHARD && (flags >> 30u) == 0u;
 }
 
-// An armour spell's panel: a flat hexagon in its colour (its alpha's word), a point at its top and
-// bottom, brighter at its rim and as it turns edge-on, flashing white as it lands; whole, or the
-// half on either side of the line between its points. Laid over what is behind it as solid as its
-// spell's level. Its card is as wide as the hexagon's flats and as tall as its points.
+// An armour spell's panel: a flat triangle in its colour (its alpha's word), brighter at its rim
+// and as it turns edge-on, flashing white as it lands; whole, or the half on either side of the
+// line from its point to its base's middle. Laid over what is behind it as solid as its spell's
+// level. Its card is as wide as its base and as tall as its point, which leans with the card.
 fn shard_seen(in: PartOut) -> Seen {
     let w = bitcast<u32>(in.alpha);
     let tint = pow(vec3<f32>(f32(w >> 28u), f32((w >> 24u) & 15u), f32((w >> 20u) & 15u)) / 15.0, vec3<f32>(2.2));
@@ -555,10 +555,9 @@ fn shard_seen(in: PartOut) -> Seen {
     let flash = f32((w >> 8u) & 255u) / 255.0;
     let shows = f32(w & 255u) / 255.0;
     let shape = (in.flags >> 13u) & 3u;
-    // Its corners one from its middle.
-    let q = (in.uv * 2.0 - 1.0) * vec2<f32>(0.8660254, 1.0);
-    let flat = 0.8660254;
-    var edge = min(flat - abs(q.x), flat - (0.5 * abs(q.x) + flat * abs(q.y)));
+    // Its base along its card's foot, its point at the middle of its top.
+    let q = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
+    var edge = min(q.y + 1.0, min(2.0 * (q.x + 1.0) - (q.y + 1.0), 2.0 * (1.0 - q.x) - (q.y + 1.0)) * 0.4472136);
     if (shape != 0u) {
         edge = min(edge, q.x * select(-1.0, 1.0, shape == 2u));
     }
@@ -628,13 +627,16 @@ fn sigil_box(p: vec2<f32>, b: vec2<f32>) -> f32 {
     return length(max(d, vec2<f32>(0.0))) + min(max(d.x, d.y), 0.0);
 }
 
-// A hexagon's signed distance, a point up and down.
-fn sigil_hexagon(q: vec2<f32>) -> f32 {
-    let k = vec3<f32>(-0.866025404, 0.5, 0.577350269);
-    var p = abs(q.yx);
-    p -= 2.0 * min(dot(k.xy, p), 0.0) * k.xy;
-    p -= vec2<f32>(clamp(p.x, -k.z * 0.8, k.z * 0.8), 0.8);
-    return length(p) * sign(p.y);
+// An even triangle's signed distance, a point up, its middle at the card's.
+fn sigil_triangle(q: vec2<f32>) -> f32 {
+    let k = 1.732050808;
+    let r = 0.9;
+    var p = vec2<f32>(abs(q.x) - r, q.y + 0.26 + r / k);
+    if (p.x + k * p.y > 0.0) {
+        p = vec2<f32>(p.x - k * p.y, -k * p.x - p.y) / 2.0;
+    }
+    p.x -= clamp(p.x, -2.0 * r, 0.0);
+    return -length(p) * sign(p.y);
 }
 
 // A drop's signed distance, round below and pointed above.
@@ -775,9 +777,9 @@ fn sigil_distance(q: vec2<f32>, shape: u32) -> f32 {
             let handle = sigil_segment(q, vec2<f32>(0.0, 0.3), vec2<f32>(0.0, -0.95)) - 0.1;
             return min(head, handle);
         }
-        // A hexagonal plate, a point up, as the armour spells' are.
+        // A triangular plate, a point up, as the armour spells' are.
         case 16u: {
-            return sigil_hexagon(q);
+            return sigil_triangle(q);
         }
         // That plate cracked through.
         case 17u: {
@@ -785,7 +787,7 @@ fn sigil_distance(q: vec2<f32>, shape: u32) -> f32 {
             let b = sigil_segment(q, vec2<f32>(-0.15, 0.35), vec2<f32>(0.18, -0.15));
             let c = sigil_segment(q, vec2<f32>(0.18, -0.15), vec2<f32>(-0.05, -1.0));
             let crack = min(a, min(b, c)) - 0.13;
-            return max(sigil_hexagon(q), -crack);
+            return max(sigil_triangle(q), -crack);
         }
         default: {
             return 1.0;

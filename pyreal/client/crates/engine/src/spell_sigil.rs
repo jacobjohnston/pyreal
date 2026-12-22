@@ -40,8 +40,8 @@ pub enum Shape {
     Hammer = 14,
     /// Its own picture's shape, lit as a sigil's ([`crate::spell_marks`]).
     Picture = 15,
-    Hexagon = 16,
-    CrackedHexagon = 17,
+    Triangle = 16,
+    CrackedTriangle = 17,
 }
 
 /// Retail's coloured stars: red, orange, yellow, green, blue and purple.
@@ -153,7 +153,7 @@ pub fn sigil(id: u32, e: &ParticleEmitterInfo) -> Option<Sigil> {
         YELLOW => Shape::Shield,
         GREEN => Shape::Chevrons,
         BLUE => Shape::Snowflake,
-        WHITE => Shape::Hexagon,
+        WHITE => Shape::Triangle,
         _ => Shape::Circle,
     };
     Some(Sigil {
@@ -180,8 +180,8 @@ pub fn aura_shape(aura: u8, id: u32) -> Option<Option<Shape>> {
         n::BANE_COLD => (BLUE, Shape::Snowflake),
         n::BANE_ELECTRIC => (PURPLE, Shape::Bolt),
         n::BANE_ACID => (GREEN, Shape::Bubbles),
-        n::ARMOR_UP => (WHITE, Shape::Hexagon),
-        n::ARMOR_DOWN => (WHITE, Shape::CrackedHexagon),
+        n::ARMOR_UP => (WHITE, Shape::Triangle),
+        n::ARMOR_DOWN => (WHITE, Shape::CrackedTriangle),
         n::BANE_PIERCING => (ORANGE, Shape::Arrowhead),
         n::BANE_SLASHING => (YELLOW, Shape::Blade),
         n::BANE_BLUDGEONING => (PURPLE, Shape::Hammer),
@@ -329,10 +329,10 @@ mod tests {
         // A lock's spell keeps retail's stars.
         assert_eq!(aura_shape(n::AURA_OTHER, GREEN), Some(None));
         // Impenetrability's plate, Brittlemail's cracked.
-        assert_eq!(aura_shape(n::ARMOR_UP, WHITE), Some(Some(Shape::Hexagon)));
+        assert_eq!(aura_shape(n::ARMOR_UP, WHITE), Some(Some(Shape::Triangle)));
         assert_eq!(
             aura_shape(n::ARMOR_DOWN, WHITE),
-            Some(Some(Shape::CrackedHexagon))
+            Some(Some(Shape::CrackedTriangle))
         );
     }
 
@@ -347,7 +347,7 @@ mod tests {
         assert_eq!(shape(GREEN), Shape::Chevrons);
         assert_eq!(shape(BLUE), Shape::Snowflake);
         assert_eq!(shape(PURPLE), Shape::Circle);
-        assert_eq!(shape(WHITE), Shape::Hexagon);
+        assert_eq!(shape(WHITE), Shape::Triangle);
         // Any other picture stays retail's.
         assert!(sigil(0x0100_1234, &swarm).is_none());
     }

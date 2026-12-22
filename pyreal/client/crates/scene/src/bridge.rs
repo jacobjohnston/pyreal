@@ -670,6 +670,7 @@ impl Bridge {
                     self.numbers.remove(&drawn.number);
                     drawn.number = self.new_number(id);
                     shell.instances = std::mem::take(&mut drawn.instances);
+                    shell.whole = drawn.whole.take();
                     shell.parts = std::mem::take(&mut drawn.parts);
                     shell.last = drawn.last;
                     shell.show = Show::Going { age: 0.0 };
@@ -707,8 +708,10 @@ impl Bridge {
             drawn.creature = o.is_creature;
             let block = o.sim.position.as_ref().map(|p| p.cell.landblock().0);
             drawn.block = block.filter(|_| !o.is_player && o.sim.parent.is_none());
+            // Hidden as its parts are: a spell piece's model goes at its impact.
             let whole = setup
                 .filter(|_| drawn.skinned.is_none() && !o.is_player && o.sim.parent.is_none())
+                .filter(|_| !pyreal_engine::body::whole_hidden(&driver))
                 .and_then(|s| {
                     let mesh = loader.pack_object_for(
                         engine,
@@ -750,7 +753,7 @@ impl Bridge {
                 .filter(|_| !kept)
                 .and_then(|s| loader.matter_for(s, o.wcid))
                 .map(|k| (k, driver.translucency_original));
-            if whole.is_none_or(|(s, _)| pyreal_engine::pack::lays_over(s)) {
+            if whole.is_none() {
                 let parts = &driver.part_array;
                 self.pose(
                     engine,
@@ -792,6 +795,7 @@ impl Bridge {
             engine.particles.own_lights = own_lights;
             // What the player holds shows no effects of its own from their eyes; its light stays.
             engine.particles.unseen = drawn.fade >= 0.5;
+            engine.particles.object = drawn.number;
             self.gather(
                 engine,
                 loader,
@@ -807,6 +811,7 @@ impl Bridge {
             engine.particles.colour = None;
             engine.particles.own_lights = false;
             engine.particles.unseen = false;
+            engine.particles.object = 0;
             if defer {
                 loader.defer_pictures(None);
                 drawn.waiting.extend(loader.take_ticket());
@@ -1368,7 +1373,9 @@ impl Bridge {
         shadow: bool,
         held: bool,
     ) {
-        if driver.particles.is_empty() || !engine.particles.on {
+        // A Rolling Death ball has no emitters, only what it sheds.
+        let rolling = pyreal_engine::rolling_death::element(driver).is_some();
+        if driver.particles.is_empty() && !rolling || !engine.particles.on {
             return;
         }
         for g in engine.particles.missing_sprites(driver) {

@@ -3554,9 +3554,7 @@ impl AssetLoader {
                 },
             );
             self.stats.instances += usize::from(placed);
-            if !crate::pack::lays_over(id) {
-                return usize::from(placed);
-            }
+            return usize::from(placed);
         }
         if let Some(n) = self.place_later(engine, store, id, at, foliage, cell) {
             return n;
@@ -6071,9 +6069,7 @@ impl AssetLoader {
         {
             let object = self.next_object();
             self.add_instance(engine, Instance::at(mesh, at, object, OUTSIDE));
-            if !crate::pack::lays_over(id) {
-                return;
-            }
+            return;
         }
         let object = self.next_object();
         for (part, scroll) in object_parts_scrolled(store, id) {
