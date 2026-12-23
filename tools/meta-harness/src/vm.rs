@@ -8,7 +8,8 @@ use std::collections::BTreeMap;
 use pyreal_plugin_api::{CallError, Event, HostCalls, Limits, ScriptEngine, ScriptInstance, Value};
 use pyreal_plugin_host::automation::hunt;
 use pyreal_plugin_host::automation::metas;
-use pyreal_plugin_host::calls::{vtank_option, BOT_VERBS};
+use pyreal_plugin_host::automation::metawords;
+use pyreal_plugin_host::calls::BOT_VERBS;
 use pyreal_plugin_host::pattern::{first_match, Patterns};
 use pyreal_plugin_lua::LuauEngine;
 
@@ -61,10 +62,11 @@ impl Default for World {
 }
 
 /// Whether Pyreal's host takes `name` as an option a meta sets: one of VTank's names it maps to a
-/// feature, or one of the hunt's own (as `automation.set_option` in `calls.rs` reads it).
+/// feature or a setting, or one of the hunt's own (as `automation.set_option` in `calls.rs` reads
+/// it).
 #[must_use]
 pub fn option_answered(name: &str) -> bool {
-    vtank_option(name).is_some() || hunt::is_option(name)
+    metawords::reads_back(name) || hunt::is_option(name) || metawords::nothing_to_do(name)
 }
 
 /// What one chat line reached, by the calls the host saw while it was sent.
@@ -88,11 +90,16 @@ pub struct Host {
     store: BTreeMap<(String, String), Value>,
     patterns: Patterns,
     pub world: World,
+    /// What the character carries, by its id: each item's fields.
+    pub items: BTreeMap<i64, Value>,
+    /// Seconds gone by on the plugin's clock.
+    pub clock: f64,
     /// The next answer to the runner's `automation.metas_poll`.
     pub poll: Option<Value>,
     /// What the runner last published (`automation.metas_publish`).
     pub published: Option<Value>,
     timers: i64,
+    requests: i64,
     /// Lines the VM printed.
     pub console: Vec<String>,
     /// Calls no answer here is written for, by name, with how often.
@@ -149,10 +156,17 @@ impl Host {
                     .map_err(CallError::Failed)?;
                 first_match(re, &s(1))
             }
-            "time.clock" => Value::Num(1000.0),
+            "time.clock" => Value::Num(1000.0 + self.clock),
+            // The fifth of April 2026, 18:09:01.
+            "time.unix" => Value::Int(1_775_412_541),
             "task.timer" => {
                 self.timers += 1;
                 Value::Int(self.timers)
+            }
+            // Asked and never settled.
+            "act.request" => {
+                self.requests += 1;
+                Value::Int(self.requests)
             }
             "automation.running" => Value::from("off"),
             "automation.metas_poll" => self.poll.take().unwrap_or(Value::Nil),
@@ -176,7 +190,7 @@ impl Host {
                 }
             }
             "automation.option" => {
-                if vtank_option(&s(0)).is_some() {
+                if metawords::reads_back(&s(0)) {
                     Value::Bool(false)
                 } else {
                     Value::Nil
@@ -193,7 +207,14 @@ impl Host {
                         .collect(),
                     _ => Vec::new(),
                 };
-                match pyreal_plugin_host::botwords::read(&verb, &words) {
+                let word =
+                    pyreal_plugin_host::botwords::read(&verb, &words).and_then(|w| match w {
+                        pyreal_plugin_host::botwords::Word::MetaLine(line) => {
+                            Err(pyreal_plugin_host::botwords::meta_line_refused(&line))
+                        }
+                        w => Ok(w),
+                    });
+                match word {
                     Ok(_) => Value::map().with("ok", true),
                     Err(why) => {
                         if let Some(t) = self.trace() {
@@ -236,22 +257,86 @@ impl Host {
                 .and_then(|k| self.world.ints.get(&k))
                 .map_or(Value::Nil, |v| Value::Int(*v)),
             "object.exists" => Value::Bool(
-                args.first().and_then(Value::as_i64) == self.world.player.get("id").as_i64(),
+                args.first().and_then(Value::as_i64) == self.world.player.get("id").as_i64()
+                    || args
+                        .first()
+                        .and_then(Value::as_i64)
+                        .is_some_and(|id| self.items.contains_key(&id)),
             ),
             "object.get" => {
-                if args.first().and_then(Value::as_i64) == self.world.player.get("id").as_i64() {
+                if let Some(item) = args
+                    .first()
+                    .and_then(Value::as_i64)
+                    .and_then(|id| self.items.get(&id))
+                {
+                    item.get(&s(1)).clone()
+                } else if args.first().and_then(Value::as_i64)
+                    == self.world.player.get("id").as_i64()
+                {
                     self.world.player.get(&s(1)).clone()
                 } else {
                     Value::Nil
                 }
             }
-            "world.find" | "inventory.items" | "fellowship.members" => Value::List(Vec::new()),
-            "inventory.packs" => Value::List(Vec::new()),
+            "object.int" | "object.int64" | "object.float" | "object.string" | "object.bool"
+            | "object.distance" | "object.health" => {
+                let id = args.first().and_then(Value::as_i64).unwrap_or(0);
+                let what = op.trim_start_matches("object.");
+                let key = args
+                    .get(1)
+                    .map_or_else(|| what.to_owned(), |_| format!("{what}:{}", s(1)));
+                let fields = self.items.get(&id).unwrap_or(&self.world.player);
+                fields.get(&key).clone()
+            }
+            // An item with `on_ground` is in the world, any other the character's.
+            "inventory.items" => Value::List(
+                self.items
+                    .iter()
+                    .filter(|(_, item)| item.get("on_ground").is_nil())
+                    .map(|(id, _)| Value::Int(*id))
+                    .collect(),
+            ),
+            "world.find" => {
+                let nil = Value::Nil;
+                let filter = args.first().unwrap_or(&nil);
+                let matches = |item: &Value| {
+                    filter.as_map().into_iter().flatten().all(|(key, want)| {
+                        if key == "within" {
+                            return item.get("distance").as_f64() <= want.as_f64();
+                        }
+                        let field = if key == "class" && want.as_i64().is_some() {
+                            "class_id"
+                        } else {
+                            key.as_str()
+                        };
+                        item.get(field) == want
+                            || item
+                                .get(field)
+                                .as_f64()
+                                .is_some_and(|v| want.as_f64() == Some(v))
+                    })
+                };
+                Value::List(
+                    self.items
+                        .iter()
+                        .filter(|(_, item)| matches(item))
+                        .map(|(id, _)| Value::Int(*id))
+                        .collect(),
+                )
+            }
+            "magic.spell" => self.world.player.get(&format!("spell:{}", s(0))).clone(),
+            "fellowship.members" | "magic.known" => Value::List(Vec::new()),
+            "inventory.packs" => match self.world.player.get("packs") {
+                Value::Nil => Value::List(Vec::new()),
+                packs => packs.clone(),
+            },
+            "inventory.free_slots" => self.world.player.get("free_slots").clone(),
+            "session.info" => self.world.player.get("session").clone(),
+            "vendor.info" => self.world.player.get("vendor").clone(),
             "task.cancel"
             | "automation.metas_state"
             | "automation.metas_route"
             | "world.selection"
-            | "inventory.free_slots"
             | "inventory.open_container"
             | "ui.window"
             | "ui.close"
@@ -313,6 +398,7 @@ fn limits() -> Limits {
     Limits {
         memory_bytes: 1 << 30,
         call_budget_ms: 600_000.0,
+        stop_ms: 0.0,
         profile: false,
     }
 }
@@ -355,6 +441,19 @@ impl Vm {
         self.host.store.remove(&job_key);
         r?;
         Ok(self.host.store.remove(&result_key).unwrap_or(Value::Nil))
+    }
+
+    /// Run a script of its own in the VM (`dereth.meta` and `dereth.expr` at hand): the lines it
+    /// printed.
+    ///
+    /// # Errors
+    /// The script failed.
+    pub fn script(&mut self, source: &str) -> Result<Vec<String>, String> {
+        self.host.console.clear();
+        self.instance
+            .load(&mut self.host, "script", source)
+            .map_err(|e| e.message.clone())?;
+        Ok(std::mem::take(&mut self.host.console))
     }
 }
 
@@ -401,21 +500,48 @@ impl Runner {
             .with("kind", "choose")
             .with("name", name)
             .with("text", text);
-        self.host.poll = Some(
-            Value::map()
-                .with("asks", Value::List(vec![ask]))
-                .with("on", false),
-        );
-        self.host.published = None;
-        self.instance
-            .deliver(
-                &mut self.host,
-                &Event::new("task.timer", Value::map().with("id", self.timer)),
-            )
-            .map_err(|e| e.message.clone())?;
+        self.poll(vec![ask], false)?;
         self.host
             .published
             .take()
             .ok_or_else(|| "the runner published nothing".to_owned())
+    }
+    /// One poll of the runner's, as the host answers it: these asks, and whether the meta's switch
+    /// is on.
+    ///
+    /// # Errors
+    /// The runner's timer failed.
+    pub fn poll(&mut self, asks: Vec<Value>, on: bool) -> Result<(), String> {
+        let mut due = self.timers();
+        let asked = !asks.is_empty();
+        self.host.poll = Some(Value::map().with("asks", Value::List(asks)).with("on", on));
+        self.host.published = None;
+        self.timer(self.timer)?;
+        // A slow load sleeps between its slices, each a timer of its own.
+        while asked && due < self.timers() {
+            due += 1;
+            self.timer(due)?;
+        }
+        Ok(())
+    }
+
+    /// The timer `id` (from 1, in the order they were set) is due.
+    ///
+    /// # Errors
+    /// What it runs failed.
+    pub fn timer(&mut self, id: i64) -> Result<(), String> {
+        self.instance
+            .deliver(
+                &mut self.host,
+                &Event::new("task.timer", Value::map().with("id", id)),
+            )
+            .map(|_| ())
+            .map_err(|e| e.message.clone())
+    }
+
+    /// How many timers were set: the last one's `id`.
+    #[must_use]
+    pub fn timers(&self) -> i64 {
+        self.host.timers
     }
 }

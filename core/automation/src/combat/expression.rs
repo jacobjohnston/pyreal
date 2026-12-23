@@ -2,8 +2,9 @@
 //! (RynthAi's `MonsterMatchEvaluator`): `range>5 && name#drudge`.
 //!
 //! Values are text, as theirs are: a number where both sides read as one, else compared without
-//! case. Operators, lowest first: `||`, `&&`, the comparisons `== != < > <= >=` and `#` (the left
-//! matches the regular expression on the right, without case), `+ -`, `* / %`, and `( )`.
+//! case. Operators, lowest first: `||`, `&&`, the comparisons `== != < > <= >=` (a single `=` is
+//! `==`) and `#` (the left matches the regular expression on the right, without case), `+ -`,
+//! `* / %`, and `( )`.
 //! Variables: `true`, `false`, `name`, `species` (the creature type's name, empty where it is not
 //! known; its number where it is compared with one, which RynthAi has not), `typeid` (its weenie
 //! class), `maxhp`, `range` (metres), `hasshield` (always 0: a monster's wielded items are not
@@ -66,11 +67,16 @@ pub fn holds(expression: &str, m: &Monster, with: &Matching) -> bool {
         s: s.as_bytes(),
         text: s,
         at: 0,
+        depth: 0,
         m,
         with,
     };
-    truthy(&r.or())
+    let value = r.or();
+    r.depth <= MAX_DEPTH && truthy(&value)
 }
+
+/// The most brackets inside brackets an expression is read to.
+const MAX_DEPTH: usize = 100;
 
 fn truthy(s: &str) -> bool {
     !s.is_empty() && s != "0" && s != "false"
@@ -103,6 +109,8 @@ struct Reader<'a> {
     s: &'a [u8],
     text: &'a str,
     at: usize,
+    /// The brackets open; past [`MAX_DEPTH`] it stays there and the rest is not read.
+    depth: usize,
     m: &'a Monster,
     with: &'a Matching,
 }
@@ -183,6 +191,8 @@ impl Reader<'_> {
             ">"
         } else if self.char(b'<') {
             "<"
+        } else if self.char(b'=') {
+            "=="
         } else {
             return left;
         };
@@ -258,7 +268,16 @@ impl Reader<'_> {
     fn unary(&mut self) -> String {
         self.space();
         if self.char(b'(') {
+            self.depth += 1;
+            if self.depth > MAX_DEPTH {
+                self.at = self.s.len();
+                return String::new();
+            }
             let inner = self.or();
+            if self.depth > MAX_DEPTH {
+                return inner;
+            }
+            self.depth -= 1;
             self.space();
             self.char(b')');
             return inner;

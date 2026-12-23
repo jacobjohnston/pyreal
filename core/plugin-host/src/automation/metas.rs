@@ -112,7 +112,7 @@ pub fn list(dir: &Path) -> Vec<MetaFile> {
     out
 }
 
-/// A meta file's text.
+/// A meta file's text, in UTF-8 or an older program's Latin-1.
 ///
 /// # Errors
 /// It can't be read, or is too large.
@@ -122,7 +122,7 @@ pub fn read(path: &Path) -> Result<String, String> {
     if bytes.len() > MAX_BYTES {
         return Err(format!("{} is too large to be a meta.", path.display()));
     }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    Ok(super::loot_edit::decode(&bytes).0)
 }
 
 /// The meta of `files` called `name`, its file name with or without `.met` or `.af`, any case.
@@ -298,12 +298,21 @@ fn rules(v: &Value) -> &[Value] {
 }
 
 /// The states of a parsed meta in the order the file first names them, each with its rules'
-/// places in the file (from 1). A state only an action names has none.
+/// places in the file (from 1). A state only an action names has none. Case is ignored, a state
+/// called as its first rule spells it.
 #[must_use]
 pub fn states_of(v: &Value) -> Vec<(String, Vec<usize>)> {
+    let state = |r: &Value| r.get("state").as_str().unwrap_or("Default").to_owned();
+    let mut spelled: BTreeMap<String, String> = BTreeMap::new();
+    for s in rules(v).iter().map(state) {
+        spelled.entry(s.to_ascii_lowercase()).or_insert(s);
+    }
     let mut out: Vec<(String, Vec<usize>)> = Vec::new();
     let mut at = |s: &str| -> usize {
-        if let Some(i) = out.iter().position(|(n, _)| n == s) {
+        let s = spelled
+            .get(&s.to_ascii_lowercase())
+            .map_or(s, String::as_str);
+        if let Some(i) = out.iter().position(|(n, _)| n.eq_ignore_ascii_case(s)) {
             i
         } else {
             out.push((s.to_owned(), Vec::new()));
@@ -312,11 +321,12 @@ pub fn states_of(v: &Value) -> Vec<(String, Vec<usize>)> {
     };
     let mut named = Vec::new();
     for (i, r) in rules(v).iter().enumerate() {
-        let s = r.get("state").as_str().unwrap_or("Default");
-        let k = at(s);
+        let k = at(&state(r));
         named.push((k, i + 1));
         targets(r.get("action"), &mut |t| {
-            at(t);
+            if !t.is_empty() {
+                at(t);
+            }
         });
     }
     for (k, i) in named {
@@ -891,6 +901,12 @@ pub struct Metas {
     pub edit: super::meta_cmds::MetaEditing,
     /// Meta Debug as it was last written to the character's `[metas]` table.
     pub debug_kept: bool,
+    /// The meta's switch as that table holds it.
+    pub on_kept: bool,
+    /// What a meta's options set of Auto-Loot, by key, with what the character's file held then.
+    pub loot_set: std::collections::BTreeMap<&'static str, (String, Option<toml::Value>)>,
+    /// It was on at the watchdog's stop, and is kept on until a new run or the player's switch.
+    pub stopped_on: bool,
 }
 
 /// A meta file of the folder as [`Metas::refresh`] compares it: name, size and time written.
@@ -991,6 +1007,7 @@ impl Metas {
                 .with("kind", "choose")
                 .with("name", self.chosen.clone().unwrap_or_default())
                 .with("text", text)
+                .with("start", super::meta_edit::start_state(&self.edit.rules))
                 .with("meta", parsed),
         );
         Ok(())
@@ -1032,7 +1049,14 @@ impl Metas {
         e.warnings.clear();
         e.path.clear();
         e.saver.note("Macro cleared.", "");
-        self.to_runner.push_back(Value::map().with("kind", "clear"));
+        self.to_runner
+            .push_back(Value::map().with("kind", "clear").with("unloaded", true));
+    }
+
+    /// `line`, in a word a meta's lines alone answer, for the runner to carry out.
+    pub(super) fn run_line(&mut self, line: &str) {
+        self.to_runner
+            .push_back(Value::map().with("kind", "line").with("text", line));
     }
 
     /// The rules the runner says ran, kept by their own number for the panel. With Meta Debug on,
@@ -1279,6 +1303,7 @@ impl super::Native {
     pub(super) fn meta_ask_by(&mut self, a: MetaAsk, players: bool) -> Result<(), String> {
         match a {
             MetaAsk::Choose(file) => {
+                self.metas.stopped_on = false;
                 if self.engine.meta().is_some() {
                     self.engine_meta("", false, players)?;
                 }
@@ -1287,6 +1312,7 @@ impl super::Native {
             }
             MetaAsk::Switch(on) => {
                 if !on {
+                    self.metas.stopped_on = false;
                     self.metas.want_on = false;
                     self.metas.want_by_timer = false;
                     return self.engine_meta("", false, players);
@@ -1395,12 +1421,8 @@ impl super::Native {
                 )
             });
         };
-        // One that did not load is loaded again.
-        if self.metas.chosen.as_deref() != Some(m.file.as_str())
-            || !self.metas.seen.get("error").is_nil()
-        {
-            self.meta_ask(MetaAsk::Choose(m.file.clone()))?;
-        }
+        // The one chosen is loaded again too, from its first state (a meta that begins itself again).
+        self.meta_ask(MetaAsk::Choose(m.file.clone()))?;
         self.meta_ask(MetaAsk::Switch(true))?;
         Ok(format!("The meta {} is chosen and turned on.", m.name))
     }
@@ -1502,12 +1524,14 @@ impl super::Native {
         }
     }
 
-    /// The meta chose a route to walk (`nil`: it stopped its route).
+    /// The meta chose a route to walk (`nil`: it stopped its route): a new one each time, but one
+    /// chosen again only as automation starts again (`resumed`) goes on where it was.
     ///
     /// # Errors
     /// The route doesn't read, or no meta is on.
-    pub(crate) fn metas_route(&mut self, v: &Value) -> Result<(), String> {
+    pub(crate) fn metas_route(&mut self, v: &Value, resumed: bool) -> Result<(), String> {
         if v.is_nil() {
+            self.hunt.set_route(None);
             return self.engine.meta_route(&mut self.world, None);
         }
         let name = v
@@ -1517,8 +1541,68 @@ impl super::Native {
             .unwrap_or("the meta's route")
             .to_owned();
         let route = super::hunt::route_of(v, &name)?;
-        self.hunt.set_route(Some(std::sync::Arc::new(route)));
+        let route = std::sync::Arc::new(route);
+        if resumed {
+            self.hunt.set_route(Some(route));
+        } else {
+            self.hunt.load_route(route);
+        }
         self.engine.meta_route(&mut self.world, Some(&name))
+    }
+
+    /// RynthAi's `NavrouteEmpty`: no route, one with no points of its own, or one walked once to
+    /// its end.
+    #[must_use]
+    pub(crate) fn route_empty(&self) -> bool {
+        use pyreal_automation::RouteKind;
+        self.hunt
+            .route()
+            .is_none_or(|r| r.points.is_empty() || r.kind == RouteKind::Follow)
+            || self.hunt.route_finished()
+    }
+
+    /// Why a give of every match leaves `id` out (RynthAi's `ItemProtectionReason`), or `None`.
+    #[must_use]
+    pub(crate) fn give_kept(
+        &self,
+        frame: &crate::HookFrame<'_>,
+        id: pyreal_primitives::ObjectId,
+        to_player: bool,
+    ) -> Option<&'static str> {
+        /// Int property 114, `Attuned`.
+        const ATTUNED: u32 = 114;
+        let name = frame.world.weenie(id)?.pwd.name.trim().to_lowercase();
+        if self.items_in_use().contains(&name) {
+            return Some("on your weapon or consumable lists");
+        }
+        let safety = frame.view.sell_safety(id);
+        let attuned =
+            safety.attuned || crate::reads::int(frame.world, id, ATTUNED).is_some_and(|v| v > 0);
+        if attuned && to_player {
+            return Some("attuned");
+        }
+        safety.retained.then_some("retained")
+    }
+
+    /// Metres over the ground from `from` to the route's nearest point to walk to (RynthAi's
+    /// `DistAnyRoutePT_GE`); `None` with no such point.
+    #[must_use]
+    pub(crate) fn route_distance(&self, from: &pyreal_automation::Place) -> Option<f64> {
+        use pyreal_automation::Waypoint;
+        let on_map = |p| crate::places::global(&super::inventory::position_of(p));
+        let (x, y, _) = on_map(from);
+        self.hunt
+            .route()?
+            .points
+            .iter()
+            .filter_map(|p| match p {
+                Waypoint::Walk(at) | Waypoint::Doorway(at) => {
+                    let (px, py, _) = on_map(at);
+                    Some(pyreal_primitives::num::math::hypot(px - x, py - y))
+                }
+                _ => None,
+            })
+            .min_by(f64::total_cmp)
     }
 
     /// The chosen meta and its switch, written to the character's `[metas]` table when they
@@ -1526,10 +1610,16 @@ impl super::Native {
     pub(super) fn keep_metas(&mut self) {
         let now = (self.metas.chosen.clone(), self.engine.meta().is_some());
         let debug = self.metas.edit.debug;
-        if now == self.metas_kept && debug == self.metas.debug_kept {
+        let stopped = self.engine.hard_stop().is_some();
+        self.metas.stopped_on = stopped && !now.1 && (self.metas.stopped_on || self.metas_kept.1);
+        // The switch stays kept on while a login waits for the runner to turn it on.
+        let on =
+            now.1 || self.metas.want_on || self.metas.stopped_on || self.dun_nav_to.took_meta_off();
+        if now == self.metas_kept && debug == self.metas.debug_kept && on == self.metas.on_kept {
             return;
         }
         self.metas.debug_kept = debug;
+        self.metas.on_kept = on;
         if self.metas_kept.1 && !now.1 {
             let route = match (&self.where_to_hunt.route, &self.files) {
                 (Some(name), Some(f)) => super::hunt::load_route(&f.routes_dir(), name).ok(),
@@ -1537,8 +1627,6 @@ impl super::Native {
             };
             self.hunt.set_route(route);
         }
-        // The switch stays kept on while a login waits for the runner to turn it on.
-        let on = now.1 || self.metas.want_on;
         self.metas_kept = now;
         if self.files.is_none() {
             return;
@@ -1579,6 +1667,25 @@ mod tests {
         assert_eq!(legacy_route_name("nav0__MatronHive1_nav"), "MatronHive1");
         assert_eq!(legacy_route_name("nav12_Hive_Loop"), "Hive Loop");
         assert_eq!(legacy_route_name("navigate"), "navigate");
+    }
+
+    #[test]
+    fn a_meta_in_an_older_text_keeps_its_letters() {
+        let dir = std::env::temp_dir().join(format!("pyreal-meta-latin1-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch");
+        let path = dir.join("Caf\u{e9}.af");
+        let text =
+            "STATE: {Default}\n\tIF:\tChatMatch {Caf\u{e9} is open}\n\t\tDO:\tChat {Ol\u{e9}}\n";
+        let latin1: Vec<u8> = text.chars().map(|c| c as u8).collect();
+        std::fs::write(&path, latin1).expect("writes");
+        assert_eq!(read(&path).as_deref(), Ok(text));
+        // The editor opens it with the same letters.
+        let kept = format!("{:?}", crate::automation::meta_edit::load(&path));
+        assert!(
+            kept.contains("Caf\u{e9} is open") && kept.contains("Ol\u{e9}"),
+            "{kept}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1749,6 +1856,23 @@ STATE: {Sell}\n\
         );
         assert!(find(&files, "Lugian Citadl").is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_state_named_in_another_case_is_the_same_state() {
+        let v = parse(
+            "STATE: {Default} ~~ {\n\tIF:\tAlways\n\t\tDO:\tSetState {hunt}\n~~ }\n\
+             STATE: {Hunt} ~~ {\n\tIF:\tAlways\n\t\tDO:\tCallState {gone} {DEFAULT}\n~~ }\n",
+        )
+        .expect("reads");
+        assert_eq!(
+            states_of(&v),
+            [
+                ("Default".to_owned(), vec![1]),
+                ("Hunt".to_owned(), vec![2]),
+                ("gone".to_owned(), vec![]),
+            ]
+        );
     }
 
     #[test]

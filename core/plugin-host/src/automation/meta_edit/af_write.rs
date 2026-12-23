@@ -74,6 +74,15 @@ fn write_rule(w: &mut String, r: &MetaRule) {
     *w += NL;
 }
 
+/// Whether each brace in `text` is closed, so it can stand in a brace group.
+fn closed(text: &str) -> bool {
+    let mut depth = 0i32;
+    text.bytes().all(|b| {
+        depth += i32::from(b == b'{') - i32::from(b == b'}');
+        depth >= 0
+    }) && depth == 0
+}
+
 fn part<'a>(parts: &[&'a str], i: usize, or: &'a str) -> &'a str {
     parts.get(i).copied().unwrap_or(or)
 }
@@ -97,8 +106,23 @@ fn condition(w: &mut String, r: &MetaRule, indent: &str) {
         return;
     }
     let data = r.condition_data.as_str();
-    let parts: Vec<&str> = data.split(',').collect();
+    // A name may hold commas itself: what follows it is counted from the end.
+    let named = match r.condition {
+        Cond::ItemCountLe | Cond::ItemCountGe => 2,
+        Cond::MobsByName => 3,
+        _ => usize::MAX,
+    };
+    let mut parts: Vec<&str> = data.rsplitn(named, ',').collect();
+    parts.reverse();
     match r.condition {
+        // Spaces at the ends of the text are part of it, and braces or a comment mark in it are
+        // read as text only inside braces.
+        Cond::ChatMessage | Cond::Expression
+            if closed(data)
+                && (data != data.trim() || data.contains(['{', '}']) || data.contains("~~")) =>
+        {
+            *w += &format!("{kw} {{{data}}}");
+        }
         Cond::ChatMessage
         | Cond::Expression
         | Cond::PackSlotsLe
@@ -174,18 +198,12 @@ fn action(w: &mut String, r: &MetaRule, indent: &str) {
             );
         }
         Act::SetOption => {
-            *w += &format!(
-                "{kw} {{{}}} {{{}}}",
-                part(&parts, 0, ""),
-                part(&parts, 1, "")
-            );
+            let (option, value) = data.split_once(';').unwrap_or((data, ""));
+            *w += &format!("{kw} {{{option}}} {{{value}}}");
         }
         Act::GetOption => {
-            *w += &format!(
-                "{kw} {{{}}} {{{}}}",
-                part(&parts, 1, ""),
-                part(&parts, 0, "")
-            );
+            let (variable, option) = data.split_once(';').unwrap_or((data, ""));
+            *w += &format!("{kw} {{{option}}} {{{variable}}}");
         }
         Act::CreateView => {
             let (name, xml) = data.split_once(';').unwrap_or((data, ""));

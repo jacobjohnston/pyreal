@@ -25,7 +25,18 @@ fn every_fixture_reads_and_writes_back_as_rynthai_writes_it() {
     ] {
         let meta = load(&fixture(name));
         let ours = af_write::write(&meta.rules, &meta.navs);
-        assert_eq!(ours, rynthai_text(name), "{name}");
+        // RynthAi loses a name with a comma in it and what follows a `~~` in an expression, which
+        // are kept here.
+        let rynthai = rynthai_text(name)
+            .replace(
+                "MobsInDist_Name 5.5  Sneaker {Drudge}",
+                "MobsInDist_Name 3 5.5 {Drudge, Sneaker}",
+            )
+            .replace(
+                "Expr getcharintprop[25]<30 ~~ inside",
+                "Expr {getcharintprop[25]<30 ~~ inside}",
+            );
+        assert_eq!(ours, rynthai, "{name}");
     }
 }
 
@@ -342,6 +353,38 @@ fn a_met_nested_deeper_than_sixteen_tables_stops_there_and_says_so() {
 }
 
 #[test]
+fn an_af_nested_without_end_stops_there_and_says_so() {
+    let head = "STATE: {Hunt} ~~ {\n\tIF:\t";
+    let tail = "\t\tDO:\tNone\n~~ }\n";
+    // A Not of a Not, and an All in an All, thousands deep.
+    let nots = format!("{head}{}Always\n{tail}", "Not ".repeat(20_000));
+    let mut alls = format!("{head}All\n");
+    for i in 0..2_000 {
+        alls.push_str(&"\t".repeat(i + 2));
+        alls.push_str("All\n");
+    }
+    alls.push_str(tail);
+    for text in [nots, alls] {
+        let meta = af_read::read(&text);
+        assert!(
+            meta.warnings[0].contains("nested more than 64 deep"),
+            "{:?}",
+            meta.warnings
+        );
+        assert_eq!(meta.rules.len(), 1);
+    }
+}
+
+#[test]
+fn a_comment_with_a_letter_outside_ascii_where_a_name_s_mark_ends_is_a_comment() {
+    assert_eq!(af_read::rule_name("~~ abcd\u{e9}f"), None);
+    assert_eq!(
+        af_read::rule_name("~~ @name \u{e9}t\u{e9}").as_deref(),
+        Some("\u{e9}t\u{e9}")
+    );
+}
+
+#[test]
 fn a_number_a_met_holds_that_is_not_known_is_warned_of_by_rule() {
     let meta = met_read::read(&met_of(40, 99, "i\n0\n"));
     assert_eq!(meta.rules[0].condition, Cond::Never);
@@ -551,4 +594,84 @@ fn the_player_s_metas_read_and_write_back_steadily() {
         );
     }
     assert!(read > 0, "the folder holds no meta");
+}
+
+#[test]
+fn a_view_of_several_lines_is_kept_when_the_af_is_edited_again() {
+    let met = std::fs::read(fixture("test.met")).unwrap();
+    let meta = met_read::read(&met);
+    let once = af_write::write(&meta.rules, &meta.navs);
+    assert!(once.contains("Stop"), "{once}");
+    let back = af_read::read(&once);
+    assert!(back.warnings.is_empty(), "{:?}", back.warnings);
+    assert_eq!(af_write::write(&back.rules, &back.navs), once);
+}
+
+#[test]
+fn a_met_with_a_rule_left_empty_still_reads_and_texts_keep_their_spaces_and_commas() {
+    let read = |ctype: i32, cdata: &str| {
+        let meta = met_read::read(&met_of(ctype, 0, cdata));
+        assert!(meta.warnings.is_empty(), "{:?}", meta.warnings);
+        let (_, parsed) = runner_meta(&meta.rules, &meta.navs).unwrap_or_else(|e| panic!("{e}"));
+        parsed.get("rules").as_list().unwrap_or_default()[0]
+            .get("condition")
+            .clone()
+    };
+    let fields = |rows: &str, n: usize| format!("TABLE\n2\nk\nv\nn\nn\n{n}\n{rows}");
+    // An expression, a chat pattern and a Not with nothing in them.
+    let empty = read(26, &fields("s\ne\ns\n\n", 1));
+    assert_eq!(empty.get("kind").as_str(), Some("expr"));
+    assert_eq!(empty.get("data").get("e").as_str(), Some(""));
+    assert_eq!(read(4, "s\n\n").get("data").as_str(), Some(""));
+    assert_eq!(
+        read(21, "TABLE\n2\nK\nV\nn\nn\n0\n").get("data").as_list(),
+        Some(&[][..])
+    );
+    assert_eq!(
+        read(4, "s\n says, \"go\" \n").get("data").as_str(),
+        Some(" says, \"go\" ")
+    );
+    let named = read(12, &fields("s\nn\ns\nMug, Large\ns\nc\ni\n5\n", 2));
+    assert_eq!(named.get("data").get("n").as_str(), Some("Mug, Large"));
+    assert_eq!(named.get("data").get("c").as_i64(), Some(5));
+    let mobs = "s\nn\ns\n^Drudge (A,B){1,2}$\ns\nc\ni\n3\ns\nr\nd\n12.5\n";
+    let mobs = read(13, &fields(mobs, 3));
+    assert_eq!(
+        mobs.get("data").get("n").as_str(),
+        Some("^Drudge (A,B){1,2}$")
+    );
+    assert_eq!(mobs.get("data").get("c").as_i64(), Some(3));
+}
+
+/// A `.met`'s text holds one brace alone; the runner takes the rule as it is.
+#[test]
+fn a_mets_lone_braces_reach_the_runner() {
+    let say = |line: &str| MetaRule {
+        state: "Default".into(),
+        condition: Cond::Always,
+        action: Act::Chat,
+        action_data: line.into(),
+        ..MetaRule::default()
+    };
+    let rules = [say("say {go"), say("go} now"), say("a {b} c")];
+    let navs = Navs::default();
+    assert!(runner_meta(&rules, &navs).is_err());
+    let (_, parsed) = runner_meta_with_lone_braces(&rules, &navs).expect("read");
+    let read = parsed.get("rules").as_list().unwrap_or_default();
+    let line = |i: usize| read[i].get("action").get("data").as_str();
+    assert_eq!(line(0), Some("say {go"));
+    assert_eq!(line(1), Some("go} now"));
+    assert_eq!(line(2), Some("a {b} c"));
+    assert!(runner_meta_with_lone_braces(&rules[2..], &navs).is_none());
+}
+
+/// A `.met` that writes an option's value as true or false, not text, keeps it.
+#[test]
+fn a_mets_true_and_false_are_read_as_an_options_value() {
+    let text = "1\nCondAct\n5\nCType\nAType\nCData\nAData\nState\nn\nn\nn\nn\nn\n1\n\
+                i\n1\ni\n12\ni\n0\nTABLE\n2\nk\nv\nn\nn\n2\ns\no\ns\nOpenDoors\n\
+                s\nv\nb\nTrue\ns\nDefault\n";
+    let meta = met_read::read(text.as_bytes());
+    let written = af_write::write(&meta.rules, &meta.navs);
+    assert!(written.contains("SetOpt {OpenDoors} {True}"), "{written}");
 }

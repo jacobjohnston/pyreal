@@ -7,7 +7,7 @@
 -- the milliseconds), and returns the API table (whose entries become read-only globals) and the
 -- event dispatcher (which the engine keeps and never exposes).
 
-local hostcall, compile, traceback, libraries, budget_left, load_time = ...
+local hostcall, compile, traceback, libraries, budget_left, load_time, budget_spent, slots = ...
 
 -- The library's `string.find` of a plain text, `string.split` and `table.move` run to their end in
 -- one step the time budget cannot stop, so work too long for one step is done here in several.
@@ -161,6 +161,10 @@ api.chat = {
 -- given (with the meta's expression variables, `env`); a bot's command word (/vt, /ra, /mt, /ub)
 -- the host refuses to send is left with a line in the console.
 local function meta_line(line, engine, env)
+	-- An empty line says nothing.
+	if string.match(line, "^%s*$") ~= nil then
+		return
+	end
 	if engine ~= nil and engine.command ~= nil and engine.command(line, env, engine.note) == true then
 		return
 	end
@@ -192,6 +196,8 @@ api.commands = {
 }
 
 -- Tasks ------------------------------------------------------------------------------------------
+
+local tasks = setmetatable({}, { __mode = "k" }) -- the coroutines `task.spawn` made
 
 local function report(err)
 	hostcall("task.error", tostring(err))
@@ -226,6 +232,7 @@ api.task = {
 	spawn = function(fn, ...)
 		assert(type(fn) == "function", "task.spawn(fn, ...): fn must be a function")
 		local co = coroutine.create(fn)
+		tasks[co] = true
 		resume(co, ...)
 		return co
 	end,
@@ -240,6 +247,17 @@ api.task = {
 	-- so that a task's long loop can sleep before it is stopped.
 	budget_left = function()
 		return budget_left()
+	end,
+	-- `task.checkpoint()`, between the pieces of long work: in a task, once the entry has spent a
+	-- quarter of its budget, the work goes on in the plugin's next entry, which may come in the
+	-- same frame while the host has time there. Elsewhere it does nothing.
+	checkpoint = function()
+		local co = coroutine.running()
+		if co ~= nil and tasks[co] and coroutine.isyieldable() and budget_spent() >= 0.25 then
+			local id = hostcall("task.soon")
+			timers[id] = { co = co }
+			coroutine.yield()
+		end
 	end,
 }
 
@@ -279,6 +297,11 @@ api.files = {
 	save_data = function(path, text)
 		assert(type(path) == "string" and type(text) == "string", "files.save_data(path, text) takes two strings")
 		return hostcall("files.save_data", path, text)
+	end,
+	-- A report the next one replaces, written in the background (at most 64 KiB).
+	publish_data = function(path, text)
+		assert(type(path) == "string" and type(text) == "string", "files.publish_data(path, text) takes two strings")
+		return hostcall("files.publish_data", path, text)
 	end,
 }
 
@@ -528,7 +551,7 @@ api.items = {
 		return request("items.give", { id = id, target = target, count = count })
 	end,
 	wield = function(id, opts)
-		return request("items.wield", { id = id, purpose = opts and opts.purpose })
+		return request("items.wield", { id = id, purpose = opts and opts.purpose, offhand = opts and opts.offhand })
 	end,
 	unwield = function(id, opts)
 		return request("items.unwield", { id = id, purpose = opts and opts.purpose })
@@ -791,6 +814,10 @@ api.nav = {
 			direction = opts.direction,
 		})
 	end,
+	-- `nav.sit()`: sit until the movement is stopped, replaced or interrupted, then stand.
+	sit = function()
+		return request("nav.sit", {})
+	end,
 	-- `nav.motion(kind, ms, { walk })`: hold one movement control (`forward`, `backward`,
 	-- `strafe_left`, `strafe_right`, `turn_left`, `turn_right`) for `ms`, then let go; with no
 	-- `ms`, until `nav.release(kind)`.
@@ -1019,6 +1046,15 @@ api.automation = {
 			-- RynthAi's ranav[]: the route walked, as one JSON line.
 			nav = function()
 				return hostcall("automation.nav")
+			end,
+			-- Whether the route walked is none, has no points or is walked to its end (`NavEmpty`).
+			route_empty = function()
+				return hostcall("automation.route_empty") == true
+			end,
+			-- Metres over the ground to the route's nearest point to walk to, or nil.
+			route_distance = function()
+				local p = api.game.player.position
+				return p and p.x and hostcall("automation.route_distance", p.cell, p.x, p.y) or nil
 			end,
 			set_option = function(name, value)
 				local r = hostcall("automation.set_option", tostring(name), value)
@@ -1387,6 +1423,10 @@ api.game = {
 		end,
 	}),
 }
+
+-- The equipment slots by name (`game.slots`), each its bit of the location mask an object's
+-- `slot` holds, read only.
+api.game.slots = table.freeze(slots)
 
 -- The game's own data, read only (`game.data`): a landblock's terrain and cells, a dungeon cell's
 -- place, portals and floor, for maps.
@@ -1995,10 +2035,44 @@ builtin["dereth.meta"] = function()
 	local meta_meta = { __index = meta_methods }
 	local X = api.require("dereth.expr")
 
+	-- What went wrong in a meta's rule: told by its engine (once a meta), else in the console.
+	local function complain(m, text)
+		local e = m.engine
+		if e ~= nil and e.note ~= nil then
+			e.note(text, true)
+		else
+			api.print(text)
+		end
+	end
+
+	-- An action run so that its failure ends it alone: the actions and rules after it still run.
+	local function run_action(fn, ctx)
+		local state = ctx.meta.state
+		local ok, err = pcall(fn, ctx)
+		if not ok then
+			-- Stopped by the time budget, the action is not at fault.
+			if budget_left() <= 0 then
+				error(err, 0)
+			end
+			complain(ctx.meta, "meta: an action failed in " .. state .. ": " .. tostring(err))
+		end
+	end
+
+	-- Runs the rest of `left`'s actions; it stays the meta's `left` if the time budget stops them.
+	local function run_actions(left)
+		local m = left.ctx.meta
+		m.left = left
+		while left.at < left.as.n do
+			left.at = left.at + 1
+			run_action(left.as[left.at], left.ctx)
+		end
+		m.left = left.over
+	end
+
 	local function count_items(name)
-		local n = 0
+		local n, want = 0, string.lower(name)
 		for _, it in ipairs(api.game.inventory.items()) do
-			if it.name == name then
+			if string.lower(it.name or "") == want then
 				n = n + (it.stack or 1)
 			end
 		end
@@ -2112,9 +2186,9 @@ builtin["dereth.meta"] = function()
 					if m ~= nil then
 						ctx.captures = m.groups
 						for k, v in pairs(m.named) do
-							ctx.meta.vars["capturegroup_" .. k] = v
+							ctx.meta.env.set("vars", "capturegroup_" .. k, v)
 						end
-						ctx.meta.vars.capturecolor = ty
+						ctx.meta.env.set("vars", "capturecolor", ty)
 						return true
 					end
 				end
@@ -2359,7 +2433,7 @@ builtin["dereth.meta"] = function()
 	end
 	function M.call_state(name, back)
 		return function(ctx)
-			table.insert(ctx.meta.stack, back or ctx.meta.state)
+			ctx.meta:call(back or ctx.meta.state)
 			ctx.meta:set_state(name)
 		end
 	end
@@ -2375,7 +2449,10 @@ builtin["dereth.meta"] = function()
 	-- engine, a command the engine answers (VTank's own, say) goes to it instead.
 	function M.chat(line)
 		return function(ctx)
-			meta_line(line, ctx and ctx.meta.engine, ctx and ctx.meta.env)
+			-- An empty line (an expression that says nothing) is no line.
+			if line ~= "" then
+				meta_line(line, ctx and ctx.meta.engine, ctx and ctx.meta.env)
+			end
 		end
 	end
 	-- As `chat`, the line being an expression's value.
@@ -2404,7 +2481,7 @@ builtin["dereth.meta"] = function()
 			local m = ctx.meta
 			if m.engine ~= nil and m.engine.route ~= nil then
 				m.route = route
-				m.engine.route(route)
+				m.engine.route(route, ctx.resumed)
 				return
 			end
 			if m.walking then
@@ -2493,10 +2570,10 @@ builtin["dereth.meta"] = function()
 		return function(ctx)
 			local e = ctx.meta.engine
 			if e ~= nil and e.option ~= nil then
-				ctx.meta.vars[var] = e.option(name)
+				ctx.meta.env.set("vars", var, e.option(name))
 				return
 			end
-			ctx.meta.vars[var] = ctx.meta.options[string.lower(name)]
+			ctx.meta.env.set("vars", var, ctx.meta.options[string.lower(name)])
 		end
 	end
 	-- A meta view: VTank's view markup shown as a plugin window (see `meta.view`).
@@ -2520,9 +2597,7 @@ builtin["dereth.meta"] = function()
 	function M.multiple(...)
 		local as = table.pack(...)
 		return function(ctx)
-			for i = 1, as.n do
-				as[i](ctx)
-			end
+			run_actions({ as = as, at = 0, ctx = ctx, over = ctx.meta.left })
 		end
 	end
 	function M.lua(fn)
@@ -2553,13 +2628,26 @@ builtin["dereth.meta"] = function()
 			listeners = {},
 			option_listeners = {},
 			options = {},
-			vars = {},
+			vars = t.vars or {},
 			views = {},
 			need_to_buff = t.need_to_buff,
 			engine = t.engine,
 			kill_since = api.os.clock(),
 		}, meta_meta)
 		assert(m.states[m.state] ~= nil, "meta.new: no state " .. tostring(m.state))
+		-- The name `k` is kept under, in whatever case, or nil.
+		local function kept_name(s, k)
+			if s[k] ~= nil or type(k) ~= "string" then
+				return k
+			end
+			local l = string.lower(k)
+			for name in pairs(s) do
+				if type(name) == "string" and string.lower(name) == l then
+					return name
+				end
+			end
+			return nil
+		end
 		local function kept(scope)
 			local key = "dereth.meta." .. scope
 			return setmetatable({}, {
@@ -2571,7 +2659,17 @@ builtin["dereth.meta"] = function()
 					if not ok or s == nil then
 						return nil
 					end
-					return s[k]
+					local name = kept_name(s, k)
+					local v = name and s[name]
+					-- A list is kept as its text; what a function changes in it is kept in turn.
+					local l = X.read_list(v)
+					if l == nil then
+						return v
+					end
+					X.keep_list(l, function()
+						m.env.set(scope, k, l)
+					end)
+					return l
 				end,
 				__clear = function()
 					pcall(function()
@@ -2584,9 +2682,9 @@ builtin["dereth.meta"] = function()
 						local st = scope == "pvars" and api.store.character or api.store.global
 						local s = st[key] or {}
 						if type(v) == "table" and getmetatable(v) ~= nil then
-							v = X.str(v)
+							v = X.list_text(v) or X.str(v)
 						end
-						s[k] = v
+						s[kept_name(s, k) or k] = v
 						st[key] = s
 					end)
 				end,
@@ -2597,13 +2695,39 @@ builtin["dereth.meta"] = function()
 		return m
 	end
 
+	-- The most calls a meta that never returns keeps.
+	local MAX_CALLS = 1024
+
+	-- `back` kept for the next return.
+	function meta_methods:call(back)
+		if #self.stack >= MAX_CALLS then
+			table.remove(self.stack, 1)
+		end
+		table.insert(self.stack, back)
+	end
+
+	-- The meta's state called `name`, in whatever case, or nil.
+	function meta_methods:state_named(name)
+		if self.states[name] ~= nil then
+			return name
+		end
+		local l = string.lower(tostring(name))
+		for s in pairs(self.states) do
+			if string.lower(s) == l then
+				return s
+			end
+		end
+		return nil
+	end
+
 	function meta_methods:set_state(name, again)
+		name = self:state_named(name) or name
 		assert(self.states[name] ~= nil, "meta: no state " .. tostring(name))
 		if name ~= self.state or again or self.once then
 			local old = self.state
 			self.state = name
 			self.entries = self.entries + 1
-			self.ran = {}
+			self.ran, self.before = {}, nil
 			self.since = api.os.clock()
 			self.since_persist = self.since
 			self.watchdog = nil
@@ -2655,7 +2779,7 @@ builtin["dereth.meta"] = function()
 		if moved >= w.metres then
 			w.at, w.since = p, now
 		elseif now - w.since >= w.seconds then
-			table.insert(self.stack, self.state)
+			self:call(self.state)
 			-- No rule sent it there, whatever ran last.
 			self.last_rule = nil
 			self:set_state(w.state, true)
@@ -2673,14 +2797,32 @@ builtin["dereth.meta"] = function()
 			local run = e.running()
 			if run == "paused" or run == "stopped" then
 				self.held = true
+				self.left, self.unheard = nil, nil
 				self.chat, self.chat_types, self.events = {}, {}, {}
 				return
 			end
 			if self.held then
 				self.held = nil
-				self.ran = {}
+				self.before, self.ran = self.ran, {}
 				self.since = api.os.clock()
 			end
+		end
+		-- What the time budget cut off in the last check comes first, its lines and events heard
+		-- again by the rules it did not reach.
+		while self.left ~= nil do
+			run_actions(self.left)
+		end
+		local missed = self.unheard
+		self.unheard = nil
+		if missed ~= nil and missed.entries == self.entries then
+			for i, line in ipairs(self.chat) do
+				table.insert(missed.chat, line)
+				missed.chat_types[#missed.chat] = self.chat_types[i]
+			end
+			for e in pairs(self.events) do
+				missed.events[e] = true
+			end
+			self.chat, self.chat_types, self.events = missed.chat, missed.chat_types, missed.events
 		end
 		self:watch()
 		local now = api.os.clock()
@@ -2695,12 +2837,18 @@ builtin["dereth.meta"] = function()
 		self.chat = {}
 		self.chat_types = {}
 		self.events = {}
+		if self.once then
+			self.unheard = { chat = ctx.chat, chat_types = ctx.chat_types, events = ctx.events, entries = self.entries }
+		end
 		local state, entries, stops = self.state, self.entries, self.stops
 		for i, rule in ipairs(self.states[state]) do
 			if not (self.once and self.ran[i]) then
 				local ok, hit = pcall(rule[1], ctx)
 				if not ok then
-					api.print("meta: a condition failed in " .. state .. ": " .. tostring(hit))
+					if budget_left() <= 0 then
+						error(hit, 0)
+					end
+					complain(self, "meta: a condition failed in " .. state .. ": " .. tostring(hit))
 					hit = false
 				end
 				if hit then
@@ -2708,7 +2856,10 @@ builtin["dereth.meta"] = function()
 						self.ran[i] = true
 					end
 					self.last_rule = { state = state, index = i, at = now }
-					rule[2](ctx)
+					-- Run again for the start alone: a route it walks keeps its place.
+					ctx.resumed = self.before ~= nil and self.before[i] == true
+					self.env.resumed = ctx.resumed
+					run_action(rule[2], ctx)
 					-- A state changed, or the meta stopped (another taking its place), ends the check.
 					if self.entries ~= entries or self.stops ~= stops then
 						break
@@ -2716,6 +2867,7 @@ builtin["dereth.meta"] = function()
 				end
 			end
 		end
+		self.unheard = nil
 	end
 
 	-- Whether the meta's timer runs (between `m:start()` and `m:stop()`).
@@ -2734,7 +2886,7 @@ builtin["dereth.meta"] = function()
 		end
 		self.since = api.os.clock()
 		self.kill_since = self.since
-		self.ran = {}
+		self.before, self.ran = self.ran, {}
 		self.held = nil
 		self.handlers = {
 			["chat.line"] = function(e)
@@ -2771,6 +2923,7 @@ builtin["dereth.meta"] = function()
 
 	function meta_methods:stop()
 		self.stops = self.stops + 1
+		self.left, self.unheard = nil, nil
 		if self.timer ~= nil then
 			api.task.cancel(self.timer)
 			for name, fn in pairs(self.handlers) do
@@ -2881,7 +3034,7 @@ builtin["dereth.meta"] = function()
 		if c == nil then
 			return
 		end
-		if c.setstate ~= nil and c.setstate ~= "" and self.states[c.setstate] ~= nil then
+		if c.setstate ~= nil and c.setstate ~= "" and self:state_named(c.setstate) ~= nil then
 			self:set_state(c.setstate)
 		end
 		if c.actionexpr ~= nil and c.actionexpr ~= "" then
@@ -3148,12 +3301,33 @@ builtin["dereth.meta"] = function()
 			missing(kind .. ": " .. tostring(f))
 			return nil
 		end
+		-- Whether a condition's pattern compiles; one that doesn't is listed, not tried at each check.
+		local function compiles(pattern)
+			local ok, why = pcall(api.regex.match, pattern, "")
+			if not ok then
+				-- The host's own words, without the engine's around them.
+				why = string.gsub(tostring(why), "^runtime error: ", "")
+				missing((string.gsub(why, "\nstack traceback:.*$", "")))
+			end
+			return ok
+		end
 		-- Conditions the import could not carry; a `Not` over one stays false rather than matching.
 		local broken = setmetatable({}, { __mode = "k" })
 		local function unusable()
 			local c = M.never()
 			broken[c] = true
 			return c
+		end
+		-- A state's name as the file first spells it, its rules' states before the ones its actions name.
+		local spelled = {}
+		local function state_name(s)
+			s = tostring(s)
+			local l = string.lower(s)
+			spelled[l] = spelled[l] or s
+			return spelled[l]
+		end
+		for _, r in ipairs(file.rules) do
+			state_name(r.state)
 		end
 		local cond, act
 		function cond(e)
@@ -3175,15 +3349,25 @@ builtin["dereth.meta"] = function()
 				end
 				return c
 			elseif k == "no" then
-				local c = cond((d or {})[1] or { kind = "never" })
+				-- RynthAi's: a Not with nothing in it never holds.
+				if (d or {})[1] == nil then
+					return M.never()
+				end
+				local c = cond(d[1])
 				if broken[c] then
 					return unusable()
 				end
 				return M.no(c)
+			elseif (k == "chat_match" and tostring(d) == "")
+				or ((k == "chat_capture" or k == "expr") and tostring(field(d, "p", "e") or "") == "")
+			then
+				-- RynthAi's: a pattern or expression left empty never holds.
+				return M.never()
 			elseif k == "chat_match" then
-				return M.chat_regex(tostring(d))
+				return compiles(tostring(d)) and M.chat_regex(tostring(d)) or unusable()
 			elseif k == "chat_capture" then
-				return M.chat_capture(tostring(field(d, "p") or ""), field(d, "c") and tostring(field(d, "c")) or nil)
+				local p = tostring(field(d, "p") or "")
+				return compiles(p) and M.chat_capture(p, field(d, "c") and tostring(field(d, "c")) or nil) or unusable()
 			elseif k == "pack_slots_le" then
 				return M.pack_slots_le(tonumber(d) or 0)
 			elseif k == "seconds_in_state_ge" then
@@ -3203,7 +3387,11 @@ builtin["dereth.meta"] = function()
 			elseif k == "item_count_ge" then
 				return M.item_count_ge(field(d, "n") or "", tonumber(field(d, "c")) or 0)
 			elseif k == "monster_count_within" then
-				return M.monsters_within(tonumber(field(d, "c")) or 1, tonumber(field(d, "r")) or 0, field(d, "n"))
+				local name = field(d, "n")
+				if name ~= nil and not compiles(tostring(name)) then
+					return unusable()
+				end
+				return M.monsters_within(tonumber(field(d, "c")) or 1, tonumber(field(d, "r")) or 0, name)
 			elseif k == "monster_priority_count_within" then
 				if opts.engine == nil or opts.engine.priority == nil then
 					missing("monster priorities (counted as any monster)")
@@ -3250,7 +3438,8 @@ builtin["dereth.meta"] = function()
 			if k == "none" then
 				return M.none()
 			elseif k == "set_state" then
-				return M.set_state(tostring(d))
+				-- No state named: nothing to do.
+				return (d == nil or d == "") and M.none() or M.set_state(state_name(d))
 			elseif k == "chat" then
 				return M.chat(tostring(d))
 			elseif k == "multiple" then
@@ -3273,7 +3462,12 @@ builtin["dereth.meta"] = function()
 				missing("embedded route " .. tostring(type(d) == "table" and (d.error or d.name) or ""))
 				return M.none()
 			elseif k == "call_state" then
-				return M.call_state(tostring(field(d, "st") or ""), field(d, "ret"))
+				local to, back = field(d, "st"), field(d, "ret")
+				if to == nil or to == "" then
+					return M.none()
+				end
+				-- No state named to return to: the one that calls.
+				return M.call_state(state_name(to), back ~= nil and back ~= "" and state_name(back) or nil)
 			elseif k == "return_state" then
 				return M.return_state()
 			elseif k == "expr" then
@@ -3281,7 +3475,7 @@ builtin["dereth.meta"] = function()
 			elseif k == "chat_expr" then
 				return compiled("expression", M.chat_expr, tostring(field(d, "e") or "")) or M.none()
 			elseif k == "watchdog_set" then
-				return M.watchdog_set(tostring(field(d, "s") or ""), tonumber(field(d, "r")) or 0,
+				return M.watchdog_set(state_name(field(d, "s") or ""), tonumber(field(d, "r")) or 0,
 					tonumber(field(d, "t")) or 0)
 			elseif k == "watchdog_clear" then
 				return M.watchdog_clear()
@@ -3302,7 +3496,7 @@ builtin["dereth.meta"] = function()
 		local states, first_state, rule_ids = {}, nil, {}
 		for n, r in ipairs(file.rules) do
 			pause()
-			local s = tostring(r.state)
+			local s = state_name(r.state)
 			first_state = first_state or s
 			states[s] = states[s] or {}
 			rule_ids[s] = rule_ids[s] or {}
@@ -3319,13 +3513,17 @@ builtin["dereth.meta"] = function()
 				return
 			end
 			if e.kind == "set_state" or e.kind == "call_state" then
-				local s = e.kind == "set_state" and tostring(e.data) or tostring(field(e.data, "st"))
-				states[s] = states[s] or {}
-				if e.kind == "call_state" and field(e.data, "ret") ~= nil then
-					states[tostring(field(e.data, "ret"))] = states[tostring(field(e.data, "ret"))] or {}
+				local to, back = e.data, nil
+				if e.kind == "call_state" then
+					to, back = field(e.data, "st"), field(e.data, "ret")
+				end
+				for _, s in ipairs({ to or "", back or "" }) do
+					if s ~= "" then
+						states[state_name(s)] = states[state_name(s)] or {}
+					end
 				end
 			elseif e.kind == "watchdog_set" then
-				local s = tostring(field(e.data, "s") or "")
+				local s = state_name(field(e.data, "s") or "")
 				states[s] = states[s] or {}
 			elseif e.kind == "multiple" then
 				for _, x in ipairs(e.data or {}) do
@@ -3337,7 +3535,12 @@ builtin["dereth.meta"] = function()
 			pause()
 			touch(r.action)
 		end
-		local start = opts.start or (states.Default and "Default") or first_state or "Default"
+		-- Default when a rule is in it, else the first rule's state (a file's own `opts.begins`).
+		local begins = opts.begins and state_name(opts.begins) or first_state
+		if rule_ids[spelled.default or ""] ~= nil or begins == nil then
+			begins = state_name("Default")
+		end
+		local start = opts.start and state_name(opts.start) or begins
 		states[start] = states[start] or {}
 		local m = M.new({
 			states = states,
@@ -3346,10 +3549,11 @@ builtin["dereth.meta"] = function()
 			once = true,
 			need_to_buff = opts.need_to_buff or (opts.engine and opts.engine.need_to_buff),
 			engine = opts.engine,
+			vars = opts.vars,
 		})
 		m.unsupported = unsupported
 		m.rule_ids = rule_ids
-		m.start_state = start
+		m.start_state = begins
 		return m
 	end
 
@@ -3455,6 +3659,12 @@ builtin["dereth.botwords"] = function()
 		return trim(a or text), b and trim(b) or nil
 	end
 
+	-- `<item> to <someone>` split at its last `to`: an item's name may hold one.
+	local function split_to(text)
+		local a, b = string.match(text, "^(.*)%s+[Tt][Oo]%s+(.-)$")
+		return trim(a or text), b
+	end
+
 	-- The heading from the character to `42.1N, 33.6E`, in degrees, or nil.
 	local function heading_to(text)
 		local ns, nsd, ew, ewd = string.match(string.upper(text), "([%d%.]+)%s*([NS])%s*,?%s*([%d%.]+)%s*([EW])")
@@ -3490,8 +3700,13 @@ builtin["dereth.botwords"] = function()
 	local function use_word(fn)
 		return function(c)
 			local inv, land, partial = flags(c.suffix)
-			local what, on = split_on(c.after, "on")
+			-- An item's own name may hold "on"; only a use takes a target.
+			local what, on = c.after, nil
 			local item = B.find(what, inv, land, partial)
+			if item == nil and fn == api.act.use then
+				what, on = split_on(c.after, "on")
+				item = on ~= nil and B.find(what, inv, land, partial) or nil
+			end
 			if item == nil then
 				return c.say(c.line .. ": nothing called " .. what .. " is here.", true)
 			end
@@ -3506,29 +3721,165 @@ builtin["dereth.botwords"] = function()
 		end
 	end
 
+	-- The gives asked for, one sent at a time: `{ c, matches, target, left, one, given, skip }`,
+	-- `left` how many are still to go (nil: every match), `one` for the first match alone.
+	local gives, giving = {}, false
+	local GIVE_BUSY_MS, GIVE_BUSY_SECS, GIVE_AGAIN_MS, GIVE_TRIES = 300, 60, 3000, 3
+	-- The server's "You're too busy" and "is too busy to accept gifts".
+	-- What is left to give is dropped as the character leaves, and when `B.gives_over` says so.
+	local leaving = false
+	local function drop_gives()
+		gives, giving = {}, false
+	end
+	local GIVE_BUSY = { busy = true, ["refused (0x001D)"] = true, ["refused (0x001E)"] = true, ["refused (0x04CE)"] = true }
+
+	-- How many of the held item `id` there are, 0 once it is gone.
+	local function held_count(id)
+		for _, it in ipairs(api.game.inventory.items() or {}) do
+			if it.id == id then
+				return it.stack or 1
+			end
+		end
+		return 0
+	end
+
+	local function give_next()
+		if B.gives_over ~= nil and B.gives_over() then
+			drop_gives()
+		end
+		local g = gives[1]
+		giving = g ~= nil
+		if g == nil then
+			return
+		end
+		local me = api.game.player.id
+		local item
+		for _, it in ipairs(api.game.inventory.items() or {}) do
+			if it.wielder ~= me and not g.skip[it.id] and g.matches(string.lower(it.name or "")) then
+				-- A counted give goes by the count alone, as RynthAi's.
+				local why = not g.counted and hostcall("automation.give_kept", it.id, g.target.class == "Player")
+				if why then
+					g.skip[it.id], g.kept, g.why = true, g.kept + 1, why
+				else
+					item = it
+					break
+				end
+			end
+		end
+		local function done()
+			table.remove(gives, 1)
+			if g.failed == nil and g.given == 0 and g.kept > 0 then
+				g.failed = "what you hold of it is kept (" .. tostring(g.why) .. ")"
+			end
+			if g.failed ~= nil then
+				g.c.say(g.c.line .. ": " .. tostring(g.failed), true)
+			end
+			give_next()
+		end
+		if item == nil then
+			return done()
+		end
+		local id, before = item.id, item.stack or 1
+		local function again()
+			if gives[1] == g then
+				give_next()
+			end
+		end
+		local function answered(why)
+			if gives[1] ~= g then
+				return
+			end
+			local gone = before - held_count(id)
+			if gone > 0 then
+				g.given, g.tries, g.busy_since = g.given + gone, 0, nil
+				g.left = g.left and g.left - gone
+				if g.one or (g.left ~= nil and g.left <= 0) then
+					return done()
+				end
+				return give_next()
+			end
+			local now = api.os.clock()
+			if GIVE_BUSY[tostring(why)] and now - (g.busy_since or now) < GIVE_BUSY_SECS then
+				g.busy_since = g.busy_since or now
+				api.task.after(GIVE_BUSY_MS, again)
+				return
+			end
+			g.tries = g.tries + 1
+			-- The walk to the one given to was cut short, by a route going on say.
+			if tostring(why) == "refused (0x0036)" and g.tries < GIVE_TRIES then
+				api.task.after(GIVE_AGAIN_MS, again)
+				return
+			end
+			if tostring(why) ~= "timeout" or g.tries >= GIVE_TRIES then
+				g.skip[id], g.tries, g.busy_since = true, 0, nil
+				g.failed = why or g.failed
+				if g.one then
+					return done()
+				end
+			end
+			give_next()
+		end
+		local ok, p = pcall(api.items.give, id, g.target.id, math.min(before, g.left or before))
+		if ok and type(p) == "table" and type(p.next) == "function" then
+			p:next(function()
+				answered(nil)
+			end, answered)
+		else
+			g.failed = not ok and p or nil
+			done()
+		end
+	end
+
+	-- `/mt give[p]` gives the first match, `/ub give[p]` every match or as many as its count, the
+	-- one given to by part of the name; `/ra give[p]` the first match, or its count.
 	local function give_word(c)
 		local text = c.after
 		local count
-		if c.verb == "ub" then
+		if c.verb ~= "mt" then
 			local n, rest = string.match(text, "^(%d+)%s+(.+)$")
-			if n ~= nil then
+			if n ~= nil and tonumber(n) > 0 then
 				count, text = tonumber(n), rest
 			end
 		end
-		local what, to = split_on(text, "to")
-		if to == nil then
+		local what, to = split_to(text)
+		if to == nil or what == "" then
 			return c.say(c.line .. ": give <item> to <someone>.", true)
 		end
-		local partial = string.sub(c.word, -1) == "p"
-		local target = B.find(to, false, true, partial)
+		local target = B.find(to, false, true, false) or (c.verb ~= "ra" and B.find(to, false, true, true) or nil)
 		if target == nil then
 			return c.say(c.line .. ": no one called " .. to .. " is here.", true)
 		end
-		local item = B.find(what, true, false, partial)
-		if item == nil then
+		local partial = string.sub(c.word, -1) == "p"
+		local lname = string.lower(what)
+		local function matches(n)
+			return n == lname or (partial and string.find(n, lname, 1, true) ~= nil)
+		end
+		local held = false
+		for _, it in ipairs(api.game.inventory.items() or {}) do
+			held = held or (it.wielder ~= api.game.player.id and matches(string.lower(it.name or "")))
+		end
+		if not held then
 			return c.say(c.line .. ": you hold nothing called " .. what .. ".", true)
 		end
-		act(c.line, c.say, api.items.give, item.id, target.id, count)
+		if not leaving then
+			leaving = true
+			api.on("session.logout", drop_gives)
+		end
+		table.insert(gives, {
+			c = c,
+			matches = matches,
+			target = target,
+			left = count,
+			counted = count ~= nil,
+			one = count == nil and c.verb ~= "ub",
+			given = 0,
+			kept = 0,
+			tries = 0,
+			skip = {},
+		})
+		if not giving then
+			give_next()
+		end
 	end
 
 	local function fellow_word(c)
@@ -3660,7 +4011,7 @@ builtin["dereth.botwords"] = function()
 			X.compile(c.after)(env)
 		end)
 		if not ok then
-			c.say(c.line .. ": " .. tostring(err), true)
+			c.say(c.line .. ": " .. string.gsub(tostring(err), "\nstack traceback:.*$", ""), true)
 		end
 	end
 
@@ -3670,9 +4021,15 @@ builtin["dereth.botwords"] = function()
 		act(c.line, c.say, fn)
 	end
 
-	-- The word for `verb` and its first word, or nil.
-	local function world_word(verb, w)
+	-- What RynthAi's own `/ra loot` takes, which the automation answers.
+	local RA_LOOT = { [""] = true, why = true, today = true, mode = true }
+
+	-- The word for `verb` and its first word (`next` after it), or nil.
+	local function world_word(verb, w, next)
 		if verb ~= "mt" and verb ~= "ub" and verb ~= "ra" then
+			return nil
+		end
+		if verb == "ra" and w == "loot" and RA_LOOT[next] then
 			return nil
 		end
 		local suffix = string.match(w, "^use([ilp]*)$")
@@ -3767,7 +4124,7 @@ builtin["dereth.botwords"] = function()
 		if verb == "vt" then
 			fn = vtank_word(word)
 		else
-			fn, suffix = world_word(verb, word)
+			fn, suffix = world_word(verb, word, string.lower(words[2] or ""))
 		end
 		if fn ~= nil then
 			fn({
@@ -3782,7 +4139,7 @@ builtin["dereth.botwords"] = function()
 			})
 			return true
 		end
-		local r = hostcall("automation.command", verb, words)
+		local r = hostcall("automation.command", verb, words, opts.env ~= nil and opts.env.resumed == true)
 		if r ~= nil and r.ok == true then
 			if r.said ~= nil then
 				say(trim(line) .. ": " .. tostring(r.said), false)
@@ -3807,8 +4164,8 @@ builtin["pyreal.metas_runner"] = function()
 
 	local engine = api.automation.engine()
 	-- The meta chooses the route Auto-Combat hunts.
-	engine.route = function(route)
-		hostcall("automation.metas_route", route)
+	engine.route = function(route, resumed)
+		hostcall("automation.metas_route", route, resumed == true)
 	end
 
 	-- What the meta's lines and options come to, in the automation log: what was done each time,
@@ -3824,13 +4181,29 @@ builtin["pyreal.metas_runner"] = function()
 		end
 		hostcall("automation.metas_note", text)
 	end
+	-- The client's own work on a word or an option (a setting kept on the disk) is not the meta's
+	-- time: the entry has a load's before it and after it.
+	local command = engine.command
+	engine.command = function(...)
+		load_time()
+		local answered = command(...)
+		load_time()
+		return answered
+	end
 	local set_option = engine.set_option
 	engine.set_option = function(name, value)
+		load_time()
 		local ok, why = set_option(name, value)
+		load_time()
 		if not ok then
 			engine.note("SetOpt " .. tostring(name) .. ": " .. tostring(why or "not set"), true)
 		end
 		return ok, why
+	end
+
+	-- Its gives end with the run (Stop All, the panic key, a safety stop).
+	api.require("dereth.botwords").gives_over = function()
+		return hostcall("automation.running") == "stopped"
 	end
 
 	local m -- the meta loaded
@@ -3841,6 +4214,7 @@ builtin["pyreal.metas_runner"] = function()
 	local fired = {} -- the rules that ran, by place in the file -> when
 	local seen_last -- the last rule that ran, as last seen
 	local polls = 0
+	local vars = {} -- the metas' variables, which one leaves for the next until the next login
 	local asks = {} -- what the host asked, not answered yet
 	local worker -- the task answering them
 
@@ -3858,8 +4232,9 @@ builtin["pyreal.metas_runner"] = function()
 	end
 
 	-- The meta of the rules `parsed`, or nil and why not.
-	local function load_rules(parsed, start)
-		local ok, meta = pcall(metalib.load_met, parsed, { engine = engine, start = start, pause = pause })
+	local function load_rules(parsed, start, begins)
+		local opts = { engine = engine, start = start, begins = begins, pause = pause, vars = vars }
+		local ok, meta = pcall(metalib.load_met, parsed, opts)
 		if ok then
 			return meta
 		end
@@ -3867,7 +4242,7 @@ builtin["pyreal.metas_runner"] = function()
 	end
 
 	-- `given`: the meta as the host read it, with the routes it walks from the routes folder.
-	local function load(name, text, given)
+	local function load(name, text, given, begins)
 		m, file, loaded, err, visits, noted, fired, seen_last = nil, nil, nil, nil, {}, {}, {}, nil
 		local ok, parsed = true, given
 		if parsed == nil then
@@ -3877,7 +4252,7 @@ builtin["pyreal.metas_runner"] = function()
 			err = tostring(parsed)
 			return
 		end
-		local meta, why = load_rules(parsed)
+		local meta, why = load_rules(parsed, nil, begins)
 		if meta == nil then
 			err = why
 			return
@@ -3894,9 +4269,9 @@ builtin["pyreal.metas_runner"] = function()
 
 	-- What a rule's condition reads now, for the Waiting On list.
 	local function count_items(name)
-		local n = 0
+		local n, want = 0, string.lower(name)
 		for _, it in ipairs(api.game.inventory.items()) do
-			if it.name == name then
+			if string.lower(it.name or "") == want then
 				n = n + (it.stack or 1)
 			end
 		end
@@ -3983,21 +4358,25 @@ builtin["pyreal.metas_runner"] = function()
 		if a.kind == "clear" then
 			if m ~= nil then
 				m:stop()
+				m.gone = a.unloaded ~= true
 			end
 			m, file, loaded, err, visits = nil, nil, nil, nil, {}
 		elseif a.kind == "choose" then
 			if m ~= nil then
 				m:stop()
 			end
-			load(a.name, a.text, a.meta)
+			load(a.name, a.text, a.meta, a.start)
 		elseif m == nil then
 			return
-		elseif a.kind == "goto" and m.states[a.state] ~= nil then
+		elseif a.kind == "line" then
+			-- A chat point of the route the meta walks, in the words its own lines answer.
+			engine.command(a.text, m.env, engine.note)
+		elseif a.kind == "goto" and m:state_named(a.state) ~= nil then
 			m:set_state(a.state, true)
 		elseif a.kind == "rules" then
 			-- The Meta panel edited the rules. The state, its clocks and the watchdog stay, and a
 			-- rule that ran in this stay stays ran (`keep`: each new place in the file, the old).
-			local meta, why = load_rules(a.meta, m.state)
+			local meta, why = load_rules(a.meta, m.state, m.start_state)
 			if meta == nil then
 				err = why
 				return
@@ -4015,6 +4394,13 @@ builtin["pyreal.metas_runner"] = function()
 				if n ~= nil and old_fired[old_id] ~= nil then
 					fired[n] = old_fired[old_id]
 				end
+			end
+			-- The states it returns to and its watchdog's are kept, though no rule names them now.
+			for _, s in ipairs(m.stack) do
+				meta.states[s] = meta.states[s] or {}
+			end
+			if m.watchdog ~= nil then
+				meta.states[m.watchdog.state] = meta.states[m.watchdog.state] or {}
 			end
 			m.states, m.rule_ids, m.unsupported = meta.states, meta.rule_ids, meta.unsupported
 			m.start_state = meta.start_state
@@ -4044,6 +4430,13 @@ builtin["pyreal.metas_runner"] = function()
 		publish()
 	end
 
+	api.on("session.login", function()
+		vars = {}
+	end)
+	-- Its rules never run once for the next character before the host's word to clear it comes.
+	api.on("session.logout", function()
+		ask({ kind = "clear" })
+	end)
 	api.task.every(293, function()
 		full = load_time()
 		local p = hostcall("automation.metas_poll")
@@ -4136,6 +4529,38 @@ builtin["dereth.expr"] = function()
 		return nil
 	end
 
+	-- Text such as `0x1A`, which no sum takes for a number.
+	local function is_hex(v)
+		return type(v) == "string" and string.match(v, "^%s*[+-]?0[xXbB]") ~= nil
+	end
+
+	-- A variable's value, 0 for one never set, as RynthAi and UtilityBelt read it.
+	local function get(env, scope, name)
+		local v = env.get(scope, name)
+		if v == nil then
+			return 0
+		end
+		return v
+	end
+
+	-- A value's whole part in 64 bits, as the bitwise operators take it.
+	local function whole(v)
+		v = num(v) or 0
+		if v ~= v then
+			return 0
+		end
+		v = math.max(-2 ^ 63, math.min(2 ^ 63, v))
+		return v < 0 and math.ceil(v) or math.floor(v)
+	end
+
+	-- `f` (a `bit32` function) of two whole numbers' 64 bits, a half at a time.
+	local function bitwise(f, a, b)
+		a, b = whole(a), whole(b)
+		local low = f(a % 2 ^ 32, b % 2 ^ 32)
+		local high = f(math.floor(a / 2 ^ 32) % 2 ^ 32, math.floor(b / 2 ^ 32) % 2 ^ 32)
+		return (high >= 2 ^ 31 and high - 2 ^ 32 or high) * 2 ^ 32 + low
+	end
+
 	local function str(v)
 		if v == nil then
 			return ""
@@ -4171,6 +4596,74 @@ builtin["dereth.expr"] = function()
 		return tostring(v)
 	end
 	X.str = str
+
+	-- A list as RynthAi writes one, `[a,[b,c],d\\,e]`: an item's own commas, brackets and backslashes
+	-- behind a backslash. Nil for a value that is no list.
+	function X.list_text(v)
+		if getmetatable(v) ~= list_meta then
+			return nil
+		end
+		local parts = {}
+		for i, x in ipairs(v) do
+			parts[i] = X.list_text(x) or string.gsub(str(x), "[\\,%[%]]", "\\%0")
+		end
+		return "[" .. table.concat(parts, ",") .. "]"
+	end
+
+	-- The list `text` is, as `X.list_text` writes one, or nil.
+	function X.read_list(text)
+		if type(text) ~= "string" or string.sub(text, 1, 1) ~= "[" or string.sub(text, -1) ~= "]" then
+			return nil
+		end
+		local at = 2
+		local function items()
+			local out, buf, nested = {}, {}, nil
+			local function item()
+				local s = table.concat(buf)
+				local n = tonumber(s)
+				-- A number is one again when it reads the same.
+				table.insert(out, nested or (n ~= nil and str(n) == s and n) or s)
+				buf, nested = {}, nil
+			end
+			while at <= #text do
+				local c = string.sub(text, at, at)
+				at = at + 1
+				if c == "\\" then
+					table.insert(buf, string.sub(text, at, at))
+					at = at + 1
+				elseif c == "[" then
+					nested = items()
+					if nested == nil then
+						return nil
+					end
+				elseif c == "," or c == "]" then
+					if c == "," or #out > 0 or #buf > 0 or nested ~= nil then
+						item()
+					end
+					if c == "]" then
+						return setmetatable(out, list_meta)
+					end
+				else
+					table.insert(buf, c)
+				end
+			end
+			return nil
+		end
+		local l = items()
+		return l ~= nil and at > #text and X.list_text(l) == text and l or nil
+	end
+
+	-- What keeps a list read from a store, once a function changed it.
+	local keepers = setmetatable({}, { __mode = "k" })
+	function X.keep_list(l, keep)
+		keepers[l] = keep
+	end
+	local function changed(l)
+		if keepers[l] ~= nil then
+			keepers[l]()
+		end
+		return l
+	end
 
 	local function equal(a, b)
 		if is_object(a) and is_object(b) then
@@ -4218,7 +4711,8 @@ builtin["dereth.expr"] = function()
 				local buf = {}
 				i = i + 1
 				while i <= n and at(i) ~= "`" do
-					if at(i) == "\\" and i < n then
+					-- Only `\`` and `\\` are escapes in here, so a pattern's `\d` stays as it is.
+					if at(i) == "\\" and (at(i + 1) == "`" or at(i + 1) == "\\") then
 						i = i + 1
 					end
 					table.insert(buf, at(i))
@@ -4257,12 +4751,13 @@ builtin["dereth.expr"] = function()
 				i = i + 1
 			else
 				-- A bare run: words, numbers and escaped characters up to the next operator.
-				local buf, escaped = {}, false
+				local buf, escaped, kept = {}, false, 0
 				while i <= n do
 					local d = at(i)
 					if d == "\\" and i < n then
 						escaped = true
 						table.insert(buf, at(i + 1))
+						kept = #buf
 						i = i + 2
 					elseif d == "`" or two[string.sub(src, i, i + 1)] or (d == ":" and braces > 0)
 						or (d == "&" and (not string.match(at(i + 1), "[%a_]") or call_at(i + 1))) then
@@ -4281,8 +4776,17 @@ builtin["dereth.expr"] = function()
 						i = i + 1
 					end
 				end
+				-- Spaces before an operator are no part of the text, but for a `+`, which joins them
+				-- (`\/vt nav load +getvar[nav]`); an escaped one stays.
+				local joins = at(i) == "+"
+				if not joins then
+					while #buf > kept and string.match(buf[#buf], "%s") do
+						table.remove(buf)
+					end
+				end
 				local raw = table.concat(buf)
 				local trimmed = string.match(raw, "^%s*(.-)%s*$")
+				local spaced = joins and raw ~= trimmed and string.match(trimmed, "^[%a_]") ~= nil
 				if escaped then
 					table.insert(toks, { t = "str", v = raw })
 				elseif trimmed ~= "" then
@@ -4292,7 +4796,12 @@ builtin["dereth.expr"] = function()
 					elseif string.match(trimmed, "^[%a_][%w_]*$") and at(i) == "[" then
 						table.insert(toks, { t = "fn", v = string.lower(trimmed) })
 					elseif string.match(trimmed, "^[%w_%.%-]+$") then
-						table.insert(toks, { t = "word", v = trimmed })
+						local l = string.lower(trimmed)
+						if spaced and l ~= "true" and l ~= "false" then
+							table.insert(toks, { t = "str", v = raw })
+						else
+							table.insert(toks, { t = "word", v = trimmed })
+						end
 					else
 						table.insert(toks, { t = "str", v = raw })
 					end
@@ -4328,6 +4837,7 @@ builtin["dereth.expr"] = function()
 		end
 		local expr
 		local primary
+		local assigned
 		-- `v{i}`, `v{key}`, `v{from:to}` (either end may be left out; a negative counts from the
 		-- end): an item of a list or a string, a dictionary's value, or a slice.
 		local function postfix(node)
@@ -4386,7 +4896,7 @@ builtin["dereth.expr"] = function()
 				local scope, name = tok.scope, tok.v
 				if peek() == "=" then
 					p = p + 1
-					local value = expr()
+					local value = assigned()
 					return function(env)
 						local v = value(env)
 						env.set(scope, name, v)
@@ -4394,7 +4904,7 @@ builtin["dereth.expr"] = function()
 					end
 				end
 				return function(env)
-					return env.get(scope, name)
+					return get(env, scope, name)
 				end
 			elseif tok.t == "fn" then
 				local name = tok.v
@@ -4440,7 +4950,7 @@ builtin["dereth.expr"] = function()
 			elseif tok.t == "~" then
 				local inner = primary()
 				return function(env)
-					return bit32.bnot(math.floor(num(inner(env)) or 0) % 4294967296)
+					return -whole(inner(env)) - 1
 				end
 			end
 			error("unexpected " .. tok.t .. " in " .. src, 0)
@@ -4452,7 +4962,7 @@ builtin["dereth.expr"] = function()
 		local function binary(next_level, ops, apply)
 			return function()
 				local left = next_level()
-				while ops[peek() or ""] do
+				while toks[p] ~= nil and ops[toks[p].t] do
 					local op = toks[p].t
 					p = p + 1
 					local right = next_level()
@@ -4467,10 +4977,13 @@ builtin["dereth.expr"] = function()
 				local a, b = num(l(env)) or 0, num(r(env)) or 0
 				if op == "*" then
 					return a * b
+				elseif b == 0 then
+					-- As RynthAi answers it, so a meta's sum never becomes infinite.
+					return 0
 				elseif op == "/" then
 					return a / b
 				end
-				return a % b
+				return math.fmod(a, b)
 			end
 		end)
 		local add = binary(mul, { ["+"] = true, ["-"] = true }, function(op, l, r)
@@ -4480,10 +4993,8 @@ builtin["dereth.expr"] = function()
 				if op == "-" then
 					return (na or 0) - (nb or 0)
 				end
-				if type(a) == "number" and type(b) == "number" then
-					return a + b
-				end
-				if na ~= nil and nb ~= nil and type(a) ~= "string" and type(b) ~= "string" then
+				-- Text that reads as a number adds as one (a chat capture's count), as in RynthAi.
+				if na ~= nil and nb ~= nil and not (is_hex(a) or is_hex(b)) then
 					return na + nb
 				end
 				return str(a) .. str(b)
@@ -4491,11 +5002,12 @@ builtin["dereth.expr"] = function()
 		end)
 		local shift = binary(add, { ["<<"] = true, [">>"] = true }, function(op, l, r)
 			return function(env)
-				local a, b = math.floor(num(l(env)) or 0) % 4294967296, math.floor(num(r(env)) or 0)
-				if op == "<<" then
-					return bit32.lshift(a, b)
+				local a, by = whole(l(env)), 2 ^ (whole(r(env)) % 64)
+				if op == ">>" then
+					return math.floor(a / by)
 				end
-				return bit32.rshift(a, b)
+				local v = math.fmod(a * by, 2 ^ 64)
+				return v >= 2 ^ 63 and v - 2 ^ 64 or (v < -2 ^ 63 and v + 2 ^ 64 or v)
 			end
 		end)
 		local match = binary(shift, { ["#"] = true }, function(_, l, r)
@@ -4503,20 +5015,10 @@ builtin["dereth.expr"] = function()
 				return api.regex.match(str(l(env)), str(r(env)), true) ~= nil
 			end
 		end)
-		local cmp = binary(match, {
-			["=="] = true, ["!="] = true, ["<"] = true, [">"] = true, ["<="] = true, [">="] = true,
-		}, function(op, l, r)
+		local rel = binary(match, { ["<"] = true, [">"] = true, ["<="] = true, [">="] = true }, function(op, l, r)
 			return function(env)
-				local a, b = l(env), r(env)
-				if op == "==" then
-					return equal(a, b)
-				elseif op == "!=" then
-					return not equal(a, b)
-				end
-				local na, nb = num(a), num(b)
-				if na == nil or nb == nil then
-					na, nb = str(a), str(b)
-				end
+				-- Text that is no number is 0 here, as in RynthAi.
+				local na, nb = num(l(env)) or 0, num(r(env)) or 0
 				if op == "<" then
 					return na < nb
 				elseif op == ">" then
@@ -4527,16 +5029,24 @@ builtin["dereth.expr"] = function()
 				return na >= nb
 			end
 		end)
+		-- `$a > 1 == $b > 1` compares the two answers.
+		local cmp = binary(rel, { ["=="] = true, ["!="] = true }, function(op, l, r)
+			return function(env)
+				return equal(l(env), r(env)) == (op == "==")
+			end
+		end)
 		local function bits(next_level, op, f)
 			return binary(next_level, { [op] = true }, function(_, l, r)
 				return function(env)
-					return f(math.floor(num(l(env)) or 0) % 4294967296, math.floor(num(r(env)) or 0) % 4294967296)
+					return bitwise(f, l(env), r(env))
 				end
 			end)
 		end
 		local band = bits(cmp, "&", bit32.band)
 		local bxor = bits(band, "^", bit32.bxor)
 		local bor = bits(bxor, "|", bit32.bor)
+		-- What `$name=` takes: everything up to a `&&`, `||` or `;`.
+		assigned = bor
 		local function logic(next_level, op_name, short)
 			return function()
 				local left = next_level()
@@ -4557,14 +5067,17 @@ builtin["dereth.expr"] = function()
 		local conj = logic(bor, "&&", false)
 		local disj = logic(conj, "||", true)
 		expr = function()
-			local first = disj()
+			local seq = {}
 			if peek() ~= ";" then
-				return first
+				seq[1] = disj()
+				if peek() ~= ";" then
+					return seq[1]
+				end
 			end
-			local seq = { first }
 			while peek() == ";" do
 				p = p + 1
-				if peek() ~= nil and peek() ~= ")" and peek() ~= "]" and peek() ~= "," then
+				-- An empty part (`a;;b`) is skipped.
+				if peek() ~= nil and peek() ~= ")" and peek() ~= "]" and peek() ~= "," and peek() ~= ";" then
 					table.insert(seq, disj())
 				end
 			end
@@ -4633,7 +5146,7 @@ builtin["dereth.expr"] = function()
 	for _, scope in ipairs({ { "", "vars" }, { "p", "pvars" }, { "g", "gvars" } }) do
 		local s, key = scope[1], scope[2]
 		fns["get" .. s .. "var"] = function(env, name)
-			return env.get(key, str(name))
+			return get(env, key, str(name))
 		end
 		fns["set" .. s .. "var"] = function(env, name, v)
 			env.set(key, str(name), v)
@@ -4645,12 +5158,14 @@ builtin["dereth.expr"] = function()
 		fns["touch" .. s .. "var"] = function(env, name)
 			if env.get(key, str(name)) == nil then
 				env.set(key, str(name), 0)
+				return false
 			end
 			return true
 		end
 		fns["clear" .. s .. "var"] = function(env, name)
+			local there = env.get(key, str(name)) ~= nil
 			env.set(key, str(name), nil)
-			return true
+			return there
 		end
 	end
 	fns.clearallvars = function(env)
@@ -4663,11 +5178,23 @@ builtin["dereth.expr"] = function()
 	fns.isfalse = function(_, v)
 		return not truthy(v)
 	end
-	fns.iif = function(_, c, a, b)
-		if truthy(c) then
-			return a
+	-- The chosen branch alone runs; text that is no number chooses the third.
+	lazy_fns.iif = function(args)
+		local c, a, b = args[1], args[2], args[3]
+		return function(env)
+			local v = c and c(env)
+			if type(v) == "string" then
+				v = tonumber(v)
+			end
+			local branch = b
+			if truthy(v) then
+				branch = a
+			end
+			if branch == nil then
+				return ""
+			end
+			return branch(env)
 		end
-		return b
 	end
 	fns.cstr = function(_, v)
 		return str(v)
@@ -4676,7 +5203,8 @@ builtin["dereth.expr"] = function()
 		return num(v) or 0
 	end
 	fns.strlen = function(_, v)
-		return #str(v)
+		local s = str(v)
+		return utf8.len(s) or #s
 	end
 	fns.echo = function(_, text, _color)
 		api.chat.print(str(text))
@@ -4749,9 +5277,9 @@ builtin["dereth.expr"] = function()
 		return math.floor((api.game.player.burden or 0) * 100 + 0.5)
 	end
 	fns.getinventorycountbyname = function(_, name)
-		local n = 0
+		local n, want = 0, string.lower(str(name))
 		for _, it in ipairs(api.game.inventory.items()) do
-			if it.name == str(name) then
+			if string.lower(it.name or "") == want then
 				n = n + (it.stack or 1)
 			end
 		end
@@ -4797,8 +5325,9 @@ builtin["dereth.expr"] = function()
 		end)
 	end
 	fns.wobjectfindininventorybyname = function(_, name)
+		local want = string.lower(str(name))
 		for _, it in ipairs(api.game.inventory.items()) do
-			if it.name == str(name) then
+			if string.lower(it.name or "") == want then
 				return it
 			end
 		end
@@ -4850,6 +5379,7 @@ builtin["dereth.expr"] = function()
 	fns.listadd = function(_, l, v)
 		if getmetatable(l) == list_meta then
 			table.insert(l, v)
+			changed(l)
 		end
 		return l
 	end
@@ -4875,6 +5405,7 @@ builtin["dereth.expr"] = function()
 			for i, x in ipairs(l) do
 				if equal(x, v) then
 					table.remove(l, i)
+					changed(l)
 					break
 				end
 			end
@@ -4884,6 +5415,7 @@ builtin["dereth.expr"] = function()
 	fns.listclear = function(_, l)
 		if getmetatable(l) == list_meta then
 			table.clear(l)
+			changed(l)
 		end
 		return l
 	end
@@ -4933,7 +5465,7 @@ builtin["dereth.expr"] = function()
 	end
 	-- A list index from 0, a negative one counting from the end: the Lua index, or nil outside.
 	local function at_index(n, i, len)
-		i = math.floor(num(i) or 0)
+		i = whole(i)
 		if i < 0 then
 			i = len + i
 		end
@@ -4947,7 +5479,7 @@ builtin["dereth.expr"] = function()
 			if v == nil then
 				return d
 			end
-			v = math.floor(num(v) or 0)
+			v = whole(v)
 			if v < 0 then
 				v = len + v
 			end
@@ -4977,12 +5509,20 @@ builtin["dereth.expr"] = function()
 			return x
 		elseif type(v) == "string" or type(v) == "number" then
 			local s = str(v)
-			if slice then
-				local from, to = slice_bounds(#s, a, b)
-				return string.sub(s, from + 1, to)
+			-- Counted in characters, each whole; text that is no UTF-8, in bytes.
+			local n = utf8.len(s)
+			local function part(from, to)
+				if n == nil or n == #s then
+					return string.sub(s, from, to)
+				end
+				return string.sub(s, utf8.offset(s, from), utf8.offset(s, to + 1) - 1)
 			end
-			local k = at_index(nil, a, #s)
-			return k and string.sub(s, k, k) or ""
+			if slice then
+				local from, to = slice_bounds(n or #s, a, b)
+				return from < to and part(from + 1, to) or ""
+			end
+			local k = at_index(nil, a, n or #s)
+			return k and part(k, k) or ""
 		end
 		return 0
 	end
@@ -5011,11 +5551,12 @@ builtin["dereth.expr"] = function()
 
 	fns.listinsert = function(_, l, v, i)
 		if is_list(l) then
-			local k = math.floor(num(i) or #l)
+			local k = whole(num(i) or #l)
 			if k < 0 then
 				k = #l + k + 1
 			end
 			table.insert(l, math.max(1, math.min(#l + 1, k + 1)), v)
+			changed(l)
 		end
 		return l
 	end
@@ -5024,6 +5565,7 @@ builtin["dereth.expr"] = function()
 			local k = at_index(nil, i, #l)
 			if k then
 				table.remove(l, k)
+				changed(l)
 			end
 		end
 		return l
@@ -5068,7 +5610,9 @@ builtin["dereth.expr"] = function()
 		if k == nil then
 			return 0
 		end
-		return table.remove(l, k)
+		local item = table.remove(l, k)
+		changed(l)
+		return item
 	end
 	fns.listfilter = function(env, l, text)
 		local f, out = with_items(env, text), {}
@@ -5093,31 +5637,57 @@ builtin["dereth.expr"] = function()
 		end
 		return acc
 	end
+	-- `l` sorted by `less`, equal items in their order. A merge sort: unlike `table.sort` it takes any
+	-- `less` a meta writes, one that contradicts itself too.
+	local function merge_sorted(l, less)
+		local width, from = 1, l
+		while width < #l do
+			local out = {}
+			for start = 1, #l, width * 2 do
+				local a, mid = start, math.min(start + width, #l + 1)
+				local b, stop = mid, math.min(start + width * 2, #l + 1)
+				for k = start, stop - 1 do
+					if b >= stop or (a < mid and not less(from[b], from[a])) then
+						out[k] = from[a]
+						a = a + 1
+					else
+						out[k] = from[b]
+						b = b + 1
+					end
+				end
+			end
+			from, width = out, width * 2
+		end
+		return from == l and copy(l) or list_of(from)
+	end
 	fns.listsort = function(env, l, text)
-		local out = is_list(l) and copy(l) or list()
+		if not is_list(l) then
+			return list()
+		end
 		if text == nil then
-			table.sort(out, function(a, b)
+			return merge_sorted(l, function(a, b)
 				local na, nb = num(a), num(b)
 				if na ~= nil and nb ~= nil then
 					return na < nb
 				end
 				return str(a) < str(b)
 			end)
-			return out
 		end
 		local f = with_items(env, text)
-		table.sort(out, function(a, b)
+		return merge_sorted(l, function(a, b)
 			local v = f(0, a, b)
 			if type(v) == "boolean" then
 				return v
 			end
 			return (num(v) or 0) < 0
 		end)
-		return out
 	end
+	-- The longest list `listfromrange` makes.
+	local MAX_RANGE = 65536
 	fns.listfromrange = function(_, a, b)
 		local out = {}
-		local from, to = math.floor(num(a) or 0), math.floor(num(b) or 0)
+		local from, to = whole(a), whole(b)
+		need(math.abs(to - from) < MAX_RANGE, "listfromrange makes at most " .. MAX_RANGE .. " numbers")
 		local step = from <= to and 1 or -1
 		for i = from, to, step do
 			table.insert(out, i)
@@ -5137,11 +5707,14 @@ builtin["dereth.expr"] = function()
 	fns.dictgetitem = function(_, d, k)
 		return X.index(d, k)
 	end
+	-- Whether the key was there already.
 	fns.dictadditem = function(_, d, k, v)
-		if is_dict(d) then
-			dict_set(d, k, v)
+		if not is_dict(d) then
+			return false
 		end
-		return d
+		local there = d.values[str(k)] ~= nil
+		dict_set(d, k, v)
+		return there
 	end
 	fns.dicthaskey = function(_, d, k)
 		return is_dict(d) and d.values[str(k)] ~= nil
@@ -5192,6 +5765,29 @@ builtin["dereth.expr"] = function()
 		digits = string.reverse((string.gsub(string.reverse(digits or ""), "(%d%d%d)", "%1,")))
 		return (sign or "") .. string.gsub(digits, "^,", "")
 	end
+	-- `n` without its sign, to `places` after the point: the whole part's digits and the rest's. Its
+	-- first 15 digits are rounded, a half up, as .NET's custom formats round.
+	local function rounded(n, places)
+		local first, rest, e = string.match(string.format("%.14e", math.abs(n)), "^(%d)%.(%d+)e([+-]%d+)$")
+		local digits, point = first .. rest, tonumber(e) + 1
+		if point < 1 then
+			digits, point = string.rep("0", 1 - point) .. digits, 1
+		end
+		local keep = point + places
+		if keep < #digits then
+			local up = string.byte(digits, keep + 1) >= 53
+			digits = string.sub(digits, 1, keep)
+			if up then
+				local head, nines = string.match(digits, "^(.-)(9*)$")
+				if head == "" then
+					head, point = "0", point + 1
+				end
+				digits = string.sub(head, 1, -2) .. string.char(string.byte(head, -1) + 1) .. string.rep("0", #nines)
+			end
+		end
+		digits = digits .. string.rep("0", keep - #digits)
+		return string.sub(digits, 1, point), string.sub(digits, point + 1)
+	end
 	-- A number in .NET's custom format (`0.00`, `#,##0.0`, `0%`, with text around it): `0` a digit
 	-- always shown, `#` one shown when it counts, `,` in the whole part grouping by thousands, `%`
 	-- the number as a percentage.
@@ -5213,16 +5809,13 @@ builtin["dereth.expr"] = function()
 			n = n * 100
 		end
 		local whole, frac = string.match(pattern, "^([^%.]*)%.?(.*)$")
-		local max_frac = #(string.gsub(frac, "[^0#]", ""))
+		local max_frac = math.min(99, #(string.gsub(frac, "[^0#]", "")))
 		local min_frac = #(string.match(frac, "^0*"))
 		local min_int = #(string.gsub(string.match(whole, "0[0,]*$") or "", ",", ""))
-		local s = string.format("%." .. max_frac .. "f", n)
-		local int, dec = string.match(s, "^(-?%d+)%.?(%d*)$")
+		local int, dec = rounded(n, max_frac)
 		while #dec > min_frac and string.sub(dec, -1) == "0" do
 			dec = string.sub(dec, 1, -2)
 		end
-		local neg = string.sub(int, 1, 1) == "-"
-		int = neg and string.sub(int, 2) or int
 		if int == "0" and min_int == 0 then
 			int = ""
 		end
@@ -5232,14 +5825,19 @@ builtin["dereth.expr"] = function()
 		if string.find(whole, ",") then
 			int = grouped(int)
 		end
-		return prefix .. (neg and "-" or "") .. int .. (#dec > 0 and ("." .. dec) or "") .. suffix
+		local digits = int .. (#dec > 0 and ("." .. dec) or "")
+		return (n < 0 and digits ~= "" and "-" or "") .. prefix .. digits .. suffix
 	end
 	-- A number formatted as .NET formats it: the standard formats `C`, `D`, `E`, `F`, `G`, `N`,
 	-- `P`, `R` and `X` (with a precision, as `N2`), or a custom one (`0.00`, `#,##0`, `0%`).
 	fns.cstrf = function(_, v, fmt)
 		local n, f = num(v) or 0, str(fmt)
+		if n ~= n or math.abs(n) == math.huge or f == "" then
+			return str(n)
+		end
 		local letter, digits = string.match(f, "^([CcDdEeFfGgNnPpRrXx])(%d*)$")
 		digits = tonumber(digits or "")
+		digits = digits and math.min(digits, 99)
 		if letter == nil then
 			return custom(n, f)
 		end
@@ -5264,7 +5862,8 @@ builtin["dereth.expr"] = function()
 			end
 			return (n < 0 and "-" or "") .. s
 		elseif l == "x" then
-			local s = string.format(letter == "X" and "%X" or "%x", math.floor(n) % 4294967296)
+			local s = string.sub(fns.hexstr(nil, n), 3)
+			s = letter == "X" and s or string.lower(s)
 			while #s < (digits or 0) do
 				s = "0" .. s
 			end
@@ -5282,13 +5881,23 @@ builtin["dereth.expr"] = function()
 	end
 	fns.ord = function(_, c)
 		local s = str(c)
-		return #s > 0 and utf8.codepoint(s, 1) or 0
+		if s == "" then
+			return 0
+		end
+		return utf8.len(s) and utf8.codepoint(s, 1) or string.byte(s)
 	end
 	fns.chr = function(_, n)
-		return utf8.char(math.floor(num(n) or 0))
+		n = whole(n)
+		-- No character has a number past these, or among the halves of a pair.
+		if n < 0 or n > 0xFFFF or (n >= 0xD800 and n <= 0xDFFF) then
+			return ""
+		end
+		return utf8.char(n)
 	end
 	fns.hexstr = function(_, n)
-		return string.format("0x%X", math.floor(num(n) or 0) % 4294967296)
+		n = whole(n)
+		local high, low = math.floor(n / 2 ^ 32) % 2 ^ 32, n % 2 ^ 32
+		return high > 0 and string.format("0x%X%08X", high, low) or string.format("0x%X", low)
 	end
 	for _, name in ipairs({ "floor", "abs", "sqrt", "sin", "cos", "tan", "sinh", "cosh", "tanh", "asin", "acos", "atan" }) do
 		local f = math[name]
@@ -5307,7 +5916,11 @@ builtin["dereth.expr"] = function()
 		return math.atan2(num(y) or 0, num(x) or 0)
 	end
 	fns.randint = function(_, a, b)
-		local lo, hi = math.floor(num(a) or 0), math.floor(num(b) or 0)
+		local lo = math.max(-2 ^ 31, math.min(2 ^ 31 - 1, whole(a)))
+		local hi = math.max(-2 ^ 31, math.min(2 ^ 31 - 1, whole(b)))
+		if hi - lo >= 2 ^ 31 then
+			hi = lo + 2 ^ 31 - 1
+		end
 		if hi <= lo then
 			return lo
 		end
@@ -5319,10 +5932,19 @@ builtin["dereth.expr"] = function()
 	lazy_fns.ifthen = function(args)
 		local c, a, b = args[1], args[2], args[3]
 		return function(env)
+			local branch = b
 			if c ~= nil and truthy(c(env)) then
-				return a and a(env) or 0
+				branch = a
 			end
-			return b and b(env) or 0
+			local v = branch and branch(env)
+			-- A branch given as text (`` `chatbox[...]` ``) is the expression to run.
+			if type(v) == "string" then
+				local ok, f = pcall(compile, v)
+				if ok then
+					return f(env)
+				end
+			end
+			return v or 0
 		end
 	end
 	fns.exec = function(env, text)
@@ -5331,6 +5953,10 @@ builtin["dereth.expr"] = function()
 	fns.delayexec = function(env, ms, text)
 		local f = compile(str(text))
 		api.task.after(math.max(0, num(ms) or 0), function()
+			-- Nothing a meta put off for one character runs for another.
+			if env.meta ~= nil and env.meta.gone then
+				return
+			end
 			local ok, err = pcall(f, env)
 			if not ok then
 				api.print("delayexec: " .. tostring(err))
@@ -5465,7 +6091,10 @@ builtin["dereth.expr"] = function()
 		return ({ [1] = "Peace", [2] = "Melee", [4] = "Missile", [8] = "Magic" })[api.game.player.combat_mode] or "Peace"
 	end
 	fns.setcombatstate = function(_, state)
-		local s = string.lower(str(state))
+		local s = string.match(string.lower(str(state)), "^%s*(.-)%s*$")
+		if not ({ peace = 1, noncombat = 1, combat = 1, melee = 1, missile = 1, magic = 1 })[s] then
+			return false
+		end
 		api.combat.set_mode((s == "peace" or s == "noncombat") and "peace" or "combat")
 		return true
 	end
@@ -5475,12 +6104,12 @@ builtin["dereth.expr"] = function()
 	fns.getequippedweapontype = function()
 		local id = api.game.player.id
 		for _, it in ipairs(api.game.inventory.items()) do
-			local c = it.class_id
-			if it.wielder == id and (c == 1 or c == 9 or c == 31) then
-				return c
+			local kind = ({ [1] = "Melee", [9] = "Missile", [31] = "Wand" })[it.class_id]
+			if it.wielder == id and kind ~= nil then
+				return kind
 			end
 		end
-		return 0
+		return "None"
 	end
 
 	-- Places and movement -----------------------------------------------------------------------
@@ -5492,14 +6121,20 @@ builtin["dereth.expr"] = function()
 	fns.coordinategetz = function(_, c)
 		return getmetatable(c) == coord_meta and c.z or 0
 	end
-	fns.coordinateparse = function(_, text)
-		local s = string.upper(str(text))
-		local a, ns, b, ew = string.match(s, "([%d%.]+)%s*([NS])[%s,]*([%d%.]+)%s*([EW])")
+	-- `42.1N, 33.6E` or `42.1N, 33.6E, 0.2Z`, its comma quoted, escaped or not.
+	fns.coordinateparse = function(_, ...)
+		local parts = table.pack(...)
+		for i = 1, parts.n do
+			parts[i] = str(parts[i])
+		end
+		local s = string.upper(table.concat(parts, ",", 1, parts.n))
+		local a, ns, b, ew, rest = string.match(s, "(%d+%.?%d*)%s*([NS])[%s,]*(%d+%.?%d*)%s*([EW])(.*)$")
 		if a == nil then
 			return 0
 		end
 		local n, e = tonumber(a), tonumber(b)
-		return setmetatable({ ns = ns == "S" and -n or n, ew = ew == "W" and -e or e, z = 0 }, coord_meta)
+		local z = tonumber(string.match(rest, "^%s*,?%s*(%-?%d+%.?%d*)Z")) or 0
+		return setmetatable({ ns = ns == "S" and -n or n, ew = ew == "W" and -e or e, z = z }, coord_meta)
 	end
 	fns.getheading = function(_, o)
 		local p = is_object(o) and o.position
@@ -5507,7 +6142,7 @@ builtin["dereth.expr"] = function()
 	end
 	fns.getheadingto = function(_, o)
 		local a, b = api.game.player.position, is_object(o) and o.position
-		if a == nil or b == nil or a.ns == nil or b.ns == nil then
+		if a == nil or not b or a.ns == nil or b.ns == nil then
 			return 0
 		end
 		local d = math.deg(math.atan2(b.ew - a.ew, b.ns - a.ns))
@@ -5538,7 +6173,8 @@ builtin["dereth.expr"] = function()
 
 	local function game_time(field)
 		local t = api.game.player.game_time
-		return t and t[field] or 0
+		local v = t and t[field]
+		return v == nil and 0 or v
 	end
 	fns.getgameyear = function()
 		return game_time("year")
@@ -5590,12 +6226,51 @@ builtin["dereth.expr"] = function()
 		end
 		return string.format("%08X", h)
 	end
+	-- .NET's date letters, by how many of each: the `%` form, or with a dot its value without a
+	-- leading zero.
+	local NET_DATE = {
+		y = { ".y", "%y", "%Y", "%Y" }, M = { ".m", "%m", "%b", "%B" }, d = { ".d", "%d", "%a", "%A" },
+		H = { ".H", "%H" }, h = { ".I", "%I" }, m = { ".M", "%M" }, s = { ".S", "%S" }, t = { "t", "%p" },
+	}
 	local function date(utc, fmt)
-		local f = str(fmt)
-		if not string.find(f, "%", 1, true) then
-			f = "%Y-%m-%d %H:%M:%S"
+		local f, now = str(fmt), api.os.time()
+		local function put(form)
+			return api.os.date((utc and "!" or "") .. form, now)
 		end
-		return api.os.date((utc and "!" or "") .. f)
+		if string.find(f, "%", 1, true) then
+			return put(f)
+		elseif #f < 2 then
+			return put("%Y-%m-%d %H:%M:%S")
+		end
+		-- RynthAi's formats are .NET's, as `HH:mm`.
+		local out, i = {}, 1
+		while i <= #f do
+			local c = string.sub(f, i, i)
+			local kinds = NET_DATE[c]
+			if kinds ~= nil then
+				local run = #string.match(f, "^" .. c .. "+", i)
+				local form = kinds[math.min(run, #kinds)]
+				if string.sub(form, 1, 1) == "." then
+					form = tostring(tonumber(put("%" .. string.sub(form, 2))))
+				elseif form == "t" then
+					form = string.sub(put("%p"), 1, 1)
+				else
+					form = put(form)
+				end
+				table.insert(out, form)
+				i = i + run
+			elseif c == "'" or c == '"' then
+				local stop = string.find(f, c, i + 1, true) or #f + 1
+				table.insert(out, string.sub(f, i + 1, stop - 1))
+				i = stop + 1
+			else
+				-- A backslash takes the next character as it is.
+				i = i + (c == "\\" and i < #f and 1 or 0)
+				table.insert(out, string.sub(f, i, i))
+				i = i + 1
+			end
+		end
+		return table.concat(out)
 	end
 	fns.getdatetimelocal = function(_, fmt)
 		return date(false, fmt)
@@ -5660,7 +6335,7 @@ builtin["dereth.expr"] = function()
 	fns.getspellexpirationbyname = function(_, name)
 		local want = string.lower(str(name))
 		return remaining(function(e)
-			return string.lower(e.name or "") == want
+			return want ~= "" and string.find(string.lower(e.name or ""), want, 1, true) ~= nil
 		end)
 	end
 	fns.spellname = function(_, id)
@@ -5711,6 +6386,10 @@ builtin["dereth.expr"] = function()
 			return
 		end
 		quests.listening = true
+		-- The next character's own are not read yet.
+		api.on("session.logout", function()
+			quests.flags, quests.refreshing = {}, false
+		end)
 		if api.host.has("quests.flags") then
 			take_flags()
 			api.on("quests.flags_changed", take_flags)
@@ -5956,9 +6635,9 @@ builtin["dereth.expr"] = function()
 		return n
 	end
 	fns.getitemcountininventorybyname = function(_, name)
-		local want = str(name)
+		local want = string.lower(str(name))
 		return count(inventory(function(o)
-			return o.name == want
+			return string.lower(o.name or "") == want
 		end))
 	end
 	fns.getitemcountininventorybynamerx = function(_, p)
@@ -5967,29 +6646,50 @@ builtin["dereth.expr"] = function()
 	fns.getinventorycountbytemplatetype = function(_, t)
 		return count(inventory(by_template(t)))
 	end
-	fns.getfreeitemslots = function()
-		return api.game.inventory.free_slots or 0
+	-- The container `c` names: nil for the character's own pack, false for what is none.
+	local function container_of(c)
+		if c == nil or c == "" then
+			return nil
+		end
+		local id = id_of(c)
+		if id == api.game.player.id then
+			return nil
+		end
+		return is_object(c) and c or (id ~= nil and id ~= 0 and api.game.world:get(id)) or false
 	end
-	fns.getfreecontainerslots = function()
+	local function free_in(o, key, pred)
+		local cap = o and o:int(key) or 0
+		if cap <= 0 then
+			return -1
+		end
+		return math.max(0, cap - #api.game.world:find({ container = rawget(o, "id") }, pred))
+	end
+	fns.getfreeitemslots = function(_, c)
+		local o = container_of(c)
+		if o == nil then
+			return api.game.inventory.free_slots or 0
+		end
+		return free_in(o, 0x0D000004)
+	end
+	fns.getfreecontainerslots = function(_, c)
+		local o = container_of(c)
+		if o ~= nil then
+			return free_in(o, 0x0D000005, function(it)
+				return it.class_id == 10
+			end)
+		end
 		local p = me()
-		if not p then
-			return 0
-		end
-		local cap = p:int(0x0D000005) or 0
-		local packs = 0
-		for _, it in ipairs(inventory(function(o)
-			return o.container == api.game.player.id and o.class_id == 10
-		end)) do
-			packs = packs + (it and 1 or 0)
-		end
-		return math.max(0, cap - packs)
+		local cap = p and p:int(0x0D000005) or 0
+		-- The first of the packs is the character's own.
+		return math.max(0, cap - math.max(0, #api.game.inventory.packs() - 1))
 	end
-	fns.getcontaineritemcount = function()
-		local c = api.game.inventory.open_container
-		if c == nil then
-			return 0
+	fns.getcontaineritemcount = function(_, c)
+		local o = container_of(c)
+		if o == nil then
+			local own = api.game.inventory.packs()[1]
+			return own and own.used or 0
 		end
-		return #api.game.world:find({ container = c })
+		return o and #api.game.world:find({ container = rawget(o, "id") }) or -1
 	end
 
 	-- Actions -----------------------------------------------------------------------------------
@@ -6156,13 +6856,12 @@ builtin["dereth.expr"] = function()
 	end
 	fns.vtsetmetastate = function(env, name)
 		local m, s = env.meta, str(name)
-		if m == nil or m.states[s] == nil then
+		if m == nil or m:state_named(s) == nil then
 			return false
 		end
 		m:set_state(s)
 		return true
 	end
-	-- UtilityBelt's and RynthAi's names for the same.
 	fns.setmetastate = function(env, name)
 		return fns.vtsetmetastate(env, name)
 	end
@@ -6216,6 +6915,32 @@ builtin["dereth.expr"] = function()
 		return true
 	end
 
+	-- RynthAi's own, and the other names it and UtilityBelt give the functions above.
+	lazy_fns["if"] = function(args)
+		local c, a = args[1], args[2]
+		return function(env)
+			return c ~= nil and a ~= nil and truthy(c(env)) and a(env) or ""
+		end
+	end
+	fns.refreshquests = function()
+		X.refresh_quests()
+		return true
+	end
+	-- The landcell as RynthAi writes it: `0xA9B4001C`.
+	fns.getcellid = function(env)
+		return string.format("0x%08X", fns.getplayerlandcell(env))
+	end
+	fns.getcharburden_total = function(env)
+		return fns.getcharintprop(env, 5)
+	end
+	for name, same in pairs({
+		createlist = "listcreate", getmonthname = "getgamemonthname",
+		wobjectgetobjclass = "wobjectgetobjectclass", getmetastate = "vtgetmetastate", ragetmetastate = "vtgetmetastate",
+		rasetmetastate = "vtsetmetastate", raoptget = "uboptget", raoptset = "uboptset",
+	}) do
+		fns[name] = fns[same]
+	end
+
 	-- The API -------------------------------------------------------------------------------------
 
 	-- `expr.compile(text)`: a function of an environment (see `expr.env`) answering the value.
@@ -6227,11 +6952,35 @@ builtin["dereth.expr"] = function()
 	function X.env(t)
 		t = t or {}
 		local stores = { vars = t.vars or {}, pvars = t.pvars or {}, gvars = t.gvars or {} }
+		-- A name read or set in another case is the same variable, kept under the spelling it was
+		-- first set by: each store's spellings, by their lower case.
+		local spelled = { vars = {}, pvars = {}, gvars = {} }
+		for scope, s in pairs(stores) do
+			for name in pairs(s) do
+				if type(name) == "string" then
+					spelled[scope][string.lower(name)] = name
+				end
+			end
+		end
+		local function spelling(scope, name)
+			if type(name) ~= "string" or stores[scope][name] ~= nil then
+				return name
+			end
+			local other = spelled[scope][string.lower(name)]
+			if other ~= nil and stores[scope][other] ~= nil then
+				return other
+			end
+			return name
+		end
 		local e = {}
 		function e.get(scope, name)
-			return stores[scope][name]
+			return stores[scope][spelling(scope, name)]
 		end
 		function e.set(scope, name, v)
+			name = spelling(scope, name)
+			if type(name) == "string" then
+				spelled[scope][string.lower(name)] = name
+			end
 			stores[scope][name] = v
 			if t.on_set then
 				t.on_set(scope, name, v)
@@ -6281,10 +7030,14 @@ builtin["dereth.combat"] = function()
 	-- The weapon held (melee, missile other than ammunition, or a caster), or nil.
 	local function held_weapon()
 		local me = api.game.player.id
-		for _, it in ipairs(api.game.inventory.items()) do
+		if me == nil then
+			return nil
+		end
+		for _, it in ipairs(api.game.world:find({ wielder = me })) do
 			local n = string.lower(it.name or "")
-			local ammo = n:find("arrow") or n:find("bolt") or n:find("quarrel") or n:find("dart")
-			if it.wielder == me and (it.class == "MeleeWeapon" or it.class == "WandStaffOrb"
+			local ammo = it.slot == slots.missile_ammo or (it.slot == nil
+				and (n:find("arrow") or n:find("bolt") or n:find("quarrel") or n:find("dart")))
+			if it.wielder == me and it.slot ~= slots.shield and (it.class == "MeleeWeapon" or it.class == "WandStaffOrb"
 				or (it.class == "MissileWeapon" and not ammo)) then
 				return it
 			end

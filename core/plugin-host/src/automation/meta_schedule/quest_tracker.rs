@@ -180,6 +180,9 @@ impl QuestTracker {
         if !self.refreshing {
             return;
         }
+        // A clock set back does not hold the refresh open.
+        self.last_line_ms = self.last_line_ms.min(now_ms);
+        self.refresh_started_ms = self.refresh_started_ms.min(now_ms);
         if self.got_first_quest {
             if now_ms - self.last_line_ms >= 1000 {
                 let status = format!("{} flags", self.count());

@@ -22,6 +22,8 @@ pub mod report;
 pub mod vm;
 
 #[cfg(test)]
+mod engine_tests;
+#[cfg(test)]
 mod tests;
 
 use std::path::{Path, PathBuf};

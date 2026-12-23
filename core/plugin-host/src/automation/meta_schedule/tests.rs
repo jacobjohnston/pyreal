@@ -1341,3 +1341,39 @@ fn what_did_not_read_in_a_meta_is_said_once_when_the_runner_has_it() {
         "Loaded 2 rules from Odd.af. It had 2 warnings. Rule 2 of state Default has the unknown condition word 'Bogus', which never matches."
     );
 }
+
+/// The clock set back an hour: the poll under way still ends, the next goes out on time, and the
+/// rules count on from where they were.
+#[test]
+fn a_clock_set_back_does_not_hold_up_the_polls_or_the_rules() {
+    let mut s = on_with(&[
+        rule(Trigger::QuestReady, "hive", 0.0, "hive.af"),
+        rule(Trigger::EveryMinutes, "", 10.0, "farm.af"),
+    ]);
+    assert_eq!(s.tick(T, &going("a.af")), Action::SendPoll);
+    s.on_chat_line(&quest_line("hive", 1, 60, -1, 86_400), T + SEC);
+    let _ = s.tick(T + SEC, &going("a.af"));
+    let back = T - 60 * MIN;
+    let _ = s.tick(back, &going("a.af"));
+    let _ = s.tick(back + 2 * SEC, &going("a.af"));
+    assert!(!s.poll_in_flight(), "the answer is whole");
+    assert_eq!(
+        s.tick(back + 5 * MIN, &going("a.af")),
+        Action::SendPoll,
+        "the next poll"
+    );
+    let _ = s.tick(back + 6 * MIN, &going("a.af"));
+    let a = s.tick(back + 10 * MIN, &going("a.af"));
+    let a = if a == Action::SendPoll {
+        s.tick(back + 10 * MIN + SEC, &going("a.af"))
+    } else {
+        a
+    };
+    assert_eq!(loads(&a), Some((1, "farm.af")));
+
+    let mut q = QuestTracker::default();
+    assert!(q.refresh(false, true, T));
+    q.tick(T - 60 * MIN);
+    q.tick(T - 60 * MIN + 15 * SEC);
+    assert!(!q.is_refreshing());
+}

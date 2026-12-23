@@ -255,6 +255,8 @@ pub struct Scheduler {
     meta_since_ms: Option<i64>,
     dirty: bool,
     last_switch_text: String,
+    /// The last tick's time, to tell when the clock was set back.
+    last_tick_ms: Option<i64>,
 }
 
 /// The poll's minutes within RynthAi's range, 1 to 1440.
@@ -729,8 +731,38 @@ impl Scheduler {
 
     // ── The tick ───────────────────────────────────────────────────────────────────────────
 
+    /// The clock was set back: the times counted from go back with it and a short wait starts
+    /// again, so nothing waits until the clock is where it was. A countdown ends at the time it
+    /// shows.
+    fn follow_clock(&mut self, now: i64) {
+        let back = self.last_tick_ms.map_or(0, |was| was.saturating_sub(now));
+        self.last_tick_ms = Some(now);
+        if back <= 0 {
+            return;
+        }
+        for t in [
+            &mut self.query_sent_ms,
+            &mut self.last_reply_line_ms,
+            &mut self.pending_since_ms,
+        ] {
+            *t = (*t).min(now);
+        }
+        let rules = self.config.rules.iter_mut();
+        for t in [
+            &mut self.last_poll_ms,
+            &mut self.last_switch_ms,
+            &mut self.meta_since_ms,
+        ]
+        .into_iter()
+        .chain(rules.flat_map(|r| [&mut r.every_anchor_ms, &mut r.last_fired_ms]))
+        {
+            *t = t.map(|t| t.saturating_sub(back));
+        }
+    }
+
     /// What to do now.
     pub fn tick(&mut self, now: i64, inputs: &Inputs<'_>) -> Action {
+        self.follow_clock(now);
         let current = inputs.current_meta;
         if self.meta_since_ms.is_none() || !ci_eq(current, &self.last_meta) {
             current.clone_into(&mut self.last_meta);

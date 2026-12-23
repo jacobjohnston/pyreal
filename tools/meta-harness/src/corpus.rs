@@ -677,7 +677,7 @@ impl Harness {
         // Options a rule sets or reads.
         for (name, how) in &parts.options {
             let answered = match *how {
-                "GetOpt" => pyreal_plugin_host::calls::vtank_option(name).is_some(),
+                "GetOpt" => pyreal_plugin_host::automation::metawords::reads_back(name),
                 _ => option_answered(name),
             };
             if !answered {

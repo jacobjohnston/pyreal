@@ -352,11 +352,8 @@ impl LoadedMeta {
     /// The state a meta starts in: Default when it has one, else its first rule's state.
     #[must_use]
     pub fn start_state(&self) -> String {
-        if let Some(r) = self.rules.iter().find(|r| ci_eq(&r.state, "Default")) {
-            return r.state.clone();
-        }
-        if let Some(r) = self.rules.first() {
-            return r.state.clone();
+        if !self.rules.is_empty() {
+            return start_state(&self.rules);
         }
         if let Some(s) = self.declared_states.iter().find(|s| ci_eq(s, "Default")) {
             return s.clone();
@@ -366,6 +363,16 @@ impl LoadedMeta {
             .cloned()
             .unwrap_or_else(|| "Default".into())
     }
+}
+
+/// The state a meta of `rules`, in its file's order, starts in.
+#[must_use]
+pub fn start_state(rules: &[MetaRule]) -> String {
+    rules
+        .iter()
+        .find(|r| ci_eq(&r.state, "Default"))
+        .or(rules.first())
+        .map_or_else(|| "Default".into(), |r| r.state.clone())
 }
 
 /// VTank's name for a route with no file name.
@@ -556,7 +563,7 @@ pub fn read_route(folder: &Path, name: &str) -> Option<Vec<String>> {
     if !inside || !super::files::stays_inside(name) {
         return None;
     }
-    let text = std::fs::read_to_string(&path).ok()?;
+    let (text, _) = super::loot_edit::decode(&std::fs::read(&path).ok()?);
     let lines: Vec<String> = text
         .trim_start_matches('\u{feff}')
         .replace("\r\n", "\n")
@@ -844,6 +851,71 @@ pub fn runner_meta(
     Ok((text, parsed))
 }
 
+/// Whether the rules written to a `.af` and read back are the same rules.
+#[must_use]
+pub fn reads_back(rules: &[MetaRule]) -> bool {
+    let bare = |t: &str| -> String { t.chars().filter(|c| !c.is_whitespace()).collect() };
+    let text = af_write::write(rules, &Navs::default());
+    let again = af_read::read(&text).rules;
+    bare(&af_write::write(&again, &Navs::default())) == bare(&text)
+}
+
+/// [`runner_meta`] of rules whose texts hold a brace without its partner, which `.af` text can't
+/// carry (a `.met` can). `None` when no text holds one, or the rules don't read for another reason.
+#[must_use]
+pub fn runner_meta_with_lone_braces(
+    rules: &[MetaRule],
+    navs: &Navs,
+) -> Option<(String, pyreal_plugin_api::Value)> {
+    use pyreal_plugin_api::Value;
+    /// What stands for `{` and `}` while the rules are text.
+    const STAND_INS: [char; 2] = ['\u{f07b}', '\u{f07d}'];
+    fn hide(text: &mut String, hidden: &mut bool) {
+        let mut open = 0i32;
+        let lone = text.chars().any(|c| {
+            open += i32::from(c == '{') - i32::from(c == '}');
+            open < 0
+        }) || open != 0;
+        if lone {
+            *text = text
+                .replace('{', &STAND_INS[0].to_string())
+                .replace('}', &STAND_INS[1].to_string());
+            *hidden = true;
+        }
+    }
+    fn hide_in(r: &mut MetaRule, hidden: &mut bool) {
+        hide(&mut r.state, hidden);
+        hide(&mut r.condition_data, hidden);
+        hide(&mut r.call_return_state, hidden);
+        if r.action != Act::EmbedNav {
+            hide(&mut r.action_data, hidden);
+        }
+        for c in r.children.iter_mut().chain(&mut r.action_children) {
+            hide_in(c, hidden);
+        }
+    }
+    fn show(v: &mut Value) {
+        match v {
+            Value::Str(s) if s.contains(STAND_INS) => {
+                *s = s.replace(STAND_INS[0], "{").replace(STAND_INS[1], "}");
+            }
+            Value::List(l) => l.iter_mut().for_each(show),
+            Value::Map(m) => m.values_mut().for_each(show),
+            _ => {}
+        }
+    }
+    let (mut rules, mut hidden) = (rules.to_vec(), false);
+    for r in &mut rules {
+        hide_in(r, &mut hidden);
+    }
+    if !hidden {
+        return None;
+    }
+    let (text, mut parsed) = runner_meta(&rules, navs).ok()?;
+    show(&mut parsed);
+    Some((text, parsed))
+}
+
 /// Whether `text` is a `.met` by what it holds: VTank's table named `CondAct`.
 fn is_met_text(text: &str) -> bool {
     text.lines().nth(1).is_some_and(|l| l.trim() == "CondAct")
@@ -874,6 +946,6 @@ pub fn load(path: &Path) -> LoadedMeta {
     if reads_as_met(path, &bytes) {
         met_read::read(&bytes)
     } else {
-        af_read::read(&String::from_utf8_lossy(&bytes))
+        af_read::read(&super::loot_edit::decode(&bytes).0)
     }
 }

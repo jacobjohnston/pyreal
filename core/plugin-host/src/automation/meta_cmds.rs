@@ -220,7 +220,10 @@ impl Metas {
     /// The written text does not read.
     pub(crate) fn written_meta(&self) -> Result<(String, Value), String> {
         let e = &self.edit;
-        let (text, mut parsed) = meta_edit::runner_meta(&e.rules, &e.navs)?;
+        let (text, mut parsed) = match meta_edit::runner_meta_with_lone_braces(&e.rules, &e.navs) {
+            Some(m) => m,
+            None => meta_edit::runner_meta(&e.rules, &e.navs)?,
+        };
         fill_routes(&mut parsed, self.routes.as_deref());
         Ok((text, parsed))
     }
@@ -321,6 +324,14 @@ impl Metas {
                 said.push(why);
                 return;
             }
+        }
+        if !meta_edit::reads_back(&self.edit.rules) && meta_edit::reads_back(&before.0) {
+            (self.edit.rules, self.edit.navs, self.edit.uids) = before;
+            let why = "The change could not be saved. Its text would not read back the same from \
+                       the meta file. Look for a brace without its partner or a line break in it.";
+            self.refuse(why, change);
+            said.push(why.into());
+            return;
         }
         said.extend(self.autosave(change));
         self.push_rules(false);
@@ -856,6 +867,144 @@ mod tests {
         assert_eq!(said, ["Source not applied, because the source is empty."]);
         assert_eq!(m.edit.rules.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An edit to one rule leaves the text of the others as it was in the file.
+    #[test]
+    fn a_chat_match_with_braces_or_tildes_outlives_an_edit_to_another_rule() {
+        let (dir, mut m) = folder("braces", &[]);
+        let path = dir.join("xp.af");
+        let line = r"ChatMatch You gain \d{3} xp";
+        let text = format!(
+            "STATE: {{Default}} ~~ {{\n\tIF:\t{line}\n\t\tDO:\tChat {{/say a ~~ b}}\n\tIF:\tAlways\n\t\tDO:\tNone\n~~ }}\n"
+        );
+        std::fs::write(&path, text).unwrap();
+        m.choose("xp.af").unwrap();
+        let pattern = m.edit.rules[0].condition_data.clone();
+        m.apply(MetaCmd::AddRule(MetaRule {
+            state: "Default".into(),
+            condition: Cond::ChatMessage,
+            condition_data: "one ~~ two".into(),
+            ..MetaRule::default()
+        }));
+        let read = meta_edit::load(&path);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(pattern, r"You gain \d{3} xp");
+        assert_eq!(read.rules[0].condition_data, r"You gain \d{3} xp");
+        assert_eq!(read.rules[0].action_data, "/say a ~~ b");
+        assert_eq!(read.rules[2].condition_data, "one ~~ two");
+    }
+
+    /// Seeded edits with awkward text: the file holds the rules the window shows, or the edit is
+    /// refused and nothing changes.
+    #[test]
+    fn a_rule_edit_is_kept_whole_in_the_file_or_refused() {
+        const PARTS: [&str; 14] = [
+            "gain", " ", "{", "}", "{3}", "~~", ";", ",", "\n", "\t", "~~ }", "IF:", "\u{e9}",
+            "[a]",
+        ];
+        let (dir, mut m) = folder("awkward", &["hunt.af"]);
+        let path = dir.join("hunt.af");
+        m.choose("hunt.af").unwrap();
+        let mut seed = 11u64;
+        let mut rnd = |n: usize| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            usize::try_from((seed >> 33) % n.max(1) as u64).unwrap_or(0)
+        };
+        let conds = [
+            Cond::ChatMessage,
+            Cond::Expression,
+            Cond::ChatCapture,
+            Cond::ItemCountGe,
+            Cond::MobsByName,
+            Cond::Always,
+        ];
+        let acts = [
+            Act::Chat,
+            Act::Expression,
+            Act::SetState,
+            Act::CallState,
+            Act::SetOption,
+            Act::GetOption,
+            Act::CreateView,
+            Act::SetWatchdog,
+            Act::None,
+        ];
+        let kept = |rules: &[MetaRule]| -> Vec<[String; 6]> {
+            file_order(rules)
+                .into_iter()
+                .map(|i| {
+                    let r = &rules[i];
+                    [
+                        r.state.clone(),
+                        format!("{:?} {:?}", r.condition, r.action),
+                        r.condition_data.trim().to_owned(),
+                        r.action_data.trim().to_owned(),
+                        r.children.len().to_string(),
+                        r.action_children.len().to_string(),
+                    ]
+                })
+                .collect()
+        };
+        let (mut written, mut refused) = (0, 0);
+        for turn in 0..800 {
+            let mut words = |most: usize| -> String {
+                (0..=rnd(most)).map(|_| PARTS[rnd(PARTS.len())]).collect()
+            };
+            let (a, b, c) = (words(4), words(4), words(2));
+            let condition = conds[rnd(conds.len())];
+            let action = acts[rnd(acts.len())];
+            let rule = MetaRule {
+                state: if rnd(5) == 0 { c } else { "Hunt".into() },
+                condition,
+                condition_data: match condition {
+                    Cond::ItemCountGe => format!("{a},2"),
+                    Cond::MobsByName => format!("{a},5,2"),
+                    Cond::Always => String::new(),
+                    _ => a,
+                },
+                action,
+                action_data: match action {
+                    Act::SetOption | Act::GetOption | Act::CreateView => format!("Opt;{b}"),
+                    Act::SetWatchdog => format!("{};10;60", b.replace(';', "")),
+                    Act::None => String::new(),
+                    _ => b,
+                },
+                call_return_state: if action == Act::CallState {
+                    "Hunt".into()
+                } else {
+                    String::new()
+                },
+                ..MetaRule::default()
+            };
+            let was = kept(&m.edit.rules);
+            let index = rnd(m.edit.rules.len());
+            let cmd = if m.edit.rules.len() < 12 {
+                MetaCmd::AddRule(rule)
+            } else {
+                MetaCmd::UpdateRule {
+                    index,
+                    rule: rule.clone(),
+                    keep_name: false,
+                }
+            };
+            m.apply(cmd);
+            if m.edit.saver.last.ok {
+                written += 1;
+            } else {
+                refused += 1;
+                assert_eq!(kept(&m.edit.rules), was, "turn {turn}");
+            }
+            assert_eq!(
+                kept(&meta_edit::load(&path).rules),
+                kept(&m.edit.rules),
+                "turn {turn}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(written > 100 && refused > 100, "{written} {refused}");
     }
 
     #[test]

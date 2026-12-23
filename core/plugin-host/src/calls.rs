@@ -321,9 +321,37 @@ fn journey_allow(opts: &Value, may_buff: bool) -> Result<(TravelAllow, bool), Ca
         },
         ends_when_stuck: false,
         cross_traps: true,
-        retry_portals: true,
     };
     Ok((allow, show))
+}
+
+/// Whether a plugin may write `path` in its data folder.
+fn check_data_path(path: &str) -> Result<(), CallError> {
+    if !pyreal_plugin_api::manifest::is_package_path(path) {
+        return Err(bad(format!(
+            "{path:?} is not a path inside the data folder"
+        )));
+    }
+    // Windows opens a device, not a file, under these names in any folder.
+    if path
+        .split('/')
+        .any(crate::automation::dun_routes::reserved_on_windows)
+        || path.contains(char::is_control)
+    {
+        return Err(bad(format!(
+            "{path:?} is not a valid filename on all supported platforms"
+        )));
+    }
+    if path.split('/').any(crate::storage::runs_when_opened) {
+        return Err(bad(format!(
+            "{path:?} is a type of file that can run when it is opened"
+        )));
+    }
+    // The folder's list leaves dot files out, so they would escape its cap.
+    if path.split('/').any(|c| c.starts_with('.')) {
+        return Err(bad(format!("{path:?} starts with a dot")));
+    }
+    Ok(())
 }
 
 fn bad(msg: impl Into<String>) -> CallError {
@@ -510,6 +538,7 @@ impl Call<'_, '_> {
                     .map(|e| {
                         Value::map()
                             .with("spell", e.spell)
+                            .with("caster", e.caster.map(|id| id.0))
                             .with("name", e.name.as_str())
                             .with("beneficial", e.beneficial)
                             .with("remaining", (!e.permanent).then_some(e.remaining))
@@ -547,6 +576,14 @@ impl Call<'_, '_> {
             "class_id" => Value::from(crate::reads::class_of(w).0),
             "uses" => Value::from(d.structure.map(u32::from)),
             "max_uses" => Value::from(d.max_structure.map(u32::from)),
+            // A zero timer can still be held until the server clears the
+            // group, just as on the inventory icon.
+            "cooldown" => Value::from(
+                d.cooldown_id
+                    .filter(|&id| (1..0x8000).contains(&id))
+                    .and_then(|id| f.view.cooldown_held(id, f.view.now()))
+                    .map(|seconds| seconds.max(0.0)),
+            ),
             "max_stack" => Value::from(d.max_stack_size.map(u32::from)),
             "slot" => Value::from(crate::reads::slot(d.location)),
             "material" => Value::from(d.material_type),
@@ -559,6 +596,20 @@ impl Call<'_, '_> {
                     .map(Value::from)
                     .collect(),
             ),
+            "armor_levels" => f
+                .world
+                .appraisal
+                .get(id)
+                .filter(|p| p.success_flag != 0)
+                .and_then(|p| p.base_armor)
+                .map_or(Value::Nil, |levels| {
+                    Value::List(
+                        levels
+                            .into_iter()
+                            .map(|level| Value::from(level.cast_signed()))
+                            .collect(),
+                    )
+                }),
             "appraised" => Value::from(f.world.appraisal.get(id).is_some()),
             "appraised_at" => Value::from(
                 self.shared
@@ -607,6 +658,13 @@ impl Call<'_, '_> {
             ),
         };
         let monster = filter.get("monster").as_bool();
+        let inventory = match filter.get("inventory") {
+            Value::Nil => None,
+            flag => Some(
+                flag.as_bool()
+                    .ok_or_else(|| bad("inventory must be true or false"))?,
+            ),
+        };
         for k in filter.as_map().into_iter().flatten().map(|(k, _)| k) {
             if ![
                 "name",
@@ -617,6 +675,7 @@ impl Call<'_, '_> {
                 "monster",
                 "wcid",
                 "wielder",
+                "inventory",
                 "class",
                 "where",
                 "limit",
@@ -630,13 +689,18 @@ impl Call<'_, '_> {
         let me = f.places.player();
         let player = f.world.player;
         // A world that asks for parity: only what the radar shows, and what the player holds.
+        let held = if inventory.is_some() || self.config.policy.read_parity {
+            crate::observe::held_items(f)
+        } else {
+            Default::default()
+        };
         let parity: Option<std::collections::BTreeSet<ObjectId>> =
             self.config.policy.read_parity.then(|| {
                 f.view
                     .radar_objects()
                     .iter()
                     .map(|r| r.id)
-                    .chain(crate::observe::held_items(f).into_keys().map(ObjectId))
+                    .chain(held.keys().copied().map(ObjectId))
                     .collect()
             });
         let mut ids: Vec<u32> = f
@@ -644,6 +708,7 @@ impl Call<'_, '_> {
             .tables
             .weenies
             .iter()
+            .filter(|(id, _)| inventory.is_none_or(|wanted| held.contains_key(&id.0) == wanted))
             .filter(|(_, w)| {
                 let d = &w.pwd;
                 name.is_none_or(|n| d.name == n)
@@ -833,7 +898,8 @@ impl Call<'_, '_> {
                         .collect(),
                     None => Vec::new(),
                 };
-                self.automation_word(&verb, &words)
+                let resumed = args.get(2).and_then(Value::as_bool).unwrap_or(false);
+                self.automation_word(&verb, &words, resumed)
             }
             // A meta's NeedToBuff.
             "automation.need_to_buff" => Ok(Value::Bool(
@@ -897,10 +963,8 @@ impl Call<'_, '_> {
             }
             "automation.option" => {
                 let opt = arg_str(args, 0, "the option")?;
-                Ok(match (vtank_option(opt), self.shared.automation.as_ref()) {
-                    (Some(f), Some(n)) => Value::Bool(n.engine.is_on(f)),
-                    _ => Value::Nil,
-                })
+                let n = self.shared.automation.as_ref();
+                Ok(n.and_then(|n| n.meta_setting_now(opt)).unwrap_or_default())
             }
             "automation.take" => {
                 let f = feature(0, args)?;
@@ -952,7 +1016,7 @@ impl Call<'_, '_> {
                     {
                         let words =
                             ["opt", "set", opt, &value_text(args.get(1))].map(str::to_owned);
-                        return self.automation_word("vt", &words);
+                        return self.automation_word("vt", &words, false);
                     }
                     let Some(f) = vtank_option(opt) else {
                         return Ok(answer(Err(crate::automation::metawords::unavailable(opt)
@@ -990,6 +1054,40 @@ impl Call<'_, '_> {
                     .as_ref()
                     .map_or_else(|| "{}".to_owned(), |n| n.ranav()),
             )),
+            "automation.route_empty" => Ok(Value::from(
+                self.shared
+                    .automation
+                    .as_ref()
+                    .is_none_or(|n| n.route_empty()),
+            )),
+            #[allow(clippy::cast_possible_truncation)] // coordinates within a cell
+            "automation.route_distance" => {
+                let from = pyreal_automation::Place {
+                    cell: args
+                        .first()
+                        .and_then(Value::as_i64)
+                        .and_then(|c| u32::try_from(c).ok())
+                        .unwrap_or(0),
+                    x: args.get(1).and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                    y: args.get(2).and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                    z: 0.0,
+                };
+                Ok(self
+                    .shared
+                    .automation
+                    .as_ref()
+                    .and_then(|n| n.route_distance(&from))
+                    .map_or(Value::Nil, Value::from))
+            }
+            // Why a give of every match leaves the item out, RynthAi's `ItemProtectionReason`.
+            "automation.give_kept" => {
+                let id = arg_id(args, 0)?;
+                let to_player = args.get(1).and_then(Value::as_bool).unwrap_or(false);
+                Ok(self
+                    .frame
+                    .and_then(|f| self.shared.automation.as_ref()?.give_kept(f, id, to_player))
+                    .map_or(Value::Nil, Value::from))
+            }
             "automation.running" => Ok(Value::from(
                 match self.shared.automation.as_ref().map(|n| n.engine.phase()) {
                     Some(pyreal_automation::Phase::Running) => "running",
@@ -1024,7 +1122,10 @@ impl Call<'_, '_> {
                         n.metas_state(state, old, rule);
                         Ok(Value::Nil)
                     }
-                    _ => Ok(answer(n.metas_route(args.first().unwrap_or(&Value::Nil)))),
+                    _ => Ok(answer(n.metas_route(
+                        args.first().unwrap_or(&Value::Nil),
+                        args.get(1).and_then(Value::as_bool).unwrap_or(false),
+                    ))),
                 }
             }
             "automation.publish" => {
@@ -1044,7 +1145,12 @@ impl Call<'_, '_> {
 
     /// A bot's command word asked by this plugin: read as the player's are, held to who may ask
     /// it (the client's meta runner, or a plugin with the feature's permissions), and carried out.
-    fn automation_word(&mut self, verb: &str, words: &[String]) -> Result<Value, CallError> {
+    fn automation_word(
+        &mut self,
+        verb: &str,
+        words: &[String],
+        resumed: bool,
+    ) -> Result<Value, CallError> {
         use crate::automation::metawords::{asker, Asker};
         let runner = self.slot.is_runner();
         let no = |why: &str| Ok(Value::map().with("ok", false).with("why", why));
@@ -1084,7 +1190,14 @@ impl Call<'_, '_> {
                 });
             }
         }
-        Ok(match n.answer_word(verb, word, runner) {
+        let said = match word {
+            // Said again only as automation starts again: the route walked keeps its place.
+            crate::botwords::Word::NavLoad(name) if resumed => n.nav_load(&name, true),
+            // A meta's pause that has ended isn't made again by its own end.
+            crate::botwords::Word::Pause(_) if resumed => Ok("The pause was made already.".into()),
+            word => n.answer_word(verb, word, runner),
+        };
+        Ok(match said {
             // Empty: what comes of it is said as it happens.
             Ok(said) if said.is_empty() => Value::map().with("ok", true),
             Ok(said) => Value::map().with("ok", true).with("said", said.as_str()),
@@ -1248,6 +1361,10 @@ impl Call<'_, '_> {
                 },
                 settle: false,
             },
+            "nav.sit" => {
+                self.capability(name, HostCapability::NavSit)?;
+                crate::nav::Goal::Sit
+            }
             "nav.motion" => {
                 let (key, also) = paired_keys(args.get("kind"), motion_key, "a motion")?;
                 crate::nav::Goal::Motion {
@@ -1992,8 +2109,8 @@ impl Call<'_, '_> {
                 "{name} can only follow the player's click or command"
             )));
         }
-        let plan = crate::actions::plan(name, args, frame)?;
         let me = self.slot.manifest.id.to_string();
+        let plan = crate::actions::plan_for(&me, name, args, frame)?;
         if interactive {
             // A gesture is behind it: the world's rule for a gesture decides, below.
         } else if let Some(d) = plan.domain {
@@ -2291,11 +2408,12 @@ impl HostCalls for Call<'_, '_> {
                     Timer {
                         due: self.now() + ms / 1000.0,
                         every: repeat.then_some(ms / 1000.0),
+                        soon: false,
                     },
                 );
                 Ok(Value::Int(id))
             }
-            // A timer due at once: its event comes with the next timers the host runs.
+            // A timer due at once: its event may come in this frame, with the plugins' long work.
             "task.soon" => {
                 if self.slot.timers.len() >= MAX_TIMERS {
                     return Err(CallError::Failed(format!(
@@ -2309,6 +2427,7 @@ impl HostCalls for Call<'_, '_> {
                     Timer {
                         due: self.now(),
                         every: None,
+                        soon: true,
                     },
                 );
                 Ok(Value::Int(id))
@@ -2427,7 +2546,19 @@ impl HostCalls for Call<'_, '_> {
             "object.health" => {
                 let id = arg_id(args, 0)?;
                 let f = self.frame(op)?;
-                Ok(crate::reads::health(f.world, f.view, id))
+                if self.slot.is_runner() {
+                    return Ok(crate::reads::health(f.world, f.view, id));
+                }
+                let mut health = crate::reads::health_now(f.world, f.view, id);
+                // A plugin keeps the maximum an appraisal told beside the live health bar.
+                if !health.is_nil() && health.get("max").is_nil() {
+                    let told = f.world.appraisal.get(id);
+                    let max = told.and_then(|a| a.creature_profile.as_ref());
+                    if let Some(c) = max.filter(|c| c.max_health > 0) {
+                        health = health.with("max", c.max_health);
+                    }
+                }
+                Ok(health)
             }
             "object.int" | "object.float" | "object.string" | "object.bool" => {
                 let id = arg_id(args, 0)?;
@@ -2976,28 +3107,21 @@ impl HostCalls for Call<'_, '_> {
                 list.sort();
                 Ok(Value::List(list.into_iter().map(Value::from).collect()))
             }
+            "files.publish_data" => {
+                let path = arg_str(args, 0, "the path")?;
+                let text = arg_str(args, 1, "the snapshot")?;
+                check_data_path(path)?;
+                pyreal_plugin_api::engine::check_publication(path, text)?;
+                let id = self.slot.manifest.id.to_string();
+                self.files
+                    .publish(&id, path, text.as_bytes(), DATA_FILES_MAX)
+                    .map(Value::Bool)
+                    .map_err(CallError::Failed)
+            }
             "files.save_data" => {
                 let path = arg_str(args, 0, "the file's path")?;
                 let text = arg_str(args, 1, "the file's text")?;
-                if !pyreal_plugin_api::manifest::is_package_path(path) {
-                    return Err(bad(format!(
-                        "{path:?} is not a path inside the data folder"
-                    )));
-                }
-                // Windows opens a device, not a file, under these names in any folder.
-                if path
-                    .split('/')
-                    .any(crate::automation::dun_routes::reserved_on_windows)
-                    || path.contains(char::is_control)
-                {
-                    return Err(bad(format!(
-                        "{path:?} is not a valid filename on all supported platforms"
-                    )));
-                }
-                // The folder's list leaves dot files out, so they would escape its cap.
-                if path.split('/').any(|c| c.starts_with('.')) {
-                    return Err(bad(format!("{path:?} starts with a dot")));
-                }
+                check_data_path(path)?;
                 if text.len() > DATA_FILE_MAX {
                     return Err(CallError::Failed(format!(
                         "a data file is at most {DATA_FILE_MAX} bytes"
@@ -3097,7 +3221,13 @@ impl HostCalls for Call<'_, '_> {
                 self.shared.chat_out.push(text);
                 Ok(Value::Nil)
             }
-            "session.info" => Ok(crate::session::info(self.frame(op)?)),
+            "session.info" => {
+                let mut info = crate::session::info(self.frame(op)?);
+                if !self.slot.knows_account() {
+                    crate::session::withhold_account(&mut info);
+                }
+                Ok(info)
+            }
             "peers.send" => self.peers_send(args),
             "overlay.add" => self.overlay_add(args),
             "overlay.batch" => {
@@ -3323,7 +3453,11 @@ impl HostCalls for Call<'_, '_> {
                 let (open, by_player) = match was {
                     Some((true, by_player)) => (true, by_player),
                     _ => {
-                        let open = self.shared.answering || reopened;
+                        // A multi-window plugin can refresh its editors in response to a
+                        // click without opening every one the player closed.
+                        let auto_open =
+                            tree.props.get("auto_open").and_then(Value::as_bool) != Some(false);
+                        let open = (self.shared.answering && auto_open) || reopened;
                         (open, open)
                     }
                 };
@@ -3700,7 +3834,12 @@ fn spell_record(view: &dyn pyreal_client_contract::GameView, id: u32) -> Value {
             .with("description", view.spell_description(id))
             .with("difficulty", view.spell_cost(id).map(|c| c.0))
             .with("mana", view.spell_cost(id).map(|c| c.1))
+            .with("range", view.spell_range(id).map(f64::from))
             .with("duration", view.spell_duration(id))
+            .with(
+                "beneficial",
+                s.bitfield & pyreal_client_model::magic::spell_index::BENEFICIAL != 0,
+            )
     })
 }
 
@@ -4115,7 +4254,7 @@ fn feature_permitted(slot: &SlotState, f: BotFeature) -> Result<(), CallError> {
 }
 
 /// An option's value as text: `true` or `false`, a number as written, or the text.
-fn value_text(v: Option<&Value>) -> String {
+pub(crate) fn value_text(v: Option<&Value>) -> String {
     match v {
         Some(Value::Bool(b)) => b.to_string(),
         Some(v) => v

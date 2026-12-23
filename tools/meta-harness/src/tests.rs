@@ -20,7 +20,7 @@ STATE: {Default} ~~ {
 \t\t\t\t\tChat {/vt opt set dooropenrange 5}
 \t\t\t\t\tChat {/ub opt set autofellow true}
 \t\t\t\t\tChat {/say hello}
-\t\t\t\t\tSetOpt {lootonlyrarecorpses} {True}
+\t\t\t\t\tSetOpt {dooridrange} {.05}
 \t\t\t\t\tDoExpr {nosuchfn[1]+1}
 \t\t\t\t\tDoExpr {chatbox[`/ub myquests`]}
 \t\t\t\t\tCreateView {panel} {<view title=\"T\"><control type=\"button\" name=\"b\" left=\"0\" top=\"0\" text=\"Go\"/><control type=\"slider\" name=\"s\" left=\"0\" top=\"30\"/></view>}
@@ -77,7 +77,7 @@ fn a_meta_asking_too_much_shows_each_kind_of_finding() {
     assert!(!has(&r, Category::Option, "approachdistance"), "{all}");
     assert!(has(&r, Category::Option, "dooropenrange"), "{all}");
     assert!(!has(&r, Category::Option, "enablecombat"), "{all}");
-    assert!(has(&r, Category::Option, "lootonlyrarecorpses"), "{all}");
+    assert!(has(&r, Category::Option, "dooridrange"), "{all}");
     assert!(has(&r, Category::Option, "ub:autofellow"), "{all}");
     // A plain line to the world is not a finding.
     assert!(
@@ -202,8 +202,8 @@ fn a_command_is_also_judged_as_the_player_would_type_it() {
     assert_eq!(report::typed_answer("/vt meta load Hunt"), "answered");
     assert_eq!(report::typed_answer("/mt usep a on b"), "not answered");
     assert_eq!(
-        report::typed_answer("/vt opt set LootOnlyRareCorpses true"),
-        "LootOnlyRareCorpses is not available here: Auto-Loot has no rares-only mode."
+        report::typed_answer("/vt opt set DoorIDRange .05"),
+        "DoorIDRange is not available here: Pyreal knows every door near without a range."
     );
 }
 
@@ -223,6 +223,14 @@ fn a_folder_is_measured_meta_by_meta() {
         (s.metas, s.read, s.loaded, s.clean, s.blocked),
         (2, 2, 2, 1, 1)
     );
+}
+
+#[test]
+fn an_option_with_a_setting_here_is_taken() {
+    for name in ["EnableCombat", "OpenDoors", "LootPriorityBoost"] {
+        assert!(crate::vm::option_answered(name), "{name}");
+    }
+    assert!(!crate::vm::option_answered("VendorBuy"));
 }
 
 fn result(file: &str, findings: &[(Category, &str)]) -> MetaResult {
@@ -381,6 +389,221 @@ fn the_two_known_differences_show_as_known_not_as_failures() {
         page.contains("needs the Pyreal author's decision"),
         "{page}"
     );
+}
+
+/// Answers the table has no row for, read from RynthAi's code (`ExpressionEngine.cs`):
+/// expression, answer.
+fn answers(rows: &[(&str, &str)]) {
+    let mut vm = Vm::new().expect("vm");
+    let cases: Vec<Case> = rows.iter().map(|(e, r)| case(e, r, None)).collect();
+    for r in conform::run(&mut vm, &cases).expect("ran") {
+        assert_eq!(r.outcome, Outcome::Pass, "{}: {}", r.case.expr, r.pyreal);
+    }
+}
+
+#[test]
+fn sums_come_out_as_rynthais_do() {
+    answers(&[
+        ("1/0", "0"),
+        ("5%0", "0"),
+        ("0/0", "0"),
+        ("1/0 > 5", "0"),
+        ("-7%3", "-1"),
+        ("7%-3", "1"),
+        ("7.5%2", "1.5"),
+        ("7-3-2", "2"),
+        ("16/4/2", "2"),
+        ("2+3*4-5", "9"),
+        ("~0", "-1"),
+        ("~5", "-6"),
+        ("~~5", "5"),
+        ("-5.9|0", "-5"),
+        ("5.9|0", "5"),
+        ("-1&255", "255"),
+        ("-1|0", "-1"),
+        ("-1^0", "-1"),
+        ("4294967296|1", "4294967297"),
+        ("1<<40", "1099511627776"),
+        ("1<<64", "1"),
+        ("1<<63<0", "1"),
+        ("-16>>2", "-4"),
+        ("1099511627776>>40", "1"),
+        ("hexstr[4294967296]", "0x100000000"),
+        ("hexstr[-1]", "0xFFFFFFFFFFFFFFFF"),
+    ]);
+}
+
+#[test]
+fn a_set_variable_takes_its_value_up_to_the_next_part() {
+    answers(&[
+        ("$a=1;$b=$a+1;$b", "2"),
+        ("$found=listcreate[a,b] && listcount[$found]>0", "1"),
+        ("$found=0 || 1;$found", "0"),
+        ("1 && $later=7;$later", "7"),
+        ("$x=2>1;$x", "1"),
+        ("$x=$y=4;$x+$y", "8"),
+        ("@kept=2;@kept*3", "6"),
+        ("listcreate[$a=1,$b=2]", "[1,2]"),
+        ("setvar[a,1];;setvar[b,2];", "2"),
+        (";1+1", "2"),
+    ]);
+}
+
+#[test]
+fn bare_text_ends_at_its_last_word() {
+    answers(&[
+        ("setvar[nav, Hunt Loop];getvar[nav] == Hunt Loop && 1", "1"),
+        ("setvar[nav, Hunt Loop ];strlen[$nav]", "9"),
+        ("Hunt Loop == getvar[none] || 2", "1"),
+        (
+            "setvar[nav, Hunt Loop];\\/vt nav load +getvar[nav]",
+            "/vt nav load Hunt Loop",
+        ),
+        ("load +stop", "load stop"),
+        ("two words +more", "two words more"),
+        ("strlen[ab\\ ]", "3"),
+        ("hello+world", "helloworld"),
+        ("1 + abc", "1abc"),
+    ]);
+}
+
+#[test]
+fn a_backslash_in_quoted_text_stays_with_its_pattern() {
+    answers(&[
+        ("getregexmatch[`test 123`,`\\d+`]", "123"),
+        ("getregexmatch[`test 123`,`\\\\d+`]", "123"),
+        ("getregexmatch[`Lead Pea x5`,`\\w+$`]", "x5"),
+        ("strlen[`a\\\\b`]", "3"),
+        ("strlen[`a\\b`]", "3"),
+        ("`a\\`b`", "a`b"),
+        ("exec[`strlen[\\/say hi]`]", "7"),
+        ("exec[`strlen[\\`a b\\`]`]", "3"),
+    ]);
+}
+
+#[test]
+fn touching_and_clearing_a_variable_answer_whether_it_was_there() {
+    answers(&[
+        ("touchvar[fresh]", "0"),
+        ("touchvar[n];touchvar[n]", "1"),
+        ("touchvar[n];$n", "0"),
+        ("setvar[n,5];touchvar[n]", "1"),
+        ("setvar[n,5];touchvar[n];$n", "5"),
+        ("clearvar[n]", "0"),
+        ("setvar[n,5];clearvar[n]", "1"),
+        ("setvar[n,5];clearvar[n];testvar[n]", "0"),
+        ("touchpvar[n]", "0"),
+        ("touchgvar[n]", "0"),
+        ("clearpvar[n]", "0"),
+        ("setgvar[n,5];cleargvar[n]", "1"),
+        ("$d=dictcreate[a,1];dictadditem[$d,a,9]", "1"),
+        ("$d=dictcreate[a,1];dictadditem[$d,b,9]", "0"),
+        ("$d=dictcreate[a,1];dictadditem[$d,a,9];$d{a}", "9"),
+        ("dictadditem[5,a,9]", "0"),
+    ]);
+}
+
+#[test]
+fn ifthen_runs_the_branch_it_picks() {
+    answers(&[
+        ("ifthen[1, `1+1`, `2+2`]", "2"),
+        ("ifthen[0, `1+1`, `2+2`]", "4"),
+        (
+            "ifthen[1, `setvar[a,1]`, `setvar[b,1]`];testvar[a]+testvar[b]*2",
+            "1",
+        ),
+        (
+            "ifthen[0, `setvar[a,1]`, `setvar[b,1]`];testvar[a]+testvar[b]*2",
+            "2",
+        ),
+        ("ifthen[1, setvar[a,1], setvar[b,1]];testvar[b]", "0"),
+        ("ifthen[1, Hunt Loop, 5]", "Hunt Loop"),
+    ]);
+}
+
+#[test]
+fn a_variables_name_ignores_case() {
+    answers(&[
+        ("setvar[n,3];getvar[N]", "3"),
+        ("$Kills=1;$kills=$KILLS+1;$Kills", "2"),
+        ("$Kills=1;clearvar[kills];testvar[Kills]", "0"),
+        ("$a=1;$B=2;$A+$b", "3"),
+        ("@Total=4;getpvar[TOTAL]", "4"),
+    ]);
+}
+
+#[test]
+fn rynthais_other_names_answer_as_the_functions_they_name() {
+    answers(&[
+        ("createlist[1,2,3]", "[1,2,3]"),
+        ("listcontains[createlist[5,6], 6]", "1"),
+        ("if[1, yes]", "yes"),
+        ("if[0, yes]", ""),
+        ("if[0, setvar[x,1]];testvar[x]", "0"),
+        ("getmonthname[0]==getgamemonthname[0]", "1"),
+        ("getcellid[]", "0xA9B4001C"),
+        ("wobjectgetobjclass[5]", "0"),
+        ("getmetastate[]", ""),
+        ("raoptset[a,1]", "0"),
+        ("raoptget[a]", "0"),
+        ("getcharburden_total[]", "0"),
+    ]);
+}
+
+#[test]
+fn an_argument_out_of_range_gives_an_answer_not_an_error() {
+    answers(&[
+        ("chr[-1]", ""),
+        ("chr[55296]", ""),
+        ("chr[1e30]", ""),
+        ("chr[233]", "\u{e9}"),
+        ("ord[chr[233]]", "233"),
+        ("ord[``]", "0"),
+        ("strlen[chr[233]]", "1"),
+        ("setvar[s,`a`+chr[233]+`b`];$s{1}", "\u{e9}"),
+        ("setvar[s,`a`+chr[233]+`b`];$s{2}", "b"),
+        ("setvar[s,`a`+chr[233]+`b`];$s{1:}", "\u{e9}b"),
+        ("setvar[s,`abc`];$s{9:12}", ""),
+        ("setvar[s,`abc`];$s{2:1}", ""),
+        ("strlen[cstrf[1,`F500`]]>90", "1"),
+        ("strlen[cstrf[1,`D999999999`]]>90", "1"),
+        ("cstrf[1e308*10,`0.00`]==cstrf[1e308*10,`N2`]", "1"),
+        ("cstrf[5000000000,`X`]", "12A05F200"),
+        ("cstrf[2.5,`0`]", "3"),
+        ("cstrf[2.675,`#,##0.00`]", "2.68"),
+        ("cstrf[-99.96,`x0.0`]", "-x100.0"),
+        ("cstrf[0.04,`0.0`]", "0.0"),
+        ("cstrf[1234.5,``]", "1234.5"),
+        ("randint[-1e30,1e30]<1e30", "1"),
+        ("randint[5,5]", "5"),
+        ("randint[5,1]>=1", "1"),
+        (
+            "listsort[listcreate[3,1,2,5,4,9,8,7,6,1,2,3,4,5,6,7,8,9,0,1], `-1`]{0}>=0",
+            "1",
+        ),
+        ("listsort[listcreate[3,1,2], `$2 - $1`]", "[3,2,1]"),
+        ("listcount[listfromrange[1,1000]]", "1000"),
+        ("listcreate[a,b]{1e30}", "0"),
+        ("coordinategetns[coordinateparse[1.5N, 2.5E]]", "1.5"),
+        ("coordinategetwe[coordinateparse[`1.5S, 2.5W`]]", "-2.5"),
+        ("coordinategetz[coordinateparse[1.5S, 2.5W, 0.2Z]]", "0.2"),
+        ("coordinategetns[coordinateparse[nowhere]]", "0"),
+    ]);
+    // A list the client has no room for is refused rather than built.
+    let mut vm = Vm::new().expect("vm");
+    let r = conform::run(&mut vm, &[case("listfromrange[0,1e12]", "", None)]).expect("ran");
+    assert!(r[0].pyreal.contains("at most 65536"), "{}", r[0].pyreal);
+}
+
+#[test]
+fn an_equality_is_taken_after_the_comparisons_beside_it() {
+    answers(&[
+        ("5>3==2>1", "1"),
+        ("5>3!=2>1", "0"),
+        ("1==2<3", "1"),
+        ("0==0==1", "1"),
+        ("2==1+1", "1"),
+    ]);
 }
 
 #[test]

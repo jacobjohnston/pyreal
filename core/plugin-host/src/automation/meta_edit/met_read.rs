@@ -6,6 +6,7 @@
 
 use super::{Act, Cond, LoadedMeta, MetaRule, Navs};
 use crate::automation::files::nav::dotnet_number;
+use crate::automation::loot_edit::decode;
 
 /// VTank's number for its client dialog condition.
 const DIALOG_POPUP: i32 = 27;
@@ -149,7 +150,7 @@ impl Reader<'_> {
         if end > start && self.data[end - 1] == b'\r' {
             end -= 1;
         }
-        String::from_utf8_lossy(&self.data[start..end]).into_owned()
+        decode(&self.data[start..end]).0
     }
 
     fn peek(&self) -> String {
@@ -164,7 +165,7 @@ impl Reader<'_> {
         if end > self.pos && self.data[end - 1] == b'\r' {
             end -= 1;
         }
-        String::from_utf8_lossy(&self.data[self.pos..end]).into_owned()
+        decode(&self.data[self.pos..end]).0
     }
 
     /// Where a run of `n` counted bytes ends. The count is of Windows line ends, so a lone line
@@ -189,7 +190,7 @@ impl Reader<'_> {
             return String::new();
         }
         let end = self.run_end(n);
-        let s = String::from_utf8_lossy(&self.data[self.pos..end]).into_owned();
+        let s = decode(&self.data[self.pos..end]).0;
         self.pos = end;
         s
     }
@@ -212,7 +213,7 @@ impl Reader<'_> {
             if le > start && self.data[le - 1] == b'\r' {
                 le -= 1;
             }
-            out.push(String::from_utf8_lossy(&self.data[start..le]).into_owned());
+            out.push(decode(&self.data[start..le]).0);
         }
         out
     }
@@ -275,7 +276,8 @@ impl Reader<'_> {
         }
         match t {
             "s" => self.line(),
-            "i" | "d" => self.line().trim().to_owned(),
+            // A `b` is an option's value in a `.met` main runs; RynthAi reads none.
+            "i" | "d" | "b" => self.line().trim().to_owned(),
             "ba" => {
                 let n = count(&self.line());
                 self.bytes_string(n)
@@ -319,6 +321,8 @@ impl Reader<'_> {
         if !self.enter() {
             return;
         }
+        // Rows of no columns take no lines, however many there are said to be.
+        let rows = if cols == 0 { 0 } else { rows };
         'rows: for _ in 0..rows {
             for _ in 0..cols {
                 if !self.more() {

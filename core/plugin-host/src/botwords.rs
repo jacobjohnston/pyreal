@@ -45,10 +45,15 @@ pub enum Word {
     /// `/vt opt set <option> <value>` for one of VTank's options that sets one of Pyreal's
     /// settings (see [`crate::automation::metawords::SETTINGS`]): its name and the value as given.
     Setting(String, String),
+    /// `/vt opt get <option>` for one of those.
+    GetSetting(String),
     /// `/ub autovendor` and `/ub vendor`.
     Vendor(VendorWord),
     /// `/ub opt set` (with a value) or `get` of an AutoVendor option, by its setting.
     VendorOption(&'static str, Option<String>),
+    /// One of [`META_ONLY`]'s or a use word, which the meta runner answers for a meta's lines and
+    /// those of the route it walks: the line.
+    MetaLine(String),
     /// Taken with nothing to do; the sentence says why.
     Noted(String),
     /// RynthAi's looting words, which the Rynth looter answers.
@@ -257,6 +262,18 @@ pub enum LootWord {
     Today(Option<Option<String>>),
 }
 
+/// The words answered typed, as the player is told them.
+const ANSWERED: &str = "/vt and /ra start, stop and pause, /ra panic, /ra combat, /ra hunt fence, \
+     /vt opt set and get, /vt meta load, /vt setmetastate, /vt nav load, /vt loot load, \
+     /vt forcebuff, /vt cancelforcebuff, /vt setattackbar, /ra buff skipped, /ra recharge, \
+     /ra norecharge, /ra heal, /ra stam, /ra mana, /ra healothers, /ra petelement, /ra pets, \
+     /ra ammo, /ra kits, /ra tinker, /ra autoconfirm, /ra scribe, /ra metamgr, /ra timed, \
+     /ra loot, /ra lootname, /ra groundloot, /ra itemtool, /ra aetheria, /ra autocram, \
+     /ra autostack, /ra autosalvage, /ra salvstate, /ra nav, /ra navtrail, /ra navrec, \
+     /ra dunnav-explore, /ra dunnav-patrol, /ra dunnav-to, /ra dunhunt, /ra dunroute, \
+     /ra dunpatrol-save, /ra hazard, /ra tradeshop, /ra autotrade, /ra find, /ra ginv, \
+     /ra translate, /ra mobwhere, /ub autovendor, /ub vendor, /ub autosalvage and /ub autotrade";
+
 /// RynthAi's pause with no time, and its limits.
 pub const PAUSE_SECS: u32 = 60;
 pub const PAUSE_MAX_SECS: u32 = 3600;
@@ -342,8 +359,7 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
         }
         (
             "ra",
-            "loot" | "lootname" | "groundloot" | "itemtool" | "aetheria" | "autocram"
-            | "autostack",
+            "loot" | "lootname" | "groundloot" | "itemtool" | "aetheria" | "autocram" | "autostack",
         ) => loot_word(words).map(Word::Loot),
         ("ra", "scribe") => scribe_word(words).map(Word::Scribe),
         ("ra", "dunnav-explore") => Ok(Word::DunNav {
@@ -361,8 +377,9 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
             args: words.get(1..).unwrap_or_default().to_vec(),
         }),
         ("ra", "dunnav-to") => Ok(Word::DunNavTo(words.get(1..).unwrap_or_default().to_vec())),
-        ("ra", "nav") if w(1) == "load" => named(words, "/ra nav load takes the name of a route.")
-            .map(Word::NavLoad),
+        ("ra", "nav") if w(1) == "load" => {
+            named(words, "/ra nav load takes the name of a route.").map(Word::NavLoad)
+        }
         ("ra", "nav" | "navtrail" | "navrec") => Ok(Word::Nav {
             verb: w(0),
             args: words.get(1..).unwrap_or_default().to_vec(),
@@ -377,12 +394,10 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
         ("ra", "find") => Err(
             "Enter /ra find directly in chat to open Find a Feature with your search terms.".into(),
         ),
-        ("ra", "ginv") => Err(
-            "Enter /ra ginv directly in chat to use Global Inventory.".into(),
-        ),
-        ("ra", "translate") => Err(
-            "Enter /ra translate directly in chat to use Chat Translate.".into(),
-        ),
+        ("ra", "ginv") => Err("Enter /ra ginv directly in chat to use Global Inventory.".into()),
+        ("ra", "translate") => {
+            Err("Enter /ra translate directly in chat to use Chat Translate.".into())
+        }
         ("ra", "mobwhere") => Err(
             "Type /ra mobwhere yourself: the Journal's Spawns tab answers it in the chat.".into(),
         ),
@@ -442,6 +457,7 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
         ("vt" | "mt", "opt") if crate::automation::hunt::is_option(&w(2)) => {
             match (w(1).as_str(), words.get(3..)) {
                 ("set", Some(v)) if !v.is_empty() => Ok(Word::Hunt(w(2), v.join(" "))),
+                ("get", _) => Ok(Word::GetSetting(words[2].clone())),
                 _ => Err(format!("/{verb} opt set {} <value>.", words[2])),
             }
         }
@@ -460,7 +476,9 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
             match w(1).as_str() {
                 "get" => Ok(Word::VendorOption(key, None)),
                 "set" if !value.trim().is_empty() => Ok(Word::VendorOption(key, Some(value))),
-                _ => Err(format!("/ub opt set {name} <value>, or /ub opt get {name}.")),
+                _ => Err(format!(
+                    "/ub opt set {name} <value>, or /ub opt get {name}."
+                )),
             }
         }
         ("vt" | "mt" | "ub", "opt") => {
@@ -475,11 +493,8 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
             if metawords::setting_of(name).is_some() {
                 return match w(1).as_str() {
                     "set" if !value.trim().is_empty() => Ok(Word::Setting(name.to_owned(), value)),
-                    "set" => Err(format!("/{verb} opt set {name} <value>.")),
-                    _ => Err(format!(
-                        "/{verb} opt get {name}: only EnableCombat, EnableLooting, EnableBuffing \
-                         and EnableNav are read back here."
-                    )),
+                    "get" => Ok(Word::GetSetting(name.to_owned())),
+                    _ => Err(format!("/{verb} opt set {name} <value>.")),
                 };
             }
             let f = crate::calls::vtank_option(name).ok_or_else(|| {
@@ -494,15 +509,8 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
             match w(1).as_str() {
                 "get" => Ok(Word::Get(f)),
                 "set" => {
-                    let v = w(3);
-                    let on = match v.as_str() {
-                        "true" | "on" | "yes" => true,
-                        "false" | "off" | "no" => false,
-                        n => n
-                            .parse::<f64>()
-                            .map(|x| x != 0.0)
-                            .map_err(|_| format!("{name} is set to true or false."))?,
-                    };
+                    let on = metawords::truth(&w(3))
+                        .ok_or_else(|| format!("{name} is set to true or false."))?;
                     Ok(Word::Set(f, on))
                 }
                 _ => Err(format!(
@@ -530,18 +538,10 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
             not_here(v, f).unwrap_or_default()
         )),
         (v, f) if META_ONLY.contains(&(v, f)) || ((v == "mt" || v == "ub") && is_use_word(f)) => {
-            Err(format!(
-                "The client's automation doesn't answer /{verb} {} typed; a meta's lines answer it.",
-                words.join(" ")
-            ))
+            Ok(Word::MetaLine(format!("/{verb} {}", words.join(" "))))
         }
         _ => Err(format!(
-            "The client's automation doesn't answer /{verb} {}. It answers /vt and /ra start, \
-             stop and pause, /ra panic, /ra hunt fence, /vt opt set and get, /vt meta load, \
-             /vt setmetastate, /vt nav load, /vt loot load, /vt forcebuff, /vt cancelforcebuff, \
-             /vt setattackbar, /ra recharge, /ra norecharge, /ra heal, /ra stam, /ra mana, \
-             /ra petelement, /ra pets, /ra ammo, /ra metamgr, /ub autovendor, /ub vendor and \
-             /ub autotrade.",
+            "The client's automation doesn't answer /{verb} {}. It answers {ANSWERED}.",
             words.join(" ")
         )
         .replace(" . It", ". It")),
@@ -636,6 +636,12 @@ fn named(words: &[String], usage: &str) -> Result<String, String> {
     }
 }
 
+/// What is said of a [`Word::MetaLine`] typed, or on a route with no meta on.
+#[must_use]
+pub fn meta_line_refused(line: &str) -> String {
+    format!("The client's automation doesn't answer {line} typed; a meta's lines answer it.")
+}
+
 /// The words a meta's lines answer (in `dereth.botwords`, through the plugin interface and the
 /// world's policy) that are not answered typed.
 pub const META_ONLY: &[(&str, &str)] = &[
@@ -671,6 +677,7 @@ fn is_use_word(first: &str) -> bool {
         ]
         .contains(&first)
         || stem("jump").is_some_and(|r| r.chars().all(|c| "swzxc".contains(c)))
+        || stem("sjump").is_some_and(|r| r.chars().all(|c| "wzxc".contains(c)))
 }
 
 /// Why a bot's word metas use is not available here, by its verb and first word.
@@ -700,7 +707,7 @@ pub fn not_here(verb: &str, first: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{read, Word};
+    use super::{meta_line_refused, read, Word};
     use pyreal_plugin_api::BotFeature;
 
     fn words(s: &str) -> Vec<String> {
@@ -1129,10 +1136,10 @@ mod tests {
 
     #[test]
     fn a_word_or_option_pyreal_has_nothing_for_says_it_is_not_available_here() {
-        let e = read("vt", &words("opt set AutoStack true")).expect_err("no stacking");
+        let e = read("vt", &words("opt set DoorIDRange 5")).expect_err("no such range");
         assert_eq!(
             e,
-            "AutoStack is not available here: Auto-Loot doesn't stack items by itself."
+            "DoorIDRange is not available here: Pyreal knows every door near without a range."
         );
         let e = read("vt", &words("deletemonster")).expect_err("no list");
         assert!(
@@ -1146,18 +1153,25 @@ mod tests {
         .expect_err("no manager");
         assert!(e.contains("is not available here"), "{e}");
         // A meta's own world words, typed: the meta's lines answer them, not the chat bar.
-        let e = read("mt", &words("usep Portal")).expect_err("meta only");
-        assert!(e.ends_with("typed; a meta's lines answer it."), "{e}");
-        let e = read("ub", &words("jumpsw 90 500")).expect_err("meta only");
+        for (verb, typed) in [
+            ("mt", "usep Portal"),
+            ("ub", "jumpsw 90 500"),
+            ("mt", "sjumpw 500"),
+        ] {
+            assert_eq!(
+                read(verb, &words(typed)),
+                Ok(Word::MetaLine(format!("/{verb} {typed}")))
+            );
+        }
+        let e = meta_line_refused("/mt usep Portal");
         assert!(e.ends_with("typed; a meta's lines answer it."), "{e}");
     }
 
     #[test]
     fn a_word_the_client_does_not_answer_says_what_it_does_answer() {
-        let e = read("ub", &words("mexec 1+1")).expect_err("not answered");
-        assert!(
-            e.starts_with("The client's automation doesn't answer /ub mexec 1+1 typed;"),
-            "{e}"
+        assert_eq!(
+            read("ub", &words("mexec 1+1")),
+            Ok(Word::MetaLine("/ub mexec 1+1".to_owned()))
         );
         let e = read("ra", &words("")).expect_err("no word");
         assert!(
@@ -1169,7 +1183,111 @@ mod tests {
             e,
             "EnableFlying is not an option this client's automation has."
         );
-        assert!(read("vt", &words("opt set EnableCombat maybe")).is_err());
+        for no in ["maybe", "nan", "inf", ""] {
+            assert!(read("vt", &words(&format!("opt set EnableCombat {no}"))).is_err());
+        }
         assert!(read("ra", &words("pause soon")).is_err());
+    }
+    #[test]
+    fn every_word_answered_typed_is_one_the_player_is_told_of() {
+        const RA: &str = "start stop pause panic combat recharge norecharge heal stam mana healothers \
+             petelement pets ammo kits tinker autoconfirm scribe metamgr timed loot lootname groundloot \
+             itemtool aetheria autocram autostack autosalvage salvstate nav navtrail navrec \
+             dunnav-explore dunnav-patrol dunnav-to dunhunt dunroute dunpatrol-save hazard tradeshop \
+             autotrade find ginv translate mobwhere";
+        let unknown = "The client's automation doesn't answer";
+        for word in words(RA) {
+            let said = read("ra", &words(&word)).err().unwrap_or_default();
+            assert!(!said.starts_with(unknown), "/ra {word}: {said}");
+            let told = word == "stop"
+                || word == "pause"
+                || super::ANSWERED.contains(&format!("/ra {word}"));
+            assert!(told, "/ra {word} is not told");
+        }
+        // And each word told is one it answers, with what is told after it.
+        let told: Vec<&str> = super::ANSWERED.split([',', ' ']).collect();
+        for told in told.windows(3) {
+            let [verb @ ("/ra" | "/vt" | "/ub"), word, next] = told else {
+                continue;
+            };
+            if *word == "and" {
+                continue;
+            }
+            let said = read(&verb[1..], &words(&format!("{word} {next} load")))
+                .err()
+                .unwrap_or_default();
+            assert!(!said.starts_with(unknown), "{verb} {word}: {said}");
+        }
+    }
+
+    #[test]
+    fn a_word_reads_in_any_case_and_random_words_are_answered_in_a_sentence() {
+        assert_eq!(
+            read("vt", &words("OPT SET enablecombat ON")),
+            Ok(Word::Set(BotFeature::Combat, true))
+        );
+        const PIECES: [&str; 40] = [
+            "start",
+            "stop",
+            "pause",
+            "opt",
+            "set",
+            "get",
+            "nav",
+            "load",
+            "meta",
+            "loot",
+            "why",
+            "today",
+            "clear",
+            "hunt",
+            "fence",
+            "here",
+            "off",
+            "on",
+            "scribe",
+            "make",
+            "all",
+            "lootname",
+            "add",
+            "radius",
+            "itemtool",
+            "chest",
+            "relock",
+            "pets",
+            "norecharge",
+            "hp",
+            "autovendor.enabled",
+            "autotrade.enabled",
+            "nan",
+            "-1",
+            "1e400",
+            "99999999999999999999",
+            "\u{e9}",
+            "\"",
+            "EnableCombat",
+            "jump",
+        ];
+        // splitmix64, the same from one run to the next.
+        let mut seed = 0x5EED_0006_u64;
+        let mut below = |n: usize| {
+            seed = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = seed;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            usize::try_from((z ^ (z >> 31)) % n as u64).unwrap_or(0)
+        };
+        for _ in 0..50_000 {
+            let verb = super::BOT_VERBS[below(4)];
+            let typed: Vec<String> = (0..below(6))
+                .map(|_| PIECES[below(PIECES.len())].to_owned())
+                .collect();
+            match read(verb, &typed) {
+                Ok(Word::Pause(s)) => assert!((1..=3600).contains(&s)),
+                Ok(Word::AttackBar(b)) => assert!(b.is_finite()),
+                Ok(_) => {}
+                Err(why) => assert!(!why.trim().is_empty(), "/{verb} {typed:?}"),
+            }
+        }
     }
 }

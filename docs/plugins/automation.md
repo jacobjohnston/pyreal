@@ -19,7 +19,9 @@ and `game.world:find` then answers only what the radar lists and what the charac
 | `combat.stop()` | `Combat_CancelAttack` (`0x01B7`) when a swing is out; a swing still charging, or waiting for the last swing's answer, is dropped unsent | at the next frame; the plugin's attacks in flight or queued fail as `stopped` | none | none for the plugin's own attack (stopping is always allowed); `combat` to stop an attack it did not start |
 
 `height` is `high`, `medium` (the default) or `low`; `power` is from 0 to 1 (default 0.5). The
-swing goes out when the client's power bar reaches the power, as a player's click would.
+swing goes out when the client's power bar reaches the power, as a player's click would. From API
+0.17, a shot waits up to half a second from the request for the launcher's stance to settle; it can
+be stopped while it waits, and fails as `target_gone` if its target goes.
 `combat.fighting()` is whether the character is in a combat mode. `game.world:find` takes
 `monster = true` (creatures the character can attack that are not players, so not a town's
 people) and `within = <metres>` (from the character).
@@ -220,10 +222,13 @@ expression.
 `expr.eval(text [, env])`, or `expr.compile(text)` once and the result called with an `env`;
 `expr.env{ vars, pvars, gvars }` makes one over plain tables. A meta's expressions use its own
 variables: `vars` for the run, `pvars` kept in `store.character` and `gvars` in `store.global`.
+A list kept in one of those is a list again when it is read, also after a restart, and what a
+function changes in it is kept.
 
 - Values are numbers, text, `true` and `false`, lists, dictionaries, coordinates, objects and
-  stopwatches. Text is written in backquotes (`` `a b` ``) or bare; a backslash takes the next
-  character as it is (`\/t`).
+  stopwatches. Text is written in backquotes (`` `a b` ``) or bare; a backslash in bare text takes
+  the next character as it is (`\/t`), and in backquotes only a backquote or another backslash, so
+  a pattern keeps its own (`` `\d+` ``).
 - Operators, loosest first: `;` (in sequence), `||`, `&&`, the bitwise `|`, `^` and `&`, the
   comparisons `== != < > <= >=`, `#` (the left side, a [pattern](#patterns), matches the right
   side's text, without regard to case), the shifts `<< >>`, `+ -` (`+` joins text when either side
@@ -233,7 +238,8 @@ variables: `vars` for the run, `pvars` kept in `store.character` and `gvars` in 
   the end), `{key}` a dictionary's value, and `{from:to}` a slice of a list or text (either end
   may be left out). An item that is not there is `0`.
 - `$name` is a run variable, `@name` one kept for the character and `&name` one kept on this
-  machine (UtilityBelt's spelling); `$name=value` sets it.
+  machine (UtilityBelt's spelling); `$name=value` sets it, `value` being all up to the next `&&`,
+  `||` or `;`. A name's case does not matter.
 - A meta's text left with a bracket open at its very end is closed there, and a stray closing
   bracket at its very end is let be, as VTank and UtilityBelt let them be.
 - Functions are called as `name[args]`: the variable functions (`getvar`, `setvar`, `testvar`,
@@ -251,7 +257,7 @@ variables: `vars` for the run, `pvars` kept in `store.character` and `gvars` in 
   `listclear`, `getgametime`, and UtilityBelt's (its expression reference names them; each answers
   as it says, from what this host knows):
   - lists: `listinsert`, `listremoveat`, `listindexof`, `listlastindexof`, `listcopy`,
-    `listreverse`, `listpop`, `listfromrange`, and `listfilter`, `listmap`, `listreduce`,
+    `listreverse`, `listpop`, `listfromrange` (at most 65,536 numbers), and `listfilter`, `listmap`, `listreduce`,
     `listsort`, whose second argument is an expression (text) run per item with `$0` its count,
     `$1` the item and, for `listreduce` and `listsort`, `$2` the value so far or the other item;
   - dictionaries: `dictcreate`, `dictgetitem`, `dictadditem`, `dicthaskey`, `dictremovekey`,
@@ -261,21 +267,23 @@ variables: `vars` for the run, `pvars` kept in `store.character` and `gvars` in 
     `,`, `.` and `%` with text around them, as `0.00` or `#,##0`), `ord`, `chr`,
     `hexstr`, `floor`, `ceiling`, `round`, `abs`, `sqrt`, `sin`, `cos`, `tan`, `sinh`, `cosh`,
     `tanh`, `asin`, `acos`, `atan`, `atan2`, `randint`;
-  - logic: `ifthen` (only the chosen branch runs), `exec` (text run as an expression),
-    `delayexec` (after so many milliseconds), `clearallpvars`, `clearallgvars`;
+  - logic: `ifthen` (only the chosen branch runs, and one given as text is run as an expression), `exec` (text run as an expression),
+    `delayexec` (after so many milliseconds, unless another character has logged in by then), `clearallpvars`, `clearallgvars`;
   - stopwatches: `stopwatchcreate`, `stopwatchstart`, `stopwatchstop`, `stopwatchelapsedseconds`;
   - the character: `getchardoubleprop`, `getcharquadprop`, `getcharboolprop`,
     `getcharstringprop` (any key), `getcharvital_buffedmax`, `getcharskill_traininglevel` (0 to
     3), `getcharskill_base`, `getcharskill_buffed`, `getcharattribute_base`,
     `getcharattribute_buffed`, `vitae` (the penalty, percent), `getcombatstate`,
-    `setcombatstate` (an action: combat or peace), `getbusystate`, `getequippedweapontype`;
+    `setcombatstate` (an action: peace, or melee, missile, magic or combat for the weapon in
+    hand; false for any other word), `getbusystate`, `getequippedweapontype` (`Melee`, `Missile`, `Wand` or `None`);
   - places and movement: `getplayerlandblock`, `coordinategetz`, `coordinateparse`,
     `getheading`, `getheadingto`; `setmotion`, `getmotion` and `clearmotion` for `Forward`, the
     run lock, the one motion a plugin holds (the others answer false);
   - time and the world: `getgameyear`, `getgamemonth`, `getgamemonthname`, `getgameday`,
     `getgamehour`, `getgamehourname`, `getgameticks`, `getisday`, `getisnight`,
     `getminutesuntilday`, `getminutesuntilnight` (the client's calendar), `getworldname`,
-    `getaccounthash`, `getdatetimelocal`, `getdatetimeutc` (a `%` format), `getunixtime`;
+    `getaccounthash` (in a plugin, the hash of an empty name unless its manifest lists
+    `session.account`), `getdatetimelocal`, `getdatetimeutc` (a .NET format, as `HH:mm`, or a `%` one), `getunixtime`;
   - spells: `getisspellknown`, `getcancastspell_hunt`, `getcancastspell_buff` (known, and the
     buffed skill of the spell's school at least the spell's difficulty and the threshold more:
     the engine's `SpellDiffExcessThreshold-Hunt` or `-Buff` option, else VTank's 25 or 5; a known
@@ -297,8 +305,9 @@ variables: `vars` for the run, `pvars` kept in `store.character` and `gvars` in 
     appraisal), `wobjectlastidtime` (when its appraisal arrived, on the plugin's clock),
     `wobjectisvalid`, `getobjectinternaltype`;
   - inventory: `getitemcountininventorybyname`, `getitemcountininventorybynamerx`,
-    `getinventorycountbytemplatetype`, `getfreeitemslots`, `getfreecontainerslots`,
-    `getcontaineritemcount`;
+    `getinventorycountbytemplatetype`; and `getfreeitemslots`, `getfreecontainerslots` and
+    `getcontaineritemcount`, of the container given, or of the character's own pack for none (-1
+    for what is no container);
   - actions: `actiontrygiveitem`, `actiontryequipanywand`;
   - the fellowship: `getfellowshipstatus`, `getfellowshipname`, `getfellowshipcount`,
     `getfellowshipleaderid`, `getfellowid`, `getfellowname` (by name order, from 0),
@@ -313,7 +322,11 @@ variables: `vars` for the run, `pvars` kept in `store.character` and `gvars` in 
 
   VTank's spellings `setmetastate` and `vtankgetsetting` are `vtsetmetastate` and
   `vtgetsetting`; `secondssincelastkill` is the seconds since the character's last kill (or the
-  meta's start).
+  meta's start). RynthAi's `if` is `ifthen` with no other branch, `refreshquests` asks for the
+  quest list, `getcharburden_total` is the burden in units, `getcellid` the landcell as text
+  (`0xA9B4001C`), and its other names are the same functions: `createlist` (`listcreate`),
+  `getmonthname`, `wobjectgetobjclass`, `getmetastate`, `ragetmetastate`, `rasetmetastate`, `raoptget` and
+  `raoptset` (`uboptget` and `uboptset`).
 
   Not answered, so an error when compiled: `actiontrygiveprofile`, `chatboxpaste`,
   `componentname`, `componentdata`, `uisetvisible`, `netclients`, `ustadd`, `ustopen`,

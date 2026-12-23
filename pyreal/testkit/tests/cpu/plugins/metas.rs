@@ -6,7 +6,7 @@
 use pyreal_client_model::Request;
 use pyreal_plugin_host::Package;
 use pyreal_rules::weenie::{bitfield, item_type};
-use pyreal_testkit::plugins::{PluginRun, ScriptedObject};
+use pyreal_testkit::plugins::{PluginRun, ScriptedObject, SCRIPTED_PLAYER};
 
 const ID: &str = "test.metas";
 
@@ -376,6 +376,7 @@ fn a_metas_command_words_and_options_reach_the_automation_and_the_world() {
               \t\t\tSetOpt {SummonPets} {getvar[pets]==1}\n\
               \t\t\tChat {/vt opt set OpenDoors true}\n\
               \t\t\tChat {/vt opt set AutoStack true}\n\
+              \t\t\tChat {/vt opt set DoorIDRange .05}\n\
               \t\t\tChat {/ub prepclick yes}\n\
               \t\t\tChat {/vt nav load Nowhere}\n\
               \t\t\tSetState {Done}\n~~ }\n\
@@ -399,11 +400,12 @@ fn a_metas_command_words_and_options_reach_the_automation_and_the_world() {
     let hunt = &run.host().automation().expect("engine").where_to_hunt;
     assert!(hunt.open_doors, "OpenDoors turned opening doors on");
     for said in [
-        "/vt opt set AutoStack true: AutoStack is not available here: Auto-Loot doesn't stack items by itself.",
+        "/vt opt set DoorIDRange .05: DoorIDRange is not available here: Pyreal knows every door near without a range.",
         "/ub prepclick yes: /ub prepclick yes is not available here: Pyreal answers the game's yes-or-no questions only for a plugin's own combine.",
     ] {
         assert!(out.contains(&said.to_owned()), "{said} in {out:?}");
     }
+    assert!(!out.iter().any(|l| l.contains("AutoStack is")), "{out:?}");
     assert!(
         out.iter()
             .any(|l| l.starts_with("/vt nav load Nowhere: No route called Nowhere")),
@@ -518,4 +520,275 @@ on("session.login", function() m:start() end)
     run.advance(4.0);
     let out = run.console(ID);
     assert_eq!(states(&run)[..2], ["Stuck", "Walking"], "{out:?}");
+}
+
+const TRAINER: u32 = 0x8000_0701;
+
+/// The client's own runner playing `af` as the chosen meta, a trainer near the character, who
+/// carries `held`.
+fn chosen_meta_run(
+    name: &str,
+    af: &str,
+    held: Vec<ScriptedObject>,
+) -> (PluginRun, pyreal_dat::testing::ScratchDir) {
+    let dir = pyreal_dat::testing::ScratchDir::new(name).expect("a scratch folder");
+    let mut run = PluginRun::new();
+    run.host().set_automation_dir(Some(dir.path().to_owned()));
+    run.host().set_automation_wall(Some(1_796_076_000_000));
+    run.host().set_automation_steady(true);
+    let trainer = ScriptedObject {
+        id: TRAINER,
+        name: "Trainer".into(),
+        obj_type: item_type::CREATURE,
+        place: Some((HERE.0 + 0.01, HERE.1)),
+        ..ScriptedObject::default()
+    };
+    run.scripted_world("Alba", std::iter::once(trainer).chain(held).collect());
+    run.place_player(HERE.0, HERE.1);
+    run.set_vitals((400, 400), (400, 400), (400, 400));
+    run.advance(0.5);
+    let n = run.host().automation().expect("an engine");
+    let folder = n.files().expect("files").metas_dir();
+    std::fs::create_dir_all(&folder).expect("the metas folder");
+    std::fs::write(folder.join("Walk.af"), af).expect("a meta");
+    run.advance(1.1);
+    run.type_line("/vt meta load Walk");
+    run.type_line("/vt start");
+    (run, dir)
+}
+
+/// A meta that walks a route once, each time its state is entered, and goes on when it is done.
+fn walks_then_rests() -> String {
+    let (ns, ew) = (HERE.0, HERE.1 + 0.05);
+    format!(
+        "STATE: {{Default}} ~~ {{\n\tIF:\tAlways\n\t\tDO:\tEmbedNav nav0 {{East}}\n\
+         \tIF:\tNavEmpty\n\t\tDO:\tSetState {{Rest}}\n~~ }}\n\
+         STATE: {{Rest}} ~~ {{\n\tIF:\tSecsInStateGE 3\n\t\tDO:\tSetState {{Default}}\n~~ }}\n\
+         NAV: nav0 once ~~ {{\n\tpnt {ew} {ns} 0\n\tcht {ew} {ns} 0 {{/mt select Trainer}}\n~~ }}\n"
+    )
+}
+
+/// The places in the log of the lines holding `text`.
+fn at(lines: &[String], text: &str) -> Vec<usize> {
+    (0..lines.len())
+        .filter(|i| lines[*i].contains(text))
+        .collect()
+}
+
+#[test]
+fn a_metas_route_is_walked_to_its_end_before_nav_empty_holds() {
+    let (mut run, mut dir) = chosen_meta_run("meta-nav-empty", &walks_then_rests(), Vec::new());
+    run.advance(40.0);
+    let lines = engine_lines(&mut run);
+    let ends = at(&lines, "Hunting a route finished");
+    let rests = at(&lines, "Went to state Rest because the route was done");
+    // Each stay in the state walks the route from its start again.
+    assert!(ends.len() >= 2 && rests.len() >= 2, "{lines:#?}");
+    assert!(
+        ends[0] < rests[0] && rests[0] < ends[1] && ends[1] < rests[1],
+        "{lines:#?}"
+    );
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn a_metas_route_speaks_the_words_its_lines_answer() {
+    let (mut run, mut dir) = chosen_meta_run("meta-route-words", &walks_then_rests(), Vec::new());
+    run.advance(20.0);
+    assert_eq!(run.selected(), Some(TRAINER), "{:#?}", run.printed());
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn a_metas_get_option_reads_what_its_set_option_set() {
+    let af = "STATE: {Default} ~~ {\n\tIF:\tAlways\n\t\tDO:\tDoAll\n\
+              \t\t\tSetOpt {EnableCombat} {True}\n\t\t\tGetOpt {EnableCombat} {on}\n\
+              \t\t\tSetOpt {EnableCombat} {False}\n\t\t\tGetOpt {EnableCombat} {off}\n\
+              \t\t\tSetOpt {AttackDistance} {0.1}\n\t\t\tGetOpt {AttackDistance} {far}\n\
+              \t\t\tChatExpr {`/vt echo got `+$on+` `+$off+` `+$far}\n~~ }\n";
+    let (mut run, mut dir) = chosen_meta_run("meta-get-option", af, Vec::new());
+    run.advance(3.0);
+    let said = run.printed();
+    assert!(
+        said.iter().any(|l| l.ends_with("got True False 0.1")),
+        "{said:#?}"
+    );
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn a_meta_that_loads_itself_begins_again_with_its_variables() {
+    let af = "STATE: {Default} ~~ {\n\tIF:\tAlways\n\t\tDO:\tDoAll\n\
+              \t\t\tDoExpr {setvar[runs,$runs+1]}\n\t\t\tChatExpr {`/vt echo run `+$runs}\n\
+              \t\t\tSetState {Again}\n~~ }\n\
+              STATE: {Again} ~~ {\n\tIF:\tExpr $runs<3\n\t\tDO:\tChat {/vt meta load Walk}\n\
+              \tIF:\tExpr $runs==3\n\t\tDO:\tChat {/vt echo done}\n~~ }\n";
+    let (mut run, mut dir) = chosen_meta_run("meta-again", af, Vec::new());
+    run.advance(10.0);
+    let said = run.printed();
+    for line in ["run 1", "run 2", "run 3", "done"] {
+        let n = said.iter().filter(|l| l.ends_with(line)).count();
+        assert_eq!(n, 1, "{line}: {said:#?}");
+    }
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn an_empty_line_a_meta_says_is_nothing_said() {
+    let af = "STATE: {Default} ~~ {\n\tIF:\tAlways\n\t\tDO:\tDoAll\n\
+              \t\t\tChatExpr {$unset+``}\n\t\t\tDoExpr {chatbox[``]}\n\
+              \t\t\tChat {/vt mexec chatbox[``]}\n\t\t\tChat {/vt mexec 1+}\n\
+              \t\t\tChatExpr {``}\n\t\t\tChat {/vt echo done}\n~~ }\n";
+    let (mut run, mut dir) = chosen_meta_run("meta-empty-line", af, Vec::new());
+    run.advance(3.0);
+    let lines = engine_lines(&mut run);
+    assert!(
+        run.printed().iter().any(|l| l.ends_with("done")),
+        "{lines:#?}"
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.contains("400 characters") || l.contains("traceback")),
+        "{lines:#?}"
+    );
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn a_route_a_meta_loads_by_name_keeps_its_place_over_a_stop_and_start() {
+    let af = "STATE: {Default} ~~ {\n\tIF:\tAlways\n\t\tDO:\tChat {/vt nav load East}\n\
+              \tIF:\tNavEmpty\n\t\tDO:\tChat {/vt echo done}\n~~ }\n";
+    let (mut run, mut dir) = chosen_meta_run("meta-nav-load", af, Vec::new());
+    let (ns, ew) = HERE;
+    let points = [0.05, 0.0, 0.05].map(|e| format!("0\n{}\n{ns}\n0\n0\n", ew + e));
+    let route = format!("uTank2 NAV 1.2\n4\n3\n{}", points.concat());
+    let folder = run.host().automation().expect("an engine");
+    let folder = folder.files().expect("files").routes_dir();
+    std::fs::create_dir_all(&folder).expect("the routes folder");
+    std::fs::write(folder.join("East.nav"), route).expect("a route");
+    run.type_line("/vt meta load Walk");
+    run.advance(60.0);
+    let walks = |run: &mut PluginRun| at(&engine_lines(run), "Following East").len();
+    let first = walks(&mut run);
+    let lines = engine_lines(&mut run);
+    assert_eq!(at(&lines, "the end of East").len(), 1, "{lines:#?}");
+    run.type_line("/ra stop");
+    run.advance(2.0);
+    run.type_line("/ra start");
+    run.advance(30.0);
+    // Walked to its end before the stop, it isn't walked again.
+    assert_eq!(walks(&mut run), first, "{:#?}", engine_lines(&mut run));
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn a_meta_that_pauses_goes_on_when_its_pause_ends() {
+    let af = "STATE: {Default} ~~ {\n\tIF:\tAlways\n\t\tDO:\tChat {/ra pause 5}\n\
+              \tIF:\tSecsInStateGE 3\n\t\tDO:\tChat {/vt echo after}\n~~ }\n";
+    let (mut run, mut dir) = chosen_meta_run("meta-pause", af, Vec::new());
+    run.advance(25.0);
+    let lines = engine_lines(&mut run);
+    assert_eq!(at(&lines, "The timed pause ended").len(), 1, "{lines:#?}");
+    assert_eq!(at(&run.printed(), "after").len(), 1, "{:#?}", run.printed());
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn a_meta_with_no_rule_in_default_begins_in_its_first_rules_state() {
+    let af = "STATE: {Zeal} ~~ {\n\tIF:\tAlways\n\t\tDO:\tChat {/vt echo zeal}\n~~ }\n\
+              STATE: {Alpha} ~~ {\n\tIF:\tAlways\n\t\tDO:\tDoAll\n\
+              \t\t\tChat {/vt echo alpha}\n\t\t\tSetState {Default}\n~~ }\n";
+    let (mut run, mut dir) = chosen_meta_run("meta-first-state", af, Vec::new());
+    run.advance(3.0);
+    let said = run.printed();
+    assert!(said.iter().any(|l| l.ends_with("zeal")), "{said:#?}");
+    assert!(!said.iter().any(|l| l.ends_with("alpha")), "{said:#?}");
+    dir.cleanup().expect("cleaned up");
+}
+
+fn carried(id: u32, name: &str, stack: u16) -> ScriptedObject {
+    ScriptedObject {
+        id,
+        name: name.into(),
+        obj_type: item_type::MISC,
+        container: Some(SCRIPTED_PLAYER),
+        stack: Some(stack),
+        ..ScriptedObject::default()
+    }
+}
+
+/// The gives a meta saying `lines` in one go sends, as (item, how many).
+fn gives(name: &str, lines: &[&str], held: Vec<ScriptedObject>) -> Vec<(u32, u32)> {
+    let mut af = "STATE: {Default} ~~ {\n\tIF:\tSecsInStateGE 1\n\t\tDO:\tDoAll\n".to_owned();
+    for l in lines {
+        af.push_str(&format!("\t\t\tChat {{{l}}}\n"));
+    }
+    af.push_str("~~ }\n");
+    let (mut run, mut dir) = chosen_meta_run(name, &af, held);
+    run.advance(20.0);
+    let sent = run
+        .requests()
+        .iter()
+        .filter_map(|r| match r {
+            Request::GiveObjectRequest(g) if g.target.0 == TRAINER => Some((g.item.0, g.amount)),
+            _ => None,
+        })
+        .collect();
+    dir.cleanup().expect("cleaned up");
+    sent
+}
+
+fn caps() -> Vec<ScriptedObject> {
+    let mut worn = carried(1, "Leather Cap", 1);
+    (worn.worn, worn.locations) = (true, Some(1));
+    vec![
+        worn,
+        carried(2, "Leather Cap", 1),
+        carried(3, "Leather Cap", 1),
+        carried(4, "Leather Cap", 1),
+        carried(5, "Arrow", 100),
+        carried(6, "Arrow", 40),
+    ]
+}
+
+#[test]
+fn a_name_holding_on_is_used_and_selected_whole() {
+    const TREATISE: u32 = 0x8000_0711;
+    let af = "STATE: {Default} ~~ {\n\tIF:\tAlways\n\t\tDO:\tDoAll\n\
+              \t\t\tChat {/mt select Treatise on Locks}\n\
+              \t\t\tChat {/mt use Treatise on Locks}\n~~ }\n";
+    let held = vec![carried(TREATISE, "Treatise on Locks", 1)];
+    let (mut run, mut dir) = chosen_meta_run("words-on", af, held);
+    run.advance(3.0);
+    assert_eq!(run.selected(), Some(TREATISE), "{:#?}", run.printed());
+    let used = |r: &Request| matches!(r, Request::UseEvent(m) if m.object.0 == TREATISE);
+    assert!(run.requests().iter().any(used), "{:?}", run.requests());
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn a_counted_give_takes_from_as_many_items_as_it_needs() {
+    // Each line after the first starts from what the one before left.
+    let sent = gives(
+        "give-count",
+        &[
+            "/mt give Leather Cap to Trainer",
+            "/ub give 2 Leather Cap to Train",
+        ],
+        caps(),
+    );
+    assert_eq!(sent, [(2, 1), (3, 1), (4, 1)]);
+    let sent = gives("give-more", &["/ub give 9999 Arrow to Trainer"], caps());
+    assert_eq!(sent, [(5, 100), (6, 40)]);
+    let sent = gives("give-some", &["/ub give 120 Arrow to Trainer"], caps());
+    assert_eq!(sent, [(5, 100), (6, 20)]);
+}
+
+#[test]
+fn a_give_of_every_match_leaves_what_is_worn() {
+    let sent = gives("give-all", &["/ub givep cap to Trainer"], caps());
+    assert_eq!(sent, [(2, 1), (3, 1), (4, 1)]);
+    let sent = gives("give-one", &["/mt give Leather Cap to Trainer"], caps());
+    assert_eq!(sent, [(2, 1)]);
 }

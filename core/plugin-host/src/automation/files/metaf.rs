@@ -199,6 +199,11 @@ impl Want<'_> {
             .map(String::as_str)
             .ok_or_else(|| format!("{} needs more arguments", self.kw))
     }
+
+    /// The first argument of a keyword that takes text alone: nothing when it was left empty.
+    fn text(&self) -> String {
+        self.a.first().cloned().unwrap_or_default()
+    }
 }
 
 /// The vital a RynthAi vital keyword names.
@@ -223,7 +228,7 @@ fn condition(kw: &str, rest: &str) -> Result<(String, Value), String> {
     Ok(match k.as_str() {
         "never" => ("never".into(), zero),
         "always" => ("always".into(), zero),
-        "chatmatch" => ("chat_match".into(), Value::from(w.arg(0)?.to_owned())),
+        "chatmatch" => ("chat_match".into(), Value::from(w.text())),
         "mainslotsle" => ("pack_slots_le".into(), Value::Int(int_of(w.arg(0)?, kw)?)),
         "secsinstatege" => (
             "seconds_in_state_ge".into(),
@@ -317,7 +322,7 @@ fn condition(kw: &str, rest: &str) -> Result<(String, Value), String> {
             }
             ("no_kills_for".into(), Value::Num(m))
         }
-        "expr" => ("expr".into(), Value::map().with("e", w.arg(0)?.to_owned())),
+        "expr" => ("expr".into(), Value::map().with("e", w.text())),
         "chatcapture" => (
             "chat_capture".into(),
             Value::map()
@@ -554,7 +559,12 @@ fn nav_text(kind: &str, points: &[(usize, &str)]) -> Result<String, String> {
 
 /// How many braces `text` leaves open, a trailing comment apart.
 fn open_braces(text: &str) -> i32 {
-    uncomment(text).bytes().fold(0, |d, b| match b {
+    braces(uncomment(text))
+}
+
+/// The braces `text` opens, less those it closes.
+fn braces(text: &str) -> i32 {
+    text.bytes().fold(0, |d, b| match b {
         b'{' => d + 1,
         b'}' => d - 1,
         _ => d,
@@ -572,9 +582,9 @@ fn is_view(text: &str) -> bool {
     kw.eq_ignore_ascii_case("CreateView")
 }
 
-/// The lines of `text`. A `CreateView` whose XML runs over several lines is one line, up to
-/// the brace that closes it, with the XML's own line ends kept.
-fn lines_of(text: &str) -> Vec<Line<'_>> {
+/// The lines of `text` with their numbers. A `CreateView` whose XML runs over several lines is
+/// one line, up to the brace that closes it, with the XML's own line ends kept.
+pub(crate) fn whole_lines(text: &str) -> Vec<(usize, &str)> {
     let mut spans = Vec::new();
     let mut at = 0;
     for piece in text.split_inclusive('\n') {
@@ -582,19 +592,30 @@ fn lines_of(text: &str) -> Vec<Line<'_>> {
         spans.push((at, end - usize::from(piece.ends_with('\n'))));
         at = end;
     }
+    // Each line's depth in braces from the start, and the lowest any line from it on comes to,
+    // so a view that is never closed is known without reading to the end for it.
+    let mut depths = Vec::with_capacity(spans.len());
+    let mut d = 0i32;
+    for &(s, e) in &spans {
+        d += braces(&text[s..e]);
+        depths.push(d);
+    }
+    let mut lowest = depths.clone();
+    for k in (1..lowest.len()).rev() {
+        lowest[k - 1] = lowest[k - 1].min(lowest[k]);
+    }
     let mut out = Vec::new();
     let mut i = 0;
     while i < spans.len() {
         let (start, mut end) = spans[i];
         let mut next = i + 1;
         let mut depth = open_braces(&text[start..end]);
-        if depth > 0 && is_view(&text[start..end]) {
+        let closes = lowest
+            .get(next)
+            .is_some_and(|low| depth + low - depths[i] <= 0);
+        if depth > 0 && closes && is_view(&text[start..end]) {
             for (k, &(s, e)) in spans.iter().enumerate().skip(i + 1) {
-                depth += text[s..e].bytes().fold(0, |d, b| match b {
-                    b'{' => d + 1,
-                    b'}' => d - 1,
-                    _ => d,
-                });
+                depth += braces(&text[s..e]);
                 if depth <= 0 {
                     end = e;
                     next = k + 1;
@@ -602,16 +623,25 @@ fn lines_of(text: &str) -> Vec<Line<'_>> {
                 }
             }
         }
-        let l = &text[start..end];
-        let tabs = l.bytes().take_while(|b| *b == b'\t').count();
-        out.push(Line {
-            no: i + 1,
-            tabs,
-            text: l[tabs..].trim_end_matches('\r'),
-        });
+        out.push((i + 1, &text[start..end]));
         i = next;
     }
     out
+}
+
+/// [`whole_lines`] with each one's tabs counted.
+fn lines_of(text: &str) -> Vec<Line<'_>> {
+    whole_lines(text)
+        .into_iter()
+        .map(|(no, l)| {
+            let tabs = l.bytes().take_while(|b| *b == b'\t').count();
+            Line {
+                no,
+                tabs,
+                text: l[tabs..].trim_end_matches('\r'),
+            }
+        })
+        .collect()
 }
 
 /// Read a meta's Metaf text into `{ rules = { { state, condition, action }, … } }`.
@@ -729,6 +759,9 @@ pub fn parse(text: &str) -> Result<Value, String> {
             )
             .filter(|(_, _, t)| !t.is_empty() && !t.starts_with("~~"))
             .collect();
+        if cond_lines.is_empty() {
+            return Err(format!("line {}: an IF: with no condition", line.no));
+        }
         let mut at = 0;
         let cond = cond_tree(&cond_lines, &mut at, 0)?;
         let Some(do_line) = all
@@ -761,6 +794,9 @@ pub fn parse(text: &str) -> Result<Value, String> {
                 )
                 .filter(|(_, _, t)| !t.is_empty() && !t.starts_with("~~"))
                 .collect();
+        if act_lines.is_empty() {
+            return Err(format!("line {}: a DO: with no action", do_line.no));
+        }
         let mut at = 0;
         let act = act_tree(&act_lines, &mut at, 0, &navs)?;
         let mut rule = Value::map()
@@ -814,7 +850,7 @@ fn cond_tree(
             }
         }
         let name = if kind == "not" { "no" } else { kind.as_str() };
-        if kind == "not" && children.len() != 1 {
+        if kind == "not" && children.len() > 1 {
             return Err(format!("line {no}: Not takes one condition"));
         }
         return Ok(entry(name.to_owned(), Value::List(children)));

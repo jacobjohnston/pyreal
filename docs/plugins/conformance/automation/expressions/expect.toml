@@ -51,7 +51,7 @@ console = [
   "listcount[$l]\t3",
   "listcontains[$l,b]\tTrue",
   "listgetitem[$l,2]\tc",
-  "getgvar[qnxc-chars]\t",
+  "getgvar[qnxc-chars]\t0",
   "wobjectgetname[wobjectfindnearestbynameandobjectclass[27,Corpse of a Drudge]]\tCorpse of a Drudge",
   "wobjectgetname[wobjectfindnearestmonster[]]\tDrudge Skulker",
   "coordinatedistancewithz[getplayercoordinates[],wobjectgetphysicscoordinates[wobjectfindnearestmonster[]]]<30\tTrue",

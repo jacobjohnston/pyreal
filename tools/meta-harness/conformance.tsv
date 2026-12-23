@@ -215,6 +215,9 @@ strings	-	strlen[``]	0	-	-
 strings	-	cstr[5]	5	-	-
 strings	-	cstrf[3.14159, `F2`]	3.14	-	-
 strings	-	cstrf[3.14159,`N3`]	3.142	-	-
+strings	-	cstrf[2.5,`0`]	3	-	-
+strings	-	cstrf[2.675,`#,##0.00`]	2.68	-	-
+strings	-	cstrf[0.5,``]	0.5	-	-
 strings	-	cnumber[abc]	0	-	-
 strings	-	cnumber[`12.50`]	12.5	-	-
 strings	-	ord[A]	65	-	-

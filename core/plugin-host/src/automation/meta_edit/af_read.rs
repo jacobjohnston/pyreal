@@ -1,18 +1,23 @@
 //! RynthAi's `AfFileParser`: `.af` text into rules and embedded routes, step for step, so a meta
-//! reads into what RynthAi reads it into, its slips included.
+//! reads into what RynthAi reads it into, its slips included. One follows the runner's reader:
+//! a Create View whose XML runs over several lines keeps them all, so a save loses no view.
 
 use super::{ci_eq, clean_nav_name, Act, Cond, LoadedMeta, MetaRule, Navs};
+use crate::automation::files::metaf::whole_lines;
 use crate::automation::files::nav::dotnet_number;
 
 /// The name the writer gives an Embedded Nav Route with no route; read back as none.
 pub const EMPTY_NAV: &str = "empty";
+
+/// How deep conditions may nest. A meta's rules nest a few levels.
+const MAX_DEPTH: usize = 64;
 
 /// `text` read as RynthAi reads a `.af`.
 #[must_use]
 pub fn read(text: &str) -> LoadedMeta {
     let text = text.trim_start_matches('\u{feff}');
     let norm = text.replace("\r\n", "\n").replace('\r', "\n");
-    let lines: Vec<&str> = norm.split('\n').collect();
+    let lines: Vec<&str> = whole_lines(&norm).into_iter().map(|(_, l)| l).collect();
     let mut out = LoadedMeta::default();
     let mut idx = 0;
     while idx < lines.len() {
@@ -93,7 +98,7 @@ fn parse_state(lines: &[&str], idx: &mut usize, out: &mut LoadedMeta) {
 #[must_use]
 pub fn rule_name(trimmed: &str) -> Option<String> {
     const MARK: &str = "~~ @name";
-    if trimmed.len() < MARK.len() || !ci_eq(&trimmed[..MARK.len()], MARK) {
+    if !ci_eq(trimmed.get(..MARK.len())?, MARK) {
         return None;
     }
     let rest = &trimmed[MARK.len()..];
@@ -130,7 +135,7 @@ fn parse_if(
     warn: &mut Vec<String>,
 ) {
     let after = strip_prefix(lines[*idx].trim_start(), "IF:");
-    condition_line(&after, rule, warn);
+    condition_line(&after, rule, warn, 0);
     *idx += 1;
     let state = rule.state.clone();
     if is_box(rule) {
@@ -154,7 +159,7 @@ fn parse_if(
                 break;
             }
             let mut child = MetaRule::in_state(&state);
-            condition_line(trimmed, &mut child, warn);
+            let depth = condition_line(trimmed, &mut child, warn, 1);
             *idx += 1;
             if is_box(&child) {
                 let child_indent = indent;
@@ -179,10 +184,10 @@ fn parse_if(
                         break;
                     }
                     let mut grand = MetaRule::in_state(&state);
-                    condition_line(ct, &mut grand, warn);
+                    let depth = condition_line(ct, &mut grand, warn, depth + 1);
                     *idx += 1;
                     if let Some(gb) = child_box(&mut grand) {
-                        nested_conditions(lines, idx, gb, ci, warn);
+                        nested_conditions(lines, idx, gb, ci, warn, depth);
                     }
                     if let Some(cb) = child_box(&mut child) {
                         cb.children.push(grand);
@@ -278,6 +283,7 @@ fn nested_conditions(
     parent: &mut MetaRule,
     parent_indent: usize,
     warn: &mut Vec<String>,
+    depth: usize,
 ) {
     while *idx < lines.len() {
         let ct = lines[*idx].trim_start();
@@ -300,10 +306,10 @@ fn nested_conditions(
             break;
         }
         let mut child = MetaRule::in_state(&parent.state);
-        condition_line(ct, &mut child, warn);
+        let depth = condition_line(ct, &mut child, warn, depth + 1);
         *idx += 1;
         if let Some(b) = child_box(&mut child) {
-            nested_conditions(lines, idx, b, ci, warn);
+            nested_conditions(lines, idx, b, ci, warn, depth);
         }
         parent.children.push(child);
     }
@@ -339,25 +345,38 @@ fn split_keyword(text: &str) -> (String, String) {
     (keyword, rest)
 }
 
-fn condition_line(text: &str, rule: &mut MetaRule, warn: &mut Vec<String>) {
+/// Reads the condition on a line `depth` conditions deep; how deep the last Not on it goes.
+fn condition_line(text: &str, rule: &mut MetaRule, warn: &mut Vec<String>, depth: usize) -> usize {
+    if depth > MAX_DEPTH {
+        rule.condition = Cond::Never;
+        warn.push(format!(
+            "a condition nested more than {MAX_DEPTH} deep, which never matches"
+        ));
+        return depth;
+    }
     let (keyword, rest) = split_keyword(text);
     let Some(cond) = Cond::of_keyword(&keyword) else {
         rule.condition = Cond::Never;
         warn.push(format!(
             "the unknown condition word '{keyword}', which never matches"
         ));
-        return;
+        return depth;
     };
     rule.condition = cond;
     if cond == Cond::Not {
         if !rest.is_empty() {
             let mut operand = MetaRule::in_state(&rule.state);
-            condition_line(&rest, &mut operand, warn);
+            let deepest = condition_line(&rest, &mut operand, warn, depth + 1);
             rule.children = vec![operand];
+            return deepest;
         }
-        return;
+        return depth;
     }
     match cond {
+        // Text with no braces round it is the rest of the line, as the runner reads it.
+        Cond::ChatMessage | Cond::Expression if !rest.starts_with('{') => {
+            rule.condition_data = rest;
+        }
         Cond::ChatMessage | Cond::Expression => rule.condition_data = brace(&rest).0,
         Cond::ChatCapture => {
             let (pattern, end) = brace(&rest);
@@ -417,6 +436,7 @@ fn condition_line(text: &str, rule: &mut MetaRule, warn: &mut Vec<String>) {
         | Cond::NoKillsInMinutes => rule.condition_data = bare_or_brace(&rest),
         _ => {}
     }
+    depth
 }
 
 fn action_line(text: &str, rule: &mut MetaRule, warn: &mut Vec<String>) {

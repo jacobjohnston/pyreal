@@ -7,10 +7,10 @@
 //! player's own settings are what the windows keep. An option or word Pyreal has nothing for is
 //! answered with why, never taken silently.
 
-use pyreal_automation::LineKind;
+use pyreal_automation::{LineKind, Vital};
 use pyreal_client_runtime::frame_hook::HookFrame;
 use pyreal_plugin_api::combat::{DamageType, Height};
-use pyreal_plugin_api::BotFeature;
+use pyreal_plugin_api::{BotFeature, Value};
 use pyreal_rules::weenie::{bitfield, item_type};
 
 use super::inventory::is_chest;
@@ -81,7 +81,7 @@ const fn setting(name: &'static str, target: Target, unit: Unit) -> Setting {
 }
 
 /// VTank's options beyond the four switches that set one of Pyreal's own settings.
-pub const SETTINGS: [Setting; 32] = [
+pub const SETTINGS: [Setting; 37] = [
     setting(
         "idlepeacemode",
         Target::Combat("peace_when_idle"),
@@ -120,9 +120,18 @@ pub const SETTINGS: [Setting; 32] = [
     setting("petcustomrange", Target::Combat("pet_range"), Unit::Metres),
     setting("petelement", Target::Combat("pet_element"), Unit::Element),
     setting("autoattackpower", Target::Combat("power_auto"), Unit::Bool),
+    setting("debuffsonly", Target::Combat("debuffs_only"), Unit::Bool),
+    setting("vulnedfirst", Target::Combat("vulned_first"), Unit::Bool),
     setting("lootpriorityboost", Target::Loot("rynth_boost"), Unit::Bool),
     setting("lootfellowcorpses", Target::Loot("fellows"), Unit::Bool),
     setting("lootallcorpses", Target::Loot("all_corpses"), Unit::Bool),
+    setting("autostack", Target::Loot("rynth_auto_stack"), Unit::Bool),
+    setting("autocram", Target::Loot("rynth_auto_cram"), Unit::Bool),
+    setting(
+        "lootonlyrarecorpses",
+        Target::Loot("rynth_only_rare_corpses"),
+        Unit::Bool,
+    ),
     setting(
         "combinesalvage",
         Target::Loot("rynth_combine_salvage"),
@@ -186,7 +195,7 @@ pub const SETTINGS: [Setting; 32] = [
 ];
 
 /// VTank's options metas set that Pyreal has nothing for, and why, lower case.
-pub const UNAVAILABLE: [(&str, &str); 8] = [
+pub const UNAVAILABLE: [(&str, &str); 5] = [
     (
         "dooropenrange",
         "the door range is Door Detection Range in RynthSuite Settings",
@@ -194,12 +203,6 @@ pub const UNAVAILABLE: [(&str, &str); 8] = [
     (
         "dooridrange",
         "Pyreal knows every door near without a range",
-    ),
-    ("lootonlyrarecorpses", "Auto-Loot has no rares-only mode"),
-    ("autostack", "Auto-Loot doesn't stack items by itself"),
-    (
-        "autocram",
-        "Auto-Loot's Tidy sorts the main pack but doesn't cram items into side packs",
     ),
     (
         "stopmacroondeath",
@@ -244,6 +247,14 @@ pub fn unavailable(name: &str) -> Option<String> {
     None
 }
 
+/// Whether a meta's Get Option reads option `name` ([`Native::meta_setting_now`] or its switch).
+#[must_use]
+pub fn reads_back(name: &str) -> bool {
+    setting_of(name).is_some()
+        || crate::calls::vtank_option(name).is_some()
+        || (hunt::is_option(name) && !name.trim().eq_ignore_ascii_case("huntfence"))
+}
+
 /// Whether asking for option `name` needs nothing done (said, and taken as done).
 #[must_use]
 pub fn nothing_to_do(name: &str) -> bool {
@@ -251,7 +262,7 @@ pub fn nothing_to_do(name: &str) -> bool {
 }
 
 /// True or false as VTank writes it.
-fn truth(v: &str) -> Option<bool> {
+pub(crate) fn truth(v: &str) -> Option<bool> {
     match v.trim().to_ascii_lowercase().as_str() {
         "true" | "on" | "yes" => Some(true),
         "false" | "off" | "no" => Some(false),
@@ -326,9 +337,12 @@ pub enum Asker {
 #[must_use]
 pub fn asker(word: &Word) -> Asker {
     Asker::Feature(match word {
-        Word::Get(_) | Word::Noted(_) | Word::VendorOption(_, None) | Word::BuffsLeftOut => {
-            return Asker::Anyone
-        }
+        Word::MetaLine(_) => return Asker::Runner,
+        Word::Get(_)
+        | Word::GetSetting(_)
+        | Word::Noted(_)
+        | Word::VendorOption(_, None)
+        | Word::BuffsLeftOut => return Asker::Anyone,
         Word::Vendor(_) | Word::VendorOption(..) => BotFeature::VendorTrip,
         // It gives the player's items away: the player and the meta runner alone.
         Word::AutoTrade(args) if crate::automation::autotrade::only_reads(args) => {
@@ -503,6 +517,12 @@ impl Native {
         let any_on = BotFeature::ALL.iter().any(|f| self.engine.is_on(*f));
         let onoff = |on: bool| if on { "on" } else { "off" };
         match word {
+            // A route's line: the meta that walks the route does it, with its own variables.
+            Word::MetaLine(line) if !by_meta && self.engine.meta().is_some() => {
+                self.metas.run_line(&line);
+                Ok(String::new())
+            }
+            Word::MetaLine(line) => Err(crate::botwords::meta_line_refused(&line)),
             Word::Start if !any_on && self.engine.meta().is_none() && !matches!(self.engine.phase(), pyreal_automation::Phase::Paused { .. }) => Err("Nothing is switched on. Switch features on in RynthAi, or with /vt opt set EnableCombat true.".to_owned()),
             Word::Start => {
                 self.ask(Ask::Resume);
@@ -529,10 +549,16 @@ impl Native {
                 Ok(format!("{} is switched {}.", f.name(), onoff(on)))
             }
             Word::Get(f) => Ok(format!("{} is {}.", f.name(), onoff(self.engine.is_on(f)))),
+            Word::GetSetting(name) => {
+                let v = self.meta_setting_now(&name).ok_or_else(|| {
+                    format!("{name} is not an option this client's automation reads back.")
+                })?;
+                Ok(format!("{name} is {}.", crate::calls::value_text(Some(&v))))
+            }
             Word::MetaLoad(name) => self.meta_load(&name),
             Word::MetaState(state) => self.meta_go_to(&state),
             Word::Hunt(option, value) => self.hunt_option(&option, &value),
-            Word::NavLoad(name) => self.nav_load(&name),
+            Word::NavLoad(name) => self.nav_load(&name, false),
             Word::LootLoad(name) => self.loot_load(&name),
             Word::ForceBuff(on) => self.force_buff(on),
             Word::BuffsLeftOut => {
@@ -985,6 +1011,20 @@ impl Native {
                             if c.peace_when_idle { "on" } else { "off" }
                         )
                     }
+                    "debuffs_only" => {
+                        c.debuffs_only = v == "yes";
+                        format!(
+                            "Debuffs Only is {}.",
+                            if c.debuffs_only { "on" } else { "off" }
+                        )
+                    }
+                    "vulned_first" => {
+                        c.vulned_first = v == "yes";
+                        format!(
+                            "Vulned Monsters First is {}.",
+                            if c.vulned_first { "on" } else { "off" }
+                        )
+                    }
                     _ => {
                         c.power_auto = v == "yes";
                         format!(
@@ -1029,6 +1069,8 @@ impl Native {
                     _ => (key, v),
                 };
                 self.engine.set_option(BotFeature::Loot, key, &v)?;
+                let saved = self.doc.section("auto_loot").get(key).cloned();
+                self.metas.loot_set.insert(key, (v.clone(), saved));
                 Ok(format!("Auto-Loot's {key} is {v}."))
             }
             Target::Engine(f, key) => {
@@ -1046,7 +1088,12 @@ impl Native {
             Target::Heal(key) => {
                 self.engine.set_option(BotFeature::Vitals, key, &v)?;
                 self.in_force.heal.set(key, &v)?;
-                Ok(format!("Auto-Heal's {key} is {v} percent."))
+                let percent = if s.unit == Unit::Percent {
+                    " percent"
+                } else {
+                    ""
+                };
+                Ok(format!("Auto-Heal's {key} is {v}{percent}."))
             }
             Target::NavReach => {
                 let (near, far) = hunt::NAV_REACH;
@@ -1068,13 +1115,22 @@ impl Native {
                     self.where_to_hunt.boost_nav = on;
                     "Boost nav priority"
                 };
-                self.hunt.set_settings(self.where_to_hunt.settings());
+                // A nav reach the meta set stays in force.
+                let mut settings = self.where_to_hunt.settings();
+                settings.arrive = self.hunt.settings().arrive;
+                self.hunt.set_settings(settings);
                 Ok(format!("{said} is {}.", if on { "on" } else { "off" }))
             }
             Target::IdleTopUp => {
                 // Off: buffs are cast again at the regular line while idle too.
                 let minutes = if v == "yes" {
-                    self.buff_settings_file().idle_top_up.as_secs_f64() / 60.0
+                    let file = self.buff_settings_file().idle_top_up;
+                    let line = if file.is_zero() {
+                        self.in_force.buff.rebuff_before + self.idle_margin_kept()
+                    } else {
+                        file
+                    };
+                    line.as_secs_f64() / 60.0
                 } else {
                     0.0
                 };
@@ -1099,6 +1155,110 @@ impl Native {
         }
     }
 
+    /// Auto-Loot's settings as they are in force: the character's, with what a meta set over them
+    /// since the player last changed them.
+    fn loot_now(&self) -> pyreal_automation::RynthSettings {
+        let mut s = self.rynth_loot_choice();
+        let saved = self.doc.section("auto_loot");
+        for (key, (v, was)) in &self.metas.loot_set {
+            if saved.get(*key) == was.as_ref() {
+                let _ = s.set(key, v);
+            }
+        }
+        s
+    }
+
+    /// What VTank's option `name` is now, as VTank writes it (`meta_setting` takes it back): a
+    /// distance in map units, a time in seconds, a switch false while the meta rests it. `None`
+    /// for one that is no setting here.
+    #[must_use]
+    pub fn meta_setting_now(&self, name: &str) -> Option<Value> {
+        use pyreal_automation::LootFrom;
+        let map_units = |m: f32| {
+            let u = f64::from(m) / files::usd::UNIT;
+            let u = if u > 1.0 { f64::from(m) } else { u };
+            Value::Num((u * 1e6).round() / 1e6)
+        };
+        let count = |n: u32| Value::Int(i64::from(n));
+        #[allow(clippy::cast_possible_wrap)]
+        let seconds = |d: std::time::Duration| Value::Int(d.as_secs() as i64);
+        // A switch the meta turned off only rests, and a route is walked by either feature.
+        let works = |f| self.engine.is_on(f) && self.engine.resting(f).is_none();
+        if let Some(f) = crate::calls::vtank_option(name) {
+            let route = f == BotFeature::Follow && works(BotFeature::CombatRoute);
+            return Some((works(f) || route).into());
+        }
+        let hunt = &self.where_to_hunt;
+        let Some(s) = setting_of(name) else {
+            return Some(match name.trim().to_ascii_lowercase().as_str() {
+                "outdoorhuntradius" => count(hunt.radius),
+                "outdoorhuntrange" => count(hunt.range),
+                "outdoorhuntroam" => hunt.roam.into(),
+                "outdoorhuntpick" => hunt.pick.word().into(),
+                "huntonlogin" => hunt.on_login.into(),
+                "patrolonlogin" => hunt.patrol_on_login.into(),
+                _ => return None,
+            });
+        };
+        let combat = self.combat.settings();
+        let heal = &self.in_force.heal;
+        Some(match s.target {
+            Target::Combat(key) => match key {
+                "range" => map_units(combat.range),
+                "approach" => map_units(combat.approach),
+                "height" => Value::Int(match combat.height {
+                    Height::High => 1,
+                    Height::Medium => 2,
+                    Height::Low => 3,
+                }),
+                "summon" => combat.summon.into(),
+                "pet_monsters" => count(combat.pet_monsters),
+                "pet_range" if s.unit == Unit::Metres => map_units(combat.pet_range),
+                "pet_range" => Value::Num(f64::from(combat.pet_range)),
+                "pet_element" => combat.pet_element.map_or("any", DamageType::key).into(),
+                "peace_when_idle" => combat.peace_when_idle.into(),
+                "debuffs_only" => combat.debuffs_only.into(),
+                "vulned_first" => combat.vulned_first.into(),
+                _ => combat.power_auto.into(),
+            },
+            Target::Loot(key) => {
+                let l = self.loot_now();
+                match key {
+                    "rynth_boost" => l.boost.into(),
+                    "fellows" => (l.loot_from != LootFrom::MyKills).into(),
+                    "all_corpses" => (l.loot_from == LootFrom::AllCorpses).into(),
+                    "rynth_auto_stack" => l.auto_stack.into(),
+                    "rynth_auto_cram" => l.auto_cram.into(),
+                    "rynth_only_rare_corpses" => l.only_rare_corpses.into(),
+                    "rynth_combine_salvage" => l.combine_salvage.into(),
+                    "rynth_read_unknown_scrolls" => l.read_unknown_scrolls.into(),
+                    _ => map_units(l.range_max_yards * 0.9144),
+                }
+            }
+            Target::Heal(key) => match key {
+                "cast_dispel_self" => heal.cast_dispel_self.into(),
+                "use_dispel_items" => heal.use_dispel_items.into(),
+                "health_below" => count(heal.health_below),
+                "stamina_below" => count(heal.stamina_below),
+                "mana_below" => count(
+                    heal.mana_below
+                        .or_else(|| heal.line(Vital::Mana, self.world.obs.character.as_deref()?))
+                        .unwrap_or_default(),
+                ),
+                "health_idle_below" => count(heal.health_idle_below),
+                "stamina_idle_below" => count(heal.stamina_idle_below),
+                _ => count(heal.mana_idle_below),
+            },
+            Target::NavReach => map_units(self.hunt.settings().arrive),
+            Target::Hunt("open_doors") => hunt.open_doors.into(),
+            Target::Hunt(_) => hunt.boost_nav.into(),
+            Target::Engine(_, "rebuff_minutes") => seconds(self.in_force.buff.rebuff_before),
+            Target::Engine(..) => seconds(self.in_force.buff.idle_top_up),
+            Target::IdleTopUp => (!self.in_force.buff.idle_top_up.is_zero()).into(),
+            Target::MetaSwitch => self.meta_view().on.into(),
+        })
+    }
+
     /// Auto-Buff's settings as the character's file holds them (the idle top up to go back to).
     fn buff_settings_file(&self) -> pyreal_automation::BuffSettings {
         super::buff_settings(&self.doc.feature_text("auto-buff.toml")).0
@@ -1106,11 +1266,12 @@ impl Native {
 
     /// `/vt nav load <name>`: the route file of that name in `Nav/`. With a meta on, the meta's
     /// route (Auto-Combat walks it while the meta keeps it); otherwise Where to Hunt's route, as
-    /// the window chooses it.
+    /// the window chooses it. `resumed`: a meta's line said again only as automation starts again,
+    /// so the meta's route goes on where it was.
     ///
     /// # Errors
     /// No route of that name, or it doesn't read.
-    pub fn nav_load(&mut self, name: &str) -> Result<String, String> {
+    pub fn nav_load(&mut self, name: &str, resumed: bool) -> Result<String, String> {
         let names = self.route_names_now();
         // A route in a subfolder is found by its own name when only one subfolder has it
         // (RynthAi's NavFileList.Find).
@@ -1144,7 +1305,11 @@ impl Native {
         let route = hunt::load_route(&f.routes_dir(), &file)?;
         if self.engine.meta().is_some() {
             let shown = file.trim_end_matches(".nav").to_owned();
-            self.hunt.load_route(route);
+            if resumed {
+                self.hunt.set_route(Some(route));
+            } else {
+                self.hunt.load_route(route);
+            }
             self.engine.meta_route(&mut self.world, Some(&shown))?;
             return Ok(format!("The meta walks the route {shown}."));
         }
@@ -1264,6 +1429,7 @@ impl Native {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pyreal_automation::{FakeClock, WallTime};
 
     #[test]
     fn vtank_values_read_in_pyreals_units() {
@@ -1281,6 +1447,79 @@ mod tests {
     }
 
     #[test]
+    fn every_option_a_meta_sets_reads_back_as_it_was_set() {
+        let clock = FakeClock::new(WallTime {
+            unix_ms: 1_796_040_000_000,
+            utc_offset_secs: 0,
+        });
+        let log = pyreal_automation::Log::in_memory();
+        let mut n = Native::with(std::sync::Arc::new(clock), log, "Alba", None);
+        let was: Vec<_> = SETTINGS
+            .iter()
+            .map(|s| n.meta_setting_now(s.name).expect(s.name))
+            .collect();
+        let of = |v: &Value| crate::calls::value_text(Some(v));
+        // The switch needs a meta, and the last of a pair on one setting decides it.
+        for s in SETTINGS.iter().filter(|s| s.name != "enablemeta") {
+            for v in ["0.1", "0.05", "true", "false", "3", "Fire", "45", "600"] {
+                if n.meta_setting(s.name, v).is_err() {
+                    continue;
+                }
+                let now = of(&n.meta_setting_now(s.name).expect(s.name));
+                n.meta_setting(s.name, &now).expect(s.name);
+                let again = of(&n.meta_setting_now(s.name).expect(s.name));
+                assert_eq!(again, now, "{} set to {v}", s.name);
+            }
+        }
+        n.meta_setting("AttackDistance", "0.1").unwrap();
+        assert_eq!(n.meta_setting_now("AttackDistance"), Some(Value::Num(0.1)));
+        n.meta_setting("NavCloseStopRange", "0.01").unwrap();
+        n.meta_setting("OpenDoors", "False").unwrap();
+        assert_eq!(
+            n.meta_setting_now("NavCloseStopRange"),
+            Some(Value::Num(0.01))
+        );
+        assert!((n.hunt.settings().arrive - 2.4).abs() < 1e-3);
+        assert_eq!(n.meta_setting_now("opendoors"), Some(false.into()));
+        n.meta_setting("CombineSalvage", "False").unwrap();
+        assert_eq!(n.meta_setting_now("CombineSalvage"), Some(false.into()));
+        n.meta_setting("RebuffTimeRemainingSeconds", "600").unwrap();
+        assert_eq!(
+            n.run_bot_line("/vt opt get RebuffTimeRemainingSeconds"),
+            "RebuffTimeRemainingSeconds is 600."
+        );
+        // The looter's Loot Only Rare Corpses, not its Loot Mode.
+        n.meta_setting("LootOnlyRareCorpses", "True").unwrap();
+        assert!(n.loot_now().only_rare_corpses);
+        assert!(!n.loot_now().rares_mode);
+        for (one, other) in [
+            ("DebuffsOnly", "VulnedFirst"),
+            ("VulnedFirst", "DebuffsOnly"),
+        ] {
+            n.meta_setting(one, "True").unwrap();
+            n.meta_setting(other, "False").unwrap();
+            assert_eq!(n.meta_setting_now(one), Some(true.into()));
+            assert_eq!(n.meta_setting_now(other), Some(false.into()));
+        }
+        // A change the player makes afterward is what is read.
+        n.set_rynth_loot("rynth_combine_salvage", true.into())
+            .unwrap();
+        assert_eq!(n.meta_setting_now("CombineSalvage"), Some(true.into()));
+        // What was read before puts everything back.
+        for (s, v) in SETTINGS
+            .iter()
+            .zip(&was)
+            .filter(|(s, _)| s.name != "enablemeta")
+        {
+            n.meta_setting(s.name, &of(v)).expect(s.name);
+        }
+        for (s, v) in SETTINGS.iter().zip(&was) {
+            assert_eq!(n.meta_setting_now(s.name).as_ref(), Some(v), "{}", s.name);
+        }
+        assert_eq!(n.meta_setting_now("DoorOpenRange"), None);
+    }
+
+    #[test]
     fn every_option_the_metas_set_is_a_setting_a_switch_or_says_why_not() {
         for name in [
             "AttackDistance",
@@ -1290,6 +1529,11 @@ mod tests {
             "SummonPets",
             "LootPriorityBoost",
             "NavCloseStopRange",
+            "DebuffsOnly",
+            "VulnedFirst",
+            "AutoStack",
+            "AutoCram",
+            "LootOnlyRareCorpses",
         ] {
             assert!(setting_of(name).is_some(), "{name}");
             assert_eq!(unavailable(name), None, "{name}");
