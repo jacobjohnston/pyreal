@@ -269,7 +269,7 @@ impl Air {
 
     /// Writes this frame's constants: `near` the camera's near plane, `eye_z` its height.
     /// `mist` an ambience's mist (its density per metre, height and colour against mid grey) on
-    /// the ground at `floor`.
+    /// the ground at `floor`. `sunless` where walls stand round the eye and nothing shadows the sun.
     pub fn prepare(
         &mut self,
         gpu: &Gpu,
@@ -277,6 +277,7 @@ impl Air {
         eye_z: f32,
         mist: Option<(f32, f32, glam::Vec3)>,
         floor: f32,
+        sunless: bool,
     ) {
         let (mist_density, mist_height, mist_colour) = mist.unwrap_or((0.0, 1.0, glam::Vec3::ONE));
         let k = (self.level.clamp(1, 3) - 1) as usize;
@@ -286,7 +287,7 @@ impl Air {
         let thick = 1.0 + 2.5 * self.weather.clamp(0.0, 1.0);
         let words = [
             DENSITY[k] * thick,
-            SCATTER[k],
+            if sunless { 0.0 } else { SCATTER[k] },
             THINS,
             eye_z - 4.0,
             FIRST,

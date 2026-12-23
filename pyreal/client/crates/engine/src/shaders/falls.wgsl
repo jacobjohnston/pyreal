@@ -286,7 +286,7 @@ fn sheet_seen(in: FallOut, f: Fall, dir: vec3<f32>, bits: u32, indoor: bool) -> 
     let fresnel = 0.02 + 0.98 * pow(1.0 - clamp(dot(n, -dir), 0.0, 1.0), 5.0);
     var mirror = vec3<f32>(0.0);
     if (!indoor) {
-        mirror = sky_colour(reflect(dir, n)) * 0.8;
+        mirror = fall_sky(reflect(dir, n)) * 0.8;
     }
     // Its clear water, shaded as its pool's is: what is behind it, bent by its rippled face
     // through its depth (the frame as drawn before it, `ice_behind`) and drunk by the pool's
@@ -312,7 +312,11 @@ fn sheet_seen(in: FallOut, f: Fall, dir: vec3<f32>, bits: u32, indoor: bool) -> 
     } else {
         sun_vis = 1.0;
         if (has(F_SHADOWS)) {
-            sun_vis = sun_shadow(in.world, n, view_depth_at(in.world), px);
+            // `forward_light` has looked it up but where the face is turned from the sun.
+            sun_vis = forward_sun;
+            if (sun_vis < 0.0) {
+                sun_vis = sun_shadow(in.world, n, view_depth_at(in.world), px);
+            }
         }
     }
     let light_in = sun * max(frame.sun_dir.z, 0.0) * sun_vis + sky;
@@ -321,6 +325,14 @@ fn sheet_seen(in: FallOut, f: Fall, dir: vec3<f32>, bits: u32, indoor: bool) -> 
         + mirror * fresnel;
     let white_water = through_air(lit + mirror * 0.08, in.world, dir, indoor);
     return vec4<f32>(mix(clear, white_water, froth), a);
+}
+
+// The sky falling water mirrors along `r`, without the sun's disc where the sky's own is drawn.
+fn fall_sky(r: vec3<f32>) -> vec3<f32> {
+    if (has(F_ATMOSPHERE)) {
+        return sky_radiance(normalize(vec3<f32>(r.xy, max(r.z, 0.1))));
+    }
+    return sky_colour(r);
 }
 
 // A sheet's pool's own colour and what a metre of its water takes of each colour
@@ -361,7 +373,7 @@ fn foam_seen(in: FallOut, f: Fall, dir: vec3<f32>, bits: u32, indoor: bool) -> v
     var lit = forward_light(FALL_WHITE * mix(0.7, 1.0, bubbles), in.world, vec3<f32>(0.0, 0.0, 1.0), -dir,
                             0.8, 0.0, 0.0, bits, in.clip.xy);
     if (!indoor) {
-        lit += sky_colour(reflect(dir, vec3<f32>(0.0, 0.0, 1.0))) * 0.08;
+        lit += fall_sky(reflect(dir, vec3<f32>(0.0, 0.0, 1.0))) * 0.08;
     }
     return vec4<f32>(through_air(lit, in.world, dir, indoor), a);
 }
@@ -381,7 +393,7 @@ fn mist_light(world: vec3<f32>, v: vec3<f32>, bits: u32, px: vec2<f32>) -> vec3<
     }
     var bounce = vec4<f32>(0.0);
     if (has(F_GI)) {
-        bounce = probe_light(world, v);
+        bounce = probe_light(world, v, (b & G_INDOOR) != 0u);
     }
     return shade_lit(FALL_MIST_ALBEDO, v, v, 1.0, 0.0, 0.0, b, sun_vis, 1.0, lamp.diffuse, bounce);
 }

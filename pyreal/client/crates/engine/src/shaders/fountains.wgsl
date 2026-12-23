@@ -222,7 +222,7 @@ fn pool_surround(world: vec3<f32>, n: vec3<f32>, r_in: vec3<f32>, indoor: bool) 
         }
     }
     if (has(F_GI)) {
-        let pl = probe_light(world + n * 0.3, r);
+        let pl = probe_light(world + n * 0.3, r, indoor);
         mirrored = mix(mirrored, pl.rgb, pl.a * select(0.5, 0.85, indoor));
     }
     return mirrored * pre_exposure();
@@ -264,7 +264,7 @@ fn pool_light(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, px: vec2<f32>, indoo
         out.glints = lamp.specular * pre;
     }
     if (has(F_GI)) {
-        let pl = probe_light(world, n);
+        let pl = probe_light(world, n, indoor);
         out.falling = mix(out.falling, max(out.falling, pl.rgb), pl.a);
     }
     let ndl = dot(n, frame.sun_dir.xyz);

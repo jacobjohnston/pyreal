@@ -31,9 +31,10 @@ fn point_at(q: vec2<i32>, full: vec2<i32>) -> vec3<f32> {
     return view_point(vec2<f32>(c) + 0.5, textureLoad(g_depth, c, 0));
 }
 
-// Whether the texel at `q` holds a surface rather than the sky (depth 0).
+// Whether the texel at `q` holds a surface rather than the sky (depth 0). None past the screen's edge
+// does: held to the edge it would be the texel asked about, a step of nothing with no normal.
 fn solid_at(q: vec2<i32>, full: vec2<i32>) -> bool {
-    return textureLoad(g_depth, clamp(q, vec2<i32>(0), full - 1), 0) > 0.0;
+    return all(q >= vec2<i32>(0)) && all(q < full) && textureLoad(g_depth, clamp(q, vec2<i32>(0), full - 1), 0) > 0.0;
 }
 
 // One way's step across the surface at `p`: the nearer of the two sides, a side on the sky never
@@ -111,10 +112,11 @@ fn gtao(@builtin(global_invocation_id) id: vec3<u32>) {
             t = t * t * screen_radius + 1.5;
             for (var side = 0; side < 2; side++) {
                 let q = centre + omega * t * select(-1.0, 1.0, side == 0);
-                let qi = vec2<i32>(q);
-                if (any(qi < vec2<i32>(0)) || any(qi >= full)) {
+                // Before the rounding, which takes a place just past the top or left onto the picture.
+                if (any(q < vec2<f32>(0.0)) || any(q >= vec2<f32>(full))) {
                     continue;
                 }
+                let qi = vec2<i32>(q);
                 let dq = textureLoad(g_depth, qi, 0);
                 if (dq <= 0.0) {
                     continue;

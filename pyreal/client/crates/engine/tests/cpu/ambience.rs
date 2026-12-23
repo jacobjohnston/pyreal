@@ -129,6 +129,7 @@ fn test_light() -> pyreal_engine::sky::SkyLight {
         group: 0,
         time: 0.5,
         weather: pyreal_engine::sky::Weather::Sunny,
+        floor: Vec3::ZERO,
     }
 }
 

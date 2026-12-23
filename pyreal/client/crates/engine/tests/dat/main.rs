@@ -19,6 +19,7 @@ mod particles;
 mod rolling_death;
 mod scroll;
 mod snowed;
+mod sun_steps;
 mod variants;
 mod wet;
 

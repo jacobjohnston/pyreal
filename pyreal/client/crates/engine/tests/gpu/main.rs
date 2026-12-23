@@ -4,6 +4,7 @@
 mod above;
 mod bloom;
 mod bodies;
+mod bulk;
 mod cards;
 mod cover;
 mod frame;
@@ -13,6 +14,7 @@ mod haze;
 mod landmarks;
 mod light;
 mod marks;
+mod object_shaders;
 mod overlay_cost;
 mod portal;
 mod preview;
@@ -25,6 +27,7 @@ mod settings;
 mod snowed;
 mod stacked_blur;
 mod stream;
+mod sun_indoors;
 mod surfaces;
 mod water;
 mod wet;
@@ -653,12 +656,15 @@ fn the_pixel_limit_leaves_out_detail_the_picture_cannot_show() {
     assert_eq!(near, near_limited);
 }
 
-/// The high-performance adapter is fit, so the engine takes it as it is asked for and never
-/// looks further.
+/// The high-performance adapter of the first backends is fit, so the engine takes it as it is
+/// asked for and never looks further.
 #[test]
 fn the_high_performance_adapter_is_fit_and_taken() {
-    let instance =
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+    if let Some(first) = pyreal_engine::gpu::backend_order()[0] {
+        descriptor.backends = first;
+    }
+    let instance = wgpu::Instance::new(descriptor);
     let asked = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         force_fallback_adapter: false,

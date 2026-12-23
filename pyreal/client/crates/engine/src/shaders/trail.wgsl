@@ -23,6 +23,11 @@ struct TOut {
     @location(1) @interpolate(flat) look: vec2<f32>,
 }
 
+// `x` times itself, whatever its sign: `pow` of a negative number is undefined on some backends.
+fn squared(x: f32) -> f32 {
+    return x * x;
+}
+
 @vertex
 fn vs_print(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> TOut {
     let p = prints[i];
@@ -67,7 +72,7 @@ fn fs_print(in: TOut) -> @location(0) vec4<f32> {
     let toe = smoothstep(-0.13, 0.13, q.x);
     let press = mix(mix(1.0, 0.85, toe), mix(0.45, 1.15, toe), run);
     // The snow pushed out round it, thrown forward off a runner's toe.
-    var heap = exp(-pow((d - 0.02) / 0.014, 2.0)) * (1.0 - dent);
+    var heap = exp(-squared((d - 0.02) / 0.014)) * (1.0 - dent);
     heap *= 1.0 + 0.9 * run * smoothstep(0.04, 0.16, q.x);
     return vec4<f32>(dent * press * left, heap * left * left, 0.0, 0.0);
 }

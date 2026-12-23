@@ -483,6 +483,7 @@ impl Temporal {
                 texture_entry(5, float),
                 sampler_entry(6),
                 uniform_entry(7),
+                texture_entry(8, unfiltered),
             ],
         });
         let composite_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -839,12 +840,13 @@ impl Temporal {
         }
         gpu.queue.write_buffer(&self.resolve_uniform, 0, &bytes);
         let view = |t: &wgpu::Texture| t.create_view(&Default::default());
-        let (ldr, depth, motion, ids, prev_ids) = (
+        let (ldr, depth, motion, ids, prev_ids, reactive) = (
             view(drawn.ldr),
             view(drawn.depth),
             view(drawn.motion),
             view(drawn.ids),
             view(drawn.prev_ids),
+            view(drawn.reactive),
         );
         let older = 1 - self.newest;
         let history_in = view(&out.history[self.newest]);
@@ -868,6 +870,7 @@ impl Temporal {
                     binding: 7,
                     resource: self.resolve_uniform.as_entire_binding(),
                 },
+                tex_view(8, &reactive),
             ],
         });
         let attach = |v| {

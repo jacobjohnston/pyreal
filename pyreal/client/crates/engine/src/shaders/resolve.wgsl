@@ -28,6 +28,8 @@ struct Resolve {
 @group(0) @binding(5) var history: texture_2d<f32>;
 @group(0) @binding(6) var lin: sampler;
 @group(0) @binding(7) var<uniform> rs: Resolve;
+// How much of each drawn pixel is of this frame alone (rain, sparks, foam), 0..1.
+@group(0) @binding(8) var reactive: texture_2d<f32>;
 
 @vertex
 fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -169,7 +171,8 @@ fn was_seen(q: vec2<i32>, at: vec2<f32>, moved: vec2<f32>) -> bool {
 // The blend at the output's size: the drawn pixels round where an output pixel falls, weighted by
 // how near their jittered samples stand, and the history followed to it. The current frame's
 // share goes by how near its nearest sample stood, so the history fills over the jitter's
-// sequence. Written with the frames' worth it holds in `w`.
+// sequence, and is at least what the reactive mask says. Written with the frames' worth it holds
+// in `w`.
 @fragment
 fn fs_temporal(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     let drawn = rs.input.xy;
@@ -180,6 +183,7 @@ fn fs_temporal(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     let per_drawn = rs.output.xy / drawn;
     var sum = vec3<f32>(0.0);
     var weight = 0.0;
+    var alone = 0.0;
     var hit = 0.0;
     var m1 = vec3<f32>(0.0);
     var m2 = vec3<f32>(0.0);
@@ -195,6 +199,7 @@ fn fs_temporal(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
             let w = exp(-2.29 * dot(off, off));
             sum += c * w;
             weight += w;
+            alone += textureLoad(reactive, q, 0).r * w;
             let o = off * per_drawn;
             hit = max(hit, exp(-2.29 * dot(o, o)));
             m1 += c;
@@ -231,8 +236,9 @@ fn fs_temporal(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     let box_hi = min(hi, mean + spread * 1.25);
     let held = history_at(last);
     let h = clip_into(box_lo, box_hi, to_ycocg(squash(held.rgb)));
-    let frames = min(held.w, most) * kept;
-    var share = hit / max(frames + hit, 1e-4);
+    let fresh = clamp(alone / max(weight, 1e-4), 0.0, 1.0);
+    let frames = min(held.w, most) * kept * (1.0 - fresh);
+    var share = max(hit / max(frames + hit, 1e-4), fresh);
     if (kept < 0.5) {
         share = 1.0;
     }

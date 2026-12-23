@@ -9,6 +9,8 @@
 @group(1) @binding(5) var cloud_shadows: texture_2d<f32>;
 // Each pixel's material, for a face's light through skin.
 @group(1) @binding(6) var g_ids: texture_2d<u32>;
+// What changes slowly over the wet ground, half size (wet_ground.wgsl).
+@group(1) @binding(8) var wet_ground: texture_2d<f32>;
 
 // A face's skin: how far the sun's light reaches round past its shadow edge, and its colour there
 // (light that has passed through skin comes out red).
@@ -19,6 +21,8 @@ const EYE_CATCH: f32 = 6.0;
 const EYE_CATCH_SHARP: f32 = 120.0;
 // What stands over the ground round the eye (rain.wgsl).
 @group(3) @binding(10) var shelter_map: texture_depth_2d;
+// The highest and the lowest of it round each metre (roofs.wgsl).
+@group(3) @binding(23) var roofs: texture_2d<f32>;
 // The prints trodden into the snow round the eye (snow.rs): the dent and the heap round it.
 @group(3) @binding(14) var trail_map: texture_2d<f32>;
 
@@ -368,6 +372,9 @@ fn ambience_sky(dir: vec3<f32>, sky: vec3<f32>) -> vec3<f32> {
 // How far the upscaler should trust this frame over its history at the pixel being lit: the drops'
 // rings on wet ground, which come and go within a few frames.
 var<private> drop_mark: f32 = 0.0;
+// How bright a splash is over a ring on the film, and the most `drops` comes to.
+const SPLASH_LIGHT: f32 = 2.4;
+const DROPS_MOST: f32 = 3.5;
 
 struct LitOut {
     @location(0) colour: vec4<f32>,
@@ -433,7 +440,7 @@ fn fs_mirrors(in: FsIn) -> MirrorOut {
     }
     var bounce = vec4<f32>(0.0);
     if (has(F_GI)) {
-        bounce = probe_light(world, n);
+        bounce = probe_light(world, n, (bits & G_INDOOR) != 0u);
     }
     // The ray spread by the roughness, the same way each frame so what it shows holds still.
     let r = reflect(dir, n);
@@ -449,11 +456,11 @@ fn fs_mirrors(in: FsIn) -> MirrorOut {
     var add = vec3<f32>(0.0);
     if (indoor) {
         let fill = frame.indoor_light.rgb;
-        let ambient = mix(fill, fill * 0.5 + bounce.rgb, bounce.a);
+        let ambient = mix(fill, room_kept(fill) + bounce.rgb, bounce.a);
         var room = ambient;
         if (has(F_GI)) {
-            let lit = probe_light(world, rr);
-            room = mix(room, fill * 0.5 + lit.rgb, lit.a);
+            let lit = probe_light(world, rr, true);
+            room = mix(room, room_kept(fill) + lit.rgb, lit.a);
         }
         // The room's surfaces that way, of which the light round them is only what lights them.
         room = mix(room * ROOM_REFLECTANCE, seen.colour, seen.trust);
@@ -483,6 +490,10 @@ fn fs_mirrors(in: FsIn) -> MirrorOut {
     out.kept = mirror_kept;
     return out;
 }
+
+// Whether the ground can be wet: the pipeline for a dry day is made without the rain's work
+// (`source::lighting_dry`).
+const RAINS: bool = true;
 
 fn lit_pixel(in: FsIn) -> vec4<f32> {
     let px = vec2<i32>(in.pos.xy);
@@ -551,8 +562,7 @@ fn lit_pixel(in: FsIn) -> vec4<f32> {
     }
     let v = -dir;
     let dist = distance(world, frame.camera.xyz);
-    // How open the surface is to the rain, and how much of it stands in a puddle.
-    var open = 0.0;
+    // How much of the surface stands in a puddle.
     var puddle = 0.0;
     // Wet where the water reaches: darker, and shining; under it, the water does the mirroring,
     // taking it over across the water's thin edge.
@@ -561,8 +571,9 @@ fn lit_pixel(in: FsIn) -> vec4<f32> {
     // the surface faces up, ringed by the drops landing on it near the eye, runnelled down a slope.
     var film = 0.0;
     var film_n = n;
-    // How much of the light the drops' rings on it catch.
+    // How much of the light the drops' rings and splashes on it catch.
     var drops = 0.0;
+    var mark = 0.0;
     // How snowy the land is, and what the prints in it keep of the sun.
     var snowy = 0.0;
     var print_sun = 1.0;
@@ -578,15 +589,15 @@ fn lit_pixel(in: FsIn) -> vec4<f32> {
         // The rain's, where no roof keeps it off: soaked darker and deeper in colour, hard ground
         // under a film that smooths it to a soft sheen, and puddles on the open ground whose
         // mirror the puddles' pass lays on.
-        if (frame.jitter.z > 0.0 || frame.rain.w > 0.0) {
-            // A wall is read a step out from its face, clear of its own top.
-            open = 1.0 - shelter_share(world + vec3<f32>(n.xy * 0.35, 0.0), 0.4);
+        if (RAINS && (frame.jitter.z > 0.0 || frame.rain.w > 0.0)) {
+            let ground = half_size(wet_ground, in.pos.xy);
+            let open = ground.r;
             // Snow takes up the rain: no soak and no puddles on it; water takes none.
             let soak = rain_soak(n) * open * (1.0 - snowy);
             if (soak > 0.0 && (bits & G_WATER) == 0u) {
                 var share: f32;
                 if ((bits & G_TERRAIN) != 0u) {
-                    share = land_wet_share(world.xy);
+                    share = land_wet_share(ground.a);
                 } else {
                     share = KIND_WET[materials[textureLoad(g_ids, px, 0).r & ID_MATERIAL].kind];
                 }
@@ -614,7 +625,7 @@ fn lit_pixel(in: FsIn) -> vec4<f32> {
                             held = mix(held, run.y, near);
                             let down = normalize(n.xy);
                             film_n = normalize(n - vec3<f32>(-down.y, down.x, 0.0) * run.x * WET_RUN_BEND * near * run_part);
-                            drop_mark = max(drop_mark, run.y * 0.6 * near * run_part);
+                            mark = max(mark, run.y * 0.6 * near * run_part);
                         }
                         film *= mix(1.0, mix(WET_RUN_DRY, 1.0, held), run_part);
                     }
@@ -634,20 +645,35 @@ fn lit_pixel(in: FsIn) -> vec4<f32> {
                         let dr = film_drops(world.xy, pixel_foot(dist));
                         film_n = normalize(film_n - vec3<f32>(dr.xy * WET_DROP_BEND * near, 0.0));
                         drops = dr.z * near;
-                        drop_mark = min(drops * 2.0, 0.8);
+                        mark = min(drops * 2.0, 0.8);
                     }
                 }
             }
+            // Drops splashing on the open ground near the eye.
+            if (open > 0.0 && frame.rain.z > 0.0 && dist < 16.0 && n.z > 0.3) {
+                drops += rain_splashes(world.xy, pixel_foot(dist)) * smoothstep(0.3, 0.85, n.z)
+                    * (1.0 - smoothstep(7.0, 16.0, dist)) * open * frame.rain.z * SPLASH_LIGHT;
+            }
             if ((bits & G_TERRAIN) != 0u && wet.x < 0.01 && open > 0.0) {
-                let pd = puddle_at(world, n) * open * (1.0 - snowy);
+                let pd = ground.gb * smoothstep(0.82, 0.95, n.z) * open * (1.0 - snowy);
                 puddle = pd.x;
                 // The ground under the water darker, the damp round it a little.
                 albedo *= (1.0 - 0.2 * pd.y) * (1.0 - 0.5 * puddle);
                 m.r = mix(m.r, 0.06, puddle);
                 m.g = m.g * (1.0 - puddle);
-                n = normalize(mix(n, puddle_normal(world.xy, puddle_rings(dist)), puddle));
+                if (puddle > 0.0) {
+                    n = normalize(mix(n, puddle_normal(world.xy, puddle_rings(dist)), puddle));
+                }
             }
         }
+    }
+    // What the light below asks of the rain, held in two words: more values carried through all of it
+    // slow every pixel, wet or not.
+    var rain_held = 0u;
+    var film_held = 0u;
+    if (RAINS) {
+        rain_held = pack4x8unorm(vec4<f32>(film, drops / DROPS_MOST, mark, puddle));
+        film_held = pack2x16snorm(oct_encode(film_n));
     }
     // Fresh snow over the open snowy ground and the flatter tops of what stands still on it,
     // the snow lying on those tops snowing or not, and the prints trodden into the ground.
@@ -690,8 +716,13 @@ fn lit_pixel(in: FsIn) -> vec4<f32> {
     }
     let depth = view_depth_at(world);
     var sun_vis = print_sun;
-    if (has(F_SHADOWS) && (bits & G_INDOOR) == 0u && dot(n, frame.sun_dir.xyz) > -0.2) {
-        sun_vis *= sun_shadow(world, n, depth, in.pos.xy) * contact_shadow(world, n, depth, in.pos.xy);
+    // A face turned from the sun takes none of it, but for leaves, skin and snow.
+    let sun_least = select(0.0, -0.2, (bits & G_FOLIAGE) != 0u || skin > 0.0 || snowy > 0.0);
+    if (has(F_SHADOWS) && (bits & G_INDOOR) == 0u && dot(n, frame.sun_dir.xyz) > sun_least) {
+        sun_vis *= sun_shadow(world, n, depth, in.pos.xy);
+        if (sun_vis > 0.0) {
+            sun_vis *= contact_shadow(world, n, depth, in.pos.xy);
+        }
     }
     // The clouds' shadows drift over the land.
     if ((bits & G_INDOOR) == 0u && sun_vis > 0.0) {
@@ -700,11 +731,13 @@ fn lit_pixel(in: FsIn) -> vec4<f32> {
     var lamp = LampLight(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
     if (has(F_LAMPS)) {
         // A film of rain mirrors the lamps more sharply than the sun or the sky.
-        let lamp_rough = min(m.r, mix(m.r, WET_LAMP_ROUGH, film));
+        var lamp_rough = m.r;
         // The mirrored lamps are the night's: by day they fade as the lamps' glow does.
-        if (film > 0.0) {
+        if (RAINS && (rain_held & 0xFFu) != 0u) {
+            let film = unpack4x8unorm(rain_held).x;
+            lamp_rough = min(m.r, mix(m.r, WET_LAMP_ROUGH, film));
             lamp_wet = film * lamp_day_share();
-            lamp_film_n = film_n;
+            lamp_film_n = oct_decode(unpack2x16snorm(film_held));
         }
         lamp = lamp_light(world, n, v, lamp_rough, mix(vec3<f32>(0.04), albedo, m.g), bits, depth, in.pos.xy, true);
     } else if ((bits & G_INDOOR) != 0u && has(F_PHYSICAL)) {
@@ -733,7 +766,7 @@ fn lit_pixel(in: FsIn) -> vec4<f32> {
     }
     var bounce = vec4<f32>(0.0);
     if (has(F_GI)) {
-        bounce = probe_light(world, n);
+        bounce = probe_light(world, n, (bits & G_INDOOR) != 0u);
     }
     var c = shade_lit(albedo, n, v, m.r, m.g, m.b, bits, sun_vis, ao, lamp.diffuse, bounce)
         + lamp.specular + albedo * lamp.glow * (LAMP_GLOW / max(pre_exposure(), 1e-6)) + molten;
@@ -751,10 +784,16 @@ fn lit_pixel(in: FsIn) -> vec4<f32> {
     // Smooth ground (ice) shows a soft sheen of the sky, mostly at a glance; smooth room walls a
     // soft sheen of the room's light, and of the probes' where they are trusted.
     // A film of rain shows a fainter one.
-    let sheen = sheen_of(own_rough) * sheen_of(m.r) + film * WET_SHEEN;
+    var filmed = 0.0;
+    var face_n = n;
+    if (RAINS && (rain_held & 0xFFu) != 0u) {
+        filmed = unpack4x8unorm(rain_held).x;
+        face_n = oct_decode(unpack2x16snorm(film_held));
+    }
+    let sheen = sheen_of(own_rough) * sheen_of(m.r) + filmed * WET_SHEEN;
     if (sheen > 0.0 && m.g <= 0.5 && has(F_PHYSICAL) && (bits & (G_NO_MIRROR | G_WATER)) == 0u) {
-        let r = reflect(dir, film_n);
-        let k = env_brdf(vec3<f32>(0.04), m.r, max(dot(film_n, v), 0.0)) * sheen * ao;
+        let r = reflect(dir, face_n);
+        let k = env_brdf(vec3<f32>(0.04), m.r, max(dot(face_n, v), 0.0)) * sheen * ao;
         if ((bits & G_INDOOR) != 0u) {
             // The ray spread by the roughness, a new way each frame for the smoothing to blend.
             let turn = frame.wind.w * 7.31;
@@ -764,18 +803,18 @@ fn lit_pixel(in: FsIn) -> vec4<f32> {
             if (dot(rr, n) <= 0.0) {
                 rr = r;
             }
-            let fill = frame.indoor_light.rgb;
+            let fill = room_own(frame.indoor_light.rgb);
             let ambient = mix(fill, fill * 0.5 + bounce.rgb, bounce.a);
             var room = ambient;
             if (has(F_GI)) {
-                let seen = probe_light(world, rr);
+                let seen = probe_light(world, rr, true);
                 room = mix(room, fill * 0.5 + seen.rgb, seen.a);
             }
             let hit = room_mirror(world + n * 0.02, rr, ambient, fract(ign(in.pos.xy + vec2<f32>(11.0, 3.0)) + turn));
             room = mix(room, hit.rgb, hit.a);
             // In place of the plain room light `shade_lit` mirrored.
             c += k * (room * ROOM_SHEEN - ambient);
-        } else if (((bits & G_TERRAIN) != 0u || film > 0.0) && has(F_ATMOSPHERE)) {
+        } else if (((bits & G_TERRAIN) != 0u || filmed > 0.0) && has(F_ATMOSPHERE)) {
             let up = smoothstep(-0.3, 0.5, r.z);
             let flat = frame.sky_light.rgb * mix(0.35, 1.0, up);
             let seen = sky_radiance(normalize(vec3<f32>(r.xy, max(r.z, 0.05))));
@@ -807,24 +846,13 @@ fn lit_pixel(in: FsIn) -> vec4<f32> {
         let g = snow_glint(world.xy, v, foot) * crystals * (1.0 - smoothstep(12.0, 25.0, dist));
         c += frame.sun_light.rgb * g * sun_vis * 4.0;
     }
-    // The drops' rings on a film of rain catch the overcast's light, and a lamp's near by.
-    if (drops > 0.0) {
+    // The drops' rings and splashes catch the overcast's light, and a lamp's near by.
+    if (RAINS && (rain_held & 0xFF00u) != 0u) {
         var air_light = frame.fog.rgb;
         if (has(F_PHYSICAL)) {
             air_light = frame.sky_light.rgb;
         }
-        c += (air_light + lamp.diffuse) * drops * WET_DROP_LIGHT * 0.25;
-    }
-    // Drops splashing on the open ground near the eye, lit by the overcast.
-    if (open > 0.0 && frame.rain.z > 0.0 && dist < 16.0 && n.z > 0.3) {
-        let footprint = dist * 2.0 * frame.cluster_z.w / frame.params.w;
-        let s = rain_splashes(world.xy, footprint) * smoothstep(0.3, 0.85, n.z)
-            * (1.0 - smoothstep(7.0, 16.0, dist)) * open * frame.rain.z;
-        var air_light = frame.fog.rgb;
-        if (has(F_PHYSICAL)) {
-            air_light = frame.sky_light.rgb;
-        }
-        c += air_light * s * 0.6;
+        c += (air_light + lamp.diffuse) * unpack4x8unorm(rain_held).y * DROPS_MOST * WET_DROP_LIGHT * 0.25;
     }
     if (frame.umbrae[0].w > 0.0) {
         c *= umbra(world);
@@ -836,6 +864,7 @@ fn lit_pixel(in: FsIn) -> vec4<f32> {
             c = mix(c, sky_colour(dir), fog_amount(distance(world.xy, frame.camera.xy)));
         }
     }
+    drop_mark = unpack4x8unorm(rain_held).z;
     // Alpha: one, and over it how much of the pixel is puddle, which the puddles' pass reads.
-    return vec4<f32>(min(c * pre_exposure(), vec3<f32>(HDR_MOST)), 1.0 + puddle);
+    return vec4<f32>(min(c * pre_exposure(), vec3<f32>(HDR_MOST)), 1.0 + unpack4x8unorm(rain_held).w);
 }

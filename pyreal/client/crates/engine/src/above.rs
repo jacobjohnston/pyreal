@@ -171,6 +171,7 @@ impl Engine {
                 outside: true,
                 indoor: glam::Vec3::ZERO,
                 indoor_physical: glam::Vec3::ZERO,
+                lamps_lit: true,
                 sealed: false,
                 far: None,
                 rects: &seen.rects,

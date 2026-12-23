@@ -1100,7 +1100,7 @@ fn water_colour(px: vec2<f32>, p: vec3<f32>, here: WaterHere, edge: f32, running
         }
     }
     if (has(F_GI)) {
-        let pl = probe_light(p + vec3<f32>(0.0, 0.0, 0.5), r);
+        let pl = probe_light(p + vec3<f32>(0.0, 0.0, 0.5), r, false);
         sky = mix(sky, pl.rgb, pl.a * 0.5);
     }
     var mirrored = sky * pre;
@@ -1200,27 +1200,26 @@ fn fs_puddles(in: FsIn) -> @location(0) vec4<f32> {
     r.z = abs(r.z);
     let pre = pre_exposure();
     var mirrored = vec3<f32>(0.0);
-    if (frame.switches.x != 0u) {
-        if (has(F_ATMOSPHERE)) {
-            mirrored = sky_radiance(r);
-            let cl = clouds(r, 0.003);
-            mirrored = mix(mirrored, cl.rgb, cl.a);
-        } else {
-            mirrored = sky_colour(r);
-        }
-    }
-    if (has(F_GI)) {
-        let pl = probe_light(p + vec3<f32>(0.0, 0.0, 0.5), r);
-        mirrored = mix(mirrored, pl.rgb, pl.a * 0.5);
-    }
-    mirrored *= pre;
     // The sky that way as the frame drew it, its clouds and all, where it shows on screen.
     let far = to_screen(eye + r * 1.0e4);
     if (frame.switches.x != 0u && far.w > 0.0 && all(far.xy >= vec2<f32>(0.0))
-        && all(far.xy < frame.params.zw)) {
-        if (textureLoad(g_depth, vec2<i32>(far.xy), 0) <= 0.0) {
-            mirrored = textureSampleLevel(scene_colour, lin_clamp, far.xy / frame.params.zw, 0.0).rgb;
+        && all(far.xy < frame.params.zw) && textureLoad(g_depth, vec2<i32>(far.xy), 0) <= 0.0) {
+        mirrored = textureSampleLevel(scene_colour, lin_clamp, far.xy / frame.params.zw, 0.0).rgb;
+    } else {
+        if (frame.switches.x != 0u) {
+            if (has(F_ATMOSPHERE)) {
+                mirrored = sky_radiance(r);
+                let cl = clouds(r, 0.003);
+                mirrored = mix(mirrored, cl.rgb, cl.a);
+            } else {
+                mirrored = sky_colour(r);
+            }
         }
+        if (has(F_GI)) {
+            let pl = probe_light(p + vec3<f32>(0.0, 0.0, 0.5), r, false);
+            mirrored = mix(mirrored, pl.rgb, pl.a * 0.5);
+        }
+        mirrored *= pre;
     }
     // What stands near along the ray.
     if (dist < 40.0) {

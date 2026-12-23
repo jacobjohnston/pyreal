@@ -525,6 +525,10 @@ fn impostor(in: VsOut, m: Material, c: vec4<f32>, uv: vec2<f32>, dx: vec2<f32>, 
     if ((m.flags & M_FOLIAGE) != 0u) {
         bits |= G_FOLIAGE;
     }
+    // A room's card takes the room's light, never the sun.
+    if ((in.cell & 0xFFFFFFu) != 0u) {
+        bits |= G_INDOOR;
+    }
     var g = pack(c.rgb, n, m.roughness, m.metal, 0.0, bits, in.material, in.cur, in.prev);
     g.object = in.object;
     return g;
@@ -766,16 +770,13 @@ fn fs_object(in: VsOut, @builtin(front_facing) front: bool) -> GOut {
     return g;
 }
 
-// Whether this pipeline draws faces' detail and untextured stone (`M_FACE`, `M_PROJECTED`): the
-// slim object pipelines and the cover leave both out, which makes every other object cheaper.
-override HAS_FACE: bool = true;
-override HAS_PROJECTED: bool = true;
-
-// `hold`: the axes the polygon's picture is held to its edge along (`HOLD_U`, `HOLD_V`), and the
-// wear over it from `WEAR_HELD`.
+// Each effect only some surfaces use stands behind its gate, `FX_…` (object_shaders.rs, which says
+// how to add one): a pipeline whose surfaces never use it shuts the gate, and is cheaper for it.
+// `hold`: the axes the polygon's picture is held to its edge along (`HOLD_U`, `HOLD_V`), the wear
+// over it from `WEAR_HELD`, and whether it is a leaf card's one triangle (`LEAF_CARD`).
 fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     if (screened(in.clip.xy, in.fade) || dissolved(in.local, in.cell >> 24u, in.clip.xy)
-        || !blend_kept(in.shade, in.world.xy)) {
+        || (FX_GROUND_COPY && !blend_kept(in.shade, in.world.xy)) || off_card(in.uv, hold)) {
         discard;
     }
     let dx = dpdx(in.uv);
@@ -787,10 +788,10 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     let ldy = dpdy(in.local);
     let grow = sqrt(max(dot(wdx, wdx) + dot(wdy, wdy), 1e-20) / max(dot(ldx, ldx) + dot(ldy, ldy), 1e-20));
     let m = materials[in.material];
-    if (web_card_hidden(m.flags) || lip_hidden(m)) {
+    if ((FX_WEB_CARD && web_card_hidden(m.flags)) || (FX_LIP && lip_hidden(m))) {
         discard;
     }
-    let card = (m.flags & M_IMPOSTOR) != 0u;
+    let card = FX_FAR_PICTURE && (m.flags & M_IMPOSTOR) != 0u;
     var n = normalize(in.normal);
     if (!front) {
         n = -n;
@@ -798,37 +799,45 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     let face_n = n;
     // Where a void is seen from and its change across the pixel, taken here where every pixel
     // takes it (`void_place`); only a void's pixels use them.
-    let void_at = void_place(m, in, n, wdx, wdy);
-    let void_dx = dpdx(void_at);
-    let void_dy = dpdy(void_at);
+    var void_at = vec4<f32>(0.0);
+    var void_dx = vec4<f32>(0.0);
+    var void_dy = vec4<f32>(0.0);
+    if (FX_VOID) {
+        void_at = void_place(m, in, n, wdx, wdy);
+        void_dx = dpdx(void_at);
+        void_dy = dpdy(void_at);
+    }
     // Every picture is read where the view meets the height (the surface's own place without one).
     // A card's picture is its view's tile. Both are read at the one place below: with a place each, a
     // Radeon RX 6800 faulted on the cover's plants, under Direct3D 12 and Vulkan alike.
     var at = Relief(in.uv, 1.0, 0.0);
     var tile = vec4<f32>(0.0, 0.0, 1.0, 1.0);
     // Retail's acid drawn as ooze, and its lava drawn live, take none of a pack material's maps.
-    let ooze_on = m.kind == KIND_OOZE && has(F_OOZE) && !card;
-    let lava_on = m.kind == KIND_LAVA && has(F_OOZE) && !card;
+    let ooze_on = FX_OOZE && m.kind == KIND_OOZE && has(F_OOZE) && !card;
+    let lava_on = FX_LAVA && m.kind == KIND_LAVA && has(F_OOZE) && !card;
     let live = ooze_on || lava_on;
     if (card) {
         tile = impostor_uv(m, in.uv, in.turn, door(in.clip.xy + vec2<f32>(37.0, 91.0)));
         at.uv = tile.xy;
-    } else if (!live) {
+    } else if (FX_HEIGHT && !live) {
         at = relief(m, in, n, wdx, wdy, dx, dy, hold);
     }
     // A face's edge slot shares the views word's high bits ([`MaterialRecord::brews`]).
-    let brew = (m.views & VIEWS_BREW) != 0u && (m.flags & (M_IMPOSTOR | M_FACE)) == 0u;
+    let brew = FX_BREW && (m.views & VIEWS_BREW) != 0u && (m.flags & (M_IMPOSTOR | M_FACE)) == 0u;
     var uv = at.uv;
     if (brew) {
         uv = brew_flow(uv, m.emissive.z);
     }
     // A face's edge slot shares these bits too.
-    let void_on = (m.views & VIEWS_VOID) != 0u && (m.flags & (M_IMPOSTOR | M_FACE | M_TINTED_ICE)) == 0u
+    let void_on = FX_VOID && (m.views & VIEWS_VOID) != 0u && (m.flags & (M_IMPOSTOR | M_FACE | M_TINTED_ICE)) == 0u
         && !card && !live && in_void(m, uv);
     var c = m.base_color;
     // An untextured surface's pack material, laid along the world's axes at the object's scale.
-    let projected = HAS_PROJECTED && (m.flags & M_PROJECTED) != 0u;
-    let tw = tri_weights(n);
+    let projected = FX_PROJECTED && (m.flags & M_PROJECTED) != 0u;
+    var tw = vec3<f32>(0.0);
+    if (FX_PROJECTED) {
+        tw = tri_weights(n);
+    }
     let pp = in.world / grow;
     let pdx = wdx / grow;
     let pdy = wdy / grow;
@@ -845,14 +854,14 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
         return impostor(in, m, c, uv, dx * tile.zw, dy * tile.zw);
     }
     var face = Face(c, 0.0, 0.0, 0.0, vec3<f32>(0.0, 0.0, 1.0));
-    if (HAS_FACE && (m.flags & M_FACE) != 0u) {
+    if (FX_FACE && (m.flags & M_FACE) != 0u) {
         face = face_detail(m, c, uv, dx, dy, hold, in.local, wdx, wdy, in.border);
         c = face.c;
     }
     if ((m.flags & M_CUTOUT) != 0u && c.a < m.alpha_cutoff) {
         discard;
     }
-    if (in.shade >= SHADE_OVERLAY && !overlay_kept(m, in.shade - 6.0, uv, dx, dy, hold, in.clip.xy)) {
+    if (FX_OVERLAY && in.shade >= SHADE_OVERLAY && !overlay_kept(m, in.shade - 6.0, uv, dx, dy, hold, in.clip.xy)) {
         discard;
     }
     if ((m.flags & M_HAS_NORMAL) != 0u && !live) {
@@ -890,22 +899,22 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     }
     // A face: its relief, its eyes wet and its skin soft; the metal channel carries how much is
     // skin, for the lighting's light through skin (a face is never a metal).
-    if (HAS_FACE && (m.flags & M_FACE) != 0u) {
+    if (FX_FACE && (m.flags & M_FACE) != 0u) {
         n = bend(n, face.t, wdx, wdy, dx, dy);
         rough = mix(rough, face.rough, face.region);
         metal = face.skin;
     }
     // A metal map: a metal only where it says, its picture brightened there alone.
-    if ((m.flags & M_HAS_METAL) != 0u && (m.flags & M_FACE) == 0u) {
+    if (FX_METAL_MAP && (m.flags & M_HAS_METAL) != 0u && (m.flags & M_FACE) == 0u) {
         let k = textureSampleGrad(textures[m.tex_metal], samp_repeat, uv, dx * mip_scale(), dy * mip_scale()).r;
         metal *= k;
         c = vec4<f32>(c.rgb * mix(1.0, m.emissive.w, k), c.a);
     }
-    if ((m.flags & (M_HAS_OCCLUSION | M_PACKED_SURFACE)) == M_HAS_OCCLUSION && !live) {
+    if (FX_OCCLUSION_MAP && (m.flags & (M_HAS_OCCLUSION | M_PACKED_SURFACE)) == M_HAS_OCCLUSION && !live) {
         occlusion = pic_grad(m.tex_occlusion, uv, dx, dy, hold).r;
     }
     var heat = vec2<f32>(0.0);
-    if (m.kind == KIND_MOLTEN || (m.kind == KIND_LAVA && !lava_on)) {
+    if (FX_MOLTEN && (m.kind == KIND_MOLTEN || (m.kind == KIND_LAVA && !lava_on))) {
         heat = molten_heat(c.rgb);
     }
     if (lava_on) {
@@ -922,7 +931,7 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     // looking up are its roofs.
     // Read from `hold`: the cover passes none, its `extra` being its tint.
     let wear = (hold >> WEAR_HELD) & 3u;
-    if (wear != 0u) {
+    if (FX_WEAR && wear != 0u) {
         let row = select(wear - 1u, 3u, wear == 3u && face_n.z > WEAR_ROOF_UP);
         let w = frame.weathering[row];
         if (w.y > 0.0) {
@@ -950,13 +959,16 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     if ((in.fade >> 31u) != 0u) {
         bits |= G_MOVES;
     }
-    let windowed = night_lit(c.rgb, m.emissive.x, m.flags);
-    c = vec4<f32>(windowed.rgb, c.a);
-    var emissive = windowed.w;
+    var emissive = m.emissive.x;
+    if (FX_NIGHT_GLOW) {
+        let windowed = night_lit(c.rgb, emissive, m.flags);
+        c = vec4<f32>(windowed.rgb, c.a);
+        emissive = windowed.w;
+    }
     // A glow map (a pack model's emissive picture too): its share of a full texel's glow where it
     // says, by its brightest channel, glowing past white over the picture lit as it is
     // (`glow_map_light`); nowhere else.
-    if (glow_mapped(m)) {
+    if (FX_GLOW_MAP && glow_mapped(m)) {
         let g = textureSampleGrad(textures[m.tex_metal], samp_repeat, uv, dx * mip_scale(), dy * mip_scale()).rgb;
         // Beside a metal map, in green (the metal is in red).
         let k = select(max(g.r, max(g.g, g.b)), g.g, (m.flags & M_HAS_METAL) != 0u);
@@ -966,7 +978,7 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
         }
     }
     // A glow that blinks, faintly lit between its blinks as a bulb's filament is.
-    if ((m.views & VIEWS_BLINK) != 0u && (m.flags & (M_IMPOSTOR | M_FACE)) == 0u && m.emissive.y > 0.0) {
+    if (FX_BLINK && (m.views & VIEWS_BLINK) != 0u && (m.flags & (M_IMPOSTOR | M_FACE)) == 0u && m.emissive.y > 0.0) {
         let f = fract(frame.shore.z / m.emissive.y + m.emissive.z);
         emissive *= select(BLINK_DIM, 1.0, f < m.emissive.w);
     }
@@ -978,7 +990,7 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
             c = vec4<f32>(hue_turn(c.rgb, 2.0 * PI * frame.shore.z / m.emissive.y), c.a);
         }
     }
-    if (heat.x > 0.0) {
+    if (FX_MOLTEN && heat.x > 0.0) {
         let glow = molten_glow(heat, in.world.xy);
         c = vec4<f32>(mix(c.rgb, glow.rgb, heat.x), c.a);
         emissive = max(emissive, glow.w);
@@ -990,7 +1002,7 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
         n = o.n;
         rough = o.rough;
     }
-    if ((m.flags & M_POLISHED) != 0u) {
+    if (FX_POLISH && (m.flags & M_POLISHED) != 0u) {
         let s = polish_sheen(n, normalize(frame.camera.xyz - in.world), (in.cell & 0xFFFFFFu) != 0u);
         if (s > 0.01) {
             emissive = max(emissive, s);
@@ -1064,7 +1076,7 @@ fn brew_bubbles(uv: vec2<f32>, boil: f32) -> vec3<f32> {
             let r = 0.08 + 0.32 * life * (0.6 + 0.4 * h.y);
             let d = p - centre;
             let dist = length(d);
-            let skin = exp(-pow((dist - r) / 0.04, 2.0)) * smoothstep(1.0, 0.9, life);
+            let skin = exp(-squared((dist - r) / 0.04)) * smoothstep(1.0, 0.9, life);
             let dome = select(0.0, 1.0 - dist / r, dist < r) * (1.0 - life);
             out.x += skin * 0.8 + dome * 0.5;
             out = vec3<f32>(out.x, out.yz + d / max(dist, 1e-3) * (skin * 0.25 + dome * 0.4));
@@ -1184,7 +1196,7 @@ fn ooze_grid(q: vec2<f32>, cell: f32, reach: vec2<f32>, layer: i32) -> vec3<f32>
                 let x = min(d / max(r, 1e-4), 1.0);
                 out.x += (1.0 - x * x) * (1.0 - x * x) * 1.2 * (1.0 - s);
                 out.y += under * s;
-                out.z += exp(-pow((d - 0.55 * r) / (0.03 + 0.05 * s), 2.0)) * (1.0 - s * s);
+                out.z += exp(-squared((d - 0.55 * r) / (0.03 + 0.05 * s))) * (1.0 - s * s);
             }
         }
     }
@@ -1235,7 +1247,7 @@ fn ooze(c: vec3<f32>, slot: u32, n: vec3<f32>, p: vec2<f32>, wdx: vec3<f32>, wdy
     var valley = mix(OOZE_DEEP * 0.55, OOZE_VALLEY * 0.85, smoothstep(0.3, 0.8, grain));
     valley = mix(valley, OOZE_DEEP * 0.7, smoothstep(0.22, 0.44, f.x) * 0.7 + min(f.y, 1.0));
     let broken = smoothstep(0.35, 0.6, ooze_noise(p, 0.48, 8.0));
-    let lines = exp(-pow((f.x - 0.3) / 0.022, 2.0)) * broken;
+    let lines = exp(-squared((f.x - 0.3) / 0.022)) * broken;
     valley = mix(valley, OOZE_GLOSS * 0.55, min(lines, 1.0) * 0.8);
     // The lumps: their edge, their body, their top, mottled, their side away from the light darker.
     let slope = length(grad);
@@ -1244,13 +1256,13 @@ fn ooze(c: vec3<f32>, slot: u32, n: vec3<f32>, p: vec2<f32>, wdx: vec3<f32>, wdy
     var body = mix(OOZE_EDGE, OOZE_BODY, smoothstep(0.0, 0.15, dome));
     body = mix(body, OOZE_TOP, smoothstep(0.4, 1.0, dome) * 0.55);
     // Creases where lumps run into each other.
-    body = mix(body, OOZE_EDGE * 0.7, exp(-pow((f.x - 0.75) / 0.03, 2.0)) * max(-toward, 0.0) * 0.6);
+    body = mix(body, OOZE_EDGE * 0.7, exp(-squared((f.x - 0.75) / 0.03)) * max(-toward, 0.0) * 0.6);
     body = mix(body, OOZE_EDGE * 0.8, max(-toward, 0.0) * steep * 0.7);
     body *= mix(0.85, 1.1, grain);
     // Gloss on the rim toward the light and along a line over each lump's shoulder: thin pale
     // streaks, as retail's picture paints them.
-    let rim = smoothstep(0.45, 0.9, toward) * steep * exp(-pow((f.x - 0.6) / 0.07, 2.0));
-    let shoulder = smoothstep(0.2, 0.8, toward) * exp(-pow((f.x - 0.87) / 0.035, 2.0)) * broken;
+    let rim = smoothstep(0.45, 0.9, toward) * steep * exp(-squared((f.x - 0.6) / 0.07));
+    let shoulder = smoothstep(0.2, 0.8, toward) * exp(-squared((f.x - 0.87) / 0.035)) * broken;
     let spot = smoothstep(0.85, 1.0, dome) * smoothstep(0.62, 0.8, ooze_noise(p, 0.24, 6.0));
     var lit = mix(valley, body, lump);
     lit = mix(lit, OOZE_GLOSS, clamp(rim + shoulder * 0.8 + spot * 0.6, 0.0, 1.0));
@@ -1454,7 +1466,7 @@ fn lava(p: vec2<f32>, n: vec3<f32>, wdx: vec3<f32>, wdy: vec3<f32>) -> Lava {
     let inner = smoothstep(half, half + 0.25, d);
     let thin = lava_thin(r.plate) * (1.0 - 0.5 * inner);
     let fine = 1.0 - smoothstep(0.012, 0.03, width);
-    let vein = exp(-pow((ooze_noise(at, 0.32, 600.0) - 0.5) / 0.02, 2.0)) * inner * fine;
+    let vein = exp(-squared((ooze_noise(at, 0.32, 600.0) - 0.5) / 0.02)) * inner * fine;
     let mottle = ooze_noise(at, 0.2, 30.0);
     let plate = max(thin * smoothstep(0.3, 0.8, mottle) * 0.6, vein * 0.3);
     hot = select(hot, max(hot, 0.1 + 0.2 * thin), plate > molten);
@@ -1575,13 +1587,15 @@ fn hue_turn(c: vec3<f32>, a: f32) -> vec3<f32> {
 }
 
 // Polished metal's sheen at normal `n` seen along `v`: the bright band where its mirror meets the
-// horizon and a broad glint of the sun, dimmer by night and indoors, in its own colour.
+// horizon, dimmer by night and indoors, and a broad glint of the sun by day outdoors, in its own
+// colour.
 fn polish_sheen(n: vec3<f32>, v: vec3<f32>, indoor: bool) -> f32 {
     let r = reflect(-v, n);
-    let band = exp(-pow((r.z - POLISH_HORIZON) / POLISH_BAND_WIDTH, 2.0));
+    let band = exp(-squared((r.z - POLISH_HORIZON) / POLISH_BAND_WIDTH));
     let glint = pow(max(dot(r, frame.sun_dir.xyz), 0.0), POLISH_GLINT_POWER);
     let day = select(0.3 + 0.7 * clamp(frame.sun_dir.z * 3.0, 0.0, 1.0), POLISH_INDOOR, indoor);
-    return (POLISH_BAND * band + POLISH_GLINT * glint) * day;
+    let sun = select(frame.sun_dir.w, 0.0, indoor);
+    return (POLISH_BAND * band + POLISH_GLINT * glint * sun) * day;
 }
 
 // Polished metal: where its horizon band lies, how wide it is and how bright; how tight the sun's

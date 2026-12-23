@@ -1534,9 +1534,9 @@ pub fn fall(ws: &WorldState) -> pyreal_engine::weather::Downfall {
 }
 
 /// The sky's light for the world's clock: the day's group (or the weather asked for) and the
-/// time of day (noon while it is always day).
+/// time of day (noon while it is always day), its colours cut to bytes for the `retail` look.
 #[must_use]
-pub fn light(region: &pyreal_engine::world::Region, ws: &WorldState) -> SkyLight {
+pub fn light(region: &pyreal_engine::world::Region, ws: &WorldState, retail: bool) -> SkyLight {
     let time = if ws.always_daylight {
         0.5
     } else {
@@ -1564,7 +1564,11 @@ pub fn light(region: &pyreal_engine::world::Region, ws: &WorldState) -> SkyLight
             sky.day_groups.iter().position(|g| std::ptr::eq(g, present))
         })
         .unwrap_or(0);
-    let mut light = SkyLight::at(region, group, time);
+    let mut light = if retail {
+        SkyLight::at_retail(region, group, time)
+    } else {
+        SkyLight::at(region, group, time)
+    };
     // A day its sky makes snowy whatever its name: a blizzard's haze and held fog, a snowy
     // day's grey.
     match ws.clock.day_snow(group).map(|s| s.fall) {
@@ -1812,7 +1816,7 @@ mod snow_day_tests {
             (snowy.fall, snowy.storm, snowy.amount),
             (Fall::ByLand, false, 1.0)
         );
-        assert_eq!(super::light(&region, &ws).weather, Sky::Rainy);
+        assert_eq!(super::light(&region, &ws, false).weather, Sky::Rainy);
         for blizzard in ["Blizzard", "Whiteout"] {
             on_day(&mut ws, blizzard, 0.5);
             let d = super::fall(&ws);
@@ -1821,7 +1825,7 @@ mod snow_day_tests {
                 (Fall::ByLand, true, false),
                 "{blizzard}"
             );
-            let light = super::light(&region, &ws);
+            let light = super::light(&region, &ws, false);
             assert_eq!(light.weather, Sky::Blizzard, "{blizzard}");
             assert_eq!((light.fog_start, light.fog_end), (10.0, 150.0));
         }
@@ -1838,7 +1842,7 @@ mod snow_day_tests {
             (flurries.fall, flurries.storm, flurries.amount),
             (Fall::ByLand, false, FLURRIES)
         );
-        assert_eq!(super::light(&region, &ws).weather, Sky::Cloudy);
+        assert_eq!(super::light(&region, &ws, false).weather, Sky::Cloudy);
         for outside in [0.1, 0.8] {
             on_day(&mut ws, "Cloudy", outside);
             assert_eq!(super::fall(&ws).fall, Fall::Nothing, "{outside}");
@@ -1850,7 +1854,7 @@ mod snow_day_tests {
         let (region, mut ws) = sudden_season();
         on_day(&mut ws, "Sunny", 0.5);
         ws.weather = Weather::Snow;
-        let light = super::light(&region, &ws);
+        let light = super::light(&region, &ws, false);
         let groups = &region.sky_info.as_ref().unwrap().day_groups;
         assert_eq!(groups[light.group].day_name, "Snowy");
         assert_eq!(super::fall(&ws).fall, Fall::Snow);
@@ -1881,11 +1885,15 @@ mod snow_day_tests {
                 (falls, 1.0, true),
                 "{name}"
             );
-            assert_eq!(super::light(&region, &ws).weather, Sky::of(name), "{name}");
+            assert_eq!(
+                super::light(&region, &ws, false).weather,
+                Sky::of(name),
+                "{name}"
+            );
         }
         // Snow asked for on a region with no snowy day draws its rainy one, as before.
         ws.weather = Weather::Snow;
-        let light = super::light(&region, &ws);
+        let light = super::light(&region, &ws, false);
         assert_eq!(
             region.sky_info.as_ref().unwrap().day_groups[light.group].day_name,
             "Rainy"

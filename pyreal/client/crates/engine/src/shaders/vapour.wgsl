@@ -234,7 +234,7 @@ fn fs_vapour_light(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
             sky = mix(vec3<f32>(luma(sky)), sky, STEAM_SKY_HUE);
         }
         if (smoke && has(F_GI)) {
-            let b = probe_light(here, vec3<f32>(0.0, 0.0, 1.0));
+            let b = probe_light(here, vec3<f32>(0.0, 0.0, 1.0), indoor);
             sky = mix(sky, select(b.rgb, sky * 0.5 + b.rgb, indoor), b.a);
         }
         return vec4<f32>(sky, depth);

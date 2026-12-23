@@ -15,6 +15,9 @@ const ADDITIVE_UNITS: f32 = 0.6;
 // The most additive light shows on screen, in multiples of white.
 const ADDITIVE_MOST: f32 = 2.5;
 
+// The sun's share `forward_light` last found, below 0 where it did not look.
+var<private> forward_sun: f32 = -1.0;
+
 // The light a translucent point takes, pre-exposed (no fog or air yet).
 fn forward_light(albedo: vec3<f32>, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32,
                  metal: f32, emissive: f32, bits: u32, px: vec2<f32>) -> vec3<f32> {
@@ -22,6 +25,7 @@ fn forward_light(albedo: vec3<f32>, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>
     var sun_vis = 1.0;
     if (has(F_SHADOWS) && (bits & G_INDOOR) == 0u && dot(n, frame.sun_dir.xyz) > -0.2) {
         sun_vis = sun_shadow(world, n, depth, px);
+        forward_sun = sun_vis;
     }
     var lamp = LampLight(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
     if (has(F_LAMPS)) {
@@ -32,7 +36,7 @@ fn forward_light(albedo: vec3<f32>, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>
     }
     var bounce = vec4<f32>(0.0);
     if (has(F_GI)) {
-        bounce = probe_light(world, n);
+        bounce = probe_light(world, n, (bits & G_INDOOR) != 0u);
     }
     return shade_lit(albedo, n, v, rough, metal, emissive, bits | G_GLOWS, sun_vis, 1.0, lamp.diffuse,
                      bounce)
@@ -251,7 +255,7 @@ struct OitOut {
 // A surface's weight in the sum: nearer and more opaque counts for more (the paper's eq. 7).
 fn oit_weight(a: f32, world: vec3<f32>) -> f32 {
     let d = view_depth_at(world);
-    let near = 10.0 / (1e-5 + pow(d / 5.0, 2.0) + pow(d / 200.0, 6.0));
+    let near = 10.0 / (1e-5 + squared(d / 5.0) + pow(d / 200.0, 6.0));
     return a * clamp(near, 1e-2, 3e3);
 }
 
@@ -305,7 +309,7 @@ fn faded_share(in: VsOut) -> f32 {
 @fragment
 fn fs_faded_depth(in: VsOut) {
     let m = materials[in.material];
-    if (web_card_hidden(m.flags)) {
+    if (web_card_hidden(m.flags) || off_card(in.uv, in.extra)) {
         discard;
     }
     if ((m.flags & (M_CUTOUT | M_HAS_BASE)) == (M_CUTOUT | M_HAS_BASE)) {
@@ -357,7 +361,7 @@ fn faded_seen(in: VsOut, front: bool) -> Faded {
     }
     var bounce = vec4<f32>(0.0);
     if (has(F_GI)) {
-        bounce = probe_light(in.world, n);
+        bounce = probe_light(in.world, n, (bits & G_INDOOR) != 0u);
     }
     var glow = vec3<f32>(0.0);
     var emissive = g.material.z;
@@ -628,11 +632,11 @@ fn fs_ice(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f3
         }
     }
     if (has(F_GI)) {
-        let pl = probe_light(in.world + n * 0.3, r);
+        let pl = probe_light(in.world + n * 0.3, r, indoor);
         mirrored = mix(mirrored, pl.rgb, pl.a * 0.5);
     }
     // Its reflectance by how strongly it bends light: a diamond's faces mirror far more than ice's.
-    let f0 = select(ICE_F0, pow((index - 1.0) / (index + 1.0), 2.0), tinted);
+    let f0 = select(ICE_F0, squared((index - 1.0) / (index + 1.0)), tinted);
     let f90 = select(ICE_F90, max(ICE_F90, 0.6), tinted);
     // A clear map's solid parts (a cork, a band) mirror little and do not glint.
     let fresnel = mix(f0 + (f90 - f0) * pow(1.0 - cos_v, 5.0), 0.02, solid);

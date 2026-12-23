@@ -656,6 +656,51 @@ fn a_dungeon_stays_dark_under_the_eyes_adaptation() {
     assert!(brightest > 120, "its lamp lights a pool: {brightest}");
 }
 
+/// A plugin's floor under the light brightens a sealed room in both calibrations, with and without
+/// the bounce light: one at the room's own 0.2 draws the same frame, and each brighter one a
+/// brighter frame.
+#[test]
+fn a_floor_under_the_light_brightens_a_dungeon() {
+    let store = pyreal_dat::testing::open_store_or_fail();
+    let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+    let camera = brazier_room();
+    let light = SkyLight::at(&region, 0, 0.5);
+    for (calibration, bounce) in [
+        (Calibration::Retail, false),
+        (Calibration::Physical, false),
+        (Calibration::Physical, true),
+    ] {
+        let mut engine = loaded(
+            &store,
+            &region,
+            Area {
+                center: 0x019E,
+                radius: 0,
+            },
+        );
+        engine.renderer.calibration = calibration;
+        engine.renderer.bounce = bounce;
+        engine.renderer.exposure = Exposure::Manual(40.0);
+        let mut drawn = |floor: u8| {
+            let light = light.floored(Vec3::splat(f32::from(floor) / 255.0));
+            let mut frame = Vec::new();
+            // The bounce light settles over the first frames.
+            for _ in 0..if bounce { 40 } else { 4 } {
+                frame = engine
+                    .render_to_rgba(&camera, &light, (320, 180))
+                    .expect("a frame");
+            }
+            mean(&frame)
+        };
+        let means = [0, 0x33, 0x60, 0x90, 0xC0, 0xFF].map(&mut drawn);
+        eprintln!("{calibration:?}, bounce {bounce}: {means:.1?}");
+        assert!((means[0] - means[1]).abs() < 0.5, "{means:?}");
+        // Retail clamps the lamps and the ambient at white together: its last steps add little.
+        assert!(means[1..].windows(2).all(|w| w[1] > w[0]), "{means:?}");
+        assert!(means[4] > means[1] + 10.0, "{means:?}");
+    }
+}
+
 /// The bounce light and the ambient occlusion: in the lamp-lit dungeon the probes carry the
 /// lamps' light round the rooms (the report library's `dungeon-wall-relief`, a room lit through
 /// its doorway), the frame about as bright with them as without; at noon in Holtburg the
@@ -750,6 +795,71 @@ fn bounce_light_fills_the_rooms_and_occlusion_darkens_corners() {
         mean(&occluded),
         mean(&open)
     );
+}
+
+/// The occlusion shades the picture's edges as it does just inside them. The shader once read a pixel
+/// past an edge as the edge's own, which gave no normal: Direct3D 12 drew a dark band there. An odd
+/// size, so that the half-size search ends on every edge.
+#[test]
+fn occlusion_leaves_no_band_at_the_edges() {
+    const BAND: usize = 2;
+    let store = pyreal_dat::testing::open_store_or_fail();
+    let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+    let mut town = loaded(
+        &store,
+        &region,
+        Area {
+            center: 0xA9B4,
+            radius: 0,
+        },
+    );
+    // Down on the open ground, with nothing near to shade it.
+    let mut eye = holtburg_eye(&store, &region);
+    eye.pitch = -1.2;
+    let noon = SkyLight::at(&region, 0, 0.5);
+    town.renderer.exposure = Exposure::Manual(0.25);
+    town.renderer.bounce = false;
+    town.renderer.shadows = false;
+    let (w, h) = (321_u32, 181_u32);
+    let mut settled = |on: bool| {
+        town.renderer.ambient_occlusion = on;
+        let mut rgba = Vec::new();
+        for _ in 0..8 {
+            rgba = town.render_to_rgba(&eye, &noon, (w, h)).expect("a frame");
+        }
+        rgba
+    };
+    let (occluded, open) = (settled(true), settled(false));
+    let (w, h) = (w as usize, h as usize);
+    // The share of the light left in the pixels `from` to `from + BAND` in from an edge.
+    let left_at = |edge: usize, from: usize| {
+        let mut sums = [0_u32; 2];
+        for (k, (a, b)) in occluded
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(open.as_chunks::<4>().0)
+            .enumerate()
+        {
+            let (x, y) = (k % w, k / w);
+            let from_edge = [x, w - 1 - x, y, h - 1 - y][edge];
+            if (from..from + BAND).contains(&from_edge) {
+                for c in 0..3 {
+                    sums[0] += u32::from(a[c]);
+                    sums[1] += u32::from(b[c]);
+                }
+            }
+        }
+        f64::from(sums[0]) / f64::from(sums[1].max(1))
+    };
+    for (edge, name) in ["left", "right", "top", "bottom"].iter().enumerate() {
+        let (at, inside) = (left_at(edge, 0), left_at(edge, 12));
+        println!("{name}: {at:.3} at the edge, {inside:.3} inside");
+        assert!(
+            (at - inside).abs() < 0.015,
+            "the {name} edge keeps {at:.3} of its light, {inside:.3} further in"
+        );
+    }
 }
 
 /// The clusters hold exactly the lamps whose reach touches their boxes: a field of lamps of many

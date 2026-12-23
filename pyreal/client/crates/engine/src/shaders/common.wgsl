@@ -122,7 +122,8 @@ struct Frame {
     // How rooms are lit (ambience.rs's `room_words`): x a sealed room's flat light, retail's scale;
     // y the share of its lamps' light kept between them; z the metres a lamp lights at its whole
     // (0: no limit); w how much deeper its flames flicker. Then x how far their light sways, metres,
-    // and y how much its steady authored lamps flicker, a share of a flame's.
+    // y how much its steady authored lamps flicker, a share of a flame's, and z half a
+    // sealed room's own light while a floor under it raises it (0: no floor).
     rooms: vec4<f32>,
     rooms_sway: vec4<f32>,
     // x: the mip bias pictures are drawn with, log2 of the drawn width over the shown width under a
@@ -293,6 +294,8 @@ const M_PACKED_SURFACE: u32 = 16384u;
 const M_IMPOSTOR: u32 = 32768u;
 // The degrade mode of an impostor: turned about its upright axis to face the eye.
 const IMPOSTOR_MODE: u32 = 6u;
+// A shape for the sun's shadows alone.
+const SHADOW_MODE: u32 = 7u;
 // The surface blends by its alpha; an additive one without it adds its whole picture.
 const M_ALPHA: u32 = 65536u;
 // A cobweb card, left out while its silk is drawn (webs.rs).
@@ -410,6 +413,11 @@ fn mip_scale() -> f32 {
     return exp2(frame.mip.x);
 }
 
+// `x` times itself, whatever its sign: `pow` of a negative number is undefined on some backends.
+fn squared(x: f32) -> f32 {
+    return x * x;
+}
+
 fn luma(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
@@ -481,7 +489,8 @@ fn oct_decode(e: vec2<f32>) -> vec3<f32> {
 }
 
 // The sky seen along `dir`: the fog's colour at the horizon, deepening overhead, with the sun.
-// In scene units under the physical calibration.
+// In scene units under the physical calibration. The dats' sun never sets, so its disc goes with
+// the daylight.
 fn sky_colour(dir: vec3<f32>) -> vec3<f32> {
     let up = clamp(dir.z, -0.2, 1.0);
     let horizon = frame.fog.rgb;
@@ -489,7 +498,8 @@ fn sky_colour(dir: vec3<f32>) -> vec3<f32> {
     var c = mix(horizon, zenith, smoothstep(0.0, 0.6, up));
     c = mix(c, horizon * 0.7, smoothstep(0.0, -0.2, up));
     let s = max(dot(dir, frame.sun_dir.xyz), 0.0);
-    c += frame.sun.rgb * (pow(s, 3000.0) * 40.0 + pow(s, 16.0) * 0.15);
+    c += frame.sun.rgb * (pow(s, 3000.0) * 40.0 + pow(s, 16.0) * 0.15)
+        * smoothstep(0.1, 0.35, frame.sun_dir.w);
     if (has(F_PHYSICAL)) {
         c *= frame.sky_light.w;
     }
@@ -509,10 +519,10 @@ fn ggx(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, rough: f32, f0: vec3<f32>) -> v
     let nh = max(dot(n, h), 0.0);
     let nv = max(dot(n, v), 1e-4);
     let nl = max(dot(n, l), 1e-4);
-    let d = a2 / (3.14159265 * pow(nh * nh * (a2 - 1.0) + 1.0, 2.0));
+    let d = a2 / (3.14159265 * squared(nh * nh * (a2 - 1.0) + 1.0));
     let k = a * 0.5;
     let g = (nv / (nv * (1.0 - k) + k)) * (nl / (nl * (1.0 - k) + k));
-    let f = f0 + (1.0 - f0) * pow(1.0 - max(dot(h, v), 0.0), 5.0);
+    let f = f0 + (1.0 - f0) * pow(1.0 - saturate(dot(h, v)), 5.0);
     return d * g * f / (4.0 * nv * nl);
 }
 
@@ -681,6 +691,20 @@ const FOLIAGE_THROUGH: f32 = 0.25;
 const RAIN_SUN_ROUGH: f32 = 0.6;
 const RAIN_SUN_DIM: f32 = 0.6;
 
+// What a room keeps of its own light `fill` where the probes bring their lamps' bounce: half, and
+// all a floor under it adds.
+fn room_kept(fill: vec3<f32>) -> vec3<f32> {
+    let half_own = frame.rooms_sway.z;
+    return select(fill * 0.5, fill - vec3<f32>(half_own), half_own > 0.0);
+}
+
+// A room's own light where a floor may raise it to `fill`: what its surfaces' sheen mirrors, so a
+// floor lights them without a haze.
+fn room_own(fill: vec3<f32>) -> vec3<f32> {
+    let half_own = frame.rooms_sway.z;
+    return select(fill, vec3<f32>(2.0 * half_own), half_own > 0.0);
+}
+
 // Sun and sky light on one surface point, with how much of the sun reaches it (`sun_vis`), how
 // much of the sky (`sky_vis`, the ambient occlusion), the lamps' light (`extra`, scene units) and
 // the probes' bounce and sky light (`bounce`: rgb, and how far it is trusted in a).
@@ -707,8 +731,10 @@ fn shade_lit(albedo: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32, metal: f
         // Rooms take the world ambient (half of it where the probes bring their lamps' bounce)
         // and their lamps, never the sun.
         let fill = frame.indoor_light.rgb;
-        let ambient = mix(fill, fill * 0.5 + bounce.rgb, bounce.a);
-        return diffuse * max(ambient * sky_vis + extra, self_lit) + mirror * ambient + glow;
+        let ambient = mix(fill, room_kept(fill) + bounce.rgb, bounce.a);
+        let own = room_own(fill);
+        let mirrored = mix(own, own * 0.5 + bounce.rgb, bounce.a);
+        return diffuse * max(ambient * sky_vis + extra, self_lit) + mirror * mirrored + glow;
     }
     let l = frame.sun_dir.xyz;
     let ndl = dot(n, l);

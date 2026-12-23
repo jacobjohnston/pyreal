@@ -520,7 +520,12 @@ pub fn untextured_colour(surface: &Surface) -> Option<u32> {
 /// An sRGB byte as linear light.
 #[must_use]
 pub fn srgb_to_linear(c: u8) -> f32 {
-    let c = f32::from(c) / 255.0;
+    srgb_unit_to_linear(f32::from(c) / 255.0)
+}
+
+/// An sRGB value from 0 to 1 as linear light.
+#[must_use]
+pub fn srgb_unit_to_linear(c: f32) -> f32 {
     if c <= 0.04045 {
         c / 12.92
     } else {

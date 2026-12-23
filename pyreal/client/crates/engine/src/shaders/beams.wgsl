@@ -68,12 +68,12 @@ fn beam_seen(in: PartOut, front: bool) -> Seen {
     let front_at = secs / BEAM_SHOT;
     let u = s;
     let shot = 1.0 - smoothstep(front_at - 0.02, front_at, u);
-    let head = exp(-pow((u - front_at) * long / 0.3, 2.0)) * BEAM_HEAD * step(secs, BEAM_SHOT * 1.5);
+    let head = exp(-squared((u - front_at) * long / 0.3)) * BEAM_HEAD * step(secs, BEAM_SHOT * 1.5);
     // Pulses running out along it, each beam on its own beat.
     let seed = f32((in.flags >> 13u) & 0x1FFFFu) * 0.000731;
     let time = frame.sun_light.w;
     let f = fract(u * long / BEAM_PULSE_APART - time * BEAM_PULSE_SPEED / BEAM_PULSE_APART + seed);
-    let pulse = 1.0 + BEAM_PULSE * exp(-pow((f - 0.5) * 5.0, 2.0));
+    let pulse = 1.0 + BEAM_PULSE * exp(-squared((f - 0.5) * 5.0));
     let m = materials[in.material & 0xFFFFFFu];
     let tint = m.base_color.rgb / max(max(m.base_color.r, max(m.base_color.g, m.base_color.b)), 1e-4);
     let hot = mix(tint, vec3<f32>(1.0), 0.55);

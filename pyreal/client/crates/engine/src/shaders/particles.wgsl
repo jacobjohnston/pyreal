@@ -570,7 +570,7 @@ fn shard_seen(in: PartOut) -> Seen {
     let n = in.glow.xyz;
     let v = normalize(frame.camera.xyz - in.world);
     // Edge-on it is a line: its sheen and rim go before it thins to one.
-    let facing = abs(dot(n, v));
+    let facing = min(abs(dot(n, v)), 1.0);
     let edge_on = smoothstep(0.03, 0.2, facing);
     let sheen = pow(1.0 - facing, 3.0) * edge_on;
     let key = 0.7 + 0.3 * n.z;

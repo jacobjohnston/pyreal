@@ -260,28 +260,18 @@ pub fn nav_mark_draw(
     }
 }
 
-/// Keep the frame's own ambient light for the plugins, and lay the floor a plugin asked for under
-/// it: each channel of the ambient at least the floor's, and the sky's light raised by the same
-/// share so lit surfaces brighten with it.
-fn floor_ambient(light: &mut pyreal_engine::sky::SkyLight, look: &Look) {
+/// Keep the frame's own ambient light for the plugins, the room's in one sealed from the sky, and
+/// lay the floor a plugin asked for under it.
+fn floor_ambient(light: SkyLight, open_to_sky: bool, look: &Look) -> SkyLight {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0 to 255
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
-    let a = light.ambient;
+    let a = pyreal_engine::renderer::world_ambient(&light, open_to_sky);
     look.world_ambient
         .set(Some(byte(a.x) << 16 | byte(a.y) << 8 | byte(a.z)));
     let floor = look.ambient_floor.get();
-    if floor == 0 {
-        return;
-    }
     #[allow(clippy::cast_precision_loss)] // a byte
     let channel = |shift: u32| ((floor >> shift) & 0xFF) as f32 / 255.0;
-    let want = glam::Vec3::new(channel(16), channel(8), channel(0));
-    let raised = a.max(want);
-    // How much brighter each channel is drawn, at most eight times: a black sky's light is lifted
-    // only by the ambient.
-    let share = (raised / a.max(glam::Vec3::splat(1e-3))).min(glam::Vec3::splat(8.0));
-    light.ambient = raised;
-    light.sky_light *= share;
+    light.floored(glam::Vec3::new(channel(16), channel(8), channel(0)))
 }
 
 /// What the scene views read beside the world state: the selection the runtime names, the pick
@@ -344,7 +334,7 @@ impl Look {
             display,
             false,
         );
-        pyreal_client_contract::camera::fov_y_from_preference(prefs.game_fov_rad(), aspect)
+        prefs.fov_y(aspect)
     }
 }
 
@@ -896,7 +886,8 @@ pub fn watch_for_resets_in(dir: impl Into<std::path::PathBuf>) -> pyreal_engine:
     }
     if s.watching {
         tracing::info!(
-            "a graphics device was reset this week: Direct3D 12 keeps its removal record"
+            "a graphics device was reset this week: Direct3D 12 keeps its removal record, and \
+             objects are drawn one at a time"
         );
     }
     let asked = pyreal_engine::diagnose::get().words();
@@ -936,6 +927,13 @@ fn engine_on(
     sizes: PoolSizes,
 ) -> Result<Box<Engine>, DeviceError> {
     let mut engine = Box::new(Engine::new(gpu.clone(), sizes, format)?);
+    if engine.renderer.bulk_draws {
+        tracing::info!("objects are drawn in bulk");
+    } else if !matches!(gpu.adapter.get_info().backend, wgpu::Backend::Metal) {
+        tracing::warn!(
+            "objects are drawn one at a time: diagnose.txt, a recent reset or a failed check"
+        );
+    }
     // Only server objects are picked on their translucent surfaces; a static's leaves the pick
     // to what is behind it, as retail's ray never tests one.
     engine.renderer.pick_from = crate::bridge::SERVER_NUMBERS;
@@ -1996,8 +1994,11 @@ impl SceneRenderer {
         self.loader.tick_sparks(&mut self.engine, &bridge.store);
         bridge.sync(&mut self.engine, &mut self.loader, ws, camera.position);
         self.work.sync_ms += pyreal_engine::frame_work::ms_since(t);
-        let mut light = crate::bridge::light(&bridge.region, ws);
-        floor_ambient(&mut light, &self.look);
+        let retail =
+            self.engine.renderer.calibration == pyreal_engine::renderer::Calibration::Retail;
+        let open_to_sky = ws.viewer_cell().is_none_or(|c| ws.cell_seen_outside(c));
+        let light = crate::bridge::light(&bridge.region, ws, retail);
+        let light = floor_ambient(light, open_to_sky, &self.look);
         let downfall = crate::bridge::fall(ws);
         hear_weather(
             &self.engine.renderer.weather,
@@ -2146,6 +2147,11 @@ impl SceneRenderer {
                 || bridge.point_of(&m.at, ws),
                 |c| crate::bridge::frame_point(&c.render_frame_of(m.at)) + offset,
             );
+            // A route recorded wading lies at the feet, under the water it is drawn on.
+            let at = match &self.engine.land {
+                Some(l) if m.at.cell.is_outdoor() => l.over_water(at),
+                _ => at,
+            };
             if !self.engine.renderer.nav.push(nav_mark_draw(m, at)) {
                 break;
             }
@@ -2504,7 +2510,7 @@ impl SceneRenderer {
         let Some(store) = self.store.clone() else {
             return;
         };
-        let world_fov = self.look.prefs.borrow().game_fov_rad();
+        let prefs = *self.look.prefs.borrow();
         if self.bridge.is_none() {
             self.loader.tick_faces(&mut self.engine, &store);
         }
@@ -2516,7 +2522,7 @@ impl SceneRenderer {
             &store,
             self.generation,
             (rect.width, rect.height),
-            world_fov,
+            &prefs,
             self.view_distance,
         ) else {
             return;
@@ -3457,7 +3463,7 @@ impl SceneRenderer {
     /// Each popped-out window that is due drawn and presented, with the preview spaces they show.
     fn draw_popouts(&mut self) {
         let store = self.store.clone();
-        let world_fov = self.look.prefs.borrow().game_fov_rad();
+        let prefs = *self.look.prefs.borrow();
         let (generation, view_distance) = (self.generation, self.view_distance);
         let (previews, engine, preview_pass, loader) = (
             &mut self.previews,
@@ -3479,7 +3485,7 @@ impl SceneRenderer {
                     store.as_ref()?,
                     generation,
                     size,
-                    world_fov,
+                    &prefs,
                     view_distance,
                 )
             },
@@ -4410,5 +4416,27 @@ mod tests {
             A::Inherit
         );
         assert_eq!(alpha_mode(&with(&[])), A::Auto);
+    }
+
+    /// Plugins read a sealed room's own 20% white, not the sky's light, and the floor over either.
+    #[test]
+    fn plugins_read_the_light_of_the_room_they_are_in() {
+        use super::{floor_ambient, Look, SkyLight};
+        use pyreal_client_runtime::frame_hook::WorldLight;
+        let look = Look::default();
+        look.ambient_floor.set(0x60_6060);
+        let sky = SkyLight::default();
+        let read = |open_to_sky| {
+            let drawn = floor_ambient(sky, open_to_sky, &look);
+            assert_eq!(drawn.floor, glam::Vec3::splat(96.0 / 255.0));
+            let own = look.world_ambient.get().expect("a frame's light");
+            WorldLight::floored(own, look.ambient_floor.get())
+        };
+        let light = |ambient, without_floor| WorldLight {
+            ambient,
+            without_floor,
+        };
+        assert_eq!(read(false), light(0x60_6060, 0x33_3333));
+        assert_eq!(read(true), light(0x60_6060, 0x4D_4D4D));
     }
 }

@@ -805,7 +805,7 @@ fn acid_shape(at: vec3<f32>, rho: f32) -> vec4<f32> {
     var hot = 0.3 + 0.6 * billow;
     if (rho > 0.1 && keep > 0.0) {
         let ridge = smoke_value(q * 2.3 + w * 2.5 + vec3<f32>(0.0, 0.0, -time * ACID_BOIL * 2.0));
-        hot += 0.9 * pow(1.0 - abs(2.0 * ridge - 1.0), 5.0) * billow;
+        hot += 0.9 * pow(max(1.0 - abs(2.0 * ridge - 1.0), 0.0), 5.0) * billow;
     }
 
     // Bubbles rising through it, each swelling and bursting.
@@ -828,7 +828,7 @@ fn acid_shape(at: vec3<f32>, rho: f32) -> vec4<f32> {
             let r = 0.36 * smoothstep(0.0, 1.0, life);
             let d = length(b - cell - at);
             let pop = 1.0 - smoothstep(0.85, 1.0, life);
-            skin = max(skin, exp(-pow((d - r) / 0.05, 2.0)) * pop * smoothstep(0.2, 0.5, life));
+            skin = max(skin, exp(-squared((d - r) / 0.05)) * pop * smoothstep(0.2, 0.5, life));
         }
         let deep = smoothstep(0.5, 0.9, rho);
         skin *= deep;

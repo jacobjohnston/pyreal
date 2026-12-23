@@ -12,9 +12,9 @@
 use glam::Vec3;
 use pyreal_assets::Region;
 use pyreal_primitives::num::math::{expf, logf, powf};
-use pyreal_world_render::sky::{get_lighting, get_world_fog};
+use pyreal_world_render::sky::{get_lighting, get_world_fog, whole_bytes};
 
-use crate::asset::material::srgb_to_linear;
+use crate::asset::material::srgb_unit_to_linear;
 
 /// The light of one moment.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -42,6 +42,9 @@ pub struct SkyLight {
     pub time: f32,
     /// The day group's weather, from its name.
     pub weather: Weather,
+    /// The least ambient light a plugin asked for ([`Self::floored`]), which a room sealed from
+    /// the sky takes over its own; zero for none.
+    pub floor: Vec3,
 }
 
 /// The kinds of weather the day groups are named for (render-hifi's reading).
@@ -170,16 +173,12 @@ pub fn physical(sun: Vec3, ambient: Vec3, day: f32) -> (Vec3, Vec3) {
     )
 }
 
-fn unit(c: [u8; 3]) -> Vec3 {
-    Vec3::new(f32::from(c[0]), f32::from(c[1]), f32::from(c[2])) / 255.0
+fn unit(c: [f32; 3]) -> Vec3 {
+    Vec3::from(c) / 255.0
 }
 
-fn linear(c: [u8; 3]) -> Vec3 {
-    Vec3::new(
-        srgb_to_linear(c[0]),
-        srgb_to_linear(c[1]),
-        srgb_to_linear(c[2]),
-    )
+fn linear(c: [f32; 3]) -> Vec3 {
+    Vec3::from(c.map(|v| srgb_unit_to_linear(v / 255.0)))
 }
 
 /// The time of day (0 to 1) and the day group the game clock `clock` (seconds) falls on, as the
@@ -215,9 +214,20 @@ impl SkyLight {
             * 0.5
     }
 
-    /// The light of `region`'s day group `group` at `time` (0 midnight, 0.5 noon).
+    /// The light of `region`'s day group `group` at `time` (0 midnight, 0.5 noon), its colours
+    /// unrounded so the sun and the light move evenly.
     #[must_use]
     pub fn at(region: &Region, group: usize, time: f32) -> Self {
+        Self::with(region, group, time, |c| c)
+    }
+
+    /// [`Self::at`] with its colours cut to whole bytes, as retail blends them.
+    #[must_use]
+    pub fn at_retail(region: &Region, group: usize, time: f32) -> Self {
+        Self::with(region, group, time, whole_bytes)
+    }
+
+    fn with(region: &Region, group: usize, time: f32, cut: fn([f32; 3]) -> [f32; 3]) -> Self {
         let Some(g) = region
             .sky_info
             .as_ref()
@@ -232,11 +242,11 @@ impl SkyLight {
         let bright = v.length();
         let sun_dir = if bright > 0.0 { v / bright } else { Vec3::Z };
         let (fog, fog_start, fog_end) = get_world_fog(g, t)
-            .map_or((linear(l.ambient_color) * 0.8, 400.0, 1200.0), |f| {
-                (linear(f.color), f.min, f.max)
+            .map_or((linear(cut(l.ambient_color)) * 0.8, 400.0, 1200.0), |f| {
+                (linear(cut(f.color)), f.min, f.max)
             });
-        let sun = unit(l.sun_color) * bright;
-        let ambient = unit(l.ambient_color) * l.ambient_level;
+        let sun = unit(cut(l.sun_color)) * bright;
+        let ambient = unit(cut(l.ambient_color)) * l.ambient_level;
         let day = daylight(fog);
         let (sun_light, sky_light) = physical(sun, ambient, day);
         // By night the dats' purples and magentas read as a wash over everything: the sky's light
@@ -266,7 +276,25 @@ impl SkyLight {
             group,
             time: t,
             weather,
+            floor: Vec3::ZERO,
         }
+    }
+
+    /// This light with the floor `floor` under it, in the client's scale: each channel of the
+    /// ambient at least the floor's, and the sky's light raised by the same share so lit surfaces
+    /// brighten with it.
+    #[must_use]
+    pub fn floored(mut self, floor: Vec3) -> Self {
+        if floor == Vec3::ZERO {
+            return self;
+        }
+        let raised = self.ambient.max(floor);
+        // At most eight times: a black sky's light is lifted only by the ambient.
+        let share = (raised / self.ambient.max(Vec3::splat(1e-3))).min(Vec3::splat(8.0));
+        self.ambient = raised;
+        self.sky_light *= share;
+        self.floor = floor;
+        self
     }
 }
 
@@ -289,6 +317,7 @@ impl Default for SkyLight {
             group: 0,
             time: 0.5,
             weather: Weather::Sunny,
+            floor: Vec3::ZERO,
         }
     }
 }

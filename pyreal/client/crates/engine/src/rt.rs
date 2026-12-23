@@ -18,6 +18,8 @@ use crate::scene::{MeshId, Scene};
 pub const RAY_RADIUS: f32 = 90.0;
 /// The most instances in the top level.
 pub const MAX_RAY_INSTANCES: usize = 8192;
+/// An instance table entry's mark for one standing in a room (`RAY_ROOM` in probes.wgsl).
+const RAY_ROOM: u32 = 1 << 31;
 /// How far the eye moves before the top level is rebuilt with the instances round it, metres.
 pub const REBUILD_DISTANCE: f32 = 8.0;
 /// The most triangles of new bottom levels built in one update; the rest wait for the next ones,
@@ -368,9 +370,9 @@ impl RayScene {
         let near_of = |i: &crate::scene::Instance| {
             reach(i)
                 .filter(|&d| d < RAY_RADIUS)
-                .map(|d| (d, i.transform, i.mesh, i.object))
+                .map(|d| (d, i.transform, i.mesh, i.object, i.cell))
         };
-        let mut near: Vec<(f32, glam::Affine3A, MeshId, u32)> = self
+        let mut near: Vec<(f32, glam::Affine3A, MeshId, u32, u32)> = self
             .statics
             .iter()
             .filter_map(|&id| scene.instance(id))
@@ -387,14 +389,14 @@ impl RayScene {
         }
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
         near.truncate(MAX_RAY_INSTANCES);
-        near.retain(|(_, _, m, _)| self.mesh_blas(gpu, scene, materials, *m));
+        near.retain(|(_, _, m, ..)| self.mesh_blas(gpu, scene, materials, *m));
         // New bottom levels within the budget, nearest first; the instances of the rest wait.
         let most = self.most_new_triangles.unwrap_or(MOST_NEW_TRIANGLES);
         let mut budget = most;
         // ORDER-OK: looked up by mesh, never iterated.
         let mut queued = std::collections::HashSet::new();
         let before = near.len();
-        near.retain(|(_, _, m, _)| {
+        near.retain(|(_, _, m, ..)| {
             let Some(Some(b)) = self.meshes.get(&m.0) else {
                 return false;
             };
@@ -419,12 +421,17 @@ impl RayScene {
         });
         let mut to_build = Vec::new();
         let mut table = Vec::with_capacity(near.len() * 4);
-        for (k, (_, at, mesh, object)) in near.iter().enumerate() {
+        for (k, (_, at, mesh, object, cell)) in near.iter().enumerate() {
             let Some(Some(m)) = self.meshes.get(&mesh.0) else {
                 table.extend_from_slice(&0u32.to_le_bytes());
                 continue;
             };
-            table.extend_from_slice(&m.geom_base.to_le_bytes());
+            let room = if cell & 0xFF_FFFF == crate::cells::OUTSIDE {
+                0
+            } else {
+                RAY_ROOM
+            };
+            table.extend_from_slice(&(m.geom_base | room).to_le_bytes());
             if !m.built || self.deforming.contains(&mesh.0) {
                 to_build.push(mesh.0);
             }

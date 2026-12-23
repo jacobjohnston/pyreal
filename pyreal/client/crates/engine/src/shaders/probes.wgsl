@@ -10,7 +10,8 @@
 @group(1) @binding(1) var<storage, read_write> probes: array<Probe>;
 @group(1) @binding(2) var<storage, read> vertex_words: array<u32>;
 @group(1) @binding(3) var<storage, read> index_words: array<u32>;
-// Per instance of the top level, where its mesh's draws start in `geoms`.
+// Per instance of the top level, where its mesh's draws start in `geoms` (`RAY_ROOM`: it stands
+// in a room).
 @group(1) @binding(4) var<storage, read> ray_instances: array<u32>;
 // Per draw: its first index and its material.
 @group(1) @binding(5) var<storage, read> geoms: array<vec2<u32>>;
@@ -18,6 +19,7 @@
 @group(1) @binding(7) var<storage, read> lamps: array<Lamp>;
 
 const RAYS: u32 = 32u;
+const RAY_ROOM: u32 = 0x80000000u;
 // The probes round the eye traced every frame: across, along, up.
 const NEAR: vec4<u32> = vec4<u32>(12u, 12u, 4u, 0u);
 const REACH: f32 = 80.0;
@@ -80,8 +82,9 @@ fn afresh() -> bool {
     return (grid.dims.w >> 8u) == 0u;
 }
 
-// The probes' light at `p` on a surface facing `n`, last time's (zero where untrusted).
-fn bounce_at(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+// The probes' light at `p` on a surface facing `n`, last time's (zero where untrusted, and on a
+// room's surface where the probe stands outside).
+fn bounce_at(p: vec3<f32>, n: vec3<f32>, indoor: bool) -> vec3<f32> {
     let cell = vec3<i32>(round(p / grid.spacing.xyz));
     let rel = cell - grid.base.xyz;
     if (afresh() || any(rel < vec3<i32>(0)) || any(rel >= vec3<i32>(grid.dims.xyz))) {
@@ -91,13 +94,14 @@ fn bounce_at(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     if (pr.state.w <= 0.0 || any(vec3<i32>(pr.state.xyz) != cell)) {
         return vec3<f32>(0.0);
     }
-    return probe_eval(pr, n) * pr.state.w;
+    return probe_eval(pr.r, pr.g, pr.b, probe_lobe(n)) * pr.state.w * select(1.0, probe_inside(pr.life), indoor);
 }
 
 // The light leaving a surface the ray met, its picture read at mip `level` and lit over `fill`:
 // (radiance times pi, 1 for its back).
 fn hit_light(dir: vec3<f32>, hit: RayIntersection, level: f32, fill: vec3<f32>) -> vec4<f32> {
-    let g = geoms[ray_instances[hit.instance_index] + hit.geometry_index];
+    let place = ray_instances[hit.instance_index];
+    let g = geoms[(place & ~RAY_ROOM) + hit.geometry_index];
     let first = g.x + hit.primitive_index * 3u;
     let i0 = index_words[first];
     let i1 = index_words[first + 1u];
@@ -120,17 +124,17 @@ fn hit_light(dir: vec3<f32>, hit: RayIntersection, level: f32, fill: vec3<f32>) 
     }
     let at = (hit.object_to_world * vec4<f32>(p0 * b.x + vertex_position(i1) * b.y
         + vertex_position(i2) * b.z, 1.0)).xyz;
-    var e = bounce_at(at + n * 0.3, n) + fill;
+    var e = bounce_at(at + n * 0.3, n, (place & RAY_ROOM) != 0u) + fill;
     var sq: ray_query;
-    // The sun, where the outside is seen, through a shadow ray.
-    if (frame.switches.x != 0u) {
+    // The sun, where the eye's place sees the sky, through a shadow ray.
+    if (grid.sun.w > 0.0) {
         let ndl = dot(n, frame.sun_dir.xyz);
         if (ndl > 0.0) {
             rayQueryInitialize(&sq, world_rays,
                                RayDesc(0x5u, 0xFFu, 0.02, 300.0, at + n * 0.05, frame.sun_dir.xyz));
             rayQueryProceed(&sq);
             if (rayQueryGetCommittedIntersection(&sq).kind == RAY_QUERY_INTERSECTION_NONE) {
-                e += frame.sun_light.rgb * ndl;
+                e += grid.sun.rgb * ndl;
             }
         }
     }
@@ -164,7 +168,7 @@ fn hit_light(dir: vec3<f32>, hit: RayIntersection, level: f32, fill: vec3<f32>) 
 // The light a ray that escapes brings: the sky's, as the dats' ambient spreads it over the
 // upper half, so an open level surface takes exactly the sky's light; none in a dungeon.
 fn miss_light(dir: vec3<f32>) -> vec3<f32> {
-    if (frame.switches.x == 0u) {
+    if (grid.sun.w <= 0.0) {
         return vec3<f32>(0.0);
     }
     return frame.sky_light.rgb * smoothstep(-0.05, 0.1, dir.z);
@@ -218,7 +222,9 @@ fn update(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index)
     rayQueryProceed(&rq);
     let hit = rayQueryGetCommittedIntersection(&rq);
     var light = vec4<f32>(miss_light(dir), 0.0);
+    var room = 0.0;
     if (hit.kind != RAY_QUERY_INTERSECTION_NONE) {
+        room = select(0.0, 1.0, (ray_instances[hit.instance_index] & RAY_ROOM) != 0u);
         light = hit_light(dir, hit, 3.0, vec3<f32>(0.0));
     }
     // Each ray held to a few times the trace's mean.
@@ -240,7 +246,7 @@ fn update(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index)
     sums[li] = light.r * y * norm;
     sums[li + 32u] = light.g * y * norm;
     sums[li + 64u] = light.b * y * norm;
-    sums[li + 96u] = vec4<f32>(light.w, 0.0, 0.0, 0.0);
+    sums[li + 96u] = vec4<f32>(light.w, room, 0.0, 0.0);
     workgroupBarrier();
     for (var step = 16u; step > 0u; step >>= 1u) {
         if (li < step) {
@@ -265,7 +271,7 @@ fn update(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index)
     p.g = mix(sums[32], p.g, keep);
     p.b = mix(sums[64], p.b, keep);
     p.state = vec4<f32>(vec3<f32>(cell), mix(trusted, p.state.w, keep));
-    p.life = vec4<f32>(min(traces + 1.0, 255.0), 0.0, 0.0, 0.0);
+    p.life = vec4<f32>(min(traces + 1.0, 255.0), mix(sums[96].y / f32(RAYS), p.life.y, keep), 0.0, 0.0);
     probes[slot] = p;
 }
 
@@ -357,7 +363,7 @@ fn mirror(@builtin(global_invocation_id) id: vec3<u32>) {
     let hit = rayQueryGetCommittedIntersection(&rq);
     if (hit.kind != RAY_QUERY_INTERSECTION_NONE) {
         // A room's own fill, which the probes' light is half of in a room.
-        let fill = select(vec3<f32>(0.0), frame.indoor_light.rgb * 0.5, indoor);
+        let fill = select(vec3<f32>(0.0), room_kept(frame.indoor_light.rgb), indoor);
         out = vec4<f32>(hit_light(rr, hit, 1.0, fill).rgb, max(hit.t, 1e-3));
     }
     textureStore(mirror_out, px, out);

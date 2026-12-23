@@ -1,4 +1,5 @@
-//! The temporal resolve: one pixel far past white, and where it keeps and drops the history.
+//! The temporal resolve: one pixel far past white, where it keeps and drops the history, and the
+//! reactive mask.
 
 use pyreal_engine::Gpu;
 
@@ -61,8 +62,9 @@ struct Followed {
 const HELD: f32 = 6.0;
 
 /// The resolve's output (rgba, linear) for a drawn frame that is grey but for one pixel: one frame
-/// enlarged twice by the real `resolve.wgsl`, with no history unless `followed`.
-fn resolved_spike(gpu: &Gpu, followed: Option<&Followed>) -> Vec<[f32; 4]> {
+/// enlarged twice by the real `resolve.wgsl`, with no history unless `followed`, and `reactive`
+/// over the whole of it.
+fn resolved_spike(gpu: &Gpu, followed: Option<&Followed>, reactive: f32) -> Vec<[f32; 4]> {
     let device = &gpu.device;
     let sampled = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
     let current = texture(
@@ -113,6 +115,18 @@ fn resolved_spike(gpu: &Gpu, followed: Option<&Followed>) -> Vec<[f32; 4]> {
         OUT,
         wgpu::TextureFormat::Rgba16Float,
         sampled,
+    );
+    let mask = texture(
+        gpu,
+        "reactive",
+        DRAWN,
+        wgpu::TextureFormat::R32Float,
+        sampled,
+    );
+    fill(
+        gpu,
+        &mask,
+        &bytes(&vec![reactive; (DRAWN * DRAWN) as usize]),
     );
     if let Some(f) = followed {
         let drawn = || (0..DRAWN * DRAWN).map(|k| (k % DRAWN, k / DRAWN));
@@ -220,6 +234,11 @@ fn resolved_spike(gpu: &Gpu, followed: Option<&Followed>) -> Vec<[f32; 4]> {
         binding: 7,
         resource: buffer.as_entire_binding(),
     });
+    let mask_view = view(&mask);
+    entries.push(wgpu::BindGroupEntry {
+        binding: 8,
+        resource: wgpu::BindingResource::TextureView(&mask_view),
+    });
     let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("resolve"),
         layout: &pipeline.get_bind_group_layout(0),
@@ -282,7 +301,7 @@ fn resolved_spike(gpu: &Gpu, followed: Option<&Followed>) -> Vec<[f32; 4]> {
 #[test]
 fn one_pixel_far_past_white_stays_a_pixel() {
     let gpu = Gpu::headless().expect("a GPU with the engine's features");
-    let out = resolved_spike(&gpu, None);
+    let out = resolved_spike(&gpu, None, 0.0);
     let (side, centre) = (OUT as usize, (OUT / 2) as usize);
     let (mut near, mut far) = (0.0f32, 0.0f32);
     for (k, t) in out.iter().enumerate() {
@@ -314,7 +333,7 @@ fn still(_: u32, _: u32) -> [f32; 2] {
 
 /// The output pixels inside the picture's edge that dropped the history, a share of them.
 fn dropped(gpu: &Gpu, f: &Followed) -> f32 {
-    let out = resolved_spike(gpu, Some(f));
+    let out = resolved_spike(gpu, Some(f), 0.0);
     let side = OUT as usize;
     let inner =
         |k: &usize| (8..side - 8).contains(&(k % side)) && (8..side - 8).contains(&(k / side));
@@ -398,4 +417,33 @@ fn a_body_that_left_takes_its_history_with_it() {
         was: column,
     };
     assert!(dropped(&gpu, &stays) < 1e-6);
+}
+
+/// Rain and sparks, which the reactive mask marks, show at least as strongly as it says, and what
+/// they leave gives way sooner; unmarked, a pixel new this frame is mostly the history's.
+#[test]
+fn what_the_reactive_mask_marks_shows_through_the_history() {
+    let gpu = Gpu::headless().expect("a GPU with the engine's features");
+    let ground = |_, _| GROUND;
+    let f = Followed {
+        motion: still,
+        id: ground,
+        was: ground,
+    };
+    let at = ((OUT / 2) * OUT + OUT / 2) as usize;
+    // The spike's share of its pixel, by the brightness the blend works in.
+    let share = |mask: f32| {
+        let c = resolved_spike(&gpu, Some(&f), mask)[at];
+        (c[0] / (1.0 + c[0]), c[3])
+    };
+    let (plain, some, whole) = (share(0.0), share(0.6), share(1.0));
+    assert!(
+        some.0 > plain.0 && whole.0 > some.0,
+        "{plain:?} {some:?} {whole:?}"
+    );
+    assert!(whole.0 > 0.6, "{whole:?}");
+    assert!(
+        some.1 < plain.1 && whole.1 < some.1,
+        "{plain:?} {some:?} {whole:?}"
+    );
 }

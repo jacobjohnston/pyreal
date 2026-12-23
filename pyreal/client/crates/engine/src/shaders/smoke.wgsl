@@ -454,7 +454,7 @@ fn smokes_volume(in: PuffOut) -> vec4<f32> {
         around = frame.indoor_light.rgb;
     }
     if (has(F_GI)) {
-        let b = probe_light(m, vec3<f32>(0.0, 0.0, 1.0));
+        let b = probe_light(m, vec3<f32>(0.0, 0.0, 1.0), indoor);
         if (indoor) {
             around = mix(around, around * 0.5 + b.rgb, b.a);
         } else {

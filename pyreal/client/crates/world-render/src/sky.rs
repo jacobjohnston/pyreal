@@ -64,10 +64,12 @@ impl Default for CelestialPosition {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SkyLighting {
     pub ambient_level: f32,
-    pub ambient_color: [u8; 3],
+    /// 0 to 255 a channel, unrounded ([`lerp_color`]).
+    pub ambient_color: [f32; 3],
     /// **Unnormalised**: `|sun_vec| == dir_bright`.
     pub sun_vec: Vec3,
-    pub sun_color: [u8; 3],
+    /// 0 to 255 a channel, unrounded.
+    pub sun_color: [f32; 3],
 }
 
 impl SkyLighting {
@@ -77,9 +79,9 @@ impl SkyLighting {
     pub fn fallback() -> Self {
         Self {
             ambient_level: 0.3,
-            ambient_color: [255, 255, 255],
+            ambient_color: [255.0; 3],
             sun_vec: Vec3::new(0.5, 0.0, 0.8),
-            sun_color: [255, 255, 255],
+            sun_color: [255.0; 3],
         }
     }
 }
@@ -89,7 +91,8 @@ impl SkyLighting {
 pub struct WorldFog {
     pub min: f32,
     pub max: f32,
-    pub color: [u8; 3],
+    /// 0 to 255 a channel, unrounded.
+    pub color: [f32; 3],
 }
 
 /// The day group's time-of-day split.
@@ -125,25 +128,27 @@ pub fn get_time_of_day(sky_time: &[SkyTime], t: f32) -> Option<(usize, usize, f3
     }
 }
 
-/// Per-channel lerp of two packed `0x00RRGGBB` colours, truncated toward zero.
+/// Per-channel lerp of two packed `0x00RRGGBB` colours, `a + (b - a) * f`, 0 to 255 unrounded.
 ///
-/// Both directional and ambient colors use the same per-channel interpolation factor. Each byte is
-/// computed as
-/// `a + (b - a) * f`, truncated toward zero, and written back with alpha forced to `0xFF`. There
-/// is no endpoint snap, so dawn and dusk fade rather than step.
-///
-/// The `clamp` below is a no-op for the shipped data (both endpoints are bytes and `f` is in
-/// `[0, 1)`); retail has no clamp at all, it simply stores the low byte.
+/// Both directional and ambient colors use the same per-channel interpolation factor. Retail
+/// truncates each channel to a byte ([`whole_bytes`]); drawn from bytes the sky's sun jumps up to a
+/// third of a degree at a time.
 #[must_use]
-pub fn lerp_color(a: u32, b: u32, f: f32) -> [u8; 3] {
+pub fn lerp_color(a: u32, b: u32, f: f32) -> [f32; 3] {
     let ch = |c: u32, s: u32| ((c >> s) & 0xFF) as u8;
-    let mut out = [0u8; 3];
-    for (k, s) in [16u32, 8, 0].into_iter().enumerate() {
+    [16u32, 8, 0].map(|s| {
         let (ca, cb) = (f32::from(ch(a, s)), f32::from(ch(b, s)));
-        // LINT-OK: the value is clamped to 0..=255 before the cast.
-        out[k] = pyreal_primitives::num::to_i32(ca + (cb - ca) * f).clamp(0, 255) as u8;
-    }
-    out
+        ca + (cb - ca) * f
+    })
+}
+
+/// A [`lerp_color`] as retail stores it: each channel truncated toward zero to a whole byte.
+///
+/// The `clamp` is a no-op for the shipped data (both endpoints are bytes and `f` is in `[0, 1)`);
+/// retail has no clamp at all, it simply stores the low byte.
+#[must_use]
+pub fn whole_bytes(c: [f32; 3]) -> [f32; 3] {
+    c.map(|v| v.trunc().clamp(0.0, 255.0))
 }
 
 /// The sky lighting accessor.
@@ -194,8 +199,7 @@ pub fn get_lighting(group: &SkyDayPreset, t: f32) -> SkyLighting {
 /// Four guards — `a` present, `a.world_fog != 0`, `b` present,
 /// `b.world_fog != 0` — any one of which failing returns nothing. Then
 /// `min = lerp(a.min_world_fog, b.min_world_fog, f)`,
-/// `max = lerp(a.max_world_fog, b.max_world_fog, f)` and the same three-byte truncating colour
-/// lerp as [`lerp_color`] over `world_fog_color`, alpha forced to 0xFF.
+/// `max = lerp(a.max_world_fog, b.max_world_fog, f)` and [`lerp_color`] over `world_fog_color`.
 ///
 /// Sky drawing is the one consumer: it marks fixed-function fog user-disabled when the
 /// fog-enabled setting is off, and when that setting is on (1 in the shipped data) it enables
@@ -443,6 +447,18 @@ mod tests {
         assert_eq!(get_time_of_day(&[], 0.5), None);
     }
 
+    /// A blend keeps its fractions, and retail's bytes cut them toward zero.
+    #[test]
+    fn a_colour_blend_is_unrounded_until_cut_to_retails_bytes() {
+        let c = lerp_color(0x003C_3C50, 0x00C3_C8DC, 0.25);
+        assert_eq!(c, [93.75, 95.0, 115.0]);
+        assert_eq!(whole_bytes(c), [93.0, 95.0, 115.0]);
+        assert_eq!(
+            whole_bytes(lerp_color(0x00FF_0000, 0, 0.5)),
+            [127.0, 0.0, 0.0]
+        );
+    }
+
     /// Degenerate keyframes (a last one at 1.0, two at the same time) hold their first entry
     /// rather than dividing by zero.
     #[test]
@@ -519,8 +535,8 @@ mod tests {
         let l = get_lighting(&g, 0.5);
         assert_eq!(l, SkyLighting::fallback());
         assert_eq!(l.ambient_level, 0.3);
-        assert_eq!(l.ambient_color, [255, 255, 255]);
-        assert_eq!(l.sun_color, [255, 255, 255]);
+        assert_eq!(l.ambient_color, [255.0; 3]);
+        assert_eq!(l.sun_color, [255.0; 3]);
         assert_eq!(l.sun_vec, Vec3::new(0.5, 0.0, 0.8));
     }
 
@@ -534,7 +550,7 @@ mod tests {
         );
         let f = get_world_fog(&g, 0.25).expect("both entries want fog");
         assert_eq!((f.min, f.max), (10.0, 100.0));
-        assert_eq!(f.color, [0x40, 0x40, 0x40]);
+        assert_eq!(f.color, [64.0; 3]);
         let g = group(
             vec![sky_time(0.0, 0.4, 1.0, 1), sky_time(0.5, 0.4, 1.0, 0)],
             Vec::new(),
