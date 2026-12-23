@@ -9,7 +9,8 @@ The numbers the host holds every plugin to, from the host's own constants. Each 
 | limit | value | what it bounds |
 |---|---|---|
 | memory | 64 MiB | the most memory one plugin's VM may hold (the host's default) |
-| time budget | 4 ms | how long one entry (loading, or delivering one event) may run before it is stopped (the host's default) |
+| time budget | 4 ms | how long one entry (loading, or delivering one event) should take: time past it is carried into the plugin's share of later frames (the host's default) |
+| stop | 100 ms | where an entry is stopped, or its budget where that is longer (the host's default) |
 | compiled work | 100000 units per ms | a compiled plugin's budget, counted in instructions run, function entries and loop iterations, the same on every host |
 
 ## Packages

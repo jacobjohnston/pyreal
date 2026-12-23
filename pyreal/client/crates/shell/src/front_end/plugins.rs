@@ -440,7 +440,17 @@ impl<H: Host> ClientShell<H> {
         // The world's policy also says which of the client's own features it turns off.
         ui.set_world_policy(host.policy());
         ui.set_policy_origin(host.policy_origin());
+        // RynthSuite is listed with the plugins; its switch there is Enable RynthSuite.
+        for (id, on) in host.take_built_in_asks() {
+            ui.apply_settings(&[(id.to_owned(), on.to_string())]);
+        }
         host.set_automations_allowed(ui.automations_allowed());
+        host.set_built_in(&[pyreal_plugin_host::BuiltIn {
+            id: pyreal_horizon::options::RYNTHSUITE_KEY,
+            name: "RynthSuite",
+            about: pyreal_horizon::ui::panels::options::RYNTHSUITE_NOTE,
+            on: ui.automations_allowed(),
+        }]);
         // The automation engine: the player's presses and the windows' requests go to it, and
         // its status comes back to the windows. Presses here only say the player is at the
         // keyboard; the hold comes from the player's movement, at the frame.

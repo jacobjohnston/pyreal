@@ -20,9 +20,11 @@ Every capability a host may offer. A plugin lists the ones it cannot run without
 | `world.light` | A floor under the ambient light the world is drawn with (`world.light_floor`), and the ambient light it is drawn with now, with and without the floor (`world.light`). |  | yes | API 0.10 |
 | `audio.play` | Sounds a plugin plays once (`audio.play`): one of the game's own by its id, or a WAV file of its package, at a volume, under the player's own sound settings. |  |  | API 0.11 |
 | `nav.moveto` | The client's own move-to machine. | `nav.point_reached` |  | API 0.7 or earlier |
+| `nav.sit` | Sit for a rest (`nav.sit`) and stand again on stopping or interruption. |  |  | API 0.17 |
 | `nav.journey` | Journeys the client plans and carries out: walking round what is in the way, portals and the character's recalls. | `nav.journey_planned`, `nav.journey_leg`, `nav.journey_learned` |  | API 0.7 or earlier |
 | `nav.path` | The client's walking route to a place or an object, round walls and through                  doors, and whether a straight line between two places is clear: answered                  without moving. |  |  | API 0.7 or earlier |
 | `session.pregame` | The character list, and logging in and out. | `session.pregame`, `session.login`, `session.login_failed` |  | API 0.7 or earlier |
+| `session.account` | The name of the account signed in, given only to a plugin whose manifest lists this. The player is told before it is installed. |  |  | API 0.17 |
 | `peers.local` | The bus between the clients on one machine. | `peers.message` |  | API 0.7 or earlier |
 | `net.http` | The plugin's own HTTPS fetches. |  |  | API 0.7 or earlier |
 | `messages` | The read-only decoded message stream. | `messages.any` |  | API 0.7 or earlier |

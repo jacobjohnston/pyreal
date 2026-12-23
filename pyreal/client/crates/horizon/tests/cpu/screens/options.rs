@@ -412,7 +412,7 @@ fn the_performance_panel_box_is_on_the_interface_tab() {
     assert_eq!(store::inq_value(name), Some(PrefValue::Bool(true)));
 }
 
-/// Enable RynthSuite is a box under Experimental Features on the Interface tab, ticked by
+/// Enable RynthSuite is a box under Built-In Integrations on the Interface tab, ticked by
 /// default. Unticking it asks for the setting off and closes RynthAi's windows; a saved off
 /// starts with them shut and ticking it again offers them.
 #[test]

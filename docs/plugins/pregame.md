@@ -15,6 +15,14 @@ world (`session.pregame` capability):
 is `offline`, `connecting`, `character_select`, `entering`, `in_world` or `disconnected`, and
 `context` is `pregame`, `chargen` or `world`.
 
+### The account's name
+
+A plugin is given the name of the account signed in only when its manifest lists `session.account`
+under `[capabilities]`, `optional` or `required`. Under `optional` the plugin also loads in a host
+that does not know the capability. For any other plugin `account` is nil in `session.info()` and in
+`session.pregame`, and the message stream leaves the name out ([messages](messages.md#the-accounts-name)).
+Pyreal tells the player that a plugin asks for the name before it installs it.
+
 A plugin meant to act here names `pregame` among its `contexts` ([manifest](manifest.md)); one
 that names only `world` still hears these events, but shows nothing and runs no timers until
 a character is in the world.

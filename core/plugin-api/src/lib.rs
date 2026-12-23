@@ -38,6 +38,7 @@ pub mod pace;
 pub mod permission;
 pub mod policy;
 pub mod schema;
+pub mod slots;
 pub mod ui;
 pub mod value;
 pub mod version;

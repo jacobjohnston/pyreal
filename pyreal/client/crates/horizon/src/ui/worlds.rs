@@ -140,7 +140,7 @@ pub struct Worlds {
     /// What the player asked of it, for the host.
     pub art_pack_requests: Vec<crate::art_packs::ArtPackRequest>,
     /// The Plugins screen, shown on request; its source box and its lists' scrolls.
-    plugins_open: bool,
+    pub plugins_open: bool,
     source_url: String,
     installed_scroll: f32,
     available_scroll: f32,
@@ -148,6 +148,10 @@ pub struct Worlds {
     pub plugins: Option<crate::plugin_shelf::PluginShelfView>,
     /// What the player asked of them, for the host.
     pub plugin_requests: Vec<crate::plugin_shelf::PluginShelfRequest>,
+    /// Whether RynthSuite is on, as the options have it.
+    pub rynthsuite: bool,
+    /// What RynthSuite's row on the Plugins screen drew last frame, for tests.
+    pub rynthsuite_drawn: crate::ui::clients::Drawn,
     /// The Known Worlds screen, shown on request; its search box and its list's scroll.
     directory_open: bool,
     search: String,
@@ -197,6 +201,9 @@ pub const ONE_ACCOUNT: &str =
      add its characters.";
 /// While the worlds' rules are checked.
 pub const CHECKING: &str = "Checking server rules...";
+
+/// What the sign-in says under the password.
+pub const PASSWORD_ADVICE: &str = "Use a password you don't use anywhere else.";
 
 /// The account among `kept` named `typed`, in any case, when its password is kept.
 fn kept_password<'a>(kept: &'a [KeptAccount], typed: &str) -> Option<&'a KeptAccount> {
@@ -281,7 +288,7 @@ impl Worlds {
         if !view.dats.ready || self.dats_open {
             self.data_files(p, ctx, view, requests);
         } else if self.plugins_open && self.plugins.is_some() {
-            self.plugin_screen(p, ctx);
+            self.plugin_screen(p, ctx, out);
         } else if self.directory_open {
             self.directory(p, ctx, view, requests);
         } else if self.several_open {
@@ -535,7 +542,10 @@ impl Worlds {
         ) {
             self.plugins_open = true;
         }
-        self.several_drawn.controls = vec![(SEVERAL_TITLE.to_owned(), several)];
+        self.several_drawn.controls = vec![
+            (SEVERAL_TITLE.to_owned(), several),
+            ("Plugins".to_owned(), col(2.0)),
+        ];
         if kit::button(p, ctx, several, SEVERAL_TITLE, !modal) {
             self.several_open = true;
             self.focus = 0;
@@ -673,6 +683,9 @@ impl Worlds {
             remember.y + 2.0 * k,
             "Remember password",
         );
+        // The game's log-in sends it as plain text, so the world's owner can read it.
+        let dim = TextStyle::new(Family::Body, 13.0, 0xFFC8_D8E8).edge(0xFF00_0000);
+        p.text(&dim, x, sign.y + 213.0 * k, PASSWORD_ADVICE);
         let go = Rect::new(x, sign.y + 236.0 * k, fw, 36.0 * k);
         ctx.input.nav.home(go);
         let can = !modal && !self.account.trim().is_empty();
@@ -1489,14 +1502,52 @@ fn art_pack_library_tall(p: &Painter<'_>, view: &crate::art_packs::ArtPacksView,
 }
 
 impl Worlds {
+    /// RynthSuite's row over the installed plugins: its tick is Enable RynthSuite, and it has
+    /// nothing to update or remove. Whether the pointer is on it.
+    fn rynthsuite_row(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        r: Rect,
+        out: &mut Outcome,
+    ) -> bool {
+        let k = p.scale;
+        let name = TextStyle::new(Family::Body, 16.0, 0xFFFF_FFFF).edge(0xFF00_0000);
+        let dim = TextStyle::new(Family::Body, 13.0, 0xFFC8_D8E8).edge(0xFF00_0000);
+        p.fill(r, 0x4010_1820);
+        let rr = Rect::new(r.x, r.y, r.w - 12.0 * k, r.h - 4.0 * k);
+        p.fill(rr, 0x8010_1830);
+        let texts = ["RynthSuite", "Built-In"];
+        p.text(&name, rr.x + 40.0 * k, rr.y + 4.0 * k, texts[0]);
+        p.text(&dim, rr.x + 40.0 * k, rr.y + 24.0 * k, texts[1]);
+        let tick = Rect::new(rr.x + 10.0 * k, rr.y + 11.0 * k, 20.0 * k, 20.0 * k);
+        if let Some(on) = kit::checkbox(p, ctx, tick, self.rynthsuite) {
+            out.settings
+                .push((crate::options::RYNTHSUITE_KEY.into(), on.to_string()));
+        }
+        self.rynthsuite_drawn = crate::ui::clients::Drawn {
+            texts: texts.map(str::to_owned).to_vec(),
+            controls: vec![("row".to_owned(), rr), ("tick".to_owned(), tick)],
+        };
+        ctx.input.hover(&rr)
+    }
+
     /// The Plugins screen: the installed plugins on the left, the sources and what they list on
     /// the right.
     #[allow(clippy::too_many_lines)]
-    fn plugin_screen(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>) {
+    fn plugin_screen(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>, out: &mut Outcome) {
         use crate::plugin_shelf::PluginShelfRequest as Ask;
         let Some(view) = self.plugins.clone() else {
             return;
         };
+        // Under a question nothing else on the screen takes a press.
+        let occluders = ctx.input.occluders.len();
+        if view.asking.is_some() {
+            self.focus = 0;
+            ctx.input
+                .occluders
+                .push(Rect::new(0.0, 0.0, p.screen.0, p.screen.1));
+        }
         let k = p.scale;
         let (sw, sh) = p.screen;
         let r = Rect::new(40.0 * k, 120.0 * k, sw - 80.0 * k, sh - 180.0 * k);
@@ -1530,9 +1581,24 @@ impl Worlds {
 
         // Installed, with each one's tick, update and removal.
         p.text(&label, left.x, left.y, "Installed");
-        let area = Rect::new(left.x, left.y + 22.0 * k, left.w, left.h - 64.0 * k);
+        let list = Rect::new(left.x, left.y + 22.0 * k, left.w, left.h - 64.0 * k);
+        let built_in = Rect::new(list.x, list.y, list.w, 46.0 * k);
+        let described = self.rynthsuite_row(p, ctx, built_in, out);
+        let area = Rect::new(list.x, built_in.bottom(), list.w, list.h - built_in.h);
         p.fill(area, 0x4010_1820);
         let row_h = 46.0 * k;
+        // Each row's websites are wrapped whole under it, so none is cut off.
+        let line_h = 16.0 * k;
+        let sites = |p: &Painter<'_>, sites: &[String], adds: &[String], w: f32| {
+            let mut lines = p.wrap(&dim, &crate::plugin_shelf::sites_said(sites), w);
+            if !adds.is_empty() {
+                let more = format!("The update also connects to {}.", adds.join(", "));
+                lines.extend(p.wrap(&dim, &more, w));
+            }
+            lines
+        };
+        #[allow(clippy::cast_precision_loss)]
+        let tall = |lines: &[String]| row_h + line_h * lines.len() as f32 + 5.0 * k;
         if view.installed.is_empty() {
             p.text(
                 &dim,
@@ -1541,14 +1607,18 @@ impl Worlds {
                 "No plugins installed. Install from a file or choose a source.",
             );
         }
-        #[allow(clippy::cast_precision_loss)]
-        let content = row_h * view.installed.len() as f32;
+        let installed_sites: Vec<Vec<String>> = view
+            .installed
+            .iter()
+            .map(|row| sites(p, &row.sites, &row.update_adds, area.w - 60.0 * k))
+            .collect();
+        let content = installed_sites.iter().map(|l| tall(l)).sum();
         let offset = kit::scroll(p, ctx, area, content, &mut self.installed_scroll);
         p.list.push_clip(area);
-        for (i, row) in view.installed.iter().enumerate() {
-            #[allow(clippy::cast_precision_loss)]
-            let y = area.y + row_h * i as f32 - offset;
-            let rr = Rect::new(area.x, y, area.w - 12.0 * k, row_h - 4.0 * k);
+        let mut next = area.y - offset;
+        for (row, lines) in view.installed.iter().zip(&installed_sites) {
+            let rr = Rect::new(area.x, next, area.w - 12.0 * k, tall(lines) - 4.0 * k);
+            next += tall(lines);
             if rr.bottom() < area.y || rr.y > area.bottom() {
                 continue;
             }
@@ -1559,22 +1629,27 @@ impl Worlds {
                 format!("{}  {}", row.name, row.version)
             };
             p.text(&name_style, rr.x + 40.0 * k, rr.y + 4.0 * k, &title);
-            let second = row.problem.as_ref().unwrap_or(&row.from);
+            let second = row.problem.clone().unwrap_or_else(|| row.about());
             let buttons = if row.update.is_some() { 236.0 } else { 104.0 };
             let line = Rect::new(
                 rr.x + 40.0 * k,
                 rr.y + 24.0 * k,
                 rr.w - (40.0 + buttons) * k,
-                18.0 * k,
+                20.0 * k,
             );
             p.list.push_clip(line);
             p.text(
                 if row.problem.is_some() { &warn } else { &dim },
                 line.x,
                 line.y,
-                second,
+                &second,
             );
             p.list.pop_clip();
+            let mut y = rr.y + 43.0 * k;
+            for l in lines {
+                p.text(&dim, rr.x + 40.0 * k, y, l);
+                y += line_h;
+            }
             let tick = Rect::new(rr.x + 10.0 * k, rr.y + 11.0 * k, 20.0 * k, 20.0 * k);
             match row.on {
                 Some(on) => {
@@ -1698,14 +1773,18 @@ impl Worlds {
                 "No other plugins available from these sources.",
             );
         }
-        #[allow(clippy::cast_precision_loss)]
-        let content = row_h * view.available.len() as f32;
+        let available_sites: Vec<Vec<String>> = view
+            .available
+            .iter()
+            .map(|a| sites(p, &a.sites, &[], area.w - 28.0 * k))
+            .collect();
+        let content = available_sites.iter().map(|l| tall(l)).sum();
         let offset = kit::scroll(p, ctx, area, content, &mut self.available_scroll);
         p.list.push_clip(area);
-        for (i, a) in view.available.iter().enumerate() {
-            #[allow(clippy::cast_precision_loss)]
-            let y = area.y + row_h * i as f32 - offset;
-            let rr = Rect::new(area.x, y, area.w - 12.0 * k, row_h - 4.0 * k);
+        let mut next = area.y - offset;
+        for (a, lines) in view.available.iter().zip(&available_sites) {
+            let rr = Rect::new(area.x, next, area.w - 12.0 * k, tall(lines) - 4.0 * k);
+            next += tall(lines);
             if rr.bottom() < area.y || rr.y > area.bottom() {
                 continue;
             }
@@ -1723,7 +1802,7 @@ impl Worlds {
                     format!("{}: {}", a.source_name, a.description)
                 }
             });
-            let line = Rect::new(rr.x + 8.0 * k, rr.y + 24.0 * k, rr.w - 110.0 * k, 18.0 * k);
+            let line = Rect::new(rr.x + 8.0 * k, rr.y + 24.0 * k, rr.w - 110.0 * k, 20.0 * k);
             p.list.push_clip(line);
             p.text(
                 if a.problem.is_some() { &warn } else { &dim },
@@ -1732,6 +1811,11 @@ impl Worlds {
                 &second,
             );
             p.list.pop_clip();
+            let mut y = rr.y + 43.0 * k;
+            for l in lines {
+                p.text(&dim, rr.x + 8.0 * k, y, l);
+                y += line_h;
+            }
             let install = Rect::new(rr.right() - 92.0 * k, rr.y + 7.0 * k, 86.0 * k, 28.0 * k);
             let can = !view.busy && a.problem.is_none();
             if kit::button(p, ctx, install, "Install", can) {
@@ -1752,6 +1836,10 @@ impl Worlds {
             );
             p.text_in(&dim, at, Align::Left, status);
         }
+        if described {
+            let note = crate::ui::panels::options::RYNTHSUITE_NOTE.to_owned();
+            kit::tooltip(p, ctx, "RynthSuite", &[note]);
+        }
         let done = Rect::new(
             r.right() - 156.0 * k,
             r.bottom() - 50.0 * k,
@@ -1760,10 +1848,23 @@ impl Worlds {
         );
         ctx.input.nav.cancel(done);
         if kit::button(p, ctx, done, "Done", true)
-            || (self.focus != SOURCE && ctx.input.take_key(crate::ui::input::vk::ESCAPE))
+            || (view.asking.is_none()
+                && self.focus != SOURCE
+                && ctx.input.take_key(crate::ui::input::vk::ESCAPE))
         {
             self.plugins_open = false;
             self.focus = 0;
+        }
+        ctx.input.occluders.truncate(occluders);
+        if let Some(q) = &view.asking {
+            let (title, go) = if q.update {
+                ("Update Plugin", "Update")
+            } else {
+                ("Install Plugin", "Install")
+            };
+            if let Some(b) = message_box(p, ctx, title, &q.text(), &[go, "Cancel"]) {
+                self.plugin_requests.push(Ask::Answer { yes: b == 0 });
+            }
         }
     }
 }

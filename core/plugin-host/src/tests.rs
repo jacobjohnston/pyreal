@@ -15,6 +15,11 @@ use pyreal_plugin_api::{ApiVersion, HostCapability, Limits, Value};
 use pyreal_plugin_lua::LuauEngine;
 use pyreal_primitives::ObjectId;
 
+/// What plugins got with API 0.17, and RynthSuite's own paths beside it.
+mod rynthsuite;
+/// RynthSuite as the player changes character or world.
+mod switching;
+
 use super::{
     HostConfig, MemoryStorage, Note, Package, PluginHook, PluginHost, PluginStorage, StaticSource,
     UiInput, VmClock,
@@ -28,6 +33,8 @@ struct View {
     health: (u32, u32),
     xp: u64,
     pk: bool,
+    /// The health bar over the selected creature.
+    selected_health: Option<f32>,
 }
 
 impl GameView for View {
@@ -39,6 +46,9 @@ impl GameView for View {
     }
     fn vital(&self, _id: ObjectId, which: Vital) -> Option<(u32, u32)> {
         (which == Vital::Health && self.player.is_some()).then_some(self.health)
+    }
+    fn selected_meters(&self) -> (Option<f32>, Option<f32>) {
+        (self.selected_health, None)
     }
     fn pk_status(&self) -> pyreal_client_contract::view::PkStatus {
         if self.pk {
@@ -93,6 +103,14 @@ struct Harness {
     light: Option<u32>,
     /// The floor under the world's light the last frame asked for.
     light_floor: u32,
+    /// The session, the account signed in and the world's name, as the frame offers them.
+    session: pyreal_client_runtime::frame_hook::SessionFacts,
+    account: Option<String>,
+    world_name: Option<String>,
+    /// The messages of each frame.
+    messages: Vec<pyreal_client_runtime::frame_hook::WireMessage>,
+    /// Whether an attack could start, as the frame offers it.
+    attack_ready: Option<bool>,
     /// The last frame's requests, each with its mark.
     requests: Vec<(
         pyreal_client_contract::UiRequest,
@@ -176,6 +194,7 @@ impl Harness {
         config.limits = Limits {
             memory_bytes: 16 << 20,
             call_budget_ms: 50.0,
+            stop_ms: 0.0,
             profile: false,
         };
         configure(&mut config);
@@ -207,6 +226,11 @@ impl Harness {
             camera: Vec::new(),
             light: None,
             light_floor: 0,
+            session: pyreal_client_runtime::frame_hook::SessionFacts::default(),
+            account: None,
+            world_name: None,
+            messages: Vec::new(),
+            attack_ready: None,
             requests: Vec::new(),
         }
     }
@@ -223,11 +247,17 @@ impl Harness {
             chat,
             typed,
         )
+        .with_pregame(&self.session)
+        .with_session(self.world_name.as_deref(), self.account.as_deref())
+        .with_messages(&self.messages)
         .with_world_places(self.places.as_ref())
         .with_map_places(self.map.as_deref())
         .with_light(self.light.map(|own| {
             pyreal_client_runtime::frame_hook::WorldLight::floored(own, self.light_floor)
         }));
+        if let Some(ready) = self.attack_ready {
+            frame = frame.with_attack_ready(ready);
+        }
         self.host.step(&mut frame);
         let mut out = frame.into_output();
         self.light_floor = out.light_floor;
@@ -403,7 +433,7 @@ fn a_manifest_that_needs_more_than_the_host_offers_is_refused_with_the_reason() 
                 b"id = \"test.newer\"
 name = \"N\"
 version = \"1.0.0\"
-api = \"0.17\"
+api = \"0.18\"
 "
                 .to_vec(),
             ),
@@ -436,7 +466,7 @@ required = [\"overlay.world\"]
     );
     assert!(
         text.contains(
-            "test.newer was not loaded: it needs plugin API 0.17, and this host has 0.16"
+            "test.newer was not loaded: it needs plugin API 0.18, and this host has 0.17"
         ),
         "{text}"
     );
@@ -496,7 +526,7 @@ fn a_plugin_too_new_for_the_host_is_refused_for_its_version_whatever_else_its_ma
         files: [
             (
                 "plugin.toml".to_owned(),
-                b"id = \"test.newer\"\nname = \"N\"\nversion = \"1.0.0\"\napi = \"0.17\"\n\
+                b"id = \"test.newer\"\nname = \"N\"\nversion = \"1.0.0\"\napi = \"0.18\"\n\
                   future = true\n[capabilities]\nrequired = [\"telepathy\"]\n"
                     .to_vec(),
             ),
@@ -512,7 +542,7 @@ fn a_plugin_too_new_for_the_host_is_refused_for_its_version_whatever_else_its_ma
     let text = String::from_utf8(same.files["plugin.toml"].clone())
         .expect("text")
         .replace("test.newer", "test.same")
-        .replace("0.17", "0.16");
+        .replace("0.18", "0.17");
     same.files.insert("plugin.toml".into(), text.into_bytes());
     let mut h = Harness::new(vec![newer, same]);
     h.frame();
@@ -520,7 +550,7 @@ fn a_plugin_too_new_for_the_host_is_refused_for_its_version_whatever_else_its_ma
     let text = h.printed_text().join("\n");
     assert!(
         text.contains(
-            "test.newer was not loaded: it needs plugin API 0.17, and this host has 0.16"
+            "test.newer was not loaded: it needs plugin API 0.18, and this host has 0.17"
         ),
         "{text}"
     );
@@ -1024,7 +1054,7 @@ fn a_metas_saved_false_flag_is_there_before_and_after_a_reload() {
                 assert(raw_flag() == false)
                 assert(run("test", "enabled") and run("get", "enabled") == true)
                 assert(run("test", "zero") and run("get", "zero") == 0)
-                assert(run("test", "absent") == false and run("get", "absent") == nil)
+                assert(run("test", "absent") == false and run("get", "absent") == 0)
                 m:check()
                 local value = run("get", "flag")
                 assert(value == nil or type(value) == "boolean")
@@ -1332,7 +1362,13 @@ fn a_plugin_window_opens_only_when_the_player_asks() {
             main:close()
             task.after(200, function() main:show() end)
         end)
-        on("ui.clicked", function(e) ui.window{ id = "reply", title = "Reply" } end)
+        on("ui.clicked", function(e)
+            ui.window{ id = "reply", title = "Reply" }
+            ui.window{ id = "edit", title = "Edit", auto_open = false }
+        end)
+        commands.add("edit", "open just the editor", function()
+            ui.window{ id = "edit", title = "Edit", auto_open = false }:show()
+        end)
         task.after(400, function() ui.window{ id = "nag", title = "Nag" } end)
         "#,
                 "",
@@ -1402,6 +1438,9 @@ fn a_plugin_window_opens_only_when_the_player_asks() {
         Some((true, true)),
         "opened answering a press"
     );
+    assert_eq!(seen(&h, "test.win", "edit"), Some((false, false)));
+    h.frame_with(0.05, &[], &[typed("edit", "")]);
+    assert_eq!(seen(&h, "test.win", "edit"), Some((true, true)));
     for _ in 0..8 {
         h.frame();
     }
@@ -1510,8 +1549,13 @@ fn a_hostile_meta_expression_ends_in_an_error() {
     ]);
     h.frame();
     for id in ["test.itself", "test.nested"] {
+        // Caught, or the plugin's end: with no memory left even the catch can fail.
         let said = h.console(id);
-        assert!(said[0].starts_with("stopped: "), "{id}: {said:?}");
+        let ended = said[0].starts_with("error: ")
+            && ["not enough memory", "time budget"]
+                .iter()
+                .any(|why| said[0].contains(why));
+        assert!(said[0].starts_with("stopped: ") || ended, "{id}: {said:?}");
     }
     assert_eq!(h.console("test.expressions"), ["contained"]);
 }
@@ -2192,6 +2236,50 @@ fn with_no_plugins_the_panel_and_the_list_say_there_are_none() {
     );
 }
 
+/// A part of the client is listed first, as Built-In, with nothing to reload; Enable, Disable and
+/// the typed commands ask the client for its switch, and the panel shows it as the client says.
+#[test]
+fn a_built_in_part_is_listed_first_and_its_switch_is_asked_of_the_client() {
+    let part = |on| super::BuiltIn {
+        id: "part",
+        name: "Part",
+        about: "What it does.",
+        on,
+    };
+    let mut h = Harness::new(Vec::new());
+    h.host.set_built_in(&[part(true)]);
+    h.frame();
+    h.frame_with(0.05, &[], &[typed("plugin", "")]);
+    let dump = panel_dump(&h);
+    assert!(
+        dump.contains(r#"rows=[["Part","Built-In","running"]]"#),
+        "{dump}"
+    );
+    assert!(!dump.contains(super::NO_PLUGINS), "{dump}");
+    choose(&mut h, 1);
+    assert_eq!(lit(&h), [false, true, false, false], "nothing to reload");
+    assert!(panel_dump(&h).contains(r#"tooltip="What it does.""#));
+    press(&mut h, "disable");
+    assert_eq!(h.host.take_built_in_asks(), [("part", false)]);
+    assert!(h.host.take_built_in_asks().is_empty(), "asked once");
+    assert!(panel_dump(&h).contains("running"), "until the client says");
+    h.host.set_built_in(&[part(false)]);
+    assert!(panel_dump(&h).contains(r#"["Part","Built-In","disabled"]"#));
+    assert_eq!(lit(&h), [true, false, false, false]);
+    h.frame_with(0.05, &[], &[typed("plugin", "enable Part")]);
+    assert_eq!(h.host.take_built_in_asks(), [("part", true)]);
+    h.host.set_built_in(&[part(true)]);
+    h.frame_with(0.05, &[], &[typed("plugin", "list")]);
+    let printed = h.printed_text();
+    for line in ["Part disabled.", "Part enabled.", "part Built-In running"] {
+        assert!(
+            printed.iter().any(|l| l.ends_with(line)),
+            "{line}: {printed:?}"
+        );
+    }
+    assert!(h.host.plugins().is_empty() && h.host.found().is_empty());
+}
+
 /// The error a plugin faulted on is its own words: the plugin panel shows it quoted and in their
 /// own colour, apart from the client's.
 #[test]
@@ -2624,6 +2712,7 @@ end
         config.limits = Limits {
             memory_bytes: 256 << 20,
             call_budget_ms: 60_000.0,
+            stop_ms: 0.0,
             profile: false,
         };
         let mut p = package("test.metcorpus", main, "");
@@ -2900,6 +2989,7 @@ print("ready")
     config.limits = Limits {
         memory_bytes: 64 << 20,
         call_budget_ms: 4.0,
+        stop_ms: 0.0,
         profile: false,
     };
     let mut host = PluginHost::new(
@@ -2977,6 +3067,7 @@ fn world_sized_lists(
     config.limits = Limits {
         memory_bytes: 64 << 20,
         call_budget_ms: budget_ms,
+        stop_ms: 0.0,
         profile: false,
     };
     let mut host = PluginHost::new(
@@ -3125,6 +3216,8 @@ impl MetaRun {
         config.limits = Limits {
             memory_bytes: 64 << 20,
             call_budget_ms: budget_ms,
+            // The runner is stopped at its budget whatever the host gives plugins.
+            stop_ms: pyreal_plugin_api::engine::STOP_MS,
             profile: false,
         };
         h.host = PluginHost::new(
@@ -3267,6 +3360,39 @@ fn a_meta_whose_runner_was_stopped_is_told_and_runs_again_with_it() {
     assert!(run.on(), "{:?}", run.h.printed_text());
 }
 
+/// The runner suspended for its time starts again by itself, later each time, with the meta on.
+#[test]
+fn a_runner_suspended_for_its_time_starts_again_by_itself() {
+    let mut run = MetaRun::new("back", &[("Small.af", &many_expression_meta(10))], 4.0);
+    run.h
+        .frame_with(0.05, &[], &[typed("vt", "meta load Small")]);
+    run.frames(20);
+    assert!(run.on(), "{:?}", run.h.printed_text());
+    for wait in [10.0, 20.0, 40.0, 10.0] {
+        let i = run
+            .h
+            .host
+            .index(crate::automation::metas::RUNNER)
+            .expect("the runner");
+        run.h.host.plugins[i].state.frame_overruns = [run.h.time; super::MAX_FRAME_OVERRUNS].into();
+        run.frames(5);
+        assert!(!run.on());
+        let told = run.h.printed_text();
+        let line = format!("It starts again in {wait:.0} seconds.");
+        assert!(told.iter().any(|l| l.contains(&line)), "{told:?}");
+        run.h.frame_with(wait - 2.0, &[], &[]);
+        run.frames(5);
+        assert!(!run.on(), "it came back too soon");
+        run.h.frame_with(2.0, &[], &[]);
+        run.frames(20);
+        assert!(run.on(), "{:?}", run.h.printed_text());
+        if wait > 30.0 {
+            run.h.frame_with(700.0, &[], &[]);
+            run.frames(20);
+        }
+    }
+}
+
 /// A synthetic VTank meta the size of a large hunting one, written as VTank writes it: `rules`
 /// rules over seventeen states, each a condition of an expression and a chat match and an
 /// expression for its action, and one in eight walking an embedded route of `points` points.
@@ -3337,6 +3463,7 @@ end)
     config.limits = Limits {
         memory_bytes: 256 << 20,
         call_budget_ms: 4.0,
+        stop_ms: 0.0,
         profile: false,
     };
     let mut host = PluginHost::new(
@@ -3835,6 +3962,79 @@ fn stepped_host(packages: Vec<Package>) -> (PluginHost, Rc<Cell<u32>>) {
     (host, readings)
 }
 
+/// A clock like [`SteppedClock`] that can make one entry long: armed with a time, it adds that
+/// time inside the next entry (between its two readings).
+#[derive(Debug)]
+struct OneLongEntryClock {
+    step: std::time::Duration,
+    readings: Rc<Cell<u32>>,
+    extra: Rc<Cell<std::time::Duration>>,
+    /// The readings until the extra time is added, once armed.
+    armed: Rc<Cell<Option<u32>>>,
+    added: Cell<std::time::Duration>,
+}
+
+impl VmClock for OneLongEntryClock {
+    fn now(&self) -> std::time::Duration {
+        let n = self.readings.get();
+        self.readings.set(n + 1);
+        if let Some(left) = self.armed.get() {
+            if left == 0 {
+                self.added.set(self.added.get() + self.extra.get());
+                self.armed.set(None);
+            } else {
+                self.armed.set(Some(left - 1));
+            }
+        }
+        self.step * n + self.added.get()
+    }
+}
+
+#[test]
+fn a_plugins_long_entry_costs_it_the_frames_after_and_never_turns_it_off() {
+    let mut config = HostConfig::new("pyreal-test", vec![HostCapability::Core]);
+    config.limits.call_budget_ms = STEPPED_BUDGET_MS;
+    let readings = Rc::new(Cell::new(0));
+    let extra = Rc::new(Cell::new(std::time::Duration::ZERO));
+    let armed = Rc::new(Cell::new(None));
+    let step = std::time::Duration::from_secs_f64(STEPPED_BUDGET_MS / 1000.0 / 4.0);
+    let clock = OneLongEntryClock {
+        step,
+        readings: Rc::clone(&readings),
+        extra: Rc::clone(&extra),
+        armed: Rc::clone(&armed),
+        added: Cell::default(),
+    };
+    let mut host = PluginHost::new(
+        config,
+        Box::new(LuauEngine),
+        Box::new(StaticSource {
+            packages: vec![package("test.heavy", "task.every(10, function() end)", "")],
+        }),
+        Box::new(MemoryStorage::default()),
+    )
+    .with_vm_clock(Box::new(clock));
+    host.load_all();
+    let mut h = Harness::new(Vec::new());
+    h.host = host;
+    let mut entries = || {
+        let before = readings.get();
+        h.frame();
+        assert_eq!(h.host.plugins()[0].status, "running");
+        (readings.get() - before) / 2
+    };
+    entries();
+    assert_eq!(entries(), 1, "one timer a frame");
+    // The next entry takes ten of the plugin's shares of a frame: it runs to its end, and the
+    // plugin sits out the nine frames that time is worth before it has its share again.
+    extra.set(step * STEPPED_SHARE * 10);
+    armed.set(Some(1));
+    assert_eq!(entries(), 1, "the long entry");
+    let after: Vec<u32> = (0..12).map(|_| entries()).collect();
+    assert_eq!(after[..9], [0; 9], "{after:?}");
+    assert!(after[9..].iter().all(|&n| n >= 1), "{after:?}");
+}
+
 #[test]
 fn a_plugin_may_hold_only_so_many_timers() {
     let mut h = Harness::new(vec![package(
@@ -3897,10 +4097,10 @@ fn events_past_a_plugins_share_of_a_frame_wait_in_order_for_the_next() {
 }
 
 #[test]
-fn a_plugin_past_its_share_of_frame_after_frame_is_suspended() {
+fn a_plugin_past_its_share_of_frame_after_frame_is_held_to_it_and_keeps_running() {
     // A hundred and fifty repeating timers due every frame, each entry a quarter of an entry's
     // budget on the host's clock: the plugin is held to its share of each frame (eight entries),
-    // and suspended in the thirtieth frame it has been past it.
+    // frame after frame, and is never turned off for it.
     let (host, readings) = stepped_host(vec![package(
         "test.greedy",
         r#"
@@ -3914,24 +4114,14 @@ fn a_plugin_past_its_share_of_frame_after_frame_is_suspended() {
     h.host = host;
     h.frame();
     let mut entries = Vec::new();
-    while h.host.plugins()[0].status == "running" && entries.len() < 100 {
+    for _ in 0..60 {
         let before = readings.get();
         h.frame();
         entries.push((readings.get() - before) / 2);
     }
-    assert_eq!(
-        entries, [STEPPED_SHARE; 30],
-        "its share of each frame, thirty frames"
-    );
+    assert_eq!(entries, [STEPPED_SHARE; 60], "its share of each frame");
     let info = &h.host.plugins()[0];
-    assert_eq!(info.status, "suspended");
-    assert!(
-        info.reason
-            .as_deref()
-            .is_some_and(|r| r.contains("share of a frame")),
-        "{:?}",
-        info.reason
-    );
+    assert_eq!(info.status, "running", "{:?}", info.reason);
 }
 
 ///
@@ -4977,6 +5167,158 @@ fn a_plugin_cannot_save_a_data_file_its_folder_leaves_out_of_its_list() {
     assert_eq!(said[3], "kept in");
 }
 
+/// A file that would run when the player opens it is never saved in a data folder, however its name
+/// is written; the types plugins keep their data in are.
+#[test]
+fn a_plugin_cannot_save_a_file_that_runs_when_it_is_opened() {
+    let mut h = Harness::new(Vec::new());
+    h.host = asking_host(
+        vec![package(
+            "test.runs",
+            r#"
+            for _, path in {
+                "report.bat", "Report.CMD", "a.txt.exe", "a.exe.", "a.lnk ", "a.ps1. .", "sub/open.command",
+                "a.url", "a.desktop", "a.webloc", "Tool.app/notes.txt", "a.py", "a.exe::$DATA",
+            } do
+                assert(not pcall(files.save_data, path, "x"), path)
+            end
+            for _, path in {
+                "exe", "notes.txt", "route.nav", "loot.utl", "a.met", "a.af", "a.json", "a.csv", "a.toml",
+                "a.xml", "a.lua", "a.html", "a.log", "my.exe.txt", "app/notes.md",
+            } do
+                assert(files.save_data(path, "x"), path)
+            end
+            print("done")
+            "#,
+            "",
+        )],
+        super::MemoryFiles::default(),
+    );
+    h.frame();
+    assert_eq!(h.console("test.runs"), ["done"]);
+}
+
+/// The account's name reaches only a plugin whose manifest lists `session.account`: any other finds
+/// it in no answer, no event, no decoded message and no message's bytes.
+#[test]
+fn the_accounts_name_reaches_only_a_plugin_that_asks_for_it() {
+    use pyreal_client_runtime::frame_hook::{SessionPhase, WireMessage};
+    use pyreal_protocol::login::{CharacterDeleteRequest, LoginCharacterSet, LoginSendEnterWorld};
+    let main = r#"
+        local NAME = "Secretacct"
+        local function holds(v)
+            if type(v) == "string" then return string.find(v, NAME, 1, true) ~= nil end
+            if type(v) == "buffer" then return string.find(buffer.tostring(v), NAME, 1, true) ~= nil end
+            if type(v) ~= "table" then return false end
+            for k, x in v do if holds(k) or holds(x) then return true end end
+            return false
+        end
+        on("session.pregame", function(e)
+            print("pregame", holds(e), #e.characters, holds(session.info()), session.info().phase)
+        end)
+        messages.on("any", function(m) print(m.name, holds(m), m.fields ~= nil) end)
+        messages.on("0xF657", function(m) print("typed", holds(m)) end)
+        messages.on("raw.received", function(b) print("in", holds(b), buffer.len(b)) end)
+        messages.on("raw.sent", function(b) print("out", holds(b), buffer.len(b)) end)
+        "#;
+    let mut h = Harness::offering(
+        vec![
+            package(
+                "test.asks",
+                main,
+                "[capabilities]\noptional = [\"session.account\"]\n",
+            ),
+            package("test.plain", main, ""),
+        ],
+        None,
+        Shared::default(),
+        &[
+            HostCapability::Messages,
+            HostCapability::SessionPregame,
+            HostCapability::SessionAccount,
+        ],
+    );
+    let account = "Secretacct".to_owned();
+    h.frame();
+    h.account = Some(account.clone());
+    h.session.phase = SessionPhase::CharacterSelect;
+    h.session.characters = vec![(ObjectId(0x5000_0001), "Tester".into())];
+    let list = LoginCharacterSet {
+        account: account.clone(),
+        ..LoginCharacterSet::default()
+    };
+    let enter = LoginSendEnterWorld {
+        character: ObjectId(0x5000_0001),
+        account: account.clone(),
+    };
+    let delete = CharacterDeleteRequest {
+        account,
+        slot_index: 0,
+    };
+    let sizes = [
+        pyreal_protocol::write_blob(&list).expect("bytes"),
+        pyreal_protocol::write_blob(&enter).expect("bytes"),
+        pyreal_protocol::write_blob(&delete).expect("bytes"),
+    ];
+    h.messages = vec![
+        WireMessage {
+            dir: pyreal_protocol::codecs::Dir::S2c,
+            blob: sizes[0].clone(),
+        },
+        WireMessage::sent(sizes[1].clone()),
+        WireMessage::sent(sizes[2].clone()),
+    ];
+    h.frame();
+    h.messages.clear();
+    h.frame();
+    let expected = |told: bool| {
+        let mut out = vec![
+            format!("pregame\t{told}\t1\t{told}\tcharacter_select"),
+            format!("in\t{told}\t{}", sizes[0].len()),
+            format!("Login_LoginCharacterSet\t{told}\ttrue"),
+            format!("out\t{told}\t{}", sizes[1].len()),
+            format!("typed\t{told}"),
+            format!("Login_SendEnterWorld\t{told}\ttrue"),
+            format!("out\t{told}\t{}", sizes[2].len()),
+            format!("Character_CharacterDelete\t{told}\ttrue"),
+        ];
+        out.sort();
+        out
+    };
+    for (id, told) in [("test.asks", true), ("test.plain", false)] {
+        let mut said = h.console(id);
+        said.sort();
+        assert_eq!(said, expected(told), "{id}");
+    }
+}
+
+/// RynthSuite's metas know the account by a hash of its name, whatever a plugin is given.
+#[test]
+fn a_metas_account_hash_is_still_the_accounts() {
+    let meta = "STATE: {Default}\n\tIF:\tAlways\n\t\tDO:\tChatExpr {getaccounthash[]}\n";
+    let hash = |account: Option<&str>| {
+        let name = format!("hash-{}", account.unwrap_or("none"));
+        let mut run = MetaRun::new(&name, &[("Hash.af", meta)], 50.0);
+        run.h.account = account.map(str::to_owned);
+        run.h
+            .frame_with(0.05, &[], &[typed("vt", "meta load Hash")]);
+        run.h.frame_with(0.05, &[], &[typed("vt", "start")]);
+        let mut sent = Vec::new();
+        for _ in 0..60 {
+            run.h.frame();
+            sent.extend(run.h.requests.drain(..).filter_map(|(r, _)| match r {
+                pyreal_client_contract::UiRequest::ChatLineOnBehalf { text, .. } => Some(text),
+                _ => None,
+            }));
+        }
+        assert!(!sent.is_empty(), "{:?}", run.h.printed_text());
+        sent.remove(0)
+    };
+    assert_eq!(hash(Some("Lark")).len(), 8);
+    assert_ne!(hash(Some("Lark")), hash(None));
+    assert_ne!(hash(Some("Lark")), hash(Some("Wren")));
+}
+
 /// What `chat.say` answered for each of `lines`, sent at login with no gesture behind it, or from
 /// the player's command when `gesture`, under the world policy `rules` (`[automation]` keys), the
 /// character a player killer when `pk`.
@@ -5376,4 +5718,55 @@ fn a_walk_the_engine_stopped_waiting_for_stops_and_a_later_one_goes_on() {
     };
     assert!(!late(7001, 7001), "the walk went on");
     assert!(late(7003, 7002), "another walk was stopped");
+}
+
+/// Behaviour: none (the data folder's limits apply to replaceable status files)
+#[test]
+fn publishing_a_snapshot_obeys_the_plugins_file_count_path_and_size_limits() {
+    let mut files = super::MemoryFiles::default();
+    for i in 0..crate::calls::DATA_FILES_MAX {
+        files
+            .files
+            .insert(("test.sender".into(), format!("file{i}")), vec![]);
+    }
+    let main = r#"
+        local publish = files.publish_data
+        print("replace", publish("file0", "ready"), files.data("file0"))
+        print("new", (pcall(publish, "file1000", "blocked")))
+        print("large", (pcall(publish, "file0", string.rep("x",65537))))
+        print("still", files.data("file0"))
+    "#;
+    let other = r#"
+        print("other", files.data("file0") == nil)
+        print("outside", (pcall(files.publish_data, "../test.sender/file0", "blocked")))
+        print("private", (pcall(files.publish_data, ".hidden", "blocked")))
+        print("size", files.publish_data("monitor/me.json", string.rep("x",65536)), #files.data("monitor/me.json"))
+    "#;
+    let mut h = Harness::new(Vec::new());
+    h.host = asking_host(
+        vec![
+            package("test.sender", main, ""),
+            package("test.other", other, ""),
+        ],
+        files,
+    );
+    h.frame();
+    assert_eq!(
+        h.console("test.sender"),
+        [
+            "replace\ttrue\tready",
+            "new\tfalse",
+            "large\tfalse",
+            "still\tready"
+        ]
+    );
+    assert_eq!(
+        h.console("test.other"),
+        [
+            "other\ttrue",
+            "outside\tfalse",
+            "private\tfalse",
+            "size\ttrue\t65536"
+        ]
+    );
 }

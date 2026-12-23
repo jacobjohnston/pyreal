@@ -20,14 +20,19 @@
 //!
 //! # Budgets
 //!
+//! An entry has two limits. Its **budget** is what it should take: `task.budget_left()` reads what
+//! is left of it, and `task.checkpoint()` yields by it. Running past it is no fault; the host
+//! carries the time into the plugin's share of later frames. Its **stop** is the larger of the
+//! budget and [`Limits::stop_ms`], the guard against a plugin that never returns.
+//!
 //! Luau calls the interrupt at every loop back-edge and function call. The interrupt compares the
 //! clock (the machine's monotonic clock, unless the VM is given another:
-//! [`LuauInstance::with_clock`]) with the entry's deadline and stops the VM past it, so a plugin
-//! that loops forever costs one budget and is then reported. The time is the entry's, the host's
+//! [`LuauInstance::with_clock`]) with the entry's stop and stops the VM past it, so a plugin
+//! that loops forever costs one stop and is then reported. The time is the entry's, the host's
 //! answers to its calls included: a call that makes the host work (a search, a pattern, a file
-//! written) is the plugin's time. Past the deadline the entry is stopped once it has also done a
+//! written) is the plugin's time. Past the stop the entry is stopped once it has also done a
 //! least amount of work ([`MIN_WORK`] interrupts), so that a thread the system set aside for a
-//! moment in the middle of a short entry has not overrun; and past the deadline by [`STALL`] it is
+//! moment in the middle of a short entry has not overrun; and past the stop by [`STALL`] it is
 //! stopped whatever work it did, so that a few long calls cannot carry it on. The memory cap is
 //! the VM allocator's: an allocation past it fails as a Lua memory error, which the plugin cannot
 //! turn into success.
@@ -109,11 +114,11 @@ pub fn compile_check(chunk_name: &str, source: &[u8]) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// The interrupts an entry must have reached before its deadline can stop it: far less work than
+/// The interrupts an entry must have reached before its stop can stop it: far less work than
 /// any budget holds, more than a short entry does.
 pub const MIN_WORK: u32 = 256;
 
-/// How far past its deadline an entry is stopped whatever work it did: longer than the system sets
+/// How far past its stop an entry is stopped whatever work it did: longer than the system sets
 /// a thread aside for, short enough that a few long calls cannot run on past it.
 pub const STALL: Duration = Duration::from_millis(20);
 
@@ -169,10 +174,35 @@ fn where_running(lua: &Lua) -> String {
 const GRACE: Duration = Duration::from_millis(1);
 
 impl Budget {
-    /// Move the entry's deadline on by `by`: time that is not the plugin's.
+    /// Begin the entry's time at `now`: a budget of `budget_ms`, and a stop no sooner than
+    /// `stop_ms`.
+    fn begin(&self, now: Duration, budget_ms: f64, stop_ms: f64) {
+        let end = |ms: f64| Some(now + Duration::from_secs_f64(ms / 1000.0));
+        self.began.set(Some(now));
+        self.deadline.set(end(budget_ms));
+        self.stop.set(end(budget_ms.max(stop_ms)));
+    }
+
+    /// Move the entry's deadline and its stop on by `by`: time that is not the plugin's.
     fn extend(&self, by: Duration) {
-        if let Some(d) = self.deadline.get() {
-            self.deadline.set(Some(d + by));
+        for end in [&self.began, &self.deadline, &self.stop] {
+            if let Some(d) = end.get() {
+                end.set(Some(d + by));
+            }
+        }
+    }
+
+    /// The share of the entry's budget spent at `now` (past 1 once it has run out); 0 outside an
+    /// entry.
+    fn spent(&self, now: Duration) -> f64 {
+        let (Some(began), Some(deadline)) = (self.began.get(), self.deadline.get()) else {
+            return 0.0;
+        };
+        let whole = deadline.saturating_sub(began).as_secs_f64();
+        if whole > 0.0 {
+            now.saturating_sub(began).as_secs_f64() / whole
+        } else {
+            1.0
         }
     }
 
@@ -185,10 +215,14 @@ impl Budget {
     }
 }
 
-/// The deadline of the entry in progress, on the VM's clock.
+/// The time of the entry in progress, on the VM's clock.
 #[derive(Debug, Default)]
 struct Budget {
+    began: Cell<Option<Duration>>,
+    /// The end of the entry's budget.
     deadline: Cell<Option<Duration>>,
+    /// Where the entry is stopped: never before its deadline.
+    stop: Cell<Option<Duration>>,
     /// Interrupts since the entry began.
     work: Cell<u32>,
     tripped: Cell<bool>,
@@ -254,14 +288,14 @@ impl LuauInstance {
         let p = profile.clone();
         let c = clock.clone();
         lua.set_interrupt(move |lua| {
-            if let Some(deadline) = b.deadline.get() {
+            if let Some(stop) = b.stop.get() {
                 let now = c.now();
                 if let Some(p) = &p {
                     p.sample(lua, now);
                 }
                 let work = b.work.get().saturating_add(1);
                 b.work.set(work);
-                if now > deadline && (work >= MIN_WORK || now > deadline + STALL) {
+                if now > stop && (work >= MIN_WORK || now > stop + STALL) {
                     match b.grace.get() {
                         None => b.grace.set(Some(now + GRACE)),
                         Some(end) if now < end => return Ok(VmState::Continue),
@@ -286,7 +320,7 @@ impl LuauInstance {
             f.call::<MultiValue>(args)
         })?;
         // Compiling one of the plugin's own modules is the host's work on its package, bounded by
-        // the package: the deadline moves on by a module's first compile, and by no other.
+        // the package: the entry's time moves on by a module's first compile, and by no other.
         let compiling = budget.clone();
         let compiled = RefCell::new(std::collections::BTreeSet::new());
         let c = clock.clone();
@@ -319,22 +353,32 @@ impl LuauInstance {
         let leaving = budget.clone();
         let c = clock.clone();
         let left = lua.create_function(move |_, ()| Ok(leaving.left_ms(c.now())))?;
+        // The share of its budget the entry in progress has spent (`task.checkpoint`).
+        let spending = budget.clone();
+        let c = clock.clone();
+        let spent = lua.create_function(move |_, ()| Ok(spending.spent(c.now())))?;
         // A load's time for the entry in progress, from now: the bindings' alone, for the meta
         // runner, which loads a meta once.
         let loading = budget.clone();
         let c = clock.clone();
         let load_ms = limits.call_budget_ms.max(0.0) * LOAD_BUDGETS;
+        let stop_ms = limits.stop_ms;
         let load_time = lua.create_function(move |_, ()| {
-            loading
-                .deadline
-                .set(Some(c.now() + Duration::from_secs_f64(load_ms / 1000.0)));
+            loading.begin(c.now(), load_ms, stop_ms);
             Ok(load_ms)
         })?;
+        // The equipment slots by name (`game.slots`).
+        let slots = lua.create_table()?;
+        for (name, bits) in pyreal_plugin_api::slots::EQUIPMENT_SLOTS {
+            slots.set(*name, *bits)?;
+        }
         let (api, dispatch, new_entry): (Table, Function, Function) = lua
             .load(PRELUDE)
             .set_name("=bindings")
             .set_mode(ChunkMode::Text)
-            .call((hostcall, compile, traceback, libraries, left, load_time))?;
+            .call((
+                hostcall, compile, traceback, libraries, left, load_time, spent, slots,
+            ))?;
         let globals = lua.globals();
         let mut api_names = Vec::new();
         for pair in api.pairs::<String, mlua::Value>() {
@@ -383,15 +427,16 @@ impl LuauInstance {
         } else {
             pyreal_plugin_api::engine::entry_budgets(label)
         };
-        self.budget.deadline.set(Some(
-            clock.now()
-                + Duration::from_secs_f64(self.limits.call_budget_ms.max(0.0) * entries / 1000.0),
-        ));
+        self.budget.begin(
+            clock.now(),
+            self.limits.call_budget_ms.max(0.0) * entries,
+            self.limits.stop_ms,
+        );
         let profile = self.profile.as_deref();
         let new_entry = self.new_entry.clone();
         let result = lua.scope(|scope| {
-            // The host's time answering a call is the entry's time: the deadline stays where it
-            // is, and the next interrupt past it stops the entry.
+            // The host's time answering a call is the entry's time: the stop stays where it is,
+            // and the next interrupt past it stops the entry.
             let call = scope.create_function(|lua, args: MultiValue| {
                 let start = clock.now();
                 let op = profile.map(|_| match args.front() {
@@ -409,7 +454,9 @@ impl LuauInstance {
             new_entry.call::<()>(())?;
             body(lua)
         });
+        self.budget.began.set(None);
         self.budget.deadline.set(None);
+        self.budget.stop.set(None);
         let _ = lua.set_named_registry_value(HOST_KEY, mlua::Value::Nil);
         let table = self.profile.as_ref().and_then(|p| {
             let now = clock.now();
@@ -438,11 +485,19 @@ impl LuauInstance {
             mlua::Error::SyntaxError { message, .. } => {
                 ScriptError::new(ScriptErrorKind::Syntax, message.clone())
             }
+            // With no memory left there is none for the error's own text either: it comes as nil,
+            // and as either error.
+            mlua::Error::MemoryError(m) | mlua::Error::RuntimeError(m) if m == NO_TEXT => {
+                ScriptError::new(ScriptErrorKind::Memory, "not enough memory".to_owned())
+            }
             mlua::Error::MemoryError(m) => ScriptError::new(ScriptErrorKind::Memory, m.clone()),
             other => classify(other.to_string()),
         }
     }
 }
+
+/// What the VM's bindings make of an error that is nil.
+const NO_TEXT: &str = "<nil>";
 
 /// A handler's failure message, as the kind it is.
 fn classify(message: String) -> ScriptError {

@@ -111,10 +111,10 @@ folder's name>` (lowercase, each run of other characters a `-`), the name the fo
 
 The API version, `MAJOR.MINOR`, is the one number a plugin declares (`api` in its manifest, the
 newest API version whose items it uses) and reads (`host.api`, and `host.info().api`). The WIT
-package's version is the API version as WIT writes it: API `0.16` is `@0.16.0`. The message bytes
+package's version is the API version as WIT writes it: API `0.17` is `@0.17.0`. The message bytes
 are the game's own protocol, named by `game`.
 
-**Pyreal runs API 0.16.** Its host says which capabilities it backs and how far
+**Pyreal runs API 0.17.** Its host says which capabilities it backs and how far
 (`host.capabilities`, [the README](README.md#host-capabilities)): a plugin reads that rather than
 assuming.
 
@@ -143,9 +143,9 @@ why.
 
 | the plugin declares | the host runs | what happens |
 |---|---|---|
-| `0.2` | `0.16` | it loads |
-| `0.17` or `1.0` | `0.16` | it is refused: "it needs plugin API 1.0, and this host has 0.16" |
-| `0.7`, `0.16` | `1.x` | it loads, read as `1.0` |
+| `0.2` | `0.17` | it loads |
+| `0.18` or `1.0` | `0.17` | it is refused: "it needs plugin API 1.0, and this host has 0.17" |
+| `0.7`, `0.17` | `1.x` | it loads, read as `1.0` |
 | `1.2` | `1.5` | it loads |
 | `1.5` | `1.2` | it is refused: "it needs plugin API 1.5, and this host has 1.2" |
 | `2.0` | `1.x` | it is refused for its version |
@@ -190,3 +190,4 @@ use an addition to a capability with no name of its own, it raises its `api`.
 | 0.14 | missile arcs and the rooms around a place (`nav.shot`, `nav.rooms`) |
 | 0.15 | a forward or backward control held with a strafe, and the fellowship page |
 | 0.16 | the questions put to the character (`social.question`, `social.answer`), the status board between plugins (`status`), and who changed the selection (`world.selection_changed`'s `source` and `plugin`) |
+| 0.17 | sitting to rest (`nav.sit`), status files written off the frame (`files.publish_data`), `task.checkpoint`, wielding in the off hand, `game.slots`, windows that start closed (`auto_open`), and more read of objects, spells and enchantments |

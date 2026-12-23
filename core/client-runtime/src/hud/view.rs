@@ -959,6 +959,35 @@ impl GameView for HudView<'_> {
             .map(|b| (b.power, b.base_mana))
     }
 
+    fn spell_range(&self, spell_id: u32) -> Option<f32> {
+        use pyreal_client_contract::panels::spell_examine::{
+            skill_for_spell, spell_range, MAGIC_SKILLS,
+        };
+
+        let table = self.hud.spell_table.as_ref()?;
+        let base = table.spells.get(&spell_id)?;
+        let skill = {
+            let q = self.player_desc();
+            let want = skill_for_spell(base.school);
+            // The buffed skill, as the cast reads it.
+            let level = |id: u32| {
+                q.zip(self.hud.skill_table.as_ref())
+                    .and_then(|(q, t)| pyreal_rules::skills::inq_skill(q, t, id, false))
+                    .map_or(0, |v| i32::try_from(v).unwrap_or(i32::MAX))
+            };
+            if want == 0 {
+                MAGIC_SKILLS.iter().map(|s| level(*s)).max().unwrap_or(0)
+            } else {
+                level(want)
+            }
+        };
+        Some(spell_range(
+            base.base_range_constant,
+            base.base_range_mod,
+            skill,
+        ))
+    }
+
     fn spell_duration(&self, spell_id: u32) -> Option<f64> {
         self.hud
             .spell_table
@@ -1035,28 +1064,10 @@ impl GameView for HudView<'_> {
     /// other character is shown *and* charged the full per-account formula. The customized arm
     /// and the foci arm's `school_of_magic_to_wcid` map are both transcribed.
     fn spell_examine(&self, spell_id: u32) -> Option<pyreal_client_contract::SpellExamineView> {
-        use pyreal_client_contract::panels::spell_examine::{
-            skill_for_spell, spell_range, MAGIC_SKILLS,
-        };
         use pyreal_client_contract::{SpellExamineComponent, SpellExamineView};
 
         let table = self.hud.spell_table.as_ref()?;
         let base = table.spells.get(&spell_id)?;
-        let skill = {
-            let q = self.player_desc();
-            let want = skill_for_spell(base.school);
-            // The buffed skill, as the cast reads it.
-            let level = |id: u32| {
-                q.zip(self.hud.skill_table.as_ref())
-                    .and_then(|(q, t)| pyreal_rules::skills::inq_skill(q, t, id, false))
-                    .map_or(0, |v| i32::try_from(v).unwrap_or(i32::MAX))
-            };
-            if want == 0 {
-                MAGIC_SKILLS.iter().map(|s| level(*s)).max().unwrap_or(0)
-            } else {
-                level(want)
-            }
-        };
         let formula = self.world.spell_formula(base);
         let n = pyreal_rules::magic::num_spell_components(&formula);
         let components = formula
@@ -1082,7 +1093,7 @@ impl GameView for HudView<'_> {
             // The pane uses `-1.0` when the meta-spell has no duration, exactly what
             // `SpellBase::duration` being `None` means.
             duration: base.duration.map_or(-1.0, |(d, _, _)| d),
-            range: spell_range(base.base_range_constant, base.base_range_mod, skill),
+            range: self.spell_range(spell_id)?,
             icon: (base.icon != 0).then_some(DataId(base.icon)),
             level: pyreal_client_model::magic::spell_level_by_rough_heuristic(
                 pyreal_rules::magic::scarab_power_level(
@@ -2704,6 +2715,7 @@ impl GameView for HudView<'_> {
                 let spell = u32::from(e.spell_id());
                 let b = table.spells.get(&spell)?;
                 Some(pyreal_client_contract::EffectEntry {
+                    caster: (e.caster.0 != 0).then_some(e.caster),
                     spell,
                     id: e.id,
                     name: b.name.clone(),

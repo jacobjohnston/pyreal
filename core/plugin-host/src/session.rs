@@ -239,6 +239,25 @@ pub fn info(frame: &HookFrame<'_>) -> Value {
         .with("context", crate::context_of(frame).name())
 }
 
+/// Take the account's name out of `info`, for a plugin whose manifest does not ask for it.
+pub fn withhold_account(info: &mut Value) {
+    if let Value::Map(m) = info {
+        m.insert("account".into(), Value::Nil);
+    }
+}
+
+/// `e` as a plugin whose manifest does not ask for the account's name hears it; `None` when it is
+/// `e` itself.
+#[must_use]
+pub fn without_account(e: &Event) -> Option<Event> {
+    if e.name == "session.pregame" {
+        let mut e = e.clone();
+        withhold_account(&mut e.data);
+        return Some(e);
+    }
+    crate::messages::without_account(e)
+}
+
 #[cfg(test)]
 mod tests {
     use super::reason;

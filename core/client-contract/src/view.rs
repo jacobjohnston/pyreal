@@ -503,6 +503,8 @@ pub struct SpellExamineView {
 /// client performs this join in the subsystem that builds the rows as well.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EffectEntry {
+    /// Who applied the enchantment, when the server identifies the caster.
+    pub caster: Option<ObjectId>,
     /// The enchantment id's low 16 bits, used as the effect region's spell id.
     pub spell: u32,
     /// The full layered enchantment id: each caster's copy of a spell has a layer of its own.

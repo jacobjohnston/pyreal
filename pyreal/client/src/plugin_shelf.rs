@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use pyreal_horizon::plugin_shelf::{
-    AvailableRow, InstalledRow, PluginShelfRequest, PluginShelfView, SourceRow,
+    AvailableRow, InstallQuestion, InstalledRow, PluginShelfRequest, PluginShelfView, SourceRow,
 };
 use pyreal_launch::plugins::{Availability, Download, Refresh, Shelf, FROM_FILE};
 use pyreal_plugin_host::PluginHook;
@@ -31,6 +31,18 @@ enum Fetching {
     Update(String),
 }
 
+/// A package on hand to install.
+#[derive(Debug)]
+enum Package {
+    /// From a file on this computer, by its name.
+    File(String),
+    Install {
+        source: String,
+        id: String,
+    },
+    Update(String),
+}
+
 /// Where a download's bytes, or why there are none, arrive.
 type Arriving = mpsc::Receiver<Result<Vec<u8>, String>>;
 
@@ -40,6 +52,8 @@ pub struct PluginShelf {
     shelf: Shelf,
     status: Option<String>,
     fetching: Option<(Fetching, Arriving)>,
+    /// The package waiting for the player's word, its zip, and what the player is asked.
+    asking: Option<(Package, Vec<u8>, InstallQuestion)>,
     /// The plugins the run was told to offer, before the shelf's.
     offered: Vec<PathBuf>,
     /// What the shelf offers changed: the host is built again.
@@ -65,6 +79,7 @@ impl PluginShelf {
             shelf,
             status: None,
             fetching: None,
+            asking: None,
             offered,
             changed: false,
         }
@@ -125,6 +140,7 @@ impl PluginShelf {
                 },
                 version: l.version.clone(),
                 from: format!("Folder: {}", l.folder),
+                account: l.account,
                 on: on(&l.id),
                 update: None,
                 problem: l
@@ -135,6 +151,8 @@ impl PluginShelf {
                         l.id_taken
                             .then(|| "Another folder's plugin has its id.".into())
                     }),
+                sites: l.domains.clone(),
+                update_adds: Vec::new(),
                 folder: Some(l.listed.clone()),
             })
             .collect();
@@ -150,6 +168,7 @@ impl PluginShelf {
                 } else {
                     format!("From {}", p.source_name)
                 },
+                account: p.account,
                 on: on(&p.id),
                 update: p
                     .update
@@ -159,6 +178,12 @@ impl PluginShelf {
                 problem: p
                     .local_in_its_place
                     .then(|| "A folder's copy loads in its place.".into()),
+                sites: p.domains.clone(),
+                update_adds: p
+                    .update
+                    .as_ref()
+                    .map(|u| u.new_domains.clone())
+                    .unwrap_or_default(),
                 folder: None,
             }
         }));
@@ -184,6 +209,7 @@ impl PluginShelf {
                     name: a.name.clone(),
                     version: a.version.clone(),
                     description: a.description.clone(),
+                    sites: a.domains.clone(),
                     problem: match a.state {
                         Availability::Install => None,
                         Availability::NeedsNewerPyreal => Some("Needs a newer Pyreal.".into()),
@@ -195,6 +221,7 @@ impl PluginShelf {
                 .collect(),
             status: self.status.clone(),
             busy: self.fetching.is_some(),
+            asking: self.asking.as_ref().map(|(_, _, q)| q.clone()),
             can_browse: cfg!(any(target_os = "macos", windows)),
         }
     }
@@ -215,17 +242,12 @@ impl PluginShelf {
             ),
             R::InstallFile => match pick_zip() {
                 Some(file) => match std::fs::read(&file) {
-                    Ok(zip) => {
-                        let name = file.display().to_string();
-                        noted(
-                            &mut self.changed,
-                            self.shelf.install_file(&name, &zip).map(|d| Some(d.said())),
-                        )
-                    }
+                    Ok(zip) => self.ask_or_install(Package::File(file.display().to_string()), zip),
                     Err(e) => Err(format!("{}: {e}", file.display())),
                 },
                 None => Ok(None),
             },
+            R::Answer { yes } => self.answer(yes),
             R::AddFolder => match pick_folder() {
                 Some(folder) => noted(
                     &mut self.changed,
@@ -292,6 +314,44 @@ impl PluginShelf {
         }
     }
 
+    /// Install the package in `zip`, or first ask the player when it can reach websites or sees
+    /// the account's name.
+    fn ask_or_install(&mut self, what: Package, zip: Vec<u8>) -> Result<Option<String>, String> {
+        match self.shelf.asks(&zip) {
+            Some(a) => {
+                let question = InstallQuestion {
+                    name: a.name,
+                    version: a.version,
+                    websites: a.domains,
+                    account: a.account,
+                    update: a.update,
+                };
+                self.asking = Some((what, zip, question));
+                Ok(None)
+            }
+            None => self.install(&what, &zip).map(Some),
+        }
+    }
+
+    /// The player's word on the package asked about.
+    fn answer(&mut self, yes: bool) -> Result<Option<String>, String> {
+        match self.asking.take() {
+            Some((what, zip, _)) if yes => self.install(&what, &zip).map(Some),
+            _ => Ok(None),
+        }
+    }
+
+    /// Install the package in `zip`; what it came to, in words.
+    fn install(&mut self, what: &Package, zip: &[u8]) -> Result<String, String> {
+        let done = match what {
+            Package::File(name) => self.shelf.install_file(name, zip),
+            Package::Install { source, id } => self.shelf.install(source, id, zip),
+            Package::Update(id) => self.shelf.update(id, zip),
+        };
+        self.changed |= done.is_ok();
+        done.map(|d| d.said()).map_err(|e| e.to_string())
+    }
+
     /// Start downloading `d`, for `what`.
     fn fetch(&mut self, what: Fetching, d: Download) {
         let (tx, rx) = mpsc::channel();
@@ -308,6 +368,10 @@ impl PluginShelf {
 
     /// Take in a download that finished.
     fn poll(&mut self) {
+        // What the player is being asked about stays as it is until they answer.
+        if self.asking.is_some() {
+            return;
+        }
         let Some((_, rx)) = &self.fetching else {
             return;
         };
@@ -351,19 +415,16 @@ impl PluginShelf {
                 }
             },
             Fetching::Install { source, id } => {
-                let done = got.and_then(|zip| {
-                    self.shelf
-                        .install(&source, &id, &zip)
-                        .map_err(|e| e.to_string())
-                });
-                self.changed |= done.is_ok();
-                done.map_or_else(|e| e, |d| d.said())
+                self.status = got
+                    .and_then(|zip| self.ask_or_install(Package::Install { source, id }, zip))
+                    .unwrap_or_else(Some);
+                return;
             }
             Fetching::Update(id) => {
-                let done =
-                    got.and_then(|zip| self.shelf.update(&id, &zip).map_err(|e| e.to_string()));
-                self.changed |= done.is_ok();
-                done.map_or_else(|e| e, |d| d.said())
+                self.status = got
+                    .and_then(|zip| self.ask_or_install(Package::Update(id), zip))
+                    .unwrap_or_else(Some);
+                return;
             }
         };
         self.status = Some(said);
@@ -464,6 +525,48 @@ fn pick_folder() -> Option<PathBuf> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// A package that can reach websites or sees the account's name waits for the player's word,
+    /// and is installed only at a yes; one that asks for neither is installed at once.
+    #[test]
+    fn a_package_that_reaches_websites_is_installed_only_at_the_players_word() {
+        use pyreal_launch::testing::plugin_zip;
+        let root = std::env::temp_dir().join(format!("pyreal-shelf-ask-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut s = PluginShelf::open(&root, None, Vec::new());
+        let asks = plugin_zip(
+            "org.example.meter",
+            "1.0.0",
+            "0.7",
+            "[net]\ndomains = [\"example.org\"]\n[capabilities]\noptional = [\"session.account\"]\n",
+        );
+        let file = || Package::File("meter.zip".into());
+        assert_eq!(s.ask_or_install(file(), asks.clone()), Ok(None));
+        let q = s.view(None).asking.expect("a question");
+        assert_eq!(q.websites, ["example.org"]);
+        assert!(q.account && !q.update);
+        assert!(
+            s.offered().is_empty() && !s.changed,
+            "nothing installed yet"
+        );
+        assert_eq!(s.answer(false), Ok(None));
+        assert!(s.view(None).asking.is_none() && s.offered().is_empty());
+        assert_eq!(s.answer(true), Ok(None), "nothing is asked any more");
+        assert!(s.offered().is_empty());
+
+        s.ask_or_install(file(), asks).expect("asked again");
+        assert!(s.answer(true).expect("installed").is_some());
+        assert_eq!(s.offered().len(), 1);
+        let row = &s.view(None).installed[0];
+        assert_eq!(row.sites, ["example.org"]);
+        assert!(row.account);
+
+        let plain = plugin_zip("org.example.plain", "1.0.0", "0.7", "");
+        let done = s.ask_or_install(Package::File("plain.zip".into()), plain);
+        assert!(done.expect("installed").is_some() && s.asking.is_none());
+        assert_eq!(s.offered().len(), 2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// Neither a source's list nor a plugin's zip is fetched over plain http: no connection is
     /// even made.

@@ -33,6 +33,8 @@ use pyreal_plugin_host::{
 };
 use pyreal_plugin_host::{HttpRequest, HttpResponse, PeerMessage, PluginNet, PluginPeers};
 
+mod publications;
+
 /// The plugins folder's name in the settings folder, and of the folder of plugins that come with
 /// the client, beside its program.
 pub const PLUGINS_DIR_NAME: &str = "plugins";
@@ -253,6 +255,11 @@ pub struct DirFiles {
 }
 
 impl pyreal_plugin_host::PluginFiles for DirFiles {
+    fn fits_file_limit(&mut self, plugin: &str, path: &str, limit: usize) -> bool {
+        // A report can be replaced every second: the folder is counted only for a new path.
+        self.root.join(plugin).join(path).is_file() || self.list(plugin).len() < limit
+    }
+
     fn list(&mut self, plugin: &str) -> Vec<String> {
         let base = self.root.join(plugin);
         let mut out = Vec::new();
@@ -498,28 +505,33 @@ impl ureq::unversioned::resolver::Resolver for PublicOnly {
     }
 }
 
-/// One request, made now; a plugin's (`public_only`) reaches only addresses on the public
+/// An agent with `config`; with `public_only`, one that reaches only addresses on the public
 /// internet.
-fn fetch(r: &HttpRequest, public_only: bool) -> Result<HttpResponse, String> {
-    let mut config = ureq::Agent::config_builder()
-        .user_agent(concat!("pyreal-plugins/", env!("CARGO_PKG_VERSION")))
-        .timeout_global(Some(std::time::Duration::from_secs(30)))
-        .http_status_as_error(false)
-        .max_redirects(0);
+fn agent(
+    config: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>,
+    public_only: bool,
+) -> ureq::Agent {
     if public_only {
         // Straight to the address checked: a proxy would resolve the host itself.
-        config = config.proxy(None);
-    }
-    let config = config.build();
-    let agent: ureq::Agent = if public_only {
         ureq::Agent::with_parts(
-            config,
+            config.proxy(None).build(),
             ureq::unversioned::transport::DefaultConnector::default(),
             PublicOnly::default(),
         )
     } else {
-        config.into()
-    };
+        config.build().into()
+    }
+}
+
+/// One request, made now; a plugin's, or one to an address a world names (`public_only`), reaches
+/// only addresses on the public internet.
+fn fetch(r: &HttpRequest, public_only: bool) -> Result<HttpResponse, String> {
+    let config = ureq::Agent::config_builder()
+        .user_agent(concat!("pyreal-plugins/", env!("CARGO_PKG_VERSION")))
+        .timeout_global(Some(std::time::Duration::from_secs(30)))
+        .http_status_as_error(false)
+        .max_redirects(0);
+    let agent = agent(config, public_only);
     let result = match (r.method.as_str(), &r.body) {
         ("GET", _) => {
             let mut q = agent.get(&r.url);
@@ -587,7 +599,7 @@ impl PluginNet for ThreadNet {
 /// The world's policy document from `--plugin-policy`: a file's text, or an `https://` URL's.
 fn policy_text(source: &str) -> Result<String, String> {
     if source.starts_with("https://") {
-        fetch_text(source)
+        fetch_world_text(source)
     } else {
         std::fs::read_to_string(source).map_err(|e| format!("{source}: {e}"))
     }
@@ -599,48 +611,91 @@ fn policy_text(source: &str) -> Result<String, String> {
 /// The fetch or the read failed, the server answered other than 200, or the text is not UTF-8.
 pub fn fetch_text(source: &str) -> Result<String, String> {
     if source.starts_with("https://") || source.starts_with("http://") {
-        let r = fetch(
-            &HttpRequest {
-                method: "GET".into(),
-                url: source.to_owned(),
-                headers: Vec::new(),
-                body: None,
-            },
-            false,
-        )?;
-        if r.status != 200 {
-            return Err(format!("{source} answered HTTP {}", r.status));
-        }
-        String::from_utf8(r.body).map_err(|_| format!("{source} is not text"))
+        text_at(source, false)
     } else {
         std::fs::read_to_string(source).map_err(|e| format!("{source}: {e}"))
     }
 }
 
-/// The bytes at an `http://` or `https://` URL, at most `most` of them: a world's art pack.
+/// A text at a URL a world names (its status, places, rules): `https://` to the public internet,
+/// or anything on this machine ([`public_only`]).
 ///
 /// # Errors
-/// The fetch failed, the server answered other than 200, or it sent more than `most` bytes.
-pub fn fetch_bytes(url: &str, most: u64) -> Result<Vec<u8>, String> {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return Err(format!("{url} is not a web address"));
+/// The URL is neither, or as [`fetch_text`].
+pub fn fetch_world_text(url: &str) -> Result<String, String> {
+    text_at(url, public_only(url)?)
+}
+
+fn text_at(url: &str, public_only: bool) -> Result<String, String> {
+    let r = fetch(
+        &HttpRequest {
+            method: "GET".into(),
+            url: url.to_owned(),
+            headers: Vec::new(),
+            body: None,
+        },
+        public_only,
+    )?;
+    if r.status != 200 {
+        return Err(format!("{url} answered HTTP {}", r.status));
     }
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    String::from_utf8(r.body).map_err(|_| format!("{url} is not text"))
+}
+
+/// Whether a request to `url`, which a world names, keeps to the public internet: `false` for one
+/// that names this machine, over `http://` or `https://`.
+///
+/// # Errors
+/// It is plain `http://` to anywhere else, or no web address.
+fn public_only(url: &str) -> Result<bool, String> {
+    let uri: ureq::http::Uri = url
+        .parse()
+        .map_err(|_| format!("{url} is not a web address"))?;
+    let host = uri
+        .host()
+        .unwrap_or("")
+        .trim_matches(|c| c == '[' || c == ']');
+    let here = host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    match uri.scheme_str() {
+        Some("https" | "http") if here => Ok(false),
+        Some("https") => Ok(true),
+        Some("http") => Err(format!("{url} is not an https:// address")),
+        _ => Err(format!("{url} is not a web address")),
+    }
+}
+
+/// The bytes at a URL a world names, at most `most` of them, written to `out`: its art pack. It
+/// reaches what [`fetch_world_text`] does.
+///
+/// # Errors
+/// As [`fetch_world_text`], or the server sent more than `most` bytes, or `out` would not take
+/// them.
+pub fn fetch_bytes(url: &str, most: u64, out: &mut dyn std::io::Write) -> Result<(), String> {
+    // Ten minutes, and a second more for each megabyte.
+    let limit = std::time::Duration::from_secs(600 + (most >> 20));
+    let config = ureq::Agent::config_builder()
         .user_agent(concat!("pyreal/", env!("CARGO_PKG_VERSION")))
-        .timeout_global(Some(std::time::Duration::from_secs(600)))
+        .timeout_global(Some(limit))
         .http_status_as_error(false)
-        .max_redirects(0)
-        .build()
-        .into();
-    let mut resp = agent.get(url).call().map_err(|e| format!("{url}: {e}"))?;
+        .max_redirects(0);
+    let mut resp = agent(config, public_only(url)?)
+        .get(url)
+        .call()
+        .map_err(|e| format!("{url}: {e}"))?;
     if resp.status() != 200 {
         return Err(format!("{url} answered HTTP {}", resp.status()));
     }
     // ureq's limit refuses a body of exactly the limit.
-    resp.body_mut()
+    let mut body = resp
+        .body_mut()
         .with_config()
         .limit(most.saturating_add(1))
-        .read_to_vec()
+        .reader();
+    std::io::copy(&mut body, out)
+        .map(|_| ())
         .map_err(|e| format!("{url}: {e}"))
 }
 
@@ -708,7 +763,9 @@ impl DesktopPlugins {
                 HostCapability::NavMoveto,
                 HostCapability::NavJourney,
                 HostCapability::NavPath,
+                HostCapability::NavSit,
                 HostCapability::SessionPregame,
+                HostCapability::SessionAccount,
                 HostCapability::PeersLocal,
                 HostCapability::NetHttp,
                 HostCapability::Messages,
@@ -755,9 +812,12 @@ impl DesktopPlugins {
         )));
         if let Some(dir) = &self.settings_dir {
             host = host
-                .with_files(Box::new(DirFiles {
-                    root: dir.join(DATA_DIR_NAME),
-                }))
+                .with_files(Box::new(
+                    DirFiles {
+                        root: dir.join(DATA_DIR_NAME),
+                    }
+                    .with_publications(),
+                ))
                 .with_automation_dir(dir.clone())
                 // RynthSuite beside the settings folder, or where `PYREAL_RYNTHSUITE_DIR` says.
                 .with_suite_dir(pyreal_plugin_host::automation::files::suite::suite_dir(dir));
@@ -899,6 +959,16 @@ mod tests {
         );
     }
 
+    /// Every capability the API names is the desktop client's.
+    #[test]
+    fn the_desktop_client_offers_every_capability() {
+        use pyreal_plugin_api::HostCapability;
+        let host = super::DesktopPlugins::default().host_with_sound(true);
+        for c in HostCapability::ALL {
+            assert!(host.config().capabilities.contains(&c), "{c:?}");
+        }
+    }
+
     /// `--plugin-policy` is its server's or its entry's as `--plugin-policy-source` says, and a
     /// server with neither gets its row in the list of known servers' rules.
     #[test]
@@ -993,6 +1063,71 @@ mod tests {
         assert_eq!(host.policy_origin().source, PolicySource::WorldList);
         assert!(host.gate(BotFeature::Combat, None, &ctx).is_refused());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One answer of `body` from a server on this machine, at the address given back.
+    fn serve(head: &'static str, body: Vec<u8>) -> String {
+        use std::io::{Read as _, Write as _};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let _ = s.read(&mut [0; 4096]);
+            let _ = write!(
+                s,
+                "HTTP/1.1 {head}\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            );
+            let _ = s.write_all(&body);
+        });
+        format!("http://{at}/x")
+    }
+
+    #[test]
+    fn an_address_a_world_names_is_https_on_the_public_internet_or_on_this_machine() {
+        for (url, only) in [
+            ("https://play.example.org/status", true),
+            ("https://192.168.1.5/status", true),
+            ("https://127.0.0.1.example.org/", true),
+            ("http://127.0.0.1:9100/status", false),
+            ("http://localhost:9100/status", false),
+            ("http://[::1]:9100/status", false),
+        ] {
+            assert_eq!(super::public_only(url), Ok(only), "{url}");
+        }
+        for url in [
+            "http://play.example.org/status",
+            "http://127.0.0.1@play.example.org/",
+            "file:///etc/hosts",
+            "/etc/hosts",
+        ] {
+            assert!(super::public_only(url).is_err(), "{url}");
+            assert!(super::fetch_world_text(url).is_err(), "{url}");
+        }
+        let private = super::fetch_world_text("https://192.168.1.5/status");
+        assert!(
+            private
+                .as_ref()
+                .is_err_and(|e| e.contains("private network")),
+            "{private:?}"
+        );
+        let mut out = Vec::new();
+        let private = super::fetch_bytes("https://10.0.0.1/pack", 9, &mut out);
+        assert!(private.is_err_and(|e| e.contains("private network")));
+        let text = super::fetch_world_text(&serve("200 OK", b"here".to_vec()));
+        assert_eq!(text.as_deref(), Ok("here"));
+    }
+
+    #[test]
+    fn a_worlds_pack_is_written_up_to_its_size_and_a_redirect_is_not_followed() {
+        let mut out = Vec::new();
+        let r = super::fetch_bytes(&serve("200 OK", b"pack".to_vec()), 4, &mut out);
+        assert_eq!((r, out.as_slice()), (Ok(()), b"pack".as_slice()));
+        let r = super::fetch_bytes(&serve("200 OK", vec![7; 50_000]), 4, &mut Vec::new());
+        assert!(r.is_err(), "more than named");
+        let to = "302 Found\r\nLocation: http://127.0.0.1:1/";
+        let r = super::fetch_bytes(&serve(to, Vec::new()), 4, &mut Vec::new());
+        assert!(r.as_ref().is_err_and(|e| e.contains("302")), "{r:?}");
     }
 
     #[test]

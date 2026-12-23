@@ -708,6 +708,16 @@ impl Manifest {
         })
     }
 
+    /// Whether the plugin is given the name of the account signed in: its manifest lists
+    /// `session.account`.
+    #[must_use]
+    pub fn asks_for_account(&self) -> bool {
+        self.required
+            .iter()
+            .chain(&self.optional)
+            .any(|c| *c == HostCapability::SessionAccount)
+    }
+
     /// Whether an HTTPS request to `host` at `port` is one the manifest's `[net] domains` admits:
     /// the host is a listed domain or one of its subdomains, at the port listed with it (443
     /// when it names none).

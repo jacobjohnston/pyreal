@@ -71,6 +71,15 @@ once reassembled, its type first and an ordered game event's envelope (`0xF7B0`,
 stamp) kept; a sent one is as it went. They are part of the stream: the same permission and
 capability, and nothing can be sent through them.
 
+## The account's name
+
+Four messages carry the name of the account signed in: `Character_CharacterDelete`,
+`Character_SendCharGenResult`, `Login_SendEnterWorld` and `Login_LoginCharacterSet`. A plugin whose
+manifest does not list `session.account` ([pregame](pregame.md#the-accounts-name)) hears them
+without it: `fields.account` is nil, and in the bytes each byte of the name is a `*`, so the
+message still decodes. When the host can't find the name in the bytes, it gives the message's type
+alone.
+
 ## The recipe extension
 
 The retail game has no message that tells what two items make before they are combined. A server

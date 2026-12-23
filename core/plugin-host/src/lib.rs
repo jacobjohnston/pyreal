@@ -64,18 +64,23 @@
 //! # Faults
 //!
 //! A failing handler's error is told in the chat, one line, and written with its traceback to the
-//! client's log. Ten failures within a minute, or three entries stopped by the time budget within
-//! a minute, suspend the plugin; the player is told, and `/plugin reload <id>` starts it again.
+//! client's log. Ten failures within a minute, or three entries stopped at their stop (the larger of
+//! the budget and [`pyreal_plugin_api::Limits::stop_ms`]) within a minute, suspend the plugin; the
+//! player is told, and `/plugin reload <id>` starts it again.
 //!
 //! # A frame's time
 //!
 //! Besides each entry's budget, a plugin's entries in one frame together have a share of the
 //! frame ([`PLUGIN_FRAME_BUDGETS`] entries' budgets), and all plugins' together a larger one
 //! ([`FRAME_BUDGETS`]). Past either, the events still due for a plugin wait, in order, for the
-//! next frame, and are delivered before its new ones. A plugin past its own share in thirty frames
-//! within a minute is suspended. Loading a plugin is not held to its share (it has a budget of its
-//! own), though the time is counted. The time is the machine's monotonic clock's, or that of the
-//! clock the host is given ([`PluginHost::with_vm_clock`]).
+//! next frame, and are delivered before its new ones. A plugin's time past its own share is carried
+//! into the frames after (at most [`MAX_DEBT_FRAMES`] shares), so a long entry costs it the frames
+//! that follow. Loading a plugin is not held to its share (it has a budget of its own), though the
+//! time is counted. The time is the machine's monotonic clock's, or that of the clock the host is
+//! given ([`PluginHost::with_vm_clock`]).
+//!
+//! The runner of RynthSuite's metas is held to its budget itself: an entry is stopped there, no
+//! time is carried over, and thirty frames past its share within a minute suspend it.
 
 #![forbid(unsafe_code)]
 
@@ -176,6 +181,20 @@ pub struct FoundInfo {
     pub on: bool,
 }
 
+/// A part of the client listed first among the plugins, its version [`BUILT_IN`]: the client keeps
+/// its switch, and its id has no dot, so no plugin has it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuiltIn {
+    pub id: &'static str,
+    pub name: &'static str,
+    /// What it does, shown while it is chosen on the panel.
+    pub about: &'static str,
+    pub on: bool,
+}
+
+/// What a [`BuiltIn`]'s version reads.
+pub const BUILT_IN: &str = "Built-In";
+
 /// The plugin panel's window id.
 pub const PANEL: &str = "panel";
 
@@ -195,9 +214,18 @@ const MAX_OVERRUNS: usize = 3;
 pub const PLUGIN_FRAME_BUDGETS: f64 = 2.0;
 /// All plugins' share of one frame together, in entries' budgets.
 pub const FRAME_BUDGETS: f64 = 3.0;
-/// Frames past its share within the window that suspend a plugin: a plugin that is heavy now and
-/// then only has its events wait; one that takes more than its share frame after frame is stopped.
+/// The share of the time from one frame to the next that a plugin's long work (`task.checkpoint`)
+/// may take in a frame, up to the plugin's share of the frame.
+pub const LONG_WORK_SHARE: f64 = 0.25;
+/// The most rounds of long work carried on in one frame, each plugin's piece in turn.
+pub const LONG_WORK_ROUNDS: usize = 256;
+/// The most of a plugin's time past its share of a frame carried into the frames after, in shares.
+const MAX_DEBT_FRAMES: u32 = 64;
+/// Frames past its share within the window that suspend the runner of RynthSuite's metas.
 const MAX_FRAME_OVERRUNS: usize = 30;
+/// How long, in seconds, the runner suspended for its time stays so before it starts again: the
+/// first time, and the most, twice as long each time in between until it runs that long.
+const RUNNER_BACK: (f64, f64) = (10.0, 600.0);
 /// The most events held for a plugin for later frames.
 const MAX_BACKLOG: usize = 1000;
 /// How often stores are written out, in seconds.
@@ -442,6 +470,8 @@ struct PanelRow {
     info: PluginInfo,
     running: bool,
     ticked: Option<bool>,
+    /// What it does, for a part of the client ([`BuiltIn`]), which is not reloaded.
+    built_in: Option<&'static str>,
 }
 
 /// A plugin's name as the host's lines tell it: its manifest's, on one line and cut to its length,
@@ -587,6 +617,9 @@ pub struct PluginHost {
     panel: Option<Window>,
     /// The panel's chosen plugin, by id.
     panel_chosen: Option<String>,
+    /// The client's own parts listed among the plugins, and the switches the player asked of them.
+    built_in: Vec<BuiltIn>,
+    built_in_asks: Vec<(&'static str, bool)>,
     /// The player has unlocked the plugins' HUDs (`/plugin huds`): a press on one moves it, and its
     /// controls take no input until they are locked again.
     huds_unlocked: bool,
@@ -647,6 +680,13 @@ pub struct PluginHost {
     windows_shown: bool,
     /// All plugins' time in the VMs this frame.
     frame_spent: std::time::Duration,
+    /// When the metas' runner, suspended for its time, starts again.
+    runner_back: Option<f64>,
+    /// How long it waits the next time, and when it was last suspended.
+    runner_wait: (f64, f64),
+    /// When the last frame began, and the time from it to this one, in seconds.
+    last_frame: Option<f64>,
+    frame_gap: f64,
     /// What the time in the VMs is read from.
     vm_clock: Box<dyn VmClock>,
     /// A plugin is being loaded: its entry is not held to its share of the frame.
@@ -782,6 +822,8 @@ impl PluginHost {
             last_watch: 0.0,
             panel: None,
             panel_chosen: None,
+            built_in: Vec::new(),
+            built_in_asks: Vec::new(),
             huds_unlocked: false,
             switches_on: BTreeSet::new(),
             peers: Box::new(NoPeers),
@@ -809,6 +851,10 @@ impl PluginHost {
             windows_shown: true,
             toasts_told: Vec::new(),
             frame_spent: std::time::Duration::ZERO,
+            runner_back: None,
+            runner_wait: (RUNNER_BACK.0, 0.0),
+            last_frame: None,
+            frame_gap: 0.0,
             vm_clock: Box::new(MachineClock::default()),
             loading: false,
             entry_chunk: false,
@@ -922,22 +968,14 @@ impl PluginHost {
     /// Read the character's settings into a new engine, the features that were on asked on
     /// again (through the world's rules).
     pub fn reload_automation(&mut self) {
-        let Some(old) = self.shared.automation.take() else {
+        let Some(mut old) = self.shared.automation.take() else {
             return;
         };
-        let on: Vec<BotFeature> = old
-            .status()
-            .features
-            .iter()
-            .filter(|f| f.on)
-            .map(|f| f.feature)
-            .collect();
         let world = self.shared.world.clone().unwrap_or_default();
         let character = old.character.clone();
-        let told = old.server_status.clone();
-        let mut old = old;
         old.flush_learned();
-        drop(old);
+        // Its actions and walks were judged by the settings it had.
+        self.release_character(automation::NATIVE);
         let mut n = automation::Native::open_in(
             self.automation_dir.as_deref(),
             self.suite_dir.as_deref(),
@@ -952,11 +990,8 @@ impl PluginHost {
             Some(self.weakness_era),
             self.weakness_url.as_deref(),
         );
-        n.server_status = told;
         n.set_marks(self.automation_marks.clone());
-        for f in on {
-            n.ask(automation::Ask::Switch(f, true));
-        }
+        n.go_on_from(&mut old);
         self.shared.automation = Some(n);
     }
 
@@ -1146,6 +1181,13 @@ impl PluginHost {
     pub fn set_where_to_hunt(&mut self, w: automation::hunt::WhereToHunt) {
         if let Some(n) = self.shared.automation.as_mut() {
             n.set_where_to_hunt(w);
+        }
+    }
+
+    /// The Hunt key pressed in a dungeon: the Dungeon Patrol started, and said so.
+    pub fn hunt_patrol(&mut self) {
+        if let Some(n) = self.shared.automation.as_mut() {
+            n.hunt_patrol();
         }
     }
 
@@ -1383,6 +1425,7 @@ impl PluginHost {
             return;
         };
         let said = match word {
+            botwords::Word::MetaLine(line) => Err(botwords::meta_line_refused(&line)),
             // About what the player has selected.
             botwords::Word::Loot(word) => n.loot_word(word, Some(frame)),
             // About what the character carries.
@@ -1946,12 +1989,28 @@ impl PluginHost {
     /// is loaded but stopped on a fault) or disable it (untick it, and unload it at the next
     /// frame); the host remembers a found plugin's tick, an untick as much as a tick. A plugin
     /// named to load is enabled again but never disabled: it is not ticked. The chat says what
-    /// happened as it happens.
+    /// happened as it happens. A part of the client's own is asked of the client
+    /// ([`Self::take_built_in_asks`]).
     ///
     /// # Errors
     /// No such plugin was found or named to load, its package could not be read, or it was named
     /// to load and so is not disabled: the answer is for the player.
     pub fn set_ticked(&mut self, id: &str, on: bool) -> Result<(), String> {
+        if let Some(b) = self
+            .built_in
+            .iter()
+            .copied()
+            .find(|b| b.id.eq_ignore_ascii_case(id))
+        {
+            let word = if on { "enabled" } else { "disabled" };
+            if b.on == on {
+                self.tell(&format!("{} is {word} already.", b.name));
+            } else {
+                self.built_in_asks.push((b.id, on));
+                self.tell(&format!("{} {word}.", b.name));
+            }
+            return Ok(());
+        }
         let found = self.found_known.iter().any(|(k, ..)| k == id);
         if !found && !self.explicit.contains(id) {
             return Err(format!("no plugin {id} was found"));
@@ -2215,6 +2274,20 @@ impl PluginHost {
         }
     }
 
+    /// The client's own parts to list first among the plugins, as their switches stand.
+    pub fn set_built_in(&mut self, list: &[BuiltIn]) {
+        if self.built_in != list {
+            self.built_in = list.to_vec();
+            self.refresh_panel();
+        }
+    }
+
+    /// The switches of the client's own parts the player asked for since the last call, by id, for
+    /// the client to set.
+    pub fn take_built_in_asks(&mut self) -> Vec<(&'static str, bool)> {
+        std::mem::take(&mut self.built_in_asks)
+    }
+
     /// Change which actions this host cannot carry out: each of `plain` fails at once as
     /// `unavailable`, and each of `now` as `unavailable (why)`.
     pub fn set_unavailable(&mut self, plain: Vec<&'static str>, now: Vec<(&'static str, String)>) {
@@ -2256,21 +2329,37 @@ impl PluginHost {
         }
     }
 
-    /// The panel's rows: the loaded plugins, in load order, then the found plugins that are not
-    /// loaded: `disabled` where the player unticked them (or never ticked them), `not loaded`
-    /// where they are ticked but did not load.
+    /// The panel's rows: the client's own parts, the loaded plugins, in load order, then the found
+    /// plugins that are not loaded: `disabled` where the player unticked them (or never ticked
+    /// them), `not loaded` where they are ticked but did not load.
     fn panel_rows(&self) -> Vec<PanelRow> {
         let found = self.found();
         let tick = |id: &str| -> Option<bool> { found.iter().find(|b| b.id == id).map(|b| b.on) };
         let mut list: Vec<PanelRow> = self
-            .plugins()
-            .into_iter()
-            .map(|info| PanelRow {
-                running: info.status == "running",
-                ticked: tick(&info.id),
-                info,
+            .built_in
+            .iter()
+            .map(|b| PanelRow {
+                info: PluginInfo {
+                    id: b.id.to_owned(),
+                    name: b.name.to_owned(),
+                    version: BUILT_IN.to_owned(),
+                    status: if b.on { "running" } else { "disabled" }.to_owned(),
+                    reason: None,
+                    permissions: Vec::new(),
+                    active: true,
+                    contexts: Vec::new(),
+                },
+                running: b.on,
+                ticked: Some(b.on),
+                built_in: Some(b.about),
             })
             .collect();
+        list.extend(self.plugins().into_iter().map(|info| PanelRow {
+            running: info.status == "running",
+            ticked: tick(&info.id),
+            info,
+            built_in: None,
+        }));
         for b in found {
             if !list.iter().any(|r| r.info.id == b.id) {
                 list.push(PanelRow {
@@ -2286,15 +2375,16 @@ impl PluginHost {
                     },
                     running: false,
                     ticked: Some(b.on),
+                    built_in: None,
                 });
             }
         }
         list
     }
 
-    /// The panel's tree from the host's state: a list of the loaded plugins and the found ones
-    /// (their names taking the width their version and state leave), the chosen one's reason
-    /// (why it stopped), the host's own switches, and the buttons: Enable (lit for a plugin that
+    /// The panel's tree from the host's state: a list of the client's own parts, the loaded plugins
+    /// and the found ones (their names taking the width their version and state leave), the chosen
+    /// one's reason (why it stopped, or what a part of the client does), the host's own switches, and the buttons: Enable (lit for a plugin that
     /// is not running), Disable (one that is ticked), Reload (one running) and Reload All (lit
     /// while any runs).
     fn panel_tree(&self) -> pyreal_plugin_api::UiNode {
@@ -2311,7 +2401,11 @@ impl PluginHost {
             .map(|r| {
                 let p = &r.info;
                 Value::List(vec![
-                    shown::plugin_cell(&p.name, shown::NAME),
+                    if r.built_in.is_some() {
+                        Value::from(p.name.as_str())
+                    } else {
+                        shown::plugin_cell(&p.name, shown::NAME)
+                    },
                     Value::from(p.version.as_str()),
                     // A running plugin outside its contexts waits for one of them.
                     if p.status == "running" && !p.active {
@@ -2323,6 +2417,7 @@ impl PluginHost {
             })
             .collect();
         let faulted = row.is_some_and(|r| r.info.status == "faulted");
+        let reloads = |r: &PanelRow| r.running && r.built_in.is_none();
         let node = |kind: &str| Value::map().with("kind", kind);
         // With no plugin to list, the panel says so.
         let none: Vec<Value> = if list.is_empty() {
@@ -2340,7 +2435,9 @@ impl PluginHost {
             let why = row.and_then(|r| r.info.reason.clone()).unwrap_or_default();
             let label = node("label").with("id", "reason");
             // A fault's reason is the plugin's error, its own words.
-            if faulted {
+            if let Some(about) = row.and_then(|r| r.built_in) {
+                label.with("text", about).with("tooltip", about)
+            } else if faulted {
                 label
                     .with("text", shown::quoted(&why, shown::LINE))
                     .with("color", shown::PLUGIN_COLOUR)
@@ -2357,8 +2454,8 @@ impl PluginHost {
                     "Disable",
                     row.is_some_and(|r| r.ticked == Some(true)),
                 ),
-                button("reload", "Reload", row.is_some_and(|r| r.running)),
-                button("reload_all", "Reload All", list.iter().any(|r| r.running)),
+                button("reload", "Reload", row.is_some_and(reloads)),
+                button("reload_all", "Reload All", list.iter().any(reloads)),
             ],
         );
         let v = node("window")
@@ -3373,6 +3470,10 @@ impl PluginHost {
     /// One frame (see the crate documentation).
     pub fn step(&mut self, frame: &mut HookFrame<'_>) {
         self.now = frame.local_time;
+        self.frame_gap = self
+            .last_frame
+            .replace(frame.local_time)
+            .map_or(0.0, |t| (frame.local_time - t).max(0.0));
         // The status board's changes before this frame are heard in it; this frame's, in the next.
         self.shared.status.begin_frame();
         // What was kept of the last frame's game.
@@ -3412,9 +3513,15 @@ impl PluginHost {
             },
             searching,
         );
+        let (mine, _) = self.frame_budgets();
         for s in &mut self.plugins {
             s.prints = 0;
-            s.state.frame_spent = std::time::Duration::ZERO;
+            s.state.frame_spent = if s.state.is_runner() {
+                std::time::Duration::ZERO
+            } else {
+                let past = s.state.frame_spent.saturating_sub(mine);
+                past.min(mine * MAX_DEBT_FRAMES)
+            };
         }
         if !frame.outcomes.is_empty() {
             tracing::debug!(target: "dereth::plugin::actions", "at {:.2}: {:?}", self.now, frame.outcomes);
@@ -3430,6 +3537,18 @@ impl PluginHost {
                     self.pending
                         .push_back(Pending::Reload(id.to_string(), Why::Reload));
                 }
+            }
+        }
+        if self.runner_back.is_some_and(|t| self.now >= t) {
+            self.runner_back = None;
+            if self
+                .slot(automation::metas::RUNNER)
+                .is_some_and(|s| s.state.status != Status::Running)
+            {
+                self.pending.push_back(Pending::Reload(
+                    automation::metas::RUNNER.to_owned(),
+                    Why::Builtin,
+                ));
             }
         }
         while let Some(op) = self.pending.pop_front() {
@@ -3688,6 +3807,12 @@ impl PluginHost {
                         n.flush_learned();
                     }
                     self.shared.automation = None;
+                    // A weakness table still on its way is that world's.
+                    self.weakness_request -= 1;
+                    // What the character left asked for is never carried out by the next.
+                    self.release_character(automation::NATIVE);
+                    self.route_lines.clear();
+                    self.window_words.clear();
                     self.automation_marks.clear();
                     self.selected_weakness = None;
                     self.flush();
@@ -3976,6 +4101,7 @@ impl PluginHost {
         for (target, e) in &events {
             self.dispatch(*target, e, frame);
         }
+        self.carry_on_long_work(frame);
         let attacking = {
             let c = &frame.world.combat;
             c.repeat_attacking
@@ -4602,7 +4728,7 @@ impl PluginHost {
                     }
                     let mut label = w.pwd.name.clone();
                     if n.health {
-                        if let Some(f) = reads::health(frame.world, frame.view, oid)
+                        if let Some(f) = reads::health_now(frame.world, frame.view, oid)
                             .get("fraction")
                             .as_f64()
                         {
@@ -5086,12 +5212,25 @@ impl PluginHost {
             // Past its share of the frame, or the plugins past theirs, or with events still
             // waiting before this one: it waits for a later frame.
             if !self.plugins[i].state.backlog.is_empty() || !self.may_enter(i) {
-                self.hold(i, e.clone());
+                let told = self.as_told(i, e);
+                self.hold(i, told.unwrap_or_else(|| e.clone()));
                 continue;
             }
             self.shared.answering = answers_the_player(e);
+            let told = self.as_told(i, e);
+            let e = told.as_ref().unwrap_or(e);
             let _ = self.enter(i, Some(frame), |vm, call| vm.deliver(call, e));
             self.shared.answering = false;
+        }
+    }
+
+    /// `e` as plugin `i` is told it, when that is not `e` itself: the account's name is told only
+    /// to a plugin whose manifest asks for it.
+    fn as_told(&self, i: usize, e: &Event) -> Option<Event> {
+        if self.plugins[i].state.knows_account() {
+            None
+        } else {
+            session::without_account(e)
         }
     }
 
@@ -5144,6 +5283,40 @@ impl PluginHost {
         }
     }
 
+    /// Carry the plugins' long work on in this frame ([`LONG_WORK_SHARE`]): while a plugin has
+    /// time left for it, and the plugins together have time left in the frame, its long work
+    /// waiting between pieces goes on, a piece an entry, each plugin's in turn.
+    fn carry_on_long_work(&mut self, frame: &HookFrame<'_>) {
+        let (mine, all) = self.frame_budgets();
+        let share = std::time::Duration::from_secs_f64(LONG_WORK_SHARE * self.frame_gap).min(mine);
+        for _ in 0..LONG_WORK_ROUNDS {
+            let mut carried = false;
+            for i in 0..self.plugins.len() {
+                let st = &self.plugins[i].state;
+                if st.status != Status::Running
+                    || !st.active
+                    || !st.backlog.is_empty()
+                    || st.frame_spent >= share
+                    || self.frame_spent >= all
+                {
+                    continue;
+                }
+                let now = self.now;
+                let due = st.timers.iter().filter(|(_, t)| t.soon && t.due <= now);
+                let Some(id) = due.map(|(id, _)| *id).min() else {
+                    continue;
+                };
+                self.plugins[i].state.timers.remove(&id);
+                let e = Event::new("task.timer", Value::map().with("id", id));
+                self.dispatch(Target::One(i), &e, frame);
+                carried = true;
+            }
+            if !carried {
+                break;
+            }
+        }
+    }
+
     /// Run one entry into plugin `i`'s VM, and account for a failure.
     fn enter<R>(
         &mut self,
@@ -5191,9 +5364,16 @@ impl PluginHost {
             // of the frame.
             let before = st.frame_spent;
             st.frame_spent += took;
-            *frame_spent += took;
+            // A plugin's entry past its budget is its own debt, never the runner's wait.
+            *frame_spent += if st.is_runner() || *loading {
+                took
+            } else {
+                took.min(mine.div_f64(PLUGIN_FRAME_BUDGETS))
+            };
             if before < mine && st.frame_spent >= mine && !*loading {
-                st.frame_overruns.push_back(*now);
+                if st.is_runner() {
+                    st.frame_overruns.push_back(*now);
+                }
                 tracing::debug!(target: "dereth::plugin", "{}: over its share of a frame ({:.1} ms); what is still due waits for the next",
                     st.manifest.id, mine.as_secs_f64() * 1000.0);
             }
@@ -5265,15 +5445,24 @@ impl PluginHost {
                 st.status = Status::Suspended(reason.clone());
                 st.backlog.clear();
                 st.log(format!("suspended: {reason}"));
-                (st.manifest.id.to_string(), reason)
+                (st.manifest.id.to_string(), reason, why)
             });
             (outcome, suspended)
         };
-        if let Some((id, reason)) = suspended {
+        if let Some((id, reason, why)) = suspended {
             self.release(&id);
-            self.tell(&format!(
-                "{id} was suspended ({reason}). /plugin reload {id} starts it again."
-            ));
+            // A busy machine, more often than the meta, takes the runner's time.
+            let back = (id == automation::metas::RUNNER && why != Suspension::Faults).then(|| {
+                let (mut wait, last) = self.runner_wait;
+                if self.now - last > wait + RUNNER_BACK.1 {
+                    wait = RUNNER_BACK.0;
+                }
+                self.runner_wait = ((wait * 2.0).min(RUNNER_BACK.1), self.now);
+                self.runner_back = Some(self.now + wait);
+                format!("It starts again in {wait:.0} seconds.")
+            });
+            let back = back.unwrap_or_else(|| format!("/plugin reload {id} starts it again."));
+            self.tell(&format!("{id} was suspended ({reason}). {back}"));
             self.host_log(format!("{id} suspended: {reason}"));
             if id == automation::metas::RUNNER {
                 if let Some(n) = self.shared.automation.as_mut() {
@@ -5392,7 +5581,11 @@ impl PluginHost {
         let Some(engine) = self.engines.iter().find(|e| e.handles(&entry)) else {
             return self.refuse(&what, &format!("no engine here runs its entry {entry}"));
         };
-        let vm = match engine.instantiate(self.config.limits) {
+        let mut limits = self.config.limits;
+        if builtin && what == automation::metas::RUNNER {
+            limits.stop_ms = 0.0;
+        }
+        let vm = match engine.instantiate(limits) {
             Ok(vm) => vm,
             Err(e) => return self.refuse(&what, &e.to_string()),
         };
@@ -5712,9 +5905,16 @@ impl PluginHost {
                     .into_iter()
                     .filter(|b| !list.iter().any(|p| p.id == b.id))
                     .collect();
-                if list.is_empty() && off.is_empty() {
+                if list.is_empty() && off.is_empty() && self.built_in.is_empty() {
                     let none = NO_PLUGINS.to_owned();
                     self.tell(&none);
+                }
+                for b in self.built_in.clone() {
+                    self.tell(&if b.on {
+                        format!("{} {BUILT_IN} running", b.id)
+                    } else {
+                        format!("{} {BUILT_IN} disabled (/plugin enable {})", b.id, b.id)
+                    });
                 }
                 for b in off {
                     let state = if b.on { "not loaded" } else { "disabled" };

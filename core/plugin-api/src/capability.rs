@@ -36,12 +36,16 @@ pub enum HostCapability {
     AudioPlay,
     /// The client's own move-to machine.
     NavMoveto,
+    /// The client can sit for a rest and stand again.
+    NavSit,
     /// Journeys planned and carried out by the client: walking, portals and recalls.
     NavJourney,
     /// The client's walking routes and lines of sight, answered without moving.
     NavPath,
     /// The character list, and logging in and out.
     SessionPregame,
+    /// The name of the account signed in, for a plugin whose manifest lists it.
+    SessionAccount,
     /// The bus between the clients on one machine.
     PeersLocal,
     /// The plugin's own HTTPS fetches.
@@ -75,7 +79,7 @@ pub enum HostCapability {
 }
 
 impl HostCapability {
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 33] = [
         Self::Core,
         Self::UiWindow,
         Self::UiHud,
@@ -90,9 +94,11 @@ impl HostCapability {
         Self::WorldLight,
         Self::AudioPlay,
         Self::NavMoveto,
+        Self::NavSit,
         Self::NavJourney,
         Self::NavPath,
         Self::SessionPregame,
+        Self::SessionAccount,
         Self::PeersLocal,
         Self::NetHttp,
         Self::Messages,
@@ -126,9 +132,11 @@ impl HostCapability {
             Self::WorldLight => "world.light",
             Self::AudioPlay => "audio.play",
             Self::NavMoveto => "nav.moveto",
+            Self::NavSit => "nav.sit",
             Self::NavJourney => "nav.journey",
             Self::NavPath => "nav.path",
             Self::SessionPregame => "session.pregame",
+            Self::SessionAccount => "session.account",
             Self::PeersLocal => "peers.local",
             Self::NetHttp => "net.http",
             Self::Messages => "messages",
@@ -156,9 +164,11 @@ impl HostCapability {
     #[must_use]
     pub const fn since(self) -> ApiVersion {
         match self {
+            Self::SessionAccount => ApiVersion::new(0, 17),
             Self::UiImmediate | Self::UiImmediateText => ApiVersion::new(0, 8),
             Self::AudioPlay => ApiVersion::new(0, 11),
             Self::Status => ApiVersion::new(0, 16),
+            Self::NavSit => ApiVersion::new(0, 17),
             Self::WorldPicks
             | Self::UiCamera
             | Self::WorldLight
@@ -267,6 +277,7 @@ impl HostCapability {
                  WAV file of its package, at a volume, under the player's own sound settings."
             }
             Self::NavMoveto => "The client's own move-to machine.",
+            Self::NavSit => "Sit for a rest (`nav.sit`) and stand again on stopping or interruption.",
             Self::NavJourney => {
                 "Journeys the client plans and carries out: walking round what is in the way, \
                  portals and the character's recalls."
@@ -275,6 +286,9 @@ impl HostCapability {
                 "The client's walking route to a place or an object, round walls and through                  doors, and whether a straight line between two places is clear: answered                  without moving."
             }
             Self::SessionPregame => "The character list, and logging in and out.",
+            Self::SessionAccount => {
+                "The name of the account signed in, given only to a plugin whose manifest lists this. The player is told before it is installed."
+            }
             Self::PeersLocal => "The bus between the clients on one machine.",
             Self::NetHttp => "The plugin's own HTTPS fetches.",
             Self::Messages => "The read-only decoded message stream.",

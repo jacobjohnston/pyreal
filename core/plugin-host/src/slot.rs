@@ -34,6 +34,9 @@ impl Status {
 pub struct Timer {
     pub due: f64,
     pub every: Option<f64>,
+    /// Long work waiting between its pieces (`task.soon`): it may go on in the frame it was set
+    /// in, while the plugin has time left for long work there.
+    pub soon: bool,
 }
 
 /// One declared window.
@@ -253,6 +256,13 @@ impl SlotState {
     #[must_use]
     pub fn is_runner(&self) -> bool {
         self.builtin && self.manifest.id.as_str() == crate::automation::metas::RUNNER
+    }
+
+    /// Whether it is given the account's name: its manifest asks for it, or it is the client's own
+    /// meta runner, whose metas know the account by a hash of it.
+    #[must_use]
+    pub fn knows_account(&self) -> bool {
+        self.is_runner() || self.manifest.asks_for_account()
     }
 
     /// Whether the plugin may do what `p` covers: everything, but HTTPS only when its manifest

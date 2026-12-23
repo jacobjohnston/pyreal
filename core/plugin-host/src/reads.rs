@@ -353,44 +353,87 @@ fn public_iid(w: &Weenie, key: u32) -> Option<u32> {
     .map(|v| v.0)
 }
 
+/// `{ current, max, fraction }` of whole figures.
+fn whole_health(cur: u32, max: u32) -> Value {
+    Value::map().with("current", cur).with("max", max).with(
+        "fraction",
+        if max == 0 {
+            Value::Nil
+        } else {
+            Value::from(f64::from(cur) / f64::from(max))
+        },
+    )
+}
+
+/// The health the client follows as it changes: the player's, a fellow's or the selected object's.
+fn followed_health(
+    world: &World,
+    view: &dyn pyreal_client_contract::GameView,
+    id: ObjectId,
+) -> Option<Value> {
+    if view.player() == Some(id) {
+        if let Some((cur, max)) = view.vital(id, pyreal_client_contract::view::Vital::Health) {
+            return Some(whole_health(cur, max));
+        }
+    }
+    if let Some(f) = view.fellowship() {
+        if let Some(m) = f.members.iter().find(|m| m.id == id) {
+            return Some(whole_health(m.current_health, m.max_health));
+        }
+    }
+    if world.selected == Some(id) {
+        if let (Some(fraction), _) = view.selected_meters() {
+            return Some(Value::map().with("fraction", f64::from(fraction)));
+        }
+    }
+    None
+}
+
+/// The health `id`'s last appraisal told, or nil.
+fn appraised_health(world: &World, id: ObjectId) -> Value {
+    world
+        .appraisal
+        .get(id)
+        .and_then(|a| a.creature_profile.as_ref())
+        .map_or(Value::Nil, |c| whole_health(c.health, c.max_health))
+}
+
 /// What the client knows of `id`'s health: `{ current, max, fraction }` from the fellowship's
 /// figures for a fellow, from the last appraisal for a creature, or `{ fraction }` from the
 /// selected object's health bar when it is the one selected; nil when it knows nothing.
 #[must_use]
 pub fn health(world: &World, view: &dyn pyreal_client_contract::GameView, id: ObjectId) -> Value {
-    let whole = |cur: u32, max: u32| {
-        Value::map().with("current", cur).with("max", max).with(
-            "fraction",
-            if max == 0 {
-                Value::Nil
-            } else {
-                Value::from(f64::from(cur) / f64::from(max))
-            },
-        )
+    followed_health(world, view, id).unwrap_or_else(|| appraised_health(world, id))
+}
+
+/// [`health`], with the share a world with the health bars extension last sent for `id` before the
+/// one its last appraisal told.
+#[must_use]
+pub fn health_now(
+    world: &World,
+    view: &dyn pyreal_client_contract::GameView,
+    id: ObjectId,
+) -> Value {
+    if let Some(followed) = followed_health(world, view, id) {
+        return followed;
+    }
+    let Some(share) = world.healths.named(id).map(f64::from) else {
+        return appraised_health(world, id);
     };
-    if view.player() == Some(id) {
-        if let Some((cur, max)) = view.vital(id, pyreal_client_contract::view::Vital::Health) {
-            return whole(cur, max);
-        }
-    }
-    if let Some(f) = view.fellowship() {
-        if let Some(m) = f.members.iter().find(|m| m.id == id) {
-            return whole(m.current_health, m.max_health);
-        }
-    }
-    if world.selected == Some(id) {
-        if let (Some(fraction), _) = view.selected_meters() {
-            return Value::map().with("fraction", f64::from(fraction));
-        }
-    }
-    if let Some(c) = world
+    let now = Value::map().with("fraction", share);
+    match world
         .appraisal
         .get(id)
         .and_then(|a| a.creature_profile.as_ref())
+        .filter(|c| c.max_health > 0)
     {
-        return whole(c.health, c.max_health);
+        Some(c) => {
+            #[allow(clippy::cast_possible_truncation)] // a share from 0 to 1 of a u32
+            let current = (share * f64::from(c.max_health)).round() as i64;
+            now.with("current", current).with("max", c.max_health)
+        }
+        None => now,
     }
-    Value::Nil
 }
 
 /// The spells an appraisal of `id` listed, by id.

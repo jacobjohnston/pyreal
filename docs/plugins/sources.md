@@ -105,6 +105,10 @@ A host takes a zip only when all of these hold, and keeps nothing otherwise:
 A host or a launcher that installs from sources adds a rule of its own, and may add more (Pyreal's
 are in [packages.md](packages.md#installing-from-a-source-the-launcher)):
 
+- **The player is told what a plugin can reach before it is installed.** Pyreal's Plugins screen
+  names the websites in its `[net] domains`, and says when it lists `session.account`, and installs
+  it only at the player's word, from a source or from a file. An update is asked about when it adds
+  to either. A plugin in a folder shows the same on its row.
 - **An installed plugin updates only from the source it came from**, and only to a release whose
   version takes precedence over the one installed (SemVer's precedence: a pre-release below its
   release, build metadata ignored). Another source listing the same id offers nothing for it.

@@ -440,8 +440,14 @@ fn limits() -> String {
             (
                 "time budget",
                 format!("{} ms", lim.call_budget_ms),
-                "how long one entry (loading, or delivering one event) may run before it is \
-                 stopped (the host's default)",
+                "how long one entry (loading, or delivering one event) should take: time \
+                 past it is carried into the plugin's share of later frames (the host's default)",
+            ),
+            (
+                "stop",
+                format!("{} ms", lim.stop_ms),
+                "where an entry is stopped, or its budget where that is longer (the host's \
+                 default)",
             ),
             (
                 "compiled work",

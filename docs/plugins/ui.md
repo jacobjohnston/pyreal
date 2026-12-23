@@ -382,7 +382,8 @@ press on one of its windows, one of its commands typed, bound to a key or put on
 player opening its main window from the plugin bar). `win:show()` opens a window only while the
 plugin answers the player; shown of the plugin's own accord (as it loads, on a timer, on a game
 event), it stays closed. The player opens a plugin's main window from the plugin bar, and a
-plugin opens the rest, and its HUDs, as it answers them. A window the player had open opens again
+plugin opens the rest, and its HUDs, as it answers them. A window with `auto_open = false` (API 0.17)
+stays closed when a click or a command builds it, until `win:show()` in that same answer. A window the player had open opens again
 when its plugin is reloaded and declares it again; at the next start, every window is closed.
 Logging out closes every plugin window and HUD that is open, and the plugin panel; the plugin hears
 `session.logout`, and each stays closed until the player opens it again.

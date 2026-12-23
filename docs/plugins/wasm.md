@@ -15,7 +15,7 @@ one source of two files, generated from it and checked against it by the test su
 can drift:
 
 - [`wit/dereth-plugin.wit`](wit/dereth-plugin.wit): package `dereth:plugin`, versioned as the API
-  (`0.16.0`). The interface `host` has one function per operation, each answering
+  (`0.17.0`). The interface `host` has one function per operation, each answering
   `result<T, string>`: the error is the text a Lua plugin would see raised (a missing permission,
   a wrong argument), or `pending` from an operation whose answer is still being read (`data-landblock`,
   `data-cell`): no failure, but the answer to ask for again, from the next frame on
@@ -104,12 +104,13 @@ Its sources are not part of the package (a package holds no source files but Lua
    whose work grows with an operand costs by that operand too: filling, copying or
    initialising memory a unit for every 64 bytes, growing memory 1,024 units a page, and filling,
    copying, initialising or growing a table a unit an element. Each `deliver` is given 100,000
-   units per millisecond of the call budget (400,000 by default), and `init` (and the `deliver` of
-   `context.begin`) twenty-five times that; a module that runs out traps and the entry fails as over its budget. The count is the same on
+   units per millisecond up to its stop, the larger of its budget and 100 ms (10,000,000 by
+   default; the budget of `init`, and of the `deliver` of `context.begin`, is twenty-five times a
+   call's); a module that runs out traps and the entry fails as stopped. The count is the same on
    every host, so a plugin stopped for its own work stops at the same point everywhere. The host's
    time answering the module's calls is the entry's too: it is taken from the fuel where the
-   runtime allows, and the entry is stopped once that time alone is past the budget. A 64-bit
-   memory or table is refused. `task-budget-left` answers the milliseconds left: the fuel left
+   runtime allows, and the entry is stopped once that time alone is past the stop. A 64-bit
+   memory or table is refused. `task-budget-left` answers the milliseconds of the budget left: its fuel left
    at 100,000 units a millisecond, or what the host's time has left of the budget where that is
    less.
 5. **Runs it** in the host's WebAssembly runtime: on the desktop an interpreter (`wasmi`).
@@ -120,7 +121,7 @@ The ABI a compiled plugin's core module is made to is the component model's cano
 32-bit memory, with UTF-8 strings, under the names wit-component gives a core module's imports and
 exports (its plain names: `init`, `deliver`, `cabi_realloc`, `cabi_post_<export>`, and an import
 module named for its interface); the newer `cm32p2` names are not read. It is versioned with the
-interface: the version an import module names (`@0.16.0`) is the ABI's too, read by its major and
+interface: the version an import module names (`@0.17.0`) is the ABI's too, read by its major and
 minor numbers, and a change to it comes only with a new interface version.
 
 - **Imports.** Each operation is a function of the module `dereth:plugin/host@<version>`, named as
@@ -148,8 +149,8 @@ The host adds an export of its own to count the work (`dereth_fuel`, a 64-bit gl
 module's custom sections; a module must not use that name.
 
 A trap (a panic in the plugin, a runaway loop, memory exhausted) fails the entry as a Lua error
-would: the chat says so, and repeated faults suspend the plugin. A runaway loop is stopped over its
-budget, as a Lua entry is (`stopped_over_budget`). Any other trap, and an error the plugin's `init`
+would: the chat says so, and repeated faults suspend the plugin. A runaway loop is stopped at its
+stop, as a Lua entry is (`stopped_over_budget`). Any other trap, and an error the plugin's `init`
 or `deliver` answers, is a fault whose line in a test case's record names no file and no line:
 `fault <id> <message>`, the message's first line, for a trap in the engine's own words
 (``wasm `unreachable` instruction executed``, `integer divide by zero`), which differ from one

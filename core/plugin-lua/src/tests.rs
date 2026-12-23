@@ -68,13 +68,15 @@ struct Recorder {
     items: BTreeMap<i64, (&'static str, Option<i64>)>,
     /// The capabilities it says it offers.
     offers: Vec<&'static str>,
+    /// What the meta runner's poll is answered with.
+    poll: Value,
 }
 
 impl HostCalls for Recorder {
     fn call(&mut self, op: &str, args: &[Value]) -> Result<Value, CallError> {
         self.calls.push((op.to_owned(), args.to_vec()));
         match op {
-            "task.timer" => {
+            "task.timer" | "task.soon" => {
                 self.next_timer += 1;
                 Ok(Value::Int(self.next_timer))
             }
@@ -131,6 +133,13 @@ impl HostCalls for Recorder {
                     _ => Value::Nil,
                 })
             }
+            "automation.metas_poll" => Ok(self.poll.clone()),
+            "automation.running" => Ok(Value::from("running")),
+            // A word that keeps a setting on a slow disk.
+            "automation.command" => {
+                self.clock.advance(STALLED * 6);
+                Ok(Value::map().with("ok", true))
+            }
             "commands.add" => Err(CallError::Failed(
                 "commands.add is not available here".into(),
             )),
@@ -167,6 +176,8 @@ fn vm_of(host: &Recorder, call_budget_ms: f64) -> Box<dyn ScriptInstance> {
     let limits = Limits {
         memory_bytes: 8 << 20,
         call_budget_ms,
+        // Stopped at the budget itself, so the cases about the stop run in a budget's time.
+        stop_ms: 0.0,
         profile: false,
     };
     Box::new(LuauInstance::with_clock(limits, host.clock.clone()).expect("vm"))
@@ -317,6 +328,127 @@ fn a_short_entry_the_system_stalls_is_not_over_its_budget() {
     assert_eq!(host.console, ["done\t5050"]);
 }
 
+/// Behaviour: none (a unit check of the budget's measure: past the budget is not past the stop).
+#[test]
+fn an_entry_past_its_budget_runs_on_to_the_stop_and_a_runaway_one_is_stopped_there() {
+    let mut host = Recorder::default();
+    let limits = Limits {
+        memory_bytes: 8 << 20,
+        call_budget_ms: 4.0,
+        ..Limits::default()
+    };
+    let mut vm = LuauInstance::with_clock(limits, host.clock.clone()).expect("vm");
+    // Each read of 0xDEAD costs ten milliseconds of the host's time, and each loop is work enough
+    // to be past the least an overrun needs.
+    vm.load(
+        &mut host,
+        "main.lua",
+        "local function heavy(reads)\n\
+           local n = 0\n\
+           for r = 1, reads do\n\
+             for i = 1, 400 do n = n + i end\n\
+             local _ = game.world:get(0xDEAD)\n\
+           end\n\
+           print('done', reads, task.budget_left())\n\
+         end\n\
+         on('slow', function() heavy(5) end)\n\
+         on('runaway', function() heavy(15) end)",
+    )
+    .expect("load");
+    vm.deliver(&mut host, &Event::new("slow", Value::map()))
+        .expect("fifty milliseconds is past the budget, short of the stop");
+    assert_eq!(host.console, ["done\t5\t0"]);
+    let err = vm
+        .deliver(&mut host, &Event::new("runaway", Value::map()))
+        .expect_err("a hundred and fifty milliseconds is past the stop");
+    assert_eq!(err.kind, ScriptErrorKind::Budget);
+    assert_eq!(host.console.len(), 1, "{:?}", host.console);
+}
+
+/// Behaviour: none (a unit check: what the budget's stop cut off is done in the next check).
+#[test]
+fn a_metas_check_stopped_in_the_middle_goes_on_in_the_next() {
+    let mut host = Recorder {
+        clock: TestClock::ticking(),
+        ..Recorder::default()
+    };
+    let mut vm = vm_of(&host, 4.0);
+    vm.load(
+        &mut host,
+        "main.lua",
+        r#"
+local M = require("dereth.meta")
+local say = function(t) return M.lua(function() print(t) end) end
+local slow = 2
+local stall = M.lua(function()
+	slow = slow - 1
+	while slow >= 0 do end
+end)
+local m = M.new{ once = true, states = {
+	Default = {
+		{ M.always(), M.multiple(say("one"), M.multiple(stall, say("two"), stall, say("three")), say("four")) },
+		{ M.chat_match("hello"), say("heard") },
+		{ M.always(), M.set_state("Next") },
+	},
+	Next = { { M.always(), say("next") } },
+} }
+m.chat = { "hello" }
+on("chat.line", function() m:check() end)
+"#,
+    )
+    .expect("load");
+    let go = Event::new("chat.line", Value::map().with("text", ""));
+    vm.deliver(&mut host, &go).expect_err("the stop");
+    assert_eq!(host.console, ["one"]);
+    vm.deliver(&mut host, &go).expect_err("the stop");
+    assert_eq!(host.console, ["one", "two"]);
+    vm.deliver(&mut host, &go).expect("the rest");
+    assert_eq!(host.console, ["one", "two", "three", "four", "heard"]);
+    vm.deliver(&mut host, &go).expect("the next state");
+    assert_eq!(host.console.last().map(String::as_str), Some("next"));
+}
+
+/// Behaviour: none (a unit check of the budget's measure: the host's work is not the meta's).
+#[test]
+fn a_metas_words_that_keep_settings_do_not_run_its_runner_out_of_time() {
+    let mut host = Recorder {
+        clock: TestClock::ticking(),
+        ..Recorder::default()
+    };
+    let mut vm = vm_of(&host, 4.0);
+    vm.load(&mut host, "main.lua", "require('pyreal.metas_runner')")
+        .expect("load");
+    let entry = |kind: &str, data: Value| Value::map().with("kind", kind).with("data", data);
+    let word = |i: i64| entry("chat", format!("/ra lootname add Key {i}").into());
+    let rule = Value::map()
+        .with("state", "Default")
+        .with("condition", entry("always", 0.into()))
+        .with(
+            "action",
+            entry("multiple", Value::List((0..5).map(word).collect())),
+        );
+    let choose = Value::map()
+        .with("kind", "choose")
+        .with("name", "Words")
+        .with("meta", Value::map().with("rules", Value::List(vec![rule])));
+    host.poll = Value::map()
+        .with("asks", Value::List(vec![choose]))
+        .with("on", true);
+    let tick = |id: i64| Event::new("task.timer", Value::map().with("id", id));
+    for _ in 0..3 {
+        for id in 1..=host.next_timer {
+            vm.deliver(&mut host, &tick(id)).expect("no overrun");
+        }
+        host.poll = Value::map().with("on", true);
+    }
+    let said = host
+        .ops()
+        .iter()
+        .filter(|o| **o == "automation.command")
+        .count();
+    assert_eq!(said, 5, "{:?}", host.console);
+}
+
 /// Behaviour: none (a unit check of the budget's measure; `core/budget-left` pins the call).
 #[test]
 fn a_plugin_reads_how_much_of_its_entrys_budget_is_left() {
@@ -360,13 +492,21 @@ fn a_plugin_reads_how_much_of_its_entrys_budget_is_left() {
 #[test]
 fn a_long_built_in_is_stopped_by_the_budget_and_answers_as_it_did() {
     let needle = "string.rep('a', 2 ^ 17) .. 'b'";
-    for (name, call) in [
-        ("find", format!("string.find(s, {needle}, 1, true)")),
-        ("find", format!("s:find({needle})")),
-        ("split", format!("string.split(s, {needle})")),
+    // Stopped at the budget itself (a load's 25 milliseconds here), and at a stop past it.
+    for (name, call, stop_ms) in [
+        ("find", format!("string.find(s, {needle}, 1, true)"), 0.0),
+        ("find", format!("s:find({needle})"), 0.0),
+        ("split", format!("string.split(s, {needle})"), 0.0),
+        ("split", format!("string.split(s, {needle})"), 30.0),
     ] {
         let mut host = Recorder::ticking();
-        let mut vm = vm_of(&host, 1.0);
+        let limits = Limits {
+            memory_bytes: 8 << 20,
+            call_budget_ms: 1.0,
+            stop_ms,
+            profile: false,
+        };
+        let mut vm = LuauInstance::with_clock(limits, host.clock.clone()).expect("vm");
         let err = vm
             .load(
                 &mut host,
@@ -782,6 +922,37 @@ fn a_player_field_read_twice_in_an_entry_is_asked_of_the_host_once() {
         host.console,
         ["Tester\tTester\tnil\tnil", "Tester\tTester\tnil\tnil"]
     );
+}
+
+/// Behaviour: none (the profile summary includes spikes even outside the busiest rows).
+#[test]
+fn the_profile_reports_the_longest_entry_and_host_call_even_if_rare() {
+    use std::time::Duration;
+    let p = crate::profile::Profile::default();
+    p.begin(Duration::ZERO);
+    let d = Duration::from_millis(1);
+    for i in 0..13 {
+        for _ in 0..5 {
+            p.host_call(&format!("common{i}"), d, d);
+            p.end(&format!("frequent{i}"), d, 0, d);
+        }
+    }
+    p.host_call("nav.walkable", d * 2, d * 2);
+    p.end("task.timer", d * 3, 0, d * 3);
+    let table = p.table(Duration::from_secs(1), 0);
+    let summary = table.lines().next().unwrap();
+    assert!(
+        summary.contains("longest entry task.timer 3.00 ms"),
+        "{table}"
+    );
+    assert!(
+        summary.contains("longest host call nav.walkable 2.00 ms"),
+        "{table}"
+    );
+    assert!(!table
+        .lines()
+        .skip(1)
+        .any(|l| l.contains("task.timer") || l.contains("nav.walkable")));
 }
 
 /// Behaviour: none (a unit check of the bindings' cost: the game is the frame's for an entry).
@@ -1427,4 +1598,78 @@ fn a_routes_stretch_of_places_of_two_forms_reaches_the_host_as_a_list() {
                 .with("z", 0_i64),
         ])
     );
+}
+
+/// Behaviour: none (unit check of cooperative scheduling on the VM clock).
+#[test]
+fn a_checkpoint_defers_only_a_spawned_task_that_spent_its_slice() {
+    let mut host = Recorder::default();
+    let mut vm = vm_of(&host, 4.0);
+    vm.load(
+        &mut host,
+        "main.lua",
+        "on('look', function()
+            task.spawn(function()
+                task.checkpoint()
+                print('fresh')
+                local _ = game.world:get(0xBEEF)
+                task.checkpoint()
+                print('continued')
+            end)
+            task.checkpoint()
+            print('handler')
+        end)",
+    )
+    .expect("load");
+    vm.deliver(&mut host, &Event::new("look", Value::map()))
+        .expect("handler");
+    assert_eq!(host.console, ["fresh", "handler"]);
+    assert_eq!(host.next_timer, 1);
+    assert!(host.calls.iter().any(|(op, _)| op == "task.soon"));
+    vm.deliver(
+        &mut host,
+        &Event::new("task.timer", Value::map().with("id", 1_i64)),
+    )
+    .expect("continuation");
+    assert_eq!(host.console, ["fresh", "handler", "continued"]);
+}
+
+/// A script that runs out of memory leaves no room for the error's own text, which came as "<nil>".
+#[test]
+fn running_out_of_memory_always_says_so() {
+    // Where the memory runs out moves with the room there is.
+    for step in 0..12 {
+        let mut host = Recorder::default();
+        let limits = Limits {
+            memory_bytes: (4 << 20) + step * 1111,
+            call_budget_ms: 50.0,
+            stop_ms: 0.0,
+            profile: false,
+        };
+        let mut vm = LuauInstance::with_clock(limits, host.clock.clone()).expect("vm");
+        let ended = vm.load(
+            &mut host,
+            "main.lua",
+            "print(pcall(require('dereth.expr').eval, \
+             'setvar[x,`exec[getvar[x]]`]; exec[getvar[x]]'))",
+        );
+        match ended {
+            Err(e) => {
+                assert_eq!(e.kind, ScriptErrorKind::Memory, "{}", e.message);
+                assert!(e.message.contains("not enough memory"), "{}", e.message);
+            }
+            Ok(()) => assert!(host.console[0].starts_with("false\t"), "{:?}", host.console),
+        }
+    }
+}
+
+/// A script that raises nil itself did not run out of memory.
+#[test]
+fn an_error_without_a_text_is_not_taken_for_memory() {
+    let mut host = Recorder::default();
+    let mut vm = LuauInstance::with_clock(Limits::default(), host.clock.clone()).expect("vm");
+    let e = vm
+        .load(&mut host, "main.lua", "error(nil)")
+        .expect_err("raised");
+    assert_eq!(e.kind, ScriptErrorKind::Runtime, "{}", e.message);
 }

@@ -1258,6 +1258,60 @@ fn removing_a_plugin_whose_hand_edited_id_is_dots_keeps_the_folder_above() {
     );
 }
 
+/// What a package asks for is told whole before it is installed, and only what is new in an update;
+/// an update that newly asks for the account's name is never applied on its own.
+#[test]
+fn a_package_says_the_websites_and_account_it_asks_for_before_it_is_installed() {
+    let dir = Scratch::new("asks");
+    let mut shelf = with_other_source(&dir);
+    let plain = zip("org.example.meter", "1.0.0", "0.7", CHAT);
+    assert_eq!(shelf.asks(&plain), None);
+    assert_eq!(shelf.asks(b"no zip"), None);
+    let one = "[net]\ndomains = [\"example.org\"]\n";
+    let first = zip("org.example.meter", "1.1.0", "0.7", one);
+    let asks = shelf.asks(&first).expect("it can reach a website");
+    assert_eq!(asks.domains, ["example.org"]);
+    assert!(!asks.account && !asks.update);
+    shelf
+        .record_read(OTHER, Ok(list(&[&first])), 1)
+        .expect("recorded");
+    shelf
+        .install(OTHER, "org.example.meter", &first)
+        .expect("installed");
+    assert_eq!(shelf.asks(&first), None, "agreed to already");
+
+    let account = "[capabilities]\noptional = [\"session.account\"]\n";
+    let next = zip(
+        "org.example.meter",
+        "1.2.0",
+        "0.7",
+        &format!("{one}{account}"),
+    );
+    let asks = shelf.asks(&next).expect("it newly asks for the account");
+    assert!(asks.domains.is_empty() && asks.account && asks.update);
+    shelf.set_auto_update(AutoUpdate::All).expect("set");
+    let mut walk = Refresh::new(&shelf);
+    let mut at = walk.next(&mut shelf, None, 2);
+    while let Some(d) = at {
+        let got = match d.url.as_str() {
+            OTHER => Ok(list(&[&next])),
+            u if u.ends_with("org.example.meter.zip") => Ok(next.clone()),
+            _ => Err("not there".to_owned()),
+        };
+        at = walk.next(&mut shelf, Some(got), 2);
+    }
+    assert!(walk.said(&shelf).contains("asks for more than before"));
+    let version = |s: &Shelf| {
+        s.get("org.example.meter")
+            .map(|p| p.release.version.clone())
+    };
+    assert_eq!(version(&shelf).as_deref(), Some("1.1.0"));
+    // At the player's word.
+    shelf.update("org.example.meter", &next).expect("updated");
+    assert_eq!(version(&shelf).as_deref(), Some("1.2.0"));
+    assert!(shelf.view().installed[0].account);
+}
+
 #[test]
 fn a_plugin_needing_a_feature_this_client_lacks_says_which_and_does_not_install() {
     let dir = Scratch::new("needs-feature");

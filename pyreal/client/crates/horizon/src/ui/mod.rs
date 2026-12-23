@@ -21,6 +21,7 @@ pub mod discovery;
 pub mod dungeon;
 pub mod dungeon_view;
 pub mod edit;
+pub mod exploration;
 pub mod explore;
 pub mod game;
 pub mod hide;
@@ -691,6 +692,11 @@ impl HorizonUi {
             } else {
                 self.windows.monsters.left_world();
             }
+            self.windows.exploration_shown = exploration::has_markers(state);
+            if self.windows.exploration_shown {
+                self.windows.exploration.load_for(dir, state);
+                self.windows.exploration.follow(state);
+            }
             self.windows
                 .sort_rules
                 .load_for(dir, &state.address, &state.name);
@@ -827,6 +833,10 @@ impl HorizonUi {
         if self.hidden.is_some() {
             *ctx.drag = None;
         }
+        // One switch, on the Settings window and the Plugins screen alike, on every screen.
+        self.windows.rynthsuite = self.options.rynthsuite;
+        self.windows.options_page.rynthsuite = self.options.rynthsuite;
+        self.worlds.rynthsuite = self.options.rynthsuite;
         match self.screen {
             Screen::Worlds => {
                 let view = self.front_door.clone().unwrap_or_default();
@@ -1139,8 +1149,6 @@ impl HorizonUi {
                 self.hud.ending.threshold = self.options.effects_ending;
                 self.windows.options_page.low_health = self.options.low_health;
                 self.windows.options_page.death_recap_opens = self.options.death_recap_opens;
-                self.windows.rynthsuite = self.options.rynthsuite;
-                self.windows.options_page.rynthsuite = self.options.rynthsuite;
                 self.hud.spell_rows = self.options.spell_rows;
                 self.hud.status_style = self.options.status_style;
                 self.hud.combat_numbers.switches = self.options.combat_numbers;

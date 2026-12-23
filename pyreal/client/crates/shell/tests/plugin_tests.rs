@@ -1081,6 +1081,58 @@ fn the_rynthsuite_switch_in_options_stops_the_run_and_a_start_is_refused_while_i
     c.finish();
 }
 
+/// RynthSuite on the plugin panel is the Enable RynthSuite option: each shows the other's change,
+/// and either stops the run.
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn rynthsuite_on_the_plugin_panel_is_the_switch_in_options() {
+    use pyreal_plugin_host::UiInput;
+    let mut c = Client::automating("panel-switch");
+    c.host().show_panel();
+    c.frames(2);
+    let state = |c: &mut Client| {
+        let dump = c
+            .host()
+            .window("dereth.plugins", "panel")
+            .map(|w| w.tree.dump())
+            .unwrap_or_default();
+        ["running", "disabled"]
+            .into_iter()
+            .find(|s| dump.contains(&format!(r#"["RynthSuite","Built-In","{s}"]"#)))
+            .expect("RynthSuite's row, first")
+    };
+    let on_panel = |c: &mut Client, input: UiInput| {
+        c.host()
+            .ui_input("dereth.plugins", "panel", input)
+            .expect("taken");
+        c.frames(3);
+    };
+    let button = |node: &str| UiInput::Click { node: node.into() };
+    assert_eq!(state(&mut c), "running");
+    on_panel(
+        &mut c,
+        UiInput::Select {
+            node: "plugins".into(),
+            rows: vec![1],
+            column: None,
+        },
+    );
+    on_panel(&mut c, button("disable"));
+    assert!(!c.horizon().ui.options.rynthsuite, "the option");
+    assert_eq!(state(&mut c), "disabled");
+    assert_eq!(
+        c.status().phase,
+        pyreal_automation::Phase::Stopped("Stopped because RynthSuite was turned off.".into())
+    );
+    on_panel(&mut c, button("enable"));
+    assert!(c.horizon().ui.options.rynthsuite, "the option");
+    let ui = c.shell.horizon.ui.as_mut().expect("Horizon");
+    ui.apply_settings(&[("rynthsuite".to_owned(), "false".to_owned())]);
+    c.frames(3);
+    assert_eq!(state(&mut c), "disabled", "the panel follows the option");
+    c.finish();
+}
+
 /// A plugin that says, on its command, whether the door stands open.
 const DOOR_READER: &str = r#"
 commands.add("door", "is the door open", function()

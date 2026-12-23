@@ -1,4 +1,4 @@
-# Dereth plugins: the specification (0.16)
+# Dereth plugins: the specification (0.17)
 
 **Provenance: design.** The plugin interface is this client's own addition, not the original's; every statement here is what a host must do, and the conformance suite pins it.
 
@@ -13,7 +13,7 @@ plugins inside another program. Each host says which capabilities it backs, and 
 that rather than assuming. A plugin written against this document runs in every host that passes
 the conformance profiles it needs.
 
-**The API version is `0.16`.** A plugin written for `0.1` to `0.15` runs unchanged. From 0.7 on, a
+**The API version is `0.17`.** A plugin written for `0.1` to `0.16` runs unchanged. From 0.7 on, a
 minor version only adds; only a major removes or changes anything, and 1.0 will run every 0.x
 plugin. A plugin written for a newer API is refused, and the player is told why
 ([API versions](manifest.md#api-versions)).
@@ -42,6 +42,9 @@ Pyreal loads and runs plugins; its releases carry none. It finds them in these p
   source the player adds ([sources.md](sources.md)), and keeps them updated;
 - each folder named with `--plugins`, whose plugins load at once, and each named with
   `--offer-plugins`, whose plugins are enabled the first time Pyreal finds them.
+
+RynthSuite is part of Pyreal and no plugin. The Plugins screen and the plugin panel list it first,
+as `Built-In`, and its switch there is the Enable RynthSuite option.
 
 Every plugin found is listed in the plugin panel (`/plugin`). One put in a folder by hand waits
 there until the player enables it (**Enable**, or `/plugin enable <id>`), and Pyreal remembers the
@@ -135,17 +138,21 @@ written whole, with its traceback, to the client's log; the other handlers of th
 run. Each entry into a plugin (loading it, or delivering one
 event) has a time budget, 4 ms by default, and a VM has a memory cap, 64 MiB by default. The
 time is the entry's, the host's answers to its calls included (a search, a pattern matched, a file
-written). A handler past its budget is stopped (a Lua script is told where it was, and has a
-millisecond to handle the error; a caught overrun still counts), and an entry reads what is left
-of its budget with `task.budget_left()` ([api.md](api.md#tasks)), a compiled plugin with
-`task-budget-left` ([wasm.md](wasm.md)). Loading a plugin (its entry
+written). An entry reads what is left of its budget with `task.budget_left()`
+([api.md](api.md#tasks)), a compiled plugin with `task-budget-left` ([wasm.md](wasm.md)), and long
+work yields when it runs low (`task.checkpoint()`). An entry past its budget runs on, and its time
+comes out of the plugin's share of the frames after (below), so a plugin that is sometimes slow
+makes a slow frame now and then and is not turned off for it. An entry is stopped at its **stop**,
+the larger of its budget and 100 ms, the guard against a plugin that never returns (a Lua script is
+told where it was, and has a millisecond to handle the error; a caught stop still counts). Loading a plugin (its entry
 file's top level) has twenty-five entries' budgets, and so has the entry telling it it is active
 (`context.begin`), where it sets itself up for that part of the session; neither is held to the
 plugin's share of the frame, and compiling its own source is not counted.
 A plugin's entries in one frame together have a share of the frame, two entries' budgets, and all
 plugins' together three: past either, the events still due for a plugin wait, in order, for the
-next frame. Ten failures within a minute, three entries stopped by the budget within a minute, or
-thirty frames past its share within a minute, suspend the plugin and the player is told. A value a plugin hands the host is copied
+next frame. Time a plugin spends past its share is carried into the frames after, up to 64 frames'
+shares: its events wait until it has paid it back. Ten failures within a minute, or three entries
+stopped within a minute, suspend the plugin and the player is told. A value a plugin hands the host is copied
 within bounds (at most 262,144 values and 16 MiB, a table that appears twice counted twice, and
 one that holds itself refused), and the host keeps at most 200 lines and 256 KiB of what a plugin
 printed, each line cut at 4 KiB.
@@ -180,7 +187,9 @@ refused without them) and checks the rest at run time with `host.has(name)`.
 | `nav.moveto` | moving the character (turning, the run lock and, with `nav.journey`, running along a path) |
 | `nav.journey` | journeys the client plans and carries out: walking, portals and recalls ([nav](nav.md#journeys)) |
 | `nav.path` | the client's walking route to a target, from elsewhere or to near it, whether straight lines to many targets are clear, rays, straight walks, places to stand, what ground a place is on, shots and rooms, answered without moving ([nav](nav.md#paths-and-lines-of-sight)) |
+| `nav.sit` | sitting to rest in peace mode, and standing again ([nav](nav.md)) |
 | `session.pregame` | the character list, logging in and out |
+| `session.account` | the name of the account signed in, given only to a plugin whose manifest lists this ([pregame](pregame.md#the-accounts-name)) |
 | `peers.local` | the bus between clients on one machine |
 | `net.http` | the plugin's own HTTPS fetches |
 | `messages` | a read-only stream of decoded messages |
@@ -197,7 +206,7 @@ refused without them) and checks the rest at run time with `host.has(name)`.
 | `bindings` | the player's keys, by what they do: the keys on an action or a plugin's command, and, after a gesture, a key the player presses in the host's prompt given to one ([api](api.md#key-bindings)) |
 | `status` | the status board: short values each plugin publishes for the others in the client, read or heard as they change ([services](services.md#the-status-board)) |
 
-0.16 defines every capability. A host says which it offers, and how far, in `host.capabilities`
+0.17 defines every capability. A host says which it offers, and how far, in `host.capabilities`
 ([below](#how-far-a-host-backs-a-capability)). A host that draws nothing (a headless client)
 offers none of the capabilities that need the game drawn ([reference](reference/capabilities.md));
 a host without sound does not offer `audio.play`.
@@ -219,9 +228,9 @@ falls back otherwise.
 
 ## Pyreal's host
 
-| host | `host.name` | capabilities (0.16) |
+| host | `host.name` | capabilities (0.17) |
 |---|---|---|
-| Pyreal, desktop | `dereth-desktop` | `core`, `ui.window`, `ui.hud`, `ui.icons`, the four `overlay.*`, `map.clicks`, `world.picks`, `ui.camera`, `world.light`, `audio.play` (with sound), `nav.moveto`, `nav.journey`, `nav.path`, `session.pregame`, `peers.local`, `net.http`, `messages`, `retail_ui`, `game.data`, `craft.recipes`, `quests`, `quests.flags`, `toolbar`, `bindings`, `ui.immediate`, `ui.immediate.textinput`, `ui.drag`, `status` |
+| Pyreal, desktop | `dereth-desktop` | `core`, `ui.window`, `ui.hud`, `ui.icons`, the four `overlay.*`, `map.clicks`, `world.picks`, `ui.camera`, `world.light`, `audio.play` (with sound), `nav.moveto`, `nav.journey`, `nav.path`, `nav.sit`, `session.pregame`, `session.account`, `peers.local`, `net.http`, `messages`, `retail_ui`, `game.data`, `craft.recipes`, `quests`, `quests.flags`, `toolbar`, `bindings`, `ui.immediate`, `ui.immediate.textinput`, `ui.drag`, `status` |
 
 Pyreal's host names itself `dereth-desktop`, the name plugins check for.
 

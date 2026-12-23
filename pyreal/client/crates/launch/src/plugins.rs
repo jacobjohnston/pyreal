@@ -195,6 +195,9 @@ pub struct Release {
     /// The web domains its manifest names.
     #[serde(default)]
     pub domains: Vec<String>,
+    /// Whether its manifest asks for the account's name.
+    #[serde(default)]
+    pub account: bool,
     /// What its source said of it: its description, authors and homepage, the day it was
     /// released and what changed in it. Empty in a record kept before these were.
     #[serde(default)]
@@ -249,6 +252,20 @@ impl Done {
             format!("Installed {} {}.", self.name, self.version)
         }
     }
+}
+
+/// What a package asks for that the player is told before it is installed: all of it for a plugin
+/// that is not installed, and what the installed release did not ask for in an update.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Asks {
+    pub name: String,
+    pub version: String,
+    /// The web domains it may reach, each with its subdomains.
+    pub domains: Vec<String>,
+    /// Whether it asks for the account's name.
+    pub account: bool,
+    /// Whether it replaces an installed release.
+    pub update: bool,
 }
 
 /// A newer release of an installed plugin, in its own source.
@@ -1046,6 +1063,26 @@ impl<K: Keep> Shelf<K> {
         self.plan_install(&p.source.clone(), id)
     }
 
+    /// What the package in `zip` asks for that the player has yet to agree to; `None` when that is
+    /// nothing, or `zip` is no package (installing it says why).
+    #[must_use]
+    pub fn asks(&self, zip: &[u8]) -> Option<Asks> {
+        let m = pyreal_plugin_package::Package::from_zip("", zip)
+            .and_then(|p| p.manifest())
+            .ok()?;
+        let had = self.get(m.id.as_str()).map(|p| &p.release);
+        let named = catalog::domain_names(&m);
+        let domains = had.map_or_else(|| named.clone(), |r| added(&r.domains, &named));
+        let account = m.asks_for_account() && !had.is_some_and(|r| r.account);
+        (account || !domains.is_empty()).then(|| Asks {
+            name: m.name.clone(),
+            version: m.version.to_string(),
+            domains,
+            account,
+            update: had.is_some(),
+        })
+    }
+
     /// Install `id` from `source`, or update it there, from `zip`, the download
     /// [`Shelf::plan_install`] named: checked again as it was planned, and the zip against the
     /// entry. The client is offered it at its next start, off until the player ticks it.
@@ -1334,6 +1371,7 @@ fn checked_release(entry: &Entry, zip: &[u8]) -> Result<Release, PluginError> {
         sha256: entry.sha256.clone(),
         permissions: catalog::permission_names(&m),
         domains: catalog::domain_names(&m),
+        account: m.asks_for_account(),
         description: entry.description.clone(),
         authors: entry.authors.clone(),
         homepage: entry.homepage.clone(),
@@ -1437,6 +1475,13 @@ impl Refresh {
             }
             Some(Fetching::Zip(id)) => {
                 let said = fetched.and_then(|zip| {
+                    // One that asks for more than its source's list says waits for the player.
+                    if let Some(asks) = shelf.asks(&zip) {
+                        return Err(format!(
+                            "{} {} asks for more than before. Click its Update button to see what.",
+                            asks.name, asks.version
+                        ));
+                    }
                     shelf
                         .update(&id, &zip)
                         .map(|done| done.said())
@@ -1576,6 +1621,8 @@ pub struct InstalledView {
     pub homepage: String,
     pub permissions: Vec<String>,
     pub domains: Vec<String>,
+    /// It sees the account's name.
+    pub account: bool,
     pub released: String,
     pub notes: String,
     pub size: Option<u64>,
@@ -1607,6 +1654,7 @@ impl InstalledView {
             homepage: listed.map_or_else(|| r.homepage.clone(), |e| e.homepage.clone()),
             permissions: r.permissions.clone(),
             domains: r.domains.clone(),
+            account: r.account,
             released: r.released.clone(),
             notes: r.notes.clone(),
             size: r.size,
@@ -1637,6 +1685,8 @@ pub struct LocalView {
     pub homepage: String,
     pub permissions: Vec<String>,
     pub domains: Vec<String>,
+    /// It sees the account's name.
+    pub account: bool,
     /// Why there is no plugin here to load, in words for the page.
     pub problem: Option<String>,
     /// It needs a newer API version than this client has.
@@ -1677,6 +1727,7 @@ impl LocalView {
             homepage: String::new(),
             permissions: Vec::new(),
             domains: Vec::new(),
+            account: false,
             problem: None,
             needs_newer_pyreal: false,
             in_place_of_installed: false,
@@ -1699,6 +1750,7 @@ impl LocalView {
                 v.homepage.clone_from(&m.homepage);
                 v.permissions = catalog::permission_names(m);
                 v.domains = catalog::domain_names(m);
+                v.account = m.asks_for_account();
                 v.needs_newer_pyreal = !host.runs(m.api);
                 v.problem = match cannot_run(m) {
                     Some(PluginError::NeedsFeatures { features, .. }) => Some(format!(

@@ -103,6 +103,78 @@ pub fn event_of(m: &WireMessage) -> Option<Event> {
     ))
 }
 
+/// The messages that carry the name of the account signed in, by type: deleting and creating a
+/// character, entering the world, and the character list.
+const NAMES_THE_ACCOUNT: [u32; 4] = [0xF655, 0xF656, 0xF657, 0xF658];
+
+/// Message event `e` with the account's name out of it: nil in the decoded fields, and starred
+/// out of the bytes, whose length stays. `None` when `e` never carried it.
+#[must_use]
+pub fn without_account(e: &Event) -> Option<Event> {
+    if !e.name.starts_with(PREFIX) {
+        return None;
+    }
+    if let Value::Bytes(blob) = &e.data {
+        let mtype = u32::from_le_bytes(blob.get(..4)?.try_into().ok()?);
+        if !NAMES_THE_ACCOUNT.contains(&mtype) {
+            return None;
+        }
+        let dir = if e.name == RAW_SENT {
+            Dir::C2s
+        } else {
+            Dir::S2c
+        };
+        return Some(Event::new(&e.name, Value::Bytes(starred(dir, blob))));
+    }
+    let named = e.data.get("opcode").as_i64()?;
+    if !NAMES_THE_ACCOUNT.iter().any(|t| i64::from(*t) == named) {
+        return None;
+    }
+    let mut e = e.clone();
+    if let Value::Map(m) = &mut e.data {
+        match m.get_mut("fields") {
+            Some(Value::Map(f)) => {
+                f.insert("account".into(), Value::Nil);
+            }
+            // Text the reader could not take apart may hold the name.
+            Some(other) => *other = Value::Nil,
+            None => {}
+        }
+    }
+    Some(e)
+}
+
+/// `blob` with the account's name starred out; its type alone when the name can't be told apart.
+fn starred(dir: Dir, blob: &[u8]) -> Vec<u8> {
+    let name = read_blob(dir, blob)
+        .and_then(|r| r.fields)
+        .and_then(|(_, debug)| fields_of(&debug))
+        .and_then(|f| f.get("account").as_str().map(str::to_owned));
+    let Some(raw) = name.and_then(|n| pyreal_primitives::text::cp1252::encode(&n)) else {
+        return blob[..4].to_vec();
+    };
+    if raw.is_empty() {
+        return blob.to_vec();
+    }
+    let mut out = blob.to_vec();
+    // The name with its length before it (which may count an ending zero), so a longer name that
+    // holds it is left alone.
+    let mut found = false;
+    for at in 4..out.len().saturating_sub(raw.len() + 1) {
+        let len = usize::from(u16::from_le_bytes([out[at], out[at + 1]]));
+        if (len == raw.len() || len == raw.len() + 1) && out[at + 2..at + 2 + raw.len()] == raw[..]
+        {
+            out[at + 2..at + 2 + raw.len()].fill(b'*');
+            found = true;
+        }
+    }
+    if found {
+        out
+    } else {
+        blob[..4].to_vec()
+    }
+}
+
 /// Newtypes whose single field is the value itself.
 const UNWRAP: &[&str] = &[
     "Some",

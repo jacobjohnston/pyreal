@@ -88,7 +88,8 @@ MaterialType.Ivory`).
 
 ### The game, the world and the character
 
-`game` answers the client's state (`game.State`), the character's id, the account, the world's
+`game` answers the client's state (`game.State`), the character's id, the account (an empty text
+unless the script's manifest lists [`session.account`](pregame.md#the-accounts-name)), the world's
 name and the character list, `game.Character`, `game.World`, `game.Actions`,
 `game.ActionQueue`, `game.Messages` and its events. `game.Character` and `game.World` are nil
 outside the world, as UtilityBelt's are.
