@@ -1,5 +1,5 @@
-//! Portal Style: portals and portal space drawn as the original swirl, or enhanced as a smoke
-//! vortex in the world and a tunnel flown through to the destination. This client's own menu, an
+//! Portal Style: portals and portal space drawn as the original swirl, or enhanced as
+//! the mouth of a tunnel in the world and a tunnel flown through to the destination. This client's own menu, an
 //! integer in the option value store.
 
 use crate::view::PrefValue;
@@ -12,13 +12,13 @@ pub const CAPTION: &str = "Portal Style";
 
 /// What the menu does, for the row's tooltip.
 pub const NOTE: &str =
-    "Original uses AC's portal swirl. Enhanced adds smoke in the portal's color and a tunnel of \
-     light during travel.";
+    "Original uses AC's portal swirl. Enhanced draws a more modern take on in-world and loading \
+     screen portals.";
 
 /// The original swirl.
 pub const ORIGINAL: i32 = 0;
 
-/// The smoke vortex and the tunnel flown through.
+/// The tunnel's mouth in the world and the tunnel flown through.
 pub const ENHANCED: i32 = 1;
 
 /// The style until the player changes it.

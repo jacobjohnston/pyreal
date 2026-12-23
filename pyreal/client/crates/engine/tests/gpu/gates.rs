@@ -22,8 +22,10 @@ fn functions() -> String {
     };
     [
         line("GATE_LOOSE"),
-        line("GATE_SEEN"),
+        line("GATE_BODY"),
+        line("GATE_DEEP"),
         function("gate_hides"),
+        function("gate_meets"),
         function("gate_arm"),
         function("gate_bell"),
         function("smoke_hash"),
@@ -103,39 +105,53 @@ fn run(call: &str, asked: &[[f32; 3]]) -> Vec<f32> {
         .collect()
 }
 
-/// A portal never darkens the world with its shaded parts: its arms past its body and the parts
-/// its own light leaves dark let most of what is behind them show, and only its lit body hides it
-/// in full.
+/// The world shows a little through a portal's dark walls and hardly through what glows on them;
+/// where its walls have thinned away its filaments let most of it show, and where they don't glow,
+/// all of it.
 #[test]
-fn a_portals_shaded_and_loose_parts_let_the_world_show() {
+fn a_portals_dark_walls_and_loose_filaments_let_the_world_show() {
     let h = run(
-        "gate_hides(a.x, a.y, a.z)",
+        "gate_hides(a.x, a.y)",
         &[
-            [0.8, 1.0, 1.0],
-            [0.8, 0.0, 1.0],
-            [0.8, 1.0, 0.1],
-            [0.8, 1.0, 0.0],
-            [0.8, 1.0, 0.5],
-            [0.8, 1.0, 2.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.5, 0.0],
+            [0.0, 4.0, 0.0],
         ],
     );
-    assert!(
-        (h[0] - 0.8).abs() < 1e-6,
-        "a lit body hides all it stands before: {h:?}"
+    assert!((h[0] - 0.7).abs() < 1e-6, "dark walls: {h:?}");
+    assert!(h[1] > 0.85, "what glows on them: {h:?}");
+    assert!(h[2] <= 0.4, "filaments hide less than half: {h:?}");
+    assert!(h[3].abs() < 1e-6, "no glow hides nothing: {h:?}");
+    assert!(h[3] < h[4] && h[4] < h[2], "in step with its glow: {h:?}");
+    assert!((h[5] - h[2]).abs() < 1e-6, "never more than that: {h:?}");
+}
+
+/// Every ray through a portal's opening meets its tunnel's wall between its mouth and where it
+/// closes, on the wall itself.
+#[test]
+fn a_ray_through_a_portals_opening_meets_its_wall() {
+    let asked: Vec<[f32; 3]> = (0..4096_u16)
+        .map(|i| {
+            [
+                f32::from(i % 16) / 15.0 * 1.998 - 0.999,
+                f32::from(i / 16 % 16) / 15.0 * 4.0 - 2.0,
+                f32::from(i / 256) / 15.0 * 4.0 - 2.0,
+            ]
+        })
+        .collect();
+    let deep = run("gate_meets(vec2<f32>(a.x, 0.0), a.yz, 1.0)", &asked);
+    let off = run(
+        "length(vec2<f32>(a.x, 0.0) + a.yz * gate_meets(vec2<f32>(a.x, 0.0), a.yz, 1.0))
+            - (1.0 - gate_meets(vec2<f32>(a.x, 0.0), a.yz, 1.0) / GATE_DEEP)",
+        &asked,
     );
-    assert!(h[1] <= 0.4, "arms past the body hide at most half: {h:?}");
-    assert!(
-        h[2] <= 0.3 && h[3] <= h[2],
-        "its darkest parts hide little: {h:?}"
-    );
-    assert!(
-        h[3] < h[4] && h[4] < h[0],
-        "the brighter, the more it hides: {h:?}"
-    );
-    assert!(
-        (h[5] - h[0]).abs() < 1e-6,
-        "never more than it stands before: {h:?}"
-    );
+    for ((d, off), a) in deep.iter().zip(&off).zip(&asked) {
+        assert!((0.0..=3.001).contains(d), "{a:?}: {d}");
+        assert!(off.abs() < 2e-3, "{a:?}: {off} off its wall");
+    }
 }
 
 /// An arm's profile is never NaN, nor its bell: a fast cosine dips a hair under -1 in an arm's

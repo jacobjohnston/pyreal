@@ -1,90 +1,83 @@
-// Portals in the world (`gates.rs`, `puffs::GATE`): a smoke whirl's arms (`smoke.wgsl`'s, Dark
-// Vapor's) on a funnel standing flat in its doorway, sunk away from the eye, the arms
-// winding in to a dense heart, their noise drawn in along them so they turn faster the nearer they
-// come. They glow in the portal's colour, paling to a bright core at its heart, over the funnel's
-// see-through body, shaded by its own light from above and brighter down its throat. The
+// Portals in the world (`gates.rs`, `puffs::GATE`): an opening standing flat in its doorway onto a
+// tunnel of the portal's colour, as portal space is (`portal.wgsl`): deep walls wound with thin
+// bright filaments, bands round them and lights flying between, round a far light, all streaming out
+// of it toward the eye as they do to one flying through.
+// The tunnel is a cone, so where a ray meets its wall is worked out, never marched. It has no rim:
+// toward its edge it thins away, torn, its walls before its filaments, as retail's swirl does. The
 // light is its own, so it reads alike by day and by night.
 
 const GATE_KIND: u32 = 7u;
-// As a smoke whirl's: how much its arms wind (radians over its radius), how fast they turn
-// (radians a second) and draw in (radii a second); its noise's ring, its cells across its radius
-// and how much denser its heart is.
-const GATE_WHIRL: vec3<f32> = vec3<f32>(8.0, 0.9, 0.22);
-const GATE_RING: f32 = 2.5;
-// Its arms in all, and their sets: how many arms each holds, its share of the turning rate, and
-// its strength.
-const GATE_ALL: f32 = 8.0;
-const GATE_SETS: array<vec3<f32>, 3> = array<vec3<f32>, 3>(
-    vec3<f32>(3.0, 1.0, 1.0),
-    vec3<f32>(3.0, 0.5, 0.45),
-    vec3<f32>(2.0, 1.5, 0.75),
+// Where its opening ends, over its radius: as far out as retail's swirl's faint edge.
+const GATE_OPEN: f32 = 0.87;
+// How deep its tunnel runs before it closes (over its opening), and how much longer than that it is
+// drawn: its patterns lie along it as along a straight tube seen from its mouth.
+const GATE_DEEP: f32 = 3.0;
+const GATE_LONG: f32 = 2.3;
+// How far off its opening's middle its far end is ever seen (over its opening), how far its end
+// sways round and how fast (radians a second), and how much its length bends.
+const GATE_ASIDE: f32 = 0.5;
+const GATE_SWAY: vec2<f32> = vec2<f32>(0.16, 0.23);
+const GATE_BEND: f32 = 0.13;
+// How fast its walls turn (radians a second) and stream out toward the eye (openings a second), and
+// how much they wind along its length (radians an opening).
+const GATE_TURN: f32 = 0.45;
+const GATE_FLOW: f32 = 1.3;
+const GATE_WIND: f32 = 0.5;
+// Its walls' glow at their least and where their noise is thickest, its filaments' and its bands',
+// in multiples of its colour; how far apart its bands lie (openings).
+const GATE_WALL: vec2<f32> = vec2<f32>(0.018, 0.15);
+const GATE_THREAD: f32 = 1.1;
+const GATE_BAND: vec2<f32> = vec2<f32>(0.38, 1.5);
+// Its filaments, in sets that slide past one another, the last winding the other way: how many each
+// holds, how thin they are (a power on their profile) and their strength; how far they bend
+// (radians) as they run in and, little enough that none spreads wide, round it.
+const GATE_ARMS: array<vec3<f32>, 3> = array<vec3<f32>, 3>(
+    vec3<f32>(3.0, 70.0, 1.0),
+    vec3<f32>(5.0, 110.0, 0.75),
+    vec3<f32>(2.0, 160.0, 0.6),
 );
-// How far an arm's curve bends (radians) and how often along its length; the narrowest and widest
-// arms (a power on their profile) and how much each swells and narrows along its length.
-const GATE_BEND: vec2<f32> = vec2<f32>(0.35, 6.0);
-const GATE_WIDTH: vec2<f32> = vec2<f32>(0.45, 1.9);
-const GATE_SWELL: f32 = 0.35;
-// Where the arms end (over its radius): about this far, give or take two waves round it.
-const GATE_END: vec3<f32> = vec3<f32>(0.8, 0.11, 0.07);
-// How much of an arm's strength lies between it and the next, where they overlap.
-const GATE_OVERLAP: f32 = 0.12;
-const GATE_CELLS: f32 = 3.0;
-const GATE_HEART: f32 = 1.5;
-// Its half thickness at its heart and its rim, over its radius; how far noise wears its edge and
-// how sharp a lump's edge is.
-const GATE_THICK: vec2<f32> = vec2<f32>(0.16, 0.36);
-const GATE_ERODE: f32 = 0.6;
-const GATE_EDGE: f32 = 0.35;
-// Its extinction (a radius) at its densest; its glow in multiples of its colour; its bright core, as
-// retail's swirl is palest where its pictures overlap (radius over its radius, extra glow at its
-// middle, how white it burns); the bright ring round the core (radius, width, gain) and how white
-// it burns.
-const GATE_DENSE: f32 = 3.0;
-const GATE_GLOW: f32 = 1.2;
-const GATE_CORE: vec3<f32> = vec3<f32>(0.35, 0.9, 0.3);
-const GATE_RIM: vec3<f32> = vec3<f32>(0.22, 0.1, 1.4);
-const GATE_WHITE: f32 = 0.15;
+const GATE_STRAY: vec2<f32> = vec2<f32>(0.35, 0.1);
+// How much of the daylight its walls give back.
+const GATE_DAY: f32 = 0.13;
+// Its veil: how far in from its walls it hangs (a share of the opening) and how much it hides.
+const GATE_VEIL: vec2<f32> = vec2<f32>(0.6, 0.5);
+// Its lights: how many round it and how far apart along it (a share of the way in, a logarithm), the
+// share of places that hold one, and their glow.
+const GATE_LIGHTS: vec4<f32> = vec4<f32>(5.0, 0.62, 0.55, 3.0);
+// Its dashes: how many round it, and their glow.
+const GATE_DASHES: vec2<f32> = vec2<f32>(110.0, 0.8);
+// The light at its far end: how far out it reaches (over its opening), its glow, how white it burns.
+const GATE_END: vec3<f32> = vec3<f32>(0.1, 0.9, 0.35);
+// How it thins toward its edge: from and to where its walls go and where its filaments do (over its
+// opening), and how far its noise tears that in and out.
+const GATE_THIN: vec4<f32> = vec4<f32>(0.45, 0.97, 0.5, 1.07);
+const GATE_TORN: f32 = 0.4;
+// Its filaments there: how far in they start to curl round it, how much (radians for an opening's
+// square), and how much thinner they end.
+const GATE_CURL: vec3<f32> = vec3<f32>(0.45, 7.0, 2.5);
+// How white its filaments and lights burn.
+const GATE_WHITE: vec2<f32> = vec2<f32>(0.22, 0.6);
+// How much of what is behind it its dark walls hide, and what glows on them, and the glow from and to
+// which it goes from the one to the other.
+const GATE_BODY: vec4<f32> = vec4<f32>(0.7, 0.92, 0.15, 0.55);
+const GATE_GLOW: f32 = 1.08;
 // The colours (their brightest channel) under which its glow dims, to the share it keeps.
 const GATE_DIM: vec3<f32> = vec3<f32>(0.45, 0.7, 0.2);
-// How deep its funnel is (over its radius): how far its heart lies behind its rim.
-const GATE_FUNNEL: f32 = 1.0;
-// How much faster than its clock it turns.
-const GATE_PACE: f32 = 1.3;
 // Seen nearer edge on than this (how square to the eye it stands, a cosine, from and to), its flat
 // layer gives way to a line of glow along its own plane, so it never vanishes (`gates::SWITCH`):
 // the line's reach and its widest (over its radius, a fifth of its width), its glow, how much of
-// what is behind it it hides, how fast its wisps drift along it (radii a second), how far down its
-// funnel it stands (a share of its depth), where the swirl's middle is seen, and how square to the
-// eye (a cosine) it must be seen to stand there: seen edge on it stands in the portal's plane, so it
-// never jumps as the eye crosses it.
+// what is behind it it hides, and how fast its wisps drift along it (radii a second).
 const GATE_SWITCH: vec2<f32> = vec2<f32>(0.1, 0.4);
-const GATE_LINE: vec4<f32> = vec4<f32>(0.85, 0.34, 1.0, 0.15);
+const GATE_LINE: vec4<f32> = vec4<f32>(0.77, 0.31, 1.0, 0.15);
 const GATE_DRIFT: f32 = 0.5;
-const GATE_LINE_SUNK: vec2<f32> = vec2<f32>(0.2, 0.2);
-// How far its face may stand before the portal's own plane at its middle (none at its rim), and
-// over how much it fades past that, over its radius: retail's swirl drifts 0.6 m forward as it
-// shrinks, so it keeps within its doorway.
-const GATE_PROUD: vec2<f32> = vec2<f32>(0.19, 0.08);
-// Where in its thickness (over the half thickness) its smoke is read, in front and behind.
-const GATE_DEPTH: f32 = 0.6;
-// Its body, the funnel's face under the arms, lit from above by its own light: how much of what is
-// behind it it hides and its glow (in multiples of its colour); the share its unlit walls keep and
-// how much brighter its throat is, toward its core; its bright lip (where over its radius, width, gain); where it fades
-// out (over its radius, from and to).
-const GATE_BODY: vec2<f32> = vec2<f32>(0.55, 0.6);
-const GATE_SHADE: vec2<f32> = vec2<f32>(0.1, 0.25);
-const GATE_LIP: vec3<f32> = vec3<f32>(0.68, 0.12, 0.4);
-const GATE_SKIN: vec2<f32> = vec2<f32>(0.55, 0.86);
-// How much of the body's shading the arms take where it lies behind them, and the least of their
-// glow they keep where it is darkest.
-const GATE_SELF: f32 = 1.0;
-const GATE_ARMS_LEAST: f32 = 0.5;
-// How much of what is behind them the arms hide past the body, where they glow over the world, and
-// how much the arms and body hide where shaded darkest.
+const GATE_CELLS: f32 = 3.0;
+// How much faster than its clock it turns, and over how much (over its radius) what stands before it
+// cuts it off.
+const GATE_PACE: f32 = 1.3;
+const GATE_SOFT: f32 = 0.08;
+// How much of what is behind them its filaments hide where its walls have thinned away, and they
+// glow over the world.
 const GATE_LOOSE: f32 = 0.3;
-const GATE_SEEN: f32 = 0.25;
-// How much of the daylight its body gives back.
-const GATE_DAY: f32 = 0.6;
 
 // A bell round 0 that is 1 there: a square, never `pow` of what may be below 0, which Vulkan and
 // Direct3D leave undefined.
@@ -96,13 +89,6 @@ fn gate_bell(x: f32) -> f32 {
 // kept from dipping below 0, as a fast cosine may, where `pow` would give NaN.
 fn gate_arm(phase: f32, power: f32) -> f32 {
     return pow(max(0.5 + 0.5 * cos(phase), 0.0), power);
-}
-
-// How far its funnel's face lies behind its rim at `out` (over its radius) from its middle: its
-// heart sunk back away from the eye, so its arms run down into it.
-fn gate_sunk(out: f32, radius: f32) -> f32 {
-    let x = 1.0 - min(out, 1.0);
-    return -GATE_FUNNEL * radius * x * x;
 }
 
 // `smoke_value`, its cell's eight corners hashed together: the same noise for less work.
@@ -129,72 +115,20 @@ fn gate_fbm3(p: vec3<f32>) -> f32 {
     return (0.5 * gate_value(p) + 0.25 * gate_value(q) + 0.125 * gate_value(r)) / 0.875;
 }
 
-// Its smoke at `q` (from its middle, metres): extinction a metre (x) and glow (y).
-fn gate_at(q: vec3<f32>, axis: vec3<f32>, u: vec3<f32>, v: vec3<f32>, radius: f32, seed: f32,
-           time: f32) -> vec2<f32> {
-    let flat = q - axis * dot(q, axis);
-    let out = length(flat) / radius;
-    if (out >= 1.0) {
-        return vec2<f32>(0.0);
-    }
-    // How far it lies off its funnel's face.
-    let along = dot(q, axis) - gate_sunk(out, radius);
-    let cells = GATE_CELLS / radius;
-    // Wound evenly, its noise laid round the axis and drawn in.
-    let angle = atan2(dot(flat, v), dot(flat, u));
-    let turn = angle - GATE_WHIRL.x * out + time * GATE_WHIRL.y;
-    let ring = smokes_cs(turn) * GATE_RING;
-    let nq = vec3<f32>(ring, (out + time * GATE_WHIRL.z) * GATE_CELLS + along * cells * 0.5) + seed;
-    let warp = vec3<f32>(gate_value(nq * 0.6 + 3.1), gate_value(nq * 0.6 + 8.7), 0.5) - 0.5;
-    let n = gate_fbm3(nq + warp * 1.4);
-    // Its arms in sets, each set turning at its own rate and as strong as it is, so arms slide
-    // past and over one another. Each arm its own: its curve bends as it winds, it is wider or
-    // thinner than the next, swelling and narrowing along its length, and it ends at its own reach,
-    // so the rim is ragged, not round.
-    let spread = smoothstep(0.05, 0.3, out);
-    let wound = angle - GATE_WHIRL.x * out + GATE_BEND.x * sin(out * GATE_BEND.y + angle * 2.0 + seed);
-    var joined = 0.0;
-    var reach = 0.0;
-    for (var j = 0; j < 3; j++) {
-        let count = GATE_SETS[j].x;
-        let bent = wound + time * GATE_WHIRL.y * GATE_SETS[j].y + f32(j) * 2.1 + seed;
-        let lane = floor(count * bent / 6.2831853 + 0.5);
-        let which = lane - count * floor(lane / count) + f32(j) * 3.0;
-        let own = fract(sin(which * 12.9898 + seed) * 43758.5453);
-        let width = mix(GATE_WIDTH.x, GATE_WIDTH.y, own) * (1.0 + GATE_SWELL * sin(out * 9.0 + which * 1.7));
-        // As narrow as one of all of them would be in a single set.
-        let narrow = (GATE_ALL / count) * (GATE_ALL / count);
-        let shape = gate_arm(count * bent, narrow / width);
-        let end = GATE_END.x + GATE_END.y * sin(3.0 * bent + seed) + GATE_END.z * sin(5.0 * bent + seed * 2.0);
-        let tip = smoothstep(end + 0.04, end - 0.22, out);
-        joined = 1.0 - (1.0 - joined) * (1.0 - shape * tip * GATE_SETS[j].z);
-        reach = max(reach, tip * pow(shape, 0.25));
-    }
-    let arms = mix(1.0, mix(GATE_OVERLAP * reach, 1.0, joined), spread);
-    let tip = mix(1.0, reach, spread);
-    let thick = radius * mix(GATE_THICK.x, GATE_THICK.y, out);
-    let heart = 1.0 + GATE_HEART * exp(-out / 0.3);
-    let whirl = arms * heart * exp(-(along * along) / (thick * thick));
-    let ball = (1.0 - out * out * out) * smoothstep(1.0, 0.7, out);
-    let base = 1.0 - exp(-ball * 2.5);
-    let dense = smoothstep(0.0, GATE_EDGE, base - GATE_ERODE * (1.0 - n)) * whirl * tip * GATE_DENSE / radius;
-    let rim = gate_bell((out - GATE_RIM.x) / GATE_RIM.y) * GATE_RIM.z;
-    let core = 1.0 + GATE_CORE.y * gate_bell(out / GATE_CORE.x);
-    return vec2<f32>(dense, (0.35 + 0.9 * n) * (1.0 + rim) * core * arms * tip);
+// The share of what is behind it a part of the portal hides, as brightly as it glows (`bright`):
+// where its walls stand (`held` 1) the world shows a little through them and hardly through what
+// glows on them; where they have thinned away its filaments hide little, and never darken the world, as
+// retail's swirl, drawn by adding light, never does.
+fn gate_hides(held: f32, bright: f32) -> f32 {
+    let within = mix(GATE_BODY.x, GATE_BODY.y, smoothstep(GATE_BODY.z, GATE_BODY.w, bright));
+    return mix(GATE_LOOSE * clamp(bright, 0.0, 1.0), within, held);
 }
 
-// The share of what is behind it a part of the portal hides: `stood`, the share its smoke or body
-// stands in the way, `held`, how much of the body lies behind it, and `bright`, how brightly it is lit
-// (1 at its fullest). Past the body and where shaded it lets what is behind it show, so it never
-// darkens the world, as retail's swirl, drawn by adding light, never does.
-fn gate_hides(stood: f32, held: f32, bright: f32) -> f32 {
-    return stood * mix(GATE_LOOSE, 1.0, held) * mix(GATE_SEEN, 1.0, clamp(bright, 0.0, 1.0));
-}
-
-// The sun's and sky's light outdoors, the room's indoors.
+// The sun's and sky's light outdoors; none indoors, where a dim room's exposure would wash its walls
+// flat.
 fn gate_daylight(indoor: bool) -> vec3<f32> {
     if (indoor) {
-        return frame.indoor_light.rgb;
+        return vec3<f32>(0.0);
     }
     if (has(F_PHYSICAL)) {
         return frame.sun_light.rgb * max(frame.sun_dir.z, 0.0) + frame.sky_light.rgb;
@@ -203,124 +137,153 @@ fn gate_daylight(indoor: bool) -> vec3<f32> {
         + pow(min(frame.ambient.rgb, vec3<f32>(1.0)), vec3<f32>(2.2));
 }
 
-// One layer of the portal of the run `in`, its funnel along `axis` (toward the eye) and kept near
-// the portal's own plane (`own`, its facing toward the eye's side): its light, pre-exposed, and how
-// much of what is behind it shows through.
-fn gate_layer(in: PuffOut, axis: vec3<f32>, own: vec3<f32>) -> vec4<f32> {
+// `phase` (radians) within one turn, so what is added to it keeps its precision as the clock grows.
+fn gate_lap(phase: f32) -> f32 {
+    return phase - 6.2831853 * floor(phase / 6.2831853);
+}
+
+// How deep into a cone that opens `rim` wide and closes GATE_DEEP in, a ray meets its wall: from `q`
+// across its opening, moving `m` across for each step in.
+fn gate_meets(q: vec2<f32>, m: vec2<f32>, rim: f32) -> f32 {
+    let lean = rim / GATE_DEEP;
+    let a = dot(m, m) - lean * lean;
+    let b = dot(q, m) + rim * lean;
+    let c = rim * rim - dot(q, q);
+    return c / max(b + sqrt(max(b * b + a * c, 0.0)), 1e-4);
+}
+
+// One layer of the portal of the run `in`, its opening along `axis` (toward the eye): its light,
+// pre-exposed, and how much of what is behind it shows through.
+fn gate_layer(in: PuffOut, axis: vec3<f32>) -> vec4<f32> {
+    let clear_all = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     let p = particles[in.index];
     let g = particles[p.material & 0x7FFFu];
     let c = vec3<f32>(g.m0.w, g.m1.w, g.m2.w);
     let radius = max(g.m2.y, 0.1);
+    let eye = frame.camera.xyz;
+    let dir = normalize(in.world - eye);
+    let dn = dot(dir, axis);
+    let to = dot(c - eye, axis);
+    if (dn > -0.05) {
+        return clear_all;
+    }
+    // Where the ray crosses its opening, over the opening's radius.
+    let t = to / dn;
+    let open = radius * GATE_OPEN;
+    let at = eye + dir * t - c;
+    let u = normalize(cross(axis, vec3<f32>(0.0, 0.0, 1.0)) + vec3<f32>(1e-4, 1e-4, 0.0));
+    let v = cross(axis, u);
+    let q = vec2<f32>(dot(at, u), dot(at, v)) / open;
+    let s = length(q);
+    if (t <= 0.0 || s >= 1.0) {
+        return clear_all;
+    }
+    // Only what stands before its opening hides it: a doorway's back, behind it, never shows through
+    // it, and the floor before it still cuts its foot.
+    let lead = GATE_SOFT * radius / abs(dn);
+    let before = smoothstep(-lead, lead, ice_room(in.clip.xy, 0.0) - t);
+    if (before <= 0.0) {
+        return clear_all;
+    }
     let seed = g.m1.x * 97.0;
     let time = frame.wind.w * GATE_PACE;
     let tint = puff_tint(g.flags);
-    let heart_tint = vec3<f32>(g.m0.y, g.m0.z, g.m1.z);
-    // A dark portal's (a shadow's) smoke barely glows.
+    let heart = vec3<f32>(g.m0.y, g.m0.z, g.m1.z);
+    // A dark portal's (a shadow's) glow is faint.
     let lit = mix(GATE_DIM.z, 1.0, smoothstep(GATE_DIM.x, GATE_DIM.y, max(max(tint.r, tint.g), tint.b)));
-    let eye = frame.camera.xyz;
-    let dir = normalize(in.world - eye);
-    let wall = ice_room(in.clip.xy, 0.0);
-    // Seen face on, the ray crosses the funnel nearly along its axis, where its smoke hardly
-    // changes: it is read where the ray meets the funnel's face, through its whole thickness there.
-    let dn = dot(dir, axis);
-    // No part of the funnel lies farther than its radius from its middle.
-    let off = cross(c - eye, dir);
-    if (dn > -0.05 || dot(off, off) >= radius * radius) {
-        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
-    }
-    let to = dot(c - eye, axis);
-    // Only what stands before its rim hides it: a doorway's back, behind its sunk heart, never shows
-    // through it, and the floor before it still cuts its foot. Where it is hidden whole, no more is
-    // worked out.
-    let lead = GATE_PROUD.y * radius / abs(dn);
-    let clear_of = smoothstep(-lead, lead, wall - to / dn);
-    if (clear_of <= 0.0) {
-        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
-    }
-    // The first place the ray meets the funnel's face, between its rim's plane and its heart's depth:
-    // stepped for the first crossing, then halved down to it.
-    var near = to / dn;
-    var far = (to - GATE_FUNNEL * radius) / dn;
-    let stride = (far - near) / 12.0;
-    for (var k = 1; k <= 12; k++) {
-        let at = to / dn + stride * f32(k);
-        let r = eye + dir * at - c;
-        let h = dot(r, axis);
-        if (h <= gate_sunk(length(r - axis * h) / radius, radius)) {
-            far = at;
-            near = at - stride;
-            break;
+    // How far the ray moves across the tunnel for each step in, the tunnel turned toward the eye so
+    // its far end stays in sight, swaying round.
+    let m = vec2<f32>(dot(dir, u), dot(dir, v)) / -dn;
+    let mid = -vec2<f32>(dot(eye - c, u), dot(eye - c, v)) / max(to * -1.0, 1e-3);
+    let away = length(mid) * GATE_DEEP;
+    let swing = GATE_SWAY.x * smokes_cs(time * GATE_SWAY.y + seed) / GATE_DEEP;
+    let slope = m - mid * (away / (away + GATE_ASIDE)) - swing;
+    // Its wall there: how much of its width is left (`k`, 1 at its mouth, 0 where it closes) and
+    // where round it, its length bent aside.
+    let first = gate_meets(q, slope, 1.0);
+    let bend = GATE_BEND * smokes_cs(time * 0.17 + seed * 2.0);
+    let bent = q - bend * first * (GATE_DEEP - first) * smoothstep(1.0, 0.6, s);
+    let deep = gate_meets(bent, slope, 1.0);
+    let k = clamp(1.0 - deep / GATE_DEEP, 1e-3, 1.0);
+    let w = bent + slope * deep;
+    // A pixel's width over the opening: patterns finer than it fade, never crawl.
+    let up = vec3<f32>(frame.view_proj[0].y, frame.view_proj[1].y, frame.view_proj[2].y);
+    let foot = 2.0 * t / (length(up) * frame.params.w * open * -dn);
+    let fine = smoothstep(1.0, 4.0, k * k / (GATE_LONG * foot * 4.0));
+
+    let angle = atan2(w.y, w.x + 1e-6);
+    let along = GATE_LONG * (1.0 / k - 1.0);
+    // Toward its edge they curl round it.
+    let out = max(s - GATE_CURL.x, 0.0);
+    let curl = out * out * GATE_CURL.y;
+    let thin = 1.0 + GATE_CURL.z * out / (1.0 - GATE_CURL.x);
+    let flow = time * GATE_FLOW;
+    let spun = angle + along * GATE_WIND - curl + gate_lap(flow * GATE_WIND + time * GATE_TURN);
+    let ring = smokes_cs(spun);
+    let n = (gate_value(vec3<f32>(ring * 1.4, (along + flow) * 0.4) + seed) * 2.0
+        + gate_value(vec3<f32>(ring * 2.84, (along + flow) * 0.8) + seed + 5.3)) / 3.0;
+    let stray = GATE_STRAY.x * sin(along * 1.1 + gate_lap(flow * 1.1) + seed)
+        + GATE_STRAY.y * sin(2.0 * angle - along * 0.8 - gate_lap(flow * 0.8) + seed * 3.0);
+    let wound = spun + stray;
+    let across = angle - along * GATE_WIND * 0.45 + curl * 0.5 - gate_lap(flow * GATE_WIND * 0.45 + time * GATE_TURN * 0.6) + stray;
+    let thread = (gate_arm(GATE_ARMS[0].x * wound + seed, GATE_ARMS[0].y * thin) * smoothstep(0.2, 0.6, n) * GATE_ARMS[0].z
+        + gate_arm(GATE_ARMS[1].x * (wound + along * 0.12) + seed * 1.7, GATE_ARMS[1].y * thin) * smoothstep(0.75, 0.35, n) * GATE_ARMS[1].z
+        + gate_arm(GATE_ARMS[2].x * across + seed * 2.3, GATE_ARMS[2].y * thin) * smoothstep(0.35, 0.65, n) * GATE_ARMS[2].z) * fine;
+    let band = gate_arm(along * 6.2831853 / GATE_BAND.y + gate_lap(flow * 6.2831853 / GATE_BAND.y), 30.0) * fine;
+    let most = max(max(tint.r, tint.g), tint.b);
+    let bright = mix(tint, vec3<f32>(most), GATE_WHITE.x);
+    let hot = mix(tint, vec3<f32>(most), GATE_WHITE.y);
+    // Its walls and then its filaments thin away toward its edge, sooner where its noise is thin.
+    let torn = s + (0.5 - n) * GATE_TORN;
+    let held = smoothstep(GATE_THIN.y, GATE_THIN.x, torn) * smoothstep(1.0, 0.8, s);
+    let loose = smoothstep(GATE_THIN.w, GATE_THIN.z, torn) * smoothstep(1.0, 0.85, s);
+    var light = tint * (GATE_WALL.x + GATE_WALL.y * n * n) * held;
+    light += bright * (thread * GATE_THREAD * loose * loose + band * GATE_BAND.x * (0.4 + n) * held);
+    // Dashes streaming out along it.
+    let turn = ((angle - log(k) * 0.3) / 6.2831853 + 0.5) * GATE_DASHES.x;
+    let h = fract(sin((floor(turn) + 1.0) * 127.1 + fract(seed) * 311.7) * 43758.5453);
+    let run = fract(-log(k) * 1.4 + time * (0.3 + 0.5 * h) + h * 13.0);
+    let dash = smoothstep(0.0, 0.05, run) * smoothstep(0.2, 0.08, run) * smoothstep(0.5, 0.15, abs(fract(turn) - 0.5))
+        * max(h - 0.7, 0.0) * 3.3 * smoothstep(0.15, 0.6, k) * held * fine;
+    light += bright * dash * GATE_DASHES.y;
+    // The light at its far end.
+    let end = gate_bell(k / GATE_END.x) + 0.14 * exp(-k / 0.25);
+    light += mix(heart, vec3<f32>(max(max(heart.r, heart.g), heart.b)), GATE_END.z * end) * end * GATE_END.y * held;
+    // Its veil, nearer than its walls and turning against them, and the lights flying on it.
+    let rim = GATE_VEIL.x;
+    if (s < rim) {
+        let near = gate_meets(q, slope, rim);
+        let j = clamp(1.0 - near / GATE_DEEP, 1e-3, 1.0);
+        let x = q + slope * near;
+        let round = atan2(x.y, x.x + 1e-6);
+        let far = GATE_LONG * (1.0 / j - 1.0);
+        let mist = gate_value(vec3<f32>(smokes_cs(round - far * 0.8 - time * GATE_TURN * 1.6) * 1.3, (far + flow) * 0.35) + seed + 9.1);
+        let wisp = smoothstep(0.5, 0.95, mist) * smoothstep(rim, rim * 0.7, s) * smoothstep(0.1, 0.35, j);
+        light = mix(light, mix(tint * 0.2, bright * 0.7, wisp), wisp * GATE_VEIL.y * held);
+        let place = vec2<f32>((round - time * 0.12) / 6.2831853 * GATE_LIGHTS.x, (-log(j) + time * 0.26) / GATE_LIGHTS.y);
+        let cell = floor(place);
+        let lane = cell.x - GATE_LIGHTS.x * floor(cell.x / GATE_LIGHTS.x);
+        let o = fract(sin(vec3<f32>(lane * 12.9898 + cell.y * 78.233 + seed) + vec3<f32>(0.0, 1.7, 3.9)) * 43758.5453);
+        if (o.x < GATE_LIGHTS.z) {
+            let d = (fract(place) - mix(vec2<f32>(0.3), vec2<f32>(0.7), o.yz)) * vec2<f32>(6.2831853 / GATE_LIGHTS.x, GATE_LIGHTS.y);
+            let size = mix(0.04, 0.085, fract(o.x * 7.0));
+            let y = dot(d, d) / (size * size);
+            let shown = smoothstep(rim, rim * 0.85, s) * smoothstep(0.08, 0.3, j);
+            light += (hot * exp(-y) + tint * 0.12 / (1.0 + y * 0.6) * smoothstep(12.0, 2.0, y)) * GATE_LIGHTS.w * shown;
         }
     }
-    for (var k = 0; k < 6; k++) {
-        let mid = (near + far) * 0.5;
-        let r = eye + dir * mid - c;
-        let h = dot(r, axis);
-        if (h <= gate_sunk(length(r - axis * h) / radius, radius)) {
-            far = mid;
-        } else {
-            near = mid;
-        }
-    }
-    let t = (near + far) * 0.5;
-    let q = eye + dir * t - c;
-    let s = length(q - axis * dot(q, axis)) / radius;
-    if (t <= 0.0 || s >= 1.0) {
-        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
-    }
-    // Kept near its own plane as retail's swirl is, the more so the more nearly it is seen face on.
-    let square = max(dot(own, normalize(eye - c)), 0.0);
-    let proud = radius * (GATE_PROUD.x * (1.0 - s) + (1.0 - square));
-    let kept = 1.0 - smoothstep(proud, proud + GATE_PROUD.y * radius, dot(q, own));
-    let before = clear_of * kept;
-    if (before <= 0.0) {
-        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
-    }
-    let u = normalize(cross(axis, vec3<f32>(0.0, 0.0, 1.0)) + vec3<f32>(1e-4, 1e-4, 0.0));
-    let v = cross(axis, u);
-    // Its smoke along the ray in front of its middle and behind it, each through half its
-    // thickness (a Gaussian's integral), as much of it as stands before what is behind it.
-    let thick = radius * mix(GATE_THICK.x, GATE_THICK.y, s);
-    let step = dir * (thick * GATE_DEPTH / abs(dn));
-    let a = gate_at(q - step, axis, u, v, radius, seed, time);
-    let b = gate_at(q + step, axis, u, v, radius, seed, time);
-    let fade = exp(GATE_DEPTH * GATE_DEPTH);
-    let here = vec2<f32>((a.x + b.x) * 0.5 * fade, (a.y + b.y) * 0.5);
-    let span = thick / abs(dn);
-    let through = exp(-here.x * span * 1.7724539 * before);
-    // Its body: darker where its walls turn away from the eye and from the light above; brighter
-    // down its throat toward its core and on its lip. The arms lie over it, shaded alike in part.
-    let flat = q - axis * dot(q, axis);
-    let n = normalize(axis - flat / max(s * radius, 1e-4) * (2.0 * GATE_FUNNEL * (1.0 - s)));
-    let key = smoothstep(-0.45, 0.45, dot(n, vec3<f32>(0.0, 0.0, 1.0)));
-    let deep = (1.0 - s) * (1.0 - s);
-    let shade = mix(GATE_SHADE.x, 1.0, pow(max(dot(n, -dir), 0.0), 3.0) * key) * (1.0 + GATE_SHADE.y * deep);
-    let lip = gate_bell((s - GATE_LIP.x) / GATE_LIP.y) * GATE_LIP.z;
-    let hue = mix(heart_tint, tint, smoothstep(0.15, 0.6, s));
-    let rim = gate_bell((s - GATE_RIM.x) / GATE_RIM.y);
-    let core = gate_bell(s / GATE_CORE.x);
-    let white = min(GATE_WHITE * rim + GATE_CORE.z * core, 1.0) * lit;
-    // Past the body the arms glow unshaded over the world.
-    let ragged = 0.03 * sin(5.0 * atan2(dot(flat, v), dot(flat, u)) + seed);
-    let held = smoothstep(GATE_SKIN.y, GATE_SKIN.x, s + ragged);
-    let shaded = mix(1.0, max(shade, GATE_ARMS_LEAST), GATE_SELF * held);
-    let glow = mix(hue, vec3<f32>(max(max(hue.r, hue.g), hue.b)), white) * here.y * GATE_GLOW * lit * shaded;
-    let cover = GATE_BODY.x * held * before;
-    let pale = mix(tint, vec3<f32>(max(max(tint.r, tint.g), tint.b)), GATE_CORE.z * core * lit);
-    let body = pale * (shade + lip + GATE_CORE.y * core) * GATE_BODY.y * lit * cover;
-    let light = glow * (1.0 - through) + body * through;
+    light *= GATE_GLOW * lit;
     let clear = 1.0 - fog_amount(distance(c.xy, frame.camera.xy));
-    let day = min(tint * gate_daylight(p.cell != 0u) * GATE_DAY * (shade + lip) * cover * clear * pre_exposure(), vec3<f32>(HDR_MOST)) * through;
-    let hidden = gate_hides(1.0 - through, held, shaded);
-    let covered = gate_hides(cover, 1.0, shade);
-    return vec4<f32>(additive_light(light, 0.0, c) + day, (1.0 - hidden) * (1.0 - covered));
+    let hidden = gate_hides(held, max(max(light.r, light.g), light.b)) * before * clear;
+    let day = min(tint * gate_daylight(p.cell != 0u) * GATE_DAY * (0.4 + n) * pre_exposure(), vec3<f32>(HDR_MOST)) * held * before * clear;
+    return vec4<f32>(additive_light(light * before, 0.0, c) + day, 1.0 - hidden);
 }
 
 // The line of glow shown as the portal is seen near edge on, seen from along `e`: its disc's edge
-// along its own plane (`own`), grown from its middle by `share` both along and across, as tall as it
+// along its own plane, grown from its middle by `share` both along and across, as tall as it
 // is wide at most, in its colour, its wisps drifting along it. Its light, pre-exposed, and how much
 // of what is behind it shows through.
-fn gate_line(in: PuffOut, e: vec3<f32>, own: vec3<f32>, share: f32) -> vec4<f32> {
+fn gate_line(in: PuffOut, e: vec3<f32>, share: f32) -> vec4<f32> {
     let p = particles[in.index];
     let g = particles[p.material & 0x7FFFu];
     let c = vec3<f32>(g.m0.w, g.m1.w, g.m2.w);
@@ -341,10 +304,8 @@ fn gate_line(in: PuffOut, e: vec3<f32>, own: vec3<f32>, share: f32) -> vec4<f32>
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
     let d = normalize(along);
-    let sunk = GATE_LINE_SUNK.x * smoothstep(0.0, GATE_LINE_SUNK.y, dot(own, e));
-    let mid = c - own * (GATE_FUNNEL * radius * sunk);
-    let t = dot(mid - eye, e) / dn;
-    let q = eye + dir * t - mid;
+    let t = dot(c - eye, e) / dn;
+    let q = eye + dir * t - c;
     let y = dot(q, d) / radius;
     let x = dot(q, cross(d, e));
     let reach = GATE_LINE.x * smoothstep(0.0, 1.0, share);
@@ -352,24 +313,24 @@ fn gate_line(in: PuffOut, e: vec3<f32>, own: vec3<f32>, share: f32) -> vec4<f32>
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
     // Only what stands before it hides it, so the floor still cuts its foot.
-    let lead = GATE_PROUD.y * radius;
+    let lead = GATE_SOFT * radius;
     let before = smoothstep(-lead, lead, ice_room(in.clip.xy, 0.0) - t);
     if (before <= 0.0) {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
-    // Narrowing toward its ends as its disc does, its wisps drawn along it toward its middle.
+    // Narrowing and fading toward its ends as its disc does, its wisps drawn along it toward its middle.
     let span = sqrt(max(1.0 - (y / reach) * (y / reach), 0.0));
     let wide = max(half * mix(0.35, 1.0, span), 1e-3);
     let n = gate_fbm3(vec3<f32>((abs(y) + time * GATE_DRIFT) * GATE_CELLS * 1.5, x / radius * 4.0, seed));
-    let band = exp(-(x * x) / (wide * wide)) * smoothstep(reach * 1.15, reach * 0.85, abs(y));
+    let band = exp(-(x * x) / (wide * wide)) * smoothstep(reach * 1.15, reach * 0.45, abs(y));
     let amount = band * (0.45 + 0.9 * n) * smoothstep(0.0, 0.3, share);
     let light = tint * GATE_LINE.z * GATE_GLOW * lit * amount * before;
     return vec4<f32>(additive_light(light, 0.0, c), 1.0 - GATE_LINE.w * amount * before);
 }
 
 // The portal of the run `in` draws: its light, pre-exposed and premultiplied, and how much of
-// what is behind it shows through. Flat in its doorway along the portal's own facing, its funnel
-// sunk away from whichever side the eye is on, it holds still as the eye moves; seen near edge on
+// what is behind it shows through. Flat in its doorway along the portal's own facing, its tunnel
+// running away from whichever side the eye is on, it holds still as the eye moves; seen near edge on
 // it gives way to a line of glow along its own plane.
 fn gate_volume(in: PuffOut) -> vec4<f32> {
     let p = particles[in.index];
@@ -386,12 +347,12 @@ fn gate_volume(in: PuffOut) -> vec4<f32> {
     var light = vec3<f32>(0.0);
     var hidden = 0.0;
     if (flat_share > 0.0) {
-        let a = gate_layer(in, own, own);
+        let a = gate_layer(in, own);
         light += a.rgb * flat_share;
         hidden += (1.0 - a.a) * flat_share;
     }
     if (flat_share < 1.0) {
-        let b = gate_line(in, e, own, 1.0 - flat_share);
+        let b = gate_line(in, e, 1.0 - flat_share);
         light += b.rgb;
         hidden = 1.0 - (1.0 - hidden) * b.a;
     }

@@ -460,7 +460,7 @@ pub struct Particles {
     /// smoke (as [`crate::wind::wind`] gives it).
     pub smoke: bool,
     pub wind: Vec3,
-    /// Whether portals are drawn as a vortex with dust drawn into them ([`crate::gates`]); off,
+    /// Whether portals are drawn as a tunnel's mouth with dust drawn into them ([`crate::gates`]); off,
     /// as retail draws their swirl. And the air the dust is in.
     pub portals: bool,
     /// How the object being gathered comes into view or goes ([`crate::appear`]): its particles'
@@ -1493,7 +1493,7 @@ impl Particles {
         pools: &crate::fountains::Pools,
     ) {
         use crate::roles::Role;
-        // A portal is drawn as a vortex, its swirl's particles left out; else as retail's swirl.
+        // A portal is drawn as a tunnel's mouth, its swirl's particles left out; else as retail's swirl.
         let portal = crate::gates::is_portal(driver);
         let gate = portal
             .then(|| crate::gates::gate_of(driver, &self.sprites, offset))

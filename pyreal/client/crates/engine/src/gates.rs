@@ -1,12 +1,11 @@
-//! Portals in the world drawn as a vortex, with dust drawn into them.
+//! Portals in the world drawn as the mouth of a tunnel, with dust drawn into them.
 //!
 //! A portal's swirl is its setup's default script: a turning emitter whose pictures shrink as
 //! they show, and a glow of the portal's colour. In place of those particles the portal is drawn
-//! as one ball of the puffs' volume ([`crate::puffs::GATE`]): a funnel turned to face the eye,
-//! leaning a little off it and going round so its depth shows, its arms spiralling in to a bright
-//! heart and turning faster the nearer they come, as a smoke whirl's do ([`crate::puffs::VORTEX`]),
-//! glowing in the colour of the portal's own glow picture over the funnel's see-through, shaded
-//! body. `shaders/gates.wgsl` draws it.
+//! as one ball of the puffs' volume ([`crate::puffs::GATE`]): an opening standing in its doorway
+//! onto a tunnel like the portal space it leads into ([`crate::portal`]), its walls wound with
+//! bright filaments and bands streaming out from a far light, all in the portal's own colour.
+//! `shaders/gates.wgsl` draws it.
 //!
 //! It lights its surroundings in its own colour ([`lamp`]), in place of its setup's own light, and
 //! the portal space it leads into leans toward that colour ([`crate::portal::Palette::toward`]).
@@ -49,14 +48,14 @@ pub const SCRIPTS: [(u32, u32, &str); 11] = [
 const GLOW_MEAN: f32 = 0.55;
 const SWIRL_MEAN: f32 = 0.22;
 /// Its radius over its swirl's reach: retail's swirl shows out to 0.68 of its reach (its largest
-/// pictures are born unseen and fade in as they shrink), the vortex to 0.77 of its radius.
+/// pictures are born unseen and fade in as they shrink), the portal's opening to 0.87 of its radius.
 const REACH: f32 = 0.88;
 /// How much deeper its colour is than its picture's mean, which the picture's dark edge greys: its
 /// palest channel's share of its brightest is raised to this power, its hue kept.
 const HUE: f32 = 1.6;
-/// How deep the funnel is (over the radius), as `shaders/gates.wgsl`'s `GATE_FUNNEL`.
+/// How deep the funnel its dust falls down is (over the radius).
 const FUNNEL: f32 = 1.0;
-/// The ball's reach over the disc's radius: its arms' thickness kept inside the card.
+/// The ball's reach over the disc's radius: a margin kept inside the card.
 const BALL_REACH: f32 = 1.15;
 /// Where a portal fades out, a share of its swirl's reach.
 const FADE_FROM: f32 = 0.85;
@@ -112,7 +111,7 @@ pub fn gate_of(
             .map(|s| s.as_ref().map(|s| (s.colour, s.half)))
     })?;
     // Placed and sized as its turning swirl is: in the middle of its swirl's emitter, as wide as its
-    // swirl's picture as it starts (whose edge fades as the vortex's does). Else by its frame.
+    // swirl's picture as it starts (whose edge fades as the tunnel's mouth does). Else by its frame.
     let (centre, axis) = driver
         .particles
         .iter()
@@ -259,9 +258,9 @@ pub fn drawn(
     if shown <= 0.0 {
         return Vec::new();
     }
-    // Its disc carries its own axis (the shader lays it flat in its doorway, sunk away from the
-    // eye, with a line of glow along its plane near edge on); its dust is drawn in about the axis
-    // the eye sees.
+    // Its disc carries its own axis (the shader lays it flat in its doorway, its tunnel running away
+    // from the eye, with a line of glow along its plane near edge on); its dust is drawn in about the
+    // axis the eye sees.
     let mut out = vec![Drawn {
         sprite: g.sprite,
         transform: ball(g),
@@ -566,8 +565,8 @@ pub fn inside(g: &Gate, axis: Vec3, at: Vec3) -> f32 {
     (flat * flat + behind * behind).sqrt()
 }
 
-/// How far the funnel's face lies behind the rim at `out` (over the radius) from the middle, as
-/// `shaders/gates.wgsl`'s `gate_sunk`: the heart sunk back away from the eye.
+/// How far the funnel the dust falls down lies behind the rim at `out` (over the radius) from the
+/// middle: the heart sunk back away from the eye.
 #[must_use]
 pub fn sunk(out: f32, radius: f32) -> f32 {
     let x = 1.0 - out.min(1.0);
@@ -696,8 +695,7 @@ mod tests {
         assert!(m.x_axis.x * crate::puffs::PUFF_SIZE >= g.radius);
     }
 
-    /// All of the funnel lies within its radius of its middle, so within the outline of its ball,
-    /// past which the shader draws nothing.
+    /// All of the funnel lies within its radius of its middle, so within the outline of its ball.
     #[test]
     fn a_funnel_lies_within_its_ball() {
         let g = gate();

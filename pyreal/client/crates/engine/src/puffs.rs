@@ -34,8 +34,8 @@ pub const VORTEX: u8 = 5;
 /// Snow and ice (a frost elemental's): a cold core, rime at its edges and ice-blue deep, streaked
 /// by the snow whirling round it, with flakes and glints of its own ([`crate::rime`]).
 pub const SNOW: u8 = 6;
-/// A portal in the world ([`crate::gates`]): a glowing disc of its colour about its axis, its arms
-/// spiralling in to its heart. `shaders/gates.wgsl` draws it.
+/// A portal in the world ([`crate::gates`]): an opening onto a tunnel of its colour along its axis.
+/// `shaders/gates.wgsl` draws it.
 pub const GATE: u8 = 7;
 /// A dungeon room's haze ([`haze_of`]): a soft glow of its picture's colour that fills the room,
 /// drifting and churning slowly, adding its light and hiding little.
