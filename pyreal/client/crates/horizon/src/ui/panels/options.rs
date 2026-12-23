@@ -137,7 +137,7 @@ const ASSESS_ON_HOVER_NOTE: &str =
 /// The caption of the assess looted items row, under assess on hover, and what it does.
 const ASSESS_LOOTED_CAPTION: &str = "Automatically Identify Loot";
 const ASSESS_LOOTED_NOTE: &str =
-    "Identify new items in your packs and all items on a corpse when it is opened. Previously identified items are skipped.";
+    "Identify new items in your packs and all items on a corpse when it is opened. Previously identified items are skipped until they change. For example, a spell on your armor or the mana left in it may change.";
 
 /// The caption of the character backup row, under assess looted items, and what it does.
 const CHARACTER_BACKUP_CAPTION: &str = "Character Backup";
@@ -228,12 +228,17 @@ const DEATH_RECAP_CAPTION: &str = "Open Journal on Death";
 const DEATH_RECAP_NOTE: &str =
     "Open Deaths in the Journal when you die. See what killed you and the last hits you took. The journal keeps your last 10 deaths until logout.";
 
-/// The heading at the bottom of the Interface tab, its warning, and the RynthSuite row under them.
+/// The Interface tab's experimental heading, its warning and its rows; none are drawn while it has
+/// no rows.
 const EXPERIMENTAL_HEADING: &str = "Experimental Features";
 const EXPERIMENTAL_WARNING: &str = "Experimental features may be incomplete or unstable.";
+const EXPERIMENTAL_ROWS: &[Line] = &[];
+
+/// The heading at the bottom of the Interface tab, and the RynthSuite row under it.
+const BUILT_IN_HEADING: &str = "Built-In Integrations";
 pub const RYNTHSUITE_CAPTION: &str = "Enable RynthSuite";
 pub const RYNTHSUITE_NOTE: &str =
-    "Add RynthSuite to the Character menu and allow automation. Turning this off stops all RynthSuite automation and closes its windows.";
+    "RynthSuite is an integrated suite of tools for automating combat, buffing, healing, looting and navigation. Create custom hunting routes, configure monster-specific combat rules, explore dungeons automatically and run VTank-compatible metas.";
 
 /// The caption of the chat input's row, at the top of the Chat page, and what it does.
 const KEY_LAYOUT_CAPTION: &str = "Key Layout";
@@ -4037,11 +4042,22 @@ fn sheet_lines(page: PageId, state: &GameState) -> Vec<(usize, Line)> {
         }
     }
     if page == PageId::Client {
-        out.push((tab::INTERFACE, Line::Heading(EXPERIMENTAL_HEADING)));
-        out.push((tab::INTERFACE, Line::ExperimentalWarning));
+        out.extend(experimental_lines(EXPERIMENTAL_ROWS).map(|l| (tab::INTERFACE, l)));
+        out.push((tab::INTERFACE, Line::Heading(BUILT_IN_HEADING)));
         out.push((tab::INTERFACE, Line::RynthSuite));
     }
     out
+}
+
+/// The experimental heading and its warning over `rows`; nothing where there are none.
+fn experimental_lines(rows: &[Line]) -> impl Iterator<Item = Line> + '_ {
+    [
+        Line::Heading(EXPERIMENTAL_HEADING),
+        Line::ExperimentalWarning,
+    ]
+    .into_iter()
+    .filter(|_| !rows.is_empty())
+    .chain(rows.iter().copied())
 }
 
 /// Whether the page leaves `row` out: another box's choice makes the effect mean nothing, or the
@@ -4162,7 +4178,7 @@ mod hidden_tests {
     use super::*;
 
     #[test]
-    fn the_interface_tab_opens_with_general_and_ends_with_the_experimental_features() {
+    fn the_interface_tab_opens_with_general_and_ends_with_the_built_in_integrations() {
         let lines: Vec<Line> = sheet_lines(PageId::Client, &GameState::default())
             .into_iter()
             .filter(|(t, _)| *t == tab::INTERFACE)
@@ -4172,19 +4188,38 @@ mod hidden_tests {
         assert!(!lines.iter().any(|l| matches!(l, Line::Heading("Windows"))));
         let n = lines.len();
         assert!(
-            matches!(lines[n - 3], Line::Heading("Experimental Features")),
-            "{lines:?}"
-        );
-        assert!(
-            matches!(lines[n - 2], Line::ExperimentalWarning),
+            matches!(lines[n - 2], Line::Heading("Built-In Integrations")),
             "{lines:?}"
         );
         assert!(matches!(lines[n - 1], Line::RynthSuite), "{lines:?}");
+        assert_eq!(RYNTHSUITE_CAPTION, "Enable RynthSuite");
+    }
+
+    #[test]
+    fn the_experimental_features_are_headed_and_warned_of_only_while_there_are_some() {
+        assert!(!sheet_lines(PageId::Client, &GameState::default())
+            .iter()
+            .any(|(_, l)| matches!(
+                l,
+                Line::Heading("Experimental Features") | Line::ExperimentalWarning
+            )));
+        assert_eq!(experimental_lines(&[]).count(), 0);
+        let lines: Vec<Line> = experimental_lines(&[Line::DeathRecap]).collect();
+        assert!(
+            matches!(
+                lines[..],
+                [
+                    Line::Heading("Experimental Features"),
+                    Line::ExperimentalWarning,
+                    Line::DeathRecap
+                ]
+            ),
+            "{lines:?}"
+        );
         assert_eq!(
             EXPERIMENTAL_WARNING,
             "Experimental features may be incomplete or unstable."
         );
-        assert_eq!(RYNTHSUITE_CAPTION, "Enable RynthSuite");
     }
 
     #[test]

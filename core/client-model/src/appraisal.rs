@@ -193,6 +193,8 @@ pub struct AppraisalCache {
     origins: BTreeMap<ObjectId, Origin>,
     /// The ids a kept answer was offered for this session: each is offered once.
     offered: std::collections::BTreeSet<ObjectId>,
+    /// When each answer was last marked out of date, by [`Self::clock`].
+    marked: BTreeMap<ObjectId, f64>,
     /// Each answer's object description as it was when the answer came.
     stamps: BTreeMap<ObjectId, crate::appraisal_store::Stamp>,
     /// The answers kept between sessions.
@@ -220,6 +222,13 @@ struct Ask {
     answered: bool,
 }
 
+/// Int64 `ItemTotalXp`, an item's own experience.
+pub const ITEM_TOTAL_XP: u32 = 4;
+
+/// How long an item that changed is left before it is asked about unprompted, in seconds: a run
+/// of changes (a round of spells, a salvage run) is asked about once.
+pub const SETTLE: f64 = 2.5;
+
 /// Where a cached profile came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Origin {
@@ -230,8 +239,9 @@ pub struct Origin {
     /// The object changed after the answer came: a property, its stack, its owner, a spell cast
     /// on it.
     pub changed: bool,
-    /// A kept answer whose first look this session should ask again
-    /// ([`crate::appraisal_store::Kept::worth_asking_again`]).
+    /// The next look should ask again: a kept answer old enough
+    /// ([`crate::appraisal_store::Kept::worth_asking_again`]), or an item that has been out of
+    /// the character's hands since.
     pub ask_again: bool,
 }
 
@@ -241,14 +251,25 @@ impl AppraisalCache {
         self.profiles.get(&id)
     }
 
-    /// `Item_SetAppraiseInfo` (0x00C9) arrived.
-    pub fn set(&mut self, id: ObjectId, p: AppraisalProfile) {
+    /// The objects with an answer.
+    pub fn answered(&self) -> impl Iterator<Item = ObjectId> + '_ {
+        self.profiles.keys().copied()
+    }
+
+    /// `Item_SetAppraiseInfo` (0x00C9) arrived. Whether `p` is now the answer in hand: one with
+    /// nothing in it never takes a successful one's place, which is asked about again instead.
+    pub fn set(&mut self, id: ObjectId, p: AppraisalProfile) -> bool {
         if let Some(a) = self.asks.get_mut(&id) {
             a.answered = true;
         }
-        self.profiles.insert(id, p);
         self.delivered += 1;
         self.deliveries.insert(id, self.delivered);
+        if holds_nothing(&p) && self.get(id).is_some_and(|k| k.success_flag != 0) {
+            self.doubt(id);
+            return false;
+        }
+        self.profiles.insert(id, p);
+        self.marked.remove(&id);
         self.origins.insert(
             id,
             Origin {
@@ -256,6 +277,41 @@ impl AppraisalCache {
                 ..Origin::default()
             },
         );
+        true
+    }
+
+    /// `id` was where its changes are not told of: its answer is asked about again when it is
+    /// next looked at.
+    pub fn doubt(&mut self, id: ObjectId) {
+        if let Some(o) = self.origins.get_mut(&id) {
+            o.ask_again = true;
+            self.marked.insert(id, self.clock);
+        }
+    }
+
+    /// The answers from this session, or about what changed in it, that have been out of date for
+    /// [`SETTLE`] with no further change.
+    pub(crate) fn settled_out_of_date(&self) -> impl Iterator<Item = ObjectId> + '_ {
+        self.marked.iter().filter_map(|(id, at)| {
+            let o = self.origins.get(id)?;
+            let due = o.changed || (o.ask_again && !o.remembered);
+            (due && self.clock - at >= SETTLE).then_some(*id)
+        })
+    }
+
+    /// The server sent `id`'s property `property`, one that counts down (its mana, its lifespan):
+    /// its answer says so from now on.
+    pub fn counted_down(&mut self, id: ObjectId, property: u32, value: i32) {
+        let kept = self.kept.entries.get_mut(&id).map(|k| &mut k.profile);
+        for p in self.profiles.get_mut(&id).into_iter().chain(kept) {
+            let Some(ints) = p.tables.ints.as_mut() else {
+                continue;
+            };
+            match ints.entries.iter_mut().find(|(k, _)| *k == property) {
+                Some((_, v)) => *v = value,
+                None => ints.entries.push((property, value)),
+            }
+        }
     }
 
     /// Where the cached profile for `id` came from.
@@ -309,6 +365,7 @@ impl AppraisalCache {
     pub fn changed(&mut self, id: ObjectId) {
         if let Some(o) = self.origins.get_mut(&id) {
             o.changed = true;
+            self.marked.insert(id, self.clock);
         }
         self.kept.forget(id);
         self.account.forget(id);
@@ -325,9 +382,18 @@ impl AppraisalCache {
         );
     }
 
-    /// The server sent `id`'s new item experience (int64 `ItemTotalXp`).
-    pub fn xp_updated(&mut self, id: ObjectId) {
+    /// The server sent `id`'s new item experience (int64 `ItemTotalXp`): its answer says so from
+    /// now on. A level gained is told of in chat.
+    pub fn xp_updated(&mut self, id: ObjectId, total: i64) {
         *self.xp_updates.entry(id).or_default() += 1;
+        let kept = self.kept.entries.get_mut(&id).map(|k| &mut k.profile);
+        for p in self.profiles.get_mut(&id).into_iter().chain(kept) {
+            let xp = p.tables.int64s.as_mut();
+            let xp = xp.and_then(|t| t.entries.iter_mut().find(|(k, _)| *k == ITEM_TOTAL_XP));
+            if let Some((_, v)) = xp {
+                *v = total;
+            }
+        }
     }
 
     /// How many experience updates the server has sent for `id`.
@@ -373,6 +439,7 @@ impl AppraisalCache {
         self.profiles.remove(&id);
         self.deliveries.remove(&id);
         self.origins.remove(&id);
+        self.marked.remove(&id);
         self.stamps.remove(&id);
     }
 
@@ -392,6 +459,13 @@ impl AppraisalCache {
             }
         }
     }
+}
+
+/// Whether an answer has nothing in it, which is how the server says it has no such object where
+/// it looked: an item in a corpse closed since, say.
+#[must_use]
+pub fn holds_nothing(p: &AppraisalProfile) -> bool {
+    p.flags == 0 && p.success_flag == 0
 }
 
 /// How a property is highlighted, given the profile's three bitfields.
@@ -552,15 +626,15 @@ impl World {
                 self.appraisal.kept.keep(id, stamp.clone(), place, &p);
             }
         }
-        // An answer with nothing in it is how the server says it has no such object.
-        if p.flags == 0 && p.success_flag == 0 && stamp.is_some() && self.player != Some(id) {
+        if holds_nothing(&p) && stamp.is_some() && self.player != Some(id) {
             self.disowned.push(id);
         }
-        self.appraisal.set(id, p);
-        match stamp {
-            Some(s) => self.appraisal.stamps.insert(id, s),
-            None => self.appraisal.stamps.remove(&id),
-        };
+        if self.appraisal.set(id, p) {
+            match stamp {
+                Some(s) => self.appraisal.stamps.insert(id, s),
+                None => self.appraisal.stamps.remove(&id),
+            };
+        }
         out.emit(Notice::AppraisalReady(id));
     }
 
@@ -628,7 +702,11 @@ impl World {
             .filter(|id| self.in_account_storage(*id))
             .collect();
         for id in ids {
-            if self.appraisal.account.entries.contains_key(&id) {
+            let Some(origin) = self.appraisal.origin(id).filter(|o| !o.changed) else {
+                continue;
+            };
+            let known = self.appraisal.account.entries.get(&id);
+            if known.is_some_and(|k| k.assessed >= origin.assessed) {
                 continue;
             }
             let (Some(p), Some(w)) = (self.appraisal.get(id), self.tables.weenies.get(id)) else {
@@ -637,6 +715,9 @@ impl World {
             let (p, stamp) = (p.clone(), crate::appraisal_store::Stamp::of(&w.pwd));
             let place = crate::appraisal_store::Place::Carried;
             self.appraisal.account.keep(id, stamp, place, &p);
+            if let Some(k) = self.appraisal.account.entries.get_mut(&id) {
+                k.assessed = origin.assessed;
+            }
         }
     }
 
@@ -762,10 +843,11 @@ impl World {
 
     /// `id` came to a new owner (picked up, looted, given, traded): its answer still holds, and is
     /// kept for its new place, except that an item leaving the character's inventory is no longer
-    /// kept.
+    /// kept, and is asked about again: another may tinker it before it comes back.
     pub(crate) fn appraised_object_moved(&mut self, id: ObjectId, owner_before: ObjectId) {
         if self.player.is_some_and(|p| p == owner_before) {
             self.appraisal.kept.forget(id);
+            self.appraisal.doubt(id);
             return;
         }
         let place = self.keeping_place(id);
@@ -781,6 +863,9 @@ impl World {
     pub(crate) fn appraised_object_removed(&mut self, id: ObjectId) {
         if Some(id) != self.player && self.is_owned_by_player(id) {
             self.appraisal.kept.forget(id);
+            self.appraisal.doubt(id);
+            let pack = self.tables.weenies.get(id).and_then(|w| w.pwd.container_id);
+            self.pack_contents_changed(pack.unwrap_or_default());
         }
     }
 
@@ -802,7 +887,8 @@ impl World {
     }
 
     /// `id`'s description came: an answer about it is marked changed when the description is not
-    /// the one it had when the answer came, and a kept answer is offered when there is none.
+    /// the one it had when the answer came, and a kept answer is offered when there is none. An
+    /// answer with nothing in it, or about another thing the id named before, is dropped.
     pub(crate) fn follow_appraisal_desc(&mut self, id: ObjectId) {
         let Some(stamp) = self
             .tables
@@ -812,6 +898,14 @@ impl World {
         else {
             return;
         };
+        let another = self
+            .appraisal
+            .stamps
+            .get(&id)
+            .is_some_and(|s| !s.same_thing(&stamp));
+        if another || self.appraisal.get(id).is_some_and(holds_nothing) {
+            self.appraisal.clear(id);
+        }
         if self.appraisal.get(id).is_none() {
             self.appraisal.offer_kept(id, &stamp);
         } else if self.appraisal.stamps.get(&id).is_some_and(|s| *s != stamp) {

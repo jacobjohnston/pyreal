@@ -20,6 +20,21 @@ use pyreal_primitives::{LocalTime, ObjectId};
 
 use pyreal_rules::enchant::*;
 
+/// Whether `e`, on a character, alters the weapon it wields: Blood Drinker, Defender, Heart
+/// Seeker, Spirit Drinker, Swift Killer and Hermetic Link, in the property of the weapon's own or
+/// of an aura.
+fn alters_weapon(e: &Enchantment) -> bool {
+    let kind = e.smod.kind;
+    if kind & ench_type::INT != 0 {
+        // Damage, WeaponTime, WeaponAuraDamage, WeaponAuraSpeed.
+        matches!(e.smod.key, 44 | 49 | 360 | 361)
+    } else {
+        // WeaponDefense, WeaponOffense, DamageMod, ManaConversionMod, ElementalDamageMod, and the
+        // auras' offense, defense, elemental damage and mana conversion.
+        kind & ench_type::FLOAT != 0 && matches!(e.smod.key, 29 | 62 | 63 | 144 | 152 | 168..=171)
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // The player's registry, reached the way the client reaches it.
 // ---------------------------------------------------------------------------------------------
@@ -56,6 +71,9 @@ impl crate::world::World {
     /// client has no death path into the registry at all. `0x02C6` and `0x0312` arriving is the
     /// entire mechanism, and the server chooses when: death and dispel are the same message arm.
     pub fn purge_enchantments(&mut self, out: &mut dyn crate::NoticeSink) -> bool {
+        if self.alters_weapons(|_| true) {
+            self.wielded_weapons_changed();
+        }
         let changed = self.with_player_registry(|r, b| r.purge_enchantments(b), false);
         self.notify_enchantments_changed(out);
         changed
@@ -64,6 +82,9 @@ impl crate::world::World {
     /// Handle purge-bad-enchantments message **`0x0312`**, the same three lines using the bad-
     /// enchantment purge.
     pub fn purge_bad_enchantments(&mut self, out: &mut dyn crate::NoticeSink) -> bool {
+        if self.alters_weapons(|_| true) {
+            self.wielded_weapons_changed();
+        }
         let changed = self.with_player_registry(|r, b| r.purge_bad_enchantments(b), false);
         self.notify_enchantments_changed(out);
         changed
@@ -78,6 +99,23 @@ impl crate::world::World {
         }
     }
 
+    /// Whether an enchantment on the player that passes `which` alters the weapon it wields.
+    pub(crate) fn alters_weapons(&self, which: impl Fn(&Enchantment) -> bool) -> bool {
+        self.player_qualities().is_some_and(|q| {
+            let r = &q.enchantments;
+            let mut all = r.mult_list.iter().chain(&r.add_list);
+            all.any(|e| alters_weapon(e) && which(e))
+        })
+    }
+
+    /// The player's spells on what it wields changed: its weapons' answers, which the server adds
+    /// those spells to, are asked about again.
+    fn wielded_weapons_changed(&mut self) {
+        for id in self.answered_items(|w, id| w.is_worn(id) && w.takes_wielder_spells(id)) {
+            self.appraisal.doubt(id);
+        }
+    }
+
     /// Update one enchantment on the player, **with** the spell totals — the `0x02C2
     /// Magic_UpdateEnchantment` path.
     pub fn update_player_enchantment(
@@ -89,11 +127,17 @@ impl crate::world::World {
         if let Some(p) = self.player {
             self.note_landing(p, e.id & 0xFFFF);
         }
+        if alters_weapon(&en) {
+            self.wielded_weapons_changed();
+        }
         self.with_player_registry(|r, b| r.update_enchantment_counted(en, b), false)
     }
 
     /// Remove one player enchantment and update the totals — `0x02C3` and `0x02C7`.
     pub fn remove_player_enchantment(&mut self, layered_spell_id: u32) -> bool {
+        if self.alters_weapons(|e| e.id == layered_spell_id) {
+            self.wielded_weapons_changed();
+        }
         self.with_player_registry(
             |r, b| r.remove_enchantment_counted(layered_spell_id, b),
             false,

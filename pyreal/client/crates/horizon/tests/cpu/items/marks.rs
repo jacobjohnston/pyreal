@@ -243,6 +243,27 @@ fn marks_are_kept_in_the_characters_file_and_read_back() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A save writes a whole new file and swaps it in, so one cut short leaves the last marks: a second
+/// name for the old file still reads the old marks.
+#[cfg(unix)]
+#[test]
+fn a_save_of_the_marks_never_writes_over_the_file_in_place() {
+    let dir = scratch("swapped");
+    let state = carrying();
+    let mut m = Marks::default();
+    m.load_for(Some(&dir), "127.0.0.1:9000", "Tester");
+    m.set(&held(&state, SWORD), Some(Mark::Keep));
+    let file = dir.join(marks::file_name("127.0.0.1:9000", "Tester"));
+    let old = dir.join("old");
+    let before = std::fs::read_to_string(&file).expect("the file is written");
+    std::fs::hard_link(&file, &old).expect("a second name for it");
+    m.set_all(&[held(&state, BAG), held(&state, HELM)], Some(Mark::Junk));
+    assert_eq!(std::fs::read_to_string(&old).expect("the old file"), before);
+    let after = std::fs::read_to_string(&file).expect("the new file");
+    assert_eq!(after.lines().count(), 3, "{after}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_keep_item_dropped_on_the_world_asks_first_and_goes_on_yes() {
     let state = carrying();

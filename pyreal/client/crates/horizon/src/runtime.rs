@@ -1586,6 +1586,7 @@ impl HorizonFrontEnd {
                 .and_then(|id| view.spell_examine(id).map(|d| (id, d)));
             state.combat_bar = view.combat_bar();
             state.appraised = watched_appraisals(&view, &self.appraisal_watch, &mut self.appraised);
+            state.changed_items = cx.objects().world.items_to_ask_again();
         }
         if let Some(id) = open_container {
             self.outbox.emit(UiRequest::NewParentContainer(id));
@@ -3016,12 +3017,14 @@ pub fn watched_appraisals(
         .iter()
         .filter_map(|&id| {
             let p = view.appraisal(id)?;
-            if let Some(a) = last.get(&id).filter(|a| {
+            if let Some(a) = last.get_mut(&id).filter(|a| {
                 a.delivery == p.delivery
+                    && a.counted == crate::ui::appraisals::counted(&p)
                     && a.spell_known == p.spell_known
                     && a.spell_untrained_school == p.spell_untrained_school
                     && a.unmet == pyreal_presentation::equip::unmet(&p)
             }) {
+                a.follow(&p);
                 return Some(a.clone());
             }
             let a = Appraised::of(id, &p, crate::state::examined(view, id)?);
@@ -3196,6 +3199,42 @@ mod tests {
             ]
         );
         assert_eq!(notes(&View(Some(false), None), &mut last), [unknown]);
+    }
+
+    /// The server's updates change what is known of an item with no new reply.
+    #[test]
+    fn an_item_s_watched_details_follow_its_changes_between_replies() {
+        use pyreal_client_contract::view::{AppraisalView, GameView};
+        #[derive(Debug)]
+        struct View(AppraisalView);
+        impl GameView for View {
+            fn name(&self, _: ObjectId) -> Option<&str> {
+                Some("Iron Mace")
+            }
+            fn appraisal(&self, _: ObjectId) -> Option<AppraisalView> {
+                Some(self.0.clone())
+            }
+        }
+        let id = ObjectId(3);
+        let mut last = BTreeMap::new();
+        let mut v = View(AppraisalView {
+            success: true,
+            delivery: 1,
+            stored_mana: Some(500),
+            asked_ago: Some(0.1),
+            ..AppraisalView::default()
+        });
+        let first = watched_appraisals(&v, &[id], &mut last).remove(0);
+        assert!(!first.changed);
+        v.0.asked_ago = Some(9.0);
+        v.0.changed = true;
+        v.0.xp_updates = 2;
+        let next = watched_appraisals(&v, &[id], &mut last).remove(0);
+        assert!(next.changed);
+        assert_eq!((next.asked_ago, next.xp_updates), (Some(9.0), 2));
+        v.0.stored_mana = Some(100);
+        let built = watched_appraisals(&v, &[id], &mut last).remove(0);
+        assert_ne!(built.counted, next.counted, "the details are built again");
     }
 
     #[test]

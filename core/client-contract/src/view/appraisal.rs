@@ -70,8 +70,8 @@ pub struct AppraisalView {
     pub assessed_at: u64,
     /// The object changed after the answer came, so it may be out of date.
     pub changed: bool,
-    /// A kept answer old enough, or about something that changes unseen, that the first look this
-    /// session asks again.
+    /// The next look asks again: a kept answer old enough, or about something that changes unseen,
+    /// or an item that has been out of the character's hands since.
     pub ask_again: bool,
     /// Seconds since this client last asked the server about the object, whatever asked.
     pub asked_ago: Option<f64>,

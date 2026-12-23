@@ -145,7 +145,7 @@ fn newly_received_ui_waits_for_next_entry_and_uses_pre_timer_clock() {
     assert!(app.frame());
     assert_eq!(
         app.objects().world.weenie(id).unwrap().pwd.container_id,
-        Some(ObjectId(0))
+        None
     );
     assert_eq!(
         app.objects().world.tables.doomed.get(id),
@@ -332,7 +332,7 @@ fn arriving_objects_release_weenie_ui_before_parked_physics_delete_and_next_entr
     assert!(app.objects().world.weenie(owner).is_none());
     assert_eq!(
         app.objects().world.weenie(other).unwrap().pwd.container_id,
-        Some(ObjectId(0)),
+        None,
         "the surviving target proves UI callback ran before deleting the ordering owner"
     );
     assert_eq!(
@@ -358,7 +358,7 @@ fn arriving_objects_release_weenie_ui_before_parked_physics_delete_and_next_entr
     assert!(app.frame());
     assert_eq!(
         app.objects().world.weenie(owner).unwrap().pwd.container_id,
-        Some(ObjectId(0))
+        None
     );
 }
 
@@ -420,7 +420,7 @@ fn blocked_cell_owner_still_drains_incoming_and_early_exit_only_runs_entry_ui() 
     assert!(!app.frame());
     assert_eq!(
         app.objects().world.weenie(id).unwrap().pwd.container_id,
-        Some(ObjectId(0)),
+        None,
         "UI-at-entry still runs before Device discovers Done"
     );
     assert!(
@@ -567,7 +567,7 @@ fn failed_physical_init_preserves_ordered_weenie_then_equal_instance_replaces_it
     assert!(app.frame());
     assert_eq!(
         app.objects().world.weenie(child).unwrap().pwd.container_id,
-        Some(ObjectId(0))
+        None
     );
     assert_eq!(
         app.objects()
@@ -576,7 +576,7 @@ fn failed_physical_init_preserves_ordered_weenie_then_equal_instance_replaces_it
             .unwrap()
             .pwd
             .container_id,
-        Some(ObjectId(0)),
+        None,
         "old UI stamp 2 survived physical-only destruction and ran after fresh stamp 1"
     );
     assert!(app.objects().world.physics(child).is_none());
@@ -659,7 +659,7 @@ fn failed_physical_init_preserves_ordered_weenie_then_equal_instance_replaces_it
     assert!(app.frame());
     assert_eq!(
         app.objects().world.weenie(child).unwrap().pwd.container_id,
-        Some(ObjectId(0)),
+        None,
         "fresh UI stamp 1 was accepted by the replacement, not rejected against the old highest 2"
     );
     assert_eq!(
@@ -693,7 +693,7 @@ fn failed_physical_init_preserves_ordered_weenie_then_equal_instance_replaces_it
             .unwrap()
             .pwd
             .container_id,
-        Some(ObjectId(0)),
+        None,
         "a subsequent genuinely arriving stamp 4 remains usable"
     );
 }
@@ -783,7 +783,7 @@ fn failed_init_without_prior_physical_null_does_not_eagerly_release_parked_ui() 
     assert!(app.frame());
     assert_eq!(
         app.objects().world.weenie(first).unwrap().pwd.container_id,
-        Some(ObjectId(0))
+        None
     );
     assert_eq!(
         app.objects().world.weenie(second).unwrap().pwd.container_id,

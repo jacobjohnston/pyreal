@@ -1058,6 +1058,16 @@ impl World {
             .is_some_and(|q| q.inq_bool(SPELL_COMPONENTS_REQUIRED))
     }
 
+    /// Whether the server may refuse a cast for its components: unless the character's property
+    /// says they are not needed. A server built on ACE sends the property only to say so, and
+    /// refuses without the client having been told to check.
+    #[must_use]
+    pub fn server_may_need_components(&self) -> bool {
+        self.player_qualities()
+            .and_then(|q| q.bools.as_ref()?.get(&SPELL_COMPONENTS_REQUIRED).copied())
+            .unwrap_or(true)
+    }
+
     /// Casts a spell from the UI using the client's validation order.
     ///
     /// Three details a plausible paraphrase gets wrong:
@@ -1301,6 +1311,7 @@ impl World {
             self.appraised_object_changed(t);
             let serial = self.magic.cast_at.map_or(0, |(n, _)| n) + 1;
             self.magic.cast_at = Some((serial, t));
+            self.magic.landing_on.push(t);
         }
         if let Some(on) = target.or(self.player) {
             self.note_landing(on, spell_id);
@@ -1351,6 +1362,13 @@ impl World {
         // answered, not the first.
         self.magic.casts_unanswered = self.magic.casts_unanswered.saturating_sub(1);
         self.magic.casting = self.magic.casts_unanswered > 0;
+        // An answer that came while a spell was being cast tells of the item without it.
+        if !self.magic.casting {
+            for t in std::mem::take(&mut self.magic.landing_on) {
+                self.appraised_object_changed(t);
+            }
+        }
+        self.item_use_ended();
         error
     }
 }
@@ -1652,6 +1670,10 @@ pub struct MagicState {
     /// The last spell cast at something: a count of such casts, and what it was cast at. The
     /// game's "You cast ... on ..." line names the creature only, so this tells which one.
     pub cast_at: Option<(u64, ObjectId)>,
+    /// What the casts not yet answered were cast at.
+    pub landing_on: Vec<ObjectId>,
+    /// The uses not yet ended: the item used, with itself and with what it was used on.
+    pub in_use: Vec<(ObjectId, ObjectId)>,
     /// Spells the client knows are landing, newest last: each cast the player asks for (on its
     /// target, or on the player) and each enchantment the server adds to the player. A spell's
     /// effect names only its look, so this tells which spell a look on something is

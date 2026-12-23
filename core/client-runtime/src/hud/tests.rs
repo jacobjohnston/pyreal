@@ -1852,7 +1852,11 @@ fn an_examined_item_shows_its_old_answer_until_the_new_one_replaces_it() {
         .appraisal(ring)
         .expect("the answer in hand shows at once");
     assert_eq!(old.magic.spells.map(|s| s.len()), Some(1));
-    world.set_appraise_info(ring, AppraisalProfile::default(), &mut out);
+    let bare = AppraisalProfile {
+        success_flag: 1,
+        ..AppraisalProfile::default()
+    };
+    world.set_appraise_info(ring, bare, &mut out);
     let view = HudView {
         hud: &hud,
         world: &world,
@@ -2249,6 +2253,40 @@ fn the_allegiance_windows_background_refusals_print_nothing() {
     let missing = "Eve not found in this allegiance";
     assert!(h.apply_events(&[line(missing)], &mut w).is_empty());
     assert_eq!(h.apply_events(&[line(missing)], &mut w).len(), 1);
+}
+
+/// The shard's refusal of the allegiance window's name prints as it always does and is kept for
+/// the window, the 24-hour one with its wait filled in.
+#[test]
+fn a_refused_allegiance_name_prints_and_is_kept_for_the_window() {
+    use pyreal_protocol::comms::{
+        CommunicationWeenieError, CommunicationWeenieErrorWithString as WithString,
+    };
+    let in_use = ui_event(&CommunicationWeenieError { error_type: 0x0569 });
+    let too_soon = ui_event(&WithString {
+        error_type: 0x056A,
+        text: "3 hours".into(),
+    });
+    for (event, words) in [
+        (
+            in_use,
+            "That allegiance name is already in use. Please choose another name.",
+        ),
+        (
+            too_soon,
+            "You may only change your allegiance name once every 24 hours. You may change your \
+             allegiance name again in 3 hours.",
+        ),
+    ] {
+        let mut h = Hud::new();
+        let mut w = pyreal_client_model::World::new();
+        w.name_allegiance(&mut pyreal_client_model::NullRequests, "The Wanderers", 0.0);
+        assert_eq!(h.apply_events(&[event], &mut w).len(), 1);
+        assert_eq!(
+            crate::allegiance_view::roster(&w, None, None).name_refusal,
+            Some(("The Wanderers".to_owned(), words.to_owned()))
+        );
+    }
 }
 
 #[test]

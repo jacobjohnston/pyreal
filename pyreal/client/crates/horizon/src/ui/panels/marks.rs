@@ -214,6 +214,22 @@ impl Marks {
 
     /// Mark `item` (or take its mark off, with `None`), and keep it.
     pub fn set(&mut self, item: &Item, mark: Option<Mark>) {
+        self.set_all(std::slice::from_ref(item), mark);
+    }
+
+    /// Mark each of `items` (or take their marks off, with `None`), and keep them in one write.
+    pub fn set_all(&mut self, items: &[Item], mark: Option<Mark>) {
+        let mut changed = false;
+        for item in items {
+            changed |= self.put(item, mark);
+        }
+        if changed {
+            self.save();
+        }
+    }
+
+    /// Mark `item`, not yet kept; whether its mark changed.
+    fn put(&mut self, item: &Item, mark: Option<Mark>) -> bool {
         let new = mark.map(|mark| Marked {
             mark,
             wcid: item.wcid,
@@ -224,9 +240,7 @@ impl Marks {
             None => self.marks.remove(&item.id),
         };
         self.junk_asked.retain(|q| q.id != item.id);
-        if before != new {
-            self.save();
-        }
+        before != new
     }
 
     /// Hold the marks to the items `carried`, worn ones among them. A mark whose id has come to
@@ -303,7 +317,9 @@ impl Marks {
         let written = path
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(path, to_text(&self.marks)));
+            .and_then(|()| {
+                pyreal_client_runtime::platform::files::write(path, to_text(&self.marks))
+            });
         if let Err(e) = written {
             tracing::warn!("the item marks were not kept: {e}");
         }
@@ -634,9 +650,7 @@ impl Windows {
     /// Put `mark` on each of `items`, or take it off them all where each has it already.
     pub fn toggle_mark(&mut self, items: &[Item], mark: Mark) {
         let all = !items.is_empty() && items.iter().all(|i| self.marks.get(i) == Some(mark));
-        for it in items {
-            self.marks.set(it, (!all).then_some(mark));
-        }
+        self.marks.set_all(items, (!all).then_some(mark));
     }
 
     /// A Mark key: what the Keep and Junk buttons mark, the group or the selection, wherever the

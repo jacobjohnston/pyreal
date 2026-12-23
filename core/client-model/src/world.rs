@@ -165,6 +165,8 @@ pub struct World {
     /// Branches below the player's vassals from info answers — see
     /// [`crate::allegiance::AllegianceBranches`].
     pub allegiance_branches: crate::allegiance::AllegianceBranches,
+    /// The Allegiance window's change of the allegiance's name.
+    pub allegiance_naming: crate::allegiance::AllegianceNaming,
     /// How many `0x0003 Allegiance_AllegianceUpdateAborted` have arrived.
     ///
     /// This counter preserves the panel's notice edge in a UI that pulls state once per frame. See
@@ -385,6 +387,7 @@ impl World {
             magic: crate::magic::MagicState::default(),
             allegiance: crate::allegiance::AllegianceHierarchy::default(),
             allegiance_branches: crate::allegiance::AllegianceBranches::default(),
+            allegiance_naming: crate::allegiance::AllegianceNaming::default(),
             allegiance_aborts: 0,
             allegiance_updates: 0,
             allegiance_abort_last_reason: 0,
@@ -658,6 +661,9 @@ impl World {
             self.tables.inventories.insert(id, inv);
         }
         self.instantiate_with_dispatch(p, seq, now, dispatch);
+        // Sent once a thing was altered (tinkered, tailored), mostly in what only an appraisal
+        // tells, so the same description does not mean the same thing.
+        self.appraised_object_changed(id);
         Ok(id)
     }
 
@@ -1889,7 +1895,8 @@ impl World {
             }
         }
         if let Some(w) = self.tables.weenies.get_mut(id) {
-            w.pwd.container_id = Some(container);
+            // None where it lies in the world, as a create leaves it.
+            w.pwd.container_id = Some(container).filter(|c| c.0 != 0);
         }
         if container.0 != 0 {
             if let Some(inv) = self.tables.inventories.get_mut(container) {
@@ -1997,6 +2004,13 @@ impl World {
         }
         if self.top_owner(id) != owner_before {
             self.appraised_object_moved(id, owner_before);
+        }
+        if old_container != container {
+            self.pack_contents_changed(old_container);
+            self.pack_contents_changed(container);
+        }
+        if old_wielder != wielder && (Some(old_wielder) == player || Some(wielder) == player) {
+            self.item_wielded_or_not(id);
         }
     }
 
@@ -2173,6 +2187,8 @@ impl World {
         // same helper in this build.
         self.record_response(id);
         self.appraised_object_changed(id);
+        let pack = self.tables.weenies.get(id).and_then(|w| w.pwd.container_id);
+        self.pack_contents_changed(pack.unwrap_or_default());
         out.emit(Notice::ItemAttributesChanged {
             object: id,
             kind: 0,
@@ -2255,10 +2271,13 @@ impl World {
         }
         if changes_answer {
             self.appraised_object_changed(id);
-        }
-        // Int64 4 is `ItemTotalXp`, sent to the owner each time the item gains experience.
-        if key.stat_type() == crate::qualities::StatType::Int64 && key.property() == 4 {
-            self.appraisal.xp_updated(id);
+        } else if let StatValue::Int64(v) = value {
+            // `ItemTotalXp`, sent to the owner each time the item gains experience.
+            self.appraisal.xp_updated(id, v);
+        } else if let StatValue::Int(v) = value {
+            if crate::appraisal_store::property_counts_down(key) {
+                self.appraisal.counted_down(id, key.property(), v);
+            }
         }
         for n in QualityNotifications::fan_out(id, player, key, false) {
             match n.scope {
@@ -2733,6 +2752,20 @@ mod tests {
             "0xF745 merges into the existing object"
         );
         assert_eq!(w.tables.weenies.len(), 1);
+    }
+
+    /// A corpse the server sends again on the way back to it still lies in the world.
+    #[test]
+    fn a_duplicate_create_leaves_an_object_in_the_world_in_no_container() {
+        let mut w = World::new();
+        let mut out = RecordingSink::default();
+        let corpse = payload(5, 1, "Corpse of Marcus");
+        w.create_or_merge(&corpse, ServerTime(0.0), &mut out)
+            .unwrap();
+        assert_eq!(w.weenie(ObjectId(5)).unwrap().pwd.container_id, None);
+        let r = w.create_or_merge(&corpse, ServerTime(22.0), &mut out);
+        assert_eq!(r, Err(GameError::DuplicateCreate(ObjectId(5))));
+        assert_eq!(w.weenie(ObjectId(5)).unwrap().pwd.container_id, None);
     }
 
     /// The instance-sequence gate runs **before** every other object-handler action.

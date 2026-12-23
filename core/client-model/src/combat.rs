@@ -2228,6 +2228,12 @@ impl Healths {
             .then(|| self.shares.get(&object).copied().unwrap_or(1.0))
     }
 
+    /// `object`'s share as the world last named it; `None` when it never did.
+    #[must_use]
+    pub fn named(&self, object: ObjectId) -> Option<f32> {
+        self.shares.get(&object).copied()
+    }
+
     /// Take a `Py_Healths`: a full snapshot replaces every share, else only those named change.
     pub fn receive(&mut self, m: &pyreal_protocol::extensions::Healths) {
         if !self.sent {
@@ -2364,6 +2370,9 @@ impl World {
         success: bool,
     ) -> bool {
         let wrote = self.update_item_mana(object, mana, success);
+        if success {
+            self.follow_item_mana(object, mana);
+        }
         if !success && self.selected == Some(object) && !self.world_rules.selection_asks_any_mana {
             self.query_item_mana(req, ObjectId(0));
         }

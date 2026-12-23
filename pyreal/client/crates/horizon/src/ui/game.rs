@@ -731,6 +731,8 @@ pub struct GameState {
     pub examined: Option<Examined>,
     /// The appraisals of the objects the interface watched last frame, for item details on hover.
     pub appraised: Vec<crate::ui::appraisals::Appraised>,
+    /// The carried and worn items that changed since they were assessed.
+    pub changed_items: Vec<ObjectId>,
     /// An examine was asked for since the last frame: the window opens.
     pub examine_opened: bool,
     /// The game asked for the examine window to close (the examine key again).

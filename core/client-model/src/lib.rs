@@ -49,6 +49,7 @@ pub mod friends;
 pub mod host;
 pub mod housing;
 pub mod inventory;
+pub mod item_changes;
 pub mod journal;
 pub mod magic;
 /// Chess window and board grid.

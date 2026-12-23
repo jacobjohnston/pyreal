@@ -125,6 +125,14 @@ impl Stamp {
         }
     }
 
+    /// Whether both are about one thing, however it changed: what never changes of it is the same.
+    #[must_use]
+    pub const fn same_thing(&self, other: &Self) -> bool {
+        self.wcid == other.wcid
+            && self.obj_type == other.obj_type
+            && self.material == other.material
+    }
+
     /// Whether the object is a creature (a monster, a character), whose answer is not kept.
     #[must_use]
     pub const fn is_creature(&self) -> bool {
@@ -229,24 +237,33 @@ pub fn changes_unseen(p: &AppraisalProfile) -> bool {
     enchanted || spells || lifespan
 }
 
+/// Whether `key` counts down while an item is worn or carried: its mana or its lifespan.
+#[must_use]
+pub fn property_counts_down(key: crate::qualities::StatKey) -> bool {
+    const ITEM_CUR_MANA: u32 = 0x6B;
+    const REMAINING_LIFESPAN: u32 = 0x10C;
+    key.stat_type() == crate::qualities::StatType::Int
+        && matches!(key.property(), ITEM_CUR_MANA | REMAINING_LIFESPAN)
+}
+
 /// Whether an update of property `key` on an item means its answer is out of date: any of its
-/// numbers, words, flags or data ids, but not its place (owner changes are followed apart) or the
-/// mana and lifespan that count down while it is worn.
+/// numbers, words, flags or data ids, but not its place (owner changes are followed apart) or what
+/// [counts down](property_counts_down) or its experience, whose update carries its new value.
 #[must_use]
 pub fn property_changes_answer(key: crate::qualities::StatKey) -> bool {
     use crate::qualities::StatType;
     const CURRENT_WIELDED_LOCATION: u32 = 0x0A;
     const PLACEMENT_POSITION: u32 = 0x41;
-    const ITEM_CUR_MANA: u32 = 0x6B;
-    const REMAINING_LIFESPAN: u32 = 0x10C;
     match key.stat_type() {
-        StatType::Int => !matches!(
-            key.property(),
-            CURRENT_WIELDED_LOCATION | PLACEMENT_POSITION | ITEM_CUR_MANA | REMAINING_LIFESPAN
-        ),
-        StatType::Float | StatType::String | StatType::Did | StatType::Bool | StatType::Int64 => {
-            true
+        StatType::Int => {
+            !property_counts_down(key)
+                && !matches!(
+                    key.property(),
+                    CURRENT_WIELDED_LOCATION | PLACEMENT_POSITION
+                )
         }
+        StatType::Int64 => key.property() != crate::appraisal::ITEM_TOTAL_XP,
+        StatType::Float | StatType::String | StatType::Did | StatType::Bool => true,
         _ => false,
     }
 }
@@ -440,6 +457,8 @@ mod tests {
     use crate::world::World;
     use pyreal_primitives::ServerTime;
     use pyreal_protocol::archive::PackedHash;
+
+    mod edge_cases;
     use pyreal_protocol::types::{
         appraisal::flags, ArmorProfile, HookAppraisalProfile, PropertyTables, WeaponProfile,
     };

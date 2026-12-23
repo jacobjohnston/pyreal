@@ -545,6 +545,7 @@ impl Hud {
                         if m.text.contains(super::ACE_GREETING) {
                             self.ace_world = true;
                         }
+                        world.follow_item_line(&m.text);
                         // Not retail's: the shard not finding a member the allegiance window
                         // asked about in the background prints nothing.
                         if world.allegiance_branch_not_found(&m.text, self.now.0) {
@@ -667,6 +668,7 @@ impl Hud {
                                 &self.era.world_rules,
                             )
                         {
+                            world.allegiance_name_refused(m.error_type, &c.body, self.now.0);
                             chat.push(failure_line(c));
                         }
                     }
@@ -1040,6 +1042,7 @@ impl Hud {
                                 &self.era.world_rules,
                             )
                         {
+                            world.allegiance_name_refused(m.error_type, &c.body, self.now.0);
                             chat.push(failure_line(c));
                         }
                     }

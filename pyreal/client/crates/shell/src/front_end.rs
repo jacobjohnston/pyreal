@@ -167,13 +167,38 @@ fn journal_identity<H: Host>(cx: &Cx<'_, H>) -> Option<pyreal_client_contract::J
     })
 }
 
+/// The journal's pages at `path`, none when there is no file yet, and whether the file was read.
+/// One that can't be read is copied beside itself as `.bad`, since the next save replaces it.
+fn read_journal(
+    path: &std::path::Path,
+) -> (
+    bool,
+    Result<Vec<pyreal_client_contract::journal::JournalPage>, ()>,
+) {
+    use pyreal_client_runtime::platform::files;
+    let read = files::read_to_string(path);
+    let opened = read.is_ok();
+    let pages = match read {
+        Ok(text) => pyreal_presentation::journal::parse_pages(&text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(_) => Err(()),
+    };
+    if pages.is_err() {
+        let mut bad = path.as_os_str().to_owned();
+        bad.push(".bad");
+        let kept = files::read(path).and_then(|bytes| files::write(bad.as_ref(), bytes));
+        if let Err(error) = kept {
+            tracing::warn!(%error, "the unreadable journal could not be copied");
+        }
+    }
+    (opened, pages)
+}
+
 /// The journal's file reads and writes the session owes.
 fn service_journal<H: Host>(cx: &mut Cx<'_, H>) {
     use pyreal_client_contract::journal::JournalIo;
     use pyreal_client_runtime::platform::files;
-    use pyreal_presentation::journal::{
-        parse_pages, save_pages_text, LOAD_COMPLAINT, LOAD_COMPLAINT_CHANNEL,
-    };
+    use pyreal_presentation::journal::{save_pages_text, LOAD_COMPLAINT, LOAD_COMPLAINT_CHANNEL};
     let identity = journal_identity(cx);
     cx.prepare_journal(identity);
     cx.tick_journal();
@@ -184,12 +209,8 @@ fn service_journal<H: Host>(cx: &mut Cx<'_, H>) {
                 generation,
                 revision,
             } => {
-                let read = files::read_to_string(&identity.client_path());
-                cx.record_journal_io(&identity, generation, true, read.is_ok());
-                let pages = match read {
-                    Ok(text) => parse_pages(&text),
-                    Err(_) => Ok(Vec::new()),
-                };
+                let (opened, pages) = read_journal(&identity.client_path());
+                cx.record_journal_io(&identity, generation, true, opened);
                 if cx.complete_journal_load(identity, generation, revision, pages) {
                     cx.add_scroll_line(LOAD_COMPLAINT, LOAD_COMPLAINT_CHANNEL);
                 }
@@ -1038,6 +1059,23 @@ mod tests {
         fn gamepad() -> Box<dyn crate::gamepad::HostGamepad> {
             Box::new(HeldPad)
         }
+    }
+
+    /// A journal that can't be read is kept as `.bad`; no file yet is an empty journal.
+    #[test]
+    fn a_journal_that_cannot_be_read_is_kept_before_a_save_replaces_it() {
+        let dir =
+            std::env::temp_dir().join(format!("pyreal-unread-journal-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("the test's folder");
+        let (path, bad) = (dir.join("journal.txt"), dir.join("journal.txt.bad"));
+        assert_eq!(read_journal(&path), (false, Ok(Vec::new())));
+        assert!(!bad.exists());
+        for (bytes, opened) in [(&b"torn page"[..], true), (&b"<NEWP>\n\xFF\xFE"[..], false)] {
+            std::fs::write(&path, bytes).expect("a damaged journal");
+            assert_eq!(read_journal(&path), (opened, Err(())));
+            assert_eq!(std::fs::read(&bad).expect("the copy"), bytes);
+        }
+        std::fs::remove_dir_all(&dir).expect("remove the test's folder");
     }
 
     /// A front end on a window reads the host's pad; one with no window, as a headless run has,

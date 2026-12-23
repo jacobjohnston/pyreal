@@ -1,16 +1,18 @@
 //! Items assessed with no pointer on them: each item that reaches the packs, and what is in a
-//! corpse once it is opened, so their details are known before they are looked at.
+//! corpse once it is opened, so their details are known before they are looked at. An item that
+//! changes is assessed again, so its details stay right.
 //!
-//! One is asked about every [`SPACING`] seconds, a corpse's contents first. An item with an
-//! answer already, kept or from this session, is passed over with nothing sent. The asks go
-//! through [`Appraisals`], so hovering the item later asks nothing more.
+//! One is asked about every [`SPACING`] seconds, a corpse's contents first, then what changed. An
+//! item with an answer already, kept or from this session, is passed over with nothing sent. One
+//! the server never answered about is asked about once more. The asks go through [`Appraisals`],
+//! so hovering the item later asks nothing more.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use pyreal_client_contract::UiRequest;
 use pyreal_primitives::ObjectId;
 
-use crate::ui::appraisals::{self, Appraisals};
+use crate::ui::appraisals::{self, Appraisals, ASK_AGAIN_AFTER};
 use crate::ui::awareness::bits;
 use crate::ui::game::{GameState, Item};
 use crate::ui::Outcome;
@@ -20,6 +22,9 @@ pub const SPACING: f64 = 0.3;
 
 /// How many of the next items are watched ahead, so their known answers are in hand.
 const LOOK_AHEAD: usize = 6;
+
+/// How often an item that changed is asked about when no answer comes.
+const CHANGED_TRIES: u8 = 2;
 
 /// The items waiting to be assessed, and what was seen of the packs and the open corpse.
 #[derive(Debug, Clone, Default)]
@@ -31,6 +36,11 @@ pub struct AutoAssess {
     /// What waits from the corpse, then from the packs.
     from_corpse: VecDeque<ObjectId>,
     from_packs: VecDeque<ObjectId>,
+    /// The items asked about with no answer yet, and when; and the ones asked about twice.
+    awaited: BTreeMap<ObjectId, f64>,
+    again: BTreeSet<ObjectId>,
+    /// How often each changed item was asked about with no new answer.
+    changed: BTreeMap<ObjectId, u8>,
     /// The items watched last frame, whose answers this frame's state holds.
     watched: BTreeSet<ObjectId>,
     /// When the next ask may go.
@@ -85,6 +95,49 @@ impl AutoAssess {
         self.from_corpse.retain(|id| looted.contains_key(id));
         self.from_packs.retain(|id| carried.contains_key(id));
 
+        self.again
+            .retain(|id| looted.contains_key(id) || carried.contains_key(id));
+        let mut late = Vec::new();
+        self.awaited.retain(|id, at| {
+            let here = looted.contains_key(id) || carried.contains_key(id);
+            if !here || appraisals::known(state, *id).is_some() {
+                return false;
+            }
+            let waiting = now - *at < ASK_AGAIN_AFTER;
+            if !waiting {
+                late.push(*id);
+            }
+            waiting
+        });
+        for id in late {
+            if self.again.insert(id) {
+                if looted.contains_key(&id) {
+                    self.from_corpse.push_back(id);
+                } else {
+                    self.from_packs.push_back(id);
+                }
+            }
+        }
+
+        let changing = &state.changed_items;
+        self.changed.retain(|id, _| changing.contains(id));
+        let changed: Vec<&Item> = changing
+            .iter()
+            .filter(|id| self.changed.get(id).is_none_or(|n| *n < CHANGED_TRIES))
+            .filter_map(|id| carried.get(id).copied())
+            .take(LOOK_AHEAD)
+            .collect();
+        if now >= self.next_at && self.from_corpse.is_empty() {
+            let next = changed.iter().find(|i| {
+                appraisals::known(state, i.id).is_some_and(|k| appraisals.ask_changed(i, k, now))
+            });
+            if let Some(item) = next {
+                out.requests.push(UiRequest::Appraise(item.id));
+                *self.changed.entry(item.id).or_default() += 1;
+                self.next_at = now + SPACING;
+            }
+        }
+
         if now >= self.next_at {
             while let Some(id) = self
                 .from_corpse
@@ -106,6 +159,7 @@ impl AutoAssess {
                 };
                 if appraisals.want(item, appraisals::known(state, id), now) {
                     out.requests.push(UiRequest::Appraise(id));
+                    self.awaited.insert(id, now);
                     self.next_at = now + SPACING;
                     break;
                 }
@@ -116,7 +170,9 @@ impl AutoAssess {
             .iter()
             .chain(&self.from_packs)
             .take(LOOK_AHEAD)
+            .chain(self.awaited.keys())
             .copied()
+            .chain(changed.iter().map(|i| i.id))
             .collect();
         out.watch_appraisals.extend(self.watched.iter().copied());
     }
@@ -273,6 +329,19 @@ mod tests {
     }
 
     #[test]
+    fn an_item_the_server_never_answered_about_is_asked_about_once_more() {
+        let mut a = AutoAssess::default();
+        let mut ap = Appraisals::default();
+        let mut s = state();
+        s.pack = vec![item(1), item(2), item(3)];
+        assert_eq!(run(&mut a, &s, &mut ap, 0.0, 2.0), [1, 2, 3]);
+        // Two are answered, and one leaves the pack.
+        s.appraised = vec![known(1)];
+        s.pack = vec![item(1), item(2)];
+        assert_eq!(run(&mut a, &s, &mut ap, 2.0, 100.0), [2]);
+    }
+
+    #[test]
     fn an_item_that_leaves_before_its_turn_is_not_asked_about() {
         let mut a = AutoAssess::default();
         let mut ap = Appraisals::default();
@@ -296,5 +365,66 @@ mod tests {
         }
         assert!(out.requests.is_empty());
         assert_eq!(a.waiting(), 0);
+    }
+
+    /// Runs [`run`] on a carried item 1 that changed, with its answer in hand.
+    fn changed_state() -> GameState {
+        let mut s = state();
+        s.equipped = vec![item(1)];
+        s.appraised = vec![Appraised {
+            changed: true,
+            ..known(1)
+        }];
+        s.changed_items = vec![ObjectId(1)];
+        s
+    }
+
+    #[test]
+    fn a_carried_item_that_changed_is_asked_about_again_with_no_pointer_on_it() {
+        let mut a = AutoAssess::default();
+        let mut ap = Appraisals::default();
+        let mut s = changed_state();
+        s.pack = vec![item(2)];
+        assert_eq!(run(&mut a, &s, &mut ap, 0.0, 3.0), [1, 2], "changed first");
+        // The answer came.
+        s.changed_items.clear();
+        s.appraised[0].changed = false;
+        s.appraised[0].delivery += 1;
+        s.appraised.push(known(2));
+        assert!(run(&mut a, &s, &mut ap, 3.0, 40.0).is_empty());
+        // It changed again.
+        s.changed_items = vec![ObjectId(1)];
+        s.appraised[0].changed = true;
+        assert_eq!(run(&mut a, &s, &mut ap, 40.0, 42.0), [1]);
+    }
+
+    #[test]
+    fn a_changed_item_that_gets_no_answer_is_asked_about_twice_and_left() {
+        let mut a = AutoAssess::default();
+        let mut ap = Appraisals::default();
+        let s = changed_state();
+        assert_eq!(run(&mut a, &s, &mut ap, 0.0, 9.0), [1]);
+        assert_eq!(run(&mut a, &s, &mut ap, 9.0, 12.0), [1]);
+        assert!(run(&mut a, &s, &mut ap, 12.0, 60.0).is_empty());
+    }
+
+    #[test]
+    fn changed_items_wait_for_an_open_corpse_and_are_spaced() {
+        let mut a = AutoAssess::default();
+        let mut ap = Appraisals::default();
+        let mut s = state();
+        s.equipped = (1..=20).map(item).collect();
+        s.appraised = (1..=20)
+            .map(|i| Appraised {
+                changed: true,
+                ..known(i)
+            })
+            .collect();
+        s.changed_items = (1..=20).map(ObjectId).collect();
+        s.loot = Some((CORPSE, "Corpse of Drudge".into(), vec![item(30)]));
+        s.blip_bits.insert(CORPSE, bits::CORPSE);
+        let asked = run(&mut a, &s, &mut ap, 0.0, 1.0);
+        assert_eq!(asked[0], 30);
+        assert!((3..=4).contains(&asked.len()), "{asked:?}");
     }
 }
