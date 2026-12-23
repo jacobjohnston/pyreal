@@ -890,7 +890,22 @@ fn a_keep_up_to_rule_counts_one_unit_of_a_stack() {
     let mut ten = w.weenie(stack).cloned().expect("item");
     ten.pwd.stack_size = Some(10);
     w.tables.weenies.insert(stack, ten);
-    assert_eq!(p.keep_counts(&w, &ch, stack), ["Cheap"], "50 each");
+    assert_eq!(p.keep_counts(&w, &ch, stack), ["1:Cheap"], "50 each");
+}
+
+#[test]
+fn keep_up_to_rules_of_one_name_count_apart() {
+    let text = utl(&[
+        ("", 10, &[(1, &["Taper", "1"])]),
+        ("", 10, &[(1, &["Scarab", "1"])]),
+    ]);
+    let text = text.replace("0;10;1\r\n", "0;10;1\r\n5\r\n");
+    let p = Profile::read(&text).expect("reads");
+    let (mut w, ch) = (World::new(), Character::default());
+    let taper = item(&mut w, 1, "Prismatic Taper", item_type::MISC, 1);
+    let scarab = item(&mut w, 2, "Lead Scarab", item_type::MISC, 1);
+    assert_eq!(p.keep_counts(&w, &ch, taper), ["1:"]);
+    assert_eq!(p.keep_counts(&w, &ch, scarab), ["2:"]);
 }
 
 #[test]

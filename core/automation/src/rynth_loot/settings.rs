@@ -49,8 +49,8 @@ pub struct RynthSettings {
     pub range_min_yards: f32,
     /// `rynth_open_retry_ms` (Corpse Open Retry).
     pub open_retry: Duration,
-    /// `rynth_corpse_timeout_ms` (Corpse Timeout): the time spent on one corpse before it is
-    /// given up.
+    /// `rynth_corpse_timeout_ms` (Corpse Timeout): the time spent on one corpse since its last
+    /// item was taken before it is given up.
     pub corpse_timeout: Duration,
     /// `rynth_empty_corpse_ms` (Empty Corpse Wait).
     pub empty_corpse: Duration,

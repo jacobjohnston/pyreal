@@ -71,6 +71,18 @@ impl Attacks {
                     other,
                     ..
                 } => {
+                    // A monster Auto-Combat can't fight, as one behind a door, is given no way:
+                    // the turn would go to a walk away from the corpse.
+                    let threat = &view.world.threat;
+                    let held = |id: &u32| {
+                        let f = view.world.field.as_ref();
+                        f.is_some_and(|f| f.monster(*id).is_some())
+                    };
+                    if threat.known
+                        && other.is_some_and(|id| held(&id) && !threat.reachable.contains(&id))
+                    {
+                        continue;
+                    }
                     self.struck = Some(now);
                     if let Some(id) = other {
                         self.engaged.insert(*id, now);

@@ -122,7 +122,7 @@ pub const ALL: &[Scenario] = &[
     },
     Scenario {
         name: "corpse-that-never-opens",
-        about: "A corpse refuses to open: it is tried again no sooner than 25 s after, no more than three times.",
+        about: "A corpse refuses to open: it is tried for 12 s and left for 30 s, no more than three times over.",
         features: &[F::Loot, F::Combat],
         activities: &[A::AutoLoot],
         rows: &["loot:67", "loot:75"],
@@ -131,7 +131,7 @@ pub const ALL: &[Scenario] = &[
     },
     Scenario {
         name: "looting-stops-short-of-the-swap-slots",
-        about: "With three slots free, a corpse of three motes fills two: as RynthAi's, the looter stops once fewer than two are free, for weapon swaps.",
+        about: "With three slots free, a corpse of three motes fills one: two stay free for weapon swaps. RynthAi's looter leaves one.",
         features: &[F::Loot, F::Combat],
         activities: &[A::AutoLoot],
         rows: &["loot:119", "session:95"],
@@ -459,8 +459,9 @@ fn unhurtable_left_for_the_other(pace: &Pace) -> Report {
     sim.finish()
 }
 
-fn quiver_runs_out(pace: &Pace) -> Report {
-    let mut spec = Spec::new("quiver-runs-out");
+/// An archer with 5 arrows on and `more` in the pack.
+pub(super) fn archer(name: &str, more: u16) -> Spec {
+    let mut spec = Spec::new(name);
     spec.me.skills.insert("Missile Weapons".into(), 300.0);
     spec.me.skills.insert("Melee Defense".into(), 200.0);
     spec.me.blow = (30, 45, super::world::damage::PIERCE);
@@ -483,7 +484,12 @@ fn quiver_runs_out(pace: &Pace) -> Report {
         ..wieldable(id, "Arrow", item_type::MISSILE_WEAPON, slot::AMMO, worn)
     };
     spec.objects.push(arrows(0x5000_0304, 5, true));
-    spec.objects.push(arrows(0x5000_0306, 50, false));
+    spec.objects.push(arrows(0x5000_0306, more, false));
+    spec
+}
+
+fn quiver_runs_out(pace: &Pace) -> Report {
+    let spec = archer("quiver-runs-out", 50);
     let mut sim = Sim::new(pace, spec);
     let ids = ring(&mut sim, &drudge(), 4, 20.0);
     sim.run_for(0.5);
@@ -599,13 +605,21 @@ fn corpse_that_never_opens(pace: &Pace) -> Report {
             .collect()
     });
     sim.check("it is tried", !tries.is_empty(), sim.log_tail(6));
+    // As in RynthAi: asked again each Corpse Open Retry (1.5 s) until Corpse Timeout (12 s) is over,
+    // then left for 30 s, three times over.
+    let gaps: Vec<f64> = tries.windows(2).map(|w| w[1] - w[0]).collect();
+    let rests = gaps.iter().filter(|g| **g > 5.0).count();
     sim.check(
-        "no more than three tries",
-        tries.len() <= 3,
-        format!("{} tries", tries.len()),
+        "no more than three rounds of eight tries",
+        tries.len() <= 24 && rests <= 2,
+        format!("{} tries, {rests} rests", tries.len()),
     );
-    let close = tries.windows(2).any(|w| w[1] - w[0] < 25.0);
-    sim.check("never twice within 25 s", !close, format!("{tries:?}"));
+    let close = gaps.iter().any(|g| *g < 1.5 || (5.0..25.0).contains(g));
+    sim.check(
+        "never twice within 1.5 s, nor a round within 25 s of the last",
+        !close,
+        format!("{tries:?}"),
+    );
     sim.finish()
 }
 
@@ -637,8 +651,8 @@ fn looting_stops_short_of_the_swap_slots(pace: &Pace) -> Report {
     sim.run_until(60.0, |s| !s.world.mobs.contains_key(&id));
     sim.run_for(40.0);
     let kept = sim.metrics.kept;
-    sim.check("two motes are taken", kept >= 2, format!("{kept}"));
-    sim.check("a slot stays free", kept <= 2, format!("{kept} taken"));
+    sim.check("a mote is taken", kept >= 1, format!("{kept}"));
+    sim.check("two slots stay free", kept <= 1, format!("{kept} taken"));
     sim.finish()
 }
 

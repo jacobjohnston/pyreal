@@ -48,8 +48,6 @@ fn ruled_out(inv: &Inventory, t: &Thing, main_only: bool) -> Option<String> {
         Some("it is attuned".to_owned())
     } else if t.bonded {
         Some("it is bonded".to_owned())
-    } else if t.extra.material == 0 {
-        Some("it has no material".to_owned())
     } else {
         None
     }

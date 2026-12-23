@@ -5,11 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use super::chestkey::Tally;
-use super::{Claim, LootFrom, RynthLoot};
+use super::{Claim, LootFrom, RynthLoot, Sent};
+pub(super) use crate::inventory::LOOT_RESERVE as RESERVE;
 use crate::inventory::{Container, Inventory, Source};
 
-/// Free slots kept for weapon swaps: only a rare is looted into them.
-pub(super) const RESERVE: u32 = 2;
 /// How long a corpse's description is waited for before it is asked for again, and how often it
 /// is asked for.
 const DESCRIBE_WAIT: Duration = Duration::from_secs(3);
@@ -45,6 +44,23 @@ pub(super) enum Ours {
     Unknown,
 }
 
+/// How long a fellow whose kill the server would not let the character loot counts as not sharing.
+const UNSHARED: Duration = Duration::from_secs(10 * 60);
+
+/// The corpse a line of the server's says the character may not loot, and whether that is for
+/// want of the right to it, which can come later (`RynthAiPlugin.LootRights.cs`).
+fn no_right(line: &str) -> Option<(&str, bool)> {
+    let line = line.trim();
+    if let Some(name) = line.strip_prefix("You do not yet have the right to loot the ") {
+        return Some((name.strip_suffix('.')?, true));
+    }
+    let (name, why) = line
+        .strip_prefix("You may not loot the ")?
+        .split_once(" because the ")?;
+    (why.ends_with("has generated a rare item.") || why == "death was caused by a player killer.")
+        .then_some((name, false))
+}
+
 /// What looting a chest came to, for the chest looter.
 fn tally(chest: u32, wanted: &BTreeMap<u32, String>, taken: u32) -> Tally {
     Tally {
@@ -64,6 +80,8 @@ impl RynthLoot {
     /// Whether `c` is ours to loot.
     pub(super) fn ours(&self, c: &Container, now: Duration) -> Ours {
         match c.source {
+            // Whatever Loot From says and whoever killed or permitted it.
+            Source::Player => return Ours::No,
             // Never opened by the looter itself.
             Source::Chest => {
                 return if c.open && self.chest_done != Some(c.id) {
@@ -94,8 +112,9 @@ impl RynthLoot {
         }
         if c.killer.is_some() {
             let mine = c.source == Source::Own;
-            let fellow =
-                c.source == Source::Fellow && self.settings.loot_from == LootFrom::Fellowship;
+            let fellow = c.source == Source::Fellow
+                && self.settings.loot_from == LootFrom::Fellowship
+                && !self.unshared(c, now);
             return if mine || fellow { Ours::Yes } else { Ours::No };
         }
         // The killer unknown: its description is waited for, then the server decides. A kill seen
@@ -106,6 +125,52 @@ impl RynthLoot {
         match self.descriptions.get(&c.id) {
             Some((_, asked)) if now.saturating_sub(*asked) >= DESCRIBE_WAIT => Ours::Yes,
             _ => Ours::Unknown,
+        }
+    }
+
+    /// Whether `c` is the kill of a fellow the server said does not share loot.
+    fn unshared(&self, c: &Container, now: Duration) -> bool {
+        let at = c.killer.as_ref().and_then(|k| self.unshared.get(k));
+        at.is_some_and(|t| now.saturating_sub(*t) < UNSHARED)
+    }
+
+    /// The server said the claimed corpse is not the character's to loot, which no answer to the
+    /// open tells: it is left, and with All Corpses tried again later, when anyone may loot it.
+    pub(super) fn hear_no_right(&mut self, inv: &Inventory, line: &str, now: Duration) {
+        if line.contains("permission to loot") {
+            self.unshared.clear();
+            return;
+        }
+        let Some((name, later)) = no_right(line) else {
+            return;
+        };
+        let Some(claim) = self.claim.as_ref().filter(|c| {
+            !c.opened && (matches!(self.sent, Some(Sent::Open)) || c.used_at.is_some())
+        }) else {
+            return;
+        };
+        let id = claim.id;
+        let corpse = inv.containers.iter().find(|c| c.id == id);
+        if corpse.is_some_and(|c| c.name.trim() != name) {
+            return;
+        }
+        self.wedged = 0;
+        if later && self.settings.loot_from == LootFrom::AllCorpses {
+            self.abandon(inv, "the server won't let you loot it yet", now);
+            return;
+        }
+        if let Some(killer) = corpse
+            .filter(|c| later && c.source == Source::Fellow)
+            .and_then(|c| c.killer.clone())
+        {
+            self.unshared.insert(killer, now);
+        }
+        self.done.insert(id, now);
+        if let Some(claim) = self.claim.take() {
+            self.notes.push(format!(
+                "The {} was left because the server won't let you loot it.",
+                claim.name
+            ));
         }
     }
 
@@ -126,13 +191,13 @@ impl RynthLoot {
         if self.own_death(c) || c.rare {
             free > 0
         } else {
-            free >= RESERVE
+            free > RESERVE
         }
     }
 
     /// Whether the packs keep every ordinary corpse waiting.
     pub(super) fn blocked_by_pack(&self, inv: &Inventory) -> bool {
-        self.settings.stop_when_pack_full && !inv.packs.is_empty() && inv.free_slots() < RESERVE
+        self.settings.stop_when_pack_full && inv.loot_full()
     }
 
     /// The corpse to claim next: an open chest, the character's own corpse, a rare corpse, then
@@ -182,7 +247,7 @@ impl RynthLoot {
         now: Duration,
     ) -> Option<&'a Container> {
         inv.containers.iter().find(|c| {
-            c.source != Source::Chest
+            !matches!(c.source, Source::Chest | Source::Player)
                 && !c.described
                 && self.range_ok(c)
                 && !self.set_aside(c.id, now)
@@ -191,10 +256,19 @@ impl RynthLoot {
                     Some((n, asked)) => {
                         *n < DESCRIBE_TRIES
                             && now.saturating_sub(*asked) >= DESCRIBE_WAIT
-                            && self.ours(c, now) == Ours::Unknown
+                            && (self.ours(c, now) == Ours::Unknown || self.killer_awaited(c))
                     }
                 }
         })
+    }
+
+    /// Whether `c` is claimed before its killer is known, and Loot From goes by the killer.
+    fn killer_awaited(&self, c: &Container) -> bool {
+        self.settings.loot_from != LootFrom::AllCorpses
+            && self
+                .claim
+                .as_ref()
+                .is_some_and(|k| k.id == c.id && !k.opened)
     }
 
     /// Whether a description asked for is still awaited and could make a corpse ours.
@@ -421,7 +495,8 @@ impl RynthLoot {
             return;
         };
         let (id, name) = (claim.id, claim.name);
-        if !claim.opened {
+        // Kept from a trap, nothing was sent, so the server is not stuck.
+        if !claim.opened && why != super::BY_A_TRAP {
             self.wedged += 1;
             if self.wedged >= WEDGED {
                 self.wedged = 0;

@@ -10,6 +10,7 @@ use super::{Extra, Job, RynthLoot};
 use crate::action::ActionKind;
 use crate::command::Command;
 use crate::inventory::{Inventory, Thing};
+use crate::loot::too_busy;
 
 const COALESCED: [u32; 3] = [42_635, 42_636, 42_637];
 const STONE: u32 = 42_645;
@@ -85,18 +86,23 @@ impl Aetheria {
         if let Some(out) = self.out.as_mut() {
             out.answered = Some(now);
         }
-        if failed.is_some_and(|w| !w.is_empty()) {
-            self.refused(now);
+        if let Some(why) = failed.filter(|w| !w.is_empty()) {
+            self.refused(too_busy(why), now);
         }
     }
 
-    fn refused(&mut self, now: Duration) {
+    /// The unboxing out came to nothing: the next waits, and a piece refused three times, too busy
+    /// aside, is left alone.
+    fn refused(&mut self, busy: bool, now: Duration) {
         let Some(out) = self.out.take() else {
             return;
         };
         self.last_end = now;
         self.not_before = now + Duration::from_secs(BACKOFF[self.step.min(BACKOFF.len() - 1)]);
         self.step += 1;
+        if busy {
+            return;
+        }
         let n = self.refusals.entry(out.target).or_insert(0);
         *n += 1;
         if *n >= REFUSALS {
@@ -124,7 +130,7 @@ impl Aetheria {
                 .is_some_and(|t| now.saturating_sub(t) >= ANSWER_GRACE)
                 || now.saturating_sub(out.sent) >= TIMEOUT
             {
-                self.refused(now);
+                self.refused(false, now);
             }
         }
         if self.manual && self.out.is_none() {

@@ -472,3 +472,40 @@ fn autovendors_errand_holds_combat_and_lets_buffs_go() {
     r.run(1.0, 0.5);
     assert_eq!(r.auto.current(), Some("combat"));
 }
+
+/// A monster Auto-Combat can't fight, a floor above, hits the character all the while: the corpse
+/// is opened, as no fight would take the turn.
+#[test]
+fn a_monster_out_of_reach_does_not_keep_a_corpse_shut() {
+    use crate::sample_loot::{add_corpse, corpse, inventory, Errands};
+    let opened = |above: f32| {
+        let mut inv = inventory(20);
+        add_corpse(
+            &mut inv,
+            corpse(30, "Corpse of Drudge Skulker", 1.0),
+            vec![],
+        );
+        let mut e = Errands::rynth(crate::RynthSettings::default(), inv);
+        let mut m = crate::sample_combat::monster(1, "Drudge Slinker", 2.0);
+        m.place = e.world.obs.position.map(|mut p| {
+            p.z += above;
+            p
+        });
+        e.world.obs.field = Some(std::sync::Arc::new(crate::Field {
+            monsters: vec![m],
+            ..crate::Field::default()
+        }));
+        e.switch(BotFeature::Loot, true).expect("allowed");
+        for _ in 0..30 {
+            e.world.obs.combat = vec![pyreal_plugin_api::CombatEvent::Evaded {
+                side: pyreal_plugin_api::combat::Side::Taken,
+                other: Some(1),
+                name: "Drudge Slinker".into(),
+            }];
+            e.run(2);
+        }
+        e.commands().contains(&crate::Command::Use(30))
+    };
+    assert!(!opened(0.0), "beside it the fight goes first");
+    assert!(opened(12.0));
+}

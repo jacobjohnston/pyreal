@@ -119,7 +119,8 @@ impl Native {
                 let settings = self.rynth_loot_choice();
                 looting.set_like_kept(settings.loot_like_kept);
                 self.pickup.run = Some(Run {
-                    core: ChestPickup::new(&settings, id, self.clock.now()),
+                    core: ChestPickup::new(&settings, id, self.clock.now())
+                        .counting(self.per_day.clone(), self.engine.wall().unix_ms),
                     looting,
                     waiting: None,
                     answer: None,

@@ -378,11 +378,14 @@ impl World {
                 text: text.to_string(),
             },
         ));
+        // The server writes it and answers nothing.
+        self.appraised_object_changed(object);
     }
 
     /// Send inventory-use event `0x0036`.
     pub fn attempt_use(&mut self, req: &mut dyn RequestSink, object: ObjectId) {
         self.plugin_questions.last_act = Some((crate::questions::Act::Use, object));
+        self.note_item_use(object, None);
         req.send(Request::UseEvent(InventoryUseEvent { object }));
     }
 
@@ -407,6 +410,7 @@ impl World {
         self.crafting.last_use = Some((object, target));
         self.crafting.uses_sent = self.crafting.uses_sent.wrapping_add(1);
         self.plugin_questions.last_act = Some((crate::questions::Act::Use, object));
+        self.note_item_use(object, Some(target));
         req.send(Request::UseWithTargetEvent(InventoryUseWithTargetEvent {
             object,
             target,
@@ -732,6 +736,22 @@ impl World {
         packs
             .into_iter()
             .find(|sp| self.will_item_fit_in_container(item, *sp, split))
+    }
+
+    /// The pack an item on its way to `container` goes into: `container`, but for an item the
+    /// player wields and the player's main pack, which spills into the side packs. The server
+    /// takes a worn item off before it finds the pack full, and then has it nowhere.
+    #[must_use]
+    pub fn put_away_target(&self, item: ObjectId, container: ObjectId) -> Option<ObjectId> {
+        let wielded = self
+            .weenie(item)
+            .is_some_and(|w| w.pwd.wielder_id.is_some_and(|p| Some(p) == self.player));
+        if !wielded || self.player != Some(container) {
+            return Some(container);
+        }
+        let stack = self.weenie(item).and_then(|w| w.pwd.stack_size);
+        let whole = SplitState::whole_stack(stack.map_or(1, u32::from));
+        self.spill_target(item, container, container, whole)
     }
 
     /// Behavior: this container plus every
@@ -1699,6 +1719,36 @@ mod tests {
             w.spill_target(ObjectId(99), ObjectId(2), ObjectId(1), whole),
             Some(ObjectId(2))
         );
+    }
+
+    #[test]
+    fn a_worn_item_is_put_away_only_where_there_is_room() {
+        let pack = |cap: u8| PublicWeenieDesc {
+            bitfield: pyreal_rules::weenie::bitfield::OPENABLE,
+            items_capacity: Some(cap),
+            ..PublicWeenieDesc::default()
+        };
+        let worn = PublicWeenieDesc {
+            wielder_id: Some(ObjectId(2)),
+            ..PublicWeenieDesc::default()
+        };
+        let mut w = world_with(&[
+            (2, pack(0)), // the main pack: full
+            (3, pack(4)), // a side pack: room
+            (98, worn),
+            (99, PublicWeenieDesc::default()),
+        ]);
+        w.player = Some(ObjectId(2));
+        let side = ContentProfile {
+            iid: ObjectId(3),
+            container_properties: 1,
+        };
+        w.view_object_contents(ObjectId(2), &[side], &mut RecordingSink::default());
+        let (bow, coin) = (ObjectId(98), ObjectId(99));
+        assert_eq!(w.put_away_target(bow, ObjectId(2)), Some(ObjectId(3)));
+        assert_eq!(w.put_away_target(coin, ObjectId(2)), Some(ObjectId(2)));
+        w.weenie_mut(ObjectId(3)).unwrap().pwd.items_capacity = Some(0);
+        assert_eq!(w.put_away_target(bow, ObjectId(2)), None);
     }
 
     /// Query item mana is sent and is not gated by the inventory lock.

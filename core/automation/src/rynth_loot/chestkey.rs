@@ -528,7 +528,7 @@ impl ChestKeys {
             return;
         }
         // No key is spent while the loot would have nowhere to go.
-        if self.key_uses == 0 && inv.free_slots() < RESERVE {
+        if self.key_uses == 0 && inv.free_slots() <= RESERVE {
             let since = *self.no_room_since.get_or_insert(now);
             if now.saturating_sub(since) >= NO_ROOM_MAX {
                 self.finish("your packs are full", notes);
@@ -730,7 +730,7 @@ impl RynthLoot {
             .and_then(|id| inv.containers.iter().find(|c| c.id == id))?;
         let (command, step, domain, what) = match k.phase {
             Phase::KeyPending => {
-                if k.key_uses == 0 && inv.free_slots() < RESERVE {
+                if k.key_uses == 0 && inv.free_slots() <= RESERVE {
                     return None;
                 }
                 let key = k.find_key(inv, None)?;

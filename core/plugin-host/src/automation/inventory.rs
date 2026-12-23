@@ -4,8 +4,11 @@
 //! being sold, the corpses of the character's own kills told apart by object id, the chests (never
 //! house storage or a dropped pack), and the vendors in sight.
 
-use std::collections::{BTreeMap, HashMap};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::Rc;
 
+use pyreal_automation::weakness::Weakness;
 use pyreal_automation::{
     Bag, Combine, Container, GroundObject, Inventory, ItemExtra, Judgement, Mark, NeverSell, Pack,
     RynthSettings, Shop, Source, Thing, Vendor, Verdict, Ware,
@@ -38,6 +41,39 @@ const AUG_CARRYING_CAPACITY: u32 = 230;
 const COIN_VALUE: u32 = 20;
 /// "Corpse of ", which a corpse's name begins with.
 const CORPSE_OF: &str = "Corpse of ";
+/// The bodies a character can have, from the character generation record and the barber.
+const PLAYER_BODIES: [u32; 30] = [
+    0x0200_0001,
+    0x0200_004E,
+    0x0200_1907,
+    0x0200_196D,
+    0x0200_196E,
+    0x0200_196F,
+    0x0200_1970,
+    0x0200_19ED,
+    0x0200_1A0C,
+    0x0200_1A0E,
+    0x0200_1A10,
+    0x0200_1A12,
+    0x0200_1A14,
+    0x0200_1A16,
+    0x0200_1A18,
+    0x0200_1A1A,
+    0x0200_1A20,
+    0x0200_1A21,
+    0x0200_1A5C,
+    0x0200_1A5D,
+    0x0200_1A5E,
+    0x0200_1A5F,
+    0x0200_1A96,
+    0x0200_1A9C,
+    0x0200_1A9D,
+    0x0200_1A9E,
+    0x0200_1A9F,
+    0x0200_1AA0,
+    0x0200_1AA1,
+    0x0200_1AA2,
+];
 /// The public bitfield's door flag.
 const BF_DOOR: u32 = 0x0000_1000;
 /// Boolean property 3, `Locked`, which a chest's appraisal carries.
@@ -61,6 +97,24 @@ const GROUND_RANGE: f32 = 80.0;
 const LONG_DESC: u32 = 16;
 /// What a corpse's description says when it generated a rare.
 const RARE_CORPSE: &str = "generated a rare item";
+
+/// The burden carried and the burden the character carries at full speed.
+pub(super) fn burden_of(
+    world: &pyreal_client_model::World,
+    q: &pyreal_client_model::Qualities,
+) -> (u32, u32) {
+    let strength = pyreal_rules::attributes::inq_attribute(q, 1, false)
+        .map_or(10, |s| i32::try_from(s).unwrap_or(i32::MAX));
+    let cap = pyreal_rules::burden::encumbrance_capacity_in(
+        strength,
+        q.inq_int(AUG_CARRYING_CAPACITY),
+        &world.world_rules,
+    );
+    (
+        u32::try_from(q.inq_int(ENCUMBRANCE_VAL).max(0)).unwrap_or(0),
+        u32::try_from(cap.max(0)).unwrap_or(0),
+    )
+}
 
 /// A creature's death the fights' events told, waiting for its corpse.
 #[derive(Debug, Clone)]
@@ -127,6 +181,12 @@ pub struct Looting {
     pub backlog: usize,
     /// Items judged at the last build.
     pub judged: usize,
+    /// The players seen, by name, whose corpses are not looted.
+    players: BTreeSet<String>,
+    /// The other creatures seen, by name.
+    creatures: BTreeSet<String>,
+    /// The weakness tables, which name the world's creatures.
+    tables: Option<Rc<RefCell<Weakness>>>,
     /// How long the last build took.
     pub took: std::time::Duration,
     /// Builds since the session began.
@@ -173,6 +233,11 @@ impl Looting {
             marks: self.marks.clone(),
             ..Self::default()
         }
+    }
+
+    /// The weakness tables, which tell a creature's corpse from a player's by its name.
+    pub fn set_tables(&mut self, tables: Rc<RefCell<Weakness>>) {
+        self.tables = Some(tables);
     }
 
     /// The names on the Items window's weapons and items lists, which are kept.
@@ -285,15 +350,7 @@ impl Looting {
             });
         }
         if let Some(q) = world.player_qualities() {
-            inv.burden = u32::try_from(q.inq_int(ENCUMBRANCE_VAL).max(0)).unwrap_or(0);
-            let strength = pyreal_rules::attributes::inq_attribute(q, 1, false)
-                .map_or(10, |s| i32::try_from(s).unwrap_or(i32::MAX));
-            let cap = pyreal_rules::burden::encumbrance_capacity_in(
-                strength,
-                q.inq_int(AUG_CARRYING_CAPACITY),
-                &world.world_rules,
-            );
-            inv.capacity = u32::try_from(cap.max(0)).unwrap_or(0);
+            (inv.burden, inv.capacity) = burden_of(world, q);
             inv.coins = u64::try_from(q.inq_int(COIN_VALUE).max(0)).unwrap_or(0);
         }
         let by_kind = self.kind_marks(world, self.like_kept);
@@ -311,18 +368,19 @@ impl Looting {
         let mut backlog = 0;
         let mut judged = 0;
         // The open container's items first: looting waits on them.
-        let open = world.ground_object;
+        // The client takes one as open when it asks: it is once the server lists what it holds.
+        let open = world
+            .ground_object
+            .filter(|c| world.inventory(*c).is_some());
         let mut ids: Vec<(ObjectId, bool)> = Vec::new();
-        if let Some(c) = open {
-            if let Some(contents) = world.inventory(c) {
-                ids.extend(
-                    contents
-                        .items
-                        .iter()
-                        .chain(&contents.containers)
-                        .map(|i| (*i, false)),
-                );
-            }
+        if let Some(contents) = open.and_then(|c| world.inventory(c)) {
+            ids.extend(
+                contents
+                    .items
+                    .iter()
+                    .chain(&contents.containers)
+                    .map(|i| (*i, false)),
+            );
         }
         for p in &packs {
             ids.extend(view.container_contents(*p).iter().map(|i| (*i, false)));
@@ -439,6 +497,7 @@ impl Looting {
                             .and_then(|m| u32::try_from(m).ok())
                             .unwrap_or(0),
                         magic: w.pwd.effects.is_some_and(|e| e & EFFECT_MAGICAL != 0),
+                        slots: w.pwd.location.filter(|_| worn).unwrap_or(0),
                     },
                 },
             );
@@ -495,7 +554,8 @@ impl Looting {
     /// The corpses and chests near by, and the vendors in sight. A corpse whose description has
     /// come is the kill of the one its "Killed by X." line names; before that, one that appears
     /// where a creature the fights' events told dead lay is that death's, the character's own
-    /// kill or another's. One of the character's own name, killed by another, is its own.
+    /// kill or another's. One of the character's own name, killed by another, is its own, and
+    /// another player's is told by [`Self::players_corpse`] whoever killed it.
     fn look_around(
         &mut self,
         frame: &HookFrame<'_>,
@@ -517,6 +577,21 @@ impl Looting {
                 .as_ref()
                 .is_some_and(|f| f.members.iter().any(|m| bare_name(&m.name) == name))
         };
+        // Every name is noted first, so a corpse beside the one it names is told at once.
+        for (id, w) in world.tables.weenies.iter() {
+            if id == me || w.pwd.obj_type & item_type::CREATURE == 0 {
+                continue;
+            }
+            let seen = if w.is_player() {
+                &mut self.players
+            } else {
+                &mut self.creatures
+            };
+            let name = bare_name(&w.pwd.name);
+            if !seen.contains(name) {
+                seen.insert(name.to_owned());
+            }
+        }
         let mut containers = Vec::new();
         let mut vendors = Vec::new();
         for (id, w) in world.tables.weenies.iter() {
@@ -550,6 +625,11 @@ impl Looting {
             let bits = w.pwd.bitfield;
             let ty = w.pwd.obj_type;
             if bits & bitfield::CORPSE != 0 {
+                let body = world.tables.physics.get(id).map_or(0, |p| p.setup_id);
+                let of = w.pwd.name.strip_prefix(CORPSE_OF).map(bare_name);
+                let players = of.is_some_and(|n| {
+                    Some(n) != my_name.as_deref() && (is_fellow(n) || self.players_corpse(n, body))
+                });
                 let described = world.appraisal.get(id).is_some();
                 let desc = crate::reads::string(world, id, LONG_DESC).unwrap_or_default();
                 let killer = killer_of(&desc);
@@ -564,6 +644,8 @@ impl Looting {
                 });
                 let source = if mine.as_deref() == Some(w.pwd.name.as_str()) && !by_me {
                     Source::Mine
+                } else if players {
+                    Source::Player
                 } else if killer.is_some() {
                     if by_me {
                         Source::Own
@@ -632,6 +714,23 @@ impl Looting {
         vendors.sort_by(|a, b| a.distance.total_cmp(&b.distance).then(a.id.cmp(&b.id)));
         inv.containers = containers;
         inv.vendors = vendors;
+    }
+
+    /// Whether the corpse of `name`, not the character, is a player's. The server does not say, so
+    /// it goes by a player of the name seen, else by a player's body with the name of no creature
+    /// seen or in the weakness tables.
+    fn players_corpse(&self, name: &str, body: u32) -> bool {
+        if self.players.contains(name) {
+            return true;
+        }
+        let creature = || {
+            self.creatures.contains(name)
+                || self
+                    .tables
+                    .as_ref()
+                    .is_some_and(|t| t.borrow().has_creature(name) == Some(true))
+        };
+        PLAYER_BODIES.contains(&body) && !creature()
     }
 
     /// Whose corpse named `name` at `at` is: the death of a creature of its name that lay
@@ -1088,12 +1187,18 @@ fn rynth_judgement(
                     h,
                 ));
             }
+            if let LootAction::KeepUpTo(_) = rule.action {
+                j.count_key = Some(pyreal_automation::inventory::keep_key(&rule.name, i));
+            }
             j
         }
     };
     j.counts_for = profile.keep_counts(world, ch, item);
     j
 }
+
+/// The physics-state bit of an object in flight.
+const MISSILE_PS: u32 = 0x40;
 
 /// What lies in the world near the character, nearest first: nothing carried or worn, and no
 /// creature, player, corpse, vendor, portal, lifestone or door.
@@ -1108,6 +1213,11 @@ fn ground(frame: &HookFrame<'_>, me: ObjectId) -> Vec<GroundObject> {
         .iter()
         .filter_map(|(id, w)| {
             if id == me || w.pwd.container_id.is_some() || w.pwd.wielder_id.is_some() {
+                return None;
+            }
+            // A weapon or spell in flight is gone where it lands.
+            let physics = frame.world.tables.physics.get(id);
+            if physics.is_some_and(|p| p.state & MISSILE_PS != 0) {
                 return None;
             }
             let bits = w.pwd.bitfield;
@@ -1455,6 +1565,80 @@ mod tests {
         assert_eq!((gained, lost), (five_free, four_free));
     }
 
+    /// A corpse the server refused to open stays the client's ground object, and is not open.
+    #[test]
+    fn a_container_asked_for_is_open_once_the_server_lists_what_it_holds() {
+        use super::{HookFrame, Looting};
+        use pyreal_client_model::{cmd::CommandInterp, objects::ObjectInventory, World};
+
+        const CORPSE: ObjectId = ObjectId(2);
+
+        #[derive(Debug)]
+        struct Me;
+        impl pyreal_client_contract::GameView for Me {
+            fn player(&self) -> Option<ObjectId> {
+                Some(ObjectId(1))
+            }
+        }
+
+        let mut world = World::new();
+        world.player = Some(ObjectId(1));
+        world.ground_object = Some(CORPSE);
+        let table = CommandInterp::new();
+        let open = |world: &World| {
+            let frame = HookFrame::new(&Me, world, &table, 1.0, 1.0, &[], &[]);
+            Looting::new().build(&frame).open
+        };
+        assert_eq!(open(&world), None);
+        world.tables.inventories.insert(
+            CORPSE,
+            ObjectInventory {
+                container: CORPSE,
+                ..Default::default()
+            },
+        );
+        assert_eq!(open(&world), Some(CORPSE.0));
+    }
+
+    #[test]
+    fn a_dagger_in_flight_is_not_an_item_on_the_ground() {
+        use super::{ground, HookFrame};
+        use pyreal_client_model::{cmd::CommandInterp, objects::PhysicsPresence, World};
+
+        #[derive(Debug)]
+        struct NoView;
+        impl pyreal_client_contract::GameView for NoView {}
+        struct Here;
+        impl pyreal_client_runtime::frame_hook::Places for Here {
+            fn player(&self) -> Option<pyreal_primitives::Position> {
+                crate::places::from_coords(0.0, 0.0, 0.0)
+            }
+            fn object(&self, _: ObjectId) -> Option<pyreal_primitives::Position> {
+                self.player()
+            }
+            fn autorun(&self) -> bool {
+                false
+            }
+        }
+
+        let mut world = World::new();
+        for (id, state) in [(2, 0x0414), (3, 0x0454)] {
+            let mut dagger = Weenie::new(ObjectId(id));
+            dagger.pwd.name = "Throwing Dagger".into();
+            world.tables.weenies.insert(ObjectId(id), dagger);
+            let thing = PhysicsPresence {
+                state,
+                ..Default::default()
+            };
+            world.tables.physics.insert(ObjectId(id), thing);
+        }
+        let table = CommandInterp::new();
+        let mut frame = HookFrame::new(&NoView, &world, &table, 1.0, 1.0, &[], &[]);
+        frame.places = &Here;
+        let found: Vec<u32> = ground(&frame, ObjectId(1)).iter().map(|g| g.id).collect();
+        assert_eq!(found, [2]);
+    }
+
     /// `/ra loot why` and chest pickup read conflicting marks on carried copies alike: Junk wins.
     #[test]
     fn loot_why_agrees_with_pickup_and_junk_wins_when_carried_marks_conflict() {
@@ -1582,6 +1766,81 @@ mod tests {
         assert_eq!(owner("Zed's Wisp"), None, "a stranger's");
         assert_eq!(owner("Mira"), None, "the character's own kill");
         assert_eq!(owner("Drudge Skulker"), None);
+    }
+
+    #[test]
+    fn another_players_corpse_is_told_from_a_monsters_and_from_ones_own() {
+        use super::{HookFrame, Inventory, Looting, Rc, RefCell, Source, Weakness};
+        use pyreal_client_model::objects::PhysicsPresence;
+        use pyreal_primitives::{CellId, Frame, Position};
+        #[derive(Debug)]
+        struct NoView;
+        impl pyreal_client_contract::GameView for NoView {}
+        struct Here;
+        impl pyreal_client_runtime::frame_hook::Places for Here {
+            fn player(&self) -> Option<Position> {
+                Some(Position::new(CellId(0x5D45_0231), Frame::default()))
+            }
+            fn object(&self, _: ObjectId) -> Option<Position> {
+                self.player()
+            }
+            fn autorun(&self) -> bool {
+                false
+            }
+        }
+        const HUMAN: u32 = 0x0200_004E;
+        const DRUDGE: u32 = 0x0200_07DD;
+        for era in ["launch", "infiltration", "eor"] {
+            let mut world = pyreal_client_model::World::new();
+            world.player = Some(ObjectId(1));
+            let mut put = |id: u32, name: &str, bits: u32, ty: u32, body: u32| {
+                let mut w = pyreal_client_model::weenie::Weenie::new(ObjectId(id));
+                w.pwd.name = name.into();
+                w.pwd.bitfield = bits;
+                w.pwd.obj_type = ty;
+                world.tables.weenies.insert(ObjectId(id), w);
+                world.tables.physics.insert(
+                    ObjectId(id),
+                    PhysicsPresence {
+                        cell: None,
+                        state: 0,
+                        parent: None,
+                        setup_id: body,
+                    },
+                );
+            };
+            put(1, "+Ethangar", bitfield::PLAYER, item_type::CREATURE, HUMAN);
+            put(2, "Vessa", bitfield::PLAYER, item_type::CREATURE, DRUDGE);
+            put(3, "Pack Bandit", 0, item_type::CREATURE, HUMAN);
+            let corpses = [
+                (10, "Corpse of Ethangar", HUMAN, Source::Mine),
+                // A player seen, whatever body it wore.
+                (11, "Corpse of Vessa", DRUDGE, Source::Player),
+                // A name no table has on a player's body.
+                (12, "Corpse of Marcus", HUMAN, Source::Player),
+                (13, "Corpse of Drudge Skulker", DRUDGE, Source::Other),
+                // Monsters with a human body: one the table names, one seen alive.
+                (14, "Corpse of Lich", HUMAN, Source::Other),
+                (15, "Corpse of Pack Bandit", HUMAN, Source::Other),
+                // A world's own monster no table names.
+                (16, "Corpse of Island Beast", DRUDGE, Source::Other),
+            ];
+            for (id, name, body, _) in corpses {
+                put(id, name, bitfield::CORPSE, item_type::CONTAINER, body);
+            }
+            let table = pyreal_client_model::cmd::CommandInterp::new();
+            let frame =
+                HookFrame::new(&NoView, &world, &table, 1.0, 1.0, &[], &[]).with_places(&Here);
+            let mut loot = Looting::new();
+            loot.set_tables(Rc::new(RefCell::new(Weakness {
+                pyreal: pyreal_automation::weakness::shipped(era),
+                ..Weakness::default()
+            })));
+            let mut inv = Inventory::default();
+            loot.look_around(&frame, &mut inv, None, 1.0);
+            let got: Vec<_> = inv.containers.iter().map(|c| (c.id, c.source)).collect();
+            assert_eq!(got, corpses.map(|(id, _, _, s)| (id, s)), "{era}");
+        }
     }
 
     #[test]

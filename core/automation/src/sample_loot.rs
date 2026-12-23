@@ -65,7 +65,12 @@ pub fn thing(id: u32, name: &str, container: u32) -> Thing {
 /// `t` judged `verdict` by the rule `rule`.
 #[must_use]
 pub fn judged(mut t: Thing, verdict: Verdict, rule: &str) -> Thing {
-    t.judged = Some(Judgement::new(verdict, Some(rule.to_owned())));
+    let mut j = Judgement::new(verdict, Some(rule.to_owned()));
+    if let Verdict::KeepUpTo(_) = verdict {
+        j.count_key = Some(rule.to_owned());
+        j.counts_for = vec![rule.to_owned()];
+    }
+    t.judged = Some(j);
     t
 }
 
@@ -185,6 +190,8 @@ pub struct Errands {
     pub refuse: Vec<(u32, String)>,
     /// Items whose move, appraisal or containers whose use gets no answer.
     pub silent: Vec<u32>,
+    /// Corpses and scrolls whose use the server answers with this line only.
+    pub kept_shut: Vec<(u32, String)>,
     /// Whether the world answers at all.
     pub serving: bool,
     /// Keys and the chests each opens.
@@ -253,6 +260,7 @@ impl Errands {
             buys: BUYS_ALL,
             refuse: Vec::new(),
             silent: Vec::new(),
+            kept_shut: Vec::new(),
             serving: true,
             fits: Vec::new(),
             keys_unusable: false,
@@ -277,7 +285,7 @@ impl Errands {
 
     /// The inventory as it stands, to the world.
     pub fn set(&mut self) {
-        self.world.obs.pack_full = self.inv.pack_full();
+        self.world.obs.pack_full = self.inv.loot_full();
         self.world.obs.inventory = Some(Arc::new(self.inv.clone()));
     }
 
@@ -353,6 +361,10 @@ impl Errands {
                 if let Some((_, why)) = self.refuse.iter().find(|(i, _)| i == id) {
                     return Some(Err(why.clone()));
                 }
+                if let Some((_, line)) = self.kept_shut.iter().find(|(i, _)| i == id) {
+                    self.said.push(line.clone());
+                    return Some(Ok(()));
+                }
                 // A carried scroll read is used up.
                 if inv.items.get(id).is_some_and(|t| t.learn.is_some()) {
                     take_out(inv, *id);
@@ -396,9 +408,11 @@ impl Errands {
                 if self.silent.contains(item) {
                     return None;
                 }
+                // One answered late moves no more than there still is.
+                let count = (*count).min(inv.items.get(item)?.stack);
                 inv.items.get_mut(target)?.stack += count;
                 let left = inv.items.get_mut(item)?;
-                left.stack = left.stack.saturating_sub(*count);
+                left.stack -= count;
                 if left.stack == 0 {
                     take_out(inv, *item);
                 }

@@ -270,7 +270,7 @@ impl Profile {
         Decided::Nothing
     }
 
-    /// The names of the Keep # rules that one unit of `item` meets.
+    /// The Keep # rules that one unit of `item` meets, each by its key.
     #[must_use]
     pub fn keep_counts(&self, world: &World, ch: &Character, item: ObjectId) -> Vec<String> {
         let appraised = world.appraisal.get(item).is_some();
@@ -281,9 +281,10 @@ impl Profile {
             .max(1);
         self.rules
             .iter()
-            .filter(|r| matches!(r.action, LootAction::KeepUpTo(_)))
-            .filter(|r| takes(r, world, ch, item, appraised, unit) == Some(false))
-            .map(|r| r.name.clone())
+            .enumerate()
+            .filter(|(_, r)| matches!(r.action, LootAction::KeepUpTo(_)))
+            .filter(|(_, r)| takes(r, world, ch, item, appraised, unit) == Some(false))
+            .map(|(i, r)| pyreal_automation::inventory::keep_key(&r.name, i))
             .collect()
     }
 }

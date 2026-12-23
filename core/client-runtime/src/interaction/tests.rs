@@ -2656,3 +2656,33 @@ fn armor_is_worn_whole_only_when_the_request_wears_armor() {
         );
     }
 }
+
+/// A plugin's item request for an item that left the world is not sent and takes no lock.
+#[test]
+fn an_item_that_left_the_world_is_not_asked_for() {
+    use pyreal_client_contract::view::InventoryIntent;
+    let (player, item) = (ObjectId(1), ObjectId(2));
+    for there in [true, false] {
+        for intent in [
+            InventoryIntent::PutInContainer {
+                item,
+                container: player,
+                place: 0,
+            },
+            InventoryIntent::Drop { item },
+        ] {
+            let mut game = pyreal_client_model::World::new();
+            game.player = Some(player);
+            for id in [player, item].into_iter().take(1 + usize::from(there)) {
+                let w = pyreal_client_model::Weenie::new(id);
+                game.tables.weenies.insert(id, w);
+            }
+            let mut interaction = Interaction::new();
+            interaction.queue(vec![], vec![UiRequest::Inventory(intent)]);
+            interaction.run_ui_requests(&mut game, false, ServerTime(0.0));
+            let sent = interaction.take_pending_requests();
+            assert_eq!(sent.len(), usize::from(there), "{sent:?}");
+            assert_eq!(game.request_lock.is_idle(), !there);
+        }
+    }
+}

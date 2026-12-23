@@ -147,7 +147,11 @@ fn group_of(inv: &Inventory, material: u32, workmanship: f32) -> Option<(u32, u3
 fn part_full(inv: &Inventory) -> impl Iterator<Item = ((u32, u32, u32), u32)> + '_ {
     inv.carried().filter_map(|t| {
         let b = t.bag.filter(|b| b.units < FULL_BAG)?;
-        if !is_bag_name(&t.name) || is_foolproof(&t.name) || t.mark == Some(Mark::Keep) {
+        if !is_bag_name(&t.name)
+            || is_foolproof(&t.name)
+            || t.mark == Some(Mark::Keep)
+            || inv.held.contains(&t.id)
+        {
             return None;
         }
         Some((group_of(inv, b.material, b.workmanship)?, t.id))
@@ -249,6 +253,8 @@ impl Salvager {
             Some("it is on your weapons or items list")
         } else if t.pack {
             Some("it is a pack")
+        } else if t.extra.material == 0 {
+            Some("it has no material")
         } else {
             None
         }
@@ -296,7 +302,7 @@ impl Salvager {
                 forget.push(*id);
             } else if carried(inv, *id).is_some() {
                 t.seen = true;
-                if now >= t.rest_until && !self.queue.contains(id) {
+                if now >= t.rest_until && !self.queue.contains(id) && !inv.held.contains(id) {
                     again.push(*id);
                 }
             } else if t.seen || now.saturating_sub(t.noted) >= ARRIVAL {
@@ -402,11 +408,11 @@ impl Salvager {
                 later.push(id);
                 continue;
             }
-            // Not in the pack: the sweep queues it again when it lands.
+            // Not in the pack, or in a trade or sale: the sweep queues it again when it can go.
             let Some(t) = inv
                 .items
                 .get(&id)
-                .filter(|t| inv.is_pack(t.container) || t.worn)
+                .filter(|t| (inv.is_pack(t.container) || t.worn) && !inv.held.contains(&id))
             else {
                 continue;
             };

@@ -12,7 +12,7 @@ use crate::action::ActionKind;
 use crate::command::Command;
 use crate::inventory::{GroundObject, Inventory, Mark, Room, Thing, Verdict};
 
-/// How long an appraisal is waited for.
+/// How long an appraisal or a judgement is waited for.
 const APPRAISE_WAIT: Duration = Duration::from_secs(3);
 /// How long a pickup has to show, and how often it is tried.
 const VERIFY: Duration = Duration::from_secs(5);
@@ -78,6 +78,7 @@ impl RynthLoot {
         })
     }
 
+    /// Whether a pickup is under way, or something lies there that is wanted or not judged yet.
     pub(super) fn ground_waiting(&self, inv: &Inventory, now: Duration) -> bool {
         self.ground.busy()
             || (self.settings.ground_loot
@@ -161,7 +162,12 @@ impl RynthLoot {
                     Some(_) => {}
                 },
                 Decision::Leave => self.ground.pass_over(id, now + LEFT),
-                Decision::NotJudged => {}
+                Decision::NotJudged => {
+                    let since = *self.ground.asked.entry(id).or_insert(now);
+                    if now.saturating_sub(since) >= APPRAISE_WAIT {
+                        self.ground.pass_over(id, now + LEFT);
+                    }
+                }
             }
         }
         None

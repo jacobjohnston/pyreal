@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use crate::inventory::{Inventory, Mark, Thing};
+use crate::loot::BUSY_TRIES;
 
 /// How often the packs are looked over for scrolls.
 const SWEEP: Duration = Duration::from_secs(5);
@@ -17,6 +18,10 @@ const GAP: Duration = Duration::from_millis(1500);
 const WAIT: Duration = Duration::from_secs(8);
 /// How many times a scroll is read before it is kept unread.
 const ATTEMPTS: u32 = 2;
+/// How long a read the server was too busy for waits (ScrollLearner's NotBefore).
+const BUSY_WAIT: Duration = Duration::from_secs(3);
+/// A line that the server is too busy is about a read this fresh.
+const BUSY_HEARD: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone)]
 struct Scroll {
@@ -28,6 +33,11 @@ struct Scroll {
     seen: bool,
     tries: u32,
     read_at: Option<Duration>,
+    /// Its read has no answer yet, so nothing is made of the time it takes.
+    sent: bool,
+    /// Reads the server was too busy for, and when the next may go.
+    busy: u32,
+    not_before: Duration,
 }
 
 #[derive(Debug, Default)]
@@ -60,6 +70,9 @@ impl Scrolls {
             seen: false,
             tries: 0,
             read_at: None,
+            sent: false,
+            busy: 0,
+            not_before: Duration::ZERO,
         });
         scroll.from_profile |= from_profile;
     }
@@ -104,6 +117,7 @@ impl Scrolls {
                     s.seen = true;
                     s.spell = s.spell.or(t.learn);
                     if s.tries >= ATTEMPTS
+                        && !s.sent
                         && s.read_at.is_some_and(|at| now.saturating_sub(at) >= WAIT)
                     {
                         notes.push(format!(
@@ -146,7 +160,11 @@ impl Scrolls {
         }
         self.waiting.iter().find_map(|(id, s)| {
             let t = inv.items.get(id).filter(|t| inv.is_pack(t.container))?;
-            (t.learn.is_some() && t.mark != Some(Mark::Keep) && s.tries < ATTEMPTS).then_some(t)
+            (t.learn.is_some()
+                && t.mark != Some(Mark::Keep)
+                && s.tries < ATTEMPTS
+                && now >= s.not_before)
+                .then_some(t)
         })
     }
 
@@ -156,6 +174,15 @@ impl Scrolls {
         if let Some(s) = self.waiting.get_mut(&id) {
             s.tries += 1;
             s.read_at = Some(now);
+            s.sent = true;
+        }
+    }
+
+    /// The read of `id` was answered, or was waited for in vain: a slow server may still be at it.
+    pub(crate) fn answered(&mut self, id: u32, now: Duration) {
+        if let Some(s) = self.waiting.get_mut(&id) {
+            s.read_at = Some(now);
+            s.sent = false;
         }
     }
 
@@ -164,6 +191,37 @@ impl Scrolls {
         if let Some(s) = self.waiting.get_mut(&id) {
             s.tries = s.tries.saturating_sub(1);
             s.read_at = None;
+            s.sent = false;
+        }
+    }
+
+    /// The server was too busy to read `id`: read again in a while, which counts as no try.
+    pub(crate) fn busy(&mut self, id: u32, now: Duration, notes: &mut Vec<String>) {
+        match self.waiting.get_mut(&id) {
+            Some(s) if s.busy < BUSY_TRIES => {
+                s.busy += 1;
+                s.not_before = now + BUSY_WAIT;
+                self.stopped(id);
+            }
+            _ => self.refused(id, notes),
+        }
+    }
+
+    /// A line of the game's: a server too busy to read says so there, with the use answered.
+    pub(crate) fn line(&mut self, text: &str, now: Duration, notes: &mut Vec<String>) {
+        if !text.starts_with("You're too busy") {
+            return;
+        }
+        let reading = self
+            .waiting
+            .iter()
+            .find(|(_, s)| {
+                s.read_at
+                    .is_some_and(|at| now.saturating_sub(at) < BUSY_HEARD)
+            })
+            .map(|(id, _)| *id);
+        if let Some(id) = reading {
+            self.busy(id, now, notes);
         }
     }
 
@@ -173,6 +231,7 @@ impl Scrolls {
             return;
         };
         s.read_at = None;
+        s.sent = false;
         if s.tries >= ATTEMPTS {
             notes.push(format!(
                 "The {} could not be read to learn its spell. The scroll was retained.",

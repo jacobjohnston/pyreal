@@ -5,7 +5,9 @@
 //! ([`UiRequest`]), so it passes the same checks and sends the same messages. The queue holds every
 //! plugin's actions in the order they were asked for and sends the next only when nothing of
 //! theirs is outstanding and the client itself is not busy with an item (the interface's own rule:
-//! one item request at a time). Each action has a completion signal, read from the frame (an
+//! one item request at a time). A plugin's appraisal is the exception: the server answers one while
+//! the character is busy, so it goes past whatever waits or is outstanding (RynthSuite's keep their
+//! turn). Each action has a completion signal, read from the frame (an
 //! appraisal delivered, an item where it was sent, a use acknowledged, a vendor's answer), and a
 //! timeout; its promise is settled with the one that comes first.
 
@@ -26,6 +28,16 @@ pub const ACTIVATION_SECS: f64 = 30.0;
 pub const APPRAISALS_PER_SECOND: usize = 5;
 /// The longest an action waits in the queue before it fails as `busy`, in seconds.
 pub const QUEUE_WAIT_SECS: f64 = 30.0;
+/// How long after it is queued an attack waits for a launcher's stance to settle, in
+/// seconds; and RynthSuite's own, which waits out a bow drawn and an arrow put to it.
+const MISSILE_READY_SECS: f64 = 0.5;
+const OWN_MISSILE_READY_SECS: f64 = 2.5;
+/// After the server's result, the salvaged items have this long to leave the packs. What is left
+/// then was not taken.
+const SALVAGE_SETTLE_SECS: f64 = 0.5;
+/// The most single items one `vendor.buy` may ask for: a purchase counts its slots in a signed
+/// byte for the packs and one for the items.
+const ORDER_SINGLES: u32 = 254;
 /// The most actions one plugin may have queued.
 pub const MAX_QUEUED: usize = 256;
 
@@ -75,6 +87,8 @@ pub enum Kind {
         target: ObjectId,
     },
     Wield(ObjectId),
+    /// A plugin's second weapon, for the off hand alone.
+    WieldOffHand(ObjectId),
     Inscribe(ObjectId),
     Salvage(Vec<ObjectId>),
     /// The salvaging tool used, which opens the salvage panel.
@@ -82,6 +96,11 @@ pub enum Kind {
     VendorBuy,
     VendorSell,
     VendorClose,
+    /// A plugin's order at this shop, in carts of its own ([`plan_order`]).
+    OrderBuy(ObjectId),
+    OrderSell(ObjectId),
+    /// This shop closed (`None`: none was open) while its carts are empty.
+    OrderClose(Option<ObjectId>),
     FillComponents,
     TradeOpen(ObjectId),
     TradeAdd(ObjectId),
@@ -134,13 +153,13 @@ impl Kind {
             Self::Merge { .. } => "items.merge",
             Self::Drop(_) => "items.drop",
             Self::Give { .. } => "items.give",
-            Self::Wield(_) => "items.wield",
+            Self::Wield(_) | Self::WieldOffHand(_) => "items.wield",
             Self::Inscribe(_) => "items.inscribe",
             Self::Salvage(_) => "items.salvage",
             Self::OpenSalvage(_) => "items.open_salvage",
-            Self::VendorBuy => "vendor.buy",
-            Self::VendorSell => "vendor.sell",
-            Self::VendorClose => "vendor.close",
+            Self::VendorBuy | Self::OrderBuy(_) => "vendor.buy",
+            Self::VendorSell | Self::OrderSell(_) => "vendor.sell",
+            Self::VendorClose | Self::OrderClose(_) => "vendor.close",
             Self::FillComponents => "vendor.fill_components",
             Self::TradeOpen(_) => "trade.open",
             Self::TradeAdd(_) => "trade.add",
@@ -188,8 +207,11 @@ impl Kind {
                 | Self::Drop(_)
                 | Self::Give { .. }
                 | Self::Wield(_)
+                | Self::WieldOffHand(_)
                 | Self::VendorBuy
                 | Self::VendorSell
+                | Self::OrderBuy(_)
+                | Self::OrderSell(_)
         )
     }
 
@@ -216,6 +238,7 @@ impl Kind {
             | Self::Inscribe(_)
             | Self::FillComponents
             | Self::VendorClose
+            | Self::OrderClose(_)
             | Self::SetOption(..)
             | Self::CancelAttack
             | Self::Confirm { .. }
@@ -326,6 +349,197 @@ const SPELL_SELF_TARGETED: u32 = 0x8;
 /// Whether `plugin` is part of RynthSuite: its automation, or the runner of its metas.
 fn of_rynthsuite(plugin: &str) -> bool {
     plugin == crate::automation::NATIVE || plugin == crate::automation::metas::RUNNER
+}
+
+/// Whether `q` goes past the actions waiting and the one in flight: a plugin's appraisal, which the
+/// server answers whatever the character is doing.
+fn passes(q: &Queued) -> bool {
+    matches!(q.plan.kind, Kind::Appraise(_)) && !of_rynthsuite(&q.plugin)
+}
+
+/// Plan the action `name` as `plugin` takes it: as [`plan`] does, but for a plugin outside
+/// RynthSuite a vendor order takes [`plan_order`] and `items.wield` takes `offhand`.
+///
+/// # Errors
+/// As [`plan`].
+pub fn plan_for(
+    plugin: &str,
+    name: &str,
+    args: &Value,
+    frame: &HookFrame<'_>,
+) -> Result<Plan, CallError> {
+    if of_rynthsuite(plugin) {
+        return plan(name, args, frame);
+    }
+    match name {
+        "vendor.buy" | "vendor.sell" | "vendor.close" => plan_order(name, args, frame),
+        "items.wield" => {
+            let offhand = match args.get("offhand") {
+                Value::Nil => false,
+                v => v
+                    .as_bool()
+                    .ok_or_else(|| bad("items.wield's offhand must be true or false"))?,
+            };
+            let mut plan = plan(name, args, frame)?;
+            if offhand {
+                let Kind::Wield(item) = plan.kind else {
+                    return Ok(plan);
+                };
+                may_wield_off_hand(item, frame)?;
+                plan.kind = Kind::WieldOffHand(item);
+                plan.requests = wield_off_hand(item).requests;
+            }
+            Ok(plan)
+        }
+        _ => plan(name, args, frame),
+    }
+}
+
+/// Whether `item` may go in the off hand: a one-handed melee weapon, in an era with dual wield.
+fn may_wield_off_hand(item: ObjectId, frame: &HookFrame<'_>) -> Result<(), CallError> {
+    use pyreal_client_model::combat::combat_use::TWO_HANDED;
+    use pyreal_rules::weenie::item_type;
+    if !frame.world.era_features.dual_wield {
+        return Err(bad("dual wield is unavailable in this era"));
+    }
+    let one_handed = frame.world.weenie(item).is_some_and(|w| {
+        w.pwd.obj_type & item_type::MELEE_WEAPON != 0
+            && w.pwd.combat_use != Some(TWO_HANDED)
+            && w.pwd.valid_locations.unwrap_or(0) & (loc::MELEE_WEAPON | loc::TWO_HANDED)
+                == loc::MELEE_WEAPON
+    });
+    if one_handed {
+        Ok(())
+    } else {
+        Err(bad("dual wield requires a one-handed melee weapon"))
+    }
+}
+
+/// Plan a plugin's `vendor.buy`, `vendor.sell` or `vendor.close`: an order for the shop open now,
+/// put in empty carts and taken out of them again, bought or refused.
+fn plan_order(name: &str, args: &Value, frame: &HookFrame<'_>) -> Result<Plan, CallError> {
+    let shop = &frame.world.shop;
+    let player_needed = || CallError::Failed(format!("{name} needs a character in the world"));
+    frame.world.player.ok_or_else(player_needed)?;
+    let order = |kind: Kind, requests: Vec<UiRequest>| Plan {
+        kind,
+        requests,
+        domain: Some(AutoDomain::Vendor),
+        gesture_only: false,
+    };
+    if name == "vendor.close" {
+        return Ok(order(
+            Kind::OrderClose(shop.vendor_id),
+            vec![UiRequest::VendorClose],
+        ));
+    }
+    let merchant = shop
+        .vendor_id
+        .ok_or_else(|| CallError::Failed(format!("{name}: no vendor is open")))?;
+    let mut requests = Vec::new();
+    if name == "vendor.sell" {
+        for item in ids_of(args.get("ids"), "vendor.sell's ids")? {
+            requests.push(UiRequest::VendorAddToSell { item });
+        }
+        if requests.is_empty() {
+            return Err(bad("vendor.sell needs at least one item"));
+        }
+        requests.push(UiRequest::VendorSellAll);
+        requests.push(UiRequest::VendorClearList {
+            sell: true,
+            item: None,
+        });
+        return Ok(order(Kind::OrderSell(merchant), requests));
+    }
+    let rows = args
+        .get("items")
+        .as_list()
+        .ok_or_else(|| bad("vendor.buy takes a list of {id, count}"))?;
+    let mut singles_left = ORDER_SINGLES;
+    for r in rows {
+        let item = id_of(r.get("id"), "vendor.buy's id")?;
+        let n = count_of(r.get("count"), "vendor.buy's count")?.unwrap_or(1);
+        if let Some(row) = shop.stock_item(item) {
+            let max = i32::from(row.pwd.max_stack_size.unwrap_or(0));
+            if max <= 1 {
+                // The list takes one of an item that does not stack, whatever the count.
+                singles_left = singles_left
+                    .checked_sub(n)
+                    .ok_or_else(|| bad("vendor.buy asks for more individual items than can fit"))?;
+                for _ in 0..n {
+                    requests.push(UiRequest::VendorAddToBuyList { item, split: 1 });
+                }
+                continue;
+            }
+            // As in `plan`: the count asked for is bought rather than one.
+            let size = if row.amount == -1 {
+                max
+            } else {
+                row.amount.min(max)
+            };
+            requests.push(UiRequest::VendorSetObjectStackSize { item, size });
+        }
+        requests.push(UiRequest::VendorAddToBuyList {
+            item,
+            split: i32::try_from(n).unwrap_or(i32::MAX),
+        });
+    }
+    if requests.is_empty() {
+        return Err(bad("vendor.buy needs at least one item"));
+    }
+    requests.push(UiRequest::VendorBuyAll);
+    // A refused purchase keeps its rows for the player to change; this order's go.
+    requests.push(UiRequest::VendorClearList {
+        sell: false,
+        item: None,
+    });
+    Ok(order(Kind::OrderBuy(merchant), requests))
+}
+
+/// Why a plugin's order can no longer be sent: its shop is not the one open, or something is in
+/// the carts.
+fn order_stopped(kind: &Kind, frame: &HookFrame<'_>) -> Option<&'static str> {
+    let shop = &frame.world.shop;
+    let open = shop.vendor_id;
+    let changed = match kind {
+        Kind::OrderBuy(id) | Kind::OrderSell(id) => open != Some(*id),
+        Kind::OrderClose(id) => open.is_some() && open != *id,
+        _ => return None,
+    };
+    if changed {
+        return Some("vendor changed");
+    }
+    (!shop.buy_list.is_empty() || !shop.sell_list.is_empty() || shop.pending_sell_split.is_some())
+        .then_some("vendor has a pending cart")
+}
+
+/// Whether an attack waits for the launcher's stance to settle, which the client would drop it in:
+/// `None` to send it now.
+fn missile_wait(q: &Queued, frame: &HookFrame<'_>) -> Option<Result<(), &'static str>> {
+    let Kind::Attack(target) = q.plan.kind else {
+        return None;
+    };
+    let w = frame.world;
+    if w.combat.combat_mode != pyreal_client_model::combat::CombatMode::Missile {
+        return None;
+    }
+    let ready = frame.attack_ready?;
+    if w.weenie(target).is_none() {
+        return Some(Err(TARGET_GONE));
+    }
+    if ready {
+        return None;
+    }
+    let wait = if of_rynthsuite(&q.plugin) {
+        OWN_MISSILE_READY_SECS
+    } else {
+        MISSILE_READY_SECS
+    };
+    Some(if frame.local_time - q.queued_at < wait {
+        Ok(())
+    } else {
+        Err(CLIENT_REFUSED)
+    })
 }
 
 /// Plan the action `name` with `args`, against the frame's state.
@@ -1187,6 +1401,33 @@ pub fn cancel_attack() -> Plan {
     }
 }
 
+/// Automation's own action, not a plugin's: armor or clothing put on over all it covers, as a drop
+/// on the paper doll does, or jewelry put in `slots`, on their side of a pair.
+#[must_use]
+pub fn wear(item: ObjectId, slots: u32, frame: &HookFrame<'_>) -> Plan {
+    let fits = frame
+        .world
+        .weenie(item)
+        .and_then(|w| w.pwd.valid_locations)
+        .unwrap_or(0);
+    let target = if fits & loc::WEARABLE != 0 {
+        DropTarget::EquipCanvas
+    } else {
+        let side = if slots & (loc::WRIST_WEAR_LEFT | loc::FINGER_WEAR_LEFT) != 0 {
+            1
+        } else {
+            u32::from(slots & (loc::WRIST_WEAR_RIGHT | loc::FINGER_WEAR_RIGHT) != 0) * 2
+        };
+        DropTarget::EquipLocation { mask: slots, side }
+    };
+    Plan {
+        kind: Kind::Wield(item),
+        requests: vec![UiRequest::DragDrop { item, target }],
+        domain: Some(AutoDomain::Combat),
+        gesture_only: false,
+    }
+}
+
 /// Automation's own action, not a plugin's: a second weapon put back in the off hand, which
 /// `items.wield` would put in the main hand.
 #[must_use]
@@ -1302,6 +1543,8 @@ struct Baseline {
     delivery: u64,
     /// The client's count of uses and casts awaiting their acknowledgement.
     busy: u32,
+    /// Whether a plugin's cast was sent to the client with a component of the spell missing.
+    missing_components: bool,
     level: i64,
     stack: u32,
     fellowship_open: Option<bool>,
@@ -1322,6 +1565,8 @@ struct Sent {
     base: Baseline,
     /// The last refusal the server sent while it was in flight.
     error: Option<u32>,
+    /// When the server gave a salvage's result.
+    salvaged: Option<f64>,
 }
 
 /// A question the server asked about a plugin's own act.
@@ -1350,6 +1595,8 @@ pub struct ActionQueue {
     next_id: i64,
     queue: VecDeque<Queued>,
     sent: Option<Sent>,
+    /// Plugins' appraisals in flight beside it, in the order they were sent.
+    looks: Vec<Sent>,
     /// Each plugin's recent appraisal times.
     appraisals: BTreeMap<String, VecDeque<f64>>,
     /// Actions settled without being sent (refused, or failed before their turn).
@@ -1618,6 +1865,11 @@ impl ActionQueue {
             out.push(stopped(&s.q));
         }
         out.extend(
+            self.looks
+                .extract_if(.., |s| s.q.plugin == plugin)
+                .map(|s| stopped(&s.q)),
+        );
+        out.extend(
             self.queue
                 .iter()
                 .filter(|q| q.plugin == plugin)
@@ -1636,8 +1888,10 @@ impl ActionQueue {
         let mine = |q: &Queued| q.plugin == plugin && q.id == id;
         let before = self.queue.len();
         self.queue.retain(|q| !mine(q));
+        let looks = self.looks.len();
+        self.looks.retain(|s| !mine(&s.q));
         let sent = self.sent.take_if(|s| mine(&s.q)).is_some();
-        sent || self.queue.len() < before
+        sent || self.queue.len() < before || self.looks.len() < looks
     }
 
     /// Drop everything of `plugin`'s (it is being unloaded, or was suspended). Answers whether the
@@ -1650,6 +1904,7 @@ impl ActionQueue {
         self.early.retain(|s| s.plugin != plugin);
         self.appraisals.remove(plugin);
         self.sent = self.sent.take().filter(|s| s.q.plugin != plugin);
+        self.looks.retain(|s| s.q.plugin != plugin);
         self.last_attacker.take_if(|p| p == plugin).is_some()
     }
 
@@ -1657,6 +1912,11 @@ impl ActionQueue {
     #[must_use]
     pub fn is_last_attacker(&self, plugin: &str) -> bool {
         self.last_attacker.as_deref() == Some(plugin)
+    }
+
+    /// [`Self::is_last_attacker`], and no longer after: its attack is being aborted.
+    pub fn take_last_attacker(&mut self, plugin: &str) -> bool {
+        self.last_attacker.take_if(|p| p == plugin).is_some()
     }
 
     /// Whether an attack settled this frame wants its swing dropped, or cancelled if it went out:
@@ -1676,15 +1936,21 @@ impl ActionQueue {
     /// Whether anything is queued or in flight.
     #[must_use]
     pub fn is_idle(&self) -> bool {
-        self.queue.is_empty() && self.sent.is_none() && self.early.is_empty()
+        self.queue.is_empty()
+            && self.sent.is_none()
+            && self.looks.is_empty()
+            && self.early.is_empty()
     }
 
-    /// The actions this frame settles: the one in flight, if its signal or its timeout came, and
-    /// queued ones that waited too long.
+    /// The actions this frame settles: those in flight whose signal or timeout came, in the order
+    /// they were asked for, and queued ones that waited too long.
     pub fn settle(&mut self, frame: &HookFrame<'_>) -> Vec<Settled> {
         let now = frame.local_time;
         let mut out = std::mem::take(&mut self.early);
-        if let Some(mut s) = self.sent.take() {
+        let looks = std::mem::take(&mut self.looks);
+        let mut flying: Vec<Sent> = self.sent.take().into_iter().chain(looks).collect();
+        flying.sort_by_key(|s| s.q.id);
+        for mut s in flying {
             s.frames += 1;
             let result = check(&mut s, frame);
             if matches!(&result, Some(Err(r)) if r == TARGET_GONE) {
@@ -1710,6 +1976,7 @@ impl ActionQueue {
                     action: s.q.plan.kind.name(),
                     result: Err("timeout".into()),
                 }),
+                None if passes(&s.q) => self.looks.push(s),
                 None => self.sent = Some(s),
             }
         }
@@ -1730,7 +1997,6 @@ impl ActionQueue {
         out
     }
 
-    /// Send the next action, if nothing is in flight and the client is free for it.
     /// Set RynthSuite's Give Interval, in seconds; other plugins' gives go at the server's pace.
     pub fn set_own_give_gap(&mut self, secs: f64) {
         self.own_give_gap = secs.max(0.0);
@@ -1745,15 +2011,101 @@ impl ActionQueue {
                 .is_some_and(|t| now - t < self.own_give_gap)
     }
 
+    /// Send what may go this frame, in the order asked for: the plugins' appraisals, and the next of
+    /// the other actions if none is in flight and the client is free for it.
     pub fn start(&mut self, frame: &mut HookFrame<'_>) {
+        let (looks, rest): (VecDeque<_>, _) = std::mem::take(&mut self.queue)
+            .into_iter()
+            .partition(passes);
+        self.queue = rest;
+        let next = self.queue.front().map_or(i64::MAX, |q| q.id);
+        let (before, after): (Vec<_>, Vec<_>) = looks.into_iter().partition(|q| q.id < next);
+        let mut held = Vec::new();
+        self.start_looks(before, &mut held, frame);
+        self.start_next(frame);
+        self.start_looks(after, &mut held, frame);
+        // Back in front, so they stay before the appraisals asked for later.
+        for q in held.into_iter().rev() {
+            self.queue.push_front(q);
+        }
+    }
+
+    /// Send those of the plugins' appraisals `looks` that may go: within the plugin's rate, and
+    /// with no other out for the same object, whose answer would settle both. The rest are `held`.
+    fn start_looks(
+        &mut self,
+        looks: Vec<Queued>,
+        held: &mut Vec<Queued>,
+        frame: &mut HookFrame<'_>,
+    ) {
+        for q in looks {
+            let same = |k: &Kind| *k == q.plan.kind;
+            let mut out = self.sent.iter().chain(&self.looks);
+            let waits = out.any(|s| same(&s.q.plan.kind))
+                || held.iter().any(|h| same(&h.plan.kind))
+                || !self.may_appraise(&q.plugin, frame.local_time);
+            if waits {
+                held.push(q);
+                continue;
+            }
+            let base = baseline(&q.plan.kind, frame);
+            let s = self.send(q, base, frame);
+            self.looks.push(s);
+        }
+    }
+
+    /// Whether `plugin` may appraise at `now`, within its rate; counted when it may.
+    fn may_appraise(&mut self, plugin: &str, now: f64) -> bool {
+        let times = self.appraisals.entry(plugin.to_owned()).or_default();
+        while times.front().is_some_and(|t| now - t >= 1.0) {
+            times.pop_front();
+        }
+        let may = times.len() < APPRAISALS_PER_SECOND;
+        if may {
+            times.push_back(now);
+        }
+        may
+    }
+
+    /// Send the next action, if none is in flight and the client is free for it.
+    fn start_next(&mut self, frame: &mut HookFrame<'_>) {
         if self.sent.is_some() {
             return;
         }
         let now = frame.local_time;
+        // A plugin's attack waiting for its stance never holds back an action of RynthSuite's; nor
+        // does RynthSuite's own attack go before the stance is ready.
+        if self
+            .queue
+            .front()
+            .is_some_and(|q| matches!(missile_wait(q, frame), Some(Ok(()))))
+        {
+            let own = self.queue.iter().position(|q| {
+                of_rynthsuite(&q.plugin) && !matches!(missile_wait(q, frame), Some(Ok(())))
+            });
+            let Some(own) = own else {
+                return;
+            };
+            if let Some(q) = self.queue.remove(own) {
+                self.queue.push_front(q);
+            }
+        }
         let Some(q) = self.queue.front() else {
             return;
         };
         let w = frame.world;
+        let stopped = order_stopped(&q.plan.kind, frame)
+            .or_else(|| missile_wait(q, frame).and_then(Result::err));
+        if let Some(why) = stopped {
+            let q = self.queue.pop_front().expect("the front");
+            self.early.push(Settled {
+                plugin: q.plugin,
+                id: q.id,
+                action: q.plan.kind.name(),
+                result: Err(why.into()),
+            });
+            return;
+        }
         if q.plan.kind.uses_item_lock() && !w.request_lock.is_idle() {
             return;
         }
@@ -1774,15 +2126,14 @@ impl ActionQueue {
             return;
         }
         if matches!(q.plan.kind, Kind::Appraise(_)) {
-            let times = self.appraisals.entry(q.plugin.clone()).or_default();
-            while times.front().is_some_and(|t| now - t >= 1.0) {
-                times.pop_front();
-            }
-            if times.len() >= APPRAISALS_PER_SECOND {
+            let plugin = q.plugin.clone();
+            if !self.may_appraise(&plugin, now) {
                 return;
             }
-            times.push_back(now);
         }
+        let Some(q) = self.queue.front() else {
+            return;
+        };
         // A recipe query: only to a world that answers them, and once a second at most.
         if let Kind::Recipes(_) = &q.plan.kind {
             if !w.crafting.recipes_offered {
@@ -1844,6 +2195,20 @@ impl ActionQueue {
                 return;
             }
         }
+        // An item given or used up since it was asked about: the client would wait for the server's
+        // word on it for good.
+        if let Kind::Give { item, .. } = &q.plan.kind {
+            if w.weenie(*item).is_none() {
+                let q = self.queue.pop_front().expect("the front");
+                self.early.push(Settled {
+                    plugin: q.plugin,
+                    id: q.id,
+                    action: q.plan.kind.name(),
+                    result: Err("item_gone".into()),
+                });
+                return;
+            }
+        }
         let Some(mut q) = self.queue.pop_front() else {
             return;
         };
@@ -1886,6 +2251,15 @@ impl ActionQueue {
         }
         let mut base = baseline(&q.plan.kind, frame);
         base.request = request;
+        if let (Kind::Cast(id), false) = (&q.plan.kind, of_rynthsuite(&q.plugin)) {
+            base.missing_components = missing_components(*id, frame);
+        }
+        self.sent = Some(self.send(q, base, frame));
+    }
+
+    /// Hand `q`'s requests to the client.
+    fn send(&mut self, q: Queued, base: Baseline, frame: &mut HookFrame<'_>) -> Sent {
+        let now = frame.local_time;
         tracing::debug!(target: "dereth::plugin::actions", "{} {} {} sent: {:?}",
             q.plugin, q.id, q.plan.kind.name(), q.plan.requests);
         // Each request carries the action's id, so the lines the client prints as it carries
@@ -1906,14 +2280,15 @@ impl ActionQueue {
         if matches!(q.plan.kind, Kind::Give { .. }) && is_own(&q.plugin) {
             self.last_own_give = Some(now);
         }
-        self.sent = Some(Sent {
+        Sent {
             q,
             at: now,
             frames: 0,
             locked: false,
             base,
             error: None,
-        });
+            salvaged: None,
+        }
     }
 }
 
@@ -1991,12 +2366,31 @@ const SAID: &[u32] = &[
     0x057D, 0x057E, 0x057F, 0x0580, 0x0581, 0x0582, 0x0583, // gags
 ];
 
+/// Notices of what someone else did, or that something worked: the protection a monster's attack
+/// ran into, a spell of another's that failed on the character, a patron or a fellowship's leader
+/// changing things, a lifestone or a portal linked. None refuses anything.
+const NOTICES: &[u32] = &[
+    0x0497, // the patron broke the allegiance
+    0x049D, 0x04A1, // linked with a lifestone, a portal
+    0x04F1, 0x04F2, // a player killer again, or for now no longer
+    0x04F4, 0x04F5, 0x04F6, 0x04F7, 0x04F8, 0x04F9, // another's spell fails on the character
+    0x0502, 0x0503, // the lifestone's or a portal's protection from an attack
+    0x0504, // no longer a player killer
+    0x050B, 0x050C, 0x050D, 0x050E, // the fellowship opened, closed, or has another leader
+];
+
+/// Whether `code` refuses what the character asked for.
+fn refuses(code: u32) -> bool {
+    !SAID.contains(&code) && !NOTICES.contains(&code)
+}
+
 /// The server's refusal of the request this action made, if one came this frame. A refusal
 /// carries no word of which request it answers but its object and its kind: one naming an object
 /// (an inventory request or a trade add refused) is this action's only when the object is one of
-/// `objects`; one of something the character said ([`SAID`]) is no action's. A late or stray
-/// refusal is left in the frame's log and settles nothing. A refusal naming an object with no
-/// reason takes the reason the server gave with its acknowledgement in the same frame.
+/// `objects`; one of something the character said ([`SAID`]) is no action's, nor is a notice
+/// ([`NOTICES`]). A late or stray refusal is left in the frame's log and settles nothing. A
+/// refusal naming an object with no reason takes the reason the server gave with its
+/// acknowledgement in the same frame.
 fn refused(frame: &HookFrame<'_>, objects: &[ObjectId]) -> Option<String> {
     let acknowledged = frame.outcomes.iter().find_map(|o| match *o {
         Outcome::UseDone { failure } if failure != 0 => Some(failure),
@@ -2013,11 +2407,26 @@ fn refused(frame: &HookFrame<'_>, objects: &[ObjectId]) -> Option<String> {
             };
             Some(format!("refused (0x{reason:04X})"))
         }
-        Outcome::WeenieError { code } if !SAID.contains(&code) => {
+        Outcome::WeenieError { code } if refuses(code) && !ends_an_attack(frame.outcomes, code) => {
             Some(format!("refused (0x{code:04X})"))
         }
         _ => None,
     })
+}
+
+/// Whether `code` came with the end of an attack, and so answers the attack: its cancelling, said
+/// again after it, or why the server refused it, just before it. A use, a cast or a wield that
+/// cuts an attack short hears both before its own answer.
+fn ends_an_attack(outcomes: &[Outcome], code: u32) -> bool {
+    let over = Outcome::AttackDone {
+        error: ACTION_CANCELLED,
+    };
+    if code == ACTION_CANCELLED {
+        return outcomes.contains(&over);
+    }
+    outcomes
+        .windows(2)
+        .any(|w| w[0] == Outcome::WeenieError { code } && w[1] == over)
 }
 
 /// The server's word that a friend add cannot be done, as its refusal: that the character it
@@ -2070,8 +2479,25 @@ fn use_done(frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
 /// A use or a cast the client did not send: by the first frame after it was asked for, the
 /// client's count of uses awaiting acknowledgement has not risen and no item was taken.
 fn client_refused(s: &Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
-    (s.frames == 1 && !s.locked && frame.world.magic.busy_count <= s.base.busy)
-        .then(|| Err("refused by the client".to_owned()))
+    (s.frames == 1 && !s.locked && frame.world.magic.busy_count <= s.base.busy).then(|| {
+        Err(if s.base.missing_components {
+            format!("{CLIENT_REFUSED} (missing components)")
+        } else {
+            CLIENT_REFUSED.to_owned()
+        })
+    })
+}
+
+/// How an action fails that the client's own checks kept from the server.
+const CLIENT_REFUSED: &str = "refused by the client";
+
+/// Whether the character carries too few of the components the spell needs, as the cast checks.
+fn missing_components(spell: u32, frame: &HookFrame<'_>) -> bool {
+    let w = frame.world;
+    let table = w.magic.spell_table.as_ref();
+    table
+        .and_then(|t| t.spells.get(&spell))
+        .is_some_and(|base| w.missing_component(base).is_some())
 }
 
 /// An action the client's own check, `why`, kept it from sending, by the first frame after it was
@@ -2099,7 +2525,7 @@ fn attack(s: &mut Sent, frame: &HookFrame<'_>, target: ObjectId) -> Option<Resul
     let charging_or_sent = c.build_in_progress || c.attack_server_response_pending;
     for o in frame.outcomes {
         match *o {
-            Outcome::WeenieError { code } if !SAID.contains(&code) => s.error = Some(code),
+            Outcome::WeenieError { code } if refuses(code) => s.error = Some(code),
             // How the attack ended, for a plugin that wants to know: a sequence the server ended
             // (`done`), the next swing begun (`commenced`), or the sequence cancelled with no
             // refusal (`cancelled`: often the target already fell, or was out of reach).
@@ -2272,7 +2698,8 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
             })
         }
         // A salvage takes no use the client counts, and the server's answer is the items gone
-        // into bags (with a result for each material), or a use acknowledgement or a refusal.
+        // into bags, its result (with items it would not take left in the pack), or a use
+        // acknowledgement or a refusal.
         // The tool's use opens the panel on the client alone: the server is told nothing.
         Kind::OpenSalvage(tool) => {
             let panel = frame.view.salvage_list();
@@ -2287,7 +2714,13 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
             }
             let held = crate::observe::held_items(frame);
             let gone = items.iter().all(|i| !held.contains_key(&i.0));
-            (s.frames > 1 && gone).then_some(Ok(Value::Nil))
+            if frame.outcomes.contains(&Outcome::Salvaged) {
+                s.salvaged.get_or_insert(frame.local_time);
+            }
+            let settled = s
+                .salvaged
+                .is_some_and(|t| frame.local_time - t >= SALVAGE_SETTLE_SECS);
+            (s.frames > 1 && (gone || settled)).then_some(Ok(Value::Nil))
         }
         Kind::Move { item, container } => {
             let arrived = container_of(item) == Some(container)
@@ -2316,7 +2749,14 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
             let worn = player.is_some() && weenie(item).and_then(|x| x.pwd.wielder_id) == player;
             item_request(s, item, worn)
         }
-        Kind::VendorBuy | Kind::VendorSell => {
+        Kind::WieldOffHand(item) => {
+            let there = player.is_some()
+                && weenie(item).is_some_and(|x| {
+                    x.pwd.wielder_id == player && x.pwd.location == Some(loc::SHIELD)
+                });
+            item_request(s, item, there)
+        }
+        Kind::VendorBuy | Kind::VendorSell | Kind::OrderBuy(_) | Kind::OrderSell(_) => {
             if let Some(r) = refused(frame, &trade_objects(&s.q.plan.requests, frame)) {
                 return Some(Err(r));
             }
@@ -2330,7 +2770,7 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
                 Err("refused by the client".into())
             })
         }
-        Kind::VendorClose => (!w.shop.is_open()).then_some(Ok(Value::Nil)),
+        Kind::VendorClose | Kind::OrderClose(_) => (!w.shop.is_open()).then_some(Ok(Value::Nil)),
         Kind::TradeOpen(with) => {
             if view.trade().open {
                 return Some(Ok(Value::Nil));
@@ -2548,6 +2988,7 @@ mod tests {
                 locked: false,
                 base: Baseline::default(),
                 error: None,
+                salvaged: None,
             };
             let why = super::not_sent(&sent, "not a player");
             assert_eq!(why.is_some(), fails, "{plugin}");
@@ -2574,6 +3015,7 @@ mod tests {
             locked: false,
             base: Baseline::default(),
             error: None,
+            salvaged: None,
         });
         assert!(q.drop_action("p", b));
         assert!(q.sent.is_none());

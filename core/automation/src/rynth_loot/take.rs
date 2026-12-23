@@ -49,23 +49,27 @@ fn tap_from(c: &Container) -> bool {
         Source::Chest => true,
         // A killer guessed before the description came is not known.
         Source::Own | Source::Fellow => c.described && c.killer.is_some(),
-        Source::Other | Source::Mine => false,
+        Source::Other | Source::Mine | Source::Player => false,
     }
 }
 
 impl RynthLoot {
-    /// How many units are carried towards the Keep # rule `rule`: whole stacks of the items one
-    /// unit of which meets it, and those just taken that are not judged yet.
+    /// How many units are carried towards the Keep # rule of the key `rule`: whole stacks of the
+    /// items one unit of which meets it, and those just taken that are not judged yet.
     fn held(&self, inv: &Inventory, rule: &str) -> u32 {
         inv.carried()
             .filter(|t| match &t.judged {
-                Some(j) => {
-                    j.rule.as_deref() == Some(rule) || j.counts_for.iter().any(|r| r == rule)
-                }
+                Some(j) => j.counts_for.iter().any(|r| r == rule),
                 None => self.counted.get(&t.id).is_some_and(|r| r == rule),
             })
             .map(|t| t.stack)
             .sum()
+    }
+
+    /// Whether something carried is still to be judged, so a count over the packs may be short.
+    fn uncounted(&self, inv: &Inventory) -> bool {
+        inv.carried()
+            .any(|t| t.judged.is_none() && !self.counted.contains_key(&t.id))
     }
 
     /// Keep # per day: taken while fewer than `cap` were picked up for `key` in the last `hours`,
@@ -163,7 +167,6 @@ impl RynthLoot {
         let Some(j) = &t.judged else {
             return Decision::NotJudged;
         };
-        let rule = j.rule.clone().unwrap_or_default();
         match j.verdict {
             Verdict::Appraise => Decision::NeedsId,
             Verdict::Keep | Verdict::Sell => Decision::Take(Kind::Keep),
@@ -187,10 +190,13 @@ impl RynthLoot {
                 self.per_day_decide(t, &key, hours, n)
             }
             Verdict::KeepUpTo(n) => {
-                if self.held(inv, &rule) < n {
-                    Decision::Take(Kind::Count(rule))
-                } else {
+                let key = j.count_key.clone().or(j.rule.clone()).unwrap_or_default();
+                if self.held(inv, &key) >= n {
                     Decision::Leave
+                } else if self.uncounted(inv) {
+                    Decision::NotJudged
+                } else {
+                    Decision::Take(Kind::Count(key))
                 }
             }
             Verdict::Leave => (tap_from && !own)
@@ -359,7 +365,7 @@ impl RynthLoot {
         let name = inv.items.get(&id).map_or("item", |t| t.name.as_str());
         let what = format!("appraising the {name}");
         self.act(
-            Sent::Appraise,
+            Sent::Appraise(id),
             ActionKind::Use,
             AutoDomain::Loot,
             Command::Appraise(id),
@@ -441,7 +447,7 @@ impl RynthLoot {
                     self.own_waits_for_room(now);
                     return Step::Working;
                 }
-            } else if free < RESERVE && !(rare && free > 0) {
+            } else if free <= RESERVE && !(rare && free > 0) {
                 self.full = Some(format!(
                     "Your pack is full but for the {RESERVE} slots kept for weapon swaps, so items were left in the {name}."
                 ));
@@ -523,10 +529,8 @@ impl RynthLoot {
             claim.taking = None;
             claim.taken += 1;
             claim.processed.insert(taking.item);
-            // Its own corpse's time starts again with each item recovered.
-            if matches!(taking.kind, Kind::Recover) {
-                claim.spent = Duration::ZERO;
-            }
+            // As RynthAi: each item taken is progress, and the corpse's time starts again.
+            claim.spent = Duration::ZERO;
         }
         match &taking.kind {
             Kind::Salvage => self.salvager.looted(taking.item, &taking.name, now),

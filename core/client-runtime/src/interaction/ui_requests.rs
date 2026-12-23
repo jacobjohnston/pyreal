@@ -1392,6 +1392,9 @@ feedback,channel: 0x1A, text},
                         .push((action, target, prompt));
                     self.stats.allegiance_confirmations_raised += 1;
                 }
+                UiRequest::AllegianceNameConfirmation { name, prompt } => {
+                    self.pending_allegiance_names.push((name, prompt));
+                }
                 // ---- the fellowship panel's seven request forms -------------------------------
                 //
                 // Without these the Fellowship tab could draw nothing and
@@ -1639,6 +1642,17 @@ feedback,channel: 0x1A, text},
         now: ServerTime,
     ) -> bool {
         use pyreal_client_contract::view::InventoryIntent as I;
+        let (I::PutInContainer { item, .. }
+        | I::SplitToContainer { item, .. }
+        | I::Merge { item, .. }
+        | I::Drop { item }
+        | I::Give { item, .. }
+        | I::Wield { item, .. }) = intent;
+        // An item that left the world is not asked for: the server's refusal of an unknown item
+        // never frees the request lock.
+        if game.weenie(item).is_none() {
+            return false;
+        }
         let r = match intent {
             I::PutInContainer {
                 item,

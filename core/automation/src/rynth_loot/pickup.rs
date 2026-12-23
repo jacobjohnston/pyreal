@@ -33,6 +33,7 @@ pub enum PickupStep {
 pub struct ChestPickup {
     looter: RynthLoot,
     chest: u32,
+    /// When it opened, or the last item came.
     since: Duration,
     took: u32,
 }
@@ -62,6 +63,14 @@ impl ChestPickup {
             since: now,
             took: 0,
         }
+    }
+
+    /// With Keep # per day's pickups counted in `per_day`, at `wall_ms`.
+    #[must_use]
+    pub fn counting(mut self, per_day: super::per_day::PerDayShared, wall_ms: u64) -> Self {
+        self.looter.per_day = per_day;
+        self.looter.wall_ms = wall_ms;
+        self
     }
 
     /// The chest being looted.
@@ -97,6 +106,10 @@ impl ChestPickup {
         }
         self.looter.check_claim(inv, now);
         if let Some(claim) = &self.looter.claim {
+            // The time starts again with each item, as at a corpse.
+            if claim.taken > self.took {
+                self.since = now;
+            }
             self.took = claim.taken;
         }
         if now.saturating_sub(self.since) >= self.looter.time_for(c) {

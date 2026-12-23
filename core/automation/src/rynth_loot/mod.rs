@@ -71,10 +71,14 @@ const GRACE: Duration = Duration::from_secs(2);
 const BOOST_GRACE: Duration = Duration::from_secs(4);
 /// How long going to peace is waited for before the corpse is opened regardless.
 const PEACE_WAIT: Duration = Duration::from_millis(2500);
+/// A container that opens this long after it was asked for was opened by the player.
+const OPEN_LATE: Duration = Duration::from_secs(60);
 /// A gap longer than this between two turns is time spent on something else.
 const TURN_GAP: Duration = Duration::from_millis(500);
 /// How many refusals to open a corpse give it up.
 const OPEN_REFUSALS: u32 = 3;
+/// The client's word for what lies by a known trap, with Traverse Known Traps off.
+const BY_A_TRAP: &str = "it lies by a trap";
 /// How many lines of what was left the row shows.
 const ROW_LINES: usize = 3;
 /// How long a key use is waited for: the server walks to the chest first.
@@ -191,7 +195,7 @@ struct Claim {
     taken: u32,
     /// The items it was decided to take, by id, with their names.
     wanted: BTreeMap<u32, String>,
-    /// Left because the pack had no room.
+    /// Something wanted was left on it, with a word of its own.
     crowded: bool,
 }
 
@@ -229,7 +233,7 @@ enum Sent {
     Walk,
     Peace,
     Open,
-    Appraise,
+    Appraise(u32),
     Take,
     /// A jump before a pickup (Jump When Looting).
     Jump,
@@ -327,6 +331,8 @@ pub struct RynthLoot {
     abandons: BTreeMap<u32, u32>,
     rare_retries: BTreeMap<u32, u32>,
     own_rounds: BTreeMap<u32, u32>,
+    /// Fellows whose kills the server would not let the character loot, and when it said so.
+    unshared: BTreeMap<String, Duration>,
     /// Corpses appraised: how often, and when last.
     descriptions: BTreeMap<u32, (u32, Duration)>,
     /// The open chest already looted, until it shuts.
@@ -403,8 +409,10 @@ pub struct RynthLoot {
     report: Report,
     /// Looting only to take, for Pickup with macro off: nothing is salvaged.
     take_only: bool,
-    /// The container the looter last opened or took over open.
-    opened_last: Option<u32>,
+    /// The containers the looter asked to open and never yet saw open, and when it last did.
+    asked_open: BTreeMap<u32, Duration>,
+    /// The container open at the last look, and whether the looter opened it or took it over.
+    open_seen: Option<(u32, bool)>,
     /// The mana stones and charges the Items list names: where it names any, only these are
     /// mana stones to the looter, as to Recharge Items (`IsManaStone`).
     stone_names: Vec<String>,
@@ -487,6 +495,12 @@ impl RynthLoot {
             }
             if matches!(sent, Sent::Peace) {
                 claim.peace_at = None;
+            }
+            // It may never have gone, so it is asked for afresh.
+            if let Sent::Appraise(id) = sent {
+                if let Some(w) = claim.waiting.get_mut(id) {
+                    w.asked = None;
+                }
             }
         }
     }
@@ -613,6 +627,9 @@ impl RynthLoot {
     fn leave(&mut self, thing: &Thing, container: &str, because: &str) {
         self.salvager.forget_unarrived(thing.id);
         self.left.insert(thing.id, because.to_owned());
+        if let Some(claim) = self.claim.as_mut() {
+            claim.crowded = true;
+        }
         let line = format!(
             "Left the {} in the {container} because {because}.",
             thing.name
@@ -632,7 +649,30 @@ impl RynthLoot {
         }
         !view.world.fight.on()
             || (view.world.threat.clear() && !self.attacks.attacked(view))
+            || self.recovering(view)
             || (self.settings.boost && (!view.world.threat.engaged() || self.first_now(view)))
+    }
+
+    /// Whether blows at the character hold the looting.
+    fn held_by_blows(&self, view: &View<'_>) -> bool {
+        self.attacks.attacked(view) && !self.first_now(view) && !self.recovering(view)
+    }
+
+    /// The character's own corpse is next and Auto-Combat runs but fights nothing: what strikes
+    /// the character is passed over, or the weapon to fight it with lies in the corpse.
+    fn recovering(&self, view: &View<'_>) -> bool {
+        let threat = &view.world.threat;
+        threat.combat_on
+            && !threat.locked
+            && Self::inventory(view).is_some_and(|inv| match &self.claim {
+                Some(k) => inv
+                    .containers
+                    .iter()
+                    .any(|c| c.id == k.id && self.own_death(c)),
+                None => self
+                    .claimable(inv, view.now)
+                    .is_some_and(|c| self.own_death(c)),
+            })
     }
 
     /// The player cast a spell lately: a stance change or an open would fail the next.
@@ -649,8 +689,24 @@ impl RynthLoot {
     /// another would shut it.
     fn players_open(&self, inv: &Inventory) -> bool {
         inv.open.is_some_and(|o| {
-            self.opened_last != Some(o) && self.claim.as_ref().is_none_or(|c| c.id != o)
+            self.open_seen != Some((o, true)) && self.claim.as_ref().is_none_or(|c| c.id != o)
         })
+    }
+
+    /// Note whose the open container is. One the looter opened stays the looter's until it shuts,
+    /// also while the next is asked for.
+    fn note_open(&mut self, inv: &Inventory, now: Duration) {
+        if let Some((seen, _)) = self.open_seen.filter(|(id, _)| inv.open != Some(*id)) {
+            self.asked_open.remove(&seen);
+        }
+        self.asked_open
+            .retain(|_, at| now.saturating_sub(*at) < OPEN_LATE);
+        self.open_seen = inv.open.map(|o| {
+            let ours = self.open_seen == Some((o, true))
+                || self.asked_open.contains_key(&o)
+                || self.claim.as_ref().is_some_and(|c| c.id == o);
+            (o, ours)
+        });
     }
 
     /// An open chest is to be looted: the one claimed, or the next to claim (OpenChestWaiting).
@@ -802,7 +858,6 @@ impl RynthLoot {
             return Step::Working;
         }
         if c.open {
-            self.opened_last = Some(id);
             return self.loot_open(inv, c, now);
         }
         let may_open = self.may_open(view) && !self.players_open(inv);
@@ -872,7 +927,7 @@ impl RynthLoot {
         {
             return Step::Working;
         }
-        self.opened_last = Some(id);
+        self.asked_open.insert(id, now);
         self.act(
             Sent::Open,
             ActionKind::Use,
@@ -1003,9 +1058,7 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
     }
 
     fn lets_go(&mut self, view: &View<'_>) -> bool {
-        matches!(self.sent, Some(Sent::Walk | Sent::Open))
-            && self.attacks.attacked(view)
-            && !self.first_now(view)
+        matches!(self.sent, Some(Sent::Walk | Sent::Open)) && self.held_by_blows(view)
     }
 
     fn feature(&self) -> Option<BotFeature> {
@@ -1087,6 +1140,12 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
                 .as_ref()
                 .map(|c| (c.stamina.0, c.health)),
         };
+        // A pause in the middle of an action is not the corpse's time.
+        if !view.world.run_going {
+            if let Some(last) = self.claim.as_mut().and_then(|c| c.last_turn.as_mut()) {
+                *last = view.now;
+            }
+        }
         // A trap set off on the way to the corpse goes off again on every walk there.
         if let Some(hit) = view.world.hazard_hits.iter().find(|h| h.set_off()) {
             if self.claim.as_ref().is_some_and(|c| c.walked && !c.opened) {
@@ -1112,15 +1171,15 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
         self.now = view.now;
         for line in &view.world.loot_lines {
             self.aetheria.line(line);
+            self.scrolls.line(line, view.now, &mut self.notes);
         }
         let Some(inv) = Self::inventory(view) else {
             return;
         };
-        if inv.open.is_none() {
-            self.opened_last = None;
-        }
+        self.note_open(inv, view.now);
         for line in &view.world.loot_lines {
             self.mana.line(inv, line, view.now);
+            self.hear_no_right(inv, line, view.now);
         }
         self.mana.tick(inv, view.now, &mut self.notes);
         self.aetheria.tick(inv, view.now, &mut self.notes);
@@ -1155,7 +1214,7 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
         let now = view.now;
         self.first = self.first_now(view);
         self.chest_waiting = self.open_chest_waiting(&inv, now);
-        if self.hold.is_some_and(|t| now < t) || (self.attacks.attacked(view) && !self.first) {
+        if self.hold.is_some_and(|t| now < t) || self.held_by_blows(view) {
             return None;
         }
         let boost = self.settings.boost && (!view.world.threat.engaged() || self.first);
@@ -1259,7 +1318,7 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
             Step::Working
         } else if let Some(job) = self.ground_job(&inv, now) {
             self.send_job(job, now)
-        } else if self.ground.busy() {
+        } else if self.ground_waiting(&inv, now) {
             Step::Working
         } else if let Some(job) = self.by_name_job(&inv, now) {
             self.send_job(job, now)
@@ -1313,7 +1372,7 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
             }
         } else if let Some(job) = self.chore(&inv, view) {
             self.send_job(job, now)
-        } else if self.by_name_waiting(&inv, now) {
+        } else if self.by_name_waiting(&inv, now) || self.nearby.running() {
             Step::Working
         } else {
             Step::Done("nothing is left to loot".into())
@@ -1406,7 +1465,10 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
                     if failed.is_some_and(|w| !w.is_empty() && w != "busy" && !too_busy(w)) {
                         claim.refusals += 1;
                         if claim.refusals >= OPEN_REFUSALS {
-                            self.abandon(&inv, "the server refused to open it", now);
+                            let why = failed
+                                .filter(|w| *w == BY_A_TRAP)
+                                .unwrap_or("the server refused to open it");
+                            self.abandon(&inv, why, now);
                         }
                     }
                 }
@@ -1433,13 +1495,13 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
                     ));
                 }
             },
-            Sent::Read(id) => {
-                if failed.is_some() {
-                    self.scrolls.refused(id, &mut self.notes);
-                }
-            }
+            Sent::Read(id) => match failed {
+                None | Some("") => self.scrolls.answered(id, now),
+                Some(why) if too_busy(why) => self.scrolls.busy(id, now, &mut self.notes),
+                Some(_) => self.scrolls.refused(id, &mut self.notes),
+            },
             Sent::Extra(extra) => self.extra_answered(&extra, failed, now),
-            Sent::Peace | Sent::Appraise | Sent::Jump => {}
+            Sent::Peace | Sent::Appraise(_) | Sent::Jump => {}
         }
         self.update_report(Some(&inv));
         After::More

@@ -505,6 +505,54 @@ fn a_cleave_killing_three_loots_three_corpses_and_a_corpse_never_fought_for_is_l
     dir.cleanup().expect("cleaned up");
 }
 
+/// The next corpse is opened while the last pickup's motion still runs: refused, it is no empty
+/// corpse and is opened again.
+#[test]
+fn a_corpse_the_server_is_too_busy_to_open_is_opened_again_and_looted() {
+    let ids = [0x8000_0501, 0x8000_0502];
+    let offs = [(0.0, 0.01), (0.01, 0.0)];
+    let objects = ids
+        .iter()
+        .zip(offs)
+        .map(|(id, off)| creature(*id, "Mattekar", off))
+        .collect();
+    let (run, mut dir) = rig(
+        "auto-loot-too-busy",
+        &[
+            ("auto-loot.toml", "profile = \"Loot.utl\"\n"),
+            ("Loot.utl", &profile()),
+        ],
+        objects,
+    );
+    let mut run = run.with_pickup_motion();
+    switch(&mut run, BotFeature::Loot);
+    fight(&mut run, 20);
+    let mut spoils = Vec::new();
+    for (i, (id, off)) in (0_u32..).zip(ids.iter().zip(offs)) {
+        kill(&mut run, *id);
+        run.remove(*id);
+        let c = 0x8000_0601 + i;
+        spoils.push(corpse_of(c, "Mattekar", off));
+        spoils.push(item(
+            0x8000_0701 + i,
+            "Mattekar Hide",
+            c,
+            6000,
+            item_type::MISC,
+        ));
+    }
+    run.spawn(spoils);
+    run.advance(30.0);
+    let opens = run.sent().iter().filter(|s| s.starts_with("use ")).count();
+    assert!(opens > 2, "one open was refused: {opens}");
+    for id in [0x8000_0701, 0x8000_0702] {
+        assert!(in_pack(&run, id), "{id:#x} looted");
+    }
+    let said = lines(&mut run, LineKind::Decision);
+    assert!(!said.iter().any(|l| l.contains("was wanted")), "{said:#?}");
+    dir.cleanup().expect("cleaned up");
+}
+
 #[test]
 fn a_strangers_corpse_that_comes_before_its_kill_is_told_is_not_taken_for_the_characters_own() {
     let mine = 0x8000_0501;
@@ -675,6 +723,52 @@ fn salvage_by_the_profile_and_bags_combined_through_the_client() {
     let units: u32 = bags.iter().map(|(_, u, _)| *u).sum();
     assert_eq!(bags.len(), 1, "{bags:?}");
     assert!(units >= 70, "{bags:?}");
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn a_salvage_that_leaves_an_item_ends_at_the_servers_result() {
+    let ust = ScriptedObject {
+        id: 0x5000_0301,
+        name: "Ust".into(),
+        obj_type: item_type::TINKERING_TOOL,
+        container: Some(SCRIPTED_PLAYER),
+        ..ScriptedObject::default()
+    };
+    let (mut run, mut dir) = rig(
+        "auto-loot-salvage-left",
+        &[
+            ("auto-loot.toml", "profile = \"Loot.utl\"\n"),
+            ("Loot.utl", &profile()),
+        ],
+        vec![ust, creature(0x8000_0501, "Drudge Skulker", (0.0, 0.01))],
+    );
+    switch(&mut run, BotFeature::Loot);
+    fight(&mut run, 20);
+    kill(&mut run, 0x8000_0501);
+    run.remove(0x8000_0501);
+    let c = 0x8000_0601;
+    let mut mace = item(0x8000_0702, "Iron Mace", c, 200, item_type::MELEE_WEAPON);
+    mace.material = Some(64);
+    mace.workmanship = Some(5.0);
+    // Of no workmanship: the server leaves it in the pack and says so.
+    let mut club = item(0x8000_0703, "Club", c, 200, item_type::MELEE_WEAPON);
+    club.material = Some(64);
+    run.spawn(vec![
+        corpse_of(c, "Drudge Skulker", (0.0, 0.01)),
+        mace,
+        club,
+    ]);
+    run.advance(60.0);
+    let log: Vec<String> = [LineKind::Decision, LineKind::Note]
+        .into_iter()
+        .flat_map(|k| lines(&mut run, k))
+        .collect();
+    assert!(!in_pack(&run, 0x8000_0702), "{log:#?}");
+    assert!(in_pack(&run, 0x8000_0703), "{log:#?}");
+    let said = |text: &str| log.iter().any(|l| l.contains(text));
+    assert!(said("salvaging 2 items"), "{log:#?}");
+    assert!(!said("had no answer"), "{log:#?}");
     dir.cleanup().expect("cleaned up");
 }
 

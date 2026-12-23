@@ -51,9 +51,11 @@ pub struct Judgement {
     pub certain: bool,
     /// A Keep or Keep # rule that matches the item or might: it is never sold.
     pub kept_by: Option<KeptBy>,
-    /// The Keep # rules, by name, that one unit of the item meets: what the looter counts it
-    /// towards.
+    /// The Keep # rules, each by its key, that one unit of the item meets: what the looter
+    /// counts it towards.
     pub counts_for: Vec<String>,
+    /// The key of the Keep # rule that decided it, its own even where two rules share a name.
+    pub count_key: Option<String>,
     /// Keep # per day: the key its pickups are counted under and the window in hours, for a Keep
     /// # rule with one.
     pub per_day: Option<(String, u32)>,
@@ -86,9 +88,17 @@ impl Judgement {
             certain: true,
             kept_by: None,
             counts_for: Vec::new(),
+            count_key: None,
             per_day: None,
         }
     }
+}
+
+/// What a Keep # rule's items are counted under: its place in the profile and its name, so rules
+/// of one name count apart.
+#[must_use]
+pub fn keep_key(name: &str, index: usize) -> String {
+    format!("{}:{name}", index + 1)
 }
 
 /// Why an item is never sold, whatever the profile or its mark says.
@@ -192,6 +202,8 @@ pub struct ItemExtra {
     pub magic: bool,
     /// Its name is on the Items window's weapons or items lists.
     pub listed: bool,
+    /// The equip slots it is worn in, 0 when it is not worn.
+    pub slots: u32,
 }
 
 /// Something lying in the world, which the Rynth looter may pick up or use.
@@ -243,6 +255,8 @@ pub enum Source {
     Chest,
     /// The character's own corpse, which death recovery takes back.
     Mine,
+    /// Another player's corpse, never looted.
+    Player,
 }
 
 /// A corpse or chest near the character.
@@ -341,6 +355,10 @@ pub struct Inventory {
 /// The most the server lets a character carry, as a multiple of its capacity.
 pub const MOST_BURDEN: u32 = 3;
 
+/// Free slots the looter keeps for weapon swaps, one for each hand: only a rare is looted into
+/// them. RynthAi's looter stops with one of its two left, too few to put away two weapons.
+pub const LOOT_RESERVE: u32 = 2;
+
 impl Inventory {
     /// The main pack's id: the character's.
     #[must_use]
@@ -383,6 +401,12 @@ impl Inventory {
         !self.packs.is_empty() && self.free_slots() == 0
     }
 
+    /// Looting stops for want of room: only the slots kept for weapon swaps are left.
+    #[must_use]
+    pub fn loot_full(&self) -> bool {
+        !self.packs.is_empty() && self.free_slots() <= LOOT_RESERVE
+    }
+
     /// The burden as a share of capacity, in percent.
     #[must_use]
     pub fn burden_percent(&self) -> u32 {
@@ -407,6 +431,7 @@ impl Inventory {
         if thing.max_stack > 1 {
             if let Some(s) = self.carried().find(|c| {
                 c.id != thing.id
+                    && !self.held.contains(&c.id)
                     && c.class == thing.class
                     && c.class != 0
                     && c.name == thing.name

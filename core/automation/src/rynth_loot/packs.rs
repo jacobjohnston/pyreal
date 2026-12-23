@@ -8,8 +8,9 @@
 //!
 //! One move at a time. A move sent is not known to have landed, so it is looked for in a later
 //! picture of the packs. Seen, it is done. Not seen in its time, it failed, and that item or pair
-//! waits longer after each failure before it is tried again. A kind whose stack size is only
-//! guessed from its name is left alone after three merges that never landed.
+//! waits longer after each failure before it is tried again. After three of a kind in a row that
+//! never landed the whole kind waits so too, and one whose stack size is only guessed from its
+//! name is left alone.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -41,8 +42,11 @@ const KEPT: Duration = Duration::from_secs(10 * 60);
 const MANUAL: Duration = Duration::from_secs(60);
 /// A side pack takes a crammed item only with this many slots free.
 const ROOM: u32 = 2;
-/// Merges that never landed before a kind with a guessed stack size is left alone.
+/// Moves in a row that never landed before all of the kind wait, or a kind with a guessed stack
+/// size is left alone; also the most waited for at once.
 const GIVE_UP_AFTER: u32 = 3;
+/// Melee weapons, armor (a shield), missile weapons and casters: what the weapons list holds.
+const FOR_THE_HANDS: u32 = 0x1 | 0x2 | 0x100 | 0x8000;
 
 /// The kind a stack is put together within: its class when known, else its name, and its mark,
 /// so no mark is lost.
@@ -89,11 +93,15 @@ pub(super) struct Packs {
     /// Items sent to a side pack, and when.
     cram_out: BTreeMap<u32, Duration>,
     cram_failed: BTreeMap<u32, Failed>,
+    /// Crams that never landed, one after another, and the wait of them all.
+    cram_missed: u32,
+    cram_stalled: BTreeMap<(), Failed>,
     /// Merges sent, by target and source.
     stack_out: BTreeMap<(u32, u32), Merge>,
     stack_failed: BTreeMap<(u32, u32), Failed>,
-    /// Merges of a guessed kind that never landed, one after another.
+    /// Merges of a kind that never landed, one after another, and the wait of the whole kind.
     refused: BTreeMap<Group, u32>,
+    stack_stalled: BTreeMap<Group, Failed>,
     given_up: BTreeSet<Group>,
     /// No side pack had room at the last look.
     crowded: bool,
@@ -121,13 +129,22 @@ fn waiting<K: Ord>(map: &BTreeMap<K, Failed>, key: &K, now: Duration) -> bool {
     map.get(key).is_some_and(|f| now < f.retry)
 }
 
+/// How many moves of a kind may be waited for at once: one alone while none has landed.
+const fn at_once(missed: u32) -> usize {
+    if missed >= GIVE_UP_AFTER {
+        1
+    } else {
+        GIVE_UP_AFTER as usize
+    }
+}
+
 /// A merge sent moved something: the target grew or the source shrank.
 const fn progressed(target_before: u32, source_before: u32, target: u32, source: u32) -> bool {
     target_before > 0 && source_before > 0 && (target > target_before || source < source_before)
 }
 
 /// The most one stack of `t` holds: its own, else a guess from its name.
-fn most(t: &Thing) -> u32 {
+pub(super) fn most(t: &Thing) -> u32 {
     if t.max_stack > 1 {
         t.max_stack
     } else {
@@ -220,6 +237,8 @@ impl Packs {
         let fresh = |at: Duration| now.saturating_sub(at) <= KEPT;
         self.cram_failed.retain(|_, f| fresh(f.touched));
         self.stack_failed.retain(|_, f| fresh(f.touched));
+        self.cram_stalled.retain(|(), f| fresh(f.touched));
+        self.stack_stalled.retain(|_, f| fresh(f.touched));
         self.cram_out.retain(|_, at| fresh(*at));
         self.stack_out.retain(|_, m| fresh(m.sent));
     }
@@ -264,7 +283,8 @@ impl Packs {
         found
     }
 
-    /// A loose item of the main pack into the side pack with the most room.
+    /// A loose item of the main pack into the side pack with the most room. The weapons listed
+    /// to fight with stay at hand, as RynthAi's do.
     fn cram(
         &mut self,
         inv: &Inventory,
@@ -282,21 +302,37 @@ impl Packs {
         for id in moved {
             self.cram_out.remove(&id);
             self.cram_failed.remove(&id);
+            self.cram_missed = 0;
+            self.cram_stalled.clear();
+        }
+        let late: Vec<u32> = self
+            .cram_out
+            .iter()
+            .filter(|(_, sent)| now.saturating_sub(**sent) >= CONFIRM)
+            .map(|(id, _)| *id)
+            .collect();
+        // Still in the main pack after their time: they failed.
+        for id in late {
+            self.cram_out.remove(&id);
+            fail(&mut self.cram_failed, id, now);
+            self.cram_missed += 1;
+            if self.cram_missed >= GIVE_UP_AFTER {
+                fail(&mut self.cram_stalled, (), now);
+            }
+        }
+        if waiting(&self.cram_stalled, &(), now) || self.cram_out.len() >= at_once(self.cram_missed)
+        {
+            return None;
         }
         for t in inv
             .carried()
             .filter(|t| t.container == main && !t.pack && !inv.held.contains(&t.id))
         {
-            if let Some(sent) = self.cram_out.get(&t.id).copied() {
-                if now.saturating_sub(sent) < CONFIRM {
-                    continue;
-                }
-                // Still in the main pack after its time: it failed.
-                self.cram_out.remove(&t.id);
-                fail(&mut self.cram_failed, t.id, now);
-                continue;
-            }
-            if waiting(&self.cram_failed, &t.id, now) || is_foci(&t.name) {
+            if self.cram_out.contains_key(&t.id)
+                || waiting(&self.cram_failed, &t.id, now)
+                || is_foci(&t.name)
+                || (t.extra.listed && t.item_type & FOR_THE_HANDS != 0)
+            {
                 continue;
             }
             let Some(side) = side_pack(inv) else {
@@ -321,6 +357,28 @@ impl Packs {
         None
     }
 
+    /// See the merges sent out: landed, or not in their time.
+    fn settle(&mut self, inv: &Inventory, now: Duration, notes: &mut Vec<String>) {
+        let count = |id: u32| inv.items.get(&id).map(|t| t.stack.max(1));
+        for (key, m) in std::mem::take(&mut self.stack_out) {
+            let landed = match (count(key.0), count(key.1)) {
+                (Some(target), Some(source)) => progressed(m.target, m.source, target, source),
+                _ => true,
+            };
+            if landed {
+                self.refused.remove(&m.group);
+                self.stack_stalled.remove(&m.group);
+                self.stack_failed.remove(&key);
+            } else if now.saturating_sub(m.sent) < CONFIRM {
+                self.stack_out.insert(key, m);
+            } else {
+                // Neither stack changed in its time: it failed.
+                fail(&mut self.stack_failed, key, now);
+                self.refuse(&m, now, notes);
+            }
+        }
+    }
+
     /// The smallest part stack of a kind onto the largest that it is not waiting on.
     fn stack(
         &mut self,
@@ -328,6 +386,7 @@ impl Packs {
         now: Duration,
         notes: &mut Vec<String>,
     ) -> Option<(Command, String)> {
+        self.settle(inv, now, notes);
         let mut kinds: BTreeMap<Group, Vec<&Thing>> = BTreeMap::new();
         for t in inv
             .carried()
@@ -336,7 +395,12 @@ impl Packs {
             kinds.entry(Group::of(t)).or_default().push(t);
         }
         for (group, things) in kinds {
-            if things.len() < 2 || self.given_up.contains(&group) {
+            let out = self.stack_out.values().filter(|m| m.group == group).count();
+            if things.len() < 2
+                || self.given_up.contains(&group)
+                || waiting(&self.stack_stalled, &group, now)
+                || out >= at_once(self.refused.get(&group).copied().unwrap_or(0))
+            {
                 continue;
             }
             let max = most(things[0]);
@@ -352,36 +416,10 @@ impl Packs {
             }
             let mut chosen = None;
             'pairs: for ti in 0..parts.len() {
-                if self.given_up.contains(&group) {
-                    break;
-                }
                 for si in (ti + 1..parts.len()).rev() {
                     let ((target, tn), (source, sn)) = (parts[ti], parts[si]);
                     let key = (target.id, source.id);
-                    if let Some(m) = self.stack_out.get(&key) {
-                        let gone = !inv.items.contains_key(&source.id);
-                        if gone || progressed(m.target, m.source, tn, sn) {
-                            self.refused.remove(&m.group);
-                            self.stack_out.remove(&key);
-                            self.stack_failed.remove(&key);
-                            continue;
-                        }
-                        if now.saturating_sub(m.sent) < CONFIRM {
-                            continue;
-                        }
-                        // Neither stack changed in its time: it failed.
-                        let m = self.stack_out.remove(&key)?;
-                        fail(&mut self.stack_failed, key, now);
-                        if m.guessed && self.refuse(&m.group) {
-                            notes.push(format!(
-                                "Auto Stack: the {} never stacked in {GIVE_UP_AFTER} tries, and how many make a stack was only guessed from the name, so they are left alone now.",
-                                m.name
-                            ));
-                            break;
-                        }
-                        continue;
-                    }
-                    if waiting(&self.stack_failed, &key, now) {
+                    if self.stack_out.contains_key(&key) || waiting(&self.stack_failed, &key, now) {
                         continue;
                     }
                     chosen = Some((target, tn, source, sn, key));
@@ -414,18 +452,21 @@ impl Packs {
         None
     }
 
-    /// A merge of a guessed kind that never landed: true when this one gives the kind up.
-    fn refuse(&mut self, group: &Group) -> bool {
-        if self.given_up.contains(group) {
-            return false;
-        }
-        let n = self.refused.entry(group.clone()).or_insert(0);
+    /// A merge that never landed: from the third in a row on the whole kind waits, and one with a
+    /// guessed stack size is given up.
+    fn refuse(&mut self, m: &Merge, now: Duration, notes: &mut Vec<String>) {
+        let n = self.refused.entry(m.group.clone()).or_insert(0);
         *n += 1;
         if *n < GIVE_UP_AFTER {
-            return false;
+            return;
         }
-        self.given_up.insert(group.clone());
-        true
+        fail(&mut self.stack_stalled, m.group.clone(), now);
+        if m.guessed && self.given_up.insert(m.group.clone()) {
+            notes.push(format!(
+                "Auto Stack: the {} never stacked in {GIVE_UP_AFTER} tries, and how many make a stack was only guessed from the name, so they are left alone now.",
+                m.name
+            ));
+        }
     }
 }
 
