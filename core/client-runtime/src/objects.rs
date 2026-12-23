@@ -684,8 +684,13 @@ pub struct ObjectStream {
     /// The objects whose use the server answered with the `OpenFailDueToLock` sound (a locked
     /// door or chest), since [`ObjectStream::take_lock_answers`] last drained them.
     lock_answers: Vec<ObjectId>,
+    /// The objects a key or a lockpick unlocked (the `LockSuccess` sound), likewise.
+    unlock_answers: Vec<ObjectId>,
     /// The same, for the frame hook: [`ObjectStream::take_hook_lock_answers`] drains them.
     hook_lock_answers: Vec<ObjectId>,
+    /// The effects played on objects (each object and its script type), for the frame hook:
+    /// [`ObjectStream::take_hook_effects`] drains them.
+    hook_effects: Vec<(ObjectId, i32)>,
     /// `0xF755` and `0xF754`s decoded since the frame loop last drained them, in arrival order.
     /// [`ObjectStream::take_script_events`] is the drain.
     ///
@@ -787,7 +792,9 @@ impl ObjectStream {
             position_entries: BTreeSet::new(),
             sound_events: Vec::new(),
             lock_answers: Vec::new(),
+            unlock_answers: Vec::new(),
             hook_lock_answers: Vec::new(),
+            hook_effects: Vec::new(),
             script_events: Vec::new(),
             player_motion_dispatches: Vec::new(),
             player_states: Vec::new(),
@@ -1499,10 +1506,29 @@ impl ObjectStream {
         std::mem::take(&mut self.lock_answers)
     }
 
+    /// Take the objects a key or a lockpick unlocked since the last call, none of them answered as
+    /// locked since: the `LockSuccess` sound the server plays on one.
+    pub fn take_unlock_answers(&mut self) -> Vec<ObjectId> {
+        std::mem::take(&mut self.unlock_answers)
+    }
+
     /// The same answers since the frame hook last took them: the travel and the hook each hear
     /// every one.
     pub fn take_hook_lock_answers(&mut self) -> Vec<ObjectId> {
         std::mem::take(&mut self.hook_lock_answers)
+    }
+
+    /// Take the effects played on objects since the frame hook last took them, in arrival order,
+    /// their numbers brought from those of `era`'s files to the later files'.
+    pub fn take_hook_effects(
+        &mut self,
+        era: pyreal_primitives::ContainerEra,
+    ) -> Vec<(ObjectId, i32)> {
+        use pyreal_world_data::effect_numbering::script_from_files;
+        std::mem::take(&mut self.hook_effects)
+            .into_iter()
+            .map(|(id, n)| (id, script_from_files(era, n.cast_unsigned()).cast_signed()))
+            .collect()
     }
 
     /// Take the server's physics-script triggers since the last call, in arrival order.
@@ -2024,15 +2050,24 @@ impl ObjectStream {
                 }
                 // The server names the row in the world's own files; this is the client's own
                 // reading of that row.
-                let locked = pyreal_world_data::effect_numbering::sound_in_files(
-                    self.store
-                        .as_ref()
-                        .map_or(pyreal_primitives::ContainerEra::Modern, |s| s.era()),
-                    SOUND_OPEN_FAIL_DUE_TO_LOCK.cast_unsigned(),
-                );
-                if m.sound_type.cast_unsigned() == locked {
+                let era = self
+                    .store
+                    .as_ref()
+                    .map_or(pyreal_primitives::ContainerEra::Modern, |s| s.era());
+                let is = |sound: i32| {
+                    m.sound_type.cast_unsigned()
+                        == pyreal_world_data::effect_numbering::sound_in_files(
+                            era,
+                            sound.cast_unsigned(),
+                        )
+                };
+                if is(SOUND_OPEN_FAIL_DUE_TO_LOCK) {
+                    self.unlock_answers.retain(|id| *id != m.id);
                     self.lock_answers.push(m.id);
                     self.hook_lock_answers.push(m.id);
+                } else if is(SOUND_LOCK_SUCCESS) {
+                    self.lock_answers.retain(|id| *id != m.id);
+                    self.unlock_answers.push(m.id);
                 }
                 self.sound_events.push(m);
             }
@@ -2057,6 +2092,10 @@ impl ObjectStream {
                     return;
                 };
                 self.stats.script_type_events += 1;
+                // Bounded, for a client no hook runs in.
+                if self.hook_effects.len() < HOOK_EFFECTS {
+                    self.hook_effects.push((m.id, m.script_type));
+                }
                 self.script_events.push(ScriptEvent::Type {
                     id: m.id,
                     script_type: m.script_type,
@@ -3175,7 +3214,9 @@ impl ObjectStream {
         // on and nothing to play it at, so it goes with the tables it named.
         self.sound_events.clear();
         self.lock_answers.clear();
+        self.unlock_answers.clear();
         self.hook_lock_answers.clear();
+        self.hook_effects.clear();
         // Same rule for a script trigger -- it names an object that no longer exists.
         self.script_events.clear();
         // A teleport destination whose session has been torn down names a body that no
@@ -3201,6 +3242,10 @@ impl ObjectStream {
         fresh.world_rules = std::mem::take(&mut self.world.world_rules);
         // So is what its server offered beyond the retail messages.
         fresh.crafting.recipes_offered = self.world.crafting.recipes_offered;
+        // The extensions are agreed once per connection, so the next character has them too.
+        fresh.healths.set_sent(self.world.healths.sent());
+        fresh.damage_feed.set_sent(self.world.damage_feed.sent);
+        fresh.loot_all_batch = self.world.loot_all_batch;
         // The server is the session's, not the character's.
         fresh.server_feed.dreamweave = self.world.server_feed.dreamweave;
         // The kept assessments are written by the runtime once the character has gone.
@@ -3217,7 +3262,11 @@ impl ObjectStream {
 }
 
 /// The sound the server plays on a locked door or chest that was used.
+/// How many effects are kept for a frame hook that has not taken them.
+const HOOK_EFFECTS: usize = 1024;
 const SOUND_OPEN_FAIL_DUE_TO_LOCK: i32 = 0x94;
+/// The sound the server plays on a door or chest a key or a lockpick unlocked.
+const SOUND_LOCK_SUCCESS: i32 = 0x93;
 
 #[cfg(test)]
 mod tests {
@@ -3409,6 +3458,15 @@ mod tests {
             ),
             LocalTime(1.0),
         );
+        assert_eq!(
+            objects.take_hook_effects(ContainerEra::Classic),
+            [(ObjectId(5), CREATE_IN_THOSE_FILES.cast_signed() + 1)],
+            "in the later numbering"
+        );
+        assert!(
+            objects.take_hook_effects(ContainerEra::Classic).is_empty(),
+            "drained"
+        );
         let script = match objects.take_script_events().as_slice() {
             [ScriptEvent::Type { script_type, .. }] => *script_type,
             other => panic!("{other:?}"),
@@ -3499,6 +3557,23 @@ mod tests {
             "fresh World lost the native log name used at close"
         );
         std::fs::remove_dir_all(&dir).expect("remove disposable output directory");
+    }
+
+    #[test]
+    fn character_session_reset_keeps_what_the_connection_agreed_and_forgets_its_creatures() {
+        let mut objects = ObjectStream::new();
+        objects.world.player = Some(ObjectId(0x5000_0001));
+        objects.world.healths.set_sent(true);
+        objects.world.healths.note(ObjectId(0x8000_0001), 0.5);
+        objects.world.damage_feed.set_sent(true);
+        objects.world.loot_all_batch = true;
+
+        objects.reset();
+
+        assert!(objects.world.healths.sent());
+        assert_eq!(objects.world.healths.named(ObjectId(0x8000_0001)), None);
+        assert!(objects.world.damage_feed.sent);
+        assert!(objects.world.loot_all_batch);
     }
 
     #[test]

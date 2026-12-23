@@ -1,6 +1,6 @@
 //! The recalls the client's automation makes by itself, through the real client over a scripted
-//! world: Recall On Death by a spell once the character is back, and Recall When Low On
-//! Components stopping the run and recalling to the lifestone.
+//! world: Recall On Death by a spell once the character is back, Recall When Low On Components
+//! stopping the run and recalling to the lifestone, and the recall chosen after the other stops.
 
 use pyreal_plugin_api::BotFeature;
 use pyreal_plugin_host::automation::Ask;
@@ -174,5 +174,198 @@ fn low_components_stop_the_run_and_recall_to_the_lifestone_until_it_lands() {
     // It lands: no more tries, and the run doesn't fire again.
     run.teleport(START_NS + 10.0, START_EW + 10.0);
     run.advance(30.0);
-    assert_eq!(said(&run), 2, "once a run");
+    assert_eq!(said(&run), 2, "once it lands, no more");
+    // Started again while still low: it goes on and says so once.
+    let restart = |run: &mut PluginRun| {
+        run.host()
+            .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
+        run.advance(20.0);
+    };
+    let still = |run: &PluginRun| {
+        run.printed()
+            .iter()
+            .filter(|l| l.contains("Components are still low (Lead Scarab 2)."))
+            .count()
+    };
+    restart(&mut run);
+    assert!(!stopped(&mut run));
+    assert_eq!((said(&run), still(&run)), (2, 1), "{:?}", run.printed());
+    // Restocked and low again, it stops and recalls again.
+    for n in [5, 1] {
+        if let Some(w) = run
+            .world_mut()
+            .weenie_mut(pyreal_primitives::ObjectId(SCARABS))
+        {
+            w.pwd.stack_size = Some(n);
+        }
+        run.advance(2.0);
+    }
+    assert!(stopped(&mut run));
+    assert_eq!(said(&run), 3, "{:?}", run.sent());
+}
+
+/// Int property 5, the burden carried.
+const BURDEN: u32 = 5;
+
+fn stopped(run: &mut PluginRun) -> bool {
+    matches!(
+        run.host().automation().expect("engine").engine.phase(),
+        pyreal_automation::Phase::Stopped(_)
+    )
+}
+
+fn said(run: &PluginRun, text: &str) -> usize {
+    run.printed().iter().filter(|l| l.contains(text)).count()
+}
+
+/// A character with nothing carried whose burden then goes far over what it can carry.
+fn overburden(run: &mut PluginRun) {
+    run.set_player_int(BURDEN, 0);
+    run.advance(2.0);
+    run.set_player_int(BURDEN, 1_000_000);
+    run.advance(4.0);
+}
+
+const ENCUMBERED: &str = "stop_encumbered = true\nencumbered_at = 150\n";
+
+#[test]
+fn too_encumbered_stops_the_run_and_casts_the_chosen_recall_until_it_lands() {
+    let (mut run, _dir) = rig(
+        "encumbered-recall",
+        &format!("{ENCUMBERED}encumbered_recall = \"48\"\n"),
+        vec![wand()],
+    );
+    overburden(&mut run);
+    assert!(stopped(&mut run));
+    assert_eq!(
+        said(&run, "Macro stopped, casting Primary Portal Recall."),
+        1,
+        "{:?}",
+        run.printed()
+    );
+    // Peace from the stop first, then magic mode again and the cast.
+    run.advance(2.0);
+    let first = recalls(&run);
+    assert!(first >= 1, "{:?}", run.sent());
+    run.advance(5.0);
+    assert!(recalls(&run) > first, "tried again");
+    run.teleport(START_NS + 10.0, START_EW + 10.0);
+    run.advance(4.0);
+    let landed = recalls(&run);
+    run.advance(30.0);
+    assert_eq!(recalls(&run), landed, "once it lands, no more");
+    // Started again as encumbered as before: it goes on, with no second recall.
+    run.host()
+        .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
+    run.advance(20.0);
+    assert!(!stopped(&mut run));
+    assert_eq!(recalls(&run), landed);
+}
+
+#[test]
+fn a_stop_with_no_recall_and_no_stop_at_all_cast_nothing() {
+    let (mut run, _dir) = rig("encumbered-stop", ENCUMBERED, vec![wand()]);
+    overburden(&mut run);
+    assert!(stopped(&mut run));
+    run.advance(20.0);
+    assert_eq!(recalls(&run), 0);
+    let (mut run, _dir) = rig("encumbered-off", "", vec![wand()]);
+    overburden(&mut run);
+    run.advance(20.0);
+    assert!(!stopped(&mut run), "off until the player turns it on");
+    assert_eq!(recalls(&run), 0);
+}
+
+#[test]
+fn a_recall_not_known_or_not_allowed_says_so_and_the_run_stays_stopped() {
+    let (mut run, _dir) = rig(
+        "encumbered-unknown",
+        &format!("{ENCUMBERED}encumbered_recall = \"2647\"\n"),
+        vec![wand()],
+    );
+    overburden(&mut run);
+    assert!(stopped(&mut run));
+    assert_eq!(said(&run, "You don't know Secondary Portal Recall."), 1);
+    let (mut run, _dir) = rig(
+        "encumbered-denied",
+        &format!("{ENCUMBERED}encumbered_recall = \"lifestone\"\n"),
+        vec![wand()],
+    );
+    let mut p = pyreal_plugin_api::WorldPolicy::unpublished();
+    p.published = true;
+    p.default = pyreal_plugin_api::DomainRule::Allow;
+    p.automation.insert(
+        pyreal_plugin_api::AutoDomain::Nav,
+        pyreal_plugin_api::DomainRule::Deny,
+    );
+    run.host().set_world_policy(p);
+    overburden(&mut run);
+    assert!(stopped(&mut run));
+    assert_eq!(said(&run, "This world does not allow automated travel"), 1);
+    run.advance(20.0);
+    assert!(!run.sent().iter().any(|s| s == "TeleToLifestone"));
+}
+
+#[test]
+fn stop_calls_a_recall_under_way_off() {
+    let (mut run, _dir) = rig(
+        "encumbered-called-off",
+        &format!("{ENCUMBERED}encumbered_recall = \"lifestone\"\n"),
+        vec![wand()],
+    );
+    overburden(&mut run);
+    let sent = |run: &PluginRun| {
+        run.sent()
+            .iter()
+            .filter(|s| *s == "TeleToLifestone")
+            .count()
+    };
+    assert_eq!(sent(&run), 1);
+    run.host().ask_automation(Ask::StopAll);
+    run.advance(30.0);
+    assert_eq!(sent(&run), 1);
+    assert_eq!(said(&run, "The recall was called off."), 1);
+}
+
+#[test]
+fn low_kits_and_high_vitae_stop_the_run_and_recall() {
+    let kit = |id: u32| ScriptedObject {
+        id,
+        name: "Plain Healing Kit".into(),
+        obj_type: item_type::MISC,
+        bitfield: pyreal_rules::weenie::bitfield::HEALER,
+        container: Some(SCRIPTED_PLAYER),
+        ints: vec![(89, 2), (90, 40)],
+        value: 20,
+        useability: Some(0x0008 | (0x0022 << 16)),
+        target_type: Some(item_type::CREATURE),
+        ..ScriptedObject::default()
+    };
+    let home = |run: &PluginRun| run.sent().iter().any(|s| s == "TeleToLifestone");
+    let (mut run, _dir) = rig(
+        "low-kits",
+        "stop_low_kits = true\nlow_kits = 1\nlow_kits_recall = \"lifestone\"\n",
+        vec![wand(), kit(0x5000_0301), kit(0x5000_0302)],
+    );
+    run.set_skill("Healing", 200);
+    run.advance(6.0);
+    assert!(!stopped(&mut run), "two kits are over the line");
+    run.remove(0x5000_0302);
+    run.advance(6.0);
+    assert!(stopped(&mut run));
+    assert!(home(&run), "{:?}", run.sent());
+
+    let (mut run, _dir) = rig(
+        "high-vitae",
+        "stop_vitae = true\nvitae_at = 10\nvitae_recall = \"lifestone\"\n",
+        vec![wand()],
+    );
+    run.advance(6.0);
+    run.come_back(START_NS, START_EW, 0.95);
+    run.advance(20.0);
+    assert!(!stopped(&mut run), "5 percent is under the line");
+    run.come_back(START_NS, START_EW, 0.90);
+    run.advance(20.0);
+    assert!(stopped(&mut run));
+    assert!(home(&run), "{:?}", run.sent());
 }

@@ -295,6 +295,12 @@ fn monster_rules(b: &mut Bundle, list: &[Json], around: &Around<'_>) -> Option<&
             .and_then(Json::as_str)
             .map(str::trim)
             .unwrap_or_default();
+        // 2026.12.22.1 saved a rule by expression alone under a label ("* species==Drudge").
+        let name = if name.starts_with('*') && !expression.is_empty() {
+            ""
+        } else {
+            name
+        };
         // An empty name with no expression would be Pyreal's rule for anything else; RynthAi
         // never matches it.
         if name.is_empty() && expression.is_empty() {
@@ -498,8 +504,8 @@ enum Conv {
     /// RynthAi's combat and navigation "yards", which are the game's metres.
     Metres,
     /// Real yards, as RynthAi's corpse ranges are, kept as yards for the looter's own range; a
-    /// value up to 1 is in map units of 240 yards, and 0 or less is RynthAi's 10.
-    LootYards,
+    /// value up to 1 is in map units of 240 yards, and 0 or less is RynthAi's own.
+    LootYards(u32),
     /// RynthAi's nav point reach, in metres, within its own bounds.
     NavReach,
     /// A number as written, clamped to the bounds in hundredths.
@@ -512,7 +518,7 @@ enum Conv {
     OffHand,
     Minutes,
     Bool,
-    /// Seconds, clamped; 0 is RynthAi's "off", which Pyreal has no way to say.
+    /// Seconds, clamped; 0 is off.
     SecondsOn(i64, i64),
     /// RynthAi's 0, 1, 2 for low, medium, high.
     Height,
@@ -532,9 +538,15 @@ enum Conv {
     RecallMode,
     /// RynthAi's 0 my kills, 1 my fellowship's, 2 everyone's: the looter's Loot From.
     Fellows,
+    /// RynthAi's 0 the loot profile, 1 rares and needed mana stones; any other is the profile.
+    LootMode,
+    /// RynthAi's 0 nearest, 1 biggest pack, 2 most experience.
+    HuntPick,
+    /// RynthAi's 0 off, 1 move closer, 2 new target, 3 closer and then a new target.
+    Environment,
 }
 
-const OPTIONS: [(&str, &str, &str, Conv); 115] = [
+const OPTIONS: [(&str, &str, &str, Conv); 147] = [
     (
         "PeaceModeWhenIdle",
         "auto_combat",
@@ -852,6 +864,8 @@ const OPTIONS: [(&str, &str, &str, Conv); 115] = [
         "debuff_all",
         Conv::Bool,
     ),
+    ("DebuffsOnly", "auto_combat", "debuffs_only", Conv::Bool),
+    ("VulnedFirst", "auto_combat", "vulned_first", Conv::Bool),
     (
         "WeaponSwapMinGainPct",
         "auto_combat",
@@ -942,8 +956,143 @@ const OPTIONS: [(&str, &str, &str, Conv); 115] = [
         "CorpseApproachRangeMax",
         "auto_loot",
         "rynth_range_max_yards",
-        Conv::LootYards,
+        Conv::LootYards(10),
     ),
+    (
+        "CorpseApproachRangeMin",
+        "auto_loot",
+        "rynth_range_min_yards",
+        Conv::LootYards(2),
+    ),
+    (
+        "WalkToCorpseMin",
+        "auto_loot",
+        "rynth_walk_to_corpse_min",
+        Conv::Bool,
+    ),
+    (
+        "LootOnlyRareCorpses",
+        "auto_loot",
+        "rynth_only_rare_corpses",
+        Conv::Bool,
+    ),
+    ("LootOwnCorpse", "auto_loot", "rynth_own_corpse", Conv::Bool),
+    ("BoostLootPriority", "auto_loot", "rynth_boost", Conv::Bool),
+    (
+        "LootOpenRetryMs",
+        "auto_loot",
+        "rynth_open_retry_ms",
+        Conv::Whole(500, 60_000),
+    ),
+    (
+        "LootCorpseTimeoutMs",
+        "auto_loot",
+        "rynth_corpse_timeout_ms",
+        Conv::Whole(2_000, 120_000),
+    ),
+    (
+        "LootEmptyCorpseMs",
+        "auto_loot",
+        "rynth_empty_corpse_ms",
+        Conv::Whole(200, 10_000),
+    ),
+    (
+        "LootContentSettleMs",
+        "auto_loot",
+        "rynth_content_settle_ms",
+        Conv::Whole(50, 5_000),
+    ),
+    (
+        "LootAssessWindowMs",
+        "auto_loot",
+        "rynth_assess_window_ms",
+        Conv::Whole(100, 10_000),
+    ),
+    (
+        "LootRetryTimeoutMs",
+        "auto_loot",
+        "rynth_retry_timeout_ms",
+        Conv::Whole(150, 10_000),
+    ),
+    (
+        "StopLootingWhenPackFull",
+        "auto_loot",
+        "rynth_stop_when_pack_full",
+        Conv::Bool,
+    ),
+    (
+        "ReadUnknownScrolls",
+        "auto_loot",
+        "rynth_read_unknown_scrolls",
+        Conv::Bool,
+    ),
+    (
+        "CombineBagsDuringSalvage",
+        "auto_loot",
+        "rynth_combine_during_salvage",
+        Conv::Bool,
+    ),
+    ("LootMode", "auto_loot", "rynth_loot_mode", Conv::LootMode),
+    (
+        "EnableGroundLoot",
+        "auto_loot",
+        "rynth_ground_loot",
+        Conv::Bool,
+    ),
+    (
+        "LootNearbyChests",
+        "auto_loot",
+        "rynth_nearby_chests",
+        Conv::Bool,
+    ),
+    (
+        "LootJumpEnabled",
+        "auto_loot",
+        "rynth_jump_loot",
+        Conv::Bool,
+    ),
+    ("LootByNames", "auto_loot", "rynth_loot_names", Conv::Text),
+    (
+        "LootByNameRadius",
+        "auto_loot",
+        "rynth_loot_name_radius_yards",
+        Conv::Number(300, 20_000),
+    ),
+    (
+        "ChestRelockWaitSec",
+        "auto_loot",
+        "rynth_chest_relock_seconds",
+        Conv::Whole(5, 600),
+    ),
+    ("EnableAutocram", "auto_loot", "rynth_auto_cram", Conv::Bool),
+    (
+        "EnableAutostack",
+        "auto_loot",
+        "rynth_auto_stack",
+        Conv::Bool,
+    ),
+    (
+        "EscapeHazards",
+        "keep_hunting",
+        "escape_hazards",
+        Conv::Bool,
+    ),
+    (
+        "StopMacroOnNoComponents",
+        "keep_hunting",
+        "components_stop",
+        Conv::Bool,
+    ),
+    (
+        "StopMacroWhenPackFull",
+        "keep_hunting",
+        "pack_full_stops",
+        Conv::Bool,
+    ),
+    ("OutdoorHuntRange", "hunt", "range", Conv::Whole(10, 2_000)),
+    ("OutdoorHuntRadius", "hunt", "radius", Conv::Whole(0, 2_000)),
+    ("OutdoorHuntPick", "hunt", "pick", Conv::HuntPick),
+    ("OutdoorHuntRoam", "hunt", "roam", Conv::Bool),
     (
         "EnableCombineSalvage",
         "auto_loot",
@@ -1064,7 +1213,16 @@ const SWITCHES: [&str; 5] = [
 ];
 
 /// RynthAi's lists that come in, besides the monster rules, and the settings read with others.
-const LISTS: [&str; 29] = [
+const LISTS: [&str; 38] = [
+    "EmergencyHealOn",
+    "StaminaToHealthOn",
+    "MissileEnvironmentResponse",
+    "MagicEnvironmentResponse",
+    "EnvironmentImpactLimit",
+    "EnvironmentImpactWindowSec",
+    "EnvironmentApproachMeters",
+    "EnvironmentMinDistance",
+    "EnvironmentSkipSec",
     "DunPatrolWallOneMetre",
     "EnableRaycasting",
     "UseArcs",
@@ -1143,6 +1301,66 @@ fn sight(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
     }
 }
 
+/// RynthAi's Hitting the Environment settings, as Auto-Combat's `[environment]` table.
+const ENVIRONMENT: [(&str, &str, Conv); 7] = [
+    ("MissileEnvironmentResponse", "missile", Conv::Environment),
+    ("MagicEnvironmentResponse", "magic", Conv::Environment),
+    ("EnvironmentImpactLimit", "hits", Conv::Whole(1, 10)),
+    (
+        "EnvironmentImpactWindowSec",
+        "window_seconds",
+        Conv::Whole(5, 120),
+    ),
+    (
+        "EnvironmentApproachMeters",
+        "step_metres",
+        Conv::Whole(1, 30),
+    ),
+    (
+        "EnvironmentMinDistance",
+        "closest_metres",
+        Conv::Whole(1, 30),
+    ),
+    ("EnvironmentSkipSec", "skip_seconds", Conv::Whole(5, 300)),
+];
+
+/// The `[environment]` table.
+fn environment(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
+    for (name, key, conv) in ENVIRONMENT {
+        let Some(v) = field(o, name) else {
+            continue;
+        };
+        let Some(value) = convert(conv, v) else {
+            b.leave_out(name, "Its value isn't one Pyreal can use");
+            continue;
+        };
+        let t = b.sections.entry("auto_combat".to_owned()).or_default();
+        if let toml::Value::Table(inner) = t
+            .entry("environment".to_owned())
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+        {
+            inner.insert(key.to_owned(), value);
+        }
+        b.options.push(name.to_owned());
+    }
+}
+
+/// RynthAi's switches of its emergency heal and Stamina To Health: a line switched off is 0.
+fn lines_off(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
+    for (name, key) in [
+        ("EmergencyHealOn", "health_emergency_below"),
+        ("StaminaToHealthOn", "stamina_to_health_below"),
+    ] {
+        let Some(on) = field(o, name).and_then(boolean) else {
+            continue;
+        };
+        if !on {
+            b.set("auto_heal", key, toml::Value::Integer(0));
+        }
+        b.options.push(name.to_owned());
+    }
+}
+
 /// RynthAi's Rebuff When Idle as Auto-Buff's idle line: off, none earlier than the rebuff line;
 /// on, the rebuff line and the idle margin on it.
 fn idle_rebuff(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
@@ -1155,13 +1373,23 @@ fn idle_rebuff(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
             .filter(|v| v.is_finite())
             .unwrap_or(d)
     };
-    let seconds = or("RebuffSecondsRemaining", 300.0) + or("RebuffIdleMarginMinutes", 2.0) * 60.0;
+    let margin = or("RebuffIdleMarginMinutes", 2.0);
+    let seconds = or("RebuffSecondsRemaining", 300.0) + margin * 60.0;
     let minutes = if on {
         pyreal_primitives::num::to_i64_f64((seconds / 60.0).round().clamp(0.0, 600.0))
     } else {
         0
     };
     b.set("auto_buff", "idle_minutes", toml::Value::Integer(minutes));
+    if !on {
+        // Kept for when it is turned on.
+        let kept = pyreal_primitives::num::to_i64_f64(margin.round().clamp(0.0, 60.0));
+        b.set(
+            "auto_buff",
+            "idle_margin_minutes",
+            toml::Value::Integer(kept),
+        );
+    }
     b.options.push("RebuffWhenIdle".into());
 }
 
@@ -1342,10 +1570,33 @@ fn pets_and_kite(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
 }
 
 /// Switches that use or take items unasked: a file may turn one off, never on.
-const OFF_UNTIL_ASKED: [(&str, &str, &str); 3] = [
+const OFF_UNTIL_ASKED: [(&str, &str, &str); 6] = [
     ("UseBuffItems", "auto_buff", "use_buff_items"),
     ("UseDispelItems", "auto_heal", "use_dispel_items"),
     ("LootChestsMacroOff", "auto_loot", "rynth_pickup_chests"),
+    ("UnboxAetheriaWhenIdle", "auto_loot", "rynth_unbox_aetheria"),
+    ("HuntOnLogin", "hunt", "on_login"),
+    ("PatrolOnLogin", "hunt", "patrol_on_login"),
+];
+
+/// RynthAi's settings with a row here that no import carries.
+const SET_HERE: [&str; 16] = [
+    "KeepHuntingAfterDeath",
+    "LeaveGameOnDeath",
+    "TravelToOwnCorpse",
+    "GiveQueueIntervalMs",
+    "TrackBreadcrumbs",
+    "NavLabelMode",
+    "NavGuideLine",
+    "AutoVendorEnabled",
+    "AutoVendorEnableBuying",
+    "AutoVendorEnableSelling",
+    "AutoVendorTestMode",
+    "AutoVendorThink",
+    "AutoVendorShowMerchantInfo",
+    "AutoVendorOnlyFromMainPack",
+    "AutoVendorTries",
+    "AutoVendorTriesTime",
 ];
 
 /// Fields RynthAi saves and never reads: not carried, and not listed as left out.
@@ -1436,9 +1687,9 @@ fn convert(c: Conv, v: &Json) -> Option<toml::Value> {
             pyreal_primitives::num::to_i64_f64(num(v)?.round().clamp(0.0, 100.0)).into()
         }
         Conv::Metres => hundredths(num(v)?).into(),
-        Conv::LootYards => {
+        Conv::LootYards(own) => {
             let y = Some(num(v)?).filter(|y| y.is_finite() && *y > 0.0);
-            hundredths(y.map_or(10.0, |y| if y <= 1.0 { y * 240.0 } else { y })).into()
+            hundredths(y.map_or(f64::from(own), |y| if y <= 1.0 { y * 240.0 } else { y })).into()
         }
         Conv::NavReach => {
             hundredths(Some(num(v)?).filter(|m| m.is_finite())?.clamp(0.5, 20.0)).into()
@@ -1458,7 +1709,7 @@ fn convert(c: Conv, v: &Json) -> Option<toml::Value> {
         Conv::Bool => boolean(v)?.into(),
         Conv::SecondsOn(lo, hi) => match int(v)? {
             n if n > 0 => n.clamp(lo, hi).into(),
-            _ => return None,
+            _ => 0.into(),
         },
         Conv::Height => height(int(v)?).into(),
         Conv::HeightOrSet => match int(v)? {
@@ -1480,6 +1731,20 @@ fn convert(c: Conv, v: &Json) -> Option<toml::Value> {
             o if o >= 2 => "all corpses",
             1 => "fellowship",
             _ => "my kills",
+        }
+        .into(),
+        Conv::LootMode => if int(v)? == 1 { "rares" } else { "profile" }.into(),
+        Conv::HuntPick => match int(v)? {
+            n if n >= 2 => "experience",
+            1 => "pack",
+            _ => "nearest",
+        }
+        .into(),
+        Conv::Environment => match int(v)? {
+            1 => "closer",
+            2 => "new_target",
+            3 => "closer_then_new",
+            _ => "off",
         }
         .into(),
         Conv::Whole(lo, hi) => int(v)?.clamp(lo, hi).into(),
@@ -1675,12 +1940,6 @@ pub fn bundle(kind: Kind, v: &Json, names: &dyn WorldNames) -> Bundle {
                             b.set(section, key, v);
                             b.options.push((*n).to_owned());
                         }
-                        None if matches!(conv, Conv::SecondsOn(..)) && int(value) == Some(0) => {
-                            b.leave_out(
-                                k,
-                                "Auto-Combat always leaves a monster whose health stops changing",
-                            );
-                        }
                         None => b.leave_out(k, "Its value isn't one Pyreal can use"),
                     }
                 } else if SWITCHES.iter().any(|s| s.eq_ignore_ascii_case(k)) {
@@ -1691,13 +1950,23 @@ pub fn bundle(kind: Kind, v: &Json, names: &dyn WorldNames) -> Bundle {
                 } else if !is_spell_difficulty(k)
                     && !LISTS.iter().any(|l| l.eq_ignore_ascii_case(k))
                 {
-                    b.leave_out(k, "Pyreal has no setting for this RynthAi option");
+                    let here = SET_HERE.iter().any(|s| s.eq_ignore_ascii_case(k));
+                    b.leave_out(
+                        k,
+                        if here {
+                            "Set it in the RynthSuite Settings window"
+                        } else {
+                            "Pyreal has no setting for this RynthAi option"
+                        },
+                    );
                 }
             }
             idle_rebuff(&mut b, o);
             spell_difficulty(&mut b, o);
             pets_and_kite(&mut b, o);
             sight(&mut b, o);
+            environment(&mut b, o);
+            lines_off(&mut b, o);
             old_wall_distance(&mut b, o);
             // RynthAi's one nav reach is its follow distance and its route points' both.
             if let Some(reach) = b.sections.get("follow").and_then(|t| t.get("range")) {

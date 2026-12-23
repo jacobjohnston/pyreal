@@ -19,6 +19,7 @@ use pyreal_plugin_api::BotFeature;
 use super::autotrade::{name_pattern, TradeSettings};
 use super::away::{AfterDeath, StaySafe};
 use super::buff_bot::{split_names, BuffBotSettings, MAX_QUEUE, RANGE_METRES};
+use super::end_rules::{Home, AMMO, BURDEN, KITS, VITAE};
 use super::fellow::FellowSettings;
 use super::hunt::WhereToHunt;
 use super::recall::{RecallSettings, Way, PRIMARY_PORTAL_RECALL};
@@ -36,6 +37,22 @@ macro_rules! rynth_knob {
                 $get
             },
             |s, v| s.rynth.set($own, v),
+        )
+    };
+}
+
+/// The recall after one of the stops.
+macro_rules! home {
+    ($key:literal, $($f:ident).+) => {
+        knob(
+            $key,
+            Group::Recall,
+            |s| s.$($f).+.word(),
+            |s, v| {
+                s.$($f).+ = Home::from_word(v)
+                    .ok_or_else(|| format!("{v:?} is none, lifestone or a recall spell's number."))?;
+                Ok(())
+            },
         )
     };
 }
@@ -549,6 +566,8 @@ pub static KNOBS: &[Knob] = &[
     flags!("combat.target_lock", Combat, combat.target_lock),
     flags!("combat.selected_first", Combat, combat.selected_first),
     flags!("combat.debuff_all", Combat, combat.debuff_all),
+    flags!("combat.debuffs_only", Combat, combat.debuffs_only),
+    flags!("combat.vulned_first", Combat, combat.vulned_first),
     flags!("combat.slayer_element", Combat, combat.slayer_element),
     flags!("combat.fast_swap", Combat, combat.fast_swap),
     flags!("combat.debuff_swap", Combat, combat.debuff_swap),
@@ -877,7 +896,7 @@ pub static KNOBS: &[Knob] = &[
         |s| yes(s.safe.after_death == AfterDeath::GoBack),
         |s, v| {
             if flag(v)? {
-                s.safe.after_death = AfterDeath::GoBack;
+                s.safe = s.safe.after_death(AfterDeath::GoBack);
             } else if s.safe.after_death == AfterDeath::GoBack {
                 s.safe.after_death = AfterDeath::LeaveCorpse;
             }
@@ -938,6 +957,49 @@ pub static KNOBS: &[Knob] = &[
     flags!("recall.low_components", Recall, recall.low_components),
     wholes!("recall.low_tapers", Recall, recall.low_tapers, 0, 10_000),
     wholes!("recall.low_scarabs", Recall, recall.low_scarabs, 0, 10_000),
+    // The stops of Pyreal's own, and the recall after each stop.
+    flags!("recall.stop_encumbered", Recall, recall.ends.burden.on),
+    wholes!(
+        "recall.encumbered_at",
+        Recall,
+        recall.ends.burden.at,
+        BURDEN.0,
+        BURDEN.1
+    ),
+    home!("recall.after_encumbered", recall.ends.burden.home),
+    flags!("recall.stop_low_kits", Recall, recall.ends.kits.on),
+    wholes!(
+        "recall.low_kits",
+        Recall,
+        recall.ends.kits.at,
+        KITS.0,
+        KITS.1
+    ),
+    home!("recall.after_low_kits", recall.ends.kits.home),
+    flags!("recall.stop_low_ammo", Recall, recall.ends.ammo.on),
+    wholes!(
+        "recall.low_ammo",
+        Recall,
+        recall.ends.ammo.at,
+        AMMO.0,
+        AMMO.1
+    ),
+    home!("recall.after_low_ammo", recall.ends.ammo.home),
+    flags!("recall.stop_vitae", Recall, recall.ends.vitae.on),
+    wholes!(
+        "recall.vitae_at",
+        Recall,
+        recall.ends.vitae.at,
+        VITAE.0,
+        VITAE.1
+    ),
+    home!("recall.after_vitae", recall.ends.vitae.home),
+    flags!("recall.stop_route_end", Recall, recall.ends.route.on),
+    home!("recall.after_route_end", recall.ends.route.home),
+    home!("recall.after_no_components", recall.ends.no_components),
+    home!("recall.after_low_components", recall.ends.low_components),
+    home!("recall.after_pack_full", recall.ends.pack_full),
+    home!("recall.after_other_stops", recall.ends.other),
     // Where to Hunt.
     knob(
         "hunt.coverage",
@@ -1037,8 +1099,8 @@ pub static KNOBS: &[Knob] = &[
             s.buff.idle_top_up = if !flag(v)? {
                 Duration::ZERO
             } else if s.buff.idle_top_up.is_zero() {
-                // RynthAi's margin to begin with.
-                s.buff.rebuff_before + Duration::from_secs(2 * 60)
+                // `set_knob` puts the margin kept in the character's file in.
+                s.buff.rebuff_before + idle_margin(&BuffSettings::default())
             } else {
                 s.buff.idle_top_up
             };
@@ -1407,6 +1469,12 @@ impl Native {
         let was = self.knob_settings();
         let mut now = was.clone();
         k.write(&mut now, value)?;
+        if key == "buff.rebuff_when_idle"
+            && was.buff.idle_top_up.is_zero()
+            && !now.buff.idle_top_up.is_zero()
+        {
+            now.buff.idle_top_up = now.buff.rebuff_before + self.idle_margin_kept();
+        }
         let done = match k.group {
             Group::Combat => {
                 self.combat.set_settings(now.combat);
@@ -1465,6 +1533,19 @@ impl Native {
         done
     }
 
+    /// The Idle Margin kept while Rebuff When Idle is off.
+    pub(super) fn idle_margin_kept(&self) -> Duration {
+        self.doc
+            .section("auto_buff")
+            .get("idle_margin_minutes")
+            .and_then(toml::Value::as_integer)
+            .and_then(|m| u64::try_from(m.clamp(0, 60)).ok())
+            .map_or_else(
+                || idle_margin(&BuffSettings::default()),
+                |m| Duration::from_secs(m * 60),
+            )
+    }
+
     /// Auto-Buff's changed settings, in force and into `[auto_buff]`.
     fn keep_buff(&mut self, was: &BuffSettings, now: BuffSettings) -> Result<(), String> {
         let mut t = self.doc.section("auto_buff");
@@ -1480,6 +1561,10 @@ impl Native {
                     .set_option(BotFeature::SelfBuff, key, &m.to_string())?;
                 t.insert(key.into(), m.into());
             }
+        }
+        if !was.idle_top_up.is_zero() && now.idle_top_up.is_zero() {
+            let m = whole_minutes(idle_margin(was));
+            t.insert("idle_margin_minutes".into(), m.into());
         }
         if was.cast_over_item_buffs != now.cast_over_item_buffs {
             let on = now.cast_over_item_buffs;

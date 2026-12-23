@@ -215,17 +215,51 @@ fn the_debuffs_a_rule_casts_are_in_each_era_and_the_void_curses_only_at_the_end(
                 "{era:?}: {c:?}"
             );
         }
-        assert_eq!(
-            k.contains(&SpellKind::Debuff(Debuff::Broadside, None)),
-            era != Era::Launch,
-            "{era:?}: Broadside of a Barn"
-        );
+        for d in [Debuff::Broadside, Debuff::Gravity] {
+            assert!(k.contains(&SpellKind::Debuff(d, None)), "{era:?}: {d:?}");
+        }
     }
-    assert!(names(
-        &spells(Era::Classic),
-        SpellKind::Debuff(Debuff::Imperil, None)
-    )
-    .contains(&"Gossamer Flesh".to_owned()));
+    // The seventh levels, named for themselves.
+    for era in [Era::Classic, Era::Retail] {
+        let all = spells(era);
+        for (d, t, seventh) in [
+            (Debuff::Imperil, None, "Gossamer Flesh"),
+            (Debuff::Yield, None, "Futility"),
+            (Debuff::Fester, None, "Decrepitude's Grasp"),
+            (Debuff::Broadside, None, "Broadside of a Barn"),
+            (Debuff::Gravity, None, "Gravity Well"),
+            (
+                Debuff::Vulnerability,
+                Some(DamageType::Fire),
+                "Inferno's Gift",
+            ),
+        ] {
+            let of = names(&all, SpellKind::Debuff(d, t));
+            assert!(of.contains(&seventh.to_owned()), "{era:?} {d:?}: {of:?}");
+        }
+    }
+}
+
+/// Vulned Monsters First tells a vulnerability and Imperil by the effect they play on their
+/// target, in the later files' numbering.
+#[test]
+fn each_eras_vulnerabilities_and_imperil_play_the_effects_vulned_first_reads() {
+    use pyreal_plugin_host::automation::combat::{is_vuln_effect, kind_of};
+    use pyreal_world_data::effect_numbering::script_from_files;
+    for era in [Era::Launch, Era::Classic, Era::Retail] {
+        let store = store(era);
+        let table: SpellTable = read(&store, 0x0E00_000E);
+        let mut seen = 0;
+        for b in table.spells.values() {
+            if let Some(SpellKind::Debuff(Debuff::Vulnerability | Debuff::Imperil, _)) = kind_of(b)
+            {
+                let effect = script_from_files(store.era(), b.target_effect).cast_signed();
+                assert!(is_vuln_effect(effect), "{era:?}: {} plays {effect}", b.name);
+                seen += 1;
+            }
+        }
+        assert!(seen > 40, "{era:?}: {seen}");
+    }
 }
 
 /// The bolt Auto-Combat would cast from a wand at a drudge, for a character of War Magic `skill`

@@ -2,16 +2,16 @@
 
 Written by the `rynth_settings` window's audit from the tables the window draws from, so it matches the window: do not edit it by hand. A row is ported when it is bound to a Pyreal setting that the window reads and writes live. Every other row is drawn greyed with Not ported yet, and the sentence below says what Pyreal is missing. Stable releases, built without the `rynth-unported` feature, leave those rows and the counts out (RELEASING.md).
 
-328 of 328 settings are ported; 0 are not.
+348 of 348 settings are ported; 0 are not.
 
 | Tab | Ported | Settings |
 | --- | --- | --- |
 | Interface | 15 | 15 |
 | Game Client | 1 | 1 |
 | Hotkeys | 1 | 1 |
-| General | 23 | 23 |
+| General | 41 | 41 |
 | Recharge | 25 | 25 |
-| Combat | 64 | 64 |
+| Combat | 66 | 66 |
 | Spell Combat | 23 | 23 |
 | Ranges | 7 | 7 |
 | Navigation | 46 | 46 |
@@ -53,12 +53,12 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | --- | --- | --- | --- |
 | Hotkeys | Hotkeys editor | yes | Pyreal's own hotkeys. Kept in hotkeys.txt in Pyreal's settings folder for every character on this PC, in RynthCore's own format, so a copy of RynthCore's file works here. The actions Pyreal can't do are kept in the file and never fire, and RynthCore's one-touch heal keys on F6, F7 and F8 are not added. |
 
-## General (23 of 23 ported)
+## General (41 of 41 ported)
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
 | Starting Up: Patrol On Login | On/off, default off | yes | Where to Hunt: patrol on login. As in RynthAi, one or the other with Hunt On Login: ticking it clears Hunt On Login. |
-| Starting Up: Hunt On Login | On/off, default off | yes | Where to Hunt: on login. Start Outdoor Hunt with Auto-Combat at login only if the character is outdoors. Enabling this option clears Patrol On Login. |
+| Starting Up: Hunt On Login | On/off, default off | yes | Where to Hunt: on login. Start Outdoor Hunt with Auto-Combat at login if the character is outdoors. In a dungeon it starts Dungeon Patrol. Enabling this option clears Patrol On Login. |
 | Between Fights: Peace Mode When Idle | On/off, default off | yes | Auto-Combat (combat.peace_when_idle). With Auto-Combat enabled, switch to peace mode two seconds after combat ends. On by default. |
 | Between Fights: Weapons Back After Heals | On/off, default off | yes | Auto-Heal (heal.weapons_back). After Auto-Heal casts a spell to restore health, stamina or mana, wait one second before re-equipping the last melee or missile weapons if no targets are available. Stop trying after 15 seconds. Kits and potions do not trigger this action. |
 | Between Fights: Keep Hunting After Death | On/off, default off | yes | the Keep Hunting While I Am Away switch. Keep Hunting While I Am Away applies to all hunts. After death, the macro waits for respawn and rebuffing, then returns to where the hunt left off or the start of the hunt. Travel Back To My Corpse controls whether it recovers items first. |
@@ -66,12 +66,30 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Safety Stops: Stop Macro On Death | On/off, default off | yes | Staying Safe: after a death is Stop. When Stop Macro On Death is turned off, the macro rebuffs and returns to recover items after death. An existing setting to leave the corpse remains in effect. |
 | Safety Stops: Leave Game On Death | Choice of Off, Log out, Exit the game, default Off | yes | Staying Safe (safe.leave_on_death). Log out enables Stop Macro On Death and waits at least a minute after the macro stops before logging out. Exit the game also closes the client. Both apply to other automatic stops. |
 | Safety Stops: Stop Macro On No Components | On/off, default off | yes | Staying Safe (safe.components_stop). Stop automation after three missing component errors in one minute or when you run out of a component you started with. Off by default. |
+| Safety Stops: Recall When Out Of Components | Choice of 6 choices, default No recall | yes | Keep Hunting's recalls (recall.after_no_components) |
 | Safety Stops: Recall When Low On Components | On/off, default off | yes | Keep Hunting's recalls (recall.low_components) |
 | Safety Stops: Low Tapers At | Whole number 0 to 500, default 10 | yes | Keep Hunting's recalls (recall.low_tapers) |
 | Safety Stops: Low Scarabs At | Whole number 0 to 50, default 2 | yes | Keep Hunting's recalls (recall.low_scarabs) |
+| Safety Stops: Recall By | Choice of 6 choices, default Lifestone command | yes | Keep Hunting's recalls (recall.after_low_components) |
 | Safety Stops: Stop Macro When Pack Full | On/off, default off | yes | Staying Safe (safe.pack_full_stops). Stop the macro when your packs are full and Auto-Sell is off or cannot sell. When disabled, only looting stops. |
+| Safety Stops: Recall When Pack Full | Choice of 6 choices, default No recall | yes | Keep Hunting's recalls (recall.after_pack_full) |
+| Safety Stops: Stop Macro When Encumbered | On/off, default off | yes | Keep Hunting's recalls (recall.stop_encumbered) |
+| Safety Stops: Encumbered At (%) | Whole number 10 to 300, default 100 | yes | Keep Hunting's recalls (recall.encumbered_at) |
+| Safety Stops: Recall When Encumbered | Choice of 6 choices, default No recall | yes | Keep Hunting's recalls (recall.after_encumbered) |
+| Safety Stops: Stop Macro When Low On Healing Kits | On/off, default off | yes | Keep Hunting's recalls (recall.stop_low_kits) |
+| Safety Stops: Low Kits At | Whole number 0 to 1000, default 2 | yes | Keep Hunting's recalls (recall.low_kits) |
+| Safety Stops: Recall When Low On Kits | Choice of 6 choices, default No recall | yes | Keep Hunting's recalls (recall.after_low_kits) |
+| Safety Stops: Stop Macro When Low On Ammunition | On/off, default off | yes | Keep Hunting's recalls (recall.stop_low_ammo) |
+| Safety Stops: Low Ammunition At | Whole number 0 to 5000, default 50 | yes | Keep Hunting's recalls (recall.low_ammo) |
+| Safety Stops: Recall When Low On Ammunition | Choice of 6 choices, default No recall | yes | Keep Hunting's recalls (recall.after_low_ammo) |
+| Safety Stops: Stop Macro At High Vitae | On/off, default off | yes | Keep Hunting's recalls (recall.stop_vitae) |
+| Safety Stops: High Vitae At (%) | Whole number 1 to 40, default 10 | yes | Keep Hunting's recalls (recall.vitae_at) |
+| Safety Stops: Recall At High Vitae | Choice of 6 choices, default No recall | yes | Keep Hunting's recalls (recall.after_vitae) |
+| Safety Stops: Stop Macro When The Route Ends | On/off, default off | yes | Keep Hunting's recalls (recall.stop_route_end) |
+| Safety Stops: Recall When The Route Ends | Choice of 6 choices, default No recall | yes | Keep Hunting's recalls (recall.after_route_end) |
+| Safety Stops: Recall After Other Stops | Choice of 6 choices, default No recall | yes | Keep Hunting's recalls (recall.after_other_stops) |
 | On Death: Recall On Death | Choice of Off, Cast a recall spell, Use a recall item, default Off | yes | Keep Hunting's recalls (recall.after_death). Return method after death. |
-| On Death: Recall Spell | Choice of Primary Portal Recall (48), default Primary Portal Recall (48) | yes | Keep Hunting's recalls (recall.spell) |
+| On Death: Recall Spell | Choice of 4 choices, default Primary Portal Recall (48) | yes | Keep Hunting's recalls (recall.spell) |
 | On Death: Recall Item | Text, default empty | yes | Keep Hunting's recalls (recall.item). Enter all or part of the item's name as it appears in your pack. |
 | Fellowship: Auto Fellowship Management | On/off, default off | yes | Fellowship management (fellow.manage). Only affects the setting below. Does not invite or dismiss anyone. Off by default. |
 | Fellowship: Open fellowship on create | On/off, default on | yes | Fellowship management (fellow.open_on_create). Open a fellowship created by a meta once you become leader. |
@@ -99,7 +117,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Kits & Potions: Emergency Heal At | Whole number 0 to 100, default 30 | yes | the dashboard's emergency-heal-at |
 | Kits & Potions: Stamina To Health At | Whole number 0 to 100, default 30 | yes | the dashboard's stamina-to-health-at |
 | Kits & Potions: Stamina To Health Min Stamina | Whole number 0 to 100, default 20 | yes | the dashboard's stamina-to-health-min-stamina |
-| Kits & Potions: Kit Min Success % | Whole number 0 to 100, default 70 | yes | Auto-Heal (heal.min_chance). As in RynthAi, a healing kit is used only when its chance to work reaches this. Stamina kits have their own line. |
+| Kits & Potions: Kit Min Success % | Whole number 0 to 100, default 70 | yes | Auto-Heal (heal.min_chance). Stamina kits have their own line. |
 | Kits & Potions: Stamina Kit Min Success % | Whole number 0 to 100, default 70 | yes | Auto-Heal (heal.stamina_kit_min_chance). Skip stamina kits with a success chance below this threshold. |
 | Heal Others (%): Heal Others | On/off, default on | yes | Auto-Heal (heal.heal_others). Disabled by default. Set at least one threshold above 0 to begin. All three default to 0. Heal Others also applies to your characters on other local clients. |
 | Heal Others (%): Heal Others At | Whole number 0 to 100, default 50 | yes | the dashboard's heal-others. The default is 0. |
@@ -111,7 +129,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Heal Others (%): Re-stam Others Top Off To | Whole number 0 to 100, default 0 | yes | Auto-Heal (heal.stamina_others_to) |
 | Heal Others (%): Infuse Others Top Off To | Whole number 0 to 100, default 0 | yes | Auto-Heal (heal.mana_others_to) |
 
-## Combat (64 of 64 ported)
+## Combat (66 of 66 ported)
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
@@ -133,6 +151,8 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Targeting: Melee through walls | On/off, default on | yes | Auto-Combat (combat.melee_through_walls) |
 | Targeting: No melee on monsters in lava or acid | On/off, default on | yes | Auto-Combat (combat.melee_off_hazards). Pyreal only. |
 | Targeting: Debuff every monster in range before attacking | On/off, default off | yes | Auto-Combat (combat.debuff_all) |
+| Targeting: Debuffs only (no attack spells) | On/off, default off | yes | Auto-Combat (combat.debuffs_only) |
+| Targeting: Vulned monsters first | On/off, default off | yes | Auto-Combat (combat.vulned_first) |
 | Targeting: Attempts Before Blacklist | Whole number 1 to 20, default 3 | yes | Auto-Combat (combat.tries). Number of ineffective attacks before ignoring the monster for the duration below. |
 | Targeting: Blacklist Timeout (sec) | Whole number 5 to 120, default 30 | yes | Auto-Combat (combat.unreached_seconds) |
 | Targeting: No Progress Timeout (sec) | Whole number 0 to 300, default 0 | yes | Auto-Combat (combat.give_up_seconds). Set to 0 to keep trying indefinitely. The minimum timeout is 10 seconds. |

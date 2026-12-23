@@ -52,6 +52,9 @@ impl Port {
     }
 }
 
+/// The recalls a stop can end with, in the engine's words.
+const HOMES: Code = Code::Words(&["none", "lifestone", "1635", "48", "2647", "2645"]);
+
 /// A row of the looter's, over its setting `key`.
 const fn rynth(id: &'static str, key: &'static str, code: Code, note: &'static str) -> Port {
     port(id, Bind::Engine(key, code), note)
@@ -210,7 +213,7 @@ pub static PORTS: &[Port] = &[
     port("hotkeys/top/hotkeys", Bind::Hotkeys, "Kept in hotkeys.txt in Pyreal's settings folder for every character on this PC, in RynthCore's own format, so a copy of RynthCore's file works here. The actions Pyreal can't do are kept in the file and never fire, and RynthCore's one-touch heal keys on F6, F7 and F8 are not added."),
     // General.
     port("general/starting-up/patrol-on-login", Bind::Hunt(HuntField::PatrolOnLogin), "As in RynthAi, one or the other with Hunt On Login: ticking it clears Hunt On Login."),
-    port("general/starting-up/hunt-on-login", Bind::Hunt(HuntField::OnLogin), "Start Outdoor Hunt with Auto-Combat at login only if the character is outdoors. Enabling this option clears Patrol On Login."),
+    port("general/starting-up/hunt-on-login", Bind::Hunt(HuntField::OnLogin), "Start Outdoor Hunt with Auto-Combat at login if the character is outdoors. In a dungeon it starts Dungeon Patrol. Enabling this option clears Patrol On Login."),
     port("general/safety-stops/escape-acid-and-lava", Bind::Engine("safe.escape_hazards", Code::Flag), "Move out of lava and acid during Auto-Combat, route hunts and area hunts."),
     port("general/safety-stops/stop-macro-on-death", Bind::StopOnDeath, "When Stop Macro On Death is turned off, the macro rebuffs and returns to recover items after death. An existing setting to leave the corpse remains in effect."),
     port("general/safety-stops/leave-game-on-death", Bind::Engine("safe.leave_on_death", Code::Words(&["off", "logout", "exit"])), "Log out enables Stop Macro On Death and waits at least a minute after the macro stops before logging out. Exit the game also closes the client. Both apply to other automatic stops."),
@@ -219,8 +222,26 @@ pub static PORTS: &[Port] = &[
     port("general/safety-stops/low-tapers-at", Bind::Engine("recall.low_tapers", Code::Num), ""),
     port("general/safety-stops/low-scarabs-at", Bind::Engine("recall.low_scarabs", Code::Num), ""),
     port("general/safety-stops/stop-macro-when-pack-full", Bind::Engine("safe.pack_full_stops", Code::Flag), "Stop the macro when your packs are full and Auto-Sell is off or cannot sell. When disabled, only looting stops."),
+    port("general/safety-stops/recall-when-out-of-components", Bind::Engine("recall.after_no_components", HOMES), ""),
+    port("general/safety-stops/recall-when-low", Bind::Engine("recall.after_low_components", HOMES), ""),
+    port("general/safety-stops/recall-when-pack-full", Bind::Engine("recall.after_pack_full", HOMES), ""),
+    port("general/safety-stops/stop-macro-when-encumbered", Bind::Engine("recall.stop_encumbered", Code::Flag), ""),
+    port("general/safety-stops/encumbered-at", Bind::Engine("recall.encumbered_at", Code::Num), ""),
+    port("general/safety-stops/recall-when-encumbered", Bind::Engine("recall.after_encumbered", HOMES), ""),
+    port("general/safety-stops/stop-macro-when-low-on-kits", Bind::Engine("recall.stop_low_kits", Code::Flag), ""),
+    port("general/safety-stops/low-kits-at", Bind::Engine("recall.low_kits", Code::Num), ""),
+    port("general/safety-stops/recall-when-low-on-kits", Bind::Engine("recall.after_low_kits", HOMES), ""),
+    port("general/safety-stops/stop-macro-when-low-on-ammunition", Bind::Engine("recall.stop_low_ammo", Code::Flag), ""),
+    port("general/safety-stops/low-ammunition-at", Bind::Engine("recall.low_ammo", Code::Num), ""),
+    port("general/safety-stops/recall-when-low-on-ammunition", Bind::Engine("recall.after_low_ammo", HOMES), ""),
+    port("general/safety-stops/stop-macro-at-high-vitae", Bind::Engine("recall.stop_vitae", Code::Flag), ""),
+    port("general/safety-stops/high-vitae-at", Bind::Engine("recall.vitae_at", Code::Num), ""),
+    port("general/safety-stops/recall-at-high-vitae", Bind::Engine("recall.after_vitae", HOMES), ""),
+    port("general/safety-stops/stop-macro-when-the-route-ends", Bind::Engine("recall.stop_route_end", Code::Flag), ""),
+    port("general/safety-stops/recall-when-the-route-ends", Bind::Engine("recall.after_route_end", HOMES), ""),
+    port("general/safety-stops/recall-after-other-stops", Bind::Engine("recall.after_other_stops", HOMES), ""),
     port("general/on-death/recall-on-death", Bind::Engine("recall.after_death", Code::Words(&["off", "spell", "item"])), "Return method after death."),
-    port("general/on-death/recall-spell", Bind::Engine("recall.spell", Code::Words(&["48"])), ""),
+    port("general/on-death/recall-spell", Bind::Engine("recall.spell", Code::Words(&["48", "2647", "2645", "1635"])), ""),
     port("general/on-death/recall-item", Bind::Engine("recall.item", Code::Text), "Enter all or part of the item's name as it appears in your pack."),
     port("general/between-fights/peace-mode-when-idle", Bind::Engine("combat.peace_when_idle", Code::Flag), "With Auto-Combat enabled, switch to peace mode two seconds after combat ends. On by default."),
     port("general/between-fights/weapons-back-after-heals", Bind::Engine("heal.weapons_back", Code::Flag), "After Auto-Heal casts a spell to restore health, stamina or mana, wait one second before re-equipping the last melee or missile weapons if no targets are available. Stop trying after 15 seconds. Kits and potions do not trigger this action."),
@@ -247,7 +268,7 @@ pub static PORTS: &[Port] = &[
     port("recharge/kits-potions/use-kits-in-magic-mode", Bind::Engine("heal.kits_in_magic", Code::Flag), "When off, try the next healing method in magic mode."),
     port("recharge/kits-potions/peace-mode-for-kits", Bind::Engine("heal.peace_for_kits", Code::Flag), "As in RynthAi, the stance stays while combat holds it because no heal is landing."),
     port("recharge/kits-potions/use-potions", Bind::Engine("heal.use_potions", Code::Flag), "When off, Auto-Heal never uses potions."),
-    port("recharge/kits-potions/kit-min-success", Bind::Engine("heal.min_chance", Code::Num), "As in RynthAi, a healing kit is used only when its chance to work reaches this. Stamina kits have their own line."),
+    port("recharge/kits-potions/kit-min-success", Bind::Engine("heal.min_chance", Code::Num), "Stamina kits have their own line."),
     port("recharge/kits-potions/stamina-kit-min-success", Bind::Engine("heal.stamina_kit_min_chance", Code::Num), "Skip stamina kits with a success chance below this threshold."),
     port("recharge/heal-others-fellowship-members/heal-others", Bind::Engine("heal.heal_others", Code::Flag), "Disabled by default. Set at least one threshold above 0 to begin. All three default to 0. Heal Others also applies to your characters on other local clients."),
     pinned("recharge/heal-others-fellowship-members/heal-others-at", Setting::HealOthers, "The default is 0."),
@@ -275,6 +296,8 @@ pub static PORTS: &[Port] = &[
     port("combat/targeting/target-lock", Bind::Engine("combat.target_lock", Code::Flag), ""),
     port("combat/targeting/fight-the-monster-i-select", Bind::Engine("combat.selected_first", Code::Flag), "Prioritize this target over all others up to disengage range."),
     port("combat/targeting/debuff-every-monster-in-range-before-attacking", Bind::Engine("combat.debuff_all", Code::Flag), ""),
+    port("combat/targeting/debuffs-only-no-attack-spells", Bind::Engine("combat.debuffs_only", Code::Flag), ""),
+    port("combat/targeting/vulned-monsters-first", Bind::Engine("combat.vulned_first", Code::Flag), ""),
     port("combat/targeting/attempts-before-blacklist", Bind::Engine("combat.tries", Code::Num), "Number of ineffective attacks before ignoring the monster for the duration below."),
     port("combat/targeting/blacklist-timeout-sec", Bind::Engine("combat.unreached_seconds", Code::Num), ""),
     port("combat/targeting/no-progress-timeout-sec", Bind::Engine("combat.give_up_seconds", Code::Num), "Set to 0 to keep trying indefinitely. The minimum timeout is 10 seconds."),
@@ -340,11 +363,11 @@ pub static PORTS: &[Port] = &[
     port("spell-combat/casting/cast-dispel-self", Bind::Engine("heal.cast_dispel_self", Code::Flag), "Auto-Heal casts this after restoring your vitals and before healing others, as in VTank. RynthAi only stores it for metas."),
     port("spell-combat/casting/use-dispel-items", Bind::Engine("heal.use_dispel_items", Code::Flag), "Auto-Heal uses these after Cast Dispel Self, as in VTank. RynthAi only stores them for metas."),
     // Ranges.
-    pinned("ranges/standard-ranges-yards/monster-range", Setting::MonsterRange, COMBAT_METRES),
-    pinned("ranges/standard-ranges-yards/ring-range", Setting::RingRange, COMBAT_METRES),
+    pinned("ranges/standard-ranges-yards/monster-range", Setting::MonsterRange, COMBAT_METRES).range((2.0, 200.0, 1.0)),
+    pinned("ranges/standard-ranges-yards/ring-range", Setting::RingRange, COMBAT_METRES).range((0.0, 50.0, 1.0)),
     pinned("ranges/standard-ranges-yards/approach-range", Setting::ApproachRange, COMBAT_METRES),
     port("ranges/standard-ranges-yards/disengage-range", Bind::Engine("combat.disengage", Code::Num), COMBAT_METRES),
-    pinned("ranges/corpse-acquisition-yards/corpse-max-yd", Setting::CorpseRange, "Stored in yards for RynthAi compatibility."),
+    pinned("ranges/corpse-acquisition-yards/corpse-max-yd", Setting::CorpseRange, "Stored in yards for RynthAi compatibility.").range((1.0, 50.0, 0.5)),
     port("ranges/corpse-acquisition-yards/corpse-min-yd", Bind::Engine("rynth.range_min_yards", Code::Num), "How close to get before looting a corpse. Capped at Corpse Max.").range((0.5, 20.0, 0.5)),
     rynth("ranges/corpse-acquisition-yards/walk-to-corpse-min-before-opening", "rynth.walk_to_corpse_min", Code::Flag, "Before opening a corpse, move within Corpse Min. Pyreal avoids known traps on the way. When disabled, the server handles movement after the open request. Enabled by default."),
     // Navigation.

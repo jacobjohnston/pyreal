@@ -60,6 +60,33 @@ pub const ALL: &[Scenario] = &[
         run: route_recall_point,
     },
     Scenario {
+        name: "route-end-recall",
+        about: "A route walked once reaches its end with Stop Macro When The Route Ends on: the run stops and Lifestone Recall takes the character home, once.",
+        features: &[F::CombatRoute],
+        activities: &[],
+        rows: &[],
+        gap: None,
+        run: route_end_recall,
+    },
+    Scenario {
+        name: "ammunition-low-recall",
+        about: "An archer's arrows fall to the low mark in a fight: the run stops and /lifestone takes the character away, once.",
+        features: &[F::Combat],
+        activities: &[],
+        rows: &[],
+        gap: None,
+        run: ammunition_low_recall,
+    },
+    Scenario {
+        name: "components-out-recall",
+        about: "The tapers run out with Stop Macro On No Components on: the run stops and /lifestone takes the character away, once.",
+        features: &[F::SelfBuff],
+        activities: &[A::AutoBuff],
+        rows: &[],
+        gap: None,
+        run: components_out_recall,
+    },
+    Scenario {
         name: "route-portal-point",
         about: "A route's portal point uses the portal, and the route goes on from where it lets out.",
         features: &[F::CombatRoute],
@@ -254,6 +281,100 @@ fn route_recall_point(pace: &Pace) -> Report {
         .any(|(_, n)| n == "Lifestone Recall");
     sim.check("the recall point's spell landed", recalled, sim.log_tail(6));
     sim.check("the point after it is reached", reached, sim.log_tail(6));
+    sim.finish()
+}
+
+/// The run is stopped and one recall took the character to the lifestone.
+fn stopped_and_went_home(sim: &mut Sim) {
+    let stopped = matches!(
+        sim.run.host().automation().map(|a| a.engine.phase()),
+        Some(pyreal_automation::Phase::Stopped(_))
+    );
+    sim.check("the run is stopped", stopped, sim.log_tail(6));
+    let went = sim.world.recalled.clone();
+    sim.check(
+        "one recall lands",
+        went.len() == 1 && went[0].1 == "Lifestone Recall",
+        format!("{went:?}: {}", sim.log_tail(6)),
+    );
+    let d = from(sim, LIFESTONE);
+    sim.check(
+        "it stands at the lifestone",
+        d < 10.0,
+        format!("{d:.0} m off"),
+    );
+}
+
+fn route_end_recall(pace: &Pace) -> Report {
+    let mut spec = away_mage(
+        "route-end-recall",
+        "stop_route_end = true\nroute_end_recall = \"1635\"\n",
+    );
+    let end = (HUNT.0, HUNT.1 + 20.0 * UNIT);
+    spec.files.push((
+        "routes/Once.nav".into(),
+        route(
+            4,
+            &[
+                Point::At(HUNT.0, HUNT.1 + 10.0 * UNIT),
+                Point::At(end.0, end.1),
+            ],
+        ),
+    ));
+    let mut sim = Sim::new(pace, spec);
+    sim.run.host().set_where_to_hunt(WhereToHunt {
+        route: Some("Once.nav".into()),
+        ..WhereToHunt::default()
+    });
+    sim.run_for(0.5);
+    sim.switch(F::CombatRoute, true);
+    let reached = sim.run_until(60.0, |s| from(s, end) <= 4.0);
+    sim.check("the route's end is reached", reached, sim.log_tail(6));
+    sim.run_for(60.0);
+    stopped_and_went_home(&mut sim);
+    sim.finish()
+}
+
+fn ammunition_low_recall(pace: &Pace) -> Report {
+    let mut spec = super::scenarios_lanes::archer("ammunition-low-recall", 60);
+    spec.me.lifestone = LIFESTONE;
+    spec.files = vec![(
+        "keep-hunting.toml".into(),
+        "stop_low_ammo = true\nlow_ammo = 50\nlow_ammo_recall = \"lifestone\"\n".into(),
+    )];
+    let mut sim = Sim::new(pace, spec);
+    super::kit::ring(&mut sim, &super::kit::drudge(), 8, 20.0);
+    sim.run_for(0.5);
+    sim.switch(F::Combat, true);
+    sim.run_for(180.0);
+    stopped_and_went_home(&mut sim);
+    sim.finish()
+}
+
+fn components_out_recall(pace: &Pace) -> Report {
+    let mut spec = away_mage(
+        "components-out-recall",
+        "components_stop = true\nno_components_recall = \"lifestone\"\n",
+    );
+    spec.buff_secs = Some(30.0);
+    spec.me.components_in_pack = true;
+    spec.me.component_burn = 1.0;
+    spec.objects.push(ScriptedObject {
+        stack: Some(6),
+        max_stack: Some(100),
+        class: super::TAPER.1,
+        ..carried(
+            0x5000_0401,
+            "Prismatic Taper",
+            60,
+            item_type::SPELL_COMPONENTS,
+        )
+    });
+    let mut sim = Sim::new(pace, spec);
+    sim.run_for(0.5);
+    sim.switch(F::SelfBuff, true);
+    sim.run_for(180.0);
+    stopped_and_went_home(&mut sim);
     sim.finish()
 }
 

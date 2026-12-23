@@ -472,12 +472,16 @@ impl WorldState {
     /// [`Self::play_script_type`] for a script the client names itself, in the later numbering: it
     /// plays the row the world's files give that script. What the server sends is played as sent.
     pub fn play_own_script(&mut self, id: ObjectId, later: u32, intensity: f32) -> bool {
-        let era = self
-            .anim_assets
-            .as_ref()
-            .map_or(pyreal_primitives::ContainerEra::Modern, |a| a.store().era());
-        pyreal_world_data::effect_numbering::script_in_files(era, later)
+        pyreal_world_data::effect_numbering::script_in_files(self.files_era(), later)
             .is_some_and(|script| self.play_script_type(id, script, intensity))
+    }
+
+    /// The era of the world's files, whose numbers the server's scripts come in.
+    #[must_use]
+    pub fn files_era(&self) -> pyreal_primitives::ContainerEra {
+        self.anim_assets
+            .as_ref()
+            .map_or(pyreal_primitives::ContainerEra::Modern, |a| a.store().era())
     }
 
     /// An object's hide or unhide script, in the later numbering, played through its script
@@ -487,11 +491,9 @@ impl WorldState {
     /// moment it enters until the unhide fades it in. Script effects the server sends keep their
     /// cell test ([`Self::play_script_type`]).
     pub fn play_hidden_script(&mut self, id: ObjectId, later: u32) -> bool {
-        let era = self
-            .anim_assets
-            .as_ref()
-            .map_or(pyreal_primitives::ContainerEra::Modern, |a| a.store().era());
-        let Some(script) = pyreal_world_data::effect_numbering::script_in_files(era, later) else {
+        let numbered =
+            pyreal_world_data::effect_numbering::script_in_files(self.files_era(), later);
+        let Some(script) = numbered else {
             return false;
         };
         if self.player_object == Some(id) {

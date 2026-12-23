@@ -31,8 +31,18 @@ pub const DEBUFFS: [DebuffRow; 6] = [
         "Decrepitude's Grasp / Fester Other",
     ),
     ("yield", "Yield", 'Y', "Magic Yield Other"),
-    ("broadside", "Broadside", 'B', "Broadside of a Barn"),
-    ("gravity", "Gravity", 'G', "Gravity Well"),
+    (
+        "broadside",
+        "Broadside",
+        'B',
+        "Broadside of a Barn / Defenselessness Other",
+    ),
+    (
+        "gravity",
+        "Gravity",
+        'G',
+        "Gravity Well / Vulnerability Other",
+    ),
 ];
 
 /// The Void Magic debuffs, in the order they are cast.
