@@ -6,7 +6,8 @@
 //! the marched vapour's light, `labels` names each translucent draw in Direct3D's removal
 //! record without a reset this week, and `mirrors` draws metal and mirrors without mirroring
 //! what stands round them (metal as before mirrors). `marched` draws soft vapour the old way, marched a
-//! body at a time, in place of [`crate::vapour`]'s sum.
+//! body at a time, in place of [`crate::vapour`]'s sum. `draws` sends each object draw on its own,
+//! without [`crate::bulk`].
 
 use std::sync::OnceLock;
 
@@ -28,6 +29,8 @@ pub struct Diagnose {
     pub no_mirrors: bool,
     /// Soft vapour marched, not summed ([`crate::vapour`]).
     pub marched: bool,
+    /// Object draws sent one at a time ([`crate::bulk`]).
+    pub no_bulk: bool,
 }
 
 impl Diagnose {
@@ -42,6 +45,7 @@ impl Diagnose {
                 "labels" => d.labels = true,
                 "mirrors" => d.no_mirrors = true,
                 "marched" => d.marched = true,
+                "draws" => d.no_bulk = true,
                 w => {
                     if let Some(k) = crate::puffs::KIND_NAMES.iter().position(|n| *n == w) {
                         d.kinds |= 1 << k;
@@ -73,6 +77,7 @@ impl Diagnose {
             (self.labels, "labels"),
             (self.no_mirrors, "mirrors"),
             (self.marched, "marched"),
+            (self.no_bulk, "draws"),
         ] {
             if on {
                 out.push(w);

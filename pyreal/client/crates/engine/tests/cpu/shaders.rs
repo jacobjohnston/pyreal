@@ -20,6 +20,9 @@ fn every_module_validates() {
     validate("gbuffer", &source::gbuffer());
     validate("forward", &source::forward());
     validate("lighting", &source::lighting());
+    validate("dry lighting", &source::lighting_dry());
+    validate("roofs", &source::roofs());
+    validate("wet ground", &source::wet_ground());
     validate("tonemap", &source::tonemap());
     validate("exposure", &source::exposure());
     validate("bloom", &source::bloom());
@@ -51,6 +54,7 @@ fn every_module_validates() {
     validate("air froxels", &source::air_froxels());
     validate("air apply", &source::air_apply());
     validate("precipitation", &source::precipitation());
+    validate("bulk check", pyreal_engine::bulk::check_source());
 }
 
 /// The particles' and translucency's entry points are in the forward module, and the frame
@@ -328,6 +332,15 @@ fn the_land_shade_fills_the_frame_rows_the_tone_map_reads() {
         "passing_cells: array<vec4<u32>, {}>",
         LAND_SIDE * LAND_SIDE / 4
     )));
+}
+
+/// The dry day's lighting is the lighting with the rain's work left out.
+#[test]
+fn the_dry_lighting_leaves_the_rain_out() {
+    let (wet, dry) = (source::lighting(), source::lighting_dry());
+    assert!(wet.contains("const RAINS: bool = true;"));
+    assert!(dry.contains("const RAINS: bool = false;"));
+    assert!(wet.contains("if (RAINS && (frame.jitter.z > 0.0 || frame.rain.w > 0.0))"));
 }
 
 /// The object shader reads a brew as `MaterialRecord::brews` does, so a face is never one.

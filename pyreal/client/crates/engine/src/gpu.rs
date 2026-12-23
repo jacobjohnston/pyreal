@@ -95,6 +95,8 @@ pub struct Gpu {
     pub cache_start: crate::pipeline_cache::Start,
     /// Why the backends tried first gave no device, when they did not.
     pub passed_over: Option<String>,
+    /// What [`crate::bulk::draws_right`] found, once asked.
+    bulk_right: Arc<std::sync::OnceLock<bool>>,
 }
 
 /// The backends tried in turn: `WGPU_BACKEND`'s when set; on Windows otherwise Direct3D 12 (an
@@ -106,6 +108,28 @@ pub fn backend_order() -> Vec<Option<wgpu::Backends>> {
     } else {
         vec![None]
     }
+}
+
+/// `wgsl` with its constant arrays as private variables, for Vulkan. naga writes a constant array
+/// read at a varying index into a temporary for every read, all of it, which took the ground
+/// cover's pass from 0.9 ms to 13 on an Intel Arc 140V; a private variable is read where it lies.
+#[must_use]
+pub fn tables_by_reference(wgsl: &str) -> String {
+    let mut out = String::with_capacity(wgsl.len() + 256);
+    for line in wgsl.split_inclusive('\n') {
+        let table = line.strip_prefix("const ").filter(|rest| {
+            let kind = |s: &str| s.trim_start().starts_with("array<");
+            let name_end = rest.find([':', '=']);
+            name_end.is_some_and(|k| kind(&rest[k + 1..]))
+        });
+        if let Some(rest) = table {
+            out.push_str("var<private> ");
+            out.push_str(rest);
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
 }
 
 /// What [`Gpu::first_of`] makes: a device, or a device and its window's surface.
@@ -225,7 +249,16 @@ impl Gpu {
             cache_file,
             cache_start,
             passed_over: None,
+            bulk_right: Arc::default(),
         })
+    }
+
+    /// Whether the card draws runs right ([`crate::bulk::draws_right`]), checked at the first call.
+    #[must_use]
+    pub fn bulk_right(&self) -> bool {
+        *self
+            .bulk_right
+            .get_or_init(|| crate::bulk::draws_right(self))
     }
 
     /// Writes the pipelines' cache to its file, when there is both: the file and how many bytes,
@@ -396,11 +429,15 @@ impl Gpu {
     /// A shader module from WGSL text.
     pub fn shader(&self, label: &str, wgsl: &str) -> wgpu::ShaderModule {
         let t = std::time::Instant::now();
+        let wgsl = match self.adapter.get_info().backend {
+            wgpu::Backend::Vulkan => tables_by_reference(wgsl).into(),
+            _ => std::borrow::Cow::Borrowed(wgsl),
+        };
         let m = self
             .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(label),
-                source: wgpu::ShaderSource::Wgsl(wgsl.into()),
+                source: wgpu::ShaderSource::Wgsl(wgsl),
             });
         let ms = crate::frame_work::ms_since(t);
         crate::frame_work::note(|w| {

@@ -2,7 +2,8 @@
 //!
 //! [`record`] writes what was known at the loss to `gpu-reset.txt`. The next [`start`] finds it
 //! and renames it `gpu-reset-seen.txt`. While either file is under a week old, Direct3D 12 keeps
-//! its own record of where a removed device's work stopped ([`crate::gpu::keep_removal_record`]).
+//! its own record of where a removed device's work stopped ([`crate::gpu::keep_removal_record`]),
+//! and object draws go out one at a time ([`crate::bulk`]).
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -17,6 +18,8 @@ pub const WATCH: Duration = Duration::from_secs(7 * 24 * 3600);
 
 /// The settings folder [`start`] was given.
 static DIR: OnceLock<PathBuf> = OnceLock::new();
+/// Whether [`start`] found a loss within [`WATCH`].
+static LATELY: OnceLock<bool> = OnceLock::new();
 
 /// What a start does after a loss.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -56,11 +59,18 @@ pub fn start(dir: impl Into<PathBuf>) -> Start {
     let s = decide(&dir, SystemTime::now());
     let labels = crate::diagnose::read_in(&dir).labels;
     let _ = DIR.set(dir);
+    let _ = LATELY.set(s.watching);
     let asked = std::env::var_os("PYREAL_DX12_REMOVAL_RECORD").is_some_and(|v| v == "1");
     if s.watching || asked || labels {
         crate::gpu::keep_removal_record();
     }
     s
+}
+
+/// Whether a device was lost within [`WATCH`]: false until [`start`].
+#[must_use]
+pub fn lately() -> bool {
+    LATELY.get().copied().unwrap_or_default()
 }
 
 /// Writes this run's loss, `report`, for the next [`start`]. Nothing without a settings folder.
