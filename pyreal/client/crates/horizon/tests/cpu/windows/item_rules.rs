@@ -546,6 +546,20 @@ fn every_control_is_big_enough_and_every_line_follows_the_text_rules() {
     }
 }
 
+/// A listed lockpick says which settings pick locks with it.
+#[test]
+fn a_lockpick_says_what_picks_locks() {
+    use pyreal_horizon::ui::panels::rynth_settings::setting_rows;
+    let says = model::kind_says("lockpick");
+    for id in [
+        "navigation/doors/auto-unlock-doors",
+        "looting/top/loot-nearby-chests",
+    ] {
+        let (_, row) = setting_rows().find(|(_, r)| r.id == id).expect(id);
+        assert!(says.contains(row.label), "{}: {says}", row.label);
+    }
+}
+
 #[test]
 fn the_model_guesses_kinds_by_name_and_keeps_moves_within_a_kind() {
     assert_eq!(model::kind_of_name("Frost K'nath Essence (50)"), "pet");

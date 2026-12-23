@@ -457,6 +457,15 @@ impl ClientNetwork {
         self.session.transport.take_heartbeat()
     }
 
+    /// Seconds since the server was last heard from; `None` while not connected, and on the 1999
+    /// wire.
+    pub fn server_quiet(&self, now: LocalTime) -> Option<f64> {
+        if self.ac1999.is_some() {
+            return None;
+        }
+        self.session.transport.server_quiet(now)
+    }
+
     /// A time sync the transport took this frame. The 1999 wire's clock is not taken yet.
     pub fn take_time_sync(&mut self) -> Option<f64> {
         if self.ac1999.is_some() {

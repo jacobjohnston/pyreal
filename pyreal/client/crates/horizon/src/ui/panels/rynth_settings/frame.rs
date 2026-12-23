@@ -514,6 +514,7 @@ impl Pen<'_, '_, '_, '_> {
                 let open = self.s.picking == Some(row.id);
                 let shown_look = if open && usable { Look::Lit } else { look };
                 if flat::dropdown(&mut self.ui, row.id, c, &shown, shown_look) {
+                    self.s.pick_scroll = None;
                     self.s.picking = if self.s.picking == Some(row.id) {
                         None
                     } else {
@@ -756,12 +757,16 @@ impl Pen<'_, '_, '_, '_> {
             Val::Pick(i) => i,
             _ => 0,
         };
-        let shown: Vec<(usize, &String)> = names.iter().enumerate().collect();
         let line = self.u(ITEM_H);
         let pad = self.u(4.0);
+        let room = body.h - self.u(20.0) - 2.0 * pad;
+        let fits = usize::try_from(pyreal_primitives::num::to_i32((room / line).floor()))
+            .unwrap_or(0)
+            .clamp(1, names.len().max(1));
         #[allow(clippy::cast_precision_loss)]
         // LINT-OK: a list of a few dozen.
-        let h = (line * shown.len() as f32 + 2.0 * pad).min(body.h - self.u(20.0));
+        let (tall, all) = (line * fits as f32, line * names.len() as f32);
+        let h = tall + 2.0 * pad;
         let w = anchor.w.max(self.u(LIST_W));
         let x = (anchor.right() - w).max(body.x);
         let under = anchor.bottom() + self.u(2.0);
@@ -774,18 +779,22 @@ impl Pen<'_, '_, '_, '_> {
         self.s.popup_rect = Some(r);
         self.ui.ctx.over_quiet(&r);
         flat::popup(&mut self.ui, r);
-        for (place, (n, name)) in shown.into_iter().enumerate() {
+        // A longer list scrolls, and opens with the choice in use in sight.
+        let area = Rect::new(r.x + pad, r.y + pad, w - 2.0 * pad, tall);
+        #[allow(clippy::cast_precision_loss)]
+        // LINT-OK: a list of a few dozen.
+        let mut offset = self
+            .s
+            .pick_scroll
+            .unwrap_or_else(|| line * (current as f32 + 0.5) - tall / 2.0);
+        let bar = flat::scroll(&mut self.ui, "list scroll", area, all, &mut offset);
+        self.s.pick_scroll = Some(offset);
+        let first =
+            usize::try_from(pyreal_primitives::num::to_i32((offset / line).round())).unwrap_or(0);
+        for (place, (n, name)) in names.iter().enumerate().skip(first).take(fits).enumerate() {
             #[allow(clippy::cast_precision_loss)]
             // LINT-OK: a list of a few dozen.
-            let ir = Rect::new(
-                r.x + pad,
-                r.y + pad + line * place as f32,
-                w - 2.0 * pad,
-                line,
-            );
-            if ir.bottom() > r.bottom() {
-                break;
-            }
+            let ir = Rect::new(area.x, area.y + line * place as f32, area.w - bar, line);
             let item = format!("{id} item {n}");
             if flat::menu_row(&mut self.ui, &item, ir, name, n == current, Look::Plain) {
                 self.asks.push(Ask::Set(row.id, Val::Pick(n)));

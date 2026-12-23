@@ -69,8 +69,17 @@ pub(crate) fn hosted_frame(h: &mut Harness, state: &GameState) -> Outcome {
     hosted_frame_of(h, state, 1.0 / 60.0)
 }
 
+/// [`hosted_frame`], the windows on a screen between `edges`.
+fn hosted_frame_on(h: &mut Harness, state: &GameState, edges: Option<(i32, i32)>) -> Outcome {
+    hosted(h, state, 1.0 / 60.0, edges)
+}
+
 /// [`hosted_frame`], `dt` seconds long.
 pub(crate) fn hosted_frame_of(h: &mut Harness, state: &GameState, dt: f64) -> Outcome {
+    hosted(h, state, dt, None)
+}
+
+fn hosted(h: &mut Harness, state: &GameState, dt: f64, screen: Option<(i32, i32)>) -> Outcome {
     h.ui.panes.game_origin = Some(GAME_AT);
     let mut left = PANE_AT.0;
     for pane in h.ui.panes.by_id.values_mut() {
@@ -78,6 +87,7 @@ pub(crate) fn hosted_frame_of(h: &mut Harness, state: &GameState, dt: f64) -> Ou
             size: pane.size,
             pixels_per_unit: 1.0,
             origin: Some((left, PANE_AT.1)),
+            screen,
         });
         left += 2000;
     }
@@ -1115,6 +1125,47 @@ fn the_popped_out_dashboard_moves_by_its_header_and_stays_put_as_a_left_drawer_o
     pane_events(&mut h, &state, id, &[moved(x + 30.0, y + 10.0)]);
     assert!(pane(&mut h, id).moving, "pulled");
     pane_events(&mut h, &state, id, &[left(false)]);
+}
+
+/// By the left edge of its screen, the popped-out dashboard slides over for a left drawer, its
+/// window staying on the screen, and back as the drawer goes in, though the window is a few frames
+/// behind where it is sent.
+#[test]
+fn the_popped_out_dashboard_slides_over_for_a_drawer_by_the_screens_edge() {
+    use std::collections::VecDeque;
+    for behind in [0, 3] {
+        let state = in_world();
+        let id = WindowId::RynthAi;
+        let mut h = Harness::with_built_in_art();
+        dashboard_popped(&mut h, &state);
+        // Its window 30 pixels in from the screen's edge.
+        let mut window = 30;
+        let mut sent = VecDeque::from(vec![0; behind]);
+        let mut frames = |h: &mut Harness, window: &mut i32| {
+            for _ in 0..60 {
+                let edge = PANE_AT.0 - *window;
+                hosted_frame_on(h, &state, Some((edge, edge + 1920)));
+                sent.push_back(pane(h, id).shift.0);
+                *window += sent.pop_front().unwrap_or(0);
+                assert!(*window >= 0, "{behind}: off the screen, at {window}");
+            }
+        };
+        #[allow(clippy::cast_precision_loss)]
+        let at = |h: &Harness, window: i32| dash_control(h, "run").x + window as f32;
+        frames(&mut h, &mut window);
+        let (home, width) = (at(&h, window), pane(&mut h, id).size.0);
+        h.ui.windows.rynthai.state.prefs.left = Some(pyreal_rynthai_panel::Drawer::Files);
+        frames(&mut h, &mut window);
+        assert_eq!(window, 0, "{behind}: at the edge");
+        assert!(at(&h, window) > home + 100.0, "{behind}: it made room");
+        assert!(pane(&mut h, id).size.0 > width + 100, "wider");
+        let close = dash_control(&h, "close files");
+        assert!(close.right() < dash_control(&h, "run").x, "{close:?}");
+        assert!(inside(pane_area(&mut h, id), close));
+        h.ui.windows.rynthai.state.prefs.left = None;
+        frames(&mut h, &mut window);
+        assert!((at(&h, window) - home).abs() < 2.0, "{behind}: back");
+    }
 }
 
 #[test]

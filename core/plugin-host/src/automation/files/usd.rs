@@ -366,7 +366,8 @@ enum Conv {
     Metres,
     /// A distance, as the looter's yards.
     Yards,
-    /// LootFellowCorpses: the looter's Loot From, fellowship or my kills.
+    /// LootFellowCorpses: the looter's Loot From, fellowship or my kills (LootAllCorpses is
+    /// read beside it).
     Fellows,
     /// Seconds, as whole minutes.
     Minutes,
@@ -833,6 +834,7 @@ fn monsters(b: &mut Bundle, t: &Table, names: &dyn WorldNames) {
 }
 
 fn settings(b: &mut Bundle, t: &Table) {
+    let (mut idle, mut all) = (None, None);
     for r in &t.rows {
         let Some(name) = t.get(r, "Setting").map(Cell::text) else {
             continue;
@@ -865,6 +867,18 @@ fn settings(b: &mut Bundle, t: &Table) {
                     format!("{:?} is not a value it can take", value.text()),
                 ),
             }
+        } else if let Some(on) = value
+            .as_bool()
+            .filter(|_| name.eq_ignore_ascii_case("IdleBuffTopoff"))
+        {
+            idle = Some(on);
+            b.options.push("IdleBuffTopoff".into());
+        } else if let Some(on) = value
+            .as_bool()
+            .filter(|_| name.eq_ignore_ascii_case("LootAllCorpses"))
+        {
+            all = Some(on);
+            b.options.push("LootAllCorpses".into());
         } else if SWITCHES.iter().any(|s| s.eq_ignore_ascii_case(&name)) {
             b.leave_out(
                 name,
@@ -876,6 +890,42 @@ fn settings(b: &mut Bundle, t: &Table) {
             b.leave_out(name, "This isn't a Virindi Tank option Pyreal knows");
         }
     }
+    if idle == Some(false) {
+        idle_off(b);
+    }
+    // The follow distance and the route points' reach are one, as with a meta's.
+    if let Some(reach) = b.sections.get("follow").and_then(|t| t.get("range")) {
+        let reach = reach.clone();
+        b.set("hunt", "arrive", reach);
+    }
+    // LootAllCorpses goes before LootFellowCorpses, as with a meta's.
+    let chosen = b
+        .sections
+        .get("auto_loot")
+        .is_some_and(|t| t.contains_key("rynth_loot_from"));
+    match all {
+        Some(true) => b.set("auto_loot", "rynth_loot_from", "all corpses"),
+        Some(false) if !chosen => b.set("auto_loot", "rynth_loot_from", "my kills"),
+        _ => {}
+    }
+}
+
+/// IdleBuffTopoff off: no idle line, and its margin over the rebuff line kept for when it is
+/// turned on.
+fn idle_off(b: &mut Bundle) {
+    let minutes = |key: &str| {
+        b.sections
+            .get("auto_buff")
+            .and_then(|t| t.get(key))
+            .and_then(toml::Value::as_integer)
+    };
+    let margin = minutes("idle_minutes")
+        .zip(minutes("rebuff_minutes"))
+        .map(|(idle, rebuff)| (idle - rebuff).clamp(0, 60));
+    if let Some(m) = margin {
+        b.set("auto_buff", "idle_margin_minutes", m);
+    }
+    b.set("auto_buff", "idle_minutes", 0_i64);
 }
 
 fn families(b: &mut Bundle, t: &Table, key: &str, names: &dyn WorldNames) {

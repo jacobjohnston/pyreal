@@ -1029,6 +1029,7 @@ pub(crate) fn hunt_view(n: &Native) -> HuntView {
         routes,
         route,
         has_route: n.hunt.route().is_some(),
+        to_waypoint: n.nav_walks_to_waypoint(),
         route_line,
         radius: w.radius,
         range: w.range,
@@ -1120,16 +1121,15 @@ pub(crate) fn safe_view(s: &StaySafe) -> SafeView {
     }
 }
 
-/// The choice after a death as the client keeps it; the rest of Staying Safe stays.
+/// The choice after a death as the client keeps it; leaving the game goes when Stop does.
 #[must_use]
 pub(crate) fn stay_safe_of(c: SafeChoice, was: &StaySafe) -> StaySafe {
-    StaySafe {
-        after_death: AfterDeath::ALL
+    was.after_death(
+        AfterDeath::ALL
             .get(c.after_death)
             .copied()
             .unwrap_or_default(),
-        ..*was
-    }
+    )
 }
 
 /// The While You Were Away report's sentences for its window.
@@ -1271,6 +1271,8 @@ pub(crate) fn hunt_request(host: &mut pyreal_plugin_host::PluginHost, a: HuntAsk
             w.on_login &= !on;
         }
         HuntAsk::Patrol(on) => w.patrol = on,
+        // The Hunt key in a dungeon: the patrol as the Patrol key starts it, and said so.
+        HuntAsk::PatrolForHunt => return host.hunt_patrol(),
         HuntAsk::Walking(t, hundredths) => set_walking(&mut w, t, hundredths),
         HuntAsk::Pick(i) => {
             w.pick = match i {
@@ -2213,7 +2215,7 @@ mod tests {
                 facts.fight.height.as_str(),
                 facts.fight.power.as_str()
             ),
-            ("Auto", "High", "85 percent")
+            ("Auto", "Medium", "auto")
         );
         assert_eq!(facts.monsters.len(), 1);
         assert_eq!(facts.monsters[0].name, "Drudge Skulker");
@@ -2484,7 +2486,7 @@ mod tests {
         let as_set = super::combat_page(&n).reach.expect("a character");
         assert_eq!(
             (as_set.monster, as_set.ring, as_set.blast, as_set.nav_tenths),
-            (20, 5, 0, 15)
+            (50, 5, 0, 15)
         );
         n.set_combat_range(RangeChange::Monster(150.0));
         n.set_combat_range(RangeChange::Ring(9.0));
@@ -2558,6 +2560,85 @@ mod tests {
             (vec!["Hives.nav".to_owned()], vec!["Archer.utl".to_owned()])
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_outdoor_hunts_rows_say_the_distances_a_character_starts_with() {
+        use pyreal_horizon::ui::panels::rynth_settings::setting_rows;
+        let w = pyreal_plugin_host::automation::hunt::WhereToHunt::default();
+        for (id, metres) in [("hunt-range-yd", w.range), ("hunt-radius-yd", w.radius)] {
+            let id = format!("navigation/outdoor-hunt/{id}");
+            let (_, row) = setting_rows().find(|(_, r)| r.id == id).expect(&id);
+            let says = format!("The default is {metres} m.");
+            assert!(row.tip.contains(&says), "{id}: {}", row.tip);
+        }
+    }
+
+    /// Rows whose text once promised more than the engine does, each with the engine's test.
+    #[test]
+    fn the_rows_say_the_conditions_the_engine_has() {
+        use pyreal_horizon::ui::panels::rynth_settings::setting_rows;
+        for (id, says) in [
+            // stamina_to_mana_takes_stamina_only_over_its_floor
+            (
+                "recharge/in-combat-target-within-monster-range/get-mana-at",
+                "over Re-stam At",
+            ),
+            // a_monster_nearly_dead_is_finished_with_the_weapon_in_hand
+            (
+                "combat/weapon-swaps/no-swap-under-target-health",
+                "of the same kind",
+            ),
+            // the_target_lock_keeps_the_monster_over_a_higher_priority_unless_one_is_on_you
+            ("combat/targeting/target-lock", "With Targeting on Closest"),
+            // a_monster_nothing_hurts_is_left_and_stays_left_while_it_hits
+            (
+                "combat/targeting/blacklist-timeout-sec",
+                "for up to 5 minutes",
+            ),
+            // a_kit_waiting_under_its_least_chance_is_said_once_not_each_tick
+            (
+                "recharge/kits-potions/kit-min-success",
+                "still used when nothing else can heal",
+            ),
+            // the_kits_potions_and_food_named_are_used_first_where_the_pack_holds_them
+            (
+                "recharge/kits-potions/use-potions",
+                "Potions in the Items panel go first",
+            ),
+            // ammunition_must_stay_low_and_another_launcher_starts_over
+            (
+                "general/safety-stops/stop-macro-when-low-on-ammunition",
+                "A run that starts that low goes on.",
+            ),
+        ] {
+            let (_, row) = setting_rows().find(|(_, r)| r.id == id).expect(id);
+            assert!(row.tip.contains(says), "{id}: {}", row.tip);
+        }
+        let (_, death) = setting_rows()
+            .find(|(_, r)| r.id == "general/safety-stops/stop-macro-on-death")
+            .expect("Stop Macro On Death");
+        let most = format!(
+            "after {} deaths in an hour",
+            pyreal_plugin_host::automation::away::DEATHS
+        );
+        assert!(death.tip.contains(&most), "{}", death.tip);
+        // a_pack_the_looter_fills_stops_the_run_where_it_is_set_to
+        let left = format!(
+            "only {} free slots left",
+            pyreal_automation::inventory::LOOT_RESERVE
+        );
+        for id in [
+            "general/safety-stops/stop-macro-when-pack-full",
+            "looting/top/stop-looting-when-pack-full",
+        ] {
+            let (_, row) = setting_rows().find(|(_, r)| r.id == id).expect(id);
+            assert!(row.tip.contains(&left), "{id}: {}", row.tip);
+        }
+        let (_, ring) = setting_rows()
+            .find(|(_, r)| r.id == "ranges/standard-ranges-yards/ring-range")
+            .expect("Ring Range");
+        assert!(!ring.tip.contains("the target is in range"), "{}", ring.tip);
     }
 
     /// The Staying Safe section reads the client's settings and its choices come back to them,
@@ -2651,6 +2732,14 @@ mod tests {
         let limits = &n.engine.watchdog().limits;
         assert_eq!(limits.deaths, 1, "Stop after a death");
         assert!(!n.away.settings().corpse);
+        // Stop taken off again takes leaving the game with it, which its row shows as off.
+        n.set_knob("safe.leave_on_death", "exit").expect("taken");
+        n.set_stay_safe(super::stay_safe_of(
+            SafeChoice { after_death: 0 },
+            &n.away_host.stay_safe,
+        ));
+        assert!(!n.away_host.stay_safe.close_game);
+        assert_eq!(n.engine.watchdog().limits.log_out_after, None);
         // A run's report as the window shows it.
         let lines = vec![
             pyreal_automation::LogLine::new(

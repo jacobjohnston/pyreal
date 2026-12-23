@@ -11,6 +11,7 @@ use pyreal_plugin_api::{BotFeature, BotRule, PolicyOrigin, PolicySource, WorldPo
 
 use super::KNOBS;
 use crate::automation::away::AfterDeath;
+use crate::automation::files::named::{Act, Kind};
 use crate::automation::{Native, RangeChange};
 
 /// A folder of its own, removed when the test ends.
@@ -109,6 +110,19 @@ const VALUES: &[(&str, &str)] = &[
     ("recall.low_tapers", "17"),
     ("trade.accept_from", "Mule One;Mule .*"),
     ("recall.low_scarabs", "9"),
+    ("recall.encumbered_at", "150"),
+    ("recall.after_encumbered", "2647"),
+    ("recall.low_kits", "7"),
+    ("recall.after_low_kits", "lifestone"),
+    ("recall.low_ammo", "120"),
+    ("recall.after_low_ammo", "48"),
+    ("recall.vitae_at", "15"),
+    ("recall.after_vitae", "1635"),
+    ("recall.after_route_end", "2645"),
+    ("recall.after_no_components", "lifestone"),
+    ("recall.after_low_components", "none"),
+    ("recall.after_pack_full", "2647"),
+    ("recall.after_other_stops", "lifestone"),
     ("hunt.coverage", "sweep"),
     ("hunt.wall_metres", "1.5"),
     ("hunt.use_names", "Crystal, Lever"),
@@ -177,6 +191,8 @@ fn other(key: &str, now: &str) -> String {
 fn with(key: &str) -> &'static [&'static str] {
     match key {
         "combat.missile_power" => &["combat.missile_auto"],
+        // A shot's percent reads as the swing's while the shot's power is automatic.
+        "combat.melee_power" => &["combat.missile_power"],
         "combat.varied_min" => &["combat.varied_max"],
         "combat.varied_max" => &["combat.varied_min"],
         "safe.leave_on_death" => &["safe.travel_back"],
@@ -224,6 +240,44 @@ fn a_setting_written_is_in_force_and_found_again_at_the_next_login() {
         let again = s.login();
         assert_eq!(all(&again), after, "{} after a new login", k.key);
     }
+}
+
+#[test]
+fn every_setting_comes_back_with_the_settings_profile_it_was_saved_in() {
+    let s = Scratch::new();
+    let mut n = s.login();
+    let act = |n: &mut Native, act: Act| {
+        let done = n
+            .named(Kind::Profile, act, None)
+            .unwrap_or_else(|e| panic!("{e}"));
+        if done.reload {
+            *n = s.login();
+        }
+    };
+    let save = |name: &str| Act::SaveAs {
+        name: name.into(),
+        replace: false,
+    };
+    act(&mut n, save("Plain"));
+    let plain = all(&n);
+    act(&mut n, save("Mine"));
+    for k in KNOBS {
+        let value = other(k.key, &plain[k.key]);
+        n.set_knob(k.key, &value).expect("taken");
+    }
+    let mine = all(&n);
+    let differ = |now: &BTreeMap<&'static str, String>, was: &BTreeMap<&'static str, String>| {
+        now.iter()
+            .filter(|(k, v)| was[*k] != **v)
+            .map(|(k, v)| format!("{k}: {v}, was {}", was[k]))
+            .collect::<Vec<_>>()
+    };
+    act(&mut n, Act::Choose("Plain".into()));
+    assert_eq!(differ(&all(&n), &plain), Vec::<String>::new());
+    act(&mut n, Act::Choose("Mine".into()));
+    assert_eq!(differ(&all(&n), &mine), Vec::<String>::new());
+    drop(n);
+    assert_eq!(differ(&all(&s.login()), &mine), Vec::<String>::new());
 }
 
 #[test]
@@ -345,6 +399,31 @@ fn units_are_the_ones_the_names_say() {
 }
 
 #[test]
+fn the_idle_margin_is_kept_while_rebuff_when_idle_is_off() {
+    let mut n = Native::open(None, "Thistledown", "Mira");
+    let margin = |n: &Native| {
+        let s = n.knob_settings().buff;
+        s.idle_top_up.saturating_sub(s.rebuff_before).as_secs() / 60
+    };
+    // A new character's, as the tooltip says.
+    assert_eq!(margin(&n), 10);
+    for set in [None, Some("4")] {
+        if let Some(v) = set {
+            n.set_knob("buff.idle_margin_minutes", v).expect("set");
+        }
+        let was = margin(&n);
+        n.set_knob("buff.rebuff_when_idle", "no").expect("off");
+        assert!(n.knob_settings().buff.idle_top_up.is_zero());
+        n.set_knob("buff.rebuff_when_idle", "yes").expect("on");
+        assert_eq!(margin(&n), was);
+    }
+    // A meta turns it on too where the character's file has it off.
+    n.set_knob("buff.rebuff_when_idle", "no").expect("off");
+    n.meta_setting("idlebufftopoff", "true").expect("on");
+    assert_eq!(margin(&n), 4);
+}
+
+#[test]
 fn the_flight_speeds_start_as_the_games() {
     use pyreal_client_runtime::flight::{
         ARC_SPELL_SPEED, BOW_SPEED, CLEARANCE, CROSSBOW_SPEED, THROWN_SPEED,
@@ -397,6 +476,18 @@ fn leave_game_on_death_exit_logs_out_and_closes_the_game() {
     n.set_knob("safe.leave_on_death", "off").expect("taken");
     assert_eq!(all(&n)["safe.leave_on_death"], "off");
     assert!(!n.away_host.stay_safe.close_game);
+}
+
+#[test]
+fn going_back_to_the_corpse_ends_leaving_the_game() {
+    let s = Scratch::new();
+    let mut n = s.login();
+    n.set_knob("safe.leave_on_death", "exit").expect("taken");
+    n.set_knob("safe.travel_back", "yes").expect("taken");
+    assert_eq!(all(&n)["safe.leave_on_death"], "off");
+    let safe = n.away_host.stay_safe;
+    assert_eq!(safe.then_line(), "Stays where it stopped, at peace.");
+    assert_eq!(safe.limits().log_out_after, None);
 }
 
 #[test]
@@ -553,4 +644,154 @@ fn ra_healothers_turns_heal_others_on_and_off_and_is_kept() {
             && said.ends_with("No fellowship members or other local characters detected."),
         "{said}"
     );
+}
+
+/// Settings changed at random by three characters in turn, one name on two worlds among them:
+/// each comes back to its own as it left them. (The spells not to cast and the shapes are the
+/// buff profiles' and the monster rules', which a world's characters share.)
+#[test]
+fn settings_changed_at_random_stay_each_characters_own() {
+    let shared = |k: &str| k.starts_with("buff.cast.") || k.starts_with("shape.");
+    for seed in 1..=6u64 {
+        let mut r = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut pick = move |n: usize| {
+            r ^= r << 13;
+            r ^= r >> 7;
+            r ^= r << 17;
+            usize::try_from(r % n as u64).expect("small")
+        };
+        let s = Scratch::new();
+        let who = [
+            ("Thistledown", "Mira"),
+            ("Thistledown", "Tolan"),
+            ("Leafcull", "Mira"),
+        ];
+        let mut left = [None, None, None];
+        let mut ops: Vec<String> = Vec::new();
+        for stay in 0..12 {
+            let i = pick(3);
+            let mut n = Native::open(Some(&s.0), who[i].0, who[i].1);
+            let start = all(&n);
+            if let Some(left) = &left[i] {
+                let left: &BTreeMap<&str, String> = left;
+                let lost: Vec<_> = left
+                    .iter()
+                    .filter(|(k, v)| !shared(k) && start[*k] != **v)
+                    .map(|(k, v)| format!("{k} left {v}, found {}", start[k]))
+                    .collect();
+                assert!(
+                    lost.is_empty(),
+                    "seed {seed}, stay {stay}, {:?}: {lost:#?}\n{ops:#?}",
+                    who[i]
+                );
+            }
+            for _ in 0..pick(12) {
+                let k = &KNOBS[pick(KNOBS.len())];
+                let now = all(&n);
+                let value = other(k.key, &now[k.key]);
+                ops.push(format!("{i} {} {} -> {value}", k.key, now[k.key]));
+                if let Err(why) = n.set_knob(k.key, &value) {
+                    panic!("seed {seed}, {}: {why}", k.key);
+                }
+            }
+            left[i] = Some(all(&n));
+        }
+    }
+}
+
+/// Settings changed, profiles saved, loaded, renamed and moved to Deleted at random, with a new
+/// login now and then: the settings are always the ones last changed or loaded.
+#[test]
+fn settings_and_profiles_changed_at_random_are_never_lost_or_mixed() {
+    use crate::automation::files::named::{Act, Kind};
+    let shared = |k: &str| k.starts_with("buff.cast.") || k.starts_with("shape.");
+    for seed in 1..=4u64 {
+        let mut r = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut pick = move |n: usize| {
+            r ^= r << 13;
+            r ^= r >> 7;
+            r ^= r << 17;
+            usize::try_from(r % n as u64).expect("small")
+        };
+        // Two characters share the profiles' lists; one alone has them for itself.
+        let names: &[&str] = if seed % 2 == 0 {
+            &["Mira"]
+        } else {
+            &["Mira", "Tolan"]
+        };
+        let same = |k: &str| names.len() > 1 && shared(k);
+        let s = Scratch::new();
+        type Set = BTreeMap<&'static str, String>;
+        let mut saved: BTreeMap<String, Set> = BTreeMap::new();
+        let mut now: Vec<Option<(Set, Option<String>)>> = vec![None; names.len()];
+        let mut ops: Vec<String> = Vec::new();
+        for _ in 0..60 {
+            let i = pick(names.len());
+            let mut n = Native::open(Some(&s.0), "Thistledown", names[i]);
+            let found = all(&n);
+            let (mut set, mut used) = now[i].take().unwrap_or_else(|| (found.clone(), None));
+            let lost: Vec<_> = set
+                .iter()
+                .filter(|(k, v)| !same(k) && found[*k] != **v)
+                .map(|(k, v)| format!("{k} was {v}, found {}", found[k]))
+                .collect();
+            assert!(
+                lost.is_empty(),
+                "seed {seed}, {}: {lost:#?}\n{ops:#?}",
+                names[i]
+            );
+            let name = ["Main", "Tank", "Mage"][pick(3)].to_owned();
+            let act = match pick(9) {
+                0 | 1 => Act::Choose(name.clone()),
+                2 => Act::Save,
+                3 => Act::SaveAs {
+                    name: name.clone(),
+                    replace: true,
+                },
+                4 => Act::Rename(name.clone()),
+                5 => Act::Delete,
+                6 => Act::Reload,
+                _ => {
+                    for _ in 0..=pick(4) {
+                        let k = &KNOBS[pick(KNOBS.len())];
+                        let value = other(k.key, &all(&n)[k.key]);
+                        ops.push(format!("{} {} -> {value}", names[i], k.key));
+                        n.set_knob(k.key, &value).expect(k.key);
+                    }
+                    now[i] = Some((all(&n), used));
+                    continue;
+                }
+            };
+            let done = n.named(Kind::Profile, act.clone(), None);
+            ops.push(format!("{} {act:?}: {done:?}", names[i]));
+            if done.is_ok() {
+                match act {
+                    Act::Choose(to) => {
+                        if let Some(left) = used.replace(to.clone()) {
+                            saved.insert(left, set);
+                        }
+                        set = saved[&to].clone();
+                    }
+                    Act::Save => {
+                        saved.insert(used.clone().expect("in use"), set.clone());
+                    }
+                    Act::SaveAs { name, .. } => {
+                        saved.insert(name.clone(), set.clone());
+                        used = Some(name);
+                    }
+                    Act::Rename(to) => {
+                        let was = saved.remove(&used.expect("in use")).expect("saved");
+                        saved.insert(to.clone(), was);
+                        used = Some(to);
+                    }
+                    Act::Delete => {
+                        saved.remove(&used.take().expect("in use"));
+                    }
+                    Act::Reload => set = saved[used.as_ref().expect("in use")].clone(),
+                    Act::New(_) => {}
+                }
+            }
+            now[i] = Some((set, used));
+        }
+    }
 }

@@ -193,6 +193,11 @@ pub fn parse_route_words(raw: &[String]) -> Result<RouteCmd, String> {
     }))
 }
 
+/// What `/ra dunroute info` says of a name with no file.
+fn no_route(name: &str) -> String {
+    format!("no route named '{name}' in the routes folder (/ra nav list shows them)")
+}
+
 /// `/ra dunroute` with what follows it (`HandleDunRouteCommand`).
 ///
 /// # Errors
@@ -800,16 +805,13 @@ impl super::Native {
                 return out;
             };
             let file = format!("{name}.nav");
-            let text =
-                match pyreal_client_runtime::platform::files::read_to_string(&dir.join(&file)) {
-                    Ok(t) => t,
-                    Err(_) => {
-                        self.dun_say(fail(format!(
-                        "no route named '{name}' in the routes folder (/vt nav list shows them)"
-                    )));
-                        return out;
-                    }
-                };
+            let text = match pyreal_client_runtime::platform::files::read(&dir.join(&file)) {
+                Ok(b) => super::loot_edit::decode(&b).0,
+                Err(_) => {
+                    self.dun_say(fail(no_route(name)));
+                    return out;
+                }
+            };
             let route = match crate::navfile::parse(&text) {
                 Ok(v) => v,
                 Err(e) => {
@@ -947,12 +949,10 @@ impl super::Native {
                 let kind = dir
                     .as_ref()
                     .and_then(|d| {
-                        pyreal_client_runtime::platform::files::read_to_string(
-                            &d.join(format!("{name}.nav")),
-                        )
-                        .ok()
+                        pyreal_client_runtime::platform::files::read(&d.join(format!("{name}.nav")))
+                            .ok()
                     })
-                    .and_then(|t| crate::navfile::parse(&t).ok());
+                    .and_then(|b| crate::navfile::parse(&super::loot_edit::decode(&b).0).ok());
                 let mut info = info.clone();
                 if let Some(note) = kind.as_ref().and_then(|v| info_points(v).2) {
                     info.notes.insert(0, note);

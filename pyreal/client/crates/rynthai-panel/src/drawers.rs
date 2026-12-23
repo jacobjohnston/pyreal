@@ -27,6 +27,11 @@ pub const TAB_H: f32 = 22.0;
 pub const TAB_GAP: f32 = 2.0;
 pub const TABS_TOP: f32 = 30.0;
 pub const SLIDE_SECONDS: f32 = 0.16;
+
+/// Seconds at rest before the panel standing elsewhere (by more than [`MOVED`] pixels) is the
+/// player's doing: a popped-out window has caught up by then.
+const SETTLED: f32 = 0.3;
+const MOVED: f32 = 2.0;
 /// A settings row's height.
 pub const ROW: f32 = 24.0;
 
@@ -138,6 +143,11 @@ pub struct Layout {
     pub shown: [(Option<Drawer>, f32); 2],
     /// Each side has tabs.
     pub tabs: [bool; 2],
+    /// How far the panel moves this frame to make room for a drawer, or back as it goes in.
+    pub slide: f32,
+    /// How far each side's tabs, and its drawer beside them, stand in over the panel on a screen
+    /// too narrow for them all.
+    pub pushed: [f32; 2],
 }
 
 const fn index(side: Side) -> usize {
@@ -147,14 +157,23 @@ const fn index(side: Side) -> usize {
     }
 }
 
-/// Steps the slides on and works out the layout.
-pub fn layout(ui: &Ui<'_, '_, '_>, state: &mut State) -> Layout {
+/// How far out a slide `t` of the way through is: fast, then slowing.
+fn eased(t: f32) -> f32 {
+    let u = 1.0 - t;
+    1.0 - u * u * u
+}
+
+/// Steps the slides on and works out the layout round the panel, `width_px` wide from `left`. With
+/// no room for a drawer beside its tabs the panel makes room, moving as the drawer slides, and
+/// goes back as it goes in.
+pub fn layout(ui: &Ui<'_, '_, '_>, state: &mut State, left: f32, width_px: f32) -> Layout {
     let mut l = Layout::default();
     let step = if ui.ctx.dt > 0.0 {
         pyreal_ui_kit::narrow(ui.ctx.dt) / SLIDE_SECONDS
     } else {
         1.0
     };
+    let mut resting = true;
     for side in [Side::Left, Side::Right] {
         let i = index(side);
         l.tabs[i] = Drawer::ALL.iter().any(|d| side_of(state, *d) == side);
@@ -168,24 +187,142 @@ pub fn layout(ui: &Ui<'_, '_, '_>, state: &mut State) -> Layout {
             *key = open;
             *t = 0.0;
         }
+        let was = eased(*t);
         let target = if open.is_some() { 1.0 } else { 0.0 };
+        resting &= (*t - target).abs() <= 0.0;
         if *t < target {
             *t = (*t + step).min(target);
         } else if *t > target {
             *t = (*t - step).max(target);
         }
+        let ease = eased(*t);
+        // The room kept goes from what it was to the drawer's own, so one drawer changed for
+        // another doesn't send the panel back between them.
+        let full = key.map_or(0.0, width);
+        let room = &mut state.room[i];
+        *room = if ease >= 1.0 {
+            full
+        } else if ease > was {
+            *room + (full - *room) * (ease - was) / (1.0 - was)
+        } else if was > 0.0 {
+            *room * ease / was
+        } else {
+            *room
+        };
         if *t <= 0.0 && open.is_none() {
             *key = None;
+            *room = 0.0;
         }
-        let u = 1.0 - *t;
-        let ease = 1.0 - u * u * u;
         let shown = key.map_or(0.0, |d| (ui.px(width(d)) * ease).round());
         l.shown[i] = (*key, shown);
     }
-    let tab = ui.px(TAB_W);
-    l.dash_left = l.shown[0].1 + if l.tabs[0] { tab } else { 0.0 };
-    l.right_extent = l.shown[1].1 + if l.tabs[1] { tab } else { 0.0 };
+    let tabs = l.tabs.map(|t| if t { ui.px(TAB_W) } else { 0.0 });
+    // The panel as it stands from the screen's left edge.
+    if let Some((from, to)) = state.screen {
+        let (at, wide) = (left - from, to - from);
+        let need = [0, 1].map(|i| tabs[i] + ui.px(state.room[i]).round().max(l.shown[i].1));
+        state.rested = if resting {
+            state.rested + pyreal_ui_kit::narrow(ui.ctx.dt)
+        } else {
+            0.0
+        };
+        let settled = resting && state.rested > SETTLED;
+        // Standing elsewhere at rest, it was moved by the player: that is its place now. One in a
+        // window of its own may be left across the screen's edge, and its drawers with it.
+        if state.home.is_none() || (settled && (at - state.stood).abs() > MOVED) {
+            state.home = Some(at);
+            state.stood = at;
+            state.edges = (
+                (at - need[0]).min(0.0),
+                (at + width_px + need[1] - wide).max(0.0),
+            );
+        }
+        let (near, far) = if state.own_window {
+            (state.edges.0, wide + state.edges.1)
+        } else {
+            (0.0, wide)
+        };
+        if !settled {
+            let home = state.home.unwrap_or(at);
+            let stand = home
+                .max(near + need[0])
+                .min(far - need[1] - width_px)
+                .max(near)
+                .round();
+            l.slide = stand - state.stood;
+            state.stood = stand;
+        }
+        if !state.own_window && need[0] + width_px + need[1] > wide {
+            let at = if settled { at } else { state.stood };
+            let room = [at, wide - at - width_px];
+            l.pushed = [0, 1].map(|i| (tabs[i] + l.shown[i].1 - room[i]).max(0.0).round());
+        }
+    }
+    [l.dash_left, l.right_extent] = [0, 1].map(|i| tabs[i] + l.shown[i].1 - l.pushed[i]);
     l
+}
+
+/// Where side `side`'s tabs stand beside the panel `dash`.
+fn tabs_area(ui: &Ui<'_, '_, '_>, state: &State, l: &Layout, side: Side, dash: Rect) -> Rect {
+    let (tw, th, gap) = (ui.px(TAB_W), ui.px(TAB_H), ui.px(TAB_GAP));
+    let pushed = l.pushed[index(side)];
+    let x = match side {
+        Side::Left => dash.x - tw + pushed,
+        Side::Right => dash.right() - pushed,
+    };
+    let n = Drawer::ALL.iter().filter(|d| side_of(state, **d) == side);
+    let h = n.fold(0.0, |h, _| h + th + gap) - gap;
+    Rect::new(x, dash.y + ui.px(TABS_TOP), tw, h.max(1.0))
+}
+
+/// The part slid out of side `side`'s drawer `d`, and the left edge the whole of it is drawn from:
+/// its leading edge comes out first.
+fn panel_area(
+    ui: &Ui<'_, '_, '_>,
+    view: &View,
+    state: &State,
+    l: &Layout,
+    side: Side,
+    d: Drawer,
+    dash: Rect,
+) -> (Rect, f32) {
+    let i = index(side);
+    let (shown, tw) = (l.shown[i].1, ui.px(TAB_W));
+    let (win_x, x) = match side {
+        Side::Left => {
+            let x = dash.x - tw - shown + l.pushed[i];
+            (x, x)
+        }
+        Side::Right => {
+            let x = dash.right() + tw - l.pushed[i];
+            (x, x + shown - ui.px(width(d)))
+        }
+    };
+    let chrome = ui.px(7.0) + ui.px(20.0) + ui.px(5.0) + ui.px(8.0);
+    let h = (chrome + body_height(ui, view, state, d)).ceil();
+    (Rect::new(win_x.round(), dash.y, shown, h), x)
+}
+
+/// Whether `at` is on tabs or a drawer that stand over the panel `dash`, whose own controls are
+/// under them.
+pub fn over_panel(
+    ui: &Ui<'_, '_, '_>,
+    view: &View,
+    state: &State,
+    l: &Layout,
+    dash: Rect,
+    at: (f32, f32),
+) -> bool {
+    [Side::Left, Side::Right].into_iter().any(|side| {
+        let i = index(side);
+        l.pushed[i] > 0.0
+            && (tabs_area(ui, state, l, side, dash).contains(at.0, at.1)
+                || l.shown[i].0.is_some_and(|d| {
+                    panel_area(ui, view, state, l, side, d, dash)
+                        .0
+                        .contains(at.0, at.1)
+                }))
+    })
 }
 
 /// The tabs and the open drawers beside the panel at `dash`; the height they reach to from its
@@ -204,28 +341,25 @@ pub fn frame(
         if !l.tabs[i] {
             continue;
         }
-        reach = reach.max(tabs(ui, state, out, side, dash));
+        let area = tabs_area(ui, state, l, side, dash);
+        tabs(ui, state, out, side, area);
+        reach = reach.max(area.bottom() - dash.y);
         if let (Some(d), shown) = l.shown[i] {
             if shown >= 1.0 {
-                reach = reach.max(panel(ui, view, state, out, side, d, shown, dash));
+                let area = panel_area(ui, view, state, l, side, d, dash);
+                panel(ui, view, state, out, i, d, area);
+                reach = reach.max(area.0.h);
             }
         }
     }
     reach
 }
 
-fn tabs(
-    ui: &mut Ui<'_, '_, '_>,
-    state: &mut State,
-    out: &mut Output,
-    side: Side,
-    dash: Rect,
-) -> f32 {
+fn tabs(ui: &mut Ui<'_, '_, '_>, state: &mut State, out: &mut Output, side: Side, area: Rect) {
     let t = ui.t;
     let (tw, th, gap) = (ui.px(TAB_W), ui.px(TAB_H), ui.px(TAB_GAP));
     let right = side == Side::Right;
-    let x = if right { dash.right() } else { dash.x - tw };
-    let top = dash.y + ui.px(TABS_TOP);
+    let (x, top) = (area.x, area.y);
     let r = ui.px(3.0);
     let mut c = Canvas::new();
     let mut y = top;
@@ -284,10 +418,8 @@ fn tabs(
     // Cut to the strip of tabs: each tab's frame reaches past its inner edge by its rounding,
     // so that edge is open where it meets the panel and nothing is drawn over the panel (as
     // RynthAi's tabs window cuts it).
-    let area = Rect::new(x, top, tw, (y - gap - top).max(1.0));
     state.tab_areas[index(side)] = Some(area);
     show(ui, state, slot::TABS[index(side)], &c.ops, area);
-    y - gap - dash.y
 }
 
 /// The height of a drawer's body, in screen pixels.
@@ -330,34 +462,18 @@ fn body_height(ui: &Ui<'_, '_, '_>, view: &View, state: &State, d: Drawer) -> f3
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn panel(
     ui: &mut Ui<'_, '_, '_>,
     view: &View,
     state: &mut State,
     out: &mut Output,
-    side: Side,
+    i: usize,
     d: Drawer,
-    shown: f32,
-    dash: Rect,
-) -> f32 {
+    (visible, x): (Rect, f32),
+) {
     let t = ui.t;
-    let i = index(side);
     let full = ui.px(width(d));
-    let tw = ui.px(TAB_W);
-    let right = side == Side::Right;
-    // The part slid out, beside the tabs; the panel drawn whole, its leading edge out first.
-    let win_x = if right {
-        dash.right() + tw
-    } else {
-        dash.x - tw - shown
-    };
-    let x = if right { win_x + shown - full } else { win_x };
-    let chrome = ui.px(7.0) + ui.px(20.0) + ui.px(5.0) + ui.px(8.0);
-    let body = body_height(ui, view, state, d);
-    let h = (chrome + body).ceil();
-    let top = dash.y;
-    let visible = Rect::new(win_x.round(), top, shown, h);
+    let (top, h) = (visible.y, visible.h);
 
     // The ground, as the panel's.
     let mut g = Canvas::new();
@@ -392,7 +508,6 @@ fn panel(
     show(ui, state, slot::DRAWER_ART[i], &c.ops, visible);
     ui.flush_text();
     ui.p.list.pop_clip();
-    h
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -487,7 +602,7 @@ pub const fn spec(s: Setting) -> (&'static str, Kind, &'static str) {
         Setting::MonsterRange => (
             "Monster range",
             Kind::Range {
-                lo: 1.0,
+                lo: 2.0,
                 hi: 200.0,
                 step: 1.0,
             },
@@ -505,11 +620,11 @@ pub const fn spec(s: Setting) -> (&'static str, Kind, &'static str) {
         Setting::RingRange => (
             "Ring range",
             Kind::Range {
-                lo: 1.0,
+                lo: 0.0,
                 hi: 50.0,
                 step: 1.0,
             },
-            "Cast a ring spell only when the current target is within range and the number of monsters in range meets Min Ring Targets. The target counts toward the minimum. Set to 0 to disable ring spells.",
+            "Cast a ring spell when at least Min Ring Targets monsters are within this distance. The target counts toward the minimum when it is that near. Set to 0 to disable ring spells.",
         ),
         Setting::ApproachRange => (
             "Approach range",
@@ -534,7 +649,7 @@ pub const fn spec(s: Setting) -> (&'static str, Kind, &'static str) {
         Setting::CorpseRange => (
             "Corpse range",
             Kind::Range {
-                lo: 0.5,
+                lo: 1.0,
                 hi: 50.0,
                 step: 0.5,
             },

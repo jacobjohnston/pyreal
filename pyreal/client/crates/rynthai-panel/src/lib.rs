@@ -80,14 +80,7 @@ pub fn frame(
         let (x, y) = ctx.input.mouse;
         let pressed = ctx.input.pressed;
         if r.contains(x, y) {
-            state.masked = Some(Masked {
-                pressed,
-                mouse: ctx.input.mouse,
-                wheel: ctx.input.wheel,
-            });
-            ctx.input.pressed = [false; 3];
-            ctx.input.mouse = (-1.0e6, -1.0e6);
-            ctx.input.wheel = 0.0;
+            state.masked = Some(Masked::hold(ctx.input));
         } else if pressed[0] || pressed[1] {
             state.popup_close = Some(popup);
         }

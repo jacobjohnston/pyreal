@@ -76,6 +76,9 @@ pub struct PopoutWindow {
     /// The top-left corner of its client area on the desktop, in pixels, where the system says:
     /// what a drag from one window to another is found by.
     pub origin: Option<(i32, i32)>,
+    /// The left and right edges of the screen it stands on, in the same pixels, where the system
+    /// says.
+    pub screen: Option<(i32, i32)>,
 }
 
 /// What the player did to a popped-out window.

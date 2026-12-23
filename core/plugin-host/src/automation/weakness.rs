@@ -13,6 +13,7 @@ use std::rc::Rc;
 use pyreal_automation::weakness::{shipped, words, Learned, Origin, Shares, Table, Weakness};
 use pyreal_automation::{Monster, Weaknesses};
 use pyreal_client_runtime::frame_hook::HookFrame;
+use pyreal_client_runtime::platform::files;
 use pyreal_plugin_api::combat::{CombatEvent, DamageType, Side};
 use pyreal_primitives::ObjectId;
 
@@ -111,21 +112,29 @@ impl Tables {
         self.flush();
         let world_dir = self.dir.as_ref().map(|d| d.join(folder(world)));
         let read = |name: &str| {
-            world_dir.as_ref().and_then(|d| {
-                pyreal_client_runtime::platform::files::read_to_string(&d.join(name)).ok()
-            })
+            world_dir
+                .as_ref()
+                .and_then(|d| files::read_to_string(&d.join(name)).ok())
         };
-        let learned = read(LEARNED_FILE)
-            .and_then(|t| match Learned::read(&t) {
-                Ok(l) => Some(l),
-                Err(e) => {
-                    cat_log!(
-                        warn,
-                        "automation",
-                        LogCat::Combat,
-                        "{LEARNED_FILE} was not read: {e}"
-                    );
-                    None
+        let book = world_dir.as_ref().map(|d| d.join(LEARNED_FILE));
+        let learned = book
+            .filter(|p| files::exists(p))
+            .and_then(|p| {
+                match files::read_to_string(&p)
+                    .map_err(|e| e.to_string())
+                    .and_then(|t| Learned::read(&t))
+                {
+                    Ok(l) => Some(l),
+                    Err(e) => {
+                        super::files::layout::keep_damaged(&p);
+                        cat_log!(
+                            warn,
+                            "automation",
+                            LogCat::Combat,
+                            "{LEARNED_FILE} was not read: {e}"
+                        );
+                        None
+                    }
                 }
             })
             .unwrap_or_else(|| Learned::new(world));
@@ -393,6 +402,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn learned_rows_that_do_not_read_are_kept_beside_the_file_written_over_them() {
+        let dir = scratch("damaged");
+        let world = dir.join(folder("Alba"));
+        std::fs::create_dir_all(&world).unwrap();
+        let damaged = "format = 1\nworld = Alba\n---\n7\tDrudge\tplay\t3:90";
+        std::fs::write(world.join(LEARNED_FILE), damaged).unwrap();
+        for _ in 0..2 {
+            let mut t = Tables::new(Some(&dir));
+            t.set_world("Alba", None, None);
+        }
+        let mut t = Tables::new(Some(&dir));
+        t.set_world("Alba", None, None);
+        t.shared
+            .borrow_mut()
+            .learned
+            .note(Some(7), "Drudge", DamageType::Fire, 10);
+        t.flush();
+        let kept = world.join(format!("{LEARNED_FILE}.damaged"));
+        assert_eq!(std::fs::read_to_string(kept).unwrap(), damaged);
+        let again = world.join(format!("{LEARNED_FILE}.damaged (2)"));
+        assert!(!again.exists(), "one copy of the same file");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -690,6 +690,28 @@ fn echo_response_updates_its_receiver_and_samples_only_the_current_world_once() 
     assert_eq!(n.link_status.round_trip_delays.total(), 0.75);
 }
 
+/// The time the server has been quiet runs on through the client's own two-second heartbeats.
+#[test]
+fn the_servers_silence_is_not_ended_by_the_clients_own_heartbeat() {
+    let mut n = Net::new(NetConfig::default());
+    assert_eq!(n.server_quiet(LocalTime(5.0)), None);
+    n.add_connection(0x0C, 0x0C, 1, 0xDEAD_BEEF, 0x1234_5678, None);
+    n.connections.get_mut(&0x0C).expect("conn").state = ConnectionState::Connected;
+    n.world_recipient = RecipientId(0x0C);
+    let heard = n
+        .receiver(RecipientId(0x0C))
+        .expect("world receiver")
+        .local_time_last_got_data
+        .0;
+    let mut beats = 0;
+    for second in 1..=60 {
+        n.process_connections(LocalTime(heard + f64::from(second)));
+        beats += i32::from(n.take_heartbeat().is_some());
+    }
+    assert!(beats > 20, "{beats} heartbeats");
+    assert_eq!(n.server_quiet(LocalTime(heard + 60.0)), Some(60.0));
+}
+
 /// The default server port is 7304, not 9000, the client version is "1802", and the first blob
 /// sent has sequence 1.
 #[test]

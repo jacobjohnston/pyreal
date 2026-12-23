@@ -360,6 +360,8 @@ pub struct RynthSettingsPanel {
     typing: Vec<Typing>,
     /// The list that is open, by its row's id, and where it hangs from.
     picking: Option<&'static str>,
+    /// How far that list is scrolled, once it was drawn.
+    pick_scroll: Option<f32>,
     popup_rect: Option<Rect>,
     /// The pin menu that is open: the row's id and where it was asked.
     pin_menu: Option<(&'static str, (f32, f32))>,

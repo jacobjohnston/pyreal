@@ -89,6 +89,19 @@ impl Default for StaySafe {
 }
 
 impl StaySafe {
+    /// With another choice after a death. Leaving the game goes with stopping on a death, so it
+    /// ends with it.
+    #[must_use]
+    pub fn after_death(self, choice: AfterDeath) -> Self {
+        let leaves = choice == AfterDeath::Stop || self.after_death != AfterDeath::Stop;
+        Self {
+            after_death: choice,
+            log_out_minutes: if leaves { self.log_out_minutes } else { 0 },
+            close_game: leaves && self.close_game,
+            ..self
+        }
+    }
+
     /// The watchdog's limits.
     #[must_use]
     pub fn limits(&self) -> Limits {

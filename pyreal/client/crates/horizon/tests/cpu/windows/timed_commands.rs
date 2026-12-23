@@ -116,6 +116,16 @@ fn each_control_of_a_row_asks_for_its_ra_timed_word() {
     assert_eq!(set.len(), 1, "{set:?}");
     assert_eq!(set[0][..5], words("timed char set 1 seconds")[..]);
     assert!(set[0][5].contains('5') && set[0][5].len() == 3, "{set:?}");
+    // Leaving the box starts the interval again, once.
+    let typed = set[0][5].clone();
+    click(&mut h, &state, "command 0");
+    assert_eq!(
+        asked(&mut h),
+        [words(&format!("timed char set 1 every {typed}"))]
+    );
+    click(&mut h, &state, "seconds 0");
+    click(&mut h, &state, "command 0");
+    assert!(asked(&mut h).is_empty(), "left as it was");
     click(&mut h, &state, "remove 0");
     assert_eq!(asked(&mut h), [words("timed char remove 1")]);
 }

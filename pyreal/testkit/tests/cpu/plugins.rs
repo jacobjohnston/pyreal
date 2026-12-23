@@ -35,12 +35,17 @@ pub(crate) mod move_along;
 /// The player's items as plugins read them, frame by frame.
 pub(crate) mod inventory_reads;
 
+/// What plugins got with API 0.17.
+mod api17;
+
 /// The automation engine in the client: its requests, the player's input, its log and Auto-Buff.
 pub(crate) mod automation;
 /// What the Automation window sets, kept over a relog.
 mod automation_kept;
 /// The automation status: told to a world that agreed to it, on change, never to others.
 pub(crate) mod automation_status;
+/// Characters and worlds switched at random moments of a run.
+mod automation_switching;
 /// The Clients list on the local peers: four clients, one gone, one refused, and its buttons.
 pub(crate) mod clients;
 /// Follow and Assist, its local peers, and the control lease from Luau and `.met` metas.
@@ -407,7 +412,8 @@ fn a_trade_and_a_salvage_end_at_the_servers_word() {
 /// An action's promise settles on the answer to that action. After a vendor's window closes, the
 /// server refuses a tell the character sent (the one told is not there: a vendor answered by
 /// tell) while a use, a buy and a give are each waiting for their own answer: the refusal is the
-/// tell's, and each still ends as the server answers it.
+/// tell's, and each still ends as the server answers it. So it does when the notice is that the
+/// lifestone's magic protects the character from a monster's attack.
 fn a_refusal_of_something_the_character_said_settles_no_action() {
     use pyreal_protocol::comms::CommunicationWeenieError;
     use pyreal_rules::weenie::item_type;
@@ -419,6 +425,11 @@ fn a_refusal_of_something_the_character_said_settles_no_action() {
     const FRIEND: u32 = 0x8000_0D04;
     /// `CharacterNotAvailable`: the one a tell was sent to is not there.
     const NOT_THERE: u32 = 0x052B;
+    /// `TheLifestoneMagicProtectsYou`, sent as a monster attacks.
+    const PROTECTED: u32 = 0x0502;
+    /// `ActionCancelled`, the end of an attack, and `YoureTooBusy`.
+    const CANCELLED: u32 = 0x0036;
+    const TOO_BUSY: u32 = 0x001D;
     let main = format!(
         r#"
 local function act_on(name, p)
@@ -495,21 +506,27 @@ commands.add("give", "", function() act_on("give", items.give({GIFT}, {FRIEND}))
     );
     run.set_coins(1000);
     run.advance(0.5);
-    let not_there = || {
-        pyreal_testkit::plugins::ui_event(&CommunicationWeenieError {
-            error_type: NOT_THERE,
-        })
-    };
+    let notice =
+        |error_type| pyreal_testkit::plugins::ui_event(&CommunicationWeenieError { error_type });
     run.type_line("/open");
     run.advance(1.0);
     run.type_line("/close");
     run.advance(1.0);
+    let attack_over =
+        pyreal_testkit::plugins::ui_event(&pyreal_protocol::combat::CombatHandleAttackDoneEvent {
+            error: CANCELLED,
+        });
     // The vendor used again, a buy, a use and a give: each sent, and a frame later the tell's
-    // refusal, before its own answer.
+    // refusal and the protection's notice, before its own answer. Then the end of an attack the
+    // action cut short, and of one the server refused.
     for line in ["/open", "/buy", "/eat", "/give"] {
         run.type_line(line);
         run.advance(1.0 / 30.0);
-        run.server_says(&[not_there()]);
+        run.server_says(&[notice(NOT_THERE), notice(PROTECTED)]);
+        run.advance(1.0 / 30.0);
+        run.server_says(&[attack_over.clone(), notice(CANCELLED)]);
+        run.advance(1.0 / 30.0);
+        run.server_says(&[notice(TOO_BUSY), attack_over.clone()]);
         run.advance(2.0);
     }
     assert_eq!(

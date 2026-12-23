@@ -155,6 +155,9 @@ pub struct HookFrame<'a> {
     /// The objects whose use the server answered as locked (a locked door, a locked chest) since
     /// the hook last ran.
     pub locked: &'a [pyreal_primitives::ObjectId],
+    /// The effects the server played on objects since the hook last ran: each object and its
+    /// script type, in the later files' numbering whatever the world's files.
+    pub effects: &'a [(pyreal_primitives::ObjectId, i32)],
     /// The messages of this frame, while the hook asks for them ([`FrameHook::wants_messages`]):
     /// those received, in the order the client applied them, then those it sent.
     pub messages: &'a [WireMessage],
@@ -172,6 +175,8 @@ pub struct HookFrame<'a> {
     /// The player's body as the client animates it this frame; `None` with no body (no world
     /// loaded).
     pub body: Option<BodyMotion>,
+    /// Whether the client would take a weapon attack now, where it says so.
+    pub attack_ready: Option<bool>,
     /// The ambient light the world is drawn with, where the client draws one.
     pub light: Option<WorldLight>,
     hidden: Vec<usize>,
@@ -845,11 +850,14 @@ pub struct SessionFacts {
     /// A teleport is in progress: from the server's teleport (or the character's arrival in the
     /// world) until the client has placed the character at its destination.
     pub portal_space: bool,
+    /// The server has yet to be told the character has arrived: the tunnel plays on after
+    /// `portal_space` ends.
+    pub arriving: bool,
     /// The character creation screens are up (told by the interface, which knows its screens;
     /// never set where there is none).
     pub creating_character: bool,
-    /// How long since the server was last heard, in milliseconds, as the link lamp reads it;
-    /// `None` while not connected.
+    /// How long since the server was last heard from, in milliseconds; `None` while not connected
+    /// and on the 1999 wire. The link lamp reads the client's own heartbeat instead.
     pub link_quiet_ms: Option<u64>,
 }
 
@@ -857,6 +865,8 @@ pub struct SessionFacts {
 /// lock, holding a movement key or charging a jump does.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum NavRequest {
+    /// Sit down (`true`), or stand up again.
+    Sit(bool),
     /// Turn to a heading, in degrees clockwise from north, with the client's turn-to-heading
     /// movement (the one the camera uses in first person).
     Face(f32),
@@ -1161,6 +1171,7 @@ impl<'a> HookFrame<'a> {
             server_moving: false,
             server_control: false,
             locked: &[],
+            effects: &[],
             messages: &[],
             travel: &NO_TRAVEL,
             travel_store: None,
@@ -1168,6 +1179,7 @@ impl<'a> HookFrame<'a> {
             map_places: None,
             screen: None,
             body: None,
+            attack_ready: None,
             light: None,
             hidden: Vec::new(),
             printed: Vec::new(),
@@ -1271,6 +1283,13 @@ impl<'a> HookFrame<'a> {
         self
     }
 
+    /// The same frame, with the readiness the client tests on an attack.
+    #[must_use]
+    pub const fn with_attack_ready(mut self, ready: bool) -> Self {
+        self.attack_ready = Some(ready);
+        self
+    }
+
     /// The same frame, with the player's body's motion, where there is a body.
     #[must_use]
     pub const fn with_body(mut self, body: Option<BodyMotion>) -> Self {
@@ -1289,6 +1308,13 @@ impl<'a> HookFrame<'a> {
     #[must_use]
     pub const fn with_locked(mut self, locked: &'a [pyreal_primitives::ObjectId]) -> Self {
         self.locked = locked;
+        self
+    }
+
+    /// The same frame, with the effects played on objects since the hook last ran.
+    #[must_use]
+    pub const fn with_effects(mut self, effects: &'a [(pyreal_primitives::ObjectId, i32)]) -> Self {
+        self.effects = effects;
         self
     }
 
@@ -1441,6 +1467,9 @@ pub enum Outcome {
     AttackDone { error: u32 },
     /// `Combat_HandleCommenceAttackEvent` (`0x01B8`): the next swing of a repeating attack began.
     AttackCommenced,
+    /// `Inventory_SalvageOperationsResultData` (`0x02B4`): a salvage was done. Items it would not
+    /// take stay in the pack.
+    Salvaged,
 }
 
 /// The outcomes among `events`, in order. An event whose payload does not read is skipped.
@@ -1471,6 +1500,7 @@ pub fn outcomes_of(events: &[pyreal_client_net::client_session::SessionEvent]) -
                 .ok()
                 .map(|m| Outcome::AttackDone { error: m.error }),
             Opcode::COMBAT_HANDLE_COMMENCE_ATTACK_EVENT => Some(Outcome::AttackCommenced),
+            Opcode::INVENTORY_SALVAGE_OPERATIONS_RESULT_DATA => Some(Outcome::Salvaged),
             Opcode::COMMUNICATION_WEENIE_ERROR => CommunicationWeenieError::read(&mut r)
                 .ok()
                 .map(|m| Outcome::WeenieError { code: m.error_type }),

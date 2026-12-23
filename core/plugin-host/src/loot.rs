@@ -19,6 +19,7 @@ use std::collections::HashMap;
 
 use regex_automata::meta;
 
+use crate::automation::files::utl;
 use crate::pattern::{HELD, PATTERN_SIZE};
 use crate::reads;
 use pyreal_automation::KeepMatch;
@@ -764,9 +765,72 @@ impl Profile {
         })
     }
 
+    /// The next rule.
+    fn read_rule(l: &mut Lines<'_>, version: i64) -> Result<Rule, ReadError> {
+        let name = l.line()?.to_owned();
+        if version >= 1 {
+            // The rule's custom expression, which matching does not use.
+            l.line()?;
+        }
+        let big = l.line()?;
+        let parts: Vec<i64> = big
+            .split(';')
+            .map(|p| {
+                p.trim()
+                    .parse()
+                    .map_err(|_| ReadError(format!("rule {name:?}: {big:?}")))
+            })
+            .collect::<Result<_, _>>()?;
+        if parts.len() < 2 {
+            return Err(ReadError(format!("rule {name:?} has no action")));
+        }
+        let code = i32::try_from(parts[1]).unwrap_or(0);
+        let data = if code == 10 {
+            i32::try_from(l.int()?).unwrap_or(i32::MAX)
+        } else {
+            0
+        };
+        let mut reqs = Vec::new();
+        for &ty in &parts[2..] {
+            if version >= 1 {
+                // Each requirement's body is preceded by its length. A requirement this
+                // reader knows is read line by line, as its own lines say (so a profile whose
+                // line ends were changed still reads); one it does not know is skipped by
+                // its length and never matches.
+                let len = usize::try_from(l.int()?)
+                    .map_err(|_| ReadError(format!("rule {name:?}: a negative length")))?;
+                if known(ty) {
+                    reqs.push(read_req(ty, l).map_err(|e| in_rule(&name, e))?);
+                } else {
+                    let end = utl::body_end(l.text, l.at, len, version);
+                    let mut body = Vec::new();
+                    while l.at < end {
+                        body.push(l.line()?);
+                    }
+                    reqs.push(if let Some(p) = PyrealReq::of(ty) {
+                        // One line: 1 the item must be so, 0 it must not.
+                        Req::Pyreal(p, body.first().is_none_or(|b| b.trim() != "0"))
+                    } else if (2000..=2008).contains(&ty) {
+                        Buffed::read(ty, &body).map_or(Req::Unsupported, Req::Buffed)
+                    } else {
+                        Req::Unsupported
+                    });
+                }
+            } else {
+                reqs.push(read_req(ty, l).map_err(|e| in_rule(&name, e))?);
+            }
+        }
+        Ok(Rule {
+            name,
+            action: LootAction::from_code(code, data),
+            reqs,
+            per_day: None,
+        })
+    }
+
     fn read_lines(l: &mut Lines<'_>) -> Result<Self, ReadError> {
         let first = l.line()?;
-        let (version, count) = if first == "UTL" {
+        let (version, count) = if first.trim() == "UTL" {
             let v = l.int()?;
             if v > 1 {
                 return Err(ReadError(format!("file version {v} is newer than 1")));
@@ -783,111 +847,36 @@ impl Profile {
         };
         let mut rules = Vec::new();
         for _ in 0..count {
-            let name = l.line()?.to_owned();
-            if version >= 1 {
-                // The rule's custom expression, which matching does not use.
-                l.line()?;
-            }
-            let big = l.line()?;
-            let parts: Vec<i64> = big
-                .split(';')
-                .map(|p| {
-                    p.trim()
-                        .parse()
-                        .map_err(|_| ReadError(format!("rule {name:?}: {big:?}")))
-                })
-                .collect::<Result<_, _>>()?;
-            if parts.len() < 2 {
-                return Err(ReadError(format!("rule {name:?} has no action")));
-            }
-            let code = i32::try_from(parts[1]).unwrap_or(0);
-            let data = if code == 10 {
-                i32::try_from(l.int()?).unwrap_or(i32::MAX)
-            } else {
-                0
-            };
-            let mut reqs = Vec::new();
-            for &ty in &parts[2..] {
-                if version >= 1 {
-                    // Each requirement's body is preceded by its length. A requirement this
-                    // reader knows is read line by line, as its own lines say (so a profile whose
-                    // line ends were changed still reads); one it does not know is skipped by
-                    // its length and never matches.
-                    let len = usize::try_from(l.int()?)
-                        .map_err(|_| ReadError(format!("rule {name:?}: a negative length")))?;
-                    if known(ty) {
-                        reqs.push(read_req(ty, l).map_err(|e| in_rule(&name, e))?);
-                    } else if let Some(p) = PyrealReq::of(ty) {
-                        // One line: 1 the item must be so, 0 it must not; read by its length.
-                        let mut body = Vec::new();
-                        let mut taken = 0;
-                        while taken < len && !l.eof() {
-                            let line = l.line()?;
-                            taken += line.len() + 2;
-                            body.push(line);
-                        }
-                        let want = body.first().is_none_or(|b| b.trim() != "0");
-                        reqs.push(Req::Pyreal(p, want));
-                    } else if (2000..=2008).contains(&ty) {
-                        // Read by its length, so a body of more lines than these use still reads.
-                        let mut body = Vec::new();
-                        let mut taken = 0;
-                        while taken < len && !l.eof() {
-                            let line = l.line()?;
-                            taken += line.len() + 2;
-                            body.push(line);
-                        }
-                        reqs.push(Buffed::read(ty, &body).map_or(Req::Unsupported, Req::Buffed));
-                    } else {
-                        // The length counts each line as written, ending in CR LF; a profile
-                        // whose line ends were changed to LF alone is skipped by the same lines.
-                        let mut skipped = 0;
-                        while skipped < len && !l.eof() {
-                            skipped += l.line()?.len() + 2;
-                        }
-                        reqs.push(Req::Unsupported);
-                    }
-                } else {
-                    reqs.push(read_req(ty, l).map_err(|e| in_rule(&name, e))?);
-                }
-            }
-            rules.push(Rule {
-                name,
-                action: LootAction::from_code(code, data),
-                reqs,
-                per_day: None,
-            });
+            rules.push(Self::read_rule(l, version)?);
         }
-        // Extra blocks follow, each its name, its length and its body: salvage combining is read;
-        // any other is skipped by its length. A block that does not read ends the reading, the
-        // rules kept.
-        let mut salvage_combine = None;
-        while !l.eof() {
-            let name = l.line()?.trim().to_owned();
-            if name.is_empty() {
-                continue;
-            }
-            let Ok(len) = l.int().and_then(|n| {
-                usize::try_from(n).map_err(|_| ReadError("a negative length".into()))
-            }) else {
+        // A count too small loses no rule: what still reads as one is one, as in RynthAi.
+        while rules.len() < utl::MAX_RULES && utl::starts_rule(l.text, l.at, version) {
+            let at = l.at;
+            let Ok(r) = Self::read_rule(l, version) else {
+                l.at = at;
                 break;
             };
-            if name == "SalvageCombine" {
-                match Self::read_salvage_combine(l) {
-                    Ok(s) => salvage_combine = Some(s),
-                    Err(_) => break,
-                }
-            } else if name == "RynthKeepPerDay" {
-                if Self::read_per_day(l, &mut rules).is_err() {
-                    break;
-                }
-            } else {
-                let mut skipped = 0;
-                while skipped < len && !l.eof() {
-                    let Ok(line) = l.line() else { break };
-                    skipped += line.len() + 2;
-                }
+            rules.push(r);
+        }
+        // Extra blocks follow, each its name, its length and its body: salvage combining and
+        // Keep # per day are read, any other is skipped by its length. One that does not read is
+        // passed over, the rules kept.
+        let mut salvage_combine = None;
+        while !l.eof() {
+            let name = l.line()?.trim();
+            // A line with no length after it is no block's name.
+            let at = l.at;
+            let Some(len) = l.int().ok().and_then(|n| usize::try_from(n).ok()) else {
+                l.at = at;
+                continue;
+            };
+            let end = utl::block_end(l.text, l.at, name, len);
+            if name == utl::SALVAGE_BLOCK {
+                salvage_combine = Self::read_salvage_combine(l).ok().or(salvage_combine);
+            } else if name == utl::PER_DAY_BLOCK {
+                let _ = Self::read_per_day(l, &mut rules);
             }
+            l.at = end;
         }
         Ok(Self {
             rules,
@@ -923,6 +912,9 @@ impl Profile {
         let _version = l.int()?;
         let default = work_ranges(l.line()?);
         let count = l.int()?;
+        if count > utl::MOST_MATERIALS {
+            return Err(ReadError(format!("{count} materials to combine")));
+        }
         let mut materials = Vec::new();
         for _ in 0..count.max(0) {
             let material = l.int()?;

@@ -52,9 +52,12 @@ pub const LAYOUTS: &str = layout::LAYOUT;
 /// The character's table naming the files it has in use.
 pub const FILES_TABLE: &str = "files";
 
-/// A character's tables that are never part of a profile: its kept state, the lists it names and
-/// the files it has in use.
-pub const OWN_TABLES: [&str; 3] = ["kept", "lists", FILES_TABLE];
+/// The Meta Manager's table.
+const META_MANAGER: &str = super::super::meta_schedule::SECTION;
+
+/// A character's tables that are never part of a profile: its kept state, the lists it names, the
+/// files it has in use and its Meta Manager (RynthAi's `metamanager.json`).
+pub const OWN_TABLES: [&str; 4] = ["kept", "lists", FILES_TABLE, META_MANAGER];
 
 /// A Loaded files row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -244,6 +247,13 @@ fn same_but_case(a: &Path, b: &Path) -> bool {
         .eq_ignore_ascii_case(&b.to_string_lossy())
 }
 
+/// Whether `path`'s folder lists its very name, case and all.
+fn listed(path: &Path) -> bool {
+    path.parent()
+        .and_then(|d| files::list(d).ok())
+        .is_some_and(|l| l.iter().any(|p| p.file_name() == path.file_name()))
+}
+
 /// Rename `from` to `to` in its folder. A change of case alone goes through a copy kept beside
 /// it until the new name is written.
 ///
@@ -257,15 +267,25 @@ pub fn rename_file(from: &Path, to: &Path) -> Result<(), String> {
         return Err(format!("{} is its name already", file_name(to)));
     }
     let case_only = same_but_case(from, to);
-    if files::exists(to) && !case_only {
+    // On a disk whose names differ by case, the other case may be another file.
+    let another = !case_only || listed(from) && listed(to);
+    if files::exists(to) && another {
         return Err(format!("{} is there already", file_name(to)));
     }
     let bytes = files::read(from).map_err(|e| format!("{}: {e}", file_name(from)))?;
     if case_only {
         let keep = from.with_file_name(format!(".{}.renaming", file_name(from)));
         layout::write_file(&keep, &bytes)?;
-        files::remove_file(from).map_err(|e| e.to_string())?;
-        layout::write_file(to, &bytes)?;
+        files::remove_file(from).map_err(|e| {
+            let _ = files::remove_file(&keep);
+            e.to_string()
+        })?;
+        if let Err(e) = layout::write_file(to, &bytes) {
+            if layout::write_file(from, &bytes).is_ok() {
+                let _ = files::remove_file(&keep);
+            }
+            return Err(e);
+        }
         let _ = files::remove_file(&keep);
     } else {
         layout::write_file(to, &bytes)?;
@@ -303,12 +323,46 @@ pub fn writable(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Write `table` as a settings file at `path`, `format = 1` first, never over a newer Pyreal's.
+/// Whether `path` isn't there or reads: a damaged file is no more written over than a newer
+/// Pyreal's.
 ///
 /// # Errors
-/// [`writable`]'s, or the write's.
-pub fn write_table(path: &Path, table: &toml::Table) -> Result<(), String> {
+/// [`writable`]'s, or why it does not read.
+pub fn intact(path: &Path) -> Result<(), String> {
     writable(path)?;
+    if files::exists(path) {
+        read_table(path).map_err(|why| {
+            format!("{why}; it is never written over, so mend it or move it out of its folder")
+        })?;
+    }
+    Ok(())
+}
+
+/// Whether the profile or layout at `path` may be renamed.
+///
+/// # Errors
+/// A newer Pyreal wrote it.
+fn renamable(path: &Path) -> Result<(), String> {
+    writable(path).map_err(|_| {
+        format!(
+            "{} was written by a newer Pyreal, so it is never renamed",
+            file_name(path)
+        )
+    })
+}
+
+/// Write `table` as a settings file at `path`, `format = 1` first, never over a file that does
+/// not read or a newer Pyreal's.
+///
+/// # Errors
+/// [`intact`]'s, or the write's.
+pub fn write_table(path: &Path, table: &toml::Table) -> Result<(), String> {
+    intact(path)?;
+    put_table(path, table)
+}
+
+/// [`write_table`] over whatever is there, once its copy is kept.
+fn put_table(path: &Path, table: &toml::Table) -> Result<(), String> {
     layout::write_file(path, layout::write_doc(table).as_bytes())
 }
 
@@ -363,9 +417,14 @@ pub fn layouts_dir(f: &Files) -> PathBuf {
     f.layouts_dir()
 }
 
-/// The file of the profile or layout `name` in `dir`.
+/// The file of the profile or layout `name` in `dir`: the one of that very name when it is
+/// there, as a file copied in by hand has, else the safe name's.
 #[must_use]
 pub fn named_path(dir: &Path, name: &str) -> PathBuf {
+    let own = dir.join(format!("{name}.toml"));
+    if !name.contains(['/', '\\', ':']) && files::exists(&own) {
+        return own;
+    }
     dir.join(format!("{}.toml", safe_name(name)))
 }
 
@@ -484,7 +543,7 @@ pub fn point_lists(doc: &mut Doc, name: &str) {
 #[must_use]
 pub fn apply(doc: &Doc, profile: &toml::Table, name: &str) -> Doc {
     let mut out = Doc::default();
-    for key in ["kept", FILES_TABLE] {
+    for key in ["kept", FILES_TABLE, META_MANAGER] {
         if let Some(v) = doc.character.get(key) {
             out.character.insert(key.into(), v.clone());
         }
@@ -512,15 +571,26 @@ pub fn apply(doc: &Doc, profile: &toml::Table, name: &str) -> Doc {
 /// Every file `doc.save` writes may be written.
 ///
 /// # Errors
-/// One is a newer Pyreal's.
+/// One is a newer Pyreal's, or does not read.
 pub fn doc_writable(doc: &Doc, f: &Files) -> Result<(), String> {
-    writable(&f.character_path())?;
+    intact(&f.character_path())?;
     for kind in LIST_KINDS {
         if doc.lists.contains_key(kind) {
-            writable(&f.list_path(kind, &doc.list_name(kind)))?;
+            intact(&f.list_path(kind, &doc.list_name(kind)))?;
         }
     }
     Ok(())
+}
+
+/// The character's settings were all read, so a profile made of them is whole.
+fn doc_whole(doc: &Doc) -> Result<(), String> {
+    match doc.refused.first() {
+        Some((p, why)) => Err(format!(
+            "{} was not read, so what it holds would be missing: {why}",
+            file_name(p)
+        )),
+        None => Ok(()),
+    }
 }
 
 /// A layout as its file's table.
@@ -648,14 +718,18 @@ impl super::super::Native {
     /// Save the character's settings as profile `name`'s file.
     fn write_profile(&self, f: &Files, name: &str) -> Result<PathBuf, String> {
         let path = named_path(&profiles_dir(f), name);
+        doc_whole(&self.doc)?;
         write_table(&path, &snapshot(&self.doc))?;
         Ok(path)
     }
 
-    /// Load profile `name`, saving the one in use first when `save_left`.
+    /// Load profile `name`, saving the one in use first when `save_left`; settings under no
+    /// profile are kept in Deleted.
     fn load_profile(&mut self, f: &Files, name: &str, save_left: bool) -> Result<Done, String> {
         let path = named_path(&profiles_dir(f), name);
         let table = read_table(&path)?;
+        let mut new = apply(&self.doc, &table, name);
+        doc_writable(&new, f)?;
         let mut saved = String::new();
         if save_left {
             if let Some(left) = in_use(&self.doc, "profile").filter(|l| l != name) {
@@ -663,10 +737,22 @@ impl super::super::Native {
                     format!("Profile {left} could not be saved first, so nothing changed: {e}.")
                 })?;
                 saved = format!(" Profile {left} was saved first.");
+            } else if in_use(&self.doc, "profile").is_none() {
+                let own = snapshot(&self.doc);
+                if !own.is_empty() {
+                    doc_whole(&self.doc)?;
+                    let copy = deleted_path(
+                        &profiles_dir(f).join(file_name(&f.character_path())),
+                        &self.stamp_now(),
+                    );
+                    put_table(&copy, &own)?;
+                    saved = format!(
+                        " The settings before it are {PROFILES}/{DELETED}/{}.",
+                        file_name(&copy)
+                    );
+                }
             }
         }
-        let mut new = apply(&self.doc, &table, name);
-        doc_writable(&new, f)?;
         new.save(f)?;
         self.doc = new;
         self.settings_serial = super::super::next_serial();
@@ -710,23 +796,27 @@ impl super::super::Native {
                 let is_cur = cur
                     .as_deref()
                     .is_some_and(|c| named_path(&dir, c) == target);
+                let replaces = files::exists(&target) && !is_cur;
+                if replaces && !replace {
+                    return Err(format!(
+                        "A profile called {name} is there already: Save As again and choose Replace."
+                    ));
+                }
+                let mut doc = self.doc.clone();
+                point_lists(&mut doc, &name);
+                set_in_use(&mut doc, "profile", Some(&name));
+                doc_whole(&doc)?;
+                doc_writable(&doc, f)?;
                 let mut kept = String::new();
-                if files::exists(&target) && !is_cur {
-                    if !replace {
-                        return Err(format!(
-                            "A profile called {name} is there already: Save As again and choose Replace."
-                        ));
-                    }
+                if replaces {
                     writable(&target)?;
                     if let Some(k) = copy_to_deleted(&target, &self.stamp_now())? {
                         kept = format!(" Its old copy is {DELETED}/{}.", file_name(&k));
                     }
+                    put_table(&target, &snapshot(&self.doc))?;
+                } else {
+                    self.write_profile(f, &name)?;
                 }
-                self.write_profile(f, &name)?;
-                let mut doc = self.doc.clone();
-                point_lists(&mut doc, &name);
-                set_in_use(&mut doc, "profile", Some(&name));
-                doc_writable(&doc, f)?;
                 doc.save(f)?;
                 self.doc = doc;
                 let from =
@@ -743,6 +833,7 @@ impl super::super::Native {
                         "A profile called {name} is there already: pick it in the list, or use another name."
                     ));
                 }
+                doc_whole(&self.doc)?;
                 write_table(&path, &fresh(snapshot(&self.doc)))?;
                 match self.load_profile(f, &name, true) {
                     Ok(mut d) => {
@@ -762,12 +853,14 @@ impl super::super::Native {
                 let cur = cur.ok_or_else(|| need("rename"))?;
                 let name = clean_name(&name)?;
                 let from = named_path(&dir, &cur);
-                let to = named_path(&dir, &name);
-                rename_file(&from, &to)?;
+                let to = dir.join(format!("{name}.toml"));
                 let mut doc = self.doc.clone();
                 set_in_use(&mut doc, "profile", Some(&name));
                 point_lists(&mut doc, &name);
+                doc_whole(&doc)?;
                 doc_writable(&doc, f)?;
+                renamable(&from)?;
+                rename_file(&from, &to)?;
                 doc.save(f)?;
                 self.doc = doc;
                 Ok(Done::said(format!(
@@ -776,6 +869,7 @@ impl super::super::Native {
             }
             Act::Delete => {
                 let cur = cur.ok_or_else(|| need("move to Deleted"))?;
+                intact(&f.character_path())?;
                 let moved = move_to_deleted(&named_path(&dir, &cur), &self.stamp_now())?;
                 set_in_use(&mut self.doc, "profile", None);
                 self.save()?;
@@ -826,6 +920,7 @@ impl super::super::Native {
                 let is_cur = cur
                     .as_deref()
                     .is_some_and(|c| named_path(&dir, c) == target);
+                let table = layout_table(now()?);
                 let mut kept = String::new();
                 if files::exists(&target) && !is_cur {
                     if !replace {
@@ -837,8 +932,10 @@ impl super::super::Native {
                     if let Some(k) = copy_to_deleted(&target, &self.stamp_now())? {
                         kept = format!(" Its old copy is {DELETED}/{}.", file_name(&k));
                     }
+                    put_table(&target, &table)?;
+                } else {
+                    write_table(&target, &table)?;
                 }
-                write_table(&target, &layout_table(now()?))?;
                 note(self, Some(&name))?;
                 Ok(Done::said(format!(
                     "Saved this layout as {name}; it is the layout in use now.{kept}"
@@ -861,7 +958,10 @@ impl super::super::Native {
             Act::Rename(name) => {
                 let cur = cur.ok_or_else(|| need("rename"))?;
                 let name = clean_name(&name)?;
-                rename_file(&named_path(&dir, &cur), &named_path(&dir, &name))?;
+                let from = named_path(&dir, &cur);
+                intact(&f.character_path())?;
+                renamable(&from)?;
+                rename_file(&from, &dir.join(format!("{name}.toml")))?;
                 note(self, Some(&name))?;
                 Ok(Done::said(format!(
                     "Renamed layout {cur} to {name}; it is still the layout in use."
@@ -869,6 +969,7 @@ impl super::super::Native {
             }
             Act::Delete => {
                 let cur = cur.ok_or_else(|| need("move to Deleted"))?;
+                intact(&f.character_path())?;
                 let moved = move_to_deleted(&named_path(&dir, &cur), &self.stamp_now())?;
                 note(self, None)?;
                 Ok(Done::said(format!(
@@ -901,12 +1002,8 @@ impl super::super::Native {
             }
             Kind::Loot => {
                 let text = file.and_then(|n| {
-                    self.files.as_ref().and_then(|f| {
-                        files::read_to_string(
-                            &f.loot_dir().join(super::import::kept_name(n, "utl")),
-                        )
-                        .ok()
-                    })
+                    let f = self.files.as_ref()?;
+                    super::super::loot_edit::text_in(&f.loot_dir(), n)
                 });
                 match file {
                     Some(n) => self.looting.set_profile(n, text.as_deref()),

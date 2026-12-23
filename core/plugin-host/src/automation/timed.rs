@@ -176,13 +176,16 @@ impl TimedCommandSet {
             let Some(path) = &self.paths[i] else {
                 continue;
             };
-            match std::fs::read_to_string(path) {
-                Ok(text) => match parse(&text) {
-                    Ok(list) => self.lists[i] = list,
-                    Err(e) => problems.push(format!("{} ({}): {e}", scope.name(), path.display())),
-                },
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => problems.push(format!("{} ({}): {e}", scope.name(), path.display())),
+            let read = match std::fs::read_to_string(path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                r => r.map_err(|e| e.to_string()).and_then(|t| parse(&t)),
+            };
+            match read {
+                Ok(list) => self.lists[i] = list,
+                Err(e) => {
+                    super::files::layout::keep_damaged(path);
+                    problems.push(format!("{} ({}): {e}", scope.name(), path.display()));
+                }
             }
         }
         self.loaded = true;
@@ -260,7 +263,8 @@ pub fn serialize(list: &[TimedCommand]) -> String {
 /// # Errors
 /// The text is not JSON.
 pub fn parse(json: &str) -> Result<Vec<TimedCommand>, String> {
-    let doc: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let doc: serde_json::Value =
+        serde_json::from_str(json.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
     let Some(commands) = doc.get("commands").and_then(serde_json::Value::as_array) else {
         return Ok(Vec::new());
     };
@@ -449,6 +453,22 @@ mod tests {
     }
 
     #[test]
+    fn a_list_that_does_not_read_is_kept_beside_the_file_written_over_it() {
+        let dir = std::env::temp_dir().join(format!("pyreal-timed-damaged-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE_NAME);
+        std::fs::write(&path, "{\"version\":2,\"commands\":[{").unwrap();
+        let mut set = TimedCommandSet::default();
+        assert_eq!(set.load(&dir, &dir.join("a"), &dir.join("b")).len(), 1);
+        set.list_mut(TimedScope::Character).push(cmd("/say hi", 30));
+        set.mark_changed(TimedScope::Character, 0);
+        assert!(set.save_dirty().is_empty());
+        let kept = std::fs::read_to_string(dir.join(format!("{FILE_NAME}.damaged")));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(kept.unwrap_or_default(), "{\"version\":2,\"commands\":[{");
+    }
+
+    #[test]
     fn rynthais_files_read_back_and_version_one_minutes_become_seconds() {
         let list = vec![
             cmd("/say hi", 30),
@@ -468,6 +488,14 @@ mod tests {
         assert_eq!(TimedCommand::clamp_seconds(0.0), 1);
         assert_eq!(TimedCommand::clamp_seconds(f64::NAN), 600);
         assert_eq!(TimedCommand::clean_command("  a\r\nb  "), "a  b");
+    }
+
+    #[test]
+    fn a_list_saved_with_a_byte_order_mark_reads() {
+        let text =
+            "\u{feff}{\"version\":2,\"commands\":[{\"command\":\"/say hi\",\"seconds\":30}]}";
+        let list = parse(text).unwrap();
+        assert_eq!((list[0].command.as_str(), list[0].seconds), ("/say hi", 30));
     }
 
     #[test]
@@ -718,7 +746,10 @@ impl super::Native {
                 let c = &mut self.timed.list_mut(scope)[n - 1];
                 match field.as_str() {
                     "command" => c.command = TimedCommand::clean_command(&value),
-                    "seconds" => {
+                    // As it is typed: its next run keeps its time.
+                    "seconds" => c.seconds = TimedCommand::clamp_seconds(number()),
+                    // The box was left: the interval starts again.
+                    "every" => {
                         c.seconds = TimedCommand::clamp_seconds(number());
                         c.next_due_ms = 0;
                     }
@@ -773,6 +804,36 @@ mod word_tests {
 
     fn words(s: &str) -> Vec<String> {
         s.split_whitespace().map(str::to_owned).collect()
+    }
+
+    /// "600" typed over "30" passes through "6", which must not send the command in 6 seconds.
+    #[test]
+    fn an_interval_being_typed_keeps_the_next_run_until_the_box_is_left() {
+        use super::{TimedCommandScheduler, TimedRunState};
+        let dir = std::env::temp_dir().join(format!("pyreal-timed-typed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut n = Native::open(Some(&dir), "Thistledown", "Ethangar");
+        let _ = n.timed.load(&dir.join("c"), &dir.join("s"), &dir.join("a"));
+        n.timed_word(&words("add 300 /say hi")).unwrap();
+        let mut run = TimedCommandScheduler::default();
+        let mut tick = |n: &mut Native, now_ms: u64| {
+            let st = TimedRunState {
+                now_ms,
+                in_world: true,
+                portaling: false,
+                macro_running: true,
+            };
+            run.try_next(&mut n.timed, st).is_some()
+        };
+        assert!(!tick(&mut n, 1_000));
+        n.timed_word(&words("set 1 seconds 6")).unwrap();
+        assert!(!(2..20).any(|s| tick(&mut n, s * 1_000)));
+        n.timed_word(&words("set 1 seconds 600")).unwrap();
+        n.timed_word(&words("set 1 every 600")).unwrap();
+        assert!(!tick(&mut n, 20_000));
+        assert!(!tick(&mut n, 619_000));
+        assert!(tick(&mut n, 620_000));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -720,6 +720,13 @@ impl Net {
         std::mem::take(&mut self.heartbeat_pending).then(|| self.link_status.average_packet_loss())
     }
 
+    /// Seconds since the world server was last heard from; `None` with no connection to it.
+    #[must_use]
+    pub fn server_quiet(&self, now: LocalTime) -> Option<f64> {
+        let conn = self.connections.get(&self.world_recipient.0)?;
+        Some((now.0 - conn.receiver.local_time_last_got_data.0).max(0.0))
+    }
+
     /// One edge raised by transport connection removal.
     pub fn take_server_died(&mut self) -> bool {
         std::mem::take(&mut self.server_died_pending)

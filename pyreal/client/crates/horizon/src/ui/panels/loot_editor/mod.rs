@@ -352,9 +352,13 @@ impl LootEditorPanel {
             }
         }
         if let Some((name, doc)) = a.file {
+            // A rename changes the file's name alone: edits not saved stay.
+            let edits = (a.gone.is_some() && self.dirty())
+                .then(|| self.doc.take())
+                .flatten();
             let same = self.file.as_deref() == Some(name.as_str());
             self.file = Some(name);
-            self.doc = Some(doc.clone());
+            self.doc = Some(edits.unwrap_or_else(|| doc.clone()));
             self.saved = Some(doc);
             self.test_asked = None;
             self.rule_was = None;

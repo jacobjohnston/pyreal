@@ -33,6 +33,8 @@ pub struct TimedTyping {
     pub row: usize,
     pub field: u32,
     pub text: String,
+    /// Its text changed since the box was entered.
+    pub edited: bool,
 }
 
 impl Windows {
@@ -128,6 +130,8 @@ impl Windows {
         let mut words: Vec<Vec<String>> = Vec::new();
         ui.flush_text();
         ui.p.list.push_clip(area);
+        // Another box may be entered on the frame this one is left.
+        let was = self.timed_typing.clone();
         for (n, r) in rows.iter().enumerate() {
             #[allow(clippy::cast_precision_loss)] // LINT-OK: a few dozen rows.
             let y = top + n as f32 * row_h;
@@ -182,7 +186,7 @@ impl Windows {
             for (field, base, x, bw, shown, kind) in boxes {
                 let id = base + n32;
                 // While it is typed into, the box holds what was typed, not the list's copy.
-                let mut text = match &self.timed_typing {
+                let mut text = match &was {
                     Some(tt) if tt.list == list && tt.row == n && tt.field == base => {
                         tt.text.clone()
                     }
@@ -198,24 +202,36 @@ impl Windows {
                     id,
                     kind,
                 );
+                let held = |tt: &&TimedTyping| tt.list == list && tt.row == n && tt.field == base;
+                let edited = was.as_ref().filter(held).is_some_and(|tt| tt.edited);
                 if self.typing_field == id {
                     self.timed_typing = Some(TimedTyping {
                         list,
                         row: n,
                         field: base,
                         text: text.clone(),
+                        edited: text != before || edited,
                     });
                     if text != before && (base == COMMAND_FIELD || !text.trim().is_empty()) {
                         let mut w = vec!["set".to_owned(), number.clone(), field.to_owned()];
                         w.extend(text.split_whitespace().map(str::to_owned));
                         words.push(w);
                     }
-                } else if self
-                    .timed_typing
-                    .as_ref()
-                    .is_some_and(|tt| tt.list == list && tt.row == n && tt.field == base)
-                {
-                    self.timed_typing = None;
+                } else {
+                    if self.timed_typing.as_ref().filter(held).is_some() {
+                        self.timed_typing = None;
+                    }
+                    if edited && base == SECONDS_FIELD {
+                        // The interval starts again from the number the box was left at.
+                        let typed = text.trim();
+                        let left_at = if typed.is_empty() { &shown } else { typed };
+                        words.push(vec![
+                            "set".into(),
+                            number.clone(),
+                            "every".into(),
+                            left_at.to_owned(),
+                        ]);
+                    }
                 }
             }
             let only = r.macro_only;

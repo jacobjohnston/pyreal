@@ -453,6 +453,25 @@ fn the_file_is_read_at_start_written_on_every_change_and_read_again_when_another
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn a_file_saved_in_another_text_or_with_a_byte_order_mark_loses_no_hotkey() {
+    let dir = scratch("text");
+    let path = dir.join(FILE_NAME);
+    std::fs::write(
+        &path,
+        b"enabled=0\non\tF5\tcommand\t/say caf\xE9\non\tF6\tmeta\t\n",
+    )
+    .expect("written");
+    let mut h = Hotkeys::default();
+    h.load(Some(path.clone()));
+    h.add(bind("F11", "looting"));
+    let read = parse_file(&std::fs::read_to_string(&path).expect("read"));
+    assert_eq!(read.bindings.len(), 3);
+    assert_eq!(read.bindings[0].command, "/say caf\u{e9}");
+    assert!(!parse_file("\u{feff}enabled=0\n").enabled);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The press of `text`'s key, as the host gives it, with the modifiers held.
 fn press(h: &mut Hotkeys, text: &str, typing: bool) -> bool {
     let c = combo(text);

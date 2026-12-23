@@ -411,3 +411,89 @@ fn a_version_0_profile_given_a_requirement_only_version_1_holds_becomes_version_
     let text = super::text_of(&u).expect("reads back");
     assert!(text.starts_with("UTL\r\n1\r\n"));
 }
+
+#[test]
+fn a_replace_that_would_not_read_back_leaves_the_old_profile_where_it_is() {
+    let s = Scratch::new("replacebad");
+    let path = s.loot().join("Loot.utl");
+    let good = utl::write(&profile(vec![valuable("A", 1)]));
+    std::fs::write(&path, &good).expect("profile");
+    let mut n = s.native();
+    let mut bad = profile(vec![valuable("B", 1)]);
+    bad.rules[0].reqs[0][0] = "lots".into();
+    let r = n.loot_edit(LootEdit::SaveAs {
+        name: "Loot".into(),
+        utl: bad,
+        replace: true,
+    });
+    assert!(r.failed, "{r:?}");
+    assert_eq!(std::fs::read_to_string(&path).expect("file"), good);
+}
+
+/// A profile whose file no longer reads keeps its name, so the window's profile is still its own.
+#[test]
+fn a_rename_of_a_file_that_does_not_read_changes_nothing() {
+    let s = Scratch::new("rename-damaged");
+    let file = s.loot().join("Mine.utl");
+    std::fs::write(&file, utl::write(&profile(vec![valuable("Dear", 5)]))).expect("profile");
+    let mut n = s.native();
+    assert!(!n.loot_edit(LootEdit::Open("Mine.utl".into())).failed);
+    std::fs::write(&file, "UTL\n1\n5\nDear\n").expect("damaged");
+    let e = n.loot_edit(LootEdit::Rename {
+        from: "Mine.utl".into(),
+        to: "Yours".into(),
+    });
+    assert!(e.failed);
+    assert!(file.exists() && !s.loot().join("Yours.utl").exists());
+}
+
+/// Seeded edits to the shared profiles: what is written reads back as the rules and blocks the
+/// window holds, their Keep # per day windows included.
+#[test]
+fn seeded_edits_write_back_every_rule_and_block() {
+    let mut seed = 5u64;
+    let mut rnd = |n: usize| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from((seed >> 33) % n.max(1) as u64).unwrap_or(0)
+    };
+    for (name, bytes) in fixtures() {
+        let mut u = utl::read(&decode(&bytes).0).expect("reads");
+        for turn in 0..60 {
+            let n = u.rules.len();
+            match rnd(8) {
+                0 if n > 1 => {
+                    u.rules.remove(rnd(n));
+                }
+                1 if n > 1 => u.rules.swap(rnd(n), rnd(n)),
+                2 if n > 0 => {
+                    let r = u.rules[rnd(n)].clone();
+                    u.rules.insert(rnd(n), r);
+                }
+                3 => u.rules.push(valuable(
+                    ["", "0;1;7", "SalvageCombine", "\u{e9}t\u{e9}", "UTL", "5"][rnd(6)],
+                    -1,
+                )),
+                4 if n > 0 => {
+                    let r = &mut u.rules[rnd(n)];
+                    r.head = vec![0, 10, 7];
+                    r.keep_count = Some([0, 1, i64::from(i32::MAX)][rnd(3)]);
+                    r.reqs = vec![vec!["15".into()]];
+                }
+                5 => {
+                    let hours: Vec<Option<u32>> = (0..n).map(|i| [None, Some(24)][i % 2]).collect();
+                    u.blocks.retain(|b| b.name != utl::PER_DAY_BLOCK);
+                    u.blocks.extend(utl::per_day_block(&u.rules, &hours));
+                }
+                _ => {}
+            }
+            let mut fitted = u.clone();
+            fit_version(&mut fitted);
+            let text = super::text_of(&u).unwrap_or_else(|e| panic!("{name} turn {turn}: {e}"));
+            let back = utl::read(&text).expect("reads back");
+            assert_eq!(back, fitted, "{name} turn {turn}");
+            assert_eq!(utl::per_day_hours(&back), utl::per_day_hours(&u));
+        }
+    }
+}

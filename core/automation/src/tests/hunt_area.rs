@@ -2,6 +2,8 @@
 //! went is not sent again and again, the area is where the character stands each time the hunt
 //! goes on, and only what Auto-Combat would fight is walked to, its rule's priority first.
 
+use std::time::Duration;
+
 use pyreal_plugin_api::BotFeature;
 
 use crate::combat::{CombatSettings, MonsterRule, MonsterRules};
@@ -100,6 +102,32 @@ fn a_roaming_place_the_walk_stops_short_of_is_given_up_and_another_chosen() {
     );
 }
 
+/// A place at the water's edge: a walk that stops three meters from it counts as there, so the
+/// hunt goes on to the next place.
+#[test]
+fn a_roaming_place_the_walk_stops_just_short_of_is_not_walked_to_without_end() {
+    let mut b = Beat::new(vec![]);
+    area_here(&b, 60.0);
+    b.switch(BotFeature::Combat, true).expect("allowed");
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    for _ in 0..1800 {
+        b.run_for(0.1);
+        if let Some(to) = b.walks().last().copied() {
+            if b.short.iter().all(|(c, _)| c.across(&to) > 0.1) {
+                b.short.push((to, 3.0));
+            }
+        }
+    }
+    let walks = b.walks();
+    assert!(
+        most_in_a_row(&walks) <= 2,
+        "one place walked to {} times in a row, {} walks in all",
+        most_in_a_row(&walks),
+        walks.len()
+    );
+    assert!(places_walked(&walks) >= 6, "{}", places_walked(&walks));
+}
+
 /// A monster across water: the walk to it ends at the shore, out of Auto-Combat's reach. It is
 /// left alone a while, not walked to again and again.
 #[test]
@@ -180,7 +208,7 @@ fn a_monster_its_rule_leaves_alone_is_not_walked_to() {
                 priority: -1,
                 ..MonsterRule::default()
             }]),
-            ..CombatSettings::default()
+            ..crate::sample_combat::settings()
         },
         HuntSettings::default(),
         vec![left],
@@ -210,7 +238,7 @@ fn an_outdoor_hunt_goes_for_the_higher_priority_first() {
                 priority: 5,
                 ..MonsterRule::default()
             }]),
-            ..CombatSettings::default()
+            ..crate::sample_combat::settings()
         },
         HuntSettings {
             pick: HuntPick::Nearest,
@@ -275,7 +303,7 @@ fn a_monster_beside_the_character_past_the_areas_edge_is_fought() {
 fn a_monster_past_the_hunt_range_is_not_walked_to() {
     let far = Beat::at(0x8000_00a1, "Drudge Skulker", Beat::off(50.0, 0.0));
     let mut b = Beat::with(
-        CombatSettings::default(),
+        crate::sample_combat::settings(),
         HuntSettings {
             range: 40.0,
             roam: false,
@@ -314,7 +342,7 @@ fn an_area_of_anywhere_goes_for_a_monster_far_from_its_middle() {
 #[test]
 fn roaming_anywhere_stays_within_the_hunt_range_of_the_middle() {
     let mut b = Beat::with(
-        CombatSettings::default(),
+        crate::sample_combat::settings(),
         HuntSettings {
             range: 50.0,
             ..HuntSettings::default()
@@ -334,7 +362,7 @@ fn roaming_anywhere_stays_within_the_hunt_range_of_the_middle() {
 #[test]
 fn with_roaming_off_it_waits_where_it_is() {
     let mut b = Beat::with(
-        CombatSettings::default(),
+        crate::sample_combat::settings(),
         HuntSettings {
             roam: false,
             ..HuntSettings::default()
@@ -405,7 +433,7 @@ fn the_hunt_area_is_where_hunting_started_while_it_is_on() {
 #[test]
 fn a_dungeon_patrol_has_no_hunt_area() {
     let mut b = Beat::with(
-        CombatSettings::default(),
+        crate::sample_combat::settings(),
         HuntSettings {
             patrol: true,
             ..HuntSettings::default()
@@ -451,6 +479,36 @@ fn a_teleport_the_hunt_did_not_make_out_of_the_area_pauses_it_until_the_characte
         .log()
         .iter()
         .any(|l| l.ends_with("Back in the hunting area. Resuming.")));
+}
+
+/// A lag as the hunt walks: the server puts the character back on its own way, outside the area,
+/// or on ahead, where its last heading took it while nothing was heard.
+#[test]
+fn a_character_put_elsewhere_by_the_server_after_a_lag_hunts_on() {
+    for silent in [false, true] {
+        let mut b = Beat::new(vec![]);
+        area_here(&b, 60.0);
+        b.switch(BotFeature::Combat, true).expect("allowed");
+        b.switch(BotFeature::CombatRoam, true).expect("allowed");
+        for m in 0..=18_u8 {
+            b.stand(Beat::off(10.0 * f32::from(m), 0.0));
+            b.run_for(1.0);
+        }
+        if silent {
+            b.fight.world.obs.lagging_for = Duration::from_secs(10);
+            b.run_for(1.0);
+            b.fight.world.obs.lagging_for = Duration::ZERO;
+        }
+        let before = b.walks().len();
+        b.stand(Beat::off(if silent { 290.0 } else { 85.0 }, 0.0));
+        b.run_for(30.0);
+        assert!(b.walks().len() > before, "it hunts on: {:?}", b.log());
+        assert!(
+            !b.log().iter().any(|l| l.contains("A teleport it didn't")),
+            "{:?}",
+            b.log()
+        );
+    }
 }
 
 /// The player's own trip from Travel that ends outside the area pauses it the same way.

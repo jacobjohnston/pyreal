@@ -118,7 +118,7 @@ pub struct Observation {
     pub vitae: u32,
     pub experience: u64,
     pub luminance: u64,
-    /// The pack has no room for another item.
+    /// The pack has no room for more loot.
     pub pack_full: bool,
     /// A spell component an activity needs has run out.
     pub components_out: bool,
@@ -172,6 +172,11 @@ pub struct Observation {
     /// The character is in portal space: from the server's teleport until the client has placed
     /// it at its destination.
     pub portal_space: bool,
+    /// The server has yet to be told the character has arrived: from its teleport until the
+    /// tunnel has played out, some seconds after [`Self::portal_space`] ends.
+    pub arriving: bool,
+    /// The server refused a portal since the last tick as too soon after the last one.
+    pub portal_too_soon: bool,
     /// The character is off the ground: in a jump, or falling.
     pub airborne: bool,
     /// The client is recalling the character after a death: nothing new starts until it lands.
@@ -202,9 +207,6 @@ pub struct Observation {
     /// activity that heals (RynthAi's HealAt): buffs and Boost Loot weigh health against it. None
     /// where nothing heals, and nothing counts as under it then.
     pub heal_at: Option<u32>,
-    /// An activity switched on has a way to restore health now, filled by the controller each
-    /// tick.
-    pub heals_health: bool,
     /// Auto-Heal's lines, filled by the controller each tick from the activity that heals, for
     /// the ammunition top-off's wait for the vitals. None where nothing heals.
     pub vital_lines: Option<crate::heal::VitalLines>,
@@ -252,6 +254,8 @@ impl Default for Observation {
             journeys: Vec::new(),
             rooms: None,
             portal_space: false,
+            arriving: false,
+            portal_too_soon: false,
             airborne: false,
             recalling: false,
             travelling: false,
@@ -264,7 +268,6 @@ impl Default for Observation {
             looting: false,
             heal_at: None,
             vital_lines: None,
-            heals_health: false,
             turn: None,
             wall: None,
         }
@@ -294,6 +297,13 @@ pub trait World {
     fn cancel(&mut self, _id: ActionId) {
         self.halt();
     }
+    /// Stop as [`Self::halt`] does, for a pause or the run's end: the attack the engine started,
+    /// which repeats after its answer, is aborted too.
+    fn end_fight(&mut self) {
+        self.halt();
+    }
+    /// Abort the attack the engine started, and leave everything else going.
+    fn end_attack(&mut self) {}
     /// The engine stopped waiting for the action `id`, which had no answer in its time: the world
     /// lets go of it if it still holds it, as RynthAi's pacer does, and leaves the rest alone.
     fn timed_out(&mut self, _id: ActionId) {}

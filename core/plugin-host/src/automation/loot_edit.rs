@@ -148,6 +148,15 @@ pub fn decode(bytes: &[u8]) -> (String, Encoding) {
     }
 }
 
+/// The text of the profile `name` in the loot folder `dir`: the file of that very name when it
+/// is there, as one copied in by hand has, else its safe name's.
+#[must_use]
+pub fn text_in(dir: &Path, name: &str) -> Option<String> {
+    let own = path_in(dir, name).ok().filter(|p| disk::exists(p));
+    let path = own.unwrap_or_else(|| dir.join(super::files::import::kept_name(name, "utl")));
+    disk::read(&path).ok().map(|b| decode(&b).0)
+}
+
 /// `text` in `enc`; a character Latin-1 has not makes the file UTF-8.
 #[must_use]
 pub fn encode(text: &str, enc: Encoding) -> Vec<u8> {
@@ -393,6 +402,8 @@ impl Native {
                 let name = file_name(&name)?;
                 let path = path_in(&dir, &name)?;
                 let mut said = String::new();
+                // Before the old one is moved: a profile that would not read back replaces none.
+                text_of(&utl)?;
                 if disk::exists(&path) {
                     if !replace {
                         return Ok(LootEdited {
@@ -445,26 +456,21 @@ impl Native {
                 }
                 let bytes =
                     disk::read(&old).map_err(|e| format!("{from} couldn't be read: {e}."))?;
-                disk::write(&new, &bytes).map_err(|e| format!("{to} couldn't be written: {e}."))?;
-                if !to.eq_ignore_ascii_case(&from) {
-                    disk::remove_file(&old)
-                        .map_err(|e| format!("{from} couldn't be renamed: {e}."))?;
-                }
+                let (text, enc) = decode(&bytes);
+                let u = utl::read(&text).map_err(|e| format!("{from} doesn't read: {e}."))?;
+                super::files::named::rename_file(&old, &new)
+                    .map_err(|e| format!("{from} couldn't be renamed: {e}."))?;
                 let enc = self
                     .loot_edit
                     .seen
                     .remove(&from.to_lowercase())
-                    .map_or_else(|| decode(&bytes).1, |(_, e)| e);
-                self.loot_edit
-                    .seen
-                    .insert(to.to_lowercase(), (bytes.clone(), enc));
+                    .map_or(enc, |(_, e)| e);
+                self.loot_edit.seen.insert(to.to_lowercase(), (bytes, enc));
                 let mut said = format!("Renamed {from} to {to}.");
                 if self.in_use(&from) {
                     self.point_loot_at(Some(&to))?;
                     said.push_str(" Auto-Loot uses it under its new name.");
                 }
-                let (text, _) = decode(&bytes);
-                let u = utl::read(&text).map_err(|e| format!("{to} doesn't read: {e}."))?;
                 Ok(LootEdited {
                     file: Some(Loaded { name: to, utl: u }),
                     said,

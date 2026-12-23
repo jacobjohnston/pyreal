@@ -1,6 +1,6 @@
 //! Auto-Combat through the real client over a scripted world that fights back: the fights' events
 //! from the server's own messages, targets by the monster rules and by id, a cleave's three kills
-//! looted, debuffs from a wand before the sword, stepping back, the gate, the rules file and the
+//! looted, debuffs from a wand before the sword, the gate, the rules file and the
 //! Test button, and a Luau plugin hearing the events.
 
 use pyreal_automation::{MonsterRule, MonsterRules};
@@ -65,13 +65,44 @@ fn rig(
     objects: Vec<ScriptedObject>,
     fights: ScriptedFights,
 ) -> (PluginRun, pyreal_dat::testing::ScratchDir) {
+    rig_on(PluginRun::new(), name, files, objects, fights)
+}
+
+/// [`rig`] on a run of its own.
+fn rig_on(
+    run: PluginRun,
+    name: &str,
+    files: &[(&str, &str)],
+    objects: Vec<ScriptedObject>,
+    fights: ScriptedFights,
+) -> (PluginRun, pyreal_dat::testing::ScratchDir) {
     let dir = pyreal_dat::testing::ScratchDir::new(name).expect("a scratch folder");
     let auto = dir.path().join("automation");
     std::fs::create_dir_all(&auto).expect("the automation folder");
     for (f, text) in files {
         std::fs::write(auto.join(f), text).expect("a settings file");
     }
-    let mut run = PluginRun::new().with_fights(fights);
+    // The scenes are laid out for a 20 metre range, the nearest monster first and a fixed 85
+    // percent aimed high: those go in ahead of what a scene's own file says.
+    let own = files
+        .iter()
+        .find(|(f, _)| *f == "auto-combat.toml")
+        .map_or("", |(_, text)| text);
+    let mut laid = String::new();
+    for line in [
+        "range = 20",
+        "ranking = \"nearest\"",
+        "power = 85",
+        "height = \"high\"",
+    ] {
+        let key = line.split(' ').next().unwrap_or(line);
+        if !own.lines().any(|l| l.trim_start().starts_with(key)) {
+            laid.push_str(line);
+            laid.push('\n');
+        }
+    }
+    std::fs::write(auto.join("auto-combat.toml"), laid + own).expect("the combat settings");
+    let mut run = run.with_fights(fights);
     run.host().set_automation_dir(Some(dir.path().to_owned()));
     let mut all = vec![sword()];
     all.extend(objects);
@@ -303,10 +334,11 @@ fn the_items_windows_wand_is_the_one_taken_up_for_the_debuffs_through_the_client
     dir.cleanup().expect("cleaned up");
 }
 
+/// RynthAi has no step back from a fight: the character stays and fights on.
 #[test]
-fn a_vital_falling_fast_steps_back_through_the_client() {
+fn a_vital_falling_fast_makes_no_step_back_through_the_client() {
     let (mut run, mut dir) = rig(
-        "auto-combat-stay-alive",
+        "auto-combat-no-step-back",
         &[],
         vec![monster(0x8000_0541, "Drudge Skulker", (0.0, 0.01), 100_000)],
         ScriptedFights::new(1),
@@ -320,11 +352,8 @@ fn a_vital_falling_fast_steps_back_through_the_client() {
     run.advance(8.0);
     let now = run.player_place().expect("placed");
     let moved = ((now.0 - start.0).powi(2) + (now.1 - start.1).powi(2)).sqrt();
-    assert!(
-        moved > 0.03,
-        "stepped back from the drudge: {start:?} to {now:?}"
-    );
-    assert_eq!(attacked(&run).len(), before, "no attack while recovering");
+    assert!(moved < 0.005, "it stayed: {start:?} to {now:?}");
+    assert!(attacked(&run).len() > before, "the fight went on");
     dir.cleanup().expect("cleaned up");
 }
 
@@ -365,9 +394,19 @@ end)
         run.console("test.tank"),
         ["peace\tfalse\tautomation_running"]
     );
-    // Stepping back, Auto-Combat moves the character: the plugin's movement waits too.
-    run.set_vitals((150, 400), (400, 400), (400, 400));
-    run.advance(4.0);
+    // The monster gone, the hunt roams with the character: the plugin's movement waits too.
+    run.remove(0x8000_0545);
+    let centre = run
+        .player_position()
+        .map(|p| pyreal_plugin_host::automation::inventory::place_of(&p));
+    run.host()
+        .set_where_to_hunt(pyreal_plugin_host::automation::hunt::WhereToHunt {
+            centre,
+            radius: 30,
+            ..Default::default()
+        });
+    switch(&mut run, BotFeature::CombatRoam);
+    run.advance(6.0);
     assert_eq!(
         run.console("test.tank"),
         [
@@ -814,5 +853,67 @@ dirty_fighting_then = \"medium\"
         last(&mut run).as_deref(),
         Some("Auto-Combat: attacking Drudge Skulker medium at 85 percent.")
     );
+    dir.cleanup().expect("cleaned up");
+}
+
+/// Stop on the RynthSuite window ends the attack Auto-Combat started, which repeats after its
+/// answer, whether the last swing was answered or not; Resume fights on. An attack that is not
+/// automation's goes on.
+#[test]
+fn stop_ends_the_repeating_attack_auto_combat_started_and_no_other() {
+    use pyreal_client_model::Request;
+    let drudge = 0x8000_05F2;
+    let cancels = |run: &PluginRun| {
+        run.requests()
+            .iter()
+            .filter(|r| matches!(r, Request::CancelAttack(_)))
+            .count()
+    };
+    let stances = |run: &PluginRun| {
+        run.requests()
+            .iter()
+            .filter(|r| matches!(r, Request::ChangeCombatMode(_)))
+            .count()
+    };
+    // Paused in a swing, and in the moment after its answer.
+    for (name, more) in [("stop-in-swing", 0.0), ("stop-after-swing", 0.55)] {
+        let (mut run, mut dir) = rig_on(
+            PluginRun::new().with_repeating_attacks(),
+            name,
+            &[],
+            vec![monster(drudge, "Training Dummy", (0.005, 0.0), 1_000_000)],
+            ScriptedFights::new(1),
+        );
+        run.world_mut().always_repeat_attacks(true);
+        switch(&mut run, BotFeature::Combat);
+        let mut waited = 0;
+        while attacked(&run).len() < 3 {
+            run.advance(0.05);
+            waited += 1;
+            assert!(waited < 400, "{name}: it attacks: {:?}", run.sent());
+        }
+        run.advance(more);
+        let (cancelled, stance) = (cancels(&run), stances(&run));
+        run.host().ask_automation(Ask::Pause);
+        run.advance(0.2);
+        let swings = attacked(&run).len();
+        assert_eq!(cancels(&run), cancelled + 1, "{name}: one abort");
+        run.advance(8.0);
+        assert_eq!(attacked(&run).len(), swings, "{name}: no swing after");
+        assert_eq!(cancels(&run), cancelled + 1, "{name}: and no other abort");
+        assert_eq!(stances(&run), stance, "{name}: the stance is left alone");
+        run.host().ask_automation(Ask::Resume);
+        run.advance(3.0);
+        assert!(attacked(&run).len() > swings, "{name}: it fights on");
+        dir.cleanup().expect("cleaned up");
+    }
+    // The player's own attack under way, with nothing for Auto-Combat to fight.
+    let (mut run, mut dir) = rig("stop-players-own", &[], Vec::new(), ScriptedFights::new(1));
+    switch(&mut run, BotFeature::Combat);
+    run.advance(1.0);
+    run.world_mut().combat.repeat_attacking = true;
+    run.host().ask_automation(Ask::Pause);
+    run.advance(0.2);
+    assert_eq!(cancels(&run), 0, "the player's attack is left alone");
     dir.cleanup().expect("cleaned up");
 }

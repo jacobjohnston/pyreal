@@ -272,6 +272,14 @@ impl Watchdog {
         }
     }
 
+    /// Count on from what `old` counted in the run.
+    pub(crate) fn go_on_from(&mut self, old: &Self) {
+        self.last_check = old.last_check;
+        self.deaths_seen = old.deaths_seen;
+        self.deaths.clone_from(&old.deaths);
+        self.no_components.clone_from(&old.no_components);
+    }
+
     /// The game refused a cast for missing components at `now` (RynthAi's OnNoComponentsChat).
     pub fn no_components(&mut self, now: Duration) {
         self.no_components.push_back(now);

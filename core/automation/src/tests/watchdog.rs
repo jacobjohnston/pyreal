@@ -6,8 +6,8 @@ use pyreal_plugin_api::{AutoDomain, BotFeature, BotRule, DomainRule};
 
 use super::{action, Rig, TestActivity};
 use crate::{
-    ActionKind, Clock, Escalation, HardStop, InputKind, LineKind, Log, Phase, Place, Priority,
-    Settings, Signal,
+    ActionKind, Clock, Escalation, HardStop, Hold, InputKind, LineKind, Log, Phase, Place,
+    Priority, Settings, Signal,
 };
 
 fn stalling(r: &mut Rig, f: BotFeature, signals: &[Signal]) -> super::Shared {
@@ -178,6 +178,31 @@ fn a_retry_forgets_the_action_in_flight() {
     assert_eq!(r.auto.watchdog().ladder(), Some(Escalation::Retry));
     r.after(0.5);
     assert_eq!(r.world.sent.len(), 2, "sent again after the retry");
+}
+
+/// Walks refused the moment they are sent run into the limit on moves again and again, which is no
+/// progress.
+#[test]
+fn refused_actions_held_at_their_limit_are_no_progress() {
+    let mut r = Rig::new();
+    let a = stalling(&mut r, BotFeature::Combat, &[Signal::Moved]);
+    a.borrow_mut().repeat = Some(action(ActionKind::Move, "walking to room 2"));
+    let mut held = false;
+    // Until past the ladder's four steps of 30 seconds.
+    for _ in 0..200 * 15 {
+        r.after(1.0 / 15.0);
+        held |= r.auto.hold() == Some(Hold::RateLimited(ActionKind::Move));
+        if let Some(id) = r.world.sent.last().map(|(id, _)| *id) {
+            r.world.answer(id, Err("no_path"));
+        }
+    }
+    assert!(held, "the limit on moves was met");
+    assert!(
+        matches!(r.auto.phase(), Phase::Stopped(_)),
+        "{:?}, ladder {:?}",
+        r.auto.phase(),
+        r.auto.watchdog().ladder()
+    );
 }
 
 #[test]
@@ -604,4 +629,52 @@ fn three_refusals_for_missing_components_within_a_minute_stop_the_run() {
             assert_eq!(r.auto.phase(), Phase::Running, "{gaps:?}");
         }
     }
+}
+
+/// An engine with other settings takes the run over: its hours and deaths go on, and a run
+/// started after that one ended counts from its own start.
+#[test]
+fn a_run_taken_over_keeps_its_hours_and_its_deaths() {
+    let limits = crate::Limits {
+        session: Some(Duration::from_secs(7200)),
+        deaths: 3,
+        ..crate::Limits::default()
+    };
+    let took_over = |deaths: u32| {
+        let mut r = Rig::new();
+        r.auto.set_limits(limits.clone());
+        stalling(&mut r, BotFeature::Loot, &[]);
+        r.run(3500.0, 10.0);
+        r.world.obs.deaths = deaths;
+        r.run(1.0, 1.0);
+        let clock: std::sync::Arc<dyn crate::Clock> = r.clock.clone();
+        let settings = Settings {
+            limits: limits.clone(),
+            ..Settings::default()
+        };
+        let auto = crate::Automation::new(clock, settings, Log::in_memory());
+        let old = std::mem::replace(&mut r.auto, auto);
+        r.auto.go_on_run(&old);
+        r
+    };
+    let mut r = took_over(2);
+    stalling(&mut r, BotFeature::Loot, &[]);
+    r.run(30.0, 1.0);
+    assert_eq!(r.auto.phase(), Phase::Running);
+    r.world.obs.deaths = 3;
+    r.run(2.0, 1.0);
+    assert!(matches!(r.auto.phase(), Phase::Stopped(_)), "the deaths");
+
+    let mut r = took_over(0);
+    stalling(&mut r, BotFeature::Loot, &[]);
+    r.run(3600.0, 10.0);
+    assert_eq!(r.auto.phase(), Phase::Running);
+    r.run(200.0, 10.0);
+    assert!(matches!(r.auto.phase(), Phase::Stopped(_)), "the hours");
+
+    let mut r = took_over(0);
+    r.tick();
+    stalling(&mut r, BotFeature::Loot, &[]);
+    r.run(3900.0, 10.0);
+    assert_eq!(r.auto.phase(), Phase::Running, "a run of its own");
 }

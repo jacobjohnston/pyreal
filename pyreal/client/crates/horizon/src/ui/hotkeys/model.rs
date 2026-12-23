@@ -1201,7 +1201,7 @@ pub fn serialize(file: &HotkeyFile) -> String {
 #[must_use]
 pub fn parse_file(text: &str) -> HotkeyFile {
     let mut file = HotkeyFile::default();
-    for raw in text.split('\n') {
+    for raw in text.trim_start_matches('\u{feff}').split('\n') {
         let line = raw.trim_end_matches('\r');
         if line.trim().is_empty() || line.trim_start().starts_with('#') {
             continue;

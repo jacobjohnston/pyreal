@@ -160,6 +160,12 @@ fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
+/// The file's text: UTF-8, else one byte a character, as an editor that keeps no UTF-8 saves it.
+fn text_of(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes)
+        .unwrap_or_else(|e| e.into_bytes().into_iter().map(char::from).collect())
+}
+
 impl Hotkeys {
     /// The hotkeys kept in `path`, read now; none kept anywhere without one.
     pub fn load(&mut self, path: Option<PathBuf>) {
@@ -172,9 +178,14 @@ impl Hotkeys {
             return;
         };
         self.seen = modified(path);
-        self.file = std::fs::read_to_string(path)
-            .map(|t| parse_file(&t))
-            .unwrap_or_default();
+        match std::fs::read(path) {
+            Ok(b) => self.file = parse_file(&text_of(b)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.file = HotkeyFile::default();
+            }
+            // The hotkeys held stay: the next change would write none over the player's.
+            Err(e) => tracing::warn!("hotkeys: could not read {}: {e}", path.display()),
+        }
     }
 
     /// Where the file is kept.

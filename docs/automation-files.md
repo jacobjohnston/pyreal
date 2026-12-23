@@ -72,6 +72,10 @@ wrote it; the defaults are used in its place and **the file is never written ove
 Pyreal's settings survive an older one. A file with no format line, or one that does not read as
 TOML, is refused the same way. Each file holds at most 1 MB.
 
+The files a world teaches or RynthAi shares, which are not TOML (`weakness-learned.tsv`,
+`loot_per_day.json` and the Timed Commands lists), start afresh when they do not read. A copy of the
+file that did not read is kept first, as `<name>.damaged` beside it.
+
 ## A character's file
 
 `<ServerName>/Character/<character>.toml` has a table per feature, named after the file the feature's
@@ -86,7 +90,7 @@ monsters = "Swamp"
 buff-profiles = "default"
 
 [auto_combat]                # range, height, power, weapon, weapons, caster, selected_first,
-range = 30.0                 # level_skills, give_up_seconds, [auto_combat.stay_alive],
+range = 30.0                 # level_skills, give_up_seconds,
                              # [auto_combat.kite] (metres 20, tag_first true: how far a
                              # pull-away drags a monster, and whether it is hit first) and
                              # [auto_combat.summons] (summon false, range 5 metres, monsters 1,
@@ -150,7 +154,8 @@ families = ["Blood Drinker", "Defender"]
 [hunt]                       # Where to Hunt: route (a file in Nav/), radius (metres, 0 to
                              # 2000, 0 anywhere), range (metres, 175), roam, pick (nearest,
                              # pack or experience), on_login (Hunt On Login: Auto-Combat and
-                             # Hunting an area go on at login), centre =
+                             # Hunting an area go on at login, in a dungeon the Dungeon
+                             # Patrol), centre =
                              # { cell, x, y, z } (none: where the character stands when Hunting
                              # an area goes on), arrive (how near a route's point is reached,
                              # metres, 1.5). How a route is walked (RynthAi's Steering):
@@ -265,8 +270,8 @@ The file changes when the player turns a switch, presses a toggle, pauses or res
 Auto-Combat off takes Keep Hunting While I Am Away with it, and no other switch. A pause stays,
 whatever is switched meanwhile, until the player resumes. Stop All and the panic key leave every switch off
 and the run not paused; the toggles stay. A stop of the watchdog's (deaths, the run's hours, the
-world's session limit, a lag, a disconnect and the rest) leaves the switches as they were and sets
-`paused` with `paused_why`, such as "Automation is paused
+world's session limit, a lag, a disconnect and the rest) leaves the switches as they were, the meta's
+among them, and sets `paused` with `paused_why`, such as "Automation is paused
 because it stopped after 3 deaths in an hour."; the next login asks the switches again through the
 world's rules and pauses with that line. Switching a feature on after a stop begins a new run: the
 file then keeps what is on, not paused. A timed pause is never kept. A
@@ -364,6 +369,9 @@ The editor writes a standard `.utl` that VTank, RynthAi and VTClassic's other re
   it is.
 - A file is written in the text it was read in: UTF-8, with its byte order mark if it had one, or
   Latin-1. Before it is written, the profile must read back as one Auto-Loot can use.
+- Lengths are written in characters, as VTank counts them, and read in characters or in bytes. Where
+  a length fits neither (RynthAi writes salvage combining with none), the lines say where it ends. Rules
+  past the count at the top of the file are read too, as RynthAi reads them.
 - The file a save replaces is kept beside it as `<name>.bak`. A save over a file that changed on
   disk since it was opened asks first.
 - A switched-off rule keeps VTank's switch (type 9999, `true`). A version 0 profile is written as
@@ -398,8 +406,8 @@ file menu (Save, Save As, New, Rename, Move to Deleted, Open folder, Reload). Th
 **Profiles.** `Character/Profiles/<name>.toml` is a whole settings profile: `format = 1`, then
 every feature's table of the character's file with the lists it uses written in (`monsters`,
 `buff_profiles`, `heal` and the rest, as `[lists]` names them), so the file stands on its own. It
-leaves out what a character keeps for itself: `[kept]` (the switches, the pause), `[lists]` and
-`[files]`, and which meta is on. The character's file says the profile it has in use:
+leaves out what a character keeps for itself: `[kept]` (the switches, the pause), `[lists]`,
+`[files]`, `[meta_schedule]` (the Meta Manager) and which meta is on. The character's file says the profile it has in use:
 
 ```toml
 [files]
@@ -408,8 +416,9 @@ layout = "Wide"
 ```
 
 That is per character and comes back at the next login. Choosing a profile in the list first saves
-the one in use (a change since it was saved is not lost), then puts the chosen profile's tables in
-the character's file, keeping `[kept]`, `[files]` and the meta that is on, and points `[lists]` at
+the one in use (a change since it was saved is not lost), or, with none in use, keeps a copy of the
+settings in `Profiles/Deleted`, then puts the chosen profile's tables in
+the character's file, keeping `[kept]`, `[files]`, `[meta_schedule]` and the meta that is on, and points `[lists]` at
 lists named after the profile (`Character/Lists/<kind>/<profile>.toml`), so two profiles never write over each
 other's lists. The engine then reads the character's file again as an import does: the features
 that were on stay on, and nothing is torn down partway through an action. Save writes the settings
@@ -430,6 +439,7 @@ back where it starts. The layout in use is the character's `[files] layout`.
 extension) and uses the copy; Rename and Move to Deleted act on the file in use and keep the
 character's choice pointing at it (or at none). Save and New are greyed with why: routes are kept as
 they are recorded, and Pyreal has no loot or meta editor. Reload reads the folder again.
+A route that was read only in part is kept whole as `<name>.nav.bak` before an edit is written over it.
 
 **Buff profiles** are entries of the `buff-profiles` list, not files: Save, Save As, New, Rename and
 Move to Deleted are greyed with why; Open folder opens `Buffs/` and Reload reads the
@@ -437,9 +447,12 @@ character's settings again.
 
 **The rules for every file menu.** A name is trimmed and quotes and a known extension dropped, and
 then kept to letters, digits, spaces, `-`, `_` and `'`, at most 64 characters; nothing else, no path
-separator or dot, ever reaches a path, so a name never leaves its folder. Every write goes to a file
+separator or dot, ever reaches a path, so a name never leaves its folder. A file copied in by hand
+keeps the name it has, and is found by it. Every write goes to a file
 beside the one written and is then renamed over it, so a file is never left half written. A file of
-a newer format is never written over, loaded or renamed. Save As over another file asks first, and
+a newer format is never written over, loaded or renamed. One that does not read is never written
+over either: a profile is not saved while a list it needs is damaged, nor loaded over a damaged
+character file or list. Save As over another file asks first, and
 that file's old copy is kept in `Deleted/` before it is replaced. Nothing is ever deleted for good:
 Move to Deleted moves the file to `Deleted/<name>.<yyyy-MM-dd_HHmmss>.<ext>` beside it (with
 ` (2)`, ` (3)` after the time if one of that name is there already), as RynthAi does; it is moved
@@ -502,13 +515,13 @@ units, a larger one in metres; a percent up to 1 is a share of 100):
 | `DefaultMeleeAttackHeight` | `auto_combat.height`: 1 high, 2 medium, 3 low |
 | `SpellDiffExcessThreshold-Hunt` | `auto_combat.spell_margin` (kept; `level_skills` picks the spell) |
 | `SpellDiffExcessThreshold-Buff` | `auto_buff.skill_margin` (kept; `level_skills` picks the spell) |
-| `RebuffTimeRemainingSeconds`, `IdleBuffTopoffTimeSeconds` | `auto_buff.rebuff_minutes`, `idle_minutes` |
+| `RebuffTimeRemainingSeconds`, `IdleBuffTopoffTimeSeconds`, `IdleBuffTopoff` | `auto_buff.rebuff_minutes`, `idle_minutes` (0 while it is off, with `idle_margin_minutes` kept) |
 | `RefillWornMana`, `RefillWornMana-Item-ManaPercent` | `auto_buff.recharge.on`, `below_percent` |
 | `Recharge-Norm-HitP`, `-Stam`, `-Mana` | `auto_heal.health_below`, `stamina_below`, `mana_below` |
 | `Recharge-NoTarg-HitP`, `-Stam`, `-Mana` | `auto_heal.health_idle_below`, `stamina_idle_below`, `mana_idle_below` |
 | `MinimumHealKitSuccessChance` | `auto_heal.min_chance` |
-| `LootFellowCorpses`, `CorpseApproachRange-Max`, `CombineSalvage` | `auto_loot.rynth_loot_from` (`fellowship` or `my kills`), `rynth_range_max_yards` (made yards), `rynth_combine_salvage` |
-| `NavCloseStopRange` | `follow.range` |
+| `LootAllCorpses`, `LootFellowCorpses`, `CorpseApproachRange-Max`, `CombineSalvage` | `auto_loot.rynth_loot_from` (`all corpses`, `fellowship` or `my kills`), `rynth_range_max_yards` (made yards), `rynth_combine_salvage` |
+| `NavCloseStopRange` | `follow.range` and `hunt.arrive` |
 | `StopMacroOnDeath` | `keep_hunting.after_death`: on is `stop` |
 
 RynthAi's combat and navigation ranges are metres, though its window calls them yards; only its
@@ -533,7 +546,7 @@ them), `TargetLock`, `TargetSelection` (0 weakest, 1 nearest, 2 farthest, 3 leas
 `MeleeAttackPower` and `MissileAttackPower` (less than 0 is `auto`), `WeaponSwapMinHealthPct`,
 `UseRecklessness`,
 `VariablePowerMin`, `VariablePowerMax`, `DfHeightRotation`, `DfHeightOrder`, `DfDefaultHeight`,
-`TargetNoProgressTimeoutSec` (its 0, off, is left out), `DebuffAllBeforeAttacking` to `debuff_all`,
+`TargetNoProgressTimeoutSec` (0 is off), `DebuffAllBeforeAttacking` to `debuff_all`,
 `WeaponSwapMinGainPct` to `swap_gain_percent`, `WeaponSwapSettleMs` to `switch_wait_ms`, `SlayerMatchesElement` to `slayer_element`, `WieldUnlistedWandWhenNoneListed` to `unlisted_casters`, `BlacklistAttempts` to `tries`, `BlacklistCastSettleMs`
 to `attack_settle_ms`, `BlacklistTimeoutSec` to `unreached_seconds`, `PetElement` to
 `[auto_combat.summons].element` (empty is the monster's own choice), and `EnableRaycasting`,
@@ -554,9 +567,16 @@ item), `DeathRecallSpellId`, `DeathRecallItem`, `LowCompsRecall`, `LowCompsTaper
 `fellowship.manage` and `open_on_create`; `LootChestsMacroOffLeaveOpen` to
 `auto_loot.rynth_pickup_leave_open`; `RearmAfterVitals` and `CastDispelSelf` to Auto-Heal's
 `weapons_back` and `cast_dispel_self`; `ApproachRange` to Auto-Combat's `approach` (its yards are
-metres); `SalvageWithoutPanel` to `auto_loot.rynth_salvage_without_panel`. `UseBuffItems`,
-`UseDispelItems` and `LootChestsMacroOff` come in only when off: one that is on is listed as left
-out, for you to turn on yourself. Options RynthAi saves and never reads itself (the Tier 2 tuning
+metres); `SalvageWithoutPanel` to `auto_loot.rynth_salvage_without_panel`; the looter's other rows
+(`CorpseApproachRangeMin`, `WalkToCorpseMin`, `LootMode`, `LootByNames`, the six loot timers and the
+rest) to their `rynth_` keys in Auto-Loot; `OutdoorHuntRange`, `OutdoorHuntRadius`, `OutdoorHuntPick`
+and `OutdoorHuntRoam` to Where to Hunt; `EscapeHazards`, `StopMacroOnNoComponents` and
+`StopMacroWhenPackFull` to Staying Safe; the Hitting the Environment settings to
+`[auto_combat.environment]`. `EmergencyHealOn` and `StaminaToHealthOn` off make their lines 0.
+`UseBuffItems`, `UseDispelItems`, `LootChestsMacroOff`, `UnboxAetheriaWhenIdle`, `HuntOnLogin` and
+`PatrolOnLogin` come in only when off: one that is on is listed as left out, for you to turn on
+yourself. One with a row in the Settings window that no import carries, as AutoVendor's, is listed
+with where to set it. Options RynthAi saves and never reads itself (the Tier 2 tuning
 and the like) are passed over without a mention.
 
 ## Command words
@@ -591,13 +611,14 @@ files.
 | VTank option | Sets |
 |---|---|
 | `AttackDistance` | Auto-Combat's range |
-| `ApproachDistance` | Auto-Combat's Approach Range: how near the walk round to a monster out of sight comes |
+| `ApproachDistance` | Auto-Combat's Approach Range, kept for metas to read and set. As in RynthAi, the fighting doesn't use it |
 | `CastDispelSelf`, `UseDispelItems` | Auto-Heal's Cast Dispel Self and Use Dispel Items |
 | `DefaultMeleeAttackHeight` | Auto-Combat's attack height (1 high, 2 medium, 3 low) |
 | `SummonPets`, `PetMonsterDensity` | Auto-Combat's pet summoning, and how many monsters bring a pet out |
 | `AutoAttackPower` | Auto-Combat's power: automatic, or set |
 | `IdlePeaceMode` | Auto-Combat's Peace Mode When Idle |
 | `LootPriorityBoost`, `LootFellowCorpses`, `LootAllCorpses`, `CombineSalvage`, `ReadUnknownScrolls`, `CorpseApproachRange-Max` | Auto-Loot's Boost Loot, Loot From (the two switches together), combined salvage bags, learning scrolls and range (made yards) |
+| `AutoStack`, `AutoCram`, `LootOnlyRareCorpses` | Auto-Loot's Auto Stack and Auto Cram, and its Loot Only Rare Corpses |
 | `NavCloseStopRange` | the nav reach |
 | `OpenDoors`, `NavPriorityBoost` | opening doors while navigating, and a route going ahead of fighting and looting |
 | `Recharge-Norm-HitP`, `-Stam`, `-Mana`, `Recharge-NoTarg-HitP`, `-Stam`, `-Mana` | Auto-Heal's lines, in a fight and idle |
@@ -605,8 +626,7 @@ files.
 | `EnableMeta` | the meta's own switch (off turns the meta off) |
 
 Asked of an option Pyreal has nothing for, the answer says so and why: `DoorOpenRange`,
-`DoorIDRange`, `LootOnlyRareCorpses`, `AutoStack`, `AutoCram`,
-`StopMacroOnDeath` (Staying Safe sets that), and every other VTank option.
+`DoorIDRange`, `StopMacroOnDeath` (Staying Safe sets that), and every other VTank option.
 UtilityBelt's `/ub opt set vtank.patchexpressionengine` needs nothing here and is taken as done.
 
 A meta's own lines answer more words than the chat bar does: the words that act on the world go
@@ -647,6 +667,29 @@ recall step uses the same recall; with none chosen it passes over that step.
 
 With `recall_low_components` on, a run in which tapers (all kinds together) fall to `low_tapers`,
 or any one kind of scarab but Diamond falls to `low_scarabs`, is stopped and recalls to the
-lifestone, once a run. A recall the game refuses (too busy with a cast, say) is tried again every 8
-seconds, at most 5 times in a minute, until it lands. A kind counts only once it has been seen in the pack during that run, and a
+lifestone. Each kind does that once: a run started again with it still low goes on, and chat says
+so once, until the kind has been over its line and falls again. A recall the game refuses (too busy with a cast, say) is tried again every 8
+seconds, at most 5 times in a minute, until it lands. A kind counts only once it has been seen in the pack since login, and a
 line of 0 is off.
+
+The stops of Pyreal's own are in `[keep_hunting]` too, each key there only where it differs from its
+default. Each stop starts off. It fires once the run has seen it not hold, so a run that begins over
+the line goes on.
+
+| Stop | Switch | Line | Recall after it |
+| --- | --- | --- | --- |
+| Too encumbered | `stop_encumbered` | `encumbered_at` (100 percent) | `encumbered_recall` |
+| Healing kits low | `stop_low_kits` | `low_kits` (2) | `low_kits_recall` |
+| Ammunition low for 15 seconds | `stop_low_ammo` | `low_ammo` (50) | `low_ammo_recall` |
+| High vitae | `stop_vitae` | `vitae_at` (10 percent) | `vitae_recall` |
+| The route's end, or a dungeon explored | `stop_route_end` | | `route_end_recall` |
+| `components_stop` | | | `no_components_recall` |
+| `recall_low_components` | | | `low_components_recall` (`lifestone`) |
+| `pack_full_stops` | | | `pack_full_recall` |
+| The time limit, or no progress | | | `other_stop_recall` |
+
+A recall is `none` (the default but for low components), `lifestone` (the `/lifestone` command), or a
+spell's number: `1635` Lifestone Recall, `48` Primary Portal Recall, `2647` Secondary Portal Recall,
+`2645` Portal Recall. It is tried until it lands, at most 5 times in a minute, once for a stop. A
+spell takes up a wand from the pack and goes to magic mode first. Stop, Pause, Panic or a new run
+calls it off.

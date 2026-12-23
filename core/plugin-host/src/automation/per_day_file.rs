@@ -8,12 +8,32 @@ use pyreal_automation::rynth_loot::per_day::{PerDay, Pick};
 /// The file's name, in the character's folder.
 pub const FILE_NAME: &str = "loot_per_day.json";
 
+/// The most units one pickup in the file counts for, so a rule's pickups add up in a `u32`.
+const MOST_UNITS: u32 = 100_000;
+
+/// The pickups kept at `path`, none when it isn't there. A file that does not read is kept beside
+/// itself, for the counts from now on are written over it.
+///
+/// # Errors
+/// It is there and does not read.
+pub fn load(path: &std::path::Path, now_ms: u64) -> Result<PerDay, String> {
+    use pyreal_client_runtime::platform::files;
+    if !files::exists(path) {
+        return Ok(PerDay::default());
+    }
+    files::read_to_string(path)
+        .map_err(|e| e.to_string())
+        .and_then(|t| read(&t, now_ms))
+        .inspect_err(|_| super::files::layout::keep_damaged(path))
+}
+
 /// The pickups the file holds, those older than a week dropped.
 ///
 /// # Errors
 /// Not JSON of this shape.
 pub fn read(text: &str, now_ms: u64) -> Result<PerDay, String> {
-    let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let v: serde_json::Value =
+        serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
     let rules = v
         .get("rules")
         .and_then(serde_json::Value::as_object)
@@ -29,7 +49,9 @@ pub fn read(text: &str, now_ms: u64) -> Result<PerDay, String> {
                         let n = p.get("n").and_then(serde_json::Value::as_u64).unwrap_or(1);
                         Some(Pick {
                             at_ms: at,
-                            units: u32::try_from(n.max(1)).unwrap_or(u32::MAX),
+                            units: u32::try_from(n.max(1))
+                                .unwrap_or(MOST_UNITS)
+                                .min(MOST_UNITS),
                         })
                     })
                     .collect()
@@ -115,7 +137,37 @@ impl super::Native {
 
 #[cfg(test)]
 mod tests {
-    use super::{read, write};
+    use super::{load, read, write, FILE_NAME, MOST_UNITS};
+
+    #[test]
+    fn counts_that_do_not_read_are_kept_beside_the_file_written_over_them() {
+        let dir = std::env::temp_dir().join(format!("pyreal-perday-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("folder");
+        let path = dir.join(FILE_NAME);
+        assert!(load(&path, 0).is_ok(), "none yet");
+        let damaged = r#"{"version":1,"rules":{"Maps":[{"at":"#;
+        std::fs::write(&path, damaged).expect("written");
+        assert!(load(&path, 0).is_err());
+        let kept = std::fs::read_to_string(dir.join(format!("{FILE_NAME}.damaged")));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(kept.unwrap_or_default(), damaged);
+    }
+
+    /// A pickup in the last frame before a logout.
+    #[test]
+    fn counts_not_yet_written_are_written_at_the_logout() {
+        let dir = std::env::temp_dir().join(format!("pyreal-perday-out-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("folder");
+        let path = dir.join(FILE_NAME);
+        let mut n = crate::automation::Native::open(None, "Leafcull", "Alba");
+        n.per_day_file = Some((path.clone(), 0));
+        let now = n.engine.wall().unix_ms;
+        n.per_day.lock().expect("the counts").record("Maps", 1, now);
+        n.flush_learned();
+        let kept = load(&path, now).map(|s| s.count("Maps", 24, now));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(kept, Ok(1));
+    }
 
     #[test]
     fn rynthais_file_reads_and_writes_back_the_same() {
@@ -127,5 +179,26 @@ mod tests {
         assert!(back.contains(r#""at":"2026-11-22T10:00:00Z""#), "{back}");
         assert_eq!(read(&back, now).unwrap().count("Treasure Maps", 24, now), 3);
         assert!(read("[1]", now).is_err());
+    }
+
+    #[test]
+    fn counts_saved_with_a_byte_order_mark_read() {
+        let now = pyreal_automation::clock::parse_utc("2026-11-22T12:00:00Z").unwrap();
+        let text = "\u{feff}{\"version\":1,\"rules\":{\"Maps\":[{\"at\":\"2026-11-22T10:00:00Z\",\"n\":2}]}}";
+        let s = read(text, now).expect("read");
+        assert_eq!(s.count("Maps", 24, now), 2);
+    }
+
+    /// Counts no pack could hold add up to a huge one, never round to a small one.
+    #[test]
+    fn huge_counts_in_the_file_stay_huge() {
+        let now = pyreal_automation::clock::parse_utc("2026-11-22T12:00:00Z").unwrap();
+        let pick = r#"{"at":"2026-11-22T10:00:00Z","n":4294967295}"#;
+        let many = vec![pick; 5_000].join(",");
+        let text = format!(r#"{{"version":1,"rules":{{"Maps":[{many}],"maps":[{pick}]}}}}"#);
+        let mut s = read(&text, now).expect("read");
+        s.record("Maps", 5, now);
+        assert!(s.count("Maps", 24, now) >= MOST_UNITS);
+        assert!(s.next_free("Maps", 24, 2, now).is_some());
     }
 }

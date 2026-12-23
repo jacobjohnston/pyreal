@@ -193,5 +193,8 @@ pub fn best_bomb<'w>(
     weapons: &'w [Weapon],
     share: &dyn Fn(DamageType) -> Option<f32>,
 ) -> Option<(&'w Weapon, DamageType, f32)> {
-    best_weapon(weapons.iter().filter(|w| w.arm == Arm::Thrown), share)
+    let bombs = weapons
+        .iter()
+        .filter(|w| w.arm == Arm::Thrown && !w.improvised);
+    best_weapon(bombs, share)
 }

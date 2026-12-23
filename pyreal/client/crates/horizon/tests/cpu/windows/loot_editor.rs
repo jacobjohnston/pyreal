@@ -697,6 +697,27 @@ fn save_as_asks_before_it_replaces_a_file_and_new_rename_and_delete_ask_for_thei
     assert_eq!(files(&mut h), vec![LootEditRequest::New("Fresh".into())]);
 }
 
+/// A rename moves the file as it is on disk: the edits not saved stay open under the new name.
+#[test]
+fn a_rename_keeps_the_edits_not_saved() {
+    let state = in_world();
+    let mut h = opened(&state);
+    click(&mut h, &state, "remove 0");
+    frames(&mut h, &state, 2);
+    let edits = edited(&h);
+    assert!(edits != doc() && h.ui.windows.loot_editor.dirty());
+    h.ui.windows.loot_editor.answer(LootEditAnswer {
+        file: Some(("Yours.utl".into(), doc())),
+        said: "Renamed Mine.utl to Yours.utl.".into(),
+        gone: Some(FILE.into()),
+        ..LootEditAnswer::default()
+    });
+    frames(&mut h, &state, 2);
+    assert!(edited(&h) == edits);
+    assert!(h.ui.windows.loot_editor.dirty());
+    assert!(shows_part(&h, "Yours.utl"));
+}
+
 #[test]
 fn another_profile_is_opened_from_the_list_asking_first_when_there_are_edits() {
     let state = in_world();

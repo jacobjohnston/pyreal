@@ -40,7 +40,9 @@ pub fn kind_says(key: &str) -> &'static str {
         }
         "stone" | "charge" => "Recharge Items refills worn gear from it.",
         "pet" => "Auto-Combat summons combat pets from it.",
-        "lockpick" => "Kept for RynthAi; Pyreal picks no locks yet.",
+        "lockpick" => {
+            "Auto-Unlock Doors and Loot Nearby Chests use any lockpick you carry, listed or not."
+        }
         _ => "Kept for RynthAi; nothing in Pyreal uses it.",
     }
 }

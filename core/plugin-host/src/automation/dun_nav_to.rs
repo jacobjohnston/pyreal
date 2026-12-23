@@ -108,6 +108,19 @@ pub struct WalkTrip {
     pub begun: bool,
 }
 
+impl WalkTrip {
+    /// The features it took off.
+    pub fn features(&self) -> impl Iterator<Item = BotFeature> {
+        [
+            (BotFeature::Combat, self.combat),
+            (BotFeature::Loot, self.looting),
+            (BotFeature::SelfBuff, self.buffing),
+        ]
+        .into_iter()
+        .filter_map(|(f, on)| on.then_some(f))
+    }
+}
+
 /// What a trip's frame sees (`WalkTripEndReason`'s reads).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TripFacts {
@@ -199,10 +212,44 @@ pub struct DunNavTo {
 }
 
 impl DunNavTo {
+    /// The walk not laid yet is dropped with everything stopped.
+    pub fn cancel_start(&mut self) {
+        self.wanted = None;
+        self.sent = None;
+    }
+
     /// Whether the travel's answer `id` is this walk's.
     #[must_use]
     pub fn owns(&self, id: u64) -> bool {
         self.sent.as_ref().is_some_and(|s| s.id == id)
+    }
+
+    /// `kept` as it is without the trip, for the character's file (`ForgetWalkTrip`).
+    pub fn as_before(&self, mut kept: super::kept::Kept) -> super::kept::Kept {
+        if let Some(t) = &self.trip {
+            kept.on.extend(t.features());
+            if !t.run_was_on && !kept.paused {
+                kept.set_paused(true);
+            }
+        }
+        kept
+    }
+
+    /// Whether the meta was on before the trip.
+    #[must_use]
+    pub fn took_meta_off(&self) -> bool {
+        self.trip.as_ref().is_some_and(|t| t.meta)
+    }
+
+    /// The trip ended by its settings being read again.
+    pub const fn take_trip(&mut self) -> Option<WalkTrip> {
+        self.trip.take()
+    }
+
+    /// Whether its walk-only trip is the route walked.
+    #[must_use]
+    pub const fn on_trip(&self) -> bool {
+        self.trip.is_some()
     }
 }
 
@@ -461,7 +508,7 @@ impl super::Native {
 
     /// The trip's end looked for, once a frame (`TickWalkTrip`).
     fn walk_trip_step(&mut self, f: &Facts<'_>) {
-        let Some(t) = self.dun_nav_to.trip.as_mut() else {
+        let Some(t) = &self.dun_nav_to.trip else {
             return;
         };
         let facts = TripFacts {
@@ -474,6 +521,13 @@ impl super::Native {
             route_on: f.route_on,
             landblock: f.here.map(|h| u16::try_from(h.cell >> 16).unwrap_or(0)),
         };
+        self.trip_step(facts);
+    }
+
+    fn trip_step(&mut self, facts: TripFacts) {
+        let Some(t) = self.dun_nav_to.trip.as_mut() else {
+            return;
+        };
         if facts.running && facts.route_on {
             t.begun = true;
         }
@@ -481,9 +535,21 @@ impl super::Native {
             return;
         };
         let t = self.dun_nav_to.trip.take().expect("a trip");
+        // The whole run was stopped: the switches on would start it again.
+        if !self.engine.is_allowed()
+            || matches!(self.engine.phase(), pyreal_automation::Phase::Stopped(_))
+        {
+            if self.engine.hard_stop().is_some() {
+                self.kept.on.extend(t.features());
+            }
+            let line = format!("Walk-only trip to {} ended (the run was stopped).", t.label);
+            cat_log!(info, "automation", LogCat::Navigation, "{line}");
+            self.world.told.push(line);
+            return;
+        }
         self.restore_trip_switches(&t);
         // Someone else's route now: the run is theirs, only the switches go back.
-        let stopped = why != "another route was loaded" && !t.run_was_on && f.running;
+        let stopped = why != "another route was loaded" && !t.run_was_on && facts.running;
         if stopped {
             self.asks.push(super::Ask::Pause);
         }

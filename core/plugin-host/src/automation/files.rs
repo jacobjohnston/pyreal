@@ -45,6 +45,8 @@ pub fn stays_inside(name: &str) -> bool {
 }
 
 #[cfg(test)]
+mod hostile_tests;
+#[cfg(test)]
 mod named_tests;
 #[cfg(test)]
 mod suite_tests;

@@ -69,6 +69,20 @@ fn an_action_with_no_answer_times_out_and_the_activity_hears_it() {
 }
 
 #[test]
+fn an_action_the_host_gave_up_on_says_how_long_it_waited() {
+    let mut r = Rig::new();
+    let b = buff(&mut r);
+    let use_it = action(ActionKind::Use, "opening the Chest");
+    b.borrow_mut().repeat = Some(use_it.with_timeout(Duration::from_secs(20)));
+    r.on(BotFeature::SelfBuff).unwrap();
+    r.tick();
+    r.world.answer_last(Err("timeout"));
+    r.after(10.0);
+    let line = "buff: opening the Chest had no answer from the game within 10 seconds.";
+    assert!(r.lines(LineKind::Decision).contains(&line.to_owned()));
+}
+
+#[test]
 fn a_route_leg_the_navigation_still_walks_has_no_timeout() {
     // RynthAi's route walk has no timeout: it gets itself unstuck for as long as it takes.
     let mut r = Rig::new();

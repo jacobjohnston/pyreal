@@ -192,6 +192,54 @@ fn a_profile_holds_the_settings_and_lists_but_nothing_of_the_character_own() {
     assert_eq!(monster.len(), 2, "the monster list is written in");
 }
 
+/// RynthAi's `metamanager.json` is the character's: a countdown goes on, and one a profile was
+/// saved with does not run out again.
+#[test]
+fn a_profile_loaded_leaves_the_meta_managers_rules_and_countdowns() {
+    let s = Scratch::new("manager");
+    let rules = |ends: u32| {
+        format!("[meta_schedule]\nenabled = true\n[[meta_schedule.rules]]\nmeta = \"Quest\"\ntrigger = \"countdown\"\ncountdown_ends_unix_ms = {ends}\n")
+    };
+    write(
+        &files(&s.0).character_path(),
+        &format!("format = 1\n[auto_heal]\nhealth_below = 55\n{}", rules(7)),
+    );
+    write(
+        &s.0.join("Thistledown/Character/Profiles/Swamp.toml"),
+        &format!("format = 1\n[auto_heal]\nhealth_below = 70\n{}", rules(3)),
+    );
+    let mut n = login(&s.0);
+    act(&mut n, Kind::Profile, Act::Choose("Swamp".into()));
+    let back = files(&s.0).load();
+    let kept = back.section("meta_schedule");
+    let ends = kept["rules"][0]["countdown_ends_unix_ms"].as_integer();
+    assert_eq!(ends, Some(7));
+    assert!(!named::snapshot(&back).contains_key("meta_schedule"));
+}
+
+/// Settings under no profile have no file of their own to be saved to.
+#[test]
+fn a_profile_chosen_over_settings_under_no_profile_keeps_a_copy_of_them() {
+    let s = Scratch::new("under-none");
+    character(&s.0, 55, "Drudge");
+    write(
+        &s.0.join("Thistledown/Character/Profiles/Swamp.toml"),
+        "format = 1\n[auto_heal]\nhealth_below = 70\n",
+    );
+    let mut n = login(&s.0);
+    let d = act(&mut n, Kind::Profile, Act::Choose("Swamp".into()));
+    assert!(d.line.contains("Deleted/Mira."), "{}", d.line);
+    let copy = std::fs::read_dir(s.0.join("Thistledown/Character/Profiles/Deleted"))
+        .expect("Deleted")
+        .filter_map(Result::ok)
+        .map(|e| read(&e.path()))
+        .collect::<String>();
+    assert!(
+        copy.contains("health_below = 55") && copy.contains("Drudge"),
+        "{copy}"
+    );
+}
+
 #[test]
 fn save_as_names_a_profile_written_format_one_and_the_character_keeps_its_name() {
     let s = Scratch::new("saveas");
@@ -536,4 +584,251 @@ fn with_no_settings_folder_nothing_is_offered() {
     assert_eq!(n.named_list(Kind::Profile), None);
     assert_eq!(n.named_folder(Kind::Layout), None);
     assert!(n.named(Kind::Profile, Act::Save, None).is_err());
+}
+
+/// A settings file cut in the middle, as a crash or a hand edit leaves one.
+const DAMAGED: &str = "format = 1\n[auto_heal]\nhealth_below = 33\n[[monster\n";
+
+#[test]
+fn a_damaged_character_file_or_list_is_never_written_over_by_a_profile() {
+    let s = Scratch::new("damaged");
+    let f = files(&s.0);
+    character(&s.0, 55, "Drudge");
+    let swamp = f.profiles_dir().join("Swamp.toml");
+    write(&swamp, "format = 1\n[auto_heal]\nhealth_below = 80\n");
+    write(&f.character_path(), DAMAGED);
+    let mut n = login(&s.0);
+    let e = n
+        .named(Kind::Profile, Act::Choose("Swamp".into()), None)
+        .expect_err("refused");
+    assert!(e.contains("Mira.toml"), "{e}");
+    assert_eq!(read(&f.character_path()), DAMAGED);
+    assert!(n.named(Kind::Profile, save_as("Other"), None).is_err());
+    assert!(!f.profiles_dir().join("Other.toml").exists());
+
+    // The list the profile goes into.
+    character(&s.0, 55, "Drudge");
+    let list = f.list_path("monsters", "Swamp");
+    write(&list, DAMAGED);
+    let mut n = login(&s.0);
+    let e = n
+        .named(Kind::Profile, Act::Choose("Swamp".into()), None)
+        .expect_err("refused");
+    assert!(e.contains("Swamp.toml"), "{e}");
+    assert_eq!(read(&list), DAMAGED);
+    assert_eq!(heal_line(&login(&s.0)), Some(55), "nothing changed");
+}
+
+#[test]
+fn a_profile_keeps_its_monster_rules_when_the_list_of_the_character_is_damaged() {
+    let s = Scratch::new("damagedlist");
+    let f = files(&s.0);
+    character(&s.0, 55, "Drudge");
+    write(
+        &f.profiles_dir().join("Swamp.toml"),
+        "format = 1\n[auto_heal]\nhealth_below = 80\n",
+    );
+    let mut n = login(&s.0);
+    act(&mut n, Kind::Profile, save_as("Town"));
+    let town = f.profiles_dir().join("Town.toml");
+    let kept = read(&town);
+    assert!(kept.contains("Drudge"));
+    write(&f.list_path("monsters", "Town"), DAMAGED);
+    let mut n = login(&s.0);
+    for a in [Act::Save, Act::Choose("Swamp".into())] {
+        assert!(n.named(Kind::Profile, a.clone(), None).is_err(), "{a:?}");
+        assert_eq!(read(&town), kept, "{a:?}");
+    }
+    // Read again, the profile has nothing to lose, but the damaged list stays as it is.
+    assert!(n.named(Kind::Profile, Act::Reload, None).is_err());
+    assert_eq!(read(&f.list_path("monsters", "Town")), DAMAGED);
+}
+
+#[test]
+fn a_damaged_profile_is_not_saved_over_and_a_replace_keeps_its_copy() {
+    let s = Scratch::new("damagedprofile");
+    let f = files(&s.0);
+    character(&s.0, 55, "Drudge");
+    let mut n = login(&s.0);
+    act(&mut n, Kind::Profile, save_as("Town"));
+    let town = f.profiles_dir().join("Town.toml");
+    write(&town, DAMAGED);
+    assert!(n.named(Kind::Profile, Act::Save, None).is_err());
+    assert_eq!(read(&town), DAMAGED);
+    act(&mut n, Kind::Profile, save_as("Other"));
+    act(
+        &mut n,
+        Kind::Profile,
+        Act::SaveAs {
+            name: "Town".into(),
+            replace: true,
+        },
+    );
+    assert!(read(&town).contains("Drudge"));
+    assert_eq!(
+        read(&f.profiles_dir().join("Deleted/Town.2026-12-06_153012.toml")),
+        DAMAGED
+    );
+}
+
+#[test]
+fn a_file_of_a_newer_format_is_not_renamed_and_a_rename_that_cannot_be_kept_changes_nothing() {
+    let s = Scratch::new("renamenewer");
+    let f = files(&s.0);
+    character(&s.0, 55, "Drudge");
+    let mut n = login(&s.0);
+    act(&mut n, Kind::Profile, save_as("Swamp"));
+    n.named(
+        Kind::Layout,
+        save_as("Hunting"),
+        Some(&LayoutDoc::default()),
+    )
+    .expect("saved");
+    let profile = f.profiles_dir().join("Swamp.toml");
+    let layout = f.layouts_dir().join("Hunting.toml");
+    let newer = "format = 9\n";
+    write(&profile, newer);
+    write(&layout, newer);
+    for kind in [Kind::Profile, Kind::Layout] {
+        let e = n
+            .named(kind, Act::Rename("Marsh".into()), None)
+            .expect_err("refused");
+        assert!(e.contains("newer Pyreal"), "{e}");
+    }
+    assert_eq!(read(&profile), newer);
+    assert_eq!(read(&layout), newer);
+    // The character's file is a newer Pyreal's by now, so it can't take the new name.
+    write(&profile, "format = 1\n");
+    write(&layout, "format = 1\n");
+    write(&f.character_path(), newer);
+    for kind in [Kind::Profile, Kind::Layout] {
+        assert!(n.named(kind, Act::Rename("Marsh".into()), None).is_err());
+        assert!(n.named(kind, Act::Delete, None).is_err());
+    }
+    assert!(profile.exists() && layout.exists());
+    assert_eq!(read(&f.character_path()), newer);
+}
+
+#[test]
+fn a_file_copied_in_by_hand_loads_whatever_its_name() {
+    let s = Scratch::new("handnames");
+    let f = files(&s.0);
+    character(&s.0, 55, "Drudge");
+    write(
+        &f.profiles_dir().join("Main.v2 (old).toml"),
+        "format = 1\n[auto_heal]\nhealth_below = 80\n",
+    );
+    write(&f.layouts_dir().join("Wide 3.5.toml"), "format = 1\n");
+    write(
+        &f.loot_dir().join("Main.v2 (old).utl"),
+        "UTL\n1\n1\nKeep\n\n0;1;1003\n5\n100\n",
+    );
+    let mut n = login(&s.0);
+    act(&mut n, Kind::Profile, Act::Choose("Main.v2 (old)".into()));
+    act(&mut n, Kind::Layout, Act::Choose("Wide 3.5".into()));
+    let mut n = login(&s.0);
+    assert_eq!(heal_line(&n), Some(80));
+    n.point_loot_at(Some("Main.v2 (old).utl")).expect("chosen");
+    assert_eq!(n.looting.profile_name(), Some("Main.v2 (old).utl"));
+    act(&mut n, Kind::Loot, Act::Reload);
+    assert_eq!(n.looting.profile_name(), Some("Main.v2 (old).utl"));
+    assert_eq!(
+        login(&s.0).looting.profile_name(),
+        Some("Main.v2 (old).utl")
+    );
+}
+
+#[test]
+fn a_loot_profile_in_latin_1_still_loots_after_it_is_read_again_or_renamed() {
+    let s = Scratch::new("latinloot");
+    let path = files(&s.0).loot_dir().join("Old.utl");
+    write(&path, "");
+    std::fs::write(
+        &path,
+        b"UTL\r\n1\r\n1\r\nCaf\xE9\r\n\r\n0;1;1003\r\n5\r\n100\r\n",
+    )
+    .expect("written");
+    write(
+        &files(&s.0).character_path(),
+        "format = 1\n[auto_loot]\nprofile = \"Old.utl\"\n",
+    );
+    let mut n = login(&s.0);
+    assert_eq!(n.looting.profile_name(), Some("Old.utl"));
+    act(&mut n, Kind::Loot, Act::Reload);
+    assert_eq!(n.looting.profile_name(), Some("Old.utl"));
+    act(&mut n, Kind::Loot, Act::Rename("Older".into()));
+    assert_eq!(n.looting.profile_name(), Some("Older.utl"));
+}
+
+/// A disk whose names differ by case, as on Linux, holding what a test writes.
+mod cased {
+    use pyreal_client_runtime::platform::files::{install, FileHost, DISK};
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+    use std::io;
+    use std::path::{Path, PathBuf};
+
+    thread_local! {
+        static KEPT: RefCell<BTreeMap<PathBuf, Vec<u8>>> = const { RefCell::new(BTreeMap::new()) };
+    }
+
+    /// Whether writing `p` fails: a file named Full.
+    fn full(p: &Path) -> bool {
+        p.file_stem().is_some_and(|s| s == "FULL")
+    }
+
+    pub fn get(p: &Path) -> Option<Vec<u8>> {
+        KEPT.with_borrow(|k| k.get(p).cloned())
+    }
+
+    /// Runs `f` with these files alone.
+    pub fn with(files: &[(&Path, &[u8])], f: impl FnOnce()) {
+        KEPT.with_borrow_mut(|k| {
+            *k = files
+                .iter()
+                .map(|(p, b)| (p.to_path_buf(), b.to_vec()))
+                .collect();
+        });
+        install(FileHost {
+            read: |p| get(p).ok_or_else(|| io::ErrorKind::NotFound.into()),
+            write: |p, b| {
+                if full(p) {
+                    return Err(io::ErrorKind::StorageFull.into());
+                }
+                KEPT.with_borrow_mut(|k| k.insert(p.to_owned(), b.to_vec()));
+                Ok(())
+            },
+            list: |_| Ok(KEPT.with_borrow(|k| k.keys().cloned().collect())),
+            exists: |p| get(p).is_some(),
+            is_file: |p| get(p).is_some(),
+            remove_file: |p| {
+                KEPT.with_borrow_mut(|k| k.remove(p))
+                    .map(|_| ())
+                    .ok_or_else(|| io::ErrorKind::NotFound.into())
+            },
+            make_dirs: |_| Ok(()),
+            ..DISK
+        });
+        f();
+        install(DISK);
+    }
+}
+
+#[test]
+fn a_rename_of_case_alone_never_replaces_another_file_or_loses_this_one() {
+    let (a, b, full) = (
+        Path::new("/x/swamp.nav"),
+        Path::new("/x/Swamp.nav"),
+        Path::new("/x/FULL.nav"),
+    );
+    cased::with(&[(a, b"mine"), (b, b"another")], || {
+        assert!(named::rename_file(a, b).is_err_and(|e| e.contains("there already")));
+        assert_eq!(cased::get(a).as_deref(), Some(b"mine".as_slice()));
+        assert_eq!(cased::get(b).as_deref(), Some(b"another".as_slice()));
+    });
+    let small = Path::new("/x/full.nav");
+    cased::with(&[(small, b"mine")], || {
+        assert!(named::rename_file(small, full).is_err());
+        assert_eq!(cased::get(small).as_deref(), Some(b"mine".as_slice()));
+    });
 }

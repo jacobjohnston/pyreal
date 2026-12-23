@@ -522,6 +522,8 @@ pub struct Host {
     pub pixels_per_unit: f64,
     /// Its client area's corner on the desktop, in pixels.
     pub origin: Option<(i32, i32)>,
+    /// The left and right edges of the screen it stands on, in the desktop's pixels.
+    pub screen: Option<(i32, i32)>,
 }
 
 /// One popped-out window's own share of the interface: its input, its picture's list and what
@@ -918,6 +920,15 @@ pub fn draw(
             airborne: frame.airborne,
             pad_family: frame.pad_family,
         };
+        if id == WindowId::RynthAi {
+            #[allow(clippy::cast_precision_loss)]
+            // LINT-OK: places on the desktop.
+            let screen = host
+                .origin
+                .zip(host.screen)
+                .map(|((x, _), (from, to))| ((from - x) as f32, (to - x) as f32));
+            windows.rynthai.popped_screen = screen;
+        }
         let mut doll = windows.doll.take();
         windows.swap_over(&mut pane.over);
         pane.moving = windows.popped_window(

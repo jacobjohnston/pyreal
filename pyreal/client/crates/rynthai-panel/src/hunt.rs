@@ -65,6 +65,11 @@ const RADIUS_SAYS: &str = "How far from where it started it may roam. Anywhere: 
 const ROAM_TIP: &str = "With no monster in range it walks round the Hunt Radius (the Hunt Range \
      round the start when the radius is Anywhere), and goes for the first monster that comes in \
      range. Off: it waits where it is.";
+/// Keep Hunting After Death's tooltip.
+pub const AFTER_DEATH_TIP: &str =
+    "After a death: rebuff, go back and hunt on. In Pyreal it is Keep Hunting While I Am \
+     Away. Travel Back To My Corpse in RynthSuite Settings chooses whether it recovers your \
+     items first.";
 const FOOTER: &str = "Click a number to type one, then press Enter; or drag its slider.";
 
 /// The Hunt Range's place along its slider, 0 to 1 (logarithmic, as RynthAi's).
@@ -257,7 +262,8 @@ pub fn window(
             None => ui.tip_text(if sw.on {
                 "Stop hunting."
             } else {
-                "Hunt from here: walk from monster to monster round obstacles."
+                "Hunt from here: walk from monster to monster round obstacles. In a dungeon \
+                 it starts Dungeon Patrol."
             }),
         }
     }
@@ -280,7 +286,8 @@ pub fn window(
         out,
         (
             "Hunt On Login",
-            "At login, turn on Auto-Combat and hunting outdoors where the character stands.",
+            "At login, turn on Auto-Combat and hunting outdoors where the character stands. In \
+             a dungeon it starts Dungeon Patrol.",
         ),
         &hw.on_login,
         HuntSet::OnLogin,
@@ -291,11 +298,7 @@ pub fn window(
     y = check(
         ui,
         out,
-        (
-            "Keep Hunting After Death",
-            "After a death: rebuff, go back and hunt on. In Pyreal it is Keep Hunting While I Am \
-             Away (the Auto-Combat tab), where what is done with the corpse is chosen.",
-        ),
+        ("Keep Hunting After Death", AFTER_DEATH_TIP),
         &hw.after_death,
         HuntSet::AfterDeath,
         x0,

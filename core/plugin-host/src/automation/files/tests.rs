@@ -1113,19 +1113,23 @@ fn rynthai_attack_and_shapes_come_from_the_shape_flags_as_rynthai_picks_them() {
 }
 
 #[test]
-fn rynthai_rules_cover_every_monster_whose_name_holds_theirs_in_list_order() {
+fn rynthai_rules_cover_every_monster_whose_name_holds_theirs_the_longest_name_first() {
     let (s, _) = rynth_combat(
         r#"[{"Name": "Default", "Priority": 1}, {"Name": "Olthoi", "Priority": 2},
             {"Name": "Olthoi Soldier", "Priority": 7}]"#,
     );
-    assert_eq!(s.rules.rule_for("Olthoi Soldier").priority, 2, "the first");
+    assert_eq!(
+        s.rules.rule_for("Olthoi Soldier").priority,
+        7,
+        "the longest"
+    );
     assert_eq!(s.rules.rule_for("Acid olthoi Worker").priority, 2);
     assert!(s.rules.rule_for("Drudge Skulker").is_default());
     // It is kept so when the settings are written again.
     let (again, why) =
         crate::automation::combat::combat_settings(&crate::automation::combat::combat_toml(&s));
     assert_eq!(why, None);
-    assert_eq!(again.rules.rule_for("Olthoi Soldier").priority, 2);
+    assert_eq!(again.rules.rule_for("Olthoi Soldier").priority, 7);
     // A rule written in Pyreal still names one monster, and wins over a part of a name.
     let (own, _) = crate::automation::combat::combat_settings(
         "[[monster]]\nname = \"Olthoi\"\npriority = 3\nmatch = \"part\"\n\
@@ -1188,7 +1192,8 @@ fn rynthai_kite_pets_expressions_own_debuffs_and_off_hand_items_come_in() {
              "PetDamage": "Electric", "CustomDebuffs": "Clumsiness Other, Bafflement Other VI"},
             {"Name": "Mosswart", "PetDamage": "PAuto", "Kite": "Default",
              "OffhandId": -2147000123},
-            {"Name": "", "MatchExpression": "name#Banderling", "Priority": 5}]}"#;
+            {"Name": "", "MatchExpression": "name#Banderling", "Priority": 5},
+            {"Name": "* species==Olthoi", "MatchExpression": "species==Olthoi"}]}"#;
     let (s, left) = rynth_combat(json);
     assert!(left.is_empty(), "{left:?}");
     assert!(s.summon && !s.pet_refill);
@@ -1229,6 +1234,12 @@ fn rynthai_kite_pets_expressions_own_debuffs_and_off_hand_items_come_in() {
         .find(|r| r.expression == "name#Banderling")
         .expect("the expression rule");
     assert_eq!(banderling.priority, 5);
+    // The label RynthAi 2026.12.22.1 gave a rule by expression alone is no name.
+    assert!(s
+        .rules
+        .rules
+        .iter()
+        .any(|r| r.name.is_empty() && r.expression == "species==Olthoi"));
     // The kit stays a kit.
     let (kind, v) = rynth::read(json).expect("reads");
     let b = rynth::bundle(kind, &v, &dereth());
@@ -1463,7 +1474,7 @@ fn rynthai_ranges_and_target_counts_come_in_as_metres() {
             "MonsterDisengageRange": 0}"#,
     );
     assert!(left.is_empty(), "{left:?}");
-    assert_eq!((s.blast_targets, s.wall_targets), (2, 2));
+    assert_eq!((s.blast_targets, s.wall_targets), (3, 3));
     assert!(s.disengage.abs() < f32::EPSILON);
     // A range past what RynthAi's own window offers is still carried, up to Pyreal's most.
     let (s, _) = rynth_combat(r#"{"MonsterRange": 150}"#);
@@ -1607,8 +1618,80 @@ fn rynthai_buff_lists_and_switches_come_in_by_their_meaning() {
         Some(10)
     );
     assert_eq!(idle(r#"{"RebuffWhenIdle": true}"#), Some(7));
+    // Off: the margin is kept for when it is turned on.
+    let off = read(r#"{"RebuffWhenIdle": false, "RebuffIdleMarginMinutes": 6}"#);
+    assert_eq!(
+        off.sections["auto_buff"]["idle_margin_minutes"].as_integer(),
+        Some(6)
+    );
     let b = read(r#"{"BlockedBuffItems": [], "CastBuffsOverItemBuffs": false}"#);
     assert!(b.left_out.is_empty(), "{:?}", b.left_out);
+}
+
+#[test]
+fn a_vtank_profile_with_idle_topoff_off_leaves_rebuff_when_idle_off() {
+    let read = |on: &str| {
+        let text = format!(
+            "1\r\nSettings\r\n2\r\nSetting\r\nValue\r\ny\r\nn\r\n3\r\n\
+             s\r\nIdleBuffTopoff\r\nb\r\n{on}\r\n\
+             s\r\nIdleBuffTopoffTimeSeconds\r\ni\r\n1200\r\n\
+             s\r\nRebuffTimeRemainingSeconds\r\ni\r\n300\r\n"
+        );
+        usd::bundle(&usd::read(&text).expect("reads"), &dereth())
+    };
+    let b = read("True");
+    assert_eq!(
+        b.sections["auto_buff"]["idle_minutes"].as_integer(),
+        Some(20)
+    );
+    let b = read("False");
+    let buff = &b.sections["auto_buff"];
+    assert_eq!(buff["idle_minutes"].as_integer(), Some(0));
+    assert_eq!(buff["rebuff_minutes"].as_integer(), Some(5));
+    // Kept for when it is turned on.
+    assert_eq!(buff["idle_margin_minutes"].as_integer(), Some(15));
+    assert!(b.left_out.is_empty(), "{:?}", b.left_out);
+}
+
+#[test]
+fn a_vtank_profile_that_loots_all_corpses_comes_in_as_all_corpses() {
+    let from = |rows: [(&str, &str); 2]| {
+        let mut text = "1\r\nSettings\r\n2\r\nSetting\r\nValue\r\ny\r\nn\r\n2\r\n".to_owned();
+        for (name, on) in rows {
+            text.push_str(&format!("s\r\n{name}\r\nb\r\n{on}\r\n"));
+        }
+        let b = usd::bundle(&usd::read(&text).expect("reads"), &dereth());
+        assert!(b.left_out.is_empty(), "{:?}", b.left_out);
+        b.sections["auto_loot"]["rynth_loot_from"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    for (all, fellows, want) in [
+        ("True", "False", "all corpses"),
+        ("True", "True", "all corpses"),
+        ("False", "True", "fellowship"),
+        ("False", "False", "my kills"),
+    ] {
+        let rows = [("LootAllCorpses", all), ("LootFellowCorpses", fellows)];
+        assert_eq!(from(rows).as_deref(), Some(want), "{rows:?}");
+        assert_eq!(from([rows[1], rows[0]]).as_deref(), Some(want), "{rows:?}");
+    }
+}
+
+#[test]
+fn a_vtank_profiles_nav_close_stop_range_is_the_nav_point_reach_too() {
+    // 0.0125 map units: 3 m.
+    let text = "1\r\nSettings\r\n2\r\nSetting\r\nValue\r\ny\r\nn\r\n1\r\n\
+                s\r\nNavCloseStopRange\r\nd\r\n0.0125\r\n";
+    let b = usd::bundle(&usd::read(text).expect("reads"), &dereth());
+    let reach = |section: &str, key: &str| {
+        b.sections
+            .get(section)
+            .and_then(|t| t.get(key))
+            .and_then(toml::Value::as_float)
+    };
+    assert_eq!(reach("follow", "range"), Some(3.0));
+    assert_eq!(reach("hunt", "arrive"), Some(3.0));
 }
 
 #[test]
@@ -1617,7 +1700,7 @@ fn rynthai_sight_debuff_swap_and_blacklist_settings_come_in() {
         r#"{"EnableRaycasting": false, "UseArcs": false, "BowArcVelocity": 30,
             "CrossbowArcVelocity": 90, "AtlatlArcVelocity": 20, "MagicArcVelocity": 25,
             "MissileArcClearance": 1.2, "MeleeThroughWalls": false,
-            "DebuffAllBeforeAttacking": true, "WeaponSwapMinGainPct": 35,
+            "DebuffAllBeforeAttacking": true, "DebuffsOnly": true, "VulnedFirst": true, "WeaponSwapMinGainPct": 35,
             "BlacklistAttempts": 4, "BlacklistCastSettleMs": 2000, "BlacklistTimeoutSec": 45,
             "PetElement": "Electric", "SlayerMatchesElement": true,
             "FastWeaponSwapOn": false, "WeaponSwapsPerMinute": 6, "DebuffWithWandInMelee": false,
@@ -1646,6 +1729,8 @@ fn rynthai_sight_debuff_swap_and_blacklist_settings_come_in() {
     );
     assert_eq!(sight["arrow_height"].as_float(), Some(1.2));
     assert_eq!(combat["debuff_all"].as_bool(), Some(true));
+    assert_eq!(combat["debuffs_only"].as_bool(), Some(true));
+    assert_eq!(combat["vulned_first"].as_bool(), Some(true));
     assert_eq!(combat["swap_gain_percent"].as_integer(), Some(35));
     assert_eq!(combat["tries"].as_integer(), Some(4));
     assert_eq!(combat["attack_settle_ms"].as_integer(), Some(2000));
@@ -1693,16 +1778,13 @@ fn rynthai_height_target_lock_and_timeouts_come_in_by_their_meaning() {
     assert_eq!(combat["give_up_seconds"].as_integer(), Some(120));
     assert_eq!(combat["target_lock"].as_bool(), Some(true));
     assert_eq!(combat["unreached_seconds"].as_integer(), Some(30));
-    // RynthAi's 0 turns the no-progress timeout off, which isn't carried as ten seconds.
+    // RynthAi's 0 turns the no-progress timeout off, as it does here.
     let b = read(r#"{"TargetNoProgressTimeoutSec": 0}"#);
-    assert!(!b
-        .sections
-        .get("auto_combat")
-        .is_some_and(|t| t.contains_key("give_up_seconds")));
-    assert!(b
-        .left_out
-        .iter()
-        .any(|l| l.name == "TargetNoProgressTimeoutSec"));
+    assert_eq!(
+        b.sections["auto_combat"]["give_up_seconds"].as_integer(),
+        Some(0)
+    );
+    assert!(b.left_out.is_empty());
 }
 
 #[test]
@@ -1857,6 +1939,99 @@ fn rynthai_loot_ownership_sets_auto_loots_loot_from() {
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(s.loot_from, from, "{ownership}");
     }
+}
+
+#[test]
+fn rynthai_settings_with_a_row_here_come_in() {
+    use pyreal_automation::combat::EnvResponse;
+    let (kind, v) = rynth::read(
+        r#"{"CorpseApproachRangeMin": 3.5, "WalkToCorpseMin": false, "LootOnlyRareCorpses": true,
+            "LootOwnCorpse": false, "BoostLootPriority": true, "LootOpenRetryMs": 2000,
+            "LootCorpseTimeoutMs": 9000, "LootEmptyCorpseMs": 400, "LootContentSettleMs": 200,
+            "LootAssessWindowMs": 500, "LootRetryTimeoutMs": 700, "StopLootingWhenPackFull": false,
+            "ReadUnknownScrolls": false, "CombineBagsDuringSalvage": false, "LootMode": 1,
+            "EnableGroundLoot": true, "LootNearbyChests": true, "LootJumpEnabled": true,
+            "LootByNames": "Pyreal; Gem", "LootByNameRadius": 45, "ChestRelockWaitSec": 90,
+            "EnableAutocram": true, "EnableAutostack": false, "UnboxAetheriaWhenIdle": false,
+            "OutdoorHuntRange": 120.0, "OutdoorHuntRadius": 0, "OutdoorHuntPick": 2,
+            "OutdoorHuntRoam": false, "HuntOnLogin": false, "PatrolOnLogin": false,
+            "EscapeHazards": false, "StopMacroOnNoComponents": true, "StopMacroWhenPackFull": true,
+            "EmergencyHealAt": 30, "EmergencyHealOn": false, "StaminaToHealthAt": 40,
+            "StaminaToHealthOn": false, "MissileEnvironmentResponse": 1,
+            "MagicEnvironmentResponse": 3, "EnvironmentImpactLimit": 4,
+            "EnvironmentImpactWindowSec": 30, "EnvironmentApproachMeters": 8,
+            "EnvironmentMinDistance": 5, "EnvironmentSkipSec": 60}"#,
+    )
+    .expect("reads");
+    let b = rynth::bundle(kind, &v, &dereth());
+    assert!(b.left_out.is_empty(), "{:?}", b.left_out);
+    let text = |t: &str| toml::to_string(&b.sections[t]).expect("text");
+    let (loot, problems) = crate::automation::inventory::rynth_settings(&text("auto_loot"));
+    assert!(problems.is_empty(), "{problems:?}");
+    assert!((loot.range_min_yards - 3.5).abs() < 1e-3);
+    assert!(!loot.walk_to_corpse_min && loot.only_rare_corpses && !loot.own_corpse && loot.boost);
+    assert_eq!(
+        [
+            loot.open_retry,
+            loot.corpse_timeout,
+            loot.empty_corpse,
+            loot.content_settle,
+            loot.assess_window,
+            loot.retry_timeout
+        ]
+        .map(|d| d.as_millis()),
+        [2000, 9000, 400, 200, 500, 700]
+    );
+    assert!(!loot.stop_when_pack_full && !loot.read_unknown_scrolls);
+    assert!(!loot.combine_during_salvage && loot.rares_mode && loot.ground_loot);
+    assert!(loot.nearby_chests && loot.jump_loot && loot.auto_cram && !loot.auto_stack);
+    assert!(loot.loot_names.contains("Pyreal") && loot.loot_names.contains("Gem"));
+    assert!((loot.loot_name_radius_yards - 45.0).abs() < 1e-3);
+    assert_eq!(loot.chest_relock_seconds, 90);
+    let (hunt, why) = crate::automation::hunt::where_to_hunt(&text("hunt"));
+    assert_eq!(why, None);
+    assert_eq!((hunt.range, hunt.radius, hunt.roam), (120, 0, false));
+    assert_eq!(hunt.pick.word(), "experience");
+    let (safe, why) = crate::automation::away::stay_safe(&text("keep_hunting"));
+    assert_eq!(why, None);
+    assert!(!safe.escape_hazards && safe.components_stop && safe.pack_full_stops);
+    // A line switched off in RynthAi is 0 here.
+    let heal = &b.sections["auto_heal"];
+    assert_eq!(heal["health_emergency_below"].as_integer(), Some(0));
+    assert_eq!(heal["stamina_to_health_below"].as_integer(), Some(0));
+    let env = &b.sections["auto_combat"]["environment"];
+    assert_eq!(env["missile"].as_str(), Some(EnvResponse::Closer.key()));
+    assert_eq!(
+        env["magic"].as_str(),
+        Some(EnvResponse::CloserThenNew.key())
+    );
+    for (key, n) in [
+        ("hits", 4),
+        ("window_seconds", 30),
+        ("step_metres", 8),
+        ("closest_metres", 5),
+        ("skip_seconds", 60),
+    ] {
+        assert_eq!(env[key].as_integer(), Some(n), "{key}");
+    }
+    // What acts on its own is left for the player, and what isn't carried says where it is set.
+    let (kind, v) = rynth::read(
+        r#"{"HuntOnLogin": true, "AutoVendorEnabled": true, "KeepHuntingAfterDeath": true,
+            "UseNativeAttack": true}"#,
+    )
+    .expect("reads");
+    let b = rynth::bundle(kind, &v, &dereth());
+    let why = |name: &str| {
+        b.left_out
+            .iter()
+            .find(|l| l.name == name)
+            .map(|l| l.why.clone())
+            .unwrap_or_default()
+    };
+    for name in ["HuntOnLogin", "AutoVendorEnabled", "KeepHuntingAfterDeath"] {
+        assert!(why(name).contains("Settings window"), "{}", why(name));
+    }
+    assert!(why("UseNativeAttack").contains("no setting"));
 }
 
 #[test]
@@ -3139,7 +3314,7 @@ fn ra_ammo_reads_and_sets_ammo_to_make_and_make_ammo_when_low() {
     assert_eq!(
         said,
         "There is no bow, crossbow or atlatl in hand.\nMake ammo when low is off, under 100 and \
-         making up to 500, with no monster within 35 m. Off. /ra ammo auto on or off switches it."
+         making up to 500, with no monster within 50 m. Off. /ra ammo auto on or off switches it."
     );
     assert_eq!(
         say(&mut n, "ammo kind"),
@@ -3200,4 +3375,29 @@ fn ra_ammo_reads_and_sets_ammo_to_make_and_make_ammo_when_low() {
         (a.tier().as_str(), a.below, a.up_to),
         ("Greater Prismatic", 250, 200)
     );
+}
+
+/// A list file gone from the disk is written whole again at the next change, not with only what
+/// was changed since.
+#[test]
+fn a_list_file_removed_while_in_use_is_written_back_whole() {
+    let s = Scratch::new("listgone");
+    let f = Files::new(&s.0, "Thistledown", "Mira");
+    let mut doc = f.load();
+    doc.set_feature_text(
+        "auto-buff.toml",
+        "extra = [\"Focus Self\"]\nskip = [\"Armor Self\"]\n",
+    )
+    .expect("reads");
+    doc.save(&f).expect("written");
+    std::fs::remove_file(f.list_path("buff-profiles", "default")).expect("removed");
+    doc.set_feature_text(
+        "auto-buff.toml",
+        "extra = [\"Heal Self\"]\nskip = [\"Armor Self\"]\n",
+    )
+    .expect("reads");
+    doc.save(&f).expect("written");
+    let back = f.load().feature_text("auto-buff.toml");
+    assert!(back.contains("Heal Self"), "{back}");
+    assert!(back.contains("Armor Self"), "{back}");
 }

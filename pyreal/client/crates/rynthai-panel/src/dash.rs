@@ -14,7 +14,7 @@ use crate::icons::{
     self, buff_halo, combat_crossed, loot_chest, meta_states, mix, nav_trail, sort_grid, Canvas, Pt,
 };
 use crate::interface::{
-    Drawer, Key, NavKind, Output, Popup, Request, Run, Stance, State, Switch, View, Window,
+    Drawer, Key, Masked, NavKind, Output, Popup, Request, Run, Stance, State, Switch, View, Window,
 };
 use crate::theme::{fixed, Theme};
 use crate::ui::{rect, Face, Ui};
@@ -105,7 +105,7 @@ impl Activity {
         };
         let says = doing.as_deref().unwrap_or("").to_lowercase();
         let a = match id.as_str() {
-            "auto-combat" | "stay-alive" => Self::Combat,
+            "auto-combat" => Self::Combat,
             "auto-loot" => Self::Looting,
             "auto-buff" | "assist-buff" | "buff-others" | "buff-others-own" => Self::Buffing,
             "auto-heal" | "assist-heal" if says.contains("mana") => Self::RestoringMana,
@@ -169,14 +169,22 @@ pub fn frame(
     }
     state.fps_wide = state.fps >= if state.fps_wide { 90.0 } else { 99.5 };
 
-    // The drawers slide first. The panel stands where it stood: the window's body was placed
-    // for last frame's left drawer, so the panel is drawn that far in, and the window moves by
-    // the difference before the next frame, when the body is placed for this one.
-    let layout = crate::drawers::layout(ui, state);
+    // The drawers slide first. The panel stands where it stood, or aside for a drawer: the
+    // window's body was placed for last frame's left drawer, so the panel is drawn that far in,
+    // and the window moves by the difference before the next frame, when the body is placed for
+    // this one.
     let width = ui.px(WIDTH).round();
-    let origin = ((body.x + state.dash_left).round(), body.y.round());
-    out.shift = -(layout.dash_left - state.dash_left);
+    let stood = (body.x + state.dash_left).round();
+    let layout = crate::drawers::layout(ui, state, stood, width);
+    out.shift = layout.slide - (layout.dash_left - state.dash_left);
+    let origin = (stood + layout.slide, body.y.round());
     state.dash_left = layout.dash_left;
+
+    // The pointer on tabs or a drawer standing over the panel is theirs, not the panel's.
+    let mouse = ui.ctx.input.mouse;
+    let edge = Rect::new(origin.0, origin.1, width, 0.0);
+    let held = crate::drawers::over_panel(ui, view, state, &layout, edge, mouse)
+        .then(|| Masked::hold(ui.ctx.input));
 
     let mut c = Canvas::new();
     let x0 = origin.0 + ui.px(PAD_X);
@@ -237,6 +245,9 @@ pub fn frame(
     ui.flush_text();
 
     // The drawers, then the popup over everything.
+    if let Some(m) = held {
+        m.give(ui.ctx.input);
+    }
     let dash_h = height;
     let drawn = crate::drawers::frame(ui, view, state, out, &layout, dash);
     let tall = dash_h.max(drawn);
@@ -1284,7 +1295,7 @@ const LAUNCHERS: [Launcher; 9] = [
     Launcher {
         icon: Glyph::Crosshair,
         label: "Hunt",
-        tip: "Select to start or stop Outdoor Hunt at your current location. The character navigates around obstacles between monsters. Right-click to adjust search and roaming distances.",
+        tip: "Select to start or stop Outdoor Hunt at your current location. The character navigates around obstacles between monsters. In a dungeon it starts or stops Dungeon Patrol. Right-click to adjust search and roaming distances.",
     },
     Launcher {
         icon: Glyph::User,

@@ -160,6 +160,9 @@ pub(super) struct VitalsState {
     pub kit_streaks: BTreeMap<u32, (u32, Duration, Duration)>,
     /// Whether Healing read trained when the server refused a kit for it (0x04FC).
     pub kit_untrained_refusal: Option<bool>,
+    /// The server refused a kit because an item of the character's is in a trade (0x0453), which
+    /// is still open.
+    pub kit_traded: bool,
     /// Health readings of the last few seconds, in percent.
     pub samples: Vec<(Duration, u32)>,
     pub fell_last: Option<u32>,
@@ -529,7 +532,16 @@ impl AutoHeal {
 
     fn kit_skill_blocked(&self, c: &Character) -> bool {
         let trained = c.skill(HEALING).trained;
-        !trained || self.vit.kit_untrained_refusal == Some(trained)
+        !trained || self.vit.kit_untrained_refusal == Some(trained) || self.vit.kit_traded
+    }
+
+    /// No kit works on a character with an item of its own in a trade: none goes until it closes.
+    pub(super) fn kit_trade_seen(&mut self, trading: bool) {
+        if self.vit.kit_traded && !trading {
+            self.vit.kit_traded = false;
+            self.details
+                .push("The trade is closed, so kits may be used again.".to_owned());
+        }
     }
 
     /// A kit the server refused [`KIT_REFUSED_STREAK_MAX`] times lately: no heal for the gate.
@@ -557,6 +569,13 @@ impl AutoHeal {
             self.details.push(format!(
                 "A kit was refused {KIT_REFUSED_STREAK_MAX} times in 10 seconds, so it no longer stops a vital spell from taking up a caster."
             ));
+        }
+        if code == Some(0x0453) && !self.vit.kit_traded {
+            self.vit.kit_traded = true;
+            self.details.push(
+                "The server lets no kit be used while an item of yours is in a trade. Kits wait until the trade closes."
+                    .to_owned(),
+            );
         }
         if code == Some(0x04FC) {
             self.vit.kit_untrained_refusal = Some(trained);
@@ -654,6 +673,9 @@ impl AutoHeal {
         if let Some(why) = self.kit_skill_block(x.c) {
             return Err(why.into());
         }
+        if self.vit.kit_traded {
+            return Err("an item of yours is in a trade".into());
+        }
         if self
             .vit
             .kit_refused_at
@@ -687,6 +709,9 @@ impl AutoHeal {
                 text: why,
                 under_min: true,
             });
+        }
+        if self.vit.kit_traded {
+            return Err("an item of yours is in a trade".into());
         }
         if self
             .vit
@@ -1122,10 +1147,12 @@ impl AutoHeal {
         }
         if kit_why.under_min {
             if let Ok(g) = self.attempt_health_kit(x, true) {
-                self.details.push(
-                    "No spell or potion could heal, so the kit goes though it is under Kit Min Success."
-                        .to_owned(),
-                );
+                if self.say_every("kit under min", x.now, SAY_EVERY) {
+                    self.details.push(
+                        "No spell or potion could heal, so the kit goes though it is under Kit Min Success."
+                            .to_owned(),
+                    );
+                }
                 return Ok(g);
             }
         }

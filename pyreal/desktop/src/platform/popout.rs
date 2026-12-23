@@ -438,6 +438,10 @@ impl Popouts {
                     shown: o.shown,
                     at: kept_place(&o.window).filter(|_| !away),
                     origin: client_origin(&o.window).filter(|_| !away),
+                    screen: o.window.current_monitor().map(|m| {
+                        let (x, wide) = (m.position().x, m.size().width);
+                        (x, x.saturating_add_unsigned(wide))
+                    }),
                 })
             })
             .collect()

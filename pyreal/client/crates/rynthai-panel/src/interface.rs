@@ -750,6 +750,28 @@ pub struct Masked {
     pub wheel: f32,
 }
 
+impl Masked {
+    /// Holds the pointer back from what is drawn next.
+    pub fn hold(input: &mut pyreal_ui_kit::input::InputFrame) -> Self {
+        let held = Self {
+            pressed: input.pressed,
+            mouse: input.mouse,
+            wheel: input.wheel,
+        };
+        input.pressed = [false; 3];
+        input.mouse = (-1.0e6, -1.0e6);
+        input.wheel = 0.0;
+        held
+    }
+
+    /// Gives it back.
+    pub fn give(self, input: &mut pyreal_ui_kit::input::InputFrame) {
+        input.pressed = self.pressed;
+        input.mouse = self.mouse;
+        input.wheel = self.wheel;
+    }
+}
+
 /// What the panel keeps between frames. The host holds it, so a panel loaded again carries on.
 #[derive(Debug, Default)]
 pub struct State {
@@ -758,6 +780,20 @@ pub struct State {
     pub popup: Option<(Popup, (f32, f32))>,
     /// How far each side's drawer is out (0 in, 1 out), and the drawer sliding on it.
     pub slide: [(f32, Option<Drawer>); 2],
+    /// The room kept for each side's drawer, in units.
+    pub room: [f32; 2],
+    /// Where the player left the panel and where it stands having made room for its drawers, from
+    /// the screen's left edge, and how long the drawers have been at rest.
+    pub home: Option<f32>,
+    pub stood: f32,
+    pub rested: f32,
+    /// In a window of its own, which may be left across the screen's edges, and how far past them
+    /// it was.
+    pub own_window: bool,
+    pub edges: (f32, f32),
+    /// The screen's left and right edges, in the pixels the panel is drawn in, where the host
+    /// knows them.
+    pub screen: Option<(f32, f32)>,
     /// The meta state last seen, the key's ringed state and when it last moved.
     pub meta_seen: Option<String>,
     pub meta_node: usize,
@@ -805,6 +841,19 @@ pub struct State {
     pub controls: Vec<(String, pyreal_ui_kit::draw::Rect)>,
     pub texts: Vec<String>,
     pub text_spans: Vec<(String, pyreal_ui_kit::draw::Rect)>,
+}
+
+impl State {
+    /// How far the panel stands from where the player left it, to make room for a drawer.
+    #[must_use]
+    pub fn aside(&self) -> f32 {
+        self.home.map_or(0.0, |h| self.stood - h)
+    }
+
+    /// The player put the panel where it stands: it stays there.
+    pub fn placed(&mut self) {
+        self.home = None;
+    }
 }
 
 /// What a frame of the panel gives back.

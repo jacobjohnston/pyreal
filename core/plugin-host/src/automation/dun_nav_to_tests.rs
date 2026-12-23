@@ -173,3 +173,119 @@ fn the_trip_ends_arrived_stopped_turned_off_replaced_or_out_of_the_dungeon() {
         "Walk-only trip to 'Big Bob' ended (arrived): combat on, looting on, buffing off, meta off as before, run stopped again."
     );
 }
+
+/// Alba on a walk-only trip under way, begun over fighting and looting, the run on or paused.
+fn on_a_trip(paused: bool) -> super::super::Native {
+    use super::super::Ask;
+    let clock: Arc<dyn pyreal_automation::Clock> = Arc::new(pyreal_automation::FakeClock::new(
+        pyreal_automation::WallTime {
+            unix_ms: 1_796_040_000_000,
+            utc_offset_secs: 0,
+        },
+    ));
+    let mut n =
+        super::super::Native::with(clock, pyreal_automation::Log::in_memory(), "Alba", None);
+    n.carry_ask(Ask::Switch(BotFeature::Combat, true));
+    n.carry_ask(Ask::Switch(BotFeature::Loot, true));
+    if paused {
+        n.carry_ask(Ask::Pause);
+    }
+    let t = trip();
+    n.begin_walk_trip(t.route, t.landblock, t.label);
+    n.asks.push(Ask::Switch(BotFeature::CombatRoute, true));
+    n.asks.push(Ask::Resume);
+    carry(&mut n);
+    assert!(!n.engine.is_on(BotFeature::Combat) && !n.engine.is_on(BotFeature::Loot));
+    n.trip_step(GOING);
+    n
+}
+
+fn carry(n: &mut super::super::Native) {
+    for a in std::mem::take(&mut n.asks) {
+        n.carry_ask(a);
+    }
+}
+
+#[test]
+fn a_stop_in_the_middle_of_a_walk_only_trip_starts_nothing_again() {
+    use super::super::Ask;
+    type Stop = fn(&mut super::super::Native);
+    let stops: [(&str, Stop); 3] = [
+        ("Stop All", |n| n.carry_ask(Ask::StopAll)),
+        ("the panic key", |n| n.carry_ask(Ask::Panic)),
+        ("RynthSuite off", |n| {
+            n.set_allowed(false);
+            n.set_allowed(true);
+        }),
+    ];
+    for (what, stop) in stops {
+        for ours in [true, false] {
+            let mut n = on_a_trip(false);
+            stop(&mut n);
+            n.trip_step(TripFacts {
+                ours,
+                running: false,
+                route_on: false,
+                ..GOING
+            });
+            carry(&mut n);
+            assert!(!n.engine.any_on(), "{what}");
+            assert!(n.kept.on.is_empty(), "{what}: {:?}", n.kept.on);
+            assert!(!n.dun_nav_to.on_trip(), "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_logout_or_a_profile_in_the_middle_of_a_walk_only_trip_puts_the_switches_back() {
+    for paused in [false, true] {
+        let mut n = on_a_trip(paused);
+        n.keep_automation();
+        for f in [BotFeature::Combat, BotFeature::Loot] {
+            assert!(n.kept_written.on.contains(&f), "{f:?} at the next login");
+        }
+        assert_eq!(n.kept_written.paused, paused, "the run as it was");
+        let mut next = on_a_trip(false);
+        next.carry_ask(super::super::Ask::StopAll);
+        next.dun_nav_to = DunNavTo::default();
+        next.go_on_from(&mut n);
+        carry(&mut next);
+        assert_eq!(next.kept.paused, paused, "the run as it was");
+        for f in [BotFeature::Combat, BotFeature::Loot] {
+            assert!(next.engine.is_on(f), "{f:?} with the new settings");
+        }
+    }
+}
+
+#[test]
+fn a_walk_still_being_laid_is_dropped_when_everything_is_stopped() {
+    use super::super::Ask;
+    use pyreal_navigation::dungeon::{DunBuildRefusal, LaidRoute, RouteShape};
+    for stop in [None, Some(Ask::StopAll), Some(Ask::Panic)] {
+        let mut n = on_a_trip(false);
+        n.dun_nav_to = DunNavTo::default();
+        n.dun_nav_to.sent = Some(Sent {
+            id: 7,
+            cmd: read_nav_to(&words("cell 009C0105")).expect("read"),
+            what: "'cell 009C0105'".into(),
+            name: "cell 009C0105".into(),
+            goal_cell: 0x009C_0105,
+            landblock: 0x009C,
+        });
+        let stopped = stop.is_some();
+        if let Some(a) = stop {
+            n.carry_ask(a);
+        }
+        let mut outcome = PatrolOutcome::refused(DunBuildRefusal::NotReady, "");
+        outcome.route = Some(Box::new(RouteAnswer::NavTo(NavToAnswer::Laid {
+            route: LaidRoute::new(RouteShape::Once),
+            cells: Vec::new(),
+            start: 0x009C_0100,
+            goal: 0x009C_0105,
+            path_cells: 2,
+        })));
+        n.dun_nav_to_answered(7, &outcome);
+        carry(&mut n);
+        assert_eq!(n.engine.is_on(BotFeature::CombatRoute), !stopped);
+    }
+}

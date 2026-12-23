@@ -520,7 +520,7 @@ fn spot_of(v: &Value) -> Option<Place> {
 /// A route value, as [`crate::navfile::parse`] reads one, as the engine's route named `name`.
 ///
 /// # Errors
-/// A follow route that names no one, or another with no point to walk to.
+/// A follow route that names no one, or another with no points.
 pub fn route_of(v: &Value, name: &str) -> Result<Route, String> {
     let kind = match v.get("kind").as_str() {
         Some("circular") => RouteKind::Circular,
@@ -607,8 +607,10 @@ pub fn route_of(v: &Value, name: &str) -> Result<Route, String> {
         };
         points.push(point);
     }
-    if !points.iter().any(|p| matches!(p, Waypoint::Walk(_))) {
-        return Err(format!("{name} has no point to walk to."));
+    // One with nothing to walk to is a route: metas hold ones that only talk to someone, use a
+    // portal or cast a recall.
+    if points.is_empty() {
+        return Err(format!("{name} has no points."));
     }
     Ok(Route {
         name: name.to_owned(),
@@ -629,8 +631,8 @@ pub fn load_route(dir: &Path, name: &str) -> Result<Arc<Route>, String> {
     }
     let bytes = pyreal_client_runtime::platform::files::read(&dir.join(name))
         .map_err(|e| format!("{name} could not be read: {e}"))?;
-    let text = std::str::from_utf8(&bytes).map_err(|e| format!("{name} could not be read: {e}"))?;
-    let v = crate::navfile::parse(text).map_err(|e| format!("{name}: {e}"))?;
+    let (text, _) = super::loot_edit::decode(&bytes);
+    let v = crate::navfile::parse(&text).map_err(|e| format!("{name}: {e}"))?;
     let shown = name.trim_end_matches(".nav");
     let mut route = route_of(&v, shown)?;
     // The doorway points of a route the route maker saved (`TickDunDoorways`).
@@ -678,6 +680,18 @@ pub const OPTIONS: [&str; 7] = [
     "huntonlogin",
     "patrolonlogin",
 ];
+
+/// What is said when the Hunt key starts the Dungeon Patrol in a dungeon, where RynthAi's hunt
+/// names the patrol (`StartBlock.InDungeon`).
+pub const HUNT_KEY_PATROLS: &str =
+    "In a dungeon the Dungeon Patrol hunts. The Hunt key started the patrol.";
+/// What is said when Hunt On Login starts it there.
+pub const HUNT_ON_LOGIN_PATROLS: &str =
+    "In a dungeon the Dungeon Patrol hunts. Hunt On Login started the patrol.";
+/// What is said when a hunt started outdoors ends in a dungeon (`StopHunt("went into a
+/// dungeon")`).
+pub const HUNT_WENT_INTO_DUNGEON: &str =
+    "The hunt stopped because you went into a dungeon. Press Hunt or Patrol to patrol here.";
 
 /// What starts at login (RynthAi's `LoginAutoStart`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1183,10 +1197,15 @@ Leader
             }]
         );
         let p = crate::navfile::parse("uTank2 NAV 1.2\n4\n1\n3\n1\n2\n0\n0\n900\n").expect("reads");
-        assert_eq!(
-            route_of(&p, "Waits"),
-            Err("Waits has no point to walk to.".into())
-        );
+        let waits = route_of(&p, "Waits").expect("a route");
+        assert_eq!(waits.points, [Waypoint::Pause(Duration::from_millis(900))]);
+        // The Training Academy metas' own: talk to someone, then say a line.
+        let talk = "uTank2 NAV 1.2\n4\n2\n7\n1\n2\n0\n0\nJonathan\n37\nTrue\n1\n2\n0\n\
+                    4\n1\n2\n0\n0\n/say hi\n";
+        let talk = route_of(&crate::navfile::parse(talk).expect("reads"), "Talk").expect("a route");
+        assert!(matches!(talk.points[0], Waypoint::Npc { .. }), "{talk:?}");
+        let none = crate::navfile::parse("uTank2 NAV 1.2\n1\n0\n").expect("reads");
+        assert_eq!(route_of(&none, "None"), Err("None has no points.".into()));
     }
 
     /// A portal step keeps where its portal stands, the file's object place, to tell same-named

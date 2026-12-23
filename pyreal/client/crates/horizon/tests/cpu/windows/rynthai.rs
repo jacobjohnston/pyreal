@@ -2122,12 +2122,12 @@ type Start = (
 #[test]
 fn the_dashboard_stays_still_on_every_frame_as_drawers_open_slide_switch_and_close() {
     let state = in_world();
-    // Where the window opens of itself, against the left and right edges of the screen, and
-    // where it was left with a drawer out.
+    // Where the window opens of itself, with just the room its widest drawers need at the
+    // screen's left and right edges, and where it was left with a drawer out.
     let starts: [Start; 4] = [
         (None, None, "the window's own place"),
-        (Some((0, 300)), None, "the screen's left edge"),
-        (Some((1920 - 340, 300)), None, "the screen's right edge"),
+        (Some((310, 300)), None, "by the screen's left edge"),
+        (Some((1087, 300)), None, "by the screen's right edge"),
         (
             Some((700, 200)),
             Some(pyreal_rynthai_panel::Drawer::Remote),
@@ -2161,6 +2161,161 @@ fn the_dashboard_stays_still_on_every_frame_as_drawers_open_slide_switch_and_clo
             still_for(&mut h, &state, frames, at, &format!("{what}, {tab}"));
         }
     }
+}
+
+/// Whether the control `name` is drawn.
+fn has(h: &Harness, name: &str) -> bool {
+    let controls = &h.ui.windows.rynthai.state.controls;
+    controls.iter().any(|(n, _)| n == name)
+}
+
+/// Whether `r` is wholly on a screen `w` wide.
+fn across(r: Rect, w: f32) -> bool {
+    r.x >= -0.5 && r.right() <= w + 0.5
+}
+
+/// Frames until the drawers are at rest: the dashboard moves one way only, `by` its sign, and what
+/// is out stays on the screen.
+fn slides(h: &mut Harness, state: &GameState, by: f32, what: &str) {
+    let mut x = run_at(h).0;
+    for i in 0..40 {
+        h.frame(state);
+        let now = run_at(h).0;
+        assert!(
+            (now - x) * by >= 0.0,
+            "{what}: back from {x} to {now}, frame {i}"
+        );
+        x = now;
+        for (name, r) in &h.ui.windows.rynthai.state.controls {
+            if name.starts_with("tab ") {
+                assert!(across(*r, h.screen.0), "{what}: {name} at {r:?}, frame {i}");
+            }
+        }
+    }
+}
+
+/// Private #9: with no room for a drawer beside its tabs, the dashboard slides over to make it,
+/// stays there as one drawer is changed for another, and goes back as the last goes in.
+#[test]
+fn the_dashboard_slides_over_for_a_drawer_with_no_room_and_back_as_it_closes() {
+    let state = in_world();
+    for (x, tabs, by) in [
+        (0, ["ranges", "files", "patrol", "remote"].as_slice(), 1.0),
+        (30, &["ranges", "files", "patrol", "remote"], 1.0),
+        (1920 - 340, &["recharge", "quick"], -1.0),
+    ] {
+        let mut h = harness(ColourScheme::Horizon);
+        let home = open_at(&mut h, &state, Some((x, 300)), None);
+        let saved = h.ui.windows.rynthai.state.prefs.at;
+        for name in tabs {
+            let r = control(&h, &format!("tab {name}"));
+            click(&mut h, &state, r);
+            slides(&mut h, &state, by, name);
+            let (d, close) = (dash(&h), control(&h, &format!("close {name}")));
+            assert!(across(close, h.screen.0), "{x}: {name} at {close:?}");
+            assert!(
+                if by > 0.0 {
+                    close.right() < d.x
+                } else {
+                    close.x > d.right()
+                },
+                "{x}: {name} at {close:?}, the dashboard at {d:?}"
+            );
+            assert!((run_at(&h).0 - home.0) * by > 50.0, "{x}: {name}");
+            assert_eq!(h.ui.windows.rynthai.state.prefs.at, saved, "its place kept");
+            click(&mut h, &state, close);
+            slides(&mut h, &state, -by, name);
+            assert_eq!(run_at(&h), home, "{x}: back after {name}");
+        }
+        // Changed for another, it goes straight from the one's place to the other's.
+        let name = format!("tab {}", tabs[0]);
+        let r = control(&h, &name);
+        click(&mut h, &state, r);
+        slides(&mut h, &state, by, &name);
+        let (from, r) = (run_at(&h).0, control(&h, &format!("tab {}", tabs[1])));
+        click(&mut h, &state, r);
+        let mut seen = vec![from];
+        for _ in 0..40 {
+            h.frame(&state);
+            seen.push(run_at(&h).0);
+        }
+        let to = *seen.last().expect("frames");
+        assert!(
+            seen.iter()
+                .all(|x| (from.min(to)..=from.max(to)).contains(x)),
+            "{seen:?}"
+        );
+    }
+}
+
+/// Dragged while a drawer is out, the dashboard stays where it was put as the drawer goes in, and
+/// goes no nearer the edge than the drawer lets it.
+#[test]
+fn a_dashboard_dragged_with_a_drawer_out_stays_where_it_was_put() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    let _ = open_at(&mut h, &state, Some((0, 300)), None);
+    let r = control(&h, "tab files");
+    click(&mut h, &state, r);
+    slides(&mut h, &state, 1.0, "files");
+    let drag = |h: &mut Harness, dx: f32| {
+        let head = control(h, "header");
+        h.move_to(head.x + 20.0, head.y + 8.0);
+        h.frame(&state);
+        h.press();
+        h.frame(&state);
+        for i in 1_u8..=8 {
+            h.move_to(head.x + 20.0 + dx * f32::from(i) / 8.0, head.y + 8.0);
+            h.frame(&state);
+        }
+        h.release();
+        h.frame(&state);
+    };
+    let before = run_at(&h).0;
+    drag(&mut h, -200.0);
+    assert!(
+        (run_at(&h).0 - before).abs() < 1.0,
+        "the drawer is in the way"
+    );
+    assert!(across(control(&h, "close files"), h.screen.0));
+    drag(&mut h, 200.0);
+    let put = run_at(&h);
+    assert!(
+        (put.0 - before - 200.0).abs() < 1.0,
+        "{before} then {put:?}"
+    );
+    let r = control(&h, "close files");
+    click(&mut h, &state, r);
+    still_for(&mut h, &state, 40, put, "the drawer going in");
+}
+
+/// On a screen too narrow for the dashboard and the drawers on both its sides, a drawer opens over
+/// the dashboard: on the screen, and a press on it is not the dashboard's under it.
+#[test]
+fn on_a_narrow_screen_a_drawer_opens_over_the_dashboard() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    h.screen.0 = 700.0;
+    let _ = open_at(&mut h, &state, Some((0, 300)), None);
+    for name in ["tab quick", "tab files"] {
+        let r = control(&h, name);
+        click(&mut h, &state, r);
+        for _ in 0..40 {
+            h.frame(&state);
+        }
+    }
+    let (d, close) = (dash(&h), control(&h, "close files"));
+    assert!(across(close, h.screen.0), "{close:?}");
+    assert!(close.right() > d.x, "{close:?} is not over {d:?}");
+    let locked = h.ui.windows.rynthai.state.prefs.locked;
+    click(&mut h, &state, close);
+    for _ in 0..40 {
+        h.frame(&state);
+    }
+    assert!(!has(&h, "close files"), "put away");
+    assert!(has(&h, "close quick"), "the other side's stays");
+    assert_eq!(h.ui.windows.rynthai.state.prefs.locked, locked);
+    assert!(h.ui.windows.is_open(WindowId::RynthAi));
 }
 
 /// Three routes, out of order, for the Nav row's list.
@@ -2650,6 +2805,175 @@ fn starting_a_patrol_stops_the_route_and_the_route_list_can_be_set_to_none() {
     assert!(asked.contains("CombatRoute, on: false"), "{asked}");
     let sent = format!("{:?}", h.ui.windows.automation.combat_requests());
     assert!(sent.contains("Patrol(false)"), "{sent}");
+}
+
+/// Hunting a route shown on or off, as the client shows it once the patrol is laid.
+fn route_walk(h: &mut Harness, on: bool) {
+    h.ui.windows
+        .automation
+        .view
+        .features
+        .entry(BotFeature::CombatRoute)
+        .or_default()
+        .on = on;
+}
+
+#[test]
+fn in_a_dungeon_the_hunt_key_starts_the_dungeon_patrol_and_a_second_press_stops_it() {
+    let mut state = in_world();
+    state.cell = Some(0x01E3_0104);
+    state.in_dungeon = true;
+    let mut h = harness(ColourScheme::Horizon);
+    with_routes(&mut h);
+    h.ui.windows.automation.view.combat.hunt.route = Some(1);
+    open(&mut h, &state);
+    let hunt = control(&h, "launcher Hunt");
+    click(&mut h, &state, hunt);
+    // The Patrol key's start, with the Hunt key's line asked of the client: no area is hunted,
+    // and the route gives way to the patrol.
+    let asked = format!("{:?}", h.ui.windows.automation.take_requests());
+    assert!(!asked.contains("on: true"), "{asked}");
+    let sent = format!("{:?}", h.ui.windows.automation.take_combat_requests());
+    assert!(sent.contains("PatrolForHunt"), "the patrol asked: {sent}");
+    assert!(
+        sent.contains(&format!("Route({})", usize::MAX)),
+        "no route asked: {sent}"
+    );
+    assert!(h.ui.windows.automation.view.combat.hunt.patrol);
+    assert_eq!(h.ui.windows.automation.view.combat.hunt.route, None);
+    // The client lays the patrol and turns on what walks it: both keys show it running.
+    route_walk(&mut h, true);
+    h.frame(&state);
+    let v = &h.ui.windows.rynthai.view;
+    assert!(v.hunt.on && v.patrol_start.on, "both keys on");
+    assert_eq!(
+        v.file(pyreal_rynthai_panel::FileKind::Nav)
+            .and_then(|r| r.current()),
+        Some("Dungeon patrol")
+    );
+    // A second press stops the patrol, as the Patrol key's does.
+    click(&mut h, &state, hunt);
+    let asked = format!("{:?}", h.ui.windows.automation.take_requests());
+    assert!(asked.contains("CombatRoute, on: false"), "{asked}");
+    assert!(!asked.contains("on: true"), "{asked}");
+    let sent = format!("{:?}", h.ui.windows.automation.take_combat_requests());
+    assert!(sent.contains("Patrol(false)"), "{sent}");
+    h.frame(&state);
+    let v = &h.ui.windows.rynthai.view;
+    assert!(!v.hunt.on && !v.patrol_start.on, "both keys off");
+}
+
+#[test]
+fn in_a_dungeon_the_hunt_key_stops_the_patrol_the_patrol_key_started() {
+    let mut state = in_world();
+    state.cell = Some(0x01E3_0104);
+    state.in_dungeon = true;
+    let mut h = harness(ColourScheme::Horizon);
+    h.ui.windows.automation.view.combat.hunt.patrol = true;
+    route_walk(&mut h, true);
+    open(&mut h, &state);
+    assert!(h.ui.windows.rynthai.view.hunt.on, "on with the Patrol key");
+    let hunt = control(&h, "launcher Hunt");
+    click(&mut h, &state, hunt);
+    let asked = format!("{:?}", h.ui.windows.automation.take_requests());
+    assert!(asked.contains("CombatRoute, on: false"), "{asked}");
+    let sent = format!("{:?}", h.ui.windows.automation.take_combat_requests());
+    assert!(sent.contains("Patrol(false)"), "{sent}");
+    assert!(!h.ui.windows.automation.view.combat.hunt.patrol);
+}
+
+#[test]
+fn outdoors_and_in_a_building_the_hunt_key_switches_hunting_an_area() {
+    use pyreal_horizon::ui::panels::automation::HuntAsk;
+    // Outdoors, and in a building's rooms on the land.
+    for cell in [0xA9B4_0021, 0xA9B4_0105] {
+        let mut state = in_world();
+        state.cell = Some(cell);
+        let mut h = harness(ColourScheme::Horizon);
+        open(&mut h, &state);
+        let hunt = control(&h, "launcher Hunt");
+        click(&mut h, &state, hunt);
+        assert_eq!(
+            h.ui.windows.automation.take_requests(),
+            [AutomationRequest::Switch {
+                feature: BotFeature::CombatRoam,
+                on: true
+            }],
+            "{cell:08X}"
+        );
+        assert_eq!(
+            h.ui.windows.automation.take_combat_requests(),
+            [CombatRequest::Hunt(HuntAsk::Patrol(false))],
+            "{cell:08X}"
+        );
+        h.frame(&state);
+        assert!(h.ui.windows.rynthai.view.hunt.on, "{cell:08X}");
+        // A patrol that waits for its dungeon leaves the Hunt key to the hunt.
+        h.ui.windows.automation.view.combat.hunt.patrol = true;
+        route_walk(&mut h, true);
+        h.frame(&state);
+        let v = &h.ui.windows.rynthai.view;
+        assert!(!v.hunt.on && v.patrol_start.on, "{cell:08X}");
+    }
+}
+
+#[test]
+fn in_a_dungeon_hunting_an_area_left_on_shows_on_the_hunt_key_and_goes_off_by_it() {
+    let mut state = in_world();
+    state.cell = Some(0x01E3_0104);
+    state.in_dungeon = true;
+    let mut h = harness(ColourScheme::Horizon);
+    h.ui.windows
+        .automation
+        .view
+        .features
+        .entry(BotFeature::CombatRoam)
+        .or_default()
+        .on = true;
+    open(&mut h, &state);
+    let v = &h.ui.windows.rynthai.view;
+    assert!(v.hunt.on && !v.patrol_start.on);
+    let hunt = control(&h, "launcher Hunt");
+    click(&mut h, &state, hunt);
+    assert_eq!(
+        h.ui.windows.automation.take_requests(),
+        [AutomationRequest::Switch {
+            feature: BotFeature::CombatRoam,
+            on: false
+        }]
+    );
+    assert!(h.ui.windows.automation.take_combat_requests().is_empty());
+}
+
+#[test]
+fn the_outdoor_hunt_window_says_the_dungeon_patrol_hunts_while_it_runs_in_a_dungeon() {
+    let mut state = in_world();
+    state.cell = Some(0x01E3_0104);
+    state.in_dungeon = true;
+    let mut h = harness(ColourScheme::Horizon);
+    hunt_window_open(&mut h, &state);
+    // Hunting an area off, and the patrol the Hunt key started running.
+    let v = &mut h.ui.windows.automation.view;
+    v.features.entry(BotFeature::CombatRoam).or_default().on = false;
+    v.combat.hunt.patrol = true;
+    route_walk(&mut h, true);
+    h.frame(&state);
+    let texts = h.ui.windows.rynthai.state.texts.clone();
+    for t in [
+        "STOP HUNTING",
+        "The Dungeon Patrol is hunting this dungeon.",
+    ] {
+        assert!(texts.iter().any(|x| x == t), "{t} is not drawn: {texts:?}");
+    }
+    assert!(
+        !texts.iter().any(|x| x.contains("Hunting within")),
+        "the hunt's note is left out: {texts:?}"
+    );
+    // Stop hunting stops the patrol.
+    let r = control(&h, "hunt start");
+    click(&mut h, &state, r);
+    let asked = format!("{:?}", h.ui.windows.automation.take_requests());
+    assert!(asked.contains("CombatRoute, on: false"), "{asked}");
 }
 
 /// The Loaded files drawer's loot row with two profiles, in the profile's mode.

@@ -67,9 +67,7 @@ impl Item {
 pub fn frame(ui: &mut Ui<'_, '_, '_>, view: &View, state: &mut State, out: &mut Output) {
     // The presses held back from what lies under the popup are the popup's.
     if let Some(m) = state.masked.take() {
-        ui.ctx.input.pressed = m.pressed;
-        ui.ctx.input.mouse = m.mouse;
-        ui.ctx.input.wheel = m.wheel;
+        m.give(ui.ctx.input);
     }
     if !matches!(state.popup, Some((Popup::Pick(_), _))) {
         state.pick_for = None;

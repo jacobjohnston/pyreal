@@ -331,11 +331,14 @@ fn the_tabs_and_their_rows_are_rynthais_in_its_order() {
     // snapshot brought the 9 of Heal Others and Interface Text Size; its RynthCore toolbar rows
     // are among those Pyreal leaves out. The 9 of the Buff Bot are RynthAi's own rows under its
     // schema's. Fast Weapon Swap, the 2 of Debuff While Armed and Weapon Swaps Per Minute (its
-    // Advanced Settings') too, and the 2 of Use When Passing. Follow Through Portals is Pyreal's
-    // own, as RynthAi's follow takes the leader's portal with no switch.
+    // Advanced Settings') too, and the 2 of Use When Passing. Debuffs only and Vulned monsters
+    // first came with its 2026-12-22 snapshot. Follow Through Portals is Pyreal's own, as
+    // RynthAi's follow takes the leader's portal with no switch. So are the 18 of Safety Stops'
+    // stops for burden, kits, ammunition, vitae and the route's end, and the recall after each
+    // stop.
     assert_eq!(
         rows,
-        362 + 14 + 5 + 4 + 1 + 1 + 1 + 1 - 102 + 2 + 7 + 1 + 1 + 11 + 9 + 1 + 9 + 4 + 2 + 1
+        362 + 14 + 5 + 4 + 1 + 1 + 1 + 1 - 102 + 2 + 7 + 1 + 1 + 11 + 9 + 1 + 9 + 4 + 2 + 1 + 20
     );
     let sections: usize = tabs
         .iter()
@@ -833,6 +836,55 @@ fn ranges_hunting_and_the_corpse_range_write_through_in_their_own_units() {
     assert_eq!(h.ui.windows.navigation.view.spacing_tenths, 55);
 }
 
+/// Types `text` into the box of the number row `id`.
+fn type_into(h: &mut Harness, state: &GameState, id: &str, text: &str) {
+    click(h, state, &format!("{id} box"));
+    h.input.chars = text.chars().collect();
+    h.frame(state);
+    h.input.keys.push(vk::ENTER);
+    h.frame(state);
+    h.frame(state);
+}
+
+#[test]
+fn the_ranges_go_as_low_as_the_engine_takes_and_no_lower() {
+    use pyreal_horizon::ui::panels::automation::ReachAsk;
+    let (mut h, state) = opened();
+    tab(&mut h, &state, "Ranges");
+    // Ring Range's tooltip offers 0 to turn rings off.
+    type_into(
+        &mut h,
+        &state,
+        "ranges/standard-ranges-yards/ring-range",
+        "0",
+    );
+    let asks = combat_asked(&mut h);
+    assert!(
+        matches!(&asks[..], [CombatRequest::Reach(ReachAsk::Ring(0))]),
+        "{asks:?}"
+    );
+    type_into(
+        &mut h,
+        &state,
+        "ranges/standard-ranges-yards/monster-range",
+        "1",
+    );
+    let asks = combat_asked(&mut h);
+    assert!(
+        matches!(&asks[..], [CombatRequest::Reach(ReachAsk::Monster(2))]),
+        "{asks:?}"
+    );
+    let corpse = "ranges/corpse-acquisition-yards/corpse-max-yd";
+    type_into(&mut h, &state, corpse, "0.5");
+    let key = "rynth.range_max_yards";
+    assert_eq!(
+        asked(&mut h),
+        [AutomationRequest::Knob(key, "1".to_owned())]
+    );
+    click(&mut h, &state, &format!("{corpse} down"));
+    assert_eq!(asked(&mut h), [], "it is at its least");
+}
+
 #[test]
 fn switches_and_lists_write_through_and_a_choice_pyreal_cant_do_is_greyed() {
     let (mut h, state) = opened();
@@ -1308,7 +1360,7 @@ fn a_value_the_row_has_no_choice_for_is_listed_as_it_is() {
     let live = h.ui.windows.rynth_live(&state);
     assert_eq!(
         live.get("general/on-death/recall-spell"),
-        Some(&Val::Pick(1))
+        Some(&Val::Pick(4))
     );
 }
 
@@ -1668,6 +1720,7 @@ fn draw_the_rynth_settings_window_for_a_person_to_look_at() {
             ("Looting", None),
             ("Interface", None),
             ("Inventory", None),
+            ("General", None),
         ] {
             let (mut h, art) = harness_and_art(scheme);
             h.ui.windows.rynth_unported = crate::ui_shots::unported();
@@ -1680,10 +1733,28 @@ fn draw_the_rynth_settings_window_for_a_person_to_look_at() {
             h.frame(&state);
             h.ui.windows.open_by_name("rynth-settings");
             fed(&mut h);
+            if name == "General" {
+                // The stops on, so their lines and recalls show.
+                let knobs = &mut h.ui.windows.automation.view.knobs;
+                for (_, key, code) in engine_rows() {
+                    if key.starts_with("recall.") && matches!(code, Code::Flag) {
+                        knobs.insert(key, "yes".to_owned());
+                    }
+                }
+                knobs.insert("recall.after_encumbered", "lifestone".to_owned());
+                knobs.insert("recall.after_low_ammo", "2645".to_owned());
+            }
             for _ in 0..20 {
                 h.frame(&state);
             }
             tab(&mut h, &state, name);
+            if name == "General" {
+                reach(
+                    &mut h,
+                    &state,
+                    "general/safety-stops/recall-after-other-stops",
+                );
+            }
             if let Some(id) = list {
                 click(&mut h, &state, id);
             }
@@ -1789,6 +1860,39 @@ fn ammo_to_make_lists_the_recipes_kinds_in_their_order() {
 }
 
 #[test]
+fn a_list_longer_than_the_window_scrolls_to_its_last_choice() {
+    let id = "combat/missile-ammo-crafting/ammo-to-make";
+    let words = ports::AMMO_KIND_WORDS;
+    let last = words.len() - 1;
+    let (mut h, state) = opened();
+    tab(&mut h, &state, "Combat");
+    click(&mut h, &state, id);
+    // It opens on the choice in use.
+    let first = control(&h, &format!("{id} item 0"));
+    h.move_to(first.x + first.w / 2.0, first.y + first.h / 2.0);
+    for _ in 0..words.len() {
+        h.input.wheel = -1.0;
+        h.frame(&state);
+    }
+    h.input.wheel = 0.0;
+    h.frame(&state);
+    let r = control(&h, &format!("{id} item {last}"));
+    assert!(r.bottom() <= window(&h).bottom(), "{r:?}");
+    click_rect(&mut h, &state, r);
+    let key = "combat.ammo_kind";
+    assert_eq!(
+        asked(&mut h),
+        [AutomationRequest::Knob(key, words[last].to_owned())]
+    );
+    // With the last choice in use it opens there.
+    let a = &mut h.ui.windows.automation.view;
+    a.knobs.insert(key, words[last].to_owned());
+    h.frame(&state);
+    click(&mut h, &state, id);
+    control(&h, &format!("{id} item {last}"));
+}
+
+#[test]
 fn the_trace_categories_are_ticked_three_to_a_row_and_write_the_levels() {
     let (mut h, state) = opened();
     tab(&mut h, &state, "Diagnostics");
@@ -1828,4 +1932,68 @@ fn the_trace_categories_are_ticked_three_to_a_row_and_write_the_levels() {
         "{first:?} {third:?} {fourth:?}"
     );
     assert!((fourth.x - first.x).abs() < 0.5);
+}
+
+/// A setting the dashboard's drawers show too takes the same numbers in both places.
+#[test]
+fn a_drawers_setting_has_the_same_range_as_its_row() {
+    use pyreal_rynthai_panel::drawers::{spec, Kind as Drawer};
+    let mut differ = Vec::new();
+    let mut seen = 0;
+    for (_, row) in rynth_settings::setting_rows() {
+        let Some(Status::Ported(port)) = ports::status(row.id) else {
+            continue;
+        };
+        let setting = match port.bind {
+            Bind::Setting(s) => s,
+            _ => match port.pin {
+                Some(s) => s,
+                None => continue,
+            },
+        };
+        seen += 1;
+        let (label, drawer, _) = spec(setting);
+        let own = match row.kind {
+            Kind::Int { min, max, step, .. } => {
+                Some((f64::from(min), f64::from(max), f64::from(step)))
+            }
+            Kind::Float { min, max, step, .. } => {
+                Some((f64::from(min), f64::from(max), f64::from(step)))
+            }
+            _ => None,
+        };
+        let window = port.range.or(own);
+        let drawer = match drawer {
+            Drawer::Range { lo, hi, step } => Some((f64::from(lo), f64::from(hi), f64::from(step))),
+            _ => None,
+        };
+        let same = match (window, drawer) {
+            (Some(w), Some(d)) => {
+                (w.0 - d.0).abs() < 1e-4 && (w.1 - d.1).abs() < 1e-4 && (w.2 - d.2).abs() < 1e-4
+            }
+            (w, d) => w.is_none() == d.is_none(),
+        };
+        if !same {
+            differ.push(format!("{label}: drawer {drawer:?}, {} {window:?}", row.id));
+        }
+    }
+    assert!(differ.is_empty(), "{differ:#?}");
+    assert!(seen > 15, "{seen}");
+}
+
+/// The dashboard's tooltips say what the engine does and name rows the window has.
+#[test]
+fn the_dashboards_tips_agree_with_the_rows() {
+    let (_, _, ring) = pyreal_rynthai_panel::drawers::spec(Setting::RingRange);
+    assert!(
+        ring.contains("counts toward the minimum when it is that near"),
+        "{ring}"
+    );
+    let death = pyreal_rynthai_panel::hunt::AFTER_DEATH_TIP;
+    assert!(!death.contains("Auto-Combat tab"), "{death}");
+    let row = rynth_settings::setting_rows()
+        .map(|(_, r)| r)
+        .find(|r| r.id == "looting/corpse-ownership/travel-back-to-my-corpse")
+        .expect("its row");
+    assert!(death.contains(row.label), "{death}");
 }

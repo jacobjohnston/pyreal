@@ -10,7 +10,7 @@ use pyreal_plugin_api::{
     gate, AutoDomain, BotFeature, Gate, GateContext, LogCat, Reason, WorldPolicy,
 };
 
-use crate::action::{Action, ActionId, ActionKind, Body, RateLimits, HOST_TIMEOUT};
+use crate::action::{Action, ActionId, ActionKind, Body, RateLimits, CLIENT_REFUSED, HOST_TIMEOUT};
 use crate::activity::{
     Activity, ActivityState, After, Answer, Priority, Report, Signal, Step, View, Want, GAVE_WAY,
     PLAYER_TOOK_OVER,
@@ -269,6 +269,8 @@ pub struct Automation<W: World> {
     /// The watchdog's stop that ended the run, while it stays stopped.
     hard: Option<HardStop>,
     run_started: Option<Duration>,
+    /// The run's start before this engine took it over ([`Self::go_on_run`]).
+    went_on: Option<Duration>,
     current: Option<usize>,
     current_why: String,
     in_flight: Option<InFlight>,
@@ -370,6 +372,7 @@ impl<W: World> Automation<W> {
             stopped: None,
             hard: None,
             run_started: None,
+            went_on: None,
             current: None,
             current_why: String::new(),
             in_flight: None,
@@ -622,7 +625,7 @@ impl<W: World> Automation<W> {
             return Err(why);
         }
         if self.on.is_empty() {
-            self.run_started = Some(now);
+            self.run_started = Some(self.went_on.unwrap_or(now));
             self.stopped = None;
             self.hard = None;
             self.log_out_at = None;
@@ -676,7 +679,7 @@ impl<W: World> Automation<W> {
             self.switch(world, inside, true, by_player)?;
         }
         if self.on.is_empty() {
-            self.run_started = Some(self.clock.now());
+            self.run_started = Some(self.went_on.unwrap_or(self.clock.now()));
             self.stopped = None;
             self.hard = None;
             self.log_out_at = None;
@@ -705,6 +708,13 @@ impl<W: World> Automation<W> {
             self.settings.limits = limits.clone();
             self.watchdog.limits = limits;
         }
+    }
+
+    /// Take over the run of `old`, an engine on the same clock with other settings: what is turned
+    /// on before the first tick goes on with its hours and its deaths.
+    pub fn go_on_run(&mut self, old: &Self) {
+        self.went_on = old.run_started;
+        self.watchdog.go_on_from(&old.watchdog);
     }
 
     /// The player pressed toggle `index` of `f`'s row in or out; it counts as input.
@@ -777,8 +787,9 @@ impl<W: World> Automation<W> {
         }
         self.paused = Some(None);
         self.pending = None;
-        world.halt();
+        world.end_fight();
         self.drop_walk();
+        self.drop_attack();
         self.stop_lease_holders();
         self.line(LineKind::Stop, why);
     }
@@ -792,8 +803,9 @@ impl<W: World> Automation<W> {
     fn pause_until(&mut self, world: &mut W, until: Option<Duration>, who: &str, players: bool) {
         self.paused = Some(until);
         self.pending = None;
-        world.halt();
+        world.end_fight();
         self.drop_walk();
+        self.drop_attack();
         self.stop_lease_holders();
         let text = match until {
             None => format!("Paused by {who}."),
@@ -967,11 +979,17 @@ impl<W: World> Automation<W> {
     /// One tick: the watchdog's check when due, the policy, the server's answers, then one
     /// decision.
     pub fn tick(&mut self, world: &mut W) {
+        self.went_on = None;
         self.tick_inner(world);
         let stop = self.slots.iter_mut().find_map(|s| s.activity.stops_run());
         if let Some(why) = stop {
             self.drain_notes();
             self.pause_because(world, &why);
+        }
+        let over = self.slots.iter_mut().find_map(|s| s.activity.ends_run());
+        if let Some(why) = over {
+            self.drain_notes();
+            self.stop_because(world, &why);
         }
         self.drain_notes();
     }
@@ -1026,8 +1044,6 @@ impl<W: World> Automation<W> {
         if let Some(at) = self.slots.iter().find_map(|s| s.activity.heal_at()) {
             obs.heal_at = Some(at);
         }
-        obs.heals_health = (0..self.slots.len())
-            .any(|i| self.enabled(i) && self.slots[i].activity.restores_health());
         if let Some(lines) = self.slots.iter().find_map(|s| s.activity.vital_lines()) {
             obs.vital_lines = Some(lines);
         }
@@ -1348,16 +1364,32 @@ impl<W: World> Automation<W> {
         self.apply(slot, after);
     }
 
-    /// A walk in flight of an activity that gives way, stopped by a halt: no answer comes for it,
-    /// so it is dropped and the activity starts afresh.
+    /// A walk in flight, or any action of an activity that gives way, stopped by a halt: no answer
+    /// comes for it, so it is dropped and the activity starts afresh.
     fn drop_walk(&mut self) {
-        let Some(slot) = self.in_flight.as_ref().map(|fl| fl.slot) else {
+        let Some((slot, kind)) = self.in_flight.as_ref().map(|fl| (fl.slot, fl.kind)) else {
             return;
         };
-        if self.slots[slot].activity.gives_way() {
+        if kind == ActionKind::Move || self.slots[slot].activity.gives_way() {
             self.in_flight = None;
             self.slots[slot].activity.reset();
         }
+    }
+
+    /// An attack in flight aborted by a pause: no answer comes for it, so it is dropped and goes
+    /// again once automation resumes.
+    fn drop_attack(&mut self) {
+        let Some(fl) = self.in_flight.take_if(|fl| fl.kind == ActionKind::Attack) else {
+            return;
+        };
+        let view = View {
+            now: self.clock.now(),
+            world: &Observation::default(),
+        };
+        let after = self.slots[fl.slot]
+            .activity
+            .answered(&Answer::Failed(PLAYER_TOOK_OVER.into()), &view);
+        self.apply(fl.slot, after);
     }
 
     /// A walk in flight of an activity that gives way stops for any enabled activity before it
@@ -1635,8 +1667,9 @@ impl<W: World> Automation<W> {
                             );
                             if self.current_feature() == Some(f) {
                                 self.pending = None;
-                                world.halt();
+                                world.end_fight();
                                 self.drop_walk();
+                                self.drop_attack();
                             }
                         }
                     }
@@ -1772,6 +1805,10 @@ impl<W: World> Automation<W> {
             self.hold = None;
             world.halt();
         }
+        // An attack repeats after its answer, whichever activity has the turn.
+        if off && f == BotFeature::Combat {
+            world.end_attack();
+        }
     }
 
     fn set_state(&mut self, f: BotFeature, state: &ActivityState) {
@@ -1840,6 +1877,9 @@ impl<W: World> Automation<W> {
             self.watchdog.no_components(now);
         }
         let name = self.slots[fl.slot].activity.name().to_owned();
+        // The host can give up before the action's own time is over.
+        let waited = now.saturating_sub(fl.sent).min(fl.timeout);
+        let waited = spoken(waited + Duration::from_millis(500));
         let text = match &answer {
             Answer::Failed(why) => Some(format!(
                 "{name}: {} did not work. {}",
@@ -1849,13 +1889,11 @@ impl<W: World> Automation<W> {
             // A walk ends in the client, which gives up on it; anything else waits on the game.
             Answer::TimedOut if fl.kind == ActionKind::Move => Some(format!(
                 "{name}: {} did not finish within {}.",
-                fl.what,
-                spoken(fl.timeout)
+                fl.what, waited
             )),
             Answer::TimedOut => Some(format!(
                 "{name}: {} had no answer from the game within {}.",
-                fl.what,
-                spoken(fl.timeout)
+                fl.what, waited
             )),
             Answer::Done | Answer::Refused(_) => None,
         };
@@ -2505,7 +2543,9 @@ impl<W: World> Automation<W> {
             .current
             .filter(|_| {
                 self.paused.is_none()
-                    && self.hold.is_none()
+                    // Waiting out the limit on moves is no progress, nor a reason to forget there
+                    // has been none.
+                    && matches!(self.hold, None | Some(Hold::RateLimited(_)))
                     && self.down.holding().is_none()
                     && !self.trip.holding()
             })
@@ -2625,7 +2665,7 @@ impl<W: World> Automation<W> {
         self.hold = None;
         self.paused = None;
         self.run_started = None;
-        world.halt();
+        world.end_fight();
         let sentence = match &ending {
             Ending::Player { who, players } => {
                 format!("Stopped by {who}.") + &self.stop_tail("stopped", *players)
@@ -2926,7 +2966,10 @@ fn failure_words<W: World>(world: &W, why: &str) -> String {
         crate::activity::INTERRUPTED => {
             "The move was cut short, by you or by the server.".to_owned()
         }
-        "refused by the client" => "The game client did not send it.".to_owned(),
+        CLIENT_REFUSED => "The game client did not send it.".to_owned(),
+        "teleported_too_recently" => {
+            "The server kept refusing the portal as too soon after the last one.".to_owned()
+        }
         "target_gone" => "The target is gone.".to_owned(),
         crate::activity::TRAVELLING => "A trip was under way.".to_owned(),
         _ => sentence(why),

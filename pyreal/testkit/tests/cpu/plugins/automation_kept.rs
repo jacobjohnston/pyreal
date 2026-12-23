@@ -9,6 +9,7 @@ use pyreal_plugin_api::{BotFeature, BotRule, WorldPolicy};
 use pyreal_plugin_host::automation::away::{AfterDeath, StaySafe};
 use pyreal_plugin_host::automation::files::named::{Act, Kind};
 use pyreal_plugin_host::automation::hunt::WhereToHunt;
+use pyreal_plugin_host::automation::metas::MetaAsk;
 use pyreal_plugin_host::automation::Ask;
 use pyreal_rules::weenie::item_type;
 use pyreal_testkit::plugins::{
@@ -553,4 +554,497 @@ fn hunt_on_login_turns_on_auto_combat_and_hunting_an_area_at_the_next_login() {
     relog(&mut run, "Bryn");
     assert!(on(&mut run).is_empty());
     dir.cleanup().expect("cleaned up");
+}
+
+/// Main and Tank to choose from, Tank in use, with Auto-Heal on.
+fn two_profiles(run: &mut PluginRun) {
+    for name in ["Main", "Tank"] {
+        let act = Act::SaveAs {
+            name: name.into(),
+            replace: false,
+        };
+        run.host().named_file(Kind::Profile, act, None);
+        run.advance(0.2);
+    }
+    ask(run, Ask::Switch(BotFeature::Vitals, true));
+}
+
+fn choose(run: &mut PluginRun, name: &str) {
+    run.host()
+        .named_file(Kind::Profile, Act::Choose(name.into()), None);
+    run.advance(0.5);
+    assert_eq!(profile_in_use(run).as_deref(), Some(name));
+}
+
+#[test]
+fn hunt_on_login_waits_for_a_login_and_not_for_a_profile() {
+    let (mut run, mut dir) = rig("kept-hunt-profile");
+    run.host().set_where_to_hunt(WhereToHunt {
+        on_login: true,
+        ..WhereToHunt::default()
+    });
+    run.advance(0.2);
+    two_profiles(&mut run);
+    choose(&mut run, "Main");
+    assert_eq!(on(&mut run), [BotFeature::Vitals], "only what was on");
+    relog(&mut run, "Alba");
+    assert!(on(&mut run).contains(&BotFeature::CombatRoam));
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn a_timed_pause_goes_on_through_a_profile_loaded_and_ends_when_it_would_have() {
+    let (mut run, mut dir) = rig("kept-timed-pause");
+    two_profiles(&mut run);
+    ask(&mut run, Ask::PauseFor(20));
+    run.advance(5.0);
+    choose(&mut run, "Main");
+    assert!(
+        matches!(phase(&mut run), Phase::Paused { until: Some(_) }),
+        "{:?}",
+        phase(&mut run)
+    );
+    run.advance(10.0);
+    assert!(matches!(phase(&mut run), Phase::Paused { .. }));
+    run.advance(6.0);
+    assert_eq!(phase(&mut run), Phase::Running);
+    dir.cleanup().expect("cleaned up");
+}
+
+/// Its next run is still a full interval after it was added.
+#[test]
+fn a_timed_command_keeps_its_time_through_a_profile_loaded() {
+    let (mut run, mut dir) = rig("kept-timed-command");
+    two_profiles(&mut run);
+    run.type_line("/ra timed add 30 /e waves");
+    run.advance(20.0);
+    let waved = |run: &PluginRun| run.sent().iter().filter(|l| l.contains("waves")).count();
+    choose(&mut run, "Main");
+    assert_eq!(waved(&run), 0);
+    run.advance(12.0);
+    assert_eq!(waved(&run), 1);
+    dir.cleanup().expect("cleaned up");
+}
+
+/// Auto-Heal comes on with Auto-Combat, and is turned off by its own switch.
+#[test]
+fn auto_heal_turned_off_beside_auto_combat_stays_off_at_the_next_login() {
+    let (mut run, mut dir) = rig("kept-heal-off");
+    two_profiles(&mut run);
+    ask(&mut run, Ask::Switch(BotFeature::Combat, true));
+    ask(&mut run, Ask::Switch(BotFeature::Vitals, false));
+    choose(&mut run, "Main");
+    assert_eq!(on(&mut run), [BotFeature::Combat], "a profile loaded");
+    relog(&mut run, "Alba");
+    assert_eq!(on(&mut run), [BotFeature::Combat], "a login");
+    assert_eq!(kept_on(&file(&dir, "Conformance", "Alba")), ["combat"]);
+    dir.cleanup().expect("cleaned up");
+}
+
+/// A meta that says `words` again and again.
+fn saying(words: &str) -> String {
+    format!(
+        "STATE: {{Default}}\n\tIF:\tAlways\n\t\tDO:\tChat {{/e {words}}}\n\tIF:\tAlways\n\t\tDO:\tSetState {{Again}}\n\
+         STATE: {{Again}}\n\tIF:\tAlways\n\t\tDO:\tSetState {{Default}}\n"
+    )
+}
+
+/// Alba with a meta on that sings again and again.
+fn singing(run: &mut PluginRun) {
+    let folder = run
+        .host()
+        .automation()
+        .and_then(|n| n.files())
+        .expect("files")
+        .metas_dir();
+    std::fs::create_dir_all(&folder).expect("the metas folder");
+    std::fs::write(folder.join("Alba.af"), saying("sings")).expect("a meta");
+    run.advance(1.0);
+    for a in [MetaAsk::Choose("Alba.af".into()), MetaAsk::Switch(true)] {
+        run.host().meta_ask(a).expect("asked");
+        run.advance(1.0);
+    }
+    assert!(sung(run) > 0, "{:?}", run.sent());
+}
+
+fn sung(run: &PluginRun) -> usize {
+    run.sent().iter().filter(|l| l.contains("sings")).count()
+}
+
+/// The watchdog's stop leaves the switches as they were, the meta's among them.
+#[test]
+fn a_meta_on_at_a_disconnect_is_on_and_paused_at_the_next_login() {
+    let (mut run, mut dir) = rig("kept-meta-disconnect");
+    singing(&mut run);
+    ask(&mut run, Ask::Switch(BotFeature::Vitals, true));
+    run.disconnect();
+    run.advance(2.0);
+    let before = sung(&run);
+    relog(&mut run, "Alba");
+    assert_eq!(phase(&mut run), Phase::Paused { until: None });
+    run.advance(2.0);
+    assert_eq!(sung(&run), before, "paused");
+    ask(&mut run, Ask::Resume);
+    run.advance(2.0);
+    assert!(sung(&run) > before, "goes on when resumed");
+    // Turned off by the player after a stop, it stays off.
+    run.disconnect();
+    run.advance(2.0);
+    run.host().meta_ask(MetaAsk::Switch(false)).expect("asked");
+    run.advance(0.2);
+    relog(&mut run, "Alba");
+    ask(&mut run, Ask::Resume);
+    let before = sung(&run);
+    run.advance(2.0);
+    assert_eq!(sung(&run), before, "off");
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn a_timed_pause_in_place_of_a_pause_is_not_kept() {
+    let (mut run, mut dir) = rig("kept-timed-over");
+    ask(&mut run, Ask::Switch(BotFeature::Vitals, true));
+    ask(&mut run, Ask::Pause);
+    ask(&mut run, Ask::PauseFor(1));
+    run.advance(3.0);
+    assert_eq!(phase(&mut run), Phase::Running);
+    relog(&mut run, "Alba");
+    assert_eq!(phase(&mut run), Phase::Running);
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn a_timed_pause_cut_by_a_disconnect_comes_back_paused() {
+    let (mut run, mut dir) = rig("kept-timed-disconnect");
+    ask(&mut run, Ask::Switch(BotFeature::Vitals, true));
+    ask(&mut run, Ask::PauseFor(60));
+    run.disconnect();
+    run.advance(2.0);
+    relog(&mut run, "Alba");
+    assert_eq!(phase(&mut run), Phase::Paused { until: None });
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn a_characters_meta_says_nothing_for_the_next_who_logs_in() {
+    let (mut run, mut dir) = rig("kept-meta");
+    singing(&mut run);
+    // Off, and on again as soon as the character list is there.
+    let switch = |run: &mut PluginRun, to: &str, wait: f64| {
+        run.log_off();
+        while run.host().automation().is_some() {
+            run.advance(0.05);
+        }
+        run.advance(wait);
+        let before = sung(run);
+        run.log_on(to);
+        run.advance(3.0);
+        let n = run.host().automation().expect("an engine");
+        assert_eq!(n.character, to);
+        sung(run) - before
+    };
+    for wait in [0.0, 0.1, 0.2, 0.3, 1.0] {
+        assert_eq!(switch(&mut run, "Bryn", wait), 0, "after {wait} s");
+        assert!(switch(&mut run, "Alba", 0.0) > 0, "Alba's goes on");
+    }
+    dir.cleanup().expect("cleaned up");
+}
+
+/// A recording writes its file every ten points, and what it took since as the character leaves.
+#[test]
+fn a_recording_under_way_is_saved_at_logout() {
+    use pyreal_plugin_host::automation::route_edit::NavAsk;
+    let (mut run, mut dir) = rig("kept-recording");
+    run.place_player(42.10, 33.60);
+    run.advance(0.5);
+    run.host().nav_ask(NavAsk::New);
+    run.host().nav_ask(NavAsk::SaveAs("Walked".into()));
+    run.host().nav_ask(NavAsk::Record(true));
+    for i in 1..=4 {
+        run.place_player(42.10 + f64::from(i) * 0.03, 33.60);
+        run.advance(0.3);
+    }
+    let points = |run: &mut PluginRun| {
+        let n = run.host().automation().expect("an engine");
+        n.route_edit.points().len()
+    };
+    let taken = points(&mut run);
+    assert!(taken >= 3, "{taken}");
+    relog(&mut run, "Alba");
+    assert_eq!(points(&mut run), taken);
+    dir.cleanup().expect("cleaned up");
+}
+
+/// A meta's variables and those it keeps are its character's, on its world.
+#[test]
+fn a_metas_variables_are_each_characters_on_each_world() {
+    let (mut run, mut dir) = rig("kept-variables");
+    let counts = |run: &mut PluginRun| {
+        let folder = run
+            .host()
+            .automation()
+            .and_then(|n| n.files().map(|f| f.metas_dir()))
+            .expect("files");
+        std::fs::create_dir_all(&folder).expect("the metas folder");
+        std::fs::write(
+            folder.join("Count.af"),
+            "STATE: {Default}\n\tIF:\tAlways\n\t\tDO:\tChatExpr {`/e kept `+cstr[setpvar[n,getpvar[n]+1]]+` new `+cstr[setvar[m,getvar[m]+1]]}\n",
+        )
+        .expect("a meta");
+        run.advance(1.1);
+        let from = run.sent().len();
+        for a in [MetaAsk::Choose("Count.af".into()), MetaAsk::Switch(true)] {
+            run.host().meta_ask(a).expect("asked");
+            run.advance(1.0);
+        }
+        run.host().meta_ask(MetaAsk::Switch(false)).expect("off");
+        run.advance(0.5);
+        run.sent()[from..].to_vec()
+    };
+    let said = |kept: u32| vec![format!("emote kept {kept} new 1")];
+    assert_eq!(counts(&mut run), said(1));
+    relog(&mut run, "Bryn");
+    assert_eq!(counts(&mut run), said(1), "Bryn's own");
+    relog(&mut run, "Alba");
+    assert_eq!(counts(&mut run), said(2), "Alba's goes on");
+    run.log_off();
+    run.advance(1.0);
+    run.set_world_name("Elsewhere");
+    run.log_on("Alba");
+    run.advance(1.0);
+    assert_eq!(counts(&mut run), said(1), "another world's Alba");
+    dir.cleanup().expect("cleaned up");
+}
+
+/// What the server said of one character's quests is not read for the next.
+#[test]
+fn a_metas_quest_flags_are_its_characters_own() {
+    let (mut run, mut dir) = rig("kept-quests");
+    let flag = |run: &mut PluginRun| {
+        let n = run.host().automation().expect("an engine");
+        let folder = n.files().expect("files").metas_dir();
+        std::fs::create_dir_all(&folder).expect("the metas folder");
+        std::fs::write(
+            folder.join("Quest.af"),
+            "STATE: {Default}\n\tIF:\tAlways\n\t\tDO:\tChatExpr {`/e done `+cstr[testquestflag[stipend]]}\n",
+        )
+        .expect("a meta");
+        run.advance(1.1);
+        for a in [MetaAsk::Choose("Quest.af".into()), MetaAsk::Switch(true)] {
+            run.host().meta_ask(a).expect("asked");
+            run.advance(1.0);
+        }
+        run.server_says(&[pyreal_testkit::plugins::ui_event(
+            &pyreal_protocol::comms::CommunicationTextboxString {
+                text: "stipend - 1 solves (1764200000)\"Stipend\" 5 60".into(),
+                text_type: 0,
+            },
+        )]);
+        run.sent().last().cloned()
+    };
+    assert_eq!(flag(&mut run).as_deref(), Some("emote done False"));
+    assert_eq!(flag(&mut run).as_deref(), Some("emote done True"));
+    relog(&mut run, "Bryn");
+    assert_eq!(flag(&mut run).as_deref(), Some("emote done False"));
+    dir.cleanup().expect("cleaned up");
+}
+
+/// A settings profile loaded after a safety stop starts nothing, and the next login still comes
+/// back as the stop left it.
+#[test]
+fn a_profile_loaded_after_a_safety_stop_starts_nothing() {
+    let (mut run, mut dir) = rig("kept-stop-profile");
+    singing(&mut run);
+    for n in ["One", "Two"] {
+        let act = Act::SaveAs {
+            name: n.into(),
+            replace: true,
+        };
+        run.host().named_file(Kind::Profile, act, None);
+    }
+    ask(&mut run, Ask::Switch(BotFeature::Vitals, true));
+    run.set_link_quiet(Some(61_000));
+    run.advance(2.0);
+    run.set_link_quiet(None);
+    run.advance(1.0);
+    assert!(on(&mut run).is_empty());
+    let before = sung(&run);
+    run.host()
+        .named_file(Kind::Profile, Act::Choose("One".into()), None);
+    run.advance(3.0);
+    for _ in 0..2 {
+        assert_eq!(phase(&mut run), Phase::Paused { until: None });
+        assert_eq!(on(&mut run), [BotFeature::Vitals]);
+        assert_eq!(sung(&run), before);
+        relog(&mut run, "Alba");
+    }
+    ask(&mut run, Ask::Resume);
+    run.advance(2.0);
+    assert!(sung(&run) > before, "goes on when resumed");
+    dir.cleanup().expect("cleaned up");
+}
+
+/// The deaths before a settings profile was loaded count with those after it.
+#[test]
+fn a_runs_deaths_are_counted_on_when_a_settings_profile_loads() {
+    let (mut run, mut dir) = rig("kept-deaths");
+    singing(&mut run);
+    for n in ["One", "Two"] {
+        let act = Act::SaveAs {
+            name: n.into(),
+            replace: true,
+        };
+        run.host().named_file(Kind::Profile, act, None);
+    }
+    ask(&mut run, Ask::Switch(BotFeature::Vitals, true));
+    for _ in 0..2 {
+        run.die();
+        run.advance(3.0);
+        assert_eq!(phase(&mut run), Phase::Running);
+    }
+    run.host()
+        .named_file(Kind::Profile, Act::Choose("One".into()), None);
+    run.advance(3.0);
+    assert_eq!(phase(&mut run), Phase::Running);
+    run.die();
+    run.advance(3.0);
+    assert_eq!(
+        phase(&mut run),
+        Phase::Stopped("Automation stopped because you died 3 times within an hour.".into())
+    );
+    dir.cleanup().expect("cleaned up");
+}
+
+/// What a meta put off with delayexec is not done once another character plays.
+#[test]
+fn what_a_meta_put_off_is_not_done_by_the_next_character() {
+    for away in [0.5, 1.0, 1.5, 2.0, 2.5, 3.0] {
+        let (mut run, mut dir) = rig("kept-delay");
+        let n = run.host().automation().expect("an engine");
+        let folder = n.files().expect("files").metas_dir();
+        std::fs::create_dir_all(&folder).expect("the metas folder");
+        std::fs::write(
+            folder.join("Late.af"),
+            "STATE: {Default}\n\tIF:\tAlways\n\t\tDO:\tDoAll\n\
+             \t\t\tDoExpr {delayexec[4000,`chatbox[\\/e late]`]}\n\t\t\tSetState {Rest}\n\
+             STATE: {Rest}\n\tIF:\tNever\n\t\tDO:\tNone\n",
+        )
+        .expect("a meta");
+        run.advance(1.1);
+        for a in [MetaAsk::Choose("Late.af".into()), MetaAsk::Switch(true)] {
+            run.host().meta_ask(a).expect("asked");
+        }
+        run.advance(0.7);
+        run.log_off();
+        run.advance(away);
+        run.log_on("Bryn");
+        run.advance(4.0);
+        assert!(run.sent().is_empty(), "{away}: {:?}", run.sent());
+        dir.cleanup().expect("cleaned up");
+    }
+}
+
+/// Scrolls being made or a plan being applied, cut short by Stop All, the panic key, RynthSuite
+/// off, a settings profile or a logout: nothing more is used up, and the run paused for the
+/// scrolls goes on by itself where it was not stopped.
+#[test]
+fn crafting_cut_short_uses_nothing_more() {
+    use pyreal_automation::scribe::{name_of, recipes};
+    use pyreal_automation::tinker::material::STEEL;
+    let recipe = recipes()
+        .iter()
+        .find(|r| r.name == "Focus Self")
+        .expect("the recipe");
+    let piece = |id: u32, name: &str| ScriptedObject {
+        id,
+        name: name.into(),
+        obj_type: item_type::MISC,
+        container: Some(SCRIPTED_PLAYER),
+        stack: Some(1),
+        useability: Some(0x08 | (0x08 << 16)),
+        target_type: Some(item_type::MISC),
+        ..ScriptedObject::default()
+    };
+    let bag = |id: u32| ScriptedObject {
+        obj_type: item_type::TINKERING_MATERIAL,
+        material: Some(STEEL),
+        workmanship: Some(8.0),
+        structure: Some(100),
+        target_type: Some(item_type::ARMOR),
+        ..piece(id, "Foolproof Steel")
+    };
+    for tinker in [false, true] {
+        for how in 0..5 {
+            let (mut run, mut dir) = rig("kept-crafting");
+            two_profiles(&mut run);
+            if tinker {
+                run.spawn(vec![
+                    ScriptedObject {
+                        obj_type: item_type::ARMOR,
+                        workmanship: Some(5.0),
+                        material: Some(52),
+                        ints: vec![(105, 5)],
+                        ..piece(0x5000_0F01, "Leather Cap")
+                    },
+                    bag(0x5000_0F11),
+                    bag(0x5000_0F12),
+                ]);
+                run.advance(1.5);
+                run.type_line("/ra tinker count steel 2");
+                run.type_line("/ra tinker assess");
+                run.advance(2.0);
+                run.type_line("/ra tinker apply");
+            } else {
+                ask(&mut run, Ask::Switch(BotFeature::Loot, true));
+                run.spawn(vec![
+                    piece(0x5000_0F11, name_of(recipe.base)),
+                    piece(0x5000_0F12, "Mana Scarab"),
+                    piece(0x5000_0F13, name_of(recipe.ink)),
+                    piece(0x5000_0F14, name_of(recipe.glyph)),
+                ]);
+                run.advance(0.5);
+                run.type_line("/ra scribe make focus self");
+            }
+            run.advance(0.5);
+            let used = |run: &PluginRun| {
+                run.sent()
+                    .iter()
+                    .filter(|l| l.starts_with("use_with_target"))
+                    .count()
+            };
+            assert_eq!(
+                used(&run),
+                1,
+                "{tinker} {:?} {:#?}",
+                run.sent(),
+                run.printed()
+            );
+            match how {
+                0 => ask(&mut run, Ask::StopAll),
+                1 => ask(&mut run, Ask::Panic),
+                2 => {
+                    run.host().set_automations_allowed(false);
+                }
+                3 => choose(&mut run, "Main"),
+                _ => relog(&mut run, "Alba"),
+            }
+            run.remove(0x5000_0F11);
+            if tinker {
+                run.server_says(&[pyreal_testkit::plugins::ui_event(
+                    &pyreal_protocol::comms::CommunicationTextboxString {
+                        text: "Alba successfully applies the Steel Salvage (workmanship 8.00) to the Leather Cap.".into(),
+                        text_type: 0,
+                    },
+                )]);
+            } else {
+                run.remove(0x5000_0F12);
+                run.spawn(vec![piece(0x5000_0F15, name_of(recipe.infused))]);
+            }
+            run.advance(8.0);
+            assert_eq!(used(&run), 1, "{tinker} {how}: {:?}", run.sent());
+            let running = phase(&mut run) == Phase::Running;
+            assert_eq!(running, how > 2, "{tinker} {how}: {:?}", phase(&mut run));
+            dir.cleanup().expect("cleaned up");
+        }
+    }
 }

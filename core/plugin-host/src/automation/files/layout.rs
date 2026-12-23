@@ -559,8 +559,8 @@ impl Doc {
                 continue;
             }
             let table = match base {
-                Some(base) => merge_list(&p, base, l)?,
-                None => l.clone(),
+                Some(base) if files::exists(&p) => merge_list(&p, base, l)?,
+                _ => l.clone(),
             };
             out.push((p.clone(), write_doc(&table)));
             seen.push((kind.to_owned(), (p, l.clone())));
@@ -605,6 +605,37 @@ fn merge_list(path: &Path, base: &toml::Table, ours: &toml::Table) -> Result<tom
         }
     }
     Ok(now)
+}
+
+/// Keep a copy of `path`, which did not read and is written over later, beside it as
+/// `<name>.damaged`. An earlier copy stays; the same file is kept once.
+pub fn keep_damaged(path: &Path) {
+    let Ok(bytes) = files::read(path) else {
+        return;
+    };
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    for n in 1..100 {
+        let to = path.with_file_name(if n == 1 {
+            format!("{name}.damaged")
+        } else {
+            format!("{name}.damaged ({n})")
+        });
+        match files::read(&to) {
+            Ok(b) if b == bytes => return,
+            Ok(_) => {}
+            Err(_) => {
+                if let Err(e) = write_file(&to, &bytes) {
+                    cat_log!(
+                        warn,
+                        "automation",
+                        LogCat::General,
+                        "{name}'s copy was not kept: {e}"
+                    );
+                }
+                return;
+            }
+        }
+    }
 }
 
 /// Write `bytes` to `path`, making its folder first.

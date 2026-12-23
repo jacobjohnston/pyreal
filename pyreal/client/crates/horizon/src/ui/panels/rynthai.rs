@@ -136,6 +136,8 @@ pub struct RynthAiWindow {
     pub(super) popped_hold: bool,
     /// Popped out: where its open menu or list reaches to, right and down, in layout units.
     pub(super) popped_reach: Option<(f32, f32)>,
+    /// Popped out: its screen's left and right edges, in its window's pixels, where known.
+    pub(super) popped_screen: Option<(f32, f32)>,
     /// It was last drawn popped out.
     was_popped: bool,
 }
@@ -415,8 +417,8 @@ pub fn keep(state: &panel::State) -> Option<(f32, f32, f32, f32)> {
 /// moves while its grab holds (taken by the panel's header), fades in as the interface's windows
 /// do, and is a surface and a layer of the pad's focus as they are.
 ///
-/// The dashboard itself (`keep`, [`keep`]) stays on the screen; a drawer may reach past its edge,
-/// so opening one never moves the dashboard. `saved` is where the dashboard was left.
+/// The dashboard (`keep`, [`keep`]) and its drawers stay on the screen, and opening a drawer never moves
+/// it unless the drawer needs the room. `saved` is where the dashboard was left.
 pub(super) fn bare_window(
     p: &mut Painter<'_>,
     ctx: &mut Ctx<'_>,
@@ -444,10 +446,10 @@ pub(super) fn bare_window(
         }
     }
     // Whatever the scale, the dashboard stays on the screen.
-    x = if kw < p.screen.0 {
-        x.clamp(-kx, p.screen.0 - kw - kx)
+    x = if w <= p.screen.0 {
+        x.clamp(0.0, p.screen.0 - w)
     } else {
-        -kx
+        x.min(p.screen.0 - kw - kx).max(-kx)
     };
     y = if kh < p.screen.1 {
         y.clamp(-ky, p.screen.1 - kh - ky)
@@ -730,7 +732,15 @@ impl Windows {
             sorting: self.sorting_loot(state) && state.item_run.is_some(),
             hunt: {
                 let mut hunt = switch(BotFeature::CombatRoam);
-                hunt.on &= !patrolling;
+                // In a dungeon the Hunt key is the Patrol key: on while the patrol runs.
+                hunt.on = if patrolling {
+                    state.in_dungeon
+                } else {
+                    hunt.on
+                };
+                if state.in_dungeon && hunt.not.is_none() {
+                    hunt.not = switch(BotFeature::CombatRoute).not;
+                }
                 hunt
             },
             patrol_start: {
@@ -867,8 +877,12 @@ impl Windows {
         let row = a.features.get(&BotFeature::CombatRoam);
         let doing = row.and_then(|r| r.doing.clone()).unwrap_or_default();
         let lower = doing.to_lowercase();
+        // In a dungeon the Dungeon Patrol hunts, and the window says so while it runs.
+        let patrols = state.in_dungeon && self.patrolling();
         // RynthAi's four lines, from what the hunt says it does.
-        let status = if lower.starts_with("walking to") {
+        let status = if patrols {
+            "The Dungeon Patrol is hunting this dungeon."
+        } else if lower.starts_with("walking to") {
             "Walking to a monster."
         } else if lower.contains("roaming") || lower.contains("patrolling") {
             "Roaming the area for monsters."
@@ -877,7 +891,9 @@ impl Windows {
         } else {
             "Waiting for a monster in range."
         };
-        let note = row.and_then(|r| r.problem.clone().or_else(|| r.notes.last().cloned()));
+        let note = row
+            .filter(|_| !patrols)
+            .and_then(|r| r.problem.clone().or_else(|| r.notes.last().cloned()));
         let unattended = a.features.get(&BotFeature::CombatUnattended);
         let away_gate =
             super::automation::feature_gate(state, &a.gate_context, BotFeature::CombatUnattended);
@@ -922,10 +938,19 @@ impl Windows {
         let popped = self.is_popped(WindowId::RynthAi);
         // Drawn first, or first in the other window, its drawers are laid out anew there.
         let fresh = self.rynthai.state.dash_size.0 <= 0.0 || popped != self.rynthai.was_popped;
+        if popped != self.rynthai.was_popped {
+            self.rynthai.state.placed();
+        }
         self.rynthai.was_popped = popped;
+        self.rynthai.state.own_window = popped;
         if !popped {
             self.rynthai.popped_reach = None;
         }
+        self.rynthai.state.screen = if popped {
+            self.rynthai.popped_screen
+        } else {
+            Some((0.0, p.screen.0))
+        };
         let o = panel::frame(p, ctx, body, &view, &mut self.rynthai.state);
         self.rynthai.view = view;
         if let Some((w, h)) = self.rynthai.state.body {
@@ -937,8 +962,8 @@ impl Windows {
         }
         let mut save = o.prefs_changed;
         if let Some(s) = self.states.get_mut(&WindowId::RynthAi) {
-            // Locked, nothing moves it; a drawer opening on the left moves it left, so the
-            // dashboard itself stays where it was.
+            // Locked, the player can't move it; a drawer opening on the left moves the window
+            // left, so the dashboard itself stays where it was.
             if self.rynthai.state.prefs.locked {
                 s.grab = None;
             }
@@ -963,9 +988,9 @@ impl Windows {
             if o.close {
                 s.open = false;
             }
-            // Where the dashboard itself was left, its drawers aside, kept with its prefs once
-            // it is let go.
-            let left = self.rynthai.state.dash_left;
+            // Where the dashboard itself was left, its drawers and the room made for them aside,
+            // kept with its prefs once it is let go.
+            let left = self.rynthai.state.dash_left - self.rynthai.state.aside();
             let at = s.pos.map(|(x, y)| {
                 (
                     pyreal_primitives::num::to_i32((x + left).round()),
@@ -1081,6 +1106,15 @@ impl Windows {
         }
     }
 
+    /// Whether the dungeon patrol runs: the Patrol key on, and Hunting a route walking it.
+    fn patrolling(&self) -> bool {
+        let a = &self.automation.view;
+        a.combat.hunt.patrol
+            && a.features
+                .get(&BotFeature::CombatRoute)
+                .is_some_and(|v| v.on)
+    }
+
     /// Whether automation walks a route or a dungeon patrol now.
     #[must_use]
     pub fn navigating(&self) -> bool {
@@ -1096,6 +1130,7 @@ impl Windows {
         a.combat.hunt.patrol = false;
         a.combat.hunt.route = None;
         a.combat.hunt.has_route = false;
+        a.combat.hunt.to_waypoint = false;
         if let Some(v) = a.features.get_mut(&BotFeature::CombatRoute) {
             v.on = false;
         }
@@ -1117,15 +1152,8 @@ impl Windows {
     /// Line `i` of the route list was picked. A pick ends a patrol: a route takes its place,
     /// walked by Hunting a route as the patrol was, and no route stops the walking.
     fn rynthai_route(&mut self, i: usize) {
-        let hunt = &self.automation.view.combat.hunt;
-        let routes = hunt.routes.len();
-        let patrolling = hunt.patrol
-            && self
-                .automation
-                .view
-                .features
-                .get(&BotFeature::CombatRoute)
-                .is_some_and(|v| v.on);
+        let routes = self.automation.view.combat.hunt.routes.len();
+        let patrolling = self.patrolling();
         // The patrol's own line.
         if i > routes {
             return;
@@ -1153,7 +1181,24 @@ impl Windows {
     /// where the character stands, which turns on Auto-Combat and Hunting a route to walk it.
     /// Stopping turns Hunting a route off, and the patrol waits to go on.
     fn rynthai_patrol(&mut self, on: bool) {
-        self.patrol_chosen(on);
+        self.patrol_key(on, HuntAsk::Patrol(on));
+    }
+
+    /// The Hunt key in a dungeon, where the Dungeon Patrol hunts as RynthAi's hunt says: the
+    /// Patrol key's start, which the client says in the chat, and its stop.
+    fn rynthai_hunt_patrol(&mut self, on: bool) {
+        if on {
+            self.patrol_key(true, HuntAsk::PatrolForHunt);
+        } else {
+            self.patrol_key(false, HuntAsk::Patrol(false));
+            self.switch_off(BotFeature::CombatRoam);
+        }
+    }
+
+    /// The Patrol key's start or stop, shown at once, with `ask` asked of the client for it.
+    fn patrol_key(&mut self, on: bool, ask: HuntAsk) {
+        self.automation.view.combat.hunt.patrol = on;
+        self.automation.combat_request(CombatRequest::Hunt(ask));
         if on {
             // The patrol takes the route's place, and an area isn't hunted with a route.
             if self.automation.view.combat.hunt.route.take().is_some() {
@@ -1258,6 +1303,10 @@ impl Windows {
                     .push(("sort-loot".into(), if on { "true" } else { "false" }.into()));
             }
             Request::Switch(Key::Patrol, on) => self.rynthai_patrol(on),
+            // In a dungeon the Hunt key starts the Dungeon Patrol, and stops the one running.
+            Request::Switch(Key::Hunt, on) if state.in_dungeon && (on || self.patrolling()) => {
+                self.rynthai_hunt_patrol(on);
+            }
             Request::Switch(key, on) => {
                 // The Hunt key hunts an area as Where to Hunt says, a patrol no longer.
                 if key == Key::Hunt && on {
