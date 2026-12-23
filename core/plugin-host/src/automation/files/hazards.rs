@@ -19,6 +19,7 @@ use super::layout::{write_file, Files};
 /// The ids in a hazard file's text, in the order the file has them, each once.
 fn parse_ids(text: &str) -> Vec<u32> {
     let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     // A mark of the encoding before the first line is no part of it, as the original's reader
     // drops it.
     for raw in text.trim_start_matches('\u{feff}').lines() {
@@ -35,7 +36,7 @@ fn parse_ids(text: &str) -> Vec<u32> {
             continue;
         }
         if let Ok(id) = u32::from_str_radix(hex, 16) {
-            if !out.contains(&id) {
+            if seen.insert(id) {
                 out.push(id);
             }
         }

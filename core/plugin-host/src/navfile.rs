@@ -41,7 +41,7 @@ use pyreal_plugin_api::Value;
 use crate::places::UNIT;
 
 /// A number line of a route (RynthAi's `NavRouteParser.ParseNumber`): spaces round it allowed, and
-/// a comma with no point in the line is the decimal point.
+/// a comma with no point in the line is the decimal point. `NaN` and an infinity are no place.
 fn number(s: &str) -> Option<f64> {
     let s = s.trim();
     let fixed;
@@ -51,7 +51,7 @@ fn number(s: &str) -> Option<f64> {
     } else {
         s
     };
-    s.parse::<f64>().ok()
+    s.parse::<f64>().ok().filter(|n| n.is_finite())
 }
 
 /// A whole number line, spaces round it allowed.

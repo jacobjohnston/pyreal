@@ -2,6 +2,11 @@
 
 use super::*;
 
+/// Seconds in whole milliseconds.
+fn ms(secs: f64) -> u64 {
+    u64::try_from(pyreal_primitives::num::to_i64_f64(secs.max(0.0) * 1000.0)).unwrap_or(0)
+}
+
 impl<S: Shell> App<S> {
     /// Call `told` with how many players a world says it has, each time it says so at login
     /// (`0xF7E1 Login_WorldInfo`). The runtime names nothing that listens.
@@ -128,6 +133,11 @@ impl<S: Shell> App<S> {
         let typed = self.interaction.take_extension_commands();
         let sent = self.interaction.take_player_sent();
         let locked = self.objects.take_hook_lock_answers();
+        let effects = self.objects.take_hook_effects(
+            self.world
+                .as_ref()
+                .map_or(pyreal_primitives::ContainerEra::Modern, |w| w.files_era()),
+        );
         let account = self
             .link
             .as_ref()
@@ -178,6 +188,7 @@ impl<S: Shell> App<S> {
             .with_sent(&sent)
             .with_outcomes(&outcomes)
             .with_locked(&locked)
+            .with_effects(&effects)
             .with_messages(&messages)
             .with_session(self.host_state.world_name.as_deref(), account.as_deref())
             .with_pregame(&session)
@@ -201,6 +212,7 @@ impl<S: Shell> App<S> {
             .with_world_places(self.travel.published_places())
             .with_map_places(self.hook_map_places.as_deref())
             .with_screen(screen)
+            .with_attack_ready(self.interaction.ready_for_attack(&self.objects.world))
             .with_body(body)
             .with_light(light);
             hook.step(&mut frame);
@@ -354,14 +366,14 @@ impl<S: Shell> App<S> {
                 .map(|c| (c.gid, c.name.clone()))
                 .collect(),
             portal_space: self.teleport.teleport_in_progress(),
+            arriving: self.teleport.arrival_pending(),
             // The interface says when its character creation screens are up
             // (`UiRequest::CharacterCreation`).
             creating_character: self.duties.creating_character,
-            link_quiet_ms: crate::net::link_status_holder::connection_status(self.timer.cur_time)
-                .map(|s| {
-                    u64::try_from(pyreal_primitives::num::to_i64_f64(s.max(0.0) * 1000.0))
-                        .unwrap_or(0)
-                }),
+            link_quiet_ms: link
+                .net
+                .server_quiet(pyreal_primitives::LocalTime(self.timer.local_time))
+                .map(ms),
         }
     }
 
@@ -400,6 +412,11 @@ impl<S: Shell> App<S> {
                 // The client's own steering: the game's run lock, whatever the interface makes
                 // of the player's keys, as a wanted state the movement stage settles.
                 NavRequest::Autorun(on) => self.actions.steer_run_lock(on),
+                NavRequest::Sit(down) => {
+                    use pyreal_client_contract::actions::movement as m;
+                    let stance = if down { m::SIT } else { m::READY };
+                    self.actions.steer(crate::actions::Action::begin(stance));
+                }
                 NavRequest::Hold(key, down) => {
                     // The client's own steering too: the control's press or release reaches the
                     // movement step as the game's own movement, the jump's charge and leap
@@ -457,18 +474,53 @@ impl<S: Shell> App<S> {
     /// while the server chased in a straight line, so it takes the controls back from them as
     /// RynthAi does in retail.
     fn server_control(&self) -> bool {
-        self.world
-            .as_ref()
-            .and_then(|w| w.character.as_ref())
-            .is_some_and(|c| {
-                let d = c.driver();
-                let m = &d.movement;
-                m.is_moving_to()
-                    && self.interaction.asked_to_approach([
-                        m.moveto.sought_object_id,
-                        m.moveto.top_level_object_id,
-                    ])
-            })
+        self.approached_by_server().is_some()
+    }
+
+    /// The things [`Self::server_control`]'s walk goes to: the one sought, and what holds it.
+    pub(super) fn approached_by_server(&self) -> Option<[pyreal_primitives::ObjectId; 2]> {
+        use pyreal_animation::{motion::moveto, table::MovementType};
+        let d = self.world.as_ref()?.character.as_ref()?.driver();
+        let m = &d.movement;
+        if !m.is_moving_to() {
+            return None;
+        }
+        // To a portal used, the server walks the player to its place and names no object.
+        if m.moveto.movement_type == MovementType::MoveToPosition {
+            let to = &m.moveto.sought_position;
+            return self.interaction.approached.iter().rev().find_map(|id| {
+                let at = self.objects.presence(*id)?.position.as_ref()?;
+                (moveto::distance(at, to) < 1.0).then_some([*id; 2])
+            });
+        }
+        let ids = [m.moveto.sought_object_id, m.moveto.top_level_object_id];
+        self.interaction.asked_to_approach(ids).then_some(ids)
+    }
+
+    /// The server's walk to something used, as a journey sees it: its own uses are left out.
+    pub(super) fn approach_for_travel(&self) -> crate::travel::Approach {
+        use crate::travel::Approach;
+        let own = self.travel.used;
+        if let Some(ids) = self.approached_by_server() {
+            return if ids.iter().any(|id| own == Some(*id)) {
+                Approach::None
+            } else {
+                Approach::Walking
+            };
+        }
+        // An item used on the character itself is walked to by nobody.
+        let last = self.interaction.approached.last().copied();
+        if last.is_none() || last == own || last == self.objects.world.player {
+            return Approach::None;
+        }
+        let sent = self.interaction.approach_requests_sent;
+        if self.movement.approach_just_asked(sent, self.timer.cur_time) {
+            Approach::Asked
+        } else if self.objects.world.use_awaited() {
+            Approach::Unanswered
+        } else {
+            Approach::None
+        }
     }
 
     /// Whether a camera key that turns or tilts the view is held.

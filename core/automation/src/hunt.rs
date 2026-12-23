@@ -23,7 +23,7 @@
 //! same way while Auto-Combat says what it would fight and fights nothing.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -52,6 +52,8 @@ pub use points::{
 
 /// How long after picking a lock or trying a key the door is looked at again.
 const DOOR_WAIT: Duration = Duration::from_secs(2);
+/// The time a door used is given to swing open.
+const DOOR_SWING: Duration = Duration::from_secs(1);
 
 /// How long after a lever is pulled its door is watched before the lever is pulled again (a pull
 /// before the door has swung shuts it again), and after the second pull before the door is
@@ -265,6 +267,18 @@ impl HuntPick {
 
 /// How far off a monster an outdoor hunt walks to, metres: Auto-Combat takes it from there.
 const HUNT_NEAR: f32 = 12.0;
+/// How far off one out of sight a hunt walks to, metres (RynthAi's `ArrivedYd`): Auto-Combat
+/// takes up none it can't see, so the hunt's own walk goes round to it.
+const HUNT_CLOSE: f32 = 2.0;
+
+/// How near `m` a hunt's walk to it ends, when `seen` is as near as one in sight is walked to.
+fn walked_to(m: &crate::combat::Monster, seen: f32) -> f32 {
+    if m.seen() {
+        seen
+    } else {
+        HUNT_CLOSE
+    }
+}
 /// A monster this near a portal, metres across, is no pick of the hunt's, as a walk to it ends in
 /// the portal (RynthAi's `HuntPortalKeepAwayM`). Auto-Combat still fights it once in range.
 pub const HUNT_PORTAL_KEEP: f32 = 8.0;
@@ -472,6 +486,25 @@ impl Fence {
 /// metres: the travel arrives as near as a body can stand to a goal in water or a rock, and
 /// such a walk is not sent again.
 const ENDED_SHORT: f32 = 2.0;
+/// A character the server puts down within this many meters of where it stood...
+const TRAIL_NEAR: f32 = 20.0;
+/// ...this lately was put back after a lag, not teleported.
+const TRAIL_FOR: Duration = Duration::from_secs(120);
+/// A jump within [`LAG_SETTLES`] of the server's silence this long is its word on where the
+/// character is, not a teleport.
+const LAGGED: Duration = Duration::from_secs(2);
+const LAG_SETTLES: Duration = Duration::from_secs(5);
+/// The rest before a walk to a route's point is made again from the place the last two failed at:
+/// this long, twice as long each time, and no longer than [`KEPT_LONGEST`].
+const KEPT_REST: Duration = Duration::from_millis(250);
+const KEPT_LONGEST: Duration = Duration::from_secs(5);
+/// Failed walks from one place after which the log says the route goes on trying.
+const KEPT_SAID: u32 = 5;
+/// Moved further than this, the character is at another place, metres.
+const KEPT_NEAR: f32 = 3.0;
+
+/// The places it stood are noted this far apart.
+const TRAIL_STEP: f32 = 5.0;
 
 /// Indoors, a point more than this above or below the character is on another level, metres
 /// (RynthAi's `LevelReachM`).
@@ -533,11 +566,18 @@ pub struct Rooms {
 
 impl Rooms {
     /// The room `p` stands in, when its middle is near: of those holding its cell, the one with
-    /// the nearest middle.
+    /// the nearest middle. In a cell no room lists, the one whose middle `p` is at.
     #[must_use]
     pub fn room_near(&self, p: &Place) -> Option<u32> {
         self.room_at(p)
             .filter(|&r| self.rooms[r as usize].centre.distance(p) < NEAR_ROOM)
+            .or_else(|| {
+                (0_u32..)
+                    .zip(&self.rooms)
+                    .filter(|(_, r)| reached(&r.centre, Some(p), ROOM_REACH))
+                    .min_by(|(_, a), (_, b)| a.centre.distance(p).total_cmp(&b.centre.distance(p)))
+                    .map(|(i, _)| i)
+            })
     }
 
     /// The room `p` stands in: of those holding its cell, the one with the nearest middle.
@@ -990,6 +1030,8 @@ struct DoorWork {
     /// The keys tried on it.
     keys: Vec<u32>,
     picks: u32,
+    /// A key or lockpick may have opened its lock: the door is used next.
+    unlocked: bool,
 }
 
 /// What was sent last, for its answer.
@@ -1000,10 +1042,14 @@ enum Sent {
     /// little beyond or beside it.
     Leg(Place),
     Portal,
+    /// A few steps back from a portal that took the character nowhere.
+    StepBack,
     Lever,
     Plate,
     Key,
     Pick,
+    /// The door itself, its lock opened.
+    Door,
     Recall,
     Point,
     /// A caster taken up or the magic stance asked for, for a recall point.
@@ -1028,14 +1074,23 @@ struct Patrol {
     rooms: Option<Arc<Rooms>>,
     /// When each room was last visited.
     visits: Vec<Option<Duration>>,
-    /// Rooms passed over this round.
-    missed: usize,
+    /// Rooms given up on and not walked into since: `visits` counts them, a round's end doesn't.
+    unreached: BTreeSet<u32>,
     /// The room being walked to, and the room last reached.
     target: Option<u32>,
     at: Option<u32>,
     /// The room the patrol started from, and when the round began.
     home: Option<u32>,
     round_from: Duration,
+    /// When the round began; `round_from` is earlier by the revisit time.
+    began: Duration,
+    /// The room the round began in, whether the character has stood in another since, and the
+    /// rounds in a row it has not.
+    round_at: u32,
+    moved: bool,
+    still: u32,
+    /// A round that led nowhere, every room seen, is over: the next one starts then.
+    rest_until: Option<Duration>,
     rounds: u32,
     /// Walking back to `home` at the end of a round.
     homeward: bool,
@@ -1050,14 +1105,24 @@ struct Patrol {
     explored: bool,
     /// The rooms given up on this round.
     given_up: Vec<u32>,
-    /// Joins a door given up on stands in, closed for the rest of the round.
-    door_closed: BTreeSet<(u32, u32)>,
+    /// The rooms only a door given up on leads to, this round.
+    cut_off: BTreeSet<u32>,
+    /// The join of the last door given up on, and the room of it the character was taken to be in.
+    door_side: Option<((u32, u32), u32)>,
     /// A door was opened: the round is laid out again from where the character stands.
     relay: bool,
     /// The rooms this round does not walk into ([`Rooms::left_out`]).
     left_out: BTreeSet<u32>,
     /// The portals seen in this dungeon, which its walks go round.
     portals: Vec<Place>,
+}
+
+impl Patrol {
+    /// Whether room `r` was visited since the round began.
+    fn seen_this_round(&self, r: u32) -> bool {
+        let visit = self.visits.get(r as usize).copied().flatten();
+        visit.is_some_and(|v| v >= self.round_from)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -1119,6 +1184,8 @@ struct State {
     last_search: Option<Duration>,
     /// The walk to a monster under way: where it goes, and when it was sent.
     hunt_walk: Option<(Place, Duration)>,
+    /// The first room of the walk under way through several.
+    through: Option<u32>,
     /// The monster walked to moved: the walk goes to where it stands now, with no new search.
     retarget: bool,
     /// Spots a hunt's walk got stuck at, and until when they are kept.
@@ -1139,6 +1206,10 @@ struct State {
     /// portal space since, whether the player's trip was under way, and when it last died: for a
     /// move the hunt didn't make.
     area_seen: Option<(Place, Duration)>,
+    /// Where the character stood lately, a few meters apart, oldest first.
+    area_trail: VecDeque<(Place, Duration)>,
+    /// When the server was last silent for [`LAGGED`] or longer.
+    area_lagged: Option<Duration>,
     area_in_space: bool,
     area_travelling: bool,
     area_deaths: Option<u32>,
@@ -1153,6 +1224,8 @@ struct State {
     /// `ActivePortalObjId`, which its markers draw a ring and a line to.
     portal_used: Option<(usize, u32)>,
     fails: u32,
+    /// The route's walk point the last walks failed at.
+    kept_at: Option<KeptAt>,
     /// Why the last walk failed, for the point passed over after it.
     last_fail: Option<String>,
     /// The route points passed over as not reached since the client last asked, each with why
@@ -1169,6 +1242,12 @@ struct State {
     route_on_now: bool,
     /// Walks or sights the route waits for, and what for.
     route_look: Option<following::RouteLook>,
+    /// The chat point whose line was sent: a line that pauses or stops automation is not sent
+    /// again once it goes on.
+    line_sent: Option<usize>,
+    /// The route changed with a walk to one of its points under way, and where that walk goes when
+    /// it is a leg's: it stops, unless the new route's next point is there too.
+    left_walk: Option<Option<Place>>,
     /// A walk back to the route in sight under way.
     in_sight: Option<following::InSightWalk>,
     /// Where the character stood at the route's last tick, and when, for a teleport's jump.
@@ -1284,6 +1363,8 @@ impl HuntHandle {
     pub fn set_route(&self, route: Option<Arc<Route>>) {
         let mut s = self.s.borrow_mut();
         if s.route != route {
+            s.leave_walk();
+            s.line_sent = None;
             s.route = route;
             s.next = None;
             s.given_up.clear();
@@ -1352,12 +1433,16 @@ impl HuntHandle {
 
     /// The route point Hunting a route walks to next: `Some(i)` that point (RynthAi's Go Here
     /// Next and Restart), kept when the route is turned on; `None` its walk point nearest the
-    /// character (RynthAi's Nearest). A walk under way to another point finishes first; a pause
-    /// or a wait to come out of a portal at the old point is let go.
+    /// character (RynthAi's Nearest). A walk under way to another point is let go, as is a pause
+    /// or a wait to come out of a portal at the old point.
     pub fn set_next(&self, next: Option<usize>) {
         let mut s = self.s.borrow_mut();
         let len = s.route.as_ref().map_or(0, |r| r.points.len());
         s.next = next.filter(|i| *i < len);
+        s.line_sent = None;
+        if s.next.is_some() {
+            s.leave_walk();
+        }
         s.keep_start = s.next.is_some();
         s.nearest_asked = s.next.is_none();
         s.at_jump = false;
@@ -1612,7 +1697,10 @@ impl HuntHandle {
                 .patrol
                 .visits
                 .iter()
-                .filter(|v| v.is_some_and(|t| t >= s.patrol.round_from))
+                .zip(0..)
+                .filter(|(v, r)| {
+                    v.is_some_and(|t| t >= s.patrol.round_from) && !s.patrol.unreached.contains(r)
+                })
                 .count();
             (seen, r.rooms.len())
         });
@@ -1650,39 +1738,26 @@ fn walk<C: From<Command>>(to: Place, within: f32, metres: f32, what: &str) -> St
     )
 }
 
-/// How far a dungeon's walks keep from a portal, metres.
-const PORTAL_KEEP: f32 = 2.5;
-
-/// How far round a portal a walk steps at a time: the cosine of 45 degrees.
-const ROUND_ARC_COS: f32 = std::f32::consts::FRAC_1_SQRT_2;
+/// How far a dungeon's walks keep from a portal, metres: more than the 3 within which the client
+/// takes a walk's end as the portal itself, and no longer keeps off it.
+const PORTAL_KEEP: f32 = 3.25;
 
 impl State {
-    /// The walk to `to` from `here`, round a portal an area hunt keeps off ([`Self::detour`]): a
-    /// way that passes within [`PORTAL_KEEP`] of one walks first to its edge and round it, a step
-    /// at a time, toward the side `to` lies on.
-    fn walk_round<C: From<Command>>(
+    /// The walk to `to`. The client plans it round a portal in the way.
+    fn walk_to<C: From<Command>>(
         &mut self,
-        here: Option<Place>,
         to: Place,
         within: f32,
         metres: f32,
         what: &str,
     ) -> Step<C> {
-        match here.and_then(|h| self.detour(&h, &to)) {
-            Some((step, why)) => {
-                self.walk_goal = Some((step, 0.5));
-                walk(step, 0.5, step.distance(&to), why)
-            }
-            None => {
-                self.walk_goal = Some((to, within));
-                walk(to, within, metres, what)
-            }
-        }
+        self.walk_goal = Some((to, within));
+        walk(to, within, metres, what)
     }
 
     /// The walk of a route's leg to `to`: steered as RynthAi walks a route, and run on from to
     /// `next` when there is one, its corner rounded when it is a plain point. Round a portal, it
-    /// is walked as [`Self::walk_round`] walks any place.
+    /// is walked as [`Self::walk_to`] walks to any place.
     #[allow(clippy::too_many_arguments)]
     fn walk_leg<C: From<Command>>(
         &mut self,
@@ -1694,9 +1769,9 @@ impl State {
         metres: f32,
         what: &str,
     ) -> Step<C> {
-        if here.and_then(|h| self.detour(&h, &to)).is_some() {
+        if here.is_some_and(|h| self.by_portal(&h, &to)) {
             self.sent = Some(Sent::Walk);
-            return self.walk_round(here, to, within, metres, what);
+            return self.walk_to(to, within, metres, what);
         }
         self.sent = Some(Sent::Leg(to));
         self.walk_goal = Some((to, within));
@@ -1786,6 +1861,35 @@ impl State {
         }
     }
 
+    /// A walk to the route's point `i` of `n` failed: after the second from the same place, the
+    /// next waits a little, longer each time.
+    fn kept_trying(&mut self, i: usize, n: usize, here: Option<Place>, now: Duration) {
+        let same = self.kept_at.take().filter(|k| {
+            k.point == i
+                && match (k.from, here) {
+                    (Some(a), Some(b)) => a.distance(&b) <= KEPT_NEAR,
+                    _ => false,
+                }
+        });
+        let (tries, from) = same.map_or((1, here), |k| (k.tries + 1, k.from));
+        let rest = match tries {
+            1 => Duration::ZERO,
+            n => (KEPT_REST * 2_u32.pow((n - 2).min(8))).min(KEPT_LONGEST),
+        };
+        self.kept_at = Some(KeptAt {
+            point: i,
+            from,
+            tries,
+            until: now + rest,
+        });
+        if tries == KEPT_SAID {
+            self.note(format!(
+                "Point {} of {n} can't be walked to from here. The route goes on trying.",
+                i + 1
+            ));
+        }
+    }
+
     /// The walk just answered done ended farther across the ground from where it went than its
     /// reach and [`ENDED_SHORT`]: the travel stopped as near as it could. Sending it again only
     /// arrives where it stands, at once, again and again.
@@ -1819,12 +1923,20 @@ impl State {
             _ => false,
         };
         self.area_seen = here.map(|h| (h, now));
+        if w.lagging_for >= LAGGED {
+            self.area_lagged = Some(now);
+        }
+        // After a lag the server puts the character where it ran on to, or back on its way.
+        let lagged = self
+            .area_lagged
+            .is_some_and(|t| now.saturating_sub(t) < LAG_SETTLES);
+        let put_back = here.is_some_and(|h| self.stood_near(&h, now)) || lagged;
         let trip_over = std::mem::replace(&mut self.area_travelling, w.travelling) && !w.travelling;
         if w.travelling {
             // The trip is judged where it ends.
             return;
         }
-        let moved = std::mem::take(&mut self.area_in_space) || jumped;
+        let moved = std::mem::take(&mut self.area_in_space) || (jumped && !put_back);
         let (Some(h), Some(c)) = (here, self.centre) else {
             return;
         };
@@ -1865,6 +1977,21 @@ impl State {
         );
     }
 
+    /// Whether the character stood about `h` within [`TRAIL_FOR`], which is noted as it goes.
+    fn stood_near(&mut self, h: &Place, now: Duration) -> bool {
+        self.area_trail
+            .retain(|(_, t)| now.saturating_sub(*t) <= TRAIL_FOR);
+        let near = self
+            .area_trail
+            .iter()
+            .any(|(p, _)| p.across(h) <= TRAIL_NEAR);
+        match self.area_trail.back_mut() {
+            Some((p, t)) if p.across(h) < TRAIL_STEP => *t = now,
+            _ => self.area_trail.push_back((*h, now)),
+        }
+        near
+    }
+
     /// Whether a roaming place near `p` was stopped short of lately.
     fn roam_skipped(&self, p: &Place, now: Duration) -> bool {
         self.roam_skips
@@ -1897,12 +2024,11 @@ impl State {
         }
     }
 
-    /// The next place round what lies between `here` and `to`: for an area hunt a portal seen in
-    /// the dungeon, which would carry the character out of it. A floor that hurt is not walked
-    /// round, as RynthAi's route walks on past it and leaves the getting out to the escape.
-    fn detour(&self, here: &Place, to: &Place) -> Option<(Place, &'static str)> {
-        let portals = self.area_on_now.then_some(&self.patrol.portals)?;
-        round_spots(here, to, portals, PORTAL_KEEP).map(|p| (p, "going round a portal"))
+    /// Whether the way from `here` to `to` passes a portal seen in the dungeon an area hunt is
+    /// in, which would carry the character out of it. A floor that hurt is not walked round, as
+    /// RynthAi's route walks on past it and leaves the getting out to the escape.
+    fn by_portal(&self, here: &Place, to: &Place) -> bool {
+        self.area_on_now && passes_by(here, to, &self.patrol.portals, PORTAL_KEEP)
     }
 
     /// Leave monster `id` alone for [`HUNT_SKIP`], saying why.
@@ -2028,16 +2154,42 @@ impl State {
         e.1 += 1;
     }
 
+    /// The route or its next point changed: the walk under way to a point is no longer its own.
+    fn leave_walk(&mut self) {
+        match self.sent {
+            Some(Sent::Leg(to)) => self.left_walk = Some(Some(to)),
+            Some(Sent::Walk) => self.left_walk = Some(None),
+            _ => return,
+        }
+        self.sent = None;
+    }
+
+    /// Whether the walk left by [`Self::leave_walk`] stops: not when the point now next is where
+    /// it goes, as a patrol laid again on the way often has it.
+    fn walk_left(&mut self) -> bool {
+        let Some(to) = self.left_walk.take() else {
+            return false;
+        };
+        let next = self
+            .next
+            .and_then(|i| self.route.as_ref()?.points.get(i)?.place().copied());
+        if let (Some(to), true) = (to, next == to) {
+            self.sent = Some(Sent::Leg(to));
+            return false;
+        }
+        true
+    }
+
     /// A shut door opened: the rooms given up on this round, and the joins closed, are tried
     /// again, so the rooms behind the door are walked to this round.
     fn door_opened(&mut self) {
         let given_up = std::mem::take(&mut self.patrol.given_up);
-        self.patrol.door_closed.clear();
+        self.patrol.cut_off.clear();
         if given_up.is_empty() && self.patrol.closed.is_empty() {
             return;
         }
-        self.patrol.missed = self.patrol.missed.saturating_sub(given_up.len());
         for r in given_up {
+            self.patrol.unreached.remove(&r);
             if let Some(v) = self.patrol.visits.get_mut(r as usize) {
                 *v = None;
             }
@@ -2197,11 +2349,12 @@ impl State {
             let given_up = w.field.as_ref().and_then(|f| {
                 f.fixtures
                     .iter()
-                    .find(|x| {
+                    .filter(|x| {
                         x.kind == FixtureKind::Door { open: false }
                             && x.distance <= self.settings.reach
                             && self.shut.contains(&x.id)
                     })
+                    .min_by(|a, b| a.distance.total_cmp(&b.distance))
                     .map(|x| x.place)
             });
             if let Some(at) = given_up {
@@ -2261,6 +2414,7 @@ impl State {
             pulls: 0,
             keys: Vec::new(),
             picks: 0,
+            unlocked: false,
         })
     }
 
@@ -2302,6 +2456,7 @@ impl State {
             pulls: 0,
             keys: Vec::new(),
             picks: 0,
+            unlocked: false,
         })
     }
 
@@ -2414,6 +2569,17 @@ impl State {
                 what,
             )));
         }
+        // An opened lock leaves the door shut: it is used.
+        if d.unlocked {
+            self.sent = Some(Sent::Door);
+            self.say(format!("Opening the {}.", d.name), false);
+            return Some(Step::Act(Action::command(
+                ActionKind::Use,
+                Some(AutoDomain::Nav),
+                C::from(Command::Use(d.door)),
+                format!("opening the {}", d.name),
+            )));
+        }
         let unlock = self.settings.unlock;
         if let Some(key) = keys(w)
             .into_iter()
@@ -2476,6 +2642,39 @@ impl State {
         None
     }
 
+    /// A door step was answered: when the door is looked at again.
+    fn door_answered(&mut self, sent: &Sent, answer: &Answer, now: Duration) {
+        let done = matches!(answer, Answer::Done);
+        let wait = match sent {
+            // What a key or lockpick did shows at the next use of the door. A key that does not
+            // fit is answered at once: the next is tried at once.
+            Sent::Key | Sent::Pick => {
+                let open = answer.code() == Some(crate::activity::ALREADY_UNLOCKED);
+                if let Some(dw) = self.door.as_mut() {
+                    dw.unlocked = done || open;
+                }
+                if done || open || *sent == Sent::Key {
+                    Duration::ZERO
+                } else {
+                    DOOR_WAIT
+                }
+            }
+            Sent::Door => {
+                // One that gave way to a heal or a fight is used again after it.
+                if let Some(dw) = self.door.as_mut() {
+                    dw.unlocked = answer.gave_way();
+                }
+                if done {
+                    DOOR_SWING
+                } else {
+                    Duration::ZERO
+                }
+            }
+            _ => self.door_watch(sent),
+        };
+        self.door_wait = Some(now + wait);
+    }
+
     /// How long after a door step was answered the door is looked at again.
     fn door_watch(&self, sent: &Sent) -> Duration {
         match sent {
@@ -2532,6 +2731,7 @@ impl State {
     /// reach (RynthAi's `Advance`); `false` at the end of a route walked once.
     fn advance(&mut self) -> bool {
         self.fails = 0;
+        self.line_sent = None;
         self.door = None;
         self.at_jump = false;
         let Some(route) = self.route.clone() else {
@@ -2646,7 +2846,7 @@ impl State {
                 p.z = here.z;
                 if p.across(&centre) > r
                     || Some((i, j)) == mine
-                    || p.across(here) <= self.settings.arrive + 1.0
+                    || p.across(here) <= self.settings.arrive + ENDED_SHORT
                     || self.roam_skipped(&p, now)
                     || self.fence.is_some_and(|f| !f.holds(&p))
                     || self.passes_snag(here, &p, now)
@@ -2762,6 +2962,27 @@ fn door_join(rooms: &Rooms, door: &Place) -> Option<(u32, u32)> {
     best.filter(|(d, _)| *d < 15.0).map(|(_, j)| j)
 }
 
+/// Walks to one route point that failed from one place.
+#[derive(Debug, Clone, Copy)]
+struct KeptAt {
+    point: usize,
+    from: Option<Place>,
+    tries: u32,
+    /// The next is made from then on.
+    until: Duration,
+}
+
+/// Which room of `join` a character at `here` stands on the side of, at the shut door between
+/// them. The doorway belongs to one of the two, so its cell alone puts the character in that one
+/// from either side.
+fn door_side(rooms: &Rooms, join: (u32, u32), door: &Place, here: &Place) -> Option<u32> {
+    let (ax, ay, _) = rooms.rooms.get(join.0 as usize)?.centre.global();
+    let (bx, by, _) = rooms.rooms.get(join.1 as usize)?.centre.global();
+    let ((dx, dy, _), (hx, hy, _)) = (door.global(), here.global());
+    let past = (hx - dx) * (bx - ax) + (hy - dy) * (by - ay);
+    Some(if past > 0.0 { join.1 } else { join.0 })
+}
+
 /// Whether `p` is within the room kept round a portal in `portals`.
 fn at_portal(portals: &[Place], p: &Place) -> bool {
     portals
@@ -2769,58 +2990,19 @@ fn at_portal(portals: &[Place], p: &Place) -> bool {
         .any(|x| (x.global().2 - p.global().2).abs() < 3.0 && x.across(p) <= PORTAL_KEEP)
 }
 
-/// The next place on the way from `here` to `to` round `spots`, keeping `room` metres from each
-/// (see [`State::walk_round`]); `None` when the way passes none.
-fn round_spots(here: &Place, to: &Place, spots: &[Place], room: f32) -> Option<Place> {
+/// Whether the way from `here` to `to` passes within `room` metres of one of `spots` that `to`
+/// is not at.
+fn passes_by(here: &Place, to: &Place, spots: &[Place], room: f32) -> bool {
     let (hx, hy, hz) = here.global();
     let (tx, ty, _) = to.global();
     let (dx, dy) = (tx - hx, ty - hy);
     let len2 = (dx * dx + dy * dy).max(1e-6);
-    let keep = room + 0.5;
-    // The spot the way meets first.
-    let spot = spots
-        .iter()
-        .filter(|s| (s.global().2 - hz).abs() < 3.0 && s.across(to) > room)
-        .filter_map(|s| {
-            let (sx, sy, _) = s.global();
-            let t = (((sx - hx) * dx + (sy - hy) * dy) / len2).clamp(0.0, 1.0);
-            let off = ((hx + dx * t - sx).powi(2) + (hy + dy * t - sy).powi(2)).sqrt();
-            (off < room).then_some((t, *s))
-        })
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, s)| s)?;
-    let (sx, sy, _) = spot.global();
-    let (ox, oy) = (hx - sx, hy - sy);
-    let d = (ox * ox + oy * oy).sqrt();
-    // The side `to` lies on, going round from here.
-    let side = if (ox * (ty - sy) - oy * (tx - sx)) >= 0.0 {
-        1.0
-    } else {
-        -1.0
-    };
-    let (cx, cy) = if d < 1e-3 {
-        (0.0, -1.0)
-    } else {
-        (ox / d, oy / d)
-    };
-    // Turned by the angle whose cosine is `c` toward `side`.
-    let turn = |c: f32| {
-        let sn = (1.0 - c * c).max(0.0).sqrt() * side;
-        (keep * (cx * c - cy * sn), keep * (cx * sn + cy * c))
-    };
-    let (east, north) = if d < keep - 0.25 {
-        // Inside its reach: straight out from it first, to just past its edge.
-        (cx * (keep + 0.5), cy * (keep + 0.5))
-    } else if d > keep + 1.0 {
-        // Off it: to where the way touches its edge.
-        turn((keep / d).clamp(-1.0, 1.0))
-    } else {
-        // At its edge: a step round.
-        turn(ROUND_ARC_COS)
-    };
-    let mut p = spot.offset(east, north);
-    p.z = here.z;
-    Some(p)
+    spots.iter().any(|s| {
+        let (sx, sy, sz) = s.global();
+        let t = (((sx - hx) * dx + (sy - hy) * dy) / len2).clamp(0.0, 1.0);
+        let off = ((hx + dx * t - sx).powi(2) + (hy + dy * t - sy).powi(2)).sqrt();
+        (sz - hz).abs() < 3.0 && s.across(to) > room && off < room
+    })
 }
 
 /// Whether `p` counts as reached from `here`: nearer than `within` across the ground (RynthAi's
@@ -2884,6 +3066,7 @@ impl<C: From<Command>> Activity<C> for RouteHunt {
         match s.sent {
             Some(Sent::Walk | Sent::Leg(_)) => s.passing_look(view.world, view.now),
             Some(Sent::Passing) => s.passing_left(view.world),
+            None => s.walk_left(),
             _ => false,
         }
     }
@@ -2993,7 +3176,15 @@ impl<C: From<Command>> Activity<C> for RouteHunt {
             point,
             Waypoint::Walk(_) | Waypoint::Doorway(_) | Waypoint::Jump { .. }
         ) {
-            s.fails = 0;
+            if std::mem::take(&mut s.fails) > 0 {
+                s.kept_trying(i, n, w.position, now);
+            }
+            if s.kept_at
+                .as_ref()
+                .is_some_and(|k| k.point == i && now < k.until)
+            {
+                return Step::Working;
+            }
         }
         if s.fails >= s.settings.tries {
             // A portal or recall that did not take leaves the points after it somewhere else.
@@ -3097,9 +3288,10 @@ impl<C: From<Command>> Activity<C> for RouteHunt {
             Waypoint::Chat(line) => {
                 // Every line as if typed (RynthAi's `ChatSubmit`): a bot's command is carried out,
                 // another extension's or the game's runs, and anything else is said.
-                if line.trim().is_empty() {
+                if line.trim().is_empty() || s.line_sent == Some(i) {
                     return s.advanced();
                 }
+                s.line_sent = Some(i);
                 s.sent = Some(Sent::Point);
                 s.say(format!("Doing point {}'s line.", i + 1), false);
                 Step::Act(Action::command(
@@ -3211,9 +3403,13 @@ impl<C: From<Command>> Activity<C> for RouteHunt {
                 After::More
             }
             (_, Answer::Refused(why)) => {
+                s.line_sent = None;
                 s.say(format!("Held: {why}"), true);
                 After::Failed(why.clone())
             }
+            // The walk of a route since changed.
+            (None, _) if s.left_walk.take().is_some() => After::More,
+            (None, Answer::Failed(why)) if why == LET_GO => After::More,
             // The walk back to the route in sight: given way to a fight, looked at again after;
             // ended anywhere else, the route goes on as before.
             (Some(Sent::InSight), Answer::Failed(why)) if why == GAVE_WAY => {
@@ -3297,7 +3493,7 @@ impl<C: From<Command>> Activity<C> for RouteHunt {
             }
             // A portal's use, a recall's cast and a person's or vendor's use are tried again by
             // their point, never counted as failed tries.
-            (Some(sent @ (Sent::Portal | Sent::Recall)), a) => {
+            (Some(sent @ (Sent::Portal | Sent::StepBack | Sent::Recall)), a) => {
                 s.teleport_answered(&sent, a, view.now);
                 After::More
             }
@@ -3306,14 +3502,8 @@ impl<C: From<Command>> Activity<C> for RouteHunt {
                 After::More
             }
             (Some(Sent::Ready | Sent::Grace | Sent::Settle), _) => After::More,
-            (Some(sent @ (Sent::Lever | Sent::Plate | Sent::Key | Sent::Pick)), a) => {
-                // A key that does not fit is answered at once: the next is tried at once.
-                let wait = if sent == Sent::Key && !matches!(a, Answer::Done) {
-                    Duration::ZERO
-                } else {
-                    s.door_watch(&sent)
-                };
-                s.door_wait = Some(view.now + wait);
+            (Some(sent @ (Sent::Lever | Sent::Plate | Sent::Key | Sent::Pick | Sent::Door)), a) => {
+                s.door_answered(&sent, a, view.now);
                 After::More
             }
             (_, Answer::Failed(_) | Answer::TimedOut) => {
@@ -3386,7 +3576,7 @@ impl AreaHunt {
     fn begin_round(s: &mut State, rooms: &Rooms, at: u32, now: Duration) {
         // Each round tries every way again: a door may have opened, or another way round it.
         s.patrol.closed.clear();
-        s.patrol.door_closed.clear();
+        s.patrol.cut_off.clear();
         s.patrol.given_up.clear();
         s.patrol.left_out = rooms.left_out(
             s.settings.coverage,
@@ -3415,9 +3605,12 @@ impl AreaHunt {
         } else {
             now.saturating_sub(revisit)
         };
+        s.patrol.began = now;
         s.patrol.swept.clear();
         s.patrol.sweeping = None;
         s.patrol.homeward = false;
+        s.patrol.round_at = at;
+        s.patrol.moved = false;
     }
 
     /// Lay the round's rooms out from room `at`, round the ways closed.
@@ -3431,6 +3624,16 @@ impl AreaHunt {
         );
     }
 
+    /// The rooms given up on, this round or in the revisit time before it, which count as
+    /// visited so as not to be tried again.
+    fn given_up(p: &Patrol) -> usize {
+        let counted = |r: &&u32| {
+            let at = p.visits.get(**r as usize).copied().flatten();
+            !p.left_out.contains(r) && at.is_some_and(|t| t >= p.round_from)
+        };
+        p.unreached.iter().filter(counted).count()
+    }
+
     /// The rooms of this round not visited since it began.
     fn unvisited(p: &Patrol) -> usize {
         p.visits
@@ -3440,21 +3643,58 @@ impl AreaHunt {
             .count()
     }
 
+    /// The join the door given up on stands in is closed for the rest of the round, and the rooms
+    /// it alone leads to are cut off. The room the character stands on the side of; `to` is the
+    /// room the walk went to.
+    fn close_door(
+        s: &mut State,
+        rooms: &Rooms,
+        at: u32,
+        to: Option<u32>,
+        here: Option<Place>,
+    ) -> Option<u32> {
+        let door = s.shut_door_at.take()?;
+        let join = door_join(rooms, &door)?;
+        let fresh = s.patrol.closed.insert(join);
+        if fresh {
+            s.note(format!(
+                "A door that won't open stands between rooms {} and {}, so the patrol goes round it this round.",
+                join.0 + 1,
+                join.1 + 1
+            ));
+        }
+        let side = here
+            .filter(|_| at == join.0 || at == join.1)
+            .and_then(|h| door_side(rooms, join, &door, &h))
+            .unwrap_or(at);
+        // It stopped a walk to a room taken to be on this side: the character is on the other.
+        let cut = to.is_some_and(|t| s.patrol.cut_off.contains(&t));
+        let side = match (fresh, s.patrol.door_side) {
+            (false, Some((j, was))) if j == join && cut => was,
+            (false, Some((j, was))) if j == join => join.0 + join.1 - was,
+            _ => side,
+        };
+        if side == join.0 || side == join.1 {
+            s.patrol.door_side = Some((join, side));
+        }
+        let hops = rooms.hops_open(side, &s.patrol.closed);
+        s.patrol.cut_off = hops
+            .iter()
+            .zip(0_u32..)
+            .filter(|(h, _)| **h == u32::MAX)
+            .map(|(_, r)| r)
+            .collect();
+        Some(side)
+    }
+
     /// A walk to `target` from room `at` was given up: the join from `at` on the way there is
     /// closed for the rest of the round, so the rooms only it leads to are passed over too, and
     /// the round is laid out again round it.
-    fn close_way(s: &mut State, rooms: &Rooms, at: u32, target: u32) {
+    fn close_way(s: &mut State, rooms: &Rooms, at: u32, target: u32, here: Option<Place>) {
         // At a door that won't open: the join the door stands in, kept closed round after round.
         if std::mem::take(&mut s.at_shut_door) {
-            if let Some(join) = s.shut_door_at.take().and_then(|d| door_join(rooms, &d)) {
-                s.patrol.door_closed.insert(join);
-                s.note(format!(
-                    "A door that won't open stands between rooms {} and {}, so the patrol goes round it this round.",
-                    join.0 + 1,
-                    join.1 + 1
-                ));
-                s.patrol.closed.insert(join);
-                Self::lay_out(s, rooms, at);
+            if let Some(side) = Self::close_door(s, rooms, at, Some(target), here) {
+                Self::lay_out(s, rooms, side);
                 return;
             }
         }
@@ -3479,14 +3719,17 @@ impl AreaHunt {
     }
 
     /// At a round's end, a walk to the nearest monster still known in the dungeon and not yet
-    /// walked to, for Auto-Combat to fight; `None` once there is none.
+    /// walked to, for Auto-Combat to fight; `None` once there is none. Those in rooms behind a
+    /// door given up on are left out.
     fn sweep<C: From<Command>>(s: &mut State, view: &View<'_>) -> Option<Step<C>> {
         let w = view.world;
         let here = w.position?;
         let f = w.field.as_ref()?;
         if let Some(id) = s.patrol.sweeping.take() {
-            let left = f.monster(id).and_then(|m| m.place);
-            if s.fails > 0 || left.is_none_or(|p| p.distance(&here) <= SWEEP_NEAR) {
+            let left = f
+                .monster(id)
+                .and_then(|m| Some((m.place?, walked_to(m, SWEEP_NEAR))));
+            if s.fails > 0 || left.is_none_or(|(p, near)| p.distance(&here) <= near) {
                 s.patrol.swept.insert(id);
                 s.fails = 0;
             } else {
@@ -3501,8 +3744,13 @@ impl AreaHunt {
                 .iter()
                 .filter(|m| !s.patrol.swept.contains(&m.id) && m.health != Some(0.0))
                 .filter(|m| {
-                    m.place
-                        .is_some_and(|p| p.cell >> 16 == dungeon && p.distance(&here) > SWEEP_NEAR)
+                    m.place.is_some_and(|p| {
+                        p.cell >> 16 == dungeon && p.distance(&here) > walked_to(m, SWEEP_NEAR)
+                    })
+                })
+                .filter(|m| {
+                    let room = m.place.and_then(|p| s.patrol.rooms.as_ref()?.room_at(&p));
+                    room.is_none_or(|r| !s.patrol.cut_off.contains(&r))
                 })
                 .min_by(|a, b| a.distance.total_cmp(&b.distance))?,
         };
@@ -3512,10 +3760,10 @@ impl AreaHunt {
         let line = format!("Walking to the {} left in the dungeon.", m.name);
         s.note(line.clone());
         s.say(line, false);
-        Some(s.walk_round(
-            Some(here),
+        let within = walked_to(m, SWEEP_NEAR);
+        Some(s.walk_to(
             place,
-            SWEEP_NEAR,
+            within,
             here.distance(&place),
             &format!("walking to the {} left in the dungeon", m.name),
         ))
@@ -3569,7 +3817,9 @@ impl AreaHunt {
             if let Some(v) = s.patrol.visits.get_mut(r as usize) {
                 *v = Some(now);
             }
+            s.patrol.unreached.remove(&r);
             s.patrol.at = Some(r);
+            s.patrol.moved |= r != s.patrol.round_at;
         }
         let at = standing.or(s.patrol.at).unwrap_or(home);
         // A door given up on stands open now (opened by someone, or by its lever at last).
@@ -3613,9 +3863,18 @@ impl AreaHunt {
                 if let Some(v) = s.patrol.visits.get_mut(t as usize) {
                     *v = Some(now);
                 }
-                s.patrol.missed += 1;
+                s.patrol.unreached.insert(t);
                 s.patrol.given_up.push(t);
-                Self::close_way(s, &rooms, at, t);
+                Self::close_way(s, &rooms, at, t, here);
+            } else if let Some(id) = s.patrol.sweeping.take() {
+                // The walk to a monster left ended at a door given up on: it is not made again.
+                s.patrol.swept.insert(id);
+                if std::mem::take(&mut s.at_shut_door) {
+                    let to = w.field.as_ref().and_then(|f| f.monster(id)?.place);
+                    let to = to.and_then(|p| rooms.room_at(&p));
+                    Self::close_door(s, &rooms, at, to, here);
+                }
+                s.shut_door_at = None;
             }
             s.fails = 0;
             s.door = None;
@@ -3671,6 +3930,7 @@ impl AreaHunt {
             if let Some(v) = s.patrol.visits.get_mut(target as usize) {
                 *v = Some(now);
             }
+            s.patrol.unreached.remove(&target);
             s.set_resume(room.centre);
             s.patrol.target = None;
             s.patrol.at = Some(target);
@@ -3721,14 +3981,13 @@ impl AreaHunt {
             std::iter::once(room.centre)
                 .chain(rest.iter().copied())
                 .any(|to| {
-                    let passes = s.detour(&from, &to).is_some();
+                    let passes = s.by_portal(&from, &to);
                     from = to;
                     passes
                 })
         });
         if rest.is_empty() || detour {
-            return s.walk_round(
-                here,
+            return s.walk_to(
                 room.centre,
                 within,
                 metres,
@@ -3737,6 +3996,7 @@ impl AreaHunt {
         }
         // A walk through several ends at the last, which the round judges.
         s.walk_goal = None;
+        s.through = Some(target);
         let points: Vec<Place> = std::iter::once(room.centre).chain(rest).collect();
         let length = points.windows(2).map(|w| w[0].distance(&w[1])).sum::<f32>() + metres;
         let secs = (length * 1.5 + 30.0).min(600.0);
@@ -3765,7 +4025,7 @@ impl AreaHunt {
         at: u32,
         now: Duration,
     ) -> Step<C> {
-        let took = now.saturating_sub(s.patrol.round_from);
+        let took = now.saturating_sub(s.patrol.began);
         let n = rooms.rooms.len();
         // A sweep is judged by its stops; the others by every room.
         let (missed, of) = if s.settings.coverage == Coverage::Sweep {
@@ -3779,14 +4039,20 @@ impl AreaHunt {
             };
             (p.order.iter().filter(|r| due(r)).count(), p.order.len() + 1)
         } else {
-            // Rooms given up on count as visited, so as not to be tried again this round.
             let walked = n.saturating_sub(s.patrol.left_out.len());
-            (Self::unvisited(&s.patrol) + s.patrol.missed, walked)
+            let given_up = Self::given_up(&s.patrol);
+            (Self::unvisited(&s.patrol) + given_up, walked)
         };
-        s.patrol.missed = 0;
         s.patrol.homeward = false;
-        if of > 1 && missed + 1 >= of {
-            // Nothing was reached: the watchdog sees no progress.
+        s.patrol.still = if s.patrol.moved || missed == 0 {
+            0
+        } else {
+            s.patrol.still + 1
+        };
+        let stayed = !s.patrol.moved;
+        if of > 1 && (missed + 1 >= of || s.patrol.still > 1) {
+            // Nothing was reached: the watchdog sees no progress. Rooms given up on in earlier
+            // rounds count as visited, so the count alone doesn't tell.
             s.note("No room could be reached this round, so the patrol tries again.");
             Self::begin_round(s, rooms, at, now);
             s.until = Some(now + Duration::from_secs(10));
@@ -3821,6 +4087,15 @@ impl AreaHunt {
             return Step::Done("exploring the dungeon".into());
         }
         Self::begin_round(s, rooms, at, now);
+        if stayed {
+            // A dungeon of one room, or one with nothing else to walk to.
+            let then = Some(now + Duration::from_secs(10));
+            if missed == 0 {
+                s.patrol.rest_until = then;
+            } else {
+                s.until = then;
+            }
+        }
         Step::Done("a round of the rooms".into())
     }
 
@@ -3843,9 +4118,10 @@ impl AreaHunt {
         if let Some((id, ended)) = s.hunting {
             let m = f.monster(id).filter(|m| m.health != Some(0.0));
             let gone = m.is_none();
-            let near = m
-                .and_then(|m| m.place)
-                .is_some_and(|p| p.distance(here) <= HUNT_NEAR + 1.0);
+            let near = m.is_some_and(|m| {
+                m.place
+                    .is_some_and(|p| p.distance(here) <= walked_to(m, HUNT_NEAR) + 1.0)
+            });
             if s.fails > 0 || (near && ended.is_some_and(|t| now.saturating_sub(t) > HUNT_TAKE)) {
                 if let Some(m) = m {
                     let why = if s.fails > 0 {
@@ -3884,7 +4160,10 @@ impl AreaHunt {
         if std::mem::take(&mut s.retarget) {
             if let Some(m) = held.and_then(|id| candidates.iter().find(|m| m.id == id)) {
                 let (id, name, place) = (m.id, m.name.clone(), m.place?);
-                return Some(Self::walk_to_monster(s, here, id, &name, place, now));
+                let within = walked_to(m, HUNT_NEAR);
+                return Some(Self::walk_to_monster(
+                    s, here, id, &name, place, within, now,
+                ));
             }
         }
         let Some(search) = Self::current_walks(s, &candidates, here, now) else {
@@ -3904,7 +4183,10 @@ impl AreaHunt {
         let best = Self::judge(s, &search, &candidates, now)?;
         let m = candidates.iter().find(|m| m.id == best)?;
         let (id, name, place) = (m.id, m.name.clone(), m.place?);
-        Some(Self::walk_to_monster(s, here, id, &name, place, now))
+        let within = walked_to(m, HUNT_NEAR);
+        Some(Self::walk_to_monster(
+            s, here, id, &name, place, within, now,
+        ))
     }
 
     /// The monsters the hunt may walk to: in the area and the fence, farther than
@@ -3940,7 +4222,7 @@ impl AreaHunt {
                 m.place.is_some_and(|p| {
                     (anywhere || p.across(&centre) <= radius)
                         && s.fence.is_none_or(|fc| fc.holds(&p))
-                        && m.distance > HUNT_NEAR
+                        && m.distance > walked_to(m, HUNT_NEAR)
                         && p.distance(here) <= reach
                         && (m.seen() || (p.z - here.z).abs() <= HUNT_RISE)
                         && !s.passes_snag(here, &p, now)
@@ -4187,6 +4469,7 @@ impl AreaHunt {
         id: u32,
         name: &str,
         place: Place,
+        within: f32,
         now: Duration,
     ) -> Step<C> {
         if s.hunting.map(|(h, _)| h) != Some(id) {
@@ -4197,10 +4480,9 @@ impl AreaHunt {
         s.sent = Some(Sent::Walk);
         s.hunt_walk = Some((place, now));
         s.say(format!("Walking to the {name}."), false);
-        s.walk_round(
-            Some(*here),
+        s.walk_to(
             place,
-            HUNT_NEAR,
+            within,
             here.distance(&place),
             &format!("walking to the {name}"),
         )
@@ -4254,7 +4536,7 @@ impl AreaHunt {
             }
         };
         // Across the ground: a roaming place's height is a guess (see `roam_to`).
-        if h.across(&to) <= s.settings.arrive + 1.0 {
+        if h.across(&to) <= s.settings.arrive + ENDED_SHORT {
             s.roam = None;
             s.fails = 0;
             s.until = Some(now + s.settings.linger);
@@ -4264,7 +4546,7 @@ impl AreaHunt {
         s.hunt_walk = None;
         s.say("Roaming the area.", false);
         let within = s.settings.arrive;
-        s.walk_round(Some(h), to, within, h.distance(&to), "roaming the area")
+        s.walk_to(to, within, h.distance(&to), "roaming the area")
     }
 }
 
@@ -4345,6 +4627,7 @@ impl<C: From<Command>> Activity<C> for AreaHunt {
                     if let Some(v) = s.patrol.visits.get_mut(r as usize) {
                         *v = Some(view.now);
                     }
+                    s.patrol.unreached.remove(&r);
                 }
             }
         }
@@ -4402,6 +4685,9 @@ impl<C: From<Command>> Activity<C> for AreaHunt {
                 .is_some_and(|r| u32::from(r.dungeon) == dungeon)
         {
             // An explore walks each room once.
+            return None;
+        }
+        if s.patrol.rest_until.is_some_and(|t| view.now < t) {
             return None;
         }
         Some(Want::because(match s.settings.coverage {
@@ -4462,6 +4748,7 @@ impl<C: From<Command>> Activity<C> for AreaHunt {
         s.area_speaks = true;
         let sent = s.sent.take();
         let hunt_walk = s.hunt_walk.take();
+        let through = s.through.take();
         // A walk to a monster that got stuck outdoors: the spot is kept, and no walk goes by it.
         let stuck = match answer {
             Answer::TimedOut => true,
@@ -4513,6 +4800,9 @@ impl<C: From<Command>> Activity<C> for AreaHunt {
                             s.walk_failed("ended short", view.world);
                         }
                     }
+                } else if through.is_some_and(|r| !s.patrol.seen_this_round(r)) {
+                    // Gone the whole way without coming to the room it was for.
+                    s.walk_failed("ended short", view.world);
                 }
                 After::More
             }
@@ -4531,13 +4821,8 @@ impl<C: From<Command>> Activity<C> for AreaHunt {
                 s.walk_failed("timeout", view.world);
                 After::More
             }
-            (Some(sent @ (Sent::Lever | Sent::Plate | Sent::Key | Sent::Pick)), a) => {
-                let wait = if sent == Sent::Key && !matches!(a, Answer::Done) {
-                    Duration::ZERO
-                } else {
-                    s.door_watch(&sent)
-                };
-                s.door_wait = Some(view.now + wait);
+            (Some(sent @ (Sent::Lever | Sent::Plate | Sent::Key | Sent::Pick | Sent::Door)), a) => {
+                s.door_answered(&sent, a, view.now);
                 After::More
             }
             _ => After::More,

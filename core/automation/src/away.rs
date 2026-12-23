@@ -22,7 +22,7 @@ use crate::action::{Action, ActionKind};
 use crate::activity::{Activity, After, Answer, Priority, Report, Signal, Step, View, Want};
 use crate::clock::Budget;
 use crate::command::Command;
-use crate::inventory::Source;
+use crate::inventory::{Container, Source};
 use crate::world::Place;
 
 /// The feature's name, which its tally lines start with.
@@ -38,6 +38,18 @@ pub const SO_FAR: &str = "So far: ";
 pub const USED_SO_FAR: &str = "Components used so far: ";
 /// How the line of where the hunt began starts.
 pub const HUNTING: &str = "Hunting ";
+
+/// Tries at a corpse that does not open or give an item up, and the time between them.
+const CORPSE_TRIES: u32 = 8;
+const CORPSE_AGAIN: Duration = Duration::from_millis(1500);
+/// How long the way to a corpse waits for the fight with a monster that stands in it.
+const FIGHT_FIRST: Duration = Duration::from_secs(30);
+/// How long it waits with Auto-Combat fighting nothing.
+const NO_FIGHT: Duration = Duration::from_secs(2);
+/// How often a corpse left for want of room is looked at again.
+const ROOM_AGAIN: Duration = Duration::from_secs(60);
+/// Failed ways back to a corpse before it is left.
+const WAY_TRIES: u32 = 6;
 
 /// Keep Hunting's settings.
 #[derive(Debug, Clone, PartialEq)]
@@ -138,6 +150,29 @@ struct State {
     death: Option<Death>,
     deaths: u32,
     corpse_items: u32,
+    /// The corpse's opens and items refused in a row, and when the next try may go.
+    corpse_misses: u32,
+    corpse_again: Duration,
+    /// A monster stood in the way to the corpse: since when the fight goes first, and when
+    /// Auto-Combat last fought.
+    fight_first: Option<(Duration, Duration)>,
+    /// Items the corpse would not give up, and why the last was refused.
+    corpse_kept: BTreeSet<u32>,
+    corpse_why: String,
+    /// Ways back to the hunt that failed in a row, and when the next way may go.
+    return_tries: u32,
+    way_again: Duration,
+    /// The way back to the hunt came to its end.
+    returned: bool,
+    /// Where earlier corpses still lie, when the character died again on its way to them.
+    graves: Vec<Place>,
+    /// Corpses emptied or given up on.
+    corpses_done: BTreeSet<u32>,
+    /// A corpse left for want of room: it, the slots its items need, and when it is looked at
+    /// again.
+    no_room: Option<(u32, u32, Duration)>,
+    /// Items worn before the death are being put back on, which the ways wait for.
+    dressing: bool,
     /// Each activity's lines for the log, which puts its name before each.
     notes: Vec<String>,
     recovery_notes: Vec<String>,
@@ -148,6 +183,74 @@ struct State {
 type Shared = Rc<RefCell<State>>;
 
 impl State {
+    /// Tries the step at the corpse again in a moment; `false` once it was tried enough.
+    fn once_more(&mut self, now: Duration, step: CorpseStep) -> bool {
+        self.corpse_misses += 1;
+        if self.corpse_misses >= CORPSE_TRIES {
+            return false;
+        }
+        self.corpse_again = now + CORPSE_AGAIN;
+        self.phase = Some(Recovering::Corpse(step));
+        true
+    }
+
+    /// The way to the corpse still waits for the fight with a monster in it.
+    fn waits_for_fight(&mut self, view: &View<'_>) -> bool {
+        let threat = &view.world.threat;
+        let fights = threat.locked || view.world.turn.as_deref() == Some("auto-combat");
+        self.fight_first = self
+            .fight_first
+            .map(|(since, last)| (since, if fights { view.now } else { last }))
+            .filter(|(since, last)| {
+                threat.close
+                    && view.now.saturating_sub(*since) < FIGHT_FIRST
+                    && view.now.saturating_sub(*last) < NO_FIGHT
+            });
+        self.fight_first.is_some()
+    }
+
+    /// What the corpse gave back, and what it kept.
+    fn took_back(&self) -> String {
+        let took = took(self.corpse_items);
+        match self.corpse_kept.len() {
+            0 => took,
+            n if self.corpse_items == 0 => {
+                format!("The corpse kept its {n} items because {}.", self.corpse_why)
+            }
+            1 => format!("{took} 1 is still in it because {}.", self.corpse_why),
+            n => format!("{took} {n} are still in it because {}.", self.corpse_why),
+        }
+    }
+
+    /// The corpse left for want of room is taken up again: it is in view and the packs have room.
+    fn room_again(&mut self, view: &View<'_>) {
+        let (Some((id, slots, at)), Some(inv)) = (self.no_room, view.world.inventory.as_deref())
+        else {
+            return;
+        };
+        let idle = self.phase() == Recovering::Hunting;
+        if !idle || view.now < at || !inv.containers.iter().any(|c| c.id == id) {
+            return;
+        }
+        if inv.free_slots() < slots {
+            self.no_room = Some((id, slots, view.now + ROOM_AGAIN));
+            return;
+        }
+        self.no_room = None;
+        self.corpses_done.remove(&id);
+        self.phase = Some(Recovering::Corpse(CorpseStep::Looking(view.now)));
+    }
+
+    /// The character's own corpse in view, one not done with.
+    fn find<'a>(&self, view: &'a View<'_>) -> Option<&'a Container> {
+        view.world
+            .inventory
+            .as_deref()?
+            .containers
+            .iter()
+            .find(|c| c.source == Source::Mine && !self.corpses_done.contains(&c.id))
+    }
+
     fn phase(&self) -> Recovering {
         self.phase.clone().unwrap_or(Recovering::Hunting)
     }
@@ -249,6 +352,11 @@ impl AwayHandle {
         self.s.borrow().phase()
     }
 
+    /// Items worn before the death are in the packs, to go back on before the next way.
+    pub(crate) fn set_dressing(&self, on: bool) {
+        self.s.borrow_mut().dressing = on;
+    }
+
     /// The deaths since the run began.
     #[must_use]
     pub fn deaths(&self) -> u32 {
@@ -280,6 +388,8 @@ fn act<C: From<Command>>(kind: ActionKind, domain: AutoDomain, c: Command, what:
 
 fn far(a: Option<Place>, b: Option<&Place>, metres: f32) -> bool {
     match (a, b) {
+        // The land's cells are no walls: a step over an edge between two is no trip.
+        (Some(a), Some(b)) if !a.indoors() && !b.indoors() => a.distance(b) > metres,
         (Some(a), Some(b)) => a.moved_from(b, metres),
         _ => false,
     }
@@ -329,6 +439,8 @@ impl<C: From<Command>> Activity<C> for Tally {
             s.tallied = now;
             s.phase = Some(Recovering::Hunting);
             s.death = None;
+            s.graves.clear();
+            s.corpses_done.clear();
             s.struck_by = None;
             let line = format!("{HUNTING}{}.", where_words(w.position.as_ref()));
             s.notes.push(line);
@@ -380,7 +492,17 @@ impl<C: From<Command>> Activity<C> for Tally {
                 Some(k) => format!("Died {} to {}.", where_words(place.as_ref()), a_name(k)),
                 None => format!("Died {}.", where_words(place.as_ref())),
             };
-            let buffs = std::mem::take(&mut s.buffs);
+            let mut buffs = std::mem::take(&mut s.buffs);
+            // Dead again before it was back: what the last death left undone is still to do.
+            if let Some(last) = s.death.take() {
+                let undone = !matches!(s.phase(), Recovering::Hunting | Recovering::Return { .. });
+                if undone && s.settings.corpse {
+                    s.graves.extend(last.place);
+                }
+                if matches!(s.phase(), Recovering::Dead | Recovering::Rebuff { .. }) {
+                    buffs.extend(last.buffs);
+                }
+            }
             s.death = Some(Death {
                 at: now,
                 place,
@@ -391,7 +513,7 @@ impl<C: From<Command>> Activity<C> for Tally {
             s.doing = Some("Waiting for respawn.".into());
             s.recovery_notes.push(line);
         }
-        if matches!(s.phase(), Recovering::Hunting) && w.position.is_some() {
+        if w.position.is_some() {
             s.position = w.position;
         }
         if now.saturating_sub(s.tallied) >= s.settings.tally_every {
@@ -527,6 +649,11 @@ impl<C: From<Command>> Activity<C> for Recovery {
         let s = self.s.borrow();
         let why = match s.phase() {
             Recovering::Hunting | Recovering::Corpse(_) => return None,
+            Recovering::Back { sent: false, .. } | Recovering::Return { sent: false }
+                if s.dressing =>
+            {
+                return None
+            }
             Recovering::Dead => "The character has died. Waiting for respawn.",
             Recovering::Rebuff { .. } => "Waiting for buffs lost on death to be restored.",
             Recovering::Back { .. } => "Returning to the location of death.",
@@ -583,13 +710,21 @@ impl<C: From<Command>> Activity<C> for Recovery {
                     })
                     .unwrap_or_default();
                 let all = death.buffs.is_subset(&back);
+                // The wand to cast them with lies in the corpse.
+                let bare = s.settings.corpse
+                    && w.character
+                        .as_ref()
+                        .is_some_and(|c| c.caster.is_none() && c.pack_casters.is_empty());
                 let quiet = now.saturating_sub(landed.max(since)) >= s.settings.rebuff_wait;
-                if !all && !quiet {
+                if !all && !quiet && !bare {
                     s.phase = Some(Recovering::Rebuff { since, landed });
                     return Step::Working;
                 }
                 let had = death.buffs.len();
-                if had > 0 {
+                if had > 0 && !all && bare {
+                    let line = "Buffs need a wand, staff or orb and none is carried, so the corpse comes first.";
+                    Self::note(&mut s, line.into());
+                } else if had > 0 {
                     let on = death.buffs.intersection(&back).count();
                     let line = if on == had {
                         format!("All {had} buffs have been restored.")
@@ -601,6 +736,7 @@ impl<C: From<Command>> Activity<C> for Recovery {
                     };
                     Self::note(&mut s, line);
                 }
+                s.way_again = Duration::ZERO;
                 s.phase = Some(Recovering::Back {
                     sent: false,
                     tries: 0,
@@ -609,6 +745,11 @@ impl<C: From<Command>> Activity<C> for Recovery {
                 Step::Working
             }
             Recovering::Back { sent: true, .. } | Recovering::Return { sent: true } => {
+                Step::Working
+            }
+            Recovering::Back { sent: false, .. } | Recovering::Return { sent: false }
+                if now < s.way_again =>
+            {
                 Step::Working
             }
             Recovering::Back { sent: false, tries } => {
@@ -636,7 +777,7 @@ impl<C: From<Command>> Activity<C> for Recovery {
             Recovering::Return { sent: false } => {
                 let left_off = s.resume.as_ref().and_then(|r| *r.borrow());
                 let to = left_off.or(s.anchor);
-                if !far(to, w.position.as_ref(), s.settings.near) {
+                if s.returned || !far(to, w.position.as_ref(), s.settings.near) {
                     let mins = now.saturating_sub(death.at).as_secs() / 60;
                     let back = if left_off.is_some() {
                         "Back where the hunt left off"
@@ -677,7 +818,7 @@ impl<C: From<Command>> Activity<C> for Recovery {
         let ok = matches!(answer, Answer::Done);
         let why = match answer {
             Answer::Done => String::new(),
-            Answer::Failed(w) | Answer::Refused(w) => w.clone(),
+            Answer::Failed(w) | Answer::Refused(w) => way_words(w).to_owned(),
             Answer::TimedOut => "it took too long".into(),
         };
         match s.phase() {
@@ -687,10 +828,21 @@ impl<C: From<Command>> Activity<C> for Recovery {
                     Self::note(&mut s, line);
                     s.phase = Some(Recovering::Corpse(CorpseStep::Looking(view.now)));
                     s.doing = Some("Searching for the corpse.".into());
-                } else {
+                } else if tries + 1 >= WAY_TRIES {
                     Self::note(
                         &mut s,
-                        format!("The return attempt failed because {why}. Retrying."),
+                        format!("The corpse was left because {why}, {WAY_TRIES} times in a row."),
+                    );
+                    CorpseRun::next_or_return(&mut s, view);
+                } else {
+                    let wait = way_wait(tries + 1);
+                    s.way_again = view.now + wait;
+                    Self::note(
+                        &mut s,
+                        format!(
+                            "The return attempt failed because {why}. Retrying in {} seconds.",
+                            wait.as_secs()
+                        ),
                     );
                     s.phase = Some(Recovering::Back {
                         sent: false,
@@ -699,11 +851,21 @@ impl<C: From<Command>> Activity<C> for Recovery {
                 }
             }
             Recovering::Return { .. } => {
+                s.returned = ok;
                 if !ok {
-                    Self::note(
-                        &mut s,
-                        format!("The return to the hunt failed because {why}. Retrying."),
-                    );
+                    s.return_tries += 1;
+                    let wait = way_wait(s.return_tries);
+                    s.way_again = view.now + wait;
+                    // Each minute from then on, and said no more.
+                    if s.return_tries <= WAY_TRIES {
+                        Self::note(
+                            &mut s,
+                            format!(
+                                "The return to the hunt failed because {why}. Retrying in {} seconds.",
+                                wait.as_secs()
+                            ),
+                        );
+                    }
                 }
                 s.phase = Some(Recovering::Return { sent: false });
             }
@@ -727,6 +889,24 @@ impl<C: From<Command>> Activity<C> for Recovery {
             _ => {}
         }
     }
+}
+
+const STUCK: &str = "the character got stuck";
+const IN_THE_WAY: &str = "A monster is in the way to the corpse, so it is fought first.";
+
+/// Why a walk ended early, to follow "because".
+fn way_words(why: &str) -> &str {
+    match why {
+        "no_path" | "no_route" => "no way there was found",
+        "stuck" => STUCK,
+        crate::activity::INTERRUPTED => "the walk was cut short",
+        _ => why,
+    }
+}
+
+/// How long a way waits after `failed` failures in a row.
+fn way_wait(failed: u32) -> Duration {
+    Duration::from_secs((5_u64 << failed.clamp(1, 5).saturating_sub(1)).min(60))
 }
 
 /// How the way back went, as the log says it.
@@ -769,8 +949,44 @@ struct CorpseRun {
 }
 
 impl CorpseRun {
-    fn done(s: &mut State, line: String) {
+    fn done(s: &mut State, line: String, view: &View<'_>, corpse: Option<u32>) {
         s.corpse_notes.push(line);
+        s.corpses_done.extend(corpse);
+        s.corpse_items = 0;
+        s.corpse_misses = 0;
+        s.corpse_kept.clear();
+        // Another of the character's own in view, then one it left behind by dying again.
+        if s.settings.corpse && s.find(view).is_some() {
+            s.phase = Some(Recovering::Corpse(CorpseStep::Looking(view.now)));
+            return;
+        }
+        Self::next_or_return(s, view);
+    }
+
+    /// On to a corpse left behind by dying again, else back to the hunt.
+    fn next_or_return(s: &mut State, view: &View<'_>) {
+        s.return_tries = 0;
+        s.way_again = Duration::ZERO;
+        s.returned = false;
+        let near = s.settings.near;
+        let here = view.world.position;
+        s.graves.retain(|g| far(Some(*g), here.as_ref(), near));
+        if let Some(place) = s.graves.pop() {
+            let line = format!(
+                "Going back for the other corpse, {}.",
+                where_words(Some(&place))
+            );
+            s.corpse_notes.push(line);
+            if let Some(d) = &mut s.death {
+                d.place = Some(place);
+            }
+            s.phase = Some(Recovering::Back {
+                sent: false,
+                tries: 0,
+            });
+            s.doing = Some("Returning to the location of death.".into());
+            return;
+        }
         s.phase = Some(Recovering::Return { sent: false });
         s.doing =
             Some("Returning to where the hunt left off or, if unknown, the starting point.".into());
@@ -790,7 +1006,18 @@ impl<C: From<Command>> Activity<C> for CorpseRun {
         CORPSE
     }
 
+    /// A corpse being emptied is finished before the buffs a wand taken from it lets the
+    /// character cast; healing still comes first. A fight that goes first does so before the hunt.
     fn priority(&self) -> Priority {
+        let s = self.s.borrow();
+        match s.phase() {
+            _ if s.fight_first.is_some() => Priority::Loot,
+            Recovering::Corpse(CorpseStep::Taking(_)) => Priority::Vitals,
+            _ => Priority::Buffs,
+        }
+    }
+
+    fn class(&self) -> Priority {
         Priority::Buffs
     }
 
@@ -806,8 +1033,10 @@ impl<C: From<Command>> Activity<C> for CorpseRun {
         &[Signal::Moved]
     }
 
-    fn want(&mut self, _: &View<'_>) -> Option<Want> {
-        let s = self.s.borrow();
+    fn want(&mut self, view: &View<'_>) -> Option<Want> {
+        let mut s = self.s.borrow_mut();
+        s.room_again(view);
+        s.waits_for_fight(view);
         matches!(s.phase(), Recovering::Corpse(_))
             .then(|| Want::because("Recovering items from the corpse."))
     }
@@ -817,30 +1046,39 @@ impl<C: From<Command>> Activity<C> for CorpseRun {
         let Recovering::Corpse(step) = s.phase() else {
             return Step::Working;
         };
+        if s.fight_first.is_some() {
+            return Step::Working;
+        }
         if !s.settings.corpse {
             Self::done(
                 &mut s,
-                "Corpse recovery skipped according to the current settings.".into(),
+                "Skipped according to the current settings.".into(),
+                view,
+                None,
             );
             return Step::Working;
         }
         let inv = view.world.inventory.as_deref();
-        let corpse = inv.and_then(|i| i.containers.iter().find(|c| c.source == Source::Mine));
-        let Some(c) = corpse else {
+        let Some(c) = s.find(view) else {
             if let CorpseStep::Looking(since) = step {
                 if view.now.saturating_sub(since) >= s.settings.corpse_wait {
                     Self::done(
                         &mut s,
                         "No corpse was found at the location of death. Recovery skipped.".into(),
+                        view,
+                        None,
                     );
                 }
             } else {
-                let n = s.corpse_items;
-                Self::done(&mut s, took(n));
+                let line = s.took_back();
+                Self::done(&mut s, line, view, None);
             }
             return Step::Working;
         };
         let id = c.id;
+        if view.now < s.corpse_again {
+            return Step::Working;
+        }
         match step {
             CorpseStep::Looking(_) if c.distance > 2.0 => {
                 s.phase = Some(Recovering::Corpse(CorpseStep::Walking));
@@ -854,8 +1092,18 @@ impl<C: From<Command>> Activity<C> for CorpseRun {
                     "walking to the corpse",
                 )
             }
-            CorpseStep::Looking(_) | CorpseStep::Walking if !c.open => {
-                s.corpse_items = 0;
+            CorpseStep::Opening if !c.open && s.corpse_misses >= CORPSE_TRIES => {
+                let line = "The corpse did not open, so it was left.".into();
+                Self::done(&mut s, line, view, Some(id));
+                Step::Working
+            }
+            CorpseStep::Looking(_) | CorpseStep::Walking | CorpseStep::Opening if !c.open => {
+                if step == CorpseStep::Opening {
+                    s.corpse_misses += 1;
+                } else {
+                    s.corpse_items = 0;
+                    s.corpse_misses = 0;
+                }
                 s.phase = Some(Recovering::Corpse(CorpseStep::Opening));
                 act(
                     ActionKind::Use,
@@ -864,30 +1112,41 @@ impl<C: From<Command>> Activity<C> for CorpseRun {
                     "opening the corpse",
                 )
             }
-            CorpseStep::Opening if !c.open => Step::Working,
             CorpseStep::Taking(_)
             | CorpseStep::Opening
             | CorpseStep::Looking(_)
             | CorpseStep::Walking => {
-                let Some(me) = inv.and_then(crate::inventory::Inventory::me) else {
+                let Some(inv) = inv.filter(|i| !i.packs.is_empty()) else {
                     return Step::Working;
                 };
-                match c.items.first().copied() {
-                    Some(item) => {
+                let left = c.items.iter().filter(|i| !s.corpse_kept.contains(i));
+                let slots = u32::try_from(left.clone().count()).unwrap_or(u32::MAX);
+                let pack = inv.packs.iter().find(|p| p.free() > 0).map(|p| p.id);
+                match left.copied().next().map(|i| (i, pack)) {
+                    Some((_, None)) => {
+                        s.no_room = Some((id, slots, view.now + ROOM_AGAIN));
+                        let line =
+                            "The packs are full. Make room near the corpse and the rest is taken.";
+                        let line = match s.corpse_items {
+                            0 => line.to_owned(),
+                            n => format!("{} {line}", took(n)),
+                        };
+                        Self::done(&mut s, line, view, Some(id));
+                        Step::Working
+                    }
+                    Some((item, Some(container))) => {
                         s.phase = Some(Recovering::Corpse(CorpseStep::Taking(item)));
                         act(
                             ActionKind::PickUp,
                             AutoDomain::Loot,
-                            Command::Take {
-                                item,
-                                container: me,
-                            },
+                            Command::Take { item, container },
                             "taking an item back from the corpse",
                         )
                     }
                     None => {
-                        let n = s.corpse_items;
-                        Self::done(&mut s, took(n));
+                        s.corpse_kept.retain(|i| c.items.contains(i));
+                        let line = s.took_back();
+                        Self::done(&mut s, line, view, Some(id));
                         Step::Working
                     }
                 }
@@ -895,27 +1154,62 @@ impl<C: From<Command>> Activity<C> for CorpseRun {
         }
     }
 
-    fn answered(&mut self, answer: &Answer, _: &View<'_>) -> After {
+    fn answered(&mut self, answer: &Answer, view: &View<'_>) -> After {
         let mut s = self.s.borrow_mut();
         match answer {
-            Answer::Done => {
-                if let Recovering::Corpse(CorpseStep::Taking(_)) = s.phase() {
+            Answer::Done => match s.phase() {
+                Recovering::Corpse(CorpseStep::Taking(_)) => {
                     s.corpse_items += 1;
+                    s.corpse_misses = 0;
                 }
-            }
+                // What it holds comes a moment after.
+                Recovering::Corpse(CorpseStep::Opening) => s.corpse_again = view.now + CORPSE_AGAIN,
+                _ => {}
+            },
             Answer::Refused(why) => {
-                Self::done(
-                    &mut s,
-                    format!("The corpse was left because {}", lower(why)),
-                );
+                let line = format!("The corpse was left because {}", lower(why));
+                // The others would be refused as well.
+                s.graves.clear();
+                s.corpses_done.extend(mine_in_view(view));
+                Self::done(&mut s, line, view, None);
             }
-            Answer::Failed(why) => {
-                let n = s.corpse_items;
-                Self::done(&mut s, format!("{} It stopped because {why}.", took(n)));
-            }
-            Answer::TimedOut => {
-                let n = s.corpse_items;
-                Self::done(&mut s, format!("{} The server stopped answering.", took(n)));
+            Answer::Failed(_) | Answer::TimedOut => {
+                let why = match answer {
+                    Answer::Failed(why) => way_words(why),
+                    _ => "the server stopped answering",
+                };
+                let Recovering::Corpse(step) = s.phase() else {
+                    return After::More;
+                };
+                let again = match step {
+                    // The last use or pick-up was still going on: the same step goes again.
+                    CorpseStep::Taking(_) if crate::loot::too_busy(why) => {
+                        s.once_more(view.now, CorpseStep::Opening)
+                    }
+                    CorpseStep::Taking(item) => {
+                        s.corpse_kept.insert(item);
+                        s.corpse_why = crate::loot::refusal(why);
+                        s.corpse_again = view.now + CORPSE_AGAIN;
+                        true
+                    }
+                    CorpseStep::Opening => s.once_more(view.now, CorpseStep::Opening),
+                    CorpseStep::Looking(_) | CorpseStep::Walking => {
+                        if why == STUCK && view.world.threat.close {
+                            s.fight_first = Some((view.now, view.now));
+                            s.corpse_notes.push(IN_THE_WAY.into());
+                        }
+                        s.once_more(view.now, CorpseStep::Looking(view.now))
+                    }
+                };
+                if !again {
+                    let line = if s.corpse_items == 0 {
+                        format!("The corpse was left because {why}.")
+                    } else {
+                        format!("{} It stopped because {why}.", took(s.corpse_items))
+                    };
+                    let id = s.find(view).map(|c| c.id);
+                    Self::done(&mut s, line, view, id);
+                }
             }
         }
         After::More
@@ -924,6 +1218,16 @@ impl<C: From<Command>> Activity<C> for CorpseRun {
     fn take_notes(&mut self) -> Vec<String> {
         std::mem::take(&mut self.s.borrow_mut().corpse_notes)
     }
+}
+
+/// Every corpse of the character's own in view.
+fn mine_in_view<'a>(view: &'a View<'_>) -> impl Iterator<Item = u32> + 'a {
+    view.world
+        .inventory
+        .iter()
+        .flat_map(|i| &i.containers)
+        .filter(|c| c.source == Source::Mine)
+        .map(|c| c.id)
 }
 
 /// A sentence with its first letter in lower case, to follow "because".

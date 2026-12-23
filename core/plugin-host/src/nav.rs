@@ -138,6 +138,11 @@ pub const DOOR_TRIES: u32 = 4;
 /// and no higher or lower than this, metres (RynthAi's figures).
 const PATH_DOOR_ACROSS: f64 = 1.5;
 const PATH_DOOR_RISE: f64 = 4.0;
+/// Seconds a journey stands within its range of its end with a shut door between, time enough for
+/// the door to answer a use, before it ends there.
+const SHUT_OUT_SECS: f64 = 3.0;
+/// How far it may shift, metres, and still be standing there: past this it is on its way round.
+const SHUT_OUT_SPOT: f64 = 1.5;
 /// RynthAi's door timing (`DoorInteractionController`), seconds: how long the server has to
 /// answer a use, the swing after its answer, how long a use waits on the client's busy count,
 /// how long after portal space before a door is used, and the stand after the last use fails.
@@ -213,6 +218,8 @@ pub const LOCK_ASKED_SECS: f64 = 0.5;
 /// A movement.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Goal {
+    /// Rest until the owner lets go or another movement takes over.
+    Sit,
     MoveTo {
         target: Anchor,
         range: f64,
@@ -279,6 +286,7 @@ impl Goal {
             Self::Face { .. } => "nav.face",
             Self::Jump { .. } => "nav.jump",
             Self::Motion { .. } => "nav.motion",
+            Self::Sit => "nav.sit",
         }
     }
 
@@ -398,6 +406,28 @@ struct Journey {
     show: bool,
     /// Where it may end sooner, and within how many metres ([`Nav::journey_ends_within`]).
     near: Option<(Position, f64)>,
+    /// Since when and where it has stood that near with a shut door between.
+    shut_out: Option<(f64, Position)>,
+}
+
+/// Whether a shut door stands on the straight way from `here` to `to`.
+fn shut_door_between(frame: &HookFrame<'_>, here: &Position, to: &Position) -> bool {
+    let (ax, ay, az) = places::global(here);
+    let (bx, by, _) = places::global(to);
+    let (dx, dy) = (bx - ax, by - ay);
+    let len2 = (dx * dx + dy * dy).max(1e-6);
+    frame.world.tables.weenies.iter().any(|(id, w)| {
+        crate::reads::class_of(w).1 == "Door"
+            && crate::reads::open(frame, id) != Some(true)
+            && frame.places.object(id).is_some_and(|at| {
+                let (x, y, z) = places::global(&at);
+                let t = ((x - ax) * dx + (y - ay) * dy) / len2;
+                let across = ((x - ax - t * dx).powi(2) + (y - ay - t * dy).powi(2)).sqrt();
+                (0.0..=1.0).contains(&t)
+                    && across <= PATH_DOOR_ACROSS
+                    && (z - az).abs() <= PATH_DOOR_RISE
+            })
+    })
 }
 
 /// A dungeon patrol the travel built: the patrol or why there is none, with the lines its build
@@ -457,9 +487,13 @@ pub struct Nav {
     server_parked: Option<f64>,
     /// The movement controls the host holds for the movement running.
     held: Vec<NavKey>,
+    /// The host sat the character down, and stands it up again when the sit ends.
+    seated: bool,
     /// The doors the server has answered a use of as locked, until one is seen open: a move along
     /// meeting one does not use it again.
     locked_doors: std::collections::BTreeSet<ObjectId>,
+    /// The character the doors and snags remembered are of: another may hold the key.
+    doors_of: Option<ObjectId>,
     /// The doors a walk could not open as it went by, until when it leaves each alone.
     left_doors: std::collections::BTreeMap<ObjectId, f64>,
     /// The door a walk is opening, as RynthAi's `DoorInteractionController` opens one.
@@ -787,8 +821,6 @@ impl Nav {
         let allow = TravelAllow {
             cross_traps: allow.cross_traps
                 && !(self.keep_off_traps && plugin == crate::automation::NATIVE),
-            // Automation's own journeys wait a refused portal out, as they always have.
-            retry_portals: allow.retry_portals && plugin != crate::automation::NATIVE,
             ..allow
         };
         self.travel_out.push(TravelRequest::Go {
@@ -802,6 +834,7 @@ impl Nav {
             travel,
             show,
             near: None,
+            shut_out: None,
         });
         out
     }
@@ -819,7 +852,20 @@ impl Nav {
         let (to, range) = self.journey.as_ref()?.near?;
         let here = frame.places.player()?;
         let distance = places::distance(&here, &to);
-        if distance > range || !self.goes_straight(frame, &here, &to, frame.local_time) {
+        let now = frame.local_time;
+        let straight = distance <= range && self.goes_straight(frame, &here, &to, now);
+        if !straight {
+            let shut = distance <= range && shut_door_between(frame, &here, &to);
+            let j = self.journey.as_mut()?;
+            j.shut_out = shut.then(|| {
+                j.shut_out
+                    .filter(|(_, at)| places::distance(&here, at) <= SHUT_OUT_SPOT)
+                    .unwrap_or((now, here))
+            });
+            // As near as it gets on this side of the door.
+            if j.shut_out.is_some_and(|(t, _)| now - t >= SHUT_OUT_SECS) {
+                return self.end_journey("door_shut");
+            }
             return None;
         }
         let mut done = self.end_journey("near enough")?;
@@ -1433,12 +1479,38 @@ impl Nav {
     pub fn step(&mut self, frame: &mut HookFrame<'_>) -> Option<Settled> {
         let now = frame.local_time;
         let letting_go = std::mem::take(&mut self.travel_letting_go);
+        if self.doors_of != frame.world.player {
+            self.doors_of = frame.world.player;
+            self.locked_doors.clear();
+            self.left_doors.clear();
+            self.door_refusals.clear();
+            self.snags.clear();
+        }
         self.locked_doors.extend(frame.locked.iter().copied());
         // A key or the run lock let go of takes effect later in the frame, and the game's stop
         // ends a turn-to-heading: a turn is asked for the frame after.
         let mut stopping = letting_go || !self.unheld.is_empty();
         Self::let_go_of(frame, &mut self.unheld);
         self.pace_by_traps(frame);
+        let sitting = matches!(&self.running, Some(r) if r.goal == Goal::Sit);
+        let in_combat =
+            sitting && frame.view.combat_mode() > pyreal_client_contract::combat_mode::NONCOMBAT;
+        if self.seated
+            && (!sitting
+                || frame.player_input
+                || frame.server_moving
+                || frame.server_control
+                || in_combat
+                || frame.places.player().is_none())
+        {
+            self.seated = false;
+            // The server's walk to something used stands the character up by itself, and a
+            // command would cancel it.
+            if !frame.server_control {
+                frame.nav(NavRequest::Sit(false));
+            }
+            stopping = true;
+        }
         self.trip_under_way = frame
             .travel
             .trip
@@ -1493,9 +1565,15 @@ impl Nav {
                 self.chain = Some(c);
             }
         }
-        // Using a door may have the server turn the character to it: a move along opening one
-        // carries on.
-        let at_door = self.running.as_ref().is_some_and(|r| r.door.is_some());
+        // Using a door may have the server turn the character to it, or step it nearer: a move
+        // along or a walk opening one carries on.
+        let opening = self
+            .door_work
+            .is_some_and(|w| w.stood && !matches!(w.state, DoorState::Cooldown { .. }));
+        let at_door = self
+            .running
+            .as_ref()
+            .is_some_and(|r| r.door.is_some() || (opening && r.opens.is_some()));
         let at_portal = self.running.as_ref().is_some_and(|r| r.portal_use);
         if frame.server_moving && !at_door && !at_portal {
             self.chain = None;
@@ -1554,6 +1632,14 @@ impl Nav {
             };
         };
         let end = match r.goal {
+            Goal::Sit if in_combat => Some(Err("in_combat".into())),
+            Goal::Sit => {
+                if !self.seated && !stopping && !frame.server_control {
+                    frame.nav(NavRequest::Sit(true));
+                    self.seated = true;
+                }
+                None
+            }
             // The travel lets go of the keys later in this frame.
             Goal::MoveAlong { .. } if letting_go => None,
             Goal::MoveAlong { range, .. } => self.along(&mut r, frame, &me, range, now),
@@ -2662,6 +2748,7 @@ pub fn leg_value(leg: &TravelLeg) -> Value {
             from,
             to,
             source,
+            stand: _,
         } => {
             let mut v = v
                 .with("name", name.as_str())

@@ -75,6 +75,9 @@ pub enum Command {
     /// Wield a second weapon from the pack in the off hand, where [`Self::Wield`] would take the
     /// main hand.
     WieldOff(u32),
+    /// Wear armor, clothing or jewelry from the pack: armor on all it covers, a ring or a bracelet
+    /// on the side `slots` names.
+    Wear { item: u32, slots: u32 },
     /// Into the stance the held item gives (`true`), or to peace.
     Fight(bool),
     /// Into the stance the held weapon gives, to fight with it.

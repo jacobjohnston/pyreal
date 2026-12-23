@@ -1048,3 +1048,144 @@ fn start_with_rynthsuite_idle_starts_the_run() {
     assert!(n.engine.is_on(BotFeature::CombatRoute));
     assert_eq!(n.engine.phase(), pyreal_automation::Phase::Running);
 }
+
+/// Points recorded since the last save are in the route's file once another route takes its place.
+#[test]
+fn a_recording_ended_by_another_route_keeps_its_last_points() {
+    use super::{NavAsk, NewStep};
+    let s = Scratch::new("recorded");
+    let mut n = crate::automation::Native::open(Some(&s.0), "Thistledown", "Mira");
+    let points = |file: &str| {
+        let text = std::fs::read_to_string(routes(&s).join(file)).expect("the file");
+        let route = crate::navfile::parse(&text).expect("a route");
+        route.get("points").as_list().map_or(0, <[_]>::len)
+    };
+    for name in ["Other", "Walked"] {
+        n.nav_ask(NavAsk::New);
+        stand(&mut n, &at(north(0.0), 33.0));
+        n.nav_ask(NavAsk::Add(NewStep::Point, At::End));
+        n.nav_ask(NavAsk::SaveAs(name.into()));
+    }
+    let next = |i: usize| match i {
+        0 => NavAsk::New,
+        1 => NavAsk::Open("Other.nav".into()),
+        _ => NavAsk::NewRoute {
+            steps: vec![(
+                super::PlannedStep::Point,
+                super::Spot {
+                    east: 1000.0,
+                    north: 1000.0,
+                    up: 0.0,
+                    cell: None,
+                },
+            )],
+            said: "Planned.".into(),
+            to_waypoint: false,
+        },
+    };
+    for i in 0..3 {
+        n.nav_ask(NavAsk::Open("Walked.nav".into()));
+        n.nav_ask(NavAsk::Record(true));
+        for m in 1..=3 {
+            n.route_edit
+                .take_point(&Step::Point, &at(north(f64::from(m) * 10.0), 33.0));
+        }
+        n.nav_try(next(i)).expect("the other route");
+        assert_eq!(points("Walked.nav"), 1 + 3 * (i + 1), "ask {i}");
+        assert_eq!(points("Other.nav"), 1);
+        assert!(!n.route_edit.save_due, "ask {i}");
+    }
+}
+
+/// An edit that changes nothing leaves a saved route saved.
+#[test]
+fn an_edit_that_changes_nothing_leaves_the_route_saved() {
+    use super::{NavAsk, NewStep};
+    let s = Scratch::new("same");
+    let mut n = crate::automation::Native::open(Some(&s.0), "Thistledown", "Mira");
+    stand(&mut n, &at(north(0.0), 33.0));
+    n.nav_ask(NavAsk::Add(NewStep::Point, At::End));
+    n.nav_ask(NavAsk::Add(NewStep::Pause(5000), At::End));
+    n.nav_ask(NavAsk::SaveAs("Loop".into()));
+    let ids = n.route_edit.ids().to_vec();
+    for ask in [
+        NavAsk::Move(vec![ids[0]], -1),
+        NavAsk::Move(vec![ids[1]], 1),
+        NavAsk::Pause(ids[1], 5000),
+        NavAsk::MoveToMe(ids[0]),
+    ] {
+        n.nav_ask(ask);
+        assert!(!n.route_edit.dirty, "{:?}", n.route_edit.said);
+    }
+}
+
+/// Seeded edits to a saved route: its file holds what the window shows after each, each step has
+/// its own number, and Undo puts the last removal back.
+#[test]
+fn seeded_edits_keep_the_file_and_the_steps_together() {
+    use super::{NavAsk, NewStep};
+    let s = Scratch::new("seeded");
+    let mut n = crate::automation::Native::open(Some(&s.0), "Thistledown", "Mira");
+    stand(&mut n, &at(north(0.0), 33.0));
+    n.nav_ask(NavAsk::Add(NewStep::Point, At::End));
+    n.nav_ask(NavAsk::SaveAs("Seeded".into()));
+    let file = routes(&s).join("Seeded.nav");
+    let mut seed = 7u64;
+    let mut rnd = |n: usize| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from((seed >> 33) % n.max(1) as u64).unwrap_or(0)
+    };
+    for turn in 0..600 {
+        let ids = n.route_edit.ids().to_vec();
+        let a = ids.get(rnd(ids.len())).copied().unwrap_or(0);
+        let b = ids.get(rnd(ids.len())).copied().unwrap_or(0);
+        let m = u32::try_from(rnd(400)).unwrap_or(0);
+        stand(
+            &mut n,
+            &at(north(f64::from(m)), 33.0 + f64::from(m % 7) / 100.0),
+        );
+        let place = [At::End, At::Before(a), At::After(b)][rnd(3)];
+        let ask = match rnd(14) {
+            0..=3 => NavAsk::Add(NewStep::Point, place),
+            4 => NavAsk::Add(NewStep::Pause(m * 1000), place),
+            5 => NavAsk::Add(NewStep::Chat(format!("/say {m}")), place),
+            6 => NavAsk::Remove(vec![a, b]),
+            7 => NavAsk::Move(vec![a, b], [-1, 1][rnd(2)]),
+            8 => NavAsk::Duplicate(vec![b, a]),
+            9 => NavAsk::MoveToMe(a),
+            10 => NavAsk::Pause(a, m * 100),
+            11 => NavAsk::Tidy(f32::from(u8::try_from(m % 20).unwrap_or(0))),
+            12 => NavAsk::Reverse,
+            _ => NavAsk::Undo,
+        };
+        let removes = matches!(ask, NavAsk::Remove(_) | NavAsk::Tidy(_));
+        let was = n.route_edit.value().clone();
+        n.nav_ask(ask);
+        if removes && n.route_edit.value() != &was {
+            let now = n.route_edit.value().clone();
+            n.nav_ask(NavAsk::Undo);
+            assert_eq!(n.route_edit.value(), &was, "turn {turn}");
+            n.nav_ask(NavAsk::Undo);
+            assert_eq!(n.route_edit.value(), &was, "turn {turn}");
+            if now.get("points").as_list().is_some_and(|p| p.len() > 40) {
+                n.nav_ask(NavAsk::Clear);
+            }
+        }
+        let mut ids = n.route_edit.ids().to_vec();
+        assert_eq!(ids.len(), n.route_edit.points().len(), "turn {turn}");
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), n.route_edit.points().len(), "turn {turn}");
+        assert!(!n.route_edit.dirty, "turn {turn}: {:?}", n.route_edit.said);
+        let text = std::fs::read_to_string(&file).expect("the file");
+        assert_eq!(text, n.route_edit.text().expect("text"), "turn {turn}");
+        let read = crate::navfile::parse(&text).expect("a route");
+        assert_eq!(
+            read.get("points").as_list().map(<[_]>::len),
+            Some(n.route_edit.points().len()),
+            "turn {turn}"
+        );
+    }
+}

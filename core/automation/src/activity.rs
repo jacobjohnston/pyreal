@@ -223,6 +223,8 @@ pub enum Answer {
 pub const FIZZLED: u32 = 0x0402;
 /// The game's "You're too busy!".
 pub const TOO_BUSY: u32 = 0x001D;
+/// The game's "The lock is already unlocked."
+pub const ALREADY_UNLOCKED: u32 = 0x04AF;
 /// The game's refusal for a spell whose components are missing.
 pub const NO_COMPONENTS: u32 = 0x0400;
 
@@ -440,11 +442,6 @@ pub trait Activity<C> {
     fn heal_at(&self) -> Option<u32> {
         None
     }
-    /// Whether it has a way to restore health now, for the activity that heals: Stay alive steps
-    /// back from a fight only to let it.
-    fn restores_health(&self) -> bool {
-        false
-    }
     /// Its lines for the vitals, for the activity that heals. The ammunition top-off waits while
     /// a vital is under one.
     fn vital_lines(&self) -> Option<crate::heal::VitalLines> {
@@ -513,6 +510,13 @@ pub trait Activity<C> {
     fn stops_run(&mut self) -> Option<String> {
         None
     }
+    /// Why the run is over, once, if it is: the run stops as by [`Automation::stop_because`].
+    ///
+    /// [`Automation::stop_because`]: crate::Automation::stop_because
+    fn ends_run(&mut self) -> Option<String> {
+        None
+    }
+
     /// Whether it has work while its feature is off, so the client reads what that needs (the
     /// pack, the chat) though the feature is off.
     fn off_duty_wanted(&self) -> bool {
@@ -525,7 +529,8 @@ pub trait Activity<C> {
     fn aside(&mut self, _view: &View<'_>) -> Option<Action<C>> {
         None
     }
-    /// Whether the server said `m` is out of reach of its attacks: no fight for the others.
+    /// Whether its fight passes `m` over (the server said it is out of reach, a door between): no
+    /// fight for the others.
     fn out_of_reach(&self, _m: &crate::combat::Monster) -> bool {
         false
     }

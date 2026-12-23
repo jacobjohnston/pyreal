@@ -438,6 +438,26 @@ fn a_shut_door_closes_its_opening_and_the_walk_is_laid_round_it() {
 }
 
 #[test]
+fn a_locked_door_the_opener_gives_up_on_is_told_to_the_explore() {
+    let mut r = Rig::new();
+    r.start(4);
+    let clock: Arc<dyn pyreal_automation::Clock> = Arc::new(pyreal_automation::FakeClock::new(
+        pyreal_automation::WallTime {
+            unix_ms: 1_796_040_000_000,
+            utc_offset_secs: 0,
+        },
+    ));
+    let mut n =
+        super::super::Native::with(clock, pyreal_automation::Log::in_memory(), "Alba", None);
+    n.dun_explore = r.explore;
+    n.doors_refused(&[pyreal_primitives::ObjectId(DOOR)]);
+    assert_eq!(
+        n.dun_explore.refused.get(&DOOR).map(String::as_str),
+        Some("is locked")
+    );
+}
+
+#[test]
 fn a_lever_errand_walks_pulls_and_goes_through_the_door() {
     let mut r = Rig::new();
     r.start(4);
@@ -661,6 +681,22 @@ fn stops_and_resumes() {
         "{lines:?}"
     );
     assert_eq!(status(&r), (1, 4, 2), "the rooms entered kept");
+}
+
+#[test]
+fn a_start_still_being_laid_is_dropped_when_everything_is_stopped() {
+    for asked in [false, true] {
+        let mut r = Rig::new();
+        r.word("");
+        if asked {
+            assert_eq!(asks(&r.tick()), 1);
+        }
+        r.explore.cancel_start();
+        assert_eq!(asks(&r.tick()), 0, "asked {asked}");
+        r.answer(&laid(4, &[1, 2, 3], ExploreAnswer::default()));
+        assert!(!r.running && r.route.is_none(), "asked {asked}");
+        assert!(!r.explore.is_active(), "asked {asked}");
+    }
 }
 
 #[test]

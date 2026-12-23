@@ -57,6 +57,7 @@ fn scene(at: u64, items: Vec<Item>) -> Scene {
         in_peace: true,
         fight: false,
         swap: false,
+        room: None,
     }
 }
 
@@ -142,6 +143,26 @@ fn top_pack(at: u64) -> Scene {
     let mut p = plain_pack(19);
     p.push(arrows("Arrow", 40, true));
     scene(at, p)
+}
+
+#[test]
+fn a_full_pack_makes_no_ammunition_unless_a_bundle_ends_and_leaves_its_slot() {
+    let s = AmmoCraft::default();
+    let look = |room: Option<u32>, p: Vec<Item>| {
+        let mut sc = scene(0, p);
+        sc.room = room;
+        Fletcher::default().look_top_off(&sc, &s)
+    };
+    assert_eq!(look(None, plain_pack(19)).combines, 19);
+    assert_eq!(look(Some(1), plain_pack(19)).combines, 19);
+    let full = look(Some(0), plain_pack(19));
+    assert_eq!(full.combines, 0);
+    assert_eq!(full.pack_why, "the pack has no free slot for the Arrow");
+    assert_eq!(
+        look(Some(0), plain_pack(1)).combines,
+        1,
+        "its bundles leave their slots"
+    );
 }
 
 // ---- Recipes ----
@@ -232,6 +253,29 @@ fn the_launcher_is_told_by_its_ammunition_type_and_else_by_its_name() {
         "Bundle of Arrowshafts",
         Kind::Bow
     ));
+}
+
+/// A herb, a bone or a bolt of cloth is no ammunition, whatever letters its name holds.
+#[test]
+fn only_whole_words_make_ammunition_of_a_name() {
+    for (name, kind) in [
+        ("Yarrow", Kind::Bow),
+        ("Yarrow Pea", Kind::Bow),
+        ("Black Marrow Key", Kind::Bow),
+        ("Wheelbarrow", Kind::Bow),
+        ("Bolt of Velvet", Kind::Crossbow),
+        ("Grievver Darter", Kind::Atlatl),
+    ] {
+        assert!(!recipes::is_loose_ammo_name(name, kind), "{name}");
+        assert!(!recipes::is_fletching_name(name), "{name}");
+    }
+    for r in recipes::all() {
+        assert!(
+            recipes::is_loose_ammo_name(r.output, r.kind),
+            "{}",
+            r.output
+        );
+    }
 }
 
 #[test]
@@ -677,6 +721,25 @@ fn a_top_off_plans_enough_combines_to_reach_make_up_to_and_says_so() {
     assert!(f.lines.iter().any(|l| l
         == "Make ammo when low has 40 arrows carried (under 100) and makes 5 combines of Arrow, \
             about 500, toward 500."));
+}
+
+#[test]
+fn a_top_off_stops_when_the_pack_fills() {
+    let s = low();
+    let mut f = topped_off(&s);
+    let mut full = top_pack(1300);
+    full.room = Some(0);
+    f.hear(ms(1200), "You make 100 Arrows.");
+    tick(&mut f, &s, &full, None);
+    assert!(!f.top_off_running());
+    assert!(
+        f.lines.iter().any(|l| l.contains(
+            "made 1 combine of Arrow, about 100 arrows, and stopped because the pack has no free \
+             slot for the Arrow."
+        )),
+        "{:?}",
+        f.lines
+    );
 }
 
 #[test]

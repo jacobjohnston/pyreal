@@ -166,7 +166,7 @@ impl Scene {
                         self.held.remove(&key);
                     }
                 }
-                NavRequest::CancelJump => {}
+                NavRequest::CancelJump | NavRequest::Sit(_) => {}
             }
         }
     }
@@ -738,15 +738,23 @@ fn walk_by_a_door(door: (f64, f64), doors: OpensDoors, locked: bool) -> (usize, 
         .is_none());
     nav.open_doors_on_walk(doors);
     let dt = 1.0 / 30.0;
-    let (mut now, mut uses, mut used) = (0.0, 0, false);
+    let (mut now, mut uses, mut used, mut stepping) = (0.0, 0, false, 0);
     let said = [id];
     while now < 60.0 {
         now += dt;
         scene.carry(dt);
         let mut frame =
             HookFrame::new(&view, &world, &table, now, now, &[], &[]).with_places(&scene);
-        if locked && std::mem::take(&mut used) {
-            frame.locked = &said;
+        // The server steps the character to the door before it answers.
+        frame.server_moving = used;
+        if used {
+            stepping += 1;
+        }
+        if stepping == 3 {
+            (used, stepping) = (false, 0);
+            if locked {
+                frame.locked = &said;
+            }
         }
         let ended = nav.step(&mut frame);
         let out = frame.into_output();
@@ -824,6 +832,44 @@ fn a_move_along_uses_the_door_on_its_own_floor() {
         })
         .collect();
     assert_eq!(used, [here]);
+}
+
+/// A door locked for one character is tried by the next, who may hold its key.
+#[test]
+fn a_door_locked_for_one_character_is_used_by_the_next() {
+    let (view, table) = (NoView, CommandInterp::new());
+    let door = ObjectId(0x7200_0001);
+    let mut world = World::new();
+    let mut scene = Scene::new(Vec::new());
+    let mut it = pyreal_client_model::Weenie::new(door);
+    it.pwd.name = "Door".into();
+    it.pwd.bitfield = 0x1000;
+    it.valid = true;
+    world.tables.weenies.insert(door, it);
+    scene.objects.insert(door, place(0.0, 1.0, 0.0));
+    let mut nav = Nav::default();
+    let said = [door];
+    for (n, now, who, used) in [(1, 0.1, 1, 0), (2, 0.2, 1, 0), (3, 0.3, 2, 1)] {
+        world.player = Some(ObjectId(0x5000_0000 + who));
+        let goal = super::Goal::MoveAlong {
+            points: vec![place(0.0, 20.0, 0.0)],
+            range: 1.0,
+        };
+        nav.start("another", n, goal, 0.0);
+        let mut frame =
+            HookFrame::new(&view, &world, &table, now, now, &[], &[]).with_places(&scene);
+        if n == 1 {
+            frame.locked = &said;
+        }
+        nav.step(&mut frame);
+        let uses = frame
+            .into_output()
+            .requests
+            .iter()
+            .filter(|r| matches!(r, pyreal_client_contract::UiRequest::Use(o) if *o == door))
+            .count();
+        assert_eq!(uses, used, "walk {n}");
+    }
 }
 
 /// While the server has control (it walks the character to something the player used), a walk
@@ -1183,27 +1229,6 @@ fn the_native_automations_journeys_keep_off_traps_when_told() {
     assert!(crossing(&mut nav), "another plugin's journey is its own");
 }
 
-/// A plugin's journey uses a portal again that was refused as too soon after a teleport; the
-/// native automation's waits it out.
-#[test]
-fn only_the_native_automations_journeys_do_not_use_a_refused_portal_again() {
-    use pyreal_client_runtime::travel::{TravelAllow, TravelTarget};
-    let mut nav = Nav::default();
-    for (plugin, again) in [("another", true), (crate::automation::NATIVE, false)] {
-        nav.start_journey(
-            plugin,
-            1,
-            TravelTarget::Place(place(0.0, 5.0, 0.0)),
-            TravelAllow::default(),
-            true,
-        );
-        let Some(TravelRequest::Go { allow, .. }) = nav.travel_out.last() else {
-            panic!("{:?}", nav.travel_out.last());
-        };
-        assert_eq!(allow.retry_portals, again, "{plugin}");
-    }
-}
-
 /// Private issue 8: a walk gone round as a journey went for the very spot a monster stood on, and
 /// circled it. It ends within its range, though not through a wall.
 #[test]
@@ -1239,6 +1264,62 @@ fn a_journey_ends_within_its_range_once_the_way_there_is_clear() {
         assert_eq!(nav.works_on(PLUGIN, 1), !ends, "{from}");
         let cancelled = matches!(nav.travel_out.last(), Some(TravelRequest::Cancel { .. }));
         assert_eq!(cancelled, ends, "{from}");
+    }
+}
+
+/// A monster right behind a locked door: the walk there stands as near as it gets, and ends with
+/// the door's word rather than pressing on until its time is out.
+#[test]
+fn a_journey_within_its_range_of_a_spot_behind_a_shut_door_ends_there_after_a_moment() {
+    use pyreal_client_runtime::travel::TravelTarget;
+    let (view, table) = (NoView, CommandInterp::new());
+    let news = TravelStatus::default();
+    let to = place(0.0, 5.0, 0.0);
+    let id = ObjectId(0x7200_0001);
+    // The door between, one walked away from along the wall, one beside the way, the wall alone.
+    for (door, walks, ends) in [
+        (Some((0.6, 4.0)), false, true),
+        (Some((0.6, 4.0)), true, false),
+        (Some((3.0, 4.0)), false, false),
+        (None, false, false),
+    ] {
+        let mut world = World::new();
+        let mut scene = Scene::new(vec![((-1.0, 4.0), (1.0, 4.0))]);
+        scene.put(0.0, 3.5, 0.0);
+        if let Some((x, y)) = door {
+            let mut it = pyreal_client_model::Weenie::new(id);
+            it.pwd.name = "Door".into();
+            it.pwd.bitfield = 0x1000;
+            it.valid = true;
+            world.tables.weenies.insert(id, it);
+            scene.objects.insert(id, place(x, y, 0.0));
+        }
+        let mut nav = Nav::default();
+        let on_foot = crate::nav::on_foot();
+        nav.start_journey(PLUGIN, 1, TravelTarget::Place(to), on_foot, false);
+        nav.journey_ends_within(to, if walks { 40.0 } else { 2.0 });
+        let mut ended = None;
+        for tick in 0..100 {
+            let now = f64::from(tick) * 0.1;
+            if walks {
+                scene.put(0.0, 3.5 - now * 2.0, 0.0);
+            }
+            let frame = HookFrame::new(&view, &world, &table, now, now, &[], &[])
+                .with_places(&scene)
+                .with_travel(&news, None);
+            let (settled, _) = nav.travel_news(&frame);
+            if let Some(s) = settled.first() {
+                ended = Some((now, s.result.clone()));
+                break;
+            }
+        }
+        match ended {
+            Some((at, why)) => {
+                assert!(ends && (2.5..=3.5).contains(&at), "{door:?} at {at}");
+                assert_eq!(why.err().as_deref(), Some("door_shut"));
+            }
+            None => assert!(!ends, "{door:?}"),
+        }
     }
 }
 

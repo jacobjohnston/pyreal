@@ -1397,7 +1397,8 @@ impl super::Native {
 
     /// Hunt On Login once the character's place is known (`TickLoginAutoStart`): in a dungeon
     /// the Dungeon Patrol, outdoors Auto-Combat and Hunting an area, as RynthAi picks between
-    /// Patrol On Login and Hunt On Login when both are on.
+    /// Patrol On Login and Hunt On Login when both are on. Hunt On Login alone in a dungeon
+    /// starts the patrol too and says so, where RynthAi's hunt names the patrol and stays off.
     pub(super) fn login_start_step(&mut self) {
         if !self.login_start {
             return;
@@ -1420,11 +1421,8 @@ impl super::Native {
             return;
         }
         if indoors {
-            self.tell(
-                "Hunt On Login: the hunt didn't start. It hunts outdoors, and in a dungeon \
-                 Patrol On Login starts the patrol."
-                    .to_owned(),
-            );
+            self.tell(super::hunt::HUNT_ON_LOGIN_PATROLS.to_owned());
+            self.want_patrol();
             return;
         }
         for f in [BotFeature::Combat, BotFeature::CombatRoam] {
@@ -1552,7 +1550,7 @@ impl super::Native {
             .tick(&f, &x, &mut self.dun_patrol, store.as_ref());
         self.patrol_do(dos, nav, frame, actions);
         // The doors the opener gave up on: the patrol lays its lap round them, and the dungeon
-        // hunt its walks.
+        // hunt and the explore their walks.
         self.doors_refused(&nav.take_door_refusals());
         self.dun_patrol
             .note_doors_given_up(&self.hunt.doors_given_up());
@@ -1570,12 +1568,13 @@ impl super::Native {
         self.hunt.set_keep_point(self.dun_patrol.is_active());
     }
 
-    /// The doors the opener gave up on as locked, told to the lap and to the dungeon hunt: each
-    /// keeps them only while it runs.
+    /// The doors the opener gave up on as locked, told to the lap, the dungeon hunt and the
+    /// explore: each keeps them only while it runs.
     pub(super) fn doors_refused(&mut self, doors: &[pyreal_primitives::ObjectId]) {
         for door in doors {
             self.dun_patrol.note_door_refused(door.0, "is locked");
             self.dun_hunt.note_door_refused(door.0, "is locked");
+            self.dun_explore.note_door_refused(door.0, "is locked");
         }
     }
 

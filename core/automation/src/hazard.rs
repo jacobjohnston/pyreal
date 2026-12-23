@@ -61,7 +61,8 @@ const STEP_EVERY: Duration = Duration::from_millis(250);
 const STEPS_KEPT: Duration = Duration::from_secs(20);
 /// How long before the first hurt the place walked back to was stood at, at least.
 const BEFORE_HURT: Duration = Duration::from_millis(750);
-/// How far from where it was hurt the place walked back to is, at least, metres.
+/// How far from where it was hurt the place walked back to is, at least, metres: twice as far
+/// each time that place hurts too.
 const BACK_AT_LEAST: f32 = 2.5;
 /// How near a spot that hurt a place counts as on it, metres.
 const HURT_NEAR: f32 = 2.0;
@@ -88,6 +89,8 @@ struct Escape {
     way: Vec<Place>,
     /// It has got to the last of them.
     back: bool,
+    /// How far off the end of the way back is, at least, metres.
+    far: f32,
     /// Where it was when the escape began, for telling it moved somewhere else.
     from: Place,
 }
@@ -148,30 +151,42 @@ pub struct HazardEscape {
 }
 
 impl State {
-    /// The way back from `here`: the footsteps from the newest to the newest stood at before
-    /// the first hurt, far enough off and clear of the spots that hurt, a metre apart.
-    fn way_back(&self, here: &Place, first_hit: Duration) -> Vec<Place> {
+    /// The way back from `here`: the footsteps from the nearest to the newest stood at before
+    /// the first hurt, `far` metres off and clear of the spots that hurt, a metre apart. With none
+    /// so far off, to the furthest back.
+    fn way_back(&self, here: &Place, first_hit: Duration, far: f32) -> Vec<Place> {
         let block = here.cell >> 16;
         let before = first_hit.saturating_sub(BEFORE_HURT);
         let clear = |p: &Place| self.hurt.iter().all(|h| h.across(p) > HURT_NEAR);
-        let mut steps = self
+        let mut steps: Vec<&(Duration, Place)> = self
             .steps
             .iter()
             .rev()
-            .filter(|(_, p)| p.cell >> 16 == block);
+            .filter(|(_, p)| p.cell >> 16 == block)
+            .collect();
+        // Hurt again on the way out: the footsteps behind it lead back in.
+        let near = steps
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| a.1.distance(here).total_cmp(&b.1.distance(here)))
+            .map_or(0, |(i, _)| i);
+        steps.drain(..near);
         let mut way: Vec<Place> = Vec::new();
         let mut end = None;
-        for (t, p) in &mut steps {
+        for (t, p) in &steps {
             if way.last().is_none_or(|l| l.across(p) >= STEP_APART) {
                 way.push(*p);
             }
             if *t <= before && p.across(here) >= BACK_AT_LEAST && clear(p) {
-                end = Some(*p);
-                break;
+                end = Some((*p, way.len()));
+                if p.across(here) >= far {
+                    break;
+                }
             }
         }
         match end {
-            Some(e) => {
+            Some((e, n)) => {
+                way.truncate(n);
                 if way.last() != Some(&e) {
                     way.push(e);
                 }
@@ -180,10 +195,8 @@ impl State {
             }
             None => {
                 // No footstep far enough back: straight back the way it came.
-                let came = self
-                    .steps
+                let came = steps
                     .iter()
-                    .rev()
                     .find(|(_, p)| p.across(here) >= 0.5)
                     .map(|(_, p)| *p);
                 came.map(|c| {
@@ -250,6 +263,7 @@ impl<C: From<Command>> Activity<C> for HazardEscape {
                     if e.back {
                         // Hurt where it got back to: further back.
                         e.back = false;
+                        e.far *= 2.0;
                         e.way.clear();
                     }
                 }
@@ -269,6 +283,7 @@ impl<C: From<Command>> Activity<C> for HazardEscape {
                         what: hit.what.clone(),
                         way: Vec::new(),
                         back: false,
+                        far: BACK_AT_LEAST,
                         from: here,
                     });
                 }
@@ -324,7 +339,7 @@ impl<C: From<Command>> Activity<C> for HazardEscape {
         };
         let mut way = e.way;
         if way.is_empty() && !e.back {
-            way = s.way_back(&here, e.first_hit);
+            way = s.way_back(&here, e.first_hit, e.far);
             if way.is_empty() {
                 // Nowhere known to go: wait it out.
                 return Step::Working;

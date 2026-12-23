@@ -309,6 +309,8 @@ impl<S: Shell> App<S> {
             ));
             list
         });
+        // The doors opened by talking to someone, and who.
+        let openers = character.map(|c| nav_door_openers(&self.objects.world, c));
         // The cells a house's barrier would stop the character at: routes go round them.
         let fences = character.map(|c| c.world.fenced_cells(c.handle));
         // The listed lava and acid pools where the character is: walls for a trip off traps.
@@ -389,6 +391,9 @@ impl<S: Shell> App<S> {
         if let Some(list) = obstacles {
             self.travel.set_obstacles(list, at.as_ref());
         }
+        if let Some(openers) = openers {
+            self.travel.set_door_openers(openers);
+        }
         if let Some(cells) = fences {
             self.travel.set_fences(cells);
         }
@@ -398,6 +403,9 @@ impl<S: Shell> App<S> {
         // A door the server answered as locked is planned round; one only slow to open is not.
         for door in self.objects.take_lock_answers() {
             self.travel.door_answered_locked(door);
+        }
+        for door in self.objects.take_unlock_answers() {
+            self.travel.door_unlocked(door);
         }
         let objects = &self.objects;
         let object =
@@ -440,6 +448,7 @@ impl<S: Shell> App<S> {
             player_input: self.player_moves != self.travel_player_moves
                 || self.actions.player_movement()
                 || self.orbit_pending.iter().any(crate::actions::is_movement),
+            approach: self.approach_for_travel(),
             fizzled: std::mem::take(&mut self.travel_fizzles) > 0,
             too_recent: std::mem::take(&mut self.travel_too_recent),
             object: &object,
@@ -501,7 +510,14 @@ impl<S: Shell> App<S> {
                     }
                 }
                 TravelCommand::Face(heading) => self.steer_heading(heading),
-                TravelCommand::Use(id) => self.submit_requests(vec![UiRequest::Use(id)]),
+                // The game refuses the use of a door only its lever opens: locked, to the walk.
+                TravelCommand::Use(id) if self.objects.world.is_door_not_used(id) => {
+                    self.travel.door_answered_locked(id);
+                }
+                TravelCommand::Use(id) => {
+                    self.travel.used = Some(id);
+                    self.submit_requests(vec![UiRequest::Use(id)]);
+                }
                 TravelCommand::Wield(item) => self.submit_requests(vec![UiRequest::Inventory(
                     pyreal_client_contract::view::InventoryIntent::Wield {
                         item,
@@ -528,6 +544,7 @@ impl<S: Shell> App<S> {
                     self.submit_requests(vec![UiRequest::ChatLineOnBehalf { text, window: 0 }]);
                 }
                 TravelCommand::Give { item, target } => {
+                    self.travel.used = Some(target);
                     self.submit_requests(vec![UiRequest::Inventory(
                         pyreal_client_contract::view::InventoryIntent::Give {
                             item,

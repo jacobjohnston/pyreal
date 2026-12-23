@@ -93,6 +93,12 @@ impl World {
         self.magic.busy_watch.use_awaited = true;
     }
 
+    /// Whether a use's answer is awaited.
+    #[must_use]
+    pub fn use_awaited(&self) -> bool {
+        self.magic.busy_count > 0 && self.magic.busy_watch.use_awaited
+    }
+
     /// Ends the busy state when its answer is overdue: once a frame, with `held` the share a
     /// teleport holds and `retakes` the count of key presses that took control back from the
     /// server. The casting state ends with it.

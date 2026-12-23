@@ -856,8 +856,7 @@ impl State {
             ),
             false,
         );
-        let step = self.walk_round(
-            w.position,
+        let step = self.walk_to(
             walk.spot,
             self.settings.arrive,
             metres,

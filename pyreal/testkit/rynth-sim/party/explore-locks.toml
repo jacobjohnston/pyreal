@@ -1,0 +1,35 @@
+name = "explore-locks"
+about = "Marcus explores the Tumerok Base, where one locked door follows another. He picks each lock once, opens the door and goes on."
+minutes = 14
+
+[[player]]
+name = "Marcus"
+recipe = "two-handed"
+at = "0x01A1016E 120 -10 30"
+
+[player.settings.auto_combat]
+range = 10
+
+[player.settings.hunt]
+open_doors = false
+coverage = "explore"
+
+[[player.step]]
+after = 4
+act = ["on vitals", "on combat", "on combat_roam"]
+
+[[player.step]]
+after = 780
+act = []
+
+[[expect]]
+about = "No lock was picked again once open, but after a heal cut in on the pick"
+who = "Marcus"
+chat = "The lock is already unlocked"
+at_most = 2
+
+[[expect]]
+about = "He went on past the doors"
+who = "Marcus"
+fact = "kill"
+at_least = 20

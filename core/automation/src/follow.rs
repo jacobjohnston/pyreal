@@ -38,6 +38,12 @@ pub struct Vitals {
 }
 
 impl Vitals {
+    /// Its health is known and gone.
+    #[must_use]
+    pub const fn dead(&self) -> bool {
+        self.health.1 > 0 && self.health.0 == 0
+    }
+
     /// `v` as a whole percent of its most; none when the most is not known.
     #[must_use]
     pub fn percent(&self, v: Vital) -> Option<u32> {
@@ -203,6 +209,17 @@ const CAST_REACH: f32 = 20.0;
 /// A leader that has not moved this many metres in this long stands: a follow next to it ends.
 const STIR: f32 = 0.3;
 const STILL: Duration = Duration::from_secs(2);
+/// A follow that has not taken the character [`STUCK_STEP`] in this long, the leader out of range,
+/// is stuck.
+pub const STUCK: Duration = Duration::from_secs(6);
+const STUCK_STEP: f32 = 1.0;
+/// The way around to a leader is planned again once the leader is this far from where it leads,
+/// and following takes over again this far from where it was stuck, metres.
+const AROUND_AGAIN: f32 = 10.0;
+/// A follow the server cut short, as for going to peace, is asked for again this soon; one cut
+/// again within [`CUT_TWICE`] waits as for the player.
+const CUT_AGAIN: Duration = Duration::from_millis(500);
+const CUT_TWICE: Duration = Duration::from_secs(2);
 /// A follow runs until stopped; past this it is asked for again.
 const FOLLOW_FOR: Duration = Duration::from_secs(600);
 /// How long a follow is held on after the leader goes out of view, when it takes the leader's
@@ -284,12 +301,14 @@ struct Planned {
 }
 
 /// The walk in flight.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Walk {
     /// A follow of the leader's object.
     Leader(u32),
     /// A move to the leader's place.
     Place,
+    /// A move to the leader's place, there, by a planned way: the follow got no farther.
+    Around(Place),
 }
 
 /// What the three activities share.
@@ -303,11 +322,19 @@ struct State {
     away: Option<f32>,
     /// Why following waits for the leader, if it does.
     waiting: Option<String>,
+    /// The leader went through a portal or recalled, and is not back in reach.
+    ported: bool,
     /// The leader's place at the last look, and when.
     last_seen: Option<(Place, Duration)>,
     /// Where the leader last moved from, and when.
     still: Option<(Place, Duration)>,
     walk: Option<Walk>,
+    /// Where the character last moved from while it follows, and when.
+    stood: Option<(Place, Duration)>,
+    /// Where a follow got no farther, until a planned way has led away from it.
+    stuck_at: Option<Place>,
+    /// When a follow was last cut short.
+    cut_at: Option<Duration>,
     /// What the row says it is doing.
     doing: Option<String>,
     /// Lines for the log, and the row's notes.
@@ -322,6 +349,8 @@ struct State {
     fails: BTreeMap<u32, u32>,
     /// Casting waits until then (no caster, a refusal).
     cast_again: Duration,
+    /// It waits for a caster, and one held ends the wait.
+    no_caster: bool,
     heal: Option<Planned>,
     buff: Option<Planned>,
     /// A stance change was sent last.
@@ -356,6 +385,7 @@ impl State {
                 None => "Waiting for a fellowship leader or one of your characters designated as leader on another local client.".to_owned(),
             });
             self.leader = None;
+            self.ported = false;
             self.last_seen = None;
             self.still = None;
             return;
@@ -379,14 +409,21 @@ impl State {
         }
         let d = me.map(|me| distance(&me, &place));
         self.away = d;
-        if jumped && d.is_none_or(|d| d > self.settings.reach) {
+        // Death takes its buffs.
+        if m.vitals.is_some_and(|v| v.dead()) {
+            let name = m.name.to_lowercase();
+            self.cast_on.retain(|(n, _), _| *n != name);
+        }
+        let near = d.is_some_and(|d| d <= self.settings.reach);
+        self.ported = !near && (self.ported || jumped);
+        if near {
+            self.waiting = None;
+        } else if self.ported {
             self.waiting = Some(format!(
                 "{} entered a portal or recalled. Follow will resume when {} is within range.",
                 m.name, m.name
             ));
-        } else if d.is_some_and(|d| d <= self.settings.reach) {
-            self.waiting = None;
-        } else if self.waiting.is_none() || d.is_none() {
+        } else {
             self.waiting = Some(match d {
                 Some(d) => format!(
                     "{} is {} meters away, out of reach. Following waits for {} to come back.",
@@ -411,6 +448,28 @@ impl State {
             .is_some_and(|(_, t)| now.saturating_sub(t) >= STILL)
     }
 
+    /// The follow in flight gets the character no farther, and the leader is not in range.
+    fn stuck(&mut self, view: &View<'_>, d: f32) -> bool {
+        let Some(me) = view.world.position else {
+            return false;
+        };
+        if d <= self.settings.range + SLACK
+            || self
+                .stood
+                .is_none_or(|(p, _)| distance(&p, &me) > STUCK_STEP)
+        {
+            self.stood = Some((me, view.now));
+            return false;
+        }
+        let long = self
+            .stood
+            .is_some_and(|(_, t)| view.now.saturating_sub(t) >= STUCK);
+        if long {
+            self.stuck_at = Some(me);
+        }
+        long
+    }
+
     /// The row's line while following, `d` metres from the leader.
     fn following(&mut self, name: &str, d: f32) {
         self.doing = Some(if d <= self.settings.range + SLACK {
@@ -425,6 +484,16 @@ impl State {
         self.reachable()
             .filter(|m| m.in_view)
             .and_then(|m| m.id.map(|id| (m, id)))
+    }
+
+    /// Casting on the leader waits.
+    fn casts_wait(&mut self, view: &View<'_>) -> bool {
+        let held = |c: &Character| c.caster.is_some();
+        if self.no_caster && view.world.character.as_deref().is_some_and(held) {
+            self.no_caster = false;
+            self.cast_again = Duration::ZERO;
+        }
+        view.now < self.cast_again
     }
 
     /// How a cast at the leader starts: the magic stance first, then the spell.
@@ -452,6 +521,7 @@ impl State {
                     .to_owned(),
             );
             self.cast_again = now + Duration::from_secs(60);
+            self.no_caster = true;
             return Step::Working;
         }
         self.stance_sent = false;
@@ -522,6 +592,7 @@ pub fn follow_and_assist<C: From<Command> + 'static>(
         leader: None,
         away: None,
         waiting: None,
+        ported: false,
         last_seen: None,
         still: None,
         walk: None,
@@ -533,10 +604,14 @@ pub fn follow_and_assist<C: From<Command> + 'static>(
         held: BTreeMap::new(),
         fails: BTreeMap::new(),
         cast_again: Duration::ZERO,
+        no_caster: false,
         heal: None,
         buff: None,
         stance_sent: false,
         portal_wait: None,
+        stood: None,
+        stuck_at: None,
+        cut_at: None,
     }));
     vec![
         Box::new(Follow { s: Rc::clone(&s) }),
@@ -653,8 +728,13 @@ impl<C: From<Command>> Activity<C> for Follow {
             // Out of view it goes to the leader's place instead; next to a leader that stands,
             // it stands.
             Walk::Leader(id) => {
-                target != Some(id) || (d <= s.settings.range + SLACK && s.standing(view.now))
+                target != Some(id)
+                    || (d <= s.settings.range + SLACK && s.standing(view.now))
+                    || s.stuck(view, d)
             }
+            Walk::Around(to) => s
+                .last_seen
+                .is_some_and(|(p, _)| distance(&p, &to) > AROUND_AGAIN),
             // Back in view: it follows the leader itself.
             Walk::Place => target.is_some(),
         }
@@ -690,7 +770,7 @@ impl<C: From<Command>> Activity<C> for Follow {
         )))
     }
 
-    fn next(&mut self, _: &View<'_>, _: &mut Budget<'_>) -> Step<C> {
+    fn next(&mut self, view: &View<'_>, _: &mut Budget<'_>) -> Step<C> {
         let mut s = self.s.borrow_mut();
         let range = s.settings.range;
         let (Some(m), Some(d)) = (s.leader.clone(), s.away) else {
@@ -705,8 +785,14 @@ impl<C: From<Command>> Activity<C> for Follow {
             metres(d)
         ));
         let what = format!("following {}", m.name);
+        let me = view.world.position;
+        s.stuck_at = s
+            .stuck_at
+            .filter(|p| me.is_some_and(|me| distance(p, &me) <= AROUND_AGAIN));
+        let around = s.stuck_at.is_some();
         // In view, one follow that steers and keeps pace; else a move to where it is.
-        if let Some(object) = m.id.filter(|_| m.in_view) {
+        if let Some(object) = m.id.filter(|_| m.in_view && !around) {
+            s.stood = None;
             s.walk = Some(Walk::Leader(object));
             return Step::Act(
                 Action::command(
@@ -718,17 +804,27 @@ impl<C: From<Command>> Activity<C> for Follow {
                 .with_timeout(FOLLOW_FOR),
             );
         }
-        s.walk = Some(Walk::Place);
-        let secs = (d / 2.0 + 5.0).clamp(10.0, 60.0);
+        let (walk, command, secs) = if around {
+            // The walking route goes round walls and through doors, slowly at worst.
+            let to = Command::Walk {
+                to: place,
+                within: range,
+            };
+            (Walk::Around(place), to, (d + 20.0).min(120.0))
+        } else {
+            let to = Command::MoveTo {
+                object: None,
+                place,
+                range,
+            };
+            (Walk::Place, to, (d / 2.0 + 5.0).clamp(10.0, 60.0))
+        };
+        s.walk = Some(walk);
         Step::Act(
             Action::command(
                 ActionKind::Move,
                 Some(AutoDomain::Nav),
-                C::from(Command::MoveTo {
-                    object: None,
-                    place,
-                    range,
-                }),
+                C::from(command),
                 what,
             )
             .with_timeout(Duration::from_secs_f32(secs)),
@@ -739,13 +835,30 @@ impl<C: From<Command>> Activity<C> for Follow {
         let mut s = self.s.borrow_mut();
         let walk = s.walk.take();
         s.portal_wait = None;
+        // Done, or no way was found: the follow has the next go.
+        let cut = matches!(answer, Answer::Failed(why)
+            if [crate::GAVE_WAY, crate::LET_GO].contains(&why.as_str()));
+        if matches!(walk, Some(Walk::Around(_))) && !cut {
+            s.stuck_at = None;
+        }
         match answer {
             Answer::Done => {}
             Answer::Refused(_) => s.move_again = view.now + crate::player_yield(),
             Answer::Failed(why) => {
-                // The player moving the character ends a movement; it starts again once they let go.
-                let wait = if why.contains("interrupted") || why.contains("player_moving") {
+                // The player moving the character ends a movement; the engine holds the next one
+                // until they let go.
+                let wait = if why.contains("player_moving") {
                     crate::player_yield()
+                } else if why.contains(crate::activity::INTERRUPTED) {
+                    let again = s
+                        .cut_at
+                        .replace(view.now)
+                        .is_some_and(|t| view.now.saturating_sub(t) < CUT_TWICE);
+                    if again {
+                        crate::player_yield()
+                    } else {
+                        CUT_AGAIN
+                    }
                 } else if [crate::GAVE_WAY, crate::LET_GO, "lost"].contains(&why.as_str()) {
                     Duration::ZERO
                 } else {
@@ -763,6 +876,8 @@ impl<C: From<Command>> Activity<C> for Follow {
     fn reset(&mut self) {
         let mut s = self.s.borrow_mut();
         s.walk = None;
+        s.stood = None;
+        s.stuck_at = None;
         s.heal = None;
         s.buff = None;
         s.stance_sent = false;
@@ -814,7 +929,7 @@ impl<C: From<Command>> Activity<C> for AssistHeal {
         let mut s = self.s.borrow_mut();
         s.look(view);
         s.heal = None;
-        if !s.settings.assist || s.settings.lead || view.now < s.cast_again {
+        if !s.settings.assist || s.settings.lead || s.casts_wait(view) {
             return None;
         }
         let c = view.world.character.clone()?;
@@ -829,6 +944,9 @@ impl<C: From<Command>> Activity<C> for AssistHeal {
             ));
             return None;
         };
+        if vitals.dead() {
+            return None;
+        }
         let casting = HealSettings {
             skill_margin: s.settings.skill_margin,
             ..HealSettings::default()
@@ -916,12 +1034,15 @@ impl<C: From<Command>> Activity<C> for AssistBuff {
         let mut s = self.s.borrow_mut();
         s.look(view);
         s.buff = None;
-        if !s.settings.assist || s.settings.lead || view.now < s.cast_again {
+        if !s.settings.assist || s.settings.lead || s.casts_wait(view) {
             return None;
         }
         let c = view.world.character.clone()?;
         let (m, target) = s.target().map(|(m, id)| (m.clone(), id))?;
         if s.away.is_some_and(|d| d > CAST_REACH) {
+            return None;
+        }
+        if m.vitals.is_some_and(|v| v.dead()) {
             return None;
         }
         let casting = s.settings.casting();

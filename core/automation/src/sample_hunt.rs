@@ -34,6 +34,10 @@ pub const WALK_IN: f32 = 2.5;
 /// How long a portal walked into holds the character in portal space.
 const PORTAL_SPACE: Duration = Duration::from_secs(3);
 
+/// The least time between arriving by one portal and using the next, as Empyrean and ACE count it
+/// (`Portal.minTimeSinceLastPortal`), and between two tellings of a refusal for it.
+const PORTAL_DELAY: Duration = Duration::from_millis(3500);
+
 /// A wall: two ends across the ground, as places.
 pub type Wall = (Place, Place);
 
@@ -85,6 +89,8 @@ pub struct Beat {
     pub away: Option<AwayHandle>,
     pub walls: Vec<Wall>,
     pub doors: Vec<Door>,
+    /// The doors whose lock a key or lockpick opened: shut still, until used.
+    pub unlocked: Vec<u32>,
     pub portals: Vec<Portal>,
     /// Objects a Use When Passing list may name (a Crystal, a switch): id, name, place.
     pub listed: Vec<(u32, String, Place)>,
@@ -100,8 +106,21 @@ pub struct Beat {
     pub slope: f32,
     /// No walk moves the character at all.
     pub frozen: bool,
+    /// A walk a shut door ends leaves the character this far before the door, in the cell the
+    /// walk goes to.
+    pub stops_before_doors: Option<f32>,
     /// A portal takes whoever walks within [`WALK_IN`] of it, as a server's does.
     pub walk_in: bool,
+    /// How long the tunnel plays on once the character is placed, before the server hears it has
+    /// arrived and counts [`PORTAL_DELAY`] to the next portal; `None` for no such delay.
+    pub tunnel: Option<Duration>,
+    /// When the character last arrived, and when a refusal was last told.
+    arrived_at: Option<Duration>,
+    refused_at: Option<Duration>,
+    /// Portals whose use is answered and takes the character nowhere.
+    pub dead_portals: Vec<u32>,
+    /// Uses of a portal the server refused as too soon, told or not.
+    pub too_soon: usize,
     /// The dungeon's rooms the world finds, or why it doesn't.
     pub rooms: Result<Rooms, String>,
     /// How long a search for the rooms takes, and how many the hunt asked for.
@@ -152,6 +171,8 @@ pub struct Beat {
     pub commanded: Vec<String>,
     /// Pools of lava, each a middle and a radius: standing in one hurts every second.
     pub lava: Vec<(Place, f32)>,
+    /// How often lava hurts, seconds: over 1, on a beat of its own whenever it was stepped in.
+    pub lava_every: u64,
     burnt_at: Duration,
     /// Trap plates, each a middle and a reach: one goes off on a body within its reach, at most
     /// once in two seconds, and the host tells it as a hurt of nothing.
@@ -164,6 +185,7 @@ pub struct Beat {
 enum Later {
     Open(u32),
     Teleport(Place),
+    Arrive,
     Rooms(u16),
     Journey(Place),
 }
@@ -188,7 +210,11 @@ impl Beat {
     /// Auto-Combat and the hunt over `monsters`, standing at [`HERE`], nothing in the way.
     #[must_use]
     pub fn new(monsters: Vec<Monster>) -> Self {
-        Self::with(CombatSettings::default(), HuntSettings::default(), monsters)
+        Self::with(
+            crate::sample_combat::settings(),
+            HuntSettings::default(),
+            monsters,
+        )
     }
 
     /// The beat with these settings.
@@ -208,14 +234,21 @@ impl Beat {
             away: None,
             walls: Vec::new(),
             doors: Vec::new(),
+            unlocked: Vec::new(),
             portals: Vec::new(),
             listed: Vec::new(),
             used: Vec::new(),
             stuck: Vec::new(),
             short: Vec::new(),
             slope: 0.0,
+            stops_before_doors: None,
             frozen: false,
             walk_in: false,
+            tunnel: None,
+            arrived_at: None,
+            refused_at: None,
+            dead_portals: Vec::new(),
+            too_soon: 0,
             rooms: Err("no_place".into()),
             rooms_take: Duration::from_secs(1),
             rooms_asked: 0,
@@ -244,6 +277,7 @@ impl Beat {
             commanded: Vec::new(),
             said: Vec::new(),
             lava: Vec::new(),
+            lava_every: 1,
             burnt_at: Duration::ZERO,
             plates: Vec::new(),
             plate_at: None,
@@ -324,6 +358,23 @@ impl Beat {
     }
 
     /// The shut door across the straight line between two places.
+    /// The character comes up to the shut door between `a` and `b`, where the bench has it so.
+    fn up_to_door(&mut self, a: &Place, b: &Place) {
+        let (Some(short), Some(d)) = (self.stops_before_doors, self.door_between(a, b)) else {
+            return;
+        };
+        let (p, q) = self.doors[d].across;
+        let (x, y) = (f32::midpoint(p.x, q.x), f32::midpoint(p.y, q.y));
+        let len = ((x - a.x).powi(2) + (y - a.y).powi(2)).sqrt().max(1e-3);
+        let t = ((len - short) / len).max(0.0);
+        self.fight.world.obs.position = Some(Place {
+            cell: b.cell,
+            x: a.x + (x - a.x) * t,
+            y: a.y + (y - a.y) * t,
+            z: a.z,
+        });
+    }
+
     fn door_between(&self, a: &Place, b: &Place) -> Option<usize> {
         let (a, b) = (flat(a), flat(b));
         self.doors
@@ -530,6 +581,32 @@ impl Beat {
         }
     }
 
+    /// The character has just come out of a portal, on a server with the delay between two.
+    pub fn just_arrived(&mut self) {
+        self.tunnel = Some(Duration::from_secs(1));
+        self.arrived_at = Some(self.fight.clock.now());
+    }
+
+    /// A portal used: it sends the character to `to` a moment later, or is refused as too soon
+    /// after the last, which the server tells at most once in [`PORTAL_DELAY`].
+    fn enter_portal(&mut self, to: Place, now: Duration) {
+        let within =
+            |at: Option<Duration>| at.is_some_and(|t| now.saturating_sub(t) < PORTAL_DELAY);
+        if self.tunnel.is_some() && (self.fight.world.obs.arriving || within(self.arrived_at)) {
+            self.too_soon += 1;
+            if !within(self.refused_at) {
+                self.refused_at = Some(now);
+                self.fight.world.obs.portal_too_soon = true;
+            }
+            return;
+        }
+        self.later.push((
+            ActionId(0),
+            now + Duration::from_secs(2),
+            Later::Teleport(to),
+        ));
+    }
+
     /// Move the clock on `secs` and tick, moving the character along its walk.
     pub fn after(&mut self, secs: f64) {
         self.fight.clock.advance(Duration::from_secs_f64(secs));
@@ -546,10 +623,12 @@ impl Beat {
         }
         self.step(secs);
         let here = self.here();
-        if self.lava.iter().any(|(c, r)| here.across(c) < *r)
-            && now.saturating_sub(self.burnt_at) >= Duration::from_secs(1)
-        {
+        let in_lava = self.lava.iter().any(|(c, r)| here.across(c) < *r);
+        let due = now.saturating_sub(self.burnt_at) >= Duration::from_secs(self.lava_every);
+        if due && (in_lava || self.lava_every > 1) {
             self.burnt_at = now;
+        }
+        if due && in_lava {
             self.fight
                 .world
                 .obs
@@ -599,6 +678,10 @@ impl Beat {
                 Later::Teleport(to) | Later::Journey(to) => {
                     self.fight.world.obs.position = Some(to);
                     self.fight.world.obs.portal_space = false;
+                    if let (Some(tunnel), Later::Teleport(_)) = (self.tunnel, l) {
+                        self.fight.world.obs.arriving = true;
+                        self.later.push((ActionId(0), now + tunnel, Later::Arrive));
+                    }
                     if matches!(l, Later::Journey(_)) {
                         self.fight.world.obs.journeys.push(Journey {
                             walked: 50.0,
@@ -606,6 +689,10 @@ impl Beat {
                             ..Journey::default()
                         });
                     }
+                }
+                Later::Arrive => {
+                    self.fight.world.obs.arriving = false;
+                    self.arrived_at = Some(now);
                 }
                 Later::Rooms(d) => {
                     self.searching = false;
@@ -671,6 +758,7 @@ impl Beat {
             // On to the next of a walk through several, without a stop.
             if let Some(next) = self.through.pop_front() {
                 if self.door_between(&here, &next).is_some() {
+                    self.up_to_door(&here, &next);
                     self.through.clear();
                     self.fight.world.answer(w.id, Err("door_shut".into()));
                     return;
@@ -832,6 +920,7 @@ impl Beat {
                     }
                     let here = self.here();
                     if self.door_between(&here, &to).is_some() {
+                        self.up_to_door(&here, &to);
                         self.fight.world.answer(id, Err("door_shut".into()));
                         continue;
                     }
@@ -858,6 +947,7 @@ impl Beat {
                     };
                     let here = self.here();
                     if self.door_between(&here, &first).is_some() {
+                        self.up_to_door(&here, &first);
                         self.fight.world.answer(id, Err("door_shut".into()));
                         continue;
                     }
@@ -888,6 +978,12 @@ impl Beat {
                             now + Duration::from_secs(1),
                             Later::Open(door),
                         ));
+                    } else if let Some(d) = self.doors.iter_mut().find(|d| d.id == target) {
+                        self.fight.world.hold(id);
+                        let opens = self.unlocked.contains(&target);
+                        d.open ^= opens;
+                        let answer = opens.then_some(()).ok_or("The door is locked!".to_owned());
+                        self.fight.world.answer(id, answer);
                     } else if self.listed.iter().any(|(l, _, _)| *l == target) {
                         self.fight.world.hold(id);
                         self.used.push(target);
@@ -896,20 +992,16 @@ impl Beat {
                         self.fight.world.hold(id);
                         let to = p.to;
                         self.fight.world.answer(id, Ok(()));
-                        self.later.push((
-                            ActionId(0),
-                            now + Duration::from_secs(2),
-                            Later::Teleport(to),
-                        ));
+                        if !self.dead_portals.contains(&target) {
+                            self.enter_portal(to, now);
+                        }
                     }
                 }
                 Command::UseOn { item, target } if self.keys.iter().any(|(k, _, _)| *k == item) => {
                     self.fight.world.hold(id);
                     let fits = self.keys.iter().any(|(k, _, d)| *k == item && *d == target);
                     if fits {
-                        if let Some(d) = self.doors.iter_mut().find(|d| d.id == target) {
-                            d.open = true;
-                        }
+                        self.unlocked.push(target);
                         self.fight.world.answer(id, Ok(()));
                     } else {
                         self.fight
@@ -947,12 +1039,20 @@ impl Beat {
                             1
                         }
                     };
-                    if let Some(d) = self.doors.iter_mut().find(|d| d.id == target) {
+                    let answer = if self.unlocked.contains(&target) {
+                        Err(format!(
+                            "failed ({:#06x})",
+                            crate::activity::ALREADY_UNLOCKED
+                        ))
+                    } else {
+                        Ok(())
+                    };
+                    if let Some(d) = self.doors.iter().find(|d| d.id == target) {
                         if d.picks.is_some_and(|n| tries >= n) {
-                            d.open = true;
+                            self.unlocked.push(target);
                         }
                     }
-                    self.fight.world.answer(id, Ok(()));
+                    self.fight.world.answer(id, answer);
                 }
                 // A route's chat line, as typed: a command is carried out, anything else said.
                 Command::BotLine(line) => {
@@ -992,11 +1092,7 @@ impl Beat {
                         .any(|(_, n, _)| crate::hunt::name_matches(n, &name));
                     if let Some(to) = portal {
                         self.fight.world.answer(id, Ok(()));
-                        self.later.push((
-                            ActionId(0),
-                            now + Duration::from_secs(2),
-                            Later::Teleport(to),
-                        ));
+                        self.enter_portal(to, now);
                     } else if person {
                         self.fight.world.answer(id, Ok(()));
                     } else {

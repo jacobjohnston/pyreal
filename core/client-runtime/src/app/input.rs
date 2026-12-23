@@ -368,8 +368,18 @@ impl<S: Shell> App<S> {
                 continue;
             }
             if self.movement.on_action(m, &mut self.char_input) {
+                // The client's own steering keeps its stop, but not over a walk to something used.
+                if self.movement.take_released_to_server()
+                    && (by_player || self.approached_by_server().is_some())
+                {
+                    if let Some(c) = self.world.as_mut().and_then(|w| w.character.as_mut()) {
+                        c.keep_server_walk(self.char_input);
+                    }
+                }
                 if by_player {
                     self.note_player_movement(&e, before);
+                } else if e.id == pyreal_client_contract::actions::movement::READY {
+                    self.movement.stand_up();
                 }
                 self.events
                     .push(FrameEvent::ActionRouted(ActionRoute::Movement));

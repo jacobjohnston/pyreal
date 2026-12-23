@@ -315,6 +315,14 @@ impl DunExplore {
             )
     }
 
+    /// The last explore walked all it could reach.
+    #[must_use]
+    pub fn is_done(&self) -> bool {
+        self.run
+            .as_ref()
+            .is_some_and(|r| r.state == DunExploreState::Done)
+    }
+
     /// `radunexplore[]`, `radunexplorerooms[]` and `radunexplorevisited[]` (`DunExploreStatus`).
     #[must_use]
     pub fn status(&self) -> (i32, i32, i32) {
@@ -359,6 +367,14 @@ impl DunExplore {
         }
         self.refused.insert(id, why.to_owned());
         run.next_check_at = 0;
+    }
+
+    /// A start or a resume not laid yet is dropped with everything stopped.
+    pub fn cancel_start(&mut self) {
+        self.queued.clear();
+        if !self.run.as_ref().is_some_and(DunExploreRun::active) {
+            self.pending = None;
+        }
     }
 
     /// `/ra dunnav-explore` and what follows it (`HandleDunExploreCommand`). The words that need

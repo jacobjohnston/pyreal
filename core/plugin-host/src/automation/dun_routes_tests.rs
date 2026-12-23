@@ -310,3 +310,17 @@ fn a_lap_is_a_loop_of_its_points() {
         "dungeon graph is empty."
     );
 }
+
+#[test]
+fn a_route_not_found_names_a_command_that_lists_them() {
+    let line = no_route("Hive exit");
+    let command = line
+        .split_once("(/")
+        .and_then(|(_, rest)| rest.split_once(" shows them"))
+        .map(|(c, _)| words(c))
+        .expect("names a command");
+    assert!(
+        crate::botwords::read(&command[0], &command[1..]).is_ok(),
+        "{command:?}"
+    );
+}

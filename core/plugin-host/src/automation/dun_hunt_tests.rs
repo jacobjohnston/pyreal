@@ -841,6 +841,124 @@ fn the_patrol_key_patrol_on_login_and_dunnav_patrol_choose_by_the_setting() {
     );
 }
 
+/// An engine for a character of no folder, on a clock of its own.
+fn bare_native() -> super::super::Native {
+    let clock: Arc<dyn pyreal_automation::Clock> = Arc::new(pyreal_automation::FakeClock::new(
+        pyreal_automation::WallTime {
+            unix_ms: 1_796_040_000_000,
+            utc_offset_secs: 0,
+        },
+    ));
+    super::super::Native::with(clock, pyreal_automation::Log::in_memory(), "Alba", None)
+}
+
+/// A place in `cell`.
+const fn place_in(cell: u32) -> Place {
+    Place {
+        cell,
+        x: 10.0,
+        y: 10.0,
+        z: 0.0,
+    }
+}
+
+#[test]
+fn the_hunt_key_in_a_dungeon_starts_what_the_patrol_key_starts_and_says_so() {
+    use super::super::hunt::{WhereToHunt, HUNT_KEY_PATROLS};
+    // Patrol Follows Monsters on (the default): the hunt's rounds.
+    let mut n = bare_native();
+    n.world.obs.position = Some(place_in(cell(0)));
+    n.hunt_patrol();
+    assert!(n.where_to_hunt.patrol, "the Patrol key shows on");
+    assert!(n.dun_hunt.is_busy(), "the patrol asked for");
+    assert_eq!(n.world.told, [HUNT_KEY_PATROLS]);
+    assert!(n.asks.is_empty(), "no area hunted: {:?}", n.asks);
+    // Off: the fixed lap, as the Patrol key lays it.
+    let mut n = bare_native();
+    n.set_where_to_hunt(WhereToHunt {
+        follows_monsters: false,
+        ..n.where_to_hunt.clone()
+    });
+    n.hunt_patrol();
+    assert!(n.dun_patrol.is_starting() && !n.dun_hunt.is_busy());
+    assert_eq!(n.world.told, [HUNT_KEY_PATROLS]);
+}
+
+#[test]
+fn hunt_on_login_in_a_dungeon_starts_the_dungeon_patrol_and_outdoors_the_hunt() {
+    use super::super::hunt::{WhereToHunt, HUNT_ON_LOGIN_PATROLS};
+    use super::super::Ask;
+    use pyreal_plugin_api::BotFeature;
+    let at_login = |cell: u32| {
+        let mut n = bare_native();
+        n.set_where_to_hunt(WhereToHunt {
+            on_login: true,
+            ..n.where_to_hunt.clone()
+        });
+        n.login_start = true;
+        // Nothing starts until the character's place is known.
+        n.login_start_step();
+        assert!(n.login_start && n.asks.is_empty() && !n.dun_hunt.is_busy());
+        n.world.obs.position = Some(place_in(cell));
+        n.login_start_step();
+        assert!(!n.login_start, "once");
+        n
+    };
+    let n = at_login(cell(0));
+    assert!(n.dun_hunt.is_busy(), "the patrol asked for");
+    assert_eq!(n.world.told, [HUNT_ON_LOGIN_PATROLS]);
+    assert!(n.asks.is_empty(), "no area hunted: {:?}", n.asks);
+    let n = at_login(OUTDOOR_CELL);
+    assert!(!n.dun_hunt.is_busy() && !n.dun_patrol.is_starting());
+    assert!(n.world.told.is_empty(), "{:?}", n.world.told);
+    assert_eq!(
+        n.asks,
+        [
+            Ask::Switch(BotFeature::Combat, true),
+            Ask::Switch(BotFeature::CombatRoam, true)
+        ]
+    );
+}
+
+#[test]
+fn a_hunt_is_noted_as_begun_outdoors_and_as_gone_through_a_portal_only_while_it_is_on() {
+    use super::super::Ask;
+    use pyreal_plugin_api::BotFeature;
+    let mut n = bare_native();
+    n.world.obs.position = Some(place_in(OUTDOOR_CELL));
+    n.hunt_in_dungeon_step();
+    assert_eq!(n.hunt_outdoors, None, "off: nothing noted");
+    n.carry_ask(Ask::Switch(BotFeature::CombatRoam, true));
+    assert!(n.engine.is_on(BotFeature::CombatRoam));
+    n.hunt_in_dungeon_step();
+    assert_eq!(n.hunt_outdoors, Some(true));
+    // A building walked into: no portal, so the hunt goes on there.
+    n.world.obs.position = Some(place_in(0xC4B6_0105));
+    n.hunt_in_dungeon_step();
+    assert!(!n.hunt_ported && n.asks.is_empty());
+    // Through a portal into a dungeon: it ends only once the hunt takes the turn there.
+    n.world.obs.portal_space = true;
+    n.hunt_in_dungeon_step();
+    n.world.obs.portal_space = false;
+    n.world.obs.position = Some(place_in(cell(0)));
+    n.hunt_in_dungeon_step();
+    assert!(n.hunt_ported, "noted");
+    assert_eq!(n.engine.current(), None);
+    assert!(n.asks.is_empty() && n.world.told.is_empty());
+    // Seen outdoors again, the passage is forgotten.
+    n.world.obs.position = Some(place_in(OUTDOOR_CELL));
+    n.hunt_in_dungeon_step();
+    assert!(!n.hunt_ported);
+    // Switched off, and on again in a dungeon: begun there, it is never ended.
+    n.carry_ask(Ask::Switch(BotFeature::CombatRoam, false));
+    n.hunt_in_dungeon_step();
+    assert_eq!(n.hunt_outdoors, None);
+    n.world.obs.position = Some(place_in(cell(0)));
+    n.carry_ask(Ask::Switch(BotFeature::CombatRoam, true));
+    n.hunt_in_dungeon_step();
+    assert_eq!(n.hunt_outdoors, Some(false));
+}
+
 fn turns_on(dos: &[Do]) -> bool {
     dos.iter()
         .any(|d| matches!(d, Do::TurnOn | Do::Route(true)))

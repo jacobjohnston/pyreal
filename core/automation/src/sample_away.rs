@@ -11,13 +11,13 @@ use pyreal_plugin_api::{BotFeature, CombatEvent};
 use crate::away::{keep_hunting, AwayHandle, AwaySettings};
 use crate::buff::{AutoBuff, BuffSettings, Profile};
 use crate::character::{Effect, Stance};
-use crate::combat::{CombatSettings, Monster};
+use crate::combat::Monster;
 use crate::command::Command;
 use crate::inventory::{Container, Inventory, Pack, Source};
 use crate::sample::{caster, catalogue, ME};
 use crate::sample_combat::{monster, Fight, HERE};
 use crate::world::{Journey, Place};
-use crate::{ActionId, Body, Clock};
+use crate::{ActionId, Body, Clock, Rewear, WeaponLost};
 
 /// Where the character comes back to life: another landblock.
 pub const LIFESTONE: Place = Place {
@@ -27,10 +27,30 @@ pub const LIFESTONE: Place = Place {
     z: 94.0,
 };
 
+/// The character's side pack.
+const SIDE: u32 = 0x5000_0f00;
+
 /// The items the character's corpse holds, by id.
 pub const CORPSE_ITEMS: [u32; 3] = [0x7000_0001, 0x7000_0002, 0x7000_0003];
 /// The corpse's id.
 pub const CORPSE_ID: u32 = 0x7000_1000;
+
+/// A thing the character wears: the slots it is worn in, and where it is now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gear {
+    pub id: u32,
+    pub name: String,
+    pub slots: u32,
+    pub at: GearAt,
+}
+
+/// Where a thing to wear is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GearAt {
+    Worn,
+    Pack,
+    Corpse,
+}
 
 /// How a journey goes: what it uses and how long it takes.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -48,6 +68,8 @@ pub struct Hunt {
     pub respawn_after: Duration,
     /// The corpse: where it lies, what it holds, whether it is open.
     pub corpse: Option<(Place, Vec<u32>, bool)>,
+    /// Corpses of earlier deaths, by id; one emptied stays a while.
+    pub older: Vec<(u32, Place, Vec<u32>, bool)>,
     /// What every journey uses.
     pub way: Journey,
     /// Journeys under way: the action, where to, and when they arrive.
@@ -61,6 +83,26 @@ pub struct Hunt {
     stash: Vec<Monster>,
     /// The journeys' answers are refused with this, if set.
     pub refuse_journeys: Option<String>,
+    /// The next this many opens of the corpse and items taken are answered too busy.
+    pub busy: u32,
+    /// The next this many walks to a corpse are cut short.
+    pub cut_walks: u32,
+    /// This monster stands in the way of walks to a corpse while it lives.
+    pub in_the_way: Option<u32>,
+    /// Journeys end here instead of where they were to go.
+    pub ends_at: Option<Place>,
+    /// Items in the main pack, and the free slots of a side pack.
+    pub used: u32,
+    pub side: u32,
+    /// An item the corpse never gives up.
+    pub kept: Option<u32>,
+    /// What the character wears, which a death leaves in the corpse.
+    pub gear: Vec<Gear>,
+    /// The weapons a death leaves in the corpse, and those that lie there.
+    pub loses: Vec<u32>,
+    in_corpse: Vec<crate::combat::Weapon>,
+    /// Things the server refuses to put on.
+    pub refuse_wear: Vec<u32>,
 }
 
 impl Hunt {
@@ -69,7 +111,7 @@ impl Hunt {
     #[must_use]
     pub fn new(away: AwaySettings) -> Self {
         let mut fight = Fight::new(
-            CombatSettings::default(),
+            crate::sample_combat::settings(),
             vec![
                 monster(0x8000_0001, "Drudge Skulker", 6.0),
                 monster(0x8000_0002, "Drudge Skulker", 9.0),
@@ -92,6 +134,9 @@ impl Hunt {
         for a in acts {
             fight.engine.add(a);
         }
+        fight.engine.add(Box::new(Rewear::new(handle.clone())));
+        let watch = WeaponLost::new(fight.handle.clone(), handle.clone());
+        fight.engine.add(Box::new(watch));
         let mut c = caster(catalogue(1800), 400);
         c.name = "Ethangar".into();
         c.id = ME;
@@ -109,6 +154,7 @@ impl Hunt {
             dead_since: None,
             respawn_after: Duration::from_secs(8),
             corpse: None,
+            older: Vec::new(),
             way: Journey {
                 portals: 0,
                 recalls: 1,
@@ -121,6 +167,17 @@ impl Hunt {
             next_monster: 0x8000_0010,
             stash: Vec::new(),
             refuse_journeys: None,
+            busy: 0,
+            cut_walks: 0,
+            in_the_way: None,
+            ends_at: None,
+            used: 20,
+            side: 0,
+            kept: None,
+            gear: Vec::new(),
+            loses: Vec::new(),
+            in_corpse: Vec::new(),
+            refuse_wear: Vec::new(),
         };
         h.set();
         h
@@ -140,15 +197,33 @@ impl Hunt {
         self.fight.set();
         let here = self.fight.world.obs.position;
         let mut inv = Inventory {
-            packs: vec![Pack {
-                id: ME,
-                slots: 102,
-                used: 20,
-            }],
+            packs: vec![
+                Pack {
+                    id: ME,
+                    slots: 102,
+                    used: self.used,
+                },
+                Pack {
+                    id: SIDE,
+                    slots: 24,
+                    used: 24 - self.side,
+                },
+            ],
             ready: true,
             ..Inventory::default()
         };
-        if let (Some((at, items, open)), Some(here)) = (&self.corpse, here) {
+        let last = self
+            .corpse
+            .iter()
+            .map(|(at, i, open)| (CORPSE_ID, at, i, open));
+        let older = self
+            .older
+            .iter()
+            .map(|(id, at, i, open)| (*id, at, i, open));
+        for (id, at, items, open) in older.chain(last) {
+            let Some(here) = here else {
+                break;
+            };
             let d = if at.cell == here.cell {
                 ((at.x - here.x).powi(2) + (at.y - here.y).powi(2)).sqrt()
             } else {
@@ -156,7 +231,7 @@ impl Hunt {
             };
             if d < 60.0 {
                 inv.containers.push(Container {
-                    id: CORPSE_ID,
+                    id,
                     name: "Corpse of Ethangar".into(),
                     source: Source::Mine,
                     distance: d,
@@ -172,6 +247,12 @@ impl Hunt {
                     pick_percent: None,
                 });
             }
+        }
+        for g in self.gear.iter().filter(|g| g.at != GearAt::Corpse) {
+            let mut t = crate::sample_loot::thing(g.id, &g.name, ME);
+            t.worn = g.at == GearAt::Worn;
+            t.extra.slots = if t.worn { g.slots } else { 0 };
+            inv.items.insert(g.id, t);
         }
         self.fight.world.obs.inventory = Some(Arc::new(inv));
     }
@@ -196,12 +277,29 @@ impl Hunt {
         c.effects.retain(|e| e.left.is_none());
         self.fight.world.obs.deaths += 1;
         let at = self.fight.world.obs.position.unwrap_or(HERE);
+        if let Some((place, items, open)) = self.corpse.take() {
+            let n = u32::try_from(self.older.len()).unwrap_or(0) + 1;
+            let items = items.iter().map(|i| i + 0x100 * n).collect();
+            self.older.push((CORPSE_ID + n, place, items, open));
+        }
+        let mut items = CORPSE_ITEMS.to_vec();
+        for g in self.gear.iter_mut().filter(|g| g.at == GearAt::Worn) {
+            g.at = GearAt::Corpse;
+            items.push(g.id);
+        }
+        let weapons = std::mem::take(&mut self.fight.field.weapons);
+        let (lost, kept) = weapons
+            .into_iter()
+            .partition(|w| self.loses.contains(&w.id));
+        self.fight.field.weapons = kept;
+        self.in_corpse = lost;
+        items.extend(self.in_corpse.iter().map(|w| w.id));
         self.corpse = Some((
             Place {
                 x: at.x + 4.0,
                 ..at
             },
-            CORPSE_ITEMS.to_vec(),
+            items,
             false,
         ));
         self.dead_since = Some(now);
@@ -239,7 +337,7 @@ impl Hunt {
             .collect();
         self.journeys.retain(|(_, _, t)| now < *t);
         for (id, to) in due {
-            self.fight.world.obs.position = Some(to);
+            self.fight.world.obs.position = Some(self.ends_at.unwrap_or(to));
             self.fight.world.obs.journeys.push(self.way);
             self.fight.world.answer(id, Ok(()));
         }
@@ -372,9 +470,45 @@ impl Hunt {
                     let secs = Duration::from_secs_f64(self.way.seconds.max(0.1));
                     self.journeys.push((id, to, now + secs));
                 }
+                Command::WalkTo { .. } if self.cut_walks > 0 => {
+                    self.cut_walks -= 1;
+                    self.fight.world.answer(id, Err("interrupted".into()));
+                }
+                Command::WalkTo { .. }
+                    if self
+                        .in_the_way
+                        .is_some_and(|m| self.fight.field.monsters.iter().any(|x| x.id == m)) =>
+                {
+                    self.fight.world.answer(id, Err("stuck".into()));
+                }
+                Command::Take { container, .. } if self.full(container) => {
+                    let why = "refused by the client".into();
+                    self.fight.world.answer(id, Err(why));
+                }
+                Command::Take { item, .. } if self.kept == Some(item) => {
+                    let why = "refused by the client".into();
+                    self.fight.world.answer(id, Err(why));
+                }
                 Command::WalkTo { object, .. } if object == CORPSE_ID => {
                     if let Some((at, ..)) = &self.corpse {
                         self.fight.world.obs.position = Some(*at);
+                    }
+                    self.fight.world.answer(id, Ok(()));
+                }
+                Command::Use(CORPSE_ID) | Command::Take { .. } if self.busy > 0 => {
+                    self.busy -= 1;
+                    self.fight
+                        .world
+                        .answer(id, Err("You're too busy! (0x001D)".into()));
+                }
+                Command::WalkTo { object, .. } if self.older.iter().any(|(o, ..)| *o == object) => {
+                    let at = self.older.iter().find(|(o, ..)| *o == object);
+                    self.fight.world.obs.position = at.map(|(_, at, ..)| *at);
+                    self.fight.world.answer(id, Ok(()));
+                }
+                Command::Use(object) if self.older.iter().any(|(o, ..)| *o == object) => {
+                    for o in self.older.iter_mut().filter(|(o, ..)| *o == object) {
+                        o.3 = true;
                     }
                     self.fight.world.answer(id, Ok(()));
                 }
@@ -384,7 +518,34 @@ impl Hunt {
                     }
                     self.fight.world.answer(id, Ok(()));
                 }
-                Command::Take { item, .. } => {
+                Command::Wear { item, .. } => {
+                    let refused = self.refuse_wear.contains(&item);
+                    let answer = match self.gear.iter_mut().find(|g| g.id == item) {
+                        Some(g) if g.at == GearAt::Pack && !refused => {
+                            g.at = GearAt::Worn;
+                            Ok(())
+                        }
+                        _ => Err("failed (0x0036)".into()),
+                    };
+                    self.fight.world.answer(id, answer);
+                }
+                Command::Take { item, container } => {
+                    for g in self.gear.iter_mut().filter(|g| g.id == item) {
+                        g.at = GearAt::Pack;
+                    }
+                    if let Some(i) = self.in_corpse.iter().position(|w| w.id == item) {
+                        let mut w = self.in_corpse.remove(i);
+                        w.held = false;
+                        self.fight.field.weapons.push(w);
+                    }
+                    if container == SIDE {
+                        self.side -= 1;
+                    } else {
+                        self.used += 1;
+                    }
+                    for (_, _, items, _) in &mut self.older {
+                        items.retain(|i| *i != item);
+                    }
                     if let Some(c) = &mut self.corpse {
                         c.1.retain(|i| *i != item);
                         if c.1.is_empty() {
@@ -398,6 +559,10 @@ impl Hunt {
         }
         self.fight.serve();
         self.set();
+    }
+
+    fn full(&self, pack: u32) -> bool {
+        pack == ME && self.used >= 102 || pack == SIDE && self.side == 0
     }
 
     /// The log's lines, as text.

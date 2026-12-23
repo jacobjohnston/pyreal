@@ -344,6 +344,9 @@ impl CharacterInput {
 
 /// How long the walk key waits for the server's walk after a request that asks for one, in seconds.
 pub const APPROACH_WAIT: f64 = 1.5;
+/// How long a journey under way steers nothing after such a request, in seconds: about a slow
+/// round trip to the server.
+const APPROACH_QUIET: f64 = 0.5;
 
 /// **The movement command interpreter's three command lists, on this side of the input seam.**
 ///
@@ -441,6 +444,9 @@ pub struct MovementCommands {
     /// statements live on [`Character`], which this decision does not hold. `App` drains it in the
     /// same slot it drains [`Self::notices`], for the same one-borrow-at-a-time reason.
     control_retake_pending: bool,
+    /// A key was let go while the server controlled the body, and [`Character::keep_server_walk`]
+    /// is still owed.
+    released_to_server: bool,
     /// How many times a key press has taken control back from the server, ever. The denominator
     /// for the drain above: *nothing was owed* and *the drain never ran* are one observation
     /// without it.
@@ -535,6 +541,14 @@ impl MovementCommands {
         }
     }
 
+    /// Whether the last of the `sent` requests that ask for the server's walk went out within
+    /// [`APPROACH_QUIET`], with no walk come for it yet.
+    #[must_use]
+    pub fn approach_just_asked(&self, sent: u64, now: f64) -> bool {
+        sent != self.approach_requests_seen
+            || now < self.approach_wait_until - APPROACH_WAIT + APPROACH_QUIET
+    }
+
     /// Applies an owed walk key, unless the server steers: its retake re-applies the key.
     fn settle_hold_run(&mut self, out: &mut CharacterInput) {
         if std::mem::take(&mut self.hold_run_owed) && !self.lists.controlled_by_server {
@@ -601,6 +615,12 @@ impl MovementCommands {
         std::mem::take(&mut self.control_retake_pending)
     }
 
+    /// Whether a key was just let go while the server controls the body, so the caller owes
+    /// [`Character::keep_server_walk`]: retail issues nothing for one.
+    pub fn take_released_to_server(&mut self) -> bool {
+        std::mem::take(&mut self.released_to_server)
+    }
+
     /// Take the frame's *new forward movement* edge — whether the caller owes the automatic-attack
     /// abort that new-forward-movement handling performs.
     ///
@@ -618,6 +638,14 @@ impl MovementCommands {
     pub fn take_transient_motions(&mut self) -> Vec<(u32, bool)> {
         self.transient_motions_issued += self.transient_motions.len() as u64;
         std::mem::take(&mut self.transient_motions)
+    }
+
+    /// Stand the body up from a sit the client's own steering asked for: `Ready` alone empties
+    /// the movement slots, which a seated body already has empty.
+    pub fn stand_up(&mut self) {
+        let ready = crate::actions::movement::command::READY;
+        self.transient_motions.push((ready, true));
+        self.last_transient_motion = Some((ready, true));
     }
 
     /// One decision, applied to the lists and then to `out`.
@@ -766,7 +794,11 @@ impl MovementCommands {
                     // If the retake never comes (three empty lists and no run lock is a state
                     // `use_time` refuses to retake from) it is the *only* thing that
                     // ever clears the slot.
-                    K::NonAutonomous(_) => self.apply_current_movement(out),
+                    // The body is not to be stopped for it: see [`Self::take_released_to_server`].
+                    K::NonAutonomous(_) => {
+                        self.apply_current_movement(out);
+                        self.released_to_server = true;
+                    }
                     K::HoldSidestep(_) | K::Refused => {}
                 }
                 // **A surviving mutation, where the code and the test are both right.** Deleting
@@ -2581,6 +2613,17 @@ impl Character {
             self.jump();
         }
         self.applied = self.input;
+    }
+
+    /// Take `input` as already issued while a move-to walks the body: the walk replaced what the
+    /// key let go was doing, and a stop issued for it would cancel the walk.
+    pub fn keep_server_walk(&mut self, input: CharacterInput) {
+        if self.is_moving_to() {
+            self.applied = CharacterInput {
+                jump: self.applied.jump,
+                ..input
+            };
+        }
     }
 
     /// Complete commands preceding a state-observing input callback without advancing physics

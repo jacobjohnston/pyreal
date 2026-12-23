@@ -228,6 +228,41 @@ fn a_follow_lets_go_of_a_leader_gone_out_of_view_for_its_place_and_follows_it_ag
 }
 
 #[test]
+fn a_follow_that_gets_no_farther_is_led_around_by_a_planned_way() {
+    let mut s = run(20.0);
+    s.after(0.1);
+    assert!(matches!(last_command(&s), Command::Follow { .. }));
+    // The follower runs on for a while, then stands against a wall.
+    both_at(&mut s, 0.0, 30.0, 12.0);
+    s.after(1.0);
+    for _ in 0..5 {
+        s.after(1.0);
+    }
+    assert_eq!(moves(&s), 1, "not yet");
+    s.after(1.0);
+    assert_eq!((halts(&s), moves(&s)), (1, 2));
+    let to = |s: &FollowSample| match last_command(s) {
+        Command::Walk { to, .. } => to.y,
+        c => panic!("{c:?}"),
+    };
+    assert!((to(&s) - 126.0).abs() < 1e-3);
+    // The leader in view does not end it, nor does a few metres' walk of the leader's.
+    both_at(&mut s, 0.0, 36.0, 18.0);
+    s.after(1.0);
+    assert_eq!(moves(&s), 2);
+    // The leader goes on: the way around is planned to its new place.
+    both_at(&mut s, 0.0, 50.0, 32.0);
+    s.after(0.5);
+    assert_eq!(moves(&s), 3);
+    assert!((to(&s) - 146.0).abs() < 1e-3);
+    // Well away from the wall, following takes over again.
+    both_at(&mut s, 0.0, 65.0, 30.0);
+    s.after(0.5);
+    assert_eq!(moves(&s), 4);
+    assert!(matches!(last_command(&s), Command::Follow { .. }));
+}
+
+#[test]
 fn a_follow_stops_for_a_heal_on_the_leader_and_follows_again_at_once() {
     let mut s = run(20.0);
     s.after(0.1);
@@ -325,6 +360,48 @@ fn a_leader_that_goes_through_a_portal_is_waited_for_until_it_is_back_in_reach()
 }
 
 #[test]
+fn the_row_says_how_far_a_leader_out_of_reach_is_now() {
+    let mut s = run(150.0);
+    s.party.mates.clear();
+    s.after(0.1);
+    assert!(doing(&s).starts_with("Waiting for a fellowship leader"));
+    s.party.mates = vec![hamar(96.0, 96.0 + 150.0, 400)];
+    for metres in [150.0, 140.0] {
+        hamar_at(&mut s, metres);
+        s.after(1.0);
+        assert_eq!(
+            doing(&s),
+            format!("Hamar is {metres:.0} meters away, out of reach. Following waits for Hamar to come back.")
+        );
+    }
+}
+
+#[test]
+fn a_dead_leader_gets_no_spells_and_is_buffed_again_once_back() {
+    let mut s = run(2.0);
+    s.party.mates[0].buffs = None;
+    s.after(0.1);
+    s.sample.serve();
+    let casts = |s: &FollowSample| {
+        sent(s)
+            .iter()
+            .filter(|(k, _, _)| *k == ActionKind::Cast)
+            .count()
+    };
+    s.after(1.0);
+    assert_eq!(casts(&s), 1, "buffed");
+    s.party.mates[0].vitals.as_mut().expect("vitals").health = (0, 400);
+    for _ in 0..10 {
+        s.after(1.0);
+        s.sample.serve();
+    }
+    assert_eq!(casts(&s), 1, "nothing lands on the dead");
+    s.party.mates[0].vitals.as_mut().expect("vitals").health = (400, 400);
+    s.after(1.0);
+    assert_eq!(casts(&s), 2, "its death took the buff");
+}
+
+#[test]
 fn a_leader_whose_client_goes_quiet_or_leaves_is_waited_for() {
     let mut s = run(20.0);
     s.party.mates[0].in_view = false;
@@ -377,6 +454,35 @@ fn the_players_own_movement_holds_following_and_an_interrupted_move_waits() {
     assert_eq!(moves(&s), 1, "the player's movement comes first");
     s.after(1.5);
     assert_eq!(moves(&s), 2, "and following goes on once they let go");
+}
+
+#[test]
+fn a_follow_the_server_cut_short_goes_on_within_a_second() {
+    let mut s = run(20.0);
+    s.after(0.5);
+    assert_eq!(moves(&s), 1);
+    // Combat going to peace ends the move: the player touched nothing.
+    let cut = |s: &mut FollowSample| {
+        let id = s.sample.world.sent.last().expect("a move").0;
+        s.sample
+            .world
+            .obs
+            .answers
+            .push((id, Err("interrupted".into())));
+    };
+    cut(&mut s);
+    for _ in 0..4 {
+        s.after(0.25);
+    }
+    assert_eq!(moves(&s), 2, "no wait for a player who has not moved");
+    // Cut again at once, it waits longer.
+    cut(&mut s);
+    for _ in 0..8 {
+        s.after(0.25);
+    }
+    assert_eq!(moves(&s), 2);
+    s.after(1.5);
+    assert_eq!(moves(&s), 3);
 }
 
 #[test]
@@ -697,6 +803,10 @@ fn a_cast_goes_into_the_magic_stance_first_and_needs_a_caster() {
     assert!(notes(&bare).contains(
         &"Follow and Assist needs a wand, staff or orb held to cast on the leader.".to_owned()
     ));
+    // The wand is back from the corpse: cast at once.
+    bare.sample.character.caster = run(2.0).sample.character.caster;
+    bare.after(1.0);
+    assert!(!sent(&bare).is_empty(), "no cast with the wand back");
 }
 
 #[test]

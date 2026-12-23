@@ -34,7 +34,8 @@ pub const HUNT_LOOK: f32 = 175.0;
 /// stands, and no line of sight is swept to them.
 pub const FAR_EVERY: f64 = 1.0;
 
-/// The most lines of sight swept in one build of the field; the rest keep their last answer.
+/// The most monsters a line of sight is swept to in one build of the field; the rest keep their
+/// last answer.
 pub const SWEEPS_PER_BUILD: usize = 6;
 
 /// How long a line of sight is taken as still holding, seconds.
@@ -43,6 +44,16 @@ pub const SIGHT_KEPT: f64 = 1.0;
 /// How long, seconds, the creatures of a name that struck the character are told of when the
 /// field leaves them out.
 pub const STRUCK_KEPT: f64 = 5.0;
+/// How long, seconds, a monster counts as vulned once the effect was seen on it: about as long as
+/// the higher levels last (`VulnedMs`).
+const VULNED_FOR: f64 = 240.0;
+
+/// Whether script type `effect` is the one a vulnerability or Imperil plays on its target: Fire,
+/// Piercing, Blade, Acid, Cold and Lightning, and the one Bludgeoning and Imperil share.
+#[must_use]
+pub const fn is_vuln_effect(effect: i32) -> bool {
+    matches!(effect, 44 | 46 | 48 | 50 | 52 | 54 | 56)
+}
 
 /// How near the character a door, lever or portal is looked for, metres.
 pub const FIXTURE_RANGE: f32 = 30.0;
@@ -778,11 +789,15 @@ fn note_use(uses: &mut BTreeMap<String, Option<String>>, name: &str, why: Option
 #[must_use]
 pub fn ammo_by_name(name: &str) -> Option<u32> {
     let n = name.to_ascii_lowercase();
+    // A bowl is no bow.
+    let bow = n
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| w.ends_with("bow") || w.ends_with("bows"));
     if n.contains("crossbow") || n.contains("quarrel") || n.contains("bolt") {
         Some(2)
     } else if n.contains("atlatl") || n.contains("dart") {
         Some(4)
-    } else if n.contains("bow") || n.contains("arrow") {
+    } else if bow || n.contains("arrow") {
         Some(1)
     } else {
         None
@@ -894,6 +909,8 @@ pub struct Fighting {
     far_at: Option<f64>,
     /// The names that struck at the character, and when (frame time).
     struck: BTreeMap<String, f64>,
+    /// The monsters a vulnerability or Imperil was seen landing on, and when (frame time).
+    vulned: BTreeMap<u32, f64>,
     /// The essences the Items list names, lower case. An item of one of these names is read as a
     /// pet essence whatever it is called.
     pet_names: Vec<String>,
@@ -918,6 +935,7 @@ impl Default for Fighting {
             far: Vec::new(),
             far_at: None,
             struck: BTreeMap::new(),
+            vulned: BTreeMap::new(),
             pet_names: Vec::new(),
             use_names: Vec::new(),
             use_reach: 0.0,
@@ -978,6 +996,14 @@ impl Fighting {
         self.reach > self.near && self.far_at.is_none_or(|t| now - t >= FAR_EVERY || now < t)
     }
 
+    /// The effects the server played on objects at `now` (frame time): the monsters a
+    /// vulnerability or Imperil landed on.
+    pub fn note_effects(&mut self, effects: &[(pyreal_primitives::ObjectId, i32)], now: f64) {
+        for (id, _) in effects.iter().filter(|(_, e)| is_vuln_effect(*e)) {
+            self.vulned.insert(id.0, now);
+        }
+    }
+
     /// The fights' events at `now` (frame time): each monster's health, and who struck at the
     /// character.
     pub fn note(&mut self, events: &[CombatEvent], now: f64) {
@@ -1030,6 +1056,9 @@ impl Fighting {
         let now = frame.local_time;
         self.struck
             .retain(|_, t| now - *t < STRUCK_KEPT && now >= *t);
+        self.vulned
+            .retain(|_, t| now - *t < VULNED_FOR && now >= *t);
+        field.vulned = self.vulned.keys().copied().collect();
         let mut far = Vec::new();
         // The character's own pets are "<name>'s ..." creatures, or those the server says it owns.
         let pet_prefix = world
@@ -1241,10 +1270,16 @@ impl Fighting {
                 note_use(&mut uses, &w.pwd.name, why);
             }
             let t = w.inq_type();
+            // Cups, plates and bowls are missile weapons with neither a stack nor ammunition.
+            let stacks = w.pwd.max_stack_size.is_some_and(|n| n > 1);
+            let improvised = t & item_type::CASTER == 0
+                && t & item_type::MISSILE_WEAPON != 0
+                && !stacks
+                && ammo_type == 0;
             let arm = if t & item_type::CASTER != 0 {
                 Arm::Caster
             } else if t & item_type::MISSILE_WEAPON != 0 {
-                if w.pwd.max_stack_size.is_some_and(|n| n > 1) {
+                if stacks || improvised {
                     Arm::Thrown
                 } else {
                     Arm::Missile
@@ -1271,7 +1306,11 @@ impl Fighting {
             } else {
                 Gear::Weapon
             };
-            let why = (!held).then(|| use_unmet(world, id, &who, gear)).flatten();
+            let why = if improvised {
+                Some("it is no weapon.".to_owned())
+            } else {
+                (!held).then(|| use_unmet(world, id, &who, gear)).flatten()
+            };
             note_use(&mut uses, &w.pwd.name, why);
             field.weapons.push(Weapon {
                 id: id.0,
@@ -1291,6 +1330,7 @@ impl Fighting {
                     .flatten()
                     .map(|m| m as f32)
                     .filter(|m| *m > 0.0),
+                improvised,
             });
         }
         field.unusable = uses
@@ -1353,13 +1393,16 @@ impl Fighting {
             .filter(|(at, ..)| now - *at >= SIGHT_KEPT)
             .collect();
         due.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        // Indoors a spell or a missile is judged by the body's outline, as RynthAi's isDungeon.
+        let indoors = self.aim != Aim::Hand && !crate::places::outdoors(here.cell);
         for (.., id) in due.into_iter().take(SWEEPS_PER_BUILD) {
             let Some(at) = frame.places.object(ObjectId(id)) else {
                 continue;
             };
             let eye = |p| crate::places::raised(p, crate::places::SIGHT_HEIGHT);
-            self.sweeps += 1;
-            let Some(mut clear) = frame.places.sight(&eye(&here), &eye(&at)) else {
+            // In one room its own walls stop no side line of RynthAi's: the middle line alone.
+            let body = indoors && at.cell != here.cell;
+            let Some(mut clear) = self.straight(frame, &eye(&here), &eye(&at), body) else {
                 continue;
             };
             let straight = clear;
@@ -1408,6 +1451,34 @@ impl Fighting {
             field.through_walls = melee_through_walls(here.cell, &cell_of, &mut field.monsters);
         }
         arc_limits(self.aim, &self.rules, &mut field.monsters);
+    }
+
+    /// Whether the straight line from `from` to `to` is clear. With `body` it is five lines, the
+    /// middle one and its [`crate::places::outline`], and any one blocked blocks it, as RynthAi's
+    /// multi-ray test: a thin corner the middle line slips past stops a spell or a missile.
+    /// `None` where a line has no answer and none is blocked.
+    fn straight(
+        &mut self,
+        frame: &HookFrame<'_>,
+        from: &pyreal_primitives::Position,
+        to: &pyreal_primitives::Position,
+        body: bool,
+    ) -> Option<bool> {
+        self.sweeps += 1;
+        let middle = frame.places.sight(from, to);
+        if middle != Some(true) || !body {
+            return middle;
+        }
+        let mut told = true;
+        for (a, b) in crate::places::outline(from, to) {
+            self.sweeps += 1;
+            match frame.places.sight(&a, &b) {
+                Some(false) => return Some(false),
+                Some(true) => {}
+                None => told = false,
+            }
+        }
+        told.then_some(true)
     }
 
     /// The monster `id` as the field would hold it, for the Test button.
@@ -1490,12 +1561,13 @@ const MAX_DISENGAGE: f32 = 250.0;
 /// Auto-Combat's settings from `<settings>/automation/auto-combat.toml`: `range`, `disengage`,
 /// `ring_range`, `ring_targets`, `blast_range`, `blast_targets`, `wall_range`, `wall_targets`,
 /// `height`, `power`, `weapon`, `weapons`, `caster`, `selected_first`, `off_hand`, `debuff_all`,
-/// `ranking`, `target_lock`, `spell_margin`, `drain_under_percent`, `keep_weapon_under_percent`,
+/// `debuffs_only`, `vulned_first`, `ranking`, `target_lock`, `spell_margin`,
+/// `drain_under_percent`, `keep_weapon_under_percent`,
 /// `give_up_seconds` (0 never), `tries`, `unreached_seconds`, `attack_settle_ms`,
 /// `swap_gain_percent`, `switch_wait_ms`, `slayer_element`, `fast_swap`, `swaps_per_minute`,
 /// `debuff_swap`, `debuff_swap_unhit`, `melee_off_hazards`, `spell_delay_ms`,
 /// `peace_when_idle`, the `[sight]`, `[environment]`,
-/// `[stay_alive]`, `[kite]`, `[summons]` and `[ammo]` tables, and
+/// `[kite]`, `[summons]` and `[ammo]` tables, and
 /// the `[[monster]]` rules (each with its `style`, `shapes` and `spells`, `expression`, `kite`,
 /// `pet_damage`, `custom_debuffs` and `off_hand_item`).
 #[must_use]
@@ -1563,8 +1635,14 @@ pub fn combat_settings(text: &str) -> (CombatSettings, Option<String>) {
                 .map(|_| Power::Auto)
         })
     };
+    if let Some(p) = int(&doc, "power_percent") {
+        s.power = percent(p);
+    }
     match power_of("power") {
-        Some(Power::At(p)) => s.power = p,
+        Some(Power::At(p)) => {
+            s.power = p;
+            s.power_auto = false;
+        }
         Some(Power::Auto) => s.power_auto = true,
         None => {}
     }
@@ -1598,6 +1676,12 @@ pub fn combat_settings(text: &str) -> (CombatSettings, Option<String>) {
     }
     if let Some(b) = doc.get("debuff_all").and_then(toml::Value::as_bool) {
         s.debuff_all = b;
+    }
+    if let Some(b) = doc.get("debuffs_only").and_then(toml::Value::as_bool) {
+        s.debuffs_only = b;
+    }
+    if let Some(b) = doc.get("vulned_first").and_then(toml::Value::as_bool) {
+        s.vulned_first = b;
     }
     if let Some(b) = doc.get("target_lock").and_then(toml::Value::as_bool) {
         s.target_lock = b;
@@ -1779,26 +1863,6 @@ pub fn combat_settings(text: &str) -> (CombatSettings, Option<String>) {
                 EnvRules::SKIP_SECS,
             ))),
         };
-    }
-    if let Some(t) = doc.get("stay_alive").and_then(toml::Value::as_table) {
-        let pct = |k: &str, d: f32| {
-            int(t, k).map_or(d, |p| {
-                #[allow(clippy::cast_precision_loss)]
-                let f = p.clamp(1, 99) as f32 / 100.0;
-                f
-            })
-        };
-        s.retreat_drop = pct("drop_percent", s.retreat_drop);
-        s.retreat_under = pct("under_percent", s.retreat_under);
-        s.resume_at = pct("resume_percent", s.resume_at);
-        if let Some(w) = int(t, "within_seconds") {
-            s.retreat_within =
-                std::time::Duration::from_secs(u64::try_from(w.clamp(1, 30)).unwrap_or(4));
-        }
-        #[allow(clippy::cast_possible_truncation)]
-        if let Some(m) = num(t, "metres") {
-            s.retreat_metres = m.clamp(5.0, 60.0) as f32;
-        }
     }
     if let Some(t) = doc.get("kite").and_then(toml::Value::as_table) {
         #[allow(clippy::cast_possible_truncation)]
@@ -2055,6 +2119,10 @@ pub fn combat_toml(s: &CombatSettings) -> String {
         }
     };
     doc.insert("power".into(), power_value(s.fight_power(false)));
+    // The percent chosen is kept while Auto Power is on.
+    if s.power_auto {
+        doc.insert("power_percent".into(), i64::from(s.power).into());
+    }
     if let Some(p) = s.missile_power {
         doc.insert("missile_power".into(), power_value(p));
     }
@@ -2091,6 +2159,8 @@ pub fn combat_toml(s: &CombatSettings) -> String {
     doc.insert("selected_first".into(), s.selected_first.into());
     doc.insert("off_hand".into(), s.off_hand.key().into());
     doc.insert("debuff_all".into(), s.debuff_all.into());
+    doc.insert("debuffs_only".into(), s.debuffs_only.into());
+    doc.insert("vulned_first".into(), s.vulned_first.into());
     doc.insert("ranking".into(), s.ranking.key().into());
     doc.insert("target_lock".into(), s.target_lock.into());
     doc.insert("spell_margin".into(), i64::from(s.spell_margin).into());
@@ -2182,19 +2252,6 @@ pub fn combat_toml(s: &CombatSettings) -> String {
     env.insert("closest_metres".into(), num(s.env.closest));
     env.insert("skip_seconds".into(), secs(s.env.skip).into());
     doc.insert("environment".into(), env.into());
-    let mut stay = toml::Table::new();
-    let pct = |f: f32| i64::from(pyreal_primitives::num::to_i32((f * 100.0).round()));
-    stay.insert("drop_percent".into(), pct(s.retreat_drop).into());
-    stay.insert(
-        "within_seconds".into(),
-        i64::try_from(s.retreat_within.as_secs())
-            .unwrap_or(4)
-            .into(),
-    );
-    stay.insert("under_percent".into(), pct(s.retreat_under).into());
-    stay.insert("resume_percent".into(), pct(s.resume_at).into());
-    stay.insert("metres".into(), num(s.retreat_metres));
-    doc.insert("stay_alive".into(), stay.into());
     let mut kite = toml::Table::new();
     kite.insert("metres".into(), num(s.kite_metres));
     kite.insert("tag_first".into(), s.kite_tag_first.into());
@@ -2548,6 +2605,36 @@ mod tests {
         }
     }
 
+    /// Vulned Monsters First reads a vulnerability's or Imperil's effect landing on a monster,
+    /// for four minutes from the last of them, and no other effect.
+    #[test]
+    fn a_monster_a_vulnerability_landed_on_counts_as_vulned_for_four_minutes() {
+        use pyreal_primitives::ObjectId;
+        #[derive(Debug)]
+        struct NoView;
+        impl pyreal_client_contract::GameView for NoView {}
+        let table = pyreal_client_model::cmd::CommandInterp::new();
+        let mut world = pyreal_client_model::World::new();
+        world.player = Some(ObjectId(1));
+        let mut fighting = Fighting::default();
+        let mut vulned = |effects: &[(ObjectId, i32)], now: f64| {
+            fighting.note_effects(effects, now);
+            let frame = HookFrame::new(&NoView, &world, &table, now, now, &[], &[]);
+            fighting
+                .build(&frame)
+                .vulned
+                .into_iter()
+                .collect::<Vec<_>>()
+        };
+        let (fire, heal) = (44, 31);
+        assert_eq!(
+            vulned(&[(ObjectId(7), fire), (ObjectId(8), heal)], 10.0),
+            [7]
+        );
+        assert_eq!(vulned(&[(ObjectId(9), fire)], 200.0), [7, 9]);
+        assert_eq!(vulned(&[], 251.0), [9]);
+    }
+
     /// Someone else's pet is no monster to fight, as RynthAi's IsPlayerOrPet has it, and it is
     /// none of the character's own pets either.
     #[test]
@@ -2690,6 +2777,236 @@ mod tests {
         assert_eq!(seen, [Some(true), Some(false), Some(false), None]);
     }
 
+    #[derive(Debug)]
+    struct Blind;
+    impl pyreal_client_contract::GameView for Blind {}
+
+    /// A corner for the sight tests: the character, a monster 10 m east of it, and the end of a
+    /// wall 0.2 m north of the line between them, which the middle line passes and the body's
+    /// north side line meets.
+    struct Corner {
+        here: pyreal_primitives::CellId,
+        there: pyreal_primitives::CellId,
+        /// Whether the wall stands.
+        wall: std::cell::Cell<bool>,
+        /// Whether something on the floor stops the line under the middle one.
+        low: std::cell::Cell<bool>,
+        /// Whether a line north of the middle one has no answer.
+        mute: std::cell::Cell<bool>,
+        /// The flights asked after.
+        flights: std::cell::Cell<u32>,
+    }
+
+    impl Corner {
+        const MONSTER: u32 = 10;
+
+        fn new(here: u32, there: u32) -> Self {
+            Self {
+                here: pyreal_primitives::CellId(here),
+                there: pyreal_primitives::CellId(there),
+                wall: std::cell::Cell::new(true),
+                low: std::cell::Cell::new(false),
+                mute: std::cell::Cell::new(false),
+                flights: std::cell::Cell::new(0),
+            }
+        }
+
+        /// The character in one room of a dungeon and the monster in the next.
+        fn dungeon() -> Self {
+            Self::new(0x02E7_0136, 0x02E7_0137)
+        }
+
+        fn at(cell: pyreal_primitives::CellId, x: f32) -> pyreal_primitives::Position {
+            use pyreal_primitives::{Frame, Position, Quat, Vec3};
+            Position::new(cell, Frame::new(Vec3::new(x, 10.0, 0.0), Quat::IDENTITY))
+        }
+    }
+
+    impl pyreal_client_runtime::frame_hook::Places for Corner {
+        fn player(&self) -> Option<pyreal_primitives::Position> {
+            Some(Self::at(self.here, 10.0))
+        }
+        fn object(&self, id: ObjectId) -> Option<pyreal_primitives::Position> {
+            (id.0 == Self::MONSTER).then(|| Self::at(self.there, 20.0))
+        }
+        fn autorun(&self) -> bool {
+            false
+        }
+        fn sight(
+            &self,
+            from: &pyreal_primitives::Position,
+            _to: &pyreal_primitives::Position,
+        ) -> Option<bool> {
+            let (y, z) = (from.frame.origin.y, from.frame.origin.z);
+            if self.mute.get() && y > 10.1 {
+                return None;
+            }
+            Some(!(self.wall.get() && y >= 10.2) && !(self.low.get() && z < 0.9))
+        }
+        fn flies(
+            &self,
+            _from: &pyreal_primitives::Position,
+            _to: &pyreal_primitives::Position,
+            _flight: Flight,
+        ) -> Option<bool> {
+            self.flights.set(self.flights.get() + 1);
+            Some(true)
+        }
+    }
+
+    /// The corner's world: the character, the monster, and an item of type `wield` in hand.
+    fn corner_world(wield: Option<u32>) -> pyreal_client_model::World {
+        const ME: ObjectId = ObjectId(1);
+        let mut world = pyreal_client_model::World::new();
+        world.player = Some(ME);
+        let mut m = pyreal_client_model::weenie::Weenie::new(ObjectId(Corner::MONSTER));
+        m.pwd.name = "Olthoi Slayer".into();
+        m.pwd.obj_type = item_type::CREATURE;
+        m.pwd.bitfield = bitfield::ATTACKABLE;
+        world.tables.weenies.insert(ObjectId(Corner::MONSTER), m);
+        if let Some(kind) = wield {
+            let mut w = pyreal_client_model::weenie::Weenie::new(ObjectId(20));
+            w.pwd.name = "In Hand".into();
+            w.pwd.obj_type = kind;
+            w.pwd.wielder_id = Some(ME);
+            world.tables.weenies.insert(ObjectId(20), w);
+        }
+        world
+    }
+
+    /// Whether the corner's monster is in sight at a look at `now`.
+    fn corner_look(
+        fighting: &mut Fighting,
+        world: &pyreal_client_model::World,
+        corner: &Corner,
+        now: f64,
+    ) -> Option<bool> {
+        let table = pyreal_client_model::cmd::CommandInterp::new();
+        let frame = HookFrame::new(&Blind, world, &table, now, now, &[], &[]).with_places(corner);
+        let field = fighting.build(&frame);
+        field
+            .monster(Corner::MONSTER)
+            .expect("the monster")
+            .in_sight
+    }
+
+    /// In a dungeon a spell is judged by the body's outline, as RynthAi's five rays: a corner
+    /// the middle line passes stops it, at the first line that meets it.
+    #[test]
+    fn a_caster_in_a_dungeon_is_blocked_by_a_corner_the_middle_line_passes() {
+        let (corner, world) = (Corner::dungeon(), corner_world(Some(item_type::CASTER)));
+        let mut fighting = Fighting::default();
+        assert_eq!(
+            corner_look(&mut fighting, &world, &corner, 0.0),
+            Some(false)
+        );
+        assert_eq!(fighting.sweeps, 2, "the middle line, then the north one");
+        // Without the wall all five lines are swept, and all are clear.
+        corner.wall.set(false);
+        let mut fighting = Fighting::default();
+        assert_eq!(corner_look(&mut fighting, &world, &corner, 0.0), Some(true));
+        assert_eq!(fighting.sweeps, 5);
+    }
+
+    #[test]
+    fn a_missile_weapon_in_a_dungeon_is_blocked_by_a_corner_the_middle_line_passes() {
+        let corner = Corner::dungeon();
+        let world = corner_world(Some(item_type::MISSILE_WEAPON));
+        let mut fighting = Fighting::default();
+        assert_eq!(
+            corner_look(&mut fighting, &world, &corner, 0.0),
+            Some(false)
+        );
+        assert_eq!((fighting.sweeps, corner.flights.get()), (2, 0));
+        // Its rise is looked at once the five lines are clear.
+        corner.wall.set(false);
+        let mut fighting = Fighting::default();
+        assert_eq!(corner_look(&mut fighting, &world, &corner, 0.0), Some(true));
+        assert_eq!((fighting.sweeps, corner.flights.get()), (6, 1));
+    }
+
+    /// Melee keeps the one line, chest to chest, as RynthAi's does: the side lines clip door
+    /// jambs.
+    #[test]
+    fn melee_at_a_dungeon_corner_is_judged_by_the_middle_line_alone() {
+        let corner = Corner::dungeon();
+        for world in [
+            corner_world(None),
+            corner_world(Some(item_type::MELEE_WEAPON)),
+        ] {
+            let mut fighting = Fighting::default();
+            assert_eq!(corner_look(&mut fighting, &world, &corner, 0.0), Some(true));
+            assert_eq!(fighting.sweeps, 1);
+        }
+    }
+
+    #[test]
+    fn outdoors_a_caster_and_a_missile_weapon_are_judged_by_one_line() {
+        let corner = Corner::new(0xA9B4_0031, 0xA9B4_0032);
+        let world = corner_world(Some(item_type::CASTER));
+        let mut fighting = Fighting::default();
+        assert_eq!(corner_look(&mut fighting, &world, &corner, 0.0), Some(true));
+        assert_eq!(fighting.sweeps, 1);
+        let world = corner_world(Some(item_type::MISSILE_WEAPON));
+        let mut fighting = Fighting::default();
+        assert_eq!(corner_look(&mut fighting, &world, &corner, 0.0), Some(true));
+        assert_eq!((fighting.sweeps, corner.flights.get()), (2, 1));
+    }
+
+    /// In one room the room's own walls stop none of RynthAi's side rays, so the middle line
+    /// alone is swept.
+    #[test]
+    fn in_one_room_of_a_dungeon_a_caster_is_judged_by_the_middle_line_alone() {
+        let corner = Corner::new(0x02E7_0136, 0x02E7_0136);
+        let world = corner_world(Some(item_type::CASTER));
+        let mut fighting = Fighting::default();
+        assert_eq!(corner_look(&mut fighting, &world, &corner, 0.0), Some(true));
+        assert_eq!(fighting.sweeps, 1);
+    }
+
+    /// A side line with no answer is neither a wall nor an open line: the monster keeps what
+    /// it had and is looked at again at the next build. A line that is blocked still decides.
+    #[test]
+    fn a_side_line_with_no_answer_leaves_the_earlier_verdict() {
+        let (corner, world) = (Corner::dungeon(), corner_world(Some(item_type::CASTER)));
+        corner.wall.set(false);
+        corner.mute.set(true);
+        let mut fighting = Fighting::default();
+        assert_eq!(
+            corner_look(&mut fighting, &world, &corner, 0.0),
+            None,
+            "not judged yet"
+        );
+        corner.mute.set(false);
+        corner.wall.set(true);
+        assert_eq!(
+            corner_look(&mut fighting, &world, &corner, 0.25),
+            Some(false)
+        );
+        // The wall is gone, and the north line has no answer: still out of sight.
+        corner.wall.set(false);
+        corner.mute.set(true);
+        let later = 0.25 + SIGHT_KEPT;
+        assert_eq!(
+            corner_look(&mut fighting, &world, &corner, later),
+            Some(false)
+        );
+        // Blocked under the middle line: that decides it, the north line unanswered or not.
+        corner.low.set(true);
+        let swept = fighting.sweeps;
+        assert_eq!(
+            corner_look(&mut fighting, &world, &corner, later + 0.25),
+            Some(false)
+        );
+        assert_eq!(fighting.sweeps - swept, 5, "looked at again at once");
+        corner.low.set(false);
+        corner.mute.set(false);
+        assert_eq!(
+            corner_look(&mut fighting, &world, &corner, later + 0.5 + SIGHT_KEPT),
+            Some(true)
+        );
+    }
+
     #[test]
     fn auto_combat_toml_reads_every_setting_and_its_rules_and_writes_them_back_the_same() {
         let text = r#"
@@ -2702,6 +3019,8 @@ caster = "Ivory Wand"
 selected_first = false
 off_hand = "shield"
 debuff_all = true
+debuffs_only = true
+vulned_first = true
 ranking = "weakest"
 target_lock = true
 spell_margin = 10
@@ -2744,13 +3063,13 @@ attack = false
         assert_eq!(s.caster.as_deref(), Some("Ivory Wand"));
         assert!(!s.selected_first);
         assert_eq!(s.off_hand, OffHand::Shield);
-        assert!(s.debuff_all);
+        assert!(s.debuff_all && s.debuffs_only && s.vulned_first);
         assert_eq!(s.ranking, Ranking::Weakest);
         assert!(s.target_lock);
         assert_eq!(s.spell_margin, 10);
         assert!((s.drain_under - 0.7).abs() < 0.001);
         assert_eq!(s.give_up.as_secs(), 90);
-        assert!((s.retreat_drop - 0.3).abs() < 0.001 && (s.resume_at - 0.9).abs() < 0.001);
+        // An older file's [stay_alive] table is read past: there is no step back any more.
         let d = s.rules.rule_for("Drudge Skulker");
         assert_eq!(d.priority, 3);
         assert_eq!(d.damage, Some(DamageType::Bludgeon));
@@ -2984,6 +3303,65 @@ cosmetic_again = 9000
         assert_eq!(ammo_by_name("Atlatl"), Some(4));
         assert_eq!(ammo_by_name("Greater Atlatl Dart"), Some(4));
         assert_eq!(ammo_by_name("Jagged Sword"), None);
+        assert_eq!(ammo_by_name("Ornamental Bowl"), None);
+    }
+
+    /// As every era's data has them: a thrown weapon stacks, a launcher has its ammunition's type,
+    /// and a cup, plate or bowl of the missile weapons' type has neither.
+    #[test]
+    fn a_cup_plate_or_bowl_is_thrown_but_is_no_weapon() {
+        use pyreal_primitives::ObjectId;
+        #[derive(Debug)]
+        struct NoView;
+        impl pyreal_client_contract::GameView for NoView {}
+        const ME: ObjectId = ObjectId(1);
+        let mut world = pyreal_client_model::World::new();
+        world.player = Some(ME);
+        for (id, name, stack, ammo) in [
+            (10, "Cup", None, None),
+            (11, "Dinner Plate", None, None),
+            (12, "Ornamental Bowl", None, None),
+            (13, "Bowl", Some(1), None),
+            (14, "Throwing Axe", Some(100), None),
+            (15, "Copper Phial of Imperil", Some(50), None),
+            (16, "Shortbow", None, Some(1)),
+            (17, "Nayin", None, Some(1)),
+        ] {
+            let mut w = pyreal_client_model::weenie::Weenie::new(ObjectId(id));
+            w.pwd.name = name.into();
+            w.pwd.obj_type = item_type::MISSILE_WEAPON;
+            w.pwd.combat_use = Some(2);
+            w.pwd.valid_locations = Some(loc::MISSILE_WEAPON);
+            w.pwd.max_stack_size = stack;
+            w.pwd.ammo_type = ammo;
+            w.pwd.container_id = Some(ME);
+            world.tables.weenies.insert(ObjectId(id), w);
+        }
+        let table = pyreal_client_model::cmd::CommandInterp::new();
+        let frame = HookFrame::new(&NoView, &world, &table, 0.0, 0.0, &[], &[]);
+        let field = Fighting::default().build(&frame);
+        let got: Vec<_> = field
+            .weapons
+            .iter()
+            .map(|w| (w.id, w.arm, w.improvised))
+            .collect();
+        let thrown = Arm::Thrown;
+        assert_eq!(
+            got,
+            [
+                (10, thrown, true),
+                (11, thrown, true),
+                (12, thrown, true),
+                (13, thrown, true),
+                (14, thrown, false),
+                (15, thrown, false),
+                (16, Arm::Missile, false),
+                (17, Arm::Missile, false),
+            ]
+        );
+        // Add From Pack leaves them out of the weapons list.
+        let left_out: Vec<_> = field.unusable.keys().map(String::as_str).collect();
+        assert_eq!(left_out, ["bowl", "cup", "dinner plate", "ornamental bowl"]);
     }
 
     #[test]
@@ -3093,8 +3471,8 @@ cosmetic_again = 9000
         let (s, _) = combat_settings("disengage = 900\nblast_range = -4\nring_targets = 0\n");
         assert!((s.disengage - 250.0).abs() < 0.01 && s.blast_range.abs() < 0.01);
         assert_eq!(s.ring_targets, 1);
-        // A file that says nothing of them keeps what Auto-Combat always did.
-        let (s, _) = combat_settings("range = 20\n");
+        // A file that says nothing of them keeps what Auto-Combat starts with.
+        let (s, _) = combat_settings("range = 50\n");
         // The rule for anything else is the best of the weapons, not "as the fight says".
         assert_eq!(s.rules.default_rule().weapon, WeaponChoice::Auto);
         let plain = CombatSettings {
@@ -3247,6 +3625,14 @@ cosmetic_again = 9000
                 Debuff::Vulnerability,
                 Some(DamageType::Bludgeon)
             ))
+        );
+        assert_eq!(
+            k("Defenselessness Other III", 0),
+            Some(SpellKind::Debuff(Debuff::Broadside, None))
+        );
+        assert_eq!(
+            k("Incantation of Vulnerability Other", 0),
+            Some(SpellKind::Debuff(Debuff::Gravity, None))
         );
         assert_eq!(
             k("Corruption", 0),

@@ -1,0 +1,84 @@
+name = "follow-building"
+about = "Follow and Assist: two followers go after a leader into Holtburg's buildings and out again, and none stays behind at a wall."
+minutes = 5
+
+[[player]]
+name = "Vessa"
+recipe = "summoner"
+at = "0xA9B40019 84 7.1 94"
+
+[[player.step]]
+after = 3
+act = ["fellowship Hunters"]
+
+[[player.step]]
+after = 2
+act = ["recruit Penny"]
+
+[[player.step]]
+after = 2
+act = ["recruit Marcus"]
+
+[[player.step]]
+after = 10
+act = ["go 0xA9B4015B 100.1 40.7 94"]
+
+[[player.step]]
+after = 30
+act = ["go 0xA9B4013F 131.4 12.24 94.005"]
+
+[[player.step]]
+after = 30
+act = ["go 0xA9B40022 110 60 94"]
+say = "Out of the building and up the road."
+
+[[player.step]]
+after = 60
+act = []
+
+[[player]]
+name = "Penny"
+recipe = "two-handed"
+at = "0xA9B40019 82 7.1 94"
+settings = { follow = { range = 1.0 } }
+
+[[player.step]]
+act = ["join"]
+
+[[player.step]]
+until = "chat recruited into the Hunters"
+act = ["on follow"]
+
+[[player.step]]
+after = 150
+act = []
+
+[[player]]
+name = "Marcus"
+recipe = "heavy-shield"
+at = "0xA9B40019 84 10.1 94"
+
+[[player.step]]
+act = ["join"]
+
+[[player.step]]
+until = "chat recruited into the Hunters"
+act = ["on follow"]
+
+[[player.step]]
+after = 150
+act = []
+
+[[expect]]
+about = "Penny came up the road after the leader"
+who = "Penny"
+fact = "vitals"
+with = { cell = 2847146019 }
+at_least = 20
+
+[[expect]]
+about = "Marcus came up the road after the leader"
+who = "Marcus"
+fact = "vitals"
+with = { cell = 2847146019 }
+at_least = 20

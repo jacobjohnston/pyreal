@@ -434,3 +434,87 @@ fn a_death_logs_out_or_closes_the_game_as_leave_game_on_death_says() {
         dir.cleanup().expect("cleaned up");
     }
 }
+
+const COAT: u32 = 0x8000_0931;
+const RING: u32 = 0x8000_0932;
+const BAND: u32 = 0x8000_0933;
+
+/// A coat over the chest and arms, and a ring on each hand.
+fn worn_things() -> [ScriptedObject; 3] {
+    let worn = |id, name: &str, obj_type, locations, at| ScriptedObject {
+        id,
+        name: name.into(),
+        obj_type,
+        container: Some(SCRIPTED_PLAYER),
+        locations: Some(locations),
+        worn: true,
+        worn_at: at,
+        ..ScriptedObject::default()
+    };
+    let fingers = 0x000C_0000;
+    [
+        worn(COAT, "Leather Coat", item_type::ARMOR, 0x0000_1A00, None),
+        worn(
+            RING,
+            "Gold Ring",
+            item_type::JEWELRY,
+            fingers,
+            Some(0x0008_0000),
+        ),
+        worn(
+            BAND,
+            "Silver Ring",
+            item_type::JEWELRY,
+            fingers,
+            Some(0x0004_0000),
+        ),
+    ]
+}
+
+/// What was worn at a death is put back on once the corpse gave it back, the coat over all it
+/// covers and each ring on its own hand.
+#[test]
+fn what_was_worn_at_a_death_is_put_on_again_through_the_client() {
+    let (mut run, mut dir) = rig("keep-hunting-rewear", "");
+    run.spawn(worn_things().to_vec());
+    on(&mut run);
+    run.advance(10.0);
+    // The server takes each off and into the corpse.
+    for id in [COAT, RING, BAND] {
+        run.server_says(&[super::ui_event(
+            &pyreal_protocol::objects::ItemServerSaysContainId {
+                item: pyreal_primitives::ObjectId(id),
+                container: pyreal_primitives::ObjectId(0x8000_0999),
+                slot: 0,
+                container_properties: 0,
+            },
+        )]);
+        run.remove(id);
+    }
+    let in_corpse = worn_things().map(|o| ScriptedObject {
+        worn: false,
+        worn_at: None,
+        ..o
+    });
+    run.killed_by("Drudge Skulker", in_corpse.to_vec());
+    run.advance(8.0);
+    run.come_back(LIFESTONE.0, LIFESTONE.1, 0.95);
+    let before = run.sent().len();
+    run.advance(120.0);
+    let sent: Vec<String> = run.sent()[before..].to_vec();
+    let l = log(&mut run);
+    let wields: Vec<&str> = sent
+        .iter()
+        .map(String::as_str)
+        .filter(|s| s.starts_with("wield 0x80"))
+        .collect();
+    let all = [
+        "wield 0x80000931 0x1a00",
+        "wield 0x80000933 0x40000",
+        "wield 0x80000932 0x80000",
+    ];
+    assert_eq!(wields, all, "{sent:#?} {l:#?}");
+    let line = "Death recovery: Put on again 3 items worn before the death.";
+    assert!(l.iter().any(|x| x == line), "{l:#?}");
+    dir.cleanup().expect("cleaned up");
+}

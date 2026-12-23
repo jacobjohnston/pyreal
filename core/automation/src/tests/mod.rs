@@ -23,6 +23,7 @@ mod order;
 mod priority;
 mod random;
 mod report;
+mod rewear;
 mod route_points;
 mod sell;
 mod server_status;
@@ -33,6 +34,7 @@ mod turns;
 mod use_passing;
 mod watchdog;
 mod weakness;
+mod weapon_lost;
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, VecDeque};

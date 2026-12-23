@@ -52,6 +52,7 @@ pub mod levels;
 pub mod log;
 pub mod loot;
 pub mod report;
+pub mod rewear;
 pub mod rynth_loot;
 #[cfg(any(test, feature = "test-support"))]
 pub mod sample;
@@ -71,6 +72,7 @@ pub mod status;
 pub mod tinker;
 pub mod watchdog;
 pub mod weakness;
+pub mod weapon_lost;
 pub mod world;
 
 #[cfg(test)]
@@ -123,6 +125,7 @@ pub use levels::SpellLevels;
 pub use log::{CrashRecord, LineKind, Log, LogFile, LogLine};
 pub use loot::Combine;
 pub use report::AwayReport;
+pub use rewear::Rewear;
 pub use rynth_loot::{
     is_mana_stone, ChestPickup, ChestSeen, ChestShown, LootFrom, PickupStep, RynthLoot,
     RynthSettings, SalvageSeen, SalvageShown, Tally as SalvageTally, KEYS as RYNTH_KEYS,
@@ -132,4 +135,5 @@ pub use server_status::{ServerStatus, StatusOutbox};
 pub use status::{ActivityStatus, FeatureStatus, GateKind, Held, Phase, Status};
 pub use watchdog::{Escalation, HardStop, Limits, Watchdog};
 pub use weakness::{Learned, LearnedRow, Origin, Shares, Table, Tally, Weakness};
+pub use weapon_lost::WeaponLost;
 pub use world::{Journey, Observation, Place, World};

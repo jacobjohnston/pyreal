@@ -1,0 +1,29 @@
+name = "route-chat-only"
+about = "A route with a line to say and nowhere to walk is taken, and its line is said."
+minutes = 2
+
+[[player]]
+name = "Marcus"
+recipe = "two-handed"
+at = "0xA9B40019 84 7.1 94"
+
+[player.settings.hunt]
+route = "chat-only.nav"
+
+[player.files]
+"Nav/chat-only.nav" = "uTank2 NAV 1.2\r\n4\r\n1\r\n4\r\n33.6\r\n42.079167\r\n0.391667\r\n0\r\nHello there\r\n"
+
+[[player.step]]
+after = 6
+act = ["on combat", "on combat_route"]
+
+[[player.step]]
+after = 60
+act = []
+
+[[expect]]
+about = "The route's line was said once"
+who = "Marcus"
+chat = "You say, \"Hello there\""
+at_least = 1
+at_most = 1

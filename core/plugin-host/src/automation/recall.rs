@@ -6,7 +6,10 @@
 //! The settings are kept in the character's `[keep_hunting]` table beside Staying Safe's:
 //! `recall_after_death` (`"off"`, `"spell"` or `"item"`), `recall_spell` (a recall spell's id,
 //! Primary Portal Recall by default), `recall_item` (an item's name), `recall_low_components` and
-//! the counts `low_tapers` and `low_scarabs` that count as low.
+//! the counts `low_tapers` and `low_scarabs` that count as low. The other stops and the recall
+//! after each are [`super::end_rules`]'s.
+
+use super::end_rules::{Caster, EndRules, Home, NO_LIFESTONE_TIE, NO_PORTAL_TIE};
 
 /// How the character recalls.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -32,6 +35,8 @@ pub struct RecallSettings {
     pub low_tapers: u32,
     /// Any one kind of scarab but Diamond at or under this is low; 0 is off.
     pub low_scarabs: u32,
+    /// The other stops, and the recall after each.
+    pub ends: EndRules,
 }
 
 impl Default for RecallSettings {
@@ -41,6 +46,7 @@ impl Default for RecallSettings {
             low_components: false,
             low_tapers: 10,
             low_scarabs: 2,
+            ends: EndRules::default(),
         }
     }
 }
@@ -57,7 +63,8 @@ pub fn settings(text: &str) -> (RecallSettings, Option<String>) {
             .and_then(toml::Value::as_integer)
             .map(|v| u32::try_from(v.clamp(0, 10_000)).unwrap_or(0))
     };
-    let mut why = None;
+    let (ends, mut why) = EndRules::read(&doc);
+    s.ends = ends;
     let spell = count("recall_spell")
         .filter(|v| *v > 0)
         .unwrap_or(PRIMARY_PORTAL_RECALL);
@@ -108,6 +115,7 @@ pub fn write_into(s: &RecallSettings, doc: &mut toml::Table) {
     doc.insert("recall_low_components".into(), s.low_components.into());
     doc.insert("low_tapers".into(), i64::from(s.low_tapers).into());
     doc.insert("low_scarabs".into(), i64::from(s.low_scarabs).into());
+    s.ends.write_into(doc);
 }
 
 /// How long after coming back to life, out of portal space, the recall starts.
@@ -188,6 +196,24 @@ impl DeathRecall {
             self.state,
             State::Dead | State::Back(_) | State::Trying { .. }
         )
+    }
+
+    /// The server's refusal `code`: a tie that was never made ends it at once. What to say then.
+    pub fn refused(&mut self, code: u32) -> Option<String> {
+        let what = match code {
+            NO_LIFESTONE_TIE => "lifestone",
+            NO_PORTAL_TIE => "portal",
+            _ => return None,
+        };
+        matches!(self.state, State::Trying { .. }).then(|| {
+            self.give_up();
+            format!("The recall after the death has no {what} to go to, so it was skipped.")
+        })
+    }
+
+    /// No try can work: automation goes on from here.
+    pub fn give_up(&mut self) {
+        self.state = State::Idle;
     }
 
     /// One frame. `way` is the setting; a second death starts it over.
@@ -275,6 +301,46 @@ impl DeathRecall {
     }
 }
 
+/// What one try of a recall spell does with what the character has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpellTry {
+    /// Take up this caster from the pack first.
+    Wield(usize),
+    Cast,
+    /// No try can work, and this is why.
+    Cannot(String),
+}
+
+/// One try of the recall `spell`: the death may have taken the wand out of the hand. `wields` counts
+/// the casters this recall took up: each in the pack goes twice.
+#[must_use]
+pub fn spell_try(spell: u32, c: &Caster, wields: &mut usize) -> SpellTry {
+    let taken_up = std::mem::take(wields);
+    let name = Home::Spell(spell).name();
+    let why = if !c.knows {
+        format!("You don't know {name}")
+    } else if !c.trained {
+        format!("{name} needs the Item Enchantment skill")
+    } else if c.held {
+        return SpellTry::Cast;
+    } else if taken_up < 2 * c.in_pack {
+        *wields = taken_up + 1;
+        return SpellTry::Wield(taken_up % c.in_pack);
+    } else if c.in_pack > 0 {
+        format!("{name} needs a wand, staff or orb that you can hold")
+    } else {
+        format!("{name} needs a wand, staff or orb, and none is carried")
+    };
+    let mut why = why;
+    if let Some(first) = why.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    SpellTry::Cannot(format!("{why}, so the recall was skipped."))
+}
+
+/// From taking up a caster to the cast, where nothing else tries again.
+pub const WIELD_WAIT: f64 = 2.0;
+
 /// Between tries of the lifestone recall: longer than its animation, so a try while it runs is
 /// only refused as too busy.
 pub const LIFESTONE_RETRY: f64 = 8.0;
@@ -314,20 +380,50 @@ impl Tries {
         }
     }
 
+    /// No try made yet: the first is due at once.
+    #[must_use]
+    pub fn ready(s: &Seen) -> Self {
+        Self {
+            last: f64::NEG_INFINITY,
+            fires: 0,
+            ..Self::start(s)
+        }
+    }
+
+    /// How many tries were made.
+    #[must_use]
+    pub const fn fires(&self) -> u32 {
+        self.fires
+    }
+
     /// One frame, a try every `retry` seconds until it lands.
     pub fn step(&mut self, retry: f64, s: &Seen) -> TryStep {
+        self.travel(s).unwrap_or_else(|| self.due(retry, s))
+    }
+
+    /// Whether it took the character away: `None` while it has not.
+    pub fn travel(&mut self, s: &Seen) -> Option<TryStep> {
         let moved = self.from.is_some() && s.landblock.is_some() && s.landblock != self.from;
         if s.portal || (moved && self.landed.is_none()) {
             self.landed = Some(s.now);
-            return TryStep::Wait;
+            return Some(TryStep::Wait);
         }
-        if let Some(t) = self.landed {
-            return if s.now - t >= SETTLE {
-                TryStep::Landed
-            } else {
-                TryStep::Wait
-            };
-        }
+        let t = self.landed?;
+        Some(if s.now - t >= SETTLE {
+            TryStep::Landed
+        } else {
+            TryStep::Wait
+        })
+    }
+
+    /// Whether `retry` seconds have gone since the last try.
+    #[must_use]
+    pub fn is_due(&self, retry: f64, s: &Seen) -> bool {
+        s.now - self.last >= retry
+    }
+
+    /// The next try, where the character has gone nowhere.
+    pub fn due(&mut self, retry: f64, s: &Seen) -> TryStep {
         if s.now - self.since >= GIVE_UP_AFTER
             || (self.fires >= MAX_FIRES && s.now - self.last >= retry)
         {
@@ -362,49 +458,67 @@ pub fn component_counts<'a>(
     out
 }
 
-/// Recall When Low On Components: a kind seen in the pack this run that is at or under its line
-/// fires it once; a new run arms it again.
+/// Recall When Low On Components: a kind seen in the pack since login that is at or under its line
+/// stops the run once, and again only after it has been over the line.
 #[derive(Debug, Clone, Default)]
 pub struct LowComponents {
     seen: std::collections::BTreeSet<String>,
-    fired: bool,
-    was_running: bool,
+    /// The low kinds a stop has named.
+    stopped: std::collections::BTreeSet<String>,
+    noted: bool,
+}
+
+/// What [`LowComponents`] says of a look; the kinds as "tapers 9, Lead Scarab 2".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Low {
+    No,
+    /// Said once after a stop: the run goes on with these still low.
+    Still(String),
+    /// The run stops for these.
+    Stop(String),
 }
 
 impl LowComponents {
-    /// What runs low, as "tapers 9, Lead Scarab 2", when it fires this frame.
+    /// One look at the carried `counts`.
     pub fn check(
         &mut self,
         s: &RecallSettings,
         running: bool,
         counts: &std::collections::BTreeMap<String, u32>,
-    ) -> Option<String> {
-        if running && !self.was_running {
-            self.fired = false;
-        }
-        self.was_running = running;
-        if !s.low_components || !running || self.fired {
-            return None;
+    ) -> Low {
+        if !s.low_components {
+            return Low::No;
         }
         self.seen.extend(counts.keys().cloned());
-        let low: Vec<String> = self
+        let have = |k: &String| counts.get(k).copied().unwrap_or(0);
+        let low: std::collections::BTreeSet<String> = self
             .seen
             .iter()
-            .filter_map(|k| {
-                let have = counts.get(k).copied().unwrap_or(0);
-                let line = if k == "tapers" {
+            .filter(|k| {
+                let line = if *k == "tapers" {
                     s.low_tapers
                 } else {
                     s.low_scarabs
                 };
-                (line > 0 && have <= line).then(|| format!("{k} {have}"))
+                line > 0 && have(k) <= line
             })
+            .cloned()
             .collect();
-        if low.is_empty() {
-            return None;
+        self.stopped.retain(|k| low.contains(k));
+        if !running || low.is_empty() {
+            return Low::No;
         }
-        self.fired = true;
-        Some(low.join(", "))
+        let named: Vec<String> = low.iter().map(|k| format!("{k} {}", have(k))).collect();
+        let named = named.join(", ");
+        if low != self.stopped {
+            self.stopped = low;
+            self.noted = false;
+            return Low::Stop(named);
+        }
+        if std::mem::replace(&mut self.noted, true) {
+            return Low::No;
+        }
+        Low::Still(named)
     }
 }
 
@@ -513,6 +627,73 @@ mod tests {
     }
 
     #[test]
+    fn a_death_recall_takes_up_a_spare_wand_and_ends_where_no_try_can_work() {
+        let c = Caster {
+            knows: true,
+            trained: true,
+            in_pack: 1,
+            ..Caster::default()
+        };
+        let at = |c: Caster| spell_try(PRIMARY_PORTAL_RECALL, &c, &mut 0);
+        assert_eq!(at(c), SpellTry::Wield(0));
+        assert_eq!(at(Caster { held: true, ..c }), SpellTry::Cast);
+        for none in [
+            Caster { in_pack: 0, ..c },
+            Caster { knows: false, ..c },
+            Caster {
+                trained: false,
+                ..c
+            },
+        ] {
+            let SpellTry::Cannot(why) = at(none) else {
+                panic!("{none:?} can work");
+            };
+            assert!(why.ends_with("so the recall was skipped."), "{why}");
+        }
+
+        let way = Way::Spell(PRIMARY_PORTAL_RECALL);
+        let mut r = DeathRecall::default();
+        r.step(&way, &seen(0.0, 0, true, false, 1));
+        r.step(&way, &seen(1.0, 1, false, false, 1));
+        r.step(&way, &seen(2.0, 1, true, false, 1));
+        assert_eq!(r.step(&way, &seen(7.0, 1, true, false, 1)), Step::Fire);
+        assert_eq!(r.refused(0x0402), None, "a fizzle is tried again");
+        assert!(r.pending());
+        assert!(r.refused(NO_PORTAL_TIE).is_some());
+        assert!(!r.pending());
+        assert_eq!(r.step(&way, &seen(11.0, 1, true, false, 1)), Step::Wait);
+    }
+
+    /// A wand that can't be held was taken up every 2 seconds without end.
+    #[test]
+    fn a_recall_tries_each_wand_twice_and_then_says_so() {
+        let c = Caster {
+            knows: true,
+            trained: true,
+            in_pack: 2,
+            ..Caster::default()
+        };
+        let mut wields = 0;
+        let mut tried = Vec::new();
+        while tried.len() < 20 {
+            match spell_try(PRIMARY_PORTAL_RECALL, &c, &mut wields) {
+                SpellTry::Wield(n) => tried.push(n),
+                SpellTry::Cannot(why) => {
+                    assert!(why.contains("that you can hold"), "{why}");
+                    break;
+                }
+                SpellTry::Cast => panic!("none is held"),
+            }
+        }
+        assert_eq!(tried, [0, 1, 0, 1]);
+        // The next recall starts afresh.
+        assert_eq!(
+            spell_try(PRIMARY_PORTAL_RECALL, &c, &mut wields),
+            SpellTry::Wield(0)
+        );
+    }
+
+    #[test]
     fn a_lifestone_recall_refused_as_too_busy_is_tried_again_until_it_lands() {
         let mut t = Tries::start(&seen(0.0, 0, true, false, 1));
         let steps: Vec<TryStep> = (1..=20)
@@ -543,28 +724,45 @@ mod tests {
     }
 
     #[test]
-    fn low_components_fire_once_a_run_for_a_kind_seen_this_run() {
+    fn low_components_stop_once_until_the_kind_has_been_over_its_line() {
         let s = RecallSettings {
             low_components: true,
             ..RecallSettings::default()
         };
         let mut low = LowComponents::default();
-        let counts = component_counts([
-            ("Prismatic Taper", 40),
-            ("Lead Scarab", 5),
-            ("Diamond Scarab", 1),
-            ("Ashwood", 9),
-        ]);
-        assert_eq!(low.check(&s, true, &counts), None);
-        let counts = component_counts([("Prismatic Taper", 40), ("Lead Scarab", 2)]);
-        assert_eq!(low.check(&s, true, &counts), Some("Lead Scarab 2".into()));
-        assert_eq!(low.check(&s, true, &counts), None, "once a run");
-        low.check(&s, false, &counts);
-        let none = component_counts([("Prismatic Taper", 40)]);
+        let carry = |tapers, scarabs| {
+            component_counts([
+                ("Prismatic Taper", tapers),
+                ("Lead Scarab", scarabs),
+                ("Diamond Scarab", 1),
+                ("Ashwood", 9),
+            ])
+        };
+        let stop = |what: &str| Low::Stop(what.into());
+        assert_eq!(low.check(&s, true, &carry(40, 5)), Low::No);
+        assert_eq!(low.check(&s, true, &carry(40, 2)), stop("Lead Scarab 2"));
+        assert_eq!(low.check(&s, false, &carry(40, 2)), Low::No);
+        // Started again as low: said once, and it goes on, even as the kind runs out.
         assert_eq!(
-            low.check(&s, true, &none),
-            Some("Lead Scarab 0".into()),
-            "gone counts as 0"
+            low.check(&s, true, &carry(40, 2)),
+            Low::Still("Lead Scarab 2".into())
         );
+        assert_eq!(low.check(&s, true, &carry(40, 1)), Low::No);
+        let none = component_counts([("Prismatic Taper", 40)]);
+        assert_eq!(low.check(&s, true, &none), Low::No);
+        // Another kind has a stop of its own.
+        assert_eq!(
+            low.check(&s, true, &carry(9, 1)),
+            stop("Lead Scarab 1, tapers 9")
+        );
+        assert_eq!(
+            low.check(&s, true, &carry(9, 1)),
+            Low::Still("Lead Scarab 1, tapers 9".into())
+        );
+        // Restocked, while stopped or not, a kind stops the run again, and gone counts as 0.
+        assert_eq!(low.check(&s, false, &carry(9, 5)), Low::No);
+        assert_eq!(low.check(&s, true, &carry(9, 5)), Low::No);
+        let none = component_counts([("Prismatic Taper", 9)]);
+        assert_eq!(low.check(&s, true, &none), stop("Lead Scarab 0, tapers 9"));
     }
 }

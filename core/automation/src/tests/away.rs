@@ -208,16 +208,328 @@ fn a_failed_way_back_is_tried_again_and_said() {
     h.run_for(60.0);
     assert!(has(
         &h,
-        "Death recovery: The return attempt failed because no way there is known. Retrying."
+        "Death recovery: The return attempt failed because no way there is known. Retrying in 5 seconds."
     ));
     let tries = h
         .commands()
         .iter()
         .filter(|c| matches!(c, Command::Journey(_)))
         .count();
-    assert!(tries >= 2, "{tries}");
+    assert!((2..=6).contains(&tries), "{tries}");
     h.refuse_journeys = None;
     h.run_for(120.0);
+    assert_eq!(h.away.recovering(), Recovering::Hunting);
+}
+
+/// A way back that ended a step short of the hunt, over the edge of a cell, was asked for again
+/// and again.
+#[test]
+fn a_way_back_that_ends_just_short_of_the_hunt_is_over() {
+    let journeys = |h: &Hunt| {
+        let c = h.commands();
+        c.iter()
+            .filter(|c| matches!(c, Command::Journey(_)))
+            .count()
+    };
+    let mut h = hunt();
+    h.run_for(20.0);
+    let start = h.fight.world.obs.position.expect("a place");
+    h.ends_at = Some(crate::world::Place {
+        cell: start.cell + 1,
+        ..start
+    });
+    h.die("Drudge Skulker");
+    h.run_for(120.0);
+    assert_eq!(h.away.recovering(), Recovering::Hunting, "{:#?}", h.log());
+    assert!(journeys(&h) <= 2, "{}", journeys(&h));
+}
+
+/// A mage whose only wand is in its corpse waited half a minute for buffs it could not cast.
+#[test]
+fn with_no_wand_left_the_corpse_comes_before_the_buffs() {
+    let mut h = hunt();
+    h.run_for(20.0);
+    h.fight.character.caster = None;
+    h.fight.character.pack_casters.clear();
+    h.die("Drudge Skulker");
+    h.run_for(16.0);
+    assert!(
+        matches!(h.away.recovering(), Recovering::Back { .. }),
+        "{:#?}",
+        h.log()
+    );
+}
+
+/// The wand back in hand, the mage cast for a minute and a half with the rest still in the corpse.
+#[test]
+fn the_corpse_is_emptied_before_the_buffs_once_the_wand_is_back() {
+    let mut h = hunt();
+    h.run_for(20.0);
+    let wand = h.fight.character.caster.take();
+    let pack = std::mem::take(&mut h.fight.character.pack_casters);
+    h.fight.character.stance = crate::Stance::Peace;
+    h.die("Drudge Skulker");
+    let taken = |h: &Hunt| {
+        let c = h.commands();
+        c.iter()
+            .filter(|c| matches!(c, Command::Take { .. }))
+            .count()
+    };
+    for _ in 0..1200 {
+        h.run_for(0.1);
+        if taken(&h) == 1 {
+            break;
+        }
+    }
+    assert_eq!(taken(&h), 1, "{:#?}", h.log());
+    h.fight.character.caster = wand;
+    h.fight.character.pack_casters = pack;
+    h.fight.set();
+    let before = h.commands().len();
+    h.run_for(60.0);
+    let after = h.commands().split_off(before);
+    let last = after
+        .iter()
+        .rposition(|c| matches!(c, Command::Take { .. }))
+        .expect("the rest is taken");
+    let cast = after
+        .iter()
+        .position(|c| matches!(c, Command::Cast { .. }))
+        .expect("then it buffs");
+    assert!(last < cast, "{after:#?}");
+}
+
+/// With the main pack full, each item was refused and the corpse was left with all of them.
+#[test]
+fn a_full_main_pack_sends_the_corpses_items_to_a_side_pack_or_waits_for_room() {
+    let mut h = hunt();
+    h.run_for(20.0);
+    (h.used, h.side) = (102, 1);
+    h.die("Drudge Skulker");
+    h.run_for(70.0);
+    let left = |h: &Hunt| h.corpse.as_ref().map_or(0, |c| c.1.len());
+    assert_eq!(left(&h), CORPSE_ITEMS.len() - 1, "{:#?}", h.log());
+    assert_eq!(h.away.recovering(), Recovering::Hunting);
+    let said = "The packs are full.";
+    assert!(h.log().iter().any(|l| l.contains(said)), "{:#?}", h.log());
+    // Room again, with the corpse in view.
+    h.used = 20;
+    h.fight.world.obs.position = h.corpse.as_ref().map(|c| c.0);
+    h.run_for(90.0);
+    assert_eq!(left(&h), 0, "{:#?}", h.log());
+    assert_eq!(h.away.recovering(), Recovering::Hunting);
+}
+
+/// With no way back to the corpse, a way was asked for 4 times a second without end.
+#[test]
+fn a_corpse_with_no_way_to_it_is_left_and_the_hunt_is_gone_back_to() {
+    let journeys = |h: &Hunt| {
+        let c = h.commands();
+        c.iter()
+            .filter(|c| matches!(c, Command::Journey(_)))
+            .count()
+    };
+    let mut h = hunt();
+    h.run_for(20.0);
+    h.refuse_journeys = Some("no_route".into());
+    h.die("Drudge Skulker");
+    h.run_for(600.0);
+    assert!(
+        has(
+            &h,
+            "Death recovery: The corpse was left because no way there was found, 6 times"
+        ),
+        "{:#?}",
+        h.log()
+    );
+    // The way back to the hunt goes on being tried, once a minute.
+    let tries = journeys(&h);
+    assert!((8..=20).contains(&tries), "{tries}");
+    assert!(matches!(h.away.recovering(), Recovering::Return { .. }));
+    h.refuse_journeys = None;
+    h.run_for(120.0);
+    assert_eq!(h.away.recovering(), Recovering::Hunting);
+}
+
+#[test]
+fn a_corpse_the_server_is_too_busy_to_open_is_opened_again() {
+    let mut h = hunt();
+    h.run_for(20.0);
+    h.busy = 3;
+    h.die("Drudge Skulker");
+    h.run_for(120.0);
+    assert!(
+        has(&h, "Corpse recovery: Took 3 items back from the corpse."),
+        "{:#?}",
+        h.log()
+    );
+    assert_eq!(h.busy, 0);
+    assert_eq!(h.away.recovering(), Recovering::Hunting);
+
+    // One that never opens is left after a few tries.
+    let mut h = hunt();
+    h.run_for(20.0);
+    h.busy = u32::MAX;
+    h.die("Drudge Skulker");
+    h.run_for(120.0);
+    let opens = h
+        .commands()
+        .iter()
+        .filter(|c| matches!(c, Command::Use(crate::sample_away::CORPSE_ID)))
+        .count();
+    assert!((2..=12).contains(&opens), "{opens}");
+    assert_eq!(h.away.recovering(), Recovering::Hunting);
+}
+
+/// A walk cut short, or one item the corpse would not give up, left the rest of it behind.
+#[test]
+fn a_cut_walk_or_an_item_refused_does_not_leave_the_rest_of_the_corpse() {
+    let mut h = hunt();
+    h.run_for(20.0);
+    h.cut_walks = 2;
+    h.kept = Some(CORPSE_ITEMS[0]);
+    h.die("Drudge Skulker");
+    h.run_for(120.0);
+    let left = h.corpse.as_ref().map(|c| c.1.clone());
+    assert_eq!(left, Some(vec![CORPSE_ITEMS[0]]), "{:#?}", h.log());
+    assert!(
+        has(&h, "Took 2 items back from the corpse. 1 is still in it"),
+        "{:#?}",
+        h.log()
+    );
+    assert_eq!(h.away.recovering(), Recovering::Hunting);
+}
+
+/// The character pushed against a monster 8 times, left the corpse behind it, then killed it.
+#[test]
+fn a_monster_in_the_way_to_the_corpse_is_fought_first() {
+    let mut h = buffed();
+    h.fight.field.monsters[0].place = Some(Place {
+        x: HERE.x + 3.0,
+        ..HERE
+    });
+    h.in_the_way = Some(h.fight.field.monsters[0].id);
+    h.die("Drudge Skulker");
+    h.run_for(240.0);
+    assert!(
+        has(&h, "Corpse recovery: Took 3 items back from the corpse."),
+        "{:#?}",
+        h.log()
+    );
+    assert!(!has(&h, "The corpse was left"), "{:#?}", h.log());
+}
+
+/// A hunt that walks on whenever it has the turn: how often it had it.
+struct Patrol(std::rc::Rc<std::cell::Cell<u32>>);
+
+impl crate::Activity<Command> for Patrol {
+    fn id(&self) -> &str {
+        "patrol"
+    }
+    fn name(&self) -> &str {
+        "Patrol"
+    }
+    fn priority(&self) -> crate::Priority {
+        crate::Priority::Travel
+    }
+    fn feature(&self) -> Option<BotFeature> {
+        Some(BotFeature::CombatUnattended)
+    }
+    fn want(&mut self, _: &crate::View<'_>) -> Option<crate::Want> {
+        Some(crate::Want::because("The next room."))
+    }
+    fn next(&mut self, _: &crate::View<'_>, _: &mut crate::Budget<'_>) -> crate::Step<Command> {
+        self.0.set(self.0.get() + 1);
+        crate::Step::Working
+    }
+    fn answered(&mut self, _: &crate::Answer, _: &crate::View<'_>) -> crate::After {
+        crate::After::More
+    }
+}
+
+/// The hunt walked on from the corpse for half a minute, or it stood there, with nothing fighting
+/// the monster in the way.
+#[test]
+fn a_monster_in_the_way_that_nothing_fights_holds_the_corpse_up_for_a_moment_only() {
+    let mut h = buffed();
+    h.fight.field.monsters[0].place = Some(Place {
+        x: HERE.x + 3.0,
+        ..HERE
+    });
+    let id = h.fight.field.monsters[0].id;
+    h.in_the_way = Some(id);
+    let patrolled = std::rc::Rc::new(std::cell::Cell::new(0));
+    h.fight.engine.add(Box::new(Patrol(patrolled.clone())));
+    h.die("Drudge Skulker");
+    // It is left alone, as its rule says.
+    let alone = crate::combat::MonsterRule {
+        name: "Drudge Skulker".into(),
+        priority: -1,
+        ..Default::default()
+    };
+    h.fight.handle.set_settings(crate::combat::CombatSettings {
+        rules: crate::combat::MonsterRules::new(vec![alone]),
+        ..crate::sample_combat::settings()
+    });
+    for _ in 0..1200 {
+        h.run(1);
+        if has(&h, "A monster is in the way to the corpse") {
+            break;
+        }
+    }
+    assert!(h.in_the_way.is_some() && has(&h, "A monster is in the way"));
+    // It moves aside.
+    let before = patrolled.get();
+    h.run_for(1.0);
+    h.in_the_way = None;
+    assert_eq!(patrolled.get(), before, "the hunt walked on");
+    h.run_for(12.0);
+    assert!(
+        has(&h, "Corpse recovery: Took 3 items back from the corpse."),
+        "{:#?}",
+        h.log()
+    );
+}
+
+/// Killed again on the way back, a mage hunted on without its wand: the second corpse was never
+/// looked for.
+#[test]
+fn both_corpses_are_taken_back_after_a_death_on_the_way_to_the_first() {
+    let mut h = buffed();
+    h.run_for(30.0);
+    h.die("Drudge Skulker");
+    // Back at the lifestone, about to set out.
+    h.run_for(9.0);
+    assert!(h.fight.world.obs.position == Some(LIFESTONE));
+    h.die("Drudge Slinker");
+    h.run_for(240.0);
+    assert_eq!(h.away.deaths(), 2);
+    assert!(h.corpse.is_none(), "the last corpse: {:#?}", h.log());
+    assert!(
+        h.older.iter().all(|o| o.2.is_empty()),
+        "the first corpse: {:#?}",
+        h.log()
+    );
+    let died = h.log();
+    let died: Vec<_> = died.iter().filter(|l| l.contains(": Died ")).collect();
+    assert_ne!(died[0], died[1], "each death says its own place");
+    assert_eq!(h.away.recovering(), Recovering::Hunting);
+}
+
+/// Two corpses at one place: the first was emptied and the second left.
+#[test]
+fn two_corpses_at_one_place_are_both_emptied() {
+    let mut h = buffed();
+    h.run_for(30.0);
+    let at = h.fight.world.obs.position;
+    h.die("Drudge Skulker");
+    h.run_for(8.5);
+    h.fight.world.obs.position = at;
+    h.run_for(0.5);
+    h.die("Drudge Slinker");
+    h.run_for(240.0);
+    assert!(h.older.iter().all(|o| o.2.is_empty()), "{:#?}", h.log());
+    assert!(h.corpse.is_none(), "{:#?}", h.log());
     assert_eq!(h.away.recovering(), Recovering::Hunting);
 }
 
@@ -306,7 +618,7 @@ fn the_corpse_is_left_as_set_and_when_it_is_not_found() {
     h.run_for(120.0);
     assert!(has(
         &h,
-        "Corpse recovery: Corpse recovery skipped according to the current settings."
+        "Corpse recovery: Skipped according to the current settings."
     ));
     assert!(!h
         .commands()
