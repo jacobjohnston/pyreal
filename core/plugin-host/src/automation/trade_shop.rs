@@ -124,6 +124,13 @@ impl TradeShop {
         }
     }
 
+    /// The settings read again: the switch, which no file holds, and a sale under way stay.
+    pub(super) fn go_on_from(&mut self, old: Self) {
+        let mut settings = std::mem::take(&mut self.settings);
+        settings.enabled = old.settings.enabled;
+        *self = Self { settings, ..old };
+    }
+
     pub(super) fn note_input(&mut self, now: f64) {
         self.input_at = Some(now);
     }

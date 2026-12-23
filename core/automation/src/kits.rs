@@ -399,6 +399,32 @@ fn next_from(
     }
 }
 
+/// Whether `next`'s combine has a place for what it makes, with `room` free pack slots, `None` for
+/// not known. The last of a stack used up leaves its own slot. The server drops what doesn't fit.
+fn fits(next: &Next, pack: &[Stack], room: Option<u32>) -> bool {
+    let last = |id: u32| pack.iter().any(|s| s.id == id && s.count <= 1);
+    room != Some(0) || last(next.source) || last(next.target)
+}
+
+/// [`next`], or that the pack has no room for what it makes.
+#[must_use]
+pub fn next_that_fits(
+    r: &'static Recipe,
+    pack: &[Stack],
+    skill: &dyn Fn(u32) -> Skill,
+    floor: u32,
+    room: Option<u32>,
+) -> Next {
+    let n = next(r, pack, skill, floor);
+    match n.step {
+        Some(s) if !fits(&n, pack, room) => Next::none(format!(
+            "the pack has no free slot for the {}",
+            s.product.name
+        )),
+        _ => n,
+    }
+}
+
 /// The first item that runs out for a step: an ingredient carried, not a part made on the way.
 fn missing(r: &Recipe, step: &Combine, pack: &[Stack], depth: u32) -> &'static str {
     for part in [step.source, step.target] {
@@ -504,6 +530,8 @@ pub struct Question {
 pub struct Look<'a> {
     pub now: Duration,
     pub pack: &'a [Stack],
+    /// Free pack slots, `None` for not known.
+    pub room: Option<u32>,
     pub skill: &'a dyn Fn(u32) -> Skill,
     pub peace: bool,
     pub health: Option<u32>,
@@ -690,7 +718,7 @@ impl Kits {
         if !look.peace {
             return "the character is not in peace mode".into();
         }
-        let n = next(recipe, look.pack, look.skill, floor);
+        let n = next_that_fits(recipe, look.pack, look.skill, floor, look.room);
         if n.step.is_none() {
             return n.why;
         }
@@ -814,7 +842,7 @@ impl Kits {
             self.stop(&why, StopKind::Finished, now);
             return None;
         }
-        let n = next(run.recipe, look.pack, look.skill, run.floor);
+        let n = next_that_fits(run.recipe, look.pack, look.skill, run.floor, look.room);
         let Some(step) = n.step else {
             self.stop(&n.why, StopKind::Finished, now);
             return None;

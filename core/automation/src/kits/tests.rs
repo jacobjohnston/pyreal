@@ -266,6 +266,7 @@ struct Bench {
     run_on: bool,
     lines: Vec<String>,
     questions: Vec<Question>,
+    room: Option<u32>,
     next_id: u32,
 }
 
@@ -285,6 +286,7 @@ impl Bench {
             run_on: false,
             lines: Vec::new(),
             questions: Vec::new(),
+            room: None,
             next_id: 100,
         }
     }
@@ -293,6 +295,7 @@ impl Bench {
         let look = Look {
             now: self.now,
             pack: &self.pack,
+            room: self.room,
             skill,
             peace: self.peace,
             health: self.health,
@@ -312,6 +315,7 @@ impl Bench {
         let look = Look {
             now: self.now,
             pack: &self.pack,
+            room: self.room,
             skill: &skill,
             peace: self.peace,
             health: self.health,
@@ -421,6 +425,38 @@ fn a_failure_uses_both_items_is_counted_and_the_run_goes_on() {
         "{:?}",
         k.lines
     );
+}
+
+#[test]
+fn nothing_is_combined_in_a_full_pack_unless_a_stack_ends_and_leaves_its_slot() {
+    let mut b = Bench::new(raw(5, 5, 5));
+    b.room = Some(0);
+    let mut k = Kits::default();
+    assert_eq!(
+        b.start(&mut k, 0, false),
+        "the pack has no free slot for the Combined Hyssop and Mandrake"
+    );
+    // The last mandrake leaves its slot to the herbs, and they leave it to the kit.
+    b.pack = raw(5, 5, 1);
+    assert_eq!(b.start(&mut k, 0, false), "");
+    assert_eq!(run_out(&mut b, &mut k, |_| true).len(), 2);
+    assert!(k.lines[0].starts_with("Make kits: Made 1 Plentiful Healing Kit"));
+    // A pack that fills on the way ends the run before the next combine.
+    b.pack = raw(5, 5, 5);
+    b.room = Some(1);
+    assert_eq!(b.start(&mut k, 0, false), "");
+    let skill = healing(350, true);
+    assert!(b.tick(&mut k, &skill).is_some());
+    b.result(&r().steps[0], true);
+    b.room = Some(0);
+    assert_eq!(
+        run_out(&mut b, &mut k, |_| true).len(),
+        1,
+        "the kit in the herbs' slot"
+    );
+    assert!(k.lines[1].ends_with(
+        "It stopped because the pack has no free slot for the Combined Hyssop and Mandrake."
+    ));
 }
 
 #[test]

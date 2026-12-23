@@ -50,8 +50,13 @@ impl Facts {
 /// What the trade profile says of an item.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Say {
-    /// A Keep or `Keep #` rule decides it, for sure: its name, and the number of a `Keep #`.
-    Give { rule: String, up_to: Option<i32> },
+    /// A Keep or `Keep #` rule decides it, for sure: its name, what its items are counted under,
+    /// and the number of a `Keep #`.
+    Give {
+        rule: String,
+        key: String,
+        up_to: Option<i32>,
+    },
     /// A Keep rule (this one) matches or might, but not for sure.
     Unsure(String),
     /// No Keep rule wants it, or a rule of another kind decides it.
@@ -69,7 +74,7 @@ pub enum Move {
     Stay,
 }
 
-/// How many each `Keep #` rule has given or held on to so far, by the rule's name. A number over
+/// How many each `Keep #` rule has given or held on to so far, by the rule's key. A number over
 /// nought gives that many; one under nought keeps that many and gives the rest.
 #[derive(Debug, Clone, Default)]
 pub struct Counts(BTreeMap<String, u64>);

@@ -317,6 +317,102 @@ fn stop_all_ends_a_run_at_once() {
     dir.cleanup().expect("cleaned up");
 }
 
+/// A Keep # `keep` rule for the wares named `name`.
+fn keep_profile(name: &str, keep: u32) -> String {
+    let body = format!("^{name}$\r\n1\r\n");
+    format!(
+        "UTL\r\n1\r\n1\r\nWares\r\n\r\n0;10;1\r\n{keep}\r\n{}\r\n{body}",
+        body.len()
+    )
+}
+
+#[test]
+fn a_keep_count_on_packs_leaves_out_the_foci() {
+    let foci = ["Enchantment", "Artifice", "Verdancy"];
+    for (ware, keep, held, want) in [
+        ("Pack", 3, "Foci of Enchantment", 3),
+        ("Foci of Strife", 1, "Pack", 1),
+    ] {
+        let mut all = objects();
+        all[1].name = ware.into();
+        all[1].obj_type = item_type::CONTAINER;
+        all.push(item(0x5000_0610, held, 1, item_type::CONTAINER));
+        for (id, name) in (0x5000_0611..).zip(foci) {
+            all.push(item(
+                id,
+                &format!("Foci of {name}"),
+                1,
+                item_type::CONTAINER,
+            ));
+        }
+        let (mut run, mut dir) = rig_with("auto-vendor-foci", all);
+        let vendors = run
+            .host()
+            .automation()
+            .and_then(|n| n.files())
+            .expect("the character's files")
+            .vendor_dir();
+        std::fs::write(vendors.join("default.utl"), keep_profile(ware, keep)).expect("written");
+        typed(&mut run, "/ub opt set AutoVendor.Enabled true", 0.2);
+        typed(&mut run, "/ub opt set AutoVendor.TestMode false", 0.2);
+        typed(&mut run, "/ub vendor open Thomas the Shopkeeper", 30.0);
+        // The scripted packs come as one stack, so only the first purchase counts them right.
+        let bought = run.sent().into_iter().find(|s| s.starts_with("vendor_buy"));
+        assert_eq!(
+            bought,
+            Some(format!("vendor_buy {VENDOR:#x} {WARE:#x}x{want}")),
+            "{ware}: {:#?}",
+            run.printed()
+        );
+        dir.cleanup().expect("cleaned up");
+    }
+}
+
+/// The uses of the vendor sent so far.
+fn uses(run: &PluginRun) -> usize {
+    let line = format!("use {VENDOR:#x}");
+    run.sent().iter().filter(|s| **s == line).count()
+}
+
+/// A world where a use is answered only by [`arrives`], as when the vendor is a walk away.
+fn slow_to_open(run: &mut PluginRun) {
+    run.answer_externally(|r, _| matches!(r, pyreal_client_model::Request::UseEvent(_)));
+}
+
+fn arrives(run: &mut PluginRun) {
+    run.server_says(&[pyreal_testkit::plugins::ui_event(
+        &pyreal_protocol::objects::ItemUseDone { failure_type: 0 },
+    )]);
+}
+
+#[test]
+fn a_vendor_given_up_on_is_not_walked_to_again() {
+    for stop in [false, true] {
+        let (mut run, mut dir) = rig("auto-vendor-given-up");
+        slow_to_open(&mut run);
+        typed(&mut run, "/ub vendor open Thomas the Shopkeeper", 7.0);
+        assert_eq!(uses(&run), 1, "{:#?}", run.sent());
+        if stop {
+            run.host().ask_automation(Ask::StopAll);
+        } else {
+            run.advance(25.0);
+            assert!(
+                said(&run, "AutoVendor failed to open vendor")
+                    || run.sent().iter().any(|s| s.contains("failed to open")),
+                "{:#?}",
+                run.printed()
+            );
+        }
+        // The first use's walk ends now, with nobody waiting for the vendor.
+        for _ in 0..5 {
+            arrives(&mut run);
+            run.advance(5.0);
+        }
+        assert_eq!(uses(&run), 1, "stopped: {stop}, {:#?}", run.sent());
+        dir.cleanup().expect("cleaned up");
+    }
+}
+
 /// A version-1 profile that sells what is worth 1,000 or more.
 fn sales_profile() -> String {
     let body = "1000\r\n19\r\n";
@@ -377,4 +473,53 @@ fn part_stacks_are_merged_and_split_down_to_what_the_pyreals_fit() {
     );
     assert!(said(&run, "AutoVendor finished: Thomas the Shopkeeper"));
     dir.cleanup().expect("cleaned up");
+}
+
+/// A run cut short sends nothing more, and one after it buys and sells only what is still to buy
+/// and sell. Settings read again let it go on.
+#[test]
+fn a_run_cut_short_and_started_again_buys_and_sells_once() {
+    for how in 0..5 {
+        for at in [0.4, 0.7, 1.0, 1.3] {
+            let (mut run, mut dir) = rig("auto-vendor-cut");
+            typed(&mut run, "/ub opt set AutoVendor.Enabled true", 0.2);
+            typed(&mut run, "/ub opt set AutoVendor.TestMode false", 0.2);
+            typed(&mut run, "/ub vendor open", at);
+            match how {
+                0 => run.host().ask_automation(Ask::StopAll),
+                1 => run.host().ask_automation(Ask::Panic),
+                2 => run.host().reload_automation(),
+                3 => run.host().set_automations_allowed(false),
+                _ => run.type_line("/ub opt set AutoVendor.Enabled false"),
+            }
+            run.advance(0.1);
+            let before = trades(&run).len();
+            run.advance(6.0);
+            let after = trades(&run).split_off(before);
+            run.host().set_automations_allowed(true);
+            typed(&mut run, "/ub opt set AutoVendor.Enabled true", 0.2);
+            typed(&mut run, "/ub vendor open", 30.0);
+            let sent = run.sent();
+            let of = |what: &str| {
+                sent.iter()
+                    .filter(|s| s.starts_with(what))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            };
+            let held = |id: u32| run.held_items().iter().any(|(i, _, _)| *i == id);
+            assert!(how == 2 || after.is_empty(), "{how} {at}: {after:?}");
+            assert_eq!(
+                of("vendor_buy"),
+                [format!("vendor_buy {VENDOR:#x} {WARE:#x}x3")],
+                "{how} {at}"
+            );
+            assert_eq!(
+                of("vendor_sell"),
+                [format!("vendor_sell {VENDOR:#x} {SOLD:#x}")],
+                "{how} {at}"
+            );
+            assert!(held(KEPT) && held(RARE) && held(NOTE) && !held(SOLD));
+            dir.cleanup().expect("cleaned up");
+        }
+    }
 }

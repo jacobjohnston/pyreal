@@ -50,10 +50,17 @@ impl Default for SellSettings {
 
 /// How close to the vendor the walk ends, in metres.
 const AT_VENDOR: f32 = 3.0;
-/// How long the vendor's wares are waited for once it is used.
-const SHOP_WAIT: Duration = Duration::from_secs(3);
+/// How long the vendor's wares are waited for once it is used: the last steps to it take 3 seconds.
+const SHOP_WAIT: Duration = Duration::from_secs(5);
+/// How many times a vendor is asked for its wares: the server can lose one asked at a walk's end.
+const SHOP_ASKS: u32 = 3;
+/// How long after an ask that was refused the next one goes.
+const ASK_AGAIN: Duration = Duration::from_secs(2);
 /// The most items one sale offers.
 const SELL_BATCH: usize = 25;
+/// The most pyreals one slot holds. The server wants the slots for a sale's pyreals free before
+/// it takes the items.
+const PYREALS_A_SLOT: u64 = 25_000;
 /// How long Auto-Sell waits after a trip could not be made.
 const TRIP_HOLD: Duration = Duration::from_secs(120);
 /// How long after the policy or the client refuses an action.
@@ -80,10 +87,16 @@ struct Trip {
     /// Items still to sell.
     list: Vec<u32>,
     stage: Stage,
+    /// How often the vendor was asked for its wares since they last showed.
+    asks: u32,
     coins_before: u64,
     /// Pyreals the sale brought, once it is over.
     earned: Option<u64>,
     sold: u32,
+    /// The item on offer is worth more than the free slots hold in pyreals.
+    cramped: bool,
+    /// The vendor buys none of the kinds on the list, so another one may be tried at once.
+    wrong_vendor: bool,
 }
 
 /// The sell list in the making, a few items a tick.
@@ -109,6 +122,8 @@ pub struct AutoSell {
     sent: bool,
     /// Items a vendor would not buy, by id.
     unsold: BTreeSet<u32>,
+    /// The item types each vendor asked so far buys.
+    buys: BTreeMap<u32, u32>,
     /// No trip until then, and why.
     hold: Option<(Duration, String)>,
     notes: Vec<String>,
@@ -134,6 +149,7 @@ impl AutoSell {
             trip: None,
             sent: false,
             unsold: BTreeSet::new(),
+            buys: BTreeMap::new(),
             hold: None,
             notes: Vec::new(),
             last: None,
@@ -303,6 +319,21 @@ impl AutoSell {
         })
     }
 
+    /// Asked for a step with an action not answered: a pause dropped it before it went, so what it
+    /// was for is done again.
+    fn take_back(&mut self) {
+        if let Some(p) = &mut self.planning {
+            if let Some((id, _)) = p.asked.iter().max_by_key(|(_, at)| **at) {
+                p.unknown.push(*id);
+            }
+        }
+        if let Some(t) = &mut self.trip {
+            if let Stage::Sell { offered } = &mut t.stage {
+                t.list.append(offered);
+            }
+        }
+    }
+
     fn walk_time(metres: f32) -> Duration {
         WALK_BASE + Duration::from_secs_f32((metres.max(0.0) / 2.0).min(600.0))
     }
@@ -316,7 +347,7 @@ impl AutoSell {
     }
 
     /// The trip's end: what was sold.
-    fn finish(&mut self, trip: &Trip, inv: &Inventory) -> String {
+    fn finish(&mut self, trip: &Trip, inv: &Inventory, now: Duration) -> String {
         let earned = trip
             .earned
             .unwrap_or_else(|| inv.coins.saturating_sub(trip.coins_before));
@@ -330,7 +361,41 @@ impl AutoSell {
         };
         self.notes.push(line.clone());
         self.last = Some(line.clone());
+        // A trip that sold nothing is not made again at once.
+        if trip.sold == 0 && !trip.wrong_vendor && self.held(now).is_none() {
+            self.hold = Some((now + TRIP_HOLD, line.clone()));
+        }
         line
+    }
+
+    /// Whether the vendor `id` may buy something on `list`: one not asked yet may.
+    fn may_buy(&self, id: u32, list: &[u32], inv: &Inventory) -> bool {
+        self.buys.get(&id).is_none_or(|buys| {
+            list.iter()
+                .filter_map(|i| inv.items.get(i))
+                .any(|t| t.item_type & buys != 0)
+        })
+    }
+
+    /// The next items of `list` to offer, taken off it, and whether they are worth more than the
+    /// free slots hold in pyreals: as many as fit, else the cheapest one alone.
+    fn batch(list: &mut Vec<u32>, inv: &Inventory) -> (Vec<u32>, bool) {
+        let worth = |id: &u32| inv.items.get(id).map_or(0, |t| u64::from(t.value));
+        let mut room = u64::from(inv.free_slots()) * PYREALS_A_SLOT;
+        let mut batch = Vec::new();
+        list.retain(|id| {
+            let fits = batch.len() < SELL_BATCH && worth(id) <= room;
+            if fits {
+                room -= worth(id);
+                batch.push(*id);
+            }
+            !fits
+        });
+        if !batch.is_empty() {
+            return (batch, false);
+        }
+        let cheapest = (0..list.len()).min_by_key(|i| worth(&list[*i]));
+        (cheapest.map(|i| list.remove(i)).into_iter().collect(), true)
     }
 
     #[allow(clippy::too_many_lines)]
@@ -352,7 +417,9 @@ impl AutoSell {
                 if let Some(t) = inv.items.get(&id) {
                     if self.sells(t) {
                         p.list.push(id);
-                    } else if !p.again && self.to_appraise(t) {
+                    // The loot profile judges the pack a few items at a time, so an item can turn
+                    // out to be for sale on a later look.
+                    } else if self.to_appraise(t) && !p.asked.contains_key(&id) {
                         p.unknown.push(id);
                     } else {
                         self.tell_kept(t);
@@ -369,6 +436,7 @@ impl AutoSell {
                     return Step::Working;
                 }
                 p.asked.insert(id, now);
+                p.again = false;
                 let name = inv.items.get(&id).map_or("item", |t| t.name.as_str());
                 let what = format!("appraising the {name} to sell it");
                 self.planning = Some(p);
@@ -402,8 +470,20 @@ impl AutoSell {
                     .vendors
                     .iter()
                     .find(|v| v.name.eq_ignore_ascii_case(name)),
-                None => inv.vendors.first(),
+                None => inv
+                    .vendors
+                    .iter()
+                    .find(|v| self.may_buy(v.id, &p.list, inv))
+                    .or(inv.vendors.first()),
             };
+            if let Some(v) = vendor.filter(|v| !self.may_buy(v.id, &p.list, inv)) {
+                let line = match &self.settings.vendor {
+                    Some(_) => format!("{} buys none of the items to sell.", v.name),
+                    None => "No vendor in sight buys the items to sell.".to_owned(),
+                };
+                self.give_up(now, line.clone());
+                return Step::Failed(line);
+            }
             let Some(v) = vendor else {
                 let line = match &self.settings.vendor {
                     Some(name) => format!("{name} is not in sight, so nothing was sold."),
@@ -418,9 +498,12 @@ impl AutoSell {
                 home: view.world.position,
                 list: p.list,
                 stage: Stage::Walk,
+                asks: 0,
                 coins_before: inv.coins,
                 earned: None,
                 sold: 0,
+                cramped: false,
+                wrong_vendor: false,
             });
         }
         let Some(mut trip) = self.trip.take() else {
@@ -451,6 +534,7 @@ impl AutoSell {
             }
             Stage::Open { until } => {
                 if shop_open {
+                    trip.asks = 0;
                     trip.stage = Stage::Sell {
                         offered: Vec::new(),
                     };
@@ -458,6 +542,11 @@ impl AutoSell {
                     return self.step(inv, view, budget);
                 }
                 match until {
+                    Some(t) if now >= t && trip.asks < SHOP_ASKS => {
+                        trip.stage = Stage::Open { until: None };
+                        self.trip = Some(trip);
+                        Step::Working
+                    }
                     Some(t) if now >= t => {
                         let line = format!(
                             "{} did not show their wares, so nothing was sold.",
@@ -499,6 +588,9 @@ impl AutoSell {
                     }
                 }
                 let buys = inv.shop.as_ref().map_or(u32::MAX, |s| s.buys);
+                if shop_open {
+                    self.buys.insert(trip.vendor, buys);
+                }
                 let mut refused = Vec::new();
                 trip.list.retain(|id| {
                     let Some(t) = inv.items.get(id) else {
@@ -516,6 +608,7 @@ impl AutoSell {
                         trip.vendor_name,
                         refused.len()
                     ));
+                    trip.wrong_vendor = trip.sold == 0 && trip.list.is_empty();
                 }
                 if !shop_open && !trip.list.is_empty() {
                     trip.stage = Stage::Open { until: None };
@@ -535,8 +628,8 @@ impl AutoSell {
                     self.trip = Some(trip);
                     return Step::Working;
                 }
-                let n = trip.list.len().min(SELL_BATCH);
-                let batch: Vec<u32> = trip.list.drain(..n).collect();
+                let (batch, cramped) = Self::batch(&mut trip.list, inv);
+                trip.cramped = cramped;
                 let what = format!("selling {} items to {}", batch.len(), trip.vendor_name);
                 trip.stage = Stage::Sell {
                     offered: batch.clone(),
@@ -568,12 +661,12 @@ impl AutoSell {
             }
             Stage::Back => {
                 let Some(home) = trip.home else {
-                    let line = self.finish(&trip, inv);
+                    let line = self.finish(&trip, inv, now);
                     return Step::Done(line);
                 };
                 let here = view.world.position;
                 if here.is_some_and(|p| !p.moved_from(&home, 2.0)) {
-                    let line = self.finish(&trip, inv);
+                    let line = self.finish(&trip, inv, now);
                     return Step::Done(line);
                 }
                 let metres = here.map_or(0.0, |p| {
@@ -723,8 +816,8 @@ impl<C: From<Command>> Activity<C> for AutoSell {
         let Some(inv) = Self::inventory(view).cloned() else {
             return Step::Working;
         };
-        if self.sent {
-            return Step::Working;
+        if std::mem::take(&mut self.sent) {
+            self.take_back();
         }
         if self.trip.is_none() && self.planning.is_none() {
             if inv.busy {
@@ -783,8 +876,16 @@ impl<C: From<Command>> Activity<C> for AutoSell {
                 trip.stage = Stage::Back;
             }
             (Stage::Open { .. }, None) => {
+                trip.asks += 1;
                 trip.stage = Stage::Open {
                     until: Some(now + SHOP_WAIT),
+                }
+            }
+            // Busy with something else, as in a fight: asked again in a moment.
+            (Stage::Open { .. }, Some(_)) if trip.asks + 1 < SHOP_ASKS => {
+                trip.asks += 1;
+                trip.stage = Stage::Open {
+                    until: Some(now + ASK_AGAIN),
                 }
             }
             (Stage::Open { .. }, Some(_)) => {
@@ -795,6 +896,21 @@ impl<C: From<Command>> Activity<C> for AutoSell {
                 self.notes.push(line.clone());
                 self.last = Some(line);
                 trip.stage = Stage::Back;
+            }
+            (Stage::Sell { offered }, Some(_)) if trip.cramped => {
+                // The pyreals had no room: the items stay on offer for a later trip.
+                let line = format!(
+                    "The pack has too few free slots for the pyreals, so {} would not buy the \
+                     last {} items. Free a slot to sell them.",
+                    trip.vendor_name,
+                    offered.len() + trip.list.len()
+                );
+                self.notes.push(line.clone());
+                self.hold = Some((now + TRIP_HOLD, line));
+                trip.list.clear();
+                trip.stage = Stage::Sell {
+                    offered: Vec::new(),
+                };
             }
             (Stage::Sell { offered }, Some(_)) => {
                 // The whole sale was refused: none of it is offered again.
@@ -811,12 +927,12 @@ impl<C: From<Command>> Activity<C> for AutoSell {
             (Stage::Sell { .. }, None) => {}
             (Stage::Close, _) => trip.stage = Stage::Back,
             (Stage::Back, None) => {
-                let line = self.finish(&trip, &inv);
+                let line = self.finish(&trip, &inv, now);
                 self.update_report(Some(&inv), now);
                 return After::Done(line);
             }
             (Stage::Back, Some(_)) => {
-                let mut line = self.finish(&trip, &inv);
+                let mut line = self.finish(&trip, &inv, now);
                 line.push_str(" The walk back did not get all the way.");
                 self.last = Some(line.clone());
                 self.update_report(Some(&inv), now);

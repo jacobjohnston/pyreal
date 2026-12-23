@@ -105,7 +105,7 @@ pub struct Listing {
     /// A text listing's words to the buyer once they have paid.
     pub description: String,
     pub price: u64,
-    /// The item it was listed from; 0 finds it by class and name.
+    /// The item it was listed from, the only one it sells; 0 for a text listing.
     pub object: u32,
     /// Its class when listed; 0 asks only the name to match.
     pub class: u32,

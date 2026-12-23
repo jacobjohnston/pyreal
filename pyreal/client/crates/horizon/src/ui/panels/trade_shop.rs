@@ -11,6 +11,7 @@ use pyreal_rynthai_panel::ui::{Face, Ui};
 use super::automation::TradeShopView;
 use super::Windows;
 use crate::draw::Rect;
+use crate::ui::input::vk;
 use crate::ui::kit::Ctx;
 use crate::ui::paint::Painter;
 
@@ -40,8 +41,9 @@ const ROWS_SHOWN: usize = 6;
 /// The Trade Shop window's own state.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TradeShopWindow {
-    /// A kept value's box being typed into: its id and what it holds.
-    typing: Option<(u32, String)>,
+    /// The kept values' boxes typed into: their ids, what they hold, and the value they were
+    /// entered on.
+    pub(super) typing: Vec<(u32, String, String)>,
     /// The new listing's boxes: price, name, what the buyer is told, who holds it.
     pub new_price: String,
     pub new_name: String,
@@ -52,6 +54,15 @@ pub struct TradeShopWindow {
     scroll: f32,
     /// The controls this frame by name, for tests.
     pub controls: Vec<(String, Rect)>,
+}
+
+impl TradeShopWindow {
+    /// What the box `id` held while typed into, taken out.
+    fn take_typing(&mut self, id: u32) -> Option<(String, String)> {
+        let at = self.typing.iter().position(|(f, ..)| *f == id)?;
+        let (_, text, was) = self.typing.swap_remove(at);
+        Some((text, was))
+    }
 }
 
 /// `text` broken into lines no wider than `w` in `style`.
@@ -148,25 +159,51 @@ impl Windows {
         shown: &str,
         entry: flat::Entry<'_>,
     ) -> Option<String> {
-        let mut text = match &self.trade_shop.typing {
-            Some((f, t)) if *f == id => t.clone(),
-            _ => shown.to_owned(),
-        };
+        let held = self.trade_shop.take_typing(id);
+        let mut text = held.map_or_else(|| shown.to_owned(), |(text, _)| text);
         let before = text.clone();
         flat::entry(ui, name, r, &mut text, &mut self.typing_field, id, entry);
         if self.typing_field == id {
-            self.trade_shop.typing = Some((id, text.clone()));
+            self.trade_shop
+                .typing
+                .push((id, text.clone(), shown.to_owned()));
             return (text != before).then_some(text);
         }
-        if self
-            .trade_shop
-            .typing
-            .as_ref()
-            .is_some_and(|(f, _)| *f == id)
-        {
-            self.trade_shop.typing = None;
-        }
         None
+    }
+
+    /// A box of figures over `r`: the text typed once the box is left or Enter pressed, so a price
+    /// half typed is never asked of a buyer. Escape puts the old one back.
+    fn shop_figures(
+        &mut self,
+        ui: &mut Ui<'_, '_, '_>,
+        name: &str,
+        r: Rect,
+        id: u32,
+        shown: &str,
+        max: usize,
+    ) -> Option<String> {
+        // Another value under the box, as when a listing above it goes, drops what was typed.
+        let held = self
+            .trade_shop
+            .take_typing(id)
+            .filter(|(_, was)| was == shown);
+        let typed = held.is_some();
+        let mut text = held.map_or_else(|| shown.to_owned(), |(text, _)| text);
+        let escaped = ui.ctx.input.keys.contains(&vk::ESCAPE);
+        let entry = flat::Entry {
+            max,
+            ..flat::Entry::figures()
+        };
+        let entered = flat::entry(ui, name, r, &mut text, &mut self.typing_field, id, entry);
+        if self.typing_field == id && !entered {
+            self.trade_shop.typing.push((id, text, shown.to_owned()));
+            return None;
+        }
+        if entered {
+            self.typing_field = 0;
+        }
+        (typed && text != shown && !escaped).then_some(text)
     }
 
     /// One of the new listing's boxes, which keeps what is typed in it until Add.
@@ -440,17 +477,9 @@ impl Windows {
                 ui.text_clipped(plain, item_x, ry, row_h, &label, clip);
                 let pr = Rect::new(price_x, cy, price_w, ctl);
                 let id = ROW_PRICE + u32::try_from(n).unwrap_or(0);
-                if let Some(text) = self.shop_box(
-                    ui,
-                    &format!("price {n}"),
-                    pr,
-                    id,
-                    &r.price.to_string(),
-                    flat::Entry {
-                        max: 12,
-                        ..flat::Entry::figures()
-                    },
-                ) {
+                if let Some(text) =
+                    self.shop_figures(ui, &format!("price {n}"), pr, id, &r.price.to_string(), 12)
+                {
                     let typed = text.trim().replace(',', "");
                     if typed.parse::<u64>().is_ok_and(|p| p > 0) {
                         words.push(word(&["price", &number, &typed]));
@@ -476,7 +505,7 @@ impl Windows {
                     "Remove\nRemove this listing from the shop.",
                 ) {
                     words.push(word(&["remove", &number]));
-                    self.trade_shop.typing = None;
+                    self.trade_shop.typing.clear();
                     self.typing_field = 0;
                 }
             }
@@ -618,16 +647,13 @@ impl Windows {
         if v.take_keys {
             let kw = flat::label(ui, cx, y, ctl, "Pyreals per Key", t.dim);
             let kr = Rect::new(cx + kw + gap, y, ui.px(90.0), ctl);
-            if let Some(text) = self.shop_box(
+            if let Some(text) = self.shop_figures(
                 ui,
                 "pyreals per key",
                 kr,
                 PER_KEY,
                 &v.pyreals_per_key.to_string(),
-                flat::Entry {
-                    max: 12,
-                    ..flat::Entry::figures()
-                },
+                12,
             ) {
                 let typed = text.trim().replace(',', "");
                 if typed.parse::<u64>().is_ok_and(|p| p > 0) {
@@ -668,16 +694,13 @@ impl Windows {
         y += ctl + ui.px(2.0);
         let mw = flat::label(ui, x, y, ctl, "Minutes Between Ads", t.dim);
         let mr = Rect::new(x + mw + gap, y, ui.px(56.0), ctl);
-        if let Some(text) = self.shop_box(
+        if let Some(text) = self.shop_figures(
             ui,
             "advert minutes",
             mr,
             MINUTES,
             &v.advertise_minutes.to_string(),
-            flat::Entry {
-                max: 3,
-                ..flat::Entry::figures()
-            },
+            3,
         ) {
             if text.trim().parse::<u32>().is_ok() {
                 words.push(word(&["advertise", "every", text.trim()]));

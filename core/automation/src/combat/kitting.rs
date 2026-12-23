@@ -46,6 +46,8 @@ pub struct Kitting {
     decided: Option<LowStep>,
     /// The last thing sent.
     sent: Option<Do>,
+    /// Free pack slots, as the client last read them.
+    pub(in crate::combat) room: Option<u32>,
     /// The tinkering calculator's plan applied, one asked for, and the last thing it sent.
     pub tinker: TinkerRunner,
     tinker_asked: Option<TinkerAsk>,
@@ -125,10 +127,12 @@ impl State {
         now: Duration,
         skill: &'a dyn Fn(u32) -> Skill,
         run_on: bool,
+        room: Option<u32>,
     ) -> Look<'a> {
         Look {
             now,
             pack: &world.kit_pack,
+            room,
             skill,
             peace: peace(world),
             health: health(world),
@@ -242,7 +246,7 @@ impl State {
         let skill = skill_of(world);
         f.pack_why = kits::find(None).map_or_else(
             || "no kit recipe is known".to_owned(),
-            |r| kits::next(r, &world.kit_pack, &skill, s.floor).why,
+            |r| kits::next_that_fits(r, &world.kit_pack, &skill, s.floor, self.kitting.room).why,
         );
         f.in_peace = peace(world);
         f.moving = self.kitting.kits.moving();
@@ -267,7 +271,7 @@ impl State {
             if !k.kits.auto_running() {
                 // A run by hand stops on its next tick, as the run is going.
                 let skill = skill_of(world);
-                let look = Self::kit_look(world, now, &skill, true);
+                let look = Self::kit_look(world, now, &skill, true, k.room);
                 k.kits.tick(&look);
                 return None;
             }
@@ -294,7 +298,7 @@ impl State {
         now: Duration,
     ) -> Option<crate::action::Action<C>> {
         let skill = skill_of(world);
-        let look = Self::kit_look(world, now, &skill, true);
+        let look = Self::kit_look(world, now, &skill, true, self.kitting.room);
         let k = &mut self.kitting;
         match k.decided.take() {
             Some(LowStep::GoPeace) => {
@@ -337,7 +341,7 @@ impl State {
         if let Some(a) = self.tinker_off_duty(world, now, &skill) {
             return Some(a);
         }
-        let look = Self::kit_look(world, now, &skill, false);
+        let look = Self::kit_look(world, now, &skill, false, self.kitting.room);
         let k = &mut self.kitting;
         if let Some(limit) = k.asked.take() {
             let why = kits::find(None).map_or_else(
@@ -496,6 +500,11 @@ impl super::CombatHandle {
         }
     }
 
+    /// The free pack slots, for what a combine makes.
+    pub fn set_pack_room(&self, free: u32) {
+        self.s.borrow_mut().kitting.room = Some(free);
+    }
+
     /// The kit runner's lines since the last look.
     pub fn take_kit_lines(&self) -> Vec<String> {
         let mut s = self.s.borrow_mut();
@@ -503,6 +512,7 @@ impl super::CombatHandle {
         let mut out = std::mem::take(&mut k.lines);
         out.append(&mut k.auto.lines);
         out.append(&mut s.kitting.tinker.lines);
+        out.append(&mut s.fletcher.answers);
         out
     }
 
@@ -510,6 +520,7 @@ impl super::CombatHandle {
     pub fn kits_logged_out(&self, now: Duration) {
         let mut s = self.s.borrow_mut();
         s.kitting.asked = None;
+        s.fletcher.forget_unread();
         s.kitting.kits.logged_out(now);
         s.kitting.tinker_asked = None;
         s.kitting.tinker.logged_out();

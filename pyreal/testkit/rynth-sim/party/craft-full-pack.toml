@@ -1,0 +1,48 @@
+name = "craft-full-pack"
+about = "Make kits with a full pack stops before the herbs are used up for a kit that has no place."
+minutes = 3
+
+[[player]]
+name = "Marcus"
+recipe = "heavy-shield"
+at = "0xA9B40019 84 7.1 94"
+items = [
+  { class = 22447, count = 9 }, { class = 22448, count = 9 }, { class = 22445, count = 9 },
+  { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 },
+  { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 },
+  { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 },
+  { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 },
+  { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 },
+  { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 },
+  { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 },
+  { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 },
+  { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 },
+  { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 },
+  { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 },
+  { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 },
+  { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 },
+]
+
+[player.settings.crafting]
+auto_confirm = true
+kit_floor = 0
+
+[[player.step]]
+after = 6
+act = ["say /ra kits make all"]
+
+[[player.step]]
+after = 60
+act = []
+
+[[expect]]
+about = "The run said why it stopped or did not start"
+who = "Marcus"
+chat = "the pack has no free slot for the"
+at_least = 1
+
+[[expect]]
+about = "No herbs were combined for nothing"
+who = "Marcus"
+log = "Combine the herbs"
+at_most = 0

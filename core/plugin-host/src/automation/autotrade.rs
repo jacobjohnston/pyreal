@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use pyreal_automation::inventory::keep_key;
 use pyreal_automation::{
     Activity, After, Answer, Budget, Command, Phase, Priority, Step, View, Want, WeaponChoice,
 };
@@ -361,17 +362,19 @@ fn judge(
         return Say::No;
     };
     match profile.classify(world, ch, item) {
-        Some(rule) if sale.certain => match rule.action {
-            LootAction::Keep => Say::Give {
+        Some(rule) if sale.certain => {
+            let up_to = match rule.action {
+                LootAction::Keep => None,
+                LootAction::KeepUpTo(n) => Some(n),
+                _ => return Say::No,
+            };
+            let at = profile.rules.iter().position(|r| std::ptr::eq(r, rule));
+            Say::Give {
                 rule: rule.name.clone(),
-                up_to: None,
-            },
-            LootAction::KeepUpTo(n) => Say::Give {
-                rule: rule.name.clone(),
-                up_to: Some(n),
-            },
-            _ => Say::No,
-        },
+                key: keep_key(&rule.name, at.unwrap_or_default()),
+                up_to,
+            }
+        }
         _ => Say::Unsure(keeps.name.clone()),
     }
 }

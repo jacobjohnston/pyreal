@@ -161,6 +161,8 @@ pub struct Scene {
     pub fight: bool,
     /// A launcher swap is under way.
     pub swap: bool,
+    /// Free pack slots, `None` for not known.
+    pub room: Option<u32>,
 }
 
 impl Scene {
@@ -211,6 +213,7 @@ impl Scene {
             in_peace: c.is_none_or(|c| c.stance == Stance::Peace),
             fight,
             swap,
+            room: None,
         }
     }
 }
@@ -347,6 +350,18 @@ pub struct Fletcher {
     pub lines: Vec<String>,
     /// Lines for the log only.
     pub details: Vec<String>,
+    /// The words typed while the weapons and the pack were not read, answered once they are.
+    unread: Vec<Unread>,
+    /// Those answers, for the chat.
+    pub answers: Vec<String>,
+}
+
+/// An `/ra ammo` word that needs the weapons and the pack read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unread {
+    /// `status`, with the run going or not.
+    Status(bool),
+    Make,
 }
 
 /// What the start of a tick decided, for the turn that follows.
@@ -672,6 +687,11 @@ impl Fletcher {
             self.reset(now, &why, false);
             return peace;
         };
+        if !fits(head, shaft, scene.room) {
+            let why = format!("The pack has no free slot for the {}.", recipe.output);
+            self.reset(now, &why, false);
+            return peace;
+        }
         let count = if pairs > 0 {
             pairs
         } else {
@@ -803,8 +823,16 @@ impl Fletcher {
             .last_apply
             .is_none_or(|t| now.saturating_sub(t) >= APPLY_RETRY)
         {
-            self.last_apply = Some(now);
             let output = self.recipe.map_or("ammunition", |r| r.output).to_owned();
+            let of = |id: u32| scene.items.iter().find(|i| i.id == id);
+            if let (Some(h), Some(sh)) = (of(self.head), of(self.shaft)) {
+                if !fits(h, sh, scene.room) {
+                    let why = format!("the pack has no free slot for the {output}");
+                    self.stop_for_room(now, &why);
+                    return None;
+                }
+            }
+            self.last_apply = Some(now);
             self.status = format!(
                 "Combining for {output}, {} of {}.",
                 self.made + 1,
@@ -817,6 +845,23 @@ impl Fletcher {
             });
         }
         None
+    }
+
+    /// The pack filled on the way: a top-off ends, and the empty slot's craft wields what it made.
+    fn stop_for_room(&mut self, now: Duration, why: &str) {
+        if self.top.is_some() {
+            let kind = if self.made > 0 {
+                StopKind::Finished
+            } else {
+                StopKind::Refused
+            };
+            self.stop_top_off(now, why, kind);
+        } else if self.made > 0 {
+            self.pending.clear();
+            self.all_done = true;
+        } else {
+            self.reset(now, &format!("{}.", capital(why)), false);
+        }
     }
 
     /// The combine was not sent (RynthAi's UseObjectOn returning false).
@@ -1030,7 +1075,11 @@ impl Fletcher {
         look.recipe = Some(best);
         look.combines = pairs;
         if pairs == 0 {
-            look.pack_why = format!("there are no bundles for {}", best.output);
+            look.pack_why = if scene.room == Some(0) {
+                format!("the pack has no free slot for the {}", best.output)
+            } else {
+                format!("there are no bundles for {}", best.output)
+            };
         }
         if let Some(h) = too_hard {
             look.skip_note = skipped_for_skill(h, best, skill);
@@ -1274,11 +1323,22 @@ impl Fletcher {
         if self.top_off_running() {
             self.stop_top_off(now, "you stopped it", StopKind::User);
             String::new()
-        } else if self.make_now_until.take().is_some() {
+        } else if self.make_now_until.take().is_some() | self.drop_unread_make() {
             "Make ammo now was cancelled.".into()
         } else {
             "Nothing is making ammunition.".into()
         }
+    }
+
+    /// Logged out: the words typed are not answered on the next character.
+    pub(in crate::combat) fn forget_unread(&mut self) {
+        self.unread.clear();
+    }
+
+    fn drop_unread_make(&mut self) -> bool {
+        let before = self.unread.len();
+        self.unread.retain(|u| *u != Unread::Make);
+        self.unread.len() < before
     }
 
     /// The setting was turned on or off by the player.
@@ -1528,7 +1588,17 @@ fn pairs_carried(r: &Recipe, scene: &Scene) -> u32 {
     } else {
         head.count.max(1)
     };
-    heads.min(shaft.count.max(1))
+    if fits(head, shaft, scene.room) {
+        heads.min(shaft.count.max(1))
+    } else {
+        0
+    }
+}
+
+/// Whether what a combine makes has a place. The last of a stack used up leaves its own slot, and
+/// the server drops what doesn't fit.
+fn fits(head: &Item, shaft: &Item, room: Option<u32>) -> bool {
+    room != Some(0) || head.count <= 1 || shaft.count <= 1
 }
 
 fn distance(a: &Place, b: &Place) -> f32 {
@@ -1604,7 +1674,10 @@ impl super::State {
     }
 
     pub(in crate::combat) fn ammo_scene(&self, world: &Observation, now: Duration) -> Scene {
-        Scene::of(world, now, Self::ammo_fight(world), self.ammo_swap(world))
+        Scene {
+            room: self.kitting.room,
+            ..Scene::of(world, now, Self::ammo_fight(world), self.ammo_swap(world))
+        }
     }
 
     /// What else has the character, empty for nothing (RynthAi's `AmmoBusyWhy`).
@@ -1712,6 +1785,28 @@ impl super::State {
             ..Facts::default()
         };
         self.fletcher.see(world, now, || facts);
+        if world.field.is_some() && !self.fletcher.unread.is_empty() {
+            for u in std::mem::take(&mut self.fletcher.unread) {
+                let mut lines = match u {
+                    Unread::Status(macro_on) => self.ammo_status_lines(&scene, macro_on),
+                    Unread::Make => vec![self.ammo_ask_make(&scene).0],
+                };
+                self.fletcher.answers.append(&mut lines);
+            }
+        }
+    }
+
+    /// What the pack holds and makes, and what Make ammo when low is doing.
+    fn ammo_status_lines(&mut self, scene: &Scene, macro_on: bool) -> Vec<String> {
+        let s = self.settings.ammo.clone();
+        let look = self.fletcher.look_top_off(scene, &s);
+        vec![Fletcher::look_line(&look), self.ammo_auto_line(macro_on)]
+    }
+
+    fn ammo_ask_make(&mut self, scene: &Scene) -> (String, bool) {
+        let s = self.settings.ammo.clone();
+        let radius = safe_radius(self.settings.range);
+        self.fletcher.ask_make_now(scene, &s, radius)
     }
 
     /// The start of the tick's crafting. `macro_off` says why the automatic parts don't run, for
@@ -1787,7 +1882,9 @@ impl super::State {
 
     /// Make ammo now or its top-off is waiting or going.
     pub(in crate::combat) fn ammo_asked(&self) -> bool {
-        self.fletcher.make_now_until.is_some() || self.fletcher.top_off_running()
+        self.fletcher.make_now_until.is_some()
+            || self.fletcher.top_off_running()
+            || !self.fletcher.unread.is_empty()
     }
 }
 
@@ -1826,9 +1923,21 @@ impl super::CombatHandle {
     pub fn ammo_status(&self, world: &Observation, now: Duration, macro_on: bool) -> Vec<String> {
         let mut st = self.s.borrow_mut();
         let scene = st.ammo_scene(world, now);
-        let s = st.settings.ammo.clone();
-        let look = st.fletcher.look_top_off(&scene, &s);
-        vec![Fletcher::look_line(&look), st.ammo_auto_line(macro_on)]
+        st.ammo_status_lines(&scene, macro_on)
+    }
+
+    /// `/ra ammo status`, or `make`, typed while nothing reads the weapons and the pack: they are
+    /// read for it, and the answer comes with [`Self::take_kit_lines`].
+    pub fn ammo_ask_unread(&self, make: bool, macro_on: bool) {
+        let ask = if make {
+            Unread::Make
+        } else {
+            Unread::Status(macro_on)
+        };
+        let unread = &mut self.s.borrow_mut().fletcher.unread;
+        if !unread.contains(&ask) {
+            unread.push(ask);
+        }
     }
 
     /// `/ra ammo auto status` says Make ammo when low in one line.
@@ -1842,9 +1951,7 @@ impl super::CombatHandle {
     pub fn ammo_make_now(&self, world: &Observation, now: Duration) -> (String, bool) {
         let mut st = self.s.borrow_mut();
         let scene = st.ammo_scene(world, now);
-        let s = st.settings.ammo.clone();
-        let radius = safe_radius(st.settings.range);
-        st.fletcher.ask_make_now(&scene, &s, radius)
+        st.ammo_ask_make(&scene)
     }
 
     /// `/ra ammo stop` and the Stop button. The line to say, empty where the top-off's summary

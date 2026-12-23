@@ -340,8 +340,8 @@ impl Session {
             .filter(|i| trade.mine.iter().any(|o| o.id == i.id))
         {
             self.handled.insert(i.id);
-            if let Say::Give { rule, up_to } = &i.say {
-                self.counts.offered(rule, *up_to, i.stack);
+            if let Say::Give { key, up_to, .. } = &i.say {
+                self.counts.offered(key, *up_to, i.stack);
             }
         }
         self.phase = Phase::Add;
@@ -371,7 +371,7 @@ impl Session {
                     "  {} - rule '{rule}' can't be read for sure",
                     i.name
                 )),
-                (Say::Give { rule, up_to }, None) => {
+                (Say::Give { rule, up_to, .. }, None) => {
                     let keep = up_to.map_or_else(String::new, |n| format!(" (Keep # {n})"));
                     give.push(format!("  {} - {rule}{keep}", i.counted()));
                 }
@@ -421,11 +421,11 @@ impl Session {
         wanted.sort_by_key(|i| (i.stack, i.id));
         let wanted: Vec<Item> = wanted.into_iter().cloned().collect();
         for i in wanted {
-            let Say::Give { rule, up_to } = &i.say else {
+            let Say::Give { rule, key, up_to } = &i.say else {
                 continue;
             };
             self.handled.insert(i.id);
-            match self.counts.decide(rule, *up_to, i.stack) {
+            match self.counts.decide(key, *up_to, i.stack) {
                 Move::Stay => {}
                 Move::Add => {
                     self.ask_add(now, i.id, i.counted(), i.stack, rule);

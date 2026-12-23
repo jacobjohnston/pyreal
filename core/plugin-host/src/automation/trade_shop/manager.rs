@@ -229,8 +229,8 @@ fn mode_words(m: Mode) -> &'static str {
     }
 }
 
-/// The stock item is still the listed one: the same class (when known), name, and stack size
-/// (for a stack), and not worn.
+/// The stock item is still the listed one: the same class (when known), name and stack size, and
+/// not worn. A listing with no stack size is of one item, never a stack.
 #[must_use]
 pub fn stock_matches(l: &Listing, it: Option<&Item>) -> bool {
     let Some(it) = it.filter(|i| i.class != 0 && !i.equipped) else {
@@ -238,7 +238,7 @@ pub fn stock_matches(l: &Listing, it: Option<&Item>) -> bool {
     };
     (l.class == 0 || it.class == l.class)
         && it.name.trim().eq_ignore_ascii_case(l.name.trim())
-        && (l.stack == 0 || it.stack == l.stack)
+        && it.stack.max(1) == l.stack.max(1)
 }
 
 impl Shop {
@@ -1198,18 +1198,12 @@ impl Shop {
         self.prompt = None;
     }
 
+    /// The pack item to sell as `l`: the very one listed, never another like it. 0 when it is gone or
+    /// changed, and for a text listing.
     fn resolve_stock(g: &dyn Game, l: &Listing) -> u32 {
-        let pack = g.pack_items();
-        if l.object != 0 {
-            if let Some(it) = pack
-                .iter()
-                .find(|it| it.id == l.object && stock_matches(l, Some(it)))
-            {
-                return it.id;
-            }
-        }
-        pack.iter()
-            .find(|it| stock_matches(l, Some(it)))
+        g.pack_items()
+            .iter()
+            .find(|it| l.object != 0 && it.id == l.object && stock_matches(l, Some(it)))
             .map_or(0, |it| it.id)
     }
 

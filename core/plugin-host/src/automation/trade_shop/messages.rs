@@ -117,7 +117,13 @@ pub fn advert_line(s: &ShopSettings, for_sale: &[Listing]) -> String {
         prefix
     };
     const TAIL: &str = " Send !list by tell";
+    // Room is left for the count of what does not fit and how to ask.
     let mut line = clip(head);
+    let mut end = line.len().min(MAX_LINE_CHARS - TAIL.len() - 12);
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    line.truncate(end);
     let mut shown = 0;
     for l in for_sale {
         let item = format!(" {} {} py;", l.label(), n(l.price));

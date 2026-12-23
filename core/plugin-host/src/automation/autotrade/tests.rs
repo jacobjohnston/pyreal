@@ -30,6 +30,7 @@ fn safe() -> Facts {
 fn gives(rule: &str, up_to: Option<i32>) -> Say {
     Say::Give {
         rule: rule.to_owned(),
+        key: rule.to_owned(),
         up_to,
     }
 }
@@ -760,5 +761,72 @@ fn the_command_words_reach_autotrade() {
             Asker::Runner,
             "{acts}"
         );
+    }
+}
+
+#[test]
+fn keep_rules_of_one_name_each_hold_on_to_their_own_number() {
+    use pyreal_client_model::{Weenie, World};
+    use pyreal_primitives::ObjectId;
+    // Two rules with no name: Keep # -5 of each gem.
+    let rule = |name: &str| {
+        format!(
+            "\r\n\r\n0;10;1\r\n-5\r\n{}\r\n{name}\r\n1\r\n",
+            name.len() + 5
+        )
+    };
+    let text = format!("UTL\r\n1\r\n2\r\n{}{}", rule("Pearl"), rule("Onyx"));
+    let profile = crate::loot::Profile::read(&text).expect("reads");
+    let mut world = World::new();
+    let ch = crate::loot::Character::default();
+    let mut counts = Counts::default();
+    for (id, name) in [(1, "Pearl"), (2, "Onyx")] {
+        let id = ObjectId(id);
+        let mut w = Weenie::new(id);
+        w.pwd.name = name.to_owned();
+        w.pwd.stack_size = Some(5);
+        w.valid = true;
+        world.tables.weenies.insert(id, w);
+        let Say::Give { key, up_to, .. } = super::judge(&profile, &world, &ch, id) else {
+            panic!("a rule takes the {name}");
+        };
+        assert_eq!(counts.decide(&key, up_to, 5), Move::Stay, "{name}");
+    }
+}
+
+#[test]
+fn a_keep_number_gives_or_holds_exactly_its_number_whatever_the_stacks() {
+    // A tiny splitmix64: the same stacks every time.
+    let mut seed = 0u64;
+    let mut dice = |n: u64| {
+        seed = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = seed;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        u32::try_from((z ^ (z >> 31)) % n).unwrap_or(0)
+    };
+    for _ in 0..5000 {
+        let n = i32::try_from(dice(300)).unwrap_or(0) - 150;
+        let mut c = Counts::default();
+        let (mut had, mut given) = (0, 0);
+        for _ in 0..dice(8) {
+            let stack = 1 + dice(100);
+            had += stack;
+            given += match c.decide("a", Some(n), stack) {
+                Move::Add => stack,
+                Move::Stay => 0,
+                Move::Split(part) => {
+                    assert!(part > 0 && part < stack, "{part} of {stack}");
+                    part
+                }
+            };
+        }
+        let limit = n.unsigned_abs();
+        let right = if n < 0 {
+            had.saturating_sub(limit)
+        } else {
+            had.min(limit)
+        };
+        assert_eq!(given, right, "Keep # {n} of {had}");
     }
 }

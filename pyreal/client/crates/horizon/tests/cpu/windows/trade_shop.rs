@@ -4,6 +4,7 @@
 
 use pyreal_horizon::draw::Rect;
 use pyreal_horizon::ui::game::GameState;
+use pyreal_horizon::ui::input::vk;
 use pyreal_horizon::ui::panels::automation::{
     AutomationRequest, TradeShopRow, TradeShopSale, TradeShopView,
 };
@@ -120,6 +121,59 @@ fn the_switch_the_listing_and_the_payment_ask_for_their_words() {
     // Advertise Now waits for the shop to be on.
     click(&mut h, &state, "advertise now");
     assert!(asked(&mut h).is_empty());
+}
+
+/// A price half typed is not the listing's: "2000000" passes through "2" on its way.
+#[test]
+fn a_price_or_a_rate_is_set_once_its_box_is_left() {
+    let state = in_world();
+    let mut h = opened(&state, view());
+    for (name, verb) in [
+        ("price 0", "price 1"),
+        ("pyreals per key", "keys"),
+        ("advert minutes", "advertise every"),
+    ] {
+        click(&mut h, &state, name);
+        for c in ["2", "5"] {
+            h.input.chars = c.chars().collect();
+            h.frame(&state);
+            assert!(asked(&mut h).is_empty(), "{name} while typed");
+        }
+        click(&mut h, &state, "advert prefix");
+        let set = asked(&mut h);
+        assert_eq!(set.len(), 1, "{name}: {set:?}");
+        assert!(set[0].join(" ").starts_with(&format!("tradeshop {verb} ")));
+        assert!(set[0].last().is_some_and(|v| v.contains('2')), "{set:?}");
+        // Escape leaves it as it was.
+        click(&mut h, &state, name);
+        h.input.chars = vec!['7'];
+        h.frame(&state);
+        h.input.keys.push(vk::ESCAPE);
+        h.frame(&state);
+        h.frame(&state);
+        assert!(asked(&mut h).is_empty(), "{name} after Escape");
+    }
+    // The listing typed into is gone, and another took its place.
+    click(&mut h, &state, "price 0");
+    h.input.chars = vec!['7'];
+    h.frame(&state);
+    if let Some(v) = &mut h.ui.windows.automation.view.trade_shop {
+        v.rows[0].price = 30;
+    }
+    h.frame(&state);
+    click(&mut h, &state, "advert prefix");
+    assert!(asked(&mut h).is_empty(), "another listing's price");
+    // The window closed on a half-typed price drops it.
+    click(&mut h, &state, "price 0");
+    h.input.chars = vec!['7'];
+    h.frame(&state);
+    h.ui.windows.close(WindowId::TradeShop);
+    h.frame(&state);
+    h.frame(&state);
+    h.ui.windows.open(WindowId::TradeShop, 0.0);
+    h.frame(&state);
+    h.frame(&state);
+    assert!(asked(&mut h).is_empty(), "closed while typing");
 }
 
 #[test]

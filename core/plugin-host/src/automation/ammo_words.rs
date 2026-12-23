@@ -39,7 +39,13 @@ pub fn only_reads(args: &[String]) -> bool {
 impl Native {
     /// The run going with Auto-Combat on, which is RynthAi's macro running for the crafter.
     fn ammo_macro_on(&self) -> bool {
-        self.world.obs.run_going && self.engine.is_on(BotFeature::Combat)
+        self.engine.phase() == pyreal_automation::Phase::Running
+            && self.engine.is_on(BotFeature::Combat)
+    }
+
+    /// In the world with the weapons and the pack not read, as with Auto-Combat off.
+    fn ammo_unread(&self) -> bool {
+        self.world.obs.position.is_some() && self.world.obs.field.is_none()
     }
 
     /// RynthAi's `/ra ammo`.
@@ -61,6 +67,10 @@ impl Native {
             }
             "status" => {
                 let macro_on = self.ammo_macro_on();
+                if self.ammo_unread() {
+                    self.combat.ammo_ask_unread(false, macro_on);
+                    return Ok(String::new());
+                }
                 Ok(self
                     .combat
                     .ammo_status(&self.world.obs, now, macro_on)
@@ -69,6 +79,10 @@ impl Native {
             "make" => {
                 if let Some(why) = self.refusal(BotFeature::Combat) {
                     return Err(why);
+                }
+                if self.ammo_unread() {
+                    self.combat.ammo_ask_unread(true, false);
+                    return Ok(String::new());
                 }
                 let (line, ok) = self.combat.ammo_make_now(&self.world.obs, now);
                 if ok {

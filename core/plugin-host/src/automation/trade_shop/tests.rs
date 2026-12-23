@@ -807,6 +807,38 @@ fn the_shops_side_must_be_exactly_the_listed_item() {
 }
 
 #[test]
+fn a_listed_single_item_never_sells_a_stack_of_its_name() {
+    let mut s = Rig::new(false, Mode::Stock);
+    s.ready_for_payment();
+    // The listed one grew to a stack after it was put in the window.
+    s.g.items.borrow_mut().get_mut(&SWORD).unwrap().stack = 50;
+    s.pay(MMD, 4, "Trade Note (250,000)");
+    s.tick(3);
+    assert_eq!(s.g.count("accept"), 0);
+
+    let one = Listing {
+        name: "Sword".into(),
+        class: 5000,
+        ..Listing::default()
+    };
+    let mut it = Item {
+        id: 9,
+        class: 5000,
+        name: "Sword".into(),
+        stack: 0,
+        equipped: false,
+    };
+    for (stack, sold) in [(0, true), (1, true), (2, false), (100, false)] {
+        it.stack = stack;
+        assert_eq!(
+            super::manager::stock_matches(&one, Some(&it)),
+            sold,
+            "{stack}"
+        );
+    }
+}
+
+#[test]
 fn a_trade_nobody_asked_to_buy_in_is_greeted_once_and_never_accepted() {
     for mode in [Mode::Stock, Mode::Text] {
         let mut s = Rig::new(false, mode);
@@ -1091,4 +1123,137 @@ fn an_empty_window_the_partner_closed_is_no_open_trade() {
     // The same buyer again is a new trade.
     let again = t.look(&with(Some(BOB)));
     assert!(again.open && again.generation != first.generation);
+}
+
+/// A listed item that is gone is out of stock, whatever else in the pack has its name: another
+/// listing asks more for that one, or has it off sale.
+#[test]
+fn a_listing_sells_only_the_item_it_was_made_from() {
+    let mut like = Rig::new(false, Mode::Stock).g.pack[0].clone();
+    like.id = SWORD + 1;
+    // Beside another like it, the listed one is sold.
+    let mut r = Rig::new(false, Mode::Stock);
+    r.g.items.borrow_mut().insert(like.id, like.clone());
+    r.g.pack.insert(0, like.clone());
+    r.tell_from("Bob", "!buy #1");
+    r.g.open_trade_with(BOB);
+    r.tick(5);
+    assert_eq!(r.g.trade_items(false), [SWORD]);
+    // With the listed one gone, and for a listing typed by name, the other is not.
+    for object in [SWORD, 0] {
+        let mut r = Rig::new(false, Mode::Stock);
+        r.g.items.borrow_mut().insert(like.id, like.clone());
+        r.g.pack = vec![like.clone()];
+        r.cfg.listings[0].object = object;
+        r.tell_from("Bob", "!buy #1");
+        r.g.open_trade_with(BOB);
+        r.tick(5);
+        assert!(r.told("Bob", "out of stock"), "{object:#x}");
+        assert!(r.g.trade_items(false).is_empty(), "{object:#x}");
+    }
+}
+
+/// The start a player typed leaves room for the items and how to ask.
+#[test]
+fn an_advert_with_a_long_start_still_fits_a_chat_line() {
+    for len in [1, 48, 150, 181, 200, 900] {
+        let s = ShopSettings {
+            prefix: "x".repeat(len),
+            ..ShopSettings::default()
+        };
+        let line = messages::advert_line(&s, &three());
+        assert!(line.len() <= MAX_LINE_CHARS, "{len}: {}", line.len());
+        assert!(line.ends_with("Send !list by tell"), "{line}");
+        assert!(line.contains(" py;") || line.contains("+3 more."), "{line}");
+    }
+}
+
+/// Seeded buyers, payments, changes of price and accepts: the shop accepts only its item for at
+/// least the lowest price its partner asked at, paid in full by them, and nothing else leaves it.
+#[test]
+fn a_seeded_market_never_gives_the_item_for_less_or_to_another() {
+    let mut accepts = 0;
+    for seed in 0..60u64 {
+        let mut s = seed + 1;
+        let mut rnd = |n: u64| {
+            s = s
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (s >> 33) % n
+        };
+        let mut r = Rig::new(seed % 2 == 0, Mode::Stock);
+        r.g.hands_over = seed % 3 == 0;
+        // The least each asked at: Bob, then Eve.
+        let mut asked = [u64::MAX; 2];
+        for turn in 0..250 {
+            match rnd(22) {
+                0..=2 => {
+                    let price = r.cfg.listings[0].price;
+                    r.tell_from("Bob", "!buy #1");
+                    asked[0] = asked[0].min(price);
+                }
+                3 => {
+                    let price = r.cfg.listings[0].price;
+                    r.tell_from("Eve", "!buy #1");
+                    asked[1] = asked[1].min(price);
+                }
+                4..=6 if !r.g.w.borrow().open => r.g.open_trade_with(BOB),
+                7 if !r.g.w.borrow().open => r.g.open_trade_with(EVE),
+                8..=10 if r.g.w.borrow().open => {
+                    r.pay(
+                        MMD,
+                        1 + u32::try_from(rnd(4)).unwrap(),
+                        "Trade Note (250,000)",
+                    );
+                }
+                11 if r.g.w.borrow().open => {
+                    r.pay(273, 25_000, "Pyreal");
+                }
+                12 if r.g.w.borrow().open => {
+                    r.pay(9_999, 1, "Trade Note (250,000)");
+                }
+                13 if r.g.w.borrow().open => r.g.trade_reset(),
+                14 => r.g.trade_close(),
+                15 | 16 => r.m.request(Request::Accept),
+                17 => r.m.request(Request::Confirm(rnd(2) == 0)),
+                18 => r.cfg.listings[0].price = PRICE * (1 + rnd(3)),
+                19 if r.g.w.borrow().open => {
+                    let last = r.g.w.borrow().theirs.last().copied();
+                    if let Some(id) = last {
+                        r.g.items.borrow_mut().get_mut(&id).unwrap().stack = 1;
+                        r.g.w.borrow_mut().sequence += 1;
+                    }
+                }
+                _ => {}
+            }
+            let (partner, theirs) = {
+                let w = r.g.w.borrow();
+                (w.partner, w.theirs.clone())
+            };
+            let paid = r
+                .cfg
+                .rates
+                .accepted(&Tally::of(&theirs, &|id| r.g.read_item(id)));
+            let before = r.g.count("accept");
+            r.tick(1);
+            if r.g.count("accept") > before {
+                accepts += 1;
+                let asked = asked[usize::from(partner == EVE)];
+                assert!(paid >= asked, "seed {seed} turn {turn}: {paid} of {asked}");
+            }
+            if rnd(3) == 0 && r.g.w.borrow().open && r.g.w.borrow().you {
+                r.g.buyer_accepts();
+                if r.g.hands_over {
+                    r.g.complete();
+                }
+            }
+            if !r.g.given.is_empty() {
+                r.tick(1);
+                assert_eq!(r.g.given, [SWORD], "seed {seed} turn {turn}");
+                assert_eq!(r.g.sales.len(), 1, "seed {seed} turn {turn}");
+                break;
+            }
+        }
+    }
+    assert!(accepts > 20, "{accepts}");
 }

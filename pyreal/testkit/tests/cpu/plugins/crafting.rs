@@ -513,6 +513,97 @@ fn a_kit_is_made_by_hand_in_two_combines_through_the_client() {
 }
 
 #[test]
+fn ammo_by_hand_reads_the_bow_with_auto_combat_off() {
+    let mut run = world(&[]);
+    run.spawn(vec![ScriptedObject {
+        id: 0x8000_0F41,
+        name: "Longbow".into(),
+        obj_type: item_type::MISSILE_WEAPON,
+        locations: Some(pyreal_rules::slots::loc::MISSILE_WEAPON),
+        worn: true,
+        combat_use: Some(2),
+        ammo_type: Some(1),
+        ..ScriptedObject::default()
+    }]);
+    run.advance(1.5);
+    run.type_line("/ra ammo");
+    run.type_line("/ra ammo make");
+    run.advance(1.0);
+    assert!(
+        printed(&run, "carried for the launcher in hand")
+            && printed(&run, "Make ammo when low is off")
+            && printed(&run, "Make ammo now makes Deadly Arrow"),
+        "{:#?}",
+        run.printed()
+    );
+    assert!(!printed(&run, "There is no bow"), "{:#?}", run.printed());
+}
+
+#[test]
+fn a_full_pack_makes_no_kit() {
+    use pyreal_automation::kits::{SOFT_BANDAGES, TREATED_HYSSOP, TREATED_MANDRAKE};
+    let mut run = world(&[]);
+    let two = |id: u32, name: &str| ScriptedObject {
+        stack: Some(2),
+        ..item(id, name)
+    };
+    run.spawn(vec![
+        two(0x8000_0F21, SOFT_BANDAGES.name),
+        two(0x8000_0F22, TREATED_HYSSOP.name),
+        two(0x8000_0F23, TREATED_MANDRAKE.name),
+    ]);
+    run.spawn(
+        (0..102)
+            .map(|i| item(0x8000_1000 + i, "Leather Cap"))
+            .collect(),
+    );
+    run.advance(1.5);
+    run.type_line("/ra kits floor 0");
+    run.type_line("/ra kits make 1");
+    run.advance(1.0);
+    assert!(
+        printed(
+            &run,
+            "the pack has no free slot for the Combined Hyssop and Mandrake"
+        ),
+        "{:#?}",
+        run.printed()
+    );
+}
+
+#[test]
+fn kits_by_hand_wait_for_a_stopped_run_and_the_low_makers_say_what_they_wait_for() {
+    use pyreal_plugin_api::BotFeature;
+    use pyreal_plugin_host::automation::Ask;
+    let mut run = world(&[]);
+    run.host()
+        .ask_automation(Ask::Switch(BotFeature::Combat, true));
+    run.advance(1.0);
+    run.type_line("/ra kits make 1");
+    run.advance(0.5);
+    assert!(
+        printed(
+            &run,
+            "Kits are made only while the run is stopped, so stop it first."
+        ),
+        "{:#?}",
+        run.printed()
+    );
+    // Make kits when low and Make ammo when low work while the run is going.
+    run.type_line("/ra kits auto on");
+    run.type_line("/ra ammo auto on");
+    run.advance(1.0);
+    run.type_line("/ra kits auto status");
+    run.type_line("/ra ammo auto status");
+    run.advance(0.5);
+    assert!(
+        !printed(&run, "Waiting because the run is stopped."),
+        "{:#?}",
+        run.printed()
+    );
+}
+
+#[test]
 fn the_tinkering_calculators_plan_is_applied_through_the_client_after_an_assessment() {
     use pyreal_automation::tinker::material::STEEL;
     const CAP: u32 = 0x8000_0F31;
@@ -590,4 +681,139 @@ fn the_tinkering_calculators_plan_is_applied_through_the_client_after_an_assessm
     };
     run.advance(1.5);
     assert_eq!(asked(&run), 2, "{:?}", run.sent());
+}
+
+type Stop<'a> = &'a dyn Fn(&mut PluginRun);
+
+/// Kits, ammunition and a tinkering plan made by hand: Stop All, the panic key and RynthSuite
+/// turned off end each before its next combine, and turning it on again starts none.
+#[test]
+fn a_stop_ends_what_is_crafted_by_hand() {
+    use pyreal_automation::kits::{RECIPES, SOFT_BANDAGES, TREATED_HYSSOP, TREATED_MANDRAKE};
+    use pyreal_automation::tinker::material::STEEL;
+    use pyreal_plugin_host::automation::Ask;
+    let few = |id: u32, name: &str| ScriptedObject {
+        stack: Some(5),
+        ..item(id, name)
+    };
+    let bag = |id: u32| ScriptedObject {
+        obj_type: item_type::TINKERING_MATERIAL,
+        material: Some(STEEL),
+        workmanship: Some(8.0),
+        structure: Some(100),
+        target_type: Some(item_type::ARMOR),
+        ..item(id, "Foolproof Steel")
+    };
+    let crafts = [
+        (
+            "kits",
+            vec![
+                few(0x8000_0F21, SOFT_BANDAGES.name),
+                few(0x8000_0F22, TREATED_HYSSOP.name),
+                few(0x8000_0F23, TREATED_MANDRAKE.name),
+            ],
+            vec!["/ra kits floor 0", "/ra kits make 3"],
+            RECIPES[0].steps[0].success,
+        ),
+        (
+            "ammo",
+            vec![
+                ScriptedObject {
+                    obj_type: item_type::MISSILE_WEAPON,
+                    locations: Some(pyreal_rules::slots::loc::MISSILE_WEAPON),
+                    worn: true,
+                    combat_use: Some(2),
+                    ammo_type: Some(1),
+                    ..item(0x8000_0F41, "Longbow")
+                },
+                few(0x8000_0F42, "Bundle of Deadly Arrowheads"),
+                few(0x8000_0F43, "Bundle of Arrowshafts"),
+            ],
+            vec!["/ra ammo make"],
+            "",
+        ),
+        (
+            "tinker",
+            vec![
+                ScriptedObject {
+                    obj_type: item_type::ARMOR,
+                    workmanship: Some(5.0),
+                    material: Some(52),
+                    ints: vec![(105, 5)],
+                    ..item(0x8000_0F31, "Leather Cap")
+                },
+                bag(0x8000_0F32),
+                bag(0x8000_0F33),
+            ],
+            vec![
+                "/ra tinker count steel 2",
+                "/ra tinker assess",
+                "",
+                "/ra tinker apply",
+            ],
+            "Tester successfully applies the Steel Salvage (workmanship 8.00) to the Leather Cap.",
+        ),
+    ];
+    let ask = |a: Ask| move |run: &mut PluginRun| run.host().ask_automation(a);
+    let nothing = |_: &mut PluginRun| {};
+    let off_and_on = |run: &mut PluginRun| {
+        run.host().set_automations_allowed(false);
+        run.advance(3.0);
+        run.host().set_automations_allowed(true);
+    };
+    let hows: [(&str, Stop<'_>, bool); 6] = [
+        ("nothing", &nothing, false),
+        ("Stop All", &ask(Ask::StopAll), false),
+        ("Panic", &ask(Ask::Panic), false),
+        ("RynthSuite off", &off_and_on, false),
+        ("Stop All", &ask(Ask::StopAll), true),
+        ("RynthSuite off", &off_and_on, true),
+    ];
+    for (how, stop, run_on) in hows {
+        // Only ammunition is made by hand with the run on.
+        for (what, held, words, result) in crafts.iter().filter(|c| !run_on || c.0 == "ammo") {
+            let mut run = world(&[]);
+            run.spawn(held.clone());
+            run.advance(1.5);
+            for w in words {
+                if w.is_empty() {
+                    run.advance(2.0);
+                } else {
+                    run.type_line(w);
+                }
+            }
+            if run_on {
+                run.host()
+                    .ask_automation(Ask::Switch(pyreal_plugin_api::BotFeature::Combat, true));
+            }
+            let used = |run: &PluginRun| {
+                run.sent()
+                    .iter()
+                    .filter(|l| l.starts_with("use_with_target"))
+                    .count()
+            };
+            for _ in 0..100 {
+                if used(&run) > 0 {
+                    break;
+                }
+                run.advance(0.05);
+            }
+            stop(&mut run);
+            run.advance(0.2);
+            if *what == "tinker" {
+                run.remove(0x8000_0F32);
+            }
+            if !result.is_empty() {
+                server_line(&mut run, result);
+            }
+            run.advance(20.0);
+            assert_eq!(
+                used(&run) == 1,
+                how != "nothing",
+                "{what} {how}, run on {run_on}: {:?} {:#?}",
+                run.sent(),
+                run.printed()
+            );
+        }
+    }
 }

@@ -169,6 +169,31 @@ pub fn accepted_line(percent: u8) -> String {
     format!("Auto-confirm crafting said Yes to a {percent}% chance.")
 }
 
+/// The free slots of the main pack and the side packs.
+fn free_slots(frame: &HookFrame<'_>) -> u32 {
+    let Some(me) = frame.world.player else {
+        return 0;
+    };
+    let side = frame.view.contained_containers(me);
+    std::iter::once(&me)
+        .chain(side)
+        .map(|p| {
+            let slots = frame
+                .view
+                .items_capacity(*p)
+                .or_else(|| {
+                    let w = frame.world.weenie(*p)?;
+                    w.pwd.items_capacity.map(i32::from)
+                })
+                .unwrap_or(if *p == me { 102 } else { 24 });
+            let slots = usize::try_from(slots).unwrap_or(0);
+            slots.saturating_sub(frame.view.container_contents(*p).len())
+        })
+        .sum::<usize>()
+        .try_into()
+        .unwrap_or(u32::MAX)
+}
+
 impl Native {
     /// The Crafting tab's settings.
     #[must_use]
@@ -369,13 +394,15 @@ pub struct KitsSeen {
 
 impl Native {
     /// Make kits wants the pack, the skills and the chat: a run by hand, or Make kits when low.
+    /// So does ammunition being made, which stops when the pack is full.
     pub(crate) fn kits_wanted(&self) -> bool {
-        self.combat.kits_asked() || self.crafting.kits_when_low
+        self.combat.kits_asked() || self.crafting.kits_when_low || self.combat.crafting()
     }
 
     /// The run going, which is RynthAi's macro running for Make kits.
     pub(crate) fn kits_run_on(&self) -> bool {
-        self.world.obs.run_going && self.engine.is_on(pyreal_plugin_api::BotFeature::Combat)
+        self.engine.phase() == pyreal_automation::Phase::Running
+            && self.engine.is_on(pyreal_plugin_api::BotFeature::Combat)
     }
 
     /// What Make kits uses and makes, carried and not worn, and the craft questions about the
@@ -410,6 +437,7 @@ impl Native {
                 })
             })
             .collect();
+        self.combat.set_pack_room(free_slots(frame));
         self.world.obs.craft_questions = frame
             .world
             .crafting

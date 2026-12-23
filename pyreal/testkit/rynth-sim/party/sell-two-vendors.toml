@@ -1,0 +1,68 @@
+name = "sell-two-vendors"
+about = "Auto-Sell with a pack of caps: the grocer buys none of them, so the blacksmith is asked next and buys them all."
+minutes = 7
+console_after = ["set-accountaccess sim1 Developer"]
+
+[[player]]
+name = "Marcus"
+recipe = "heavy-shield"
+at = "0xA9B40019 84 7.1 94"
+items = [
+  { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 },
+  { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 },
+  { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 },
+  { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 },
+  { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 },
+  { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 },
+  { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 },
+  { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 },
+  { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 },
+  { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 },
+  { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 },
+  { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 }, { class = 45 },
+]
+
+[player.settings.auto_loot]
+profile = "P.utl"
+
+[player.files]
+"Loot/P.utl" = "UTL\r\n1\r\n1\r\nCaps\r\n\r\n0;3;1\r\n18\r\n^Leather Cap$\r\n1\r\n"
+
+[[player.step]]
+after = 12
+act = ["on vendor_trip"]
+
+[[player.step]]
+after = 240
+act = []
+
+[[player]]
+name = "Penny"
+recipe = "two-handed"
+at = "0xA9B40019 88 7.1 94"
+
+[[player.step]]
+after = 6
+act = ["say @create 714", "say @create 712"]
+
+[[player.step]]
+after = 240
+act = []
+
+[[expect]]
+about = "The grocer was asked once"
+who = "Marcus"
+log = "does not buy"
+at_most = 1
+
+[[expect]]
+about = "The caps were all sold in one trip"
+who = "Marcus"
+log = "Sold 95 items to"
+at_least = 1
+
+[[expect]]
+about = "None was left out for want of an appraisal"
+who = "Marcus"
+log = "it could not be appraised"
+at_most = 0

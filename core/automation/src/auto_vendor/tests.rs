@@ -17,6 +17,8 @@ use super::{
     grouped, AutoVendor, Carried, Counter, Listing, Out, Seen, VendorSettings, Wanted, MAX_FAILURES,
 };
 
+mod random;
+
 const NOTE: u32 = 0x0004_0000;
 
 fn secs(s: u64) -> Duration {

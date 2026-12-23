@@ -265,6 +265,266 @@ fn an_item_the_vendor_would_not_buy_is_kept_and_not_offered_again() {
     ));
 }
 
+/// The walks to each vendor so far.
+fn walks(e: &Errands) -> Vec<u32> {
+    e.commands()
+        .iter()
+        .filter_map(|c| match c {
+            Command::WalkTo { object, .. } => Some(*object),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_vendor_that_buys_none_of_the_list_is_visited_once_and_the_next_one_tried() {
+    let mut inv = filling();
+    inv.packs[0].slots = 8;
+    // The vendor buys no weapons, and nobody else is about.
+    let mut e = errands(inv.clone(), SellSettings::default());
+    e.buys = crate::sample_loot::GEM;
+    e.run(600);
+    assert_eq!(walks(&e), [VENDOR]);
+    assert!(
+        notes(&e).contains(&"Auto-Sell: No vendor in sight buys the items to sell.".to_owned()),
+        "{:?}",
+        notes(&e)
+    );
+    // With another vendor in sight, that one is asked next.
+    let mut other = vendor(40.0);
+    other.id = VENDOR + 1;
+    other.name = "Agnes the Jeweler".into();
+    inv.vendors.push(other);
+    let mut e = errands(inv, SellSettings::default());
+    e.buys = crate::sample_loot::GEM;
+    e.run(600);
+    assert_eq!(walks(&e), [VENDOR, VENDOR + 1]);
+}
+
+#[test]
+fn a_vendor_who_shows_no_wares_is_not_asked_again_at_once() {
+    let mut e = errands(filling(), SellSettings::default());
+    e.serving = false;
+    for _ in 0..3000 {
+        e.run(1);
+        for id in e.world.outstanding().to_vec() {
+            let uses =
+                e.world.sent.iter().any(|(i, a)| {
+                    *i == id && matches!(a.body, crate::Body::Command(Command::Use(_)))
+                });
+            if uses {
+                e.world.answer(id, Err("refused (0x0410)".into()));
+            } else {
+                e.serve();
+            }
+        }
+    }
+    // Five minutes: once every two.
+    assert_eq!(walks(&e), [VENDOR; 3]);
+}
+
+#[test]
+fn wares_that_take_the_last_steps_to_the_vendor_to_show_are_waited_for() {
+    let mut e = errands(filling(), SellSettings::default());
+    for _ in 0..200 {
+        if e.inv.shop.is_none() {
+            e.run(1);
+        }
+    }
+    let shop = e.inv.shop.take();
+    assert!(shop.is_some());
+    e.run(40);
+    e.inv.shop = shop;
+    e.run(20);
+    assert!(
+        e.commands().iter().any(|c| matches!(c, Command::Sell(_))),
+        "{:?}",
+        notes(&e)
+    );
+}
+
+#[test]
+fn a_vendor_who_misses_the_first_ask_is_asked_again() {
+    let mut e = errands(filling(), SellSettings::default());
+    for _ in 0..200 {
+        if e.inv.shop.is_none() {
+            e.run(1);
+        }
+    }
+    assert!(e.inv.shop.take().is_some());
+    e.run(100);
+    let asks = |e: &Errands| {
+        let used = |c: &&Command| matches!(c, Command::Use(VENDOR));
+        e.commands().iter().filter(used).count()
+    };
+    assert_eq!(asks(&e), 2);
+    assert!(e.commands().iter().any(|c| matches!(c, Command::Sell(_))));
+    // One who never shows them is asked three times, once a trip.
+    let mut e = errands(filling(), SellSettings::default());
+    for _ in 0..600 {
+        e.run(1);
+        e.inv.shop = None;
+    }
+    assert_eq!(asks(&e), 3, "{:?}", notes(&e));
+    assert_eq!(walks(&e), [VENDOR]);
+}
+
+#[test]
+fn a_vendor_asked_while_the_character_is_busy_is_asked_again() {
+    let mut e = errands(filling(), SellSettings::default());
+    e.serving = false;
+    let mut busy = 0;
+    for _ in 0..300 {
+        e.run(1);
+        for id in e.world.outstanding().to_vec() {
+            let uses =
+                e.world.sent.iter().any(|(i, a)| {
+                    *i == id && matches!(a.body, crate::Body::Command(Command::Use(_)))
+                });
+            if uses && busy < 2 {
+                busy += 1;
+                e.world.answer(id, Err("You're too busy!".into()));
+            } else {
+                e.serve();
+            }
+        }
+    }
+    assert_eq!(busy, 2);
+    assert_eq!(walks(&e), [VENDOR]);
+    assert!(
+        e.commands().iter().any(|c| matches!(c, Command::Sell(_))),
+        "{:?}",
+        notes(&e)
+    );
+}
+
+#[test]
+fn a_sale_is_no_bigger_than_the_free_slots_hold_in_pyreals() {
+    let mut inv = inventory(14);
+    for i in 0..12 {
+        let mut t = thing(0x5000_0200 + i, "Gold Crown", ME);
+        t.mark = Some(Mark::Junk);
+        t.value = 10_000;
+        put(&mut inv, t);
+    }
+    inv.vendors.push(vendor(10.0));
+    let mut e = errands(inv, SellSettings::default());
+    e.run(100);
+    let batches: Vec<usize> = e
+        .commands()
+        .iter()
+        .filter_map(|c| match c {
+            Command::Sell(v) => Some(v.len()),
+            _ => None,
+        })
+        .collect();
+    // Two free slots hold 50,000 pyreals, and each sale frees more.
+    assert_eq!(batches, [5, 7]);
+}
+
+#[test]
+fn a_sale_the_pyreals_have_no_room_for_is_tried_again_later() {
+    let mut inv = inventory(3);
+    for i in 0..3 {
+        let mut t = thing(0x5000_0200 + i, "Gold Crown", ME);
+        t.mark = Some(Mark::Junk);
+        t.value = 1000 * (3 - i);
+        put(&mut inv, t);
+    }
+    inv.vendors.push(vendor(10.0));
+    let mut e = errands(inv, SellSettings::default());
+    e.serving = false;
+    let mut offered = Vec::new();
+    for _ in 0..2000 {
+        e.run(1);
+        for id in e.world.outstanding().to_vec() {
+            let sale = e.world.sent.iter().find_map(|(i, a)| match &a.body {
+                crate::Body::Command(Command::Sell(v)) if *i == id => Some(v.clone()),
+                _ => None,
+            });
+            match sale {
+                Some(v) => {
+                    offered.push(v);
+                    e.world.answer(id, Err("refused (0x0410)".into()));
+                }
+                None => e.serve(),
+            }
+        }
+    }
+    // The cheapest alone, once a trip, two minutes apart.
+    assert!(offered.len() >= 2 && offered.len() <= 3, "{offered:?}");
+    assert!(offered.iter().all(|v| *v == [0x5000_0202]), "{offered:?}");
+    assert!(notes(&e).contains(
+        &"Auto-Sell: The pack has too few free slots for the pyreals, so Thomas the Shopkeeper would not buy the last 3 items. Free a slot to sell them.".to_owned()
+    ), "{:?}", notes(&e));
+}
+
+#[test]
+fn a_pause_that_drops_a_waiting_action_does_not_stall_the_trip() {
+    let mut inv = inventory(8);
+    for i in 0..7 {
+        let mut t = thing(0x5000_0200 + i, "Rusty Sword", ME);
+        t.mark = Some(Mark::Junk);
+        t.appraised = false;
+        put(&mut inv, t);
+    }
+    inv.vendors.push(vendor(10.0));
+    let mut e = errands(inv, SellSettings::default());
+    let mut pauses = 0;
+    let mut read = 0;
+    for _ in 0..300 {
+        e.run(1);
+        let waits = |l: &crate::LogLine| l.text.contains("waits a moment");
+        let held = e.engine.log().lines().skip(read).any(waits);
+        read = e.engine.log().lines().count();
+        if held {
+            pauses += 1;
+            e.engine.pause(&mut e.world);
+            e.run(5);
+            e.engine.resume();
+        }
+    }
+    assert!(pauses > 0, "an action was held back");
+    let sold: usize = e
+        .commands()
+        .iter()
+        .map(|c| match c {
+            Command::Sell(v) => v.len(),
+            _ => 0,
+        })
+        .sum();
+    assert_eq!(sold, 7, "{:?}", notes(&e));
+}
+
+/// A pause stops the walk to the vendor where it is, and a resume walks on at once.
+#[test]
+fn a_pause_on_the_way_to_the_vendor_does_not_lose_the_trip() {
+    let mut inv = inventory(8);
+    for i in 0..7 {
+        let mut t = thing(0x5000_0200 + i, "Rusty Sword", ME);
+        t.mark = Some(Mark::Junk);
+        put(&mut inv, t);
+    }
+    inv.vendors.push(vendor(10.0));
+    let mut e = errands(inv, SellSettings::default());
+    let walks = |e: &Errands| {
+        let walk = |l: &&crate::LogLine| l.text.contains("walking to Thomas the Shopkeeper");
+        e.engine.log().lines().filter(walk).count()
+    };
+    for _ in 0..50 {
+        if walks(&e) > 0 {
+            break;
+        }
+        e.run(1);
+    }
+    assert_eq!(walks(&e), 1, "{:?}", notes(&e));
+    e.engine.pause(&mut e.world);
+    e.run(5);
+    e.engine.resume();
+    e.run(5);
+    assert_eq!(walks(&e), 2, "{:?}", notes(&e));
+}
+
 #[test]
 fn a_big_sell_list_is_made_over_ticks_inside_the_budget_and_sold_in_batches() {
     let mut inv = inventory(62);
@@ -659,6 +919,41 @@ fn an_item_to_sell_is_appraised_first_and_kept_when_its_appraisal_never_comes() 
     assert!(notes(&e).contains(
         &"Auto-Sell: Auto-Sell keeps the Rusty Mace: it could not be appraised.".to_owned()
     ));
+}
+
+#[test]
+fn an_item_judged_while_the_sell_list_is_made_is_appraised_and_sold_too() {
+    let mut inv = inventory(8);
+    let ids: Vec<u32> = (0..6).map(|i| 0x5000_0400 + i).collect();
+    for id in &ids {
+        let mut t = thing(*id, "Leather Cap", ME);
+        t.appraised = false;
+        put(&mut inv, t);
+    }
+    inv.items.get_mut(&ids[0]).expect("there").mark = Some(Mark::Junk);
+    inv.vendors.push(vendor(30.0));
+    let mut e = errands(inv, SellSettings::default());
+    for _ in 0..200 {
+        e.run(1);
+        if !e.commands().is_empty() {
+            break;
+        }
+    }
+    assert_eq!(e.commands(), [Command::Appraise(ids[0])]);
+    for id in &ids {
+        e.inv.items.get_mut(id).expect("there").mark = Some(Mark::Junk);
+    }
+    e.run(150);
+    let sold: Vec<u32> = e
+        .commands()
+        .into_iter()
+        .filter_map(|c| match c {
+            Command::Sell(v) => Some(v),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(sold, ids, "{:?}", notes(&e));
 }
 
 fn kept(rule: &str, how: KeepMatch) -> KeptBy {

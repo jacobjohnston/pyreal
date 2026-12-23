@@ -39,6 +39,12 @@ const PYREAL: u32 = 273;
 /// A container's and a focus's object classes.
 const CONTAINER: u32 = 10;
 pub(super) const FOCUS: u32 = 38;
+
+/// A magic focus. The server makes the four foci containers, so their class alone doesn't tell.
+fn is_focus(w: &pyreal_client_model::Weenie) -> bool {
+    crate::reads::class_of(w).0 == FOCUS || w.pwd.name.starts_with("Foci of ")
+}
+
 /// How often the pack is looked at while nothing waits to be judged, in seconds.
 const LOOK_EVERY: f64 = 0.1;
 /// The most command words kept for the next frame.
@@ -320,6 +326,10 @@ pub struct Vendoring {
     seen_at: Option<f64>,
     /// The engine's looting, walking and errands are held for it.
     holding: bool,
+    /// The use that opens a vendor, in the host's queue or sent.
+    using: Option<i64>,
+    /// A stop came while a vendor was being opened, so the walk up to it is let go.
+    let_go: bool,
 }
 
 impl Vendoring {
@@ -363,6 +373,7 @@ impl Vendoring {
 
     /// The player's Stop All or Panic.
     pub fn cancel(&mut self) {
+        self.let_go |= self.core.opening().is_some();
         self.core.cancel();
         self.words.clear();
         self.answers.clear();
@@ -561,6 +572,7 @@ impl Native {
             && v.words.is_empty()
             && v.answers.is_empty()
             && v.refused.is_empty()
+            && !v.let_go
             && !v.holding
             && !v.core.holds(now)
             && !v.core.looking();
@@ -576,6 +588,9 @@ impl Native {
             return;
         }
         let mut outs = Vec::new();
+        if std::mem::take(&mut self.vendoring.let_go) {
+            outs.push(Out::LetGo);
+        }
         for r in std::mem::take(&mut self.vendoring.answers) {
             outs.extend(self.vendoring.core.answered(&r, now));
         }
@@ -816,6 +831,13 @@ impl Native {
         }
     }
 
+    /// Take back the use that opens a vendor, so one still waiting its turn is never sent.
+    fn drop_use(&mut self, actions: &mut crate::actions::ActionQueue) {
+        if let Some(id) = self.vendoring.using.take() {
+            actions.drop_action(NATIVE, id);
+        }
+    }
+
     /// Carry out what AutoVendor asked.
     fn vendor_carry(
         &mut self,
@@ -846,6 +868,11 @@ impl Native {
                         Command::Buy(_) => Some(false),
                         _ => None,
                     };
+                    // One try to open a vendor at a time: the last one no longer waits its turn.
+                    let uses = matches!(cmd, Command::Use(_));
+                    if uses {
+                        self.drop_use(actions);
+                    }
                     match (send(cmd, frame, actions), sells) {
                         (Ok(id), Some(sell)) => {
                             self.vendoring.lists.insert(id, sell);
@@ -854,7 +881,11 @@ impl Native {
                         (Err(why), None) => {
                             cat_log!(debug, "automation", LogCat::Vendor, "AutoVendor: {why}")
                         }
-                        (Ok(_), None) => {}
+                        (Ok(id), None) => {
+                            if uses {
+                                self.vendoring.using = Some(id);
+                            }
+                        }
                     }
                 }
                 Out::Clear { sell } => {
@@ -862,6 +893,7 @@ impl Native {
                 }
                 // A use that walks the character up is let go by a turn of one degree.
                 Out::LetGo => {
+                    self.drop_use(actions);
                     if let Some(h) = self.world.obs.heading {
                         frame.nav(NavRequest::Heading((h + 359.0) % 360.0));
                     }
@@ -910,7 +942,7 @@ impl Native {
                     pack_slot: world.needs_pack_slot(p.iid),
                     container: world
                         .weenie(p.iid)
-                        .is_some_and(|w| crate::reads::class_of(w).0 == CONTAINER),
+                        .is_some_and(|w| crate::reads::class_of(w).0 == CONTAINER && !is_focus(w)),
                     wanted,
                 }
             })
@@ -943,9 +975,7 @@ impl Native {
                 || world
                     .inventory(id)
                     .is_some_and(|i| !i.items.is_empty() || !i.containers.is_empty()),
-            focus: world
-                .weenie(id)
-                .is_some_and(|w| crate::reads::class_of(w).0 == FOCUS),
+            focus: world.weenie(id).is_some_and(is_focus),
             place: place.to_owned(),
             order,
         };
