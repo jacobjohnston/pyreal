@@ -63,6 +63,12 @@ fn lamp_retail(l: Lamp) -> vec3<f32> {
 // The most lamps a cluster holds.
 const CLUSTER_MOST: u32 = 48u;
 
+// Where lamp `i`'s words of this frame lie in the clusters' lamp lists: after the last list, six a
+// lamp (`renderer::LAMP_NOW_WORDS`).
+fn lamp_now_at(i: u32) -> u32 {
+    return frame.cluster.x * frame.cluster.y * frame.cluster.z * CLUSTER_MOST + i * 6u;
+}
+
 // A room's whole light (retail's one) for its lamps, scene units (`renderer::room_lamp_scale`).
 fn room_whole() -> vec3<f32> {
     return vec3<f32>(frame.indoor_light.w);

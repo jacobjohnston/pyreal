@@ -11,11 +11,12 @@ fn ign(p: vec2<f32>) -> f32 {
     return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 5.83715e-3))));
 }
 
-// The `k`th of `n` points of a Vogel disc of radius one, turned by `phi`.
-fn vogel(k: u32, n: u32, phi: f32) -> vec2<f32> {
-    let r = sqrt((f32(k) + 0.5) / f32(n));
-    let a = f32(k) * 2.39996323 + phi;
-    return vec2<f32>(cos(a), sin(a)) * r;
+// The golden angle's cosine and sine: how far one point of a Vogel disc is turned from the last.
+const GOLDEN: vec2<f32> = vec2<f32>(-0.73736888, 0.67549029);
+
+// The way to a Vogel disc's next point from the way to one.
+fn vogel_next(way: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(way.x * GOLDEN.x - way.y * GOLDEN.y, way.x * GOLDEN.y + way.y * GOLDEN.x);
 }
 
 // Cascade `c`'s quarter of the atlas: its lowest corner in uv.
@@ -46,11 +47,14 @@ fn cascade_light(c: u32, world: vec3<f32>, n: vec3<f32>, noise: f32) -> f32 {
     let texel_uv = frame.shadow.x;
     // The blocker search: what lies between the point and the sun within a few metres of it.
     let search = clamp(4.0 * frame.shadow.w / max(texel, 1e-4), 2.0, 16.0) * texel_uv;
+    let first = vec2<f32>(cos(noise * 6.2831853), sin(noise * 6.2831853));
+    var way = first;
     var blockers = 0.0;
     var count = 0.0;
     for (var k = 0u; k < 8u; k++) {
         // Kept a texel inside the quarter: `hi` itself is the next cascade's first texel.
-        let uv = clamp(s.xy + vogel(k, 8u, noise * 6.2831853) * search, lo, hi - vec2<f32>(texel_uv));
+        let uv = clamp(s.xy + way * sqrt((f32(k) + 0.5) / 8.0) * search, lo, hi - vec2<f32>(texel_uv));
+        way = vogel_next(way);
         let d = textureLoad(shadow_atlas, vec2<i32>(uv * vec2<f32>(textureDimensions(shadow_atlas))), 0);
         if (d < s.z) {
             blockers += d;
@@ -66,10 +70,12 @@ fn cascade_light(c: u32, world: vec3<f32>, n: vec3<f32>, noise: f32) -> f32 {
     let radius = clamp(gap * frame.shadow.w / texel, 1.5, 14.0) * texel_uv;
     let bias = texel * (1.0 + 2.0 * (1.0 - ndl)) / range;
     var lit = 0.0;
+    way = first;
     for (var k = 0u; k < 16u; k++) {
         // Half a texel inside, so the filter's 2x2 footprint stays in the quarter.
-        let uv = clamp(s.xy + vogel(k, 16u, noise * 6.2831853) * radius, lo + vec2<f32>(texel_uv * 0.5),
+        let uv = clamp(s.xy + way * sqrt((f32(k) + 0.5) / 16.0) * radius, lo + vec2<f32>(texel_uv * 0.5),
                        hi - vec2<f32>(texel_uv * 0.5));
+        way = vogel_next(way);
         lit += textureSampleCompareLevel(shadow_atlas, shadow_cmp, uv, s.z - bias);
     }
     return lit / 16.0;
@@ -124,11 +130,13 @@ fn contact_shadow(world_in: vec3<f32>, n: vec3<f32>, depth: f32, px: vec2<f32>) 
     // Off the surface, and past what the depth buffer's own steps across a slope could hide.
     let world = world_in + n * (0.02 + depth * 0.002);
     let slack = 0.03 + depth * 0.006;
+    // The ray on screen: a start and a way, both before the divide.
+    let start = frame.view_proj * vec4<f32>(world, 1.0);
+    let toward_sun = frame.view_proj * vec4<f32>(frame.sun_dir.xyz, 0.0);
     var shadow = 0.0;
     for (var k = 0u; k < steps; k++) {
         let t = (f32(k) + noise) / f32(steps) * len;
-        let p = world + frame.sun_dir.xyz * t;
-        let clip = frame.view_proj * vec4<f32>(p, 1.0);
+        let clip = start + toward_sun * t;
         if (clip.w <= 0.0) {
             break;
         }

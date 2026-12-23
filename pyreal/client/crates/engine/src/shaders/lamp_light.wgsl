@@ -19,49 +19,11 @@ struct LampLight {
 // How brightly a lamp's glowing part shows, in multiples of its surface's colour on screen.
 const LAMP_GLOW: f32 = 1.5;
 
-// Gradient noise at `t`, about -1 to 1, for a flame's `seed` and `channel` (render-hifi's flicker).
-fn flame_noise(seed: u32, channel: u32, t: f32) -> f32 {
-    let at = floor(t);
-    let f = t - at;
-    let i = u32(i32(at));
-    var h0 = i * 0x9E3779B1u + seed + channel * 0x85EBCA77u;
-    var h1 = (i + 1u) * 0x9E3779B1u + seed + channel * 0x85EBCA77u;
-    h0 = (h0 ^ (h0 >> 15u)) * 0xC2B2AE3Du;
-    h0 = (h0 ^ (h0 >> 13u)) * 0x27D4EB2Fu;
-    h0 ^= h0 >> 16u;
-    h1 = (h1 ^ (h1 >> 15u)) * 0xC2B2AE3Du;
-    h1 = (h1 ^ (h1 >> 13u)) * 0x27D4EB2Fu;
-    h1 ^= h1 >> 16u;
-    let a = (f32(h0) / 4294967295.0 * 4.0 - 2.0) * f;
-    let b = (f32(h1) / 4294967295.0 * 4.0 - 2.0) * (f - 1.0);
-    let s = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-    return clamp(a + (b - a) * s, -1.0, 1.0);
-}
-
-// What a flickering lamp's colour is multiplied by now (render-hifi's Flame Flicker): a flame's
-// band-limited dance, faster the smaller it is, ducking in gusts; embers' slow breath. Less light
-// is redder light.
-fn flicker(kind: u32, seed: u32, range: f32) -> vec3<f32> {
-    if (kind == 0u) {
-        return vec3<f32>(1.0);
-    }
-    let t = frame.sun_light.w;
-    var k = 1.0;
-    if (kind == 1u || kind == 3u) {
-        // A flame about a twentieth as wide as its light reaches; a creature of fire's (3) twice
-        // as quick and deeper, ducking harder and oftener, as a candle flutters.
-        let lively = kind == 3u;
-        let size = clamp(range / 1.5 * 0.05, 0.03, 2.0);
-        let pulse = clamp(select(1.5, 3.0, lively) / sqrt(size), select(0.8, 2.0, lively), select(4.0, 8.0, lively));
-        let wander = flame_noise(seed, 0u, t * pulse) * 0.57 + flame_noise(seed, 1u, t * pulse * 2.13) * 0.29
-            + flame_noise(seed, 2u, t * pulse * 4.37) * 0.14;
-        let gust = max(flame_noise(seed, 3u, t * select(0.31, 0.9, lively)) - 0.25, 0.0) / 0.75;
-        k = 1.0 + select(0.32, 0.5, lively) * wander - select(0.14, 0.3, lively) * gust * gust;
-    } else {
-        k = 1.0 + 0.24 * flame_noise(seed, 7u, t * 0.35) + 0.08 * flame_noise(seed, 8u, t * 0.9);
-    }
-    let d = k - 1.0;
-    return k * vec3<f32>(1.0, max(1.0 + 0.35 * d, 0.0), max(1.0 + 0.8 * d, 0.0));
+// What the cluster build worked out for lamp `i` this frame (`clusters.wgsl`): from 0 how far its
+// light has swayed, from 3 what its flicker multiplies its colour by.
+fn lamp_now(i: u32, from_word: u32) -> vec3<f32> {
+    let at = lamp_now_at(i) + from_word;
+    return bitcast<vec3<f32>>(vec3<u32>(cluster_lamps[at], cluster_lamps[at + 1u], cluster_lamps[at + 2u]));
 }
 
 // The cluster holding target pixel `px` at view distance `depth`, or none past the last slice.
@@ -76,17 +38,6 @@ fn cluster_of(px: vec2<f32>, depth: f32) -> u32 {
     let tile = vec2<u32>(px / f32(frame.lists.y));
     let t = min(tile, frame.cluster.xy - 1u);
     return t.x + t.y * frame.cluster.x + s * frame.cluster.x * frame.cluster.y;
-}
-
-// A lamp's flicker; a steady authored lamp in a room flickers as a flame does by the rooms' share
-// of it (`frame.rooms_sway.y`).
-fn room_flicker(l: Lamp) -> vec3<f32> {
-    let kind = l.flags & 255u;
-    let share = frame.rooms_sway.y;
-    if (kind == 0u && share > 0.0 && (l.flags & 256u) != 0u && (l.flags & LAMP_AUTHORED) != 0u) {
-        return mix(vec3<f32>(1.0), flicker(1u, l.slot >> 8u, l.range), share);
-    }
-    return flicker(kind, l.slot >> 8u, l.range);
 }
 
 // A lamp's light as the client lights a room, unshadowed and steady, in its own colour space:
@@ -168,27 +119,7 @@ fn lamp_light(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32, f0: vec3
     let count = cluster_counts[cluster];
     var shadow = vec4<f32>(1.0);
     if (traced && has(F_LAMP_RAYS)) {
-        // The half-size shadows, a tent over the four texels round the pixel.
-        let h = px * 0.5 - 0.5;
-        let b = vec2<i32>(floor(h));
-        let f = h - floor(h);
-        let last = vec2<i32>(textureDimensions(lamp_shadow)) - 1;
-        // Each texel counts by its nearness and by how like the pixel's its depth is, so no
-        // shadow (or light) crosses an edge.
-        var sum = vec4<f32>(0.0);
-        var weight = 0.0;
-        let here = textureLoad(g_depth, vec2<i32>(px), 0);
-        for (var k = 0; k < 4; k++) {
-            let o = vec2<i32>(k & 1, k >> 1u);
-            let t = clamp(b + o, vec2<i32>(0), last);
-            let dt = textureLoad(g_depth, min(t * 2, vec2<i32>(frame.params.zw) - 1), 0);
-            let near = select(1.0 - f.x, f.x, o.x == 1) * select(1.0 - f.y, f.y, o.y == 1);
-            let like = exp(-abs(dt - here) / max(here * 0.02, 1e-7));
-            let w = near * like + 1e-4;
-            sum += textureLoad(lamp_shadow, t, 0) * w;
-            weight += w;
-        }
-        shadow = sum / weight;
+        shadow = half_size(lamp_shadow, px);
     }
     // Retail's sum of a room's lamps (each its colour over the distance), as the physical light's
     // floor indoors.
@@ -200,15 +131,16 @@ fn lamp_light(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32, f0: vec3
     var outdoors = vec3<f32>(0.0);
     var mirrored = vec3<f32>(0.0);
     for (var k = 0u; k < count; k++) {
-        let l = lamps[cluster_lamps[cluster * CLUSTER_MOST + k]];
+        let at = cluster_lamps[cluster * CLUSTER_MOST + k];
+        let l = lamps[at];
         // A lamp in a room lights the rooms; one outdoors, the outdoors.
-        if (((l.flags & 256u) != 0u) != indoor || !lamp_reaches(l, world)) {
+        if (((l.flags & 256u) != 0u) != indoor) {
             continue;
         }
-        let to = lamp_at(l, world) + lamp_sway(l, frame.sun_light.w) - world;
+        let to = lamp_at(l, world) + lamp_now(at, 0u) - world;
         let d2 = max(dot(to, to), 1e-4);
         let d = sqrt(d2);
-        if (d >= l.range) {
+        if (d >= l.range || !lamp_reaches(l, world)) {
             continue;
         }
         let dir = to / d;
@@ -228,7 +160,7 @@ fn lamp_light(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32, f0: vec3
         } else if (volume) {
             lit = 1.0;
         }
-        let flame = room_flicker(l);
+        let flame = lamp_now(at, 3u);
         // Lamps alike in one place (a fixture placed twice) are one record, counted for each.
         let copies = lamp_copies(l);
         var vis = 1.0;

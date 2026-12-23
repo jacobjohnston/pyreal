@@ -70,8 +70,10 @@ pub const FAR_ROOM: u32 = 150_000;
 const CLUMP_SIZE: u64 = 32;
 /// The bytes of the placement's parameters (`cover.wgsl` `CoverParams`).
 const PARAMS_SIZE: usize = 208;
-/// Blades a clump and segments a blade, near and far (`cover_draw.wgsl` `vs_blade`).
+/// Blades a clump and segments a blade (`cover_draw.wgsl` `BLADE_SEGMENTS`): near, near clumps
+/// far enough off that fewer segments look the same (`blades.wgsl` `BLADE_STRAY`), and far.
 pub const NEAR_BLADES: (u32, u32) = (5, 4);
+pub const MIDDLE_BLADES: (u32, u32) = (5, 2);
 pub const FAR_BLADES: (u32, u32) = (3, 1);
 /// Metres a side of the grass's tiles (`blades.wgsl` `BLADE_TILE`).
 const BLADE_TILE: f32 = 8.0;
@@ -88,10 +90,25 @@ pub const STONE_CORNERS: u32 = 54;
 const FLOWER_CANDIDATES: f32 = 3.5;
 const STONE_CANDIDATES: f32 = 5.0;
 
-/// The corners of a clump of `blades` blades of `segments` segments.
+/// The indices a clump of `blades` blades of `segments` segments is drawn with.
 #[must_use]
 pub const fn clump_corners((blades, segments): (u32, u32)) -> u32 {
     blades * (6 * (segments - 1) + 3)
+}
+
+/// A clump's triangles, two a segment and one at the tip: a blade's corners stand in pairs up it,
+/// left then right, its tip last, so each is worked out once.
+#[must_use]
+pub fn blade_indices((blades, segments): (u32, u32)) -> Vec<u32> {
+    let corners = 2 * segments + 1;
+    (0..blades)
+        .flat_map(|b| {
+            let at = b * corners;
+            (0..segments - 1)
+                .flat_map(move |s| [0, 1, 2, 2, 1, 3].map(|c| at + s * 2 + c))
+                .chain([3, 2, 1].map(move |c| at + corners - c))
+        })
+        .collect()
 }
 
 /// How far the grass's near clumps and its far ones reach at a reach's share and a detail scale,
@@ -453,15 +470,20 @@ pub struct Cover {
     pub draw_group: wgpu::BindGroup,
     /// The draws, in the arguments' order: (kind, level).
     pub draws: Vec<(usize, usize)>,
+    /// Each draw's material.
+    pub materials: Vec<u32>,
     /// The placement's tiles, all kinds'.
     tiles: u32,
     /// Each terrain type's ground colour (linear; w 1 where known) and its buffer.
     ground_colours: [[f32; 4]; GROUND_TYPES],
     grounds_buf: wgpu::Buffer,
-    /// The grass under it: its clumps, their counts and their two draws (near, far).
+    /// The grass under it: its clumps, their counts and their draws (near, middle, far; then the
+    /// flowers' and the stones').
     clumps: wgpu::Buffer,
     clump_counts: wgpu::Buffer,
-    pub blade_args: wgpu::Buffer,
+    blade_args: wgpu::Buffer,
+    /// The near clumps' indices, the middle ones' and the far ones' ([`blade_indices`]).
+    blade_corners: wgpu::Buffer,
     /// The grass's near and far reach, metres, its candidates a square metre near and far, and
     /// its tiles across.
     blades: [f32; 4],
@@ -735,6 +757,7 @@ impl Cover {
         let mut records = Vec::with_capacity(kinds.len() * KIND_SIZE);
         let mut base = 0u32;
         let mut draws = Vec::new();
+        let mut drawn_with = Vec::new();
         let mut args = Vec::new();
         let mut counters = Vec::new();
         let mut tiles = 0u32;
@@ -773,8 +796,9 @@ impl Cover {
             records.extend(words(&[across, tiles, 0, 0]));
             tiles = tiles.saturating_add(across * across);
             for (l, level) in kind.draws.iter().enumerate() {
-                for &(first_index, count, _) in level {
+                for &(first_index, count, material) in level {
                     draws.push((k, l));
+                    drawn_with.push(material);
                     args.extend(words(&[count, 0, first_index, 0, bases[l]]));
                     counters.extend(words(&[first + u32::try_from(l).unwrap_or(0), caps[l]]));
                 }
@@ -834,24 +858,43 @@ impl Cover {
         );
         let clump_counts = buffer(
             "cover grass counts",
-            16,
+            24,
             U::STORAGE | U::COPY_DST | U::COPY_SRC,
         );
         let blade_args = buffer(
             "cover grass draws",
-            64,
+            92,
             U::STORAGE | U::INDIRECT | U::COPY_DST,
         );
+        let corners: Vec<u32> = [NEAR_BLADES, MIDDLE_BLADES, FAR_BLADES]
+            .into_iter()
+            .flat_map(blade_indices)
+            .collect();
+        let blade_corners = buffer(
+            "cover grass corners",
+            corners.len() as u64 * 4,
+            U::INDEX | U::COPY_DST,
+        );
+        gpu.queue.write_buffer(&blade_corners, 0, &words(&corners));
+        let (near_corners, middle_corners) =
+            (clump_corners(NEAR_BLADES), clump_corners(MIDDLE_BLADES));
         gpu.queue.write_buffer(
             &blade_args,
             0,
             &words(&[
-                clump_corners(NEAR_BLADES),
+                near_corners,
                 0,
+                0,
+                0,
+                0,
+                middle_corners,
+                0,
+                near_corners,
                 0,
                 0,
                 clump_corners(FAR_BLADES),
                 0,
+                near_corners + middle_corners,
                 0,
                 NEAR_ROOM,
                 FLOWER_CORNERS,
@@ -927,12 +970,14 @@ impl Cover {
             clearings,
             draw_group,
             draws,
+            materials: drawn_with,
             tiles,
             ground_colours,
             grounds_buf,
             clumps,
             clump_counts,
             blade_args,
+            blade_corners,
             blades,
             blade_tiles,
             scatter,
@@ -1177,11 +1222,31 @@ impl Cover {
         );
     }
 
-    /// The grass's clumps placed last frame, near and far, read back (blocking).
-    pub fn read_clumps(&self, gpu: &Gpu) -> (u32, u32) {
-        let b = gpu.read_buffer(&self.clump_counts, 0, 8);
+    /// Draws the grass's clumps with `blades`, then the flowers and the stones, the draws' group
+    /// bound. Leaves the pass its own index buffer.
+    pub fn draw_grass(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        blades: &wgpu::RenderPipeline,
+        flowers: &wgpu::RenderPipeline,
+        stones: &wgpu::RenderPipeline,
+    ) {
+        pass.set_pipeline(blades);
+        pass.set_index_buffer(self.blade_corners.slice(..), wgpu::IndexFormat::Uint32);
+        for at in [0, 20, 40] {
+            pass.draw_indexed_indirect(&self.blade_args, at);
+        }
+        pass.set_pipeline(flowers);
+        pass.draw_indirect(&self.blade_args, 60);
+        pass.set_pipeline(stones);
+        pass.draw_indirect(&self.blade_args, 76);
+    }
+
+    /// The grass's clumps placed last frame, near, middle and far, read back (blocking).
+    pub fn read_clumps(&self, gpu: &Gpu) -> [u32; 3] {
+        let b = gpu.read_buffer(&self.clump_counts, 0, 24);
         let w = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
-        (w(0).min(NEAR_ROOM), w(4).min(FAR_ROOM))
+        [w(16), w(20), w(4).min(FAR_ROOM)]
     }
 
     /// The flowers and stones placed last frame, read back (blocking).

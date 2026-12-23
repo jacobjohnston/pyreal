@@ -70,6 +70,8 @@ const LOD_NONE: u32 = 0xFFFFFFFFu;
 const LOD_NOTHING: u32 = 0xFFFFFFFEu;
 // The degrade mode of a level of pictures from round the model.
 const IMPOSTOR: u32 = 6u;
+// The mode of a shape for the sun's shadows alone.
+const SHADOW_SHAPE: u32 = 7u;
 // Within this many metres of the eye a caster is drawn at the eye's level, coarser by twice it.
 const CASTER_SAME: f32 = 30.0;
 // The band before the loaded land's edge a tree crossfades to its card over, a share of it.
@@ -265,7 +267,13 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
     var fade = 0u;
     var coarser = LOD_NONE;
     for (var k = 0u; k < 8u; k++) {
-        if (level.lod_next == LOD_NONE) {
+        // All but a sun's cascade step over a shape for its shadows alone.
+        if (params.target_list.x != 1u && level.lod_next < LOD_NOTHING
+            && (meshes[level.lod_next].bucket_count >> 24u) == SHADOW_SHAPE) {
+            level.lod_next = meshes[level.lod_next].lod_next;
+        }
+        // A shape for the shadows alone casts as far as they reach, never giving way to a card.
+        if (level.lod_next == LOD_NONE || (level.bucket_count >> 24u) == SHADOW_SHAPE) {
             break;
         }
         let fades = (!shadow || (params.target_list.x == 1u && level.lod_next < LOD_NOTHING

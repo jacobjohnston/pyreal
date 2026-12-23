@@ -51,7 +51,7 @@ struct Clump {
     colour: u32,
     // How much wider its blades stand for the clumps thinned about it.
     wide: f32,
-    // How dry its tips are (low byte, of 255); bit 8 for a far clump.
+    // How dry its tips are (low byte, of 255); over it 0 near, 1 far, 2 near with fewer segments.
     look: u32,
 }
 

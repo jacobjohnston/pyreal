@@ -854,11 +854,15 @@ impl super::Device {
                     crate::PipelineError::PipelineConstants(stage_flags, format!("{e}"))
                 })?;
 
-                let spv = {
+                let mut spv = {
                     profiling::scope!("naga::spv::write_vec");
                     naga::back::spv::write_vec(&module, &info, options, Some(&pipeline_options))
                 }
                 .map_err(|e| crate::PipelineError::Linkage(stage_flags, format!("{e}")))?;
+                super::non_uniform::mark_sampled_images(&mut spv);
+                if self.shared.private_caps.demote_to_helper {
+                    super::demote::demote_kills(&mut spv);
+                }
                 self.create_shader_module_impl(&spv, &None)?
             }
         };
@@ -2111,13 +2115,17 @@ impl crate::Device for super::Device {
                         binding_array: naga::proc::BoundsCheckPolicy::Unchecked,
                     };
                 }
-                let spv = naga::back::spv::write_vec(
+                let mut spv = naga::back::spv::write_vec(
                     &naga_shader.module,
                     &naga_shader.info,
                     &naga_options,
                     None,
                 )
                 .map_err(|e| crate::ShaderError::Compilation(format!("{e}")))?;
+                super::non_uniform::mark_sampled_images(&mut spv);
+                if self.shared.private_caps.demote_to_helper {
+                    super::demote::demote_kills(&mut spv);
+                }
                 super::ShaderModule::Raw(self.create_shader_module_impl(&spv, &desc.label)?)
             }
             crate::ShaderInput::SpirV(data) => {

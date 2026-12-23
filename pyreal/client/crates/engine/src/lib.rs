@@ -36,6 +36,7 @@
 //! | [`land`], [`water`] | the land field the GPU reads beside the ground; the water's surface, looks and ripples |
 //! | [`wind`] | the breeze that bends growth and drives the water |
 //! | [`webs`] | cobweb cards traced into fine silk, stirred by the bodies moving near |
+//! | [`leaf_cards`] | the pack's leaf cards, each drawn as one triangle in place of two |
 //! | [`cover`] | the pack's ground cover, placed on the GPU round the eye and drawn by a few draws |
 //! | [`particles`] | scripted objects' emitters, stepped by the client's own code, drawn as instanced cards |
 //! | [`falls`] | waterfalls: their emitters' water drawn as sheets down to the pool, with foam and mist |
@@ -59,6 +60,7 @@ pub mod beams;
 pub mod body;
 pub mod body_fire;
 pub mod bolts;
+pub mod bulk;
 pub mod camera;
 pub mod cells;
 pub mod clouds;
@@ -92,10 +94,12 @@ pub mod landmarks;
 pub mod later_models;
 pub mod later_rooms;
 pub mod lava;
+pub mod leaf_cards;
 pub mod materials;
 pub mod memory;
 pub mod metalfx;
 pub mod model_ground;
+pub mod object_shaders;
 pub mod ooze;
 pub mod overlay;
 pub mod pack;
@@ -911,6 +915,7 @@ impl Engine {
                 outside: self.visibility.outside(),
                 indoor: crate::renderer::indoor_light(light, open_to_sky, lamps_lit),
                 indoor_physical,
+                lamps_lit,
                 sealed: !open_to_sky,
                 far: self.far.as_ref(),
                 rects: &self.visibility.rects,

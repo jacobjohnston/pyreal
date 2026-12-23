@@ -79,6 +79,44 @@ fifth change tries the key window anyway:
 
 Keep this change until upstream stops trusting `occlusionState` alone.
 
+## Direct3D 12's debug messages
+
+wgpu-hal read the debug layer's messages from the exception record itself, which holds only a
+length and an address, so none ever reached the log. A sixth change reads the text at that address:
+
+- `src/auxil/dxgi/exception.rs`: `output_debug_string_handler`.
+
+## The buffers of a ray tracing build
+
+The debug layer then showed that the vertices, indices and instances an acceleration structure is
+built from were left in the common state (`RESOURCE_BARRIER_BEFORE_AFTER_MISMATCH`), so the barrier
+after a build named the wrong state. A seventh change gives them the state Direct3D 12 asks for:
+
+- `src/dx12/conv.rs`: `map_buffer_usage_to_state` maps both build inputs to
+  `NON_PIXEL_SHADER_RESOURCE`.
+
+## The textures picked pixel by pixel on Vulkan
+
+naga marks a texture picked by a varying index `NonUniform`, but not the pair it makes of it and
+its sampler, which is where Vulkan reads the mark (VUID-RuntimeSpirv-NonUniform-06274). A driver may
+then give a pixel its neighbour's texture. An eighth change marks the pair:
+
+- `src/vulkan/non_uniform.rs` (new): `mark_sampled_images`, over the SPIR-V naga wrote.
+- `src/vulkan/device.rs`: both places that call `naga::back::spv::write_vec` run it after.
+
+## Discarded pixels on Vulkan
+
+naga writes `discard` as `OpKill`, which stops the pixel, where WGSL, Direct3D and Metal keep it
+running for the derivatives of the pixels beside it. On an Intel Arc 140V a tree fading between two
+levels then had broken normals and filled-in gaps, hundreds of pixels a frame. A ninth change
+writes `OpDemoteToHelperInvocation` instead, where the device has it (all of Vulkan 1.3):
+
+- `src/vulkan/demote.rs` (new): `demote_kills`, over the SPIR-V naga wrote.
+- `src/vulkan/device.rs`: run beside `mark_sampled_images`.
+- `src/vulkan/adapter.rs`, `src/vulkan/mod.rs`: `demote_to_helper`, the device's feature.
+
+`pyreal-engine`'s `backends::` tests run both over the shaders and say when naga needs neither.
+
 ## Updating wgpu
 
 When wgpu moves to a new wgpu-hal, copy the new version from crates.io over this folder in a

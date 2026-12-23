@@ -14,6 +14,8 @@ struct ShadowOut {
     @location(5) local: vec3<f32>,
     // An overlay's share of its surface (`overlay_kept`); 2 for anything else.
     @location(6) cover: f32,
+    // `LEAF_CARD`, or none.
+    @location(7) @interpolate(flat) hold: u32,
 }
 
 // The sun's bearing round an upright model's axis: a picture turned to it casts the model's
@@ -40,7 +42,7 @@ fn vs_shadow(v: VsIn, @builtin(instance_index) entry: u32) -> ShadowOut {
         local = face_push(e.y & 0xFFFFu, local, oct_decode(v.normal), v.uv, v.extra);
     }
     var world = xform(m[0], m[1], m[2], local);
-    if (inst.sway != 0u && (inst.sway & (SKINNED | APPEAR)) == 0u && mode < 2u) {
+    if (inst.sway != 0u && (inst.sway & (SKINNED | APPEAR)) == 0u && (mode < 2u || mode == SHADOW_MODE)) {
         let s = unpack2x16float(inst.sway);
         let foot = vec3<f32>(m[0].w, m[1].w, m[2].w);
         let tall = s.y * length(vec3<f32>(m[0].z, m[1].z, m[2].z));
@@ -56,10 +58,17 @@ fn vs_shadow(v: VsIn, @builtin(instance_index) entry: u32) -> ShadowOut {
     out.appear = appear_share(inst.sway);
     out.local = v.position;
     out.cover = 2.0;
+    out.hold = select(v.extra & LEAF_CARD, 0u, (inst.sway & SKINNED) != 0u);
     if ((inst.sway & SKINNED) == 0u && (v.extra2 & COVERAGE) != 0u) {
         out.cover = f32((v.extra2 >> 8u) & 255u) / 255.0;
     }
     return out;
+}
+
+// One cascade's quarter of the atlas cleared, when others are kept (shadows.rs `Turns`).
+@vertex
+fn vs_wipe(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 1.0, 1.0);
 }
 
 // The shelter map (weather.rs): what the shelter's cull kept, seen straight down, each point's
@@ -82,7 +91,8 @@ fn vs_shelter(v: VsIn, @builtin(instance_index) entry: u32) -> @builtin(position
 // Cut-out surfaces (leaves, fences) cut their shadows too.
 @fragment
 fn fs_shadow(in: ShadowOut) {
-    if (screened(in.clip.xy, in.fade) || dissolved(in.local, in.appear, in.clip.xy)) {
+    if (screened(in.clip.xy, in.fade) || dissolved(in.local, in.appear, in.clip.xy)
+        || off_card(in.uv, in.hold)) {
         discard;
     }
     let m = materials[in.material];

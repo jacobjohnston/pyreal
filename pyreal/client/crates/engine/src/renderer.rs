@@ -4,10 +4,12 @@
 
 use glam::Mat4;
 
+use crate::bulk::Sender;
 use crate::camera::Camera;
 use crate::gpu::Gpu;
 use crate::graph::{FrameGraph, GraphDecl, PassDecl, PassKind, PassTiming};
 use crate::materials::MaterialTable;
+use crate::object_shaders::{Effects, ObjectShader};
 use crate::scene::{PipelineKind, Scene, ARGS_SIZE};
 use crate::sky::SkyLight;
 use crate::EngineError;
@@ -128,7 +130,8 @@ pub mod source {
     #[must_use]
     pub fn gbuffer() -> String {
         format!(
-            "enable wgpu_binding_array;\n{COMMON}\n{SCENE}\n{MATERIALS}\n{FACE}\n{}",
+            "enable wgpu_binding_array;\n{COMMON}\n{SCENE}\n{MATERIALS}\n{FACE}\n{}\n{}",
+            crate::object_shaders::gates(),
             include_str!("shaders/gbuffer.wgsl")
         )
     }
@@ -169,6 +172,8 @@ pub mod source {
             include_str!("shaders/bolts.wgsl"),
             include_str!("shaders/haze.wgsl")
         ) + "\n"
+            + include_str!("shaders/flicker.wgsl")
+            + "\n"
             + include_str!("shaders/vapour.wgsl")
     }
 
@@ -185,7 +190,11 @@ pub mod source {
         format!(
             "enable wgpu_binding_array;\n{COMMON}\n{FULLSCREEN}\n{MATERIALS}\n{}\n{}\n{}\n{}\n{}\n{}",
             include_str!("shaders/heavens.wgsl"),
-            include_str!("shaders/rain.wgsl"),
+            concat!(
+                include_str!("shaders/rain.wgsl"),
+                "\n",
+                include_str!("shaders/shelter.wgsl")
+            ),
             include_str!("shaders/lighting.wgsl"),
             include_str!("shaders/sun_shadow.wgsl"),
             include_str!("shaders/lamp_types.wgsl"),
@@ -196,11 +205,33 @@ pub mod source {
             + include_str!("shaders/gi_light.wgsl")
     }
 
+    /// The lighting on a dry day, made without the rain's work.
+    #[must_use]
+    pub fn lighting_dry() -> String {
+        lighting().replace("const RAINS: bool = true;", "const RAINS: bool = false;")
+    }
+
+    #[must_use]
+    pub fn wet_ground() -> String {
+        format!(
+            "{COMMON}\n{}\n{}\n{}",
+            include_str!("shaders/rain.wgsl"),
+            include_str!("shaders/shelter.wgsl"),
+            include_str!("shaders/wet_ground.wgsl")
+        )
+    }
+
+    #[must_use]
+    pub fn roofs() -> String {
+        crate::weather::ROOFS_WGSL.to_owned()
+    }
+
     #[must_use]
     pub fn clusters() -> String {
         format!(
-            "{COMMON}\n{}\n{}",
+            "{COMMON}\n{}\n{}\n{}",
             include_str!("shaders/lamp_types.wgsl"),
+            include_str!("shaders/flicker.wgsl"),
             include_str!("shaders/clusters.wgsl")
         )
     }
@@ -400,6 +431,9 @@ pub fn graph_decl() -> GraphDecl {
                     "materials",
                 ])
                 .writes(&["shelter"]),
+            PassDecl::new("roofs", PassKind::Compute)
+                .reads(&["shelter"])
+                .writes(&["roofs"]),
             PassDecl::new("trails", PassKind::Render).writes(&["trails"]),
             PassDecl::new("clusters", PassKind::Compute)
                 .reads(&["lamps"])
@@ -407,6 +441,9 @@ pub fn graph_decl() -> GraphDecl {
             PassDecl::new("lamp-shadows", PassKind::Compute)
                 .reads(&["depth", "normal", "lamps", "rays"])
                 .writes(&["lamp-shadows"]),
+            PassDecl::new("wet ground", PassKind::Compute)
+                .reads(&["depth", "normal", "surface", "shelter", "roofs", "land"])
+                .writes(&["wet-ground"]),
             PassDecl::new("gtao", PassKind::Compute)
                 .reads(&["depth"])
                 .writes(&["ao-raw"]),
@@ -459,6 +496,8 @@ pub fn graph_decl() -> GraphDecl {
                     "land",
                     "clouds",
                     "shelter",
+                    "roofs",
+                    "wet-ground",
                     "trails",
                 ])
                 .writes(&["hdr", "reactive"]),
@@ -699,6 +738,8 @@ pub struct View<'a> {
     pub indoor: glam::Vec3,
     /// The same in scene units, for the physical calibration: see [`indoor_physical`].
     pub indoor_physical: glam::Vec3,
+    /// Whether the rooms are lit by their lamps, not the lamps' stand-in.
+    pub lamps_lit: bool,
     /// Whether the eye is in a room sealed from the sky: the exposure is held to
     /// [`crate::post::ROOM_EXPOSURE`] there.
     pub sealed: bool,
@@ -748,8 +789,6 @@ pub struct View<'a> {
     pub eye_room: Option<&'a crate::cells::Volume>,
 }
 
-/// The object shader's overrides for the slim pipelines (`gbuffer.wgsl`): no faces, no stone.
-const SLIM_OBJECTS: &[(&str, f64)] = &[("HAS_FACE", 0.0), ("HAS_PROJECTED", 0.0)];
 /// `puffs.wgsl`'s `PUFF_ONLY` for each of [`crate::puffs::MARCHED_ALONE`].
 #[allow(clippy::cast_lossless)] // a kind's number, in a const
 const PUFF_ALONE: [&[(&str, f64)]; 6] = [
@@ -799,18 +838,38 @@ pub const INDOOR_AMBIENT: f32 = 0.2;
 /// What stands in for the lamps' light burned into rooms when the lamps are not lit per pixel.
 pub const LAMP_STAND_IN: f32 = 0.4;
 
-/// The light rooms take: the client's world ambient, which is the outdoor objects' ambient for an
-/// eye outdoors or in a room open to the sky and a dim white for any other, and the lamps'
-/// stand-in there when the lamps are not lit per pixel (`lamps_lit` false).
+/// The client's world ambient: the sky's for an eye outdoors or in a room open to the sky, and a
+/// dim white for any other.
+#[must_use]
+pub fn world_ambient(light: &SkyLight, open_to_sky: bool) -> glam::Vec3 {
+    if open_to_sky {
+        light.ambient
+    } else {
+        glam::Vec3::splat(INDOOR_AMBIENT)
+    }
+}
+
+/// The light rooms take: the client's world ambient ([`world_ambient`]), in a sealed room at least
+/// the light's floor, and the lamps' stand-in there when the lamps are not lit per pixel
+/// (`lamps_lit` false).
 #[must_use]
 pub fn indoor_light(light: &SkyLight, open_to_sky: bool, lamps_lit: bool) -> glam::Vec3 {
+    let ambient = world_ambient(light, open_to_sky);
     if open_to_sky {
-        light.ambient + light.sun_strength * 0.2
-    } else if lamps_lit {
-        glam::Vec3::splat(INDOOR_AMBIENT)
+        ambient + light.sun_strength * 0.2
     } else {
-        glam::Vec3::splat(INDOOR_AMBIENT + LAMP_STAND_IN)
+        ambient.max(light.floor) + if lamps_lit { 0.0 } else { LAMP_STAND_IN }
     }
+}
+
+/// A sealed room's flat light as the physical look draws it (`flat`, over the client's own:
+/// [`crate::ambience::ROOM_AMBIENT`]) with `floor` under it. The floor is on the client's scale,
+/// so one at [`INDOOR_AMBIENT`] or under leaves the room as it is drawn, and it brightens evenly
+/// from there to the room's whole light.
+#[must_use]
+pub fn floored_room(flat: f32, floor: glam::Vec3) -> glam::Vec3 {
+    let share = (floor - INDOOR_AMBIENT) / (1.0 - INDOOR_AMBIENT);
+    flat + (1.0 - flat) * share.clamp(glam::Vec3::ZERO, glam::Vec3::ONE)
 }
 
 /// [`indoor_light`] in scene units: a room open to the sky takes the sky's scale, any other
@@ -871,6 +930,24 @@ pub fn lamp_ceiling(light: &SkyLight, sun_light: glam::Vec3, sky_light: glam::Ve
     white * DAY_GLOW / crate::sky::sun_share(light.daylight).max(1e-6)
 }
 
+/// The sun's and the sky's light (`outdoors`) as the frame has them: no sun where no outdoors is
+/// seen, and in a sealed place the room's own light for the sky's, so a surface that isn't marked
+/// as a room's is lit as one all the same.
+#[must_use]
+pub fn outdoor_light(
+    outdoors: (glam::Vec3, glam::Vec3),
+    room: glam::Vec3,
+    outside: bool,
+    sealed: bool,
+) -> (glam::Vec3, glam::Vec3) {
+    let (sun, sky) = outdoors;
+    match (outside, sealed) {
+        (true, _) => (sun, sky),
+        (false, false) => (glam::Vec3::ZERO, sky),
+        (false, true) => (glam::Vec3::ZERO, room),
+    }
+}
+
 /// The outdoor lamps' light `lamps` (luma, scene units) on a face that has `own` from the sun and
 /// sky, eased under `ceiling` ([`lamp_ceiling`]) as retail clamps their sum (`lamps_held` in
 /// common.wgsl): by day a lamp shows in the shade and hardly on a sunlit face.
@@ -907,12 +984,16 @@ pub fn cluster_tiles_for(width: u32, height: u32) -> (u32, u32) {
     )
 }
 
-/// The cluster buffers' bytes for `tiles` tiles: a count and the lamp list of each cluster.
+/// The cluster buffers' bytes for `tiles` tiles: a count and the lamp list of each cluster, and
+/// after the lists what each lamp gives off this frame.
 #[must_use]
 pub fn cluster_bytes(tiles: u32) -> (u64, u64) {
     let clusters = u64::from(tiles) * u64::from(CLUSTER_SLICES);
-    (clusters * 4, clusters * 4 * CLUSTER_MOST)
+    let now = crate::lamps::MAX_FRAME_LAMPS as u64 * LAMP_NOW_WORDS;
+    (clusters * 4, (clusters * CLUSTER_MOST + now) * 4)
 }
+/// The words the cluster build writes for each lamp: its sway, and its flicker's colour.
+const LAMP_NOW_WORDS: u64 = 6;
 /// The most lamps a cluster holds (`CLUSTER_MOST` in the shaders).
 pub const CLUSTER_MOST: u64 = 48;
 /// Where the clusters' first slice ends, metres.
@@ -1433,6 +1514,7 @@ struct Targets {
     mirror_rays: wgpu::TextureView,
     /// The ambient occlusion's search, half size.
     gtao_group: wgpu::BindGroup,
+    wet_ground_group: wgpu::BindGroup,
     /// Its gathering over the frames and its blur, by which history is last frame's.
     ao_gather_groups: [wgpu::BindGroup; 2],
     ao_blur_groups: [wgpu::BindGroup; 2],
@@ -1546,6 +1628,9 @@ pub struct Renderer {
     /// The cascades drawn last frame, when the sun's shadows were.
     pub cascades: Option<[crate::shadows::Cascade; crate::shadows::CASCADES]>,
     shadow_atlas: wgpu::Texture,
+    shadow_turns: crate::shadows::Turns,
+    /// Clears one cascade's quarter of the atlas.
+    shadow_wipe_pipeline: wgpu::RenderPipeline,
     shadow_params: wgpu::Buffer,
     shadow_cull_groups: Vec<wgpu::BindGroup>,
     shadow_pipelines: [wgpu::RenderPipeline; 2],
@@ -1569,6 +1654,8 @@ pub struct Renderer {
     pub bounce: bool,
     /// Whether the mirrors trace rays for what the frame does not show (with the probes).
     pub mirror_rays: bool,
+    wet_ground_pipeline: wgpu::ComputePipeline,
+    wet_ground_layout: wgpu::BindGroupLayout,
     gtao_pipeline: wgpu::ComputePipeline,
     gtao_layout: wgpu::BindGroupLayout,
     ao_gather_pipeline: wgpu::ComputePipeline,
@@ -1682,7 +1769,8 @@ pub struct Renderer {
     /// The surfaces' depth (5h), each part on or off.
     pub surfaces: Surfaces,
     pub cover_pipelines: crate::cover::CoverPipelines,
-    cover_draw_pipeline: wgpu::RenderPipeline,
+    /// The cover's plants', one for each of [`ObjectShader::ALL`].
+    cover_draw_pipelines: Vec<wgpu::RenderPipeline>,
     /// The grass under the cover, and the flowers and stones among it.
     blade_draw_pipeline: wgpu::RenderPipeline,
     flower_draw_pipeline: wgpu::RenderPipeline,
@@ -1738,11 +1826,18 @@ pub struct Renderer {
     cull_params: wgpu::Buffer,
     stats: wgpu::Buffer,
     pipelines: Vec<(PipelineKind, wgpu::RenderPipeline)>,
-    /// The opaque and two-sided pipelines without faces or untextured stone, for every bucket
-    /// whose material is neither.
-    slim_pipelines: Vec<(PipelineKind, wgpu::RenderPipeline)>,
+    /// The opaque and the two-sided pipelines, one for each of [`ObjectShader::ALL`].
+    object_pipelines: [Vec<wgpu::RenderPipeline>; 2],
+    /// Draws every object by this one shader, to compare with what each is sorted to.
+    pub only_object_shader: Option<ObjectShader>,
+    /// Object draws go out in runs ([`crate::bulk`]).
+    pub bulk_draws: bool,
+    /// Object draws of the last frame, with shadows and shelter, and the calls they went out in.
+    pub object_draws: (usize, usize),
     lighting_layout: wgpu::BindGroupLayout,
     lighting_pipeline: wgpu::RenderPipeline,
+    /// The lighting while nothing outdoors is wet ([`source::lighting_dry`]).
+    lighting_dry_pipeline: wgpu::RenderPipeline,
     /// What the mirrors mirror, over the lit picture (`lighting.wgsl` `fs_mirrors`).
     mirrors_pipeline: wgpu::RenderPipeline,
     tonemap_layout: wgpu::BindGroupLayout,
@@ -2465,8 +2560,8 @@ impl Renderer {
             },
             alpha: wgpu::BlendComponent::OVER,
         };
-        // A deferred kind's pipeline; `slim` leaves faces and untextured stone out of it.
-        let mesh_pipeline = |kind: PipelineKind, slim: bool| {
+        // A deferred kind's pipeline, an object's by `shader`.
+        let mesh_pipeline = |kind: PipelineKind, shader: ObjectShader| {
             let (module, fs, cull, blend) = match kind {
                 PipelineKind::Opaque => {
                     (&gbuffer_module, "fs_object", Some(wgpu::Face::Back), None)
@@ -2527,7 +2622,7 @@ impl Renderer {
                         module: &module,
                         entry_point: Some(fs),
                         compilation_options: wgpu::PipelineCompilationOptions {
-                            constants: if slim { SLIM_OBJECTS } else { &[] },
+                            constants: &shader.constants(),
                             ..Default::default()
                         },
                         targets,
@@ -2540,14 +2635,11 @@ impl Renderer {
         let mut pipelines: Vec<(PipelineKind, crate::jobs::Pending<wgpu::RenderPipeline>)> =
             PipelineKind::ALL
                 .iter()
-                .filter(|k| k.deferred())
-                .map(|&kind| (kind, mesh_pipeline(kind, false)))
+                .filter(|k| k.deferred() && !k.faded())
+                .map(|&kind| (kind, mesh_pipeline(kind, ObjectShader::Whole)))
                 .collect();
-        let slim_pipelines: Vec<(PipelineKind, crate::jobs::Pending<wgpu::RenderPipeline>)> =
-            [PipelineKind::Opaque, PipelineKind::TwoSided]
-                .into_iter()
-                .map(|kind| (kind, mesh_pipeline(kind, true)))
-                .collect();
+        let object_pipelines = [PipelineKind::Opaque, PipelineKind::TwoSided]
+            .map(|kind| ObjectShader::ALL.map(|s| mesh_pipeline(kind, s)));
 
         // The sun's shadow casters: depth alone, both faces, cut-outs cut.
         let shadow_pipeline = |fs: Option<&'static str>| {
@@ -2592,6 +2684,32 @@ impl Renderer {
             )
         };
         let shadow_pipelines = [shadow_pipeline(Some("fs_shadow")), shadow_pipeline(None)];
+        let shadow_wipe_pipeline = job!(
+            jobs,
+            [gpu, mesh_layout, shadow_module],
+            gpu.render_pipeline(wgpu::RenderPipelineDescriptor {
+                label: Some("shadow wipe"),
+                layout: Some(&mesh_layout),
+                vertex: wgpu::VertexState {
+                    module: &shadow_module,
+                    entry_point: Some("vs_wipe"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: crate::shadows::FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: None,
+                multiview_mask: None,
+                cache: None,
+            })
+        );
         // The weather's shelter map: depth alone, straight down, both faces.
         let shelter_pipeline = job!(
             jobs,
@@ -2758,6 +2876,23 @@ impl Renderer {
             "blur",
             &[&frame_layout, &ao_blur_layout],
         );
+        let wet_ground_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("wet ground"),
+            entries: &[
+                compute_texture(0, wgpu::TextureSampleType::Depth),
+                compute_texture(1, unfiltered),
+                compute_texture(2, unfiltered),
+                compute_texture(3, wgpu::TextureSampleType::Depth),
+                compute_texture(4, unfiltered),
+                storage_tex(5, wgpu::TextureFormat::Rgba8Unorm),
+            ],
+        });
+        let wet_ground_pipeline = compute(
+            "wet ground",
+            source::wet_ground(),
+            "wet_ground",
+            &[&frame_layout, &wet_ground_layout],
+        );
         let gtao_pipeline = compute(
             "gtao",
             source::gtao(),
@@ -2773,7 +2908,7 @@ impl Renderer {
         });
         let probe_grid = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("probe grid"),
-            size: 48,
+            size: 64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -2899,6 +3034,8 @@ impl Renderer {
                     22,
                     wgpu::TextureSampleType::Float { filterable: true },
                 )),
+                // The shelter map's highest and lowest round each metre ([`crate::weather`]).
+                texture(23, wgpu::TextureSampleType::Float { filterable: false }),
             ],
         });
         // The translucent surfaces' and particles' pipelines: lit as the opaque world is, their
@@ -3768,6 +3905,7 @@ impl Renderer {
                 texture(6, wgpu::TextureSampleType::Uint),
                 // What the mirrors showed last frame.
                 texture(7, wgpu::TextureSampleType::Float { filterable: true }),
+                texture(8, unfilterable),
             ],
         });
         let tonemap_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -3831,21 +3969,27 @@ impl Renderer {
                 })
             })
         };
-        let lighting_pipeline = fullscreen(
-            "lighting",
-            source::lighting(),
-            "fs_lighting",
-            &[&lighting_layout, &materials.layout, &light_layout],
-            // The lit picture, and the reactive mask it begins: the drops' rings on wet ground.
-            vec![
-                Some(HDR.into()),
-                Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::R8Unorm,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                }),
-            ],
-        );
+        // The lit picture, and the reactive mask it begins: the drops' rings on wet ground.
+        let [lighting_pipeline, lighting_dry_pipeline] = [
+            ("lighting", source::lighting()),
+            ("dry lighting", source::lighting_dry()),
+        ]
+        .map(|(label, src)| {
+            fullscreen(
+                label,
+                src,
+                "fs_lighting",
+                &[&lighting_layout, &materials.layout, &light_layout],
+                vec![
+                    Some(HDR.into()),
+                    Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::R8Unorm,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    }),
+                ],
+            )
+        });
         // What the mirrors mirror, laid over the lit picture (its alpha, the puddles', kept), and
         // kept for the next frame.
         let mirrors_pipeline = fullscreen(
@@ -3992,63 +4136,58 @@ impl Renderer {
             objects.write_mask = wgpu::ColorWrites::empty();
         }
         // The cover's plants from the pool's vertices; the grass under it from nothing.
-        let cover_pipeline =
-            |label: &'static str,
-             vs: &'static str,
-             fs: &'static str,
-             buffers: Vec<Option<wgpu::VertexBufferLayout<'static>>>| {
-                job!(
-                    jobs,
-                    [gpu, cover_layout, cover_module, cover_targets],
-                    gpu.render_pipeline(wgpu::RenderPipelineDescriptor {
-                        label: Some(label),
-                        layout: Some(&cover_layout),
-                        vertex: wgpu::VertexState {
-                            module: &cover_module,
-                            entry_point: Some(vs),
-                            compilation_options: Default::default(),
-                            buffers: &buffers,
-                        },
-                        primitive: wgpu::PrimitiveState {
-                            front_face: wgpu::FrontFace::Ccw,
-                            cull_mode: None,
+        let cover_pipeline = |label: &'static str,
+                              vs: &'static str,
+                              fs: &'static str,
+                              buffers: Vec<Option<wgpu::VertexBufferLayout<'static>>>,
+                              shader: ObjectShader| {
+            job!(
+                jobs,
+                [gpu, cover_layout, cover_module, cover_targets],
+                gpu.render_pipeline(wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&cover_layout),
+                    vertex: wgpu::VertexState {
+                        module: &cover_module,
+                        entry_point: Some(vs),
+                        compilation_options: Default::default(),
+                        buffers: &buffers,
+                    },
+                    primitive: wgpu::PrimitiveState {
+                        front_face: wgpu::FrontFace::Ccw,
+                        cull_mode: None,
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: DEPTH,
+                        depth_write_enabled: Some(true),
+                        depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: Default::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: &cover_module,
+                        entry_point: Some(fs),
+                        compilation_options: wgpu::PipelineCompilationOptions {
+                            constants: &shader.cover_constants(),
                             ..Default::default()
                         },
-                        depth_stencil: Some(wgpu::DepthStencilState {
-                            format: DEPTH,
-                            depth_write_enabled: Some(true),
-                            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-                            stencil: Default::default(),
-                            bias: Default::default(),
-                        }),
-                        multisample: Default::default(),
-                        fragment: Some(wgpu::FragmentState {
-                            module: &cover_module,
-                            entry_point: Some(fs),
-                            // The cover's plants are the pack's own models: never a face, never
-                            // a retail surface's stone.
-                            compilation_options: wgpu::PipelineCompilationOptions {
-                                constants: if fs == "fs_cover" { SLIM_OBJECTS } else { &[] },
-                                ..Default::default()
-                            },
-                            targets: &cover_targets,
-                        }),
-                        multiview_mask: None,
-                        cache: None,
-                    })
-                )
-            };
-        let cover_draw_pipeline = cover_pipeline(
-            "cover draws",
-            "vs_cover",
-            "fs_cover",
-            vec![Some(vertex_layout.clone())],
-        );
-        let blade_draw_pipeline = cover_pipeline("cover grass", "vs_blade", "fs_blade", Vec::new());
-        let flower_draw_pipeline =
-            cover_pipeline("cover flowers", "vs_flower", "fs_flower", Vec::new());
-        let stone_draw_pipeline =
-            cover_pipeline("cover stones", "vs_stone", "fs_stone", Vec::new());
+                        targets: &cover_targets,
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            )
+        };
+        let cover_draw_pipelines = ObjectShader::ALL.map(|s| {
+            let vertices = vec![Some(vertex_layout.clone())];
+            cover_pipeline("cover draws", "vs_cover", "fs_cover", vertices, s)
+        });
+        let grown = |label, vs, fs| cover_pipeline(label, vs, fs, Vec::new(), ObjectShader::Whole);
+        let blade_draw_pipeline = grown("cover grass", "vs_blade", "fs_blade");
+        let flower_draw_pipeline = grown("cover flowers", "vs_flower", "fs_flower");
+        let stone_draw_pipeline = grown("cover stones", "vs_stone", "fs_stone");
         let filtered_frag = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: S::FRAGMENT,
@@ -4341,11 +4480,10 @@ impl Renderer {
         );
         let pipelines: Vec<(PipelineKind, wgpu::RenderPipeline)> =
             pipelines.into_iter().map(|(k, p)| (k, p.wait())).collect();
-        let slim_pipelines: Vec<(PipelineKind, wgpu::RenderPipeline)> = slim_pipelines
-            .into_iter()
-            .map(|(k, p)| (k, p.wait()))
-            .collect();
+        let object_pipelines =
+            object_pipelines.map(|p| p.into_iter().map(crate::jobs::Pending::wait).collect());
         let shadow_pipelines = shadow_pipelines.map(crate::jobs::Pending::wait);
+        let shadow_wipe_pipeline = shadow_wipe_pipeline.wait();
         let oit_pipelines = oit_pipelines.map(crate::jobs::Pending::wait);
         let faded_depth_pipelines = faded_depth_pipelines.map(crate::jobs::Pending::wait);
         let faded_pipelines = faded_pipelines.map(crate::jobs::Pending::wait);
@@ -4402,6 +4540,8 @@ impl Renderer {
             shadow_distance: crate::shadows::SHADOW_DISTANCE,
             cascades: None,
             shadow_atlas,
+            shadow_turns: crate::shadows::Turns::default(),
+            shadow_wipe_pipeline,
             shadow_params,
             shadow_cull_groups,
             shadow_pipelines,
@@ -4417,6 +4557,8 @@ impl Renderer {
             ambient_occlusion: true,
             bounce: true,
             mirror_rays: true,
+            wet_ground_pipeline: wet_ground_pipeline.wait(),
+            wet_ground_layout,
             gtao_pipeline: gtao_pipeline.wait(),
             gtao_layout,
             ao_gather_pipeline: ao_gather_pipeline.wait(),
@@ -4483,7 +4625,10 @@ impl Renderer {
             cover_height: 1.0,
             surfaces: Surfaces::ALL,
             cover_pipelines,
-            cover_draw_pipeline: cover_draw_pipeline.wait(),
+            cover_draw_pipelines: cover_draw_pipelines
+                .into_iter()
+                .map(crate::jobs::Pending::wait)
+                .collect(),
             blade_draw_pipeline: blade_draw_pipeline.wait(),
             flower_draw_pipeline: flower_draw_pipeline.wait(),
             stone_draw_pipeline: stone_draw_pipeline.wait(),
@@ -4521,9 +4666,17 @@ impl Renderer {
             cull_params,
             stats,
             pipelines,
-            slim_pipelines,
+            object_pipelines,
+            only_object_shader: None,
+            bulk_draws: crate::bulk::wanted(
+                gpu.adapter.get_info().backend,
+                crate::diagnose::get().no_bulk,
+                crate::gpu_reset::lately(),
+            ) && gpu.bulk_right(),
+            object_draws: (0, 0),
             lighting_layout,
             lighting_pipeline: lighting_pipeline.wait(),
+            lighting_dry_pipeline: lighting_dry_pipeline.wait(),
             mirrors_pipeline: mirrors_pipeline.wait(),
             tonemap_layout,
             tonemap_pipeline: tonemap_pipeline.wait(),
@@ -4785,6 +4938,38 @@ impl Renderer {
             let mirror_history = mirror_textures
                 .each_ref()
                 .map(|t| t.create_view(&Default::default()));
+            let half = |label, format| {
+                gpu.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d {
+                        width: width.div_ceil(2).max(1),
+                        height: height.div_ceil(2).max(1),
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::STORAGE_BINDING
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
+                })
+            };
+            let wet_ground = half("wet ground", wgpu::TextureFormat::Rgba8Unorm);
+            let wet_ground_view = wet_ground.create_view(&Default::default());
+            let wet_ground_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("wet ground"),
+                layout: &self.wet_ground_layout,
+                entries: &[
+                    view(0, &views[T_DEPTH]),
+                    view(1, &views[T_NORMAL]),
+                    view(2, &views[T_SURFACE]),
+                    view(3, self.weather.shelter_map().1),
+                    view(4, self.weather.roofs()),
+                    view(5, &wet_ground_view),
+                ],
+            });
             let lighting_groups = [1, 0].map(|before: usize| {
                 gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("lighting"),
@@ -4798,6 +4983,7 @@ impl Renderer {
                         view(5, &self.clouds.shadow),
                         view(6, &views[T_IDS]),
                         view(7, &mirror_history[before]),
+                        view(8, &wet_ground_view),
                     ],
                 })
             });
@@ -4907,24 +5093,6 @@ impl Renderer {
                 texture_binding_view_dimension: None,
             });
             let mirror_rays_view = mirror_rays.create_view(&Default::default());
-            let half = |label, format| {
-                gpu.device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some(label),
-                    size: wgpu::Extent3d {
-                        width: width.div_ceil(2).max(1),
-                        height: height.div_ceil(2).max(1),
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format,
-                    usage: wgpu::TextureUsages::STORAGE_BINDING
-                        | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                    texture_binding_view_dimension: None,
-                })
-            };
             let ao = half("ambient occlusion", wgpu::TextureFormat::Rgba8Unorm);
             let ao_raw = half("ambient occlusion search", wgpu::TextureFormat::Rgba16Float);
             let ao_gathered = [
@@ -5076,6 +5244,7 @@ impl Renderer {
                         view(20, &mirror_rays_view),
                         view(21, balls),
                         view(22, &noise_view),
+                        view(23, self.weather.roofs()),
                     ],
                 })
             });
@@ -5196,6 +5365,7 @@ impl Renderer {
             textures.push(mirror_rays);
             textures.extend(mirror_textures);
             textures.push(ao);
+            textures.push(wet_ground);
             textures.push(ao_raw);
             textures.extend(ao_gathered);
             textures.push(clouds);
@@ -5226,6 +5396,7 @@ impl Renderer {
                 lamp_shadow: lamp_shadow_view,
                 mirror_rays: mirror_rays_view,
                 gtao_group,
+                wet_ground_group,
                 ao_gather_groups,
                 ao_blur_groups,
                 clouds_group,
@@ -5368,20 +5539,32 @@ impl Renderer {
         };
         let physical = self.calibration == Calibration::Physical;
         let bloom = if physical { self.bloom } else { 0.0 };
+        let indoor = if physical && view.sealed && light.floor != glam::Vec3::ZERO {
+            let flat = crate::ambience::room_words(self.rooms)[0][0];
+            view.indoor.max(floored_room(flat, light.floor))
+        } else {
+            view.indoor
+        };
         self.bind_far(gpu, view.far);
         // Room for the frame's own pieces too, should it ever be given more.
         let pieces =
             usize::try_from(view.falls.len() as u64 / crate::falls::FALL_SIZE).unwrap_or(0);
         self.fit_falls(gpu, view.fall_room.max(pieces));
         self.targets(gpu, width, height);
+        let (sun, ambient) = outdoor_light(
+            (light.sun, light.ambient),
+            view.indoor,
+            view.outside,
+            view.sealed,
+        );
         for v in [
             [p.x, p.y, p.z, self.tone.word()],
             light.sun_dir.extend(light.daylight).to_array(),
-            light.sun.extend(0.0).to_array(),
-            light.ambient.extend(light.sun_strength).to_array(),
+            sun.extend(0.0).to_array(),
+            ambient.extend(light.sun_strength).to_array(),
             light.fog.extend(fog_start).to_array(),
             [fog_end, bloom, size[0], size[1]],
-            view.indoor
+            indoor
                 .extend(if view.sealed { 1.0 } else { 0.0 })
                 .to_array(),
         ] {
@@ -5429,6 +5612,13 @@ impl Renderer {
                 self.shadow_distance.min(camera.far),
             )
         });
+        let mut cascades = cascades;
+        let cascades_due = if let Some(cs) = &mut cascades {
+            self.shadow_turns.take(cs, camera, light.sun_dir)
+        } else {
+            self.shadow_turns.restart();
+            [true; crate::shadows::CASCADES]
+        };
         self.cascades = cascades;
         if cascades.is_some() {
             features |= flags::SHADOWS;
@@ -5445,12 +5635,11 @@ impl Renderer {
         // What stands over the ground round the eye, while anything falls or the ground is wet.
         let shelter = (view.outside && self.weather.sheltering())
             .then(|| crate::weather::Shelter::around(camera.position));
-        // For the lying snow alone the map changes only with where the eye stands: the last one
-        // is kept while the eye stays well inside it, drawn again each second for what streams in.
+        // It holds what stands still alone, so it changes only with where the eye stands: the last
+        // one is kept while the eye stays well inside it, drawn again each second for what streams in.
         let (shelter, draw_shelter) = match (shelter, self.shelter_kept) {
             (Some(s), Some((kept, frames)))
-                if self.weather.sheltering_lie_alone()
-                    && frames < 60
+                if frames < 60
                     && kept.centre.distance(s.centre) < 16.0
                     && (kept.top - s.top).abs() < 16.0 =>
             {
@@ -5590,9 +5779,15 @@ impl Renderer {
             * (1.0 - 0.25 * storm)
             * (1.0 + 12.0 * self.weather.flash);
         let ceiling = lamp_ceiling(light, sun_light, sky_light);
+        let (seen_sun, seen_sky) = outdoor_light(
+            (sun_light, sky_light),
+            view.indoor_physical,
+            view.outside,
+            view.sealed,
+        );
         for v in [
-            sun_light.extend(clock).to_array(),
-            sky_light.extend(light.sky_scale()).to_array(),
+            seen_sun.extend(clock).to_array(),
+            seen_sky.extend(light.sky_scale()).to_array(),
             view.indoor_physical
                 .extend(room_lamp_scale(view.light, !view.sealed))
                 .to_array(),
@@ -5900,7 +6095,15 @@ impl Renderer {
             ],
         );
         // How the rooms are lit.
-        for row in crate::ambience::room_words(self.rooms) {
+        let mut rooms = crate::ambience::room_words(self.rooms);
+        if view.sealed && light.floor != glam::Vec3::ZERO {
+            let own = SkyLight {
+                floor: glam::Vec3::ZERO,
+                ..*light
+            };
+            rooms[1][2] = 0.5 * indoor_physical(&own, false, view.lamps_lit).x;
+        }
+        for row in rooms {
             f32s(&mut frame, &row);
         }
         // The pictures' mip bias.
@@ -6047,19 +6250,21 @@ impl Renderer {
                     p.extend_from_slice(&v.to_le_bytes());
                 }
                 f32s(&mut p, &[pixel, self.lod_bias.max(1.0), 0.0, 0.0]);
+                let end = |i: usize| cs.get(i).map_or(camera.near, |x| x.far);
+                // One drawn in turns shades the next frame's view too.
+                let spare = crate::shadows::spare(if c > 0 { end(c - 1) } else { 0.0 });
                 // What its casters must be able to shade: the view's sides and the cascade's
                 // slice of it, from where the last cascade's blend band begins; and its depth
                 // along the sun, as far as any caster in it can throw a shadow on a receiver.
                 for plane in &view_planes[..4] {
                     // A side no caster lies past keeps them all.
                     let plane = if self.caster_cull {
-                        *plane
+                        *plane + glam::Vec4::W * spare
                     } else {
                         glam::Vec4::ZERO
                     };
                     f32s(&mut p, &plane.to_array());
                 }
-                let end = |i: usize| cs.get(i).map_or(camera.near, |x| x.far);
                 let start = match c {
                     0 => camera.near,
                     _ => {
@@ -6068,7 +6273,7 @@ impl Renderer {
                     }
                 };
                 let (start, far) = if self.caster_cull {
-                    (start, cascade.far)
+                    (start - spare, cascade.far + spare)
                 } else {
                     (f32::MIN, f32::MAX)
                 };
@@ -6383,7 +6588,7 @@ impl Renderer {
             } else {
                 PROBE_SHARE
             };
-            let mut g = Vec::with_capacity(48);
+            let mut g = Vec::with_capacity(64);
             for v in base {
                 g.extend_from_slice(&v.to_le_bytes());
             }
@@ -6395,6 +6600,7 @@ impl Renderer {
             ] {
                 g.extend_from_slice(&v.to_le_bytes());
             }
+            let open = if view.sealed { 0.0 } else { 1.0 };
             f32s(
                 &mut g,
                 &[
@@ -6404,6 +6610,7 @@ impl Renderer {
                     PROBE_BLEND,
                 ],
             );
+            f32s(&mut g, &sun_light.extend(open).to_array());
             gpu.queue.write_buffer(&self.probe_grid, 0, &g);
             // Traced before the lighting: the first frame's every probe is ready for it.
             features |= flags::GI;
@@ -6528,6 +6735,11 @@ impl Renderer {
                 c.encode(&mut pass, &self.cover_pipelines, &self.frame_group);
             }
         }
+        // The shader that draws a surface of `material` with its polygons' `marks`.
+        let shader_of = |material: u32, marks: Effects| {
+            self.only_object_shader
+                .unwrap_or_else(|| ObjectShader::for_needs(materials.needs(material).and(marks)))
+        };
         let draw = |pass: &mut wgpu::RenderPass<'_>, deferred: bool| {
             pass.set_bind_group(0, &self.frame_group, &[]);
             pass.set_bind_group(1, &self.scene_group, &[]);
@@ -6535,27 +6747,30 @@ impl Renderer {
             pass.set_vertex_buffer(0, scene.vertices.buffer.slice(..));
             pass.set_index_buffer(scene.indices.buffer.slice(..), wgpu::IndexFormat::Uint32);
             let mut current = None;
+            let mut sender = Sender::new(&scene.args, self.bulk_draws);
             for (k, b) in buckets.iter().enumerate() {
                 // Translucent buckets are filled but drawn from the sorted list instead.
                 if !deferred || !b.draw.pipeline.deferred() {
                     continue;
                 }
-                let rich = materials.material(b.draw.material).is_none_or(|m| {
-                    use crate::asset::material::flags;
-                    m.flags & (flags::FACE | flags::PROJECTED) != 0
-                });
-                if current != Some((b.draw.pipeline, rich)) {
-                    current = Some((b.draw.pipeline, rich));
-                    let slim = self.slim_pipelines.iter().filter(|_| !rich);
-                    if let Some((_, p)) = slim
-                        .chain(&self.pipelines)
-                        .find(|(kind, _)| *kind == b.draw.pipeline)
-                    {
+                let shader = shader_of(b.draw.material, b.draw.marks);
+                if current != Some((b.draw.pipeline, shader)) {
+                    sender.end(pass);
+                    current = Some((b.draw.pipeline, shader));
+                    let objects = match b.draw.pipeline {
+                        PipelineKind::Opaque => self.object_pipelines[0].get(shader as usize),
+                        PipelineKind::TwoSided => self.object_pipelines[1].get(shader as usize),
+                        _ => None,
+                    };
+                    let other = || self.pipelines.iter().find(|(k, _)| *k == b.draw.pipeline);
+                    if let Some(p) = objects.or_else(|| other().map(|(_, p)| p)) {
                         pass.set_pipeline(p);
                     }
                 }
-                pass.draw_indexed_indirect(&scene.args, k as u64 * ARGS_SIZE);
+                sender.add(pass, k as u64);
             }
+            sender.end(pass);
+            (sender.draws, sender.calls)
         };
         fn clear(
             v: &wgpu::TextureView,
@@ -6572,6 +6787,7 @@ impl Renderer {
             })
         }
         let black = wgpu::Color::TRANSPARENT;
+        let mut object_draws;
         {
             let mut pass = rec.render(
                 "gbuffer",
@@ -6594,20 +6810,27 @@ impl Renderer {
                     stencil_ops: None,
                 }),
             );
-            draw(&mut pass, true);
+            object_draws = draw(&mut pass, true);
             if let Some(c) = cover {
-                pass.set_pipeline(&self.cover_draw_pipeline);
                 pass.set_bind_group(3, &c.draw_group, &[]);
-                for k in 0..c.draws.len() as u64 {
+                let mut current = None;
+                for (k, &material) in (0u64..).zip(&c.materials) {
+                    // A plant's polygons carry no marks (`vs_cover`).
+                    let shader = shader_of(material, Effects::NONE);
+                    if current != Some(shader) {
+                        current = Some(shader);
+                        if let Some(p) = self.cover_draw_pipelines.get(shader as usize) {
+                            pass.set_pipeline(p);
+                        }
+                    }
                     pass.draw_indexed_indirect(&c.args, k * ARGS_SIZE);
                 }
-                pass.set_pipeline(&self.blade_draw_pipeline);
-                pass.draw_indirect(&c.blade_args, 0);
-                pass.draw_indirect(&c.blade_args, 16);
-                pass.set_pipeline(&self.flower_draw_pipeline);
-                pass.draw_indirect(&c.blade_args, 32);
-                pass.set_pipeline(&self.stone_draw_pipeline);
-                pass.draw_indirect(&c.blade_args, 48);
+                c.draw_grass(
+                    &mut pass,
+                    &self.blade_draw_pipeline,
+                    &self.flower_draw_pipeline,
+                    &self.stone_draw_pipeline,
+                );
             }
             if let (Some(far), true) = (view.far, view.outside) {
                 far.draw(&mut pass, &self.frame_group, &material_group);
@@ -6623,7 +6846,7 @@ impl Renderer {
                 pass.set_bind_group(1, &t.cull_hiz_group, &[]);
                 let (suns, last) = self.shadow_cull_groups.split_at(crate::shadows::CASCADES);
                 if self.cascades.is_some() {
-                    for group in suns {
+                    for (group, _) in suns.iter().zip(cascades_due).filter(|(_, due)| *due) {
                         pass.set_bind_group(0, group, &[]);
                         pass.dispatch_workgroups(range.total().div_ceil(64), 1, 1);
                     }
@@ -6636,13 +6859,19 @@ impl Renderer {
         }
         {
             let atlas = self.shadow_atlas.create_view(&Default::default());
+            // With every cascade due the atlas starts clear; else each due clears its own quarter.
+            let whole = cascades_due.iter().all(|due| *due);
             let mut pass = rec.render(
                 "shadows",
                 &[],
                 Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &atlas,
                     depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
+                        load: if whole {
+                            wgpu::LoadOp::Clear(1.0)
+                        } else {
+                            wgpu::LoadOp::Load
+                        },
                         store: wgpu::StoreOp::Store,
                     }),
                     stencil_ops: None,
@@ -6657,10 +6886,15 @@ impl Renderer {
                 #[allow(clippy::cast_precision_loss)]
                 let half = (crate::shadows::ATLAS / 2) as f32;
                 let n = buckets.len() as u64;
-                for c in 0..crate::shadows::CASCADES as u64 {
+                let mut sender = Sender::new(&scene.shadow_args, self.bulk_draws);
+                for (c, _) in (0u64..).zip(cascades_due).filter(|(_, due)| *due) {
                     #[allow(clippy::cast_precision_loss)]
                     let (x, y) = ((c & 1) as f32 * half, (c >> 1) as f32 * half);
                     pass.set_viewport(x, y, half, half, 0.0, 1.0);
+                    if !whole {
+                        pass.set_pipeline(&self.shadow_wipe_pipeline);
+                        pass.draw(0..3, 0..1);
+                    }
                     let mut current = None;
                     for (k, b) in buckets.iter().enumerate() {
                         if !b.draw.pipeline.deferred() && b.draw.pipeline != PipelineKind::Ice {
@@ -6668,15 +6902,17 @@ impl Renderer {
                         }
                         let which = usize::from(b.draw.pipeline == PipelineKind::Terrain);
                         if current != Some(which) {
+                            sender.end(&mut pass);
                             current = Some(which);
                             pass.set_pipeline(&self.shadow_pipelines[which]);
                         }
-                        pass.draw_indexed_indirect(
-                            &scene.shadow_args,
-                            (c * n + k as u64) * ARGS_SIZE,
-                        );
+                        sender.add(&mut pass, c * n + k as u64);
                     }
+                    // The next cascade has its own viewport.
+                    sender.end(&mut pass);
                 }
+                object_draws.0 += sender.draws;
+                object_draws.1 += sender.calls;
             }
         }
         {
@@ -6708,14 +6944,23 @@ impl Renderer {
                 pass.set_index_buffer(scene.indices.buffer.slice(..), wgpu::IndexFormat::Uint32);
                 let n = buckets.len() as u64;
                 let c = crate::scene::SHADOW_LISTS - 1;
+                let mut sender = Sender::new(&scene.shadow_args, self.bulk_draws);
                 for (k, b) in buckets.iter().enumerate() {
                     // The ground is what the rain falls on, not what shelters it.
                     if !b.draw.pipeline.deferred() || b.draw.pipeline == PipelineKind::Terrain {
                         continue;
                     }
-                    pass.draw_indexed_indirect(&scene.shadow_args, (c * n + k as u64) * ARGS_SIZE);
+                    sender.add(&mut pass, c * n + k as u64);
                 }
+                sender.end(&mut pass);
+                object_draws.0 += sender.draws;
+                object_draws.1 += sender.calls;
             }
+        }
+        if draw_shelter {
+            self.weather.encode_roofs(&mut rec.compute("roofs"));
+        } else {
+            rec.skip("roofs", PassKind::Compute);
         }
         {
             // The prints in the snow, stamped afresh.
@@ -6780,6 +7025,19 @@ impl Renderer {
                     1,
                 );
             }
+        }
+        if self.weather.wets() {
+            let mut pass = rec.compute("wet ground");
+            pass.set_pipeline(&self.wet_ground_pipeline);
+            pass.set_bind_group(0, &self.frame_group, &[]);
+            pass.set_bind_group(1, &t.wet_ground_group, &[]);
+            pass.dispatch_workgroups(
+                width.div_ceil(2).div_ceil(8),
+                height.div_ceil(2).div_ceil(8),
+                1,
+            );
+        } else {
+            rec.skip("wet ground", PassKind::Compute);
         }
         {
             let mut pass = rec.compute("gtao");
@@ -6955,7 +7213,11 @@ impl Renderer {
                 ],
                 None,
             );
-            pass.set_pipeline(&self.lighting_pipeline);
+            pass.set_pipeline(if self.weather.wets() {
+                &self.lighting_pipeline
+            } else {
+                &self.lighting_dry_pipeline
+            });
             pass.set_bind_group(0, &self.frame_group, &[]);
             pass.set_bind_group(1, &t.lighting_groups[self.mirror_turn], &[]);
             pass.set_bind_group(2, &material_group, &[]);
@@ -7656,6 +7918,7 @@ impl Renderer {
                 camera.position.z,
                 self.ambience.and_then(|a| a.mist()),
                 self.mist_floor,
+                view.eye_room.is_some() && self.cascades.is_none(),
             );
         }
         {
@@ -7831,6 +8094,7 @@ impl Renderer {
         rec.finish();
         gpu.queue.submit([enc.finish()]);
         self.graph.submitted(gpu);
+        self.object_draws = object_draws;
         Ok(())
     }
 

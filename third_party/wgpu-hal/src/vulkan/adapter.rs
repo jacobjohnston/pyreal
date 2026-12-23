@@ -204,6 +204,10 @@ pub struct PhysicalDeviceFeatures {
     /// to Vulkan 1.3.
     zero_initialize_workgroup_memory:
         Option<vk::PhysicalDeviceZeroInitializeWorkgroupMemoryFeatures<'static>>,
+
+    /// Features provided by `VK_EXT_shader_demote_to_helper_invocation`, promoted
+    /// to Vulkan 1.3.
+    demote_to_helper: Option<vk::PhysicalDeviceShaderDemoteToHelperInvocationFeatures<'static>>,
     position_fetch: Option<vk::PhysicalDeviceRayTracingPositionFetchFeaturesKHR<'static>>,
 
     /// Features provided by `VK_KHR_shader_atomic_int64`, promoted to Vulkan 1.2.
@@ -281,6 +285,9 @@ impl PhysicalDeviceFeatures {
             info = info.push_next(feature);
         }
         if let Some(ref mut feature) = self.zero_initialize_workgroup_memory {
+            info = info.push_next(feature);
+        }
+        if let Some(ref mut feature) = self.demote_to_helper {
             info = info.push_next(feature);
         }
         if let Some(ref mut feature) = self.acceleration_structure {
@@ -614,6 +621,16 @@ impl PhysicalDeviceFeatures {
                         .shader_zero_initialize_workgroup_memory(
                             private_caps.zero_initialize_workgroup_memory,
                         ),
+                )
+            } else {
+                None
+            },
+            demote_to_helper: if device_api_version >= vk::API_VERSION_1_3
+                || enabled_extensions.contains(&ext::shader_demote_to_helper_invocation::NAME)
+            {
+                Some(
+                    vk::PhysicalDeviceShaderDemoteToHelperInvocationFeatures::default()
+                        .shader_demote_to_helper_invocation(private_caps.demote_to_helper),
                 )
             } else {
                 None
@@ -1464,6 +1481,11 @@ impl PhysicalDeviceProperties {
             // Optional `VK_KHR_maintenance4`
             if self.supports_extension(khr::maintenance4::NAME) {
                 extensions.push(khr::maintenance4::NAME);
+            }
+
+            // Optional `VK_EXT_shader_demote_to_helper_invocation`
+            if self.supports_extension(ext::shader_demote_to_helper_invocation::NAME) {
+                extensions.push(ext::shader_demote_to_helper_invocation::NAME);
             }
 
             // Optional `VK_EXT_image_robustness`
@@ -2391,6 +2413,16 @@ impl super::InstanceShared {
                 features2 = features2.push_next(next);
             }
 
+            // `VK_EXT_shader_demote_to_helper_invocation` is promoted to 1.3
+            if capabilities.device_api_version >= vk::API_VERSION_1_3
+                || capabilities.supports_extension(ext::shader_demote_to_helper_invocation::NAME)
+            {
+                let next = features
+                    .demote_to_helper
+                    .insert(vk::PhysicalDeviceShaderDemoteToHelperInvocationFeatures::default());
+                features2 = features2.push_next(next);
+            }
+
             // `VK_EXT_subgroup_size_control` is promoted to 1.3
             if capabilities.device_api_version >= vk::API_VERSION_1_3
                 || capabilities.supports_extension(ext::subgroup_size_control::NAME)
@@ -2705,6 +2737,9 @@ impl super::Instance {
             zero_initialize_workgroup_memory: phd_features
                 .zero_initialize_workgroup_memory
                 .is_some_and(|ext| ext.shader_zero_initialize_workgroup_memory == vk::TRUE),
+            demote_to_helper: phd_features
+                .demote_to_helper
+                .is_some_and(|ext| ext.shader_demote_to_helper_invocation == vk::TRUE),
             image_format_list: phd_capabilities.device_api_version >= vk::API_VERSION_1_2
                 || phd_capabilities.supports_extension(khr::image_format_list::NAME),
             maximum_samplers: phd_capabilities

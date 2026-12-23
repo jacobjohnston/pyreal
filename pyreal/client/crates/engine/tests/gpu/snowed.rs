@@ -58,7 +58,7 @@ fn meadow(store: &RetailDatStore, region: &Region) -> Meadow {
             .expect("a frame");
     }
     let cover = engine.renderer.cover.as_ref().expect("the pack's cover");
-    let (near, far) = cover.read_clumps(&engine.gpu);
+    let [near, middle, far] = cover.read_clumps(&engine.gpu);
     let (flowers, _) = cover.read_scatter(&engine.gpu);
     let plants = cover.read_counts(&engine.gpu).iter().flatten().sum();
     // The lower half, all ground.
@@ -73,7 +73,7 @@ fn meadow(store: &RetailDatStore, region: &Region) -> Meadow {
     let luma = sum / (lower.len() / 4) as f64;
     Meadow {
         luma,
-        clumps: near + far,
+        clumps: near + middle + far,
         flowers,
         plants,
     }

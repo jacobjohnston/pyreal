@@ -27,11 +27,13 @@ Otherwise, we manage a pool of `VkFence` objects behind each `hal::Fence`.
 mod adapter;
 mod command;
 pub mod conv;
+mod demote;
 mod descriptor;
 mod device;
 mod drm;
 mod instance;
 mod memory;
+mod non_uniform;
 mod pnext_chain;
 mod sampler;
 mod semaphore_list;
@@ -493,6 +495,7 @@ struct PrivateCapabilities {
 
     robust_image_access2: bool,
     zero_initialize_workgroup_memory: bool,
+    demote_to_helper: bool,
     image_format_list: bool,
     maximum_samplers: u32,
 

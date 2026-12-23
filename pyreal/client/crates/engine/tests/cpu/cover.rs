@@ -1,7 +1,10 @@
 //! What the objects standing on the land clear of the cover.
 
 use glam::{Vec2, Vec3};
-use pyreal_engine::cover::{clearing_radius, clearing_words};
+use pyreal_engine::cover::{
+    blade_indices, clearing_radius, clearing_words, clump_corners, FAR_BLADES, MIDDLE_BLADES,
+    NEAR_BLADES,
+};
 
 /// A cylinder at the foot clears its reach; one up in the air, a missing shape or one too small
 /// or too large clears nothing.
@@ -36,4 +39,19 @@ fn clearings_are_listed_by_the_land_cells_they_reach() {
         &words[discs..],
         &[23.0f32.to_bits(), 12.0f32.to_bits(), 1.5f32.to_bits()]
     );
+}
+
+/// Each blade's triangles name each of its own corners, and no other blade's.
+#[test]
+fn a_clumps_triangles_share_their_blades_corners() {
+    for clump in [NEAR_BLADES, MIDDLE_BLADES, FAR_BLADES] {
+        let (blades, segments) = clump;
+        let indices = blade_indices(clump);
+        assert_eq!(indices.len(), clump_corners(clump) as usize);
+        let corners = 2 * segments + 1;
+        for (b, own) in (0..blades).zip(indices.chunks(indices.len() / blades as usize)) {
+            let named: std::collections::BTreeSet<u32> = own.iter().copied().collect();
+            assert!(named.into_iter().eq(b * corners..(b + 1) * corners));
+        }
+    }
 }

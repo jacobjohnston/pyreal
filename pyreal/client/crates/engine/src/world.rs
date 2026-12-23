@@ -376,6 +376,8 @@ pub struct AssetLoader {
     >,
     /// [`Self::pack_dressed`]'s variants, by pack mesh and dress.
     pack_dressed: HashMap<(u32, Dress), Option<MeshId>>,
+    /// The triangle each leaf picture's cards are drawn as.
+    leaf_cards: crate::leaf_cards::Triangles,
     /// Whether a picture is palette-indexed, which a palette variant can change.
     palettised: HashMap<u32, bool>,
     /// Whether a setup is mostly the pack's clear crystal ([`Self::clear_body`]).
@@ -434,6 +436,18 @@ fn decode<T: Decode>(store: &RetailDatStore, kind: DbType, id: DataId) -> Option
 /// Where a pack model's level of pictures takes over: this many times where its last level of
 /// shape began.
 pub const CARDS_FROM: f32 = 1.0;
+/// The solid shape a model's distant shadows are cast from: a level for the shadows alone that cuts
+/// nothing out. The old levels of shape a baked card left for the shadows are none.
+fn shadow_shape(model: &pyreal_art_pack::PackModel) -> Option<&crate::pack::PackLod> {
+    model.lods.iter().find(|l| {
+        l.shadows_only
+            && !l.primitives.is_empty()
+            && l.primitives
+                .iter()
+                .all(|p| p.material.alpha_cutoff.is_none())
+    })
+}
+
 /// The least distance a level of shape is taken to begin at, metres a metre of scale; the card
 /// is drawn from the level this leaves last ([`pyreal_art_pack::cards::CARD_LEAST`]).
 const CARD_LEAST: f32 = pyreal_art_pack::cards::CARD_LEAST;
@@ -550,6 +564,7 @@ impl AssetLoader {
             submeshes: HashMap::new(),
             pack_skins: HashMap::new(),
             pack_dressed: HashMap::new(),
+            leaf_cards: HashMap::new(),
             palettised: HashMap::new(),
             clear_bodies: HashMap::new(),
             cell_meshes: HashMap::new(),
@@ -2954,7 +2969,8 @@ impl AssetLoader {
 
     /// The near level of look `look` of the pack's model for retail object `id`, its coarser
     /// levels linked at the pack's distances and its level of pictures (an impostor) past its last
-    /// level of shape ([`Self::cards_from`]); made once. With it, how the wind sways it.
+    /// level of shape ([`Self::cards_from`], none for one that [`wears_retail`]); made once. With
+    /// it, how the wind sways it.
     fn pack_mesh(
         &mut self,
         engine: &mut Engine,
@@ -2989,7 +3005,7 @@ impl AssetLoader {
             .take_while(|l| l.views.is_none())
             .filter(|l| !l.shadows_only)
             .collect();
-        let card = (self.cards_from > 0.0)
+        let card = (self.cards_from > 0.0 && !lods.iter().any(|l| wears_retail(l)))
             .then(|| model.lods.iter().find(|l| l.views.is_some()))
             .flatten()
             .and_then(|l| self.pack_lod(engine, l, model.foliage, None, 0));
@@ -3036,6 +3052,12 @@ impl AssetLoader {
                 }
                 // Without a card the last level of shape stays out to the loaded land's edge.
                 None => {}
+            }
+        }
+        // The last level of shape gives way in the sun's shadows to the pack's light solid one.
+        if let (Some(&Some(last)), Some(shape)) = (meshes.last(), shadow_shape(model)) {
+            if let Some(m) = self.pack_lod(engine, shape, model.foliage, None, 0) {
+                engine.scene.insert_shadow_shape(last, m, CARD_LEAST);
             }
         }
         if first.is_some() {
@@ -3120,6 +3142,9 @@ impl AssetLoader {
         wear: u32,
     ) -> Option<MeshId> {
         let mut mesh = crate::pack::lod_mesh(lod);
+        if let (true, Some(pack)) = (foliage, self.pack.as_ref()) {
+            crate::leaf_cards::trim(&mut mesh, lod, &pack.pack.images, &mut self.leaf_cards);
+        }
         // A remade room's or a building's model takes Wear Patterns' stain as the retail one would.
         crate::asset::mesh::wear(&mut mesh, wear);
         if mesh.indices.is_empty() {
@@ -6318,6 +6343,14 @@ fn pinned_ground(
     Some((slot, per_m))
 }
 
+/// Whether `lod` draws a retail surface with no picture of the pack's own: its card was baked
+/// blank there, so the shape stays on in its place.
+fn wears_retail(lod: &crate::pack::PackLod) -> bool {
+    lod.primitives
+        .iter()
+        .any(|p| p.material.retail.is_some() && p.material.base_color_image.is_none())
+}
+
 /// A card of a pack level, drawn from round it with its base colour pictures (`pack`'s).
 fn bake_card(
     pack: &EnginePack,
@@ -6355,7 +6388,7 @@ fn bake_card(
             roughness: p.material.roughness,
         })
         .collect();
-    bake_parts(&parts, foliage)
+    bake_parts(&parts, foliage, pyreal_art_pack::images::Blocks::Nearest)
 }
 
 /// A block's ground as it was placed: its mesh (drawn once an instance is made of it), its cells'

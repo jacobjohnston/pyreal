@@ -4,8 +4,8 @@ use pyreal_engine::graph::{GraphDecl, GraphError, PassDecl, PassKind};
 use pyreal_engine::renderer::graph_decl;
 
 /// The engine's own graph: the sky's tables, the ground's depth, its pyramid, cull, the cover,
-/// G-buffer, the sun's cascades culled and drawn, the weather's shelter map, the lamps' clusters
-/// and shadows, occlusion gathered and blurred, probes, the mirror pixels found and their rays
+/// G-buffer, the sun's cascades culled and drawn, the weather's shelter map and the roofs in it, the
+/// lamps' clusters and shadows, the wet ground, occlusion gathered and blurred, probes, the mirror pixels found and their rays
 /// traced, the water's ripples, the clouds, lighting, the mirrors over it, the water's depth, the
 /// water, its depth merged into the world's, the rain's puddles, the ice,
 /// translucency (sorted, or order-independent and laid over), the rain and snow, the air's
@@ -29,9 +29,11 @@ fn the_engines_frame_graph_validates() {
             "shadow-cull",
             "shadows",
             "shelter",
+            "roofs",
             "trails",
             "clusters",
             "lamp-shadows",
+            "wet ground",
             "gtao",
             "ao gather",
             "ao blur",

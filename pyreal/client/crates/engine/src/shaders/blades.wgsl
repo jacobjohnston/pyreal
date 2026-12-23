@@ -21,13 +21,18 @@ const BLADE_GROWS = array<vec3<f32>, 32>(
     vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0),
     vec3<f32>(1.0, 0.36, 0.2), vec3<f32>(0.3, 0.26, 0.35), vec3<f32>(0.0), vec3<f32>(0.0));
 
-// The clumps (near from the first, far from `cp.rooms.y`, then the flowers and the stones from
-// `cp.scatter_rooms.x`), how many of each, their draws.
+// The clumps: near from the first, the middle ones back from the end of the near ones' room, far
+// from `cp.rooms.y`, then the flowers and the stones from `cp.scatter_rooms.x`. How many of each:
+// near and middle together, far, flowers, stones, near, middle. Their draws: three indexed (near,
+// middle, far), then two plain.
 @group(1) @binding(11) var<storage, read_write> clumps: array<Clump>;
-@group(1) @binding(12) var<storage, read_write> clump_counts: array<atomic<u32>, 4>;
-@group(1) @binding(13) var<storage, read_write> clump_args: array<u32, 16>;
+@group(1) @binding(12) var<storage, read_write> clump_counts: array<atomic<u32>, 6>;
+@group(1) @binding(13) var<storage, read_write> clump_args: array<u32, 23>;
 // Each terrain type's ground colour (linear; w 1 where known).
 @group(1) @binding(14) var<uniform> blade_grounds: array<vec4<f32>, 32>;
+
+// How far a near blade of two segments strays from one of four, a share of its height.
+const BLADE_STRAY: f32 = 0.022;
 
 fn tile_hash(t: vec2<i32>, k: u32) -> u32 {
     return cover_mix((bitcast<u32>(t.x) * 73856093u) ^ (bitcast<u32>(t.y) * 19349663u) ^ (k * 0x9E3779B9u));
@@ -195,15 +200,27 @@ fn blades(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) lo
             continue;
         }
         let wide = min(inverseSqrt(max(keep, 0.2)), 2.0);
-        clumps[select(0u, cp.rooms.y, far) + slot] = Clump(vec4<f32>(foot, tall), h2, tint, wide,
-            u32(dry * 255.0 + 0.5) | (which << 8u));
+        // A near clump whose blades would stray under half a pixel takes the fewer segments.
+        let middle = !far && BLADE_STRAY * tall * cp.eye.w < flat_d * frame.cluster_z.w / frame.params.w;
+        var place = cp.rooms.y + slot;
+        if (middle) {
+            place = cp.rooms.x - 1u - atomicAdd(&clump_counts[5], 1u);
+        } else if (!far) {
+            place = atomicAdd(&clump_counts[4], 1u);
+        }
+        clumps[place] = Clump(vec4<f32>(foot, tall), h2, tint, wide,
+            u32(dry * 255.0 + 0.5) | (select(which, 2u, middle) << 8u));
     }
 }
 
-// The clumps' draws' instance counts, then the flowers' and the stones'.
+// The clumps' draws' instance counts (and where the middle ones start), then the flowers' and the
+// stones'.
 fn finish_blades() {
-    let rooms = vec4<u32>(cp.rooms.x, cp.rooms.z, cp.scatter_rooms.y, cp.scatter_rooms.z);
-    for (var i = 0u; i < 4u; i++) {
-        clump_args[i * 4u + 1u] = min(atomicLoad(&clump_counts[i]), rooms[i]);
-    }
+    let middle = atomicLoad(&clump_counts[5]);
+    clump_args[1] = atomicLoad(&clump_counts[4]);
+    clump_args[6] = middle;
+    clump_args[9] = cp.rooms.x - middle;
+    clump_args[11] = min(atomicLoad(&clump_counts[1]), cp.rooms.z);
+    clump_args[16] = min(atomicLoad(&clump_counts[2]), cp.scatter_rooms.y);
+    clump_args[20] = min(atomicLoad(&clump_counts[3]), cp.scatter_rooms.z);
 }

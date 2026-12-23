@@ -43,6 +43,7 @@ fn sprite(store: &RetailDatStore, gid: DataId) -> pyreal_engine::particles::Spri
             index_count: 0,
             material: 0,
             pipeline,
+            marks: pyreal_engine::object_shaders::Effects::NONE,
         }],
         mode: pyreal_engine::asset::object::near_mode(store, gid),
         reach: pyreal_engine::particles::DRAW_DISTANCE,

@@ -25,6 +25,13 @@ const H_IN_SURFACE: u32 = 2u;
 // one repeat that way: repeating would bleed its far edge into this one (0x8A02012C's wall).
 const HOLD_U: u32 = 1u;
 const HOLD_V: u32 = 2u;
+// A leaf card drawn as one triangle (leaf_cards.rs): it ends at its picture's edges.
+const LEAF_CARD: u32 = 0x80000000u;
+
+// Whether `uv` lies off the picture of a card marked in `hold`.
+fn off_card(uv: vec2<f32>, hold: u32) -> bool {
+    return (hold & LEAF_CARD) != 0u && any(uv != saturate(uv));
+}
 
 // Picture `slot` at `uv`, held to its edge along the axes `hold` names.
 fn pic_grad(slot: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, hold: u32) -> vec4<f32> {

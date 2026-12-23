@@ -160,6 +160,10 @@ fn holtburg_from_above_shows_the_town_and_leaves_out_a_drudge() {
         .render_to_rgba(&seen, &light, (256, 256))
         .expect("a frame");
     body.remove_all(&mut engine);
+    // Its far shadow stays for the one frame that cascade sits out (`shadows::Turns`).
+    engine
+        .render_to_rgba(&seen, &light, (256, 256))
+        .expect("a frame");
     let main_empty = engine
         .render_to_rgba(&seen, &light, (256, 256))
         .expect("a frame");

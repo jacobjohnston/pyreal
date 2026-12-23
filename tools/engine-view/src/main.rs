@@ -27,14 +27,15 @@
 //!             [--dress CLOTHING,TEMPLATE,SHADE[,PALETTE]]... [--wear CLOTHING,TEMPLATE,SHADE]... [--translucency T]
 //!             [--no-aa] [--upscaler metalfx|dlss|fsr|temporal|spatial|plain] [--render-scale 1.0]
 //!             [--budget MS] [--ui overlay.png] [--ui-grounds FILE] [--ui-layers FILE] [--ui-flat] [--ui-finish-runs N] [--select X,Y] [--hover X,Y] [--tele X,Y] [--waypoint DEG[,RADIUS]]
-//!             [--nav AHEAD,RIGHT;...] [--nav-guide AHEAD,RIGHT] [--nav-crumbs AHEAD,RIGHT;...]
+//!             [--nav AHEAD,RIGHT;...] [--nav-guide AHEAD,RIGHT] [--nav-crumbs AHEAD,RIGHT;...] [--nav-sink METRES]
 //!             [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit] [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--no-wear] [--ambience FILE] [--no-volumes] [--diagnose DIR] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-fountains] [--retail-magma] [--retail-armor] [--body-intensity I] [--body-mark N] [--no-wind] [--stride VX,VY]
-//!             [--turn DEG] [--orbit DEG] [--eyes] [--save-every N] [--exposure-trace] [--no-appear] [--set-time FRAME:TIME] [--moon-phase REZ,ALB] [--date YYYY-MM-DD]
+//!             [--turn DEG] [--advance M] [--orbit DEG] [--eyes] [--save-every N] [--exposure-trace] [--no-appear] [--whole-shader] [--set-time FRAME:TIME] [--day-speed RATE] [--moon-phase REZ,ALB] [--date YYYY-MM-DD]
 //! ```
 //!
 //! Scripted objects run their default scripts, and their emitters' particles are drawn;
 //! `--warm` runs them that long before the first frame with the bodies held, so a fall's cards are out;
 //! `--fps` sets how far apart the headless frames are (60 a second when not given);
+//! `--day-speed` runs the sun's time of day on from frame to frame, that many times the game's speed;
 //! `--script` plays a script (a spell's effect) at a block-local place, `--body-script` on the
 //! asked-for bodies that far into the clip (at `--body-intensity`, as a server names a spell's
 //! level, and marked `--body-mark` as the client marks a spell it knows); `--oit` draws the
@@ -52,7 +53,8 @@
 //! `--waypoint` rings the first body with the waypoint's ring, its arrow pointing to
 //! a compass heading. `--nav` lays a navigation route on the ground at points ahead of and right
 //! of the camera, metres, the first walked to next; `--nav-guide` draws the guide line to it from
-//! another such point and `--nav-crumbs` a breadcrumb trail.
+//! another such point and `--nav-crumbs` a breadcrumb trail. `--nav-sink` lays them so far under
+//! retail's ground, as a route recorded wading does (0.9 in deep water).
 //!
 //! The place is a landblock and a block-local position (the height defaults to the ground plus
 //! two metres), a compass heading and a pitch, or a report line's camera (the format of
@@ -174,6 +176,7 @@ struct Args {
     cover_reach: f32,
     /// How far lamps are lit, as a multiple of the renderer's distance (Light Draw Distance).
     light_reach: Option<f32>,
+    light_floor: Vec3,
     no_lamps: bool,
     no_ao: bool,
     /// Cloud Detail: 0 the dats' flat deck, 1 to 3 the volumetric clouds.
@@ -297,6 +300,8 @@ struct Args {
     step: f64,
     /// The camera turned this many degrees a frame, clockwise.
     turn: f32,
+    /// How far the camera goes on over the land a frame, metres, the way it faces.
+    advance: f32,
     /// The camera carried round the first body this many degrees a frame, anticlockwise, turning
     /// as it goes so the body stays where it was in view.
     orbit: f32,
@@ -323,10 +328,14 @@ struct Args {
     exposure_trace: bool,
     /// Bodies show whole when they appear and go at once when they vanish, as retail's do.
     no_appear: bool,
+    /// Every object by the whole object shader, to compare the leaner ones with.
+    whole_shader: bool,
     /// The day the pack's dated stand-ins go by (today in UTC unless named).
     date: Option<(i32, u8, u8)>,
     /// A frame at which the time of day is set, as `@tod` sets it, and the time.
     set_time: Option<(usize, f32)>,
+    /// How many times the game's speed the sun's time of day runs on at; 0 holds it.
+    day_speed: f32,
     oit: bool,
     /// Scripts played where they are put (a spell's effect): script and block-local place.
     scripts: Vec<(u32, Place)>,
@@ -358,6 +367,8 @@ struct Args {
     nav: Vec<(f32, f32)>,
     nav_guide: Option<(f32, f32)>,
     nav_crumbs: Vec<(f32, f32)>,
+    /// How far under retail's ground they are recorded, metres.
+    nav_sink: Option<f32>,
 }
 
 impl Args {
@@ -408,6 +419,7 @@ impl Default for Args {
             land_shade: None,
             cover_reach: 1.0,
             light_reach: None,
+            light_floor: Vec3::ZERO,
             no_lamps: false,
             no_ao: false,
             clouds: 2,
@@ -480,6 +492,7 @@ impl Default for Args {
             stride: None,
             step: 1.0 / 60.0,
             turn: 0.0,
+            advance: 0.0,
             orbit: 0.0,
             eyes: false,
             tunnel: None,
@@ -492,8 +505,10 @@ impl Default for Args {
             save_every: 0,
             exposure_trace: false,
             no_appear: false,
+            whole_shader: false,
             date: None,
             set_time: None,
+            day_speed: 0.0,
             oit: false,
             scripts: Vec::new(),
             body_scripts: Vec::new(),
@@ -510,6 +525,7 @@ impl Default for Args {
             nav: Vec::new(),
             nav_guide: None,
             nav_crumbs: Vec::new(),
+            nav_sink: None,
             hover: None,
             tele: None,
         }
@@ -630,9 +646,9 @@ const USAGE: &str =
             [--far BLOCKS] [--fog-end METRES] [--landmarks off|landmarks|buildings]
             [--flurries] [--day-name NAME] [--day-fog NEAR,FAR,RRGGBB]
             [--no-aa] [--upscaler metalfx|dlss|fsr|temporal|spatial|plain] [--render-scale 1.0] [--budget MS]
-            [--ui overlay.png] [--ui-grounds FILE] [--select X,Y] [--hover X,Y] [--tele X,Y] [--waypoint DEG[,RADIUS]] [--nav AHEAD,RIGHT;...] [--nav-guide AHEAD,RIGHT] [--nav-crumbs AHEAD,RIGHT;...] [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit]
+            [--ui overlay.png] [--ui-grounds FILE] [--select X,Y] [--hover X,Y] [--tele X,Y] [--waypoint DEG[,RADIUS]] [--nav AHEAD,RIGHT;...] [--nav-guide AHEAD,RIGHT] [--nav-crumbs AHEAD,RIGHT;...] [--nav-sink METRES] [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit]
             [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--no-wear] [--ambience FILE] [--no-volumes] [--diagnose DIR] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-armor] [--body-intensity I] [--body-mark N] [--no-wind] [--stride VX,VY]
-            [--turn DEG] [--orbit DEG] [--save-every N] [--exposure-trace] [--no-appear] [--set-time FRAME:TIME] [--moon-phase REZ,ALB] [--date YYYY-MM-DD]
+            [--turn DEG] [--advance M] [--orbit DEG] [--save-every N] [--exposure-trace] [--no-appear] [--whole-shader] [--set-time FRAME:TIME] [--day-speed RATE] [--moon-phase REZ,ALB] [--date YYYY-MM-DD]
             [--faces-async] [--evict-at FRAME]
   --diagnose DIR                  reads the switches in DIR/diagnose.txt, for finding what hangs a card
   PYREAL_DX12_REMOVAL_RECORD=1    has Direct3D 12 say where a lost device stopped
@@ -724,6 +740,12 @@ fn parse() -> Result<Args, String> {
             "--no-distant" => a.surfaces.distant = false,
             "--cover-reach" => a.cover_reach = num(&val()?)?,
             "--light-reach" => a.light_reach = Some(num(&val()?)?),
+            "--light-floor" => {
+                let v = u32::from_str_radix(val()?.trim_start_matches("0x"), 16)
+                    .map_err(|_| "--light-floor")?;
+                let [_, r, g, b] = v.to_be_bytes();
+                a.light_floor = Vec3::from([r, g, b].map(|c| f32::from(c) / 255.0));
+            }
             "--no-lamps" => a.no_lamps = true,
             "--no-ao" => a.no_ao = true,
             "--clouds" => a.clouds = val()?.parse().map_err(|_| "--clouds")?,
@@ -856,6 +878,7 @@ fn parse() -> Result<Args, String> {
                 a.stride = Some((num(x)?, num(y)?));
             }
             "--turn" => a.turn = num(&val()?)?,
+            "--advance" => a.advance = num(&val()?)?,
             "--orbit" => a.orbit = num(&val()?)?,
             "--eyes" => a.eyes = true,
             "--tunnel" => a.tunnel = Some(num(&val()?)?),
@@ -872,6 +895,7 @@ fn parse() -> Result<Args, String> {
             "--exposure-trace" => a.exposure_trace = true,
             "--save-every" => a.save_every = val()?.parse().map_err(|_| "--save-every")?,
             "--no-appear" => a.no_appear = true,
+            "--whole-shader" => a.whole_shader = true,
             "--date" => {
                 let v = val()?;
                 let mut it = v.splitn(3, '-');
@@ -890,6 +914,7 @@ fn parse() -> Result<Args, String> {
                 let (f, t) = v.split_once(':').ok_or("--set-time takes FRAME:TIME")?;
                 a.set_time = Some((f.parse().map_err(|_| "--set-time")?, num(t)?));
             }
+            "--day-speed" => a.day_speed = num(&val()?)?,
             "--oit" => a.oit = true,
             "--script" => {
                 let v = val()?;
@@ -934,6 +959,7 @@ fn parse() -> Result<Args, String> {
             "--nav" => a.nav = ground_points(&val()?)?,
             "--nav-guide" => a.nav_guide = ground_points(&val()?)?.first().copied(),
             "--nav-crumbs" => a.nav_crumbs = ground_points(&val()?)?,
+            "--nav-sink" => a.nav_sink = Some(num(&val()?)?),
             "--hover" => a.hover = Some(pixel(&val()?)?),
             "--tele" => a.tele = Some(pixel(&val()?)?),
             other => return Err(format!("unknown argument {other}")),
@@ -1003,6 +1029,16 @@ struct View {
     region: pyreal_engine::world::Region,
     camera: Camera,
     light: SkyLight,
+}
+
+/// The sky's light at `time`, in bytes for the client's own light (`--retail`).
+fn sky_light(a: &Args, region: &pyreal_engine::world::Region, group: usize, time: f32) -> SkyLight {
+    let light = if a.retail {
+        SkyLight::at_retail(region, group, time)
+    } else {
+        SkyLight::at(region, group, time)
+    };
+    light.floored(a.light_floor)
 }
 
 fn view(a: &Args) -> Result<View, String> {
@@ -1075,7 +1111,7 @@ fn view(a: &Args) -> Result<View, String> {
             }
         }
     }
-    let mut light = SkyLight::at(&region, group, time);
+    let mut light = sky_light(a, &region, group, time);
     if let Some(end) = a.fog_end {
         light.fog_end = end;
     }
@@ -1623,6 +1659,11 @@ fn lay_nav(engine: &mut Engine, v: &View, a: &Args) {
     let right = Vec3::new(fwd.y, -fwd.x, 0.0);
     let at = |(ahead, side): (f32, f32)| {
         let p = v.camera.position + fwd * ahead + right * side;
+        if let Some(sink) = a.nav_sink {
+            let z = render_ground(v, a, p).unwrap_or(p.z - 2.0) - sink;
+            let p = Vec3::new(p.x, p.y, z);
+            return engine.land.as_ref().map_or(p, |l| l.over_water(p));
+        }
         let z = engine
             .land
             .as_ref()
@@ -1773,13 +1814,15 @@ fn report(engine: &mut Engine, timings: &[(String, Vec<f64>)], spans: &[f64]) {
             levels,
             triangles
         );
-        let (near, far) = c.read_clumps(&engine.gpu);
-        let corners = |b| u64::from(pyreal_engine::cover::clump_corners(b) / 3);
-        println!(
-            "grass: {near} near clumps, {far} far, {} triangles",
-            u64::from(near) * corners(pyreal_engine::cover::NEAR_BLADES)
-                + u64::from(far) * corners(pyreal_engine::cover::FAR_BLADES)
-        );
+        use pyreal_engine::cover::{clump_corners, FAR_BLADES, MIDDLE_BLADES, NEAR_BLADES};
+        let clumps = c.read_clumps(&engine.gpu);
+        let triangles: u64 = clumps
+            .iter()
+            .zip([NEAR_BLADES, MIDDLE_BLADES, FAR_BLADES])
+            .map(|(&n, b)| u64::from(n) * u64::from(clump_corners(b) / 3))
+            .sum();
+        let [near, middle, far] = clumps;
+        println!("grass: {near} near clumps, {middle} middle, {far} far, {triangles} triangles");
         let (flowers, stones) = c.read_scatter(&engine.gpu);
         println!("scatter: {flowers} flowers, {stones} stones");
     }
@@ -1824,6 +1867,21 @@ fn report(engine: &mut Engine, timings: &[(String, Vec<f64>)], spans: &[f64]) {
         c.indices_used,
         c.visible_entries
     );
+    let (draws, calls) = engine.renderer.object_draws;
+    println!("object draws {draws} in {calls} calls");
+    for (shader, needs, draws, triangles) in
+        pyreal_engine::object_shaders::tally(&engine.scene, &engine.materials)
+    {
+        let effects: Vec<String> = needs.iter().map(|e| format!("{e:?}")).collect();
+        println!(
+            "object shader {shader:?}: {draws} draws, room for {triangles} triangles, needing {}",
+            if effects.is_empty() {
+                "nothing".to_owned()
+            } else {
+                effects.join(" ")
+            }
+        );
+    }
     let pools: Vec<String> = engine
         .scene
         .pool_bytes()
@@ -1888,6 +1946,9 @@ fn headless(a: &Args) -> Result<(), String> {
         engine.renderer.frame_seconds = Some(a.step as f32);
     }
     engine.renderer.cut_ground = !a.no_cut;
+    engine.renderer.only_object_shader = a
+        .whole_shader
+        .then_some(pyreal_engine::object_shaders::ObjectShader::Whole);
     engine.renderer.webs.on = !a.no_webs;
     engine.particles.smoke &= !a.no_volumes;
     engine.particles.portals &= !a.retail_portals;
@@ -1998,8 +2059,16 @@ fn headless(a: &Args) -> Result<(), String> {
             engine.renderer.clock += a.step;
         }
         if let Some((at, time)) = a.set_time.filter(|&(at, _)| at == frame && step >= warm) {
-            light = SkyLight::at(&v.region, light.group, time);
+            light = sky_light(a, &v.region, light.group, time);
             println!("frame {at}: the time of day set to {time:.3}");
+        }
+        if a.day_speed != 0.0 {
+            #[allow(clippy::cast_precision_loss)]
+            let gone = frame as f64 * a.step * f64::from(a.day_speed);
+            let day = f64::from(v.region.game_time.day_length.max(1.0));
+            #[allow(clippy::cast_possible_truncation)]
+            let time = (f64::from(v.light.time) + gone / day) as f32;
+            light = sky_light(a, &v.region, light.group, time);
         }
         if frame > 0 {
             #[allow(clippy::cast_possible_truncation)]
@@ -2085,6 +2154,12 @@ fn headless(a: &Args) -> Result<(), String> {
             }
             engine.renderer.clock += a.step;
             camera.yaw -= a.turn.to_radians();
+            camera.position += a.advance
+                * glam::Vec3::new(
+                    -pyreal_primitives::num::math::sinf(camera.yaw),
+                    pyreal_primitives::num::math::cosf(camera.yaw),
+                    0.0,
+                );
             // Presentation only: where the camera stands, not anything the game computes.
             #[allow(clippy::disallowed_methods)]
             if let Some(b) = bodies.first().filter(|_| a.orbit != 0.0) {

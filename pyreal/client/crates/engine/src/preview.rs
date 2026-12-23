@@ -317,14 +317,9 @@ fn cut<'a>(src: &'a str, start: &str, end: &str) -> &'a str {
     &rest[..b]
 }
 
-/// The world's flame flicker (`lamp_light.wgsl`), on the preview's clock.
+/// The world's flame flicker (`flicker.wgsl`), on the preview's clock.
 fn flicker_defs() -> String {
-    cut(
-        include_str!("shaders/lamp_light.wgsl"),
-        "// Gradient noise at",
-        "// The cluster holding",
-    )
-    .replace("frame.sun_light.w", "pf.time.x")
+    include_str!("shaders/flicker.wgsl").replace("frame.sun_light.w", "pf.time.x")
 }
 
 /// The pass's shader, with the world's creatures' light (`particles.wgsl`'s `glow_seen`) and its

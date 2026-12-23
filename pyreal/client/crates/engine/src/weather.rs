@@ -52,10 +52,15 @@ pub const PUDDLE_DRY_SECONDS: f32 = 90.0;
 pub const SHELTER_SIDE: u32 = 2048;
 pub const SHELTER_REACH: f32 = 128.0;
 pub const SHELTER_DEPTH: f32 = 300.0;
+/// The side of the map of the shelter map's highest and lowest round each metre (`roofs.wgsl`).
+pub const ROOFS_SIDE: u32 = SHELTER_SIDE / 8;
 /// The upscaler's reactive mask's format, the pass's second target.
 pub const REACTIVE: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 /// The shelter map's format.
 pub const SHELTER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub(crate) const ROOFS_WGSL: &str = include_str!("shaders/roofs.wgsl");
+/// The roofs' format.
+pub const ROOFS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
 /// The clock's wrap for the ground's ripples and splashes, seconds.
 pub const RIPPLE_WRAP: f64 = 600.0;
 /// The box of drops round the eye, metres, and how many it holds.
@@ -266,6 +271,11 @@ pub struct Weather {
     shelter_view: wgpu::TextureView,
     /// Bound in the map's place on a frame it is not drawn.
     no_shelter: wgpu::TextureView,
+    /// The shelter map's highest and lowest round each metre, and what works them out.
+    roofs: wgpu::Texture,
+    roofs_view: wgpu::TextureView,
+    roofs_group: wgpu::BindGroup,
+    roofs_pipeline: wgpu::ComputePipeline,
 }
 
 /// Where the shelter map stands: what stands over the ground round the eye, the depth of the
@@ -401,6 +411,47 @@ impl Weather {
         let shelter = map("shelter", if full { SHELTER_SIDE } else { 1 });
         let shelter_view = shelter.create_view(&Default::default());
         let no_shelter = map("no shelter", 1).create_view(&Default::default());
+        let roofs = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("roofs"),
+            size: wgpu::Extent3d {
+                width: if full { ROOFS_SIDE } else { 1 },
+                height: if full { ROOFS_SIDE } else { 1 },
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: ROOFS_FORMAT,
+            usage: wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let roofs_view = roofs.create_view(&Default::default());
+        let roofs_module = gpu.shader("roofs", ROOFS_WGSL);
+        let roofs_pipeline = gpu.compute_pipeline(wgpu::ComputePipelineDescriptor {
+            label: Some("roofs"),
+            layout: None,
+            module: &roofs_module,
+            entry_point: Some("roofs"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let roofs_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("roofs"),
+            layout: &roofs_pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&shelter_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&roofs_view),
+                },
+            ],
+        });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("precipitation"),
             entries: &[
@@ -536,6 +587,10 @@ impl Weather {
             shelter,
             shelter_view,
             no_shelter,
+            roofs,
+            roofs_view,
+            roofs_group,
+            roofs_pipeline,
         }
     }
 
@@ -543,6 +598,20 @@ impl Weather {
     #[must_use]
     pub fn shelter_map(&self) -> (&wgpu::Texture, &wgpu::TextureView, &wgpu::TextureView) {
         (&self.shelter, &self.shelter_view, &self.no_shelter)
+    }
+
+    /// The shelter map's highest and lowest round each metre.
+    #[must_use]
+    pub fn roofs(&self) -> &wgpu::TextureView {
+        &self.roofs_view
+    }
+
+    /// Works the roofs out from the shelter map just drawn.
+    pub fn encode_roofs(&self, pass: &mut wgpu::ComputePass<'_>) {
+        pass.set_pipeline(&self.roofs_pipeline);
+        pass.set_bind_group(0, &self.roofs_group, &[]);
+        let groups = ROOFS_SIDE.div_ceil(8);
+        pass.dispatch_workgroups(groups, groups, 1);
     }
 
     /// The shelter map's heights over render-space `points` as drawn at `at`: none where nothing
@@ -567,6 +636,26 @@ impl Weather {
             .collect()
     }
 
+    /// The shelter map's depths and the roofs' highest and lowest of them (read back, for tests).
+    #[must_use]
+    pub fn read_roofs(&self, gpu: &Gpu) -> (Vec<f32>, Vec<f32>) {
+        let read = |t, bytes| {
+            crate::read_texture(gpu, t, bytes)
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes(*b))
+                .collect()
+        };
+        (read(&self.shelter, 4), read(&self.roofs, 8))
+    }
+
+    /// Whether the ground outdoors is wet or being rained on, so the lighting works the rain out.
+    #[must_use]
+    pub fn wets(&self) -> bool {
+        self.wet > 0.0 || self.puddles > 0.0 || self.rain > 0.0
+    }
+
     /// Whether the shelter map is wanted: something falls, or the ground is wet.
     #[must_use]
     pub fn sheltering(&self) -> bool {
@@ -575,17 +664,6 @@ impl Weather {
                 || self.wet > 0.001
                 || self.puddles > 0.001
                 || (self.cover.max(self.lie) > 0.001 && self.snow_share > 0.001))
-    }
-
-    /// Whether the shelter map is wanted for the lying snow alone, which nothing moves from frame
-    /// to frame.
-    #[must_use]
-    pub fn sheltering_lie_alone(&self) -> bool {
-        self.sheltering()
-            && !self.falling()
-            && self.wet <= 0.001
-            && self.puddles <= 0.001
-            && self.cover <= 0.001
     }
 
     /// The day asks for `fall`, in a storm or not.

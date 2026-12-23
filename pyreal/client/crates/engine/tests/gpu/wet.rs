@@ -72,6 +72,34 @@ fn down_at(
     }
 }
 
+/// The roofs hold the shelter map's highest and lowest over each metre and 5 texels past it, nothing
+/// standing past the map's edge.
+fn roofs_hold_the_map(engine: &Engine) {
+    use pyreal_engine::weather::{ROOFS_SIDE, SHELTER_SIDE};
+    let (map, roofs) = engine.renderer.weather.read_roofs(&engine.gpu);
+    let (side, past) = (SHELTER_SIDE as usize, 5);
+    let step = side / ROOFS_SIDE as usize;
+    let mut stood = 0;
+    for (k, r) in roofs.as_chunks::<2>().0.iter().enumerate() {
+        let (x, y) = (
+            k % ROOFS_SIDE as usize * step,
+            k / ROOFS_SIDE as usize * step,
+        );
+        let edge = x == 0 || y == 0 || x + step == side || y + step == side;
+        let (mut high, mut low) = (1.0_f32, if edge { 1.0_f32 } else { 0.0 });
+        for v in y.saturating_sub(past)..(y + step + past).min(side) {
+            for d in &map[v * side + x.saturating_sub(past)..v * side + (x + step + past).min(side)]
+            {
+                high = high.min(*d);
+                low = low.max(*d);
+            }
+        }
+        assert_eq!(*r, [high, low], "at {x}, {y}");
+        stood += usize::from(high < 1.0);
+    }
+    assert!(stood > 0, "something stands on the map");
+}
+
 #[test]
 fn the_rain_wets_the_open_ground_and_not_under_a_roof_or_in_a_room() {
     let store = pyreal_dat::testing::open_store_or_fail();
@@ -104,6 +132,7 @@ fn the_rain_wets_the_open_ground_and_not_under_a_roof_or_in_a_room() {
         .renderer
         .shelter
         .expect("the shelter map is drawn in the rain");
+    roofs_hold_the_map(&engine);
     let ground = |p: Vec2| ground_height(&store, &region, 0xA9B4, p.x, p.y);
     let grid: Vec<Vec2> = (0..=60)
         .flat_map(|j| {

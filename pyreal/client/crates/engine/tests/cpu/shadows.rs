@@ -1,7 +1,7 @@
 //! The sun's cascades: their splits, their reach, and how they hold still.
 
 use glam::{Vec3, Vec4};
-use pyreal_engine::shadows::{cascades, splits, ATLAS, CASCADES, SHADOW_DISTANCE};
+use pyreal_engine::shadows::{cascades, splits, Cascade, Turns, ATLAS, CASCADES, SHADOW_DISTANCE};
 use pyreal_engine::Camera;
 
 /// The splits grow, the last at the shadows' reach, the first a few tens of metres out.
@@ -74,4 +74,101 @@ fn cascades_move_by_whole_texels() {
             "a shift of {shift} texels"
         );
     }
+}
+
+/// The view from `position`, turned by `yaw`, and its cascades out to 320 m.
+fn seen_from(position: Vec3, yaw: f32) -> (Camera, [Cascade; CASCADES]) {
+    let camera = Camera {
+        position,
+        yaw,
+        ..Camera::default()
+    };
+    (camera, cascades(&camera, 16.0 / 9.0, SUN, 320.0))
+}
+
+const SUN: Vec3 = Vec3::new(0.4, 0.2, 0.9);
+
+/// Standing or walking, the near cascades are drawn every frame and each far one every other, and
+/// one left out keeps what it was drawn as.
+#[test]
+fn far_cascades_are_drawn_in_turns() {
+    let mut turns = Turns::default();
+    let mut drawn = [0; CASCADES];
+    let mut last = None;
+    for frame in 0..11u8 {
+        let (camera, mut cs) = seen_from(Vec3::X * 0.1 * f32::from(frame), 0.3);
+        let due = turns.take(&mut cs, &camera, SUN);
+        if let Some(last) = last.replace(cs) {
+            for c in (0..CASCADES).filter(|&c| !due[c]) {
+                assert_eq!(cs[c], last[c]);
+            }
+            for (n, due) in drawn.iter_mut().zip(due) {
+                *n += usize::from(due);
+            }
+        } else {
+            assert_eq!(due, [true; CASCADES]);
+        }
+    }
+    assert_eq!(drawn, [10, 10, 5, 5]);
+}
+
+/// A fast turn, a jump, another reach or another sun draws every cascade at once.
+#[test]
+fn a_changed_view_draws_every_cascade() {
+    let at = Vec3::new(5.0, 6.0, 7.0);
+    let changed = |change: &dyn Fn(&mut Turns) -> [bool; CASCADES]| {
+        for before in 1..3 {
+            let mut turns = Turns::default();
+            for _ in 0..before {
+                let (camera, mut cs) = seen_from(at, 0.0);
+                turns.take(&mut cs, &camera, SUN);
+            }
+            assert_eq!(change(&mut turns), [true; CASCADES]);
+        }
+    };
+    let view = |position: Vec3, yaw: f32| {
+        move |t: &mut Turns| {
+            let (camera, mut cs) = seen_from(position, yaw);
+            t.take(&mut cs, &camera, SUN)
+        }
+    };
+    changed(&view(at, 0.05));
+    changed(&view(at + Vec3::X * 3.0, 0.0));
+    changed(&|t| {
+        let (camera, _) = seen_from(at, 0.0);
+        let mut cs = cascades(&camera, 16.0 / 9.0, SUN, 200.0);
+        t.take(&mut cs, &camera, SUN)
+    });
+    changed(&|t| {
+        let (camera, mut cs) = seen_from(at, 0.0);
+        t.take(&mut cs, &camera, Vec3::X)
+    });
+}
+
+/// A cascade left out still holds all of its slice of the view it is used for.
+#[test]
+fn a_kept_cascade_holds_the_next_view() {
+    let mut turns = Turns::default();
+    let mut kept = 0;
+    for frame in 0..40u8 {
+        let t = f32::from(frame);
+        let (camera, mut cs) = seen_from(Vec3::new(0.2 * t, -0.1 * t, 0.0), 0.0008 * t);
+        let due = turns.take(&mut cs, &camera, SUN);
+        kept += due.iter().filter(|d| !**d).count();
+        let (ty, up) = (
+            pyreal_primitives::num::math::tanf(camera.fov_y * 0.5),
+            camera.right().cross(camera.forward()),
+        );
+        for c in 1..CASCADES {
+            for d in [cs[c - 1].far, cs[c].far] {
+                for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                    let across = camera.right() * x * 16.0 / 9.0 + up * y;
+                    let p = camera.position + (camera.forward() + across * ty) * d;
+                    let q = cs[c].view_proj * p.extend(1.0);
+                    assert!(q.x.abs() <= 1.001 && q.y.abs() <= 1.001, "{c}: {q}");
+                }
+            }
+        }
+    }
+    assert!(kept > 20, "{kept}");
 }

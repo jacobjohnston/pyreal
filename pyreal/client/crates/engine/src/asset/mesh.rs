@@ -119,6 +119,19 @@ pub struct MeshData {
 }
 
 impl MeshData {
+    /// What the marks of sub-mesh `s`'s polygons ask of the object shader.
+    #[must_use]
+    pub fn marks(&self, s: &SubMesh) -> crate::object_shaders::Effects {
+        let word = self
+            .indices
+            .iter()
+            .skip(s.first_index as usize)
+            .take(s.index_count as usize)
+            .filter_map(|&i| self.vertices.get(i as usize))
+            .fold(0, |w, v| w | v.extra[1]);
+        crate::object_shaders::marks(word)
+    }
+
     #[must_use]
     pub fn triangle_count(&self) -> usize {
         self.indices.len() / 3
@@ -168,6 +181,9 @@ fn corner_uv(indices: Option<&[u8]>, corner: usize, uvs: &[(f32, f32)]) -> (Opti
 pub const HOLD_U: u32 = 1;
 /// [`HOLD_U`] down the picture.
 pub const HOLD_V: u32 = 2;
+/// The bit of a vertex's first word that marks a leaf card's one triangle, which ends at its
+/// picture's edges ([`crate::leaf_cards`]).
+pub const LEAF_CARD: u32 = 1 << 31;
 /// How far past a whole repeat a corner may lie and still be within it.
 const HOLD_SLACK: f32 = 1e-3;
 

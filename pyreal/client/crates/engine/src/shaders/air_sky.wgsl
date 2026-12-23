@@ -82,13 +82,18 @@ fn haze_depth(dist: f32, rise: f32) -> f32 {
 // `c`, lit at `world`, seen through the air from the eye along `dir`.
 fn aerial(c: vec3<f32>, world: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     let dist = distance(world, frame.camera.xyz);
-    // The air's own extinction at the eye's height, drawn thicker than the real air so the
-    // world's short distances show the blue of distance.
-    let ext = medium(air.eye.x).extinction;
-    let t_air = exp(-ext * (max(dist - 80.0, 0.0) * 0.001 * air.eye.y));
-    let through = c * t_air + horizon_sky(dir) * (vec3<f32>(1.0) - t_air);
-    let t = exp(-haze_depth(dist, world.z - frame.camera.z));
-    let hazed = mix(haze_light(dir, 1.0 - exp(-dist / 300.0)), through, t);
+    var hazed = c;
+    if (dist > 80.0) {
+        // The air's own extinction at the eye's height, drawn thicker than the real air so the
+        // world's short distances show the blue of distance.
+        let ext = medium(air.eye.x).extinction;
+        let t_air = exp(-ext * ((dist - 80.0) * 0.001 * air.eye.y));
+        hazed = c * t_air + horizon_sky(dir) * (vec3<f32>(1.0) - t_air);
+    }
+    if (dist > air.haze.x) {
+        let t = exp(-haze_depth(dist, world.z - frame.camera.z));
+        hazed = mix(haze_light(dir, 1.0 - exp(-dist / 300.0)), hazed, t);
+    }
     // The ambience the eye stands in: its own fog over the haze.
     return mix(hazed, frame.ambience_fog.rgb, 1.0 - exp(-dist * frame.ambience_fog.w));
 }

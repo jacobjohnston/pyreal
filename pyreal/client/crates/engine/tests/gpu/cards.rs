@@ -173,6 +173,7 @@ pub(super) fn tree_pack(tree: DataId) -> pyreal_art_pack::ArtPack {
             roughness: 0.8,
         }],
         true,
+        pyreal_art_pack::images::Blocks::Nearest,
     )
     .expect("the trunk's card");
     let mut card_lod = card.lod;
@@ -261,4 +262,196 @@ fn a_pack_tree_past_its_last_shape_draws_as_a_card() {
     };
     assert_eq!(seen(20.0), (false, true), "near, its shape");
     assert_eq!(seen(200.0), (true, false), "far, its card");
+}
+
+/// A pack model's card in a room is lit as its shape there is, never by the sun outside: at noon
+/// both are as bright from the same place.
+#[test]
+fn a_card_in_a_room_is_lit_as_its_shape() {
+    use pyreal_engine::cells::{Cell, Volume};
+    use std::sync::Arc;
+
+    let store = pyreal_dat::testing::open_store_or_fail();
+    let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+    let tree = DataId(0x0200_FFF0);
+    let mut engine = engine();
+    // Bright enough to see the room's own light.
+    engine.renderer.exposure = pyreal_engine::renderer::Exposure::Manual(20.0);
+    engine.renderer.bloom = 0.0;
+    let half = Vec3::splat(500.0);
+    let room = engine.cells.add(Cell {
+        id: 0x0007_0100,
+        portals: Vec::new(),
+        volume: Some(Volume {
+            planes: Vec::new(),
+            min: -half,
+            max: half,
+            center: Vec3::ZERO,
+        }),
+        seen_outside: false,
+        reach: f32::MAX,
+        lit_above: 0.0,
+    });
+    let pack = pyreal_engine::pack::EnginePack::new(Arc::new(tree_pack(tree)));
+    let mut loader = AssetLoader::with_pack(pack);
+    let at = Affine3A::IDENTITY;
+    let placed = loader.place_object_in(&mut engine, &store, tree, at, false, room);
+    assert_eq!(placed, 1);
+    let camera = Camera {
+        position: Vec3::new(0.0, -200.0, 5.0),
+        fov_y: 5f32.to_radians(),
+        far: 1000.0,
+        ..Camera::default()
+    };
+    let noon = SkyLight::at(&region, 0, 0.5);
+    // The mean brightness of what is drawn, and how many instances are at a coarser level.
+    let mut seen = |bias: f32| {
+        engine.renderer.lod_bias = bias;
+        let frame = engine
+            .render_to_rgba(&camera, &noon, (160, 160))
+            .expect("a frame");
+        let depth = engine.renderer.depth_texture().expect("the depth");
+        let depth = pyreal_engine::read_texture(&engine.gpu, depth, 4);
+        let drawn: Vec<u8> = frame
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(depth.as_chunks::<4>().0)
+            .filter(|(_, d)| f32::from_le_bytes(**d) > 0.0)
+            .flat_map(|(c, _)| *c)
+            .collect();
+        assert!(drawn.len() > 400, "{} bytes drawn", drawn.len());
+        let stats = engine.renderer.read_cull_stats(&engine.gpu);
+        (super::light::mean(&drawn), stats.degraded)
+    };
+    let (shape, near) = seen(0.0);
+    let (card, far) = seen(0.05);
+    assert_eq!((near, far), (0, 1), "the shape, then the card");
+    assert!(shape > 10.0, "the room's light shows: {shape}");
+    assert!((card / shape - 1.0).abs() < 0.15, "{card} against {shape}");
+}
+
+/// A pack model drawn with a retail surface keeps its shape however far: its card was baked
+/// without that surface's picture, so it would show blank.
+#[test]
+fn a_model_in_a_retail_surface_never_draws_as_its_blank_card() {
+    use pyreal_art_pack::gltf::{RetailSurface, SkinMatter};
+    use std::sync::Arc;
+
+    let store = pyreal_dat::testing::open_store_or_fail();
+    let keg = DataId(0x0200_FFF0);
+    let degraded = |retail: Option<RetailSurface>| {
+        let mut pack = tree_pack(keg);
+        for p in &mut pack.models[0].lods[0].primitives {
+            p.material.retail = retail;
+        }
+        let mut engine = engine();
+        let pack = pyreal_engine::pack::EnginePack::new(Arc::new(pack));
+        let mut loader = AssetLoader::with_pack(pack);
+        let placed = loader.place_object(&mut engine, &store, keg, Affine3A::IDENTITY, false);
+        assert_eq!(placed, 1);
+        let camera = Camera {
+            position: Vec3::new(0.0, -200.0, 5.0),
+            fov_y: 30f32.to_radians(),
+            far: 1000.0,
+            ..Camera::default()
+        };
+        engine
+            .render_to_rgba(&camera, &SkyLight::default(), (160, 160))
+            .expect("a frame");
+        let stats = engine.renderer.read_cull_stats(&engine.gpu);
+        (stats.visible_instances, stats.degraded)
+    };
+    let surface = RetailSurface {
+        part: 0,
+        surface: 0,
+        id: Some(0x0800_03F9),
+        matter: SkinMatter::default(),
+    };
+    assert_eq!(degraded(None), (1, 1), "its own pictures: its card");
+    assert_eq!(degraded(Some(surface)), (1, 0), "retail's: its shape");
+}
+
+/// A tree's solid shape for the shadows alone casts the shadows of a tree far off, and is never
+/// seen: with one twice as wide the ground darkens more there, nothing changes near the eye, and
+/// the view draws the same triangles.
+#[test]
+fn a_shape_for_the_shadows_alone_casts_only_far_off() {
+    use pyreal_engine::renderer::Exposure;
+    use std::sync::Arc;
+
+    let store = pyreal_dat::testing::open_store_or_fail();
+    let (tree, floor) = (DataId(0x0200_FFF0), DataId(0x0200_FFF1));
+    // The frame of a tree on a wide floor from `distance` metres, and the triangles seen.
+    let frame = |wide: bool, distance: f32| {
+        let mut pack = tree_pack(tree);
+        let mut ground = pack.models[0].clone();
+        ground.id = floor;
+        ground.lods.truncate(1);
+        let mut flat = Vec::new();
+        for (x, y) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            flat.extend([x * 80.0, y * 80.0, 0.0, 0.0, 0.0, 1.0]);
+            flat.extend([1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+        }
+        ground.lods[0].primitives[0].vertices = flat.into();
+        ground.lods[0].primitives[0].indices = vec![0, 1, 2, 0, 2, 3].into();
+        pack.models.push(ground);
+        if wide {
+            let mut shape = pack.models[0].lods[0].clone();
+            let mut vertices = shape.primitives[0].vertices.to_vec();
+            for v in vertices.as_chunks_mut::<16>().0 {
+                v[0] *= 2.0;
+                v[1] *= 2.0;
+            }
+            shape.primitives[0].vertices = vertices.into();
+            shape.shadows_only = true;
+            pack.models[0].lods.insert(1, shape);
+        }
+        let mut engine = engine();
+        engine.renderer.exposure = Exposure::Manual(0.2);
+        engine.renderer.bloom = 0.0;
+        let pack = pyreal_engine::pack::EnginePack::new(Arc::new(pack));
+        let mut loader = AssetLoader::with_pack(pack);
+        for id in [tree, floor] {
+            assert_eq!(
+                loader.place_object(&mut engine, &store, id, Affine3A::IDENTITY, true),
+                1
+            );
+        }
+        let camera = Camera {
+            position: Vec3::new(0.0, -distance, 0.6 * distance),
+            pitch: -0.55,
+            fov_y: 45f32.to_radians(),
+            far: 1000.0,
+            ..Camera::default()
+        };
+        let light = SkyLight::default();
+        let mut drawn = Vec::new();
+        for _ in 0..2 {
+            drawn = engine
+                .render_to_rgba(&camera, &light, (200, 200))
+                .expect("a frame");
+        }
+        assert!(engine.renderer.cascades.is_some(), "the sun casts");
+        let stats = engine.renderer.read_cull_stats(&engine.gpu);
+        (drawn, stats.visible_triangles)
+    };
+    // How many pixels the wide shape's shadow darkens, and how many it lights.
+    let changed = |distance: f32| {
+        let ((own, seen), (wide, with)) = (frame(false, distance), frame(true, distance));
+        assert_eq!(seen, with, "seen from {distance} m");
+        let sum = |p: &[u8; 4]| p.iter().map(|&c| i32::from(c)).sum::<i32>();
+        let mut out = (0, 0);
+        for (a, b) in own.as_chunks::<4>().0.iter().zip(wide.as_chunks::<4>().0) {
+            out.0 += usize::from(sum(b) < sum(a) - 9);
+            out.1 += usize::from(sum(b) > sum(a) + 9);
+        }
+        out
+    };
+    assert_eq!(changed(20.0), (0, 0), "near, its own shape casts");
+    let (darker, lighter) = changed(90.0);
+    assert!(
+        darker > 40 && lighter * 10 < darker,
+        "far off, the wide shape casts: {darker} pixels darker, {lighter} lighter"
+    );
 }

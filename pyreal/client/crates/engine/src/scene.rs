@@ -19,6 +19,7 @@
 use glam::{Affine3A, Vec3};
 
 use crate::asset::mesh::{MeshData, VERTEX_SIZE};
+use crate::object_shaders::Effects;
 use crate::pool::Pool;
 use crate::{gpu::Gpu, EngineError};
 
@@ -159,6 +160,8 @@ pub struct Draw {
     pub index_count: u32,
     pub material: u32,
     pub pipeline: PipelineKind,
+    /// What its polygons' marks ask of the object shader, beside its material.
+    pub marks: Effects,
 }
 
 /// A mesh in the pools.
@@ -169,6 +172,8 @@ pub struct Mesh {
     pub first_index: u64,
     pub index_count: u64,
     pub draws: Vec<Draw>,
+    /// What any of its polygons' marks ask of the object shader.
+    pub marks: Effects,
     pub center: Vec3,
     pub radius: f32,
     /// Its triangles' mean edge, model units; zero when it has none.
@@ -219,6 +224,8 @@ pub const BILLBOARD_NONE: u32 = 1;
 pub const SKINNED: u32 = 0x8000_0000;
 /// An impostor: turned about its upright axis to face the eye, its picture the view nearest.
 pub const IMPOSTOR_MODE: u32 = 6;
+/// A shape for the sun's shadows alone: the view steps over it to the level after it.
+pub const SHADOW_MODE: u32 = 7;
 /// Where a visible entry's material word keeps the drawn level's billboard mode.
 pub const BILLBOARD_SHIFT: u32 = 24;
 /// A visible entry's material word for a picture that scrolls ([`Scene::mark_scrolling`]): the
@@ -697,6 +704,10 @@ impl Scene {
             .collect();
         self.indices.write(&gpu.queue, first_index, &idx);
         let fi = u32::try_from(first_index).unwrap_or(0);
+        let marks = mesh
+            .submeshes
+            .iter()
+            .fold(Effects::NONE, |a, s| a.and(mesh.marks(s)));
         let draws = mesh
             .submeshes
             .iter()
@@ -707,6 +718,7 @@ impl Scene {
                     index_count: s.index_count,
                     material,
                     pipeline,
+                    marks: mesh.marks(s),
                 })
             })
             .collect();
@@ -718,6 +730,7 @@ impl Scene {
                 first_index,
                 index_count: ni,
                 draws,
+                marks,
                 center: Vec3::from(mesh.center),
                 radius: mesh.radius,
                 edge: mean_edge(mesh),
@@ -859,6 +872,8 @@ impl Scene {
         };
         let owner = b.shares.unwrap_or(base);
         let fi = u32::try_from(b.first_index).unwrap_or(0);
+        // Its polygons are the base's, whose marks any of its sub-meshes may hold.
+        let marks = b.marks;
         let draws = submeshes
             .iter()
             .enumerate()
@@ -868,6 +883,7 @@ impl Scene {
                     index_count: s.index_count,
                     material,
                     pipeline,
+                    marks,
                 })
             })
             .collect();
@@ -887,7 +903,7 @@ impl Scene {
     /// keeps the first mode it is given.
     pub fn set_billboard(&mut self, mesh: MeshId, mode: u32) {
         if let Some(m) = self.meshes.get_mut(mesh.0 as usize) {
-            if m.billboard == BILLBOARD_NONE && (2..=IMPOSTOR_MODE).contains(&mode) {
+            if m.billboard == BILLBOARD_NONE && (2..=SHADOW_MODE).contains(&mode) {
                 m.billboard = mode;
                 if self.capacity[mesh.0 as usize] > 0 {
                     self.dirty = true;
@@ -908,6 +924,38 @@ impl Scene {
                 }
                 self.dirty = true;
             }
+        }
+    }
+
+    /// Puts `shape` after `last` in its degrade chain, before what `last` gives way to, for the
+    /// sun's shadows alone. Where nothing follows `last` it takes over `from` metres on.
+    pub fn insert_shadow_shape(&mut self, last: MeshId, shape: MeshId, from: f32) {
+        let Some(m) = self.meshes.get_mut(last.0 as usize) else {
+            return;
+        };
+        if last == shape || m.lod_next == shape.0 {
+            return;
+        }
+        let after = (m.lod_next, m.lod_switch);
+        if m.lod_next == LOD_NONE {
+            m.lod_switch = from;
+        }
+        m.lod_next = shape.0;
+        if let Some(s) = self.meshes.get_mut(shape.0 as usize) {
+            (s.lod_next, s.lod_switch) = after;
+        }
+        self.set_billboard(shape, SHADOW_MODE);
+        if self.chain_count[last.0 as usize] > 0 {
+            self.recount = true;
+        }
+        self.dirty = true;
+    }
+
+    /// The level the view draws after `level`, stepping over a shape for the shadows alone.
+    fn view_next(&self, level: &Mesh) -> u32 {
+        match self.meshes.get(level.lod_next as usize) {
+            Some(next) if next.billboard == SHADOW_MODE => next.lod_next,
+            _ => level.lod_next,
         }
     }
 
@@ -1467,13 +1515,14 @@ impl Scene {
             let Some(level) = self.meshes.get(mesh.0 as usize) else {
                 break;
             };
-            if level.lod_next == LOD_NONE || measured < level.lod_switch {
+            let next = self.view_next(level);
+            if next == LOD_NONE || measured < level.lod_switch {
                 break;
             }
-            if level.lod_next == LOD_NOTHING {
+            if next == LOD_NOTHING {
                 return None;
             }
-            mesh = MeshId(level.lod_next);
+            mesh = MeshId(next);
         }
         Some((d, mesh))
     }

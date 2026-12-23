@@ -1,20 +1,31 @@
 //! Every shader module translates for Vulkan (SPIR-V) and DX12 (HLSL at shader models 5.1 and
 //! 6.0, or 6.5 with ray queries) as wgpu translates it on Linux and Windows, without a device.
 
+use pyreal_engine::gpu::tables_by_reference;
 use pyreal_engine::renderer::source;
+
+#[path = "../../../../../../third_party/wgpu-hal/src/vulkan/demote.rs"]
+mod demote;
+#[path = "../../../../../../third_party/wgpu-hal/src/vulkan/non_uniform.rs"]
+mod non_uniform;
 
 fn modules() -> Vec<(&'static str, String)> {
     let [overlay, whole] = pyreal_engine::overlay::sources();
+    let [tunnel, tunnel_post] = pyreal_engine::portal::sources();
     vec![
         ("cull", source::cull()),
         ("gbuffer", source::gbuffer()),
         ("forward", source::forward()),
         ("lighting", source::lighting()),
+        ("dry lighting", source::lighting_dry()),
+        ("roofs", source::roofs()),
+        ("wet ground", source::wet_ground()),
         ("tonemap", source::tonemap()),
         ("exposure", source::exposure()),
         ("bloom", source::bloom()),
         ("air_tables", source::air_tables()),
         ("shadow_cast", source::shadow_cast()),
+        ("bulk check", pyreal_engine::bulk::check_source().to_owned()),
         ("clusters", source::clusters()),
         ("lamp_rays", source::lamp_rays()),
         ("gtao", source::gtao()),
@@ -43,6 +54,13 @@ fn modules() -> Vec<(&'static str, String)> {
         ("air froxels", source::air_froxels()),
         ("air apply", source::air_apply()),
         ("precipitation", source::precipitation()),
+        ("portal space", tunnel.to_owned()),
+        ("portal space post", tunnel_post.to_owned()),
+        ("portal lights", pyreal_engine::drift::source().to_owned()),
+        (
+            "trail map",
+            include_str!("../../src/shaders/trail.wgsl").to_owned(),
+        ),
     ]
 }
 
@@ -59,9 +77,42 @@ fn an_object_and_its_card_read_their_picture_at_one_place() {
     assert_eq!(body("impostor").matches("tex_base").count(), 0);
     let surface = body("object_surface");
     assert_eq!(surface.matches("pic_grad(m.tex_base").count(), 1);
-    // The other is untextured stone's, which the cover leaves out (`HAS_PROJECTED`).
+    // The other is untextured stone's, which the cover leaves out (`cover_constants`).
     assert_eq!(surface.matches("(m.tex_base").count(), 2);
     assert_eq!(surface.matches("textures[m.tex_base]").count(), 0);
+}
+
+/// No shader squares with `pow`: its base may be negative, and a power of that is undefined in SPIR-V
+/// and HLSL, where a driver may answer with not a number (`squared`).
+#[test]
+fn no_shader_squares_with_a_power() {
+    use naga::{Expression, Literal, MathFunction};
+    let mut found = Vec::new();
+    for (name, wgsl) in modules() {
+        let module = naga::front::wgsl::parse_str(&wgsl).expect(name);
+        let functions = module.functions.iter().map(|(_, f)| f);
+        for f in functions.chain(module.entry_points.iter().map(|e| &e.function)) {
+            for (_, e) in f.expressions.iter() {
+                let Expression::Math {
+                    fun: MathFunction::Pow,
+                    arg1: Some(power),
+                    ..
+                } = e
+                else {
+                    continue;
+                };
+                if matches!(f.expressions[*power], Expression::Literal(Literal::F32(p)) if p == 2.0)
+                {
+                    found.push(format!("{name}: {}", f.name.as_deref().unwrap_or("?")));
+                }
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "squared with `pow`:\n{}",
+        found.join("\n")
+    );
 }
 
 /// Each ray query is started once, outside any loop: Direct3D 12 never traces a query started a
@@ -182,5 +233,139 @@ fn every_module_translates_for_vulkan_and_dx12() {
             }
         }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// On Vulkan a sampler's pair with a texture picked pixel by pixel must carry the texture's mark.
+/// naga leaves it off, so wgpu-hal adds it; when this fails naga does it, and that change can go.
+#[test]
+fn a_texture_picked_by_the_pixel_stays_marked_with_its_sampler() {
+    use naga::back::spv;
+    use naga::valid::{Capabilities, ValidationFlags, Validator};
+    let wgsl = source::gbuffer();
+    let module = naga::front::wgsl::parse_str(&wgsl).expect("gbuffer");
+    let info = Validator::new(ValidationFlags::all(), Capabilities::all())
+        .validate(&module)
+        .expect("gbuffer");
+    let none = naga::back::PipelineConstants::default();
+    let (module, info) =
+        naga::back::pipeline_constants::process_overrides(&module, &info, None, &none)
+            .expect("gbuffer");
+    let opts = spv::Options {
+        lang_version: (1, 3),
+        ..Default::default()
+    };
+    let mut words = spv::write_vec(&module, &info, &opts, None).expect("gbuffer");
+    let before = words.len();
+    let marked = non_uniform::mark_sampled_images(&mut words);
+    assert!(marked > 0);
+    assert_eq!(words.len(), before + marked * 3);
+    assert_eq!(non_uniform::mark_sampled_images(&mut words), 0);
+}
+
+/// On Vulkan every discard is a demotion (wgpu-hal's `demote`): naga's own stops the pixel at once,
+/// and what the pixels beside it measure against it afterwards is garbage.
+#[test]
+fn no_discard_stops_a_pixel_on_vulkan() {
+    use naga::back::spv;
+    use naga::valid::{Capabilities, ValidationFlags, Validator};
+    let opcodes = |words: &[u32], op: u32| {
+        let (mut at, mut n) = (5, 0);
+        while at < words.len() {
+            n += usize::from(words[at] & 0xFFFF == op);
+            at += (words[at] >> 16) as usize;
+        }
+        assert_eq!(at, words.len());
+        n
+    };
+    let (mut all, mut failures) = (0, Vec::new());
+    for (name, wgsl) in modules() {
+        let module = naga::front::wgsl::parse_str(&wgsl).expect(name);
+        let info = Validator::new(ValidationFlags::all(), Capabilities::all())
+            .validate(&module)
+            .expect(name);
+        let none = naga::back::PipelineConstants::default();
+        let (module, info) =
+            naga::back::pipeline_constants::process_overrides(&module, &info, None, &none)
+                .expect(name);
+        let opts = spv::Options {
+            lang_version: (1, 4),
+            ..Default::default()
+        };
+        let mut words = spv::write_vec(&module, &info, &opts, None).expect(name);
+        let kills = opcodes(&words, 252);
+        let (turned, left) = demote::demote_kills(&mut words);
+        assert_eq!(
+            (turned + left, opcodes(&words, 252)),
+            (kills, left),
+            "{name}"
+        );
+        assert_eq!(opcodes(&words, 5380), turned, "{name}");
+        all += kills;
+        if left > 0 {
+            failures.push(format!("{name}: {left} of {kills} stop the pixel"));
+        }
+    }
+    assert!(
+        all > 0,
+        "naga no longer writes OpKill: wgpu-hal's demote can go"
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// On Vulkan no table is read as a constant at a varying index, which naga does by writing the
+/// whole table into a temporary first (`tables_by_reference`), and every shader still translates.
+#[test]
+fn vulkan_reads_no_table_by_copying_it() {
+    use naga::back::spv;
+    use naga::valid::{Capabilities, ValidationFlags, Validator};
+    use naga::Expression;
+    // The name of the table each such read copies.
+    let copied = |module: &naga::Module| -> Vec<String> {
+        let entries = module.entry_points.iter().map(|e| &e.function);
+        let functions = module.functions.iter().map(|(_, f)| f).chain(entries);
+        let named = |f: &naga::Function, e: &Expression| match *e {
+            Expression::Access { base, .. } => match f.expressions[base] {
+                Expression::Constant(c)
+                    if matches!(
+                        module.types[module.constants[c].ty].inner,
+                        naga::TypeInner::Array { .. }
+                    ) =>
+                {
+                    Some(module.constants[c].name.clone())
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        functions
+            .flat_map(|f| f.expressions.iter().filter_map(move |(_, e)| named(f, e)))
+            .map(|n| n.unwrap_or_default())
+            .collect()
+    };
+    let (mut before, mut failures) = (0, Vec::new());
+    for (name, wgsl) in modules() {
+        before += copied(&naga::front::wgsl::parse_str(&wgsl).expect(name)).len();
+        let module = naga::front::wgsl::parse_str(&tables_by_reference(&wgsl)).expect(name);
+        let left = copied(&module);
+        if !left.is_empty() {
+            failures.push(format!("{name}: {left:?}"));
+        }
+        let info = Validator::new(ValidationFlags::all(), Capabilities::all())
+            .validate(&module)
+            .expect(name);
+        let none = naga::back::PipelineConstants::default();
+        let (module, info) =
+            naga::back::pipeline_constants::process_overrides(&module, &info, None, &none)
+                .expect(name);
+        let opts = spv::Options {
+            lang_version: (1, 4),
+            ..Default::default()
+        };
+        if let Err(e) = spv::write_vec(&module, &info, &opts, None) {
+            failures.push(format!("{name}: {e}"));
+        }
+    }
+    assert!(before > 0, "no shader reads a table");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

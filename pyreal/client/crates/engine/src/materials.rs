@@ -13,6 +13,7 @@ use std::num::NonZeroU32;
 use crate::asset::material::{MaterialRecord, MATERIAL_RECORD_SIZE, NO_TEXTURE};
 use crate::asset::texture::TexturePixels;
 use crate::gpu::Gpu;
+use crate::object_shaders::{needs, Effects};
 use crate::EngineError;
 
 /// Slots in the texture binding array.
@@ -41,6 +42,8 @@ pub struct MaterialTable {
     texture_bytes: u64,
     free_textures: Vec<u32>,
     records: Vec<MaterialRecord>,
+    /// What each record needs of the object shader.
+    needs: Vec<Effects>,
     /// Whether each record is in use.
     live: Vec<bool>,
     free_records: Vec<u32>,
@@ -166,6 +169,7 @@ impl MaterialTable {
             texture_bytes: 0,
             free_textures: Vec::new(),
             records: Vec::new(),
+            needs: Vec::new(),
             live: Vec::new(),
             free_records: Vec::new(),
             rewritten: Vec::new(),
@@ -417,6 +421,7 @@ impl MaterialTable {
     pub fn add_material(&mut self, record: MaterialRecord) -> Result<u32, EngineError> {
         if let Some(index) = self.free_records.pop() {
             self.records[index as usize] = record;
+            self.needs[index as usize] = needs(&record);
             self.live[index as usize] = true;
             if (index as usize) < self.uploaded {
                 self.rewritten.push(index);
@@ -428,6 +433,7 @@ impl MaterialTable {
             return Err(EngineError::PoolFull("material", 1));
         }
         self.records.push(record);
+        self.needs.push(needs(&record));
         self.live.push(true);
         Ok(index)
     }
@@ -439,6 +445,7 @@ impl MaterialTable {
             return;
         }
         self.records[index as usize] = record;
+        self.needs[index as usize] = needs(&record);
         if (index as usize) < self.uploaded {
             self.rewritten.push(index);
         }
@@ -447,6 +454,15 @@ impl MaterialTable {
     #[must_use]
     pub fn material(&self, index: u32) -> Option<&MaterialRecord> {
         self.records.get(index as usize)
+    }
+
+    /// What material `index` needs of the object shader; everything when there is none.
+    #[must_use]
+    pub fn needs(&self, index: u32) -> Effects {
+        self.needs
+            .get(index as usize)
+            .copied()
+            .unwrap_or(Effects::ALL)
     }
 
     /// Writes the records added since the last call, and rebuilds the bind group when a texture

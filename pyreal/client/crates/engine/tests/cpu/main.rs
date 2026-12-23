@@ -5,6 +5,7 @@
 mod adapter;
 mod ambience;
 mod backends;
+mod bulk;
 mod cells;
 mod clusters;
 mod conversion;
@@ -17,7 +18,10 @@ mod inside;
 mod lamp_copies;
 mod land;
 mod layout;
+mod leaf_cards;
 mod materials;
+mod object_shaders;
+mod outdoor_light;
 mod puff_runs;
 mod shaders;
 mod shadows;

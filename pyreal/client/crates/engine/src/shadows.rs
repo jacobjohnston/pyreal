@@ -9,7 +9,8 @@
 //! part at a coarser level than the eye's but never a picture where the eye sees its shape,
 //! unless wholly sunward of the cascade's receivers; a picture turns to the sun),
 //! writing each cascade's draws into its own list; one indirect draw per bucket and cascade fills
-//! the atlas.
+//! the atlas. The cascades past [`TURNS_FROM`] are drawn in turns, each every other frame
+//! ([`Turns`]).
 
 use glam::{Mat4, Vec3, Vec4};
 
@@ -32,6 +33,14 @@ pub const FADE: f32 = 0.25;
 /// The tangent of the angular radius whose penumbra the shadows take: wider than the sun's own,
 /// as the sky's light softens them.
 pub const PENUMBRA: f32 = 0.012;
+/// Cascades that start this far along the view or farther are drawn in turns, metres: nearer, a
+/// walker's shadow a frame late would show.
+pub const TURNS_FROM: f32 = 30.0;
+/// How far past its slice a cascade drawn in turns reaches every way, metres: the most what it
+/// shades may move from one frame to the next before it is drawn out of its turn.
+pub const TURN_SPARE: f32 = 1.0;
+/// The most the sun's way may change before every cascade is drawn anew.
+const SUN_MOVE: f32 = 1e-3;
 /// The depth atlas's format.
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
@@ -48,6 +57,84 @@ pub struct Cascade {
     pub depth: f32,
     /// Its planes, `n · p + d >= 0` inside, for the cull pass.
     pub planes: [Vec4; 6],
+}
+
+/// How far past its slice a cascade that starts at `start` reaches, metres.
+#[must_use]
+pub fn spare(start: f32) -> f32 {
+    if start >= TURNS_FROM {
+        TURN_SPARE
+    } else {
+        0.0
+    }
+}
+
+/// The far cascades' turns: one left out of a frame stays as it was drawn the frame before, and
+/// still holds everything the view sees of its slice.
+#[derive(Debug, Default)]
+pub struct Turns {
+    last: Option<Drawn>,
+    frame: usize,
+}
+
+/// What the last frame drew its cascades from.
+#[derive(Debug, Clone, Copy)]
+struct Drawn {
+    cascades: [Cascade; CASCADES],
+    due: [bool; CASCADES],
+    position: Vec3,
+    forward: Vec3,
+    sun: Vec3,
+}
+
+impl Turns {
+    /// Which of this frame's `now` cascades to draw; the others are set to what they were drawn as.
+    pub fn take(
+        &mut self,
+        now: &mut [Cascade; CASCADES],
+        camera: &Camera,
+        sun_dir: Vec3,
+    ) -> [bool; CASCADES] {
+        self.frame = self.frame.wrapping_add(1);
+        let (position, forward) = (camera.position, camera.forward());
+        let sun = sun_dir.normalize_or(Vec3::Z);
+        let mut due = [true; CASCADES];
+        if let Some(last) = self
+            .last
+            .filter(|l| l.sun.distance(sun) <= SUN_MOVE && l.position.is_finite())
+        {
+            let moved = position.distance(last.position);
+            let turned = forward.distance(last.forward);
+            for c in 1..CASCADES {
+                let (cs, was) = (now[c], last.cascades[c]);
+                // The slice's corners lie up to twice its depth from the eye.
+                let shift = moved + turned * 2.0 * cs.far;
+                let same = cs.far.to_bits() == was.far.to_bits()
+                    && cs.texel.to_bits() == was.texel.to_bits();
+                if spare(now[c - 1].far) >= shift.max(f32::MIN_POSITIVE)
+                    && same
+                    && last.due[c]
+                    && (self.frame + c).is_multiple_of(2)
+                {
+                    now[c] = was;
+                    due[c] = false;
+                }
+            }
+        }
+        self.last = Some(Drawn {
+            cascades: *now,
+            due,
+            position,
+            forward,
+            sun,
+        });
+        due
+    }
+
+    /// Forgets the last frame's, so the next draws every cascade.
+    pub fn restart(&mut self) {
+        self.last = None;
+    }
 }
 
 /// Where each cascade's slice of the view ends, out to `distance`.
@@ -99,7 +186,7 @@ pub fn cascades(camera: &Camera, aspect: f32, sun_dir: Vec3, distance: f32) -> [
         let a2 = (tx * tx + ty * ty) * start * start;
         let b2 = (tx * tx + ty * ty) * end * end;
         let z = ((end * end - start * start + b2 - a2) / (2.0 * (end - start))).clamp(start, end);
-        let radius = ((end - z) * (end - z) + b2).sqrt();
+        let radius = ((end - z) * (end - z) + b2).sqrt() + spare(start);
         // Rounded up so the cascade's size never shimmers.
         let radius = (radius * 16.0).ceil() / 16.0;
         let centre = camera.position + fwd * z;

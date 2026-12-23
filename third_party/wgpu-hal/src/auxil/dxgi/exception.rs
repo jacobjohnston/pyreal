@@ -42,16 +42,22 @@ unsafe extern "system" fn output_debug_string_handler(
 ) -> i32 {
     // See https://stackoverflow.com/a/41480827
     let record = unsafe { &*(*exception_info).ExceptionRecord };
-    if record.NumberParameters != 2 {
+    // Two for the narrow one; the wide one carries its narrow text behind it.
+    if record.NumberParameters < 2 {
         return Debug::EXCEPTION_CONTINUE_SEARCH;
     }
     let message = match record.ExceptionCode {
         Foundation::DBG_PRINTEXCEPTION_C => {
-            String::from_utf8_lossy(bytemuck::cast_slice(&record.ExceptionInformation))
+            // The length with its ending nul, then where the text is.
+            let [len, text, ..] = record.ExceptionInformation;
+            String::from_utf8_lossy(unsafe { core::slice::from_raw_parts(text as *const u8, len) })
         }
-        Foundation::DBG_PRINTEXCEPTION_WIDE_C => Cow::Owned(String::from_utf16_lossy(
-            bytemuck::cast_slice(&record.ExceptionInformation),
-        )),
+        Foundation::DBG_PRINTEXCEPTION_WIDE_C => {
+            let [len, text, ..] = record.ExceptionInformation;
+            Cow::Owned(String::from_utf16_lossy(unsafe {
+                core::slice::from_raw_parts(text as *const u16, len)
+            }))
+        }
         _ => return Debug::EXCEPTION_CONTINUE_SEARCH,
     };
 

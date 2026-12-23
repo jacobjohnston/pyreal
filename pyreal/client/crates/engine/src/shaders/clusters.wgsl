@@ -1,6 +1,7 @@
 // The light clusters: the view cut into tiles across and depth slices along (logarithmic), and
 // for each cluster the frame's lamps whose reach touches its box, in view space. One workgroup a
-// cluster; its invocations share the lamps between them.
+// cluster; its invocations share the lamps between them. The first cluster's also work out each
+// lamp's sway and flicker, which every pixel it lights then reads.
 
 @group(1) @binding(0) var<storage, read> lamps: array<Lamp>;
 @group(1) @binding(1) var<storage, read_write> cluster_counts: array<u32>;
@@ -19,6 +20,17 @@ fn slice_start(k: u32) -> f32 {
 fn view_point(p: vec2<f32>, z: f32) -> vec3<f32> {
     let ndc = vec2<f32>(p.x / frame.params.z * 2.0 - 1.0, 1.0 - p.y / frame.params.w * 2.0);
     return vec3<f32>(ndc.x * frame.cluster_z.z * z, ndc.y * frame.cluster_z.w * z, -z);
+}
+
+// A lamp's flicker; a steady authored lamp in a room flickers as a flame does by the rooms' share
+// of it (`frame.rooms_sway.y`).
+fn room_flicker(l: Lamp) -> vec3<f32> {
+    let kind = l.flags & 255u;
+    let share = frame.rooms_sway.y;
+    if (kind == 0u && share > 0.0 && (l.flags & 256u) != 0u && (l.flags & LAMP_AUTHORED) != 0u) {
+        return mix(vec3<f32>(1.0), flicker(1u, l.slot >> 8u, l.range), share);
+    }
+    return flicker(kind, l.slot >> 8u, l.range);
 }
 
 @compute @workgroup_size(64)
@@ -45,6 +57,15 @@ fn build(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) 
     let count = frame.cluster.w;
     for (var i = li; i < count; i += 64u) {
         let l = lamps[i];
+        if (cluster == 0u) {
+            let sway = bitcast<vec3<u32>>(lamp_sway(l, frame.sun_light.w));
+            let flame = bitcast<vec3<u32>>(room_flicker(l));
+            let at = lamp_now_at(i);
+            for (var j = 0u; j < 3u; j++) {
+                cluster_lamps[at + j] = sway[j];
+                cluster_lamps[at + 3u + j] = flame[j];
+            }
+        }
         let c = (frame.view * vec4<f32>(l.position, 1.0)).xyz;
         let d = max(max(lo - c, c - hi), vec3<f32>(0.0));
         let r = lamp_reach(l);

@@ -371,7 +371,7 @@ pub fn metal_glow_pixels(metal: &Image, glow: &Image) -> Option<TexturePixels> {
 }
 
 /// A level's texels as red, green, blue, alpha bytes.
-fn decoded(image: &Image, k: usize) -> Option<(u32, u32, Vec<u8>)> {
+pub(crate) fn decoded(image: &Image, k: usize) -> Option<(u32, u32, Vec<u8>)> {
     let (w, h) = ((image.width >> k).max(1), (image.height >> k).max(1));
     let level = image.levels.get(k)?;
     let rgba = match image.format {

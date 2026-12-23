@@ -162,10 +162,9 @@ fn fs_cover(in: VsOut, @builtin(front_facing) front: bool) -> GOut {
 
 @group(3) @binding(4) var<storage, read> grass_clumps: array<Clump>;
 
-// Blades a clump and segments a blade, near and far (cover.rs `NEAR_BLADES`, `FAR_BLADES`), and
-// a blade's width at its root, metres.
-const NEAR_BLADE: vec2<u32> = vec2<u32>(5u, 4u);
-const FAR_BLADE: vec2<u32> = vec2<u32>(3u, 1u);
+// Segments a blade of a near clump, a far one and a middle one (cover.rs `NEAR_BLADES`,
+// `FAR_BLADES`, `MIDDLE_BLADES`), and a blade's width at its root near and far, metres.
+const BLADE_SEGMENTS: vec3<u32> = vec3<u32>(4u, 1u, 2u);
 const BLADE_WIDTH: vec2<f32> = vec2<f32>(0.045, 0.11);
 // The blades' material in the ids target, which no material takes.
 const BLADE_ID: u32 = 0xBFFFFF00u;
@@ -174,94 +173,96 @@ const BLADE_ID: u32 = 0xBFFFFF00u;
 const BLADE_OWN: vec3<f32> = vec3<f32>(0.1, 0.14, 0.04);
 const BLADE_LIFT: f32 = 1.2;
 
-struct BladeCorner {
-    p: vec3<f32>,
-    n: vec3<f32>,
-    // How far up the blade, 0 at the root to 1 at the tip; across it, -1 to 1.
-    up: f32,
-    side: f32,
-    // The blade's own shade.
+// One blade of a clump, whatever the wind does.
+struct Blade {
+    root: vec3<f32>,
+    tall: f32,
+    // Across its face, and how far its tip leans of itself.
+    across: vec2<f32>,
+    lean: vec2<f32>,
+    seed: u32,
+    width: f32,
+    // Its own shade.
     shade: f32,
 }
 
-// Corner `vertex` of clump `cl` at `t` seconds into the clock's wrap, `raise` times its height;
-// pushed by the bodies where they stand, or where they stood last frame (`before`).
-fn blade_corner(cl: Clump, vertex: u32, t: f32, raise: f32, before: bool) -> BladeCorner {
-    let far = (cl.look & 256u) != 0u;
-    let segs = select(NEAR_BLADE.y, FAR_BLADE.y, far);
-    let quads = (segs - 1u) * 6u;
-    let per = quads + 3u;
-    let blade = vertex / per;
-    let v = vertex % per;
-    var level: u32;
-    var side: f32;
-    if (v < quads) {
-        // Two triangles a segment: (0, -) (0, +) (1, -), (1, -) (0, +) (1, +).
-        let c = v % 6u;
-        level = v / 6u + u32(c == 2u || c == 3u || c == 5u);
-        side = select(-1.0, 1.0, c == 1u || c == 4u || c == 5u);
-    } else {
-        let c = v - quads;
-        level = select(segs - 1u, segs, c == 2u);
-        side = select(select(-1.0, 1.0, c == 1u), 0.0, c == 2u);
-    }
-    let up = f32(level) / f32(segs);
-    let hb = cover_mix(cl.seed + blade * 0x9E3779B9u);
+// Blade `which` of clump `cl`, `raise` times its height.
+fn blade_of(cl: Clump, which: u32, raise: f32) -> Blade {
+    let far = (cl.look >> 8u) == 1u;
+    let hb = cover_mix(cl.seed + which * 0x9E3779B9u);
     let h1 = cover_mix(hb);
     let h2 = cover_mix(h1);
     let h3 = cover_mix(h2);
     // Where it grows from the clump's root, which way it faces and leans, how tall.
     let spread = select(0.12, 0.3, far) * cl.wide * sqrt(cover_unit(hb));
     let around = cover_unit(h1) * COVER_TAU;
-    let root = cl.at.xyz + vec3<f32>(cos(around), sin(around), 0.0) * spread;
     let facing = cover_unit(h2) * COVER_TAU;
     let fwd = vec2<f32>(cos(facing), sin(facing));
-    let across = vec3<f32>(-fwd.y, fwd.x, 0.0);
     let tall = max(cl.at.w * raise * mix(0.6, 1.15, cover_unit(h3)), 0.01);
     let lean = mix(0.15, 0.6, cover_unit(cover_mix(h3)));
-    var reach = fwd * tall * sin(lean) + cover_tip(root.xy, tall, hb, t);
-    reach = cover_hold(reach, tall);
-    // A curve from the root to the tip, its length kept: stiff at the root, bent at the tip.
-    let rise = sqrt(max(tall * tall - dot(reach, reach), 0.04 * tall * tall));
-    let tip = root + vec3<f32>(reach, rise);
-    let bend = root + vec3<f32>(reach * 0.15, rise * 0.6);
-    let s = 1.0 - up;
-    var p = s * s * root + 2.0 * s * up * bend + up * up * tip;
-    let tangent = normalize(2.0 * s * (bend - root) + 2.0 * up * (tip - bend) + vec3<f32>(0.0, 0.0, 1e-4));
-    let width = select(BLADE_WIDTH.x, BLADE_WIDTH.y, far) * cl.wide * (1.0 - pow(up, 1.3));
-    p += across * side * width * 0.5;
-    p += pushed_aside(p, up, tall, before);
-    // Rounded across: its face turned to the eye, leaned out at its edges, and turned up (the
-    // more toward the root) so the field shades as the ground under it does.
-    var face = normalize(cross(tangent, across));
-    if (dot(face, frame.camera.xyz - p) < 0.0) {
-        face = -face;
-    }
-    let n = normalize(mix(normalize(face + across * side * 0.5), vec3<f32>(0.0, 0.0, 1.0),
-                          mix(0.8, 0.45, up)));
-    return BladeCorner(p, n, up, side, mix(0.9, 1.1, cover_unit(cover_mix(h1 ^ 0x68E31DA4u))));
+    return Blade(cl.at.xyz + vec3<f32>(cos(around), sin(around), 0.0) * spread, tall,
+                 vec2<f32>(-fwd.y, fwd.x), fwd * tall * sin(lean), hb,
+                 select(BLADE_WIDTH.x, BLADE_WIDTH.y, far) * cl.wide,
+                 mix(0.9, 1.1, cover_unit(cover_mix(h1 ^ 0x68E31DA4u))));
 }
 
+struct BladePoint {
+    p: vec3<f32>,
+    tangent: vec3<f32>,
+}
+
+// The point `up` blade `b` (0 the root, 1 the tip) and `side` across it (-1 to 1), at `t` seconds
+// into the clock's wrap; pushed by the bodies where they stand, or where they stood last frame
+// (`before`).
+fn blade_point(b: Blade, up: f32, side: f32, t: f32, before: bool) -> BladePoint {
+    let reach = cover_hold(b.lean + cover_tip(b.root.xy, b.tall, b.seed, t), b.tall);
+    // A curve from the root to the tip, its length kept: stiff at the root, bent at the tip.
+    let rise = sqrt(max(b.tall * b.tall - dot(reach, reach), 0.04 * b.tall * b.tall));
+    let tip = b.root + vec3<f32>(reach, rise);
+    let bend = b.root + vec3<f32>(reach * 0.15, rise * 0.6);
+    let s = 1.0 - up;
+    var p = s * s * b.root + 2.0 * s * up * bend + up * up * tip;
+    let tangent = normalize(2.0 * s * (bend - b.root) + 2.0 * up * (tip - bend) + vec3<f32>(0.0, 0.0, 1e-4));
+    p += vec3<f32>(b.across, 0.0) * side * b.width * (1.0 - pow(up, 1.3)) * 0.5;
+    p += pushed_aside(p, up, b.tall, before);
+    return BladePoint(p, tangent);
+}
+
+// `vertex`: a blade's corners in pairs up it, left then right, its tip last; then the next's
+// (`cover::blade_indices`).
 @vertex
 fn vs_blade(@builtin(vertex_index) vertex: u32, @builtin(instance_index) i: u32) -> VsOut {
     let cl = grass_clumps[i];
-    let raise = bitcast<f32>(pushers.count.y);
-    let now = blade_corner(cl, vertex, frame.shore.z, raise, false);
-    let was = blade_corner(cl, vertex, frame.shore.w, raise, true);
+    let segments = BLADE_SEGMENTS[min(cl.look >> 8u, 2u)];
+    let corners = segments * 2u + 1u;
+    let v = vertex % corners;
+    let up = f32(v / 2u) / f32(segments);
+    let side = select(f32(v & 1u) * 2.0 - 1.0, 0.0, v == corners - 1u);
+    let b = blade_of(cl, vertex / corners, bitcast<f32>(pushers.count.y));
+    let now = blade_point(b, up, side, frame.shore.z, false);
+    let was = blade_point(b, up, side, frame.shore.w, true);
+    // Rounded across: its face turned to the eye, leaned out at its edges, and turned up (the
+    // more toward the root) so the field shades as the ground under it does.
+    let across = vec3<f32>(b.across, 0.0);
+    var face = normalize(cross(now.tangent, across));
+    if (dot(face, frame.camera.xyz - now.p) < 0.0) {
+        face = -face;
+    }
     var out: VsOut;
     out.clip = frame.view_proj * vec4<f32>(now.p, 1.0);
     out.world = now.p;
-    out.normal = now.n;
-    out.uv = vec2<f32>(now.up, now.side);
+    out.normal = normalize(mix(normalize(face + across * side * 0.5), vec3<f32>(0.0, 0.0, 1.0),
+                               mix(0.8, 0.45, up)));
+    out.uv = vec2<f32>(up, side);
     out.cur = out.clip;
     out.prev = frame.prev_view_proj * vec4<f32>(was.p, 1.0);
     out.material = BLADE_ID;
     out.extra = cl.colour;
-    out.shade = now.up;
+    out.shade = up;
     out.cell = 0u;
     out.object = 0u;
     out.fade = 0u;
-    out.turn = now.shade;
+    out.turn = b.shade;
     // The clump's dryness, its shade and how warm it is.
     let h = cover_mix(cl.seed ^ 0x3C6EF372u);
     let straw = select(0.0, 0.85, cover_unit(cover_mix(cl.seed ^ 0x68E31DA4u)) < 0.25);

@@ -32,35 +32,6 @@ fn sheltered(p: vec3<f32>, margin: f32) -> f32 {
     return select(0.0, 1.0, shelter_height(p.xy) > p.z + margin);
 }
 
-// The share of the ground round `p` something shelters, over a patch half a metre across whose
-// middle wanders with the world's noise, so the dry ground under a roof's edge ends in a soft,
-// uneven line rather than in the map's texels.
-fn shelter_share(p: vec3<f32>, margin: f32) -> f32 {
-    if (frame.rain.x <= 0.0) {
-        return 0.0;
-    }
-    // Wholly open or wholly under a roof as far as the patch can wander: no edge to soften.
-    var k = 0.0;
-    for (var c = 0; c < 4; c++) {
-        let o = vec2<f32>(f32(c & 1), f32(c >> 1u)) * 1.2 - vec2<f32>(0.6);
-        k += sheltered(vec3<f32>(p.xy + o, p.z), margin);
-    }
-    if (k == 0.0 || k == 4.0) {
-        return k * 0.25;
-    }
-    let wander = vec2<f32>(land_noise(p.xy, 0.77), land_noise(p.xy + vec2<f32>(37.1, 11.3), 0.77))
-        - vec2<f32>(0.5);
-    let centre = p.xy + wander * 0.7;
-    var n = 0.0;
-    for (var j = -1; j <= 1; j++) {
-        for (var i = -1; i <= 1; i++) {
-            let o = vec2<f32>(f32(i), f32(j)) * 0.25;
-            n += sheltered(vec3<f32>(centre + o, p.z), margin);
-        }
-    }
-    return smoothstep(0.0, 1.0, n / 9.0);
-}
-
 // How soaked the rain leaves a surface facing `n`: the ground's wetness (`jitter.z`), most where
 // it faces the sky (`weather::surface_wet`).
 fn rain_soak(n: vec3<f32>) -> f32 {
@@ -90,10 +61,15 @@ const WET_ROOF_LESS: f32 = 0.5;
 // Where the film's sheen fades out with distance, in metres.
 const WET_FAR: vec2<f32> = vec2<f32>(50.0, 100.0);
 
-// How much of the rain's wetness the land at render-space `p` takes: the stone's and the road's
-// share on the hard ground (`frame.rain_ground.x`), the earth's elsewhere.
-fn land_wet_share(p: vec2<f32>) -> f32 {
-    return mix(KIND_WET[5], KIND_WET[1], land_typed_or_road(p, bitcast<u32>(frame.rain_ground.x), true));
+// How much of the land at render-space `p` is hard ground (`frame.rain_ground.x`) or road.
+fn hard_ground(p: vec2<f32>) -> f32 {
+    return typed_share(land_words(p), p, bitcast<u32>(frame.rain_ground.x), true);
+}
+
+// How much of the rain's wetness land takes, `hard` of it hard ground: the stone's and the road's
+// share there, the earth's elsewhere.
+fn land_wet_share(hard: f32) -> f32 {
+    return mix(KIND_WET[5], KIND_WET[1], hard);
 }
 
 // One row of four of the land field's heights, from vertex `g` east.
@@ -138,15 +114,15 @@ fn land_lie(p: vec2<f32>, least: f32) -> vec3<f32> {
     return vec3<f32>(dot(m, at), rise, dot(road, at));
 }
 
-// How much of the open ground at `world` (normal `n`) stands in a puddle (x), and in the damp rim
-// round one (y): where a noise laid on the world dips, deeper in the land's hollows and on the
+// How much of the open level ground at `world` stands in a puddle (x), and in the damp rim round one
+// (y): where a noise laid on the world dips, deeper in the land's hollows and on the
 // road, only where the land lies level, and near enough to be seen as puddles (farther off a
 // sheet of them reads as snow). They fill as the rain goes on (`rain.w`): the water rises through
 // the noise, so each puddle grows out from its deepest point, and shrinks back as it dries.
-fn puddle_at(world: vec3<f32>, n: vec3<f32>) -> vec2<f32> {
+fn puddle_at(world: vec3<f32>) -> vec2<f32> {
     let fill = frame.rain.w;
     let near = 1.0 - smoothstep(70.0, 150.0, distance(world, frame.camera.xyz));
-    if (fill <= 0.0 || !has_land() || n.z < 0.8 || near <= 0.0) {
+    if (fill <= 0.0 || !has_land() || near <= 0.0) {
         return vec2<f32>(0.0);
     }
     let lip = mix(0.86, 0.66, sqrt(fill));
@@ -156,7 +132,7 @@ fn puddle_at(world: vec3<f32>, n: vec3<f32>) -> vec2<f32> {
         return vec2<f32>(0.0);
     }
     let lie = land_lie(world.xy, 0.965);
-    let level = smoothstep(0.965, 0.993, lie.y) * smoothstep(0.82, 0.95, n.z);
+    let level = smoothstep(0.965, 0.993, lie.y);
     if (level <= 0.0) {
         return vec2<f32>(0.0);
     }
@@ -201,67 +177,58 @@ fn rain_ripples(p: vec2<f32>) -> vec2<f32> {
     return g * 0.1;
 }
 
+// The drop that lands in the cell of a lattice `cell` metres wide at render-space `p`: how far `p`
+// lies from where it struck (xy, cells) and how long ago (z, of the time to the next, 0..1). It
+// strikes somewhere new each time, `reach` (cells) or more inside the cell's edge, so a ring that
+// spreads no farther needs no other cell's; each row of cells is shifted by its own hash, so they
+// never line up. `rate` drops a second at least, up to `more` over it.
+fn drop_here(p: vec2<f32>, cell: f32, reach: f32, rate: f32, more: f32, salt: i32) -> vec3<f32> {
+    let o = origin_cells(cell);
+    var s = p / cell + o.zw;
+    s.x += land_hash(vec2<i32>(i32(floor(s.y)) + i32(o.y), salt));
+    let c = vec2<i32>(floor(s)) + vec2<i32>(o.xy);
+    let r = rain_hash2(c, salt);
+    let turns = frame.rain.y * whole_rate(rate + r.x * more) + r.y;
+    let at = rain_hash2(c + i32(floor(turns)) * vec2<i32>(157, 269), salt + 1);
+    return vec3<f32>(fract(s) - mix(vec2<f32>(reach), vec2<f32>(1.0 - reach), at), fract(turns));
+}
+
 // The splashes where drops land on open ground at render-space `p`, a pixel `footprint` metres
 // across: how bright, 0..1.
 fn rain_splashes(p: vec2<f32>, footprint: f32) -> f32 {
-    let t = frame.rain.y;
     let size = 0.2;
-    let o = origin_cells(size);
-    let s = p / size + o.zw;
-    // A splash reaches a quarter of a cell from its drop: the four cells nearest hold it.
-    let base = floor(s - vec2<f32>(0.5));
-    var sum = 0.0;
-    for (var k = 0; k < 4; k++) {
-        let c = base + vec2<f32>(f32(k & 1), f32(k >> 1u));
-        let r = rain_hash2(vec2<i32>(c) + vec2<i32>(o.xy), 23);
-        let phase = fract(t * whole_rate(1.7 + r.y) + r.x * 7.0);
-        let life = 0.16;
-        if (phase < life) {
-            let a = phase / life;
-            let d = length(s - (c + vec2<f32>(0.15) + r * 0.7)) * size;
-            // A crown that widens and fades, and the drop's bright landing point.
-            let radius = 0.006 + a * 0.035;
-            let width = max(0.004, footprint * 0.7);
-            let ring = exp(-pow((d - radius) / width, 2.0)) * (1.0 - a);
-            let landing = exp(-pow(d / max(0.006, footprint), 2.0)) * (1.0 - a) * (1.0 - a);
-            // Drops smaller than a pixel give their light to the pixel as a whole.
-            let cover = clamp(0.03 / max(footprint, 0.001), 0.0, 1.0);
-            sum += (ring * 0.5 + landing * 0.6) * cover;
-        }
+    let life = 0.16;
+    let drop = drop_here(p, size, 0.24, 1.7, 1.0, 23);
+    if (drop.z >= life) {
+        return 0.0;
     }
-    return clamp(sum, 0.0, 1.0);
+    let a = drop.z / life;
+    let d = length(drop.xy) * size;
+    // A crown that widens and fades, and the drop's bright landing point.
+    let x = (d - (0.006 + a * 0.035)) / max(0.004, footprint * 0.7);
+    let y = d / max(0.006, footprint);
+    // Drops smaller than a pixel give their light to the pixel as a whole.
+    let cover = clamp(0.03 / max(footprint, 0.001), 0.0, 1.0);
+    return clamp((exp(-x * x) * 0.5 + exp(-y * y) * (1.0 - a) * 0.6) * (1.0 - a) * cover, 0.0, 1.0);
 }
 
 // The drops landing on a film of rain at render-space `p`, a pixel `footprint` metres across: each
 // a ring that widens from where it struck and fades within a fraction of a second, as the slope it
 // bends the film by (xy) and how much of the light it catches (z, 0..1).
 fn film_drops(p: vec2<f32>, footprint: f32) -> vec3<f32> {
-    let t = frame.rain.y;
     let cell = 0.35;
-    let o = origin_cells(cell);
-    let s = p / cell + o.zw;
-    // A ring spreads no farther than a quarter of a cell from its drop: the four cells nearest hold it.
-    let base = floor(s - vec2<f32>(0.5));
+    let drop = drop_here(p, cell, 0.29, 1.1, 0.9, 37);
+    if (drop.z >= 0.45) {
+        return vec3<f32>(0.0);
+    }
+    let a = drop.z / 0.45;
+    let d = drop.xy * cell;
+    let len = length(d);
+    let x = (len - (0.008 + a * 0.08)) / max(0.008, footprint * 0.8);
+    let ring = exp(-x * x) * (1.0 - a) * (1.0 - a);
     // Rings finer than a pixel give their light to the pixel as a whole.
     let cover = clamp(0.02 / max(footprint, 0.001), 0.0, 1.0);
-    let width = max(0.008, footprint * 0.8);
-    var out = vec3<f32>(0.0);
-    for (var k = 0; k < 4; k++) {
-        let c = base + vec2<f32>(f32(k & 1), f32(k >> 1u));
-        let r = rain_hash2(vec2<i32>(c) + vec2<i32>(o.xy), 37);
-        let phase = fract(t * whole_rate(1.1 + r.x * 0.9) + r.y * 5.0);
-        if (phase < 0.45) {
-            let a = phase / 0.45;
-            let d = (s - (c + vec2<f32>(0.25) + r * 0.5)) * cell;
-            let len = length(d);
-            let x = (len - (0.008 + a * 0.08)) / width;
-            let ring = exp(-x * x) * (1.0 - a) * (1.0 - a);
-            if (len > 1e-4) {
-                out += vec3<f32>(d / len * (-x * ring * 0.4), ring * cover);
-            }
-        }
-    }
-    return vec3<f32>(out.xy, min(out.z, 1.0));
+    return vec3<f32>(d / max(len, 1e-4) * (-x * ring * 0.4), ring * cover);
 }
 
 // The film of rain at render-space `p` stirred by the drops landing all over it: a slope from two
@@ -345,29 +312,46 @@ fn land_snowy(p: vec2<f32>) -> f32 {
 }
 
 // How much of the land at render-space `p` is of the terrain types `mask` (one bit a type),
-// 0 to 1, blended as [`land_snowy`] blends. Past the land field it reads the far field, whose
-// clamped edge would otherwise run on to the horizon.
+// 0 to 1, blended as [`land_snowy`] blends.
 fn land_typed(p: vec2<f32>, mask: u32) -> f32 {
-    return land_typed_or_road(p, mask, false);
-}
-
-// As [`land_typed`], counting the road's vertices too where `roads` asks.
-fn land_typed_or_road(p: vec2<f32>, mask: u32, roads: bool) -> f32 {
-    if (mask == 0u && !roads) {
+    if (mask == 0u) {
         return 0.0;
     }
+    return typed_share(land_words(p), p, mask, false);
+}
+
+// The terrain words of the field's vertices round a place (south-west, south-east, north-west,
+// north-east), and where it lies between them; words of [`NO_LAND`] where no field reaches.
+struct LandWords {
+    words: vec4<u32>,
+    at: vec2<f32>,
+}
+
+const NO_LAND: u32 = 0xFFFFFFFFu;
+
+// The land's words round render-space `p`. Past the land field it reads the far field, whose
+// clamped edge would otherwise run on to the horizon.
+fn land_words(p: vec2<f32>) -> LandWords {
     var q = (p - frame.land.xy) / LAND_CELL;
     let far = !has_land() || any(q < vec2<f32>(0.0)) || any(q >= frame.land.zw - 1.0);
     if (far) {
         if (!far_heights_on()) {
-            return 0.0;
+            return LandWords(vec4<u32>(NO_LAND), vec2<f32>(0.0));
         }
         q = (p - far_rings.origin) / LAND_CELL;
     }
     let c = vec2<i32>(floor(q));
-    let f = q - floor(q);
-    let w = vec4<u32>(water_vertex(c, far).word, water_vertex(c + vec2<i32>(1, 0), far).word,
-                      water_vertex(c + vec2<i32>(0, 1), far).word, water_vertex(c + vec2<i32>(1, 1), far).word);
+    return LandWords(vec4<u32>(water_vertex(c, far).word, water_vertex(c + vec2<i32>(1, 0), far).word,
+                               water_vertex(c + vec2<i32>(0, 1), far).word, water_vertex(c + vec2<i32>(1, 1), far).word),
+                     q - floor(q));
+}
+
+// As [`land_typed`] from the words round `p`, counting the road's vertices too where `roads` asks.
+fn typed_share(ground: LandWords, p: vec2<f32>, mask: u32, roads: bool) -> f32 {
+    let w = ground.words;
+    if (w.x == NO_LAND || (mask == 0u && !roads)) {
+        return 0.0;
+    }
     var s = vec4<f32>((vec4<u32>(mask) >> (w & vec4<u32>(LW_TYPE))) & vec4<u32>(1u));
     if (roads) {
         s = max(s, select(vec4<f32>(0.0), vec4<f32>(1.0),
@@ -376,6 +360,7 @@ fn land_typed_or_road(p: vec2<f32>, mask: u32, roads: bool) -> f32 {
     if (all(s == vec4<f32>(0.0)) || all(s == vec4<f32>(1.0))) {
         return s.x;
     }
+    let f = ground.at;
     let u = f * f * (3.0 - 2.0 * f);
     let b = mix(mix(s.x, s.y, u.x), mix(s.z, s.w, u.x), u.y);
     let wander = (land_noise(p, 7.0) - 0.5) * 0.5 + (land_noise(p + vec2<f32>(17.3, 5.1), 2.3) - 0.5) * 0.2;
