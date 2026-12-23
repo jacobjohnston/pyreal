@@ -10,6 +10,7 @@ use pyreal_assets::art_pack::Views;
 use pyreal_primitives::num::math;
 use pyreal_primitives::DataId;
 
+use super::images::Blocks;
 use super::{images, Image, PackLod, PackMaterial, PackModel, PackPrimitive, VERTEX_FLOATS};
 
 /// The cards' make, in the key a packed pack keeps each card under: bumped whenever a card is
@@ -170,6 +171,7 @@ pub fn add_cards(
     images: &mut crate::PackImages,
     skip: &HashSet<DataId>,
     packed: &(dyn Fn(CardOf) -> Option<[Image; 2]> + Sync),
+    blocks: Blocks,
 ) -> Vec<(CardOf, [Image; 2])> {
     let wanted: Vec<usize> = (0..models.len())
         .filter(|k| !skip.contains(&models[*k].id) && source(&models[*k]).is_some())
@@ -210,7 +212,7 @@ pub fn add_cards(
                 lod: level(&parts, half, foot, top),
             })
         }
-        None => bake(&shapes[k], &pictures),
+        None => bake(&shapes[k], &pictures, blocks),
     });
     let mut next = base;
     let mut made = Vec::new();
@@ -284,7 +286,7 @@ fn extent(parts: &[Part<'_>]) -> Option<(f32, f32, f32)> {
 }
 
 /// `v` rounded up to a whole block of four.
-fn blocks(v: f32) -> u32 {
+fn whole_blocks(v: f32) -> u32 {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a small positive size
     let n = v.ceil().max(4.0) as u32;
     n.next_multiple_of(4)
@@ -301,8 +303,8 @@ struct Drawn {
 
 /// `m`'s card, drawn from `pictures` (its base colour pictures, by index); `None` for a model too
 /// small or flat to draw.
-fn bake(m: &PackModel, pictures: &HashMap<u32, Texels>) -> Option<Card> {
-    bake_parts(&parts(m, pictures)?, m.foliage)
+fn bake(m: &PackModel, pictures: &HashMap<u32, Texels>, blocks: Blocks) -> Option<Card> {
+    bake_parts(&parts(m, pictures)?, m.foliage, blocks)
 }
 
 /// The parts `m`'s card is drawn from, their pictures from `pictures`.
@@ -343,13 +345,13 @@ fn level(parts: &[Part<'_>], half: f32, foot: f32, top: f32) -> PackLod {
 /// The card of a model drawn from `parts` (cut-out growth if `foliage`); `None` for one too small
 /// or flat to draw.
 #[allow(clippy::too_many_lines)] // one drawing of every view
-pub fn bake_parts(parts: &[Part<'_>], foliage: bool) -> Option<Card> {
+pub fn bake_parts(parts: &[Part<'_>], foliage: bool, blocks: Blocks) -> Option<Card> {
     let (half, foot, top) = extent(parts)?;
     let height = top - foot;
     #[allow(clippy::cast_precision_loss)] // tile sizes
-    let tile_h = blocks(height * TEXELS_A_METRE).clamp(LEAST_TILE, MOST_TILE);
+    let tile_h = whole_blocks(height * TEXELS_A_METRE).clamp(LEAST_TILE, MOST_TILE);
     #[allow(clippy::cast_precision_loss)]
-    let tile_w = blocks(tile_h as f32 * 2.0 * half / height).clamp(16, 2 * MOST_TILE);
+    let tile_w = whole_blocks(tile_h as f32 * 2.0 * half / height).clamp(16, 2 * MOST_TILE);
     let (count, columns) = (VIEWS.count, VIEWS.columns);
     let rows = count.div_ceil(columns);
     #[allow(clippy::cast_possible_truncation)] // a byte's 256 values
@@ -460,7 +462,9 @@ pub fn bake_parts(parts: &[Part<'_>], foliage: bool) -> Option<Card> {
         made.levels.remove(0);
         made.width = width / SUPERSAMPLE;
         made.height = height_px / SUPERSAMPLE;
-        images::compressed(made, images::BlockFormat::Bc7)
+        // A normal's three channels are a direction.
+        let blocks = if srgb { blocks } else { blocks.finer() };
+        images::compressed(made, images::BlockFormat::Bc7, blocks)
     };
     let colour = shrunk(colour, true);
     let normal = shrunk(normal, false);
@@ -725,7 +729,7 @@ mod tests {
         m.lods[0].distance = 100.0;
         m.lods.push(far.clone());
         m.lods.push(far);
-        let card = bake(&m, &HashMap::new()).expect("a card");
+        let card = bake(&m, &HashMap::new(), Blocks::Nearest).expect("a card");
         hand_over(&mut m, card.lod, 300.0);
         let shown: Vec<(f32, bool, bool)> = m
             .lods
@@ -773,7 +777,7 @@ mod tests {
     #[test]
     fn a_card_covers_its_model_from_the_front_and_shows_it_edge_on_from_the_side() {
         let m = square(1.0, f32::INFINITY);
-        let card = bake(&m, &HashMap::new()).expect("a card");
+        let card = bake(&m, &HashMap::new(), Blocks::Nearest).expect("a card");
         // The tiles: two metres tall at eight texels a metre (the least, 32), as wide as the
         // square's two metres.
         assert_eq!((card.colour.width, card.colour.height), (4 * 32, 4 * 32));
@@ -814,7 +818,7 @@ mod tests {
             double_sided: false,
             roughness: 1.0,
         };
-        let card = bake_parts(&[part], false).expect("a card");
+        let card = bake_parts(&[part], false, Blocks::Nearest).expect("a card");
         let colour = Texels::of(&card.colour).expect("decodes");
         // Four tiles to a row and a column: view 0's middle.
         colour.at([0.125, 0.125])
@@ -873,6 +877,7 @@ mod tests {
             &mut images,
             &[DataId(0x0200_0002)].into(),
             &|_| None,
+            Blocks::Nearest,
         );
         assert_eq!(made.len(), 1);
         let levels: Vec<usize> = models.iter().map(|m| m.lods.len()).collect();
@@ -889,16 +894,23 @@ mod tests {
     fn a_packed_card_is_drawn_as_packed_on_the_level_its_model_gives() {
         let mut drawn = vec![square(1.0, f32::INFINITY)];
         let mut images = crate::PackImages::default();
-        let [(id, made)] =
-            <[_; 1]>::try_from(add_cards(&mut drawn, &mut images, &HashSet::new(), &|_| {
-                None
-            }))
-            .expect("one card");
+        let [(id, made)] = <[_; 1]>::try_from(add_cards(
+            &mut drawn,
+            &mut images,
+            &HashSet::new(),
+            &|_| None,
+            Blocks::Nearest,
+        ))
+        .expect("one card");
         let mut packed = vec![square(1.0, f32::INFINITY)];
         let mut read = crate::PackImages::default();
-        add_cards(&mut packed, &mut read, &HashSet::new(), &|asked| {
-            (asked == id).then(|| made.clone())
-        });
+        add_cards(
+            &mut packed,
+            &mut read,
+            &HashSet::new(),
+            &|asked| (asked == id).then(|| made.clone()),
+            Blocks::Nearest,
+        );
         assert_eq!(packed, drawn);
         assert_eq!(read, images);
     }
@@ -931,7 +943,7 @@ mod tests {
             (vec![part(None, None, false)], false),
             (vec![part(Some(&picture), Some(0.5), true)], true),
         ] {
-            let card = bake_parts(&parts, foliage).expect("a card");
+            let card = bake_parts(&parts, foliage, Blocks::Nearest).expect("a card");
             for p in [&card.colour, &card.normal] {
                 bytes.extend(p.levels.iter().flat_map(|l| l.iter().copied()));
             }

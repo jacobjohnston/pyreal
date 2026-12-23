@@ -283,12 +283,14 @@ fn run_with(
     let mut app = pyreal_client::app::App::new(cfg).map_err(fatal)?;
     // The Admin window's weenie list is fetched the same way, when first wanted.
     app.weenie_lists.fetch = Some(std::sync::Arc::new(|url: &str| {
-        pyreal_client::plugins::fetch_text(url)
+        pyreal_client::plugins::fetch_world_text(url)
     }));
     // The art pack a world serves, fetched once its status names it.
-    app.fetch_bytes = Some(std::sync::Arc::new(|url: &str, most: u64| {
-        pyreal_client::plugins::fetch_bytes(url, most)
-    }));
+    app.fetch_bytes = Some(std::sync::Arc::new(
+        |url: &str, most: u64, out: &mut dyn std::io::Write| {
+            pyreal_client::plugins::fetch_bytes(url, most, out)
+        },
+    ));
     if cfg_connect {
         app.fetch_world_published();
     }

@@ -20,6 +20,8 @@ pyreal-dat.workspace = true
 pyreal-codecs.workspace = true
 # The hash a report names a pack by.
 blake3.workspace = true
+# The SHA-256 each packed record is checked against, by the processor's own instructions.
+ring.workspace = true
 # The records of a pack packed in layout 2.
 zstd.workspace = true
 # A model's transforms.

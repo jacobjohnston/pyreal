@@ -98,7 +98,10 @@ impl<T> Served<T> {
                 && match &now.state {
                     PackState::Asking => true,
                     PackState::Ready { sha256, .. } => sha256 == sha,
-                    PackState::None | PackState::Refused(_) => false,
+                    PackState::None
+                    | PackState::Offered(_)
+                    | PackState::Fetching
+                    | PackState::Refused(_) => false,
                 };
             if !keep {
                 self.drawn = None;
@@ -133,7 +136,11 @@ impl<T> Served<T> {
                 let this = Some((now.world.clone(), sha256.clone()));
                 self.drawn != this && self.failed != this
             }
-            PackState::None | PackState::Refused(_) => false,
+            // One the player is asked about, or accepted, is drawn when it comes.
+            PackState::None
+            | PackState::Offered(_)
+            | PackState::Fetching
+            | PackState::Refused(_) => false,
         }
     }
 }
@@ -320,6 +327,7 @@ mod tests {
         let mut s = Served::<u32>::default();
         assert!(s.waiting(&world("a:1", PackState::Asking)));
         assert!(!s.waiting(&world("a:1", PackState::None)));
+        assert!(!s.waiting(&world("a:1", PackState::Fetching)));
         assert!(!s.waiting(&world("a:1", PackState::Refused("too large".into()))));
         let a = world("a:1", ready("aaaa"));
         assert!(s.waiting(&a));

@@ -15,8 +15,9 @@
 //! `--tags` to `tags.tsv` in the output folder when it is there, and `--threads` to the
 //! machine's. `--pixels` also writes every retail picture the world draws to `pictures/` there.
 //!
-//! `pack`: the art pack in `<folder>` packed into one file, `--out` or `<folder>.dat` beside it;
-//! with `--check`, whether that file is what the folder packs into now, and which records are
+//! `pack`: the art pack in `<folder>` packed into one file, `--out` or `<folder>.dat` beside it, in
+//! layout 2 (compressed) unless `--layout 1` says to store each record as it is; with `--check`,
+//! whether that file is what the folder packs into now, and which records are
 //! not.
 //!
 //! `mesh`: the triangles the model `<id>` draws, as JSON on the standard output, by group: its
@@ -158,11 +159,11 @@ fn options(args: &[String]) -> Result<pyreal_art::survey::Options, String> {
     })
 }
 
-/// `pack`'s folder, its file, its layout (1 unless `--layout` says) and whether it only checks.
+/// `pack`'s folder, its file, its layout (2 unless `--layout` says) and whether it only checks.
 fn pack_options(args: &[String]) -> Result<(PathBuf, PathBuf, u32, bool), String> {
     let mut dir = None;
     let mut out = None;
-    let mut layout = pyreal_scene::art_pack::packed::PLAIN;
+    let mut layout = pyreal_scene::art_pack::packed::COMPRESSED;
     let mut check = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {

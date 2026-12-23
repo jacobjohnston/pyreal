@@ -1,6 +1,6 @@
 //! The game's picture codecs with no device: DXT and BC blocks, JPEG, palettes, mip chains, surface decodes and the cursor's pictures.
 //!
-//! The modules: DXT and the BC formats (`dxt`, `d3dx_bc`, `block_codec`), JPEG (`jpeg`), palettes
+//! The modules: DXT and the BC formats (`dxt`, `d3dx_bc`, `block_codec`, `block_reuse`), JPEG (`jpeg`), palettes
 //! (`palette`), mip chains (`mip`), the pixel formats and a surface's decode to the formats a GPU
 //! takes (`pixel_format`, `texture`, `surface`) and the cursor's pictures (`cursor`).
 //!
@@ -15,6 +15,7 @@
 #![doc(html_no_source)]
 
 pub mod block_codec;
+pub mod block_reuse;
 pub mod cursor;
 mod d3dx_bc;
 pub mod dxt;

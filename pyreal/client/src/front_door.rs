@@ -1133,7 +1133,7 @@ impl FrontDoor {
                         .map(|w| {
                             (
                                 w.slug.clone(),
-                                crate::several::rule_of_world(w, &crate::plugins::fetch_text),
+                                crate::several::rule_of_world(w, &crate::plugins::fetch_world_text),
                             )
                         })
                         .collect();

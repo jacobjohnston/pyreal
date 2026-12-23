@@ -120,7 +120,8 @@ pub fn list_url(status: Option<&str>, host: &str, port: u32) -> Result<String, S
 }
 
 /// Where the world at `host`:`port` publishes `leaf` (`weenies`, `places`): beside `status`, the
-/// world's status address, or for a world on this machine, at its game port plus 100.
+/// world's status address, or for a world on this machine, at its game port plus 100. A status
+/// address on this machine is only taken for a world on it.
 ///
 /// # Errors
 /// Neither is known, with what to say.
@@ -133,6 +134,13 @@ pub fn beside_status(
     if let Some(status) = status.map(str::trim).filter(|s| !s.is_empty()) {
         let (scheme, rest) = status.split_once("://").unwrap_or(("http", status));
         let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let name = authority
+            .rsplit_once(':')
+            .filter(|(_, p)| !p.contains(']'))
+            .map_or(authority, |(h, _)| h);
+        if this_machine(name) && !this_machine(host) {
+            return Err(UNKNOWN.to_owned());
+        }
         let path = &rest[authority.len()..];
         let path = path.split(['?', '#']).next().unwrap_or("");
         let base = path
@@ -141,12 +149,22 @@ pub fn beside_status(
             .unwrap_or(path.trim_end_matches('/'));
         return Ok(format!("{scheme}://{authority}{base}/{leaf}"));
     }
-    let local = matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]");
-    if local && port > 0 && port + 100 <= 65535 {
+    if this_machine(host) && port > 0 && port + 100 <= 65535 {
         let host = if host == "::1" { "[::1]" } else { host };
         return Ok(format!("http://{host}:{}/{leaf}", port + 100));
     }
-    Err("This world's status address isn't known.".to_owned())
+    Err(UNKNOWN.to_owned())
+}
+
+const UNKNOWN: &str = "This world's status address isn't known.";
+
+/// Whether `host` names this machine.
+fn this_machine(host: &str) -> bool {
+    let host = host.trim_matches(|c| c == '[' || c == ']');
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 #[cfg(test)]
@@ -157,9 +175,16 @@ mod tests {
     fn the_list_sits_beside_the_status_document_or_a_hundred_ports_up_on_this_machine() {
         let url = |s: Option<&str>, h: &str, p: u32| list_url(s, h, p).ok();
         assert_eq!(
-            url(Some("http://127.0.0.1:9110/status"), "x", 1).as_deref(),
+            url(Some("http://127.0.0.1:9110/status"), "localhost", 1).as_deref(),
             Some("http://127.0.0.1:9110/weenies")
         );
+        for here in [
+            "http://127.0.0.1:9110/status",
+            "http://[::1]/status",
+            "https://localhost",
+        ] {
+            assert_eq!(url(Some(here), "play.example.org", 1), None, "{here}");
+        }
         assert_eq!(
             url(Some("https://play.example.org/game/v1/world"), "x", 1).as_deref(),
             Some("https://play.example.org/game/weenies")

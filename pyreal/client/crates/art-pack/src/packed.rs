@@ -10,8 +10,9 @@
 //! Numbers are little-endian, and a string is a 32-bit length and its UTF-8.
 //!
 //! **Layouts.** In layout 1 ([`PLAIN`]) a record is stored as it is. In layout 2 ([`COMPRESSED`])
-//! a record is stored as a zstd frame, or as it is where the frame would be no shorter; the
-//! contents are never compressed. Both are read; [`pack`] writes either.
+//! a record is stored as a zstd frame, or as it is where the frame would be no shorter, and its
+//! pictures' blocks are chosen to make short frames ([`Blocks::SMALL`]); the contents are never
+//! compressed. Both are read; [`pack`] writes either.
 //!
 //! **The contents**: `DAPK`, the layout, the manifest format the pack was packed for
 //! ([`pyreal_assets::art_pack::FORMAT`]), the pack's name, and its hash: the hash of the folder it
@@ -59,12 +60,20 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use pyreal_assets::art_pack::{ManifestGround, ManifestMaterial, FORMAT};
-use pyreal_dat::overlay::record_hash;
 use pyreal_dat::{DatFile, DatStorage, DatStorageMut, DatWriter, MemoryFile};
 use pyreal_primitives::DataId;
 
-use super::images::{BlockFormat, Image};
+use super::images::{BlockFormat, Blocks, Image};
 use super::{ArtPack, Pictures, Recording};
+
+/// The SHA-256 of `bytes`, by the processor's own instructions where it has them: every record is
+/// checked as it is read, which took longer than unpacking it.
+fn sha256(bytes: &[u8]) -> [u8; 32] {
+    let digest = ring::digest::digest(&ring::digest::SHA256, bytes);
+    let mut out = [0; 32];
+    out.copy_from_slice(digest.as_ref());
+    out
+}
 
 /// The layout whose records are stored as they are.
 pub const PLAIN: u32 = 1;
@@ -215,7 +224,7 @@ impl Contents {
             }
             out.extend_from_slice(&r.sha256);
         }
-        let sum = record_hash(&out);
+        let sum = sha256(&out);
         out.extend_from_slice(&sum);
         out
     }
@@ -242,7 +251,7 @@ impl Contents {
         };
         let damaged = || "its contents are damaged; pack it again".to_owned();
         let (body, sum) = bytes.split_at(bytes.len().checked_sub(32).ok_or_else(damaged)?);
-        if record_hash(body)[..] != sum[..] {
+        if sha256(body)[..] != sum[..] {
             return Err(damaged());
         }
         let mut b = Bytes(body.get(8..).ok_or_else(damaged)?);
@@ -654,7 +663,7 @@ impl PackedFile {
         } else {
             zstd::bulk::decompress(&stored, r.size as usize).map_err(|_| not_packed())?
         };
-        if bytes.len() != r.size as usize || record_hash(&bytes) != r.sha256 {
+        if bytes.len() != r.size as usize || sha256(&bytes) != r.sha256 {
             return Err(self.damaged(format!("{} is not what was packed", r.key)));
         }
         Ok(Some(bytes))
@@ -710,7 +719,14 @@ fn pack_in(
         return Err(format!("no layout {layout}: {PLAIN} or {COMPRESSED}"));
     }
     let mut recording = Recording::default();
-    let pack = ArtPack::open_from(manifest, read, Pictures::Made, Some(&mut recording), None)?;
+    // Blocks that repeat are shorter only in a zstd frame.
+    let blocks = if layout == COMPRESSED {
+        Blocks::SMALL
+    } else {
+        Blocks::Nearest
+    };
+    let made = Pictures::Made(blocks);
+    let pack = ArtPack::open_from(manifest, read, made, Some(&mut recording), None)?;
     let Recording { files, pictures } = recording;
     let too_large = |what: &str| format!("{what} is larger than one record holds");
     let mut contents = Contents {
@@ -734,7 +750,7 @@ fn pack_in(
     let mut first = Vec::with_capacity(contents.records.capacity());
     for (kind, key, bytes) in listed {
         let size = u32::try_from(bytes.len()).map_err(|_| too_large(key))?;
-        let sha256 = record_hash(&bytes);
+        let sha256 = sha256(&bytes);
         let mut fresh = false;
         let id = if size == 0 {
             DataId(0)
@@ -1142,7 +1158,7 @@ license = "CC0-1.0"
     }
 
     #[test]
-    fn a_compressed_pack_is_smaller_and_opens_to_what_the_plain_one_opens_to() {
+    fn a_compressed_pack_is_smaller_and_opens_to_the_pictures_the_plain_one_opens_to() {
         let files = files();
         let plain = packed();
         let compressed =
@@ -1157,10 +1173,18 @@ license = "CC0-1.0"
             open(&compressed.bytes).expect("opens"),
         );
         assert_eq!(a.hash, b.hash);
-        assert_eq!(a.images, b.images);
         assert_eq!(a.models, b.models);
-        assert_eq!(a.materials, b.materials);
-        assert_eq!(a.grounds, b.grounds);
+        // The same pictures in the same formats, their blocks chosen to pack small.
+        let shape = |i: &Image| (i.width, i.height, i.srgb, i.format, i.levels.len());
+        let shapes = |p: &ArtPack| p.images.held().map(shape).collect::<Vec<_>>();
+        assert_eq!(shapes(&a), shapes(&b));
+        let pairs = a.materials.iter().zip(&b.materials);
+        assert!(pairs.clone().count() > 0);
+        for (x, y) in pairs {
+            assert_eq!(shape(&x.normal), shape(&y.normal));
+            assert_eq!(shape(&x.surface), shape(&y.surface));
+        }
+        assert_eq!(a.grounds.len(), b.grounds.len());
     }
 
     #[test]
@@ -1611,7 +1635,7 @@ license = "CC0-1.0"
         assert!(e.contains("layout 3"), "{e}");
         let mut other = contents[..contents.len() - 32].to_vec();
         other[8..12].copy_from_slice(&2u32.to_le_bytes());
-        let sum = record_hash(&other);
+        let sum = sha256(&other);
         other.extend_from_slice(&sum);
         let e = Contents::decode(&other).expect_err("another manifest format");
         assert!(e.contains("manifest format 2"), "{e}");

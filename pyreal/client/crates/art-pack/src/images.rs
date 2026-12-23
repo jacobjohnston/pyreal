@@ -26,11 +26,38 @@ pub struct Image {
     pub format: Option<BlockFormat>,
 }
 
-/// `image` with every level compressed to `format`: BC4 keeps red, BC5 red and green, BC7 all
+/// How a picture's blocks are chosen ([`compressed`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Blocks {
+    /// Each the nearest to its texels.
+    Nearest,
+    /// Each made to repeat one before it where that loses little, so a zstd frame of the picture is
+    /// shorter: a bit saved is worth this squared error
+    /// ([`pyreal_codecs::block_reuse::reuse`]).
+    Repeating(f32),
+}
+
+impl Blocks {
+    /// What a compressed pack's pictures are made with: about two thirds of the length, with no
+    /// difference seen beside the nearest.
+    pub const SMALL: Self = Self::Repeating(8.0);
+
+    /// These with a quarter of the error, for a picture whose alpha is a depth or whose three
+    /// channels are a direction.
+    #[must_use]
+    pub fn finer(self) -> Self {
+        match self {
+            Self::Nearest => Self::Nearest,
+            Self::Repeating(worth) => Self::Repeating(worth / 4.0),
+        }
+    }
+}
+
+/// `image` with every level compressed to `format`, its blocks chosen as `blocks` says: BC4 keeps red, BC5 red and green, BC7 all
 /// four. A picture already compressed, or whose sides are not whole blocks of four (which the
 /// device does not take in blocks), is returned as it is.
 #[must_use]
-pub fn compressed(image: Image, format: BlockFormat) -> Image {
+pub fn compressed(image: Image, format: BlockFormat, blocks: Blocks) -> Image {
     if image.format.is_some() || !image.width.is_multiple_of(4) || !image.height.is_multiple_of(4) {
         return image;
     }
@@ -38,7 +65,11 @@ pub fn compressed(image: Image, format: BlockFormat) -> Image {
         .zip(&image.levels)
         .map(|(k, level)| {
             let (w, h) = ((image.width >> k).max(1), (image.height >> k).max(1));
-            Arc::new(pyreal_codecs::block_codec::encode(format, w, h, level))
+            let mut made = pyreal_codecs::block_codec::encode(format, w, h, level);
+            if let Blocks::Repeating(worth) = blocks {
+                pyreal_codecs::block_reuse::reuse(format, w, h, level, &mut made, worth);
+            }
+            Arc::new(made)
         })
         .collect();
     Image {
@@ -484,7 +515,7 @@ mod tests {
     fn a_picture_of_whole_blocks_is_compressed_level_by_level_and_others_are_kept() {
         let rgba: Vec<u8> = (0..=255u8).flat_map(|k| [k, k / 2, 255 - k, 255]).collect();
         let image = with_levels(16, 16, rgba, true, None);
-        let bc7 = compressed(image.clone(), BlockFormat::Bc7);
+        let bc7 = compressed(image.clone(), BlockFormat::Bc7, Blocks::Nearest);
         assert_eq!(bc7.format, Some(BlockFormat::Bc7));
         assert_eq!(bc7.levels.len(), image.levels.len());
         // Sixteen texels a side: four by four blocks of sixteen bytes, a quarter of the bytes;
@@ -493,10 +524,16 @@ mod tests {
         assert_eq!(sizes, [256, 64, 16, 16, 16]);
         assert!(bc7.srgb);
         // Already compressed: kept.
-        assert_eq!(compressed(bc7.clone(), BlockFormat::Bc5), bc7);
+        assert_eq!(
+            compressed(bc7.clone(), BlockFormat::Bc5, Blocks::Nearest),
+            bc7
+        );
         // Sides not whole blocks: kept.
         let odd = with_levels(6, 6, vec![7; 6 * 6 * 4], false, None);
-        assert_eq!(compressed(odd.clone(), BlockFormat::Bc7), odd);
+        assert_eq!(
+            compressed(odd.clone(), BlockFormat::Bc7, Blocks::Nearest),
+            odd
+        );
     }
 
     #[test]

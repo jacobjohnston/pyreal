@@ -258,6 +258,8 @@ impl<S: Shell> App<S> {
     /// forgotten.
     fn fetch_map_places(&mut self) {
         use crate::served_pack::{PackState, WorldPack};
+        self.art_pack_asked = None;
+        self.art_pack_accepted = false;
         self.host_state.map_places = None;
         self.published_places = std::sync::Arc::default();
         self.travel.forget_published_places();
@@ -317,18 +319,15 @@ impl<S: Shell> App<S> {
                     let spawned = std::thread::Builder::new()
                         .name("World Art Pack".to_owned())
                         .spawn(move || {
-                            let state = match crate::served_pack::obtain(&offer, &folder, &fetch) {
-                                Ok(path) => PackState::Ready {
-                                    path,
-                                    sha256: offer.sha256,
-                                },
-                                Err(e) => {
-                                    tracing::warn!(
-                                        "the art pack the world serves is refused: {e}; the \
-                                         world is drawn with the base pack alone"
-                                    );
-                                    PackState::Refused(e)
-                                }
+                            // One past the size fetched silently, and not kept yet, is the
+                            // player's to accept.
+                            let ask = offer.bytes > crate::served_pack::SILENT
+                                && crate::served_pack::too_large(&offer).is_none()
+                                && crate::served_pack::kept(&offer, &folder).is_none();
+                            let state = if ask {
+                                PackState::Offered(offer)
+                            } else {
+                                obtained(offer, &folder, &fetch)
                             };
                             put(&world, state);
                         });
@@ -355,6 +354,77 @@ impl<S: Shell> App<S> {
             });
         if let Err(e) = spawned {
             tracing::warn!("what the world publishes is not fetched: {e}");
+        }
+    }
+
+    /// The question about the art pack the world offers ([`crate::served_pack::PackState::Offered`]):
+    /// asked once a session, and its answer carried out. A no holds until Pyreal closes.
+    pub(super) fn step_art_pack_question(&mut self) {
+        use crate::served_pack::PackState;
+        let answer = self.interaction.take_art_pack_answer();
+        let Ok(mut slot) = self.served_pack.lock() else {
+            return;
+        };
+        if self.art_pack_accepted {
+            match &slot.state {
+                PackState::Fetching => {}
+                PackState::Refused(why) => {
+                    self.art_pack_accepted = false;
+                    self.objects.world.scroll.add_feedback_to_scroll(
+                        &format!("The world's art pack could not be used: {why}."),
+                        pyreal_client_model::scroll::LOCAL_ERROR_TYPE,
+                        true,
+                        0,
+                        pyreal_client_contract::feedback::Feedback::LOCAL,
+                    );
+                }
+                _ => self.art_pack_accepted = false,
+            }
+        }
+        let PackState::Offered(offer) = &slot.state else {
+            return;
+        };
+        let offer = offer.clone();
+        if self.art_packs_declined.contains(&offer.sha256) {
+            slot.state = PackState::None;
+            return;
+        }
+        let answer = answer
+            .filter(|(sha256, _)| *sha256 == offer.sha256)
+            .map(|(_, yes)| yes);
+        if answer == Some(Some(false)) {
+            self.art_packs_declined.insert(offer.sha256);
+            slot.state = PackState::None;
+        } else if answer == Some(Some(true)) {
+            let folder = crate::platform::files::cache_dir()
+                .map(|c| crate::served_pack::folder(&c, &self.cfg.host, self.cfg.port));
+            let (Some(folder), Some(fetch)) = (folder, self.fetch_bytes.clone()) else {
+                slot.state = PackState::None;
+                return;
+            };
+            slot.state = PackState::Fetching;
+            self.art_pack_accepted = true;
+            let world = slot.world.clone();
+            let served = std::sync::Arc::clone(&self.served_pack);
+            let spawned = std::thread::Builder::new()
+                .name("World Art Pack".to_owned())
+                .spawn(move || {
+                    let state = obtained(offer, &folder, &fetch);
+                    if let Ok(mut slot) = served.lock() {
+                        if slot.world == world && slot.state == PackState::Fetching {
+                            slot.state = state;
+                        }
+                    }
+                });
+            if let Err(e) = spawned {
+                tracing::warn!("the art pack the world serves is not fetched: {e}");
+                slot.state = PackState::None;
+            }
+        } else if answer.is_some() || self.art_pack_asked.as_ref() != Some(&offer.sha256) {
+            // Not asked yet, or the box went without an answer.
+            self.art_pack_asked = Some(offer.sha256.clone());
+            self.interaction
+                .ask_art_pack(offer.sha256.clone(), crate::served_pack::question(&offer));
         }
     }
 
@@ -461,5 +531,27 @@ impl<S: Shell> App<S> {
         self.hud.era.world_rules = self.cfg.world_rules.clone();
         self.objects.world.world_rules = self.cfg.world_rules.clone();
         self.host_state.world_rules = self.cfg.world_rules.clone();
+    }
+}
+
+/// Where the pack `offer` stands once fetched, or refused with a line in the log.
+fn obtained(
+    offer: crate::served_pack::ServedPack,
+    folder: &std::path::Path,
+    fetch: &crate::served_pack::FetchBytes,
+) -> crate::served_pack::PackState {
+    use crate::served_pack::PackState;
+    match crate::served_pack::obtain(&offer, folder, fetch) {
+        Ok(path) => PackState::Ready {
+            path,
+            sha256: offer.sha256,
+        },
+        Err(e) => {
+            tracing::warn!(
+                "the art pack the world serves is refused: {e}; the world is drawn with the base \
+                 pack alone"
+            );
+            PackState::Refused(e)
+        }
     }
 }
