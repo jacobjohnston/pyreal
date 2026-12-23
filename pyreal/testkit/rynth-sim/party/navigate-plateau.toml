@@ -1,0 +1,30 @@
+name = "navigate-plateau"
+about = "Navigate to Timaru, on a plateau no path climbs."
+known = "the plateau counts as the land round it, so the walker is sent to its foot and pushes on without end"
+minutes = 8
+console_after = ["set-accountaccess sim0 Sentinel"]
+
+[[player]]
+name = "Walker"
+recipe = "two-handed"
+at = "0x1EB70025 96 105 90"
+
+[[player.step]]
+after = 1
+act = ["say @neversaydie on"]
+
+[[player.step]]
+after = 4
+act = ["navigate 44.2000 -78.0000"]
+
+[[player.step]]
+until = "navigated"
+max_wait = 420
+act = []
+
+[[expect]]
+about = "the walk ends where the place is"
+who = "Walker"
+fact = "navigated"
+with = { how = "arrived" }
+at_least = 1

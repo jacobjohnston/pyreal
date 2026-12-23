@@ -205,6 +205,8 @@ pub enum Until {
     Fact(String, String),
     /// `world in`, `world out`: this player, portal space being out of it.
     InWorld(bool),
+    /// `navigated`: the journey by `navigate` is over, however it ended.
+    Navigated,
 }
 
 impl Until {
@@ -225,6 +227,7 @@ impl Until {
             ("trade", w) if w.starts_with("mine ") => Self::Mine(number(&w[5..])?),
             ("stance", "peace") => Self::Combat(false),
             ("stance", "combat") => Self::Combat(true),
+            ("navigated", "") => Self::Navigated,
             ("world", "in") => Self::InWorld(true),
             ("world", "out") => Self::InWorld(false),
             ("fact", w) => {
@@ -246,6 +249,11 @@ pub enum Act {
     Ra(Vec<String>),
     /// `on <feature>`, `off <feature>`: a RynthSuite switch.
     Switch(String, bool),
+    /// `press hunt`, `press patrol`: the dashboard's Hunt key (`true`) or Patrol key, pressed as
+    /// the RynthAi panel presses it.
+    Press(bool),
+    /// `set <key> <value>`: a setting by its name in `automation::knobs`, as the windows change it.
+    Set(String, String),
     /// `trade <player>`: open a trade.
     Trade(String),
     /// `add <class> [<stack>]`: an item of the class, of that stack size, into the trade.
@@ -267,6 +275,10 @@ pub enum Act {
     Go(String),
     /// `journey <cell>`: go there by the planner, through portals too.
     Journey(u32),
+    /// `navigate <ns> <ew> [<up> [<cell>]]`: Navigate to those map coordinates, north and east
+    /// positive, on the land there, or at height `up` and in `cell` as Navigate asks for a place
+    /// its list gives them for.
+    Navigate(f64, f64, Option<(f32, Option<u32>)>),
     /// `fellowship <name>`, `recruit <player>`, `leave`, and `join` for one who takes any
     /// invitation.
     Fellowship(String),
@@ -301,6 +313,11 @@ impl Act {
             "ra" => Self::Ra(rest.split_whitespace().map(str::to_owned).collect()),
             "on" => Self::Switch(named(rest)?, true),
             "off" => Self::Switch(named(rest)?, false),
+            "press" if rest == "hunt" || rest == "patrol" => Self::Press(rest == "hunt"),
+            "set" => {
+                let (key, value) = rest.split_once(' ').ok_or("set <key> <value>")?;
+                Self::Set(key.into(), value.into())
+            }
             "trade" => Self::Trade(named(rest)?),
             "add" => match rest.split_once(' ') {
                 Some((class, n)) => Self::Add(num(class)?, Some(num(n)?)),
@@ -331,6 +348,22 @@ impl Act {
                 u32::from_str_radix(rest.trim_start_matches("0x"), 16)
                     .map_err(|_| format!("{rest} is no cell"))?,
             ),
+            "navigate" => {
+                let usage = "navigate <ns> <ew> [<up> [<cell>]]";
+                let mut words = rest.split(' ');
+                let part = |s: Option<&str>| {
+                    let s = s.ok_or(usage)?;
+                    s.parse::<f64>().map_err(|_| format!("{s} is no number"))
+                };
+                let (ns, ew) = (part(words.next())?, part(words.next())?);
+                let up = words.next().map(|w| part(Some(w))).transpose()?;
+                let cell = words
+                    .next()
+                    .map(|w| u32::from_str_radix(w, 16).map_err(|_| format!("{w} is no cell")))
+                    .transpose()?;
+                #[allow(clippy::cast_possible_truncation)] // LINT-OK: a height in metres.
+                Self::Navigate(ns, ew, up.map(|z| (z as f32, cell)))
+            }
             "fellowship" => Self::Fellowship(named(rest)?),
             "recruit" => Self::Recruit(named(rest)?),
             "leave" => Self::LeaveFellowship,
@@ -373,6 +406,10 @@ mod tests {
     #[test]
     fn acts_and_waits_read_names_of_two_words() {
         assert_eq!(
+            Act::parse("set rynth.loot_names Iron Key"),
+            Ok(Act::Set("rynth.loot_names".into(), "Iron Key".into()))
+        );
+        assert_eq!(
             Act::parse("fight Old Tam 81").unwrap(),
             Act::Fight(Some(("Old Tam".into(), Some(81))))
         );
@@ -380,6 +417,22 @@ mod tests {
             Until::parse("fact Old Tam died").unwrap(),
             Until::Fact("Old Tam".into(), "died".into())
         );
+        assert_eq!(
+            Act::parse("navigate -14.6 62.05").unwrap(),
+            Act::Navigate(-14.6, 62.05, None)
+        );
+        assert_eq!(
+            Act::parse("navigate -14.6 62.05 12.5").unwrap(),
+            Act::Navigate(-14.6, 62.05, Some((12.5, None)))
+        );
+        assert_eq!(
+            Act::parse("navigate 12.7 28.4 12.5 A9B40102").unwrap(),
+            Act::Navigate(12.7, 28.4, Some((12.5, Some(0xA9B4_0102))))
+        );
+        assert_eq!(Act::parse("press hunt"), Ok(Act::Press(true)));
+        assert_eq!(Act::parse("press patrol"), Ok(Act::Press(false)));
+        assert!(Act::parse("press").is_err());
+        assert!(Act::parse("press combat").is_err());
         assert!(Act::parse("dance").is_err());
         assert!(Until::parse("trade maybe").is_err());
     }

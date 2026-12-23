@@ -98,7 +98,7 @@ const RESET_ZOOM_TIP: &str = "Shows the whole map.";
 /// What a click on a link's arrow offers there.
 pub const CREATE_WAYPOINT: &str = "Set Waypoint";
 /// The right-click menu's choices: on a map item, then anywhere on the map.
-pub const NAVIGATE: &str = crate::ui::travel::NAVIGATE;
+pub use crate::ui::travel::{NAVIGATE, NAVIGATION};
 pub const SHARE_LOCATION: &str = "Share Location";
 pub const ADD_TO_JOURNAL: &str = "Add to Journal";
 pub const FORGET_CORPSE: &str = "Forget Corpse";
@@ -759,6 +759,17 @@ pub struct MapMenu {
     pub teleport: Option<Result<String, &'static str>>,
 }
 
+impl MapMenu {
+    /// The place it acts on.
+    fn waypoint(&self) -> crate::ui::waypoint::Waypoint {
+        crate::ui::waypoint::Waypoint {
+            ns: self.place.0,
+            ew: self.place.1,
+            name: self.name.clone(),
+        }
+    }
+}
+
 /// What the places were read from: the world's era, and its own document by its address.
 type PlacesFrom = (pyreal_primitives::EraId, Option<usize>, bool);
 
@@ -853,6 +864,11 @@ impl Default for MapView {
 }
 
 impl MapView {
+    /// The world's places, as last read ([`super::Windows::world_places`]); none before.
+    pub(crate) fn places_read(&self) -> &[Place] {
+        self.places.as_ref().map_or(&[], |(_, p)| p.as_slice())
+    }
+
     /// The part of the picture shown, in its pixels: shaped as the view, its shorter side
     /// `MAP_SIZE / zoom` across.
     #[must_use]
@@ -1993,15 +2009,15 @@ impl Windows {
         p.list.pop_clip();
     }
 
-    /// The right-click menu's rows for `menu`: on an item, Navigate (while RynthSuite is on),
-    /// Share Location, Add to Journal (and Forget Corpse on the corpse); then Set Waypoint,
-    /// Create Route and an administrator's Teleport Here. Each with why it is greyed.
+    /// The right-click menu's rows for `menu`: on an item, Navigate (while RynthSuite is on;
+    /// Navigation while on the way there), Share Location, Add to Journal (and Forget Corpse on
+    /// the corpse); then Set Waypoint, Create Route and an administrator's Teleport Here. Each with
+    /// why it is greyed.
     fn map_menu_rows(&self, state: &GameState, menu: &MapMenu) -> MenuRows {
         let mut rows = Vec::new();
         if let Some(item) = menu.item {
-            if self.offers_navigate() {
-                let allowed = crate::ui::travel::navigate_allowed(state).0;
-                rows.push((NAVIGATE, (!allowed).then_some(crate::ui::travel::REFUSED)));
+            if let Some(b) = self.navigate_button(&(&menu.waypoint()).into(), state) {
+                rows.push((b.label, (!b.enabled).then_some(b.says)));
             }
             rows.push((SHARE_LOCATION, None));
             if item != MapItem::Page {
@@ -2169,8 +2185,16 @@ impl Windows {
         let mut top = 0;
         let (chosen, hovered) =
             kit::dropdown_list_greyed(p, ctx, anchor, &names, usize::MAX, &mut top, &greyed);
-        if let Some(&(name, Some(why))) = hovered.and_then(|i| rows.get(i)) {
-            self.tip = Some((name.to_owned(), vec![why.to_owned()]));
+        // A greyed row says why, and Navigate what it does.
+        if let Some(&(name, why)) = hovered.and_then(|i| rows.get(i)) {
+            let says = why.or(match name {
+                NAVIGATE => Some(crate::ui::travel::NAVIGATE_SAYS),
+                NAVIGATION => Some(crate::ui::travel::NAVIGATION_SAYS),
+                _ => None,
+            });
+            if let Some(says) = says {
+                self.tip = Some((name.to_owned(), vec![says.to_owned()]));
+            }
         }
         let Some(&(choice, None)) = chosen.and_then(|i| rows.get(i)) else {
             return;
@@ -2193,24 +2217,13 @@ impl Windows {
     ) {
         use crate::ui::waypoint as wp;
         let (ns, ew) = menu.place;
-        let here = wp::Waypoint {
-            ns,
-            ew,
-            name: menu.name.clone(),
-        };
+        let here = menu.waypoint();
         match choice {
             NAVIGATE if self.navigation.view.dirty => {
                 self.map_view.route_ask = Some((menu.place, menu.at));
                 self.map_view.route_ask_navigate = Some(here.label());
             }
-            NAVIGATE => {
-                let to = crate::ui::travel::Destination {
-                    name: here.label(),
-                    ns,
-                    ew,
-                };
-                self.navigate(to, state, now, out);
-            }
+            NAVIGATE | NAVIGATION => self.navigate_pressed((&here).into(), state, now, out),
             SHARE_LOCATION => out.chat_paste = Some(wp::share_text(&here)),
             ADD_TO_JOURNAL => {
                 out.requests

@@ -164,7 +164,11 @@ fn scripted_preference(setting: &str) -> Option<(&'static str, pyreal_client_con
     let name: &'static str = preferences::UI_PREFERENCES
         .iter()
         .map(|p| p.name)
-        .chain([performance::PERFORMANCE_PANEL, performance::DETAILED])
+        .chain([
+            performance::PERFORMANCE_PANEL,
+            performance::DETAILED,
+            crate::render_prefs::WIDE_SCREEN_VIEW,
+        ])
         .find(|n| n.eq_ignore_ascii_case(key))?;
     let (section, bare) = name.rsplit_once('.')?;
     let ini = pyreal_client_contract::persist::preferences::UserPreferences::parse(&format!(
@@ -187,7 +191,11 @@ pub fn with_stored_options(mut cfg: crate::scene::SceneConfig) -> crate::scene::
     use crate::camera::CameraPreferences as Camera;
     use pyreal_client_contract::options::{preferences, store};
     use pyreal_client_contract::PrefValue;
-    for name in preferences::UI_PREFERENCES.iter().map(|p| p.name) {
+    for name in preferences::UI_PREFERENCES
+        .iter()
+        .map(|p| p.name)
+        .chain([crate::render_prefs::WIDE_SCREEN_VIEW])
+    {
         let Some(v) = store::inq_value(name) else {
             continue;
         };
@@ -767,6 +775,12 @@ pub struct App<S: Shell> {
     pub served_pack: std::sync::Arc<std::sync::Mutex<crate::served_pack::WorldPack>>,
     /// The host's way to fetch a world's art pack; with none, no pack is fetched.
     pub fetch_bytes: Option<crate::served_pack::FetchBytes>,
+    /// The art pack asked about this session, by its hash.
+    art_pack_asked: Option<String>,
+    /// The player accepted the pack being fetched, and is told if it is refused.
+    art_pack_accepted: bool,
+    /// The art packs the player declined since Pyreal opened, by their hashes.
+    art_packs_declined: std::collections::BTreeSet<String>,
     /// How many times the movement stage has moved the character for the player (a key, a stick
     /// or a mouse button, under any interface), and how many of those the frame hook and the
     /// travel had heard of when each last ran.
@@ -1515,6 +1529,28 @@ fn nav_portal(
             position: o.position,
         },
     })
+}
+
+/// The doors in sight that open by talking to someone in sight ([`pyreal_navigation::door_opener`]),
+/// each with the person.
+fn nav_door_openers(
+    world: &pyreal_client_model::world::World,
+    character: &crate::character::Character,
+) -> std::collections::BTreeMap<u32, pyreal_primitives::ObjectId> {
+    let objects = || world.tables.physics.iter().map(|(id, _)| id);
+    objects()
+        .filter(|id| world.is_door_not_used(*id))
+        .filter_map(|door| {
+            let at = character
+                .world
+                .by_object_id(door)
+                .and_then(|h| character.world.get(h))?
+                .position;
+            let name = pyreal_navigation::door_opener(&at)?;
+            let person = objects().find(|id| world.weenie(*id).is_some_and(|w| w.pwd.name == name));
+            Some((door.0, person?))
+        })
+        .collect()
 }
 
 /// The first object id the server's listed traps are given as obstacles: far above any the server

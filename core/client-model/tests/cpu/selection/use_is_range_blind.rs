@@ -6,7 +6,7 @@ use super::common::corpus;
 use std::collections::BTreeSet;
 
 use corpus::Dir;
-use pyreal_client_model::inventory::use_object::{ItemUses, UseOutcome, UseResult};
+use pyreal_client_model::inventory::use_object::{ItemUses, UseOutcome, UseRefusal, UseResult};
 use pyreal_client_model::inventory::SplitState;
 use pyreal_client_model::{RecordingRequests, RecordingSink, Request, World};
 use pyreal_primitives::{ObjectId, ServerTime};
@@ -248,6 +248,35 @@ fn the_use_radius_arrives_and_has_no_reader_but_this_one() {
             r,
             Some(ACADEMY_USE_RADIUS),
             "{id:?} carries its 3 m use radius"
+        );
+    }
+}
+
+/// A door only its lever opens is known before it is used, so a walk needn't wait for it to open.
+#[test]
+fn a_door_is_known_as_not_used_just_when_the_game_refuses_its_use() {
+    for (useable, door, refused) in [
+        (USEABLE_NO, true, true),
+        (USEABLE_REMOTE, true, false),
+        (USEABLE_NO, false, false),
+    ] {
+        let mut w = academy_world();
+        let id = ObjectId(0x7000_0001);
+        put(
+            &mut w,
+            id,
+            PublicWeenieDesc {
+                bitfield: bitfield::STUCK | if door { bitfield::DOOR } else { 0 },
+                useability: Some(useable),
+                ..PublicWeenieDesc::default()
+            },
+        );
+        assert_eq!(w.is_door_not_used(id), refused, "{useable:#x} {door}");
+        let (outcome, _) = click(&mut w, id, 1.0);
+        assert_eq!(
+            outcome == UseOutcome::Refused(UseRefusal::Door),
+            refused,
+            "{outcome:?}"
         );
     }
 }

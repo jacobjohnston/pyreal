@@ -105,6 +105,7 @@ starting another fails the one running with `replaced`.
 | `nav.follow(object, range)` | never: it keeps within about `range` (default 3) of the object, as [following](#following) says | `lost` (the object out of sight for 3 s), `interrupted`, `stopped`, `replaced` |
 | `nav.face(heading [, { at_once }])` | facing within 5° of the heading; with `at_once`, the frame it is asked, the heading set exactly | `timeout` (3 s), `interrupted`, `stopped`, `replaced` |
 | `nav.jump{ ms, heading, walk, direction }` | a frame after the leap; answers `{ held, heading }` (`held`: the milliseconds charged) | `timeout` (3 s to face the heading), `interrupted`, `stopped`, `replaced` |
+| `nav.sit()` | never: seated, in peace mode, until it ends (API 0.17, the `nav.sit` capability beside `nav.moveto`). `nav.stop(p)` stands the character up, as does a new movement, combat, or the player or the server moving it | `interrupted`, `in_combat`, `stopped`, `replaced` |
 | `nav.motion(kind, ms [, { walk }])` | once the control has been held `ms`, or with no `ms` once `nav.release(kind)` lets it go; answers `{ held }` | `interrupted`, `stopped`, `replaced` |
 | `nav.autorun(on)` | at once | |
 
@@ -295,8 +296,9 @@ fails `no_path` (nothing known reaches the target), `no_target`, `no_route` (a w
 `door_shut` (a door on the way would not open, locked or blocked, and no walk goes round it: the
 last `door` leg names it), `only_by_drop: …` (only a drop the body would not land from unhurt, or
 within `max_fall_health_share`, leads on), `drop_blocked: …` (the body could not leave the ledge of
-a drop), `drop_failed: …`, `stuck`, `too_many_replans`, `teleported_too_recently` (the server refused a
-portal so soon after another teleport, and again when it was used once more), `interrupted` (the
+a drop), `drop_failed: …`, `stuck`, `too_many_replans`, `teleported_too_recently` (the server
+kept refusing a portal as too soon after another; a journey waits out the server's 3.5 seconds
+between two portals by itself, and uses one refused for it again), `interrupted` (the
 player moved the character), `dead` (the character died), `stopped` (`nav.stop()`),
 `replaced`, `declined` (the player said no to leaving the Academy), or at a hand-back `no_token`
 (the person gave no token), `not_taken` (they would not take it back) or `not_sent_on`. A journey
@@ -569,7 +571,9 @@ another (objects or places, at most 48 meters apart; farther is an error) gets t
 true }`, or `{ clear = false, stop, why }` with `stop` where it stops and `why` one of `wall`, `object`
 (with its id in `object`: a closed door, say) and `drop` (the ground falls away by more than a step;
 `stop` is the edge). It is the body's own walk, round nothing: a plugin asks it before cutting a
-corner, or to learn which way is open. One costs four lines of sight.
+corner, or to learn which way is open. One costs four lines of sight. With either end in a room the
+client has not loaded it answers nil: a map can show rooms before they can be walked, so ask again
+closer to them.
 
 `nav.stand(place [, opts])` answers the place a body is put down to stand at or near an object or
 a place: `{ at, ground, distance }`, `at` the place on the ground there, `ground` its height and

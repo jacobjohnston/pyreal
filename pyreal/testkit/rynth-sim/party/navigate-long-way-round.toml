@@ -1,0 +1,30 @@
+name = "navigate-long-way-round"
+about = "Navigate from the Wilderness Fort's hills to a Life Stone 1.3 km off whose only way round is 5 km."
+known = "the search over the land stops six landblocks past the two ends"
+minutes = 30
+console_after = ["set-accountaccess sim0 Sentinel"]
+
+[[player]]
+name = "Walker"
+recipe = "two-handed"
+at = "0x7A9E0026 101.98 129.77 89.5"
+
+[[player.step]]
+after = 1
+act = ["say @neversaydie on"]
+
+[[player.step]]
+after = 4
+act = ["navigate 19.7124 -3.3148"]
+
+[[player.step]]
+until = "navigated"
+max_wait = 1740
+act = []
+
+[[expect]]
+about = "the walk ends where the place is"
+who = "Walker"
+fact = "navigated"
+with = { how = "arrived" }
+at_least = 1

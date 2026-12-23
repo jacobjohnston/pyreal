@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use pyreal_testkit::rynth_sim::{self, party, scenario, RunPaths, Scenario};
 
 const USAGE: &str = "usage: pyreal-rynth-sim <scenario or file.toml> --server <empyrean-sim> \
---pack <world.pack> [--dats DIR] [--out DIR] [--character backup] [--minutes M] [--seed S] [--what-if no-traps] [--set section.key=value]... [--rule key=value]... \
+--pack <world.pack> [--dats DIR] [--later DIR] [--era launch|infiltration|eor] [--out DIR] [--character backup] [--minutes M] [--seed S] [--what-if no-traps] [--set section.key=value]... [--rule key=value]... \
 [--interface] [--quiet] \
 | --list \
 | --analyse <events.jsonl> [<analysis.json>]";
@@ -21,6 +21,8 @@ fn main() -> ExitCode {
     let mut server = None;
     let mut pack = None;
     let mut dats = None;
+    let mut later = None;
+    let mut era = None;
     let mut out = None;
     let mut character = None;
     let mut minutes = None;
@@ -36,6 +38,14 @@ fn main() -> ExitCode {
             "--server" => server = args.next().map(PathBuf::from),
             "--pack" => pack = args.next().map(PathBuf::from),
             "--dats" => dats = args.next().map(PathBuf::from),
+            "--later" => later = args.next().map(PathBuf::from),
+            "--era" => match args
+                .next()
+                .and_then(|e| pyreal_primitives::EraId::parse(&e))
+            {
+                Some(e) => era = Some(e),
+                None => return fail("--era takes launch, infiltration or eor"),
+            },
             "--out" => out = args.next().map(PathBuf::from),
             "--character" => character = args.next(),
             "--minutes" => match args.next().and_then(|m| m.parse::<f64>().ok()) {
@@ -123,6 +133,8 @@ fn main() -> ExitCode {
     let paths = RunPaths {
         server,
         dats: dats.unwrap_or_else(pyreal_dat::testing::dat_dir),
+        later,
+        era,
         pack,
         out: out.unwrap_or_else(|| {
             PathBuf::from("target/rynth-sim").join(format!("{run_name}-{seed}"))

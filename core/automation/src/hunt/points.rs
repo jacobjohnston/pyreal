@@ -29,6 +29,22 @@ pub(super) const ACTION_TIMEOUT: Duration = Duration::from_secs(60);
 /// How often a portal, a person or a vendor not found yet is looked for again
 /// (`PortalNpcRetryMs`).
 pub(super) const USE_RETRY: Duration = Duration::from_millis(1500);
+/// A portal used this long ago with no teleport, by a character still for so long and no farther
+/// than this, metres, is used again from an earlier point of the route (`RetryUnansweredPortal`).
+const PORTAL_UNANSWERED: Duration = Duration::from_secs(8);
+const PORTAL_STILL: Duration = Duration::from_secs(3);
+const PORTAL_STILL_WITHIN: f32 = 0.5;
+/// How far back that point may be, metres, how near the step back comes to it, how long it takes at
+/// most, and how many times a portal is used again.
+const STEP_BACK_LEAST: f32 = 5.0;
+const STEP_BACK_MOST: f32 = 20.0;
+const STEP_BACK_NEAR: f32 = 1.5;
+const STEP_BACK_FOR: Duration = Duration::from_secs(4);
+const STEP_BACKS: u8 = 2;
+/// How long after an arrival, or after a refusal as too soon, a route uses the next portal, where
+/// RynthAi uses it as soon as it stands there: the server counts 3.5 seconds from its own word of the arrival, and says so at
+/// most once in as long.
+pub(super) const BETWEEN_PORTALS: Duration = Duration::from_millis(3750);
 /// Moved this far since the portal was used or the recall cast, metres, the character went
 /// through.
 pub(super) const TELEPORT_MOVED: f32 = 50.0;
@@ -234,7 +250,15 @@ pub(super) struct Teleport {
     /// known.
     used: bool,
     tried_at: Option<Duration>,
+    /// The server refused that use as too soon after the last portal.
+    too_soon: bool,
     portal: Option<(u32, f32)>,
+    /// When that use was answered, where the character has stood still since and from when, the
+    /// steps back made, and one just ended.
+    used_at: Option<Duration>,
+    still: Option<(Place, Duration)>,
+    step_backs: u8,
+    stepped_back: bool,
     /// The last cast, when the server answered it and whether it refused it.
     cast_at: Option<Duration>,
     answered_at: Option<Duration>,
@@ -303,6 +327,10 @@ pub(super) struct Points {
     here: Option<Place>,
     /// The hold found nothing of the route here, in a dungeon: the Patrol key is the way on.
     pub(super) offers_patrol: bool,
+    /// The character was arriving at the last tick.
+    arriving: bool,
+    /// When the server takes the next portal's use.
+    portal_from: Duration,
 }
 
 fn same(a: &Arc<Route>, b: &Arc<Route>) -> bool {
@@ -499,6 +527,16 @@ impl State {
                 }
             }
         }
+        let arrived = std::mem::replace(&mut self.pts.arriving, w.arriving) && !w.arriving;
+        if arrived || w.portal_too_soon {
+            self.pts.portal_from = now + BETWEEN_PORTALS;
+        }
+        if w.portal_too_soon {
+            if let Some(t) = self.pts.teleport.as_mut() {
+                // Kept until the use is answered, which can come after it.
+                t.too_soon = t.tried_at.is_some();
+            }
+        }
         let shop = w.inventory.as_ref().is_some_and(|i| i.shop.is_some());
         if let Some(v) = self.pts.visit.as_mut() {
             if v.vendor && v.used_at.is_some() && v.opened_at.is_none() && shop {
@@ -603,7 +641,12 @@ impl State {
                 portal_space: false,
                 used: false,
                 tried_at: None,
+                too_soon: false,
                 portal: None,
+                used_at: None,
+                still: None,
+                step_backs: 0,
+                stepped_back: false,
                 cast_at: None,
                 answered_at: None,
                 refused: false,
@@ -647,6 +690,7 @@ impl State {
                 if now.saturating_sub(t.since) > ACTION_TIMEOUT + post {
                     return self.teleport_timed_out(route, i, recall.is_some(), &name, here);
                 }
+                self.after_step_back(w, now);
                 if self.went_through(w) {
                     let line = match recall {
                         Some(_) => format!("Recalled at point {}.", i + 1),
@@ -663,7 +707,10 @@ impl State {
                 }
                 match recall {
                     Some(spell) => self.cast_recall(i, spell, w, now),
-                    None => self.use_portal(i, &name, spot.as_ref(), w, now),
+                    None => match self.step_back(route, i, &name, w, now) {
+                        Some(step) => step,
+                        None => self.use_portal(i, &name, spot.as_ref(), w, now),
+                    },
                 }
             }
         }
@@ -705,6 +752,101 @@ impl State {
             .as_ref()
             .and_then(|f| f.fixtures.iter().find(|x| x.id == id))
             .is_some_and(|x| x.distance <= used_from + STILL_WALKING_EXTRA)
+    }
+
+    /// A portal used with no teleport while the character stands still: a step back to an earlier
+    /// point of the route, to use it again from there (`RetryUnansweredPortal`). Only for a portal
+    /// still in sight, since the same point also talks to people.
+    fn step_back<C: From<Command>>(
+        &mut self,
+        route: &Arc<Route>,
+        i: usize,
+        name: &str,
+        w: &Observation,
+        now: Duration,
+    ) -> Option<Step<C>> {
+        let here = w.position?;
+        let t = self.pts.teleport.as_mut()?;
+        if !t.used || t.portal_space || w.portal_space || t.step_backs >= STEP_BACKS {
+            return None;
+        }
+        let since = match t.still {
+            Some((at, since)) if here.across(&at) <= PORTAL_STILL_WITHIN => since,
+            _ => {
+                t.still = Some((here, now));
+                return None;
+            }
+        };
+        let (id, _) = t.portal?;
+        if now.saturating_sub(t.used_at?) < PORTAL_UNANSWERED
+            || now.saturating_sub(since) < PORTAL_STILL
+            || !w
+                .field
+                .as_ref()?
+                .fixtures
+                .iter()
+                .any(|x| x.id == id && x.kind == crate::combat::FixtureKind::Portal)
+        {
+            return None;
+        }
+        let mut to = None;
+        for p in route.points[..i].iter().rev() {
+            match p {
+                Waypoint::Walk(p) | Waypoint::Doorway(p) => {
+                    let back = here.across(p);
+                    if back > STEP_BACK_MOST {
+                        break;
+                    }
+                    if back >= STEP_BACK_LEAST {
+                        to = Some(*p);
+                        break;
+                    }
+                }
+                Waypoint::Portal { name: n, .. } if n == name => {}
+                // The far side of a recall or another portal.
+                _ => break,
+            }
+        }
+        let to = to?;
+        t.step_backs += 1;
+        t.still = None;
+        self.details.push(format!(
+            "{name} at point {} took you nowhere, so it is used again from a few steps back.",
+            i + 1
+        ));
+        self.sent = Some(Sent::StepBack);
+        self.say(format!("Stepping back from {name} to use it again."), false);
+        Some(Step::Act(
+            Action::command(
+                ActionKind::Move,
+                Some(AutoDomain::Nav),
+                C::from(Command::Walk {
+                    to,
+                    within: STEP_BACK_NEAR,
+                }),
+                format!("stepping back from {name}"),
+            )
+            .with_timeout(STEP_BACK_FOR),
+        ))
+    }
+
+    /// A step back ended: it is no teleport, so one is watched for from here, and the portal is
+    /// used again. One that went off meanwhile stands.
+    fn after_step_back(&mut self, w: &Observation, now: Duration) {
+        let Some(t) = self.pts.teleport.as_mut() else {
+            return;
+        };
+        if !std::mem::take(&mut t.stepped_back) || t.portal_space || w.portal_space {
+            return;
+        }
+        let near = matches!((t.from, w.position),
+            (Some(from), Some(here)) if here.across(&from) <= TELEPORT_MOVED);
+        if near {
+            t.from = w.position;
+            t.used = false;
+            t.used_at = None;
+            t.tried_at = Some(now);
+        }
     }
 
     /// No teleport within the time: the next point is far, so the route stops, or near, so it
@@ -825,11 +967,25 @@ impl State {
         let Some(t) = self.pts.teleport.as_mut() else {
             return Step::Working;
         };
+        if std::mem::take(&mut t.too_soon) {
+            t.used = false;
+            t.tried_at = None;
+            self.details.push(format!(
+                "{name} was used too soon after the last portal, so it is used again."
+            ));
+        }
         if t.used
             || t.tried_at
                 .is_some_and(|at| now.saturating_sub(at) <= USE_RETRY)
         {
             self.say(format!("Waiting to go through {name}."), false);
+            return Step::Working;
+        }
+        if w.arriving || now < self.pts.portal_from {
+            self.say(
+                format!("Waiting a moment before {name}. The server allows the next portal a few seconds after the last."),
+                false,
+            );
             return Step::Working;
         }
         t.tried_at = Some(now);
@@ -893,7 +1049,12 @@ impl State {
         match sent {
             // A use the client did not send, or of nothing found, is looked for again; one
             // sent counts, whatever the server makes of it.
-            Sent::Portal => t.used = matches!(answer, Answer::Done | Answer::TimedOut),
+            Sent::Portal => {
+                t.used = matches!(answer, Answer::Done | Answer::TimedOut);
+                t.used_at = t.used.then_some(now);
+                t.still = None;
+            }
+            Sent::StepBack => t.stepped_back = true,
             Sent::Recall => match answer {
                 Answer::Done => t.answered_at = Some(now),
                 Answer::Failed(_) | Answer::Refused(_) => {

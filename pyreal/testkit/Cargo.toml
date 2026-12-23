@@ -62,6 +62,8 @@ pyreal-plugin-api.workspace = true
 pyreal-plugin-host.workspace = true
 # The automation engine the host runs: its status, log and spell tables, read by the tests.
 pyreal-automation = { workspace = true, features = ["test-support"] }
+# Navigate's route, as its button makes it, for rynth-sim's journeys.
+pyreal-horizon.workspace = true
 # The journey search, for the scripted world's travel.
 pyreal-navigation.workspace = true
 pyreal-plugin-lua.workspace = true
@@ -85,7 +87,6 @@ pyreal-assets = { path = "../../core/assets" }
 [dev-dependencies]
 # The worlds, accounts and vault the screens before the world keep, for the sessions in process.
 pyreal-launch.workspace = true
-pyreal-horizon.workspace = true
 # The pure helpers and presentation the interface draws with, for the scenarios that check them.
 pyreal-ui-logic.workspace = true
 pyreal-presentation.workspace = true

@@ -567,6 +567,18 @@ impl World {
         UseResult::Nothing
     }
 
+    /// Whether `item` is a door that can't be used, as one only its lever opens: a use of it is
+    /// refused here ([`UseRefusal::Door`]) and never reaches the server.
+    #[must_use]
+    pub fn is_door_not_used(&self, item: ObjectId) -> bool {
+        self.weenie(item).is_some_and(|w| {
+            w.pwd.bitfield & use_bitfield::DOOR != 0
+                && w.pwd.useability.is_some_and(|u| {
+                    !ItemUses(u).is_useable() && !ItemUses(u).is_useable_targeted()
+                })
+        })
+    }
+
     /// Use the selected object: double-click, the toolbar's Use button
     /// and the `USE` action all arrive here.
     ///

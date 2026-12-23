@@ -18,6 +18,7 @@ use pyreal_primitives::ObjectId;
 use serde_json::{json, Value};
 
 use super::super::{build_app, clock, server_addr, RunPaths, Scenario, SIM_HOST, SIM_PORT};
+use super::navigate::Navigating;
 use super::script::{Act, Player, Until};
 
 /// The client's requests go by this name of the world.
@@ -85,6 +86,7 @@ struct Shared {
     asks: Vec<UiRequest>,
     session: Vec<SessionRequest>,
     walk_to: Option<TravelTarget>,
+    navigating: Option<Navigating>,
 }
 
 /// The plugin host's hook, watched, with the script's requests put in after it.
@@ -98,6 +100,12 @@ struct Eyes {
 impl FrameHook for Eyes {
     fn step(&mut self, frame: &mut HookFrame<'_>) {
         let mut s = self.shared.borrow_mut();
+        if let Some(n) = s.navigating.as_mut() {
+            n.follow(frame.travel);
+            if let Some(ask) = n.ask.take() {
+                frame.travel(ask);
+            }
+        }
         s.chat.extend(frame.chat.iter().map(|m| m.body.clone()));
         let before = frame.printed().len();
         self.inner.step(frame);
@@ -168,7 +176,6 @@ impl FrameHook for Eyes {
                     fall_share: 0.0,
                     ends_when_stuck: false,
                     cross_traps: true,
-                    retry_portals: true,
                 },
             });
         }
@@ -371,6 +378,20 @@ fn sit(seat: &Seat, steps: &Receiver<Frame>, answers: &Sender<Done>) -> Result<(
                 script.log.push(text);
             }
         }
+        let died = f
+            .facts
+            .iter()
+            .any(|f| f["kind"] == "died" && f["who"] == seat.player.name.as_str());
+        let here = app
+            .world
+            .as_ref()
+            .and_then(|w| w.character.as_ref())
+            .map(|c| c.position());
+        if let (Some(n), Some(at)) = (shared.borrow_mut().navigating.as_mut(), here) {
+            if let Some(host) = pyreal_client::plugins::host_mut(&mut app) {
+                done.events.extend(n.frame(host, &at, died, t));
+            }
+        }
         script.facts.extend(f.facts.iter().filter_map(|f| {
             Some((
                 f.get("who")?.as_str()?.to_owned(),
@@ -501,6 +522,7 @@ fn holds(u: &Until, script: &Script, s: &Shared, w: &Window, seat: &Seat) -> boo
         Until::IAccepted => w.open && w.i_accepted,
         Until::Combat(on) => s.combat == *on,
         Until::InWorld(on) => s.in_world == *on,
+        Until::Navigated => s.navigating.as_ref().is_some_and(Navigating::over),
         Until::Fact(who, kind) => script.facts.iter().any(|(a, b)| a == who && b == kind),
     }
 }
@@ -541,6 +563,21 @@ fn act(
                 for f in Scenario::features(std::slice::from_ref(key))? {
                     h.ask_automation(Ask::Switch(f, *on));
                 }
+            }
+        }
+        Act::Press(hunt) => {
+            if let Some(h) = host {
+                let said = if *hunt {
+                    super::super::press_hunt_key(h)
+                } else {
+                    super::super::press_patrol_key(h)
+                };
+                done.events.push(json!({"kind": "script", "text": said}));
+            }
+        }
+        Act::Set(key, value) => {
+            if let Some(h) = host {
+                h.set_automation_knob(key, value);
             }
         }
         Act::Trade(who) => s.asks.push(UiRequest::Use(id(who)?)),
@@ -594,6 +631,9 @@ fn act(
         Act::Go(place) => s.walk_to = Some(TravelTarget::Place(position(place)?)),
         Act::Journey(cell) => {
             s.walk_to = Some(TravelTarget::Cell(pyreal_primitives::CellId(*cell)))
+        }
+        Act::Navigate(ns, ew, up) => {
+            s.navigating = Some(Navigating::new((*ns, *ew, *up), &seat.paths.dats, t)?);
         }
         Act::TakeFellowship => s.asks.push(UiRequest::SetPlayerOption(
             pyreal_client_contract::PlayerOption::FellowshipAutoAcceptRequests,

@@ -481,3 +481,137 @@ fn a_walk_into_the_next_portal_counts_as_using_it_and_the_route_goes_on_after_it
         b.log()
     );
 }
+
+/// Two portals standing right at each other's exits, as Northwest Direlands Portal and Obsidian
+/// Rim Portal do, on a server that refuses a portal within 3.5 seconds of the last arrival: how
+/// the character comes out.
+fn a_chain_of_portals(tunnel: f64) -> Beat {
+    let (rim, after) = (FAR.offset(7.0, 0.0), Beat::off(300.0, 0.0));
+    let portal = |name: &str, at: Place| Waypoint::Portal {
+        at,
+        name: name.into(),
+        spot: Some(at),
+    };
+    let route = once(vec![
+        portal("Northwest Direlands Portal", Beat::off(6.0, 0.0)),
+        portal("Obsidian Rim Portal", rim),
+        Waypoint::Walk(after.offset(5.0, 0.0)),
+    ]);
+    let mut b = Beat::new(vec![]);
+    b.tunnel = Some(Duration::from_secs_f64(tunnel));
+    for (id, name, at, to) in [
+        (
+            0x7100_0011,
+            "Northwest Direlands Portal",
+            Beat::off(6.0, 0.0),
+            FAR,
+        ),
+        (0x7100_0012, "Obsidian Rim Portal", rim, after),
+    ] {
+        b.portals.push(Portal {
+            id,
+            name: name.into(),
+            at,
+            to,
+        });
+    }
+    route_on(&mut b, route);
+    b.run_until(45.0, |b| b.here().across(&after.offset(5.0, 0.0)) <= 3.0);
+    b
+}
+
+/// The journey of 2026-12-22: the tunnel outlasts the stand after a portal, so the next portal
+/// was used too soon, refused and never used again.
+#[test]
+fn a_route_waits_out_the_servers_delay_before_a_portal_at_the_last_ones_exit() {
+    let there = Beat::off(305.0, 0.0);
+    let b = a_chain_of_portals(6.0);
+    assert!(b.here().across(&there) <= 3.0, "{:?}", b.log());
+    assert_eq!(b.too_soon, 0, "never used too soon");
+    assert_eq!(said(&b, "Went through Obsidian Rim Portal."), 1);
+}
+
+/// A route started just after a portal taken by hand doesn't know when the character arrived:
+/// refused as too soon, the portal is used again once the delay is over, and that is one refusal.
+#[test]
+fn a_routes_portal_refused_as_too_soon_is_used_again() {
+    let at = Beat::off(6.0, 0.0);
+    let route = once(vec![
+        Waypoint::Portal {
+            at,
+            name: "the Hills".into(),
+            spot: None,
+        },
+        Waypoint::Walk(FAR.offset(10.0, 0.0)),
+    ]);
+    let mut b = Beat::new(vec![]);
+    b.portals.push(Portal {
+        id: 0x7100_0013,
+        name: "Portal to the Hills".into(),
+        at,
+        to: FAR,
+    });
+    b.just_arrived();
+    route_on(&mut b, route);
+    let there = b.run_until(30.0, |b| b.here().across(&FAR.offset(10.0, 0.0)) <= 3.0);
+    assert!(there, "{:?}", b.log());
+    assert_eq!(b.too_soon, 1);
+    let used = |c: &&Command| matches!(c, Command::Use(0x7100_0013));
+    assert_eq!(b.commands().iter().filter(used).count(), 2);
+}
+
+/// `PortalUnansweredRetried`: a portal used with no teleport is used again after a step back up
+/// the route, twice at most.
+#[test]
+fn a_portal_that_takes_the_character_nowhere_is_used_again_from_a_step_back_twice_at_most() {
+    const PORTAL: u32 = 0x7100_0021;
+    let far = FAR.offset(10.0, 0.0);
+    let beat = || {
+        let mut b = Beat::new(vec![]);
+        b.portals.push(Portal {
+            id: PORTAL,
+            name: "Portal to the Hills".into(),
+            at: Beat::off(18.0, 0.0),
+            to: FAR,
+        });
+        b.dead_portals.push(PORTAL);
+        route_on(
+            &mut b,
+            once(vec![
+                Waypoint::Walk(Beat::off(8.0, 0.0)),
+                Waypoint::Walk(Beat::off(16.0, 0.0)),
+                Waypoint::Portal {
+                    at: Beat::off(16.0, 0.0),
+                    name: "the Hills".into(),
+                    spot: None,
+                },
+                Waypoint::Walk(far),
+            ]),
+        );
+        b
+    };
+    let uses = |b: &Beat| {
+        let used = |c: &&Command| matches!(c, Command::Use(PORTAL));
+        b.commands().iter().filter(used).count()
+    };
+    let mut b = beat();
+    assert!(b.run_until(30.0, |b| uses(b) == 1), "{:?}", b.log());
+    b.run(60);
+    assert_eq!(uses(&b), 1, "it has a moment to answer");
+    assert!(b.run_until(10.0, |b| uses(b) == 2), "{:?}", b.log());
+    assert!(b.here().across(&Beat::off(8.0, 0.0)) <= 3.0, "stepped back");
+    b.run(400);
+    assert_eq!(uses(&b), 3, "no more than two steps back");
+    // Answered the second time, the route goes through and on.
+    let mut b = beat();
+    assert!(b.run_until(30.0, |b| uses(b) == 1));
+    b.run(10);
+    b.dead_portals.clear();
+    assert!(
+        b.run_until(40.0, |b| b.here().across(&far) <= 3.0),
+        "{:?}",
+        b.log()
+    );
+    assert_eq!(uses(&b), 2);
+    assert_eq!(said(&b, "Went through the Hills."), 1, "{:?}", b.log());
+}

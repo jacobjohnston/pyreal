@@ -49,6 +49,10 @@ pub struct RunPaths {
     pub server: PathBuf,
     /// The End of Retail data files, for both sides.
     pub dats: PathBuf,
+    /// The End of Retail files beside an older set, for the client, as a player has them.
+    pub later: Option<PathBuf>,
+    /// The era the server names, as one of an older world does; `None`: told by the data files.
+    pub era: Option<pyreal_primitives::EraId>,
     /// The world pack the server plays.
     pub pack: PathBuf,
     /// The run's own folder: its settings, the logs, the results.
@@ -323,6 +327,9 @@ pub fn run(
                         if step.patrol_key {
                             why = format!("{why}; {}", press_patrol_key(host));
                         }
+                        if step.hunt_key {
+                            why = format!("{why}; {}", press_hunt_key(host));
+                        }
                     }
                     rec.note(t, "step", &format!("{} ({why})", step.say));
                     if let Some(host) = pyreal_client::plugins::host_mut(&mut app) {
@@ -349,7 +356,7 @@ pub fn run(
                             .iter()
                             .map(|l| l.replace("{character}", &character)),
                     );
-                    if step.patrol || Scenario::moves(&step.on) {
+                    if step.patrol || step.hunt_key || Scenario::moves(&step.on) {
                         rec.moving(t, true);
                     }
                     if Scenario::moves(&step.off) {
@@ -381,32 +388,82 @@ pub fn run(
     rec.finish(t, wall_secs)
 }
 
-/// What the Patrol key shows, and the switches and flag behind it, for a step's note.
+/// What the Patrol and Hunt keys show, and the switches and flag behind them, for a step's note.
 fn key_state(host: &mut pyreal_plugin_host::PluginHost) -> String {
     let Some(n) = host.automation() else {
         return "no RynthSuite".to_owned();
     };
     let route = n.engine.is_on(BotFeature::CombatRoute);
+    let onoff = |on: bool| if on { "on" } else { "off" };
     format!(
-        "Patrol key shows {}, Hunting a route {}, Auto-Combat {}, Patrol flag {}",
-        if n.where_to_hunt.patrol && route {
-            "on"
-        } else {
-            "off"
-        },
-        if route { "on" } else { "off" },
-        if n.engine.is_on(BotFeature::Combat) {
-            "on"
-        } else {
-            "off"
-        },
+        "Patrol key shows {}, Hunt key shows {}, Hunting a route {}, Hunting an area {}, \
+         Auto-Combat {}, Patrol flag {}",
+        onoff(n.where_to_hunt.patrol && route),
+        onoff(hunt_key_shown(n)),
+        onoff(route),
+        onoff(n.engine.is_on(BotFeature::CombatRoam)),
+        onoff(n.engine.is_on(BotFeature::Combat)),
         n.where_to_hunt.patrol
     )
 }
 
+/// Whether the Hunt key shows on, as the RynthAi panel shows it: Hunting an area on, or in a
+/// dungeon the patrol running. An inside cell is taken for a dungeon.
+fn hunt_key_shown(n: &pyreal_plugin_host::automation::Native) -> bool {
+    let patrolling = n.where_to_hunt.patrol && n.engine.is_on(BotFeature::CombatRoute);
+    if patrolling {
+        n.nav_in_dungeon()
+    } else {
+        n.engine.is_on(BotFeature::CombatRoam)
+    }
+}
+
+/// The Hunt key pressed as the RynthAi panel presses it (Horizon's `rynthai_request`): in a
+/// dungeon it starts the Dungeon Patrol, which the client says, and stops the one running;
+/// elsewhere it switches Hunting an area. Says what it showed.
+pub fn press_hunt_key(host: &mut pyreal_plugin_host::PluginHost) -> String {
+    let Some(n) = host.automation() else {
+        return "no RynthSuite".to_owned();
+    };
+    let shown = hunt_key_shown(n);
+    let dungeon = n.nav_in_dungeon();
+    let route = n.engine.is_on(BotFeature::CombatRoute);
+    let patrolling = n.where_to_hunt.patrol && route;
+    let mut w = n.where_to_hunt.clone();
+    w.patrol = false;
+    match (dungeon, shown) {
+        (true, false) => {
+            host.hunt_patrol();
+            "the Hunt key showed off in a dungeon: pressed on, for the Dungeon Patrol".to_owned()
+        }
+        (true, true) if patrolling => {
+            host.set_where_to_hunt(w);
+            host.ask_automation(Ask::Switch(BotFeature::CombatRoute, false));
+            host.ask_automation(Ask::Switch(BotFeature::CombatRoam, false));
+            "the Hunt key showed on in a dungeon: pressed off, and the Dungeon Patrol with it"
+                .to_owned()
+        }
+        (_, true) => {
+            host.ask_automation(Ask::Switch(BotFeature::CombatRoam, false));
+            "the Hunt key showed on: pressed off".to_owned()
+        }
+        (false, false) => {
+            // An area is hunted with no patrol and no route.
+            w.route = None;
+            host.set_where_to_hunt(w);
+            host.drop_route();
+            if route {
+                host.ask_automation(Ask::Switch(BotFeature::CombatRoute, false));
+            }
+            host.ask_automation(Ask::Switch(BotFeature::CombatRoam, true));
+            "the Hunt key showed off: pressed on".to_owned()
+        }
+    }
+}
+
 /// The Patrol key pressed as the RynthAi panel presses it (Horizon's `rynthai_patrol`): it shows
 /// on while the patrol is the mode and Hunting a route is on. Says what it showed.
-fn press_patrol_key(host: &mut pyreal_plugin_host::PluginHost) -> String {
+pub fn press_patrol_key(host: &mut pyreal_plugin_host::PluginHost) -> String {
     let Some(n) = host.automation() else {
         return "no RynthSuite".to_owned();
     };
@@ -502,7 +559,9 @@ fn build_app(
         ui: interface,
         width: 800,
         height: 600,
-        dat_dir: paths.dats.clone(),
+        dat_dir: paths.later.as_ref().unwrap_or(&paths.dats).clone(),
+        classic_dat_dir: paths.later.is_some().then(|| paths.dats.clone()),
+        era: paths.era,
         preferences_file: settings.join("UserPreferences.ini"),
         preferences_named: true,
         account: account.into(),

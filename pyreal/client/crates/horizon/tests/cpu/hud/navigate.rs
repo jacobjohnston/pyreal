@@ -8,7 +8,7 @@ use pyreal_client_contract::UiRequest;
 use pyreal_horizon::draw::Rect;
 use pyreal_horizon::ui::game::GameState;
 use pyreal_horizon::ui::panels::WindowId;
-use pyreal_horizon::ui::travel::REFUSED;
+use pyreal_horizon::ui::travel::{NAVIGATE, NAVIGATE_SAYS, NAVIGATION, NAVIGATION_SAYS, REFUSED};
 use pyreal_horizon::ui::waypoint::Waypoint;
 use pyreal_plugin_api::{BotFeature, FeatureRule, WorldPolicy};
 
@@ -94,6 +94,37 @@ fn travel_plans(requests: &[UiRequest]) -> Vec<(f64, f64)> {
             _ => None,
         })
         .collect()
+}
+
+/// A place in a room upstairs is asked for in its cell and at its height; a spot no list has, on
+/// the land there.
+#[test]
+fn a_place_is_asked_for_where_it_stands_and_not_on_the_ground_below_it() {
+    let asked = |places: Option<Arc<str>>| {
+        let state = GameState {
+            map_places: places,
+            ..standing()
+        };
+        let mut h = with_card(&state);
+        let go = control(&h, NAVIGATE).expect("Navigate");
+        click(&mut h, &state, middle(go))
+            .into_iter()
+            .find_map(|q| match q {
+                UiRequest::TravelPlan { target, .. } => Some(target),
+                _ => None,
+            })
+            .expect("a plan is asked")
+    };
+    let upstairs = asked(Some(Arc::from(
+        "dereth-places-store\t2\nworld\tW\n\
+         mark\tvendor\tThe Cellar\t0xABB20100 12.000 108.500 -3.000\t-\n\
+         mark\tvendor\tShoushi\t0xABB20101 12.000 108.000 7.500\t-\n",
+    )));
+    assert_eq!(upstairs.cell.0, 0xABB2_0101, "the one of its name");
+    assert!((upstairs.frame.origin.z - 7.5).abs() < 1e-3);
+    let bare = asked(None);
+    assert!(bare.cell.0 & 0xFFFF < 0x0100, "{bare:?}");
+    assert!(bare.frame.origin.z.abs() < 1e-6);
 }
 
 #[test]
@@ -281,14 +312,18 @@ fn every_line_navigate_shows_follows_the_text_rules() {
     use crate::windows as panels;
     use panels::common::breaks_text_rules;
     let mut all: Vec<String> = Vec::new();
-    for refused in [false, true] {
+    for (refused, going) in [(false, false), (true, false), (false, true)] {
         let mut state = standing();
         if refused {
             state.world_policy = denying("travel");
         }
-        let mut h = with_card(&state);
+        let mut h = if going {
+            on_the_way(&state)
+        } else {
+            with_card(&state)
+        };
         all.extend(h.ui.windows.navigate.texts.iter().cloned());
-        if let Some(r) = control(&h, "Navigate") {
+        if let Some(r) = control(&h, if going { NAVIGATION } else { NAVIGATE }) {
             h.move_to(middle(r).0, middle(r).1);
             h.frame(&state);
             h.frame(&state);
@@ -308,7 +343,9 @@ fn every_line_navigate_shows_follows_the_text_rules() {
     ]);
     all.sort();
     all.dedup();
-    assert!(all.iter().any(|t| t == REFUSED), "{all:#?}");
+    for says in [REFUSED, NAVIGATE_SAYS, NAVIGATION_SAYS] {
+        assert!(all.iter().any(|t| t == says), "{says}: {all:#?}");
+    }
     let broken: Vec<(&str, &String)> = all
         .iter()
         .filter_map(|t| breaks_text_rules(t).map(|why| (why, t)))
@@ -476,4 +513,114 @@ fn the_foot_says_clear_waypoint_until_a_route_is_walked() {
         control(&h, "Clear Waypoint").is_some(),
         "back to Clear Waypoint"
     );
+}
+
+/// The interface on the way to Shoushi, its waypoint, as the engine tells it from Start on.
+fn on_the_way(state: &GameState) -> Harness {
+    let mut h = with_card(state);
+    let w = h.ui.windows.waypoints.active.clone().expect("a waypoint");
+    h.ui.windows.navigate.journey = Some((&w).into());
+    walks(&mut h, true, true);
+    h.frame(state);
+    h
+}
+
+/// Hunting a route `on`, and To Waypoint walked by it.
+fn walks(h: &mut Harness, on: bool, to_waypoint: bool) {
+    let view = &mut h.ui.windows.automation.view;
+    view.features.entry(BotFeature::CombatRoute).or_default().on = on;
+    view.combat.hunt.has_route = to_waypoint;
+    view.combat.hunt.to_waypoint = to_waypoint;
+}
+
+/// On the way to the waypoint, the card, the key and `@travel` open the Navigation window and
+/// leave the journey as it is.
+#[test]
+fn on_the_way_navigate_is_navigation_and_shows_the_journey() {
+    let state = standing();
+    let mut h = on_the_way(&state);
+    assert!(control(&h, "Navigate").is_none());
+    let r = control(&h, "Navigation").expect("Navigation in its place");
+    let card = outline(&h, "waypoint").expect("the card");
+    assert!(card.contains(r.x, r.y) && card.contains(r.right() - 1.0, r.bottom() - 1.0));
+    let _ = h.ui.windows.automation.take_requests();
+    let _ = h.ui.windows.automation.take_combat_requests();
+
+    let shown = |h: &mut Harness, asked: &[UiRequest], from: &str| {
+        assert!(travel_plans(asked).is_empty(), "{from}: {asked:?}");
+        let w = &mut h.ui.windows;
+        assert!(w.navigate.pending.is_none(), "{from}: nothing planned");
+        assert!(w.automation.take_requests().is_empty(), "{from}");
+        assert!(w.automation.take_combat_requests().is_empty(), "{from}");
+        assert!(w.is_open(WindowId::Navigation), "{from}: the window");
+        w.close(WindowId::Navigation);
+    };
+    let asked = click(&mut h, &state, middle(r));
+    shown(&mut h, &asked, "the card");
+    h.input
+        .actions
+        .push(pyreal_client_contract::actions::pyreal::NAVIGATE.0);
+    let asked = h.frame(&state).requests;
+    shown(&mut h, &asked, "the key");
+    for typed in ["", "40.9N 34.9E"] {
+        assert_eq!(h.ui.windows.travel_command(typed), "");
+        let asked = h.frame(&state).requests;
+        shown(&mut h, &asked, typed);
+    }
+}
+
+/// Navigation is Navigate again once the journey ends, gives up or is stopped, and it is Navigate
+/// for a route chosen from the files and for a plan not started.
+#[test]
+fn navigation_is_navigate_again_when_the_journey_is_over() {
+    let state = standing();
+    for (on, to_waypoint, when) in [
+        (true, false, "at its end, with Hunting a route left on"),
+        (false, false, "stopped"),
+        (false, true, "planned and not started"),
+    ] {
+        let mut h = on_the_way(&state);
+        walks(&mut h, on, to_waypoint);
+        h.frame(&state);
+        assert!(control(&h, "Navigation").is_none(), "{when}");
+        let r = control(&h, "Navigate").unwrap_or_else(|| panic!("{when}"));
+        let asked = click(&mut h, &state, middle(r));
+        assert_eq!(travel_plans(&asked).len(), 1, "{when}");
+    }
+    // End Navigation puts it back at once.
+    let mut h = on_the_way(&state);
+    let end = control(&h, "End Navigation").expect("End Navigation");
+    click(&mut h, &state, middle(end));
+    h.frame(&state);
+    assert!(control(&h, "Navigate").is_some());
+}
+
+/// Another place is navigated to as before while a journey runs, and reads Navigation while the
+/// way there is planned, as the walk goes on to it with no press of Start.
+#[test]
+fn another_place_starts_its_own_journey() {
+    let state = standing();
+    let mut h = on_the_way(&state);
+    h.ui.windows.waypoints.set(Waypoint {
+        ns: 41.9,
+        ew: 34.9,
+        name: Some("Shoushi".into()),
+    });
+    h.frame(&state);
+    let r = control(&h, "Navigate").expect("Navigate for another place of the name");
+    let plans = travel_plans(&click(&mut h, &state, middle(r)));
+    assert!((plans[0].0 - 41.9).abs() < 1e-6, "{plans:?}");
+    h.frame(&state);
+    assert!(control(&h, "Navigation").is_some());
+}
+
+/// A world that turns Navigate off still lets a journey under way be looked at.
+#[test]
+fn a_journey_under_way_is_shown_where_the_world_turns_navigate_off() {
+    let mut state = standing();
+    state.world_policy = denying("travel");
+    let mut h = on_the_way(&state);
+    let r = control(&h, "Navigation").expect("Navigation");
+    click(&mut h, &state, middle(r));
+    assert!(h.ui.windows.is_open(WindowId::Navigation));
 }

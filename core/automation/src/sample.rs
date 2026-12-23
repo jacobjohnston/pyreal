@@ -446,6 +446,7 @@ impl World for SampleWorld {
         self.obs.signals.clear();
         self.obs.hazard_hits.clear();
         self.obs.kit_results.clear();
+        self.obs.portal_too_soon = false;
         self.obs.pet_lines.clear();
         self.obs.journeys.clear();
         o

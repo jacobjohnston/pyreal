@@ -1,0 +1,29 @@
+name = "navigate-cellar"
+about = "Navigate to Rithwic, whose place has a cellar under it."
+minutes = 6
+console_after = ["set-accountaccess sim0 Sentinel"]
+
+[[player]]
+name = "Walker"
+recipe = "two-handed"
+at = "0xC98C0028 113.7 190.3 22.0"
+
+[[player.step]]
+after = 1
+act = ["say @neversaydie on"]
+
+[[player.step]]
+after = 4
+act = ["navigate 10.5500 58.2700"]
+
+[[player.step]]
+until = "navigated"
+max_wait = 300
+act = []
+
+[[expect]]
+about = "the walk ends where the place is"
+who = "Walker"
+fact = "navigated"
+with = { how = "arrived" }
+at_least = 1

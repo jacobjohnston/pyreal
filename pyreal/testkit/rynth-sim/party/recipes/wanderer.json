@@ -1,0 +1,45 @@
+{
+ "version": 2,
+ "hash": "lvl30 wanderer",
+ "level": 30,
+ "plan": {
+  "innate": [
+   10,
+   100,
+   10,
+   10,
+   100,
+   100
+  ],
+  "specialized": [
+   "MeleeDefense"
+  ],
+  "trained": [
+   "Lockpick"
+  ],
+  "weights": {
+   "MeleeDefense": 88,
+   "Focus": 75,
+   "Self": 75,
+   "Endurance": 64,
+   "Strength": 64,
+   "Quickness": 59,
+   "Coordination": 51,
+   "Health": 65,
+   "Mana": 59,
+   "Stamina": 57,
+   "Run": 58,
+   "Jump": 31
+  },
+  "other": 0
+ },
+ "heritage": 1,
+ "gender": 1,
+ "gear": "none",
+ "place_tier": 4,
+ "seed": 9006,
+ "items": [],
+ "extras": {
+  "quest_credits": false
+ }
+}

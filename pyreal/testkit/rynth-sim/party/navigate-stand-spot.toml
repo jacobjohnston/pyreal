@@ -1,0 +1,29 @@
+name = "navigate-stand-spot"
+about = "Navigate out of Mask Clan Training Camp by its Surface portal, round a corner from the way in."
+minutes = 8
+console_after = ["set-accountaccess sim0 Sentinel"]
+
+[[player]]
+name = "Walker"
+recipe = "two-handed"
+at = "0x56440103 1.146 -69.928 -41.995"
+
+[[player.step]]
+after = 1
+act = ["say @neversaydie on"]
+
+[[player.step]]
+after = 4
+act = ["navigate -8.8216 75.2006"]
+
+[[player.step]]
+until = "navigated"
+max_wait = 420
+act = []
+
+[[expect]]
+about = "the walk ends where the place is"
+who = "Walker"
+fact = "navigated"
+with = { how = "arrived" }
+at_least = 1

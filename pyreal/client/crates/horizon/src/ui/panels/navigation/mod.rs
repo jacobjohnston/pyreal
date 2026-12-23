@@ -643,7 +643,7 @@ impl Windows {
         } = pen;
         // To Waypoint is planned afresh from where the character stands.
         if to_waypoint {
-            self.navigate.typed = Some(String::new());
+            self.navigate.replan = true;
         }
         let (controls, texts, tip) = ui.finish();
         self.navigation.controls = controls;

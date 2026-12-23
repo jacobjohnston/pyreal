@@ -244,7 +244,6 @@ pub const fn on_foot() -> TravelAllow {
         fall_share: 0.0,
         ends_when_stuck: false,
         cross_traps: true,
-        retry_portals: true,
     }
 }
 

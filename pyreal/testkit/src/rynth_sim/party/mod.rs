@@ -10,6 +10,7 @@
 //! and does the checking, from the server's own account of who holds what.
 
 pub mod books;
+pub mod navigate;
 pub mod script;
 pub mod seat;
 
@@ -210,6 +211,13 @@ pub fn run(
         }
         for f in &reply.facts {
             books.fact(f);
+        }
+        for line in super::trace::LINES
+            .lock()
+            .map(|mut l| std::mem::take(&mut *l))
+            .unwrap_or_default()
+        {
+            books.event(t, "", json!({"kind": "trace", "text": line}));
         }
         books.balance(t);
         facts = Arc::new(reply.facts);

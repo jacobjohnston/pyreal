@@ -55,6 +55,7 @@
 #![doc(html_no_source)]
 
 pub mod cells;
+mod door_openers;
 pub mod dungeon;
 mod export;
 mod follow;
@@ -80,6 +81,7 @@ mod vmath;
 mod walk;
 mod world;
 
+pub use door_openers::door_opener;
 pub use export::{path_json, region_json, svg};
 pub use follow::{FollowConfig, Follower, Steer};
 pub use journey::{

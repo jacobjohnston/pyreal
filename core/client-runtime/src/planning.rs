@@ -85,6 +85,10 @@ pub enum Job {
         falls: Option<FallCost>,
         /// The character's player-killer status, when known.
         pk: Option<pyreal_navigation::PkStatus>,
+        /// For a route someone else walks, step by step: where to stand at each of its portals and
+        /// at a goal on one ([`Stands`]), or, with these portals no route uses, why there
+        /// is no journey ([`NoWay`]). `None` for neither.
+        route: Option<Vec<PortalEdge>>,
     },
     /// The objects in the world now (doors, other solid objects, creatures), replacing the last.
     Obstacles(Vec<Obstacle>),
@@ -130,6 +134,10 @@ pub enum Answer {
         to: Option<Position>,
         journey: Option<(Journey, f64)>,
         first: Option<Result<(NavPath, bool), NoPath>>,
+        /// Where to stand at its portals, when asked for a route.
+        stands: Stands,
+        /// Why there is no journey, when asked for a route and it can be told.
+        no_way: Option<NoWay>,
     },
     /// A [`Job::Unblock`]: how many places were put back.
     Unblocked(usize),
@@ -157,6 +165,73 @@ pub enum Answer {
         id: u64,
         cells: Option<pyreal_navigation::cells::Rooms>,
     },
+}
+
+/// Where to stand to use a portal: a few metres short of it, with a clear walk on to it. By the
+/// journey's legs, `None` for a leg that is no portal, one the journey lands at, and one no such
+/// spot was found for.
+pub type Stands = Vec<Option<Position>>;
+
+/// Why there is no journey.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NoWay {
+    /// The way there goes through this portal, which the character can't use.
+    Refused(Box<PortalEdge>),
+    /// No portal known leads out of where the character is.
+    Out,
+    /// No portal known leads to where the goal is.
+    In,
+}
+
+/// How far from a portal a route stands to use it, metres, the best first: out of its touch.
+const STAND_OFF: [f32; 2] = [6.0, 4.5];
+/// The least a stand is off its portal once taken to a place to stand, metres.
+const STAND_LEAST: f32 = 3.5;
+/// How far a stand is taken to a place to stand, metres.
+const STAND_SNAP: f32 = 1.5;
+/// How much longer than the straight line the walk on from a stand may be, and metres over that.
+const STAND_CLEAR: (f32, f32) = (1.15, 0.7);
+/// How near a portal, metres, the goal is on it.
+const ON_PORTAL: f32 = 3.0;
+
+/// The spots to try to stand at round `portal`, for a walk that comes from `from`: those on its
+/// side first.
+fn stand_spots(portal: &Position, from: &Position) -> Vec<Position> {
+    use pyreal_primitives::num::math;
+    let (p, f) = (
+        pyreal_navigation::global(portal),
+        pyreal_navigation::global(from),
+    );
+    let toward = math::atan2(f64::from(f.y - p.y), f64::from(f.x - p.x));
+    let mut out = Vec::new();
+    for off in STAND_OFF {
+        for eighths in [0, 1, -1, 2, -2, 3, -3, 4] {
+            let a = toward + f64::from(eighths) * std::f64::consts::FRAC_PI_4;
+            let mut at = *portal;
+            #[allow(clippy::cast_possible_truncation)] // LINT-OK: a few metres.
+            {
+                at.frame.origin.x += (math::cos(a) * f64::from(off)) as f32;
+                at.frame.origin.y += (math::sin(a) * f64::from(off)) as f32;
+            }
+            if at.cell.0 & 0xFFFF < 0x0100 {
+                pyreal_physics::landdefs::adjust_to_outside(&mut at.cell, &mut at.frame.origin);
+            }
+            out.push(at);
+        }
+    }
+    out
+}
+
+/// How far apart two places are across the ground, metres.
+fn across(a: &Position, b: &Position) -> f32 {
+    let (a, b) = (pyreal_navigation::global(a), pyreal_navigation::global(b));
+    pyreal_primitives::num::math::hypotf(a.x - b.x, a.y - b.y)
+}
+
+/// Whether `p` stands on a portal at `portal`.
+fn on_portal(p: &Position, portal: &Position) -> bool {
+    let rise = pyreal_navigation::global(p).z - pyreal_navigation::global(portal).z;
+    across(p, portal) <= ON_PORTAL && rise.abs() <= ON_PORTAL
 }
 
 /// How many units of work (a place sampled, decided or settled) a slice is spent in: about a
@@ -243,7 +318,125 @@ enum Running {
         task: Box<Task>,
         to: Position,
         journey: (Journey, f64),
+        ask: Ask,
     },
+    /// A journey's portals looked round for where to stand.
+    Stands(Box<StandSearch>),
+}
+
+/// The search for where to stand at a journey's portals, and at its goal when that is on one.
+#[derive(Debug)]
+struct StandSearch {
+    id: u64,
+    to: Position,
+    journey: (Journey, f64),
+    first: Option<Result<(NavPath, bool), NoPath>>,
+    stands: Stands,
+    /// The portals still to look round, the one under way last.
+    todo: Vec<Around>,
+    trying: Option<Trying>,
+}
+
+/// A portal to look round for where to stand.
+#[derive(Debug)]
+struct Around {
+    /// The leg it is, `None` for the goal's.
+    leg: Option<usize>,
+    portal: Position,
+    /// The spots round it still to try, the next last.
+    spots: Vec<Position>,
+    /// The cells of the buildings and the dungeon there are at hand.
+    loaded: bool,
+}
+
+/// A spot being tried: taken to a place to stand, then walked from to the portal.
+#[derive(Debug)]
+enum Trying {
+    Place(Box<Task>),
+    Walk(Position, Box<Task>),
+}
+
+impl StandSearch {
+    fn new(
+        id: u64,
+        to: Position,
+        journey: (Journey, f64),
+        first: Option<Result<(NavPath, bool), NoPath>>,
+        ask: &Ask,
+    ) -> Self {
+        use pyreal_navigation::Leg;
+        let legs = &journey.0.legs;
+        let mut todo = Vec::new();
+        let mut look = |leg, portal: Position, from: &Position| {
+            let mut spots = stand_spots(&portal, from);
+            spots.reverse();
+            todo.push(Around {
+                leg,
+                portal,
+                spots,
+                loaded: false,
+            });
+        };
+        // Where the last walk set out from, while the leg before was a walk.
+        let mut at = ask.from;
+        let mut walked = None;
+        for (i, leg) in legs.iter().enumerate() {
+            let before = walked.take();
+            match leg {
+                Leg::Walk { to } => {
+                    walked = Some(at);
+                    at = *to;
+                }
+                Leg::Portal { edge } => {
+                    if let Some(from) = before {
+                        look(Some(i), edge.from, &from);
+                    }
+                    at = edge.to.unwrap_or(at);
+                }
+                Leg::Teleport { teleport } => at = teleport.to,
+                Leg::HandBack { hand_back } => at = hand_back.to,
+                Leg::Drop { drop } => at = drop.land,
+            }
+        }
+        let mut standing = ask.portals.iter().chain(ask.route.iter().flatten());
+        if let Some(p) = standing.find(|e| on_portal(&to, &e.from)) {
+            look(None, p.from, &walked.unwrap_or(at));
+        }
+        Self {
+            id,
+            to,
+            stands: vec![None; legs.len()],
+            journey,
+            first,
+            todo,
+            trying: None,
+        }
+    }
+
+    /// The spot tried was clear: that portal is done.
+    fn found(&mut self, stand: Position) {
+        match self.todo.pop().map(|a| a.leg) {
+            Some(Some(leg)) => self.stands[leg] = Some(stand),
+            Some(None) => {
+                if let Some(pyreal_navigation::Leg::Walk { to }) = self.journey.0.legs.last_mut() {
+                    *to = stand;
+                }
+                self.to = stand;
+            }
+            None => {}
+        }
+    }
+
+    fn answer(self) -> Answer {
+        Answer::Journey {
+            id: self.id,
+            to: Some(self.to),
+            journey: Some(self.journey),
+            first: self.first,
+            stands: self.stands,
+            no_way: None,
+        }
+    }
 }
 
 /// The task a route from `from` to `to` is planned by: ending within `reach` of it when given,
@@ -266,6 +459,7 @@ struct Ask {
     highest_drop: f32,
     falls: Option<FallCost>,
     pk: Option<pyreal_navigation::PkStatus>,
+    route: Option<Vec<PortalEdge>>,
 }
 
 /// The planner and its jobs, wherever they run.
@@ -512,17 +706,24 @@ impl Worker {
                 highest_drop,
                 falls,
                 pk,
+                route,
             } => {
                 self.take_areas(true);
-                let Some(to) = self.place_of(to) else {
+                let Some(mut to) = self.place_of(to) else {
                     out.push(Answer::Journey {
                         id,
                         to: None,
                         journey: None,
                         first: None,
+                        stands: Vec::new(),
+                        no_way: None,
                     });
                     return;
                 };
+                // A spot on the map with no height of its own is on the land there.
+                if route.is_some() && to.frame.origin.z == 0.0 {
+                    self.ground(&mut to);
+                }
                 self.running = Some(Running::Goal {
                     id,
                     task: Box::new(Task::place(to, 12.0)),
@@ -535,6 +736,7 @@ impl Worker {
                         highest_drop,
                         falls,
                         pk,
+                        route,
                     },
                 });
             }
@@ -746,8 +948,110 @@ impl Worker {
         })
     }
 
-    /// The journey from `from` to `to`, and how long it took to plan.
-    fn journey(&self, ask: &Ask, to: &Position) -> Option<(Journey, f64)> {
+    /// Have the cells round a walk from `a` to `b` decoded before the running job goes on: a
+    /// region built without the buildings there has none of their walls, and is kept.
+    fn load_round(&mut self, a: CellId, b: CellId) {
+        let end =
+            |l: pyreal_primitives::LandblockId| [a, b].iter().any(|c| c.0 >> 16 == u32::from(l.0));
+        self.loading
+            .extend(blocks_round(a, b).into_iter().map(|l| (l, end(l))));
+    }
+
+    /// `p` put on the land, when it is outdoors.
+    fn ground(&self, p: &mut Position) {
+        if p.cell.0 & 0xFFFF < 0x0100 {
+            let block = pyreal_primitives::LandblockId(u16::try_from(p.cell.0 >> 16).unwrap_or(0));
+            let o = &mut p.frame.origin;
+            o.z = self.land.ground_height(block, o.x, o.y).unwrap_or(o.z);
+        }
+    }
+
+    /// The next step of the search for where to stand; its answer once every portal is done.
+    fn stand_step(
+        &mut self,
+        mut s: Box<StandSearch>,
+        budget: &mut u64,
+    ) -> Result<Answer, Box<StandSearch>> {
+        let Some(around) = s.todo.last_mut() else {
+            return Ok(s.answer());
+        };
+        let portal = around.portal;
+        if !std::mem::replace(&mut around.loaded, true) {
+            self.load_round(portal.cell, portal.cell);
+            return Err(s);
+        }
+        match s.trying.take() {
+            None => match around.spots.pop() {
+                Some(mut at) => {
+                    self.ground(&mut at);
+                    s.trying = Some(Trying::Place(Box::new(Task::place(at, STAND_SNAP))));
+                }
+                // No clear spot: the portal goes without.
+                None => {
+                    s.todo.pop();
+                }
+            },
+            Some(Trying::Place(mut task)) => match self.nav.advance(&mut task, budget) {
+                None => s.trying = Some(Trying::Place(task)),
+                Some(Done::Place(Ok(p))) if across(&p, &portal) >= STAND_LEAST => {
+                    let walk = Task::route(p, portal, Some(ON_PORTAL));
+                    s.trying = Some(Trying::Walk(p, Box::new(walk)));
+                }
+                Some(_) => {}
+            },
+            Some(Trying::Walk(p, mut task)) => match self.nav.advance(&mut task, budget) {
+                None => s.trying = Some(Trying::Walk(p, task)),
+                Some(Done::Route(Ok((path, true))))
+                    if path.length() <= across(&p, &portal) * STAND_CLEAR.0 + STAND_CLEAR.1 =>
+                {
+                    s.found(p);
+                }
+                Some(_) => {}
+            },
+        }
+        Err(s)
+    }
+
+    /// Why no journey reaches `to`, with the portals the character can't use at hand.
+    fn no_way(&self, ask: &Ask, to: &Position) -> Option<NoWay> {
+        use pyreal_navigation::{Leg, Realm};
+        let refused = ask.route.as_ref()?;
+        if let Some((j, _)) = self.journey(ask, to, refused) {
+            return j.legs.into_iter().find_map(|l| match l {
+                Leg::Portal { edge } if refused.contains(&edge) => {
+                    Some(NoWay::Refused(Box::new(edge)))
+                }
+                _ => None,
+            });
+        }
+        let areas = self.nav.land_areas();
+        let in_realm = |p: &Position, r: Option<Realm>| {
+            let outdoors = p.cell.0 & 0xFFFF < 0x0100;
+            match r {
+                Some(Realm::Land(_)) if !outdoors => self.nav.realm(p) == r,
+                Some(Realm::Land(a)) => areas.is_some_and(|x| x.area_at(p) == Some(a)),
+                Some(Realm::Dungeon(b)) => !outdoors && p.cell.0 >> 16 == u32::from(b),
+                Some(Realm::Part(c) | Realm::Set { part: c, .. }) => {
+                    !outdoors && p.cell.0 >> 16 == c.0 >> 16
+                }
+                // Not known where it is: taken as there.
+                Some(Realm::Outdoors) | None => true,
+            }
+        };
+        let edges = || ask.portals.iter().chain(refused);
+        let (here, there) = (self.realm_of(&ask.from), self.realm_of(to));
+        if !edges().any(|e| e.to.as_ref().is_some_and(|t| in_realm(t, there))) {
+            Some(NoWay::In)
+        } else if !edges().any(|e| in_realm(&e.from, here)) {
+            Some(NoWay::Out)
+        } else {
+            None
+        }
+    }
+
+    /// The journey from `from` to `to`, over the portals of `more` too, and how long it took to
+    /// plan.
+    fn journey(&self, ask: &Ask, to: &Position, more: &[PortalEdge]) -> Option<(Journey, f64)> {
         let clock = std::time::Instant::now();
         let nav = &self.nav;
         // An interior cell of a landblock that is not loaded is taken for a dungeon, as nearly
@@ -761,7 +1065,7 @@ impl Worker {
                     .then(|| Realm::Dungeon(u16::try_from(p.cell.0 >> 16).unwrap_or(0)))
             })
         };
-        let portals: Vec<&PortalEdge> = ask.portals.iter().collect();
+        let portals: Vec<&PortalEdge> = ask.portals.iter().chain(more).collect();
         // A drop off a ledge only where nothing else reaches the goal: one way, and only within
         // the highest drop asked for.
         let drops = || {
@@ -909,11 +1213,12 @@ impl Worker {
                         Done::Place(Ok(p)) => p,
                         _ => task.destination(),
                     };
-                    match self.journey(&ask, &to) {
+                    match self.journey(&ask, &to, &[]) {
                         Some(journey) => {
                             // The first walk's route, as the journey's first walk plans it.
                             let first = match journey.0.legs.first() {
                                 Some(pyreal_navigation::Leg::Walk { to: end }) => {
+                                    self.load_round(ask.from.cell, end.cell);
                                     let reach = ask.reach.filter(|_| journey.0.legs.len() == 1);
                                     Some(match reach {
                                         Some(r) => Task::approach(ask.from, *end, r, None),
@@ -928,16 +1233,9 @@ impl Worker {
                                     task: Box::new(task),
                                     to,
                                     journey,
+                                    ask,
                                 }),
-                                None => {
-                                    out.push(Answer::Journey {
-                                        id,
-                                        to: Some(to),
-                                        journey: Some(journey),
-                                        first: None,
-                                    });
-                                    None
-                                }
+                                None => Self::planned(id, to, journey, None, &ask, out),
                             }
                         }
                         None => {
@@ -946,6 +1244,8 @@ impl Worker {
                                 to: Some(to),
                                 journey: None,
                                 first: None,
+                                stands: Vec::new(),
+                                no_way: self.no_way(&ask, &to),
                             });
                             None
                         }
@@ -958,28 +1258,56 @@ impl Worker {
                 mut task,
                 to,
                 journey,
+                ask,
             } => match self.nav.advance(&mut task, &mut budget) {
                 Some(done) => {
                     let first = match done {
                         Done::Route(r) => r,
                         Done::Place(_) => Err(NoPath::Unreachable),
                     };
-                    out.push(Answer::Journey {
-                        id,
-                        to: Some(to),
-                        journey: Some(journey),
-                        first: Some(first),
-                    });
-                    None
+                    Self::planned(id, to, journey, Some(first), &ask, out)
                 }
                 None => Some(Running::First {
                     id,
                     task,
                     to,
                     journey,
+                    ask,
                 }),
             },
+            Running::Stands(search) => match self.stand_step(search, &mut budget) {
+                Ok(answer) => {
+                    out.push(answer);
+                    None
+                }
+                Err(search) => Some(Running::Stands(search)),
+            },
         };
+    }
+
+    /// A journey planned with its first walk: answered, or for a route its portals looked round.
+    fn planned(
+        id: u64,
+        to: Position,
+        journey: (Journey, f64),
+        first: Option<Result<(NavPath, bool), NoPath>>,
+        ask: &Ask,
+        out: &mut Vec<Answer>,
+    ) -> Option<Running> {
+        if ask.route.is_some() {
+            return Some(Running::Stands(Box::new(StandSearch::new(
+                id, to, journey, first, ask,
+            ))));
+        }
+        out.push(Answer::Journey {
+            id,
+            to: Some(to),
+            journey: Some(journey),
+            first,
+            stands: Vec::new(),
+            no_way: None,
+        });
+        None
     }
 
     /// The rooms of the region `at` stands in, started over its built region.
@@ -1276,6 +1604,229 @@ impl Planning {
 }
 
 #[cfg(test)]
+mod stand_tests {
+    use super::*;
+    use pyreal_navigation::{EdgeSource, Leg};
+    use pyreal_primitives::{Frame, Quat, Vec3};
+
+    fn at(cell: u32, x: f32, y: f32, z: f32) -> Position {
+        Position::new(CellId(cell), Frame::new(Vec3::new(x, y, z), Quat::IDENTITY))
+    }
+
+    fn edge(
+        name: &str,
+        from: Position,
+        to: Position,
+        levels: (Option<i32>, Option<i32>),
+    ) -> PortalEdge {
+        PortalEdge {
+            source: EdgeSource::Published,
+            wcid: None,
+            name: name.into(),
+            from,
+            to: Some(to),
+            verified: 0,
+            uses: 0,
+            failures: 0,
+            levels,
+            retired: None,
+            requires: Vec::new(),
+            traits: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_spots_round_a_portal_start_on_the_side_the_walk_comes_from() {
+        let portal = at(0x977B_002F, 141.5, 148.75, 0.0);
+        let spots = stand_spots(&portal, &at(0x977B_000C, 25.8, 148.75, 0.0));
+        assert_eq!(spots.len(), 16);
+        let first = spots[0].frame.origin;
+        assert!((first.x - 135.5).abs() < 0.01 && (first.y - 148.75).abs() < 0.01);
+        assert!(spots.iter().all(|p| across(p, &portal) > ON_PORTAL));
+        // Across a landblock's edge the spot is in the next one.
+        let edge = at(0x977B_0039, 190.0, 10.0, 0.0);
+        let over = stand_spots(&edge, &at(0x987B_0001, 60.0, 10.0, 0.0))[0];
+        assert_eq!(over.cell.0 >> 16, 0x987B);
+        assert!((across(&over, &edge) - 6.0).abs() < 0.01);
+    }
+
+    /// Samsur's place on the list is its portal: a route to it ends beside it, out of its touch,
+    /// and a plugin's journey ends on it as before. A route is told of a portal that turns the
+    /// character away where nothing else leads.
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn a_route_to_a_portal_ends_beside_it_and_one_with_no_way_says_why() {
+        let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+        let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+        let land = Arc::new(DatLandSource::new(Arc::clone(&store), &region).expect("the land"));
+        let samsur = at(0x977B_002F, 141.5, 148.75, 0.0);
+        let hub = at(0x0007_0143, 70.0, -60.0, 0.0);
+        let mut planning = Planning::new(&land, &store).expect("a planner");
+        let mut ask = |from, to, portals: Vec<PortalEdge>, route: Option<Vec<PortalEdge>>| {
+            planning.ask(Job::Journey {
+                id: 1,
+                from,
+                to: Goal::Place(to),
+                portals,
+                teleports: Vec::new(),
+                hand_backs: Vec::new(),
+                reach: None,
+                highest_drop: 0.0,
+                falls: None,
+                pk: None,
+                route,
+            });
+            planning.answers_waited().pop().expect("an answer")
+        };
+        let town = at(0x977B_000C, 25.8, 73.9, 0.0);
+        let to_hub = edge("Portal to Town Network", samsur, hub, (None, None));
+        let ends = |a: &Answer| match a {
+            Answer::Journey {
+                to: Some(to),
+                journey: Some((j, _)),
+                ..
+            } => {
+                assert!(matches!(j.legs.last(), Some(Leg::Walk { to: end }) if end == to));
+                across(to, &samsur)
+            }
+            other => panic!("{other:?}"),
+        };
+        let off = ends(&ask(town, samsur, vec![to_hub.clone()], Some(Vec::new())));
+        assert!((STAND_LEAST..8.0).contains(&off), "{off} m off");
+        assert!(ends(&ask(town, samsur, vec![to_hub.clone()], None)) < 1.0);
+        // On to the Town Network, the portal has a place to stand.
+        match ask(town, hub, vec![to_hub.clone()], Some(Vec::new())) {
+            Answer::Journey {
+                journey: Some((j, _)),
+                stands,
+                ..
+            } => {
+                let i = j.legs.iter().position(|l| matches!(l, Leg::Portal { .. }));
+                let stand = stands[i.expect("by the portal")].expect("a place to stand");
+                assert!((STAND_LEAST..8.0).contains(&across(&stand, &samsur)));
+            }
+            other => panic!("{other:?}"),
+        }
+        let barred = edge("Portal to Town Network", samsur, hub, (Some(130), None));
+        let why = |a: Answer| match a {
+            Answer::Journey {
+                journey: None,
+                no_way,
+                ..
+            } => no_way,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            why(ask(town, hub, Vec::new(), Some(vec![barred.clone()]))),
+            Some(NoWay::Refused(Box::new(barred)))
+        );
+        assert_eq!(
+            why(ask(town, hub, Vec::new(), Some(Vec::new()))),
+            Some(NoWay::In)
+        );
+        assert_eq!(
+            why(ask(
+                hub,
+                town,
+                vec![edge("Out", samsur, town, (None, None))],
+                Some(Vec::new())
+            )),
+            Some(NoWay::Out)
+        );
+        assert_eq!(why(ask(town, hub, Vec::new(), None)), None);
+    }
+
+    /// The portal by Bandit Castle has walls beside it, in a landblock at neither end of the
+    /// journey: where to stand is looked for with them there, so a walk leads on from it.
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn the_place_to_stand_at_a_portal_on_the_way_is_on_its_side_of_the_walls() {
+        let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+        let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+        let land = || Arc::new(DatLandSource::new(Arc::clone(&store), &region).expect("the land"));
+        let hub = at(0x0007_0145, 70.0, -80.0, 0.0);
+        let portal = at(0xBDD2_0033, 164.76, 58.76, 186.2);
+        let mut planning = Planning::new(&land(), &store).expect("a planner");
+        planning.ask(Job::Journey {
+            id: 1,
+            from: at(0xBDD0_0006, 16.9, 120.5, 115.1),
+            to: Goal::Place(hub),
+            portals: vec![edge("Portal to Town Network", portal, hub, (None, None))],
+            teleports: Vec::new(),
+            hand_backs: Vec::new(),
+            reach: None,
+            highest_drop: 0.0,
+            falls: None,
+            pk: None,
+            route: Some(Vec::new()),
+        });
+        let stand = match planning.answers_waited().as_slice() {
+            [Answer::Journey { stands, .. }] => stands.iter().flatten().next().copied(),
+            other => panic!("{other:?}"),
+        }
+        .expect("a place to stand");
+        // Asked of a planner of its own, which has the walls whatever the first did.
+        let mut fresh = Planning::new(&land(), &store).expect("a planner");
+        fresh.ask(Job::Route {
+            id: 2,
+            from: stand,
+            to: Goal::Place(portal),
+            reach: None,
+            snap: Some(ON_PORTAL),
+            from_snap: None,
+            floor: false,
+        });
+        match fresh.answers_waited().as_slice() {
+            [Answer::Route {
+                route: Ok((path, true)),
+                ..
+            }] => assert!(path.length() < 8.0, "{} m", path.length()),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A place with no height of its own is asked for on the land, and one given in a room upstairs
+    /// is that room: Rithwic's cellar lies under its place.
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn a_route_to_a_place_given_no_height_ends_on_the_land_and_not_in_a_cellar() {
+        let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+        let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+        let land = Arc::new(DatLandSource::new(Arc::clone(&store), &region).expect("the land"));
+        let place = at(0xC88C_0016, 52.75, 120.0, 0.0);
+        let mut planning = Planning::new(&land, &store).expect("a planner");
+        planning.ask(Job::Journey {
+            id: 1,
+            from: at(0xC88C_0016, 60.0, 140.0, 22.0),
+            to: Goal::Place(place),
+            portals: Vec::new(),
+            teleports: Vec::new(),
+            hand_backs: Vec::new(),
+            reach: None,
+            highest_drop: 0.0,
+            falls: None,
+            pk: None,
+            route: Some(Vec::new()),
+        });
+        match planning.answers_waited().as_slice() {
+            [Answer::Journey { to: Some(to), .. }] => {
+                assert!(to.frame.origin.z > 20.0, "{to:?} is the cellar");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[cfg(test)]
 mod drop_tests {
     use super::*;
     use pyreal_primitives::{Frame, Quat, Vec3};
@@ -1315,6 +1866,7 @@ mod drop_tests {
                     point_seconds: pyreal_navigation::FALL_POINT_SECONDS,
                 }),
                 pk: None,
+                route: None,
             });
             match planning.answers_waited().as_slice() {
                 [Answer::Journey { journey, .. }] => journey.as_ref().map(|(j, _)| j.clone()),
@@ -1360,6 +1912,7 @@ mod drop_tests {
                 highest_drop: 0.0,
                 falls: None,
                 pk: None,
+                route: None,
             });
             match planning.answers_waited().as_slice() {
                 [Answer::Journey { journey, .. }] => journey.as_ref().map(|(j, _)| j.clone()),

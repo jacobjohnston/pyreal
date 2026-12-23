@@ -1,0 +1,29 @@
+name = "navigate-town-portal"
+about = "Navigate to Samsur, whose place on the list is its portal to the Town Network, from the edge of town."
+minutes = 6
+console_after = ["set-accountaccess sim0 Sentinel"]
+
+[[player]]
+name = "Walker"
+recipe = "two-handed"
+at = "0x977B000C 25.8 73.9 0.0"
+
+[[player.step]]
+after = 1
+act = ["say @neversaydie on"]
+
+[[player.step]]
+after = 4
+act = ["navigate -2.9300 19.4400"]
+
+[[player.step]]
+until = "navigated"
+max_wait = 300
+act = []
+
+[[expect]]
+about = "the walk ends where the place is"
+who = "Walker"
+fact = "navigated"
+with = { how = "arrived" }
+at_least = 1

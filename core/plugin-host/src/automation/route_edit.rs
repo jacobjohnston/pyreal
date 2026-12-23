@@ -21,6 +21,7 @@ use std::path::Path;
 use pyreal_plugin_api::Value;
 use pyreal_primitives::{CellId, Frame, Position, Quat, Vec3};
 
+use super::loot_edit::{decode, encode, Encoding};
 use crate::places;
 
 /// The least and most metres between two recorded points (RynthAi's Record Spacing, 1..50).
@@ -362,6 +363,10 @@ pub struct RouteEdit {
     /// It is the route to the waypoint, which Hunting a route follows with no file.
     pub to_waypoint: bool,
     route: Value,
+    /// The text the file is in, kept when it is written.
+    encoding: Encoding,
+    /// The file was read only in part: a copy is kept before it is written over.
+    part: bool,
     ids: Vec<u64>,
     next_id: u64,
     /// Changed since it was opened or saved.
@@ -412,6 +417,8 @@ impl Default for RouteEdit {
             file: None,
             to_waypoint: false,
             route: empty(End::Loop),
+            encoding: Encoding::Utf8,
+            part: false,
             ids: Vec::new(),
             next_id: 1,
             dirty: false,
@@ -640,7 +647,9 @@ impl RouteEdit {
         self.to_waypoint = false;
         // What stopped the reading short is said, as RynthAi's LoadWarning is.
         self.said = route.get("warning").as_str().map(str::to_owned);
+        self.part = self.said.is_some();
         self.route = route;
+        self.encoding = Encoding::Utf8;
         self.number_all();
         self.dirty = false;
         self.undo = None;
@@ -654,7 +663,24 @@ impl RouteEdit {
     pub fn open_file(&mut self, dir: &Path, file: &str) -> Result<(), String> {
         let bytes = pyreal_client_runtime::platform::files::read(&dir.join(file))
             .map_err(|e| format!("{file} could not be read: {e}"))?;
-        self.open_text(file, &String::from_utf8_lossy(&bytes))
+        let (text, encoding) = decode(&bytes);
+        self.open_text(file, &text)?;
+        self.encoding = encoding;
+        Ok(())
+    }
+
+    /// Writes `text` as `file` in `dir`; the file a route was read from in part is kept first, as
+    /// `<file>.bak`.
+    fn put(&mut self, dir: &Path, file: &str, text: &str) -> Result<(), String> {
+        let path = dir.join(file);
+        if self.part && self.file.as_deref() == Some(file) {
+            if let Ok(old) = pyreal_client_runtime::platform::files::read(&path) {
+                super::files::layout::write_file(&dir.join(format!("{file}.bak")), &old)?;
+            }
+        }
+        super::files::layout::write_file(&path, &encode(text, self.encoding))?;
+        self.part = false;
+        Ok(())
     }
 
     /// The route's text, as it is saved.
@@ -682,7 +708,7 @@ impl RouteEdit {
             }
         };
         let text = self.text()?;
-        super::files::layout::write_file(&dir.join(&file), text.as_bytes())?;
+        self.put(dir, &file, &text)?;
         self.file = Some(file.clone());
         self.to_waypoint = false;
         self.dirty = false;
@@ -704,7 +730,7 @@ impl RouteEdit {
             return Ok(());
         };
         let text = self.text()?;
-        super::files::layout::write_file(&dir.join(&file), text.as_bytes())?;
+        self.put(dir, &file, &text)?;
         self.dirty = false;
         Ok(())
     }
@@ -1689,6 +1715,18 @@ impl super::Native {
         }
     }
 
+    /// Whether Hunting a route walks the route to the waypoint: from Start until it comes to its
+    /// end, gives up or is stopped. A pause, or a wait at a portal, is part of the walk.
+    #[must_use]
+    pub fn nav_walks_to_waypoint(&self) -> bool {
+        self.route_edit.to_waypoint
+            && self.nav_is_hunts()
+            && self
+                .engine
+                .is_on(pyreal_plugin_api::BotFeature::CombatRoute)
+            && !self.hunt.route_finished()
+    }
+
     /// Hunting a route set to no route: the route it holds with no file behind it is dropped too
     /// (To Waypoint, a dungeon patrol's, a walk's), and To Waypoint's window route with it unless
     /// it was changed. The patrol stands down, so its Patrol key goes off.
@@ -1775,12 +1813,17 @@ impl super::Native {
         };
         let before = self.route_edit.value().clone();
         let file = self.route_edit.file.clone();
+        let was_dirty = self.route_edit.dirty;
         self.route_edit.said = None;
         let done = self.nav_carry(ask);
         if let Err(why) = &done {
             self.route_edit.said = Some(why.clone());
         }
         let edited = self.route_edit.value() != &before;
+        if !edited && file.is_some() && self.route_edit.file == file {
+            // An edit that changed nothing leaves nothing to save.
+            self.route_edit.dirty &= was_dirty;
+        }
         if (edited && self.route_edit.file == file && self.route_edit.dirty)
             || self.route_edit.save_due
         {
@@ -1810,16 +1853,29 @@ impl super::Native {
         }
     }
 
+    /// A recording under way stopped and written to its route's file, before another route takes
+    /// the place of the one open.
+    fn nav_end_recording(&mut self) -> Result<(), String> {
+        self.route_edit.record(false);
+        if std::mem::take(&mut self.route_edit.save_due) {
+            let dir = self.nav_dir()?;
+            self.route_edit
+                .write_back(&dir)
+                .map_err(|why| format!("The route could not be saved: {why}"))?;
+        }
+        Ok(())
+    }
+
     fn nav_carry(&mut self, ask: NavAsk) -> Result<(), String> {
         const STAND: &str = "Your character is not in the world.";
         match ask {
             NavAsk::New => {
-                self.route_edit.record(false);
+                self.nav_end_recording()?;
                 self.route_edit.new_route();
             }
             NavAsk::Open(file) => {
                 let dir = self.nav_dir()?;
-                self.route_edit.record(false);
+                self.nav_end_recording()?;
                 self.route_edit.open_file(&dir, &file)?;
                 self.route_edit.said = Some(format!("Opened {}.", shown_name(&file)));
                 self.nav_follow(&file);
@@ -2052,6 +2108,7 @@ impl super::Native {
                         "No trail recorded. Type /ra navtrail on to enable Breadcrumbs, then walk the route.".into()
                     });
                 }
+                self.nav_end_recording()?;
                 self.route_edit.new_route_of(&places, End::Once);
                 self.route_edit.said = Some(format!(
                     "{} route made: {} points (unsaved).",
@@ -2084,6 +2141,7 @@ impl super::Native {
                 if steps.is_empty() {
                     return Err("The route has no steps.".into());
                 }
+                self.nav_end_recording()?;
                 if to_waypoint && self.where_to_hunt.route.is_some() {
                     let mut w = self.where_to_hunt.clone();
                     w.route = None;
@@ -2096,6 +2154,8 @@ impl super::Native {
             NavAsk::DungeonRoute => {
                 self.nav_dungeon()
                     .ok_or("Go into a dungeon to make a route of its patrol.")?;
+                // The patrol's route takes the place of the one open once it is laid.
+                self.keep_recording();
                 self.nav_lap_wanted();
                 self.route_edit.said = Some("Laying this dungeon's patrol…".into());
             }
@@ -2229,6 +2289,15 @@ impl super::Native {
                 self.hunt.set_route(None);
                 self.route_trouble = Some(why);
             }
+        }
+    }
+
+    /// A recording under way written to its route's file as the character leaves (RynthAi's
+    /// `NavBreadcrumbTracker.Shutdown`).
+    pub(super) fn keep_recording(&mut self) {
+        let r = &self.route_edit;
+        if r.recording().is_some() && r.dirty && r.file.is_some() {
+            self.nav_write_back();
         }
     }
 

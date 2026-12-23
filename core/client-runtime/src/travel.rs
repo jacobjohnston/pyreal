@@ -44,7 +44,7 @@ use pyreal_primitives::num::to_i32;
 use pyreal_primitives::{CellId, DataId, Frame, LandblockId, ObjectId, Position, Quat, Vec3};
 use pyreal_world_data::land_source::DatLandSource;
 
-use crate::planning::{Answer, Goal, Job, Planning};
+use crate::planning::{Answer, Goal, Job, NoWay, Planning};
 
 mod recalls;
 pub use recalls::{recall_set_off, TieTarget, LIFESTONE_RECALL, TIES};
@@ -84,9 +84,6 @@ pub struct TravelAllow {
     /// The server's known traps are crossed where no way round is shorter by their cost; off,
     /// never, and a goal past them is not reached ([`pyreal_navigation::NavConfig::traps_block`]).
     pub cross_traps: bool,
-    /// A portal the server refuses because the last teleport was too recent is used once more
-    /// when the time is up; off, it is waited out as any other refusal.
-    pub retry_portals: bool,
 }
 
 impl Default for TravelAllow {
@@ -99,7 +96,6 @@ impl Default for TravelAllow {
             fall_share: 0.0,
             ends_when_stuck: false,
             cross_traps: true,
-            retry_portals: true,
         }
     }
 }
@@ -197,6 +193,9 @@ pub enum TravelLeg {
         from: Position,
         to: Option<Position>,
         source: EdgeSource,
+        /// Where to stand to use it, out of its touch with a clear walk on to it: found for the
+        /// interface's plans only, where there is such a spot.
+        stand: Option<Position>,
     },
     /// Recall.
     Recall {
@@ -260,6 +259,7 @@ impl TravelLeg {
                 from: edge.from,
                 to: edge.to,
                 source: edge.source,
+                stand: None,
             },
             Leg::Teleport { teleport } => Self::Recall {
                 name: teleport.name.clone(),
@@ -289,6 +289,9 @@ pub struct TravelPlan {
     pub legs: Vec<TravelLeg>,
     /// Seconds it is expected to take.
     pub seconds: f32,
+    /// Where it ends: the goal at a place to stand, beside a portal it lies on. Told to the
+    /// interface's plans only.
+    pub to: Option<Position>,
 }
 
 /// What ground a place is on, and the stretch of it a walk joins.
@@ -579,6 +582,8 @@ pub struct TravelInput<'a> {
     pub world: Option<String>,
     /// Whether the player moved the character themselves this frame.
     pub player_input: bool,
+    /// What the server does about a use that was not the journey's own.
+    pub approach: Approach,
     /// Whether a spell the character cast fizzled since the last step.
     pub fizzled: bool,
     /// Whether the server refused a portal since the last step because the last teleport was too
@@ -596,6 +601,21 @@ pub struct TravelInput<'a> {
     pub answer: Option<bool>,
     /// Whether the character is dead: its body's forward motion is `Dead`.
     pub dead: bool,
+}
+
+/// The server's walk to something a request other than the journey's own asked to use, pick up or
+/// give to: a key the journey pressed or let go of on the way would cancel it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Approach {
+    /// None.
+    #[default]
+    None,
+    /// Just asked for: the walk may be on its way here.
+    Asked,
+    /// Under way.
+    Walking,
+    /// Not walking, with the use still unanswered.
+    Unanswered,
 }
 
 /// What a walk to use an object needs to know of it: its use radius, when its description gives
@@ -630,6 +650,15 @@ pub struct StoreFiles {
 /// journey gives it.
 const DOOR_WAIT: f64 = 4.0;
 const DOOR_TRIES: u32 = 4;
+/// The same after talking to the person who opens it, seconds: they speak first, and a gate opened
+/// so shuts again by itself some seconds later.
+const DOOR_PERSON_WAIT: f64 = 10.0;
+/// How long a door the server answered as locked is remembered from one journey to the next, wall
+/// seconds, when it is not seen open or unlocked before.
+const DOOR_REMEMBERED: f64 = 300.0;
+
+/// How long a use's answer is waited for once the server's walk to it is over, seconds.
+const APPROACH_ANSWER: f64 = 1.0;
 
 /// How near a portal stands to a place no walk reaches for it to be that portal, metres: the walk
 /// aims at the nearest place to stand, which may be a few metres off the portal.
@@ -670,8 +699,9 @@ enum AtDoor {
 }
 
 /// At a door: `open` when it stands open; `locked` when the server answered a use of it as
-/// locked; `used` when it was last used (wall seconds) and how many times; `wall` now.
-fn at_door(open: bool, locked: bool, used: Option<(f64, u32)>, wall: f64) -> AtDoor {
+/// locked; `used` when it was last used (wall seconds) and how many times, each given `wait`
+/// seconds; `wall` now.
+fn at_door(open: bool, locked: bool, used: Option<(f64, u32)>, wait: f64, wall: f64) -> AtDoor {
     if open {
         return AtDoor::Through;
     }
@@ -680,7 +710,7 @@ fn at_door(open: bool, locked: bool, used: Option<(f64, u32)>, wall: f64) -> AtD
     }
     match used {
         None => AtDoor::Use,
-        Some((since, _)) if wall - since <= DOOR_WAIT => AtDoor::Wait,
+        Some((since, _)) if wall - since <= wait => AtDoor::Wait,
         Some((_, tries)) if tries < DOOR_TRIES => AtDoor::Use,
         Some(_) => AtDoor::Blocked,
     }
@@ -845,7 +875,7 @@ struct Trip {
     /// Whether the journey was planned again because only a drop led on from a walk: once the
     /// walk's places are built, its floors no walk joins are told apart.
     drop_replanned: bool,
-    /// The wait between one portal's landing and the next portal's use.
+    /// How the trip stands with the server's delay between two portals.
     cooldown: Cooldown,
     /// Recalls that did not land on this trip: not offered again.
     disabled: BTreeSet<Recall>,
@@ -882,15 +912,15 @@ struct Trip {
     watch: Option<(Position, f64)>,
 }
 
-/// How a trip stands with the server's wait between two portals, in wall seconds.
+/// How a trip stands with the server's delay between two portals ([`Travel::portal_from`]).
 #[derive(Debug, Clone, Copy, Default)]
 struct Cooldown {
-    /// When a portal last set the character down.
-    landed: Option<f64>,
-    /// When the portal just refused is used again.
-    retry: Option<f64>,
-    /// The portal being waited for has had its second use.
-    retried: bool,
+    /// The body stands at a portal until it may be used.
+    held: bool,
+    /// The portal being waited for was refused for the delay, and is used again after it.
+    retry: bool,
+    /// How many times it was refused so.
+    refused: u32,
 }
 
 /// How many times a journey is planned again before it gives up.
@@ -951,12 +981,12 @@ pub const PORTAL_RECALL: u32 = 2645;
 pub const FIZZLED: u32 = 0x0402;
 /// The server's word that a portal was used too soon after the last teleport.
 pub const TELEPORTED_TOO_RECENTLY: u32 = 0x04A7;
-/// Wall seconds after a portal's landing that the next one is used again: the server counts 3.5
-/// from the end of portal space, and has to hear of the landing first.
+/// Wall seconds after a portal's landing, or after a refusal as too soon, that the next one is
+/// used: the server counts 3.5 from the end of portal space, has to hear of the landing first,
+/// and says such a refusal at most once in 3.5.
 const PORTAL_COOLDOWN: f64 = 3.75;
-/// The least wall seconds between a refused use and the next: a portal both touched and used is
-/// refused twice.
-const PORTAL_RETRY_LEAST: f64 = 0.5;
+/// Refusals of one portal as too soon after a teleport before the journey ends.
+const TOO_SOON_MOST: u32 = 4;
 /// The server's answers to a portal's use that are that portal's own refusal (`WeenieError`
 /// codes): player killer status, expansion, quest, advocate, players, level too low or too high.
 pub const PORTAL_REFUSALS: [u32; 9] = [
@@ -1260,6 +1290,13 @@ pub struct Travel {
     trip: Option<Trip>,
     /// A portal used outside a journey, until it sends the character or the wait runs out.
     outside_use: Option<OutsideUse>,
+    /// Wall seconds from which the server takes the next portal's use, a journey's or not.
+    portal_from: f64,
+    /// The doors the server answered as locked, and when (wall seconds): another journey does not
+    /// use them again to hear it, until they are seen open or unlocked, or for [`DOOR_REMEMBERED`].
+    locked_doors: BTreeMap<u32, f64>,
+    /// The doors in sight that open by talking to someone in sight, and who.
+    door_openers: BTreeMap<u32, ObjectId>,
     events: Vec<TravelEvent>,
     /// Plan round creatures standing or ambling near the route.
     pub creatures: bool,
@@ -1272,6 +1309,10 @@ pub struct Travel {
     turning: Option<bool>,
     /// Whether the walk key is held: a drop is stepped off at a walk.
     walk_held: bool,
+    /// The thing the journey itself last used or gave to.
+    pub used: Option<ObjectId>,
+    /// When the server's walk to something else was last seen under way (wall seconds).
+    gave_way: Option<f64>,
     /// When the character was first seen in the magic stance, while getting ready to cast.
     magic_since: Option<f64>,
     obstacles: Vec<WorldObstacle>,
@@ -1337,12 +1378,17 @@ impl Travel {
             requests: Vec::new(),
             trip: None,
             outside_use: None,
+            portal_from: 0.0,
+            locked_doors: BTreeMap::new(),
+            door_openers: BTreeMap::new(),
             events: Vec::new(),
             creatures: true,
             wait_for_plans: false,
             forward: false,
             turning: None,
             walk_held: false,
+            used: None,
+            gave_way: None,
             magic_since: None,
             obstacles: Vec::new(),
             creatures_seen: Vec::new(),
@@ -1364,6 +1410,9 @@ impl Travel {
         self.requests.clear();
         self.trip = None;
         self.outside_use = None;
+        self.portal_from = 0.0;
+        self.locked_doors.clear();
+        self.door_openers.clear();
         self.sighted.clear();
         self.hand_backs.clear();
         self.answer = None;
@@ -1514,6 +1563,7 @@ impl Travel {
         let Some(p) = at.copied() else {
             return;
         };
+        self.portal_from = wall + PORTAL_COOLDOWN;
         let Some(u) = self.outside_use.take() else {
             return;
         };
@@ -1912,9 +1962,24 @@ impl Travel {
     /// The server answered a use of `door` as locked (the `OpenFailDueToLock` sound on it): the
     /// trip's walk plans round it.
     pub fn door_answered_locked(&mut self, door: ObjectId) {
+        self.locked_doors.insert(door.0, self.wall);
         if let Some(t) = self.trip.as_mut() {
             t.lock_answers.insert(door.0);
         }
+    }
+
+    /// A key or a lockpick unlocked `door`: walks use it again.
+    pub fn door_unlocked(&mut self, door: ObjectId) {
+        self.locked_doors.remove(&door.0);
+        if let Some(t) = self.trip.as_mut() {
+            t.lock_answers.remove(&door.0);
+            t.locked.remove(&door.0);
+        }
+    }
+
+    /// The doors that open by talking to someone, each with the person. Replaces the last list.
+    pub fn set_door_openers(&mut self, openers: BTreeMap<u32, ObjectId>) {
+        self.door_openers = openers;
     }
 
     /// The objects the world holds now: doors with whether they stand open, other solid objects,
@@ -1931,6 +1996,9 @@ impl Travel {
         self.creatures_seen.clear();
         let mut seen = BTreeMap::new();
         for mut o in list {
+            if o.obstacle.kind == ObstacleKind::Door(DoorState::Open) {
+                self.locked_doors.remove(&o.obstacle.id.0);
+            }
             if locked.contains(&o.obstacle.id.0) {
                 o.obstacle.kind = ObstacleKind::Door(DoorState::Locked);
             }
@@ -2271,6 +2339,7 @@ impl Travel {
         allow: TravelAllow,
         disabled: &BTreeSet<Recall>,
         reach: Option<f32>,
+        route: bool,
     ) -> Option<u64> {
         self.send_traps(!allow.cross_traps);
         let teleports = self.teleports(allow, disabled);
@@ -2297,6 +2366,13 @@ impl Travel {
             (Vec::new(), Vec::new())
         };
         self.planning.as_ref()?;
+        let route = route.then(|| {
+            if allow.portals {
+                self.portals_left_out(&portals)
+            } else {
+                Vec::new()
+            }
+        });
         let id = self.job();
         self.planning.as_mut()?.ask(Job::Journey {
             id,
@@ -2312,8 +2388,53 @@ impl Travel {
             // Every drop together within that share.
             falls: self.character.fall_cost(allow.fall_share),
             pk: self.character.pk,
+            route,
         });
         Some(id)
+    }
+
+    /// The portals known that a journey over `used` leaves out: the character may not use them, or
+    /// nobody may.
+    fn portals_left_out(
+        &self,
+        used: &[pyreal_navigation::PortalEdge],
+    ) -> Vec<pyreal_navigation::PortalEdge> {
+        let (level, pk) = (self.character.level, self.character.pk);
+        self.portals
+            .portals()
+            .iter()
+            .filter(|e| {
+                let refused =
+                    e.retired.is_some() || !e.admits(level) || !e.admits_status(pk) || e.shut();
+                refused && e.to.is_some() && !used.iter().any(|u| u.same_portal(e.wcid, &e.from))
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Why there is no journey, as `no_path` and what stands in the way: `out`, `in`, or
+    /// `refused`, what the portal asks and its name.
+    fn no_way_told(&self, why: Option<NoWay>) -> String {
+        use pyreal_navigation::{PkStatus, Requirement};
+        let e = match why {
+            None => return "no_path".into(),
+            Some(NoWay::Out) => return "no_path:out".into(),
+            Some(NoWay::In) => return "no_path:in".into(),
+            Some(NoWay::Refused(e)) => e,
+        };
+        let asks = match (e.levels, self.character.level) {
+            ((Some(min), _), Some(l)) if l < min => format!("min {min}"),
+            ((_, Some(max)), Some(l)) if l > max => format!("max {max}"),
+            _ if !e.admits_status(self.character.pk) => match self.character.pk {
+                Some(PkStatus::Pk) => "status pk".into(),
+                Some(PkStatus::PkLite) => "status pklite".into(),
+                _ => "status npk".into(),
+            },
+            _ if e.requires.contains(&Requirement::Closed) => "closed".into(),
+            _ if e.shut() => "temporary".into(),
+            _ => "turned away".into(),
+        };
+        format!("no_path:refused:{asks}:{}", e.name)
     }
 
     /// The hand-backs the people in sight offer: each sends the character where a portal of their
@@ -2351,6 +2472,23 @@ impl Travel {
             match l {
                 Leg::Walk { to } if i == 0 => out.extend(walk_legs(*to, first)),
                 other => out.push(TravelLeg::of(other)),
+            }
+        }
+        out
+    }
+
+    /// [`Self::legs_of`], each portal with where to stand to use it (`stands`, by journey leg).
+    fn legs_stood(
+        j: &Journey,
+        first: Option<&NavPath>,
+        stands: &[Option<Position>],
+    ) -> Vec<TravelLeg> {
+        let mut out = Self::legs_of(j, first);
+        // The first walk may be several legs of `out`; the rest are one for one.
+        let more = out.len().saturating_sub(j.legs.len());
+        for (i, at) in stands.iter().enumerate() {
+            if let Some(TravelLeg::Portal { stand, .. }) = out.get_mut(i + more) {
+                *stand = *at;
             }
         }
         out
@@ -2395,7 +2533,7 @@ impl Travel {
             c.highest_drop(allow.fall_share),
             self.stance
         );
-        let Some(job) = self.ask_journey(from, goal, allow, disabled, reach) else {
+        let Some(job) = self.ask_journey(from, goal, allow, disabled, reach, false) else {
             self.end(out, Some(from), Some("no_path"));
             return;
         };
@@ -2450,6 +2588,7 @@ impl Travel {
             plan: TravelPlan {
                 legs: view.clone(),
                 seconds: journey.seconds,
+                to: None,
             },
             reason,
         });
@@ -3274,15 +3413,18 @@ impl Travel {
                     to,
                     journey,
                     first,
+                    stands,
+                    no_way,
                 } => {
                     let first = first.and_then(Result::ok).map(|(p, _)| p);
                     if let Some(request) = self.plans_asked.remove(&id) {
                         let plan = match (to, journey) {
                             (None, _) => Err(String::from("no_target")),
-                            (_, None) => Err(String::from("no_path")),
-                            (Some(_), Some((j, _))) => Ok(TravelPlan {
-                                legs: Self::legs_of(&j, first.as_ref()),
+                            (_, None) => Err(self.no_way_told(no_way)),
+                            (Some(to), Some((j, _))) => Ok(TravelPlan {
+                                legs: Self::legs_stood(&j, first.as_ref(), &stands),
                                 seconds: j.seconds,
+                                to: (request & NATIVE_TRIP != 0).then_some(to),
                             }),
                         };
                         self.events.push(TravelEvent::Answer { id: request, plan });
@@ -3388,11 +3530,13 @@ impl Travel {
                     }
                 }
                 TravelRequest::Plan { id, target, allow } => {
+                    // The interface makes its plans into routes.
+                    let route = id & NATIVE_TRIP != 0;
                     let asked = (|| {
                         let from = input.at.ok_or("no_position")?;
                         let goal = Self::goal_of(target, input).ok_or("no_target")?;
                         let reach = self.reach_of(target, input);
-                        self.ask_journey(&from, goal, allow, &BTreeSet::new(), reach)
+                        self.ask_journey(&from, goal, allow, &BTreeSet::new(), reach, route)
                             .ok_or("no_world")
                     })();
                     match asked {
@@ -3563,11 +3707,18 @@ impl Travel {
         self.wall_before = self.wall;
         self.wall = input.wall;
         self.now = input.now;
+        if self.character.name != input.character.name {
+            // Another character may hold the key.
+            self.locked_doors.clear();
+        }
         self.character = input.character.clone();
         self.stance = input.stance;
         self.sighted.clone_from(&input.portals);
         self.hand_backs.clone_from(&input.hand_backs);
         self.answer = input.answer;
+        if input.too_recent {
+            self.portal_from = self.wall + PORTAL_COOLDOWN;
+        }
         self.token = match self.trip.as_ref().and_then(|t| t.step.as_ref()) {
             Some(Step::HandBack { hand_back, .. }) => (input.holds)(&hand_back.token),
             _ => None,
@@ -3681,8 +3832,57 @@ impl Travel {
         if input.too_recent {
             self.portal_too_recent(&p, &mut out);
         }
-        self.trip_frame(&p, input.idle, &mut out);
+        if !self.gives_way(&p, input.approach, &mut out) {
+            self.trip_frame(&p, input.idle, &mut out);
+        }
         out
+    }
+
+    /// Whether the journey stands aside for the server's walk to something else: it lets go of its
+    /// keys once the walk has the body, and plans its own again from where that ends.
+    fn gives_way(
+        &mut self,
+        p: &Position,
+        approach: Approach,
+        out: &mut Vec<TravelCommand>,
+    ) -> bool {
+        let moves = matches!(
+            self.trip.as_ref().and_then(|t| t.step.as_ref()),
+            Some(
+                Step::Walk { .. }
+                    | Step::Approach { .. }
+                    | Step::HandBack { .. }
+                    | Step::Ready { .. }
+            )
+        );
+        if !moves {
+            return false;
+        }
+        match approach {
+            // Not even a key let go of: the server would take it for the player walking off.
+            Approach::Asked => true,
+            Approach::Walking => {
+                self.release_keys(out);
+                self.gave_way = Some(self.wall);
+                if let Some(t) = self.trip.as_mut() {
+                    t.escape = None;
+                }
+                true
+            }
+            Approach::Unanswered
+                if self
+                    .gave_way
+                    .is_some_and(|at| self.wall - at < APPROACH_ANSWER) =>
+            {
+                true
+            }
+            Approach::Unanswered | Approach::None => {
+                if self.gave_way.take().is_some() {
+                    self.replan_leg(p, out);
+                }
+                false
+            }
+        }
     }
 
     /// One frame of carrying the journey out.
@@ -3727,9 +3927,24 @@ impl Travel {
                 self.drop_frame(p, out);
                 return;
             }
-            Step::Approach { portal } if global_distance(p, &portal) < PORTAL_REACH => {
-                self.use_portal(p, &portal, out);
-                return;
+            Step::Approach { portal } => {
+                let held = self.trip.as_ref().is_some_and(|t| t.cooldown.held);
+                let reach = if held {
+                    PORTAL_REACH + 3.0
+                } else {
+                    PORTAL_REACH
+                };
+                if global_distance(p, &portal) < reach {
+                    self.use_portal(p, &portal, out);
+                    return;
+                }
+                if held {
+                    // Moved off while it waited: back to the portal.
+                    if let Some(t) = self.trip.as_mut() {
+                        t.cooldown.held = false;
+                    }
+                    self.walk_toward(p, &portal, out);
+                }
             }
             _ => {}
         }
@@ -3772,7 +3987,12 @@ impl Travel {
         out: &mut Vec<TravelCommand>,
     ) {
         let since = watch.since;
-        let outcome = watch.update(p, idle, self.wall);
+        let retry = self.trip.as_ref().is_some_and(|t| t.cooldown.retry);
+        let outcome = match watch.update(p, idle, self.wall) {
+            // Refused for the delay alone, however late the server said so.
+            TeleportOutcome::Refused if retry => TeleportOutcome::Waiting,
+            o => o,
+        };
         // Every ten seconds of waiting, say what the wait sees.
         if ((self.wall - since) / 10.0).floor() > ((self.wall_before - since) / 10.0).floor() {
             tracing::info!(
@@ -3785,9 +4005,8 @@ impl Travel {
         let id = self.trip.as_ref().map_or(0, |t| t.id);
         match outcome {
             TeleportOutcome::Waiting => {
-                let due = self.trip.as_ref().and_then(|t| t.cooldown.retry);
-                if let (Awaited::Portal(s), Some(due)) = (what, due) {
-                    if idle && self.wall >= due {
+                if let Awaited::Portal(s) = what {
+                    if retry && idle && self.wall >= self.portal_from {
                         self.retry_portal(p, s, out);
                     }
                 }
@@ -3797,11 +4016,13 @@ impl Travel {
                 // a walk away from here.
                 if let Some(t) = self.trip.as_mut() {
                     t.unwalkable.clear();
-                    t.cooldown = Cooldown {
-                        landed: matches!(what, Awaited::Portal(_) | Awaited::WalkedInto(_))
-                            .then_some(self.wall),
-                        ..Cooldown::default()
-                    };
+                    t.cooldown = Cooldown::default();
+                }
+                if matches!(
+                    what,
+                    Awaited::Portal(_) | Awaited::WalkedInto(_) | Awaited::Elsewhere
+                ) {
+                    self.portal_from = self.wall + PORTAL_COOLDOWN;
                 }
                 let t = unix_now();
                 let name = self.character.name.clone();
@@ -3991,11 +4212,11 @@ impl Travel {
     }
 
     /// The server refused the portal being waited for because the last teleport was too recent: it
-    /// is used once more when the time is up. Refused so again, the journey ends saying so, and
-    /// nothing is kept against the portal, which would have taken the character a moment later.
+    /// is used again when the delay is over. Refused so [`TOO_SOON_MOST`] times, the journey ends
+    /// saying so, and nothing is kept against the portal.
     fn portal_too_recent(&mut self, p: &Position, out: &mut Vec<TravelCommand>) {
-        let wall = self.wall;
-        let Some(t) = self.trip.as_mut().filter(|t| t.allow.retry_portals) else {
+        self.portal_from = self.wall + PORTAL_COOLDOWN;
+        let Some(t) = self.trip.as_mut() else {
             return;
         };
         let Some(Step::Wait {
@@ -4005,30 +4226,28 @@ impl Travel {
         else {
             return;
         };
-        if t.cooldown.retry.is_some() {
+        // A portal both touched and used is refused twice.
+        if t.cooldown.retry {
             return;
         }
-        if t.cooldown.retried {
+        t.cooldown.refused += 1;
+        if t.cooldown.refused >= TOO_SOON_MOST {
             tracing::warn!(target: "travel", "portal {:?} is still too soon after a teleport", s.name);
             self.end(out, Some(p), Some("teleported_too_recently"));
             return;
         }
-        let due =
-            (t.cooldown.landed.unwrap_or(wall) + PORTAL_COOLDOWN).max(wall + PORTAL_RETRY_LEAST);
         tracing::info!(
             target: "travel",
-            "portal {:?} is too soon after a teleport; using it again in {:.1} s",
-            s.name,
-            due - wall
+            "portal {:?} is too soon after a teleport; using it again in {PORTAL_COOLDOWN} s",
+            s.name
         );
-        t.cooldown.retry = Some(due);
+        t.cooldown.retry = true;
     }
 
-    /// Use the portal `s` again, the wait after the last teleport over.
+    /// Use the portal `s` again, the delay after the last teleport over.
     fn retry_portal(&mut self, p: &Position, s: &PortalSighting, out: &mut Vec<TravelCommand>) {
         if let Some(t) = self.trip.as_mut() {
-            t.cooldown.retry = None;
-            t.cooldown.retried = true;
+            t.cooldown.retry = false;
         }
         let Some(seen) = self.portal_near(&s.position, 2.0).cloned() else {
             if let Some(t) = self.trip.as_mut() {
@@ -4059,6 +4278,19 @@ impl Travel {
         self.release_keys(out);
         if let Some(t) = self.trip.as_mut() {
             t.follower = None;
+            // Before the server takes it, and before a portal at the last one's exit may be in
+            // sight at all.
+            let wait = self.portal_from - self.wall;
+            if wait > 0.0 {
+                if !std::mem::replace(&mut t.cooldown.held, true) {
+                    tracing::info!(
+                        target: "travel",
+                        "at the next portal {wait:.1} s before the server takes another"
+                    );
+                }
+                return;
+            }
+            t.cooldown.held = false;
         }
         let seen = self.portal_near(portal, 8.0).cloned();
         let Some(seen) = seen else {
@@ -4332,12 +4564,23 @@ impl Travel {
                 let open = self.obstacles.iter().any(|o| {
                     o.obstacle.id == door && o.obstacle.kind == ObstacleKind::Door(DoorState::Open)
                 });
-                let answered = t.lock_answers.contains(&door.0);
+                // One who opens it is talked to instead, whatever the door itself answered.
+                let person = self.door_openers.get(&door.0).copied();
+                let remembered = self
+                    .locked_doors
+                    .get(&door.0)
+                    .is_some_and(|at| wall - at <= DOOR_REMEMBERED);
+                let answered = person.is_none() && (remembered || t.lock_answers.contains(&door.0));
+                let wait = if person.is_some() {
+                    DOOR_PERSON_WAIT
+                } else {
+                    DOOR_WAIT
+                };
                 let used = t
                     .door
                     .filter(|(d, ..)| *d == door)
                     .map(|(_, since, tries)| (since, tries));
-                match at_door(open, answered, used, wall) {
+                match at_door(open, answered, used, wait, wall) {
                     AtDoor::Through => {
                         tracing::info!(target: "travel", "door {:08X} is open", door.0);
                         f.door_opened();
@@ -4346,6 +4589,7 @@ impl Travel {
                     AtDoor::Wait => {}
                     AtDoor::Locked | AtDoor::Blocked => {
                         if answered {
+                            t.lock_answers.insert(door.0);
                             tracing::warn!(
                                 target: "travel",
                                 "door {:08X} is locked, the server says; planning round it",
@@ -4394,7 +4638,7 @@ impl Travel {
                             out.push(TravelCommand::Forward(false));
                             self.forward = false;
                         }
-                        out.push(TravelCommand::Use(door));
+                        out.push(TravelCommand::Use(person.unwrap_or(door)));
                     }
                 }
             }
@@ -5120,6 +5364,7 @@ mod tests {
 
     #[test]
     fn a_door_is_judged_locked_only_on_the_servers_answer_and_a_slow_one_is_used_again() {
+        let at_door = |open, locked, used, wall| at_door(open, locked, used, DOOR_WAIT, wall);
         // Shut and not yet used: use it. Open: through.
         assert_eq!(at_door(false, false, None, 10.0), AtDoor::Use);
         assert_eq!(at_door(true, false, Some((10.0, 1)), 11.0), AtDoor::Through);
@@ -5143,8 +5388,8 @@ mod tests {
 
     /// A walk at a door: the clock turned by hand, half a second a frame, and the routes answered
     /// by hand, as the planning would with the door planned round or not.
-    /// A journey waiting at the second of two portals, 2 s after the first set the character down,
-    /// that uses a refused portal again or not (`again`).
+    /// A journey at the second of two portals, 2 s after the first set the character down, that
+    /// waits the server's delay out.
     mod at_a_second_portal {
         use super::*;
 
@@ -5165,17 +5410,14 @@ mod tests {
             }
         }
 
-        pub(super) fn waiting(again: bool) -> Travel {
+        pub(super) fn waiting() -> Travel {
             let mut travel = Travel::new(StoreFiles::default());
             travel.planning = Some(Planning::held());
             travel.sighted.push(PortalSeen {
                 id: PORTAL,
                 sighting: sighting(),
             });
-            let allow = TravelAllow {
-                retry_portals: again,
-                ..TravelAllow::default()
-            };
+            let allow = TravelAllow::default();
             let target = TravelTarget::Place(at(90.0));
             travel.trip = Some(Trip::new(1, Purpose::Go, target, allow, 0.0, 0.0));
             // The first portal lands at 10 s, and the walk to the second takes 2 s.
@@ -5190,9 +5432,7 @@ mod tests {
             };
             travel.wait_frame(&at(0.0), true, &first, &watch, &mut Vec::new());
             travel.wall = 12.0;
-            let mut out = Vec::new();
-            travel.use_portal(&at(0.0), &at(1.0), &mut out);
-            assert_eq!(uses(&out), 1, "premise: the portal is used");
+            travel.set_step(Step::Approach { portal: at(1.0) });
             travel
         }
 
@@ -5225,16 +5465,17 @@ mod tests {
     }
 
     #[test]
-    fn a_portal_refused_too_soon_after_another_is_used_again_when_the_time_is_up() {
+    fn a_portal_at_the_last_ones_exit_is_used_once_the_servers_delay_is_over() {
         use at_a_second_portal::*;
-        let mut travel = waiting(true);
-        travel.portal_too_recent(&at(0.0), &mut Vec::new());
-        // Touched and used, the portal is refused twice.
-        travel.portal_too_recent(&at(0.0), &mut Vec::new());
+        let mut travel = waiting();
+        // Its object may come in only after the landing: it is not taken for gone meanwhile.
+        let seen = std::mem::take(&mut travel.sighted);
+        assert_eq!(frames(&mut travel, &at(0.0), 13.0), 0);
+        travel.sighted = seen;
         assert_eq!(frames(&mut travel, &at(0.0), 13.5), 0, "not before");
-        assert_eq!(frames(&mut travel, &at(0.0), 20.0), 1, "once more after it");
+        assert_eq!(frames(&mut travel, &at(0.0), 20.0), 1, "once after it");
         assert!(!refused(&travel), "nothing is kept against the portal");
-        // This time it sends the character on, and is learned.
+        // It sends the character on, and is learned.
         travel.take_events();
         travel.trip_frame(&at(80.0), true, &mut Vec::new());
         let events = travel.take_events();
@@ -5246,20 +5487,37 @@ mod tests {
             )),
             "{events:?}"
         );
-        assert!(
-            !events
-                .iter()
-                .any(|e| matches!(e, TravelEvent::Failed { .. })),
-            "{events:?}"
-        );
     }
 
     #[test]
-    fn a_portal_refused_too_soon_twice_ends_the_journey_and_is_not_kept_as_refused() {
+    fn a_portal_touched_too_soon_is_used_only_when_the_server_would_tell_a_refusal_again() {
         use at_a_second_portal::*;
-        let mut travel = waiting(true);
+        let mut travel = waiting();
+        // Touched on the way: told now, a use refused within 3.5 s of it would be refused unsaid.
         travel.portal_too_recent(&at(0.0), &mut Vec::new());
-        assert_eq!(frames(&mut travel, &at(0.0), 14.0), 1);
+        assert_eq!(frames(&mut travel, &at(0.0), 15.5), 0);
+        assert_eq!(frames(&mut travel, &at(0.0), 16.0), 1);
+    }
+
+    #[test]
+    fn a_portal_refused_as_too_soon_is_used_again_and_never_kept_as_refused() {
+        use at_a_second_portal::*;
+        let mut travel = waiting();
+        assert_eq!(frames(&mut travel, &at(0.0), 13.75), 1);
+        // Told so as late as the wait for a portal has almost run out: used again all the same.
+        assert_eq!(frames(&mut travel, &at(0.0), 28.0), 0);
+        travel.portal_too_recent(&at(0.0), &mut Vec::new());
+        // Touched and used, the portal is refused twice.
+        travel.portal_too_recent(&at(0.0), &mut Vec::new());
+        assert_eq!(frames(&mut travel, &at(0.0), 31.5), 0);
+        assert_eq!(frames(&mut travel, &at(0.0), 32.0), 1);
+        assert!(!refused(&travel));
+        // Refused so time after time, the journey ends saying so.
+        for _ in 2..TOO_SOON_MOST {
+            travel.portal_too_recent(&at(0.0), &mut Vec::new());
+            let until = travel.wall + 4.0;
+            assert_eq!(frames(&mut travel, &at(0.0), until), 1);
+        }
         travel.portal_too_recent(&at(0.0), &mut Vec::new());
         assert!(travel.trip.is_none());
         assert_eq!(
@@ -5267,15 +5525,6 @@ mod tests {
             Some("teleported_too_recently")
         );
         assert!(!refused(&travel));
-    }
-
-    #[test]
-    fn a_journey_that_does_not_use_a_portal_again_waits_the_refusal_out() {
-        use at_a_second_portal::*;
-        let mut travel = waiting(false);
-        travel.portal_too_recent(&at(0.0), &mut Vec::new());
-        assert_eq!(frames(&mut travel, &at(0.0), 28.0), 0);
-        assert!(refused(&travel), "kept as refused, as before");
     }
 
     mod at_a_door {
@@ -5656,6 +5905,66 @@ mod tests {
         let why = walk.until_it_ends(at_a_door::only_through_it);
         assert_eq!(why.as_deref(), Some(DOOR_SHUT));
         assert_eq!(walk.uses, 1, "a locked door is not tried again");
+    }
+
+    /// Another journey to the same shut door, as [`at_a_door::Walk::new`] begins one.
+    fn another_journey(walk: &mut at_a_door::Walk) {
+        walk.travel.trip = None;
+        walk.door_is(DoorState::Closed);
+        walk.travel.trip = at_a_door::Walk::new().travel.trip;
+    }
+
+    #[test]
+    fn a_door_answered_as_locked_is_remembered_by_the_next_journey_until_it_is_unlocked() {
+        let mut walk = at_a_door::Walk::new();
+        walk.frame(at_a_door::only_through_it);
+        walk.travel.door_answered_locked(at_a_door::DOOR);
+        walk.until_it_ends(at_a_door::only_through_it);
+        another_journey(&mut walk);
+        let why = walk.until_it_ends(at_a_door::only_through_it);
+        assert_eq!(why.as_deref(), Some(DOOR_SHUT));
+        assert_eq!(walk.uses, 1, "not used again to hear the same");
+        // Unlocked, seen open or a while later, it is used again.
+        walk.travel.door_unlocked(at_a_door::DOOR);
+        another_journey(&mut walk);
+        walk.frame(at_a_door::only_through_it);
+        assert_eq!(walk.uses, 2, "unlocked");
+        walk.travel.door_answered_locked(at_a_door::DOOR);
+        walk.door_is(DoorState::Open);
+        another_journey(&mut walk);
+        walk.frame(at_a_door::only_through_it);
+        assert_eq!(walk.uses, 3, "seen open since");
+        walk.travel.door_answered_locked(at_a_door::DOOR);
+        walk.wall += DOOR_REMEMBERED + 1.0;
+        another_journey(&mut walk);
+        walk.frame(at_a_door::only_through_it);
+        assert_eq!(walk.uses, 4, "a while later");
+    }
+
+    /// Fort Tethana's gate: the walk talks to the sentry, waits for the gate and goes through.
+    #[test]
+    fn a_door_someone_opens_is_opened_by_talking_to_them() {
+        const SENTRY: ObjectId = ObjectId(0x7A9B_4043);
+        let mut walk = at_a_door::Walk::new();
+        // The door itself was used before, and answered as locked.
+        walk.travel.door_answered_locked(at_a_door::DOOR);
+        walk.travel
+            .set_door_openers(BTreeMap::from([(at_a_door::DOOR.0, SENTRY)]));
+        let mut out = Vec::new();
+        walk.travel.trip_frame(&at_a_door::at(0.0), true, &mut out);
+        assert!(out.contains(&TravelCommand::Use(SENTRY)), "{out:?}");
+        // They take a few seconds; nothing is used meanwhile.
+        for _ in 0..12 {
+            walk.frame(at_a_door::only_through_it);
+        }
+        assert_eq!(walk.uses, 0, "the door itself is never used");
+        assert!(!walk.planned_round());
+        walk.door_is(DoorState::Open);
+        walk.frame(at_a_door::only_through_it);
+        walk.frame(at_a_door::only_through_it);
+        let t = walk.travel.trip.as_ref().expect("the journey goes on");
+        assert!(t.door.is_none(), "through");
+        assert_eq!(t.follower.as_ref().map(Follower::next_waypoint), Some(2));
     }
 
     #[test]
@@ -6170,6 +6479,7 @@ mod tests {
                     portals: Vec::new(),
                     world: Some(String::from("frames")),
                     player_input: false,
+                    approach: Approach::None,
                     fizzled: false,
                     too_recent: false,
                     object: &object,
@@ -6288,6 +6598,7 @@ mod tests {
                 portals: Vec::new(),
                 world: Some(String::from("use range")),
                 player_input: false,
+                approach: Approach::None,
                 fizzled: false,
                 too_recent: false,
                 object: &object,
@@ -6385,6 +6696,7 @@ mod tests {
                 portals: Vec::new(),
                 world: Some(String::from("rooms")),
                 player_input: false,
+                approach: Approach::None,
                 fizzled: false,
                 too_recent: false,
                 object: &object,
@@ -6502,6 +6814,7 @@ mod tests {
                     portals: Vec::new(),
                     world: Some(String::from("patrol")),
                     player_input: false,
+                    approach: Approach::None,
                     fizzled: false,
                     too_recent: false,
                     object: &object,

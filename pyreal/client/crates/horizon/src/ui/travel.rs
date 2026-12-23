@@ -2,10 +2,12 @@
 //! worked out by the client's journey planner (the one plugins' journeys use) and handed to
 //! RynthSuite's Navigation window as a new route to look at, edit, save and start. It is offered
 //! only while the Navigation window is ([`crate::ui::panels::Windows::offers`]), and a world can
-//! turn it off with the feature [`FEATURE`].
+//! turn it off with the feature [`FEATURE`]. For the place the character is already on the way to it
+//! reads [`NAVIGATION`] and shows that journey.
 
 use crate::ui::panels::map::{Place, PlaceKind};
 use crate::ui::panels::navigation::{MapSpot, NavPlanned, PlannedStep};
+use crate::ui::waypoint::Waypoint;
 use pyreal_client_runtime::travel::TravelLeg;
 use pyreal_primitives::Position;
 
@@ -13,6 +15,13 @@ use pyreal_primitives::Position;
 pub const FEATURE: &str = "travel";
 /// What the Map's menu, the Navigation card and the key binding call it.
 pub const NAVIGATE: &str = "Navigate";
+/// What they call it for the place the character is already on the way to.
+pub const NAVIGATION: &str = "Navigation";
+/// The tooltips of the two.
+pub const NAVIGATE_SAYS: &str =
+    "Plan a route to this place and show it in the Navigation window. Start walks it.";
+pub const NAVIGATION_SAYS: &str =
+    "You are on the way to this place. Show the route and your progress in the Navigation window.";
 /// The most places the search lists.
 pub const MOST_FOUND: usize = 6;
 /// The tooltip of a Navigate a world turns off.
@@ -25,6 +34,8 @@ pub const COMMAND_RECALL_MS: u32 = 20_000;
 /// How near, in metres, the plan's last step must end to the place for it to stand as the last
 /// step.
 const DESTINATION_REACH: f64 = 5.0;
+/// How far apart, in metres, two lists may put a place of one name: coordinates written to a tenth.
+const SAME_NAME_REACH: f64 = 24.0;
 
 /// A place to go to.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,6 +43,40 @@ pub struct Destination {
     pub name: String,
     pub ns: f64,
     pub ew: f64,
+}
+
+impl From<&Waypoint> for Destination {
+    fn from(w: &Waypoint) -> Self {
+        Self {
+            name: w.label(),
+            ns: w.ns,
+            ew: w.ew,
+        }
+    }
+}
+
+impl Destination {
+    /// Whether `other` is this place, from whichever list each came: the same spot, or a place of
+    /// the same name as near as written coordinates tell.
+    #[must_use]
+    pub fn is_same_place(&self, other: &Self) -> bool {
+        let apart = pyreal_primitives::num::math::hypot(self.ns - other.ns, self.ew - other.ew)
+            * crate::ui::waypoint::METRES_PER_UNIT;
+        // A spot with no name goes by its coordinates, which its neighbours share.
+        let named = self.name != pyreal_client_model::cmd::waypoint::place_text(self.ns, self.ew);
+        apart <= DESTINATION_REACH
+            || (named && apart <= SAME_NAME_REACH && self.name.eq_ignore_ascii_case(&other.name))
+    }
+}
+
+/// Navigate as a place's button or menu row shows it ([`crate::ui::panels::Windows::navigate_button`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NavigateButton {
+    /// [`NAVIGATE`], or [`NAVIGATION`] while the character is on the way there.
+    pub label: &'static str,
+    pub enabled: bool,
+    /// Its tooltip: what it does, or why it is greyed.
+    pub says: &'static str,
 }
 
 /// Navigate waiting for the planner: where to, how many plans had been answered when it asked,
@@ -51,6 +96,11 @@ pub struct Navigate {
     pub pending: Option<Pending>,
     /// What `@travel` named, to look up when the interface next draws.
     pub typed: Option<String>,
+    /// To Waypoint was picked in the Navigation window's route list: planned afresh, on the way
+    /// there or not.
+    pub replan: bool,
+    /// Where the route to the waypoint last made leads.
+    pub journey: Option<Destination>,
     /// The last plan was walked once made, without a press of Start (Go To My Corpse).
     pub walks: bool,
     /// Navigate's controls this frame by name, and the lines they showed, for tests.
@@ -114,6 +164,8 @@ pub fn find(places: &[Place], typed: &str) -> Vec<Destination> {
 pub struct TravelState {
     /// The last plan answered: its legs, or why there was no way.
     pub plan: Option<Result<Vec<TravelLeg>, String>>,
+    /// Where that plan ends: a place to stand at the place asked for, beside a portal it lies on.
+    pub to: Option<Position>,
     /// How many of the interface's plans have been answered.
     pub answers: u32,
 }
@@ -129,6 +181,7 @@ impl TravelState {
                 continue;
             }
             self.answers += 1;
+            self.to = plan.as_ref().ok().and_then(|p| p.to);
             self.plan = Some(match plan {
                 Ok(plan) => Ok(plan.legs.clone()),
                 Err(why) => Err(no_way(why)),
@@ -142,7 +195,30 @@ pub const NATIVE_TRIP: u64 = pyreal_client_runtime::travel::NATIVE_TRIP;
 
 /// Why a plan found no way, in a sentence.
 fn no_way(reason: &str) -> String {
-    match reason.split(':').next().unwrap_or(reason) {
+    let words: Vec<&str> = reason.splitn(4, ':').collect();
+    match words[0] {
+        "no_path" if words.get(1) == Some(&"out") => {
+            "No known portal or path leads out of the area you are in.".to_owned()
+        }
+        "no_path" if words.get(1) == Some(&"in") => {
+            "No known portal or path leads into that area.".to_owned()
+        }
+        "no_path" if words.len() == 4 => {
+            let asks = match words[2].split_once(' ') {
+                Some(("min", level)) => format!("which admits levels {level} and up"),
+                Some(("max", level)) => format!("which admits levels up to {level}"),
+                Some(("status", "pk")) => "which turns away player killers".to_owned(),
+                Some(("status", "pklite")) => "which turns away lite player killers".to_owned(),
+                Some(("status", _)) => "which admits only player killers".to_owned(),
+                Some(("turned", _)) => "which turned your character away before".to_owned(),
+                _ => match words[2] {
+                    "temporary" => "which only opens at times",
+                    _ => "which is closed",
+                }
+                .to_owned(),
+            };
+            format!("The way there goes through {}, {asks}.", words[3])
+        }
         "no_path" => "No known route to this destination.".to_owned(),
         "no_route" => "No walking route to this destination.".to_owned(),
         "only_by_drop" => "The only route involves fall damage.".to_owned(),
@@ -162,12 +238,16 @@ pub fn navigate_allowed(state: &crate::ui::game::GameState) -> (bool, bool) {
     )
 }
 
-/// The planner's request for the way to `to`: portals and recalls, and recall spells when
-/// `spells`.
+/// The planner's request for the way to `to`, which stands `at` when that is known and else on the
+/// land there: portals and recalls, and recall spells when `spells`.
 #[must_use]
-pub fn plan_request(to: &Destination, spells: bool) -> Option<pyreal_client_contract::UiRequest> {
+pub fn plan_request(
+    to: &Destination,
+    at: Option<Position>,
+    spells: bool,
+) -> Option<pyreal_client_contract::UiRequest> {
     Some(pyreal_client_contract::UiRequest::TravelPlan {
-        target: crate::ui::panels::map::position_at(to.ns, to.ew)?,
+        target: at.or_else(|| crate::ui::panels::map::position_at(to.ns, to.ew))?,
         portals: true,
         recalls: true,
         spells,
@@ -194,8 +274,14 @@ const ONTO_PORTAL: f64 = 3.0;
 const SHORT_OF_PORTAL: f64 = 6.0;
 
 /// The walk ending last in `steps`, from `from`, stopped short of the portal at `portal` when it
-/// ends on it; left out when it is no longer than that.
-fn stop_short(steps: &mut Vec<PlannedStep>, from: MapSpot, portal: MapSpot) {
+/// ends on it: at `stand` and its cell when the plan found one, else on the line to it. Left out
+/// when it is no longer than that.
+fn stop_short(
+    steps: &mut Vec<PlannedStep>,
+    from: MapSpot,
+    portal: MapSpot,
+    stand: Option<(MapSpot, Option<u32>)>,
+) {
     let Some((NavPlanned::Point, end, _)) = steps.last() else {
         return;
     };
@@ -213,8 +299,14 @@ fn stop_short(steps: &mut Vec<PlannedStep>, from: MapSpot, portal: MapSpot) {
         steps.pop();
         return;
     }
-    let (pe, pn, _) = portal.metres();
     let (_, _, up) = end.metres();
+    if let Some((at, cell)) = stand {
+        if let Some(last) = steps.last_mut() {
+            (last.1, last.2) = (at, cell);
+        }
+        return;
+    }
+    let (pe, pn, _) = portal.metres();
     let back = SHORT_OF_PORTAL / walk;
     let short = MapSpot::of(pe - we * back, pn - wn * back, up);
     if let Some(last) = steps.last_mut() {
@@ -262,9 +354,16 @@ pub fn route_of(
                 out.steps.push((NavPlanned::Point, at, cell));
             }
             TravelLeg::Door { .. } => {}
-            TravelLeg::Portal { name, from, to, .. } => {
+            TravelLeg::Portal {
+                name,
+                from,
+                to,
+                stand,
+                ..
+            } => {
                 (at, cell) = (spot(from), dungeon_cell(from));
-                stop_short(&mut out.steps, walked_from, at);
+                let stand = stand.as_ref().map(|s| (spot(s), dungeon_cell(s)));
+                stop_short(&mut out.steps, walked_from, at, stand);
                 let exit = to.as_ref().map_or(at, spot);
                 out.steps.push((
                     NavPlanned::Portal {
@@ -373,6 +472,7 @@ mod tests {
                 path: Vec::new(),
             }],
             seconds: 30.0,
+            to: None,
         };
         let mut t = TravelState::default();
         t.follow(&TravelStatus {
@@ -407,6 +507,72 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_with_no_way_says_what_is_in_it() {
+        for (why, says) in [
+            (
+                "no_path:out",
+                "No known portal or path leads out of the area you are in.",
+            ),
+            (
+                "no_path:in",
+                "No known portal or path leads into that area.",
+            ),
+            (
+                "no_path:refused:min 130:Vissidal: North",
+                "The way there goes through Vissidal: North, which admits levels 130 and up.",
+            ),
+            (
+                "no_path:refused:max 40:Training Hall",
+                "The way there goes through Training Hall, which admits levels up to 40.",
+            ),
+            (
+                "no_path:refused:status npk:Arena",
+                "The way there goes through Arena, which admits only player killers.",
+            ),
+            (
+                "no_path:refused:closed:Old Gate",
+                "The way there goes through Old Gate, which is closed.",
+            ),
+            ("no_path", "No known route to this destination."),
+        ] {
+            assert_eq!(no_way(why), says);
+        }
+    }
+
+    #[test]
+    fn a_walk_onto_a_portal_ends_where_the_plan_found_to_stand() {
+        let here = spot_of(&at(29.0, 26.0), &flat);
+        let target = spot_of(&at(10.0, 10.0), &flat);
+        let portal = at(29.94, 26.36);
+        // Past the portal, not on the way to it.
+        let stand = at(29.965, 26.36);
+        let legs = vec![
+            TravelLeg::Walk {
+                to: portal,
+                path: Vec::new(),
+            },
+            TravelLeg::Portal {
+                name: "Portal to Town Network".into(),
+                wcid: None,
+                from: portal,
+                to: Some(at(10.0, 10.0)),
+                source: EdgeSource::Published,
+                stand: Some(stand),
+            },
+        ];
+        let r = route_of(&legs, Some(here), target, &flat);
+        assert_eq!(
+            r.steps[0],
+            (NavPlanned::Point, spot_of(&stand, &flat), None)
+        );
+        assert_eq!(
+            r.steps[1].1,
+            spot_of(&portal, &flat),
+            "used where it stands"
+        );
+    }
+
+    #[test]
     fn a_plan_becomes_waypoints_a_portal_by_name_and_recalls_with_the_place_last() {
         let here = spot_of(&at(42.0, 33.0), &flat);
         let target = spot_of(&at(-21.0, 2.0), &flat);
@@ -431,6 +597,7 @@ mod tests {
                 from: at(40.1, 30.2),
                 to: Some(at(-21.5, 1.8)),
                 source: EdgeSource::Learned,
+                stand: None,
             },
             TravelLeg::Recall {
                 name: "Lifestone".into(),
@@ -487,6 +654,7 @@ mod tests {
             from,
             to: Some(to),
             source: EdgeSource::Hint,
+            stand: None,
         };
         let walk = |to: Position| TravelLeg::Walk {
             to,
@@ -523,6 +691,7 @@ mod tests {
             from,
             to: Some(to),
             source: EdgeSource::Learned,
+            stand: None,
         };
         let walk = |to: Position| TravelLeg::Walk {
             to,
@@ -611,6 +780,22 @@ mod tests {
         assert!((ns - 42.27).abs() < 1e-6 && (ew - 33.31).abs() < 1e-6);
         assert_eq!(p.cell.0 >> 16, 0xA9B4);
         assert!(crate::ui::panels::map::position_at(200.0, 0.0).is_none());
+    }
+
+    #[test]
+    fn a_place_is_the_same_from_any_list_and_its_neighbours_are_not() {
+        let to = |name: &str, ns: f64, ew: f64| Destination {
+            name: name.into(),
+            ns,
+            ew,
+        };
+        let well = to("The Well", 42.13, 33.57);
+        assert!(well.is_same_place(&to("the well", 42.1, 33.6)), "a tenth");
+        assert!(well.is_same_place(&to("42.1N 33.6E", 42.14, 33.57)), "2 m");
+        assert!(!well.is_same_place(&to("The Smith", 42.1, 33.6)));
+        assert!(!well.is_same_place(&to("The Well", 42.3, 33.57)));
+        // Two spots with no name share their written coordinates.
+        assert!(!to("42.1N 33.6E", 42.13, 33.57).is_same_place(&to("42.1N 33.6E", 42.1, 33.6)));
     }
 
     #[test]

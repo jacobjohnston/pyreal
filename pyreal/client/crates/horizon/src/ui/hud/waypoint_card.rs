@@ -1,6 +1,6 @@
 //! The Navigation card under the radar: the route automation walks or records, with the step walked
 //! to, the way to it on a compass, the step after it and how far is left, and the waypoint followed,
-//! with Navigate (while RynthSuite is on), and End Navigation while a route is walked or Clear
+//! with Navigate (while RynthSuite is on; Navigation while on the way there), and End Navigation while a route is walked or Clear
 //! Waypoint while only the waypoint is followed. A HUD layout element of its own ("waypoint"); the trackers
 //! under the radar stand under it while it is at its own place.
 
@@ -11,7 +11,6 @@ use crate::ui::game::GameState;
 use crate::ui::kit::{self, Ctx};
 use crate::ui::paint::{Align, Painter, TextStyle};
 use crate::ui::panels::Windows;
-use crate::ui::travel::{Destination, REFUSED};
 use crate::ui::waypoint::distance_text;
 use crate::ui::Outcome;
 use pyreal_client_model::cmd::waypoint::place_text;
@@ -24,10 +23,10 @@ pub const WIDTH: f32 = 250.0;
 pub const HEIGHT: f32 = 150.0;
 pub const TOP: f32 = 272.0;
 /// The card's buttons, top to bottom.
-pub const NAVIGATE: &str = crate::ui::travel::NAVIGATE;
+pub use crate::ui::travel::{NAVIGATE, NAVIGATION};
 pub const END: &str = "End Navigation";
 pub const CLEAR: &str = "Clear Waypoint";
-/// A button: its label, whether it can be pressed, and why not.
+/// A button: its label, whether it can be pressed, and its tooltip.
 type Button = (&'static str, bool, Option<&'static str>);
 
 /// The compass's size beside the route's lines, and beside a waypoint alone, in layout units.
@@ -274,17 +273,13 @@ impl Hud {
                 }
                 self.tip("Waypoint", lines);
             }
-            // Navigate centred on a row; greyed when the world turns it off.
-            let mut row: Vec<Button> = Vec::new();
-            if windows.offers_navigate() {
-                let ok = crate::ui::travel::navigate_allowed(state).0;
-                row.push((NAVIGATE, ok, (!ok).then_some(REFUSED)));
-            }
-            if row.is_empty() {
-                y + 46.0 * k
-            } else {
-                centred(p, row, y + 46.0 * k);
-                y + 78.0 * k
+            // Navigate, or Navigation, centred on a row.
+            match windows.navigate_button(&w.into(), state) {
+                Some(b) => {
+                    centred(p, vec![(b.label, b.enabled, Some(b.says))], y + 46.0 * k);
+                    y + 78.0 * k
+                }
+                None => y + 46.0 * k,
             }
         } else {
             y + 6.0 * k
@@ -297,27 +292,20 @@ impl Hud {
             vec![(if walking { END } else { CLEAR }, true, None)],
             end_y,
         );
-        for ((label, enabled, why), b) in placed {
+        for ((label, enabled, says), b) in placed {
             windows.navigate.controls.push((label.to_owned(), b));
             windows.navigate.texts.push(label.to_owned());
-            if let (Some(why), true) = (why, ctx.over(&b)) {
-                windows.navigate.texts.push(why.to_owned());
-                self.tip(label, vec![why.to_owned()]);
+            if let (Some(says), true) = (says, ctx.over(&b)) {
+                windows.navigate.texts.push(says.to_owned());
+                self.tip(label, vec![says.to_owned()]);
             }
             if !kit::button(p, ctx, b, label, enabled) {
                 continue;
             }
             match (label, &waypoint) {
-                (NAVIGATE, Some(w)) => windows.navigate(
-                    Destination {
-                        name: w.label(),
-                        ns: w.ns,
-                        ew: w.ew,
-                    },
-                    state,
-                    ctx.time,
-                    out,
-                ),
+                (NAVIGATE | NAVIGATION, Some(w)) => {
+                    windows.navigate_pressed(w.into(), state, ctx.time, out);
+                }
                 (CLEAR, _) => windows.waypoints.clear(),
                 _ => windows.end_navigation(),
             }

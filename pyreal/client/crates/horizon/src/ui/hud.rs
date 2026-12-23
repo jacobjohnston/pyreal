@@ -768,13 +768,8 @@ impl Hud {
                 } else if action == pyreal_client_contract::actions::pyreal::TOGGLE_SENSE.0 {
                     windows.toggle_sense(ctx.time);
                 } else if action == pyreal_client_contract::actions::pyreal::NAVIGATE.0 {
-                    if let Some(w) = windows.waypoints.active.clone() {
-                        let to = crate::ui::travel::Destination {
-                            name: w.label(),
-                            ns: w.ns,
-                            ew: w.ew,
-                        };
-                        windows.navigate(to, state, ctx.time, out);
+                    if let Some(w) = &windows.waypoints.active {
+                        windows.navigate_pressed(w.into(), state, ctx.time, out);
                     }
                 } else if (id != WindowId::Admin || state.is_admin)
                     && !key_surface(action).is_some_and(|s| windows.refuses(s))
@@ -2963,23 +2958,31 @@ impl Hud {
         if let Some(l) = t.level {
             label = format!("Lv{l} {label}");
         }
-        p.text(&name, x, y - 26.0 * k, &label);
         let assessed = state.assessed.get(&t.id).and_then(|a| a.max_health);
-        if let Some((full, mut s)) = target_health(t) {
+        let health = target_health(t).map(|(full, mut s)| {
             if let Some(max) = assessed {
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 // LINT-OK: health.
                 let now = (full * max as f32).round() as u32;
                 s = format!("{now} / {max}");
             }
+            let style = TextStyle::new(Family::BarNumbers, 16.0, 0xFFFF_FFFF).edge(0xFF33_2211);
+            let width = p.measure(&style, &s);
+            (full, s, style, width)
+        });
+        // The name keeps clear of the health on its line, cut short where they would meet.
+        let room = health
+            .as_ref()
+            .map_or(f32::INFINITY, |h| w - h.3 - 10.0 * k);
+        let shown = p.fit(&name, &label, room);
+        p.text(&name, x, y - 26.0 * k, &shown);
+        if let Some((full, s, style, width)) = health {
             let fill: Argb = match t.relation {
                 Relation::Hostile | Relation::Engaged => 0xFFD6_4B3A,
                 _ => 0xFF6E_CB5C,
             };
             kit::gauge(p, bar, full, fill);
-            let pct = TextStyle::new(Family::BarNumbers, 16.0, 0xFFFF_FFFF).edge(0xFF33_2211);
-            let pw = p.measure(&pct, &s);
-            p.text(&pct, bar.right() - pw, y - 22.0 * k, &s);
+            p.text(&style, bar.right() - width, y - 22.0 * k, &s);
         }
         // The player's own debuffs on it under the bar, as its nameplate shows them.
         let debuffs = self
@@ -3016,8 +3019,9 @@ impl Hud {
                 .as_ref()
                 .filter(|(id, _)| *id == t.id && windows.monster_weaknesses)
                 .map(|(_, w)| w.clone());
-            if let Some(w) = weak {
-                self.tip(t.name.clone(), vec![w]);
+            // And its whole name, where the bar cuts it short.
+            if weak.is_some() || shown != label {
+                self.tip(t.name.clone(), weak.into_iter().collect());
             }
         }
         if self.alt.is_none() && ctx.input.right_clicked(&whole) {

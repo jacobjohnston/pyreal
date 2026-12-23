@@ -11,7 +11,7 @@
 //! `pyreal-navigation` for its journeys and `pyreal-audio` for its game sounds, with `toml` for
 //! the conformance cases' expectations), the automation engine the host runs
 //! (`pyreal-automation`), and for the bot simulator `pyreal-world-data` (dungeons from the
-//! retail data).
+//! retail data) and `pyreal-horizon` (Navigate's own planning).
 //! **Used by** nothing: it is a workspace member only so its tests are built and run.
 //!
 //! **Must never** be depended on from any crate's `src/` or from `tools/`, and it holds no oracle
@@ -60,6 +60,7 @@ pub mod golden;
 pub mod inbound;
 pub mod input_steps;
 mod login;
+pub mod nav_sweep;
 pub mod outbound;
 pub mod player;
 pub mod plugin_reference;

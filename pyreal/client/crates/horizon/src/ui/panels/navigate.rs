@@ -2,6 +2,7 @@
 //! opened in RynthSuite's Navigation window as its To Waypoint route, which Hunting a route walks
 //! with no file. It is asked from the Map, the Navigation card, its key, `@travel` and To Waypoint
 //! in the Navigation window's route list, and by Go To My Corpse, whose route is walked at once.
+//! A place's button is [`Windows::navigate_button`], and its press [`Windows::navigate_pressed`].
 
 use pyreal_plugin_api::BotFeature;
 
@@ -11,15 +12,84 @@ use super::{WindowId, Windows};
 use crate::art::Art;
 use crate::ui::game::GameState;
 use crate::ui::travel::{
-    find, navigate_allowed, plan_request, route_of, spot_of, Destination, Pending, PLAN_WAIT,
+    find, navigate_allowed, plan_request, route_of, spot_of, Destination, NavigateButton, Pending,
+    NAVIGATE, NAVIGATE_SAYS, NAVIGATION, NAVIGATION_SAYS, PLAN_WAIT, REFUSED,
 };
 use crate::ui::Outcome;
+use pyreal_primitives::Position;
+
+/// How near a place on a list is to a spot for it to stand there, metres.
+const SAME_SPOT: f64 = 2.0;
 
 impl Windows {
     /// Whether Navigate is offered: while RynthSuite's Navigation window is.
     #[must_use]
     pub fn offers_navigate(&self) -> bool {
         self.offers(WindowId::Navigation)
+    }
+
+    /// Whether the character is on the way to `to`: the route there is walked, paused or waiting at
+    /// a portal, or is planned and will be walked with no press of Start.
+    #[must_use]
+    pub fn navigating_to(&self, to: &Destination) -> bool {
+        let a = &self.automation.view;
+        let hunt = &a.combat.hunt;
+        let on = a
+            .features
+            .get(&BotFeature::CombatRoute)
+            .is_some_and(|v| v.on);
+        let n = &self.navigate;
+        let walked = n
+            .journey
+            .as_ref()
+            .filter(|_| on && hunt.to_waypoint)
+            .is_some_and(|j| j.is_same_place(to));
+        let planned = n
+            .pending
+            .as_ref()
+            .filter(|p| p.start || (on && hunt.meta_says.is_none()))
+            .is_some_and(|p| p.to.is_same_place(to));
+        walked || planned
+    }
+
+    /// The button or menu row Navigate has for `to`: Navigation while the character is on the way
+    /// there, else Navigate, greyed where the world turns it off. `None` while it isn't offered.
+    #[must_use]
+    pub fn navigate_button(&self, to: &Destination, state: &GameState) -> Option<NavigateButton> {
+        if !self.offers_navigate() {
+            return None;
+        }
+        Some(if self.navigating_to(to) {
+            NavigateButton {
+                label: NAVIGATION,
+                enabled: true,
+                says: NAVIGATION_SAYS,
+            }
+        } else {
+            let enabled = navigate_allowed(state).0;
+            NavigateButton {
+                label: NAVIGATE,
+                enabled,
+                says: if enabled { NAVIGATE_SAYS } else { REFUSED },
+            }
+        })
+    }
+
+    /// [`Self::navigate_button`] pressed: the Navigation window opened on the journey under way to
+    /// `to`, which goes on as it was, else [`Self::navigate`].
+    pub fn navigate_pressed(
+        &mut self,
+        to: Destination,
+        state: &GameState,
+        now: f64,
+        out: &mut Outcome,
+    ) {
+        if self.navigating_to(&to) {
+            self.navigation.note = None;
+            self.open(WindowId::Navigation, now);
+        } else {
+            self.navigate(to, state, now, out);
+        }
     }
 
     /// Navigate to `to`: it is made the waypoint, the way there is asked of the planner, and once
@@ -54,7 +124,7 @@ impl Windows {
                 name: Some(to.name.clone()),
             });
         }
-        let Some(ask) = plan_request(&to, spells) else {
+        let Some(ask) = plan_request(&to, self.stands_at(&to), spells) else {
             return;
         };
         out.requests.push(ask);
@@ -65,6 +135,39 @@ impl Windows {
             asked_at: now,
             start,
         });
+    }
+
+    /// Where `to` stands, in its cell and at its height, when it is the corpse marked on the land
+    /// or one of the world's places: the one of its name, else the nearest.
+    fn stands_at(&self, to: &Destination) -> Option<Position> {
+        let off = |ns: f64, ew: f64| {
+            pyreal_primitives::num::math::hypot(ns - to.ns, ew - to.ew)
+                * crate::ui::waypoint::METRES_PER_UNIT
+        };
+        if let Some(c) = self.waypoints.corpse.active {
+            if let (false, Some(cell), Some(z)) = (c.in_dungeon, c.cell, c.z) {
+                if off(c.ns, c.ew) <= SAME_SPOT {
+                    let (x, y) = super::map::local_in(cell, c.ns, c.ew);
+                    return Some(Position::new(
+                        pyreal_primitives::CellId(cell),
+                        pyreal_primitives::Frame::new(
+                            pyreal_primitives::Vec3::new(x, y, z),
+                            pyreal_primitives::Quat::IDENTITY,
+                        ),
+                    ));
+                }
+            }
+        }
+        self.map_view
+            .places_read()
+            .iter()
+            .filter_map(|p| Some((p, off(p.ns, p.ew), p.at?)))
+            .filter(|(_, off, _)| *off <= SAME_SPOT)
+            .min_by(|(a, x, _), (b, y, _)| {
+                let other = |p: &super::map::Place| !p.name.eq_ignore_ascii_case(&to.name);
+                other(a).cmp(&other(b)).then(x.total_cmp(y))
+            })
+            .map(|(_, _, at)| at)
     }
 
     /// Whether a walk Navigate started by itself is planned or under way: Hunting a route on with
@@ -92,9 +195,9 @@ impl Windows {
         });
     }
 
-    /// `@travel`, with what was typed after it: Navigate to the first place it finds, or to the
-    /// waypoint when nothing was typed. Answered as a command it does not know while Navigate
-    /// isn't offered.
+    /// `@travel`, with what was typed after it: Navigate pressed for the first place it finds, or
+    /// for the waypoint when nothing was typed. Answered as a command it does not know while
+    /// Navigate isn't offered.
     pub fn travel_command(&mut self, to: &str) -> String {
         if !self.offers_navigate() {
             return pyreal_client_model::cmd::help::UNKNOWN_COMMAND.to_owned();
@@ -110,20 +213,21 @@ impl Windows {
     /// Follow Navigate: a typed `@travel` is looked up, and a plan answered is opened in the
     /// Navigation window as a new route, or its reason shown there when there is no way.
     pub fn follow_navigate(&mut self, art: &Art, state: &GameState, now: f64, out: &mut Outcome) {
+        if std::mem::take(&mut self.navigate.replan) {
+            if let Some(to) = self.waypoints.active.as_ref().map(Destination::from) {
+                self.navigate(to, state, now, out);
+            }
+        }
         if let Some(typed) = self.navigate.typed.take() {
             let to = if typed.is_empty() {
-                self.waypoints.active.as_ref().map(|w| Destination {
-                    name: w.label(),
-                    ns: w.ns,
-                    ew: w.ew,
-                })
+                self.waypoints.active.as_ref().map(Destination::from)
             } else {
                 find(&self.world_places(art, state), &typed)
                     .into_iter()
                     .next()
             };
             match to {
-                Some(to) => self.navigate(to, state, now, out),
+                Some(to) => self.navigate_pressed(to, state, now, out),
                 None => self.navigate_said(format!("No place called {typed} was found."), now),
             }
         }
@@ -143,7 +247,7 @@ impl Windows {
             return;
         }
         self.navigate.pending = None;
-        let name = pending.to.name;
+        let name = &pending.to.name;
         let legs = match &state.travel.plan {
             Some(Ok(legs)) => legs,
             Some(Err(why)) => {
@@ -155,7 +259,8 @@ impl Windows {
         let ground = |p: &pyreal_primitives::Position| super::map::ground_height(art, p);
         let spot = |ns: f64, ew: f64| super::map::position_at(ns, ew).map(|p| spot_of(&p, &ground));
         let here = state.here.and_then(|(ns, ew)| spot(ns, ew));
-        let Some(to) = spot(pending.to.ns, pending.to.ew) else {
+        let planned = state.travel.to.as_ref().map(|p| spot_of(p, &ground));
+        let Some(to) = planned.or_else(|| spot(pending.to.ns, pending.to.ew)) else {
             return;
         };
         let route = route_of(legs, here, to, &ground);
@@ -174,6 +279,7 @@ impl Windows {
             said.push_str(note);
         }
         self.navigation.note = None;
+        self.navigate.journey = Some(pending.to);
         self.open(WindowId::Navigation, now);
         self.automation
             .combat_request(CombatRequest::Nav(NavRequest::NewRoute {

@@ -2354,4 +2354,18 @@ fn the_route_list_starts_with_to_waypoint() {
     });
     h.frame(&state);
     assert!(shows(&h, "To Waypoint"));
+    // Walked, it is planned afresh all the same.
+    let w = &mut h.ui.windows;
+    w.navigate.pending = None;
+    w.navigate.journey = w.waypoints.active.as_ref().map(Into::into);
+    w.automation
+        .view
+        .features
+        .entry(BotFeature::CombatRoute)
+        .or_default()
+        .on = true;
+    w.automation.view.combat.hunt.to_waypoint = true;
+    pick(&mut h, &state, "routes", "To Waypoint");
+    h.frame(&state);
+    assert!(h.ui.windows.navigate.pending.is_some());
 }

@@ -237,8 +237,7 @@ fn scripted_rooms(at: &Position, places: &ScriptedPlaces) -> pyreal_navigation::
             continue;
         };
         let door = places
-            .closed_doors
-            .iter()
+            .doors_between(&at, &at)
             .find(|(_, d)| {
                 let d = flat(d);
                 pyreal_primitives::num::math::hypot(d.0 - mid.0, d.1 - mid.1) <= DOOR_IN_WAY
@@ -555,7 +554,7 @@ fn route_round(
     let mut doors = Vec::new();
     for (i, leg) in points.windows(2).enumerate() {
         let (a, b) = (flat(&leg[0]), flat(&leg[1]));
-        for (id, d) in &places.closed_doors {
+        for (id, d) in places.doors_between(&leg[0], &leg[1]) {
             if point_segment_distance(flat(d), a, b) < DOOR_RADIUS + LEG_CLEAR {
                 doors.push((pyreal_primitives::ObjectId(*id), i));
             }
@@ -610,6 +609,8 @@ pub struct ScriptedTravel {
     refusing: BTreeSet<u32>,
     recalls: Vec<ScriptedRecall>,
     requests: VecDeque<TravelRequest>,
+    /// Where the last journey asked for went, as the travel was given it.
+    last_target: Option<TravelTarget>,
     trip: Option<Trip>,
     /// What it told this frame, and the journey in progress, for the next frame's hook.
     pub status: TravelStatus,
@@ -629,6 +630,7 @@ impl Default for ScriptedTravel {
             refusing: BTreeSet::new(),
             recalls: Vec::new(),
             requests: VecDeque::new(),
+            last_target: None,
             trip: None,
             status: TravelStatus::default(),
             moves: Vec::new(),
@@ -701,6 +703,12 @@ impl ScriptedTravel {
         self.recalls = recalls;
     }
 
+    /// Where the last journey asked for went, as the travel was given it.
+    #[must_use]
+    pub fn last_target(&self) -> Option<TravelTarget> {
+        self.last_target
+    }
+
     /// Ask something of the travel, taken up at the next step.
     pub fn request(&mut self, r: TravelRequest) {
         self.requests.push_back(r);
@@ -755,6 +763,7 @@ impl ScriptedTravel {
                         from: edge.from,
                         to: edge.to,
                         source: edge.source,
+                        stand: None,
                     },
                     Leg::Teleport { teleport } => TravelLeg::Recall {
                         name: teleport.name.clone(),
@@ -776,6 +785,7 @@ impl ScriptedTravel {
                 })
                 .collect(),
             seconds: j.seconds,
+            to: None,
         }
     }
 
@@ -915,6 +925,7 @@ impl ScriptedTravel {
                     events.push(TravelEvent::Answer { id, plan });
                 }
                 TravelRequest::Go { id, target, allow } => {
+                    self.last_target = Some(target);
                     if self.trip.is_some() {
                         self.end(&mut events, now, here.as_ref(), Some("replaced"));
                     }

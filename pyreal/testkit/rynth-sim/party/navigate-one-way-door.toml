@@ -1,0 +1,29 @@
+name = "navigate-one-way-door"
+about = "Navigate from the Direlands by Fort Tethana's portal to the Town Network, behind a gate the Fort Tethana Sentry opens when talked to."
+minutes = 12
+console_after = ["set-accountaccess sim0 Sentinel"]
+
+[[player]]
+name = "Walker"
+recipe = "two-handed"
+at = "0x2581003B 189.6 59.8 220.0"
+
+[[player.step]]
+after = 1
+act = ["say @neversaydie on"]
+
+[[player.step]]
+after = 4
+act = ["navigate 42.7042 33.5790"]
+
+[[player.step]]
+until = "navigated"
+max_wait = 660
+act = []
+
+[[expect]]
+about = "the walk ends where the place is"
+who = "Walker"
+fact = "navigated"
+with = { how = "arrived" }
+at_least = 1

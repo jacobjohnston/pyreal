@@ -10,8 +10,8 @@ use pyreal_horizon::ui::game::GameState;
 use pyreal_horizon::ui::input::InputFrame;
 use pyreal_horizon::ui::panels::map::{
     map_pixel, tile_key, PlaceKind, TownStyle, ADD_TO_JOURNAL, CREATE_ROUTE, FORGET_CORPSE,
-    MAP_SIZE, MARKERS, NAVIGATE, OVERVIEW_KEY, RESET_ZOOM, ROUTE_NEEDS_RYNTHSUITE, SET_WAYPOINT,
-    SHARE_LOCATION, TELEPORT_HERE, ZOOM_IN, ZOOM_OUT,
+    MAP_SIZE, MARKERS, NAVIGATE, NAVIGATION, OVERVIEW_KEY, RESET_ZOOM, ROUTE_NEEDS_RYNTHSUITE,
+    SET_WAYPOINT, SHARE_LOCATION, TELEPORT_HERE, ZOOM_IN, ZOOM_OUT,
 };
 use pyreal_horizon::ui::panels::map_teleport::{outdoor_line, NO_GROUND, OPEN_SEA};
 use pyreal_horizon::ui::panels::WindowId;
@@ -1271,6 +1271,52 @@ fn the_map_has_no_navigate_while_rynthsuite_is_off() {
     let mark = waypoint_mark(&mut h, &state);
     let rows = right_click(&mut h, &state, middle(mark));
     assert_eq!(rows, [SHARE_LOCATION, ADD_TO_JOURNAL, CREATE_ROUTE]);
+}
+
+/// On the way to a place, its menu's first row is Navigation, which says what it does and opens
+/// the Navigation window on the journey, asking nothing even with the route there changed.
+#[test]
+fn the_map_shows_the_journey_to_the_place_it_leads_to() {
+    use pyreal_horizon::ui::travel::NAVIGATION_SAYS;
+    let state = player();
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    h.ui.windows.open(WindowId::Map, 0.0);
+    let well = pyreal_horizon::ui::waypoint::Waypoint {
+        ns: 42.1,
+        ew: 33.6,
+        name: Some("The well".into()),
+    };
+    h.ui.windows.navigate.journey = Some((&well).into());
+    h.ui.windows.waypoints.set(well);
+    let view = &mut h.ui.windows.automation.view;
+    view.features
+        .entry(pyreal_plugin_api::BotFeature::CombatRoute)
+        .or_default()
+        .on = true;
+    view.combat.hunt.to_waypoint = true;
+    h.ui.windows.navigation.view.dirty = true;
+    h.frame(&state);
+    let mark = waypoint_mark(&mut h, &state);
+    let rows = right_click(&mut h, &state, middle(mark));
+    assert_eq!(
+        rows,
+        [NAVIGATION, SHARE_LOCATION, ADD_TO_JOURNAL, CREATE_ROUTE]
+    );
+    let row = h.ui.windows.map_view.menu_rows[0].1;
+    h.move_to(middle(row).0, middle(row).1);
+    h.frame(&state);
+    let says = (NAVIGATION.to_owned(), vec![NAVIGATION_SAYS.to_owned()]);
+    assert_eq!(h.ui.windows.tip(), Some(&says));
+    nav_asks(&mut h);
+    let out = choose(&mut h, &state, NAVIGATION);
+    assert!(!out
+        .requests
+        .iter()
+        .any(|q| matches!(q, UiRequest::TravelPlan { .. })));
+    assert!(h.ui.windows.map_view.route_ask.is_none(), "nothing dropped");
+    assert!(nav_asks(&mut h).is_empty());
+    assert!(h.ui.windows.is_open(WindowId::Navigation));
 }
 
 /// The waypoint's marker, the map zoomed in on it.
