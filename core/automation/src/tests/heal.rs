@@ -796,6 +796,31 @@ fn a_kit_is_used_on_the_character_itself_in_the_heal_domain() {
     assert_eq!(a.what, "using Gifted Healing Kit on health");
 }
 
+/// The server lets no kit be used on a character with an item of its own in a trade: the same kit
+/// was refused each second for as long as the window stood open.
+#[test]
+fn a_kit_refused_for_an_open_trade_waits_until_the_trade_closes() {
+    let mut c = with_kits();
+    c.health = HURT;
+    c.skills.remove(&School::Life.skill());
+    c.restoratives.retain(|i| i.id == GIFTED_KIT);
+    let mut r = rig(&c);
+    let mut inv = crate::inventory::Inventory {
+        trading: true,
+        ..Default::default()
+    };
+    r.world.obs.inventory = Some(Arc::new(inv.clone()));
+    r.after(0.5);
+    assert_eq!(commands(&r), [kit(GIFTED_KIT)]);
+    r.world.answer_last(Err("failed (0x0453)"));
+    r.run(60.0, 0.5);
+    assert_eq!(commands(&r).len(), 1, "{:?}", commands(&r));
+    inv.trading = false;
+    r.world.obs.inventory = Some(Arc::new(inv));
+    r.run(2.0, 0.5);
+    assert_eq!(commands(&r).len(), 2, "{:?}", commands(&r));
+}
+
 #[test]
 fn a_one_click_kit_is_used_with_a_plain_use() {
     let mut c = with_kits();
@@ -1452,6 +1477,66 @@ fn on_a_looting_turn_health_is_topped_off_with_a_monster_in_range() {
     r.run(1.5, 0.5);
     assert_eq!(commands(&r), [kit(GIFTED_KIT)]);
     assert_eq!(r.auto.current(), Some("auto-heal"));
+}
+
+/// A fighter who holds a wand only to heal is no mage: the fight does not wait for its mana.
+#[test]
+fn only_a_mage_waits_for_mana_with_a_caster_in_hand() {
+    use crate::combat::Arm;
+    use crate::sample_combat::{monster, weapon, Fight, WAND};
+    use heal::FightDrain;
+    use pyreal_plugin_api::combat::DamageType;
+    let fights = |sword: bool| {
+        let mut f = Fight::new(
+            crate::CombatSettings {
+                weapon: sword.then(|| "Sword".to_owned()),
+                ..crate::sample_combat::settings()
+            },
+            vec![monster(1, "Drudge Skulker", 2.0)],
+        );
+        f.field.weapons = vec![
+            weapon(7, "Sword", Arm::Melee, DamageType::Slash, false),
+            weapon(WAND, "Ivory Wand", Arm::Caster, DamageType::Slash, true),
+        ];
+        assert_eq!(f.handle.fights_with_magic(), None, "nothing chosen yet");
+        f.switch(BotFeature::Combat, true).expect("allowed");
+        f.run(20);
+        f.handle.fights_with_magic()
+    };
+    assert_eq!(fights(true), Some(false));
+    assert_eq!(fights(false), Some(true));
+
+    #[derive(Debug)]
+    struct Fights(bool);
+    impl FightDrain for Fights {
+        fn drains(&self, _now: Duration) -> bool {
+            false
+        }
+        fn fights_with_magic(&self) -> Option<bool> {
+            Some(self.0)
+        }
+    }
+    let waits = |mage: bool| {
+        let mut c = only_stamina_to_mana();
+        c.mana = (2, 400);
+        c.stance = Stance::Magic;
+        assert!(c.caster.is_some(), "a caster in hand");
+        let mut r = Rig::new();
+        r.auto.add(Box::new(
+            AutoHeal::new(HealSettings::default()).with_drain(Box::new(Fights(mage))),
+        ));
+        r.auto.add(Box::new(Combatant));
+        set(&mut r, &c);
+        r.on(BotFeature::Vitals).expect("allowed");
+        r.on(BotFeature::Combat).expect("allowed");
+        monster_at(&mut r, Some(2.0));
+        r.run(1.0, 0.5);
+        row(&r)
+            .doing
+            .is_some_and(|d| d.contains("Mana regenerates"))
+    };
+    assert!(waits(true), "a mage waits");
+    assert!(!waits(false), "a fighter fights on");
 }
 
 /// Auto-Combat's word on Drain Health, as a test sets it.
@@ -2738,6 +2823,17 @@ fn heal_others_casts_a_heal_on_a_fellow_under_its_line() {
     );
 }
 
+/// A fellow at 1 of its 180 health was taken for dead, so two healers beside it did nothing.
+#[test]
+fn heal_others_heals_a_fellow_whose_health_rounds_to_0_percent() {
+    use crate::follow::sample::LEADER;
+    let c = helper();
+    let mut r = rig_with(&c, others(50, 0, 0));
+    among(&mut r, vec![fellow(1, 300, 200, 5.0)]);
+    r.run(1.0, 0.5);
+    assert_eq!(commands(&r), [cast_at(heal_other(&c), LEADER)]);
+}
+
 #[test]
 fn heal_others_is_off_by_default_and_leaves_fellows_out_of_reach_or_sight_or_dead() {
     let c = helper();
@@ -3080,6 +3176,36 @@ fn with_use_kits_in_magic_mode_off_kits_wait_in_the_magic_stance() {
 }
 
 #[test]
+fn a_kit_waiting_under_its_least_chance_is_said_once_not_each_tick() {
+    let mut c = healer(300, 100);
+    c.skills.remove(&School::Life.skill());
+    c.restoratives.retain(|r| r.kind == RestorativeKind::Kit);
+    c.health = (60, 400);
+    let mut r = rig_with(
+        &c,
+        HealSettings {
+            min_chance: 100,
+            ..HealSettings::default()
+        },
+    );
+    // Kit after kit: the next one waits its spacing out.
+    for _ in 0..80 {
+        let sent = r.world.sent.len();
+        r.after(0.1);
+        if r.world.sent.len() > sent {
+            r.world.answer_last(Ok(()));
+        }
+    }
+    let said = r
+        .auto
+        .log()
+        .lines()
+        .filter(|l| l.text.contains("though it is under Kit Min Success"))
+        .count();
+    assert_eq!(said, 1);
+}
+
+#[test]
 fn stamina_kits_have_their_own_least_chance() {
     let mut c = with_kits();
     let kit_chance = |c: &Character| {
@@ -3180,6 +3306,32 @@ fn without_weapons_back_after_heals_the_wand_stays_in_hand() {
     let (_, mut r) = wand_after_a_fight(HealSettings::default());
     r.run(20.0, 0.5);
     assert_eq!(commands(&r), [cast(106)]);
+}
+
+#[test]
+fn the_fight_is_told_which_weapon_goes_away_for_a_heal() {
+    #[derive(Debug, Clone, Default)]
+    struct Told(std::rc::Rc<std::cell::Cell<Option<(u32, u32)>>>);
+    impl heal::FightDrain for Told {
+        fn drains(&self, _now: Duration) -> bool {
+            false
+        }
+        fn put_away(&self, weapon: u32, caster: u32) {
+            self.0.set(Some((weapon, caster)));
+        }
+    }
+    let told = Told::default();
+    let mut c = sword_in_hand();
+    c.health = (100, 400);
+    let mut r = Rig::new();
+    r.auto.add(Box::new(
+        AutoHeal::new(HealSettings::default()).with_drain(Box::new(told.clone())),
+    ));
+    r.on(BotFeature::Vitals).expect("allowed");
+    set(&mut r, &c);
+    r.run(3.0, 0.5);
+    assert!(commands(&r).contains(&wield(WAND)), "{:?}", commands(&r));
+    assert_eq!(told.0.get(), Some((SWORD, WAND)));
 }
 
 #[test]

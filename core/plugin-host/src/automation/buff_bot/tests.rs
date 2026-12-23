@@ -4,8 +4,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::manager::{self, is_keyword, not_allowed, BuffBot, Cast, Game, TELL_GAP_MS};
-use super::{other_cast_spells, BuffBotSettings};
+use super::manager::{self, is_keyword, not_allowed, BuffBot, Cast, Ended, Game, TELL_GAP_MS};
+use super::{cast_ended, other_cast_spells, BuffBotHost, BuffBotSettings};
 
 struct Fake {
     now: u64,
@@ -17,6 +17,7 @@ struct Fake {
     casts: Vec<(u32, u32)>,
     tells: Vec<(String, String)>,
     next: Cast,
+    out: bool,
 }
 
 impl Fake {
@@ -40,6 +41,7 @@ impl Fake {
             casts: Vec::new(),
             tells: Vec::new(),
             next: Cast::Sent,
+            out: false,
         }
     }
 
@@ -94,6 +96,10 @@ impl Game for Fake {
             return (Cast::Sent, String::new());
         }
         (self.next, "fake".into())
+    }
+
+    fn cast_out(&self) -> bool {
+        self.out
     }
 
     fn spell_name(&self, spell: u32) -> String {
@@ -237,6 +243,12 @@ fn the_line_tells_each_their_place_and_buffs_them_in_turn() {
     assert_eq!(r.bot.line().len(), 3);
     r.tell("Faraway", "buffs");
     assert!(r.g.last_to("Faraway").contains("must be within"));
+    r.g.players.insert("near miss".into(), (0x5000_0008, 20.2));
+    r.tell("Near Miss", "buffs");
+    assert_eq!(
+        r.g.last_to("Near Miss"),
+        "Request declined because you are 21 m away and must be within 20 m."
+    );
     r.tell("Nobody", "buffs");
     assert!(r.g.last_to("Nobody").contains("location is unavailable"));
     r.s.max_queue = 3;
@@ -316,6 +328,131 @@ fn it_waits_while_automation_fights_and_refuses_an_ask_in_the_fight() {
     assert!(r.tick());
     assert_eq!(r.g.casts.len(), 2);
     assert_eq!(r.g.casts[1].0, 0x5000_0001);
+}
+
+#[test]
+fn a_fight_or_automation_having_the_turn_skips_no_spell() {
+    let mut r = Rig::new();
+    r.tell("Alpha", "buffs");
+    r.tick();
+    assert_eq!(r.g.casts.len(), 1);
+    r.g.fight = "automation is in combat".into();
+    r.tick();
+    r.g.now += manager::SPELL_WAIT_MS * 2;
+    r.tick();
+    // The fight over, the wand is coming out, then Auto-Buff has the turn a while.
+    r.g.fight.clear();
+    r.g.next = Cast::Wait;
+    r.tick();
+    r.g.next = Cast::Held;
+    r.tick();
+    r.g.now += manager::SPELL_WAIT_MS * 2;
+    r.tick();
+    r.g.next = Cast::Wait;
+    r.tick();
+    r.g.next = Cast::Sent;
+    r.tick();
+    assert_eq!(r.g.casts.len(), 2);
+    r.tick();
+    r.say();
+    assert_eq!(r.g.last_to("Alpha"), "Buffing complete. Buffs sent: 2.");
+    // A spell that waits on its own that long is still skipped.
+    r.g.now += manager::REPEAT_TELL_MS;
+    r.tell("Alpha", "buffs");
+    r.g.next = Cast::Wait;
+    r.tick();
+    r.g.now += manager::SPELL_WAIT_MS;
+    r.tick();
+    r.g.next = Cast::Sent;
+    r.tick();
+    r.tick();
+    r.say();
+    assert!(r.g.last_to("Alpha").ends_with("Failed or skipped: 1."));
+}
+
+#[test]
+fn a_spell_refused_for_mana_is_cast_again_and_not_counted_until_it_went() {
+    let mut r = Rig::new();
+    r.tell("Alpha", "buffs");
+    r.tick();
+    r.bot.answered(r.g.now, Ended::Went);
+    // The last spell is refused twice, and goes once the mana is back.
+    for casts in [2, 3] {
+        r.tick();
+        assert_eq!(r.g.casts.len(), casts);
+        r.g.out = true;
+        assert!(r.tick(), "its answer is waited for");
+        r.g.out = false;
+        r.bot.answered(r.g.now, Ended::NoMana);
+        r.tick();
+        assert_eq!(r.g.casts.len(), casts, "not at once");
+        r.g.now += manager::MANA_AGAIN_MS;
+    }
+    r.tick();
+    r.bot.answered(r.g.now, Ended::Went);
+    r.tick();
+    r.say();
+    assert_eq!(r.g.casts.len(), 4);
+    assert!(r.g.casts[1..].iter().all(|c| c.1 == 1317));
+    assert_eq!(r.g.last_to("Alpha"), "Buffing complete. Buffs sent: 2.");
+    // Refused for as long as a spell waits, it is skipped.
+    r.g.spells = vec![1337];
+    r.g.now += manager::REPEAT_TELL_MS;
+    r.tell("Alpha", "buffs");
+    let start = r.g.now;
+    while !r.bot.line().is_empty() {
+        let casts = r.g.casts.len();
+        r.tick();
+        if r.g.casts.len() > casts {
+            r.bot.answered(r.g.now, Ended::NoMana);
+        }
+        r.g.now += 500;
+    }
+    assert!((manager::SPELL_WAIT_MS..manager::SPELL_WAIT_MS + 5_000).contains(&(r.g.now - start)));
+    r.say();
+    assert_eq!(
+        r.g.last_to("Alpha"),
+        "Buffing complete. Buffs sent: 0. Failed or skipped: 1."
+    );
+}
+
+/// A buff that fizzled, or that a dead player couldn't take, was counted as sent.
+#[test]
+fn a_cast_that_did_not_go_is_cast_again_and_skipped_after_a_few_refusals() {
+    let mut r = Rig::new();
+    r.tell("Alpha", "buffs");
+    // The first fizzles once, and goes.
+    r.tick();
+    r.bot.answered(r.g.now, Ended::Soft);
+    r.g.now += manager::SOFT_AGAIN_MS;
+    r.tick();
+    r.bot.answered(r.g.now, Ended::Went);
+    assert_eq!(r.g.casts[0], r.g.casts[1]);
+    // The second is refused each time.
+    let start = r.g.now;
+    while !r.bot.line().is_empty() {
+        let casts = r.g.casts.len();
+        r.tick();
+        if r.g.casts.len() > casts {
+            r.bot.answered(r.g.now, Ended::Refused);
+        }
+        r.g.now += 500;
+    }
+    assert!(r.g.now - start >= 10_000, "time to come back to life");
+    r.say();
+    assert_eq!(r.g.casts.len(), 2 + 5);
+    assert_eq!(
+        r.g.last_to("Alpha"),
+        "Buffing complete. Buffs sent: 1. Failed or skipped: 1."
+    );
+}
+
+/// The game answers a cast that its caster's death cut short as done.
+#[test]
+fn a_cast_cut_short_by_death_did_not_go() {
+    assert_eq!(cast_ended(Ended::Went, false, true), Ended::Refused);
+    assert_eq!(cast_ended(Ended::Went, false, false), Ended::Went);
+    assert_eq!(cast_ended(Ended::Soft, true, false), Ended::NoMana);
 }
 
 #[test]
@@ -473,4 +610,16 @@ fn each_buff_is_cast_in_its_other_version_the_best_known_and_an_item_buff_has_no
         &pyreal_automation::BuffSettings::default(),
     );
     assert_eq!(ids, vec![12], "an other-cast buff is kept");
+}
+
+#[test]
+fn buffs_with_no_version_for_another_are_logged_once_until_they_change() {
+    let mut h = BuffBotHost::default();
+    let none = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+    assert!(!h.newly_missing(&[]));
+    assert!(h.newly_missing(&none(&["Blood Drinker"])));
+    assert!(!h.newly_missing(&none(&["Blood Drinker"])));
+    assert!(h.newly_missing(&none(&["Blood Drinker", "Impenetrability"])));
+    assert!(!h.newly_missing(&[]));
+    assert!(h.newly_missing(&none(&["Blood Drinker"])));
 }

@@ -18,6 +18,25 @@ use crate::heal::Vital;
 use crate::sample::SampleWorld;
 use crate::{Automation, Body, Clock, Command, FakeClock, Log, Place, Settings, Status, WallTime};
 
+/// The settings the fights' tests and samples are laid out for: a 20 metre range, the nearest
+/// first, the player's selection first, a fixed 85 percent aimed high, two monsters for a blast
+/// or a wall, and a monster left after a minute of unchanged health.
+/// [`CombatSettings::default`] is RynthAi's own.
+#[must_use]
+pub fn settings() -> CombatSettings {
+    CombatSettings {
+        range: 20.0,
+        blast_targets: 2,
+        wall_targets: 2,
+        height: pyreal_plugin_api::combat::Height::High,
+        power_auto: false,
+        selected_first: true,
+        ranking: crate::combat::Ranking::Nearest,
+        give_up: Duration::from_secs(60),
+        ..CombatSettings::default()
+    }
+}
+
 /// Where the character stands.
 pub const HERE: Place = Place {
     cell: 0xA9B4_0021,
@@ -257,6 +276,8 @@ pub struct Fight {
     pub refuse: VecDeque<String>,
     /// Casts the server refuses, with why.
     pub refuse_casts: VecDeque<String>,
+    /// Why each walk fails, if it does.
+    pub refuse_walks: Option<String>,
     /// Monsters whose health never changes.
     pub ghosts: Vec<u32>,
     /// Monsters every blow and spell hits for no damage.
@@ -267,6 +288,8 @@ pub struct Fight {
     pub evaders: Vec<u32>,
     /// Weapons, shields and ammunition the server refuses to wield.
     pub refuse_wield: Vec<u32>,
+    /// The packs have no room for what is put away.
+    pub no_room: bool,
     /// The monsters drained, in order.
     pub drained: Vec<u32>,
     /// Monsters whose appraisal tells nothing of their health.
@@ -278,8 +301,12 @@ pub struct Fight {
     lagging: Option<u32>,
     /// When a pet was last summoned. Every essence shares the 45 second cooldown.
     pub summoned_at: Option<Duration>,
+    /// Essences that ask for more Summoning than the character has.
+    pub too_high: Vec<u32>,
     /// Combines of a head on a shaft the server takes and never answers.
     pub silent_combines: bool,
+    /// Monsters whose attacks the server answers nothing about.
+    pub unanswered: Vec<u32>,
     /// Combines the server fails, in order, destroying both bundles.
     pub failed_combines: u32,
     /// Events still to tell.
@@ -310,6 +337,7 @@ impl Fight {
         let field = Field {
             monsters,
             through_walls: std::collections::BTreeSet::new(),
+            vulned: std::collections::BTreeSet::new(),
             selected: None,
             weapons: vec![
                 weapon(SWORD, "Jagged Sword", Arm::Melee, DamageType::Slash, true),
@@ -345,18 +373,22 @@ impl Fight {
             resists: VecDeque::new(),
             refuse: VecDeque::new(),
             refuse_casts: VecDeque::new(),
+            refuse_walks: None,
             ghosts: Vec::new(),
             immune: Vec::new(),
             stuck: Vec::new(),
             evaders: Vec::new(),
             refuse_wield: Vec::new(),
+            no_room: false,
             drained: Vec::new(),
             hidden_health: Vec::new(),
             serving: true,
             wield_lag: false,
             lagging: None,
             summoned_at: None,
+            too_high: Vec::new(),
             silent_combines: false,
+            unanswered: Vec::new(),
             failed_combines: 0,
             events: Vec::new(),
         };
@@ -553,6 +585,9 @@ impl Fight {
             else {
                 continue;
             };
+            if matches!(&cmd, Command::Attack { target, .. } if self.unanswered.contains(target)) {
+                continue;
+            }
             let r = self.carry_out(&cmd);
             self.world.answer(id, r);
         }
@@ -622,6 +657,9 @@ impl Fight {
 
     fn carry_out(&mut self, cmd: &Command) -> Result<(), String> {
         match cmd {
+            Command::Walk { .. } if self.refuse_walks.is_some() => {
+                return Err(self.refuse_walks.clone().unwrap_or_default());
+            }
             Command::Wield(id) if self.wield_lag && self.lagging.is_none() => {
                 self.lagging = Some(*id);
             }
@@ -698,6 +736,8 @@ impl Fight {
                     Some("You have used this item too recently.")
                 } else if p.charges == Some(0) {
                     Some("The essence does not have enough charges to function.")
+                } else if self.too_high.contains(id) {
+                    Some("Your Summoning is too low to use that item's magic.")
                 } else {
                     None
                 };
@@ -743,6 +783,9 @@ impl Fight {
                     && self.field.fletching.iter().any(|b| b.id == *target) =>
             {
                 self.combine(*item, *target);
+            }
+            Command::Take { .. } if self.no_room => {
+                return Err("Your packs have no room for it.".into());
             }
             Command::Take { item, .. } => {
                 for w in self.field.weapons.iter_mut().filter(|w| w.id == *item) {

@@ -323,7 +323,8 @@ pub fn output_rank(name: &str, kind: Kind) -> u32 {
         .unwrap_or(1)
 }
 
-/// Finished ammunition for `kind` by its name, and no head, shaft or bundle.
+/// Finished ammunition for `kind` by its name, and no head, shaft or bundle. Only whole words
+/// count, as Yarrow holds "arrow"; and a bolt of something is cloth.
 #[must_use]
 pub fn is_loose_ammo_name(name: &str, kind: Kind) -> bool {
     if name.is_empty() {
@@ -343,11 +344,18 @@ pub fn is_loose_ammo_name(name: &str, kind: Kind) -> bool {
     if parts.iter().any(|p| n.contains(p)) {
         return false;
     }
-    match kind {
-        Kind::Bow => n.contains("arrow"),
-        Kind::Crossbow => n.contains("quarrel") || n.contains("bolt"),
-        Kind::Atlatl => n.contains("dart"),
+    let lower = name.to_lowercase();
+    if lower.contains("bolt of ") {
+        return false;
     }
+    let words: &[&str] = match kind {
+        Kind::Bow => &["arrow", "arrows"],
+        Kind::Crossbow => &["quarrel", "quarrels", "bolt", "bolts"],
+        Kind::Atlatl => &["dart", "darts"],
+    };
+    lower
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| words.contains(&w))
 }
 
 /// Whether the crafter reads an item of this name. That is a head or shaft some recipe names,

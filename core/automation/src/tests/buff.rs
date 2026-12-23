@@ -8,9 +8,9 @@ use std::time::Duration;
 use pyreal_plugin_api::{BotFeature, BotRule};
 
 use super::Rig;
-use crate::buff::{self, Profile, Standing};
+use crate::buff::{self, Lent, Profile, Standing};
 use crate::{
-    Aim, AutoBuff, BuffSettings, Catalogue, Character, Effect, InputKind, Item, LineKind,
+    Aim, AutoBuff, BuffSettings, Catalogue, Character, Command, Effect, InputKind, Item, LineKind,
     ManaSource, Phase, School, Skill, Spell, Stance,
 };
 
@@ -306,6 +306,48 @@ fn a_buff_on_at_a_lower_level_is_cast_again_at_the_level_the_character_casts_now
     // Another's stronger buff in the family counts as on.
     let mut c = caster(catalogue(1800), 240);
     lands(&mut c, 7);
+    let e = buff::plan(&c, &s, Duration::ZERO, false, &BTreeMap::new());
+    assert!(
+        matches!(e[0].standing, Standing::Fine { spell: 5, .. }),
+        "{e:?}"
+    );
+}
+
+/// A stronger buff is running out and the character casts a weaker one now: the server keeps the
+/// weaker one beneath it, so one cast is enough.
+#[test]
+fn a_buff_a_stronger_one_surpasses_is_cast_once_and_counts() {
+    let mut c = caster(catalogue(1800), 240);
+    lands(&mut c, 7);
+    age(&mut c, Duration::from_secs(1700));
+    let s = settings(&["Strength Self"]);
+    let mut r = rig(&c, s.clone());
+    for _ in 0..60 {
+        r.after(0.5);
+        let outstanding: Vec<_> = r.world.outstanding.iter().copied().collect();
+        for id in outstanding {
+            let body = r
+                .world
+                .sent
+                .iter()
+                .find(|(i, _)| *i == id)
+                .map(|(_, a)| a.body.clone());
+            if let Some(crate::Body::Command(text)) = body {
+                if let Some(spell) = spell_of(&text) {
+                    let stronger = c.effects.clone();
+                    lands(&mut c, spell);
+                    c.effects.extend(stronger);
+                    set(&mut r, &c);
+                }
+            }
+            r.world.answer(id, Ok(()));
+        }
+    }
+    let casts = commands(&r)
+        .iter()
+        .filter(|t| spell_of(t).is_some())
+        .count();
+    assert_eq!(casts, 1, "{:?}", commands(&r));
     let e = buff::plan(&c, &s, Duration::ZERO, false, &BTreeMap::new());
     assert!(
         matches!(e[0].standing, Standing::Fine { spell: 5, .. }),
@@ -1373,6 +1415,12 @@ fn a_character_with_a_weapon_holds_a_caster_from_the_pack_and_puts_the_weapon_ba
         notes.contains("needs a wand, staff or orb to cast"),
         "{notes}"
     );
+    // The wand is back from the corpse: cast at once.
+    c.caster = Some(WAND);
+    c.stance = Stance::Magic;
+    set(&mut r, &c);
+    r.run(3.0, 0.5);
+    assert!(!r.world.sent.is_empty(), "no buff with the wand back");
 }
 
 #[test]
@@ -2298,13 +2346,42 @@ fn a_buff_that_would_break_the_mana_reserve_waits_up_to_a_minute_for_a_refill() 
     assert!(r.world.sent.is_empty());
     r.run(1.5, 0.5);
     assert_eq!(commands(&r), [cast(7, None)]);
-    // Too little to pay for it: the same wait.
+    // Too little to pay for it: it is never sent, and after the minute the others go on.
     c.mana = (50, 400);
     let mut r = rig(&c, settings(&["Strength Self"]));
+    fighter(&mut r);
     r.run(5.0, 0.5);
     assert!(details(&r).contains(
         &"Auto-Buff: Strength Self VII waits for mana: it costs 70 and you have 50.".to_owned()
     ));
+    assert!(attacks(&r) <= 1, "Auto-Buff keeps the turn at first");
+    r.run(120.0, 0.5);
+    assert!(!commands(&r).contains(&cast(7, None)), "never sent");
+    assert!(attacks(&r) > 4, "{}", attacks(&r));
+    c.mana = (75, 400);
+    set(&mut r, &c);
+    r.run(30.0, 0.5);
+    assert!(commands(&r).contains(&cast(7, None)));
+}
+
+/// Its full mana is under the spell's cost: only Mana Conversion can bring the cost down to it, and
+/// no wait helps.
+#[test]
+fn a_buff_over_the_most_mana_is_still_tried_with_mana_conversion() {
+    for trained in [false, true] {
+        let mut c = crate::sample::healer(400, 0);
+        c.mana = (60, 60);
+        let skill = crate::character::Skill {
+            trained,
+            ..c.skill(School::Creature.skill())
+        };
+        c.skills.insert(crate::heal::MANA_CONVERSION, skill);
+        let mut r = rig(&c, settings(&["Strength Self"]));
+        r.run(59.0, 0.5);
+        assert!(r.world.sent.is_empty());
+        r.run(3.0, 0.5);
+        assert_eq!(commands(&r).contains(&cast(7, None)), trained);
+    }
 }
 
 /// A lower activity that attacks whenever it has the turn.
@@ -3425,4 +3502,38 @@ fn a_level_only_the_shields_skill_reaches_does_not_swap_the_wand_in_over_and_ove
         ],
         "one look with the wand, then the hands stay as they are"
     );
+}
+
+#[test]
+fn a_caster_lent_for_casts_goes_back_for_the_weapon_and_shield() {
+    let mut c = caster(catalogue(1800), 400);
+    c.caster = None;
+    (c.weapon, c.off_hand) = (Some(SWORD), Some(SHIELD));
+    let secs = Duration::from_secs;
+    let mut lent = Lent::default();
+    c.pack_casters.clear();
+    assert!(lent.hold(&c, secs(1)).is_err(), "none to hold");
+    c.pack_casters = vec![WAND];
+    assert_eq!(lent.hold(&c, secs(1)), Ok(Some(Command::Wield(WAND))));
+    assert_eq!(lent.hold(&c, secs(2)), Ok(None), "one at a time");
+    (c.caster, c.weapon, c.off_hand) = (Some(WAND), None, None);
+    lent.held();
+    assert_eq!(lent.back(&c, secs(9)), Some(Command::Wield(SWORD)));
+    assert_eq!(lent.back(&c, secs(10)), None);
+    (c.caster, c.weapon) = (None, Some(SWORD));
+    assert_eq!(lent.back(&c, secs(12)), Some(Command::Wield(SHIELD)));
+    c.off_hand = Some(SHIELD);
+    assert_eq!(lent.back(&c, secs(15)), None);
+    assert!(!lent.out());
+    // Another weapon taken up in the meantime stays.
+    c.off_hand = None;
+    assert!(lent.hold(&c, secs(20)).is_ok());
+    c.weapon = Some(SWORD + 1);
+    assert_eq!(lent.back(&c, secs(30)), None);
+    assert!(!lent.out());
+    // A wand that never comes to hand is given up on.
+    for t in [40, 43, 46] {
+        assert_eq!(lent.hold(&c, secs(t)), Ok(Some(Command::Wield(WAND))));
+    }
+    assert!(lent.hold(&c, secs(49)).is_err());
 }

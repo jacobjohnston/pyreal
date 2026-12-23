@@ -1,12 +1,15 @@
 //! The spellbook's Components tab and the bots on one character: Auto-Buff counts its rounds from
 //! the same carried counts the tab shows and the same burn figures the component table gives.
 
+use pyreal_assets::tables::SpellTable;
 use pyreal_client_model::magic::{ComponentBase, ComponentCatalogue, SPELL_COMPONENTS_REQUIRED};
+use pyreal_client_model::Request;
 use pyreal_plugin_api::BotFeature;
 use pyreal_plugin_host::automation::Ask;
 use pyreal_primitives::ObjectId;
-use pyreal_rules::weenie::item_type;
+use pyreal_rules::weenie::{bitfield, item_type};
 use pyreal_testkit::plugins::{PluginRun, ScriptedObject, SCRIPTED_PLAYER};
+use pyreal_testkit::scripted_fights::ScriptedFights;
 
 const WAND: u32 = 0x5000_0101;
 const HELD: u32 = 0x0100_0000;
@@ -15,6 +18,9 @@ const TYPE_SPELL_COMPONENTS: u32 = 0x0000_1000;
 /// The scripted spells' power components: Lead Scarab (level I) and Platinum Scarab (level VII).
 const LEAD: (u32, u32) = (1, 691);
 const PLATINUM: (u32, u32) = (0x70, 7299);
+const HERB: (u32, u32) = (7, 765);
+const TAPER: (u32, u32) = (0xBC, 20631);
+const INFUSED_CREATURE_MAGIC: u32 = 0x126;
 
 fn wand() -> ScriptedObject {
     ScriptedObject {
@@ -56,8 +62,8 @@ fn carry(run: &mut PluginRun, id: u32, wcid: u32, name: &str, n: u16) {
 
 /// The Standard profile's three spells on the scripted world, with component losses and their
 /// formulas listed as the dats list them: Might of the Lugians (power 300) loses 0.15, Armor Self I
-/// and Blade Protection Self I (power 1) 0.01.
-fn with_losses(run: &mut PluginRun) {
+/// and Blade Protection Self I (power 1) 0.01. `more` changes the table further.
+fn with_losses(run: &mut PluginRun, more: impl FnOnce(&mut SpellTable)) {
     let w = run.world_mut();
     let mut table = (**w.magic.spell_table.as_ref().expect("a table")).clone();
     for (id, loss, scid) in [
@@ -69,19 +75,30 @@ fn with_losses(run: &mut PluginRun) {
         b.component_loss = loss;
         b.comps = vec![scid];
     }
+    more(&mut table);
     w.magic.spell_table = Some(std::sync::Arc::new(table));
 }
 
-#[test]
-fn auto_buff_counts_rounds_from_what_the_components_tab_shows_and_the_tables_burn_figures() {
-    let mut run = PluginRun::new();
+/// The Standard profile's three spells known and castable, no component carried yet; what the
+/// server says of needing components is `needed`.
+fn a_caster(needed: Option<bool>) -> PluginRun {
+    a_caster_among(PluginRun::new(), vec![wand()], needed, |_| {})
+}
+
+/// [`a_caster`] of `run`'s spells too, among `objects`.
+fn a_caster_among(
+    mut run: PluginRun,
+    objects: Vec<ScriptedObject>,
+    needed: Option<bool>,
+    more: impl FnOnce(&mut SpellTable),
+) -> PluginRun {
     run.casts_land(true);
-    run.scripted_world("Alba", vec![wand()]);
+    run.scripted_world("Alba", objects);
     run.set_skill("Creature Enchantment", 400);
     run.set_skill("Life Magic", 400);
     let w = run.world_mut();
     w.magic.catalogue = ComponentCatalogue::new(
-        [LEAD, PLATINUM],
+        [LEAD, PLATINUM, HERB, TAPER],
         [
             (
                 LEAD.0,
@@ -101,14 +118,128 @@ fn auto_buff_counts_rounds_from_what_the_components_tab_shows_and_the_tables_bur
                     burn: pyreal_rules::magic::ten_thousandths(0.03),
                 },
             ),
+            (
+                HERB.0,
+                ComponentBase {
+                    name: "Amaranth".into(),
+                    category: 1,
+                    icon: 0,
+                    burn: 0,
+                },
+            ),
+            (
+                TAPER.0,
+                ComponentBase {
+                    name: "Prismatic Taper".into(),
+                    category: 5,
+                    icon: 0,
+                    burn: 0,
+                },
+            ),
         ],
     );
     if let Some(q) = w.player_qualities_mut() {
-        q.bools
-            .get_or_insert_with(Default::default)
-            .insert(SPELL_COMPONENTS_REQUIRED, true);
+        let bools = q.bools.get_or_insert_with(Default::default);
+        match needed {
+            Some(on) => bools.insert(SPELL_COMPONENTS_REQUIRED, on),
+            None => bools.remove(&SPELL_COMPONENTS_REQUIRED),
+        };
     }
-    with_losses(&mut run);
+    with_losses(&mut run, more);
+    run
+}
+
+fn buff_for(run: &mut PluginRun, secs: f64) {
+    run.host()
+        .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
+    run.advance(secs);
+}
+
+fn casts(run: &PluginRun, spell: u32) -> usize {
+    run.requests()
+        .iter()
+        .filter(|r| match r {
+            Request::CastUntargetedSpell(m) => m.spell_id == spell,
+            Request::CastTargetedSpell(m) => m.spell_id == spell,
+            _ => false,
+        })
+        .count()
+}
+
+/// A server built on ACE says of components only when they are not needed.
+#[test]
+fn a_server_that_says_nothing_of_components_needs_them() {
+    let mut run = a_caster(None);
+    carry(&mut run, 0x8000_0001, LEAD.1, "Lead Scarab", 3);
+    buff_for(&mut run, 30.0);
+    assert_eq!(casts(&run, 2087), 0, "no Platinum Scarab is carried");
+    assert!(casts(&run, 1133) > 0, "a Lead Scarab is");
+
+    let mut run = a_caster(Some(false));
+    buff_for(&mut run, 30.0);
+    assert!(casts(&run, 2087) > 0, "not needed");
+}
+
+/// Auto-Combat throws the bolt it carries the components of, with no try at the one it lacks.
+#[test]
+fn auto_combat_tries_no_bolt_whose_components_are_not_carried() {
+    const BOLT_I: u32 = 27;
+    const BOLT_VI: u32 = 85;
+    let drudge = ScriptedObject {
+        id: 0x8000_05F1,
+        name: "Drudge Skulker".into(),
+        obj_type: item_type::CREATURE,
+        bitfield: bitfield::ATTACKABLE,
+        place: Some((42.13, 33.60)),
+        health: Some((60, 60)),
+        ..ScriptedObject::default()
+    };
+    let bolts = [(BOLT_I, "Flame Bolt I", 1), (BOLT_VI, "Flame Bolt VI", 1)];
+    let run = PluginRun::new()
+        .with_fights(ScriptedFights::new(30))
+        .with_spells(&bolts, true);
+    let mut run = a_caster_among(run, vec![wand(), drudge], None, |table| {
+        for (id, scarab) in [(BOLT_I, LEAD.0), (BOLT_VI, PLATINUM.0)] {
+            let b = table.spells.get_mut(&id).expect("the spell");
+            b.raw_comps = [scarab, 0, 0, 0, 0, 0, 0, 0];
+            b.comps = vec![scarab];
+        }
+    });
+    run.place_player(42.10, 33.60);
+    run.set_skill("War Magic", 400);
+    carry(&mut run, 0x8000_0001, LEAD.1, "Lead Scarab", 3);
+    run.host()
+        .ask_automation(Ask::Switch(BotFeature::Combat, true));
+    run.advance(10.0);
+    assert_eq!(casts(&run, BOLT_VI), 0, "no Platinum Scarab is carried");
+    assert!(casts(&run, BOLT_I) > 0, "a Lead Scarab is");
+}
+
+/// A school infused while automation runs takes scarabs and Prismatic Tapers from then on.
+#[test]
+fn an_infusion_gained_changes_what_the_next_cast_takes() {
+    let mut run = a_caster_among(PluginRun::new(), vec![wand()], None, |table| {
+        let might = table.spells.get_mut(&2087).expect("the spell");
+        // The account's own taper goes in the second place.
+        might.raw_comps = [PLATINUM.0, HERB.0, HERB.0, 0, 0, 0, 0, 0];
+        might.comps = vec![PLATINUM.0, HERB.0];
+    });
+    carry(&mut run, 0x8000_0002, PLATINUM.1, "Platinum Scarab", 2);
+    carry(&mut run, 0x8000_0003, TAPER.1, "Prismatic Taper", 50);
+    buff_for(&mut run, 30.0);
+    assert_eq!(casts(&run, 2087), 0, "the herb is not carried");
+    if let Some(q) = run.world_mut().player_qualities_mut() {
+        q.ints
+            .get_or_insert_with(Default::default)
+            .insert(INFUSED_CREATURE_MAGIC, 1);
+    }
+    run.advance(60.0);
+    assert!(casts(&run, 2087) > 0, "the scarab and tapers are");
+}
+
+#[test]
+fn auto_buff_counts_rounds_from_what_the_components_tab_shows_and_the_tables_burn_figures() {
+    let mut run = a_caster(Some(true));
     carry(&mut run, 0x8000_0001, LEAD.1, "Lead Scarab", 3);
     carry(&mut run, 0x8000_0002, PLATINUM.1, "Platinum Scarab", 2);
     // Each spell's formula as the client casts it: its power component alone.

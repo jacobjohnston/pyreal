@@ -1535,6 +1535,9 @@ pub trait FightDrain: std::fmt::Debug {
     fn fights_with_magic(&self) -> Option<bool> {
         None
     }
+    /// `weapon` is put away to hold `caster` for a spell of Auto-Heal's, so the next fight takes
+    /// it up again.
+    fn put_away(&self, _weapon: u32, _caster: u32) {}
 }
 
 /// The Auto-Heal activity.
@@ -1692,6 +1695,13 @@ impl AutoHeal {
     pub fn with_drain(mut self, drain: Box<dyn FightDrain>) -> Self {
         self.drain = Some(drain);
         self
+    }
+
+    /// Tell the fight which weapon goes away for `caster`, held to cast a spell.
+    fn put_away(&self, c: &Character, caster: u32) {
+        if let (Some(d), Some(w)) = (&self.drain, c.weapon) {
+            d.put_away(w, caster);
+        }
     }
 
     /// Each vital's list as last worked out.
@@ -1860,6 +1870,7 @@ impl AutoHeal {
                     if !c.items_ready {
                         return Step::Working;
                     }
+                    self.put_away(c, caster);
                     self.sent = Some(Sent::Wield(caster));
                     return Step::Act(
                         command(
@@ -1958,11 +1969,12 @@ impl AutoHeal {
                     .find(|id| !self.bad_casters.contains_key(id))
             })
             .flatten();
-        let magic_fighter = self
-            .drain
-            .as_ref()
-            .and_then(|d| d.fights_with_magic())
-            .unwrap_or(self.combat_on && c.stance == Stance::Magic && c.caster.is_some());
+        let magic_fighter = self.combat_on
+            && self
+                .drain
+                .as_ref()
+                .and_then(|d| d.fights_with_magic())
+                .unwrap_or(c.stance == Stance::Magic && c.caster.is_some());
         vitals::Ctx {
             c,
             s,
@@ -2474,7 +2486,7 @@ impl AutoHeal {
                         let vitals = m.vitals?;
                         let pct = vitals.percent(v)?;
                         // One whose health is gone is dead: no heal lands on it.
-                        let alive = vitals.percent(Vital::Health).is_some_and(|h| h > 0);
+                        let alive = !vitals.dead();
                         let key = (m.name.to_lowercase(), v);
                         let resting = self.others_rest.get(&key).is_some_and(|t| now < *t);
                         let wanted = if topping {
@@ -2547,12 +2559,11 @@ impl AutoHeal {
             }) else {
                 return false;
             };
-            let (Some(pct), Some(health)) = (vitals.percent(*v), vitals.percent(Vital::Health))
-            else {
+            let Some(pct) = vitals.percent(*v) else {
                 return false;
             };
             let settling = rest.get(&(name.clone(), *v)).is_some_and(|t| now < *t);
-            health > 0 && pct < to && (settling || pct > *at_cast)
+            !vitals.dead() && pct < to && (settling || pct > *at_cast)
         });
     }
 
@@ -2835,6 +2846,7 @@ impl AutoHeal {
                         return Step::Working;
                     }
                     self.vit.swap_since = Some(now);
+                    self.put_away(c, caster);
                     self.sent = Some(Sent::Wield(caster));
                     return Step::Act(
                         command(
@@ -3175,18 +3187,6 @@ impl<C: From<Command>> Activity<C> for AutoHeal {
         Some(self.settings.health_below)
     }
 
-    fn restores_health(&self) -> bool {
-        self.plans
-            .iter()
-            .filter(|p| p.vital == Vital::Health)
-            .any(|p| {
-                !p.usable.is_empty()
-                    || p.unusable
-                        .iter()
-                        .any(|(_, u)| matches!(u, Unusable::MagicStance))
-            })
-    }
-
     fn vital_lines(&self) -> Option<VitalLines> {
         let s = &self.settings;
         Some(VitalLines {
@@ -3251,6 +3251,7 @@ impl<C: From<Command>> Activity<C> for AutoHeal {
     fn want(&mut self, view: &View<'_>) -> Option<Want> {
         let c = Self::character(view)?.clone();
         let now = view.now;
+        self.kit_trade_seen(view.world.inventory.as_ref().is_some_and(|i| i.trading));
         if self
             .last_look
             .is_none_or(|t| now.saturating_sub(t) >= Duration::from_secs(1))
@@ -3437,6 +3438,7 @@ impl<C: From<Command>> Activity<C> for AutoHeal {
                     if !c.items_ready {
                         return Step::Working;
                     }
+                    self.put_away(&c, caster);
                     self.sent = Some(Sent::Wield(caster));
                     return Step::Act(
                         command(

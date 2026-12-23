@@ -327,7 +327,10 @@ impl CombatTracker {
                             .interpreted
                             .is_some_and(|i| i.forward_command == Some(DEAD))
                     });
-                    if dead && sight.is_creature(id) && !self.dead.contains(&id) {
+                    // One that leaves no body for its death is gone by the time the frame is read:
+                    // a creature fought is known by its name.
+                    let creature = sight.is_creature(id) || self.names.contains_key(&id);
+                    if dead && creature && !self.dead.contains(&id) {
                         self.dead.insert(id);
                         let name = self.name_of(id, sight).unwrap_or_default();
                         self.deaths.push(Death { at: now, id, name });

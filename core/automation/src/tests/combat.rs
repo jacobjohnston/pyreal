@@ -1,5 +1,5 @@
 //! Auto-Combat over the sample fight: targets by the monster rules and by id, attacks by what is
-//! held, debuffs first, weapons per rule, stepping back, and the gate, the player and the lease.
+//! held, debuffs first, weapons per rule, and the gate, the player and the lease.
 
 use std::time::Duration;
 
@@ -16,7 +16,7 @@ use crate::{Command, InputKind, Phase};
 fn rules(rs: Vec<MonsterRule>) -> CombatSettings {
     CombatSettings {
         rules: MonsterRules::new(rs),
-        ..CombatSettings::default()
+        ..crate::sample_combat::settings()
     }
 }
 
@@ -163,7 +163,7 @@ fn ties_of_priority_and_distance_go_to_the_lower_id_and_the_selection_comes_firs
     let mut i = Fight::new(
         CombatSettings {
             selected_first: false,
-            ..CombatSettings::default()
+            ..crate::sample_combat::settings()
         },
         vec![
             monster(7, "Banderling Scout", 5.0),
@@ -179,7 +179,7 @@ fn ties_of_priority_and_distance_go_to_the_lower_id_and_the_selection_comes_firs
 #[test]
 fn two_monsters_of_one_name_the_first_dies_and_the_second_is_fought_on() {
     let mut f = Fight::new(
-        CombatSettings::default(),
+        crate::sample_combat::settings(),
         vec![
             monster(1, "Drudge Skulker", 3.0),
             monster(2, "Drudge Skulker", 6.0),
@@ -203,7 +203,7 @@ fn two_monsters_of_one_name_the_first_dies_and_the_second_is_fought_on() {
 #[test]
 fn a_cleave_killing_three_ends_three_fights_and_counts_three_kills() {
     let mut f = Fight::new(
-        CombatSettings::default(),
+        crate::sample_combat::settings(),
         vec![
             monster(1, "Mattekar", 2.0),
             monster(2, "Mattekar", 3.0),
@@ -260,7 +260,7 @@ fn melee_missile_and_magic_attacks_go_by_what_is_held_with_height_and_power() {
             weapon: Some("Longbow".into()),
             height: Height::Medium,
             power: 70,
-            ..CombatSettings::default()
+            ..crate::sample_combat::settings()
         },
         vec![monster(1, "Drudge Skulker", 12.0)],
     );
@@ -283,7 +283,7 @@ fn melee_missile_and_magic_attacks_go_by_what_is_held_with_height_and_power() {
     let mut f = Fight::new(
         CombatSettings {
             weapon: Some("Ivory Wand".into()),
-            ..CombatSettings::default()
+            ..crate::sample_combat::settings()
         },
         vec![monster(1, "Drudge Skulker", 12.0)],
     );
@@ -304,7 +304,7 @@ fn melee_missile_and_magic_attacks_go_by_what_is_held_with_height_and_power() {
     let mut f = Fight::new(
         CombatSettings {
             weapon: Some("Ivory Wand".into()),
-            ..CombatSettings::default()
+            ..crate::sample_combat::settings()
         },
         vec![monster(1, "Drudge Skulker", 12.0)],
     );
@@ -465,7 +465,7 @@ fn a_rule_set_to_pick_its_damage_asks_the_weakness_table_else_takes_the_fixed_or
     }
     let wand = || CombatSettings {
         weapon: Some("Ivory Wand".into()),
-        ..CombatSettings::default()
+        ..crate::sample_combat::settings()
     };
     let mut f = Fight::new(wand(), vec![monster(1, "Wisp", 5.0)]);
     on(&mut f);
@@ -515,183 +515,37 @@ fn a_rule_set_to_pick_its_damage_asks_the_weakness_table_else_takes_the_fixed_or
     );
 }
 
+/// RynthAi has no step back from a fight: with health falling fast the fight goes on where the
+/// character stands, and the heals have their own turn.
 #[test]
-fn health_falling_fast_steps_back_and_the_fight_waits_to_recover_and_mana_spent_does_not() {
-    let wide = CombatSettings {
-        range: 30.0,
-        ..CombatSettings::default()
-    };
-    let mut f = Fight::new(wide, vec![monster(1, "Drudge Skulker", 3.0)]);
+fn health_falling_fast_sends_no_step_back_and_the_fight_goes_on() {
+    let mut f = Fight::new(
+        crate::sample_combat::settings(),
+        vec![monster(1, "Drudge Skulker", 3.0)],
+    );
     f.ghosts = vec![1];
     on(&mut f);
     f.run(10);
     let before = attacks(&f).len();
     assert!(before > 0);
     f.character.health = (140, 300);
-    f.run(3);
-    let before = attacks(&f).len();
-    let moved = f.commands().into_iter().find_map(|c| match c {
-        Command::MoveTo { place, .. } => Some(place),
-        _ => None,
-    });
-    let to = moved.expect("stepped back");
+    f.run(30);
+    f.character.health = (40, 300);
+    f.run(30);
     assert!(
-        (to.x - 40.0).abs() < 0.01,
-        "20 metres away from the monster: {to:?}"
-    );
-    f.run(50);
-    assert_eq!(
-        attacks(&f).len(),
-        before,
-        "no attack while recovering: {:?}",
+        !f.commands()
+            .iter()
+            .any(|c| matches!(c, Command::MoveTo { .. } | Command::Walk { .. })),
+        "{:?}",
         f.commands()
     );
-    let r = report(&f);
-    assert_eq!(
-        r.doing.as_deref(),
-        Some("Waiting to recover before fighting again.")
-    );
-    assert!(r.warning);
-    f.character.health = (280, 300);
-    f.run(10);
-    assert!(
-        attacks(&f).len() > before,
-        "fighting again once health is back"
-    );
-    // Mana spent fast on the character's own casts is no retreat.
-    let mut m = Fight::new(
-        CombatSettings::default(),
-        vec![monster(1, "Drudge Skulker", 3.0)],
-    );
-    m.ghosts = vec![1];
-    on(&mut m);
-    m.run(5);
-    m.character.mana = (30, 300);
-    m.run(10);
-    assert!(!m
-        .commands()
-        .iter()
-        .any(|c| matches!(c, Command::MoveTo { .. })));
-    // A slow fall is no retreat.
-    let mut g = Fight::new(
-        CombatSettings::default(),
-        vec![monster(1, "Drudge Skulker", 3.0)],
-    );
-    g.ghosts = vec![1];
-    on(&mut g);
-    for hp in (150..300).rev().step_by(10) {
-        g.character.health = (hp, 300);
-        g.run(10);
-    }
-    assert!(!g
-        .commands()
-        .iter()
-        .any(|c| matches!(c, Command::MoveTo { .. })));
-}
-
-/// Whether a step back was sent.
-fn stepped_back(f: &Fight) -> bool {
-    f.commands()
-        .iter()
-        .any(|c| matches!(c, Command::MoveTo { .. }))
-}
-
-#[test]
-fn a_fast_fall_still_steps_back_once_the_action_before_it_has_finished() {
-    // The developer's death: the step back waited for a kit, and by then the fall had left the
-    // four seconds it is counted over.
-    let mut f = Fight::new(
-        CombatSettings::default(),
-        vec![monster(1, "Drudge Skulker", 3.0)],
-    );
-    f.ghosts = vec![1];
-    f.tough(1, 1_000_000);
-    f.blow = 1;
-    on(&mut f);
-    f.run(6);
-    // A swing out, not answered for longer than the fall is counted.
-    f.serving = false;
-    f.after(0.6);
-    assert!(f.engine.in_flight(), "a swing is out");
-    f.character.health = (140, 300);
-    // The swing times out after 21 seconds.
-    for _ in 0..50 {
-        f.after(0.5);
-    }
-    assert!(stepped_back(&f), "{:?}", f.commands());
-}
-
-/// A healer with a way to restore health that never needs a turn.
-struct Kits;
-
-impl crate::Activity<Command> for Kits {
-    fn id(&self) -> &str {
-        "kits"
-    }
-
-    fn name(&self) -> &str {
-        "Kits"
-    }
-
-    fn priority(&self) -> crate::Priority {
-        crate::Priority::Vitals
-    }
-
-    fn feature(&self) -> Option<BotFeature> {
-        Some(BotFeature::Vitals)
-    }
-
-    fn restores_health(&self) -> bool {
-        true
-    }
-
-    fn want(&mut self, _: &crate::View<'_>) -> Option<crate::Want> {
-        None
-    }
-
-    fn next(&mut self, _: &crate::View<'_>, _: &mut crate::Budget<'_>) -> crate::Step<Command> {
-        crate::Step::Done("nothing to do".into())
-    }
-
-    fn answered(&mut self, _: &crate::Answer, _: &crate::View<'_>) -> crate::After {
-        crate::After::Done("nothing to do".into())
-    }
-}
-
-#[test]
-fn a_slow_fall_under_thirty_percent_steps_back_when_health_can_be_healed() {
-    for heals in [true, false] {
-        let mut f = Fight::new(
-            CombatSettings::default(),
-            vec![monster(1, "Drudge Skulker", 3.0)],
-        );
-        f.ghosts = vec![1];
-        if heals {
-            f.engine.add(Box::new(Kits));
-            f.switch(BotFeature::Vitals, true).expect("allowed");
-        }
-        on(&mut f);
-        f.run(5);
-        // Ten health a second: never a quarter within four seconds.
-        for hp in (100..300).rev().step_by(10) {
-            f.character.health = (hp, 300);
-            f.run(10);
-        }
-        assert!(
-            !stepped_back(&f),
-            "heals {heals}: a third of health is no step back"
-        );
-        f.character.health = (80, 300);
-        f.run(3);
-        // With nothing to heal it, a step back only leaves the monster free to hit.
-        assert_eq!(stepped_back(&f), heals, "heals {heals}: {:?}", f.commands());
-    }
+    assert!(attacks(&f).len() > before, "{:?}", report(&f).doing);
 }
 
 #[test]
 fn the_gate_refuses_on_switching_on_and_before_each_action() {
     let mut f = Fight::new(
-        CombatSettings::default(),
+        crate::sample_combat::settings(),
         vec![monster(1, "Drudge Skulker", 3.0)],
     );
     f.world.policy = {
@@ -733,7 +587,7 @@ fn the_gate_refuses_on_switching_on_and_before_each_action() {
 #[test]
 fn at_the_keyboard_the_fight_waits_when_the_player_is_away_and_goes_on_at_a_key() {
     let mut f = Fight::new(
-        CombatSettings::default(),
+        crate::sample_combat::settings(),
         vec![monster(1, "Drudge Skulker", 3.0)],
     );
     let mut w = crate::tests::ScriptedWorld::new();
@@ -782,7 +636,7 @@ fn at_the_keyboard_the_fight_waits_when_the_player_is_away_and_goes_on_at_a_key(
 fn pause_stop_all_and_panic_mid_swing_stop_the_attacks_and_panic_asks_for_peace() {
     for how in ["pause", "stop", "panic"] {
         let mut f = Fight::new(
-            CombatSettings::default(),
+            crate::sample_combat::settings(),
             vec![monster(1, "Drudge Skulker", 3.0)],
         );
         f.tough(1, 1_000_000);
@@ -799,6 +653,7 @@ fn pause_stop_all_and_panic_mid_swing_stop_the_attacks_and_panic_asks_for_peace(
             "stop" => f.engine.stop_all(&mut f.world),
             _ => f.engine.panic(&mut f.world),
         }
+        assert!(!f.engine.in_flight(), "{how}: its answer is not waited for");
         f.serving = true;
         f.run(30);
         assert_eq!(attacks(&f).len(), before, "{how}: no swing after");
@@ -818,7 +673,7 @@ fn pause_stop_all_and_panic_mid_swing_stop_the_attacks_and_panic_asks_for_peace(
 #[test]
 fn a_plugin_holding_combat_keeps_auto_combat_off_and_auto_combat_on_refuses_the_plugin() {
     let mut f = Fight::new(
-        CombatSettings::default(),
+        crate::sample_combat::settings(),
         vec![monster(1, "Drudge Skulker", 3.0)],
     );
     f.engine
@@ -845,7 +700,7 @@ fn a_plugin_holding_combat_keeps_auto_combat_off_and_auto_combat_on_refuses_the_
 #[test]
 fn a_monster_whose_health_never_changes_is_left_alone_and_the_next_is_fought() {
     let mut f = Fight::new(
-        CombatSettings::default(),
+        crate::sample_combat::settings(),
         vec![
             monster(1, "Drudge Skulker", 3.0),
             monster(2, "Drudge Skulker", 9.0),
@@ -874,7 +729,7 @@ fn a_monster_whose_health_never_changes_is_left_alone_and_the_next_is_fought() {
 
 #[test]
 fn hunting_a_route_an_area_or_while_away_comes_later_and_says_so() {
-    let mut f = Fight::new(CombatSettings::default(), vec![]);
+    let mut f = Fight::new(crate::sample_combat::settings(), vec![]);
     for feat in [
         BotFeature::CombatRoute,
         BotFeature::CombatRoam,
@@ -976,7 +831,7 @@ fn rules_match_names_without_case_and_anything_else_decides_the_rest() {
 #[test]
 fn the_fights_events_end_only_the_fight_of_the_monster_they_name() {
     let mut f = Fight::new(
-        CombatSettings::default(),
+        crate::sample_combat::settings(),
         vec![
             monster(1, "Drudge Skulker", 3.0),
             monster(2, "Drudge Skulker", 4.0),
@@ -1003,7 +858,7 @@ fn the_fights_events_end_only_the_fight_of_the_monster_they_name() {
 #[test]
 fn a_kill_told_while_a_swing_is_out_still_ends_that_fight_and_counts() {
     let mut f = Fight::new(
-        CombatSettings::default(),
+        crate::sample_combat::settings(),
         vec![
             monster(1, "Drudge Skulker", 3.0),
             monster(2, "Drudge Skulker", 5.0),
@@ -1209,7 +1064,7 @@ fn left_alone(f: &Fight) -> bool {
 fn wand() -> CombatSettings {
     CombatSettings {
         weapon: Some("Ivory Wand".into()),
-        ..CombatSettings::default()
+        ..crate::sample_combat::settings()
     }
 }
 
@@ -1265,6 +1120,40 @@ fn a_monster_hurting_the_character_is_never_left_for_failed_attacks() {
     }
     on(&mut f);
     f.run(40);
+    assert!(left_alone(&f));
+}
+
+/// A bow shot the client was not ready for did not go out: a few in the second the bow is raised
+/// say nothing of the monster, and only ones unsent through each settle time count.
+#[test]
+fn shots_the_client_did_not_send_leave_a_monster_only_once_each_settle_time_passed() {
+    let bow = || {
+        let mut f = Fight::new(
+            CombatSettings {
+                weapon: Some("Longbow".into()),
+                ..rules(vec![rule("Drudge Skulker", 1)])
+            },
+            vec![monster(1, "Drudge Skulker", 12.0)],
+        );
+        f.tough(1, 100_000);
+        f
+    };
+    let unsent = |n: usize| vec![crate::action::CLIENT_REFUSED.to_owned(); n];
+    let mut f = bow();
+    f.refuse = unsent(3).into();
+    on(&mut f);
+    f.run(30);
+    assert!(f.refuse.is_empty(), "three shots did not go out");
+    assert!(!left_alone(&f));
+    assert!(f.struck().contains(&1), "and the next ones hit it");
+    // Shots that never go out still leave it, after three settle times.
+    let mut f = bow();
+    f.refuse = unsent(10_000).into();
+    on(&mut f);
+    f.run(40);
+    assert!(attacks(&f).len() >= 3, "{:?}", f.commands());
+    assert!(!left_alone(&f), "not before");
+    f.run(100);
     assert!(left_alone(&f));
 }
 
@@ -1504,7 +1393,7 @@ impl crate::Activity<Command> for Looting {
 
 #[test]
 fn peace_mode_when_idle_waits_while_a_corpse_is_being_looted() {
-    let mut f = Fight::new(CombatSettings::default(), Vec::new());
+    let mut f = Fight::new(crate::sample_combat::settings(), Vec::new());
     f.character.stance = crate::Stance::Melee;
     f.set();
     f.engine.add(Box::new(Looting));
@@ -1520,7 +1409,7 @@ fn with_nothing_to_fight_the_character_goes_to_peace_unless_set_not_to() {
         let mut f = Fight::new(
             CombatSettings {
                 peace_when_idle,
-                ..CombatSettings::default()
+                ..crate::sample_combat::settings()
             },
             Vec::new(),
         );
@@ -1601,4 +1490,22 @@ fn a_fight_holds_while_a_door_is_opened_and_goes_on_after() {
         "the hold let go of: the fight goes on"
     );
     assert!(!f.handle.door_held());
+}
+
+/// A character with no saved settings starts with RynthAi's own (`LegacyUiSettings`): Monster
+/// Range 50, the monster with the least health first, automatic power aimed at the middle, no
+/// monster left for unchanged health, the player's selection not fought first, and three
+/// monsters for a blast or a wall.
+#[test]
+fn the_settings_start_as_rynthais() {
+    let s = CombatSettings::default();
+    assert!((s.range - 50.0).abs() < f32::EPSILON);
+    assert_eq!(s.ranking, crate::combat::Ranking::Weakest);
+    assert!(s.power_auto);
+    assert_eq!(s.height, pyreal_plugin_api::combat::Height::Medium);
+    assert_eq!(s.give_up, std::time::Duration::ZERO);
+    assert!(!s.selected_first);
+    assert!(s.target_lock);
+    assert_eq!((s.blast_targets, s.wall_targets), (3, 3));
+    assert_eq!((s.ring_targets, s.ring_range), (4, 5.0));
 }

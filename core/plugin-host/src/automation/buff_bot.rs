@@ -18,7 +18,7 @@ use pyreal_automation::character::{Aim, Character, Stance};
 use pyreal_automation::{
     buff, Activity, After, Answer, Budget, BuffSettings, Command, Priority, Step, View, Want,
 };
-use pyreal_client_runtime::frame_hook::HookFrame;
+use pyreal_client_runtime::frame_hook::{HookFrame, Outcome};
 use pyreal_plugin_api::{tell_gate, BotFeature, LogCat, TellFeature, Value};
 use pyreal_primitives::ObjectId;
 
@@ -36,6 +36,8 @@ pub const MAX_QUEUE: u32 = 50;
 pub const DEFAULT_QUEUE: u32 = 10;
 /// The activity that holds the run's turn while a player is buffed.
 pub const HOLDER: &str = "buff-bot";
+/// The server's refusal of a cast there is not mana enough for.
+const NO_MANA: u32 = 0x0401;
 /// How long a cast of the bot's waits for its answer.
 const CAST_TIMEOUT: f64 = 10.0;
 /// How often the spells it casts are worked out again while a player is buffed.
@@ -244,12 +246,18 @@ pub(super) struct BuffBotHost {
     bot: BuffBot,
     /// The host's id of the cast out, and when it went (frame time).
     waiting: Option<(i64, f64)>,
+    /// The cast's answer, come since the last frame of the bot's.
+    settled: Option<manager::Ended>,
     /// When the magic stance was last asked for.
     stance_at: Option<f64>,
+    /// The caster taken from the pack for the casts.
+    lent: buff::Lent,
     /// A job wants the run's turn.
     ready: Arc<AtomicBool>,
     /// The spells worked out for the job, and when.
     spells: Option<(f64, Vec<u32>)>,
+    /// The buffs with no version for another player, as last logged.
+    missing: Vec<String>,
     /// Why the world refuses it, as last told.
     refused: Option<String>,
     input_at: Option<f64>,
@@ -265,6 +273,15 @@ impl BuffBotHost {
 
     pub(super) fn holder(&self) -> Box<dyn Activity<Command>> {
         Box::new(Holder(Arc::clone(&self.ready)))
+    }
+
+    /// Whether `missing` differs from what was last logged; it is kept as logged.
+    fn newly_missing(&mut self, missing: &[String]) -> bool {
+        if self.missing == missing {
+            return false;
+        }
+        self.missing = missing.to_vec();
+        !missing.is_empty()
     }
 
     pub(super) fn note_input(&mut self, now: f64) {
@@ -346,6 +363,9 @@ struct FrameBot<'a, 'f> {
     spells: &'a [u32],
     waiting: &'a mut Option<(i64, f64)>,
     stance_at: &'a mut Option<f64>,
+    lent: &'a mut buff::Lent,
+    /// A caster may be held from the pack, as Auto-Buff's own setting has it.
+    swap: bool,
     tells: Vec<String>,
     logs: Vec<String>,
 }
@@ -371,14 +391,56 @@ impl FrameBot<'_, '_> {
             .and_then(|p| self.actions.push(NATIVE, p, self.now))
             .map_err(|e| e.to_string())
     }
+
+    fn ask(&mut self, command: Command) -> Result<(), String> {
+        let plan = super::plan_of(command, self.frame)?;
+        self.actions
+            .push(NATIVE, plan, self.now)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// The buffs over: what a caster took the place of goes back in hand, one item at a time.
+    /// `true` while some of it is still to go. A fight takes up its own weapon.
+    fn give_back(&mut self) -> bool {
+        if !self.lent.out() || !self.fight.is_empty() {
+            return false;
+        }
+        let Some(c) = self.character.filter(|c| !c.busy && self.turn.is_none()) else {
+            return true;
+        };
+        if let Some(wield) = self.lent.back(c, secs(self.now)) {
+            if let Err(why) = self.ask(wield) {
+                self.logs.push(format!("Buff Bot: {why}."));
+            }
+        }
+        self.lent.out()
+    }
+}
+
+/// Frame time as the automation's.
+fn secs(now: f64) -> std::time::Duration {
+    std::time::Duration::from_secs_f64(now.max(0.0))
+}
+
+/// How a cast ended, by its answer: one with too little mana, or cut short by the character's own
+/// death, did not go.
+pub(super) const fn cast_ended(answer: manager::Ended, lacked: bool, dead: bool) -> manager::Ended {
+    match answer {
+        _ if lacked => manager::Ended::NoMana,
+        manager::Ended::Went if dead => manager::Ended::Refused,
+        _ => answer,
+    }
+}
+
+/// Frame time in milliseconds.
+fn millis(secs: f64) -> u64 {
+    u64::try_from(pyreal_primitives::num::to_i64_f64((secs * 1000.0).max(0.0))).unwrap_or(0)
 }
 
 impl manager::Game for FrameBot<'_, '_> {
     fn now_ms(&self) -> u64 {
-        u64::try_from(pyreal_primitives::num::to_i64_f64(
-            (self.now * 1000.0).max(0.0),
-        ))
-        .unwrap_or(0)
+        millis(self.now)
     }
 
     fn find_player(&self, name: &str) -> u32 {
@@ -430,7 +492,7 @@ impl manager::Game for FrameBot<'_, '_> {
             return wait("the previous spell is still being cast");
         }
         if let Some(why) = self.turn {
-            return wait(why);
+            return (Cast::Held, why.to_owned());
         }
         let Some(c) = self.character else {
             return wait("character data is loading");
@@ -440,22 +502,29 @@ impl manager::Game for FrameBot<'_, '_> {
         }
         if c.stance != Stance::Magic {
             if c.caster.is_none() {
-                return (
-                    Cast::Failed,
-                    "a wand, staff or orb must be equipped".to_owned(),
-                );
+                if !self.swap {
+                    return (
+                        Cast::Failed,
+                        "a wand, staff or orb must be equipped".to_owned(),
+                    );
+                }
+                let wield = match self.lent.hold(c, secs(self.now)) {
+                    Ok(Some(wield)) => wield,
+                    Ok(None) => return wait("equipping a wand, staff or orb"),
+                    Err(why) => return (Cast::Failed, why.to_owned()),
+                };
+                return match self.ask(wield) {
+                    Ok(()) => wait("equipping a wand, staff or orb"),
+                    Err(why) => (Cast::Failed, why),
+                };
             }
+            self.lent.held();
             if self.stance_at.is_some_and(|t| self.now - t < 3.0) {
                 return wait("going into the magic stance");
             }
             *self.stance_at = Some(self.now);
-            let asked = super::plan_of(Command::Fight(true), self.frame).and_then(|p| {
-                self.actions
-                    .push(NATIVE, p, self.now)
-                    .map_err(|e| e.to_string())
-            });
-            return match asked {
-                Ok(_) => wait("going into the magic stance"),
+            return match self.ask(Command::Fight(true)) {
+                Ok(()) => wait("going into the magic stance"),
                 Err(why) => (Cast::Failed, why),
             };
         }
@@ -467,6 +536,10 @@ impl manager::Game for FrameBot<'_, '_> {
             }
             Err(why) => (Cast::Failed, why),
         }
+    }
+
+    fn cast_out(&self) -> bool {
+        self.waiting.is_some()
     }
 
     fn spell_name(&self, spell: u32) -> String {
@@ -518,9 +591,18 @@ impl Native {
     }
 
     /// The answer to the bot's cast.
-    pub(super) fn buff_bot_settled(&mut self, host_id: i64) {
+    pub(super) fn buff_bot_settled(&mut self, host_id: i64, r: &Result<(), String>) {
         if self.buff_bot.waiting.is_some_and(|(id, _)| id == host_id) {
             self.buff_bot.waiting = None;
+            let answer = r
+                .as_ref()
+                .map_or_else(|why| Answer::Failed(why.clone()), |()| Answer::Done);
+            self.buff_bot.settled = Some(match answer {
+                Answer::Done => manager::Ended::Went,
+                a if a.code() == Some(NO_MANA) => manager::Ended::NoMana,
+                a if a.is_soft() => manager::Ended::Soft,
+                _ => manager::Ended::Refused,
+            });
         }
     }
 
@@ -539,6 +621,7 @@ impl Native {
             .is_some_and(|(_, at)| now - at > CAST_TIMEOUT)
         {
             self.buff_bot.waiting = None;
+            self.buff_bot.settled = Some(manager::Ended::Refused);
         }
         let attended = self
             .buff_bot
@@ -590,7 +673,7 @@ impl Native {
                     settings.buffs.clone()
                 };
                 let (ids, missing) = other_cast_spells(c, &names, &self.in_force.buff);
-                if !missing.is_empty() {
+                if self.buff_bot.newly_missing(&missing) {
                     cat_log!(
                         info,
                         "automation",
@@ -609,8 +692,19 @@ impl Native {
             .map(|(_, s)| s.clone())
             .unwrap_or_default();
         let mut bot = std::mem::take(&mut self.buff_bot.bot);
+        if let Some(ended) = self.buff_bot.settled.take() {
+            let lacked = frame.outcomes.iter().any(|o| {
+                matches!(
+                    o,
+                    Outcome::WeenieError { code: NO_MANA } | Outcome::UseDone { failure: NO_MANA }
+                )
+            });
+            let dead = character.as_deref().is_some_and(Character::dead);
+            bot.answered(millis(now), cast_ended(ended, lacked, dead));
+        }
         let mut waiting = self.buff_bot.waiting;
         let mut stance_at = self.buff_bot.stance_at;
+        let mut lent = self.buff_bot.lent;
         let mut g = FrameBot {
             frame,
             actions,
@@ -621,17 +715,23 @@ impl Native {
             spells: &spells,
             waiting: &mut waiting,
             stance_at: &mut stance_at,
+            lent: &mut lent,
+            swap: self.in_force.buff.swap_to_caster,
             tells: Vec::new(),
             logs: Vec::new(),
         };
         for l in frame.chat.iter().filter(|l| l.ty == 3) {
             bot.on_tell(&mut g, &settings, &l.body);
         }
-        let holds = bot.tick(&mut g, &settings);
+        let mut holds = bot.tick(&mut g, &settings);
+        if !holds {
+            holds = g.give_back();
+        }
         let (tells, logs) = (g.tells, g.logs);
         self.buff_bot.bot = bot;
         self.buff_bot.waiting = waiting;
         self.buff_bot.stance_at = stance_at;
+        self.buff_bot.lent = lent;
         self.buff_bot.ready.store(holds, Ordering::Relaxed);
         chat_out.extend(tells);
         for line in logs {

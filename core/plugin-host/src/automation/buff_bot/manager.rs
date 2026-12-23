@@ -19,6 +19,13 @@ pub const JOB_TIMEOUT_MS: u64 = 5 * 60_000;
 pub const REPEAT_TELL_MS: u64 = 5_000;
 /// A spell that keeps waiting this long is skipped.
 pub const SPELL_WAIT_MS: u64 = 20_000;
+/// A spell the server refused for mana is tried again this much later.
+pub const MANA_AGAIN_MS: u64 = 5_000;
+/// A spell refused otherwise is tried again this much later, a fizzle or a busy character's sooner.
+pub const REFUSED_AGAIN_MS: u64 = 4_000;
+pub const SOFT_AGAIN_MS: u64 = 500;
+/// Refusals in a row before the spell is skipped. The next one then has a single try.
+pub const REFUSALS: u32 = 5;
 /// The least time between two replies.
 pub const TELL_GAP_MS: u64 = 1_200;
 
@@ -28,8 +35,21 @@ pub enum Cast {
     Sent,
     /// Not now (the last cast is still going, the wand is coming out): asked again next tick.
     Wait,
+    /// Other automation has the turn (Auto-Buff, Auto-Heal): the spell's wait has not begun.
+    Held,
     /// It can't go: the spell is skipped.
     Failed,
+}
+
+/// How the last cast ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    Went,
+    NoMana,
+    /// It fizzled, or the character was busy.
+    Soft,
+    /// Refused (the player is dead), broken off or never answered.
+    Refused,
 }
 
 /// What the buff bot needs of the game.
@@ -47,6 +67,8 @@ pub trait Game {
     /// The spells to cast on another player now, in order; empty for none.
     fn spells_to_cast(&mut self) -> Vec<u32>;
     fn cast(&mut self, target: u32, spell: u32) -> (Cast, String);
+    /// The last cast has no answer yet.
+    fn cast_out(&self) -> bool;
     fn spell_name(&self, spell: u32) -> String;
     fn tell(&mut self, to: &str, text: &str);
     fn log(&mut self, line: String);
@@ -61,6 +83,13 @@ struct Job {
     sent: u32,
     failed: u32,
     spell_since: u64,
+    /// Since when the spell due is refused for mana.
+    mana_since: Option<u64>,
+    /// Refusals in a row for another reason.
+    refusals: u32,
+    /// When a refused spell is tried again, and what it waits for.
+    again: u64,
+    wait: &'static str,
 }
 
 /// The line and the player being buffed.
@@ -217,11 +246,49 @@ impl BuffBot {
         };
         let range = s.range();
         if d > range {
+            // Rounded up, so it never reads as within the range.
             return Err(format!(
-                "you are {d:.0} m away and must be within {range:.0} m"
+                "you are {:.0} m away and must be within {range:.0} m",
+                d.ceil()
             ));
         }
         Ok(())
+    }
+
+    /// The answer to the last cast. One that didn't go is due again, and skipped as any spell that
+    /// waits too long is, or after a few refusals.
+    pub fn answered(&mut self, now: u64, ended: Ended) {
+        let Some(job) = self.job.as_mut() else {
+            return;
+        };
+        if ended == Ended::Went {
+            job.mana_since = None;
+            job.refusals = 0;
+            return;
+        }
+        if job.sent == 0 {
+            return;
+        }
+        job.sent -= 1;
+        if ended == Ended::NoMana {
+            job.index -= 1;
+            job.spell_since = *job.mana_since.get_or_insert(now);
+            (job.again, job.wait) = (now + MANA_AGAIN_MS, "not enough mana");
+            return;
+        }
+        job.refusals += 1;
+        if job.refusals >= REFUSALS {
+            job.failed += 1;
+            return;
+        }
+        job.index -= 1;
+        job.spell_since = now;
+        let wait = if ended == Ended::Soft {
+            SOFT_AGAIN_MS
+        } else {
+            REFUSED_AGAIN_MS
+        };
+        (job.again, job.wait) = (now + wait, "the last cast did not go");
     }
 
     /// One tick: true while a job holds the bot.
@@ -245,6 +312,12 @@ impl BuffBot {
         }
         let fight = g.fight_reason();
         if !fight.is_empty() {
+            // The fight is no wait of the spell's.
+            let now = g.now_ms();
+            if let Some(job) = self.job.as_mut() {
+                job.spell_since = now;
+                job.mana_since = None;
+            }
             self.status = format!("Waiting ({fight}). Players queued: {}", self.line().len());
             return false;
         }
@@ -263,15 +336,11 @@ impl BuffBot {
             );
             return false;
         }
-        // Never a cast on someone who walked away: checked before each one.
-        if let Err(far) = self.in_range(g, s, &name) {
-            self.finish(
-                g,
-                &format!("Buffing stopped because {far}. Move closer and request buffs again."),
-            );
-            return false;
-        }
         if job.index >= job.spells.len() {
+            // The last one's answer first, as it may have been refused.
+            if g.cast_out() {
+                return true;
+            }
             let done = if failed == 0 {
                 format!("Buffing complete. Buffs sent: {sent}.")
             } else {
@@ -280,9 +349,21 @@ impl BuffBot {
             self.finish(g, &done);
             return false;
         }
+        // Never a cast on someone who walked away: checked before each one.
+        if let Err(far) = self.in_range(g, s, &name) {
+            self.finish(
+                g,
+                &format!("Buffing stopped because {far}. Move closer and request buffs again."),
+            );
+            return false;
+        }
         let spell = job.spells[job.index];
         let id = g.find_player(&name);
-        let (r, why) = g.cast(id, spell);
+        let (r, why) = if now < job.again {
+            (Cast::Wait, job.wait.to_owned())
+        } else {
+            g.cast(id, spell)
+        };
         let waiting = self.queue.len();
         let Some(job) = self.job.as_mut() else {
             return false;
@@ -297,16 +378,22 @@ impl BuffBot {
                 job.failed += 1;
                 job.index += 1;
                 job.spell_since = now;
+                job.mana_since = None;
                 g.log(format!(
                     "Buff Bot: {} failed on {name} ({why}).",
                     g.spell_name(spell)
                 ));
+            }
+            Cast::Held => {
+                job.spell_since = now;
+                job.mana_since = None;
             }
             Cast::Wait => {
                 if now.saturating_sub(job.spell_since) > SPELL_WAIT_MS {
                     job.failed += 1;
                     job.index += 1;
                     job.spell_since = now;
+                    job.mana_since = None;
                     g.log(format!(
                         "Buff Bot: {} timed out on {name} ({why}). Spell skipped.",
                         g.spell_name(spell)
@@ -352,6 +439,10 @@ impl BuffBot {
                 sent: 0,
                 failed: 0,
                 spell_since: now,
+                mana_since: None,
+                refusals: 0,
+                again: 0,
+                wait: "",
             });
             for (i, n) in self.queue.clone().iter().enumerate() {
                 self.reply(n, &format!("Your queue position is now {}.", i + 2));

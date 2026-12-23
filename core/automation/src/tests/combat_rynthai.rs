@@ -21,7 +21,7 @@ use crate::{Clock, Command, Place};
 fn rules(rs: Vec<MonsterRule>) -> CombatSettings {
     CombatSettings {
         rules: MonsterRules::new(rs),
-        ..CombatSettings::default()
+        ..crate::sample_combat::settings()
     }
 }
 
@@ -287,7 +287,7 @@ fn pet_out(id: u32, name: &str) -> PetOut {
 
 #[test]
 fn a_pet_is_summoned_once_with_monsters_near_and_again_only_after_the_shared_cooldown() {
-    let mut f = summoner(CombatSettings::default());
+    let mut f = summoner(crate::sample_combat::settings());
     on(&mut f);
     f.run(30);
     assert_eq!(uses(&f, ESSENCE), 1, "{:?}", f.commands());
@@ -308,13 +308,13 @@ fn a_pet_is_summoned_once_with_monsters_near_and_again_only_after_the_shared_coo
 
 #[test]
 fn no_pet_without_summoning_trained_with_summons_off_or_with_too_few_monsters_near() {
-    let mut f = summoner(CombatSettings::default());
+    let mut f = summoner(crate::sample_combat::settings());
     f.character.skills.remove(&SUMMONING);
     on(&mut f);
     f.run(20);
     assert_eq!(uses(&f, ESSENCE), 0, "Summoning untrained");
 
-    let mut f = summoner(CombatSettings::default());
+    let mut f = summoner(crate::sample_combat::settings());
     f.handle.set_settings(CombatSettings {
         summon: false,
         ..f.handle.settings()
@@ -325,7 +325,7 @@ fn no_pet_without_summoning_trained_with_summons_off_or_with_too_few_monsters_ne
 
     let mut f = summoner(CombatSettings {
         pet_monsters: 2,
-        ..CombatSettings::default()
+        ..crate::sample_combat::settings()
     });
     on(&mut f);
     f.run(20);
@@ -337,7 +337,7 @@ fn no_pet_without_summoning_trained_with_summons_off_or_with_too_few_monsters_ne
 
     let mut f = summoner(CombatSettings {
         pet_range: 1.0,
-        ..CombatSettings::default()
+        ..crate::sample_combat::settings()
     });
     on(&mut f);
     f.run(20);
@@ -355,7 +355,7 @@ fn no_pet_without_summoning_trained_with_summons_off_or_with_too_few_monsters_ne
 
 #[test]
 fn with_no_essence_listed_no_pet_is_summoned_and_that_is_said_once() {
-    let mut f = summoner(CombatSettings::default());
+    let mut f = summoner(crate::sample_combat::settings());
     f.handle.set_settings(CombatSettings {
         pets: Vec::new(),
         ..f.handle.settings()
@@ -374,7 +374,7 @@ fn with_no_essence_listed_no_pet_is_summoned_and_that_is_said_once() {
 
 #[test]
 fn an_empty_essence_is_refilled_from_a_spirit_then_summoned_from() {
-    let mut f = summoner(CombatSettings::default());
+    let mut f = summoner(crate::sample_combat::settings());
     f.field.pets[0].charges = Some(0);
     f.field.spirits = vec![SPIRIT];
     on(&mut f);
@@ -404,7 +404,7 @@ fn an_empty_essence_is_refilled_from_a_spirit_then_summoned_from() {
     // and once the server says so it is passed over.
     let mut f = summoner(CombatSettings {
         pet_refill: false,
-        ..CombatSettings::default()
+        ..crate::sample_combat::settings()
     });
     f.field.pets[0].charges = Some(0);
     f.field.spirits = vec![SPIRIT];
@@ -419,7 +419,7 @@ fn refill_at_or_below_tops_an_essence_up_between_fights_only() {
     let low = |at: u32| {
         let mut f = summoner(CombatSettings {
             pet_refill_at: at,
-            ..CombatSettings::default()
+            ..crate::sample_combat::settings()
         });
         f.field.pets[0].charges = Some(3);
         f.field.spirits = vec![SPIRIT];
@@ -450,7 +450,7 @@ fn refill_at_or_below_tops_an_essence_up_between_fights_only() {
 
 #[test]
 fn an_essence_the_server_calls_empty_with_no_spirit_waits_for_one() {
-    let mut f = summoner(CombatSettings::default());
+    let mut f = summoner(crate::sample_combat::settings());
     f.field.pets[0].charges = Some(0);
     on(&mut f);
     f.run(600);
@@ -469,7 +469,7 @@ fn an_essence_the_server_calls_empty_with_no_spirit_waits_for_one() {
 #[test]
 fn a_dry_essence_hands_over_to_another_carried_copy_of_its_name() {
     const COPY: u32 = ESSENCE + 0x10;
-    let mut f = summoner(CombatSettings::default());
+    let mut f = summoner(crate::sample_combat::settings());
     f.field.pets[0].charges = Some(0);
     f.field.pets.push(essence(COPY, FIRE, 10, DamageType::Fire));
     on(&mut f);
@@ -479,7 +479,7 @@ fn a_dry_essence_hands_over_to_another_carried_copy_of_its_name() {
     assert_eq!(refills(&f), 0, "no spirit carried");
 
     // The first copy resting after its use, the next copy is not held back by it.
-    let mut f = summoner(CombatSettings::default());
+    let mut f = summoner(crate::sample_combat::settings());
     f.field.pets.push(essence(COPY, FIRE, 10, DamageType::Fire));
     on(&mut f);
     unheard(&mut f, 12);
@@ -489,7 +489,7 @@ fn a_dry_essence_hands_over_to_another_carried_copy_of_its_name() {
 
 #[test]
 fn a_summon_that_brings_nothing_is_no_pet_and_waits_the_essences_cooldown() {
-    let mut f = summoner(CombatSettings::default());
+    let mut f = summoner(crate::sample_combat::settings());
     on(&mut f);
     unheard(&mut f, 2);
     assert_eq!(uses(&f, ESSENCE), 1);
@@ -510,9 +510,44 @@ fn a_summon_that_brings_nothing_is_no_pet_and_waits_the_essences_cooldown() {
     );
 }
 
+/// The best element's essence was above the summoner's skill: it was used first each time and
+/// eight seconds went by before the next one had its turn.
+#[test]
+fn an_essence_above_the_summoners_skill_gives_way_to_the_next_until_the_skill_rises() {
+    let mut f = summoner(crate::sample_combat::settings());
+    f.field
+        .pets
+        .push(essence(COLD_ESSENCE, FROST, 10, DamageType::Cold));
+    // Two of it are carried: the other would be refused as well.
+    f.field
+        .pets
+        .insert(1, essence(ESSENCE + 0x100, FIRE, 10, DamageType::Fire));
+    f.too_high = vec![ESSENCE, ESSENCE + 0x100];
+    on(&mut f);
+    f.run(40);
+    assert_eq!((uses(&f, ESSENCE), uses(&f, COLD_ESSENCE)), (1, 1));
+    assert_eq!(uses(&f, ESSENCE + 0x100), 0);
+    assert_eq!(f.field.pets_out.len(), 1, "the other pet came");
+    assert!(logged(&f, "skips it until your Summoning rises"));
+    // That pet dies after its cooldown: the essence too high is passed over at once.
+    f.run(500);
+    f.field.pets_out.clear();
+    f.run(40);
+    assert_eq!((uses(&f, ESSENCE), uses(&f, COLD_ESSENCE)), (1, 2));
+    // More Summoning, and it is tried again.
+    f.too_high.clear();
+    if let Some(s) = f.character.skills.get_mut(&SUMMONING) {
+        s.current = 400;
+    }
+    f.run(500);
+    f.field.pets_out.clear();
+    f.run(40);
+    assert_eq!(uses(&f, ESSENCE), 2, "{:?}", f.commands());
+}
+
 #[test]
 fn a_summon_refused_as_too_recent_tries_the_same_essence_again_in_five_seconds() {
-    let mut f = summoner(CombatSettings::default());
+    let mut f = summoner(crate::sample_combat::settings());
     f.field
         .pets
         .push(essence(COLD_ESSENCE, FROST, 10, DamageType::Cold));
@@ -540,7 +575,7 @@ fn a_summon_refused_as_too_recent_tries_the_same_essence_again_in_five_seconds()
 
 #[test]
 fn a_full_essence_read_as_empty_is_summoned_from_after_one_spirit() {
-    let mut f = summoner(CombatSettings::default());
+    let mut f = summoner(crate::sample_combat::settings());
     f.field.pets[0].charges = Some(0);
     f.field.spirits = vec![SPIRIT, SPIRIT + 1, SPIRIT + 2];
     on(&mut f);
@@ -561,7 +596,7 @@ fn a_full_essence_read_as_empty_is_summoned_from_after_one_spirit() {
 
 #[test]
 fn refills_that_still_read_empty_rest_the_essence_five_minutes() {
-    let mut f = summoner(CombatSettings::default());
+    let mut f = summoner(crate::sample_combat::settings());
     f.field.pets[0].charges = Some(0);
     f.field.spirits = (0..20).map(|i| SPIRIT + i * 0x10).collect();
     on(&mut f);
@@ -575,7 +610,7 @@ fn refills_that_still_read_empty_rest_the_essence_five_minutes() {
 
 #[test]
 fn a_pet_out_that_is_none_of_the_summoners_does_not_stop_a_summon() {
-    let mut f = summoner(CombatSettings::default());
+    let mut f = summoner(crate::sample_combat::settings());
     f.field.pets_out = vec![pet_out(0x0900_0001, "Ethangar's Cow")];
     // The world answers as the server would, which knows the cow holds no slot.
     f.serving = false;
@@ -588,7 +623,7 @@ fn a_pet_out_that_is_none_of_the_summoners_does_not_stop_a_summon() {
     ));
 
     // One named for a listed essence holds the slot, as it is one of the character's own.
-    let mut f = summoner(CombatSettings::default());
+    let mut f = summoner(crate::sample_combat::settings());
     f.field.pets_out = vec![pet_out(0x0900_0002, "Ethangar's Fire K'nath")];
     on(&mut f);
     f.run(30);
@@ -601,7 +636,7 @@ fn a_pet_named_by_part_of_its_essence_or_summoned_by_hand_holds_the_slot() {
     // Named by one word of a listed essence's name.
     let mut f = summoner(CombatSettings {
         pets: vec![GOLEM.to_owned()],
-        ..CombatSettings::default()
+        ..crate::sample_combat::settings()
     });
     f.field.pets = vec![essence(ESSENCE, GOLEM, 10, DamageType::Bludgeon)];
     f.field.pets_out = vec![pet_out(0x0900_0003, "Ethangar's Golem")];
@@ -610,7 +645,7 @@ fn a_pet_named_by_part_of_its_essence_or_summoned_by_hand_holds_the_slot() {
     assert_eq!(uses(&f, ESSENCE), 0, "{:?}", f.commands());
 
     // Summoned by hand from a combat essence carried and never listed.
-    let mut f = summoner(CombatSettings::default());
+    let mut f = summoner(crate::sample_combat::settings());
     f.field
         .pets
         .push(essence(COLD_ESSENCE, GOLEM, 10, DamageType::Bludgeon));
@@ -620,7 +655,7 @@ fn a_pet_named_by_part_of_its_essence_or_summoned_by_hand_holds_the_slot() {
     assert_eq!(uses(&f, ESSENCE), 0, "{:?}", f.commands());
 
     // A word that is only part of one in the essence's name is no match.
-    let mut f = summoner(CombatSettings::default());
+    let mut f = summoner(crate::sample_combat::settings());
     f.field.pets_out = vec![pet_out(0x0900_0005, "Ethangar's Nat")];
     f.serving = false;
     on(&mut f);
@@ -633,7 +668,7 @@ fn an_essense_as_conquest_spells_it_is_summoned_from_and_its_pet_holds_the_slot(
     const COAL: &str = "Coal Fist Essense";
     let listed = || CombatSettings {
         pets: vec![COAL.to_owned()],
-        ..CombatSettings::default()
+        ..crate::sample_combat::settings()
     };
     let mut f = summoner(listed());
     f.field.pets = vec![essence(ESSENCE, COAL, 10, DamageType::Fire)];
@@ -651,7 +686,7 @@ fn an_essense_as_conquest_spells_it_is_summoned_from_and_its_pet_holds_the_slot(
 
 #[test]
 fn after_a_death_the_pet_left_behind_no_longer_counts() {
-    let mut f = summoner(CombatSettings::default());
+    let mut f = summoner(crate::sample_combat::settings());
     on(&mut f);
     f.run(20);
     assert_eq!(uses(&f, ESSENCE), 1);
@@ -664,8 +699,24 @@ fn after_a_death_the_pet_left_behind_no_longer_counts() {
 }
 
 #[test]
+fn a_death_before_the_pet_came_says_only_that_the_summon_was_dropped() {
+    let mut f = summoner(crate::sample_combat::settings());
+    f.serving = false;
+    on(&mut f);
+    f.run(20);
+    assert_eq!(uses(&f, ESSENCE), 1);
+    f.world.obs.deaths += 1;
+    f.run(5);
+    assert!(logged(
+        &f,
+        "After the death, the summon under way was dropped."
+    ));
+    assert!(!logged(&f, "0 pets"));
+}
+
+#[test]
 fn an_essence_not_appraised_waits_for_its_appraisal_and_a_passive_one_is_never_used() {
-    let mut f = summoner(CombatSettings::default());
+    let mut f = summoner(crate::sample_combat::settings());
     f.field.pets[0].kind = PetKind::Unknown;
     on(&mut f);
     f.run(20);
@@ -674,7 +725,7 @@ fn an_essence_not_appraised_waits_for_its_appraisal_and_a_passive_one_is_never_u
     f.run(30);
     assert_eq!(uses(&f, ESSENCE), 1, "the wait is once: {:?}", f.commands());
 
-    let mut f = summoner(CombatSettings::default());
+    let mut f = summoner(crate::sample_combat::settings());
     f.field.pets[0].kind = PetKind::NotCombat;
     on(&mut f);
     f.run(50);
@@ -684,7 +735,7 @@ fn an_essence_not_appraised_waits_for_its_appraisal_and_a_passive_one_is_never_u
 
 #[test]
 fn an_item_with_no_charges_that_twice_brings_no_pet_is_skipped() {
-    let mut f = summoner(CombatSettings::default());
+    let mut f = summoner(crate::sample_combat::settings());
     f.field.pets[0].kind = PetKind::Unknown;
     f.field.pets[0].charges = None;
     on(&mut f);
@@ -713,7 +764,7 @@ fn the_rules_pet_element_then_the_settings_choose_the_essence() {
     // No rule of its own: the settings' element.
     let mut f = summoner(CombatSettings {
         pet_element: Some(DamageType::Cold),
-        ..CombatSettings::default()
+        ..crate::sample_combat::settings()
     });
     f.field.pets.push(cold.clone());
     on(&mut f);
@@ -723,7 +774,7 @@ fn the_rules_pet_element_then_the_settings_choose_the_essence() {
     // The essences the settings name, and no other.
     let mut f = summoner(CombatSettings {
         pets: vec![FROST.into()],
-        ..CombatSettings::default()
+        ..crate::sample_combat::settings()
     });
     f.field.pets.push(cold);
     on(&mut f);
@@ -734,7 +785,7 @@ fn the_rules_pet_element_then_the_settings_choose_the_essence() {
 
 #[test]
 fn a_kill_fought_with_a_pet_out_teaches_no_health() {
-    let mut f = summoner(CombatSettings::default());
+    let mut f = summoner(crate::sample_combat::settings());
     f.tough(1, 100);
     on(&mut f);
     f.run(60);
@@ -838,6 +889,9 @@ fn match_expressions_read_as_vtank_and_rynthai_read_them() {
     assert!(yes("maxhp>=120 && typeid==7"));
     assert!(yes("species==drudge || false"));
     assert!(!yes("species==mosswart || false"));
+    assert!(yes("species=drudge"), "a single = is ==");
+    assert!(!yes("species=mosswart"));
+    assert!(yes("species = drudge && range<5"));
     assert!(
         yes("name#drudge"),
         "without regular expressions, a part of the name"
@@ -865,39 +919,120 @@ fn match_expressions_read_as_vtank_and_rynthai_read_them() {
 }
 
 #[test]
-fn a_rule_with_an_expression_decides_the_monsters_it_holds_for_ahead_of_the_name_rules() {
+fn an_expression_of_brackets_without_end_is_read_and_holds_for_nothing() {
+    let with = Matching::default();
+    let m = drudge(1, 5.0);
+    let nested = |n: usize| format!("{}range<9{}", "(".repeat(n), ")".repeat(n));
+    assert!(holds(&nested(50), &m, &with));
+    assert!(!holds(&nested(200_000), &m, &with));
+    assert!(!holds(&"(".repeat(1_000_000), &m, &with));
+    assert!(!holds(&"(1||".repeat(200_000), &m, &with));
+    // One bracket after another is no nesting.
+    assert!(holds(&("(1)&&".repeat(1000) + "1"), &m, &with));
+}
+
+#[test]
+fn random_match_expressions_read_without_failing() {
+    const PIECES: [&str; 34] = [
+        "(",
+        ")",
+        "||",
+        "&&",
+        "==",
+        "!=",
+        ">=",
+        "<=",
+        "<",
+        ">",
+        "#",
+        "+",
+        "-",
+        "*",
+        "/",
+        "%",
+        " ",
+        "\t",
+        "'",
+        "\"",
+        "name",
+        "species",
+        "range",
+        "maxhp",
+        "typeid",
+        "metastate",
+        "hasshield",
+        "true",
+        "0",
+        "1e308",
+        "-9223372036854775808",
+        "0.1",
+        "\u{e9}",
+        "Drudge Skulker",
+    ];
+    let with = Matching::default();
+    let m = drudge(1, 5.0);
+    // splitmix64, the same from one run to the next.
+    let mut seed = 0x5EED_0005_u64;
+    let mut below = |n: usize| {
+        seed = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = seed;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        usize::try_from((z ^ (z >> 31)) % n as u64).unwrap_or(0)
+    };
+    for _ in 0..50_000 {
+        let text: String = (0..=below(12))
+            .map(|_| PIECES[below(PIECES.len())])
+            .collect();
+        let _ = holds(&text, &m, &with);
+    }
+}
+
+/// RynthAi's `MonsterRuleMatch`: of the rules whose name covers the monster's, and whose
+/// expression holds where they have one, the longest name decides, wherever it sits in the
+/// list. A rule with no name decides by its expression only where no named rule does.
+#[test]
+fn the_longest_rule_name_decides_and_a_nameless_expression_rule_only_where_no_name_does() {
+    let part = |name: &str, expression: &str, priority: i32| MonsterRule {
+        name: name.into(),
+        part: true,
+        expression: expression.into(),
+        priority,
+        ..MonsterRule::default()
+    };
     let rs = MonsterRules::new(vec![
-        MonsterRule {
-            priority: 7,
-            ..named("Drudge Skulker")
-        },
-        MonsterRule {
-            expression: "range<3".into(),
-            priority: -1,
-            ..MonsterRule::default()
-        },
-        MonsterRule {
-            name: "Skulker".into(),
-            part: true,
-            expression: "maxhp>100".into(),
-            priority: 4,
-            ..MonsterRule::default()
-        },
+        part("", "range<3", -1),
+        part("Skulker", "", 2),
+        part("Drudge", "", 3),
+        part("Drudge Skulker", "maxhp>100", 4),
+        part("Drudge Sku", "", 5),
     ]);
     let with = Matching::default();
-    assert!(rs.rule_of(&drudge(1, 2.0), &with).ignores());
-    assert_eq!(rs.rule_of(&drudge(1, 6.0), &with).priority, 4);
+    // The longest name, though a nameless rule ahead of it holds too.
+    assert_eq!(rs.rule_of(&drudge(1, 2.0), &with).priority, 4);
+    // Its expression fails: the next longest that covers it.
     let small = Monster {
         max_health: Some(50),
         ..drudge(1, 6.0)
     };
-    assert_eq!(rs.rule_of(&small, &with).priority, 7, "by its name");
+    assert_eq!(rs.rule_of(&small, &with).priority, 5);
+    // Names as long as each other: the first in the list.
+    let two = MonsterRules::new(vec![part("Drudge", "", 3), part("Skulke", "", 2)]);
+    assert_eq!(two.rule_of(&drudge(1, 6.0), &with).priority, 3);
+    // No name covers it: the nameless rule by its expression, else the rule for anything else.
+    assert!(rs.rule_of(&monster(2, "Banderling", 2.0), &with).ignores());
+    assert!(rs
+        .rule_of(&monster(2, "Banderling", 6.0), &with)
+        .is_default());
     // By name alone an expression rule decides nothing.
-    assert_eq!(rs.rule_for("Drudge Skulker").priority, 7);
+    assert_eq!(rs.rule_for("Drudge Skulker").priority, 5);
     assert!(
-        !rs.rules[1].is_default(),
+        !rs.rules[0].is_default(),
         "an expression is no rule for anything else"
     );
+    // A whole-name rule is as long as a name can be.
+    let whole = MonsterRules::new(vec![part("Drudge", "", 3), named("Drudge Skulker")]);
+    assert!(!whole.rule_of(&drudge(1, 6.0), &with).part);
 }
 
 #[test]
@@ -1128,7 +1263,7 @@ fn healing_on(f: &mut Fight) {
 
 #[test]
 fn the_healing_pet_comes_under_the_percent_holds_the_summons_and_goes_once_its_heal_lands() {
-    let mut f = summoner(CombatSettings::default());
+    let mut f = summoner(crate::sample_combat::settings());
     healing_on(&mut f);
     on(&mut f);
     f.character.health = (100, 300);
@@ -1152,7 +1287,7 @@ fn the_healing_pet_comes_under_the_percent_holds_the_summons_and_goes_once_its_h
 
 #[test]
 fn no_healing_pet_at_death_door_or_with_another_pet_out_and_one_with_no_heal_is_sent_away() {
-    let mut f = summoner(CombatSettings::default());
+    let mut f = summoner(crate::sample_combat::settings());
     healing_on(&mut f);
     f.character.health = (50, 300);
     f.run(20);
@@ -1184,7 +1319,7 @@ fn no_healing_pet_at_death_door_or_with_another_pet_out_and_one_with_no_heal_is_
 
 #[test]
 fn the_cosmetic_pet_is_kept_out_in_peace_and_makes_way_for_a_combat_pet() {
-    let mut f = summoner(CombatSettings::default());
+    let mut f = summoner(crate::sample_combat::settings());
     let plush = "Plush Drudge Essence";
     f.field.pets.push(healer(PLUSH, plush));
     f.handle.set_settings(CombatSettings {
@@ -1218,7 +1353,7 @@ fn the_cosmetic_pet_is_kept_out_in_peace_and_makes_way_for_a_combat_pet() {
 
 #[test]
 fn the_pets_tabs_presses_summon_and_despawn_the_characters_own_pet() {
-    let mut f = summoner(CombatSettings::default());
+    let mut f = summoner(crate::sample_combat::settings());
     f.handle
         .press_pet(PetPress::Summon(None, PetRole::Cosmetic));
     f.run(5);
@@ -1246,7 +1381,7 @@ fn the_pets_tabs_presses_summon_and_despawn_the_characters_own_pet() {
 
 #[test]
 fn the_healing_pet_comes_with_the_run_paused_too() {
-    let mut f = summoner(CombatSettings::default());
+    let mut f = summoner(crate::sample_combat::settings());
     healing_on(&mut f);
     on(&mut f);
     f.engine.pause(&mut f.world);

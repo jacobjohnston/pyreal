@@ -23,6 +23,8 @@ pub const MODE_MOST: Duration = Duration::from_millis(2000);
 /// The host queue's answer for an action it gave up waiting on, which the engine reads as
 /// [`crate::Answer::TimedOut`].
 pub const HOST_TIMEOUT: &str = "timeout";
+/// How the host answers an action the client's own checks kept from the server.
+pub const CLIENT_REFUSED: &str = "refused by the client";
 
 /// The kinds of action, each with its own rate limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

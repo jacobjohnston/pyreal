@@ -354,6 +354,19 @@ fn a_notice_and_a_death_meet_in_either_order_and_a_death_no_notice_claims_is_ano
     assert_eq!(t.kills, 1);
 }
 
+/// A K'nath has no death to play: its death motion and its removal come in one frame.
+#[test]
+fn a_monster_gone_in_the_frame_it_dies_in_is_a_kill() {
+    let mut line = Line::default();
+    line.creature(7, "K'nath Z'bog", 4.0);
+    let mut t = CombatTracker::new();
+    t.feed(&[swing(7)], &line, 1.0);
+    let gone = Line::default();
+    let notice = notice("You knock K'nath Z'bog into next Morningthaw!");
+    let events = t.feed(&[notice, dies(7)], &gone, 2.0);
+    assert_eq!(kills(&events), vec![(7, true)]);
+}
+
 #[test]
 fn spell_lines_are_hits_drains_resists_and_debuffs_landed_with_their_types() {
     let mut w = Line::default();

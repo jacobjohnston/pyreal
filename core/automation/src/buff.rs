@@ -211,6 +211,9 @@ impl Default for BuffSettings {
     }
 }
 
+/// Why no buff is cast with nothing to cast from.
+const NO_CASTER: &str =
+    "Auto-Buff needs a wand, staff or orb to cast, and none is held or in the pack.";
 /// The Cooking Pot and the dried rations it cooks from, and the field rations they make.
 const COOKING_POT: &str = "Cooking Pot";
 /// The least time between two cooks.
@@ -980,6 +983,109 @@ fn on_character<'a>(c: &'a Character, s: &BuffSettings, category: u32) -> Option
     }
 }
 
+/// The buff on the character that counts against casting one of `difficulty` with no more than
+/// `m` left: the strongest, or once that runs out one beneath it as good as the cast with time
+/// to spare. The game keeps a cast that a stronger buff surpasses, and it takes over after it.
+fn counted_against<'a>(
+    c: &'a Character,
+    s: &BuffSettings,
+    category: u32,
+    difficulty: u32,
+    m: Duration,
+) -> Option<&'a Effect> {
+    let top = on_character(c, s, category)?;
+    if top.left.is_none_or(|l| l > m) {
+        return Some(top);
+    }
+    c.effects
+        .iter()
+        .filter(|e| e.category == category && e.difficulty >= difficulty && e.source.is_none())
+        .find(|e| e.left.is_none_or(|l| l > m))
+        .or(Some(top))
+}
+
+/// A caster held from the pack for casts that are no round's (the buff bot's), and what goes back
+/// in hand after them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Lent {
+    hands: Hands,
+    /// The caster was asked for, and what it took the place of is not back.
+    out: bool,
+    putting_back: bool,
+    tries: u32,
+    next: Duration,
+}
+
+impl Lent {
+    /// Something is still to go back in hand.
+    #[must_use]
+    pub const fn out(&self) -> bool {
+        self.out
+    }
+
+    /// The wield that holds a caster from `c`'s pack: none yet while the last one is waited for,
+    /// and why when there is none to hold or it won't go in hand.
+    ///
+    /// # Errors
+    /// No caster can be held.
+    pub fn hold(&mut self, c: &Character, now: Duration) -> Result<Option<Command>, &'static str> {
+        let Some(&caster) = c.pack_casters.first() else {
+            return Err("a wand, staff or orb must be equipped or in the pack");
+        };
+        if self.putting_back || !self.out {
+            *self = Self {
+                next: self.next,
+                ..Self::default()
+            };
+        }
+        if now < self.next || !c.items_ready {
+            return Ok(None);
+        }
+        if self.tries >= PUT_BACK_TRIES {
+            self.tries = 0;
+            return Err("the wand, staff or orb could not be equipped");
+        }
+        self.hands.take(c);
+        self.out = true;
+        self.tries += 1;
+        self.next = now + PUT_BACK_WAIT;
+        Ok(Some(Command::Wield(caster)))
+    }
+
+    /// The caster is in hand.
+    pub fn held(&mut self) {
+        self.tries = 0;
+    }
+
+    /// The wield that puts the next item back, the casts over. It is left once the caster went
+    /// from the hand another way, or once an item will not go back.
+    pub fn back(&mut self, c: &Character, now: Duration) -> Option<Command> {
+        if !self.out || now < self.next || !c.items_ready {
+            return None;
+        }
+        let next = self
+            .hands
+            .next_back(c)
+            .filter(|_| c.caster.is_some() || self.putting_back);
+        let Some((id, command)) = next else {
+            *self = Self::default();
+            return None;
+        };
+        if !self.putting_back {
+            self.putting_back = true;
+            self.tries = 0;
+        }
+        self.next = now + PUT_BACK_WAIT;
+        if self.tries >= PUT_BACK_TRIES {
+            self.hands.forget(id);
+            self.tries = 0;
+            return None;
+        }
+        self.tries += 1;
+        Some(command)
+    }
+}
+
 /// `c` as it counts for a round that took a caster out in place of a weapon. That caster goes
 /// back to the pack afterwards, and what it gives for as long as it is held goes with it, so it
 /// is not counted as on: counting it swaps the two over and over.
@@ -1150,7 +1256,10 @@ fn plan_within(
                                         .map(|it| (it.name.clone(), plain(&w.name).to_owned())),
                                 }
                             }
-                            on => standing(c, &w, sp, on.map(|e| (e.difficulty, e.left)), m),
+                            _ => {
+                                let on = counted_against(c, s, w.family.category, sp.difficulty, m);
+                                standing(c, &w, sp, on.map(|e| (e.difficulty, e.left)), m)
+                            }
                         },
                         Some(item) => {
                             item_standing(c, &w, sp, item, items.get(&(item, w.family)), now, m)
@@ -2014,7 +2123,14 @@ impl AutoBuff {
         self.last_look = Some(now);
         self.skipped.retain(|_, (until, _)| *until > now);
         self.empty_sources.retain(|_, until| *until > now);
-        if self.hold_casting.as_ref().is_some_and(|(t, _)| *t <= now) {
+        // A wand back from the corpse or the pack ends the wait for one.
+        let can_hold =
+            c.caster.is_some() || self.settings.swap_to_caster && !c.pack_casters.is_empty();
+        if self
+            .hold_casting
+            .as_ref()
+            .is_some_and(|(t, why)| *t <= now || why == NO_CASTER && can_hold)
+        {
             self.hold_casting = None;
         }
         if self.recharge_only {
@@ -2303,8 +2419,16 @@ impl AutoBuff {
         };
     }
 
-    /// A cast that would leave mana under the reserve kept for Stamina to Mana, or that mana can't
-    /// pay for, waits up to [`MANA_WAIT`] for a refill.
+    /// Let the others go for ten seconds, with no mana for the next buff.
+    fn hold_for_mana(&mut self, now: Duration) {
+        let line = "Auto-Buff waits for mana to cast the next buff.".to_owned();
+        self.note_once(line.clone());
+        self.hold_casting = Some((now + Duration::from_secs(10), line));
+    }
+
+    /// A cast that would leave mana under the reserve kept for Stamina to Mana waits up to
+    /// [`MANA_WAIT`] for a refill. One mana can't pay for is not sent: after that long the
+    /// turn goes to the others, the weapon back in hand, and it waits on.
     fn wait_for_mana(&mut self, c: &Character, now: Duration) {
         self.mana_needed = None;
         let Some(Job::Cast { spell, name, .. }) = &self.job else {
@@ -2323,6 +2447,13 @@ impl AutoBuff {
         let name = sp.map_or_else(|| name.clone(), |s| s.name.clone());
         let since = *self.mana_wait.get_or_insert(now);
         if now.saturating_sub(since) >= MANA_WAIT {
+            // Over the most mana, no wait pays for it: only Mana Conversion's roll can.
+            let rolls = c.mana.1 < cost && c.skill(crate::heal::MANA_CONVERSION).trained;
+            if c.mana.0 < cost && !rolls {
+                self.hold_for_mana(now);
+                (self.job, self.mana_line) = (None, None);
+                return;
+            }
             if self.mana_line.take().is_some() {
                 self.details
                     .push(format!("{name} goes after a minute of waiting for mana."));
@@ -3200,14 +3331,12 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
         }
         if let Some(sh) = self.showing.clone() {
             let counted = without_lent_caster(&c, self.round);
+            let sp = c.book.catalogue.spells.get(&sh.spell);
+            let difficulty = sp.map_or(0, |s| s.difficulty);
+            let m = margin(sp.and_then(|s| s.duration), self.settings.idle_top_up);
             let shown =
-                on_character(&counted, &self.settings, sh.family.category).is_some_and(|e| {
-                    let sp = c.book.catalogue.spells.get(&sh.spell);
-                    e.difficulty >= sp.map_or(0, |s| s.difficulty)
-                        && e.left.is_none_or(|l| {
-                            l > margin(sp.and_then(|s| s.duration), self.settings.idle_top_up)
-                        })
-                });
+                counted_against(&counted, &self.settings, sh.family.category, difficulty, m)
+                    .is_some_and(|e| e.difficulty >= difficulty && e.left.is_none_or(|l| l > m));
             if shown {
                 self.showing = None;
                 self.tries.remove(&(sh.family, None));
@@ -3400,7 +3529,7 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                             .yielding(),
                         );
                     }
-                    let why = "Auto-Buff needs a wand, staff or orb to cast, and none is held or in the pack.".to_owned();
+                    let why = NO_CASTER.to_owned();
                     self.note_once(why.clone());
                     self.hold_casting = Some((now + Duration::from_secs(60), why));
                     self.last_look = None;
@@ -3543,9 +3672,7 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                 };
                 let code = code_of(&why);
                 if code == Some(0x0401) {
-                    let line = "Auto-Buff waits for mana to cast the next buff.".to_owned();
-                    self.note_once(line.clone());
-                    self.hold_casting = Some((now + Duration::from_secs(10), line));
+                    self.hold_for_mana(now);
                     return After::More;
                 }
                 // An item that won't take the spell never will: it is left alone for the session.

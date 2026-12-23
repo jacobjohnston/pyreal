@@ -61,6 +61,8 @@ const REFILL_LOOP_REST: Duration = Duration::from_secs(300);
 const STUCK_AFTER: Duration = Duration::from_secs(4);
 /// A summon refused as used too recently is tried again with the same essence after this.
 const TOO_RECENTLY_AGAIN: Duration = Duration::from_secs(5);
+/// An essence the server asked more Summoning for is tried again after this, or once the skill rises.
+const TOO_HIGH_AGAIN: Duration = Duration::from_secs(10 * 60);
 /// An essence not appraised yet waits this long for its appraisal, once.
 const APPRAISAL_WAIT: Duration = Duration::from_secs(3);
 /// After a summon lands its essence is judged again this long, as its appraisal may still come.
@@ -118,6 +120,9 @@ pub(super) struct Summoner {
     last_charges: BTreeMap<u32, u32>,
     /// Essences the server itself called empty.
     said_empty: BTreeSet<u32>,
+    /// Essences that ask for more than the character has, by name: its Summoning then, and until
+    /// when.
+    too_high: BTreeMap<String, (u32, Duration)>,
     /// Pets that hold the slot. They came from the summoner's own summon, or were out when the
     /// server said a pet is already active.
     slot_pets: BTreeSet<u32>,
@@ -296,8 +301,16 @@ impl State {
         if portal {
             self.forget_pets_out(&field, "trip through portal space", now);
         }
+        let skill = w
+            .character
+            .as_deref()
+            .map_or(0, |c| c.skill(SUMMONING).current);
         for line in &w.pet_lines {
-            self.pet_line(line, &field, now);
+            if *line == PetLine::TooHigh && self.summons.doing == Doing::Summoning {
+                self.essence_too_high(skill, now);
+            } else {
+                self.pet_line(line, &field, now);
+            }
         }
         if let Some(c) = w.character.as_deref() {
             self.watch_gate(c.items_ready, now);
@@ -393,6 +406,23 @@ impl State {
             self.note_empty_summon(field, id, pre);
         }
         self.summons.reset();
+    }
+
+    /// The server wants more Summoning, or a higher level, for the essence just used: it started no
+    /// cooldown, so the next listed one goes at once.
+    fn essence_too_high(&mut self, skill: u32, now: Duration) {
+        let name = self.summons.device_name.clone();
+        let s = &mut self.summons;
+        s.parked.remove(&s.device);
+        s.too_high
+            .insert(name.clone(), (skill, now + TOO_HIGH_AGAIN));
+        s.claim_until = Duration::ZERO;
+        s.last_think = None;
+        s.reset();
+        self.note(format!(
+            "The {name} asks for more Summoning or a higher level than you have, so the summoner \
+             skips it until your Summoning rises."
+        ));
     }
 
     /// What the server said of a summon or a refill.
@@ -492,20 +522,25 @@ impl State {
         s.landed = None;
         s.last_think = None;
         s.parked.retain(|_, until| now < *until);
-        if left > 0 || in_flight {
-            let pets = match left {
-                1 => "the pet out is left behind and no longer counts".to_owned(),
-                n => format!("{n} pets out are left behind and no longer count"),
-            };
-            let flight = if in_flight {
-                " The summon under way was dropped."
-            } else {
-                ""
-            };
-            self.pet_detail(format!(
-                "After the {why}, {pets}.{flight} The next fight gets a new pet."
-            ));
-        }
+        let what = match (left, in_flight) {
+            (0, false) => return,
+            (0, true) => "the summon under way was dropped.".to_owned(),
+            (n, dropped) => format!(
+                "{}.{}",
+                match n {
+                    1 => "the pet out is left behind and no longer counts".to_owned(),
+                    n => format!("{n} pets out are left behind and no longer count"),
+                },
+                if dropped {
+                    " The summon under way was dropped."
+                } else {
+                    ""
+                }
+            ),
+        };
+        self.pet_detail(format!(
+            "After the {why}, {what} The next fight gets a new pet."
+        ));
     }
 
     /// The client not ready for an item use, read every tick. Past [`STUCK_AFTER`] it is taken as
@@ -721,12 +756,13 @@ impl State {
         u32::try_from(near).unwrap_or(u32::MAX) >= need
     }
 
-    /// With Debuff All Before Attacking on, the summon waits while the fight's first pass debuffs
-    /// the monsters in range, so the pet's first hits land on debuffed ones. It waits at most
-    /// [`PASS_FOR`], never while something hurts the character, and only with a caster to cast
-    /// them from.
+    /// With Debuff All Before Attacking or Debuffs Only on, the summon waits while the fight's
+    /// first pass debuffs the monsters in range, so the pet's first hits land on debuffed ones. It
+    /// waits at most [`PASS_FOR`], never while something hurts the character, and only with a
+    /// caster to cast them from.
     fn pass_holds_pets(&mut self, field: &Field, c: &Character, now: Duration) -> bool {
-        if !self.settings.debuff_all || self.caster(field).is_none() {
+        let pass = self.settings.debuff_all || self.debuffs_only(field);
+        if !pass || self.caster(field).is_none() {
             self.summons.pass_since = None;
             return false;
         }
@@ -745,7 +781,11 @@ impl State {
         if self.summons.pass_spent {
             return false;
         }
-        if self.debuff_pass(0, field, Some(c), now).is_none() {
+        let hurt = self
+            .hurt_by
+            .values()
+            .any(|t| now.saturating_sub(*t) < super::PASS_PAUSE);
+        if hurt || self.debuff_pass(0, field, Some(c), now).is_none() {
             if self.summons.pass_since.is_some() {
                 self.summons.pass_spent = true;
             }
@@ -992,6 +1032,13 @@ impl State {
             let Some(d) = devices.iter().find(|d| d.id == id).cloned() else {
                 continue;
             };
+            let skill = c.skill(SUMMONING).current;
+            if let Some((had, until)) = self.summons.too_high.get(&d.name) {
+                if skill <= *had && now < *until {
+                    continue;
+                }
+                self.summons.too_high.remove(&d.name);
+            }
             let mut charges = d.charges;
             // The server called it full after the read last changed, so the read is out of date.
             if charges == Some(0) && self.summons.server_said_full(id, now) {

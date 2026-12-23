@@ -138,6 +138,9 @@ pub enum PetLine {
     NoCharges,
     /// "The ... cannot be used", the whole line, for the summoner to match the essence's name.
     CannotBeUsed(String),
+    /// "Your Summoning is too low to use that item's magic", or the essence asks for Summoning
+    /// specialized or a higher level.
+    TooHigh,
     /// "You add the spirit to the essence."
     SpiritAdded,
     /// "This essence is already full."
@@ -164,6 +167,11 @@ impl PetLine {
             Some(Self::TooRecently)
         } else if l.contains("enough charges") {
             Some(Self::NoCharges)
+        } else if l.contains("summoning is too low to use")
+            || l.contains("must specialize summoning")
+            || l.contains("not high enough level to use that")
+        {
+            Some(Self::TooHigh)
         } else if l.contains("add the spirit to the essence") {
             Some(Self::SpiritAdded)
         } else if l.contains("essence is already full") {
@@ -269,6 +277,14 @@ mod tests {
         assert_eq!(
             PetLine::read("Your summoning device does not have enough charges to function!"),
             Some(PetLine::NoCharges)
+        );
+        assert_eq!(
+            PetLine::read("Your Summoning is too low to use that item's magic."),
+            Some(PetLine::TooHigh)
+        );
+        assert_eq!(
+            PetLine::read("Your Arcane Lore is too low to use that item's magic."),
+            None
         );
         assert_eq!(
             PetLine::read("You add the spirit to the essence."),

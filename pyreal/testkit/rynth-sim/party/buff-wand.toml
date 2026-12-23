@@ -1,0 +1,55 @@
+name = "buff-wand"
+about = "A buff bot that wields a sword takes the orb from its pack to buff the player who asks, and has the sword in hand again afterwards."
+minutes = 3
+
+[[player]]
+name = "Mender"
+recipe = "light-life"
+at = "0xA9B40019 84 7.1 94"
+every_spell = true
+items = [{ class = 2366 }, { class = 691, count = 40 }, { class = 689, count = 40 }, { class = 686, count = 40 }, { class = 688, count = 40 }, { class = 687, count = 40 }, { class = 690, count = 40 }, { class = 20631, count = 200 }]
+
+[player.settings.buff_bot]
+enabled = true
+buffs = ["Strength Self", "Endurance Self"]
+
+[[player.step]]
+after = 100
+act = []
+
+[[player]]
+name = "Penny"
+recipe = "two-handed"
+at = "0xA9B40019 82 7.1 94"
+
+[[player.step]]
+after = 5
+act = ["say /tell Mender, buffs"]
+
+[[player.step]]
+until = "chat Buffing complete"
+max_wait = 60
+act = []
+
+[[player.step]]
+after = 20
+act = []
+
+[[expect]]
+about = "Both buffs were cast on Penny"
+who = "Penny"
+fact = "enchanted"
+with = { by = "Mender" }
+at_least = 2
+
+[[expect]]
+about = "None was skipped"
+who = "Penny"
+chat = "Buffing complete. Buffs sent: 2."
+at_least = 1
+
+[[expect]]
+about = "The orb went back for the sword"
+who = "Mender"
+chat = "Moving Orb to your backpack"
+at_least = 1
