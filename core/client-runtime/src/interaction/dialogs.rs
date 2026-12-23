@@ -183,6 +183,26 @@ impl Interaction {
         self.travel_answer.take()
     }
 
+    /// Ask the player whether to fetch the art pack the world offers, `sha256` its hash.
+    pub fn ask_art_pack(&mut self, sha256: String, question: String) {
+        self.pending_art_pack_question = Some((sha256, question));
+    }
+
+    /// The art pack's question and hash, since the dialog service last asked.
+    pub fn take_art_pack_question(&mut self) -> Option<(String, String)> {
+        self.pending_art_pack_question.take()
+    }
+
+    /// The player answered the art pack's question, or its box went without an answer (`None`).
+    pub fn answer_art_pack(&mut self, sha256: String, yes: Option<bool>) {
+        self.art_pack_answer = Some((sha256, yes));
+    }
+
+    /// The answer to the art pack's question, once.
+    pub fn take_art_pack_answer(&mut self) -> Option<(String, Option<bool>)> {
+        self.art_pack_answer.take()
+    }
+
     /// A chat link's question answered yes: the host opens `url` in the browser. When the host
     /// could not, the player is told so, with the address, as the game's own errors are, so it can
     /// be opened by hand.
@@ -233,6 +253,27 @@ impl Interaction {
 
     pub fn take_allegiance_confirmations(&mut self) -> Vec<(AllegianceAction, ObjectId, String)> {
         std::mem::take(&mut self.pending_allegiance_confirmations)
+    }
+
+    pub fn take_allegiance_names(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.pending_allegiance_names)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_allegiance_names_mut(&mut self) -> &mut Vec<(String, String)> {
+        &mut self.pending_allegiance_names
+    }
+
+    /// The allegiance name question's Yes: send the name, or the clear for an empty one.
+    pub fn confirm_allegiance_name(
+        &mut self,
+        game: &mut pyreal_client_model::World,
+        name: &str,
+        now: pyreal_primitives::LocalTime,
+    ) {
+        let mut req = RecordingRequests::default();
+        game.name_allegiance(&mut req, name, now.0);
+        self.absorb(game, Notices::default(), req);
     }
 
     /// Swear, break and kick confirmation callbacks — the **Yes** arms, which are the only arms

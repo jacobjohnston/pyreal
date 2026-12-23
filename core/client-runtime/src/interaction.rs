@@ -666,6 +666,8 @@ pub struct Interaction {
     /// until the dialog service applies its context guard; another press while a
     /// question is already open is dropped there.
     pending_allegiance_confirmations: Vec<(AllegianceAction, ObjectId, String)>,
+    /// The allegiance window's names to ask about, as `(name, prompt)`.
+    pending_allegiance_names: Vec<(String, String)>,
     /// The `@die` command's callback-dialog
     /// prompt, for `crate::target_confirmation::TargetedDialogs` to put on screen.
     /// A `Vec` for `pending_vendor_close_confirmations`' reason, and the only chat command in
@@ -681,6 +683,12 @@ pub struct Interaction {
     pending_travel_questions: Vec<String>,
     /// The player's answer to the travel's question, until the travel takes it.
     travel_answer: Option<bool>,
+    /// The question about the art pack the world offers, with the pack's hash, waiting for the
+    /// dialog service to ask it.
+    pending_art_pack_question: Option<(String, String)>,
+    /// The answer to it, with the pack's hash, until the app takes it: `None` for a box that went
+    /// without one.
+    art_pack_answer: Option<(String, Option<bool>)>,
     /// `@house abandon`'s prompts, first stage and second, for
     /// `crate::target_confirmation::TargetedDialogs`. Two queues rather than one because the
     /// two stages carry different callbacks: stage one's Yes raises stage two, and only stage

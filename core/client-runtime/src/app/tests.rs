@@ -536,6 +536,7 @@ fn a_scripted_entry_with_no_interface_does_not_take_a_longer_name_for_the_one_na
     );
 }
 
+mod art_pack_question;
 mod bulk_patch;
 mod character_backup;
 mod explore;
@@ -728,6 +729,22 @@ fn a_live_fidelity_or_landscape_change_is_kept_for_the_next_world() {
         .render
         .fidelity
         .eq(&Default::default()));
+}
+
+/// The wide screen view's box ticked while playing is the next world's too, and a script can set it.
+#[test]
+fn the_wide_screen_view_reaches_the_next_world_and_a_script_sets_it() {
+    use crate::render_prefs::WIDE_SCREEN_VIEW;
+    use pyreal_client_contract::{options::store, PrefValue};
+    store::init();
+    let next = || with_stored_options(crate::scene::SceneConfig::default());
+    assert!(!next().render.wide_view);
+    assert_eq!(
+        scripted_preference("Render.WideScreenView=True"),
+        Some((WIDE_SCREEN_VIEW, PrefValue::Bool(true)))
+    );
+    assert!(next().render.wide_view);
+    store::clear();
 }
 
 /// A front end whose screen is the world or one before it, drawn at the player's own size or

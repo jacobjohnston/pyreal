@@ -66,6 +66,8 @@ pub fn roster(
         vassals: ids.vassals.into_iter().filter_map(entry).collect(),
         can_ask_branches: w.can_ask_allegiance_branches(),
         branch_probe: w.allegiance_branch_probe(),
+        can_name: w.can_name_allegiance(),
+        name_refusal: w.allegiance_naming.refusal.clone(),
     }
 }
 

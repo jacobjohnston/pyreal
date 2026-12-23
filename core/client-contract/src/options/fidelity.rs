@@ -504,6 +504,7 @@ pub const LEFT_TO_THE_PLAYER: &[&str] = &[
     super::names::GROUND_COLORING,
     super::names::SCREEN_BRIGHTNESS,
     super::names::FIELD_OF_VIEW,
+    super::names::WIDE_SCREEN_VIEW,
     super::names::DISPLAY_FULL_SCREEN,
     super::names::DISPLAY_KEEP_POINTER_ON_SCREEN,
 ];

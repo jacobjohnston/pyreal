@@ -569,6 +569,7 @@ const SETTINGS: &[&str] = &[
     "Display.GroundColoring",
     "Display.DetailedFaces",
     "Render.FieldOfView",
+    "Render.WideScreenView",
     "Render.LandscapeDrawDistance",
     "Render.SceneryDrawDistance",
     "Render.DegradeDistance",

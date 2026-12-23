@@ -950,6 +950,13 @@ pub enum UiRequest {
         prompt: String,
     },
 
+    /// The allegiance window's change of the allegiance's name, empty to clear it: `prompt` is
+    /// asked first, and a yes sends `0x0033` or `0x0031`.
+    AllegianceNameConfirmation {
+        name: String,
+        prompt: String,
+    },
+
     /// Set the displayed character title to `id` with event `0x002C`, four bytes of
     /// body — the Titles tab's only outbound message.
     ///

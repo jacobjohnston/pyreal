@@ -1,5 +1,5 @@
-//! Allegiance rules: the experience an oath costs on a world that charges for one, and the titles
-//! of rank.
+//! Allegiance rules: the experience an oath costs on a world that charges for one, the titles of
+//! rank, and what an allegiance may be named.
 //!
 //! Before Throne of Destiny an oath cost unassigned experience, and the clients of that time drew
 //! the cost on the allegiance panel. A character who has never broken from a patron swears free.
@@ -28,6 +28,19 @@ pub fn swear_xp_cost_after_breaks(level_span: u64, breaks: u32) -> u32 {
     } else {
         swear_xp_cost(level_span, breaks)
     }
+}
+
+/// The most characters an allegiance's name holds (May 2006).
+pub const NAME_MAX_CHARS: usize = 40;
+
+/// The officer level that may name the allegiance, as its monarch may: a Castellan's.
+pub const NAMING_OFFICER_LEVEL: u32 = 3;
+
+/// Whether a name holds only what an allegiance's may: letters, spaces, hyphens and apostrophes.
+#[must_use]
+pub fn name_characters_allowed(name: &str) -> bool {
+    name.chars()
+        .all(|c| c.is_ascii_alphabetic() || matches!(c, ' ' | '-' | '\''))
 }
 
 /// The heritage ids the title tables key on.
@@ -323,6 +336,16 @@ mod tests {
 
     /// The step is held between 100 and 5,000 before the quarter per break is added, so a
     /// high-level character with breaks pays more than 5,000.
+    #[test]
+    fn an_allegiances_name_holds_letters_spaces_hyphens_and_apostrophes() {
+        for good in ["The Wanderers", "Ispar's Gauntlet", "Tou-Tou Guard", ""] {
+            assert!(name_characters_allowed(good), "{good}");
+        }
+        for bad in ["Hell, Inc", "Order 66", "Caf\u{e9}", "The_Fury", "A\nB"] {
+            assert!(!name_characters_allowed(bad), "{bad}");
+        }
+    }
+
     #[test]
     fn the_cost_is_five_percent_of_the_level_step_held_to_100_and_5000_then_a_quarter_per_break() {
         assert_eq!(swear_xp_cost(0, 0), 100);

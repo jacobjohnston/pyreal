@@ -3267,6 +3267,90 @@ fn draw_the_contracts_tab_for_a_person_to_look_at() {
     write_part(&dir.join("contracts-none.png"), &h, &art, Some(window(&h)));
 }
 
+/// Not a claim: the Journal's Exploration tab with 37 markers found, its list of those not found on
+/// the way to one, and a world that has not told its finds, into `<PYREAL_UI_SHOTS>/exploration-<name>.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_exploration_tab_for_a_person_to_look_at() {
+    use self::panes::exploration::{journey, marker, told, world};
+    use pyreal_horizon::ui::panels::JournalTab;
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let art = Arc::new(Art::new(Arc::new(
+        pyreal_horizon::pieces::Pieces::built_in(),
+    )));
+    let known = told(
+        world(),
+        &[
+            ("explorationmarkersfoundingroupa", 0b11_1010_0111, 1023),
+            ("explorationmarkersfoundingroupb", 0b01_1000_1011, 1023),
+            ("explorationmarkersfoundingroupc", 0b11_0111_0100, 1023),
+            ("explorationmarkersfoundingroupe", 0b10_0000_0101, 1023),
+            ("explorationmarkersfoundingroupf", 0b00_1000_0101, 1023),
+            ("explorationmarkersfoundingroupg", 0b00_0101_0101, 1023),
+            ("explorationmarkersfoundingrouph", 0b01_0001_0100, 1023),
+            ("explorationmarkersfoundingroupi", 0b00_0100_0111, 1023),
+            ("explorationmarkersfoundingroupj", 0b10_0000_1000, 1023),
+            ("explorationmarkersfound", 37, 100),
+            ("explorationmarkersgroups", 0b111, 1023),
+            ("foundseanthespeedy", 1, 1),
+        ],
+    );
+    for (name, state, view) in [
+        ("all", &known, "All"),
+        ("not-found", &known, "Not Found"),
+        ("not-told", &world(), "All"),
+    ] {
+        let mut h = Harness::with_built_in_art();
+        h.ui = HorizonUi::new(
+            Arc::clone(&art),
+            pyreal_horizon::options::HorizonOptions {
+                scale: Some(1.5),
+                ..Default::default()
+            },
+        );
+        h.screen = (2560.0, 1440.0);
+        h.frame(state);
+        h.ui.windows.open(WindowId::Journal, -1.0);
+        journey(&mut h, marker("Mite Bunker"), name == "not-found");
+        h.ui.windows.show_journal_tab(JournalTab::Exploration);
+        settle(&mut h, state);
+        let parts = h.ui.windows.exploration_parts();
+        let (_, b) = parts.iter().find(|(n, _)| n == view).expect("the view");
+        h.move_to(b.x + b.w / 2.0, b.y + b.h / 2.0);
+        h.frame(state);
+        h.press();
+        h.frame(state);
+        h.release();
+        if name == "all" {
+            // The Sort By list open, the rows in the order of their levels.
+            for off in [0.0, 2.2, 0.0] {
+                let parts = h.ui.windows.exploration_parts();
+                let sort = parts.iter().find(|(n, _)| n.starts_with("Sorted by"));
+                let b = sort.expect("the order's box").1;
+                h.move_to(b.x + b.w / 2.0, b.y + b.h * (0.5 + off));
+                h.frame(state);
+                h.press();
+                h.frame(state);
+                h.release();
+                h.frame(state);
+            }
+        }
+        h.move_to(0.0, 0.0);
+        settle(&mut h, state);
+        let k = h.ui.layout_scale(h.screen);
+        let r = h.ui.windows.rects(k).into_iter();
+        let r = r
+            .filter(|(id, _)| *id == WindowId::Journal)
+            .map(|(_, r)| r)
+            .next();
+        write_part(&dir.join(format!("exploration-{name}.png")), &h, &art, r);
+    }
+}
+
 /// Not a claim: the Journal's Timers tab as in the developer's report (long names, 54 quests, 8
 /// kill tasks, Refresh waiting) on a short screen and at each interface scale, into
 /// `<PYREAL_UI_SHOTS>/timers-<scale>.png`, and with the pointer on a cut name `timers-<scale>-tip.png`.
@@ -10318,7 +10402,7 @@ fn draw_command_button_colours_for_a_person_to_look_at() {
 }
 
 /// Not a claim: Navigate on the Navigation card, into `<PYREAL_UI_SHOTS>/navigate-*.png`: the card
-/// with RynthSuite on, with it off, and greyed with its tooltip on a world that turns Navigate off.
+/// with RynthSuite on, on the way there, with RynthSuite off, and greyed with its tooltip on a world that turns Navigate off.
 #[test]
 #[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
 fn draw_navigate_on_the_waypoint_card_for_a_person_to_look_at() {
@@ -10397,6 +10481,42 @@ fn draw_navigate_on_the_waypoint_card_for_a_person_to_look_at() {
     let h = new_harness(&plain, true);
     write_part(
         &dir.join("navigate-card.png"),
+        &h,
+        &art,
+        Some(right_side(&h)),
+    );
+    // On the way there, with the pointer on Navigation.
+    let mut h = new_harness(&plain, true);
+    let w = &mut h.ui.windows;
+    w.navigate.journey = w.waypoints.active.as_ref().map(Into::into);
+    let view = &mut w.automation.view;
+    view.combat.hunt.to_waypoint = true;
+    view.features
+        .entry(pyreal_plugin_api::BotFeature::CombatRoute)
+        .or_default()
+        .on = true;
+    h.ui.hud.nav_card = Some(pyreal_horizon::nav_marks::NavCard {
+        route: "To Waypoint".into(),
+        step: "Waypoint 2 of 5".into(),
+        place: Some("40.5N 34.6E. 34 m away.".into()),
+        next: Some("Next is waypoint 3.".into()),
+        left: Some("158 m left on the route.".into()),
+        bearing: Some(0.8),
+        metres: Some(34.0),
+    });
+    settle(&mut h, &plain);
+    let r =
+        h.ui.windows
+            .navigate
+            .controls
+            .iter()
+            .find(|(n, _)| n == "Navigation")
+            .map(|(_, r)| *r)
+            .expect("Navigation");
+    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    settle(&mut h, &plain);
+    write_part(
+        &dir.join("navigate-card-on-the-way.png"),
         &h,
         &art,
         Some(right_side(&h)),
@@ -10854,6 +10974,66 @@ fn draw_the_update_notice_for_a_person_to_look_at() {
             &art,
             Some(column),
         );
+    }
+}
+
+/// The Plugins screen with plugins that name no website, one and many, at 1920x1080 and 800x600,
+/// into `<PYREAL_UI_SHOTS>/plugins-<w>.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_plugins_screen_for_a_person_to_look_at() {
+    use pyreal_horizon::plugin_shelf::{AvailableRow, InstalledRow, PluginShelfView, SourceRow};
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let many: Vec<String> = (1..=12).map(|n| format!("site-{n}.example.org")).collect();
+    let installed = |name: &str, sites: &[String], update: Option<&str>| InstalledRow {
+        id: name.to_lowercase(),
+        name: name.into(),
+        version: "1.0.0".into(),
+        from: "From Example Plugins".into(),
+        on: Some(true),
+        update: update.map(Into::into),
+        sites: sites.to_vec(),
+        update_adds: update.map(|_| many[1..2].to_vec()).unwrap_or_default(),
+        ..InstalledRow::default()
+    };
+    let available = |name: &str, sites: &[String]| AvailableRow {
+        id: name.to_lowercase(),
+        name: name.into(),
+        version: "2.1.0".into(),
+        source_name: "Example Plugins".into(),
+        description: "Shows something useful.".into(),
+        sites: sites.to_vec(),
+        ..AvailableRow::default()
+    };
+    let view = PluginShelfView {
+        installed: vec![
+            installed("Compass", &[], None),
+            installed("Town Maps", &many[..1], Some("1.1.0")),
+        ],
+        sources: vec![SourceRow {
+            url: "https://example.org/plugins.json".into(),
+            name: "Example Plugins".into(),
+            plugins: 4,
+            error: None,
+        }],
+        available: vec![available("Price Check", &many), available("Clock", &[])],
+        can_browse: true,
+        ..PluginShelfView::default()
+    };
+    for screen in [(1920.0, 1080.0), (800.0, 600.0)] {
+        let mut h = Harness::with_built_in_art();
+        h.screen = screen;
+        h.ui.front_door = Some(crate::screens::sign_in::view(Vec::new()));
+        h.ui.worlds.plugins = Some(view.clone());
+        h.ui.worlds.plugins_open = true;
+        let art = Arc::clone(&h.ui.art);
+        h.move_to(4.0, 4.0);
+        settle(&mut h, &GameState::default());
+        write(&dir.join(format!("plugins-{}.png", screen.0)), &h, &art);
     }
 }
 
@@ -12079,7 +12259,8 @@ fn draw_the_vendor_and_inventory_searches_for_a_person_to_look_at() {
 /// Not a claim: an instrument that draws the Allegiance window for a person to look at, into
 /// `<PYREAL_UI_SHOTS>/`: `allegiance-vassal.png` (a patron with eleven vassals under a monarch),
 /// `allegiance-hover.png` (one vassal's facts) and `allegiance-monarch.png` (the monarch with two
-/// branches opened). Names and levels are from the local EoR world's test allegiance.
+/// branches opened), then `allegiance-name.png`, `-edit` and `-refused` (the name and its box).
+/// Names and levels are from the local EoR world's test allegiance.
 #[test]
 #[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
 fn draw_the_allegiance_window_for_a_person_to_look_at() {
@@ -12261,6 +12442,43 @@ fn draw_the_allegiance_window_for_a_person_to_look_at() {
     settle(&mut h, &state);
     write_part(
         &dir.join("allegiance-monarch.png"),
+        &h,
+        &art,
+        Some(window(&h)),
+    );
+
+    // The name: as it stands with its button, being changed, and refused.
+    let mut state = state;
+    state.roster.allegiance_name = "The Wanderers of Dereth".into();
+    state.roster.can_name = true;
+    settle(&mut h, &state);
+    write_part(&dir.join("allegiance-name.png"), &h, &art, Some(window(&h)));
+    let r = window(&h);
+    h.move_to(
+        r.right() - 60.0,
+        r.y + pyreal_horizon::ui::kit::BODY_TOP + 19.0,
+    );
+    h.frame(&state);
+    h.press();
+    h.frame(&state);
+    h.release();
+    h.move_to(0.0, 0.0);
+    settle(&mut h, &state);
+    write_part(
+        &dir.join("allegiance-name-edit.png"),
+        &h,
+        &art,
+        Some(window(&h)),
+    );
+    state.roster.name_refusal = Some((
+        state.roster.allegiance_name.clone(),
+        "You may only change your allegiance name once every 24 hours. You may change your \
+         allegiance name again in 3 hours."
+            .into(),
+    ));
+    settle(&mut h, &state);
+    write_part(
+        &dir.join("allegiance-name-refused.png"),
         &h,
         &art,
         Some(window(&h)),

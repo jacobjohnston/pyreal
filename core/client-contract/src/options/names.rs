@@ -66,6 +66,8 @@ pub const SCENERY_DRAW_DISTANCE: &str = "Render.SceneryDrawDistance";
 pub const SCREEN_BRIGHTNESS: &str = "Render.ScreenBrightness";
 /// `Render.Sky`.
 pub const SKY: &str = "Render.Sky";
+/// `Render.WideScreenView`.
+pub const WIDE_SCREEN_VIEW: &str = "Render.WideScreenView";
 /// `Sound.AmbientSoundDisabled`.
 pub const AMBIENT_SOUND_DISABLED: &str = "Sound.AmbientSoundDisabled";
 /// `Sound.AmbientSoundVolume`.

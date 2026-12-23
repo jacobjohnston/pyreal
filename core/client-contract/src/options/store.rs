@@ -251,6 +251,7 @@ pub fn init() -> usize {
     super::auto_quality::register();
     super::background::register();
     super::pointer_fence::register();
+    super::wide_view::register();
     // The high-fidelity presentation's options.
     super::fidelity::register();
     // The weather's own sound, which only the high-fidelity presentation's weather makes.
@@ -1157,11 +1158,12 @@ mod tests {
         assert_eq!(init(), 27, "the 27 attached preferences all register");
         // ...beside this client's performance panel and its detail, portal style, detailed faces, UI Blur,
         // ground coloring and sound style, the quality chosen for this machine's two, the
-        // background frame rate, Keep Pointer on Game Screen, the high-fidelity presentation's
-        // boxes and menus, the weather sound's two and the chat alert's two.
+        // background frame rate, Keep Pointer on Game Screen, the wider view on ultrawide
+        // screens, the high-fidelity presentation's boxes and menus, the weather sound's two and the chat alert's two.
         assert_eq!(
             len(),
             33 + 2
+                + 1
                 + 1
                 + 1
                 + 1

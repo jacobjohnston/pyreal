@@ -448,3 +448,100 @@ fn a_chest_of_sixty_scrolls_to_its_last_item() {
         "{picked:?}"
     );
 }
+
+/// Where Set Name, or Change Name, stands: at the title's right end.
+fn name_button(b: Rect) -> (f32, f32) {
+    (b.right() - 18.0, b.y + 19.0)
+}
+
+/// The middle of the name box's Save, Clear Name and Cancel; `None` while it is shut. Cancel is
+/// always on, so it alone is always a target.
+fn name_box(h: &Harness, b: Rect) -> Option<[(f32, f32); 3]> {
+    let cancel = (h.input.nav.last.targets.iter())
+        .map(|t| t.rect)
+        .find(|r| {
+            (r.h - 30.0).abs() < 0.5
+                && r.y > b.y + 60.0
+                && (r.right() - b.right() + 8.0).abs() < 0.5
+        })?;
+    let (x, y) = centre(cancel);
+    Some([2.0, 1.0, 0.0].map(|i| (x - i * (cancel.w + 6.0), y)))
+}
+
+/// Open the box, type `text` and press Save; what it asked to name, and the box left open.
+fn save_name(h: &mut Harness, state: &GameState, b: Rect, text: &str) -> Option<String> {
+    press(h, state, name_button(b));
+    h.input.chars = text.chars().collect();
+    h.frame(state);
+    h.frame(state);
+    let [save, _, _] = name_box(h, b).expect("the box is open");
+    asked_name(&press(h, state, save))
+}
+
+fn asked_name(asked: &[UiRequest]) -> Option<String> {
+    asked.iter().find_map(|r| match r {
+        UiRequest::AllegianceNameConfirmation { name, prompt } => {
+            assert!(prompt.contains(name.as_str()) && prompt.contains("24 hours"));
+            assert_eq!(super::common::breaks_text_rules(prompt), None);
+            Some(name.clone())
+        }
+        _ => None,
+    })
+}
+
+#[test]
+fn the_monarch_names_the_allegiance_after_a_question() {
+    let mut state = in_world();
+    state.roster.can_name = true;
+    let mut h = opened(&state, WindowId::Allegiance);
+    let b = body(&h, WindowId::Allegiance);
+    assert!(name_box(&h, b).is_none());
+    // An empty name or one with a digit asks nothing.
+    for refused in ["", "  ", "Order 66"] {
+        assert_eq!(save_name(&mut h, &state, b, refused), None, "{refused:?}");
+        let [_, _, cancel] = name_box(&h, b).expect("still open");
+        press(&mut h, &state, cancel);
+        h.frame(&state);
+        assert!(name_box(&h, b).is_none(), "Cancel shuts it");
+    }
+    // A longer name is cut at 40 letters as it is typed.
+    let long = save_name(&mut h, &state, b, &"a".repeat(60));
+    assert_eq!(long, Some("a".repeat(40)));
+    let [_, _, cancel] = name_box(&h, b).unwrap();
+    press(&mut h, &state, cancel);
+    let asked = save_name(&mut h, &state, b, " The  Wanderers");
+    assert_eq!(asked.as_deref(), Some("The Wanderers"));
+    // The box waits for the server, and shuts once the allegiance has a new name.
+    h.frame(&state);
+    assert!(name_box(&h, b).is_some());
+    state.roster.allegiance_name = "The Wanderers".into();
+    h.frame(&state);
+    h.frame(&state);
+    assert!(name_box(&h, b).is_none());
+    // The same name asks nothing; a name that is set can be cleared.
+    assert_eq!(save_name(&mut h, &state, b, ""), None);
+    let [_, clear, _] = name_box(&h, b).unwrap();
+    let asked = press(&mut h, &state, clear);
+    assert_eq!(asked_name(&asked).as_deref(), Some(""), "{asked:?}");
+}
+
+#[test]
+fn only_those_who_may_name_the_allegiance_see_the_button() {
+    use pyreal_primitives::EraFeatures;
+    let named = |can_name: bool, era, wire_1999| {
+        let mut state = in_world();
+        state.roster.can_name = can_name;
+        state.era = Some(era);
+        state.wire_1999 = wire_1999;
+        let mut h = opened(&state, WindowId::Allegiance);
+        let b = body(&h, WindowId::Allegiance);
+        press(&mut h, &state, name_button(b));
+        h.frame(&state);
+        name_box(&h, b).is_some()
+    };
+    assert!(named(true, EraFeatures::END_OF_RETAIL, false));
+    assert!(!named(false, EraFeatures::END_OF_RETAIL, false));
+    assert!(!named(true, EraFeatures::INFILTRATION, false));
+    assert!(!named(true, EraFeatures::LAUNCH, false));
+    assert!(!named(true, EraFeatures::END_OF_RETAIL, true));
+}

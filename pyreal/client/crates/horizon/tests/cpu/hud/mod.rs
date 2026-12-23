@@ -32,6 +32,7 @@ mod shortcut_tips;
 mod spell_bars;
 mod spell_dimming;
 mod target_debuffs;
+mod target_text;
 mod tracker;
 mod warnings;
 mod waypoint;

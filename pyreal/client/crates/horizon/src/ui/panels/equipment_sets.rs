@@ -588,7 +588,7 @@ fn wrapped(p: &mut Painter<'_>, style: &TextStyle, r: Rect, text: &str) {
 
 /// A button showing the piece `icon`, lit while `lit`; `true` when clicked. The picture is dimmed
 /// by `dim` when not lit, and further when not `enabled`.
-fn icon_button(
+pub(super) fn icon_button(
     p: &mut Painter<'_>,
     ctx: &mut Ctx<'_>,
     r: Rect,

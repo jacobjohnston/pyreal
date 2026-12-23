@@ -60,6 +60,9 @@ pub struct RenderPreferences {
     pub screen_brightness: f32,
     /// Default-FOV setup computes the game FOV as `pref * 0.017453292`.
     pub field_of_view: f32,
+    /// `Render.WideScreenView`: a screen wider than 16:9 keeps a 16:9 one's view height. Not a
+    /// retail preference.
+    pub wide_view: bool,
     /// The offset subtracted from every degrade distance.
     pub degrade_distance: f32,
     /// `[Fidelity]`: the high-fidelity presentation. Not a retail preference; the options page,
@@ -75,6 +78,7 @@ impl Default for RenderPreferences {
             aspect_ratio: ASPECT_RATIO_DEFAULT,
             screen_brightness: 0.0,
             field_of_view: pyreal_client_contract::camera::DEFAULT_FOV_DEGREES,
+            wide_view: pyreal_client_contract::options::wide_view::DEFAULT,
             degrade_distance: pyreal_animation::parts::S_R_DEGRADE_DISTANCE,
             fidelity: FidelityPreferences::default(),
         }
@@ -91,6 +95,8 @@ pub const SCENERY_DRAW_DISTANCE: &str =
 pub const ASPECT_RATIO: &str = pyreal_client_contract::options::names::ASPECT_RATIO;
 /// `Render.FieldOfView`.
 pub const FIELD_OF_VIEW: &str = pyreal_client_contract::options::names::FIELD_OF_VIEW;
+/// `Render.WideScreenView`.
+pub const WIDE_SCREEN_VIEW: &str = pyreal_client_contract::options::names::WIDE_SCREEN_VIEW;
 /// `Render.ScreenBrightness`.
 pub const SCREEN_BRIGHTNESS: &str = pyreal_client_contract::options::names::SCREEN_BRIGHTNESS;
 /// `Render.DegradeDistance`.
@@ -138,6 +144,9 @@ impl RenderPreferences {
         if let Some(v) = prefs.f32(FIELD_OF_VIEW) {
             r.field_of_view = v;
         }
+        if let Some(v) = prefs.bool(WIDE_SCREEN_VIEW) {
+            r.wide_view = v;
+        }
         if let Some(v) = prefs.f32(SCREEN_BRIGHTNESS) {
             r.screen_brightness = v;
         }
@@ -153,6 +162,23 @@ impl RenderPreferences {
     #[must_use]
     pub fn game_fov_rad(&self) -> f32 {
         self.field_of_view * pyreal_client_contract::camera::DEG_TO_RAD
+    }
+
+    /// The vertical field of view on a view of `aspect`
+    /// (`pyreal_client_contract::camera::compute_aspect_for_viewport`), radians.
+    #[must_use]
+    pub fn fov_y(&self, aspect: f32) -> f32 {
+        pyreal_client_contract::camera::fov_y_from_preference(
+            self.game_fov_rad(),
+            self.fov_aspect(aspect),
+        )
+    }
+
+    /// The aspect a view of `aspect` takes its field of view at: its own, or no wider than 16:9
+    /// with [`Self::wide_view`].
+    #[must_use]
+    pub fn fov_aspect(&self, aspect: f32) -> f32 {
+        pyreal_client_contract::options::wide_view::fov_aspect(aspect, self.wide_view)
     }
 
     /// The three display-aspect setup arms.
@@ -186,6 +212,10 @@ impl RenderPreferences {
             PrefValue::Float(f) => Some(*f),
             _ => None,
         };
+        let ticked = |v: &PrefValue| match v {
+            PrefValue::Bool(b) => Some(*b),
+            _ => None,
+        };
         macro_rules! take {
             ($field:ident, $get:ident) => {{
                 let Some(v) = $get(value) else { return false };
@@ -195,6 +225,9 @@ impl RenderPreferences {
         }
         if name.eq_ignore_ascii_case(FIELD_OF_VIEW) {
             take!(field_of_view, float);
+        }
+        if name.eq_ignore_ascii_case(WIDE_SCREEN_VIEW) {
+            take!(wide_view, ticked);
         }
         if name.eq_ignore_ascii_case(ASPECT_RATIO) {
             take!(aspect_ratio, int);
@@ -970,6 +1003,26 @@ mod tests {
             4,
             "a level saturates at Ultra"
         );
+    }
+
+    #[test]
+    fn the_wide_screen_view_is_read_and_set_and_leaves_a_16_9_screen_alone() {
+        use pyreal_client_contract::PrefValue;
+        let read = |line: &str| {
+            RenderPreferences::from_preferences(&Preferences::parse(&format!("[Render]\n{line}\n")))
+        };
+        let (clear, ticked) = (read("FieldOfView=160.00"), read("WideScreenView=True"));
+        assert!(!clear.wide_view && ticked.wide_view);
+        let mut p = clear;
+        assert!(!p.set_named(WIDE_SCREEN_VIEW, &PrefValue::Int(1)));
+        assert!(p.set_named(WIDE_SCREEN_VIEW, &PrefValue::Bool(true)));
+        for aspect in [4.0 / 3.0, 1.6, 16.0 / 9.0] {
+            assert_eq!(p.fov_y(aspect), clear.fov_y(aspect));
+        }
+        for aspect in [21.0 / 9.0, 32.0 / 9.0] {
+            assert_eq!(p.fov_y(aspect), clear.fov_y(16.0 / 9.0));
+            assert!(clear.fov_y(aspect) < p.fov_y(aspect));
+        }
     }
 
     #[test]

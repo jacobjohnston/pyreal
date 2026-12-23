@@ -226,8 +226,8 @@ impl Previews {
         self.spaces.get_mut(&id)
     }
 
-    /// Draws space `id` into its picture, `size` big, with the world's field of view `world_fov`
-    /// and the view-distance override `view_distance`; the picture, `None` with nothing to draw.
+    /// Draws space `id` into its picture, `size` big, with the world's field of view from
+    /// `prefs` and the view-distance override `view_distance`; the picture, `None` with nothing to draw.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
@@ -238,7 +238,7 @@ impl Previews {
         store: &RetailDatStore,
         generation: u64,
         size: (u32, u32),
-        world_fov: f32,
+        prefs: &pyreal_client_runtime::render_prefs::RenderPreferences,
         view_distance: Option<f32>,
     ) -> Option<wgpu::TextureView> {
         // Meshes no space holds any more are let go; those made in the drawing are kept.
@@ -251,7 +251,7 @@ impl Previews {
             store,
             generation,
             size,
-            world_fov,
+            prefs,
             view_distance,
         );
         self.repin(engine, generation);
@@ -300,7 +300,7 @@ impl Previews {
         store: &RetailDatStore,
         generation: u64,
         size: (u32, u32),
-        world_fov: f32,
+        prefs: &pyreal_client_runtime::render_prefs::RenderPreferences,
         view_distance: Option<f32>,
     ) -> Option<wgpu::TextureView> {
         let space = self.spaces.get_mut(&id)?;
@@ -360,7 +360,11 @@ impl Previews {
             pyreal_client_contract::camera::AspectPreference::Normal.display_aspect_ratio(w, h);
         let aspect =
             pyreal_client_contract::camera::compute_aspect_for_viewport(w, h, display, false);
-        let fov = match space.mode.projection(view_distance, world_fov, aspect) {
+        let aspect = prefs.fov_aspect(aspect);
+        let fov = match space
+            .mode
+            .projection(view_distance, prefs.game_fov_rad(), aspect)
+        {
             PreviewProjection::FovRadians(f) => f,
             PreviewProjection::ViewDistance(d) => pyreal_client_contract::camera::set_vdst(d).0,
         };

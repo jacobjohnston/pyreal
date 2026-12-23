@@ -21,6 +21,7 @@ mod dungeon_map;
 mod dungeon_window;
 mod equipment_sets;
 mod examine;
+pub mod exploration;
 mod find_feature;
 mod frame_art;
 mod global_inventory;

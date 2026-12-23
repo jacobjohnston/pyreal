@@ -30,7 +30,7 @@ impl<S: Shell> App<S> {
             .map_or(self.cfg.render, |s| s.render_preferences());
         let display = prefs.aspect().display_aspect_ratio(fw, fh);
         let aspect = cam::compute_aspect_for_viewport(fw, fh, display, false);
-        let fov = cam::fov_y_from_preference(prefs.game_fov_rad(), aspect);
+        let fov = prefs.fov_y(aspect);
         cam::view_distance_from_fov(fov)
     }
 

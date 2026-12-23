@@ -108,6 +108,7 @@ pub enum JournalTab {
     Deaths,
     Sense,
     Spawns,
+    Exploration,
 }
 
 impl JournalTab {
@@ -121,6 +122,7 @@ impl JournalTab {
             Self::Deaths => glyphs::TOMBSTONE,
             Self::Sense => glyphs::EYE,
             Self::Spawns => glyphs::TREASURE_CHEST,
+            Self::Exploration => glyphs::PIN,
         }
     }
 }
@@ -318,9 +320,10 @@ pub fn timer_rows_with(
 
 impl Windows {
     /// The Journal's tabs, in order: the contracts where the world has them, the notebook, the
-    /// timers, the deaths, Sense, and the monsters where allowed.
+    /// timers, the deaths, Sense, the monsters where allowed, and the Exploration Markers where
+    /// the world has them.
     fn journal_tabs(&self) -> Vec<JournalTab> {
-        let mut tabs = Vec::with_capacity(6);
+        let mut tabs = Vec::with_capacity(7);
         if self.has_contracts() {
             tabs.push(JournalTab::Contracts);
         }
@@ -332,6 +335,9 @@ impl Windows {
         ]);
         if self.monsters_allowed {
             tabs.push(JournalTab::Spawns);
+        }
+        if self.exploration_shown {
+            tabs.push(JournalTab::Exploration);
         }
         tabs
     }
@@ -388,6 +394,7 @@ impl Windows {
                 JournalTab::Deaths => "Deaths",
                 JournalTab::Spawns => "Spawns",
                 JournalTab::Sense => "Sense",
+                JournalTab::Exploration => "Exploration",
             })
             .collect();
         self.journal_tab = self.journal_tab.min(tabs.len() - 1);
@@ -407,6 +414,9 @@ impl Windows {
             },
         );
         let body = Rect::new(body.x, body.y + 34.0 * k, body.w, body.h - 34.0 * k);
+        if self.journal_page() != JournalTab::Exploration {
+            self.exploration_view.sort_open = false;
+        }
         match self.journal_page() {
             JournalTab::Contracts => self.contracts(p, ctx, state, body),
             JournalTab::Notebook => self.notebook(p, ctx, state, body, out),
@@ -414,6 +424,7 @@ impl Windows {
             JournalTab::Deaths => self.journal_deaths(p, ctx, state, body),
             JournalTab::Spawns => self.journal_monsters(p, ctx, state, body),
             JournalTab::Sense => self.sense_tab(p, ctx, state, body, out),
+            JournalTab::Exploration => self.exploration_tab(p, ctx, state, body, out),
         }
     }
 

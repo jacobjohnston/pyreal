@@ -948,6 +948,15 @@ const CLIENT: [Heading; 10] = [
                     ),
                 ),
             ),
+            tip(
+                super::wide_view::NOTE,
+                Impact::Medium,
+                pref(
+                    super::wide_view::CAPTION,
+                    Value::Check(crate::options::names::WIDE_SCREEN_VIEW),
+                    Bool(super::wide_view::DEFAULT),
+                ),
+            ),
         ],
     },
     Heading {

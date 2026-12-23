@@ -6,16 +6,20 @@
 //! While a window is open the game is asked for its live updates, as its panels ask.
 //! The allegiance shows each member's level and, on hover, all the shard sends about them. It asks
 //! `/allegiance info` once in the background, and where the shard answers it a vassal's branch
-//! opens under them; refusals print nothing and show nothing.
+//! opens under them; refusals print nothing and show nothing. Its monarch, and a Castellan the
+//! server names, change the allegiance's name there, after a question.
 //! On a world that tells the client its AI Players, each AI fellow's row shows its mode, and the
 //! leader sets the selected one's mode (`@aifellow`) and gives it orders (a tell); a player in no
 //! fellowship does the same for the AI Players following them.
 
 use std::collections::BTreeSet;
 
-use pyreal_client_contract::view::{AllegianceAction, AllegianceEntry, PlayerOption};
+use pyreal_client_contract::view::{
+    AllegianceAction, AllegianceEntry, AllegianceRoster, PlayerOption,
+};
 use pyreal_client_contract::UiRequest;
 use pyreal_primitives::ObjectId;
+use pyreal_rules::allegiance::{name_characters_allowed, NAME_MAX_CHARS};
 
 use super::{WindowId, Windows};
 use crate::art::Family;
@@ -38,6 +42,9 @@ const FIELD_H: f32 = 34.0;
 /// How tall a button along a window's foot is, in layout units.
 const BUTTON_H: f32 = 30.0;
 
+/// The text box the allegiance's name is typed in, among the windows' boxes.
+const NAME_FIELD: u32 = 32;
+
 /// How tall the AI fellow controls are, in layout units: two rows of buttons.
 const AI_CONTROLS_H: f32 = 64.0;
 
@@ -47,6 +54,14 @@ type ControlButton<'a> = (&'a str, &'a str, bool, UiRequest);
 /// How often an open Allegiance window asks again, in seconds: ACE answers an ask and pushes
 /// nothing after it, so the figures would stay as they were when the window opened.
 pub const ALLEGIANCE_REFRESH_SECONDS: f64 = 30.0;
+
+/// The allegiance's name being changed in its window.
+#[derive(Debug, Clone, Default)]
+pub(super) struct NameEdit {
+    typed: String,
+    /// The allegiance's name when the box opened: a new one shuts it.
+    was: String,
+}
 
 impl Windows {
     /// While the social or allegiance window is open, or the HUD's party bars show a
@@ -840,8 +855,33 @@ impl Windows {
         } else {
             a.allegiance_name.as_str()
         };
-        p.text(&head, body.x + 8.0 * k, y, title);
+        let can_name = may_name(state);
+        let label = if a.allegiance_name.is_empty() {
+            "Set Name"
+        } else {
+            "Change Name"
+        };
+        let bw = kit::button_label_width(p, label) + 36.0 * k;
+        let title_w = body.w - 16.0 * k - if can_name { bw + 8.0 * k } else { 0.0 };
+        let title = p.fit(&head, title, title_w);
+        p.text(&head, body.x + 8.0 * k, y, &title);
+        if !can_name
+            || (self.allegiance_naming.as_ref()).is_some_and(|e| e.was != a.allegiance_name)
+        {
+            self.allegiance_naming = None;
+        }
+        if can_name && self.allegiance_naming.is_none() {
+            let r = Rect::new(body.right() - bw, y, bw, BUTTON_H * k);
+            if kit::button(p, ctx, r, label, true) {
+                self.typing_field = NAME_FIELD;
+                self.allegiance_naming = Some(NameEdit {
+                    typed: a.allegiance_name.clone(),
+                    was: a.allegiance_name.clone(),
+                });
+            }
+        }
         y += 32.0 * k;
+        y = self.name_edit(p, ctx, a, body, y, out);
         if let Some(me) = &a.subject {
             for line in own_lines(a, me) {
                 p.text(&dim, body.x + 8.0 * k, y, &line);
@@ -1061,6 +1101,78 @@ impl Windows {
         }
     }
 
+    /// The box a new name is typed in, with what a name may hold or why this one was refused,
+    /// while it is open. Returns where the window goes on under it.
+    fn name_edit(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        a: &AllegianceRoster,
+        body: Rect,
+        y: f32,
+        out: &mut Outcome,
+    ) -> f32 {
+        let k = p.scale;
+        let Some(edit) = self.allegiance_naming.as_mut() else {
+            return y;
+        };
+        let field = Rect::new(
+            body.x + 8.0 * k,
+            y + 4.0 * k,
+            body.w - 16.0 * k,
+            FIELD_H * k,
+        );
+        let entered = kit::text_box_holding(
+            p,
+            ctx,
+            field,
+            &mut edit.typed,
+            &mut self.typing_field,
+            NAME_FIELD,
+            Align::Left,
+            NAME_MAX_CHARS,
+        );
+        let name = edit.typed.split_whitespace().collect::<Vec<_>>().join(" ");
+        // A refused clear shows while the box holds the name it would have cleared.
+        let refused = (a.name_refusal.as_ref())
+            .filter(|(n, _)| *n == name || (n.is_empty() && name == a.allegiance_name))
+            .map(|(_, why)| why.clone())
+            .or_else(|| (!name_characters_allowed(&name)).then(illegal_characters));
+        let says = TextStyle::new(
+            Family::Body,
+            12.0,
+            if refused.is_some() {
+                colours::ALERT
+            } else {
+                ctx.colours.dim()
+            },
+        )
+        .edge(ctx.colours.edge());
+        let mut y = field.bottom() + 6.0 * k;
+        for line in p.wrap(&says, refused.as_deref().unwrap_or(NAME_RULES), field.w) {
+            p.text(&says, field.x, y, &line);
+            y += 18.0 * k;
+        }
+        y += 4.0 * k;
+        let can = !name.is_empty() && name != a.allegiance_name && name_characters_allowed(&name);
+        let bw = (field.w - 12.0 * k) / 3.0;
+        let at = |i: f32| Rect::new(field.x + i * (bw + 6.0 * k), y, bw, BUTTON_H * k);
+        let ask =
+            |name: String, prompt: String| UiRequest::AllegianceNameConfirmation { name, prompt };
+        if (kit::button(p, ctx, at(0.0), "Save", can) || entered) && can {
+            let prompt = name_question(&name);
+            out.requests.push(ask(name, prompt));
+        }
+        if kit::button(p, ctx, at(1.0), "Clear Name", !a.allegiance_name.is_empty()) {
+            out.requests.push(ask(String::new(), name_question("")));
+        }
+        if kit::button(p, ctx, at(2.0), "Cancel", true) {
+            self.allegiance_naming = None;
+            self.typing_field = 0;
+        }
+        y + (BUTTON_H + 10.0) * k
+    }
+
     /// Ask the game's question before an allegiance action: its words filled with the other
     /// player's name, found by the shell in the game's string table.
     fn ask_allegiance(
@@ -1073,6 +1185,37 @@ impl Windows {
     ) {
         out.allegiance_question = Some((action, target, token, who.to_owned()));
     }
+}
+
+/// Whether the window offers a change of the allegiance's name: the world has names, and the
+/// player may set this one.
+fn may_name(state: &GameState) -> bool {
+    state.roster.can_name
+        && !state.wire_1999
+        && state.era.as_ref().is_none_or(|f| f.allegiance_name)
+}
+
+/// What a name may hold, as the box says it before one is sent.
+const NAME_RULES: &str = "Up to 40 characters: letters, spaces, hyphens and apostrophes. \
+                          The server may allow only one change in 24 hours.";
+
+/// The game's own refusal of a name with other characters.
+fn illegal_characters() -> String {
+    pyreal_client_contract::chat::failure::handle_failure_event(0x0567, "")
+        .map(|c| c.body.trim().to_owned())
+        .unwrap_or_default()
+}
+
+/// The question before a name is sent, or before the name is cleared for an empty one.
+fn name_question(name: &str) -> String {
+    let ask = if name.is_empty() {
+        "Clear your allegiance's name?".to_owned()
+    } else {
+        format!("Name your allegiance \"{name}\"?")
+    };
+    format!(
+        "{ask} All its members will see the change. The server may not allow another for 24 hours."
+    )
 }
 
 /// What taking a squelch off sends: an account's by its account name, a character's by its

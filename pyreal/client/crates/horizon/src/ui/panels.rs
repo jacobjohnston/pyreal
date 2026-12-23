@@ -36,6 +36,7 @@ pub mod dungeon_window;
 mod enlighten;
 pub mod equipment_sets;
 mod examine;
+pub mod exploration_tab;
 pub mod file_exchange;
 pub mod find_feature;
 pub mod global_inventory;
@@ -380,7 +381,8 @@ impl WindowId {
             Self::Loot => ((440.0, 374.0), (560.0, 260.0)),
             Self::Vendor => ((820.0, 574.0), (240.0, 140.0)),
             Self::Trade => ((640.0, 434.0), (480.0, 200.0)),
-            Self::Journal => ((780.0, 540.0), (480.0, 140.0)),
+            // As large as the Character window: wide enough for its seven tabs' names.
+            Self::Journal => ((850.0, 594.0), (480.0, 140.0)),
             Self::Book => ((520.0, 554.0), (700.0, 120.0)),
             Self::Salvage => ((380.0, 294.0), (740.0, 260.0)),
             Self::Maintenance => ((480.0, 254.0), (700.0, 260.0)),
@@ -776,6 +778,8 @@ pub struct Windows {
     fellow_selected: Option<pyreal_primitives::ObjectId>,
     friend_selected: Option<pyreal_primitives::ObjectId>,
     allegiance_selected: Option<pyreal_primitives::ObjectId>,
+    /// The allegiance's name being changed, while its box is open.
+    allegiance_naming: Option<social::NameEdit>,
     /// The vassals whose branch the Allegiance window shows opened.
     allegiance_open: std::collections::BTreeSet<pyreal_primitives::ObjectId>,
     /// How far the fellowship's members, the friends, the squelches and the vassals are scrolled.
@@ -815,6 +819,11 @@ pub struct Windows {
     /// The world allows the Spawns tab.
     pub monsters_allowed: bool,
     monsters_view: monsters_tab::View,
+    /// The Exploration Markers found, whether the world has them, and the Exploration tab's own
+    /// state.
+    pub exploration: crate::ui::exploration::Exploration,
+    pub exploration_shown: bool,
+    exploration_view: exploration_tab::View,
     /// The row whose raise is waiting for the game's answer: its key, what it showed, and when.
     raise_wait: Option<((bool, u32), String, f64)>,
     /// The skill whose training is being asked.
@@ -1406,6 +1415,9 @@ impl Windows {
             WindowId::RynthSettings => self.rynth_settings.takes_escape(),
             WindowId::Meta => self.meta_face.takes_escape(),
             WindowId::MetaRule => self.meta_rule.takes_escape(),
+            WindowId::Journal => {
+                self.exploration_view.sort_open && self.journal_page() == JournalTab::Exploration
+            }
             WindowId::Map => {
                 self.map_view.menu.is_some()
                     || self.map_view.route_ask.is_some()
@@ -1448,6 +1460,8 @@ impl Windows {
         if !drawn && self.text_focus_mark() == mark {
             self.typing_field = 0;
             self.book_writing = None;
+            self.trade_shop.typing.clear();
+            self.timed_typing = None;
         }
     }
 

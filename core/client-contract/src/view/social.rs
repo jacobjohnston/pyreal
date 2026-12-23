@@ -225,4 +225,10 @@ pub struct AllegianceRoster {
     /// The vassal the window asks about once to learn whether the shard answers, while nobody
     /// has asked yet.
     pub branch_probe: Option<ObjectId>,
+    /// Whether the player may name the allegiance: its monarch, or a Castellan where the shard
+    /// tells the client its officers.
+    pub can_name: bool,
+    /// The name the window last sent (empty to clear it), where the shard refused it, and why in
+    /// the game's words.
+    pub name_refusal: Option<(String, String)>,
 }

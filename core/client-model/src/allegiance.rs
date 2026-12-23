@@ -239,6 +239,25 @@ pub const NO_ALLEGIANCE_AUTHORITY: u32 = 0x0535;
 /// `WeenieError::YouAreNotInAllegiance`.
 pub const NOT_IN_ALLEGIANCE: u32 = 0x0414;
 
+/// The window's change of the allegiance's name, until the shard answers it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AllegianceNaming {
+    /// The name asked for (empty to clear it) and when it was sent, in local seconds.
+    pub pending: Option<(String, f64)>,
+    /// The last name refused, and why in the client's words.
+    pub refusal: Option<(String, String)>,
+}
+
+/// Whether an error can refuse a change of the allegiance's name: the name errors but
+/// `AllegianceNameCleared` (`0x056B`), and the two any officer command gives.
+#[must_use]
+pub fn refuses_a_name(code: u32) -> bool {
+    matches!(
+        code,
+        0x0565..=0x056A | 0x056C | NO_ALLEGIANCE_AUTHORITY | NOT_IN_ALLEGIANCE
+    )
+}
+
 /// The branches below the player's own vassals that info answers have given, for the window.
 ///
 /// The window's asks go out in the background: their answers and refusals print nothing, and only
@@ -434,6 +453,15 @@ impl crate::world::World {
     /// A `0x028A` error: whether it refuses the window's oldest ask, and so prints nothing.
     pub fn allegiance_branch_refused(&mut self, code: u32, now: f64) -> bool {
         self.expire_allegiance_asks(now);
+        // The shard replies in order: a name sent before the oldest ask is what was refused.
+        let naming = self.allegiance_naming.pending.as_ref().map(|(_, at)| *at);
+        let oldest = self.allegiance_branches.pending.front().map(|a| a.sent);
+        if naming
+            .zip(oldest)
+            .is_some_and(|(name, ask)| name < ask && now - name < BRANCH_ASK_TIMEOUT)
+        {
+            return false;
+        }
         if !matches!(code, NO_ALLEGIANCE_AUTHORITY | NOT_IN_ALLEGIANCE)
             || self.allegiance_branches.pending.pop_front().is_none()
         {
@@ -492,6 +520,52 @@ impl crate::world::World {
             rank,
             self.allegiance.officers.get(&me).copied().unwrap_or(0),
         )
+    }
+
+    /// Whether the player may name the allegiance: its monarch, or a Castellan where the shard
+    /// sends the officer table.
+    #[must_use]
+    pub fn can_name_allegiance(&self) -> bool {
+        self.player.is_some_and(|me| {
+            self.allegiance.monarch == Some(me)
+                || self.allegiance.officers.get(&me).copied().unwrap_or(0)
+                    >= pyreal_rules::allegiance::NAMING_OFFICER_LEVEL
+        })
+    }
+
+    /// The window's change of the allegiance's name: `0x0033`, or `0x0031` for an empty one, then
+    /// `0x001F` for the allegiance as it stands after it.
+    pub fn name_allegiance(&mut self, req: &mut dyn crate::RequestSink, name: &str, now: f64) {
+        self.allegiance_naming = AllegianceNaming {
+            pending: Some((name.to_owned(), now)),
+            refusal: None,
+        };
+        req.send(if name.is_empty() {
+            crate::Request::AllegianceClearName(
+                pyreal_protocol::social::AllegianceClearAllegianceName,
+            )
+        } else {
+            crate::Request::AllegianceSetName(
+                pyreal_protocol::social::AllegianceSetAllegianceName {
+                    name: name.to_owned(),
+                },
+            )
+        });
+        self.allegiance_update_request(req, true);
+    }
+
+    /// An error the shard gave, as `words`: kept for the window when it refuses the name the
+    /// window sent.
+    pub fn allegiance_name_refused(&mut self, code: u32, words: &str, now: f64) {
+        let naming = &mut self.allegiance_naming;
+        if !refuses_a_name(code) {
+            return;
+        }
+        if let Some((name, at)) = naming.pending.take() {
+            if now - at < BRANCH_ASK_TIMEOUT {
+                naming.refusal = Some((name, words.trim().to_owned()));
+            }
+        }
     }
 
     /// The swear-allegiance send — `0x001D`.
@@ -584,6 +658,11 @@ impl crate::world::World {
         if let Some((name, set_at)) = &h.allegiance_name {
             self.allegiance.allegiance_name.clone_from(name);
             self.allegiance.name_last_set_time = *set_at;
+        }
+        if (self.allegiance_naming.pending.as_ref())
+            .is_some_and(|(asked, _)| *asked == self.allegiance.allegiance_name)
+        {
+            self.allegiance_naming = AllegianceNaming::default();
         }
         if let Some(l) = h.is_locked {
             #[allow(clippy::cast_sign_loss)] // the client stores the dword it was sent
@@ -1354,6 +1433,78 @@ mod tests {
         promoted.hierarchy.members[2].1.rank = 4;
         w.handle_allegiance_update(&through_the_wire(&promoted));
         assert!(w.allegiance_branch_probe().is_some());
+    }
+
+    /// The window's name goes out as the retail client's command sends it, with an ask for the
+    /// allegiance after it, and the update that carries the name ends the wait.
+    #[test]
+    fn a_name_is_sent_and_the_update_that_carries_it_ends_the_wait() {
+        let mut w = world_with(&through_the_wire(&synthesised_profile()));
+        let mut sink = crate::RecordingRequests::default();
+        w.name_allegiance(&mut sink, "The Wanderers", 1.0);
+        w.name_allegiance(&mut sink, "", 2.0);
+        assert!(
+            matches!(
+                sink.0.as_slice(),
+                [
+                    crate::Request::AllegianceSetName(set),
+                    crate::Request::AllegianceUpdateRequest(_),
+                    crate::Request::AllegianceClearName(_),
+                    crate::Request::AllegianceUpdateRequest(_),
+                ] if set.name == "The Wanderers"
+            ),
+            "{sink:?}"
+        );
+        w.handle_allegiance_update(&through_the_wire(&synthesised_profile()));
+        assert!(
+            w.allegiance_naming.pending.is_some(),
+            "an update still carrying the old name settles nothing"
+        );
+        let mut cleared = synthesised_profile();
+        cleared.hierarchy.allegiance_name = Some((String::new(), 0));
+        w.handle_allegiance_update(&through_the_wire(&cleared));
+        assert_eq!(w.allegiance_naming, AllegianceNaming::default());
+    }
+
+    #[test]
+    fn a_name_the_shard_refuses_keeps_its_words_and_only_while_one_is_out() {
+        let mut w = world_with(&through_the_wire(&synthesised_profile()));
+        let in_use = "That allegiance name is already in use.";
+        w.allegiance_name_refused(0x0569, in_use, 0.5);
+        assert_eq!(w.allegiance_naming.refusal, None, "a typed command's");
+        w.name_allegiance(&mut crate::NullRequests, "The Wanderers", 1.0);
+        w.allegiance_name_refused(0x0036, "Action cancelled!", 1.1);
+        assert!(w.allegiance_naming.pending.is_some(), "another error");
+        w.allegiance_name_refused(0x0569, &format!("{in_use}\n"), 1.2);
+        assert_eq!(
+            w.allegiance_naming.refusal,
+            Some(("The Wanderers".to_owned(), in_use.to_owned()))
+        );
+        assert_eq!(w.allegiance_naming.pending, None);
+        w.name_allegiance(&mut crate::NullRequests, "The Others", 2.0);
+        assert_eq!(w.allegiance_naming.refusal, None, "a new try starts clean");
+        // A branch ask sent after the name does not take the name's refusal.
+        w.allegiance_branches.access = BranchAccess::Granted;
+        ask(&mut w, 10, "Dee", 2.1);
+        assert!(!w.allegiance_branch_refused(NO_ALLEGIANCE_AUTHORITY, 2.2));
+        w.allegiance_name_refused(NO_ALLEGIANCE_AUTHORITY, "No authority.", 2.2);
+        assert!(w.allegiance_naming.refusal.is_some());
+        assert!(w.allegiance_branch_refused(NO_ALLEGIANCE_AUTHORITY, 2.3));
+    }
+
+    #[test]
+    fn only_the_monarch_or_a_castellan_may_name_the_allegiance() {
+        let mut w = world_with(&through_the_wire(&synthesised_profile()));
+        assert!(!w.can_name_allegiance(), "a member");
+        w.allegiance.officers.insert(ObjectId(1), 2);
+        assert!(!w.can_name_allegiance(), "a Seneschal");
+        w.allegiance.officers.insert(ObjectId(1), 3);
+        assert!(w.can_name_allegiance(), "a Castellan");
+        w.allegiance.officers.clear();
+        w.player = Some(ObjectId(9));
+        assert!(w.can_name_allegiance(), "the monarch");
+        w.allegiance.clear();
+        assert!(!w.can_name_allegiance(), "no allegiance");
     }
 
     #[test]

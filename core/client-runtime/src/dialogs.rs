@@ -139,6 +139,8 @@ enum Rule {
         action: AllegianceAction,
         target: ObjectId,
     },
+    /// The allegiance window's new name, empty to clear it: a yes sends it.
+    AllegianceName(String),
     /// A patron asked to accept a swear: answered either way.
     AcceptSwear { context_id: u32 },
     /// A fellowship invitation: answered either way, and closed unanswered when the server
@@ -159,6 +161,8 @@ enum Rule {
     /// The travel's question (a journey that would hand a token back): answered either way to
     /// the travel.
     Travel,
+    /// Whether to fetch the art pack the world offers, by its hash: answered either way.
+    ArtPack(String),
 }
 
 /// The questions the game has asked and the player has not answered.
@@ -233,6 +237,16 @@ impl DialogService {
         let _ = interaction.take_fellowship_requests();
     }
 
+    /// An open question about the world's art pack is going without an answer: it may be asked
+    /// again.
+    fn lose_art_pack_question(&self, interaction: &mut Interaction) {
+        for (_, r) in &self.open {
+            if let Rule::ArtPack(sha256) = r {
+                interaction.answer_art_pack(sha256.clone(), None);
+            }
+        }
+    }
+
     fn has(&self, f: impl Fn(&Rule) -> bool) -> bool {
         self.open.iter().any(|(_, r)| f(r))
     }
@@ -255,6 +269,7 @@ impl DialogService {
             if !travel.is_empty() || self.has(|r| *r == Rule::Travel) {
                 interaction.answer_travel(false);
             }
+            self.lose_art_pack_question(interaction);
             Self::drop_queued(interaction);
             self.drop_all(world);
             return;
@@ -269,6 +284,7 @@ impl DialogService {
             if self.has(|r| *r == Rule::Travel) {
                 interaction.answer_travel(false);
             }
+            self.lose_art_pack_question(interaction);
             self.open.clear();
             self.offers.clear();
             ui.reset();
@@ -590,6 +606,19 @@ impl DialogService {
                 (None, None),
             );
         }
+        // **The allegiance window's name**: one slot.
+        for (name, prompt) in interaction.take_allegiance_names() {
+            if self.has(|r| matches!(r, Rule::AllegianceName(_))) {
+                continue;
+            }
+            self.ask(
+                &mut *ui,
+                Rule::AllegianceName(name),
+                Prompt::Text(prompt),
+                (false, false, false),
+                (None, None),
+            );
+        }
         // **`@die`** keeps no slot: a second `@die` asks again, behind the first.
         for prompt in interaction.take_die_confirmations() {
             self.ask(
@@ -659,6 +688,18 @@ impl DialogService {
                 interaction.answer_travel(false);
             }
         }
+        // **The world's art pack**: one at a time.
+        if !self.has(|r| matches!(r, Rule::ArtPack(_))) {
+            if let Some((sha256, question)) = interaction.take_art_pack_question() {
+                self.ask(
+                    &mut *ui,
+                    Rule::ArtPack(sha256),
+                    Prompt::Text(question),
+                    (false, false, false),
+                    (None, None),
+                );
+            }
+        }
         // **The vendor's unfinished basket**: one at a time.
         for prompt in closes {
             if self.has(|r| *r == Rule::CloseVendor) {
@@ -713,6 +754,9 @@ impl DialogService {
             Rule::Allegiance { action, target } if yes => {
                 interaction.confirm_allegiance(world, action, target);
             }
+            Rule::AllegianceName(name) if yes => {
+                interaction.confirm_allegiance_name(world, &name, now);
+            }
             Rule::Die if yes => interaction.confirm_die(world),
             Rule::LifestoneDeath if yes => interaction.confirm_lifestone_death(world),
             Rule::MiniGameQuit => match answered {
@@ -738,10 +782,12 @@ impl DialogService {
             }
             // A box gone without an answer is a no: the journey ends rather than waits.
             Rule::Travel => interaction.answer_travel(yes),
+            Rule::ArtPack(sha256) => interaction.answer_art_pack(sha256, answered),
             Rule::Usage(_)
             | Rule::TargetedUse(..)
             | Rule::CloseVendor
             | Rule::Allegiance { .. }
+            | Rule::AllegianceName(_)
             | Rule::Die
             | Rule::LifestoneDeath
             | Rule::HouseAbandonFirst
@@ -1431,6 +1477,47 @@ mod tests {
         );
     }
 
+    /// The allegiance window's name goes out only on a yes, and an empty one as the clear.
+    #[test]
+    fn an_allegiances_name_is_sent_only_after_a_yes() {
+        use pyreal_client_model::Request;
+        for (name, yes) in [
+            ("The Wanderers", true),
+            ("", true),
+            ("The Wanderers", false),
+        ] {
+            let mut game = (
+                Interaction::new(),
+                pyreal_client_model::World::new(),
+                DialogService::default(),
+                Boxes::default(),
+            );
+            {
+                let (inter, world, service, boxes) = &mut game;
+                inter
+                    .pending_allegiance_names_mut()
+                    .push((name.to_owned(), "Sure?".to_owned()));
+                service.service(Some(boxes), inter, world, LocalTime(1.0));
+                assert_eq!(boxes.shown[0].prompt, Prompt::Text("Sure?".into()));
+                assert!(inter.take_pending_requests().is_empty(), "not before a yes");
+            }
+            answer(&mut game, Some(yes));
+            let sent = game.0.take_pending_requests();
+            match (name, yes) {
+                (_, false) => assert!(sent.is_empty(), "{sent:?}"),
+                ("", _) => assert!(matches!(
+                    sent[..],
+                    [
+                        Request::AllegianceClearName(_),
+                        Request::AllegianceUpdateRequest(_)
+                    ]
+                )),
+                _ => assert!(matches!(&sent[..], [Request::AllegianceSetName(m),
+                        Request::AllegianceUpdateRequest(_)] if m.name == name)),
+            }
+        }
+    }
+
     #[test]
     fn a_journeys_question_is_asked_in_a_box_and_its_answer_or_its_loss_goes_back_to_the_journey() {
         const LEAVE: &str = "Leave the Training Academy? You can never come back.";
@@ -1471,5 +1558,40 @@ mod tests {
         let (mut inter, mut world, mut service, _) = ask();
         service.service(None, &mut inter, &mut world, LocalTime(1.0));
         assert_eq!(inter.take_travel_answer(), Some(false));
+    }
+
+    #[test]
+    fn the_worlds_art_pack_is_asked_about_and_a_lost_box_is_no_answer() {
+        for said in [Some(true), Some(false), None] {
+            let mut inter = Interaction::new();
+            inter.ask_art_pack("abc".into(), "Download it?".into());
+            let mut game = (
+                inter,
+                pyreal_client_model::World::new(),
+                DialogService::default(),
+                Boxes::default(),
+            );
+            {
+                let (inter, world, service, boxes) = &mut game;
+                service.service(Some(boxes), inter, world, LocalTime(1.0));
+                assert_eq!(boxes.shown.len(), 1);
+                assert_eq!(boxes.shown[0].prompt, Prompt::Text("Download it?".into()));
+                assert!(!boxes.shown[0].message, "a yes-or-no question");
+                assert_eq!(inter.take_art_pack_answer(), None);
+            }
+            answer(&mut game, said);
+            assert_eq!(game.0.take_art_pack_answer(), Some(("abc".into(), said)));
+        }
+        // The interface goes with the box open: no answer was given.
+        let mut inter = Interaction::new();
+        inter.ask_art_pack("abc".into(), "Download it?".into());
+        let (mut world, mut service, mut boxes) = (
+            pyreal_client_model::World::new(),
+            DialogService::default(),
+            Boxes::default(),
+        );
+        service.service(Some(&mut boxes), &mut inter, &mut world, LocalTime(1.0));
+        service.service(None, &mut inter, &mut world, LocalTime(2.0));
+        assert_eq!(inter.take_art_pack_answer(), Some(("abc".into(), None)));
     }
 }

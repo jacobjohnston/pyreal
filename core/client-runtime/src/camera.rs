@@ -2054,9 +2054,10 @@ impl CameraControl {
     }
 
     /// Mouse look has ended. With mouse turning on, the body stops the turn the mouse gave it
-    /// (a held turning key keeps its own) and the server is told.
+    /// (a held turning key keeps its own) and the server is told. The orbit camera gives it none,
+    /// and telling the server would cancel a use the same double-click sent.
     pub fn mouse_look_ended(&mut self) {
-        if self.prefs.use_mouse_turning {
+        if self.prefs.use_mouse_turning && !self.orbit_active {
             self.set.effects.turn = Some(CameraTurn::StopDrift);
             self.set.effects.send_movement_event = true;
         }

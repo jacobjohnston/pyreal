@@ -37,3 +37,4 @@ pub mod ui_effects;
 pub mod upscaler;
 pub mod water_detail;
 pub mod weather_sound;
+pub mod wide_view;
