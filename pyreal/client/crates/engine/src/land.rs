@@ -1263,6 +1263,15 @@ impl LandField {
             + (s(i01) * (1.0 - f.x) + s(i11) * f.x) * f.y;
         Some((level, inside))
     }
+
+    /// `p` raised to the water's level where it lies under the water, as a wading body's feet do.
+    #[must_use]
+    pub fn over_water(&self, p: Vec3) -> Vec3 {
+        match self.water_at(p.truncate()) {
+            Some((level, inside)) if inside > 0.0 => p.with_z(p.z.max(level)),
+            _ => p,
+        }
+    }
 }
 
 /// How a value laid across a cell's two triangles ([`on_triangles`]) rises at `f`, per cell east

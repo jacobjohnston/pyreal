@@ -29,7 +29,7 @@ fn wand(rules: Vec<MonsterRule>) -> CombatSettings {
     CombatSettings {
         weapon: Some("Ivory Wand".into()),
         rules: MonsterRules::new(rules),
-        ..CombatSettings::default()
+        ..crate::sample_combat::settings()
     }
 }
 
@@ -447,7 +447,7 @@ fn a_rules_style_and_shapes_decide_how_a_monster_is_fought() {
     let mut f = Fight::new(
         CombatSettings {
             rules: MonsterRules::new(vec![war]),
-            ..CombatSettings::default()
+            ..crate::sample_combat::settings()
         },
         vec![monster(1, "Drudge Skulker", 12.0)],
     );
@@ -603,7 +603,7 @@ fn attacks_and_debuffs_keep_the_mana_reserve_for_stamina_to_mana() {
     let mut h = Fight::new(
         CombatSettings {
             rules: MonsterRules::new(vec![r]),
-            ..CombatSettings::default()
+            ..crate::sample_combat::settings()
         },
         vec![monster(1, "Drudge Skulker", 3.0)],
     );
@@ -634,6 +634,69 @@ fn debuffs_are_renewed_a_little_before_they_run_out() {
     assert_eq!(casts_of(&f, IMPERIL), 1, "not yet at 113 seconds");
     f.run(40);
     assert_eq!(casts_of(&f, IMPERIL), 2, "renewed by 117 seconds");
+}
+
+#[test]
+fn a_debuffs_seventh_level_is_cast_by_the_name_of_its_own_it_has() {
+    let mut r = rule("Drudge Skulker");
+    r.debuffs = vec![Debuff::Imperil];
+    let mut f = Fight::new(wand(vec![r]), vec![monster(1, "Drudge Skulker", 12.0)]);
+    f.tough(1, 100_000);
+    f.field.spells.push(spell(
+        0x1021,
+        "Gossamer Flesh",
+        SpellKind::Debuff(Debuff::Imperil, None),
+        7,
+    ));
+    on(&mut f);
+    f.run(10);
+    assert_eq!(casts_of(&f, 0x1021), 1, "{:?}", casts(&f));
+    assert_eq!(casts_of(&f, IMPERIL), 0);
+}
+
+/// `DebuffsOnly`: with a caster every monster gets the rules' debuffs, again as they run out, and
+/// none is attacked, whatever hits the character; with a weapon the fight is as without it.
+#[test]
+fn debuffs_only_keeps_every_monster_debuffed_and_casts_no_attack() {
+    let mut r = rule("");
+    r.debuffs = vec![Debuff::Imperil];
+    let fight = |weapon: &str| {
+        let mut f = Fight::new(
+            CombatSettings {
+                debuffs_only: true,
+                weapon: Some(weapon.into()),
+                ..wand(vec![r.clone()])
+            },
+            vec![
+                monster(1, "Drudge Skulker", 2.0),
+                monster(2, "Drudge Skulker", 9.0),
+            ],
+        );
+        for id in 1..=2 {
+            f.tough(id, 1_000_000);
+        }
+        f.character.mana = (1_000_000, 1_000_000);
+        on(&mut f);
+        f
+    };
+    let mut f = fight("Ivory Wand");
+    for _ in 0..115 {
+        f.hit_by(1);
+        f.run(10);
+    }
+    assert_eq!(casts(&f), [(IMPERIL, Some(1)), (IMPERIL, Some(2))]);
+    f.run(100);
+    let c = casts(&f);
+    assert_eq!(c.len(), 4, "both renewed: {c:?}");
+    assert!(c.iter().all(|(s, _)| *s == IMPERIL), "{c:?}");
+    let attacks = |f: &Fight| {
+        let hit = |c: &&Command| matches!(c, Command::Attack { .. });
+        f.commands().iter().filter(hit).count()
+    };
+    assert_eq!(attacks(&f), 0);
+    let mut g = fight("Jagged Sword");
+    g.run(200);
+    assert!(attacks(&g) > 0, "{:?}", g.commands());
 }
 
 #[test]
@@ -857,12 +920,11 @@ fn a_hurt_mage_drains_for_the_health_it_gives_back_where_a_healthy_one_bolts() {
 }
 
 #[test]
-fn a_drain_counts_the_health_it_gives_back_under_the_drain_line_whatever_the_resume_line() {
+fn a_drain_counts_the_health_it_gives_back_under_the_drain_line() {
     let first = |drain_under: f32, health: u32| {
         let mut f = mender_with(
             CombatSettings {
                 drain_under,
-                resume_at: 0.5,
                 ..life(vec![])
             },
             100,
@@ -877,7 +939,7 @@ fn a_drain_counts_the_health_it_gives_back_under_the_drain_line_whatever_the_res
     // Under a 70 percent line, or at 85 percent, the bolt does more.
     assert_eq!(first(0.7, 225), Some(FLAME_BOLT));
     assert_eq!(first(0.8, 255), Some(FLAME_BOLT));
-    assert!((CombatSettings::default().drain_under - 0.8).abs() < f32::EPSILON);
+    assert!((crate::sample_combat::settings().drain_under - 0.8).abs() < f32::EPSILON);
 }
 
 /// Drain Health Other at `level`'s id.
@@ -1120,7 +1182,7 @@ fn dirty_fighting_moves_to_the_next_height_on_its_line_and_back_as_the_effect_ru
                 dirty_fighting_then: Some(Height::Medium),
                 dirty_fighting_order: vec![Height::High, Height::Low],
                 height: Height::Medium,
-                ..CombatSettings::default()
+                ..crate::sample_combat::settings()
             },
             vec![monster(1, "Drudge Skulker", 3.0)],
         );
@@ -1166,7 +1228,7 @@ fn a_rules_power_mode_sets_the_swings_power() {
                 rules: MonsterRules::new(vec![r]),
                 power_auto: auto,
                 use_recklessness: true,
-                ..CombatSettings::default()
+                ..crate::sample_combat::settings()
             },
             vec![monster(1, "Drudge Skulker", 3.0)],
         );
@@ -1272,7 +1334,7 @@ fn a_wall_waits_until_the_character_faces_the_monster_and_the_turn_has_reached_t
 fn a_bow_is_turned_to_a_monster_point_blank_behind_it_that_no_shot_reaches() {
     let shoot = |metres: f32, heading: f32| {
         let mut f = Fight::new(
-            CombatSettings::default(),
+            crate::sample_combat::settings(),
             vec![monster(1, "Drudge Skulker", metres)],
         );
         f.field.weapons = vec![weapon(

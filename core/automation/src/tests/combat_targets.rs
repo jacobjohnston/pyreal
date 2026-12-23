@@ -1,6 +1,6 @@
-//! Auto-Combat's targeting: monsters in sight and on the character's floor, a walk round that
-//! stops once the monster is in sight, ranking by distance, health or who is hitting, the target
-//! lock, a moment's grace out of view, the hunt fence, and waiting for the kill's corpse.
+//! Auto-Combat's targeting: monsters in sight and on the character's floor, none out of sight
+//! as in RynthAi, ranking by distance, health or who is hitting, the target lock, a moment's
+//! grace out of view, the hunt fence, and waiting for the kill's corpse.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use pyreal_plugin_api::BotFeature;
 
-use crate::combat::{CombatSettings, MonsterRule, MonsterRules, Ranking};
+use crate::combat::{Arm, CombatSettings, MonsterRule, MonsterRules, Ranking, Style};
 use crate::inventory::{Container, Inventory, Source};
 use crate::sample_combat::{monster, Fight, HERE};
 use crate::{Activity, After, Answer, Budget, Command, Place, Priority, Stance, Step, View, Want};
@@ -24,7 +24,7 @@ fn rule(name: &str, priority: i32) -> MonsterRule {
 fn rules(rs: Vec<MonsterRule>) -> CombatSettings {
     CombatSettings {
         rules: MonsterRules::new(rs),
-        ..CombatSettings::default()
+        ..crate::sample_combat::settings()
     }
 }
 
@@ -40,7 +40,7 @@ fn walks(f: &Fight) -> usize {
 }
 
 #[test]
-fn only_monsters_in_sight_are_fought_while_any_are() {
+fn only_monsters_in_sight_are_fought() {
     let mut hidden = monster(1, "Drudge Skulker", 8.0);
     hidden.in_sight = Some(false);
     let mut seen = monster(2, "Banderling Scout", 12.0);
@@ -54,11 +54,22 @@ fn only_monsters_in_sight_are_fought_while_any_are() {
     f.run(20);
     assert!(f.struck().iter().all(|id| *id == 2), "{:?}", f.commands());
     assert_eq!(walks(&f), 0);
-    // Nothing in sight: the one behind the wall is walked round to.
+    // Nothing in sight: the one behind the wall is left where it is, as RynthAi's scan leaves it.
     let mut g = Fight::new(rules(vec![]), vec![hidden]);
     on(&mut g);
-    g.run(5);
-    assert!(walks(&g) > 0);
+    g.run(20);
+    assert!(g.commands().is_empty(), "{:?}", g.commands());
+    let row = g
+        .status()
+        .features
+        .into_iter()
+        .find(|s| s.feature == BotFeature::Combat)
+        .map(|s| s.report)
+        .unwrap_or_default();
+    assert_eq!(
+        row.doing.as_deref(),
+        Some("A monster in range is out of sight.")
+    );
 }
 
 /// A floor (acid) hurts the character at `spot`, then it is back where it stood.
@@ -282,7 +293,7 @@ fn a_monster_on_another_floor_is_passed_over() {
 }
 
 #[test]
-fn a_casters_walk_round_to_a_monster_stops_once_it_is_in_sight_and_a_melee_walk_goes_on() {
+fn a_monster_out_of_sight_is_fought_once_it_is_in_sight_with_no_walk_of_the_fights() {
     for caster in [false, true] {
         let mut m = monster(1, "Drudge Skulker", 15.0);
         m.in_sight = Some(false);
@@ -301,18 +312,18 @@ fn a_casters_walk_round_to_a_monster_stops_once_it_is_in_sight_and_a_melee_walk_
         f.character.stance = if caster { Stance::Magic } else { Stance::Melee };
         f.serving = false;
         on(&mut f);
-        f.run(5);
-        assert_eq!(walks(&f), 1, "{:?}", f.commands());
-        // Round the corner: a caster's walk stops and the cast goes; a melee walk goes on.
+        f.run(10);
+        assert!(f.commands().is_empty(), "{:?}", f.commands());
+        // Round the corner by another's walk: the cast or the swing goes from where it stands.
         f.field.monsters[0].in_sight = Some(true);
         f.run(10);
-        assert_eq!(f.world.calls.contains(&"halt"), caster);
         let after = f.commands().last().cloned();
         if caster {
             assert!(matches!(after, Some(Command::Cast { .. })), "{after:?}");
         } else {
-            assert!(matches!(after, Some(Command::Walk { .. })), "{after:?}");
+            assert!(matches!(after, Some(Command::Attack { .. })), "{after:?}");
         }
+        assert_eq!(walks(&f), 0, "{:?}", f.commands());
         assert!(!f
             .engine
             .log()
@@ -321,48 +332,34 @@ fn a_casters_walk_round_to_a_monster_stops_once_it_is_in_sight_and_a_melee_walk_
     }
 }
 
-/// Private issue 8: a melee walk round to a monster out of sight went on past the monsters beside
-/// the character, and past the one walked to once it had come to it.
+/// Private issue 8 began with a melee walk round to a monster out of sight. No such walk is
+/// made: the one beside the character is fought and the far one is left behind its wall.
 #[test]
-fn a_melee_walk_round_to_a_monster_stops_for_one_beside_the_character() {
-    for other in [false, true] {
-        let mut far = monster(1, "Obsidian Gigas", 15.0);
-        far.in_sight = Some(false);
-        let mut f = Fight::new(rules(vec![]), vec![far]);
-        f.character.stance = Stance::Melee;
-        f.serving = false;
-        f.tough(1, 100_000);
-        f.tough(2, 100_000);
-        on(&mut f);
-        f.run(30);
-        assert_eq!(walks(&f), 1, "{:?}", f.commands());
-        assert!(!f.world.calls.contains(&"halt"));
-        let id = if other { 2 } else { 1 };
-        let mut near = monster(id, "Obsidian Hurler", 1.8);
-        if other {
-            f.field.monsters.push(near.clone());
-        } else {
-            f.field.monsters[0] = near.clone();
-        }
-        // Its sight not looked at yet, or a wall before it: the walk goes on.
-        f.run(3);
-        near.in_sight = Some(true);
-        f.field.through_walls.insert(id);
-        *f.field.monsters.last_mut().expect("it") = near;
-        f.run(3);
-        assert!(!f.world.calls.contains(&"halt"), "{:?}", f.commands());
-        f.field.through_walls.clear();
-        f.run(3);
-        assert!(f.world.calls.contains(&"halt"));
-        assert_eq!(f.struck().last(), Some(&id), "{:?}", f.commands());
-        assert_eq!(walks(&f), 1, "{:?}", f.commands());
-    }
+fn a_monster_beside_the_character_is_fought_and_one_out_of_sight_is_not_walked_to() {
+    let mut far = monster(1, "Obsidian Gigas", 15.0);
+    far.in_sight = Some(false);
+    let mut f = Fight::new(rules(vec![]), vec![far]);
+    f.character.stance = Stance::Melee;
+    f.serving = false;
+    f.tough(1, 100_000);
+    f.tough(2, 100_000);
+    on(&mut f);
+    f.run(30);
+    assert_eq!(walks(&f), 0, "{:?}", f.commands());
+    let mut near = monster(2, "Obsidian Hurler", 1.8);
+    near.in_sight = Some(true);
+    f.field.monsters.push(near);
+    f.run(6);
+    assert_eq!(f.struck().last(), Some(&2), "{:?}", f.commands());
+    assert!(f.struck().iter().all(|id| *id == 2), "{:?}", f.commands());
+    assert_eq!(walks(&f), 0, "{:?}", f.commands());
 }
 
-/// An olthoi hitting a caster from behind a pillar 2 m off: the server bursts a spell sent at it on
-/// the pillar, so the caster walks round until it is in sight. A swing reaches it there.
+/// An olthoi hitting the character from behind a pillar 2 m off, with a wall the field says
+/// stands between: as in RynthAi it is no target until it is in sight, for a caster or a melee
+/// character. No spell bursts on the pillar and no walk goes round it.
 #[test]
-fn a_caster_walks_round_to_a_monster_hitting_it_out_of_sight_and_melee_strikes_it() {
+fn a_monster_hitting_from_out_of_sight_is_fought_once_it_is_in_sight() {
     for caster in [false, true] {
         let mut m = monster(1, "Olthoi Swarm Worker", 2.0);
         m.in_sight = Some(false);
@@ -384,60 +381,18 @@ fn a_caster_walks_round_to_a_monster_hitting_it_out_of_sight_and_melee_strikes_i
         f.hit_by(1);
         on(&mut f);
         f.run(10);
-        if !caster {
-            assert_eq!(f.struck().first(), Some(&1), "{:?}", f.commands());
-            assert_eq!(walks(&f), 0, "{:?}", f.commands());
-            continue;
-        }
-        assert_eq!(walks(&f), 1, "{:?}", f.commands());
-        assert!(
-            !f.commands()
-                .iter()
-                .any(|c| matches!(c, Command::Cast { .. })),
-            "{:?}",
-            f.commands()
-        );
-        // Round the pillar: the cast goes.
+        assert!(f.commands().is_empty(), "{:?}", f.commands());
+        // Round the pillar: the cast or the swing goes.
         f.field.monsters[0].in_sight = Some(true);
         f.hit_by(1);
         f.run(10);
         let after = f.commands().last().cloned();
-        assert!(matches!(after, Some(Command::Cast { .. })), "{after:?}");
-    }
-}
-
-/// The olthoi out of sight stands in the next cell, which holds a sheet of acid: the caster is
-/// not walked round into it, whatever No Melee in Lava or Acid says. In a dry cell it is.
-#[test]
-fn a_caster_does_not_walk_round_to_a_monster_out_of_sight_in_acid() {
-    for (acid, melee_off) in [(true, true), (true, false), (false, true)] {
-        let mut m = monster(1, "Olthoi Swarm Worker", 6.0);
-        m.in_sight = Some(false);
-        m.place = Some(Place {
-            cell: HERE.cell + 1,
-            x: HERE.x + 6.0,
-            ..HERE
-        });
-        let settings = CombatSettings {
-            weapon: Some("Ivory Wand".into()),
-            melee_off_hazards: melee_off,
-            ..rules(vec![])
-        };
-        let mut f = Fight::new(settings, vec![m]);
-        for w in &mut f.field.weapons {
-            w.held = w.id == crate::sample_combat::WAND;
+        if caster {
+            assert!(matches!(after, Some(Command::Cast { .. })), "{after:?}");
+        } else {
+            assert_eq!(f.struck().first(), Some(&1), "{:?}", f.commands());
         }
-        f.character.stance = Stance::Magic;
-        if acid {
-            f.field.hazard_cells.insert(HERE.cell + 1);
-        }
-        f.set();
-        f.serving = false;
-        f.tough(1, 100_000);
-        f.hit_by(1);
-        on(&mut f);
-        f.run(10);
-        assert_eq!(walks(&f), usize::from(!acid), "{:?}", f.commands());
+        assert_eq!(walks(&f), 0, "{:?}", f.commands());
     }
 }
 
@@ -860,50 +815,40 @@ fn no_death_wait_with_looting_off_or_after_two_kills_that_left_no_corpse() {
     }
 }
 
-// Stepped back to recover, Auto-Combat fights nothing, and the kill's corpse is still waited for.
+// RynthAiPlugin.DeathWait.cs NoteCorpseCreated: a corpse that comes after the wait for it says
+// this monster leaves corpses after all, and how long its death takes.
 #[test]
-fn recovering_after_a_step_back_still_waits_for_the_kills_corpse() {
-    let mut f = Fight::new(
-        CombatSettings {
-            range: 30.0,
-            ..rules(vec![])
-        },
-        vec![
-            monster(1, "Drudge Skulker", 3.0),
-            monster(2, "Drudge Skulker", 4.0),
-        ],
-    );
+fn corpses_that_come_late_are_waited_for_again_and_longer() {
+    let mut f = Fight::new(rules(vec![]), vec![monster(1, "Drudge Skulker", 3.0)]);
     f.world.obs.inventory = Some(Arc::new(Inventory::default()));
-    f.tough(2, 100_000);
     on(&mut f);
-    stand(&mut f, "loot", Priority::Loot, BotFeature::Loot, None);
-    stand(
-        &mut f,
-        "route",
-        Priority::Travel,
-        BotFeature::CombatRoute,
-        Some(Want::because("Walking to point 2 of 9.")),
-    );
-    f.run(20);
-    assert!(f.hp(1) <= 0);
-    f.bury();
-    f.run(3);
-    f.character.health = (40, 100);
-    f.run(3);
-    assert!(
-        f.commands()
-            .iter()
-            .any(|c| matches!(c, Command::MoveTo { .. })),
-        "stepped back"
-    );
-    f.world.obs.inventory = Some(kills_corpse());
-    f.run(10);
-    assert_ne!(f.engine.current(), Some("route"));
-    assert!(!f
+    looting(&mut f);
+    for id in 1..=3 {
+        if id > 1 {
+            f.field.monsters = vec![monster(id, "Drudge Skulker", 3.0)];
+            f.tough(id, 100);
+            f.set();
+        }
+        f.run(20);
+        assert!(f.hp(id) <= 0);
+        f.bury();
+        f.run(2);
+        assert_eq!(f.engine.current(), Some("auto-combat"), "kill {id} waits");
+        f.run(if id == 3 { 100 } else { 45 });
+        assert_ne!(f.engine.current(), Some("auto-combat"), "kill {id} gave up");
+        if id == 2 {
+            f.world.obs.inventory = Some(kills_corpse());
+            f.run(2);
+        }
+    }
+    let waits: Vec<String> = f
         .engine
         .log()
         .lines()
-        .any(|l| l.text.starts_with("Chose route")));
+        .filter(|l| l.text.contains("Waiting up to"))
+        .map(|l| l.text.clone())
+        .collect();
+    assert!(waits[2].contains("its death is learned"), "{waits:?}");
 }
 
 #[test]
@@ -988,7 +933,7 @@ fn indoors_a_monster_a_floor_above_in_another_cell_is_passed_over_by_melee_howev
 }
 
 #[test]
-fn a_caster_walks_round_to_one_on_its_own_floor_not_a_nearer_one_out_of_sight_a_floor_above() {
+fn a_caster_walks_to_no_monster_out_of_sight_on_its_own_floor_or_a_floor_above() {
     let indoor = Place {
         cell: 0xA9B4_0105,
         ..HERE
@@ -1007,46 +952,24 @@ fn a_caster_walks_round_to_one_on_its_own_floor_not_a_nearer_one_out_of_sight_a_
     };
     let above = hidden(1, 0xA9B4_0106, 5.0, 6.0);
     let level = hidden(2, 0xA9B4_0105, 15.0, 0.0);
-    let caster = |monsters| {
-        let mut f = Fight::new(
-            CombatSettings {
-                weapon: Some("Ivory Wand".into()),
-                ..rules(vec![])
-            },
-            monsters,
-        );
-        f.world.obs.position = Some(indoor);
-        for w in &mut f.field.weapons {
-            w.held = w.id == crate::sample_combat::WAND;
-        }
-        f.character.stance = Stance::Magic;
-        f.character.mana = (100_000, 100_000);
-        f.serving = false;
-        on(&mut f);
-        f
-    };
-    let walked_to = |f: &Fight| -> Vec<Place> {
-        f.commands()
-            .iter()
-            .filter_map(|c| match c {
-                Command::Walk { to, .. } => Some(*to),
-                _ => None,
-            })
-            .collect()
-    };
-    let mut f = caster(vec![above.clone(), level.clone()]);
-    f.run(5);
-    let to = walked_to(&f);
-    assert!(
-        !to.is_empty() && to.iter().all(|p| Some(*p) == level.place),
-        "{:?}",
-        f.commands()
+    let mut f = Fight::new(
+        CombatSettings {
+            weapon: Some("Ivory Wand".into()),
+            ..rules(vec![])
+        },
+        vec![above, level],
     );
-    // Alone up there out of sight, it is left to the hunt: no walk round the long way.
-    let mut g = caster(vec![above]);
-    g.run(10);
-    assert!(walked_to(&g).is_empty(), "{:?}", g.commands());
-    assert!(g.struck().is_empty(), "{:?}", g.commands());
+    f.world.obs.position = Some(indoor);
+    for w in &mut f.field.weapons {
+        w.held = w.id == crate::sample_combat::WAND;
+    }
+    f.character.stance = Stance::Magic;
+    f.character.mana = (100_000, 100_000);
+    f.serving = false;
+    on(&mut f);
+    f.run(10);
+    // Both are left to the hunt, as RynthAi leaves them.
+    assert!(f.commands().is_empty(), "{:?}", f.commands());
 }
 
 fn logged(f: &Fight, text: &str) -> bool {
@@ -1090,6 +1013,58 @@ fn a_monster_left_alone_or_out_of_reach_that_hits_the_character_close_by_is_foug
             "{why}"
         );
     }
+}
+
+#[test]
+fn a_monster_whose_rule_only_debuffs_it_stays_left_while_it_hits_and_holds_no_other_up() {
+    let only_debuffed = MonsterRule {
+        name: "Drudge Skulker".into(),
+        attack: false,
+        ..MonsterRule::default()
+    };
+    let mut f = Fight::new(
+        rules(vec![only_debuffed]),
+        vec![monster(1, "Drudge Skulker", 2.0)],
+    );
+    on(&mut f);
+    f.run(5);
+    for _ in 0..10 {
+        f.hit_by(1);
+        f.run(10);
+    }
+    assert_eq!(f.struck().len(), 0, "{:?}", f.commands());
+    assert!(log_count(&f, "Debuffed") <= 1, "it is taken up once");
+    assert!(!logged(&f, "is hitting you from"));
+    f.field.monsters.push(monster(2, "Mosswart", 8.0));
+    f.hit_by(1);
+    f.run(20);
+    assert!(f.struck().contains(&2), "{:?}", f.commands());
+}
+
+#[test]
+fn a_monster_nothing_can_be_cast_at_is_looked_at_again_only_now_and_then_while_it_hits() {
+    let by_magic = MonsterRule {
+        name: "Drudge Skulker".into(),
+        style: Style::War,
+        ..MonsterRule::default()
+    };
+    let mut f = Fight::new(
+        rules(vec![by_magic]),
+        vec![monster(1, "Drudge Skulker", 2.0)],
+    );
+    f.field.weapons.retain(|w| w.arm == Arm::Caster);
+    f.field.spells.clear();
+    on(&mut f);
+    for _ in 0..20 {
+        f.hit_by(1);
+        f.run(10);
+    }
+    let looks = log_count(&f, "Chose Auto-Combat");
+    assert!(
+        (1..=5).contains(&looks),
+        "{looks} looks in 20 seconds: {:?}",
+        f.engine.log().lines().map(|l| &l.text).collect::<Vec<_>>()
+    );
 }
 
 /// Monster `id` is dealt `amount` by the character, its health unchanged.
@@ -1324,7 +1299,7 @@ fn blow_from(name: &str, other: Option<u32>) -> pyreal_plugin_api::CombatEvent {
 }
 
 #[test]
-fn a_blow_from_a_monster_the_field_leaves_out_is_fought_through_one_of_its_name_close_by() {
+fn a_blow_from_a_monster_the_field_leaves_out_brings_no_fight_with_one_of_its_name_out_of_sight() {
     let mut f = Fight::new(rules(vec![]), vec![monster(1, "Tusker Slave", 2.0)]);
     f.tough(1, 100_000);
     f.blow = 1;
@@ -1348,26 +1323,22 @@ fn a_blow_from_a_monster_the_field_leaves_out_is_fought_through_one_of_its_name_
     let before = f.struck().len();
     f.event(blow_from("Tusker Slave", Some(0x7777)));
     f.run(10);
-    let after = f.struck()[before..].to_vec();
-    assert!(
-        !after.is_empty() && after.iter().all(|id| *id == 1),
-        "{after:?}"
-    );
+    // As in RynthAi, the one out of sight stands in for no sender: nothing is sent at it.
+    assert_eq!(f.struck().len(), before, "{:?}", f.commands());
+    assert_eq!(walks(&f), 0, "{:?}", f.commands());
     assert!(logged(
         &f,
         "Tusker Slave hit you, and the Tusker Slave it was put down to is not among the monsters about: the client has no place for it."
     ));
     assert!(logged(
         &f,
-        "Tusker Slave hit you from no place the client knows, so the Tusker Slave 2 meters off is fought."
+        "Tusker Slave is hitting you but can't be seen, so automation stands still."
     ));
-    // No walk round to it: it is hitting the character.
-    assert_eq!(walks(&f), 0, "{:?}", f.commands());
 }
 
 #[test]
-fn one_of_the_attackers_name_alone_out_of_sight_close_by_stands_in_for_it() {
-    // Put down to the hidden one, which is the only one of its name: fought.
+fn one_of_the_attackers_name_out_of_sight_close_by_is_not_fought_and_one_in_sight_is() {
+    // Put down to the hidden one, the only one of its name: left, and the one in sight is fought.
     let mut m = monster(1, "Tusker Slave", 2.0);
     m.in_sight = Some(false);
     let mut seen = monster(2, "Drudge Skulker", 12.0);
@@ -1378,8 +1349,12 @@ fn one_of_the_attackers_name_alone_out_of_sight_close_by_stands_in_for_it() {
     f.hit_by(1);
     on(&mut f);
     f.run(10);
-    assert_eq!(f.struck().first(), Some(&1), "{:?}", f.commands());
-    // With one of the name in sight close by, the hidden one is not taken for the sender.
+    assert!(
+        !f.struck().is_empty() && f.struck().iter().all(|id| *id == 2),
+        "{:?}",
+        f.commands()
+    );
+    // With one of the name in sight close by, that one is taken for the sender.
     let mut other = monster(3, "Tusker Slave", 4.0);
     other.in_sight = Some(true);
     let mut g = Fight::new(rules(vec![]), vec![m, other, seen]);
@@ -1394,6 +1369,20 @@ fn one_of_the_attackers_name_alone_out_of_sight_close_by_stands_in_for_it() {
         "{:?}",
         g.struck()
     );
+}
+
+#[test]
+fn a_trap_that_hits_is_no_unseen_monster_to_stand_still_for() {
+    for (name, still) in [
+        ("Whirling Blade Trap", false),
+        ("Mosswart Soul Trapper", true),
+    ] {
+        let mut f = Fight::new(rules(vec![]), vec![]);
+        on(&mut f);
+        f.event(blow_from(name, None));
+        f.run(3);
+        assert_eq!(logged(&f, "automation stands still"), still, "{name}");
+    }
 }
 
 #[test]
@@ -1437,7 +1426,7 @@ fn a_blow_with_no_monster_close_by_says_why_and_that_automation_stands_still() {
 }
 
 #[test]
-fn a_dead_one_of_the_attackers_name_never_stands_in_for_it_and_the_log_says_so() {
+fn a_dead_one_of_the_attackers_name_is_not_fought_and_the_log_says_automation_stands_still() {
     let mut m = monster(1, "Tusker Slave", 2.0);
     m.in_sight = Some(false);
     let mut f = Fight::new(rules(vec![]), vec![m]);
@@ -1450,10 +1439,6 @@ fn a_dead_one_of_the_attackers_name_never_stands_in_for_it_and_the_log_says_so()
     f.event(blow_from("Tusker Slave", None));
     f.run(5);
     assert!(f.struck().is_empty(), "{:?}", f.commands());
-    assert!(logged(
-        &f,
-        "The Tusker Slave 2 meters off cannot stand in for the one hitting you: it is dead."
-    ));
     assert!(logged(
         &f,
         "Tusker Slave is hitting you but can't be seen, so automation stands still."
@@ -1576,42 +1561,12 @@ fn a_swap_after_a_switch_from_a_live_monster_waits_and_one_after_a_kill_does_not
     panic!("the axe was never taken up: {:?}", f.commands());
 }
 
+/// Approach Range is kept for metas. As in RynthAi, the fighting doesn't use it.
 #[test]
-fn a_walk_round_refused_for_the_player_s_trip_leaves_no_monster_alone() {
-    for (why, left) in [(crate::TRAVELLING, false), ("stuck", true)] {
-        let mut m = monster(1, "Drudge Skulker", 15.0);
-        m.in_sight = Some(false);
-        let mut f = Fight::new(rules(vec![]), vec![m]);
-        f.serving = false;
-        on(&mut f);
-        for _ in 0..6 {
-            f.run(3);
-            for id in f.world.outstanding().to_vec() {
-                f.world.answer(id, Err(why.to_owned()));
-            }
-        }
-        f.run(3);
-        assert_eq!(logged(&f, "is left alone"), left, "{why}");
-        assert_eq!(walks(&f) > 3, !left, "{why}: {:?}", f.commands());
-    }
-}
-
-/// The `within` of the walks round to a monster out of sight.
-fn walk_withins(f: &Fight) -> Vec<f32> {
-    f.commands()
-        .iter()
-        .filter_map(|c| match c {
-            Command::Walk { within, .. } => Some(*within),
-            _ => None,
-        })
-        .collect()
-}
-
-#[test]
-fn approach_range_sets_how_near_the_walk_round_to_a_monster_comes() {
+fn approach_range_is_kept_and_sends_the_fight_on_no_walk() {
     assert!((CombatSettings::default().approach - 2.0).abs() < f32::EPSILON);
-    for (approach, want) in [(2.0, 2.0), (6.0, 6.0)] {
-        let mut m = monster(1, "Drudge Skulker", 15.0);
+    for approach in [2.0, 8.0] {
+        let mut m = monster(1, "Drudge Skulker", 5.0);
         m.in_sight = Some(false);
         let settings = CombatSettings {
             approach,
@@ -1621,21 +1576,40 @@ fn approach_range_sets_how_near_the_walk_round_to_a_monster_comes() {
         f.serving = false;
         on(&mut f);
         f.run(5);
-        assert_eq!(walk_withins(&f), [want], "{:?}", f.commands());
+        assert_eq!(walks(&f), 0, "{:?}", f.commands());
     }
 }
 
+/// `VulnedFirst`: of the highest priority in range a vulned monster goes first, and the target
+/// lock gives way to it; a higher priority still comes before it.
 #[test]
-fn a_monster_out_of_sight_already_within_approach_range_is_walked_nearer() {
-    let mut m = monster(1, "Drudge Skulker", 5.0);
-    m.in_sight = Some(false);
-    let settings = CombatSettings {
-        approach: 8.0,
-        ..rules(vec![])
+fn a_vulned_monster_goes_first_among_its_priority_and_past_the_target_lock() {
+    let fight = |vulned_first: bool, priority: i32| {
+        let mut f = Fight::new(
+            CombatSettings {
+                vulned_first,
+                ..rules(vec![
+                    rule("Drudge Skulker", priority),
+                    rule("Drudge Slinker", 1),
+                ])
+            },
+            vec![
+                monster(1, "Drudge Skulker", 2.0),
+                monster(2, "Drudge Slinker", 4.0),
+            ],
+        );
+        for id in 1..=2 {
+            f.tough(id, 1_000_000);
+        }
+        f.blow = 1;
+        on(&mut f);
+        f.run(20);
+        assert_eq!(f.handle.target(), Some(1), "the nearer");
+        f.field.vulned.insert(2);
+        f.run(80);
+        f.handle.target()
     };
-    let mut f = Fight::new(settings, vec![m]);
-    f.serving = false;
-    on(&mut f);
-    f.run(5);
-    assert_eq!(walk_withins(&f), [2.0], "{:?}", f.commands());
+    assert_eq!(fight(true, 1), Some(2));
+    assert_eq!(fight(false, 1), Some(1));
+    assert_eq!(fight(true, 5), Some(1), "of a higher priority");
 }

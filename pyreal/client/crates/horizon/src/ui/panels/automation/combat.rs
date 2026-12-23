@@ -148,6 +148,8 @@ pub struct HuntView {
     pub route: Option<usize>,
     /// Hunting a route has a route to walk: the one chosen, a meta's or one loaded.
     pub has_route: bool,
+    /// Hunting a route walks Navigate's To Waypoint and has not come to its end.
+    pub to_waypoint: bool,
     /// What the route is, or why it can't be followed.
     pub route_line: String,
     /// The area's radius, metres; 0 for anywhere.
@@ -179,6 +181,7 @@ impl Default for HuntView {
             routes: Vec::new(),
             route: None,
             has_route: false,
+            to_waypoint: false,
             route_line: NO_ROUTES.into(),
             radius: 60,
             range: 175,
@@ -286,6 +289,9 @@ pub enum HuntAsk {
     PatrolOnLogin(bool),
     /// Hunting an area patrols the dungeon the character is in (the Patrol key), or not.
     Patrol(bool),
+    /// The Hunt key pressed in a dungeon: the Patrol key on, and the client says the patrol
+    /// hunts there.
+    PatrolForHunt,
     /// One of how a route is walked, in hundredths.
     Walking(Tune, u32),
 }

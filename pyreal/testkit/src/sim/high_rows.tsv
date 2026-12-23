@@ -15,7 +15,6 @@ combatmanager:163	Missing	Not built: dropping to a lower spell level and warning
 combatmanager:183	Missing	Not built: leaving out launchers that have no matching ammunition in the pack.
 combatmanager:186	Missing	Not built: readying fitting ammunition for the launcher in hand.
 combatmanager:193	Missing	Not built: clearing the off hand before wielding a weapon that needs both hands.
-combatmanager:205	Better	Retreats to a recent calm spot when health runs low and returns once recovered.
 combatparts:6	Partial	The stall watchdog covers any running activity and counts movement as progress.
 combatparts:7	Partial	An activity counts as stalled after 60 s without progress, with no shorter limit for fights.
 combatparts:10	Partial	Recovers a stall by retrying, unsticking, returning to a good spot, recalling, then stopping.

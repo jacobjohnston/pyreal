@@ -80,6 +80,10 @@ pub struct ObjectInfo {
     /// ([`crate::SetupGeometry::camera_cyl_spheres`]). Outside the client's object info:
     /// [`crate::PhysicsWorld::sweep_camera`] sets it.
     pub camera: bool,
+    /// The mover is a line of sight, which meets the land under water where a body stands on it
+    /// and a missile flies over it, its water's depth down, though a viewer meets its surface.
+    /// Outside the client's object info: [`crate::PhysicsWorld::sweep_sight`] sets it.
+    pub sight: bool,
 }
 
 impl ObjectInfo {

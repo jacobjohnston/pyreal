@@ -35,7 +35,7 @@ Each is drawn, greyed, and its tooltip says "Not in Pyreal yet". Clicking it ask
 | Character menu | DreamWeave | Backed, on DreamWeave only: RynthSuite's DreamWeave server plugin as a window of its own (`horizon/src/ui/panels/dreamweave.rs`). On any other server the entry is not drawn. |
 | Ranges | Monster range, Nav point reach, Ring range, Blast | No such settings in Automation. |
 | Ranges | Corpse range | Backed: Auto-Loot's range (metres shown as yards). |
-| Ranges | Approach range | Backed: Auto-Combat's Approach Range, how near the walk round to a monster out of sight comes (RynthAi's combat yards are the game's metres). |
+| Ranges | Approach range | Backed: Auto-Combat's Approach Range, kept for metas (RynthAi's combat yards are the game's metres). As in RynthAi, the fighting doesn't use it. |
 | Loaded files | Profile, Layout rows | Backed: named profiles in `RynthSuite/<ServerName>/Character/Profiles/`, named layouts (HUD and panel) in `RynthSuite/<ServerName>/Layout/`, the one in use kept per character. Greyed only with no character in the world. |
 | Loaded files | Loot mode star | No rares-only loot mode. |
 | Loaded files | Save, New (Nav, Loot, Meta) | Routes are kept as recorded. A loot profile is made and saved in the Loot Editor and a meta in the Meta window, where every change saves on its own. Save As, Rename and Move to Deleted are backed. |

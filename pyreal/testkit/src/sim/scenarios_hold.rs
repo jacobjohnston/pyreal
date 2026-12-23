@@ -4,7 +4,7 @@
 use pyreal_plugin_api::BotFeature;
 use pyreal_plugin_host::automation::hunt::WhereToHunt;
 
-use super::kit::{carrying, junk, loot_files, mage, sword};
+use super::kit::{carrying, junk, loot_files, mage, sword, LAID_OUT_FOR};
 use super::scenario::{Activity, Pace, Scenario};
 use super::{Report, Sim};
 use crate::plugins::ScriptedObject;
@@ -31,6 +31,8 @@ fn loot_run_keeps_the_controls(pace: &Pace) -> Report {
         ..sword()
     });
     spec.files = loot_files("");
+    spec.files
+        .push(("auto-combat.toml".into(), LAID_OUT_FOR.into()));
     spec.buff_secs = Some(90.0);
     let mut sim = Sim::new(pace, spec);
     let ids: Vec<u32> = [

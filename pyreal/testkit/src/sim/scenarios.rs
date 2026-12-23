@@ -73,7 +73,7 @@ pub const ALL: &[Scenario] = &[
         gap: None,
         run: player_takes_the_controls,
     },
-    // Auto-Heal and Stay alive
+    // Auto-Heal
     Scenario {
         name: "heal-kit-under-fire",
         about: "A hard-hitting mosswart wears the character down while it fights: a healing kit starts within 2 s of health crossing the line and lands within 5 s, and it never dies.",
@@ -111,13 +111,13 @@ pub const ALL: &[Scenario] = &[
         run: heal_spells_through_fizzles,
     },
     Scenario {
-        name: "stay-alive-steps-back",
-        about: "A brute takes health down fast: Stay alive steps back from the fight.",
+        name: "no-step-back-from-a-fight",
+        about: "A brute takes health down fast: the fight goes on where the fighter stands, with no step back, as in RynthAi.",
         features: &[F::Combat],
-        activities: &[A::StayAlive],
-        rows: &["combatmanager:205"],
+        activities: &[],
+        rows: &[],
         gap: None,
-        run: stay_alive_steps_back,
+        run: no_step_back_from_a_fight,
     },
     // Auto-Buff
     Scenario {
@@ -830,7 +830,10 @@ fn bow_wields_its_arrows(pace: &Pace) -> Report {
 }
 
 fn player_takes_the_controls(pace: &Pace) -> Report {
-    let mut sim = Sim::new(pace, fighter("player-takes-the-controls"));
+    let mut spec = fighter("player-takes-the-controls");
+    spec.files
+        .push(("auto-combat.toml".into(), super::kit::LAID_OUT_FOR.into()));
+    let mut sim = Sim::new(pace, spec);
     let ids = ring(&mut sim, &drudge(), 4, 14.0);
     sim.run_for(0.5);
     sim.switch(F::Combat, true);
@@ -863,7 +866,7 @@ fn player_takes_the_controls(pace: &Pace) -> Report {
     sim.finish()
 }
 
-// Auto-Heal and Stay alive
+// Auto-Heal
 // -------------------------------------------------------------------------------------------------
 
 /// A mosswart that hits hard and takes a while to kill.
@@ -1038,8 +1041,8 @@ fn heal_spells_through_fizzles(pace: &Pace) -> Report {
     sim.finish()
 }
 
-fn stay_alive_steps_back(pace: &Pace) -> Report {
-    let mut spec = fighter("stay-alive-steps-back");
+fn no_step_back_from_a_fight(pace: &Pace) -> Report {
+    let mut spec = fighter("no-step-back-from-a-fight");
     spec.me.skills.insert("Melee Defense".into(), 50.0);
     let mut sim = Sim::new(pace, spec);
     sim.spawn_near(
@@ -1054,9 +1057,17 @@ fn stay_alive_steps_back(pace: &Pace) -> Report {
     );
     sim.run_for(0.5);
     sim.switch(F::Combat, true);
-    sim.run_for(60.0);
-    let stepped = sim.logged("Stay alive: stepping back");
-    sim.check("Stay alive steps back", stepped, sim.log_tail(8));
+    sim.run_for(20.0);
+    let before = count(&sim, "melee_attack");
+    sim.run_for(40.0);
+    let stepped = sim.logged("stepping back");
+    sim.check("no step back is made", !stepped, sim.log_tail(8));
+    let after = count(&sim, "melee_attack");
+    sim.check(
+        "the fight goes on while it lives",
+        after > before || sim.metrics.deaths > 0,
+        format!("{before} then {after} attacks: {}", sim.log_tail(8)),
+    );
     sim.finish()
 }
 

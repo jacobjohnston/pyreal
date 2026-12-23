@@ -1,6 +1,6 @@
 //! The land field and where it says the water lies.
 
-use glam::Vec2;
+use glam::{Vec2, Vec3};
 use pyreal_engine::land::{BlockLand, LandField};
 use pyreal_engine::water::WaterTable;
 
@@ -54,6 +54,19 @@ fn the_edge_runs_halfway_to_the_land_and_the_water_lies_level() {
         .expect("in the field");
     assert!(out < 0.0 && (bank - 9.0).abs() < 1e-5, "{bank} {out}");
     assert_eq!(f.bodies.len(), 1);
+}
+
+/// A point under the water, as a wading body's feet are, is raised to its level; one over it (on a
+/// bridge) or on the land beside it keeps its height.
+#[test]
+fn a_point_under_the_water_is_raised_to_its_level() {
+    let f = pond(3, 5, false);
+    let height = |x: f32, z: f32| f.over_water(Vec3::new(x * 24.0, 96.0, z)).z;
+    for sunk in [8.1, 3.0] {
+        assert!((height(4.0, sunk) - 9.0).abs() < 1e-5, "{sunk}");
+    }
+    assert!((height(4.0, 12.0) - 12.0).abs() < 1e-5);
+    assert!((height(5.9, 8.5) - 8.5).abs() < 1e-5);
 }
 
 /// A bank between a pool at 0 and one at 30 above it keeps the upper pool level at the top of the

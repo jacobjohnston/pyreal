@@ -117,8 +117,9 @@ impl Debuff {
             Self::Imperil => "Imperil Other",
             Self::Yield => "Magic Yield Other",
             Self::Fester => "Fester Other",
-            Self::Broadside => "Broadside of a Barn",
-            Self::Gravity => "Gravity Well",
+            // Broadside of a Barn and Gravity Well are these families' seventh levels.
+            Self::Broadside => "Defenselessness Other",
+            Self::Gravity => "Vulnerability Other",
             Self::Weaken => "Weakening Curse",
             Self::FesteringCurse => "Festering Curse",
             Self::Corruption => "Corruption",
@@ -310,6 +311,19 @@ impl MonsterRule {
         !self.expression.trim().is_empty()
     }
 
+    /// Whether its name covers a monster of `name`: the whole name, or with `part` a part of it.
+    /// A rule with no name covers none by name.
+    #[must_use]
+    pub fn names(&self, name: &str) -> bool {
+        let own = self.name.trim();
+        !own.is_empty()
+            && if self.part {
+                holds_part(name, own)
+            } else {
+                name.trim().eq_ignore_ascii_case(own)
+            }
+    }
+
     /// Whether it covers `m`, by its expression and its name; `false` for a rule with no
     /// expression, which covers by name alone.
     #[must_use]
@@ -436,6 +450,14 @@ impl MonsterRule {
     }
 }
 
+/// Of `rules`, the one with the longest name, the first of those as long.
+fn longest<'a>(rules: impl Iterator<Item = &'a MonsterRule>) -> Option<&'a MonsterRule> {
+    rules.fold(None, |best: Option<&MonsterRule>, r| match best {
+        Some(b) if b.name.trim().len() >= r.name.trim().len() => Some(b),
+        _ => Some(r),
+    })
+}
+
 /// Whether `name` holds `part`, case aside.
 fn holds_part(name: &str, part: &str) -> bool {
     let (name, part) = (name.trim().as_bytes(), part.trim().as_bytes());
@@ -455,9 +477,10 @@ pub fn and_list(items: &[&str]) -> String {
     }
 }
 
-/// The player's monster rules: the first rule for a monster's name decides; with none, the first
-/// of those for a part of a name that its name holds; and the rule for anything else decides the
-/// rest.
+/// The player's monster rules, read as RynthAi's `MonsterRuleMatch` reads them: of the rules
+/// whose name covers a monster's, the one with the longest name decides (the first of those as
+/// long); with none, the first rule with no name whose match expression holds; and the rule for
+/// anything else decides the rest.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MonsterRules {
     pub rules: Vec<MonsterRule>,
@@ -499,30 +522,41 @@ impl MonsterRules {
     /// decides only where the monster itself is known ([`Self::rule_of`]).
     #[must_use]
     pub fn rule_for(&self, name: &str) -> &MonsterRule {
-        let name = name.trim();
-        let named = || {
+        longest(
             self.rules
                 .iter()
-                .filter(|r| !r.is_default() && !r.matches_by_expression())
+                .filter(|r| !r.matches_by_expression() && r.names(name)),
+        )
+        .unwrap_or_else(|| self.anything_else())
+    }
+
+    /// The rule deciding `m`: of the rules whose name covers its name, and whose match
+    /// expression holds for it where they have one, the one with the longest name; with none,
+    /// the first rule with no name whose match expression holds; else the rule for anything
+    /// else.
+    #[must_use]
+    pub fn rule_of(&self, m: &super::Monster, with: &super::expression::Matching) -> &MonsterRule {
+        let holds = |r: &&MonsterRule| {
+            !r.matches_by_expression() || super::expression::holds(&r.expression, m, with)
         };
-        named()
-            .find(|r| !r.part && r.name.trim().eq_ignore_ascii_case(name))
-            .or_else(|| named().find(|r| r.part && holds_part(name, r.name.trim())))
-            .or_else(|| self.rules.iter().find(|r| r.is_default()))
+        longest(self.rules.iter().filter(|r| r.names(&m.name)).filter(holds))
+            .or_else(|| {
+                self.rules
+                    .iter()
+                    .find(|r| r.name.trim().is_empty() && r.matches_by_expression() && holds(r))
+            })
+            .unwrap_or_else(|| self.anything_else())
+    }
+
+    /// The rule for anything else.
+    fn anything_else(&self) -> &MonsterRule {
+        self.rules
+            .iter()
+            .find(|r| r.is_default())
             .unwrap_or_else(|| {
                 static ANY: std::sync::OnceLock<MonsterRule> = std::sync::OnceLock::new();
                 ANY.get_or_init(MonsterRule::anything_else)
             })
-    }
-
-    /// The rule deciding `m`: the first rule whose match expression holds for it, as RynthAi
-    /// reads its rules in order; else the rule for its name ([`Self::rule_for`]).
-    #[must_use]
-    pub fn rule_of(&self, m: &super::Monster, with: &super::expression::Matching) -> &MonsterRule {
-        self.rules
-            .iter()
-            .find(|r| r.expression_holds(m, with))
-            .unwrap_or_else(|| self.rule_for(&m.name))
     }
 
     /// The rule deciding a monster of `name`, as it is fought: what a named rule leaves unsaid

@@ -1,6 +1,6 @@
 //! Hunting a route, an area and a dungeon's rooms through the real client over a scripted world:
 //! a route file followed with fights on the way, roaming inside its radius, a patrol of a
-//! dungeon's rooms found by the travel, a monster behind a wall walked round to, a door opened by
+//! dungeon's rooms found by the travel, a monster behind a wall left to the hunt's walk, a door opened by
 //! its lever, Test Mode, the world's rules, Keep Hunting with a route over a death, and the route
 //! recorder.
 
@@ -78,6 +78,12 @@ fn rig(
     for (file, text) in routes {
         std::fs::write(folder.join(file), text).expect("a route file");
     }
+    // The scenes are laid out for a 20 metre range.
+    std::fs::write(
+        dir.path().join("automation").join("auto-combat.toml"),
+        "range = 20\n",
+    )
+    .expect("the combat settings");
     let mut run = PluginRun::new().with_fights(ScriptedFights::new(30));
     run.host().set_automation_dir(Some(dir.path().to_owned()));
     run.host().set_automation_wall(Some(1_796_076_000_000));
@@ -314,22 +320,106 @@ fn a_dungeon_patrol_through_the_client_visits_every_room_and_comes_back() {
     dir.cleanup().expect("cleaned up");
 }
 
-/// The places stood at, a tenth of a second apart, until the travel's walk ends.
-fn walk_round(run: &mut PluginRun) -> Vec<(f64, f64)> {
-    let mut trail = Vec::new();
-    for _ in 0..300 {
-        run.advance(0.1);
-        let (ns, ew, _) = run.player_place().expect("in the world");
-        trail.push((ns, ew));
-        if run.moves().iter().any(|m| m.starts_with("travel ")) {
-            return trail;
-        }
-    }
-    panic!("the walk never ended: {:#?}", log(run));
+/// Whether the client printed a line holding `text`.
+fn printed(run: &PluginRun, text: &str) -> bool {
+    run.printed().iter().any(|l| l.contains(text))
 }
 
 #[test]
-fn a_monster_behind_a_wall_is_out_of_sight_and_walked_round_to_through_the_client() {
+fn the_hunt_key_in_a_dungeon_starts_the_dungeon_patrol_through_the_client() {
+    use pyreal_plugin_host::automation::hunt::HUNT_KEY_PATROLS;
+    use pyreal_testkit::rynth_sim::press_hunt_key;
+    let (mut run, mut dir) = rig("hunt-key-dungeon", &[], vec![]);
+    let (graph, centres) = row_of_rooms();
+    run.scripted_rooms(Ok(graph));
+    run.place_player_at(centres[2]);
+    run.advance(0.2);
+    let said = press_hunt_key(run.host());
+    assert!(
+        said.contains("pressed on, for the Dungeon Patrol"),
+        "{said}"
+    );
+    run.advance(1.0);
+    // The Dungeon Patrol was asked of the client's travel, and no area is hunted.
+    assert!(
+        run.moves().iter().any(|m| m == "travel patrol"),
+        "the patrol came from the client's travel: {:?}",
+        run.moves()
+    );
+    assert!(!is_on(&mut run, BotFeature::CombatRoam));
+    assert!(
+        !has(&mut run, "rooms to patrol"),
+        "the hunt's own rounds of the rooms did not start: {:#?}",
+        log(&mut run)
+    );
+    assert!(printed(&run, HUNT_KEY_PATROLS), "{:?}", run.printed());
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn the_hunt_key_outdoors_switches_hunting_an_area_through_the_client() {
+    use pyreal_plugin_host::automation::hunt::HUNT_KEY_PATROLS;
+    use pyreal_testkit::rynth_sim::press_hunt_key;
+    let (mut run, mut dir) = rig("hunt-key-outdoors", &[], vec![]);
+    area_here(&mut run);
+    let said = press_hunt_key(run.host());
+    assert_eq!(said, "the Hunt key showed off: pressed on");
+    run.advance(1.0);
+    assert!(is_on(&mut run, BotFeature::CombatRoam));
+    assert!(!run.moves().iter().any(|m| m == "travel patrol"));
+    assert!(!printed(&run, HUNT_KEY_PATROLS));
+    let said = press_hunt_key(run.host());
+    assert_eq!(said, "the Hunt key showed on: pressed off");
+    run.advance(0.5);
+    assert!(!is_on(&mut run, BotFeature::CombatRoam));
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn a_hunt_begun_outdoors_stops_when_a_portal_takes_it_into_a_dungeon() {
+    use pyreal_plugin_host::automation::hunt::HUNT_WENT_INTO_DUNGEON;
+    let (mut run, mut dir) = rig("hunt-into-dungeon", &[], vec![]);
+    let (graph, centres) = row_of_rooms();
+    run.scripted_rooms(Ok(graph));
+    area_here(&mut run);
+    switch(&mut run, BotFeature::Combat, true);
+    switch(&mut run, BotFeature::CombatRoam, true);
+    run.advance(2.0);
+    assert!(is_on(&mut run, BotFeature::CombatRoam));
+    run.teleport_to(centres[2]);
+    run.advance(10.0);
+    assert!(
+        !is_on(&mut run, BotFeature::CombatRoam),
+        "the hunt ended in the dungeon: {:#?}",
+        log(&mut run)
+    );
+    assert!(is_on(&mut run, BotFeature::Combat), "Auto-Combat stays on");
+    assert!(printed(&run, HUNT_WENT_INTO_DUNGEON), "{:?}", run.printed());
+    // Switched on in the dungeon, it patrols the rooms as before.
+    switch(&mut run, BotFeature::CombatRoam, true);
+    run.advance(10.0);
+    assert!(is_on(&mut run, BotFeature::CombatRoam));
+    assert!(has(&mut run, "This dungeon has 5 rooms to patrol."));
+    dir.cleanup().expect("cleaned up");
+}
+
+/// The area round the character, 30 metres across, chosen for Hunting an area.
+fn area_here(run: &mut PluginRun) {
+    let centre = run
+        .player_position()
+        .map(|p| pyreal_plugin_host::automation::inventory::place_of(&p));
+    choose(
+        run,
+        WhereToHunt {
+            centre,
+            radius: 30,
+            ..WhereToHunt::default()
+        },
+    );
+}
+
+#[test]
+fn a_monster_behind_a_wall_is_left_by_auto_combat_and_walked_round_to_by_the_hunt() {
     // A drudge 10 metres north, a wall between from 8 metres west to 8 east.
     let behind = monster(0x8000_0721, (HERE.0 + 0.042, HERE.1));
     let (mut run, mut dir) = rig("hunt-sight", &[], vec![behind]);
@@ -348,50 +438,57 @@ fn a_monster_behind_a_wall_is_out_of_sight_and_walked_round_to_through_the_clien
         Some(Some(false)),
         "the client swept the line and found the wall"
     );
+    // Auto-Combat alone leaves it behind its wall, as RynthAi does: no walk, no attack.
     let mut alive = vec![0x8000_0721];
-    let ended = walk_round(&mut run);
-    let (trail, killed) = hunt_for(&mut run, 60, &mut alive);
+    let (trail, killed) = hunt_for(&mut run, 30, &mut alive);
+    assert_eq!(killed, 0, "{:#?}", log(&mut run));
+    assert!(
+        trail.iter().all(|t| metres(*t, HERE) < 0.5),
+        "it stayed where it stood: {trail:?}"
+    );
+    assert!(run.moves().is_empty(), "{:?}", run.moves());
+    // The hunt walks round an end of the wall, never through it, and the fight takes it there.
+    area_here(&mut run);
+    switch(&mut run, BotFeature::CombatRoam, true);
+    let (trail, killed) = hunt_for(&mut run, 90, &mut alive);
     assert_eq!(killed, 1, "{:#?}", log(&mut run));
-    assert!(has(&mut run, "going round to Drudge Skulker"));
-    // Behind the wall the walk was the travel's walking route, let go of once the drudge was in
-    // sight close by.
-    assert_eq!(run.moves(), ["travel failed stopped"]);
     assert!(has(
         &mut run,
-        "Auto-Combat let go of going round to Drudge Skulker."
+        "Hunting an area: walking to the Drudge Skulker"
     ));
-    // It went round an end of the wall, never through it, and was past it by then.
-    let end = ended
+    assert!(!has(&mut run, "going round to"));
+    let past = trail
         .iter()
-        .position(|t| (t.1 - HERE.1).abs() * 240.0 >= 8.0)
-        .expect("round an end");
-    assert!(ended[..end].iter().all(|t| t.0 < HERE.0 + 0.02));
-    let at = *ended.last().expect("a place");
-    assert!(at.0 > HERE.0 + 0.02, "{at:?}");
-    assert!(metres(at, (HERE.0 + 0.042, HERE.1)) <= 5.0, "{at:?}");
-    assert!(trail.iter().all(|t| t.0 > HERE.0 + 0.02), "{trail:?}");
+        .position(|t| t.0 > HERE.0 + 0.02)
+        .expect("past the wall");
+    assert!(
+        trail[..past]
+            .iter()
+            .any(|t| (t.1 - HERE.1).abs() * 240.0 >= 8.0),
+        "round an end: {trail:?}"
+    );
     dir.cleanup().expect("cleaned up");
 }
 
-/// The way round passes within 4 metres of the monster with the wall still between, where melee
-/// counts it in sight: the walk goes on past the wall's end.
+/// The hunt's way round passes within 4 metres of the monster with the wall still between,
+/// where melee counts it in sight: Auto-Combat takes it from there, as RynthAi's Melee through
+/// walls does.
 #[test]
-fn a_melee_walk_round_goes_on_past_a_monster_close_by_through_the_wall() {
+fn the_hunts_walk_round_a_wall_ends_where_melee_reaches_the_monster_through_it() {
     // A drudge 5.5 metres east and a metre behind a wall from 8 metres west to 8 east.
     let wall = HERE.0 + 0.02;
     let behind = monster(0x8000_0722, (wall + 0.0042, HERE.1 + 0.023));
     let (mut run, mut dir) = rig("hunt-through", &[], vec![behind]);
     run.wall((wall, HERE.1 - 0.035), (wall, HERE.1 + 0.035));
     switch(&mut run, BotFeature::Combat, true);
-    let ended = walk_round(&mut run);
-    let at = *ended.last().expect("a place");
-    assert!(at.0 > wall, "{at:?} {:#?}", log(&mut run));
-    // It was that close while still before the wall.
-    let near = |t: &(f64, f64)| metres(*t, (wall + 0.0042, HERE.1 + 0.023)) < 3.8;
-    assert!(ended.iter().any(|t| t.0 < wall && near(t)), "{ended:?}");
     let mut alive = vec![0x8000_0722];
-    let (_, killed) = hunt_for(&mut run, 60, &mut alive);
+    let (_, killed) = hunt_for(&mut run, 20, &mut alive);
+    assert_eq!(killed, 0, "{:#?}", log(&mut run));
+    area_here(&mut run);
+    switch(&mut run, BotFeature::CombatRoam, true);
+    let (_, killed) = hunt_for(&mut run, 90, &mut alive);
     assert_eq!(killed, 1, "{:#?}", log(&mut run));
+    assert!(!has(&mut run, "going round to"));
     dir.cleanup().expect("cleaned up");
 }
 
@@ -673,6 +770,56 @@ fn a_route_walked_once_walks_again_when_started_again() {
     dir.cleanup().expect("cleaned up");
 }
 
+/// The journey to the waypoint is under way from Start, through a pause, to its end, where
+/// Hunting a route stays on; a plan not started is none.
+#[test]
+fn the_journey_to_the_waypoint_is_under_way_from_start_to_its_end() {
+    use pyreal_plugin_host::automation::route_edit::{NavAsk, PlannedStep, Spot};
+    use pyreal_plugin_host::places;
+    let (mut run, mut dir) = rig("hunt-to-waypoint", &[], Vec::new());
+    let walks = |run: &mut PluginRun| {
+        let n = run.host().automation().expect("an engine");
+        n.nav_walks_to_waypoint()
+    };
+    let steps = [STEP, 2.0 * STEP]
+        .map(|d| {
+            let at = places::from_coords(HERE.0, HERE.1 + d, 0.0).expect("on the map");
+            let (east, north, up) = places::global(&at);
+            let cell = None;
+            let spot = Spot {
+                east,
+                north,
+                up,
+                cell,
+            };
+            (PlannedStep::Point, spot)
+        })
+        .to_vec();
+    run.host().nav_ask(NavAsk::NewRoute {
+        steps,
+        said: "To Waypoint: 2 steps.".into(),
+        to_waypoint: true,
+    });
+    run.advance(0.5);
+    assert!(!walks(&mut run), "planned, not started");
+    start(&mut run);
+    assert!(walks(&mut run), "started");
+    run.host().ask_automation(Ask::Pause);
+    run.advance(1.0);
+    assert!(walks(&mut run), "paused");
+    run.host().ask_automation(Ask::Resume);
+    hunt_for(&mut run, 60, &mut Vec::new());
+    assert!(
+        has(&mut run, "Came to the end of To Waypoint."),
+        "{:#?}",
+        log(&mut run)
+    );
+    let n = run.host().automation().expect("an engine");
+    assert!(n.engine.is_on(BotFeature::CombatRoute));
+    assert!(!walks(&mut run), "at its end");
+    dir.cleanup().expect("cleaned up");
+}
+
 /// Stop ends the navigation, and Start walks the route open in the window from its first point.
 #[test]
 fn a_route_walked_once_walks_again_when_stopped_and_started() {
@@ -685,6 +832,93 @@ fn a_route_walked_once_walks_again_when_stopped_and_started() {
     run.advance(0.5);
     start(&mut run);
     walks_line_again(&mut run, &line);
+    dir.cleanup().expect("cleaned up");
+}
+
+/// A route at a portal standing at the last one's exit, Navigate's own and a RynthSuite route
+/// file's alike: not used while the character is
+/// still arriving nor for the server's delay after it, and used again when the server's own
+/// message says it was too soon.
+#[test]
+fn a_routes_next_portal_waits_for_the_server_and_is_used_again_when_refused_as_too_soon() {
+    for file in [true, false] {
+        next_portal_waits(file);
+    }
+}
+
+fn next_portal_waits(file: bool) {
+    use pyreal_client_model::Request;
+    use pyreal_plugin_host::automation::route_edit::{NavAsk, PlannedStep, Spot};
+    const RIM: u32 = 0x8000_0902;
+    let at = (HERE.0, HERE.1 + 6.0 / 240.0);
+    let portal = ScriptedObject {
+        id: RIM,
+        name: "Obsidian Rim Portal".into(),
+        obj_type: item_type::PORTAL,
+        bitfield: bitfield::STUCK,
+        place: Some(at),
+        ..ScriptedObject::default()
+    };
+    let beyond = (HERE.0 + 10.0, HERE.1);
+    let text = format!(
+        "uTank2 NAV 1.2\n4\n2\n6\n{}\n{}\n0\n0\nObsidian Rim Portal\n14\nTrue\n{}\n{}\n0\n0\n{}\n{}\n0\n0\n",
+        at.1, at.0, at.1, at.0, beyond.1, beyond.0
+    );
+    let (mut run, mut dir) = rig("route-portals", &[("Rim.nav", text)], vec![portal]);
+    let spot = |(ns, ew): (f64, f64)| {
+        let p = pyreal_plugin_host::places::from_coords(ns, ew, 0.0).expect("on the map");
+        let (east, north, up) = pyreal_plugin_host::places::global(&p);
+        Spot {
+            east,
+            north,
+            up,
+            cell: None,
+        }
+    };
+    let exit = spot(beyond);
+    let portal = PlannedStep::Portal {
+        name: "Obsidian Rim Portal".into(),
+        exit,
+    };
+    if file {
+        choose(
+            &mut run,
+            WhereToHunt {
+                route: Some("Rim.nav".into()),
+                ..WhereToHunt::default()
+            },
+        );
+    } else {
+        run.host().nav_ask(NavAsk::NewRoute {
+            steps: vec![(portal, spot(at)), (PlannedStep::Point, exit)],
+            said: "To Waypoint: 2 steps.".into(),
+            to_waypoint: true,
+        });
+    }
+    let uses = |run: &PluginRun| {
+        run.requests()
+            .iter()
+            .filter(|r| matches!(r, Request::UseEvent(m) if m.object.0 == RIM))
+            .count()
+    };
+    run.set_arriving(true);
+    switch(&mut run, BotFeature::CombatRoute, true);
+    run.advance(6.0);
+    assert_eq!(uses(&run), 0, "still arriving: {:#?}", log(&mut run));
+    run.set_arriving(false);
+    run.advance(3.5);
+    assert_eq!(uses(&run), 0, "the server's delay: {:#?}", log(&mut run));
+    run.advance(1.0);
+    assert_eq!(uses(&run), 1, "{:#?}", log(&mut run));
+    run.server_says(&[pyreal_testkit::plugins::ui_event(
+        &pyreal_protocol::comms::CommunicationWeenieError {
+            error_type: pyreal_client_runtime::travel::TELEPORTED_TOO_RECENTLY,
+        },
+    )]);
+    run.advance(3.0);
+    assert_eq!(uses(&run), 1, "not at once: {:#?}", log(&mut run));
+    run.advance(1.5);
+    assert_eq!(uses(&run), 2, "used again: {:#?}", log(&mut run));
     dir.cleanup().expect("cleaned up");
 }
 

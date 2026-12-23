@@ -75,6 +75,9 @@ pub struct Step {
     /// Press the Patrol key as the RynthAi panel does: off when it shows on, else on.
     #[serde(default)]
     pub patrol_key: bool,
+    /// Press the Hunt key as the RynthAi panel does: in a dungeon it is the Dungeon Patrol's.
+    #[serde(default)]
+    pub hunt_key: bool,
     /// Stop All, as the RynthAi panel's button.
     #[serde(default)]
     pub stop_all: bool,

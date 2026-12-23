@@ -11,7 +11,6 @@ use super::{Report, Speed};
 pub enum Activity {
     AutoHeal,
     AutoBuff,
-    StayAlive,
     AutoLoot,
     AutoSell,
     FollowAndAssist,
@@ -21,10 +20,9 @@ pub enum Activity {
 }
 
 impl Activity {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 8] = [
         Self::AutoHeal,
         Self::AutoBuff,
-        Self::StayAlive,
         Self::AutoLoot,
         Self::AutoSell,
         Self::FollowAndAssist,
@@ -38,7 +36,6 @@ impl Activity {
         match self {
             Self::AutoHeal => "Auto-Heal",
             Self::AutoBuff => "Auto-Buff",
-            Self::StayAlive => "Stay alive",
             Self::AutoLoot => "Auto-Loot",
             Self::AutoSell => "Auto-Sell",
             Self::FollowAndAssist => "Follow and assist",

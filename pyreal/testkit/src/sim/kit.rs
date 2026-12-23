@@ -118,6 +118,11 @@ pub fn loot_files(more: &str) -> Vec<(String, String)> {
     ]
 }
 
+/// The top of an `auto-combat.toml` for a scenario laid out for a 20 metre range, the nearest
+/// monster first and a fixed 85 percent aimed high, where the settings RynthAi starts with would
+/// make it another scene.
+pub const LAID_OUT_FOR: &str = "range = 20\nranking = \"nearest\"\npower = 85\nheight = \"high\"\n";
+
 /// A fighter: Heavy Weapons 250, defences 200, Healing 400, with a sword.
 pub fn fighter(name: &str) -> Spec {
     let mut spec = Spec::new(name);

@@ -594,7 +594,7 @@ fn rule(name: &str) -> MonsterRule {
 fn settings(rules: Vec<MonsterRule>) -> CombatSettings {
     CombatSettings {
         rules: MonsterRules::new(rules),
-        ..CombatSettings::default()
+        ..crate::sample_combat::settings()
     }
 }
 
@@ -647,7 +647,7 @@ fn the_default_rows_auto_weapon_keeps_a_held_caster_when_no_weapon_is_listed() {
     // The rules a player plays by: the row for anything else picks the best weapon.
     let play = || CombatSettings {
         rules: MonsterRules::for_play(Vec::new()),
-        ..CombatSettings::default()
+        ..crate::sample_combat::settings()
     };
     let wand_held = |f: &mut Fight| {
         for w in &mut f.field.weapons {

@@ -3,7 +3,7 @@
 //! The fight is taken from the last time health was nine tenths of its maximum or more before
 //! the death (at most [`LOOK_BACK`] seconds). Over it: the blows taken (who, how many, how hard),
 //! the heals that landed, whether a trap fired or the maximum fell (buffs gone), and what
-//! RynthSuite chose: buffs cast in the fight, heals tried and how they ended, attacks, Stay alive,
+//! RynthSuite chose: buffs cast in the fight, heals tried and how they ended, attacks,
 //! the heal hold. Each finding is one plain sentence; the timeline is written beside them.
 
 use serde_json::{json, Value};
@@ -147,9 +147,6 @@ pub fn death(d: f64, timeline: &[(f64, Value)]) -> (Value, String) {
             l.starts_with("Auto-Combat: casting") || l.starts_with("Auto-Combat: attacking")
         })
         .count();
-    let stay_alive = has("Chose Stay alive");
-    let stepped_back = has("Stay alive finished: Stepped back");
-    let gave_way = has("Stay alive gave way");
     let heal_hold: Vec<f64> = rynth
         .iter()
         .filter(|(_, l)| l.contains("so combat has the turn"))
@@ -249,19 +246,6 @@ pub fn death(d: f64, timeline: &[(f64, Value)]) -> (Value, String) {
     if attacks == 0 {
         found.push("Auto-Combat made no attack in the fight.".to_owned());
     }
-    if stay_alive > 0 && stepped_back == 0 {
-        found.push(format!(
-            "Stay alive wanted to step back {stay_alive} time{} but never did{}.",
-            if stay_alive == 1 { "" } else { "s" },
-            if gave_way > 0 {
-                "; it gave way to Auto-Heal"
-            } else {
-                ""
-            }
-        ));
-    } else if stay_alive == 0 {
-        found.push("Stay alive never chose to step back.".to_owned());
-    }
     for t in &heal_hold {
         let h = health_at(*t).unwrap_or(0.0);
         let max = max_at(*t).max(1.0);
@@ -353,8 +337,6 @@ pub fn death(d: f64, timeline: &[(f64, Value)]) -> (Value, String) {
         "heals_without_answer": no_answer,
         "fizzles": fizzles,
         "attacks": attacks,
-        "stay_alive_chosen": stay_alive,
-        "stepped_back": stepped_back,
         "heal_hold_turns": heal_hold.len(),
         "found": found,
     });

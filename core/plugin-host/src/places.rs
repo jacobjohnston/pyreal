@@ -44,6 +44,64 @@ pub fn raised(p: &Position, h: f64) -> Position {
     out
 }
 
+/// How far to each side of a line of sight, and above and below it, the lines about a standing
+/// body's outline run, metres: RynthAi's `RayLateralOffset` and `RayVerticalOffset`.
+pub const BODY_SIDE: f64 = 0.35;
+pub const BODY_RISE: f64 = 0.30;
+
+/// How far short of the far end the lines about a body stop, metres: with the 0.1 m a sweep may
+/// stop short itself, the 0.3 m before the target in which RynthAi counts no hit.
+pub const OUTLINE_SHORT: f64 = 0.2;
+
+/// The four lines about the line from `from` to `to`, both ends moved alike: to one side, to the
+/// other, up and down, each across the line, as RynthAi's `IsLinearPathBlockedCore` builds them.
+/// None for a line of no length.
+#[must_use]
+pub fn outline(from: &Position, to: &Position) -> Vec<(Position, Position)> {
+    let ((ax, ay, az), (bx, by, bz)) = (global(from), global(to));
+    let (dx, dy, dz) = (bx - ax, by - ay, bz - az);
+    let len = (dx * dx + dy * dy + dz * dz).sqrt();
+    if len < 1e-4 {
+        return Vec::new();
+    }
+    let (dx, dy, dz) = (dx / len, dy / len, dz / len);
+    // Sideways is the line crossed with straight up; up is sideways crossed with the line.
+    let flat = (dx * dx + dy * dy).sqrt();
+    let (sx, sy) = if flat < 1e-4 {
+        (1.0, 0.0)
+    } else {
+        (dy / flat, -dx / flat)
+    };
+    let (ux, uy, uz) = (sy * dz, -sx * dz, sx * dy - sy * dx);
+    let short = OUTLINE_SHORT.min(len / 2.0);
+    let moved = |p: &Position, x: f64, y: f64, z: f64| {
+        let mut out = *p;
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            out.frame.origin.x += x as f32;
+            out.frame.origin.y += y as f32;
+            out.frame.origin.z += z as f32;
+        }
+        out
+    };
+    let side = (sx * BODY_SIDE, sy * BODY_SIDE, 0.0);
+    let rise = (ux * BODY_RISE, uy * BODY_RISE, uz * BODY_RISE);
+    [
+        (-side.0, -side.1, -side.2),
+        side,
+        rise,
+        (-rise.0, -rise.1, -rise.2),
+    ]
+    .into_iter()
+    .map(|(x, y, z)| {
+        (
+            moved(from, x, y, z),
+            moved(to, x - dx * short, y - dy * short, z - dz * short),
+        )
+    })
+    .collect()
+}
+
 /// Whether a cell is outdoors (a landscape cell rather than a dungeon or building cell).
 #[must_use]
 pub fn outdoors(cell: CellId) -> bool {
@@ -439,6 +497,58 @@ pub fn same_towns(
 #[cfg(test)]
 mod tests {
     use super::{bearing, coords, distance, from_coords, turn};
+
+    /// The lines about a body as RynthAi builds them: 0.35 m to each side and 0.30 m up and
+    /// down, across the line, both ends moved alike and the far one 0.2 m short.
+    #[test]
+    fn the_lines_about_a_body_run_beside_above_and_under_the_line() {
+        use super::outline;
+        use pyreal_primitives::{CellId, Frame, Position, Quat, Vec3};
+        let at = |x, y, z| {
+            Position::new(
+                CellId(0x02E7_0136),
+                Frame::new(Vec3::new(x, y, z), Quat::IDENTITY),
+            )
+        };
+        let ends = |a: &Position, b: &Position| -> Vec<[f32; 6]> {
+            outline(a, b)
+                .iter()
+                .map(|(p, q)| {
+                    let (p, q) = (p.frame.origin, q.frame.origin);
+                    [p.x, p.y, p.z, q.x, q.y, q.z].map(|v| (v * 1000.0).round() / 1000.0)
+                })
+                .collect()
+        };
+        // East along the floor: north, south, up, down.
+        assert_eq!(
+            ends(&at(10.0, 10.0, 1.0), &at(20.0, 10.0, 1.0)),
+            [
+                [10.0, 10.35, 1.0, 19.8, 10.35, 1.0],
+                [10.0, 9.65, 1.0, 19.8, 9.65, 1.0],
+                [10.0, 10.0, 1.3, 19.8, 10.0, 1.3],
+                [10.0, 10.0, 0.7, 19.8, 10.0, 0.7],
+            ]
+        );
+        // Straight up there is no side of its own: east and west, then south and north.
+        assert_eq!(
+            ends(&at(10.0, 10.0, 1.0), &at(10.0, 10.0, 6.0)),
+            [
+                [9.65, 10.0, 1.0, 9.65, 10.0, 5.8],
+                [10.35, 10.0, 1.0, 10.35, 10.0, 5.8],
+                [10.0, 9.7, 1.0, 10.0, 9.7, 5.8],
+                [10.0, 10.3, 1.0, 10.0, 10.3, 5.8],
+            ]
+        );
+        // Up a slope the lines above and under it lean back with it.
+        let slope = ends(&at(0.0, 0.0, 0.0), &at(3.0, 0.0, 4.0));
+        assert_eq!(slope[2], [-0.24, 0.0, 0.18, 2.64, 0.0, 4.02]);
+        assert!(outline(&at(1.0, 1.0, 1.0), &at(1.0, 1.0, 1.0)).is_empty());
+        // A short line's far ends stop no more than half of it short.
+        assert_eq!(
+            ends(&at(0.0, 0.0, 1.0), &at(0.2, 0.0, 1.0))[0],
+            [0.0, 0.35, 1.0, 0.1, 0.35, 1.0]
+        );
+    }
 
     /// A route file's coordinates name the same ground here as in the tools that write them,
     /// `(landblock × 8 + metres / 24 − 1019.5) / 10`, and a cell's middle reads as the radar

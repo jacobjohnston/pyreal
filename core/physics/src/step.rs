@@ -2243,7 +2243,23 @@ impl PhysicsWorld {
         to: &Position,
     ) -> Option<Transition> {
         self.sweep(
-            mover, state, sphere, start_cell, from, to, false, false, false,
+            mover, state, sphere, start_cell, from, to, false, false, false, false,
+        )
+    }
+
+    /// [`Self::sweep_sphere`] for a line of sight, which passes over the land under water as a
+    /// missile does: the land is met its water's depth down, where a body stands.
+    pub fn sweep_sight(
+        &mut self,
+        mover: PhysHandle,
+        state: u32,
+        sphere: Sphere,
+        start_cell: CellId,
+        from: &Position,
+        to: &Position,
+    ) -> Option<Transition> {
+        self.sweep(
+            mover, state, sphere, start_cell, from, to, false, false, false, true,
         )
     }
 
@@ -2259,7 +2275,7 @@ impl PhysicsWorld {
         to: &Position,
     ) -> Option<Transition> {
         self.sweep(
-            mover, state, sphere, start_cell, from, to, false, false, true,
+            mover, state, sphere, start_cell, from, to, false, false, true, false,
         )
     }
 
@@ -2301,7 +2317,7 @@ impl PhysicsWorld {
     ) -> Option<Transition> {
         let steps = self.ground_under(mover, state, sphere, start_cell, from);
         self.sweep(
-            mover, state, sphere, start_cell, from, to, true, steps, false,
+            mover, state, sphere, start_cell, from, to, true, steps, false, false,
         )
     }
 
@@ -2318,7 +2334,7 @@ impl PhysicsWorld {
         let mut below = *at;
         below.frame.origin.z -= sphere.radius;
         self.sweep(
-            mover, state, sphere, start_cell, at, &below, false, false, false,
+            mover, state, sphere, start_cell, at, &below, false, false, false, false,
         )
         .is_some_and(|t| {
             let c = &t.collision_info;
@@ -2341,6 +2357,7 @@ impl PhysicsWorld {
         slides: bool,
         steps: bool,
         camera: bool,
+        sight: bool,
     ) -> Option<Transition> {
         let idx = self.pool.make()?;
         let mut t = self.pool.take(idx);
@@ -2358,6 +2375,7 @@ impl PhysicsWorld {
         t.object_info.slides = slides;
         t.object_info.steps = steps;
         t.object_info.camera = camera;
+        t.object_info.sight = sight;
         // Initialize one unscaled transition sphere for the viewer. The
         // object's own `scale` is deliberately not used: the camera sphere is a world constant.
         t.sphere_path.init_sphere(&[sphere], 1.0);

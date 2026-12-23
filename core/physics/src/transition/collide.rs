@@ -580,7 +580,12 @@ pub fn validate_walkable(
     // A viewer that slides, stepping up, finds the ground as a walking body does.
     let stepping = t.object_info.slides && t.sphere_path.step_down;
     if t.object_info.has(ObjectInfoState::IS_VIEWER) && !stepping {
-        let d = plane.dot_point(sphere.center) - sphere.radius;
+        let depth = if t.object_info.sight {
+            water_depth
+        } else {
+            0.0
+        };
+        let d = plane.dot_point(sphere.center) - sphere.radius + depth;
         if d <= -EPSILON {
             let move_v = sphere.center.sub(t.sphere_path.global_curr_center[0]);
             let den = move_v.dot(plane.normal);

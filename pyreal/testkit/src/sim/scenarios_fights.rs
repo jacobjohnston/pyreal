@@ -1,12 +1,16 @@
 //! Scenarios for the monsters a fight takes on: one hitting the character is fought whatever
 //! passed it over before, a monster of the attacker's name behind a wall is never chased, one
-//! hitting from where the client can't see it holds the patrol and is fought, and Drain Health
-//! tops health off in a fight in place of Heal Self.
+//! hitting from where the client can't see it holds the patrol and is fought, Drain Health tops
+//! health off in a fight in place of Heal Self, and a monster out of sight is left to the walks
+//! of a route or a hunt, as in RynthAi.
 
 use pyreal_plugin_api::BotFeature;
 
-use super::kit::{fighter, mage};
+use pyreal_plugin_host::automation::hunt::WhereToHunt;
+
+use super::kit::{fighter, mage, nav, LAID_OUT_FOR};
 use super::scenario::{Activity, Pace, Scenario};
+use super::scenarios_lanes::archer;
 use super::world::{MobKind, MobSpec, Style};
 use super::{Report, Room, Sim};
 use crate::plugins::PluginRun;
@@ -55,6 +59,87 @@ pub const ALL: &[Scenario] = &[
         rows: &[],
         gap: None,
         run: drain_heals_in_a_fight,
+    },
+    Scenario {
+        name: "fighter-and-a-drudge-behind-a-wall",
+        about: "Auto-Combat alone, a drudge beside the fighter and another 14 m off behind a wall: the near one dies, the fighter stays where it stands and the far one is left, as in RynthAi.",
+        features: &[F::Combat],
+        activities: &[],
+        rows: &[],
+        gap: None,
+        run: fighter_and_a_drudge_behind_a_wall,
+    },
+    Scenario {
+        name: "fighter-and-a-drudge-behind-a-wall-on-a-route",
+        about: "The same with a route that leads round the wall: the route's walk brings the far drudge in sight and it dies, and Auto-Combat makes no walk of its own.",
+        features: &[F::Combat, F::CombatRoute],
+        activities: &[],
+        rows: &[],
+        gap: None,
+        run: fighter_and_a_drudge_behind_a_wall_on_a_route,
+    },
+    Scenario {
+        name: "fighter-and-a-drudge-in-sight",
+        about: "Auto-Combat alone, a drudge beside the fighter and another 14 m off in sight: both die, the server running the fighter to the far one.",
+        features: &[F::Combat],
+        activities: &[],
+        rows: &[],
+        gap: None,
+        run: fighter_and_a_drudge_in_sight,
+    },
+    Scenario {
+        name: "archer-and-a-drudge-behind-a-wall",
+        about: "Auto-Combat alone, a drudge beside the archer and another 14 m off behind a wall: the near one dies, the archer stays where it stands and the far one is left, as in RynthAi.",
+        features: &[F::Combat],
+        activities: &[],
+        rows: &[],
+        gap: None,
+        run: archer_and_a_drudge_behind_a_wall,
+    },
+    Scenario {
+        name: "archer-and-a-drudge-behind-a-wall-on-a-route",
+        about: "The same with a route that leads round the wall: the route's walk brings the far drudge in sight and it dies, and Auto-Combat makes no walk of its own.",
+        features: &[F::Combat, F::CombatRoute],
+        activities: &[],
+        rows: &[],
+        gap: None,
+        run: archer_and_a_drudge_behind_a_wall_on_a_route,
+    },
+    Scenario {
+        name: "archer-and-a-drudge-in-sight",
+        about: "Auto-Combat alone, a drudge beside the archer and another 14 m off in sight: both die, the far one shot from where the archer stands.",
+        features: &[F::Combat],
+        activities: &[],
+        rows: &[],
+        gap: None,
+        run: archer_and_a_drudge_in_sight,
+    },
+    Scenario {
+        name: "mage-and-a-drudge-behind-a-wall",
+        about: "Auto-Combat alone, a drudge beside the mage and another 14 m off behind a wall: the near one dies, the mage stays where it stands and the far one is left, as in RynthAi.",
+        features: &[F::Combat],
+        activities: &[],
+        rows: &[],
+        gap: None,
+        run: mage_and_a_drudge_behind_a_wall,
+    },
+    Scenario {
+        name: "mage-and-a-drudge-behind-a-wall-on-a-route",
+        about: "The same with a route that leads round the wall: the route's walk brings the far drudge in sight and it dies, and Auto-Combat makes no walk of its own.",
+        features: &[F::Combat, F::CombatRoute],
+        activities: &[],
+        rows: &[],
+        gap: None,
+        run: mage_and_a_drudge_behind_a_wall_on_a_route,
+    },
+    Scenario {
+        name: "mage-and-a-drudge-in-sight",
+        about: "Auto-Combat alone, a drudge beside the mage and another 14 m off in sight: both die, the far one cast at from where the mage stands.",
+        features: &[F::Combat],
+        activities: &[],
+        rows: &[],
+        gap: None,
+        run: mage_and_a_drudge_in_sight,
     },
 ];
 
@@ -261,6 +346,8 @@ fn unplaced_attacker_is_fought(pace: &Pace) -> Report {
     };
     let centres: Vec<Position> = (0..5).map(at).collect();
     let mut spec = fighter("unplaced-attacker-is-fought");
+    spec.files
+        .push(("auto-combat.toml".into(), LAID_OUT_FOR.into()));
     spec.start = Some(centres[2]);
     spec.rooms = centres
         .iter()
@@ -456,4 +543,170 @@ fn drain_heals_in_a_fight(pace: &Pace) -> Report {
         format!("{:.0} percent: {}", share * 100.0, sim.log_tail(8)),
     );
     sim.finish()
+}
+
+/// Auto-Combat kills a drudge 1.5 m off; another stands still 14 m north, behind a wall when
+/// `hidden`. With `route` a route leads round the wall's end to it. As in RynthAi, one out of
+/// sight is left to the walks of a route or a hunt, and one in sight is fought from where the
+/// character stands, the server running a `melee` character to it.
+fn out_of_sight(
+    pace: &Pace,
+    mut spec: super::Spec,
+    hidden: bool,
+    route: bool,
+    melee: bool,
+) -> Report {
+    let unit = pyreal_plugin_host::places::UNIT;
+    let (ns, ew) = spec.at;
+    if route {
+        let round = [(ns, ew + 13.0 / unit), (ns + 14.0 / unit, ew + 13.0 / unit)];
+        spec.files.push(("routes/Round.nav".into(), nav(4, &round)));
+    }
+    let mut sim = Sim::new(pace, spec);
+    if hidden {
+        sim.run.wall(
+            (ns + 7.0 / unit, ew - 10.0 / unit),
+            (ns + 7.0 / unit, ew + 10.0 / unit),
+        );
+    }
+    let still = MobSpec {
+        aggro_range: 0.0,
+        wander: 0.0,
+        ..MobSpec::drudge()
+    };
+    let near = sim.spawn_near(&still, 0.0, 1.5);
+    let far = sim.spawn_near(&still, 14.0, 0.0);
+    if route {
+        sim.run.host().set_where_to_hunt(WhereToHunt {
+            route: Some("Round.nav".into()),
+            ..WhereToHunt::default()
+        });
+    }
+    sim.run_for(1.0);
+    let from = player_at(&sim);
+    let mut most: f64 = 0.0;
+    sim.switch(F::Combat, true);
+    if route {
+        sim.switch(F::CombatRoute, true);
+    }
+    sim.run_until(90.0, |s| {
+        if let (Some(a), Some(b)) = (from.as_ref(), player_at(s)) {
+            most = most.max(metres(a, &b));
+        }
+        false
+    });
+    let near_dead = !sim.world.mobs.contains_key(&near);
+    let far_dead = !sim.world.mobs.contains_key(&far);
+    let own_walk = sim.logged("going round to");
+    println!(
+        "OUT-OF-SIGHT hidden {hidden} route {route}: moved {most:.1} m, far one dead {far_dead}, \
+         Auto-Combat's own walk {own_walk}"
+    );
+    sim.check("the near drudge dies", near_dead, sim.log_tail(6));
+    sim.check(
+        "Auto-Combat walks round to no monster",
+        !own_walk,
+        sim.log_tail(8),
+    );
+    sim.check(
+        "the far drudge dies only where it comes in sight",
+        far_dead == (!hidden || route),
+        format!("dead {far_dead}: {}", sim.log_tail(8)),
+    );
+    sim.check(
+        "the character leaves its place only by the route or the server's charge",
+        (most > 1.5) == (route || (melee && !hidden)),
+        format!("moved {most:.1} m: {}", sim.log_tail(8)),
+    );
+    sim.finish()
+}
+
+fn fighter_and_a_drudge_behind_a_wall(pace: &Pace) -> Report {
+    out_of_sight(
+        pace,
+        fighter("fighter-and-a-drudge-behind-a-wall"),
+        true,
+        false,
+        true,
+    )
+}
+
+fn fighter_and_a_drudge_behind_a_wall_on_a_route(pace: &Pace) -> Report {
+    out_of_sight(
+        pace,
+        fighter("fighter-and-a-drudge-behind-a-wall-on-a-route"),
+        true,
+        true,
+        true,
+    )
+}
+
+fn fighter_and_a_drudge_in_sight(pace: &Pace) -> Report {
+    out_of_sight(
+        pace,
+        fighter("fighter-and-a-drudge-in-sight"),
+        false,
+        false,
+        true,
+    )
+}
+
+fn archer_and_a_drudge_behind_a_wall(pace: &Pace) -> Report {
+    out_of_sight(
+        pace,
+        archer("archer-and-a-drudge-behind-a-wall", 200),
+        true,
+        false,
+        false,
+    )
+}
+
+fn archer_and_a_drudge_behind_a_wall_on_a_route(pace: &Pace) -> Report {
+    out_of_sight(
+        pace,
+        archer("archer-and-a-drudge-behind-a-wall-on-a-route", 200),
+        true,
+        true,
+        false,
+    )
+}
+
+fn archer_and_a_drudge_in_sight(pace: &Pace) -> Report {
+    out_of_sight(
+        pace,
+        archer("archer-and-a-drudge-in-sight", 200),
+        false,
+        false,
+        false,
+    )
+}
+
+fn mage_and_a_drudge_behind_a_wall(pace: &Pace) -> Report {
+    out_of_sight(
+        pace,
+        mage("mage-and-a-drudge-behind-a-wall", 300.0),
+        true,
+        false,
+        false,
+    )
+}
+
+fn mage_and_a_drudge_behind_a_wall_on_a_route(pace: &Pace) -> Report {
+    out_of_sight(
+        pace,
+        mage("mage-and-a-drudge-behind-a-wall-on-a-route", 300.0),
+        true,
+        true,
+        false,
+    )
+}
+
+fn mage_and_a_drudge_in_sight(pace: &Pace) -> Report {
+    out_of_sight(
+        pace,
+        mage("mage-and-a-drudge-in-sight", 300.0),
+        false,
+        false,
+        false,
+    )
 }

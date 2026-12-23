@@ -1,0 +1,63 @@
+name = "fight-in-water"
+about = "Marcus hunts a route through the deep water off Dark Isle, its points recorded where he stands, 0.9 m under the surface. He casts at the golems put in the water, 15 m off or more, and kills one."
+minutes = 5
+console_after = ["set-accountaccess sim0 Developer"]
+
+[[player]]
+name = "Vessa"
+recipe = "summoner"
+at = "0xC8E9001F 80 148 -0.9"
+
+[[player.step]]
+after = 4
+act = ["say @neversaydie on", "say @cloak on"]
+
+[[player.step]]
+after = 8
+act = ["say @create 7626"]
+say = "Puts a Coral Golem in the water."
+
+[[player.step]]
+after = 60
+act = ["say @create 7626"]
+
+[[player.step]]
+after = 60
+act = ["say @create 7626"]
+
+[[player.step]]
+after = 60
+act = []
+
+[[player]]
+name = "Marcus"
+recipe = "war-mage"
+every_spell = true
+at = "0xC8E90016 60 130 -0.9"
+
+[player.settings.hunt]
+route = "loop.nav"
+
+[player.files]
+"Nav/loop.nav" = "uTank2 NAV 1.2\r\n1\r\n3\r\n0\r\n58.3\r\n84.991667\r\n-0.00375\r\n0\r\n0\r\n58.466667\r\n85.075\r\n-0.00375\r\n0\r\n0\r\n58.3\r\n85.158333\r\n-0.00375\r\n0\r\n"
+
+[[player.step]]
+after = 8
+act = ["on combat", "on combat_route"]
+
+[[player.step]]
+after = 200
+act = []
+
+[[expect]]
+about = "He killed a golem in the water"
+who = "Marcus"
+fact = "kill"
+with = { name = "Coral Golem" }
+at_least = 1
+
+[[expect]]
+about = "He saw them, and never went round to one"
+who = "Marcus"
+log = "going round to Coral Golem"
+at_most = 0

@@ -862,7 +862,7 @@ mod tests {
     fn roles_move_essences_between_the_ticks_and_the_list_keeps_its_order() {
         let mut s = CombatSettings {
             pets: vec!["A Essence".into(), "B Essence".into(), "C Essence".into()],
-            ..CombatSettings::default()
+            ..crate::sample_combat::settings()
         };
         s.move_pet("C Essence", true);
         assert_eq!(s.pets, ["A Essence", "C Essence", "B Essence"]);

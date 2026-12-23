@@ -26,7 +26,7 @@ const HERE: (f64, f64) = (42.10, 33.60);
 pub const ALL: &[Scenario] = &[
     Scenario {
         name: "corpse-behind-a-wall-is-walked-round",
-        about: "A corpse lies 10 m off behind a short wall: Auto-Loot walks round the wall to it, as Auto-Combat walks, opens it and loots it, with no open timing out.",
+        about: "A corpse lies 10 m off behind a short wall: Auto-Loot walks round the wall to it, opens it and loots it, with no open timing out.",
         features: &[F::Loot],
         activities: &[A::AutoLoot],
         rows: &[],

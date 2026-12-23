@@ -140,7 +140,7 @@ fn a_step_back_stops_for_a_heal_though_it_comes_first() {
 
 #[test]
 fn the_combat_and_safety_activities_give_way_to_heals() {
-    let (acts, _) = crate::auto_combat::<String>(crate::CombatSettings::default());
+    let (acts, _) = crate::auto_combat::<String>(crate::sample_combat::settings());
     for a in &acts {
         assert!(a.gives_way_to_heals(), "{}", a.name());
     }

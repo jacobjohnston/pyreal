@@ -8,7 +8,7 @@
    "id": "nav.go",
    "name": "Navigate",
    "plugin": "Pyreal",
-   "summary": "Plan travel to a location or waypoint using walking, portals and recalls. Review the To Waypoint route in Navigation and select Start to begin.",
+   "summary": "Plan travel to a location or waypoint using walking, portals and recalls. Review the To Waypoint route in Navigation and select Start to begin. On the way there, the button reads Navigation and shows the route and your progress.",
    "where": [
     "Menu bar Travel > Map > right-click a place > Navigate",
     "Navigation card > Navigate",
@@ -1238,7 +1238,7 @@
    "id": "oracle.window",
    "name": "Journal",
    "plugin": "Pyreal",
-   "summary": "Open Journal tabs for contracts, notes, quest timers, deaths, monster spawns and Sense.",
+   "summary": "Open Journal tabs for contracts, notes, quest timers, deaths, monster spawns, Sense and Exploration Markers.",
    "where": [
     "Menu bar Journal > Journal"
    ],
@@ -2643,7 +2643,7 @@
   },
   {
    "id": "ai.outdoor-hunt",
-   "summary": "Hunt from your current outdoor location. Navigate around obstacles between monsters and roam within Hunt Radius when no target is in range.",
+   "summary": "Hunt from your current outdoor location. Navigate around obstacles between monsters and roam within Hunt Radius when no target is in range. In a dungeon the Hunt key starts Dungeon Patrol.",
    "where": [
     "RynthSuite dashboard > Hunt",
     "RynthSuite dashboard > Hunt (right-click) > Start hunting here",
@@ -2686,7 +2686,7 @@
   },
   {
    "id": "ai.hunt-on-login",
-   "summary": "Start Outdoor Hunt at login only when outdoors. Enabling this clears Patrol On Login.",
+   "summary": "Start Outdoor Hunt at login when outdoors, and Dungeon Patrol when in a dungeon. Enabling this clears Patrol On Login.",
    "where": [
     "RynthSuite dashboard > Hunt (right-click) > Hunt On Login",
     "RynthSuite Settings > General > Hunt On Login"
