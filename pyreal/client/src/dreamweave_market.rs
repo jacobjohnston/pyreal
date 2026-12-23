@@ -31,6 +31,7 @@ fn worker() -> &'static Mutex<Worker> {
                     .user_agent(format!("Pyreal/{}", env!("CARGO_PKG_VERSION")))
                     .timeout_global(Some(Duration::from_secs(TIMEOUT_SECS)))
                     .http_status_as_error(false)
+                    .https_only(true)
                     .build()
                     .into();
                 for call in inbox {

@@ -176,15 +176,31 @@ that sends only Pyreal's name and version, and nothing about you or your compute
 
 ## Privacy
 
-Pyreal sends nothing about you or your computer unless you ask it to. It connects only to these:
+Pyreal has no analytics or tracking. As with any connection, each place it connects to sees your
+internet address, and nearly all of them see Pyreal's name and version. It connects only to these:
 
-- The world you choose to play on.
+- The world you choose to play on. As in the original game, your account name, password and chat are
+  sent without encryption, so the world's owner can read them, and so could someone on the same
+  network. Use a password you don't use anywhere else.
+- The web addresses a world publishes for its status, map places and rules, when you log in to that
+  world. A world can also offer an art pack. Pyreal downloads one of up to 512 MB by itself and asks
+  you before downloading a larger one.
 - pyrealclient.app, or GitHub when the site does not answer, each time Pyreal opens, to see whether a
   newer Pyreal is out. The request carries only Pyreal's name and version.
 - The Dereth Network hub at hub.dereth.network, or the community's world list on GitHub when the
   hub does not answer, at most once a day for the list of worlds.
-- The plugin list at plugins.dereth.network, to show and install plugins.
-- report.pyrealclient.app, only when you write a report with Report a Bug and press Send.
+- The plugin sources you add, when you add or refresh one or install or update a plugin. Pyreal
+  comes with none.
+- The websites an installed plugin names. The Plugins screen lists them before you install it.
+- The translation service you choose for Chat Translate, which is off until you turn it on. It
+  receives the messages on the channels you select, including what other players say there. Tells,
+  fellowship and allegiance chat are not selected at first.
+- DreamWeave's website at acdreamweave.com, for the Market tab of the DreamWeave window, only while
+  you play on DreamWeave.
+- report.pyrealclient.app, only when you send a report with Report a Bug, or delete one you sent.
+
+Links and website buttons open in your browser. Saved passwords and the Chat Translate API key are
+kept in your system's password store.
 
 ## License
 

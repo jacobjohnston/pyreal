@@ -157,11 +157,17 @@ impl UpdateCheck {
     }
 }
 
-/// The bytes at `url`: a plain GET naming only Pyreal and its version.
+/// The bytes at `url`, over https all the way: a plain GET naming only Pyreal and its version.
 fn download(url: &str) -> Result<Vec<u8>, String> {
+    read(url, true)
+}
+
+/// [`download`], over plain http too for the tests' own server.
+fn read(url: &str, https_only: bool) -> Result<Vec<u8>, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .user_agent(format!("Pyreal/{VERSION}"))
         .timeout_global(Some(std::time::Duration::from_secs(TIMEOUT_SECS)))
+        .https_only(https_only)
         .build()
         .into();
     let mut resp = agent.get(url).call().map_err(|e| e.to_string())?;
@@ -396,7 +402,7 @@ mod tests {
         let site = format!("{base}/release.json");
         let repo = format!("{base}/repo");
         let mut check = UpdateCheck::open(&d, Some(&site), Some(&repo), "0.2.0");
-        check.start_using(download);
+        check.start_using(|url| read(url, false));
         check.wait();
         assert_eq!(check.notice().unwrap().version, "0.2.1");
         assert_eq!(check.page(), Some(&*format!("{repo}/releases/tag/v0.2.1")));
@@ -413,11 +419,17 @@ mod tests {
         let d = tmp("http-site");
         let site = format!("{base}/release.json");
         let mut check = UpdateCheck::open(&d, Some(&site), None, "0.2.0");
-        check.start_using(download);
+        check.start_using(|url| read(url, false));
         check.wait();
         assert_eq!(check.notice().unwrap().version, "0.2.1");
         assert_eq!(check.page(), Some(&*format!("{base}/")));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_real_read_refuses_plain_http() {
+        let base = serve(&[("/release.json", 200, "{}")]);
+        assert!(download(&format!("{base}/release.json")).is_err());
     }
 
     #[test]

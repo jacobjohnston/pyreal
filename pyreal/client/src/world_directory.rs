@@ -204,11 +204,12 @@ fn ago(secs: u64) -> String {
     format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
 }
 
-/// The bytes at `url`, up to the most a list is read to.
+/// The bytes at `url`, up to the most a list is read to, over https all the way.
 fn download(url: &str) -> Result<Vec<u8>, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .user_agent(concat!("pyreal/", env!("CARGO_PKG_VERSION")))
         .timeout_global(Some(std::time::Duration::from_secs(20)))
+        .https_only(true)
         .build()
         .into();
     let mut resp = agent.get(url).call().map_err(|e| e.to_string())?;

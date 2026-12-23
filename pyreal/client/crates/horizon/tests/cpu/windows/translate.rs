@@ -5,7 +5,9 @@
 use pyreal_client_contract::UiRequest;
 use pyreal_horizon::draw::Rect;
 use pyreal_horizon::ui::game::{ChatLine, GameState};
+use pyreal_horizon::ui::panels::translate::channels::Channel;
 use pyreal_horizon::ui::panels::translate::engine::Answer;
+use pyreal_horizon::ui::panels::translate::{KeyAnswer, KeyAsk};
 use pyreal_horizon::ui::panels::WindowId;
 
 use crate::Harness;
@@ -94,6 +96,8 @@ fn nothing_is_sent_until_it_is_turned_on_and_given_a_key() {
         h.frame(&state);
     }
     assert!(h.ui.windows.translate.engine.outbox.is_empty());
+    // Tells are private, so they are heard once the player ticks them.
+    h.ui.windows.translate.settings.listen |= Channel::Tell.bit();
     // The player's key typed in the Settings tab: the next line heard goes to the service.
     click(&mut h, &state, "tab Settings");
     click(&mut h, &state, "key");
@@ -109,7 +113,8 @@ fn nothing_is_sent_until_it_is_turned_on_and_given_a_key() {
     }
     let calls = std::mem::take(&mut h.ui.windows.translate.engine.outbox);
     assert_eq!(calls.len(), 1, "{calls:?}");
-    assert!(calls[0].url.ends_with("key=my-own-key") && calls[0].body.contains("buenos dias"));
+    assert!(!calls[0].url.contains("my-own-key") && calls[0].body.contains("buenos dias"));
+    assert!(calls[0].headers.iter().any(|(_, v)| v == "my-own-key"));
     // Its answer is shown in the tell's own channel.
     state.new_chat.clear();
     let body = r#"{"data":{"translations":[{"translatedText":"good morning","detectedSourceLanguage":"es"}]}}"#;
@@ -125,10 +130,11 @@ fn nothing_is_sent_until_it_is_turned_on_and_given_a_key() {
         r,
         UiRequest::DisplayChatText { channel: 3, text, .. } if text == "[Translate] [Tell] Bob (es): good morning"
     )), "{:?}", out.requests);
-    // The settings were kept for every character.
-    assert!(d
-        .join(pyreal_horizon::ui::panels::translate::settings::FILE)
-        .exists());
+    // The settings were kept for every character, without the key.
+    let file = d.join(pyreal_horizon::ui::panels::translate::settings::FILE);
+    assert!(!std::fs::read_to_string(file)
+        .unwrap()
+        .contains("my-own-key"));
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -172,6 +178,7 @@ fn a_line_typed_on_a_channel_sent_on_waits_for_its_translation() {
     t.settings.enabled = true;
     t.settings.outbound = true;
     t.settings.key = "k".into();
+    t.settings.send |= Channel::Fellowship.bit();
     h.frame(&state);
     assert!(
         h.ui.hud.log.take_speech,
@@ -209,5 +216,80 @@ fn a_line_typed_on_a_channel_sent_on_waits_for_its_translation() {
     h.ui.windows.translate.settings.enabled = false;
     h.frame(&state);
     assert!(!h.ui.hud.log.take_speech);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn the_key_goes_to_the_secret_store_once_typed_and_is_read_back_only_when_needed() {
+    let d = dir("key");
+    let state = in_world();
+    let mut h = opened(&state, &d);
+    click(&mut h, &state, "tab Settings");
+    click(&mut h, &state, "key");
+    h.input.chars = "my-own".chars().collect();
+    h.frame(&state);
+    h.input.chars = "-key".chars().collect();
+    h.frame(&state);
+    let t = &mut h.ui.windows.translate;
+    assert!(t.key_asks.is_empty(), "still being typed");
+    click(&mut h, &state, "tab Channels");
+    h.frame(&state);
+    let t = &mut h.ui.windows.translate;
+    assert_eq!(
+        std::mem::take(&mut t.key_asks),
+        [KeyAsk::Keep("my-own-key".into())]
+    );
+    t.key_answer(KeyAnswer::Kept("my-own-key".into(), Ok(())));
+    assert!(!t.key_waiting());
+
+    // The next start: not read while Chat Translate is off, and read once when it is turned on.
+    let mut h = opened(&state, &d);
+    let t = &mut h.ui.windows.translate;
+    assert!(t.settings.key_kept && t.settings.key.is_empty());
+    assert!(t.key_asks.is_empty());
+    click(&mut h, &state, "enabled");
+    h.frame(&state);
+    let t = &mut h.ui.windows.translate;
+    assert_eq!(std::mem::take(&mut t.key_asks), [KeyAsk::Read]);
+    assert!(!t.settings.ready());
+    t.key_answer(KeyAnswer::Read(Ok(Some("my-own-key".into()))));
+    assert!(t.settings.ready());
+    h.frame(&state);
+    assert!(h.ui.windows.translate.key_asks.is_empty());
+
+    // Cleared: forgotten in the store too, and never read back on the way.
+    h.ui.windows.translate.settings.key.clear();
+    h.frame(&state);
+    h.frame(&state);
+    let t = &mut h.ui.windows.translate;
+    assert_eq!(
+        std::mem::take(&mut t.key_asks),
+        [KeyAsk::Keep(String::new())]
+    );
+    t.key_answer(KeyAnswer::Kept(String::new(), Ok(())));
+    assert!(!t.settings.has_credentials());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_key_an_earlier_version_wrote_to_the_file_leaves_it_once_the_store_has_it() {
+    let d = dir("old-key");
+    std::fs::create_dir_all(&d).unwrap();
+    let file = d.join(pyreal_horizon::ui::panels::translate::settings::FILE);
+    std::fs::write(&file, r#"{"key":"old-key"}"#).unwrap();
+    let state = in_world();
+    let mut h = opened(&state, &d);
+    let t = &mut h.ui.windows.translate;
+    let keep = [KeyAsk::Keep("old-key".into())];
+    assert_eq!(std::mem::take(&mut t.key_asks), keep);
+    // The store refused: the file still has it.
+    t.key_answer(KeyAnswer::Kept("old-key".into(), Err("Not saved.".into())));
+    assert!(std::fs::read_to_string(&file).unwrap().contains("old-key"));
+    t.key_answer(KeyAnswer::Kept("old-key".into(), Ok(())));
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        !text.contains("old-key") && text.contains("\"key_kept\": true"),
+        "{text}"
+    );
     let _ = std::fs::remove_dir_all(&d);
 }

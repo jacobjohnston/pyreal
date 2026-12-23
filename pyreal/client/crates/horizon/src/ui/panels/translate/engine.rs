@@ -576,12 +576,20 @@ impl Engine {
 mod tests {
     use super::*;
 
+    /// The settings at first, with tells heard and the fellowship's lines sent on.
+    fn private_too() -> Settings {
+        let mut s = Settings::default();
+        s.listen |= Channel::Tell.bit();
+        s.send |= Channel::Fellowship.bit();
+        s
+    }
+
     fn ready() -> Settings {
         Settings {
             enabled: true,
             key: "mine".into(),
             outbound: true,
-            ..Settings::default()
+            ..private_too()
         }
     }
 
@@ -616,7 +624,7 @@ mod tests {
     #[test]
     fn nothing_is_sent_until_it_is_on_with_a_key() {
         let mut e = Engine::default();
-        let off = Settings::default();
+        let off = private_too();
         e.hear(&off, "Bob tells you, \"hola\"", 3, "Me", 0.0);
         e.step(&off, 10.0, 0);
         assert!(e.outbox.is_empty() && e.pending() == 0);
@@ -624,7 +632,7 @@ mod tests {
         assert!(matches!(&e.said[..], [UiRequest::ChatLine { text, .. }] if text == "/f hola"));
         let no_key = Settings {
             enabled: true,
-            ..Settings::default()
+            ..private_too()
         };
         e.hear(&no_key, "Bob tells you, \"hola\"", 3, "Me", 0.0);
         e.step(&no_key, 10.0, 0);
@@ -642,7 +650,7 @@ mod tests {
         assert_eq!(e.pending(), 1, "the same line twice, and my own, are left");
         e.step(&s, 1.0, 0);
         let call = e.outbox.pop().unwrap();
-        assert!(call.url.contains("key=mine") && call.body.contains("hola"));
+        assert!(!call.url.contains("mine") && call.body.contains("hola"));
         e.answer(
             &s,
             Answer {

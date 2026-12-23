@@ -2,7 +2,7 @@
 //! read; the client itself sends them ([`super::engine::Call`]).
 //!
 //! ```text
-//! google  Cloud Translation Basic v2   POST .../language/translate/v2?key=KEY  {q,target,format,source?}
+//! google  Cloud Translation Basic v2   POST .../language/translate/v2  X-Goog-Api-Key: KEY  {q,target,format,source?}
 //! deepl   DeepL API v2                 POST .../v2/translate  Authorization: DeepL-Auth-Key KEY
 //!         (a key ending ":fx" is a Free plan key, for api-free.deepl.com)
 //! libre   LibreTranslate               POST {server}/translate  {q,source,target,format,api_key?}
@@ -53,6 +53,10 @@ fn free_key(key: &str) -> bool {
     key.trim().to_lowercase().ends_with(":fx")
 }
 
+/// What is said of an address [`address_ok`] refuses.
+pub const NOT_SECURE: &str =
+    "The address must start with https:// unless the server is on this computer.";
+
 /// A request to send: where, its headers and its body (JSON).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
@@ -69,16 +73,36 @@ pub struct Translated {
     pub detected: String,
 }
 
-fn query_escape(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(char::from(b));
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
+/// Whether chat and the key may be sent to `url`: over `https://`, or to this computer over
+/// `http://` too. An empty one is the service's own.
+#[must_use]
+pub fn address_ok(url: &str) -> bool {
+    let url = url.trim();
+    if url.is_empty() {
+        return true;
     }
-    out
+    let lower = url.to_ascii_lowercase();
+    let (secure, rest) = match (
+        lower.strip_prefix("https://"),
+        lower.strip_prefix("http://"),
+    ) {
+        (Some(r), _) => (true, r),
+        (_, Some(r)) => (false, r),
+        _ => return false,
+    };
+    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => authority.split(':').next().unwrap_or(""),
+    };
+    secure
+        || host == "localhost"
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 fn deepl_target(code: &str) -> String {
@@ -113,7 +137,8 @@ fn libre_code(code: &str) -> String {
 /// The request translating `text` from `source` (`auto` to let the service tell) into `target`.
 ///
 /// # Errors
-/// The service needs a key and none was given.
+/// The service needs a key and none was given, or the address is not one to send to
+/// ([`address_ok`]).
 pub fn request(
     provider: Provider,
     key: &str,
@@ -123,6 +148,9 @@ pub fn request(
     target: &str,
 ) -> Result<Request, String> {
     let (key, url) = (key.trim(), url.trim());
+    if !address_ok(url) {
+        return Err(NOT_SECURE.into());
+    }
     let source = (!source.eq_ignore_ascii_case(super::languages::AUTO) && !source.is_empty())
         .then_some(source);
     let json_header = ("Content-Type".to_owned(), "application/json".to_owned());
@@ -138,8 +166,8 @@ pub fn request(
                 body["source"] = json!(s);
             }
             Ok(Request {
-                url: format!("{base}?key={}", query_escape(key)),
-                headers: vec![json_header],
+                url: base.to_owned(),
+                headers: vec![json_header, ("X-Goog-Api-Key".to_owned(), key.to_owned())],
                 body: body.to_string(),
             })
         }
@@ -286,9 +314,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn nothing_is_sent_over_plain_http_but_to_this_computer() {
+        for ok in [
+            "",
+            "https://translate.example.org",
+            "http://localhost:5000/",
+            "HTTP://LOCALHOST:5000",
+            "http://127.0.0.1:5000/translate",
+            "http://[::1]:5000",
+        ] {
+            assert!(address_ok(ok), "{ok}");
+        }
+        for refused in [
+            "http://translate.example.org",
+            "http://192.168.1.5:5000",
+            "http://localhost.example.org",
+            "http://localhost@example.org",
+            "http://example.org\\@localhost",
+            "localhost:5000",
+            "https://",
+            "ftp://localhost",
+        ] {
+            assert!(!address_ok(refused), "{refused}");
+            for p in Provider::ALL {
+                assert_eq!(
+                    request(p, "k", refused, "hola", "auto", "en").unwrap_err(),
+                    NOT_SECURE
+                );
+            }
+        }
+    }
+
+    #[test]
     fn each_service_is_asked_as_it_takes_it_and_its_answer_read() {
         let r = request(Provider::Google, "k+y", "", "hola", "auto", "en").unwrap();
-        assert_eq!(r.url, format!("{GOOGLE_URL}?key=k%2By"));
+        assert_eq!(r.url, GOOGLE_URL, "the key is in no address");
+        assert!(r.headers.contains(&("X-Goog-Api-Key".into(), "k+y".into())));
         let body: Value = serde_json::from_str(&r.body).unwrap();
         assert!(body.get("source").is_none() && body["target"] == "en");
         let r = request(Provider::DeepL, "abc:fx", "", "hola", "es", "en").unwrap();

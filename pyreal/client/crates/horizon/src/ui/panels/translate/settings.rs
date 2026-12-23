@@ -1,6 +1,7 @@
 //! Chat Translate's settings (RynthAi's `TranslateSettings`), shared by every character in
 //! `horizon-translate.json` in the settings folder. Off, and with no key, until the player turns
-//! it on and gives their own.
+//! it on and gives their own. The key is the host's to keep, in the system's secret store
+//! ([`super::KeyAsk`]); the file only says that there is one.
 
 use std::path::Path;
 
@@ -8,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::channels::Channel;
 use super::languages::{self, AUTO};
-use super::provider::Provider;
+use super::provider::{self, Provider};
 
 pub const FILE: &str = "horizon-translate.json";
 
@@ -18,8 +19,17 @@ pub struct Settings {
     /// Nothing is translated or sent while it is off.
     pub enabled: bool,
     pub provider: Provider,
-    /// The player's own key, kept in plain text in the file.
+    /// The player's own key, never written to the file.
+    #[serde(skip)]
     pub key: String,
+    /// The secret store holds a key, read once it is needed.
+    pub key_kept: bool,
+    /// Why the kept key could not be read, in a sentence.
+    #[serde(skip)]
+    pub key_problem: String,
+    /// The key an earlier version wrote to the file, until the secret store has it.
+    #[serde(rename = "key", skip_serializing_if = "String::is_empty")]
+    pub key_in_file: String,
     /// The service's address; empty for its own.
     pub url: String,
     /// Chat received is translated into this.
@@ -43,18 +53,12 @@ pub struct Settings {
     pub min_interval_ms: u32,
 }
 
-/// The channels listened to at first.
+/// The channels listened to at first: the public ones. What is said to the player alone, in the
+/// fellowship or in the allegiance goes to no service until the player ticks it.
 #[must_use]
 pub fn default_listen() -> u32 {
     use Channel as C;
     [
-        C::Tell,
-        C::Fellowship,
-        C::Allegiance,
-        C::Patron,
-        C::Vassals,
-        C::Covassals,
-        C::Monarch,
         C::General,
         C::Trade,
         C::Lfg,
@@ -66,19 +70,11 @@ pub fn default_listen() -> u32 {
     .fold(0, |m, c| m | c.bit())
 }
 
-/// The channels sent on at first.
+/// The channels sent on at first: public ones, as [`default_listen`].
 #[must_use]
 pub fn default_send() -> u32 {
     use Channel as C;
-    [
-        C::Tell,
-        C::Fellowship,
-        C::Allegiance,
-        C::General,
-        C::Roleplay,
-    ]
-    .iter()
-    .fold(0, |m, c| m | c.bit())
+    [C::General, C::Roleplay].iter().fold(0, |m, c| m | c.bit())
 }
 
 impl Default for Settings {
@@ -87,6 +83,9 @@ impl Default for Settings {
             enabled: false,
             provider: Provider::Google,
             key: String::new(),
+            key_kept: false,
+            key_problem: String::new(),
+            key_in_file: String::new(),
             url: String::new(),
             receive: "en".into(),
             inbound_source: AUTO.into(),
@@ -113,6 +112,7 @@ impl Settings {
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
+        s.key.clone_from(&s.key_in_file);
         s.normalize();
         s
     }
@@ -152,13 +152,24 @@ impl Settings {
     #[must_use]
     pub fn has_credentials(&self) -> bool {
         !self.key.trim().is_empty()
+            || self.key_kept
             || (self.provider == Provider::Libre && !self.url.trim().is_empty())
     }
 
-    /// Anything may be sent: on, and the player's key given.
+    /// The kept key is still to be read.
+    #[must_use]
+    pub fn key_unread(&self) -> bool {
+        self.key_kept && self.key.is_empty()
+    }
+
+    /// Anything may be sent: on, the player's key given and at hand, and an address it may be
+    /// sent to.
     #[must_use]
     pub fn ready(&self) -> bool {
-        self.enabled && self.has_credentials()
+        self.enabled
+            && self.has_credentials()
+            && !self.key_unread()
+            && provider::address_ok(&self.url)
     }
 
     #[must_use]
@@ -181,8 +192,16 @@ impl Settings {
                 }
                 p => format!("Enter your {} API key under Settings.", p.name()),
             })
+        } else if !provider::address_ok(&self.url) {
+            Some(provider::NOT_SECURE.into())
         } else if !self.enabled {
             Some("Chat Translate is disabled.".into())
+        } else if self.key_unread() {
+            Some(if self.key_problem.is_empty() {
+                "Pyreal is reading your saved API key.".into()
+            } else {
+                self.key_problem.clone()
+            })
         } else {
             None
         }
@@ -214,6 +233,33 @@ mod tests {
             ..libre
         }
         .ready());
+        let elsewhere = Settings {
+            enabled: true,
+            key: "mine".into(),
+            url: "http://translate.example.org".into(),
+            ..Settings::default()
+        };
+        assert!(!elsewhere.ready(), "the key would go in the clear");
+        assert!(elsewhere.why_not().unwrap().contains("https://"));
+    }
+
+    #[test]
+    fn private_channels_are_off_until_ticked() {
+        use Channel as C;
+        let s = Settings::default();
+        for c in [
+            C::Local,
+            C::Tell,
+            C::Fellowship,
+            C::Allegiance,
+            C::Patron,
+            C::Vassals,
+            C::Covassals,
+            C::Monarch,
+        ] {
+            assert!(!s.listens(c) && !s.sends(c), "{c:?}");
+        }
+        assert!(s.listens(C::General) && s.sends(C::General));
     }
 
     #[test]
@@ -222,12 +268,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let s = Settings {
             receive: "xx".into(),
-            key: "k".into(),
+            key: "secret-key".into(),
+            key_kept: true,
             ..Settings::default()
         };
         s.save(&dir);
+        let text = std::fs::read_to_string(dir.join(FILE)).unwrap();
+        assert!(!text.contains("secret-key"), "{text}");
         let back = Settings::load(&dir);
-        assert_eq!((back.receive.as_str(), back.key.as_str()), ("en", "k"));
+        assert_eq!((back.receive.as_str(), back.key.as_str()), ("en", ""));
+        assert!(back.key_unread() && back.has_credentials() && !back.ready());
+        // An earlier version's file, its key in plain text: kept there until the store has it.
+        std::fs::write(dir.join(FILE), r#"{"enabled":true,"key":"old-key"}"#).unwrap();
+        let old = Settings::load(&dir);
+        assert!(old.key == "old-key" && old.ready() && !old.key_kept);
+        old.save(&dir);
+        assert_eq!(Settings::load(&dir).key, "old-key");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

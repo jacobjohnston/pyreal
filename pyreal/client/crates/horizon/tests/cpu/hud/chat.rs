@@ -1091,6 +1091,7 @@ fn a_typed_line_goes_to_chat_translate_only_while_it_translates_what_is_typed() 
     t.settings.enabled = true;
     t.settings.outbound = true;
     t.settings.key = "k".into();
+    t.settings.send |= pyreal_horizon::ui::panels::translate::channels::Channel::Fellowship.bit();
     h.ui.options.rynthsuite = false;
     h.ui.windows.rynthsuite = false;
     h.frame(&state);

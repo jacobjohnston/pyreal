@@ -1,7 +1,7 @@
 //! RynthSuite's Chat Translate (RynthAi's `Translate` folder): chat translated through Google
 //! Cloud Translation, DeepL or LibreTranslate with the player's own key. Off by default, with no
 //! key shipped: nothing leaves the client until the player turns it on and gives their key
-//! ([`settings::Settings::ready`]). The window has the log, a compose box, the channels and the
+//! ([`settings::Settings::ready`]). The host keeps the key ([`KeyAsk`]). The window has the log, a compose box, the channels and the
 //! settings; `/ra translate` as RynthAi has it. The client sends the requests ([`engine::Call`]).
 
 pub mod channels;
@@ -48,12 +48,39 @@ enum Pick {
     ComposeChannel,
 }
 
+/// What is asked of the host's secret store, which holds the player's key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyAsk {
+    Read,
+    /// Keep this key; an empty one is forgotten.
+    Keep(String),
+}
+
+/// The secret store's answer to a [`KeyAsk`]; an error is a sentence for the player.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyAnswer {
+    Read(Result<Option<String>, String>),
+    /// The key it was asked to keep, and whether it did.
+    Kept(String, Result<(), String>),
+}
+
 /// Chat Translate's state: its settings, the translator and the window.
 #[derive(Debug, Default)]
 pub struct Translate {
     dir: Option<PathBuf>,
     pub settings: Settings,
     pub engine: Engine,
+    /// What the host's secret store is asked, for it to take.
+    pub key_asks: Vec<KeyAsk>,
+    /// The key as the store last had it, or was last asked to keep it.
+    key_stored: String,
+    key_reading: bool,
+    /// The asks not answered yet.
+    key_out: usize,
+    /// The key's box is being typed in: the key is kept once that is done.
+    key_typing: bool,
+    /// The window's Settings tab was shown, which shows the key.
+    key_shown: bool,
     who: Option<String>,
     tab: usize,
     pick: Option<(Pick, Rect)>,
@@ -122,7 +149,11 @@ impl Translate {
             self.dir = dir.map(Path::to_path_buf);
             self.settings = dir.map(Settings::load).unwrap_or_default();
             self.engine.reset(&self.settings);
+            self.key_asks.clear();
+            self.key_stored.clear();
+            self.key_reading = false;
         }
+        self.follow_key(on);
         let wall = if state.wall > 0 {
             state.wall
         } else {
@@ -154,6 +185,62 @@ impl Translate {
         out.append(&mut self.engine.said);
     }
 
+    /// Asks the host to read the kept key once it is needed, and to keep one typed.
+    fn follow_key(&mut self, on: bool) {
+        let typing = std::mem::take(&mut self.key_typing);
+        let shown = std::mem::take(&mut self.key_shown);
+        let s = &mut self.settings;
+        if s.key_unread() && self.key_stored.is_empty() {
+            if on && (s.enabled || shown) && !self.key_reading && s.key_problem.is_empty() {
+                self.key_reading = true;
+                self.key_out += 1;
+                self.key_asks.push(KeyAsk::Read);
+            }
+        } else if !typing && s.key != self.key_stored {
+            self.key_stored.clone_from(&s.key);
+            s.key_kept &= !s.key.is_empty();
+            self.key_out += 1;
+            self.key_asks.push(KeyAsk::Keep(s.key.trim().to_owned()));
+        }
+    }
+
+    /// Whether the host's secret store still owes an answer.
+    #[must_use]
+    pub const fn key_waiting(&self) -> bool {
+        self.key_out > 0
+    }
+
+    /// The host's answer to a [`KeyAsk`].
+    pub fn key_answer(&mut self, a: KeyAnswer) {
+        self.key_out = self.key_out.saturating_sub(1);
+        let s = &mut self.settings;
+        match a {
+            KeyAnswer::Read(r) => {
+                self.key_reading = false;
+                match r {
+                    // One typed meanwhile stands.
+                    _ if !s.key.is_empty() => {}
+                    Ok(Some(key)) => {
+                        self.key_stored.clone_from(&key);
+                        s.key = key;
+                    }
+                    Ok(None) => s.key_kept = false,
+                    Err(why) => s.key_problem = why,
+                }
+            }
+            KeyAnswer::Kept(key, Ok(())) => {
+                s.key_kept = !key.is_empty();
+                s.key_in_file.clear();
+                s.key_problem.clear();
+            }
+            KeyAnswer::Kept(_, Err(why)) => {
+                self.engine.last_error.clone_from(&why);
+                s.key_problem = why;
+            }
+        }
+        self.save();
+    }
+
     /// The client's answer to a request.
     pub fn answer(&mut self, a: Answer, time: f64) {
         self.engine.answer(&self.settings, a, now_unix(), time);
@@ -173,6 +260,7 @@ impl Translate {
         match verb.as_str() {
             "on" => {
                 s.enabled = true;
+                s.key_problem.clear();
                 said.push(match s.why_not() {
                     Some(why) => format!("{ECHO} Translation is enabled but unavailable. {why}"),
                     None => format!("{ECHO} Translation enabled. {}", self.status_line()),
@@ -313,6 +401,8 @@ impl Translate {
         let enabled = self.settings.enabled;
         if let Some(v) = flat::check(ui, "enabled", on_r, "Translate Chat", enabled, Look::Plain) {
             self.settings.enabled = v;
+            // Turning it on reads a key that could not be read before again.
+            self.settings.key_problem.clear();
         }
         if ui.ctx.over_quiet(&on_r) {
             let mut lines = vec![
@@ -634,7 +724,7 @@ impl Translate {
         let row_h = ui.px(22.0);
         let dim = ui.style(Face::Narrow11, t.dim, 0.0);
         let note =
-            "Listen translates incoming messages on a channel. Send translates outgoing messages.";
+            "Listen translates incoming messages. Send translates outgoing messages. Private channels start off.";
         ui.text_clipped(dim, area.x, area.y, ui.px(flat::ROW_H), note, area);
         let mut y = area.y + ui.px(flat::ROW_H) + gap;
         let keys = [
@@ -753,6 +843,8 @@ impl Translate {
         }
         y += ctl + gap;
         // The key.
+        self.key_shown = true;
+        self.key_typing = *focus == KEY_FIELD;
         ui.text(text, area.x, y, ctl, "API Key");
         let show_w = ui.px(64.0);
         let key_r = Rect::new(field_x, y, field_w - show_w - gap, ctl);
@@ -795,7 +887,7 @@ impl Translate {
                 "API Key",
                 &[
                     "Enter your own API key for the selected service. Pyreal does not include one.",
-                    "Pyreal stores the key in plain text in horizon-translate.json in the settings folder.",
+                    "Pyreal keeps the key with your saved passwords, in your system's password store.",
                 ],
             );
         }
@@ -833,6 +925,7 @@ impl Translate {
                 &[
                     "Leave blank to use the service's default address.",
                     "Enter the address of your LibreTranslate server, such as http://localhost:5000.",
+                    provider::NOT_SECURE,
                 ],
             );
         }
