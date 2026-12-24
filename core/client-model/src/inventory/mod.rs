@@ -1,5 +1,6 @@
 //! Containment, slots, the request senders, wield/wear legality and salvage.
 
+pub mod corpse_loot;
 pub mod counts;
 pub mod equip;
 pub mod equip_set;

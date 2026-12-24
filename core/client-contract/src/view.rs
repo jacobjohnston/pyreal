@@ -47,6 +47,15 @@ impl Vital {
     pub const ALL: [Self; 3] = [Self::Health, Self::Stamina, Self::Mana];
 }
 
+/// Whether a corpse has been opened by this client, and what it last saw in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CorpseLoot {
+    Unopened,
+    /// Opened, with this many items left in it: never 0.
+    Items(usize),
+    Empty,
+}
+
 /// One radar row, reduced to what the drawing code reads.
 ///
 /// The original client stores an object reference, color and blip shape together.

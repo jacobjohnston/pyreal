@@ -380,6 +380,75 @@ def bag():
     return body, detail
 
 
+# The corpse's loot icons: a tied sack, one with things in it and an empty one. An open sack's
+# third part is the inside seen through its mouth, darkened after the tone.
+SACK = ("M112 158 Q44 214 44 282 Q44 352 192 354 Q340 352 340 282 Q340 214 272 158 Z")
+MOUTH = (192, 152, 104, 34)
+
+
+def loot_tied():
+    # The neck drawn tight under a flared mouth, a thick cord round it with its ends hanging.
+    body = ('<path d="M124 40 Q158 62 192 44 Q226 62 260 40 Q268 84 224 118 L224 134 Q340 188 340 276 '
+            'Q340 352 192 354 Q44 352 44 276 Q44 188 160 134 L160 118 Q116 84 124 40 Z" fill="white"/>'
+            f'<rect x="142" y="110" width="100" height="34" rx="15" {W}/>')
+    ends = "M232 138 Q262 160 256 206 M232 138 Q290 150 298 196"
+    detail = (line(146, 110, 238, 110, 7) + line(146, 144, 238, 144, 7)
+              + line(172, 60, 180, 104, 6) + line(212, 60, 204, 104, 6)
+              + '<path d="M150 168 Q92 226 104 312" fill="none" stroke="white" stroke-width="7"/>'
+              + '<path d="M192 160 Q182 240 194 312" fill="none" stroke="white" stroke-width="6"/>'
+              + '<path d="M262 236 Q292 268 278 314" fill="none" stroke="white" stroke-width="7"/>'
+              + f'<path d="{ends}" fill="none" stroke="white" stroke-width="26"/>'
+              + f'<path d="{ends}" fill="none" stroke="black" stroke-width="13"/>')
+    return body, detail
+
+
+def loot_items():
+    # A sword's hilt, a gem and a coin stand out of the mouth, its near lip in front of them.
+    def turned(*pts):
+        return rotated(pts, -20, 132, 180)
+
+    hilt = (f'<polygon points="{turned((119, 40), (145, 40), (145, 190), (119, 190))}" {W}/>'
+            f'<polygon points="{turned((78, 96), (186, 96), (186, 122), (78, 122))}" {W}/>')
+    px, py = (float(v) for v in turned((132, 34)).split(","))
+    hilt += f'<circle cx="{px}" cy="{py}" r="22" {W}/>'
+    gem = f'<polygon points="182,44 230,44 260,82 206,170 152,82" {W}/>'
+    coin = f'<circle cx="272" cy="136" r="46" {W}/>'
+    x, y, w, h = MOUTH[0], MOUTH[1] + 20, MOUTH[2] + 16, MOUTH[3] + 10
+    body = f'<path d="{SACK}" {W}/><ellipse cx="{x}" cy="{y}" rx="{w}" ry="{h}" {W}/>' + hilt + gem + coin
+    # What the things hide of the mouth behind them, then the lip and the sack over their feet.
+    rim = f'<ellipse cx="{x}" cy="{y}" rx="{w}" ry="{h}" fill="none" stroke="white" stroke-width="6"/>'
+    black = 'fill="black"'
+    edge = 'fill="none" stroke="white" stroke-width="7"'
+    front = (f'<path d="M{x - w} {y} A{w} {h} 0 0 0 {x + w} {y} L{x + w} 384 L{x - w} 384 Z" {black}/>'
+             f'<path d="M{x - w + 18} {y + 4} A{w - 18} {h - 14} 0 0 0 {x + w - 18} {y + 4} '
+             f'L{x + w} {y} A{w} {h} 0 0 1 {x - w} {y} Z" {black}/>')
+    detail = (rim + hilt.replace(W, black) + coin.replace(W, black) + coin.replace(W, edge)
+              + '<circle cx="272" cy="136" r="28" fill="none" stroke="white" stroke-width="6"/>'
+              + f'<polyline points="{turned((78, 124), (186, 124))}" {edge}/><polyline points="{turned((78, 94), (186, 94))}" {edge}/>'
+              + f'<polyline points="{turned((119, 58), (145, 58))}" {edge}/>'
+              + gem.replace(W, black) + gem.replace(W, edge)
+              + line(152, 82, 260, 82, 6) + line(188, 82, 206, 164, 5) + line(224, 82, 206, 164, 5)
+              + front + ellipse_arc(x, y, w - 14, h - 12, 0.1, math.pi - 0.1, 7) + ellipse_arc(x, y, w, h, 0, math.pi, 8)
+              + '<path d="M104 236 Q88 272 106 322" fill="none" stroke="white" stroke-width="7"/>'
+              + '<path d="M280 236 Q296 272 278 322" fill="none" stroke="white" stroke-width="7"/>'
+              + '<path d="M192 244 Q184 280 194 316" fill="none" stroke="white" stroke-width="6"/>')
+    hollow = (f'<ellipse cx="{x}" cy="{y}" rx="{w - 18}" ry="{h - 14}" {W}/>'
+              + "".join(t.replace(W, f'{black} stroke="black" stroke-width="8"') for t in (hilt, gem, coin)))
+    return body, detail, hollow
+
+
+def loot_empty():
+    # The mouth gapes on a dark inside, and the sides have sunk.
+    body = ('<path d="M80 150 Q92 214 60 262 Q24 322 74 344 Q132 358 192 354 Q252 358 310 344 '
+            'Q360 322 324 262 Q292 214 304 150 Z" fill="white"/>' + '<ellipse cx="192" cy="146" rx="122" ry="54" fill="white"/>')
+    detail = (ellipse_arc(192, 150, 122, 54, 0, math.pi, 8)
+              + '<path d="M112 216 Q134 262 94 316" fill="none" stroke="white" stroke-width="8"/>'
+              + '<path d="M272 216 Q250 262 290 316" fill="none" stroke="white" stroke-width="8"/>'
+              + '<path d="M150 236 Q196 276 236 244" fill="none" stroke="white" stroke-width="7"/>'
+              + '<path d="M140 304 Q196 330 246 300" fill="none" stroke="white" stroke-width="7"/>')
+    return body, detail, '<ellipse cx="192" cy="142" rx="100" ry="36" fill="white"/>'
+
+
 # RynthSuite's R, from Barlow Semi Condensed Bold as its dashboard writes RYNTH (Copyright 2017
 # The Barlow Project Authors, SIL Open Font License 1.1), scaled to the icon.
 RYNTH_R = ("M231 348 L184 221 Q183 220 182 220 L153 220 Q151 220 151 222 L151 347 Q151 350 149 351 "
@@ -637,7 +706,9 @@ ICONS = {"coins": coins, "hourglass": hourglass, "luminance": luminance, "stamp"
          # The front door's notice of a newer release.
          "update": update,
          # In red, for a step that cannot be taken back.
-         "bin-red": waste_bin}
+         "bin-red": waste_bin,
+         # A selected corpse's loot, on the target bar.
+         "loot-tied": loot_tied, "loot-items": loot_items, "loot-empty": loot_empty}
 # The Spellbook's level filters, etched into each level's spell background.
 ETCHED = {f"numeral-{n.lower()}": (lambda n=n: numeral(n))
           for n in ("I", "II", "III", "IV", "V", "VI", "VII", "VIII")}
@@ -706,7 +777,7 @@ def equalize(light, mask, out):
 
 
 def make(name, ramp):
-    body, detail = ICONS[name]()
+    body, detail, *hollow = ICONS[name]()
     w = f"{WORK}/{name}"
     with open(f"{w}.svg", "w") as f:
         f.write(f'<svg xmlns="http://www.w3.org/2000/svg" width="{N}" height="{N}">{body}</svg>')
@@ -725,6 +796,12 @@ def make(name, ramp):
     run(f"magick {w}-le.png {w}-grit.png -compose overlay -define compose:args=14 -composite "
         f"{w}-mot.png -compose overlay -define compose:args=7 -composite {w}-lg.png")
     run(f"magick {w}-lg.png {ramp} -clut {w}-c.png")
+    if hollow:
+        with open(f"{w}-i.svg", "w") as f:
+            f.write(f'<svg xmlns="http://www.w3.org/2000/svg" width="{N}" height="{N}">'
+                    f'<rect width="{N}" height="{N}" fill="black"/>{hollow[0]}</svg>')
+        run(f'magick {w}-c.png \\( -size {N}x{N} xc:"#1e0c03" \\( {w}-i.svg -colorspace gray -alpha off -blur 0x4 '
+            f'-evaluate multiply 0.92 \\) -alpha off -compose copyopacity -composite \\) -compose over -composite {w}-c.png')
     run(f"magick {w}-a.png -morphology dilate disk:6 -blur 0x1.5 {w}-rim.png")
     run(f'magick -size {N}x{N} xc:"#1e0c03" {w}-rim.png -alpha off -compose copyopacity -composite {w}-rimc.png')
     run(f"magick {w}-c.png {w}-a.png -alpha off -compose copyopacity -composite {w}-face.png")

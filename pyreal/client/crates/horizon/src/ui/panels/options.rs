@@ -199,6 +199,11 @@ pub const MONSTER_WEAKNESSES_CAPTION: &str = "Show Monster Weaknesses";
 const MONSTER_WEAKNESSES_NOTE: &str =
     "Hover over a monster's target bar or check Spawns in the Journal to see which damage types work best, when known.";
 
+/// The caption of the corpse loot's row, under the monster weaknesses, and what it does.
+pub const CORPSE_LOOT_CAPTION: &str = "Show Corpse Loot";
+const CORPSE_LOOT_NOTE: &str =
+    "Show a bag beside a selected corpse's name. It is tied until you open the corpse, then shows how many items were left when you last looked.";
+
 /// The caption of the spell dimming row, under loot sorting, and what it does.
 const SPELL_DIMMING_CAPTION: &str = "Dim Unready Spells";
 const SPELL_DIMMING_NOTE: &str =
@@ -332,6 +337,8 @@ pub struct OptionsState {
     pub vendor_terms: bool,
     /// Whether monsters' weaknesses are shown.
     pub monster_weaknesses: bool,
+    /// Whether a selected corpse's name has its loot icon.
+    pub corpse_loot: bool,
     /// Whether windows can be popped out, and whether the host offers it at all.
     pub allow_popouts: bool,
     pub popouts_host: bool,
@@ -2726,7 +2733,8 @@ impl Windows {
                     | Line::ServerInterfaces
                     | Line::AnnouncePlaces
                     | Line::VendorTerms
-                    | Line::MonsterWeaknesses => {
+                    | Line::MonsterWeaknesses
+                    | Line::CorpseLoot => {
                         let page = &self.options_page;
                         let (caption, note, key, was) = match line {
                             Line::RarityColours => (
@@ -2758,6 +2766,12 @@ impl Windows {
                                 MONSTER_WEAKNESSES_NOTE,
                                 crate::options::MONSTER_WEAKNESSES_KEY,
                                 page.monster_weaknesses,
+                            ),
+                            Line::CorpseLoot => (
+                                CORPSE_LOOT_CAPTION,
+                                CORPSE_LOOT_NOTE,
+                                crate::options::CORPSE_LOOT_KEY,
+                                page.corpse_loot,
                             ),
                             _ => (
                                 SERVER_INTERFACES_CAPTION,
@@ -3606,6 +3620,8 @@ enum Line {
     VendorTerms,
     /// Whether monsters' weaknesses are shown.
     MonsterWeaknesses,
+    /// Whether a selected corpse's name has its loot icon.
+    CorpseLoot,
     /// Whether spell bar slots dim when a spell cannot be cast.
     SpellDimming,
     /// Whether the ammunition slot shows over the stance button.
@@ -3983,6 +3999,7 @@ fn sheet_lines(page: PageId, state: &GameState) -> Vec<(usize, Line)> {
                 Line::VendorTerms,
                 Line::SkillFormulas,
                 Line::MonsterWeaknesses,
+                Line::CorpseLoot,
                 Line::EquipmentSets,
                 Line::DeathRecap,
                 Line::ServerInterfaces,

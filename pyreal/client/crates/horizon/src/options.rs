@@ -95,6 +95,8 @@ pub struct HorizonOptions {
     pub vendor_terms: bool,
     /// The selected monster's bar and the Journal's Spawns tab say what gets through to it.
     pub monster_weaknesses: bool,
+    /// A selected corpse's name has an icon that says whether it was opened and what is left.
+    pub corpse_loot: bool,
     /// Item Counts shows on the HUD.
     pub item_counts: bool,
     /// New loot goes into the packs its rules name.
@@ -190,6 +192,7 @@ impl Default for HorizonOptions {
             announce_places: true,
             vendor_terms: true,
             monster_weaknesses: true,
+            corpse_loot: true,
             item_counts: false,
             sort_loot: false,
             effects_ending: crate::ui::hud::effects_ending::EndingSoon::OneMinute,
@@ -380,6 +383,7 @@ impl HorizonOptions {
                 ANNOUNCE_PLACES_KEY => o.announce_places = parse_switch(value),
                 VENDOR_TERMS_KEY => o.vendor_terms = parse_switch(value),
                 MONSTER_WEAKNESSES_KEY => o.monster_weaknesses = parse_switch(value),
+                CORPSE_LOOT_KEY => o.corpse_loot = parse_switch(value),
                 "item-counts" => o.item_counts = parse_switch(value),
                 "sort-loot" => o.sort_loot = parse_switch(value),
                 "effects-ending" => {
@@ -513,6 +517,7 @@ compare-worn={}
 {ANNOUNCE_PLACES_KEY}={}
 {VENDOR_TERMS_KEY}={}
 {MONSTER_WEAKNESSES_KEY}={}
+{CORPSE_LOOT_KEY}={}
 item-counts={}
 sort-loot={}
 effects-ending={}
@@ -565,6 +570,7 @@ key-layout={}
             self.announce_places,
             self.vendor_terms,
             self.monster_weaknesses,
+            self.corpse_loot,
             self.item_counts,
             self.sort_loot,
             self.effects_ending.word(),
@@ -729,6 +735,9 @@ pub const VENDOR_TERMS_KEY: &str = "vendor-terms";
 /// The Show Monster Weaknesses switch's key.
 pub const MONSTER_WEAKNESSES_KEY: &str = "monster-weaknesses";
 
+/// The Show Corpse Loot switch's key.
+pub const CORPSE_LOOT_KEY: &str = "corpse-loot";
+
 /// The Character Backup switch's key.
 pub const CHARACTER_BACKUP_KEY: &str = "character-backup";
 
@@ -746,7 +755,7 @@ pub const RYNTHSUITE_KEY: &str = "rynthsuite";
 
 /// The settings file's keys the Interface tab shows, but the combat numbers'
 /// ([`crate::ui::combat_numbers::KEYS`]) and the radar's ([`crate::ui::awareness::KEYS`]).
-pub const INTERFACE_KEYS: [&str; 30] = [
+pub const INTERFACE_KEYS: [&str; 31] = [
     "scale",
     CURSOR_SIZE_KEY,
     "colour-scheme",
@@ -765,6 +774,7 @@ pub const INTERFACE_KEYS: [&str; 30] = [
     ANNOUNCE_PLACES_KEY,
     VENDOR_TERMS_KEY,
     MONSTER_WEAKNESSES_KEY,
+    CORPSE_LOOT_KEY,
     "item-counts",
     "sort-loot",
     "effects-ending",
@@ -946,6 +956,16 @@ mod tests {
                 HorizonOptions::interface_defaults().contains(&(key.to_owned(), "true".to_owned()))
             );
         }
+    }
+
+    #[test]
+    fn show_corpse_loot_starts_on_and_saved_off_stays_off() {
+        assert!(HorizonOptions::default().corpse_loot);
+        assert!(HorizonOptions::parse("rynthsuite=true\nsettings-version=2\n").corpse_loot);
+        assert!(INTERFACE_KEYS.contains(&CORPSE_LOOT_KEY));
+        let off = HorizonOptions::parse("corpse-loot=false\n");
+        assert!(!off.corpse_loot);
+        assert!(!HorizonOptions::parse(&off.to_text()).corpse_loot);
     }
 
     #[test]

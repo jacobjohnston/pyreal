@@ -461,14 +461,16 @@ fn the_rynthsuite_box_is_ticked_by_default_and_unticking_it_saves_it_off() {
 #[test]
 fn the_interface_tab_s_feature_boxes_are_ticked_with_tooltips_and_untick_to_off() {
     use pyreal_horizon::ui::panels::options::{
-        ANNOUNCE_PLACES_CAPTION, EQUIPMENT_SETS_CAPTION, MONSTER_WEAKNESSES_CAPTION,
-        RARITY_COLOURS_CAPTION, SERVER_INTERFACES_CAPTION, VENDOR_TERMS_CAPTION,
+        ANNOUNCE_PLACES_CAPTION, CORPSE_LOOT_CAPTION, EQUIPMENT_SETS_CAPTION,
+        MONSTER_WEAKNESSES_CAPTION, RARITY_COLOURS_CAPTION, SERVER_INTERFACES_CAPTION,
+        VENDOR_TERMS_CAPTION,
     };
     let state = in_world();
     let mut h = options_on("Interface", &state);
     let page = &h.ui.windows.options_page;
     assert!(page.rarity_colours && page.equipment_sets && page.server_interfaces);
     assert!(page.announce_places && page.vendor_terms && page.monster_weaknesses);
+    assert!(page.corpse_loot);
     for (caption, key, tip) in [
         (
             RARITY_COLOURS_CAPTION,
@@ -500,6 +502,11 @@ fn the_interface_tab_s_feature_boxes_are_ticked_with_tooltips_and_untick_to_off(
             "monster-weaknesses",
             "Hover over a monster's target bar or check Spawns in the Journal to see which damage types work best, when known.",
         ),
+        (
+            CORPSE_LOOT_CAPTION,
+            "corpse-loot",
+            "Show a bag beside a selected corpse's name. It is tied until you open the corpse, then shows how many items were left when you last looked.",
+        ),
     ] {
         scroll_to(&mut h, &state, caption);
         let r = control(&h, caption);
@@ -520,6 +527,7 @@ fn the_interface_tab_s_feature_boxes_are_ticked_with_tooltips_and_untick_to_off(
     assert_eq!(ANNOUNCE_PLACES_CAPTION, "Announce Discovered Places");
     assert_eq!(VENDOR_TERMS_CAPTION, "Show Vendor Terms");
     assert_eq!(MONSTER_WEAKNESSES_CAPTION, "Show Monster Weaknesses");
+    assert_eq!(CORPSE_LOOT_CAPTION, "Show Corpse Loot");
 }
 
 /// A saved off unticks each feature's box.
@@ -527,7 +535,7 @@ fn the_interface_tab_s_feature_boxes_are_ticked_with_tooltips_and_untick_to_off(
 fn saved_feature_switches_off_show_their_boxes_unticked() {
     let state = in_world();
     let mut h = Harness::new(HorizonOptions::parse(
-        "rarity-colours=false\nequipment-sets=false\nserver-interfaces=false\nannounce-places=false\nvendor-terms=false\nmonster-weaknesses=false\n",
+        "rarity-colours=false\nequipment-sets=false\nserver-interfaces=false\nannounce-places=false\nvendor-terms=false\nmonster-weaknesses=false\ncorpse-loot=false\n",
     ));
     h.frame(&state);
     h.ui.windows.open(WindowId::Options, -1.0);
@@ -535,6 +543,7 @@ fn saved_feature_switches_off_show_their_boxes_unticked() {
     let page = &h.ui.windows.options_page;
     assert!(!page.rarity_colours && !page.equipment_sets && !page.server_interfaces);
     assert!(!page.announce_places && !page.vendor_terms && !page.monster_weaknesses);
+    assert!(!page.corpse_loot);
 }
 
 /// A saved off starts RynthSuite off, its windows not offered.

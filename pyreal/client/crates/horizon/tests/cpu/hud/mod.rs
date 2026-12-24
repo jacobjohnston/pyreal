@@ -6,6 +6,7 @@ mod chat_enter;
 mod combat_ammo;
 mod combat_numbers;
 mod corpse;
+mod corpse_loot;
 pub(crate) mod cross;
 mod death_recap;
 mod default_places;

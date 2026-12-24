@@ -89,6 +89,7 @@
 //! never printed.
 
 use crate::common::workspace_root;
+use pyreal_client_contract::view::CorpseLoot;
 
 use std::path::PathBuf;
 
@@ -1229,6 +1230,10 @@ fn the_death_sequence_from_the_fight_to_the_vitae_wearing_off() {
         !s.app.objects().world.has_corpse_been_opened(CORPSE),
         "the corpse-opened flag is false until the contents arrive"
     );
+    assert_eq!(
+        s.app.objects().world.corpse_loot(CORPSE),
+        Some(CorpseLoot::Unopened)
+    );
     s.feed_to(IDX_CORPSE_CONTENTS_DONE);
     s.settle(6);
     let contents = s
@@ -1239,6 +1244,10 @@ fn the_death_sequence_from_the_fight_to_the_vitae_wearing_off() {
         .map(|i| i.items.len())
         .unwrap_or(0);
     assert_eq!(contents, 11, "the eleven profiles the `0x0196` carried");
+    assert_eq!(
+        s.app.objects().world.corpse_loot(CORPSE),
+        Some(CorpseLoot::Items(11))
+    );
     let opened = s.app.objects().world.has_corpse_been_opened(CORPSE);
     let ground = s.app.objects().world.ground_object;
     eprintln!("link 9  corpse holds {contents} items, opened={opened}, ground={ground:?}");
