@@ -7,6 +7,38 @@ and the versions follow [Semantic Versioning](https://semver.org/). While the ve
 
 ## [Unreleased]
 
+## [0.5.7-preview.2] - 2026-12-23
+
+### Added
+
+- A selected corpse has a bag beside its name that shows whether you have looted it. The bag is tied until you open the corpse. After that it is open with things in it and a count of the items left, or open and empty. Hover over it to read which. The count is what you last saw in the corpse, so it changes when you open the corpse again if someone else took something. Turn it off with Show Corpse Loot on the Interface tab.
+- The Low-Power Mode card shows your character's burden, as a share of what they can carry. It turns orange when your character is overloaded, as the burden gauge in the Inventory window does.
+- Recall spells say where they lead. Point at Primary or Secondary Portal Recall, Lifestone Recall, Portal Recall, Lifestone Sending or a spell that summons your tied portal, on the spell bar, a shortcut or in your spellbook, and the tooltip names the town or dungeon with its coordinates, such as Destination: Arwic (33.5N 56.8E). The three tie spells say what you are tied to now. Pyreal learns this as you tie, recall and use portals, and keeps it for each character on each world. It uses the names of the world you are on, so a lifestone in a world's own marketplace reads Marketplace. A place Pyreal doesn't know yet isn't shown until you tie or recall again.
+
+### Changed
+
+- The base art pack is Enhanced Environment 0.6.5. Tuskers, the Tusker King and the snow tuskers have relief in their fur, faces and armor, and their steel plates, studs and rings shine as metal.
+
+### Fixed
+
+- Auto-Combat attacks while you move your character, as RynthAi does. It used to wait until 3 seconds after you last ran or turned, so monsters often struck first. A bow, crossbow or thrown weapon shoots when you stop running. Its own walking still waits for those 3 seconds.
+- You can cast a spell by hand while RynthSuite runs. It waits until 3 seconds after your last cast, as RynthAi does, so your next cast is no longer refused with "You're too busy!". An emergency heal still goes.
+- RynthSuite's combat steps up once to a monster that strikes at your character and that your swings don't reach. When the step up brings no blow, your character sends the attack again, then goes to peace mode and back, until a blow lands. It used to step up again and again, and could swing beside a door for minutes without landing a blow.
+- Pyreal learns your portal and lifestone ties as you make them on ACE worlds such as DreamWeave. It used to miss them there, so Navigate didn't know where those recalls lead until you used one.
+- Navigate no longer expects Portal Recall to return to a portal that the spell can't return to, such as many dungeon and quest portals. When you walk into a portal, Portal Recall follows that one too.
+- When you tie to a portal Pyreal has never seen you use, it forgets where that recall led before. It also forgets a recall that the world says has no tie.
+- RynthSuite's looting opens a kill's corpse as soon as the corpse appears, as RynthAi does. Before, your character stood still until 4 seconds after the last blow it took, even when the monster that dealt it was dead. Looting still waits while a living monster is attacking your character.
+- A creature wrapped in frost, such as a Glacial Knight, shows through its frost as in retail. The frost was drawn as thick as a frost elemental's body, which hid the creature.
+- A creature wrapped in fire, such as a burning knight, shows its flames as in retail. Its limbs hid most of them, and the fire's light came from inside its body.
+- A creature or player that changes one piece of clothing keeps the rest of its look. When it came back into view later, the pieces the change didn't name could be missing.
+- The bar for your selected object counts a stack and names it in the plural, such as 25 Arrows, as in retail. For your pyreals it also shows the total you carry.
+- On 1999 worlds, raised attributes show their real value on servers that send the starting part of an attribute. It was counted twice.
+- On 1999 worlds, the update bar fills while a data update downloads. The screen said Connecting until the download was over.
+- On 1999 worlds, an item you buy, make or are given is yours at once, so you can use it right away, and spell components bought that way are counted.
+- On 1999 worlds, the help texts of character creation no longer end in a stray character.
+- Ground pictures that a world serves from data files of 2005 to 2009 have their right colors. Red and blue were swapped.
+- Lightning crackling over a creature lights the creature and the ground around it in its own color. With Enhanced Spell Effects on, forked arcs also jump between its sparks, and their flashes light it.
+
 ## [0.5.7-preview.1] - 2026-12-23
 
 ### Added
@@ -2347,7 +2379,8 @@ work.
 - Far terrain pipelines are made once, and the ray scene gathers nearby statics once a frame.
 - Startup makes its pipelines side by side on several threads, warms up the ray-tracing builders in the background, and keeps a Vulkan pipeline cache in the settings folder, so a first launch on Windows reaches the world about twice as fast and later launches sooner still. The front door says when shaders are being prepared.
 
-[Unreleased]: https://github.com/jacobjohnston/pyreal/compare/v0.5.7-preview.1...HEAD
+[Unreleased]: https://github.com/jacobjohnston/pyreal/compare/v0.5.7-preview.2...HEAD
+[0.5.7-preview.2]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.5.7-preview.2
 [0.5.7-preview.1]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.5.7-preview.1
 [0.5.6]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.5.6
 [0.5.5]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.5.5
