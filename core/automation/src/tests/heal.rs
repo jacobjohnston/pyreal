@@ -1422,8 +1422,10 @@ fn health_is_topped_off_between_fights_and_kept_to_its_fight_line_in_one() {
     assert_eq!(commands(&r), [kit(GIFTED_KIT)]);
 }
 
-/// Auto-Loot with a corpse near to loot: the controller's looting turn.
-struct Looter;
+/// Auto-Loot with a corpse near to loot, before combat (Boost Loot Priority) or not.
+struct Looter {
+    boosted: bool,
+}
 
 impl crate::activity::Activity<String> for Looter {
     fn id(&self) -> &str {
@@ -1435,7 +1437,11 @@ impl crate::activity::Activity<String> for Looter {
     }
 
     fn priority(&self) -> crate::activity::Priority {
-        crate::activity::Priority::Loot
+        if self.boosted {
+            crate::activity::Priority::Buffs
+        } else {
+            crate::activity::Priority::Loot
+        }
     }
 
     fn feature(&self) -> Option<BotFeature> {
@@ -1465,18 +1471,96 @@ impl crate::activity::Activity<String> for Looter {
     }
 }
 
-// RynthAi's CheckVitals: Heal At holds in a fight only when it is no looting turn, so with a
-// corpse near to loot health is topped off before the walk to it.
+// RynthAi's BoostLootHealsToTopOff: Heal At holds in a fight unless Boost Loot Priority has the
+// corpse near go before it, when health is topped off before the walk to it.
 #[test]
-fn on_a_looting_turn_health_is_topped_off_with_a_monster_in_range() {
-    let mut c = with_kits();
-    c.health = (320, 400);
-    let mut r = fighting(&c, HealSettings::default(), Some(10.0));
-    r.auto.add(Box::new(Looter));
-    r.on(BotFeature::Loot).expect("allowed");
-    r.run(1.5, 0.5);
-    assert_eq!(commands(&r), [kit(GIFTED_KIT)]);
-    assert_eq!(r.auto.current(), Some("auto-heal"));
+fn health_is_topped_off_with_a_monster_in_range_only_when_looting_goes_before_combat() {
+    for boosted in [true, false] {
+        let mut c = with_kits();
+        c.health = (320, 400);
+        let mut r = fighting(&c, HealSettings::default(), Some(10.0));
+        r.auto.add(Box::new(Looter { boosted }));
+        r.on(BotFeature::Loot).expect("allowed");
+        r.run(1.5, 0.5);
+        let kits = if boosted {
+            vec![kit(GIFTED_KIT)]
+        } else {
+            vec![]
+        };
+        assert_eq!(commands(&r), kits, "boosted {boosted}");
+    }
+}
+
+/// A healer in melee with two wands in the pack, hurt with only spells to heal by.
+fn swordsman_with_wands() -> Character {
+    let mut c = healer(300, 0);
+    c.restoratives.clear();
+    c.caster = None;
+    c.weapon = Some(SWORD);
+    c.pack_casters = vec![WAND, WAND + 1];
+    c.stance = Stance::Melee;
+    c.health = HURT;
+    c
+}
+
+#[test]
+fn a_caster_is_left_out_after_two_failed_wields_and_never_for_the_clients_refusal() {
+    let c = swordsman_with_wands();
+    let wield = |id| String::from(Command::Wield(id));
+    let mut r = rig_with(&c, no_failsafe());
+    for why in [
+        "refused by the client: busy with an item",
+        "failed (0x0036)",
+        "failed (0x0036)",
+    ] {
+        r.after(0.5);
+        assert_eq!(commands(&r).last(), Some(&wield(WAND)));
+        r.world.answer_last(Err(why));
+        r.run(10.5, 0.5);
+    }
+    assert_eq!(commands(&r).last(), Some(&wield(WAND + 1)));
+    // Its skill is too low by the server's word: once is enough.
+    let mut r = rig_with(&c, no_failsafe());
+    r.after(0.5);
+    r.world.answer_last(Err("failed (0x0468)"));
+    r.run(11.0, 0.5);
+    assert_eq!(commands(&r), [wield(WAND), wield(WAND + 1)]);
+}
+
+#[test]
+fn a_stance_change_that_fails_is_asked_again_in_1_2_and_4_seconds() {
+    let mut c = swordsman_with_wands();
+    c.caster = Some(WAND);
+    c.weapon = None;
+    c.stance = Stance::Peace;
+    let mut r = rig_with(&c, no_failsafe());
+    r.after(0.5);
+    for (n, wait) in [(1, 1.0), (2, 2.0), (3, 4.0)] {
+        assert_eq!(commands(&r).len(), n);
+        r.world.answer_last(Err("failed (0x0036)"));
+        r.run(wait - 0.4, 0.1);
+        assert_eq!(commands(&r).len(), n, "waits {wait} s");
+        r.run(1.5, 0.1);
+    }
+    assert_eq!(commands(&r), vec![String::from(Command::Fight(true)); 4]);
+}
+
+#[test]
+fn a_stance_change_held_back_is_dropped_when_the_caster_leaves_the_hand() {
+    let mut c = swordsman_with_wands();
+    c.caster = Some(WAND);
+    c.pack_casters.clear();
+    c.weapon = None;
+    c.stance = Stance::Peace;
+    let mut r = rig_with(&c, no_failsafe());
+    r.auto.note_input(crate::InputKind::Movement);
+    r.run(2.5, 0.5);
+    assert!(commands(&r).is_empty(), "held for the player");
+    c.caster = None;
+    c.weapon = Some(SWORD);
+    set(&mut r, &c);
+    r.run(5.0, 0.5);
+    assert!(commands(&r).is_empty(), "{:?}", commands(&r));
 }
 
 /// A fighter who holds a wand only to heal is no mage: the fight does not wait for its mana.
@@ -1840,7 +1924,10 @@ fn a_caster_the_server_will_not_let_it_hold_is_left_for_the_next() {
     r.run(5.0, 0.5);
     assert_eq!(commands(&r), [wield(WAND)]);
     r.run(6.0, 0.5);
-    assert_eq!(commands(&r), [wield(WAND), wield(STAFF)]);
+    assert_eq!(commands(&r), [wield(WAND), wield(WAND)]);
+    r.world.answer_last(Err("failed (0x0036)"));
+    r.run(11.0, 0.5);
+    assert_eq!(commands(&r)[2..], [wield(STAFF)], "after two failures");
     assert!(notes(&r)
         .iter()
         .any(|n| n.starts_with("Auto-Heal could not hold a caster from the pack")));
@@ -1923,6 +2010,21 @@ fn a_kits_line_says_healed_failed_or_disrupted() {
         None
     );
     assert_eq!(KitResult::read("You heal Bob for 10 Health points."), None);
+    assert_eq!(
+        KitResult::read("You critically heal yourself for 80 Health points."),
+        Some(KitResult::Healed {
+            vital: Vital::Health,
+            amount: 80
+        })
+    );
+    assert_eq!(
+        KitResult::read("Sanya is already at full stamina!"),
+        Some(KitResult::Full(Vital::Stamina))
+    );
+    assert_eq!(
+        KitResult::read("Bob says, \"Sanya is already at full health!\""),
+        None
+    );
 }
 
 /// The rig with a kit's use answered and its line said in the same tick.
@@ -1991,6 +2093,73 @@ fn a_kit_the_game_says_healed_waits_only_for_the_vital_to_catch_up() {
     assert_eq!(commands(&r).len(), 1);
     r.run(1.0, 0.5);
     assert_eq!(commands(&r).len(), 2);
+}
+
+#[test]
+fn a_heal_spells_result_line_ends_its_wait_though_blows_outweigh_it() {
+    let mut c = healer(300, 300);
+    c.restoratives.clear();
+    c.health = (200, 400);
+    let spell = plan(&c, Vital::Health).usable[0].what.clone();
+    // (when the line comes, how long until the next cast)
+    for (before_answer, line, most) in [(true, true, 1.0), (false, true, 1.0), (false, false, 4.5)]
+    {
+        let mut r = rig(&c);
+        r.after(0.5);
+        assert_eq!(commands(&r).len(), 1);
+        let mut hurt = c.clone();
+        hurt.health.0 = 150;
+        let said = format!("You cast {spell} and restore 40 points of your health.");
+        if before_answer {
+            r.world.obs.loot_lines = vec![said.clone()];
+            set(&mut r, &hurt);
+            r.after(0.1);
+            r.world.obs.loot_lines.clear();
+        }
+        r.world.answer_last(Ok(()));
+        set(&mut r, &hurt);
+        r.after(0.1);
+        if line && !before_answer {
+            r.world.obs.loot_lines = vec![said];
+            r.after(0.1);
+            r.world.obs.loot_lines.clear();
+        }
+        let mut waited = 0.0;
+        while commands(&r).len() < 2 && waited < 8.0 {
+            r.after(0.1);
+            waited += 0.1;
+        }
+        assert!(waited <= most, "{before_answer} {line}: {waited}");
+        assert!(line || waited > 3.0, "without its line: {waited}");
+    }
+}
+
+#[test]
+fn a_heal_that_restores_nothing_reads_health_as_full_until_it_or_its_most_changes() {
+    let mut c = healer(300, 300);
+    c.restoratives.clear();
+    c.health = (360, 400);
+    let spell = plan(&c, Vital::Health).usable[0].what.clone();
+    let mut r = rig(&c);
+    r.after(0.5);
+    assert_eq!(commands(&r).len(), 1);
+    r.world.answer_last(Ok(()));
+    r.world.obs.loot_lines = vec![format!(
+        "You cast {spell} and restore 0 points of your health."
+    )];
+    r.after(0.1);
+    r.world.obs.loot_lines.clear();
+    r.run(30.0, 0.5);
+    assert_eq!(commands(&r).len(), 1, "360 of 400 is all there is");
+    c.health = (300, 400);
+    set(&mut r, &c);
+    r.after(1.0);
+    assert_eq!(commands(&r).len(), 2, "hurt under it");
+    r.world.answer_last(Ok(()));
+    c.health = (361, 400);
+    set(&mut r, &c);
+    r.run(2.0, 0.5);
+    assert_eq!(commands(&r).len(), 3, "above it, it was not the most");
 }
 
 #[test]
@@ -2838,6 +3007,42 @@ fn heal_others_casts_a_heal_on_a_fellow_under_its_line() {
     );
 }
 
+/// RynthAi's FellowVitalsBook: the next cast on a fellow waits for the server's next word of it.
+#[test]
+fn a_fellow_is_healed_again_once_its_vitals_are_heard_again_or_after_3_seconds() {
+    let c = helper();
+    for heard in [true, false] {
+        let mut r = rig_with(&c, others(50, 0, 0));
+        among(&mut r, vec![fellow(60, 300, 200, 5.0)]);
+        r.run(1.0, 0.5);
+        r.world.answer_last(Ok(()));
+        if heard {
+            among(&mut r, vec![fellow(80, 300, 200, 5.0)]);
+        }
+        r.run(1.5, 0.5);
+        assert_eq!(commands(&r).len(), if heard { 2 } else { 1 });
+        r.run(2.5, 0.5);
+        assert_eq!(commands(&r).len(), 2);
+    }
+}
+
+#[test]
+fn a_heal_on_a_fellow_refused_for_mana_leaves_auto_heals_own_spells() {
+    let mut c = helper();
+    let mut r = rig_with(&c, others(50, 0, 0));
+    among(&mut r, vec![fellow(60, 300, 200, 5.0)]);
+    r.run(1.0, 0.5);
+    r.world.answer_last(Err("failed (0x0401)"));
+    c.health = HURT;
+    set(&mut r, &c);
+    r.run(1.5, 0.5);
+    let own = plan(&c, Vital::Health).usable[0].act;
+    let Act::Cast(own) = own else {
+        panic!("{own:?}")
+    };
+    assert_eq!(commands(&r)[1..], [cast(own)]);
+}
+
 /// A fellow at 1 of its 180 health was taken for dead, so two healers beside it did nothing.
 #[test]
 fn heal_others_heals_a_fellow_whose_health_rounds_to_0_percent() {
@@ -2852,7 +3057,7 @@ fn heal_others_heals_a_fellow_whose_health_rounds_to_0_percent() {
 #[test]
 fn heal_others_is_off_by_default_and_leaves_fellows_out_of_reach_or_sight_or_dead() {
     let c = helper();
-    // Off: the switch, and the lines at 0.
+    // Off: the switch, whatever the lines.
     let lines_alone = HealSettings {
         heal_others: HealSettings::default().heal_others,
         ..others(50, 50, 50)
@@ -2863,8 +3068,8 @@ fn heal_others_is_off_by_default_and_leaves_fellows_out_of_reach_or_sight_or_dea
         r.run(5.0, 0.5);
         assert!(r.world.sent.is_empty(), "{:?}", commands(&r));
     }
-    // Beyond 20 metres, out of sight, or dead.
-    let far = fellow(150, 300, 200, 25.0);
+    // Beyond 30 metres, out of sight, or dead.
+    let far = fellow(150, 300, 200, 35.0);
     let unseen = crate::follow::Mate {
         in_view: false,
         ..fellow(150, 300, 200, 5.0)
@@ -4039,7 +4244,7 @@ fn recharge_now_says_when_nothing_is_under_its_top_off_line() {
     assert!(
         said(
             &r,
-            "The recharge found nothing to do (health 100%, stamina 100%, mana 100%, all at or over Top Off 95/0/95%)."
+            "The recharge found nothing to do (health 100%, stamina 100%, mana 100%, all at or over Top Off 95/95/95%)."
         ),
         "{:?}",
         r.lines(LineKind::Note)
@@ -4142,4 +4347,74 @@ fn health_falling_under_the_line_within_a_cast_heals_before_the_cast() {
         "75 percent and falling to about 38 within a cast"
     );
     assert!(falling(None).is_empty(), "no monster near: no cast coming");
+}
+
+/// A swordsman out of stamina with nothing to restore it, and a monster in range.
+fn worn_out() -> Character {
+    let mut c = with_kits();
+    c.skills.remove(&School::Life.skill());
+    c.restoratives.retain(|i| i.id == GIFTED_KIT);
+    c.stance = Stance::Melee;
+    c.health = (250, 400);
+    c.stamina = (0, 400);
+    c
+}
+
+/// Whether Auto-Heal keeps the turn for `c`, a monster in range striking or not.
+fn keeps_the_turn(h: &mut AutoHeal, c: &Character, striking: bool) -> bool {
+    use crate::activity::Activity;
+    let mut o = crate::Observation {
+        character: Some(Arc::new(c.clone())),
+        ..crate::Observation::default()
+    };
+    in_range(&mut o);
+    o.threat.striking = striking;
+    let view = crate::activity::View {
+        now: Duration::from_secs(100 + u64::from(c.stamina.0) * 2 + u64::from(striking)),
+        world: &o,
+    };
+    <AutoHeal as Activity<String>>::observe(h, &view);
+    <AutoHeal as Activity<String>>::want(h, &view).is_some()
+}
+
+#[test]
+fn no_kit_goes_with_no_stamina_left() {
+    let mut c = worn_out();
+    c.health = (100, 400);
+    let mut r = fighting(&c, HealSettings::default(), Some(5.0));
+    r.run(5.0, 0.5);
+    assert!(commands(&r).is_empty(), "{:?}", commands(&r));
+    c.stamina.0 = 5;
+    set(&mut r, &c);
+    r.run(2.0, 0.5);
+    assert_eq!(commands(&r), [kit(GIFTED_KIT)]);
+}
+
+#[test]
+fn a_fighter_out_of_stamina_rests_to_re_stam_at_while_nothing_strikes_it() {
+    let mut h = AutoHeal::new(HealSettings::default());
+    let mut c = worn_out();
+    assert!(keeps_the_turn(&mut h, &c, false), "it rests");
+    assert!(!keeps_the_turn(&mut h, &c, true), "struck, it fights on");
+    c.stamina.0 = 60;
+    assert!(keeps_the_turn(&mut h, &c, false), "still under 30 percent");
+    c.stamina.0 = 120;
+    assert!(!keeps_the_turn(&mut h, &c, false), "rested");
+    c.stamina.0 = 60;
+    assert!(!keeps_the_turn(&mut h, &c, false), "not worn out again yet");
+    // With Re-stam At at 0 it never rests.
+    let mut h = AutoHeal::new(HealSettings {
+        stamina_below: 0,
+        ..HealSettings::default()
+    });
+    c.stamina.0 = 0;
+    assert!(!keeps_the_turn(&mut h, &c, false));
+}
+
+#[test]
+fn stamina_is_topped_off_between_fights_by_default() {
+    let mut c = with_kits();
+    c.stamina = (370, 400);
+    let (sent, _) = first_step(&c, &HealSettings::default());
+    assert_eq!(sent, [kit(STAMINA_KIT)]);
 }

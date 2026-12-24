@@ -180,6 +180,8 @@ pub(super) struct VitalsState {
     pub gate: BTreeMap<Vital, (String, Duration)>,
     pub mana_refused_at: Option<Duration>,
     pub mana_starved_said: bool,
+    /// Out of stamina, resting to Re-stam At.
+    pub resting: bool,
     pub said_at: BTreeMap<&'static str, Duration>,
     pub kit_skill_said: String,
 }
@@ -207,6 +209,8 @@ pub(super) struct Ctx<'a> {
     pub heal_hold: bool,
     /// The mana a buff of the round under way waits for.
     pub buff_needs: Option<u32>,
+    /// A monster struck at the character lately.
+    pub struck: bool,
 }
 
 impl Ctx<'_> {
@@ -405,6 +409,12 @@ pub fn projected_health_pct(
     i64::from(cur) - whole
 }
 
+/// Out of stamina: the server refuses every kit and a swing does next to nothing.
+#[must_use]
+pub const fn exhausted(c: &Character) -> bool {
+    c.stamina.1 > 0 && c.stamina.0 == 0
+}
+
 /// A kit's name: used on oneself, never drunk.
 #[must_use]
 pub fn is_kit_name(name: &str) -> bool {
@@ -437,7 +447,7 @@ fn contains_ci(name: &str, part: &str) -> bool {
 }
 
 /// A healing kit's rank: the best first, Crude last.
-fn healing_kit_rank(name: &str) -> usize {
+pub fn healing_kit_rank(name: &str) -> usize {
     KIT_RANKS
         .iter()
         .position(|k| contains_ci(name, k))
@@ -532,7 +542,10 @@ impl AutoHeal {
 
     fn kit_skill_blocked(&self, c: &Character) -> bool {
         let trained = c.skill(HEALING).trained;
-        !trained || self.vit.kit_untrained_refusal == Some(trained) || self.vit.kit_traded
+        !trained
+            || self.vit.kit_untrained_refusal == Some(trained)
+            || self.vit.kit_traded
+            || exhausted(c)
     }
 
     /// No kit works on a character with an item of its own in a trade: none goes until it closes.
@@ -676,6 +689,9 @@ impl AutoHeal {
         if self.vit.kit_traded {
             return Err("an item of yours is in a trade".into());
         }
+        if exhausted(x.c) {
+            return Err("no kit works with no stamina left".into());
+        }
         if self
             .vit
             .kit_refused_at
@@ -712,6 +728,12 @@ impl AutoHeal {
         }
         if self.vit.kit_traded {
             return Err("an item of yours is in a trade".into());
+        }
+        if exhausted(x.c) {
+            return Err(Why {
+                text: "no kit works with no stamina left".to_owned(),
+                under_min: true,
+            });
         }
         if self
             .vit
@@ -1450,6 +1472,18 @@ impl AutoHeal {
                     s.stamina_below
                 ));
             }
+            // Out of stamina with nothing to restore it, a fighter rests to Re-stam At while
+            // nothing strikes it.
+            self.vit.resting |= exhausted(c);
+            if self.vit.resting && x.monster_near && !x.magic_fighter && !x.struck {
+                return Some(Outcome::Wait {
+                    vital: Vital::Stamina,
+                    why: "The character is out of stamina and rests while nothing strikes it."
+                        .to_owned(),
+                });
+            }
+        } else {
+            self.vit.resting = false;
         }
         None
     }

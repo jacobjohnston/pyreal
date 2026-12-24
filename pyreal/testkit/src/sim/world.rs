@@ -371,6 +371,8 @@ pub enum Happening {
     HealAsked,
     /// One of the character's blows or spells landed on, missed or was resisted by a monster.
     Struck { id: u32 },
+    /// An arc spell of the character's met a wall or a ceiling on its way to a monster.
+    Walled { id: u32 },
     /// A cast fizzled.
     Fizzled,
     /// A request was refused, with its code.
@@ -597,6 +599,9 @@ fn kill_notice(mask: u32, name: &str) -> String {
         _ => format!("You cleave {name} in twain!"),
     }
 }
+
+/// How fast an arc spell flies over the ground, metres a second.
+const ARC_SPEED: f64 = 40.0;
 
 /// How near a monster the character must stand to swing at it, metres.
 const MELEE_REACH: f64 = 2.0;
@@ -1634,6 +1639,14 @@ impl World {
             let name = m.name.clone();
             let attack = damages(&row.name);
             self.last_blow = now;
+            let walled = row.name.contains(" Arc ")
+                && here(run).is_some_and(|me| !run.places_mut().arc_clear(&me, &m.at, ARC_SPEED));
+            if walled {
+                // ACE says nothing of a spell that bursts on a wall.
+                self.note(now, Happening::Walled { id: target });
+                run.reply_after(0.0, use_done(0));
+                return;
+            }
             self.note(now, Happening::Struck { id: target });
             if self.rng.chance(resist) {
                 run.reply_after(
@@ -1704,6 +1717,8 @@ impl World {
                     pyreal_protocol::types::qualities::Enchantment {
                         id: spell,
                         category_word: row.category,
+                        // The script's clock is the client's own.
+                        start_time: now,
                         duration,
                         caster: ObjectId(player),
                         smod: pyreal_protocol::types::qualities::StatMod {

@@ -2,6 +2,7 @@
 //! timing, components, skips, item buffs, Recharge Items, the gate and the run controls.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -2000,20 +2001,185 @@ fn an_item_buff_with_time_left_waits_and_near_its_end_is_cast_again() {
     // A fresh read shows it on: its time is this engine's own, 30 minutes.
     r.run(60.0, 1.0);
     assert_eq!(r.world.sent.len(), 1, "time left: nothing");
-    // Into the last five minutes: read again first, then cast again.
+    // Into the last five minutes: cast again on the engine's own time, its read grown old.
     r.clock.advance(Duration::from_secs(1500));
     sword_read(&mut c, &[(57, 300)], 700);
     set(&mut r, &c);
     r.run(1.0, 0.5);
-    assert_eq!(
-        commands(&r)[1],
-        String::from(crate::Command::Appraise(SWORD))
-    );
-    r.world.answer_last(Ok(()));
-    sword_read(&mut c, &[(57, 300)], 0);
+    assert_eq!(commands(&r)[1], cast(57, Some(SWORD)));
+}
+
+#[test]
+fn an_item_buff_near_its_end_is_cast_again_in_a_fight_and_an_unread_item_is_read_in_one() {
+    let mut c = caster(catalogue(1800), 400);
+    let mut r = rig(&c, settings(&["Blood Drinker"]));
+    assert_eq!(serve(&mut r, &mut c, 1), [cast(57, Some(SWORD))]);
+    monster_at(&mut r, Some(10.0));
+    r.clock.advance(Duration::from_secs(1560));
+    sword_read(&mut c, &[(57, 300)], 700);
     set(&mut r, &c);
     r.run(1.0, 0.5);
-    assert_eq!(commands(&r)[2], cast(57, Some(SWORD)));
+    assert_eq!(commands(&r)[1..], [cast(57, Some(SWORD))]);
+    // With no cast of its own to go by, the item is read, the monster still there.
+    sword_read(&mut c, &[(57, 300)], 700);
+    let mut r = rig(&c, settings(&["Blood Drinker"]));
+    monster_at(&mut r, Some(10.0));
+    r.run(1.0, 0.5);
+    assert_eq!(
+        commands(&r),
+        [String::from(crate::Command::Appraise(SWORD))]
+    );
+}
+
+#[test]
+fn an_item_buff_keeps_its_time_over_a_login() {
+    let mut c = caster(catalogue(1800), 400);
+    c.played = Some(5000);
+    let kept = crate::KeptCasts::default();
+    let login = |c: &Character, kept: &crate::KeptCasts| {
+        let mut r = Rig::new();
+        r.auto.add(Box::new(
+            AutoBuff::new(settings(&["Blood Drinker"])).with_kept(kept.clone()),
+        ));
+        set(&mut r, c);
+        r.on(BotFeature::SelfBuff).expect("allowed");
+        r
+    };
+    let mut r = login(&c, &kept);
+    assert_eq!(serve(&mut r, &mut c, 1), [cast(57, Some(SWORD))]);
+    let casts = kept.take_changed().expect("a cast to keep");
+    assert_eq!(
+        casts,
+        [crate::KeptCast {
+            item: SWORD,
+            spell: 57,
+            until: 6800
+        }]
+    );
+    // 10 minutes of play later it logs in again: 20 minutes left, and no read of the sword yet.
+    c.equipped
+        .iter_mut()
+        .chain(c.stowed.iter_mut())
+        .for_each(|i| i.appraised = None);
+    c.played = Some(5600);
+    let mut r = login(&c, &crate::KeptCasts::new(casts));
+    r.run(120.0, 1.0);
+    assert!(r.world.sent.is_empty(), "{:?}", commands(&r));
+    r.clock.advance(Duration::from_secs(800));
+    r.run(1.0, 0.5);
+    assert_eq!(commands(&r), [cast(57, Some(SWORD))], "near its end");
+}
+
+#[test]
+fn archmages_endurance_makes_an_item_buff_last_longer() {
+    let mut c = caster(catalogue(1800), 400);
+    c.endurance = 5;
+    let mut r = rig(&c, settings(&["Blood Drinker"]));
+    let _ = serve(&mut r, &mut c, 1);
+    // An hour with all five ranks, not half an hour.
+    r.clock.advance(Duration::from_secs(1800));
+    sword_read(&mut c, &[(57, 300)], 60);
+    set(&mut r, &c);
+    r.run(5.0, 0.5);
+    assert_eq!(commands(&r).len(), 1);
+    r.clock.advance(Duration::from_secs(1600));
+    r.run(1.0, 0.5);
+    assert_eq!(commands(&r).len(), 2);
+}
+
+#[test]
+fn a_cast_the_game_says_landed_is_not_cast_again_when_a_heal_takes_the_turn() {
+    for landed in [true, false] {
+        let mut c = caster(catalogue(1800), 400);
+        let mut r = Rig::new();
+        r.auto
+            .add(Box::new(AutoBuff::new(settings(&["Blood Drinker"]))));
+        let heal = super::TestActivity::new("heal", crate::Priority::Vitals, None);
+        let wants = Rc::clone(&heal.script);
+        r.auto.add(Box::new(heal));
+        set(&mut r, &c);
+        r.on(BotFeature::SelfBuff).expect("allowed");
+        r.after(0.5);
+        assert_eq!(commands(&r), [cast(57, Some(SWORD))]);
+        r.run(3.0, 0.5);
+        if landed {
+            r.world.obs.loot_lines =
+                vec!["You cast Blood Drinker VII on your Sword, refreshing it".into()];
+        }
+        wants.borrow_mut().want = Some("health".into());
+        wants.borrow_mut().urgent = true;
+        r.after(0.5);
+        r.world.obs.loot_lines.clear();
+        wants.borrow_mut().want = None;
+        sword_read(&mut c, &[], 60);
+        set(&mut r, &c);
+        r.world.outstanding.clear();
+        r.run(10.0, 0.5);
+        let casts = commands(&r)
+            .iter()
+            .filter(|s| **s == cast(57, Some(SWORD)))
+            .count();
+        assert_eq!(casts == 1, landed, "{casts} casts, landed {landed}");
+    }
+}
+
+#[test]
+fn a_cast_refused_for_mana_waits_longer_each_time_in_a_row() {
+    let c = caster(catalogue(1800), 400);
+    let mut r = rig(&c, settings(&["Strength Self"]));
+    let mut at = Vec::new();
+    for half in 0..300 {
+        r.after(0.5);
+        if !r.world.outstanding.is_empty() {
+            at.push(half / 2);
+            r.world.answer_last(Err("failed (0x0401)"));
+        }
+    }
+    let waits: Vec<i32> = at.windows(2).map(|w| w[1] - w[0]).collect();
+    assert_eq!(waits.len(), 4, "{at:?}");
+    for (got, want) in waits.iter().zip([10, 20, 40, 60]) {
+        assert!((want..want + 3).contains(got), "{at:?}");
+    }
+}
+
+/// A fighter with two casters in the pack.
+fn two_wands() -> (Character, u32) {
+    let mut c = caster(catalogue(1800), 400);
+    c.caster = None;
+    c.weapon = Some(SWORD);
+    c.pack_casters = vec![WAND, WAND + 1];
+    c.stance = Stance::Peace;
+    (c, WAND + 1)
+}
+
+#[test]
+fn a_caster_that_will_not_be_held_twice_is_left_out_and_the_next_is_tried() {
+    let (c, other) = two_wands();
+    let wield = |id| String::from(crate::Command::Wield(id));
+    let mut r = rig(&c, settings(&["Strength Self"]));
+    r.run(1.0, 0.5);
+    r.world.answer_last(Err("failed (0x0036)"));
+    r.run(7.0, 0.5);
+    assert_eq!(commands(&r), [wield(WAND), wield(WAND)]);
+    r.world.answer_last(Err("failed (0x0036)"));
+    r.run(3.0, 0.5);
+    assert_eq!(commands(&r)[2..], [wield(other)]);
+    // The server says the skill is too low: once is enough.
+    let mut r = rig(&c, settings(&["Strength Self"]));
+    r.run(1.0, 0.5);
+    r.world.answer_last(Err("failed (0x0468)"));
+    r.run(3.0, 0.5);
+    assert_eq!(commands(&r), [wield(WAND), wield(other)]);
+}
+
+#[test]
+fn a_level_the_server_refuses_for_its_components_rests_and_the_next_lower_goes() {
+    let c = caster(catalogue(1800), 400);
+    let mut r = rig(&c, settings(&["Strength Self"]));
+    r.run(1.0, 0.5);
+    r.world.answer_last(Err("failed (0x0400)"));
+    r.run(3.0, 0.5);
+    assert_eq!(commands(&r), [cast(7, None), cast(6, None)]);
 }
 
 #[test]
@@ -2485,30 +2651,38 @@ fn auto_buff_gives_the_others_a_turn_after_wanting_one_for_5_minutes_with_nothin
 }
 
 #[test]
-fn a_buff_that_never_shows_is_left_after_five_casts() {
-    // The server answers each cast, and the buff lands with less time than the rebuff margin.
-    let mut c = caster(catalogue(1800), 400);
-    let mut r = rig(&c, settings(&["Strength Self"]));
-    for _ in 0..80 {
-        r.after(0.5);
-        if let Some(id) = r.world.outstanding.iter().next().copied() {
-            lands(&mut c, 7);
-            age(&mut c, Duration::from_secs(1710));
-            set(&mut r, &c);
-            r.world.answer(id, Ok(()));
+fn a_buff_that_never_shows_is_left_after_two_casts() {
+    // The server answers each cast, and the buff never shows, or shows with less time than the
+    // rebuff margin: that one goes again once it has run out.
+    for (shows, wait) in [(false, "30 minutes"), (true, "a minute")] {
+        let mut c = caster(catalogue(1800), 400);
+        let mut r = rig(&c, settings(&["Strength Self"]));
+        for _ in 0..80 {
+            r.after(0.5);
+            if let Some(id) = r.world.outstanding.iter().next().copied() {
+                if shows {
+                    lands(&mut c, 7);
+                    age(&mut c, Duration::from_secs(1710));
+                    set(&mut r, &c);
+                }
+                r.world.answer(id, Ok(()));
+            }
         }
+        assert_eq!(commands(&r), vec![cast(7, None); 2], "two casts, then left");
+        let said = format!(
+            "Auto-Buff: Strength Self VII did not stay active after 2 casts. Retrying in {wait}."
+        );
+        let notes = r.lines(LineKind::Note);
+        assert!(notes.contains(&said), "{notes:?}");
+        c.effects.clear();
+        set(&mut r, &c);
+        for _ in 0..400 {
+            if r.world.outstanding.is_empty() {
+                r.after(0.5);
+            }
+        }
+        assert_eq!(r.world.sent.len(), if shows { 3 } else { 2 });
     }
-    assert_eq!(
-        commands(&r),
-        vec![cast(7, None); 5],
-        "five casts, then left"
-    );
-    assert!(r.lines(LineKind::Note).contains(
-        &"Auto-Buff: Strength Self VII did not stay active after 5 casts. Retrying in 2 minutes."
-            .to_owned()
-    ));
-    r.run(60.0, 0.5);
-    assert_eq!(r.world.sent.len(), 5);
 }
 
 #[test]
@@ -3317,22 +3491,22 @@ fn weapon_buffs_with_nothing_to_go_on_are_left_out_and_said() {
 }
 
 #[test]
-fn a_buff_item_is_used_only_when_asked_and_rested_when_its_buff_never_shows() {
+fn a_buff_item_is_used_by_default_and_rested_when_its_buff_never_shows() {
     let favor = 0x5000_0020;
     let mut c = caster(catalogue(1800), 400);
     c.buff_items = vec![(favor, "Blackmoor's Favor".into())];
     lands(&mut c, 7);
     let used = String::from(crate::Command::Use(favor));
-    let mut r = rig(&c, settings(&["Strength Self"]));
-    r.run(10.0, 0.5);
-    assert!(r.world.sent.is_empty(), "off until asked");
     let mut r = rig(
         &c,
         BuffSettings {
-            use_items: true,
+            use_items: false,
             ..settings(&["Strength Self"])
         },
     );
+    r.run(10.0, 0.5);
+    assert!(r.world.sent.is_empty(), "off");
+    let mut r = rig(&c, settings(&["Strength Self"]));
     for _ in 0..200 {
         r.after(0.5);
         for id in r.world.outstanding.iter().copied().collect::<Vec<_>>() {

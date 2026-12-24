@@ -420,6 +420,10 @@ pub struct Character {
     pub health: (u32, u32),
     /// Stamina and the most it can be.
     pub stamina: (u32, u32),
+    /// The ranks of Archmage's Endurance, each a fifth longer for every spell cast.
+    pub endurance: u32,
+    /// The seconds this character has played, when known: what a buff on an item runs down by.
+    pub played: Option<u64>,
     /// The skills specialized, by the skill table's number.
     pub specialized: BTreeSet<u32>,
     /// Healing kits, potions and food in the pack.
@@ -431,6 +435,8 @@ pub struct Character {
     pub fighting: bool,
     /// The client is still finishing an action (a cast, a use).
     pub busy: bool,
+    /// The character's body is playing a motion (a swing, a step).
+    pub animating: bool,
     /// The player, not automation, cast a spell in the last few seconds.
     pub cast_lately: bool,
     /// The client is ready for an item to be used or moved: no attack swing and no other item
@@ -464,6 +470,40 @@ const WEAPON_TYPES: u32 = 0x0000_0101;
 pub(crate) const PUT_BACK_TRIES: u32 = 3;
 /// How long after a put back that failed the next try waits.
 pub(crate) const PUT_BACK_WAIT: Duration = Duration::from_secs(2);
+
+/// The server's refusal of an item the character's skill is too low to wield.
+pub(crate) const SKILL_TOO_LOW: u32 = 0x0468;
+/// Failed wields before a caster is left out, as RynthAi's `WandWieldFailMax`.
+const WIELD_FAILS: u32 = 2;
+
+/// The casters of the pack a wield failed for: how many times on end, and until when one is left
+/// out.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct BadCasters(BTreeMap<u32, (u32, Option<Duration>)>);
+
+impl BadCasters {
+    /// A wield of `id` failed, for good or not: whether it is left out for `rest` now.
+    pub fn failed(&mut self, id: u32, now: Duration, for_good: bool, rest: Duration) -> bool {
+        let (n, until) = self.0.entry(id).or_default();
+        *n += 1;
+        if *n < WIELD_FAILS && !for_good {
+            return false;
+        }
+        (*n, *until) = (0, Some(now + rest));
+        true
+    }
+
+    /// `id` went in hand.
+    pub fn held(&mut self, id: u32) {
+        self.0.remove(&id);
+    }
+
+    pub fn out(&self, id: u32, now: Duration) -> bool {
+        self.0
+            .get(&id)
+            .is_some_and(|(_, until)| until.is_some_and(|t| now < t))
+    }
+}
 
 /// What was in the hands when a caster was taken up from the pack, to be put back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -510,6 +550,12 @@ impl Hands {
 }
 
 impl Character {
+    /// How long a spell of `duration` lasts cast by this character.
+    #[must_use]
+    pub fn lasts(&self, duration: Option<Duration>) -> Option<Duration> {
+        duration.map(|d| d * (5 + self.endurance.min(5)) / 5)
+    }
+
     #[must_use]
     pub fn skill(&self, id: u32) -> Skill {
         self.skills.get(&id).cloned().unwrap_or_default()

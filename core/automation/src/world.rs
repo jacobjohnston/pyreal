@@ -202,9 +202,14 @@ pub struct Observation {
     /// Combat has the turn because no heal has landed for a while: a heal changes no stance or
     /// wield meanwhile. Filled by the controller each tick.
     pub heal_hold: bool,
+    /// The player took this combat stance by hand, so Peace Mode When Idle waits. Filled by the
+    /// client.
+    pub stance_held: bool,
     /// A corpse or chest near is to be looted, as an activity said last tick: a stance change
     /// now would cancel the server's walk or turn to it. Filled by the controller each tick.
     pub looting: bool,
+    /// The looting turn goes before combat (Boost Loot Priority): set by the controller.
+    pub loot_first: bool,
     /// Auto-Heal's Heal At, in percent of health, filled by the controller each tick from the
     /// activity that heals (RynthAi's HealAt): buffs and Boost Loot weigh health against it. None
     /// where nothing heals, and nothing counts as under it then.
@@ -233,6 +238,7 @@ impl Default for Observation {
             luminance: 0,
             pack_full: false,
             components_out: false,
+            stance_held: false,
             signals: Vec::new(),
             answers: Vec::new(),
             working: None,
@@ -269,6 +275,7 @@ impl Default for Observation {
             threat: crate::fight::Threat::default(),
             heal_hold: false,
             looting: false,
+            loot_first: false,
             heal_at: None,
             vital_lines: None,
             turn: None,
