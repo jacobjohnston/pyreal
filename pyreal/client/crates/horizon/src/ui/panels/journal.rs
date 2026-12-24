@@ -172,10 +172,20 @@ pub fn done_words(q: &pyreal_client_contract::journal::QuestTimerView) -> String
     }
 }
 
-/// Whether a quest is a kill task, by its name.
+/// Whether a quest is a kill task, by its name: one that counts up to a limit, as RynthOracle
+/// tells one.
 #[must_use]
 pub fn is_kill_task(q: &pyreal_client_contract::journal::QuestTimerView) -> bool {
-    q.name.to_lowercase().contains("killtask") || q.title.to_lowercase().contains("kill task")
+    let name = q.name.to_lowercase();
+    let counter = name.contains("killcount")
+        || name.contains("slayerquest")
+        || name
+            .split_once("totalgolem")
+            .is_some_and(|(_, rest)| rest.contains("dead"))
+        || name.ends_with("kills");
+    name.contains("killtask")
+        || q.title.to_lowercase().contains("kill task")
+        || (counter && q.max_solves > 0)
 }
 
 /// Every quest the character holds, or its kill tasks: ready ones first, then the soonest, then
@@ -1180,6 +1190,16 @@ mod tests {
             q("aerbax", 3, -1, Some(f64::NEG_INFINITY)),
             q("academy", 1, 1, None),
         ];
+        // RynthOracle's names of the counters, told with a limit alone.
+        for name in [
+            "slayerquestgolem",
+            "BansheeKillCount",
+            "totalgolemsamberdead",
+            "tuskerkills",
+        ] {
+            assert!(super::is_kill_task(&q(name, 1, 30, None)), "{name}");
+            assert!(!super::is_kill_task(&q(name, 1, -1, None)), "{name}");
+        }
         let every = quest_rows(&state, false);
         let names: Vec<&str> = every.iter().map(|r| r.title.as_str()).collect();
         assert_eq!(names, ["aerbax", "olthoikilltask", "colosseum", "academy"]);

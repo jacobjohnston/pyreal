@@ -179,6 +179,13 @@ fn num_of(s: &str, what: &str) -> Result<f64, String> {
         .map_err(|_| format!("{s:?} is not a number ({what})"))
 }
 
+/// Seconds, whole or with a fraction.
+fn seconds_of(s: &str, what: &str) -> Result<Value, String> {
+    int_of(s, what)
+        .map(Value::Int)
+        .or_else(|_| num_of(s, what).map(Value::Num))
+}
+
 /// A landblock or cell written in hex, as the meta keeps it: a landblock's four digits are its
 /// top half.
 fn hex_of(s: &str, block: bool) -> Result<i64, String> {
@@ -230,13 +237,10 @@ fn condition(kw: &str, rest: &str) -> Result<(String, Value), String> {
         "always" => ("always".into(), zero),
         "chatmatch" => ("chat_match".into(), Value::from(w.text())),
         "mainslotsle" => ("pack_slots_le".into(), Value::Int(int_of(w.arg(0)?, kw)?)),
-        "secsinstatege" => (
-            "seconds_in_state_ge".into(),
-            Value::Int(int_of(w.arg(0)?, kw)?),
-        ),
+        "secsinstatege" => ("seconds_in_state_ge".into(), seconds_of(w.arg(0)?, kw)?),
         "psecsinstatege" => (
             "seconds_in_state_persist_ge".into(),
-            Value::Int(int_of(w.arg(0)?, kw)?),
+            seconds_of(w.arg(0)?, kw)?,
         ),
         "navempty" => ("route_empty".into(), zero),
         "death" => ("died".into(), zero),
@@ -277,7 +281,8 @@ fn condition(kw: &str, rest: &str) -> Result<(String, Value), String> {
         "needtobuff" => ("need_to_buff".into(), zero),
         "nomobsindist" => (
             "no_monsters_within".into(),
-            Value::map().with("r", num_of(w.arg(0)?, kw)?),
+            // One that is no number is RynthAi's 0, which it takes for 20 meters.
+            Value::map().with("r", w.arg(0).and_then(|r| num_of(r, kw)).unwrap_or(0.0)),
         ),
         "blocke" => ("landblock".into(), Value::Int(hex_of(w.arg(0)?, true)?)),
         "celle" => ("landcell".into(), Value::Int(hex_of(w.arg(0)?, false)?)),
@@ -287,7 +292,7 @@ fn condition(kw: &str, rest: &str) -> Result<(String, Value), String> {
             "spell_time_ge".into(),
             Value::map()
                 .with("sid", int_of(w.arg(0)?, kw)?)
-                .with("sec", int_of(w.arg(1)?, kw)?),
+                .with("sec", seconds_of(w.arg(1)?, kw)?),
         ),
         "bupercentge" => ("burden_ge".into(), Value::Int(int_of(w.arg(0)?, kw)?)),
         "disttortege" => (
@@ -298,7 +303,7 @@ fn condition(kw: &str, rest: &str) -> Result<(String, Value), String> {
             "spell_time_le".into(),
             Value::map()
                 .with("sid", int_of(w.arg(0)?, kw)?)
-                .with("sec", int_of(w.arg(1)?, kw)?),
+                .with("sec", seconds_of(w.arg(1)?, kw)?),
         ),
         // RynthAi's own: a vital's value at most, its percent at least, the vitae penalty at
         // least, and minutes without a kill.
@@ -364,8 +369,9 @@ fn action(
             "watchdog_set".into(),
             Value::map()
                 .with("s", w.arg(2)?.to_owned())
-                .with("r", num_of(w.arg(0)?, kw)?)
-                .with("t", num_of(w.arg(1)?, kw)?),
+                // One that is no number is RynthAi's 5 meters, 5 seconds.
+                .with("r", num_of(w.arg(0)?, kw).unwrap_or(5.0))
+                .with("t", num_of(w.arg(1)?, kw).unwrap_or(5.0)),
         ),
         "clearwatchdog" => ("watchdog_clear".into(), zero),
         "getopt" => (
@@ -389,14 +395,22 @@ fn action(
         "destroyview" => ("destroy_view".into(), Value::from(w.arg(0)?.to_owned())),
         "destroyallviews" => ("destroy_all_views".into(), zero),
         "embednav" => {
-            let tag = w.arg(0)?.to_owned();
+            let tag = embed_tag(rest, navs).map_or_else(|| w.arg(0).map(str::to_owned), Ok)?;
+            // The brace's own name, else (a writer's "[none]") the tag's.
+            let braced = match w.a.last() {
+                Some(n) if w.a.len() > 1 && rest.trim_end().ends_with('}') => n.as_str(),
+                _ => "",
+            };
             let name = crate::automation::metas::clean_route_name(
-                w.a.get(1).map_or("[None]", String::as_str),
+                if braced.is_empty() || crate::automation::metas::is_no_route(braced) {
+                    &tag
+                } else {
+                    braced
+                },
             );
             // A route the meta does not carry is looked for in the routes folder by name when
             // the meta is chosen, as RynthAi's MetaManager does (metas::fill_routes).
-            let Some(body) = navs.get(&tag) else {
-                let name = if name.is_empty() { tag } else { name };
+            let Some(body) = navs.get(&nav_key(&tag)) else {
                 return Ok(("walk".into(), Value::map().with("name", name)));
             };
             let read = match crate::navfile::parse(body) {
@@ -409,13 +423,78 @@ fn action(
     })
 }
 
-/// The recall spells a route's `rcl` names, by name.
-const RECALLS: [(&str, i64); 4] = [
-    ("Lifestone Recall", 1635),
+/// How an embedded route's name is matched: cleaned and in any case, as RynthAi's.
+fn nav_key(name: &str) -> String {
+    crate::automation::metas::clean_route_name(name).to_lowercase()
+}
+
+/// The route an `EmbedNav` names: everything up to its brace, or, for a carried route with a brace
+/// in its own name, up to the last one. `None` with nothing before the brace.
+fn embed_tag(rest: &str, navs: &std::collections::BTreeMap<String, String>) -> Option<String> {
+    let whole = rest.split('{').next().unwrap_or(rest).trim();
+    let braced = rest
+        .rfind('{')
+        .map(|i| rest[..i].trim())
+        .filter(|t| !navs.contains_key(&nav_key(whole)) && navs.contains_key(&nav_key(t)));
+    Some(braced.unwrap_or(whole).to_owned()).filter(|t| !t.is_empty())
+}
+
+/// The recall spells a route's `rcl` names, by name. RynthAi reads some of them as other spells.
+const RECALLS: [(&str, u32); 47] = [
     ("Primary Portal Recall", 48),
+    ("Primary Portal", 48),
+    ("Lifestone Recall", 1635),
+    ("Lifestone", 1635),
+    ("Lifestone Sending", 1635),
+    ("Lifestone Tie", 1635),
+    ("Recall the Sanctuary", 2023),
+    ("Sanctuary Recall", 2023),
+    ("Aerlinthe Recall", 2041),
+    ("Aerlinthe", 2041),
+    ("Lyceum Recall", 2358),
     ("Portal Recall", 2645),
+    ("Secondary Portal Recall", 2647),
+    ("Secondary Portal", 2647),
+    ("Mount Lethe Recall", 2813),
+    ("Recall Aphus Lassel", 2931),
     ("Aphus Lassel Recall", 2931),
+    ("Ulgrim's Recall", 2941),
+    ("Recall to the Singularity Caul", 2943),
+    ("Glenden Wood Recall", 3865),
+    ("Glenden Wood", 3865),
+    ("Rossu Morta Chapterhouse Recall", 3929),
+    ("Whispering Blade Chapterhouse Recall", 3930),
+    ("Bur Recall", 4084),
+    ("Call of the Mhoire Forge", 4128),
+    ("Mhoire Forge", 4128),
+    ("Paradox-touched Olthoi Infested Area Recall", 4198),
+    ("Colosseum Recall", 4213),
+    ("Colosseum", 4213),
+    ("Return to the Keep", 4214),
+    ("Celestial Hand Stronghold Recall", 4907),
+    ("Eldrytch Web Stronghold Recall", 4908),
+    ("Radiant Blood Stronghold Recall", 4909),
+    ("Facility Hub Recall", 5175),
+    ("Facility Hub", 5175),
+    ("Gear Knight Invasion Area Camp Recall", 5330),
+    ("Gear Knight Recall", 5330),
+    ("Gear Knight", 5330),
+    ("Lost City of Neftet Recall", 5541),
+    ("Neftet Recall", 5541),
+    ("Neftet", 5541),
+    ("Rynthid Recall", 6150),
+    ("Rynthid", 6150),
+    ("Viridian Rise Recall", 6321),
+    ("Viridian Rise", 6321),
+    ("Viridian Rise Great Tree Recall", 6322),
+    ("Viridian Rise Great Tree", 6322),
 ];
+
+/// The spell an `rcl` names, 0 for a name that is none.
+pub(crate) fn recall_spell(name: &str) -> u32 {
+    let named = |(n, _): &&(&str, u32)| n.eq_ignore_ascii_case(name.trim());
+    RECALLS.iter().find(named).map_or(0, |(_, id)| *id)
+}
 
 /// One `NAV:` block's point lines as a route's text, by the route kind word.
 fn nav_text(kind: &str, points: &[(usize, &str)]) -> Result<String, String> {
@@ -470,13 +549,8 @@ fn nav_text(kind: &str, points: &[(usize, &str)]) -> Result<String, String> {
             "pnt" => place(0),
             "chk" => place(8),
             "rcl" => {
-                let name = text_at(3)?;
-                let id = RECALLS
-                    .iter()
-                    .find(|(n, _)| n.eq_ignore_ascii_case(name.trim()))
-                    .map_or(0, |(_, id)| *id);
                 let mut p = place(2);
-                p.push(id.to_string());
+                p.push(recall_spell(&text_at(3)?).to_string());
                 p
             }
             "pau" => {
@@ -660,10 +734,15 @@ pub fn parse(text: &str) -> Result<Value, String> {
         if kw.eq_ignore_ascii_case("NAV:") || kw.eq_ignore_ascii_case("NAVDATA:") {
             let head = uncomment(rest);
             let words: Vec<&str> = head.split_whitespace().collect();
-            let tag = (*words
+            let first = *words
                 .first()
-                .ok_or(format!("line {}: a route with no name", all[i].no))?)
-            .to_owned();
+                .ok_or(format!("line {}: a route with no name", all[i].no))?;
+            let data = kw.eq_ignore_ascii_case("NAVDATA:");
+            // A NAVDATA's name is all before its line count, spaces included.
+            let tag = match head.trim().rsplit_once(char::is_whitespace) {
+                Some((name, _count)) if data => name,
+                _ => first,
+            };
             let start = i + 1;
             i += 1;
             while i < all.len() && all[i].text.trim() != "~~ }" {
@@ -674,14 +753,14 @@ pub fn parse(text: &str) -> Result<Value, String> {
                 .map(|l| (l.no, uncomment(l.text.trim())))
                 .filter(|(_, t)| !t.is_empty())
                 .collect();
-            let route = if kw.eq_ignore_ascii_case("NAVDATA:") {
+            let route = if data {
                 let mut s = body.iter().map(|(_, t)| *t).collect::<Vec<_>>().join("\n");
                 s.push('\n');
                 s
             } else {
                 nav_text(words.get(1).copied().unwrap_or(""), &body)?
             };
-            navs.insert(tag, route);
+            navs.insert(nav_key(tag), route);
         }
         i += 1;
     }

@@ -875,7 +875,7 @@ fn rynthais_loot_words_in_a_metas_line_reach_the_automation() {
         .script(
             r#"
             local B = require("dereth.botwords")
-            for _, line in ipairs({ "/ra loot mode rares", "/ra loot why", "/RA Loot Today", "/ra loot Pyreal", "/mt loot why" }) do
+            for _, line in ipairs({ "/ra loot mode rares", "/ra loot why", "/RA Loot Today" }) do
                 local out = "answered"
                 B.run(line, { note = function(text) out = text end })
                 print(out)
@@ -883,17 +883,20 @@ fn rynthais_loot_words_in_a_metas_line_reach_the_automation() {
             "#,
         )
         .expect("runs");
-    let closed = |line: &str| format!("{line}: no corpse or chest is open.");
-    assert_eq!(
-        said,
-        [
-            "answered".to_owned(),
-            "answered".to_owned(),
-            "answered".to_owned(),
-            closed("/ra loot Pyreal"),
-            closed("/mt loot why"),
-        ]
-    );
+    assert_eq!(said, ["answered"; 3]);
+    // An item to take waits for its corpse or chest to open, and is told once none has.
+    for line in ["/ra loot Pyreal", "/mt loot why"] {
+        let said = vm
+            .script(&format!(
+                r#"require("dereth.botwords").run("{line}", {{ note = function(text) print(text) end }})"#
+            ))
+            .expect("runs");
+        assert!(said.is_empty(), "{line}: {said:?}");
+        assert_eq!(
+            vm.last_timer_after(9.0).expect("waits"),
+            [format!("{line}: no corpse or chest was opened.")]
+        );
+    }
 }
 
 // Random runs ------------------------------------------------------------------------------------

@@ -935,6 +935,17 @@ impl Call<'_, '_> {
                     Value::from(i64::from(n.monster_priority(&m)))
                 }))
             }
+            // What came of a line the player typed (the runner's alone).
+            "automation.metas_tell" => {
+                if !self.slot.is_runner() {
+                    return Err(CallError::Unknown(op.to_owned()));
+                }
+                let text: String = arg_str(args, 0, "the line")?.chars().take(300).collect();
+                if let Some(n) = self.shared.automation.as_mut() {
+                    n.world.told.push(text);
+                }
+                Ok(Value::Nil)
+            }
             // A line for the automation log, of the meta's (the runner's alone).
             "automation.metas_note" => {
                 if !self.slot.is_runner() {
@@ -1079,14 +1090,19 @@ impl Call<'_, '_> {
                     .and_then(|n| n.route_distance(&from))
                     .map_or(Value::Nil, Value::from))
             }
-            // Why a give of every match leaves the item out, RynthAi's `ItemProtectionReason`.
+            // Why a give of every match leaves the item out, RynthAi's `ItemProtectionReason`. For
+            // a running meta's (`all`, or `read` once it was appraised) the loot profile counts.
             "automation.give_kept" => {
                 let id = arg_id(args, 0)?;
                 let to_player = args.get(1).and_then(Value::as_bool).unwrap_or(false);
-                Ok(self
-                    .frame
-                    .and_then(|f| self.shared.automation.as_ref()?.give_kept(f, id, to_player))
-                    .map_or(Value::Nil, Value::from))
+                let loot = args.get(2).and_then(Value::as_str);
+                let loot = loot.filter(|_| self.slot.is_runner());
+                let (Some(f), Some(n)) = (self.frame, self.shared.automation.as_mut()) else {
+                    return Ok(Value::Nil);
+                };
+                let why = n.give_kept(f, id, to_player);
+                let why = why.or_else(|| n.looting.kept_by_profile(f, id, loot? == "read"));
+                Ok(why.map_or(Value::Nil, Value::from))
             }
             "automation.running" => Ok(Value::from(
                 match self.shared.automation.as_ref().map(|n| n.engine.phase()) {
@@ -1096,6 +1112,17 @@ impl Call<'_, '_> {
                     Some(pyreal_automation::Phase::Off) | None => "off",
                 },
             )),
+            // A meta's cast from any stance: its answer, and the step to take first.
+            "automation.metas_cast" => {
+                if !self.slot.is_runner() {
+                    return Err(CallError::Unknown(op.to_owned()));
+                }
+                let spell = arg_id(args, 0)?;
+                let (Some(f), Some(n)) = (self.frame, self.shared.automation.as_mut()) else {
+                    return Ok(Value::map().with("answer", 0i64));
+                };
+                Ok(n.meta_cast(f, spell.0))
+            }
             "automation.metas_poll"
             | "automation.metas_publish"
             | "automation.metas_state"
@@ -4273,7 +4300,7 @@ pub fn vtank_option(name: &str) -> Option<BotFeature> {
         ("enablebuffing", BotFeature::SelfBuff),
         ("enablecombat", BotFeature::Combat),
         ("enablelooting", BotFeature::Loot),
-        ("enablenav", BotFeature::Follow),
+        ("enablenav", BotFeature::CombatRoute),
     ];
     let name = name.trim().to_ascii_lowercase();
     OPTIONS.iter().find(|(n, _)| *n == name).map(|(_, f)| *f)

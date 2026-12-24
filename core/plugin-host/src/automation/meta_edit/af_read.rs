@@ -1,9 +1,10 @@
 //! RynthAi's `AfFileParser`: `.af` text into rules and embedded routes, step for step, so a meta
-//! reads into what RynthAi reads it into, its slips included. One follows the runner's reader:
-//! a Create View whose XML runs over several lines keeps them all, so a save loses no view.
+//! reads into what RynthAi reads it into, its slips included. Two follow the runner's reader:
+//! a Create View whose XML runs over several lines keeps them all, so a save loses no view, and a
+//! route's recalls are the spells they name.
 
 use super::{ci_eq, clean_nav_name, Act, Cond, LoadedMeta, MetaRule, Navs};
-use crate::automation::files::metaf::whole_lines;
+use crate::automation::files::metaf::{recall_spell, whole_lines};
 use crate::automation::files::nav::dotnet_number;
 
 /// The name the writer gives an Embedded Nav Route with no route; read back as none.
@@ -743,27 +744,6 @@ fn nav_tokens(line: &str) -> Vec<String> {
         }
     }
     out
-}
-
-fn recall_spell(name: &str) -> u32 {
-    match name.to_lowercase().as_str() {
-        "recall aphus lassel" | "aphus lassel recall" => 2931,
-        "lifestone recall" | "lifestone" | "lifestone sending" | "lifestone tie" => 1635,
-        "primary portal recall" | "primary portal" => 48,
-        "secondary portal recall" | "secondary portal" => 2647,
-        "portal recall" => 2645,
-        "recall the sanctuary" | "sanctuary recall" => 2023,
-        "call of the mhoire forge" | "mhoire forge" => 4213,
-        "glenden wood recall" | "glenden wood" => 3865,
-        "aerlinthe recall" | "aerlinthe" => 2041,
-        "colosseum recall" | "colosseum" => 4084,
-        "facility hub recall" | "facility hub" => 5541,
-        "gear knight recall" | "gear knight" => 5542,
-        "neftet recall" | "neftet" => 5543,
-        "rynthid recall" | "rynthid" => 6321,
-        "viridian rise recall" | "viridian rise" => 6322,
-        _ => 0,
-    }
 }
 
 /// Drops routes with no points and clears the Embedded Nav Route actions that named them; the

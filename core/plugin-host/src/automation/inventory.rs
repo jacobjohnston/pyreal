@@ -850,6 +850,19 @@ impl Looting {
         }
     }
 
+    /// Why a meta's give of every match leaves an item to the profile: see [`Profile::kept`].
+    pub(crate) fn kept_by_profile(
+        &mut self,
+        frame: &HookFrame<'_>,
+        item: ObjectId,
+        asked: bool,
+    ) -> Option<&'static str> {
+        self.profile.as_ref()?;
+        let ch = self.matcher(frame).of(frame, item);
+        let (_, profile) = self.profile.as_ref()?;
+        profile.kept(frame.world, &ch, item, asked)
+    }
+
     /// Whether the player marked the item Keep.
     pub(super) fn marked_keep(&self, item: ObjectId) -> bool {
         self.marks.get(&item.0) == Some(&Mark::Keep)

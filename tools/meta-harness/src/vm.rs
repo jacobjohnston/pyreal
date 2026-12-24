@@ -210,7 +210,7 @@ impl Host {
                 let word =
                     pyreal_plugin_host::botwords::read(&verb, &words).and_then(|w| match w {
                         pyreal_plugin_host::botwords::Word::MetaLine(line) => {
-                            Err(pyreal_plugin_host::botwords::meta_line_refused(&line))
+                            Err(metawords::sent_on_by_the_runner(&line))
                         }
                         w => Ok(w),
                     });
@@ -452,6 +452,20 @@ impl Vm {
         self.host.console.clear();
         self.instance
             .load(&mut self.host, "script", source)
+            .map_err(|e| e.message.clone())?;
+        Ok(std::mem::take(&mut self.host.console))
+    }
+
+    /// `secs` go by and the timer set last is due: the lines it printed.
+    ///
+    /// # Errors
+    /// What it runs failed.
+    pub fn last_timer_after(&mut self, secs: f64) -> Result<Vec<String>, String> {
+        self.host.clock += secs;
+        self.host.console.clear();
+        let due = Event::new("task.timer", Value::map().with("id", self.host.timers));
+        self.instance
+            .deliver(&mut self.host, &due)
             .map_err(|e| e.message.clone())?;
         Ok(std::mem::take(&mut self.host.console))
     }

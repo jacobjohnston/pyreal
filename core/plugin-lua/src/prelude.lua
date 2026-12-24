@@ -2134,14 +2134,26 @@ builtin["dereth.meta"] = function()
 			return not c(ctx)
 		end
 	end
+	-- Whether a meta is RynthSuite's own (its runner's): it answers as RynthAi does where a
+	-- plugin's meta answers as it always has.
+	local function rynth(m)
+		return m.engine ~= nil and m.engine.rynthsuite == true
+	end
+	-- The newest chat line the rule at hand matched.
+	local function matched(ctx, i)
+		if ctx.lines ~= nil then
+			ctx.matched = math.max(ctx.matched or 0, ctx.lines[i].seq)
+		end
+	end
 	-- A chat line since the last check matching a Lua pattern; its captures are kept in
 	-- ctx.captures for the rule's action.
 	function M.chat_match(pattern)
 		return function(ctx)
-			for _, line in ipairs(ctx.chat) do
+			for i, line in ipairs(ctx.chat) do
 				local caps = table.pack(string.match(line, pattern))
 				if caps[1] ~= nil then
 					ctx.captures = caps
+					matched(ctx, i)
 					return true
 				end
 			end
@@ -2151,14 +2163,77 @@ builtin["dereth.meta"] = function()
 	-- A chat line since the last check matching a regular expression (see `regex.match`).
 	function M.chat_regex(pattern)
 		return function(ctx)
-			for _, line in ipairs(ctx.chat) do
+			for i, line in ipairs(ctx.chat) do
 				local m = api.regex.match(pattern, line)
 				if m ~= nil then
 					ctx.captures = m.groups
+					matched(ctx, i)
 					return true
 				end
 			end
 			return false
+		end
+	end
+	-- A match's groups as VTank numbers them: the unnamed ones, then the named.
+	local function numbered(pattern, groups)
+		local plain, named, n, i, class = {}, {}, 0, 1, false
+		while i <= #pattern do
+			local c = string.sub(pattern, i, i)
+			if c == "\\" then
+				i = i + 1
+			elseif class then
+				class = c ~= "]"
+			elseif c == "[" then
+				class = true
+				-- A bracket first in a class is one of its characters.
+				i = select(2, string.find(pattern, "^%[%^?%]?", i))
+			elseif c == "(" and string.sub(pattern, i + 1, i + 1) ~= "?" then
+				n = n + 1
+				table.insert(plain, groups[n])
+			elseif c == "(" and string.find(pattern, "^%(%?P?<[%w_]", i) then
+				n = n + 1
+				table.insert(named, groups[n])
+			end
+			i = i + 1
+		end
+		if n ~= #groups then
+			return groups
+		end
+		return table.move(named, 1, #named, #plain + 1, plain)
+	end
+	-- `text` with {0}, {1} and so on filled in from the rule's Chat Capture, in a RynthSuite meta.
+	local function fill(ctx, text)
+		local match = ctx and ctx.match
+		if match == nil or type(text) ~= "string" or string.find(text, "{%d+}") == nil then
+			return text
+		end
+		for i = 0, #match.groups do
+			local v = i == 0 and match.text or match.groups[i]
+			text = string.gsub(text, "{" .. i .. "}", function()
+				return v
+			end)
+		end
+		return text
+	end
+	-- The value of an expression in a check. `late`: one that may name captures, so it is compiled
+	-- again with them filled in, and one that doesn't compile without them fails only when it runs.
+	local function evaluator(text, late)
+		if not late or string.find(text, "{%d+}") == nil then
+			local e = X.compile(text)
+			return function(ctx)
+				return e(ctx.meta.env)
+			end
+		end
+		local ok, e = pcall(X.compile, text)
+		return function(ctx)
+			local t = fill(ctx, text)
+			if t ~= text then
+				return X.compile(t)(ctx.meta.env)
+			end
+			if not ok then
+				error(e, 0)
+			end
+			return e(ctx.meta.env)
 		end
 	end
 	-- As `chat_regex`, and each named group `name` is kept in the meta's variable
@@ -2185,6 +2260,10 @@ builtin["dereth.meta"] = function()
 					local m = api.regex.match(pattern, line)
 					if m ~= nil then
 						ctx.captures = m.groups
+						matched(ctx, i)
+						if rynth(ctx.meta) then
+							ctx.match = { text = m.text, groups = numbered(pattern, m.groups) }
+						end
 						for k, v in pairs(m.named) do
 							ctx.meta.env.set("vars", "capturegroup_" .. k, v)
 						end
@@ -2251,8 +2330,12 @@ builtin["dereth.meta"] = function()
 			return api.vendor.info() ~= nil
 		end
 	end
+	-- No vendor's window is open; in a RynthSuite meta, one closed since the last check (RynthAi's).
 	function M.vendor_closed()
-		return function()
+		return function(ctx)
+			if rynth(ctx.meta) then
+				return ctx.events.vendor_closed == true
+			end
 			return api.vendor.info() == nil
 		end
 	end
@@ -2348,7 +2431,11 @@ builtin["dereth.meta"] = function()
 			local e = ctx.meta.engine
 			if e ~= nil and e.route_distance ~= nil then
 				local d = e.route_distance()
-				return d == nil or d >= metres
+				-- No route is no distance, as RynthAi has it.
+				if d == nil then
+					return not rynth(ctx.meta)
+				end
+				return d >= metres
 			end
 			local r = ctx.meta.route
 			local me = api.game.player.position
@@ -2428,20 +2515,20 @@ builtin["dereth.meta"] = function()
 	end
 	function M.set_state(name)
 		return function(ctx)
-			ctx.meta:set_state(name)
+			ctx.meta:set_state(fill(ctx, name))
 		end
 	end
 	function M.call_state(name, back)
 		return function(ctx)
-			ctx.meta:call(back or ctx.meta.state)
-			ctx.meta:set_state(name)
+			ctx.meta:call(fill(ctx, back) or ctx.meta.state)
+			ctx.meta:set_state(fill(ctx, name))
 		end
 	end
 	function M.return_state()
 		return function(ctx)
-			local back = table.remove(ctx.meta.stack)
+			local back, paused = table.remove(ctx.meta.stack), table.remove(ctx.meta.paused)
 			if back ~= nil then
-				ctx.meta:set_state(back)
+				ctx.meta:set_state(back, nil, paused or nil)
 			end
 		end
 	end
@@ -2449,6 +2536,7 @@ builtin["dereth.meta"] = function()
 	-- engine, a command the engine answers (VTank's own, say) goes to it instead.
 	function M.chat(line)
 		return function(ctx)
+			line = fill(ctx, line)
 			-- An empty line (an expression that says nothing) is no line.
 			if line ~= "" then
 				meta_line(line, ctx and ctx.meta.engine, ctx and ctx.meta.env)
@@ -2456,17 +2544,20 @@ builtin["dereth.meta"] = function()
 		end
 	end
 	-- As `chat`, the line being an expression's value.
-	function M.chat_expr(text)
-		local e = X.compile(text)
+	function M.chat_expr(text, late)
+		local e = evaluator(text, late)
 		return function(ctx)
-			M.chat(X.str(e(ctx.meta.env)))(ctx)
+			local line = X.str(e(ctx))
+			if line ~= "" then
+				meta_line(line, ctx.meta.engine, ctx.meta.env)
+			end
 		end
 	end
 	-- Run an expression for what it does.
-	function M.run(text)
-		local e = X.compile(text)
+	function M.run(text, late)
+		local e = evaluator(text, late)
 		return function(ctx)
-			e(ctx.meta.env)
+			e(ctx)
 		end
 	end
 	function M.print(text)
@@ -2546,7 +2637,7 @@ builtin["dereth.meta"] = function()
 	-- SetOpt as VTank runs it: its value is an expression (`True`, `.018`, `getvar[range]`),
 	-- evaluated each time the rule runs. Text that doesn't read as an expression, or whose
 	-- evaluation fails, is the value as written.
-	function M.set_option_expr(name, value)
+	function M.set_option_expr(name, value, late)
 		if type(value) ~= "string" then
 			return M.set_option(name, value)
 		end
@@ -2554,20 +2645,21 @@ builtin["dereth.meta"] = function()
 		if value == "0" or value == "1" then
 			return M.set_option(name, tonumber(value))
 		end
-		local ok, e = pcall(X.compile, value)
+		local ok, e = pcall(evaluator, value, late)
 		if not ok then
 			return M.set_option(name, value)
 		end
 		return function(ctx)
-			local done, v = pcall(e, ctx.meta.env)
+			local done, v = pcall(e, ctx)
 			if not done or v == nil then
-				v = value
+				v = fill(ctx, value)
 			end
-			ctx.meta:set_option(name, v)
+			ctx.meta:set_option(fill(ctx, name), v)
 		end
 	end
 	function M.get_option(name, var)
 		return function(ctx)
+			local name, var = fill(ctx, name), fill(ctx, var)
 			local e = ctx.meta.engine
 			if e ~= nil and e.option ~= nil then
 				ctx.meta.env.set("vars", var, e.option(name))
@@ -2620,10 +2712,17 @@ builtin["dereth.meta"] = function()
 			entries = 0,
 			stops = 0,
 			stack = {},
+			-- For each state on the stack, its persistent seconds if it is the one that called.
+			paused = {},
+			-- A RynthSuite meta's chat lines of the last second, and the last one each rule fired on.
+			recent = {},
+			heard = 0,
+			fired_on = {},
 			since = 0,
 			since_persist = api.os.clock(),
 			chat = {},
 			chat_types = {},
+			chat_at = {},
 			events = {},
 			listeners = {},
 			option_listeners = {},
@@ -2702,8 +2801,11 @@ builtin["dereth.meta"] = function()
 	function meta_methods:call(back)
 		if #self.stack >= MAX_CALLS then
 			table.remove(self.stack, 1)
+			table.remove(self.paused, 1)
 		end
 		table.insert(self.stack, back)
+		local here = self:state_named(back) == self.state
+		table.insert(self.paused, here and api.os.clock() - self.since_persist or false)
 	end
 
 	-- The meta's state called `name`, in whatever case, or nil.
@@ -2720,7 +2822,8 @@ builtin["dereth.meta"] = function()
 		return nil
 	end
 
-	function meta_methods:set_state(name, again)
+	-- `paused`: the persistent seconds a return goes on from.
+	function meta_methods:set_state(name, again, paused)
 		name = self:state_named(name) or name
 		assert(self.states[name] ~= nil, "meta: no state " .. tostring(name))
 		if name ~= self.state or again or self.once then
@@ -2729,7 +2832,12 @@ builtin["dereth.meta"] = function()
 			self.entries = self.entries + 1
 			self.ran, self.before = {}, nil
 			self.since = api.os.clock()
-			self.since_persist = self.since
+			-- In a RynthSuite meta the persistent clock starts over in another state alone (RynthAi's).
+			if not rynth(self) then
+				self.since_persist = self.since
+			elseif name ~= old then
+				self.since_persist = self.since - (paused or 0)
+			end
 			self.watchdog = nil
 			for _, fn in ipairs(self.listeners) do
 				fn(name, old)
@@ -2786,6 +2894,43 @@ builtin["dereth.meta"] = function()
 		end
 	end
 
+	-- The chat lines a RynthSuite meta's rules may match, as RynthAi keeps them: those of the last
+	-- second, at most 64, so a state sees the line that led to it. One not checked yet stays.
+	local RECENT_SECS, RECENT_MOST = 1.0, 64
+	function meta_methods:hear(now)
+		local kept = {}
+		for _, l in ipairs(self.recent) do
+			if l.unheard or now - l.at <= RECENT_SECS then
+				table.insert(kept, l)
+			end
+		end
+		for i, text in ipairs(self.chat) do
+			self.heard = self.heard + 1
+			table.insert(kept, {
+				seq = self.heard,
+				at = self.chat_at[i] or now,
+				text = text,
+				type = self.chat_types[i],
+				unheard = true,
+			})
+		end
+		local over = #kept - RECENT_MOST
+		self.recent = over > 0 and table.move(kept, over + 1, #kept, 1, {}) or kept
+	end
+
+	-- Gives `ctx` the lines `rule` has not fired on yet.
+	function meta_methods:lines_for(rule, ctx)
+		local last = self.fired_on[rule] or 0
+		ctx.lines, ctx.chat, ctx.chat_types, ctx.matched = {}, {}, {}, nil
+		for _, l in ipairs(self.recent) do
+			if l.seq > last then
+				table.insert(ctx.lines, l)
+				table.insert(ctx.chat, l.text)
+				ctx.chat_types[#ctx.chat] = l.type
+			end
+		end
+	end
+
 	-- One check (the timer calls it; a test may too, and a plugin driving an engine calls it as its
 	-- macro decides what to do).
 	function meta_methods:check(force)
@@ -2798,13 +2943,18 @@ builtin["dereth.meta"] = function()
 			if run == "paused" or run == "stopped" then
 				self.held = true
 				self.left, self.unheard = nil, nil
-				self.chat, self.chat_types, self.events = {}, {}, {}
+				self.chat, self.chat_types, self.chat_at, self.events = {}, {}, {}, {}
+				self.recent = {}
 				return
 			end
 			if self.held then
 				self.held = nil
 				self.before, self.ran = self.ran, {}
 				self.since = api.os.clock()
+				-- As a macro start in RynthAi: the time stopped is no time stuck.
+				if rynth(self) then
+					self.watchdog = nil
+				end
 			end
 		end
 		-- What the time budget cut off in the last check comes first, its lines and events heard
@@ -2826,6 +2976,12 @@ builtin["dereth.meta"] = function()
 		end
 		self:watch()
 		local now = api.os.clock()
+		local recalls = rynth(self)
+		if recalls then
+			self:hear(now)
+			-- The lines kept are all there is to hear again.
+			self.chat, self.chat_types = {}, {}
+		end
 		local ctx = {
 			meta = self,
 			chat = self.chat,
@@ -2836,6 +2992,7 @@ builtin["dereth.meta"] = function()
 		}
 		self.chat = {}
 		self.chat_types = {}
+		self.chat_at = {}
 		self.events = {}
 		if self.once then
 			self.unheard = { chat = ctx.chat, chat_types = ctx.chat_types, events = ctx.events, entries = self.entries }
@@ -2843,6 +3000,11 @@ builtin["dereth.meta"] = function()
 		local state, entries, stops = self.state, self.entries, self.stops
 		for i, rule in ipairs(self.states[state]) do
 			if not (self.once and self.ran[i]) then
+				-- What a rule captured is that rule's alone.
+				ctx.match = nil
+				if recalls then
+					self:lines_for(rule, ctx)
+				end
 				local ok, hit = pcall(rule[1], ctx)
 				if not ok then
 					if budget_left() <= 0 then
@@ -2855,6 +3017,7 @@ builtin["dereth.meta"] = function()
 					if self.once then
 						self.ran[i] = true
 					end
+					self.fired_on[rule] = recalls and ctx.matched or self.fired_on[rule]
 					self.last_rule = { state = state, index = i, at = now }
 					-- Run again for the start alone: a route it walks keeps its place.
 					ctx.resumed = self.before ~= nil and self.before[i] == true
@@ -2868,6 +3031,9 @@ builtin["dereth.meta"] = function()
 			end
 		end
 		self.unheard = nil
+		for _, l in ipairs(self.recent) do
+			l.unheard = nil
+		end
 	end
 
 	-- Whether the meta's timer runs (between `m:start()` and `m:stop()`).
@@ -2893,6 +3059,7 @@ builtin["dereth.meta"] = function()
 				if #self.chat < 256 then
 					table.insert(self.chat, e.text)
 					self.chat_types[#self.chat] = e.type
+					self.chat_at[#self.chat] = api.os.clock()
 				end
 			end,
 			["session.portal_enter"] = function()
@@ -2912,6 +3079,9 @@ builtin["dereth.meta"] = function()
 			["ui.clicked"] = function(e)
 				self:view_clicked(e)
 			end,
+			["commerce.vendor_closed"] = rynth(self) and function()
+				self.events.vendor_closed = true
+			end or nil,
 		}
 		for name, fn in pairs(self.handlers) do
 			api.on(name, fn)
@@ -3301,6 +3471,14 @@ builtin["dereth.meta"] = function()
 			missing(kind .. ": " .. tostring(f))
 			return nil
 		end
+		-- In a RynthSuite meta an action's expression may name what a Chat Capture caught.
+		local late = rynth(opts)
+		local function run_late(t)
+			return M.run(t, late)
+		end
+		local function chat_expr_late(t)
+			return M.chat_expr(t, late)
+		end
 		-- Whether a condition's pattern compiles; one that doesn't is listed, not tried at each check.
 		local function compiles(pattern)
 			local ok, why = pcall(api.regex.match, pattern, "")
@@ -3400,7 +3578,9 @@ builtin["dereth.meta"] = function()
 				return M.monsters_with_priority(tonumber(field(d, "c")) or 1, tonumber(field(d, "r")) or 0,
 					tonumber(field(d, "p")) or 0, opts.engine.priority)
 			elseif k == "no_monsters_within" then
-				return M.no_monsters_within(tonumber(field(d, "r")) or 0)
+				local r = tonumber(field(d, "r")) or 0
+				-- RynthAi's: a distance of 0, or none, is 20 m.
+				return M.no_monsters_within(late and r <= 0 and 20 or r)
 			elseif k == "need_to_buff" then
 				return M.need_to_buff()
 			elseif k == "landblock" then
@@ -3471,16 +3651,16 @@ builtin["dereth.meta"] = function()
 			elseif k == "return_state" then
 				return M.return_state()
 			elseif k == "expr" then
-				return compiled("expression", M.run, tostring(field(d, "e") or "")) or M.none()
+				return compiled("expression", run_late, tostring(field(d, "e") or "")) or M.none()
 			elseif k == "chat_expr" then
-				return compiled("expression", M.chat_expr, tostring(field(d, "e") or "")) or M.none()
+				return compiled("expression", chat_expr_late, tostring(field(d, "e") or "")) or M.none()
 			elseif k == "watchdog_set" then
 				return M.watchdog_set(state_name(field(d, "s") or ""), tonumber(field(d, "r")) or 0,
 					tonumber(field(d, "t")) or 0)
 			elseif k == "watchdog_clear" then
 				return M.watchdog_clear()
 			elseif k == "set_option" then
-				return M.set_option_expr(tostring(field(d, "o") or ""), field(d, "v"))
+				return M.set_option_expr(tostring(field(d, "o") or ""), field(d, "v"), late)
 			elseif k == "get_option" then
 				return M.get_option(tostring(field(d, "o") or ""), tostring(field(d, "v") or ""))
 			elseif k == "create_view" then
@@ -3745,7 +3925,12 @@ builtin["dereth.botwords"] = function()
 
 	local function give_next()
 		if B.gives_over ~= nil and B.gives_over() then
-			drop_gives()
+			-- One asked since the run ended goes on.
+			for i = #gives, 1, -1 do
+				if not gives[i].after_stop then
+					table.remove(gives, i)
+				end
+			end
 		end
 		local g = gives[1]
 		giving = g ~= nil
@@ -3757,7 +3942,23 @@ builtin["dereth.botwords"] = function()
 		for _, it in ipairs(api.game.inventory.items() or {}) do
 			if it.wielder ~= me and not g.skip[it.id] and g.matches(string.lower(it.name or "")) then
 				-- A counted give goes by the count alone, as RynthAi's.
-				local why = not g.counted and hostcall("automation.give_kept", it.id, g.target.class == "Player")
+				local loot = g.spares and (g.read[it.id] and "read" or "all") or nil
+				local why = not g.counted and hostcall("automation.give_kept", it.id, g.target.class == "Player", loot)
+				if why == "unread" then
+					-- Only its appraisal tells whether the loot profile keeps it.
+					g.read[it.id] = true
+					local function again()
+						if gives[1] == g then
+							give_next()
+						end
+					end
+					local ok, p = pcall(api.act.appraise, it.id)
+					if ok and type(p) == "table" and type(p.next) == "function" then
+						p:next(again, again)
+						return
+					end
+					why = hostcall("automation.give_kept", it.id, g.target.class == "Player", "read")
+				end
 				if why then
 					g.skip[it.id], g.kept, g.why = true, g.kept + 1, why
 				else
@@ -3831,11 +4032,13 @@ builtin["dereth.botwords"] = function()
 	end
 
 	-- `/mt give[p]` gives the first match, `/ub give[p]` every match or as many as its count, the
-	-- one given to by part of the name; `/ra give[p]` the first match, or its count.
+	-- one given to by part of the name; `/ra give[p]` the first match, or its count. RynthAi's `givea`
+	-- gives every match, and `x` before the last letter finds the one given to by part of the name.
 	local function give_word(c)
 		local text = c.after
 		local count
-		if c.verb ~= "mt" then
+		local all = string.sub(c.word, 5, 5) == "a"
+		if c.verb ~= "mt" and not all then
 			local n, rest = string.match(text, "^(%d+)%s+(.+)$")
 			if n ~= nil and tonumber(n) > 0 then
 				count, text = tonumber(n), rest
@@ -3845,11 +4048,12 @@ builtin["dereth.botwords"] = function()
 		if to == nil or what == "" then
 			return c.say(c.line .. ": give <item> to <someone>.", true)
 		end
-		local target = B.find(to, false, true, false) or (c.verb ~= "ra" and B.find(to, false, true, true) or nil)
+		local loose = c.verb ~= "ra" or string.match(c.word, "[xp]p$") ~= nil
+		local target = B.find(to, false, true, false) or (loose and B.find(to, false, true, true) or nil)
 		if target == nil then
 			return c.say(c.line .. ": no one called " .. to .. " is here.", true)
 		end
-		local partial = string.sub(c.word, -1) == "p"
+		local partial = string.match(c.word, "x?p$") == "p"
 		local lname = string.lower(what)
 		local function matches(n)
 			return n == lname or (partial and string.find(n, lname, 1, true) ~= nil)
@@ -3871,20 +4075,78 @@ builtin["dereth.botwords"] = function()
 			target = target,
 			left = count,
 			counted = count ~= nil,
-			one = count == nil and c.verb ~= "ub",
+			one = count == nil and c.verb ~= "ub" and not all,
+			-- A meta's own give of every match leaves what the loot profile keeps too.
+			spares = count == nil and c.verb == "ub" and c.env ~= nil and not c.outside,
+			after_stop = B.gives_over ~= nil and B.gives_over(),
 			given = 0,
 			kept = 0,
 			tries = 0,
 			skip = {},
+			read = {},
 		})
 		if not giving then
 			give_next()
 		end
 	end
 
+	-- The member of the fellowship `f` named `name`, or with it in the name.
+	local function fellow_named(f, name, partial)
+		local lname = string.lower(name)
+		for _, m in ipairs(f.members or {}) do
+			local n = string.lower(m.name or "")
+			if n == lname or (partial and string.find(n, lname, 1, true) ~= nil) then
+				return m
+			end
+		end
+		return nil
+	end
+
+	-- RynthAi's `/ra fellow`, and `/ub fellow status`: what the fellowship is.
+	local function fellow_info(c, sub, name)
+		local f = api.game.player.fellowship
+		if f == nil then
+			return c.say(c.line .. ": the character is in no fellowship.", true)
+		end
+		local names, leader = {}, "?"
+		for _, m in ipairs(f.members or {}) do
+			table.insert(names, m.name)
+			if m.id == f.leader then
+				leader = m.name
+			end
+		end
+		local yes = function(b)
+			return b and "yes" or "no"
+		end
+		local lines = {
+			leader = "Leader: " .. leader .. ".",
+			count = "Fellowship members: " .. #names .. ".",
+			names = "Fellowship members: " .. table.concat(names, ", ") .. ".",
+			name = "Fellowship: " .. tostring(f.name) .. ".",
+			open = "Open: " .. yes(f.open) .. ".",
+			locked = "Locked: " .. yes(f.locked) .. ".",
+			sharexp = "Shares experience: " .. yes(f.share_xp) .. ".",
+		}
+		if sub == "" or sub == "status" then
+			for _, k in ipairs({ "name", "leader", "names", "open", "locked", "sharexp" }) do
+				api.chat.print(lines[k])
+			end
+		elseif sub == "ismember" and name ~= "" then
+			local is = fellow_named(f, name, false) ~= nil
+			api.chat.print(name .. (is and " is in the fellowship." or " is not in the fellowship."))
+		elseif lines[sub] ~= nil then
+			api.chat.print(lines[sub])
+		else
+			c.say(c.line .. ": fellow status, leader, count, names, name, open, locked, sharexp or ismember <name>.", true)
+		end
+	end
+
 	local function fellow_word(c)
 		local sub = string.lower(c.words[2] or "")
 		local name = trim(table.concat(c.words, " ", 3))
+		if c.verb == "ra" or sub == "status" then
+			return fellow_info(c, sub, name)
+		end
 		local f = api.game.player.fellowship
 		if sub == "create" then
 			if name == "" then
@@ -3896,8 +4158,8 @@ builtin["dereth.botwords"] = function()
 				return
 			end
 			act(c.line, c.say, api.social.fellowship_quit, sub == "disband")
-		elseif sub == "recruit" then
-			local who = B.find(name, false, true, false)
+		elseif sub == "recruit" or sub == "recruitp" then
+			local who = B.find(name, false, true, sub == "recruitp")
 			if who == nil then
 				return c.say(c.line .. ": no one called " .. name .. " is here.", true)
 			end
@@ -3910,8 +4172,19 @@ builtin["dereth.botwords"] = function()
 			if (f.open == true) ~= (sub == "open") then
 				act(c.line, c.say, api.social.fellowship_openness)
 			end
+		elseif sub == "dismiss" or sub == "dismissp" or sub == "leader" or sub == "leaderp" then
+			local m = f ~= nil and name ~= "" and fellow_named(f, name, string.sub(sub, -1) == "p") or nil
+			if m == nil then
+				return c.say(c.line .. ": no one called " .. name .. " is in the fellowship.", true)
+			end
+			local fn = string.sub(sub, 1, 6) == "leader" and api.social.fellowship_leader
+				or api.social.fellowship_dismiss
+			act(c.line, c.say, fn, m.id)
 		else
-			c.say(c.line .. ": fellow create <name>, open, close, quit, disband or recruit <name>.", true)
+			c.say(
+				c.line .. ": fellow create <name>, open, close, quit, disband, recruit, dismiss or leader <name>, or status.",
+				true
+			)
 		end
 	end
 
@@ -3938,20 +4211,50 @@ builtin["dereth.botwords"] = function()
 		act(c.line, c.say, api.nav.face, h)
 	end
 
+	-- The item `/mt loot` waits for until its container is open and known (`PendingMtLootTimeoutMs`).
+	local LOOT_WAIT_SECS, LOOT_LOOK_MS = 8, 250
+	local waited
 	local function loot_word(c)
-		local open = api.game.inventory.open_container
-		if open == nil or open == 0 then
-			return c.say(c.line .. ": no corpse or chest is open.", true)
-		end
 		local lname = string.lower(trim(c.after))
+		if lname == "" then
+			return c.say(c.line .. ": loot <item>.", true)
+		end
 		local partial = string.sub(c.word, -1) == "p"
-		for _, o in ipairs(api.game.world:find({ container = open })) do
-			local n = string.lower(o.name or "")
-			if n == lname or (partial and string.find(n, lname, 1, true) ~= nil) then
-				return act(c.line, c.say, api.items.move, o.id, api.game.player.id)
+		local function take()
+			local open = api.game.inventory.open_container
+			if open == nil or open == 0 then
+				return false, "no corpse or chest was opened"
+			end
+			for _, o in ipairs(api.game.world:find({ container = open })) do
+				local n = string.lower(o.name or "")
+				if n == lname or (partial and string.find(n, lname, 1, true) ~= nil) then
+					act(c.line, c.say, api.items.move, o.id, api.game.player.id)
+					return true
+				end
+			end
+			return false, "the open container holds nothing called " .. c.after
+		end
+		waited = nil
+		if take() then
+			return
+		end
+		local mine, till = {}, api.os.clock() + LOOT_WAIT_SECS
+		waited = mine
+		local function look()
+			if waited ~= mine then
+				return
+			end
+			local taken, why = take()
+			if taken then
+				waited = nil
+			elseif api.os.clock() >= till then
+				waited = nil
+				c.say(c.line .. ": " .. why .. ".", true)
+			else
+				api.task.after(LOOT_LOOK_MS, look)
 			end
 		end
-		c.say(c.line .. ": the open container holds nothing called " .. c.after .. ".", true)
+		api.task.after(LOOT_LOOK_MS, look)
 	end
 
 	local function drop_word(c)
@@ -3983,14 +4286,6 @@ builtin["dereth.botwords"] = function()
 		act(c.line, c.say, api.magic.cast, spell, target)
 	end
 
-	local function follow_word(c)
-		local who = B.find(c.after, false, true, false) or B.find(c.after, false, true, true)
-		if who == nil then
-			return c.say(c.line .. ": no one called " .. c.after .. " is here.", true)
-		end
-		act(c.line, c.say, api.nav.follow, who.id)
-	end
-
 	-- `/mt jump[wxzc] <ms>` and `/mt sjump…`; `/ub jump[swzxc] [heading] [ms]`.
 	local function jump_word(c)
 		local letters = string.gsub(c.word, "^s?jump", "")
@@ -4004,15 +4299,132 @@ builtin["dereth.botwords"] = function()
 		jump(c.line, c.say, letters, a, b)
 	end
 
+	-- `/ub portal[p] <name>` and `/ub closestportal`: the nearest portal, or townsperson of that name.
+	local function portal_word(c)
+		local lname, best = string.lower(trim(c.after)), nil
+		if c.word == "closestportal" then
+			best = B.find("closestportal", false, true, false)
+		elseif lname == "" then
+			return c.say(c.line .. ": portal <name>.", true)
+		else
+			for _, o in ipairs(api.game.world:find({ name_contains = lname, sort = "distance" })) do
+				if
+					(o.class == "Portal" or o.class == "Npc")
+					and (c.word == "portalp" or string.lower(o.name or "") == lname)
+				then
+					best = o
+					break
+				end
+			end
+		end
+		if best == nil then
+			return c.say(c.line .. ": no such portal is nearby.", true)
+		end
+		act(c.line, c.say, api.act.use, best.id)
+	end
+
+	-- `/ub delay <ms> <command>`: the command once the time is over, dropped with the run it was
+	-- asked in.
+	local function delay_word(c)
+		local ms, line = string.match(c.after, "^(%d+)%s+(.+)$")
+		if ms == nil then
+			return c.say(c.line .. ": delay <milliseconds> <command>.", true)
+		end
+		local after_stop = B.gives_over ~= nil and B.gives_over()
+		local answers = {
+			command = function(l, env, note)
+				return B.run(l, { env = env, note = note })
+			end,
+			note = c.say,
+		}
+		api.task.after(tonumber(ms), function()
+			if after_stop or B.gives_over == nil or not B.gives_over() then
+				meta_line(line, answers, c.env)
+			end
+		end)
+	end
+
+	-- `/ub count item <name>` and `/ub count player <meters>`, with `think` to tell yourself, which a
+	-- meta watches for.
+	local function count_word(c)
+		local words, think = {}, false
+		for i = 2, #c.words do
+			local w = string.lower(c.words[i])
+			if w == "think" then
+				think = true
+			elseif w ~= "debug" then
+				table.insert(words, c.words[i])
+			end
+		end
+		local kind, what = string.lower(words[1] or ""), table.concat(words, " ", 2)
+		local n, said = 0, nil
+		if kind == "item" and what ~= "" then
+			for _, it in ipairs(api.game.inventory.items() or {}) do
+				if string.lower(it.name or "") == string.lower(what) then
+					n = n + (it.stack or 1)
+				end
+			end
+			said = "You have " .. n .. " " .. what .. "."
+		elseif kind == "player" and tonumber(what) ~= nil then
+			for _, o in ipairs(api.game.world:find({ class = "Player", within = tonumber(what) })) do
+				n = n + (o.id ~= api.game.player.id and 1 or 0)
+			end
+			said = "There are " .. n .. " players within " .. what .. " meters."
+		else
+			return c.say(c.line .. ": count item <name>, or count player <meters>.", true)
+		end
+		if think then
+			act(c.line, c.say, api.chat.command, "/tell " .. api.game.player.name .. ", " .. said)
+		else
+			api.chat.print(said)
+		end
+	end
+
 	local function mexec_word(c)
 		local X = api.require("dereth.expr")
 		local env = c.env or X.env()
 		local ok, err = pcall(function()
-			X.compile(c.after)(env)
+			local v = X.compile(c.after)(env)
+			if c.typed then
+				api.chat.print(c.after .. " = " .. X.str(v))
+			end
 		end)
 		if not ok then
 			c.say(c.line .. ": " .. string.gsub(tostring(err), "\nstack traceback:.*$", ""), true)
 		end
+	end
+
+	-- `/ub prepclick yes [seconds]`: Yes to the next yes-or-no question asked within that time
+	-- (`PrepClickMs`), and `no` leaves it to the player.
+	local PREP_SECS, PREP_MIN_SECS, PREP_MAX_SECS = 15, 5, 300
+	local yes_until
+	local function prepclick_word(c)
+		local say = string.lower(c.words[2] or "yes")
+		if say == "no" or say == "n" or say == "off" or say == "cancel" or say == "stop" then
+			yes_until = nil
+			return
+		elseif say ~= "yes" and say ~= "y" then
+			return c.say(c.line .. ": prepclick yes or no, then how many seconds.", true)
+		end
+		local secs = math.clamp(tonumber(c.words[3]) or PREP_SECS, PREP_MIN_SECS, PREP_MAX_SECS)
+		if yes_until == nil then
+			-- Heard from the first use on: a question after an act of its own, and any other's.
+			local function answer(fn)
+				return function(e)
+					local armed = yes_until ~= nil and api.os.clock() <= yes_until
+					if armed and e.type == "yes_no" then
+						yes_until = 0
+						act(c.line, c.say, fn, e.question, true)
+					end
+				end
+			end
+			if not B.answers then
+				B.answers = true
+				api.on("game.confirm", answer(api.act.confirm))
+				api.on("social.question", answer(api.social.answer))
+			end
+		end
+		yes_until = api.os.clock() + secs
 	end
 
 	local function session_word(c)
@@ -4040,7 +4452,7 @@ builtin["dereth.botwords"] = function()
 		if suffix ~= nil then
 			return use_word(api.act.select), suffix
 		end
-		if w == "give" or w == "givep" then
+		if string.match(w, "^givea?x?p?$") and w ~= "givex" and w ~= "giveax" or w == "givepp" or w == "giveapp" then
 			return give_word
 		elseif w == "fellow" then
 			return fellow_word
@@ -4054,12 +4466,18 @@ builtin["dereth.botwords"] = function()
 			return drop_word
 		elseif w == "cast" or w == "castp" then
 			return cast_word
-		elseif w == "follow" and verb == "ub" then
-			return follow_word
 		elseif string.match(w, "^s?jump[swxzc]*$") then
 			return jump_word
 		elseif w == "mexec" then
 			return mexec_word
+		elseif verb == "ub" and (w == "portal" or w == "portalp" or w == "closestportal") then
+			return portal_word
+		elseif verb == "ub" and w == "delay" then
+			return delay_word
+		elseif verb == "ub" and w == "count" then
+			return count_word
+		elseif verb == "ub" and w == "prepclick" then
+			return prepclick_word
 		elseif w == "myquests" and verb == "ub" then
 			return function()
 				api.require("dereth.expr").refresh_quests()
@@ -4135,6 +4553,8 @@ builtin["dereth.botwords"] = function()
 				after = trim(after),
 				suffix = suffix or "",
 				env = opts.env,
+				typed = opts.typed == true,
+				outside = opts.outside == true,
 				say = say,
 			})
 			return true
@@ -4163,6 +4583,7 @@ builtin["pyreal.metas_runner"] = function()
 	local metalib = api.require("dereth.meta")
 
 	local engine = api.automation.engine()
+	engine.rynthsuite = true
 	-- The meta chooses the route Auto-Combat hunts.
 	engine.route = function(route, resumed)
 		hostcall("automation.metas_route", route, resumed == true)
@@ -4201,6 +4622,11 @@ builtin["pyreal.metas_runner"] = function()
 		return ok, why
 	end
 
+	-- What a cast of `spell` comes to now: RynthAi's answer, and the step to take before it.
+	engine.cast = function(spell)
+		return hostcall("automation.metas_cast", spell)
+	end
+
 	-- Its gives end with the run (Stop All, the panic key, a safety stop).
 	api.require("dereth.botwords").gives_over = function()
 		return hostcall("automation.running") == "stopped"
@@ -4216,6 +4642,7 @@ builtin["pyreal.metas_runner"] = function()
 	local polls = 0
 	local vars = {} -- the metas' variables, which one leaves for the next until the next login
 	local asks = {} -- what the host asked, not answered yet
+	local typed_env -- the variables of a typed expression with no meta loaded
 	local worker -- the task answering them
 
 	-- A meta is loaded once, so its load has a plugin's load time in place of an entry's, and a
@@ -4295,6 +4722,9 @@ builtin["pyreal.metas_runner"] = function()
 			return "Now " .. math.floor(api.os.clock() - m.since_persist) .. " seconds."
 		elseif k == "no_monsters_within" or k == "monster_count_within" then
 			local r = tonumber(field(d, "r")) or 0
+			if k == "no_monsters_within" and r <= 0 then
+				r = 20
+			end
 			local n = #api.game.world:find({ monster = true, within = r })
 			return n == 1 and "1 monster is that close now." or (n .. " monsters are that close now.")
 		elseif k == "burden_ge" then
@@ -4366,11 +4796,17 @@ builtin["pyreal.metas_runner"] = function()
 				m:stop()
 			end
 			load(a.name, a.text, a.meta, a.start)
+		elseif a.kind == "line" then
+			-- A line the player typed, or a chat point of the route walked, in the words a meta's own
+			-- lines answer: the player is told of one with no meta to hear it.
+			local note = a.tell and function(text)
+				hostcall("automation.metas_tell", tostring(text))
+			end or engine.note
+			typed_env = typed_env or api.require("dereth.expr").env({ vars = vars })
+			local env = m ~= nil and m.env or typed_env
+			api.require("dereth.botwords").run(a.text, { env = env, note = note, typed = a.tell == true, outside = true })
 		elseif m == nil then
 			return
-		elseif a.kind == "line" then
-			-- A chat point of the route the meta walks, in the words its own lines answer.
-			engine.command(a.text, m.env, engine.note)
 		elseif a.kind == "goto" and m:state_named(a.state) ~= nil then
 			m:set_state(a.state, true)
 		elseif a.kind == "rules" then
@@ -4431,7 +4867,7 @@ builtin["pyreal.metas_runner"] = function()
 	end
 
 	api.on("session.login", function()
-		vars = {}
+		vars, typed_env = {}, nil
 	end)
 	-- Its rules never run once for the next character before the host's word to clear it comes.
 	api.on("session.logout", function()
@@ -4665,13 +5101,22 @@ builtin["dereth.expr"] = function()
 		return l
 	end
 
-	local function equal(a, b)
+	-- Whether an expression is a RynthSuite meta's, answered as RynthAi answers it.
+	local function rynth(env)
+		return env ~= nil and env.meta ~= nil and env.meta.engine ~= nil and env.meta.engine.rynthsuite == true
+	end
+
+	-- Text is compared in any case in a RynthSuite meta, exactly elsewhere.
+	local function equal(a, b, env)
 		if is_object(a) and is_object(b) then
 			return rawget(a, "id") == rawget(b, "id")
 		end
 		local na, nb = num(a), num(b)
 		if na ~= nil and nb ~= nil then
 			return na == nb
+		end
+		if rynth(env) then
+			return string.lower(str(a)) == string.lower(str(b))
 		end
 		return str(a) == str(b)
 	end
@@ -5032,7 +5477,7 @@ builtin["dereth.expr"] = function()
 		-- `$a > 1 == $b > 1` compares the two answers.
 		local cmp = binary(rel, { ["=="] = true, ["!="] = true }, function(op, l, r)
 			return function(env)
-				return equal(l(env), r(env)) == (op == "==")
+				return equal(l(env), r(env), env) == (op == "==")
 			end
 		end)
 		local function bits(next_level, op, f)
@@ -5172,10 +5617,17 @@ builtin["dereth.expr"] = function()
 		env.clear("vars")
 		return true
 	end
-	fns.istrue = function(_, v)
+	-- RynthAi's are of exactly 1 and exactly 0.
+	fns.istrue = function(env, v)
+		if rynth(env) then
+			return v == true or v == 1 or v == "1"
+		end
 		return truthy(v)
 	end
-	fns.isfalse = function(_, v)
+	fns.isfalse = function(env, v)
+		if rynth(env) then
+			return v == false or v == 0 or v == "0"
+		end
 		return not truthy(v)
 	end
 	-- The chosen branch alone runs; text that is no number chooses the third.
@@ -5318,8 +5770,18 @@ builtin["dereth.expr"] = function()
 			return o.class_id == c and rawget(o, "id") ~= api.game.player.id
 		end)
 	end
-	fns.wobjectfindnearestbynameandobjectclass = function(_, class, name)
+	fns.wobjectfindnearestbynameandobjectclass = function(env, class, name)
 		local c, n = num(class), str(name)
+		-- RynthAi's is a pattern, in any case, found anywhere in the name.
+		if rynth(env) then
+			if n == "" then
+				return 0
+			end
+			return nearest({}, function(o)
+				return o.class_id == c and rawget(o, "id") ~= api.game.player.id
+					and api.regex.match("(?i)" .. n, o.name or "") ~= nil
+			end)
+		end
 		return nearest({ name = n }, function(o)
 			return o.class_id == c
 		end)
@@ -5357,18 +5819,44 @@ builtin["dereth.expr"] = function()
 		api.act.use_on(x, y)
 		return true
 	end
-	fns.actiontrycastbyid = function(_, spell)
+	-- In a meta driving an engine: RynthAi's answer, 0 not yet (a step towards the magic stance was
+	-- taken or waited for), 1 cast, 2 it can't be cast. Elsewhere the cast is sent as it is.
+	local function meta_cast(e, spell, target)
+		if spell % 1 ~= 0 then
+			return 2
+		end
+		local a = e.cast(math.floor(spell))
+		if a.wield then
+			api.items.wield(a.wield)
+		elseif a.stance then
+			api.combat.set_mode("combat")
+		elseif a.wand == false then
+			e.note("The meta could not cast a spell. A wand, staff or orb must be equipped or in the pack.", true)
+		elseif a.answer == 1 then
+			api.magic.cast(spell, target or (a.on_self and api.game.player.id) or nil)
+		end
+		return a.answer
+	end
+	fns.actiontrycastbyid = function(env, spell)
 		local s = num(spell)
+		local e = env and env.meta and env.meta.engine
 		if s == nil or s == 0 then
-			return false
+			return e ~= nil and e.cast ~= nil and 2 or false
+		end
+		if e ~= nil and e.cast ~= nil then
+			return meta_cast(e, s)
 		end
 		api.magic.cast(s)
 		return true
 	end
-	fns.actiontrycastbyidontarget = function(_, spell, o)
+	fns.actiontrycastbyidontarget = function(env, spell, o)
 		local s, t = num(spell), id_of(o)
+		local e = env and env.meta and env.meta.engine
 		if s == nil or s == 0 or t == nil or t == 0 then
-			return false
+			return e ~= nil and e.cast ~= nil and 2 or false
+		end
+		if e ~= nil and e.cast ~= nil then
+			return meta_cast(e, s, t)
 		end
 		api.magic.cast(s, t)
 		return true
@@ -5383,12 +5871,12 @@ builtin["dereth.expr"] = function()
 		end
 		return l
 	end
-	fns.listcontains = function(_, l, v)
+	fns.listcontains = function(env, l, v)
 		if getmetatable(l) ~= list_meta then
 			return false
 		end
 		for _, x in ipairs(l) do
-			if equal(x, v) then
+			if equal(x, v, env) then
 				return true
 			end
 		end
@@ -5400,10 +5888,10 @@ builtin["dereth.expr"] = function()
 	fns.listgetitem = function(_, l, i)
 		return getmetatable(l) == list_meta and l[(num(i) or 0) + 1] or 0
 	end
-	fns.listremove = function(_, l, v)
+	fns.listremove = function(env, l, v)
 		if getmetatable(l) == list_meta then
 			for i, x in ipairs(l) do
-				if equal(x, v) then
+				if equal(x, v, env) then
 					table.remove(l, i)
 					changed(l)
 					break
@@ -5570,20 +6058,20 @@ builtin["dereth.expr"] = function()
 		end
 		return l
 	end
-	fns.listindexof = function(_, l, v)
+	fns.listindexof = function(env, l, v)
 		if is_list(l) then
 			for i, x in ipairs(l) do
-				if equal(x, v) then
+				if equal(x, v, env) then
 					return i - 1
 				end
 			end
 		end
 		return -1
 	end
-	fns.listlastindexof = function(_, l, v)
+	fns.listlastindexof = function(env, l, v)
 		if is_list(l) then
 			for i = #l, 1, -1 do
-				if equal(l[i], v) then
+				if equal(l[i], v, env) then
 					return i - 1
 				end
 			end
@@ -5666,7 +6154,11 @@ builtin["dereth.expr"] = function()
 		end
 		if text == nil then
 			return merge_sorted(l, function(a, b)
+				-- RynthAi's order is the text's, numbers too.
 				local na, nb = num(a), num(b)
+				if rynth(env) then
+					na = nil
+				end
 				if na ~= nil and nb ~= nil then
 					return na < nb
 				end
@@ -5674,6 +6166,16 @@ builtin["dereth.expr"] = function()
 			end)
 		end
 		local f = with_items(env, text)
+		if rynth(env) then
+			-- A whole number under 0 puts the first item first; true, which is 1, puts it after.
+			return merge_sorted(l, function(a, b)
+				local v = f(0, a, b)
+				if type(v) == "boolean" then
+					return not v and f(0, b, a) == true
+				end
+				return (num(v) or 0) <= -1
+			end)
+		end
 		return merge_sorted(l, function(a, b)
 			local v = f(0, a, b)
 			if type(v) == "boolean" then
@@ -6388,7 +6890,7 @@ builtin["dereth.expr"] = function()
 		quests.listening = true
 		-- The next character's own are not read yet.
 		api.on("session.logout", function()
-			quests.flags, quests.refreshing = {}, false
+			quests.flags, quests.refreshing, quests.asked = {}, false, false
 		end)
 		if api.host.has("quests.flags") then
 			take_flags()
@@ -6427,26 +6929,34 @@ builtin["dereth.expr"] = function()
 			api.chat.command("/myquests")
 		end
 	end
-	local function quest(flag)
+	local function quest(env, flag)
 		listen_quests()
+		-- RynthAi has read the list since login: a RynthSuite meta's first question asks for it.
+		if rynth(env) and not quests.asked and not quests.refreshing and api.host.has("quests.flags")
+			and api.quests.flags() == nil then
+			quests.asked = pcall(X.refresh_quests)
+			quests.refreshing = quests.asked
+		end
 		return quests.flags[string.lower(str(flag))]
 	end
-	fns.testquestflag = function(_, flag)
-		return quest(flag) ~= nil
+	fns.testquestflag = function(env, flag)
+		return quest(env, flag) ~= nil
 	end
-	fns.getqueststatus = function(_, flag)
-		local q = quest(flag)
+	fns.getqueststatus = function(env, flag)
+		local q = quest(env, flag)
 		if q == nil then
 			return 1
 		end
-		return (q.last + q.delta <= api.os.time()) and 1 or 0
+		-- One that can be done once and is done is never ready again.
+		local over = q.max == 1 and q.solves <= 1
+		return (not over and q.last + q.delta <= api.os.time()) and 1 or 0
 	end
-	fns.getquestktprogress = function(_, flag)
-		local q = quest(flag)
+	fns.getquestktprogress = function(env, flag)
+		local q = quest(env, flag)
 		return q and q.solves or 0
 	end
-	fns.getquestktrequired = function(_, flag)
-		local q = quest(flag)
+	fns.getquestktrequired = function(env, flag)
+		local q = quest(env, flag)
 		return q and q.max or 0
 	end
 	fns.isrefreshingquests = function()
@@ -6548,16 +7058,43 @@ builtin["dereth.expr"] = function()
 	fns.wobjectgettemplatetype = function(_, o)
 		return is_object(o) and (o.wcid or 0) or 0
 	end
-	fns.wobjectgetintprop = function(_, o, k)
+	-- Properties a RynthSuite meta reads may only come with an appraisal, so one is asked for as
+	-- RynthAi asks: one item at a time, each at most once in 10 seconds.
+	local identifying, asked_at = nil, {}
+	local function identify(env, o)
+		if not rynth(env) or not is_object(o) or o.appraised == true then
+			return
+		end
+		local id, now = rawget(o, "id"), api.os.clock()
+		if id == api.game.player.id or now - (asked_at[id] or -10) < 10
+			or identifying ~= nil and now - identifying < 10 then
+			return
+		end
+		identifying, asked_at[id] = now, now
+		local function over()
+			identifying = nil
+		end
+		local ok, p = pcall(api.act.appraise, id)
+		if ok and type(p) == "table" and type(p.next) == "function" then
+			p:next(over, over)
+		else
+			over()
+		end
+	end
+	fns.wobjectgetintprop = function(env, o, k)
+		identify(env, o)
 		return prop_of(o, "int", k)
 	end
-	fns.wobjectgetdoubleprop = function(_, o, k)
+	fns.wobjectgetdoubleprop = function(env, o, k)
+		identify(env, o)
 		return prop_of(o, "float", k)
 	end
-	fns.wobjectgetboolprop = function(_, o, k)
+	fns.wobjectgetboolprop = function(env, o, k)
+		identify(env, o)
 		return prop_of(o, "bool", k)
 	end
-	fns.wobjectgetstringprop = function(_, o, k)
+	fns.wobjectgetstringprop = function(env, o, k)
+		identify(env, o)
 		if num(k) == 1 then
 			return is_object(o) and (o.name or "") or ""
 		end
@@ -6702,15 +7239,17 @@ builtin["dereth.expr"] = function()
 		api.items.give(a, b)
 		return true
 	end
-	fns.actiontryequipanywand = function()
+	fns.actiontryequipanywand = function(env)
 		local id = api.game.player.id
+		-- RynthAi's is true once one is held, and until then takes one up.
+		local asked = not rynth(env)
 		for _, it in ipairs(api.game.inventory.items()) do
 			if it.class_id == 31 then
 				if it.wielder == id then
 					return true
 				end
 				api.items.wield(rawget(it, "id"))
-				return true
+				return asked
 			end
 		end
 		return false

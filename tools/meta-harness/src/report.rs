@@ -134,8 +134,8 @@ fn examples(metas: &BTreeSet<String>, n: usize) -> String {
     md(&v.join(", "), 200)
 }
 
-/// What the host's command reader says of `line` typed by the player: "answered", or its
-/// refusal's first sentence.
+/// What the host says of `line` typed by the player: "answered" (by the automation, or by the meta
+/// runner it is given to), or its refusal's first sentence.
 #[must_use]
 pub fn typed_answer(line: &str) -> String {
     let Some(verb) = crate::vm::verb_of(line) else {
@@ -143,7 +143,6 @@ pub fn typed_answer(line: &str) -> String {
     };
     let words: Vec<String> = line.split_whitespace().skip(1).map(str::to_owned).collect();
     match pyreal_plugin_host::botwords::read(&verb, &words) {
-        Ok(pyreal_plugin_host::botwords::Word::MetaLine(_)) => "not answered".into(),
         Ok(_) => "answered".into(),
         Err(e) if e.starts_with("The client's automation doesn't answer") => "not answered".into(),
         Err(e) => e.split(". ").next().unwrap_or_default().to_owned(),
@@ -405,9 +404,9 @@ pub fn markdown(label: &str, results: &[MetaResult], conformance: Option<&[CaseR
             (
                 Category::Command,
                 "Command words nothing answers",
-                "Chat lines (and `chatbox[...]` lines) a meta sends that the runner gives to no one: \
-                 its engine takes only `/vt opt set` (and `/mt opt set`), and the host refuses a bot's \
-                 command word sent to the world. Grouped by their first words. \"When typed\" is what \
+                "Chat lines (and `chatbox[...]` lines) a meta sends that nothing answers: \
+                 `dereth.botwords` has no word for them, the host's automation refuses them, and the \
+                 host sends no bot's command word to the world. Grouped by their first words. \"When typed\" is what \
                  the host's command reader (`botwords::read`) says of the example line typed by the \
                  player.",
             ),

@@ -98,6 +98,34 @@ fn the_first_rule_an_item_meets_decides_and_an_item_no_rule_meets_is_left() {
 }
 
 #[test]
+fn a_metas_give_of_every_match_leaves_what_a_keep_or_keep_up_to_rule_takes_first() {
+    let text = utl(&[
+        ("Salvage work", 2, &[(3, &["8", "105"])]),
+        ("Rings", 1, &[(7, &["4"])]),
+        ("Gems", 10, &[(7, &["11"])]),
+    ]);
+    let text = text.replacen("Gems\r\n\r\n0;10;7\r\n", "Gems\r\n\r\n0;10;7\r\n3\r\n", 1);
+    let p = Profile::read(&text).expect("reads");
+    let mut w = World::new();
+    let ch = Character::default();
+    let gem = item(&mut w, 1, "Opal", item_type::GEM, 10);
+    let ring = item(&mut w, 2, "Gold Ring", item_type::JEWELRY, 100);
+    let rag = item(&mut w, 3, "Rag", item_type::MISC, 5);
+    let kept = Some("kept by the loot profile");
+    assert_eq!(p.kept(&w, &ch, ring, false), Some("unread"));
+    assert_eq!(p.kept(&w, &ch, ring, true), kept);
+    appraise(&mut w, ring, &[(105, 5)], &[]);
+    assert_eq!(p.kept(&w, &ch, ring, false), kept);
+    // An earlier Salvage rule takes it, so it is not kept.
+    appraise(&mut w, ring, &[(105, 9)], &[]);
+    assert_eq!(p.kept(&w, &ch, ring, false), None);
+    appraise(&mut w, gem, &[], &[]);
+    assert_eq!(p.kept(&w, &ch, gem, false), kept);
+    appraise(&mut w, rag, &[], &[]);
+    assert_eq!(p.kept(&w, &ch, rag, false), None);
+}
+
+#[test]
 fn an_item_decided_from_what_every_client_sees_is_never_appraised() {
     let p = Profile::read(&utl(&[
         ("Valuable", 1, &[(3, &["5000", "19"])]),
@@ -545,6 +573,41 @@ fn vtanks_buffed_and_calculated_requirements_match_as_vtank_figures_them() {
     let only =
         Profile::read(&utl(&[("Damage 110", 1, &[(2003, &["110", "218103842"])])])).expect("reads");
     assert_eq!(name(&only, &w2, axe).as_deref(), Some("Damage 110"));
+}
+
+/// A weapon's damage, speed, skill and the like come in its weapon profile alone, and armor's
+/// protections in its armor profile.
+#[test]
+fn rules_on_a_weapons_and_an_armors_own_figures_read_the_games_numbers() {
+    let p = Profile::read(&utl(&[
+        ("Damage 40", 1, &[(3, &["40", "44"])]),
+        ("Fast", 1, &[(2, &["20", "49"])]),
+        ("Hollow", 1, &[(5, &["1.5", "13"])]),
+    ]))
+    .expect("reads");
+    let ch = Character::default();
+    let mut w = World::new();
+    let name = |w: &World, id| p.classify(w, &ch, id).map(|r| r.name.clone());
+    let sword = item(&mut w, 1, "Sword", item_type::MELEE_WEAPON, 100);
+    weapon(&mut w, sword, 45, 0.5, 0.0, &[], &[]);
+    assert_eq!(name(&w, sword).as_deref(), Some("Damage 40"));
+    weapon(&mut w, sword, 30, 0.5, 0.0, &[], &[]);
+    assert_eq!(name(&w, sword).as_deref(), Some("Fast"));
+    let profile = |w: &World, id| w.appraisal.get(id).cloned().expect("appraised");
+    let mut slow = profile(&w, sword);
+    slow.weapon_profile.as_mut().expect("a weapon").weapon_time = 40;
+    w.appraisal.set(sword, slow);
+    assert_eq!(name(&w, sword), None);
+    let shield = item(&mut w, 2, "Shield", item_type::ARMOR, 100);
+    appraise(&mut w, shield, &[(49, 40)], &[]);
+    assert_eq!(name(&w, shield), None);
+    let mut strong = profile(&w, shield);
+    strong.armor_profile = Some(pyreal_protocol::types::ArmorProfile {
+        mod_vs_slash: 2.0,
+        ..Default::default()
+    });
+    w.appraisal.set(shield, strong);
+    assert_eq!(name(&w, shield).as_deref(), Some("Hollow"));
 }
 
 #[test]

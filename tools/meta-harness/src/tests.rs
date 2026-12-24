@@ -200,11 +200,35 @@ fn reader_errors_group_by_their_message() {
 #[test]
 fn a_command_is_also_judged_as_the_player_would_type_it() {
     assert_eq!(report::typed_answer("/vt meta load Hunt"), "answered");
-    assert_eq!(report::typed_answer("/mt usep a on b"), "not answered");
+    // The meta runner's words are given to it, whoever types them.
+    assert_eq!(report::typed_answer("/mt usep a on b"), "answered");
+    assert_eq!(report::typed_answer("/mt nosuchword"), "not answered");
     assert_eq!(
         report::typed_answer("/vt opt set DoorIDRange .05"),
         "DoorIDRange is not available here: Pyreal knows every door near without a range."
     );
+}
+
+#[test]
+fn every_word_the_runner_answers_is_no_command_nothing_answers() {
+    let mut lines: Vec<String> = pyreal_plugin_host::botwords::RUNNERS
+        .iter()
+        .map(|(verb, word)| format!("/{verb} {word} a 1"))
+        .collect();
+    lines.extend(["/mt usep a on b", "/ub givexp a to b", "/ra loot a"].map(str::to_owned));
+    let mut asks = "STATE: {Default} ~~ {\n\tIF:\tAlways\n\t\tDO:\tDoAll\n".to_owned();
+    for line in lines.iter().map(String::as_str).chain(["/mt nosuchword"]) {
+        asks.push_str(&format!("\t\t\t\t\tChat {{{line}}}\n"));
+    }
+    asks.push_str("~~ }\n");
+    let r = harness().measure("words.af", &asks);
+    let refused: Vec<&str> = r
+        .findings
+        .iter()
+        .filter(|f| f.category == Category::Command)
+        .map(|f| f.item.as_str())
+        .collect();
+    assert_eq!(refused, ["/mt nosuchword"], "{:?}", r.findings);
 }
 
 #[test]

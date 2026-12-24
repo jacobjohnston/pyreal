@@ -112,7 +112,7 @@ m:start()   -- and m:stop(); m:check() runs one check; m:set_state(name)
 | `monsters_within(n, metres [, name])` | at least `n` monsters within the distance (whose names match the pattern, when given) |
 | `no_monsters_within(metres)` | no monster within the distance |
 | `landblock(id)`, `landcell(id)` | the character is in the landblock (the cell's high half) or the cell |
-| `vendor_open()`, `vendor_closed()` | a vendor's window is open, or none is |
+| `vendor_open()`, `vendor_closed()` | a vendor's window is open, or none is; in a RynthSuite meta `vendor_closed` holds once, as a vendor's window closes |
 | `vital_le(vital, fraction)` | `health`, `stamina` or `mana` is at or below the fraction of its maximum |
 | `vital_value_le(vital, value)`, `vital_percent_ge(vital, percent)` | the vital is at most that many points, or at least that percent of its maximum; neither holds before the vitals are known |
 | `vitae_ge(percent)` | the vitae penalty is at least that percent |
@@ -121,7 +121,7 @@ m:start()   -- and m:stop(); m:check() runs one check; m:set_state(name)
 | `spell_time_ge(spell, seconds)` | the spell is on the character with at least that long left |
 | `burden_ge(percent)` | the character carries at least that share of what it can |
 | `seconds_in_state_ge(seconds)` | the meta has been in its state that long, counted from its entry or the meta's last start (or `m:restart_clock()`) |
-| `seconds_in_state_persist_ge(seconds)` | the meta has been in its state that long, counted from its entry however often it was stopped and started (VTank's "(P)" condition) |
+| `seconds_in_state_persist_ge(seconds)` | the meta has been in its state that long, counted from its entry however often it was stopped and started (VTank's "(P)" condition). In a RynthSuite meta entering the same state again keeps it, and it waits through a call that returns there |
 | `navigating()` | a movement is running |
 | `route_empty()` | the meta walks no route |
 | `route_distance_ge(metres)` | the character is at least that far from every point of the route the meta walks |
@@ -140,7 +140,7 @@ m:start()   -- and m:stop(); m:check() runs one check; m:set_state(name)
 | `chat_expr(text)` | as `chat`, the line being the expression's value |
 | `run(text)` | runs an expression for what it does |
 | `walk(route, opts)`, `stop_nav()` | walks a [`dereth.nav`](nav.md) route (once at a time), stops walking |
-| `watchdog_set(state, metres, seconds)`, `watchdog_clear()` | if the character does not move `metres` within `seconds`, enter `state` (re-entering it when it is the current one); the watchdog ends when cleared, when it fires, or when the state changes. Setting the same watchdog again keeps its clock |
+| `watchdog_set(state, metres, seconds)`, `watchdog_clear()` | if the character does not move `metres` within `seconds`, enter `state` (re-entering it when it is the current one); the watchdog ends when cleared, when it fires, or when the state changes. Setting the same watchdog again keeps its clock. In a RynthSuite meta it ends too when automation starts again after a stop or a pause |
 | `set_option(name, value)`, `get_option(name, variable)` | sets one of the meta's options (a plugin hears it with `m:on_option(fn)`), or copies one into a variable. A `.met`/`.af` meta's value is an [expression](#expressions) (`getvar[pets]==1`); one that does not compile or answers nothing is kept as its text |
 | `create_view(name, xml)`, `destroy_view(name)`, `destroy_all_views()` | shows a [meta view](#meta-views) as a window, or closes it |
 | `multiple(a, …)` | runs each in turn |
@@ -149,7 +149,11 @@ m:start()   -- and m:stop(); m:check() runs one check; m:set_state(name)
 `ctx` is `{ meta, chat, chat_types, events, state_seconds, state_seconds_persist, captures }`
 (`chat_types` the type number of each line of `chat`). A meta's variables are
 `m.vars`; its options are `m.options` (names in lower case). Every action a meta runs is the
-plugin's own action, gated as any other.
+plugin's own action, gated as any other. In a RynthSuite meta `{0}`, `{1}` and so on in a chat line,
+a state's name, an option or an expression are what the rule's Chat Capture caught: the whole match,
+then its unnamed groups, then its named ones. Its chat conditions see the lines of the last
+second, each rule firing on a line once, so a state can match the line that led to it, and it is
+never far from a route it doesn't have.
 
 ## VTank meta files
 
@@ -290,7 +294,8 @@ function changes in it is kept.
     spell counts where the host tells no skill or difficulty),
     `getspellexpiration`, `getspellexpirationbyname`, `spellname`, `spelldata`,
     `getknownspells`;
-  - quests: `testquestflag`, `getqueststatus`, `getquestktprogress`, `getquestktrequired`,
+  - quests: `testquestflag`, `getqueststatus` (0 before the delay since the last solve is past, and
+    for a quest that can be done once and is done), `getquestktprogress`, `getquestktrequired`,
     `isrefreshingquests`, over the server's quest flags: on a host with `quests.flags` as the host
     reads them ([quest flags](api.md#quest-flags)), elsewhere from the list's lines as they arrive
     in the chat (`expr.refresh_quests()` asks for them, which needs `chat.send`);
@@ -309,6 +314,11 @@ function changes in it is kept.
     `getcontaineritemcount`, of the container given, or of the character's own pack for none (-1
     for what is no container);
   - actions: `actiontrygiveitem`, `actiontryequipanywand`;
+  - in a RynthSuite meta text is compared in any case (`==`, `!=` and the list functions),
+    `istrue` and `isfalse` are of 1 and 0 alone, `listsort` orders by the text (a sort expression's
+    true puts the first item last), `wobjectfindnearestbynameandobjectclass` takes a
+    [pattern](#patterns) in any case, `actiontryequipanywand` is true only once one is held, and a
+    property read from an item not appraised yet asks for its appraisal;
   - the fellowship: `getfellowshipstatus`, `getfellowshipname`, `getfellowshipcount`,
     `getfellowshipleaderid`, `getfellowid`, `getfellowname` (by name order, from 0),
     `getfellowshiplocked`, `getfellowshipisleader`, `getfellowshipisopen`,
@@ -333,6 +343,9 @@ function changes in it is kept.
   `ustsalvage`.
 - A function outside this list is an error when the expression is compiled, and so is text that
   does not parse. The `actiontry…` functions start the plugin's action and answer at once.
+  In a RynthSuite meta `actiontrycastbyid` and `actiontrycastbyidontarget` answer as RynthAi's: 0
+  while a wand is equipped and the magic stance taken, a step at each ask, 1 once the spell is
+  cast, and 2 for one that can't be.
 
 ## Patterns
 
@@ -371,7 +384,7 @@ time: the player's own switch, or one plugin.
 | `automation.take(activity)` | take an activity to run yourself: `{ ok = true }`, or `{ ok = false, why }` when the world refuses it, the player has it on, or another plugin holds it; meanwhile the player's switch for it is refused |
 | `automation.release(activity)` | let go: one it ran ends, a feature it turned on goes off; false when it held none |
 | `automation.set(activity, on)` | turn the client's own feature on or off: `{ ok, why }`, as `take` |
-| `automation.set_option(name, value)` | `set` by a VTank option's name: `EnableBuffing` (Auto-Buff), `EnableCombat` (Auto-Combat), `EnableLooting`, `EnableNav` (Follow and Assist); true, false, a number or `"True"`. The outdoor hunt's own options, by name: `HuntFence` (`"<x> <y> <radius> [walk]"` in global metres, `"here <radius> [walk]"`, or `"off"`; not kept), `OutdoorHuntRadius` (metres, 0 anywhere, to 2000), `OutdoorHuntRange` (metres, 10 to 2000), `OutdoorHuntRoam`, `OutdoorHuntPick` (`nearest`, `pack` or `experience`) and `HuntOnLogin`, kept as the RynthAi windows keep them; they need the `auto.combat` permission as Hunting an area does |
+| `automation.set_option(name, value)` | `set` by a VTank option's name: `EnableBuffing` (Auto-Buff), `EnableCombat` (Auto-Combat), `EnableLooting`, `EnableNav` (whatever moves the character: Hunting a route, an area or Follow, and the route when none is on); true, false, a number or `"True"`. The outdoor hunt's own options, by name: `HuntFence` (`"<x> <y> <radius> [walk]"` in global metres, `"here <radius> [walk]"`, or `"off"`; not kept), `OutdoorHuntRadius` (metres, 0 anywhere, to 2000), `OutdoorHuntRange` (metres, 10 to 2000), `OutdoorHuntRoam`, `OutdoorHuntPick` (`nearest`, `pack` or `experience`) and `HuntOnLogin`, kept as the RynthAi windows keep them; they need the `auto.combat` permission as Hunting an area does |
 | `automation.publish(activity, doing)` | what it is doing with an activity it runs, shown on the feature's row and the status strip |
 | `automation.engine()` | a meta's engine (`meta.load_met(text, { engine = automation.engine() })`) whose options are the client's features by VTank's names: a meta's "set option" switches them, its "get option" reads them, and its `/vt opt set <option> <value>` lines (or `/mt`, `/ub`) do as "set option" does. It answers the bots' command words a meta's chat lines type (`require("dereth.botwords")`, listed in [automation files](../automation-files.md#command-words)): a world word (`/mt usep`, `/ub fellow`, …) acts through the plugin's own gated calls, a macro word (`/vt nav load`, `/vt loot load`, `/vt forcebuff`, `/vt setattackbar`, a VTank option) changes the client's automation, and a word it cannot honour is told in the chat as not available here, never sent and never taken for done. Its `priority(obj)` is the monster's Auto-Combat rule priority and its `need_to_buff()` is whether Auto-Buff has a buff of the character's own due. A meta given it follows the run: its rules are not checked while automation is paused or stopped, and on the way back every rule of its state is re-armed and the state's clock starts over |
 

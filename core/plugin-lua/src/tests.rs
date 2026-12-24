@@ -70,6 +70,8 @@ struct Recorder {
     offers: Vec<&'static str>,
     /// What the meta runner's poll is answered with.
     poll: Value,
+    /// How far its clock is past 12.5 s.
+    later: f64,
 }
 
 impl HostCalls for Recorder {
@@ -95,7 +97,7 @@ impl HostCalls for Recorder {
                 .get(args.get(1).and_then(Value::as_str).unwrap_or_default())
                 .cloned()
                 .unwrap_or_default()),
-            "time.clock" => Ok(Value::Num(12.5)),
+            "time.clock" => Ok(Value::Num(12.5 + self.later)),
             // A landblock still being read.
             "data.landblock" => Err(CallError::Pending),
             "host.has" => Ok(Value::Bool(
@@ -133,6 +135,26 @@ impl HostCalls for Recorder {
                     _ => Value::Nil,
                 })
             }
+            // The two lines a capture's test hears.
+            "text.match" => {
+                let text = args.get(1).and_then(Value::as_str).unwrap_or_default();
+                let words = |l: &[&str]| Value::List(l.iter().map(|w| (*w).into()).collect());
+                let found = |groups, named| {
+                    Value::map()
+                        .with("text", text)
+                        .with("groups", groups)
+                        .with("named", named)
+                };
+                let pattern = args.first().and_then(Value::as_str).unwrap_or_default();
+                Ok(match text {
+                    "Bob says 7" if pattern.contains("says") => {
+                        found(words(&["Bob", "7"]), Value::map().with("who", "Bob"))
+                    }
+                    "go East" if pattern.contains("go") => found(words(&["East"]), Value::map()),
+                    _ => Value::Nil,
+                })
+            }
+            "world.find" => Ok(Value::List(Vec::new())),
             "automation.metas_poll" => Ok(self.poll.clone()),
             "automation.running" => Ok(Value::from("running")),
             // A word that keeps a setting on a slow disk.
@@ -447,6 +469,248 @@ fn a_metas_words_that_keep_settings_do_not_run_its_runner_out_of_time() {
         .filter(|o| **o == "automation.command")
         .count();
     assert_eq!(said, 5, "{:?}", host.console);
+}
+
+/// Behaviour: none (a unit check of a RynthSuite meta's cast; a plugin's is sent as it was).
+#[test]
+fn a_metas_cast_answers_by_its_engine_and_a_plugins_is_sent_as_it_is() {
+    let mut host = Recorder {
+        offers: vec!["act"],
+        ..Recorder::default()
+    };
+    let mut vm = vm();
+    vm.load(
+        &mut host,
+        "main.lua",
+        r#"
+local X = require("dereth.expr")
+print("plugin", X.str(X.eval("actiontrycastbyid[2]", X.env())), X.str(X.eval("actiontrycastbyid[0]", X.env())))
+local steps = { { answer = 0, wield = 77 }, { answer = 0, stance = true }, { answer = 0 }, { answer = 0, wand = false }, { answer = 1 }, { answer = 2 }, { answer = 1 } }
+local env = X.env()
+env.meta = { engine = {
+	cast = function(spell) return table.remove(steps, 1) end,
+	note = function(t) print(t) end,
+} }
+for i = 1, 6 do print("meta", X.str(X.eval("actiontrycastbyid[2]", env))) end
+print("on", X.str(X.eval("actiontrycastbyidontarget[2,99]", env)))
+print("no spell", X.str(X.eval("actiontrycastbyid[0]", env)), X.str(X.eval("actiontrycastbyidontarget[2,0]", env)))
+"#,
+    )
+    .expect("load");
+    assert_eq!(
+        host.console,
+        [
+            "plugin\tTrue\tFalse",
+            "meta\t0",
+            "meta\t0",
+            "meta\t0",
+            "The meta could not cast a spell. A wand, staff or orb must be equipped or in the pack.",
+            "meta\t0",
+            "meta\t1",
+            "meta\t2",
+            "on\t1",
+            "no spell\t2\t2",
+        ]
+    );
+    let sent: Vec<&str> = host
+        .calls
+        .iter()
+        .filter(|(op, _)| op == "act.request")
+        .filter_map(|(_, a)| a.first().and_then(Value::as_str))
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            "magic.cast",
+            "items.wield",
+            "combat.set_mode",
+            "magic.cast",
+            "magic.cast"
+        ]
+    );
+}
+
+/// Runs `script` with `m`, a meta of `rules` driving an engine of its own, and `check(chat)`,
+/// `advance()` ten seconds. Answers what it printed.
+fn driven_meta(rules: &str, script: &str) -> Vec<String> {
+    let mut host = Recorder {
+        offers: vec!["act"],
+        ..Recorder::default()
+    };
+    let mut vm = vm();
+    let main = format!(
+        r#"
+local M = require("dereth.meta")
+local run = "running"
+local engine = {{
+	rynthsuite = true,
+	running = function() return run end,
+	command = function(line) print(line) return true end,
+	set_option = function(name, value) print("set", name, value) return true end,
+}}
+local function cond(kind, data) return {{ kind = kind, data = data }} end
+local function rule(state, c, a) return {{ state = state, condition = c, action = a }} end
+local rules = {{ {rules} }}
+local m = M.load_met({{ rules = rules }}, {{ engine = engine }})
+local function check(line)
+	if line then m.chat, m.chat_types = {{ line }}, {{ 0 }} end
+	m:check()
+end
+{script}
+"#
+    );
+    vm.load(&mut host, "main.lua", &main).expect("load");
+    for _ in 0..8 {
+        host.later += 10.0;
+        vm.deliver(&mut host, &Event::new("test.step", Value::map()))
+            .expect("a step");
+    }
+    host.console
+}
+
+/// Behaviour: none (a unit check of a RynthSuite meta's actions; a plugin's captures are its own).
+#[test]
+fn a_metas_actions_take_what_its_chat_capture_caught() {
+    let said = driven_meta(
+        r#"
+rule("Default", cond("chat_capture", { p = "^(?<who>\\w+) says (\\w+)$" }), cond("multiple", {
+	cond("chat", "/vt {1} for {2} in {0} not {3}"),
+	cond("chat_expr", { e = "`/vt `+cstr[{1}]" }),
+	cond("set_option", { o = "{2}", v = "{1}" }),
+})),
+rule("Default", cond("always", 0), cond("chat", "/vt plain {1}")),
+rule("Default", cond("chat_capture", { p = "^go (\\w+)$" }), cond("call_state", { st = "{1}", ret = "" })),
+rule("East", cond("always", 0), cond("chat", "/vt east")),
+"#,
+        r#"
+check("Bob says 7")
+check("go East")
+check()
+"#,
+    );
+    assert_eq!(
+        said,
+        [
+            "/vt 7 for Bob in Bob says 7 not {3}",
+            "/vt 7",
+            "set\tBob\t7",
+            "/vt plain {1}",
+            "/vt east",
+        ]
+    );
+}
+
+/// Behaviour: none (a unit check of a RynthSuite meta; `automation/meta` pins a plugin's).
+#[test]
+fn a_metas_vendor_closed_holds_once_as_a_vendors_window_closes() {
+    let said = driven_meta(
+        r#"
+rule("Default", cond("vendor_closed", 0), cond("multiple", { cond("chat", "/vt closed"), cond("set_state", "Default") })),
+"#,
+        r#"
+check()
+m:start()
+on("commerce.vendor_closed", function() print("heard") end)
+print("started")
+local n = 0
+on("test.step", function()
+	n = n + 1
+	if n == 2 then m.handlers["commerce.vendor_closed"]({}) end
+	check()
+	print("step", n)
+end)
+"#,
+    );
+    assert_eq!(
+        said[..5],
+        ["started", "step\t1", "/vt closed", "step\t2", "step\t3"]
+    );
+    assert_eq!(said.iter().filter(|l| *l == "/vt closed").count(), 1);
+}
+
+/// Behaviour: none (a unit check of a RynthSuite meta; `automation/meta` pins a plugin's).
+#[test]
+fn a_metas_persistent_seconds_wait_through_a_call_and_go_on_in_the_same_state() {
+    let said = driven_meta(
+        r#"
+rule("Default", cond("never", 0), cond("none", 0)),
+rule("Other", cond("never", 0), cond("none", 0)),
+"#,
+        r#"
+local ctx = function() return { meta = m } end
+local n = 0
+on("test.step", function()
+	n = n + 1
+	local before = math.floor(m.since_persist)
+	if n == 2 then M.set_state("Default")(ctx()) end
+	if n == 3 then M.call_state("Other")(ctx()) end
+	if n == 5 then M.return_state()(ctx()) end
+	if n == 6 then M.set_state("Other")(ctx()) end
+	print(n, m.state, math.floor(n * 10 + 12.5 - m.since_persist))
+end)
+"#,
+    );
+    assert_eq!(
+        said[..6],
+        [
+            "1\tDefault\t10",
+            "2\tDefault\t20",
+            "3\tOther\t0",
+            "4\tOther\t10",
+            "5\tDefault\t30",
+            "6\tOther\t0",
+        ]
+    );
+}
+
+/// Behaviour: none (a unit check of a RynthSuite meta held by its engine).
+#[test]
+fn a_metas_watchdog_is_cleared_as_automation_starts_again() {
+    let said = driven_meta(
+        r#"
+rule("Default", cond("never", 0), cond("none", 0)),
+"#,
+        r#"
+M.watchdog_set("Default", 5, 5)({ meta = m })
+check()
+print(m.watchdog ~= nil)
+run = "paused"
+check()
+print(m.watchdog ~= nil)
+run = "running"
+check()
+print(m.watchdog ~= nil)
+"#,
+    );
+    assert_eq!(said, ["true", "true", "false"]);
+}
+
+/// Behaviour: none (a unit check of a RynthSuite meta's istrue and isfalse).
+#[test]
+fn a_metas_istrue_and_isfalse_are_of_one_and_zero_alone() {
+    let said = driven_meta(
+        r#"
+rule("Default", cond("never", 0), cond("none", 0)),
+"#,
+        r#"
+local X = require("dereth.expr")
+for _, e in ipairs({ "istrue[1]", "istrue[2]", "istrue[1==1]", "istrue[`a`]", "isfalse[0]", "isfalse[2]", "isfalse[`a`]" }) do
+	print(e, X.eval(e, m.env), X.eval(e, X.env()))
+end
+"#,
+    );
+    assert_eq!(
+        said,
+        [
+            "istrue[1]\ttrue\ttrue",
+            "istrue[2]\tfalse\ttrue",
+            "istrue[1==1]\ttrue\ttrue",
+            "istrue[`a`]\tfalse\ttrue",
+            "isfalse[0]\ttrue\ttrue",
+            "isfalse[2]\tfalse\tfalse",
+            "isfalse[`a`]\tfalse\tfalse",
+        ]
+    );
 }
 
 /// Behaviour: none (a unit check of the budget's measure; `core/budget-left` pins the call).
@@ -1672,4 +1936,86 @@ fn an_error_without_a_text_is_not_taken_for_memory() {
         .load(&mut host, "main.lua", "error(nil)")
         .expect_err("raised");
     assert_eq!(e.kind, ScriptErrorKind::Runtime, "{}", e.message);
+}
+
+/// Behaviour: none (a unit check of a RynthSuite meta; `automation/meta` pins a plugin's).
+#[test]
+fn a_meta_hears_the_line_that_led_to_its_state_and_a_rule_fires_on_a_line_once() {
+    let said = driven_meta(
+        r#"
+rule("Default", cond("chat_match", "^go"), cond("set_state", "Next")),
+rule("Next", cond("chat_match", "^go.*East$"), cond("multiple", { cond("chat", "/vt heard"), cond("set_state", "Next") })),
+"#,
+        r#"
+check("go East")
+check()
+check()
+check("go East")
+local n = 0
+on("test.step", function()
+	n = n + 1
+	if n == 1 then
+		m:set_state("Default")
+		check("go East")
+		print("later")
+	elseif n == 2 then
+		check()
+	end
+end)
+"#,
+    );
+    assert_eq!(said, ["/vt heard", "/vt heard", "later"]);
+}
+
+/// Behaviour: none (a unit check of RynthSuite metas' expressions; a plugin's keep their own).
+#[test]
+fn a_metas_text_is_compared_in_any_case_and_its_lists_sort_as_rynthai_sorts() {
+    let said = driven_meta(
+        r#"
+rule("Default", cond("always", 0), cond("none", 0)),
+"#,
+        r#"
+local X = require("dereth.expr")
+local plain = X.new_env and X.new_env() or {}
+for _, text in ipairs({
+	"`Olthoi`==`olthoi`",
+	"`Olthoi`!=`olthoi`",
+	"listcontains[listcreate[`A`],`a`]",
+	"listindexof[listcreate[`x`,`A`],`a`]",
+	"listsort[listcreate[10,9,2]]",
+	"listsort[listcreate[1,3,2],`$1>$2`]",
+}) do
+	print(X.str(X.compile(text)(m.env)))
+end
+print(X.str(X.eval("`Olthoi`==`olthoi`", plain)), X.str(X.eval("listsort[listcreate[10,9,2]]", plain)))
+"#,
+    );
+    assert_eq!(
+        said,
+        [
+            "True",
+            "False",
+            "True",
+            "1",
+            "[10,2,9]",
+            "[1,2,3]",
+            "False\t[2,9,10]"
+        ]
+    );
+}
+
+/// Behaviour: none (a unit check of a RynthSuite meta; a plugin's far-from-a-route holds).
+#[test]
+fn a_meta_with_no_route_is_not_far_from_one() {
+    let said = driven_meta(
+        r#"
+rule("Default", cond("route_distance_ge", 5), cond("chat", "/vt far")),
+rule("Default", cond("always", 0), cond("chat", "/vt here")),
+"#,
+        r#"
+engine.route_distance = function() return nil end
+check()
+"#,
+    );
+    assert_eq!(said, ["/vt here"]);
 }

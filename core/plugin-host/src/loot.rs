@@ -182,10 +182,50 @@ fn cantrips(world: &World, item: ObjectId, table: &[(u32, f64)]) -> f64 {
         .sum()
 }
 
+/// An integer property. A weapon's own come in its appraisal's weapon profile under no number, and
+/// are read by the game's as RynthAi reads them.
+fn int_of(world: &World, item: ObjectId, key: u32) -> Option<i64> {
+    reads::int(world, item, key).or_else(|| {
+        let w = world.appraisal.get(item)?.weapon_profile.as_ref()?;
+        match key {
+            44 => Some(i64::from(w.weapon_damage)),
+            45 => Some(i64::from(w.damage_type)),
+            48 => Some(i64::from(w.weapon_skill)),
+            49 => Some(i64::from(w.weapon_time)),
+            _ => None,
+        }
+    })
+}
+
+/// A fraction property, with those of the weapon and armor profiles as [`int_of`] reads them.
+fn float_of(world: &World, item: ObjectId, key: u32) -> Option<f64> {
+    reads::float(world, item, key).or_else(|| {
+        let a = world.appraisal.get(item)?;
+        let weapon = a.weapon_profile.as_ref();
+        let armor = a.armor_profile.as_ref();
+        match key {
+            13 => armor.map(|x| f64::from(x.mod_vs_slash)),
+            14 => armor.map(|x| f64::from(x.mod_vs_pierce)),
+            15 => armor.map(|x| f64::from(x.mod_vs_bludgeon)),
+            16 => armor.map(|x| f64::from(x.mod_vs_cold)),
+            17 => armor.map(|x| f64::from(x.mod_vs_fire)),
+            18 => armor.map(|x| f64::from(x.mod_vs_acid)),
+            19 => armor.map(|x| f64::from(x.mod_vs_electric)),
+            165 => armor.map(|x| f64::from(x.mod_vs_nether)),
+            21 => weapon.map(|x| x.weapon_length),
+            22 => weapon.map(|x| x.damage_variance),
+            26 => weapon.map(|x| x.max_velocity),
+            62 => weapon.map(|x| x.weapon_offense),
+            63 => weapon.map(|x| x.damage_mod),
+            _ => None,
+        }
+    })
+}
+
 /// An integer property with the item's own cantrips.
 #[allow(clippy::cast_precision_loss)]
 fn buffed_long(world: &World, item: ObjectId, key: u32) -> f64 {
-    let v = reads::int(world, item, key).unwrap_or(0) as f64;
+    let v = int_of(world, item, key).unwrap_or(0) as f64;
     match key {
         MAX_DAMAGE | 44 => v + cantrips(world, item, &MAX_DAMAGE_CANTRIPS),
         28 => v + cantrips(world, item, &ARMOR_CANTRIPS),
@@ -195,7 +235,7 @@ fn buffed_long(world: &World, item: ObjectId, key: u32) -> f64 {
 
 /// A fraction property with the item's own cantrips (mana conversion multiplied by them).
 fn buffed_double(world: &World, item: ObjectId, key: u32) -> f64 {
-    let v = reads::float(world, item, key).unwrap_or(0.0);
+    let v = float_of(world, item, key).unwrap_or(0.0);
     match key {
         144 => reads::spells(world, item)
             .into_iter()
@@ -216,7 +256,7 @@ fn damage_over_time(max: f64, variance: f64) -> f64 {
 /// Tinks the item can still take: ten less those done, one kept for an imbue it lacks; none
 /// without a material.
 fn tinks_left(world: &World, item: ObjectId) -> u32 {
-    let int = |k: u32| reads::int(world, item, k).unwrap_or(0);
+    let int = |k: u32| int_of(world, item, k).unwrap_or(0);
     if int(131) == 0 {
         return 0;
     }
@@ -249,15 +289,15 @@ fn tinked_damage(mut max: f64, mut variance: f64, tinks: u32) -> f64 {
 #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 fn buffed(b: &Buffed, world: &World, item: ObjectId) -> bool {
     let single = |v: f64| v as f32;
-    let variance = || reads::float(world, item, VARIANCE).unwrap_or(0.0);
+    let variance = || float_of(world, item, VARIANCE).unwrap_or(0.0);
     match *b {
         Buffed::MedianDamage(t) => {
             let max = buffed_long(world, item, MAX_DAMAGE);
             max > 0.0 && (max - variance() * max + max) / 2.0 >= t
         }
         Buffed::MissileDamage(t) => {
-            let m = reads::float(world, item, DAMAGE_MOD).unwrap_or(0.0);
-            let elemental = reads::int(world, item, 204).unwrap_or(0) as f64;
+            let m = float_of(world, item, DAMAGE_MOD).unwrap_or(0.0);
+            let elemental = int_of(world, item, 204).unwrap_or(0) as f64;
             m > 0.0
                 && single(
                     buffed_long(world, item, MAX_DAMAGE) + (m - 1.0) * 100.0 / 3.0 + elemental,
@@ -273,7 +313,7 @@ fn buffed(b: &Buffed, world: &World, item: ObjectId) -> bool {
         Buffed::TotalRatings(t) => {
             let total: i64 = [370, 371, 372, 373, 374, 375, 376, 379]
                 .iter()
-                .map(|k| reads::int(world, item, *k).unwrap_or(0))
+                .map(|k| int_of(world, item, *k).unwrap_or(0))
                 .sum();
             total as f64 >= t
         }
@@ -931,6 +971,24 @@ impl Profile {
             .find(|r| r.reqs.iter().all(|q| matches(q, world, ch, item)))
     }
 
+    /// Whether the profile keeps `item`, as RynthAi's `IsKeptByLootProfile`: the first rule it meets
+    /// is a Keep or a Keep #. "unread" when only an appraisal tells, unless one was `asked` for.
+    #[must_use]
+    pub fn kept(
+        &self,
+        world: &World,
+        ch: &Character,
+        item: ObjectId,
+        asked: bool,
+    ) -> Option<&'static str> {
+        if !asked && self.needs_appraisal(world, ch, item) {
+            return Some("unread");
+        }
+        self.classify(world, ch, item)
+            .is_some_and(|r| matches!(r.action, LootAction::Keep | LootAction::KeepUpTo(_)))
+            .then_some("kept by the loot profile")
+    }
+
     /// Whether `item` must be appraised before the profile can decide it. An item already
     /// appraised never needs it.
     #[must_use]
@@ -1108,7 +1166,7 @@ fn float_needs_appraisal(k: u32) -> bool {
 }
 
 fn magical(world: &World, item: ObjectId) -> bool {
-    reads::int(world, item, reads::INT_EXTRA + 16).unwrap_or(0) & 1 != 0
+    int_of(world, item, reads::INT_EXTRA + 16).unwrap_or(0) & 1 != 0
 }
 
 /// A rule's decision from what is known before an appraisal: `Some(true)` it matches, `Some(false)`
@@ -1173,11 +1231,11 @@ fn early_req(q: &Req, world: &World, ch: &Character, item: ObjectId) -> Option<b
 }
 
 fn matches(q: &Req, world: &World, ch: &Character, item: ObjectId) -> bool {
-    let int = |k: u32| reads::int(world, item, k).unwrap_or(0);
+    let int = |k: u32| int_of(world, item, k).unwrap_or(0);
     // Floats compare as the retail plugin compared them: in single precision.
     #[allow(clippy::cast_possible_truncation)]
     let single = |v: f64| v as f32;
-    let float = |k: u32| reads::float(world, item, k).unwrap_or(0.0);
+    let float = |k: u32| float_of(world, item, k).unwrap_or(0.0);
     let spell_names = || -> Vec<String> {
         reads::spells(world, item)
             .into_iter()

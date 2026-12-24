@@ -322,6 +322,49 @@ fn met_of(ctype: i32, atype: i32, cdata: &str) -> Vec<u8> {
     .into_bytes()
 }
 
+/// Two routes of a `.met` whose names begin alike are still two in the text the runner reads.
+#[test]
+fn a_mets_embedded_routes_keep_their_whole_names_for_the_runner() {
+    let nav = |name: &str, x: u32| {
+        format!("{name}\r\n1\r\nuTank2 NAV 1.2\r\n1\r\n1\r\n0\r\n{x}\r\n42.2\r\n0\r\n0\r\n")
+    };
+    let mut met =
+        String::from("1\nCondAct\n5\nCType\nAType\nCData\nAData\nState\nn\nn\nn\nn\nn\n3\n");
+    let names = ["Hive North.nav", "Hive South", "walk"];
+    for (i, name) in names.iter().enumerate() {
+        let blob = nav(name, 30 + u32::try_from(i).unwrap());
+        met += &format!("i\n1\ni\n4\ni\n0\nba\n{}\n{blob}s\nHunt\n", blob.len());
+    }
+    let meta = met_read::read(met.as_bytes());
+    assert!(meta.warnings.is_empty(), "{:?}", meta.warnings);
+    let text = af_write::write(&meta.rules, &meta.navs);
+    let run = crate::automation::files::metaf::parse(&text).expect("reads");
+    let seen: Vec<(String, bool)> = run
+        .get("rules")
+        .as_list()
+        .expect("rules")
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let d = r.get("action").get("data");
+            let text = d.get("text").as_str().unwrap_or_default();
+            (
+                d.get("name").as_str().unwrap_or_default().to_owned(),
+                text.lines().any(|l| l == (30 + i).to_string()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("Hive North".to_owned(), true),
+            ("Hive South".to_owned(), true),
+            ("walk".to_owned(), true)
+        ],
+        "{text}"
+    );
+}
+
 #[test]
 fn a_met_nested_deeper_than_sixteen_tables_stops_there_and_says_so() {
     let cut =
@@ -674,4 +717,31 @@ fn a_mets_true_and_false_are_read_as_an_options_value() {
     let meta = met_read::read(text.as_bytes());
     let written = af_write::write(&meta.rules, &meta.navs);
     assert!(written.contains("SetOpt {OpenDoors} {True}"), "{written}");
+}
+
+/// A route's recalls are the spells they name, to the runner and the editor alike.
+#[test]
+fn an_afs_route_recalls_are_the_spells_they_name() {
+    for (name, spell) in [
+        ("Facility Hub Recall", "5175"),
+        ("Colosseum Recall", "4213"),
+        ("Call of the Mhoire Forge", "4128"),
+        ("Lost City of Neftet Recall", "5541"),
+        ("Recall Aphus Lassel", "2931"),
+        ("rynthid recall", "6150"),
+        ("No Such Recall", "0"),
+    ] {
+        let af = format!(
+            "STATE: {{Default}}\n\tIF:\tAlways\n\t\tDO:\tEmbedNav Way {{Way}}\n\
+             NAV: Way once\n\trcl 42.2 33.8 0 {{{name}}}\n"
+        );
+        let edited = af_read::read(&af);
+        let lines = edited.navs.get("Way").expect("a route");
+        assert_eq!(lines.last().map(String::as_str), Some(spell), "{name}");
+        let run = format!(
+            "{:?}",
+            crate::automation::files::metaf::parse(&af).expect("read")
+        );
+        assert!(run.contains(&format!("\\n{spell}\\n")), "{name}: {run}");
+    }
 }

@@ -651,7 +651,7 @@ impl Harness {
                     });
                     continue;
                 }
-                if trace.refused_bot_word || (bot && !trace.sent && trace.ops.is_empty()) {
+                if trace.refused_bot_word {
                     // A VTank option line is judged by its option; a UtilityBelt one, by both.
                     let opt = option_of_line(line);
                     if !opt.as_ref().is_some_and(|o| !o.starts_with("ub:")) {
