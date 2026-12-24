@@ -280,9 +280,7 @@ fn the_bots_command_words_typed_switch_stop_pause_and_start_the_automation() {
             "{said} in {printed:?}"
         );
     }
-    assert!(printed.iter().any(|l| l.contains(
-        "The client's automation doesn't answer /ub mexec 1 typed; a meta's lines answer it."
-    )));
+    assert!(printed.iter().any(|l| l.contains("1 = 1")), "{printed:?}");
     // None of it went to the world.
     assert!(talk(&run).is_empty(), "{:?}", talk(&run));
     assert!(on(&mut run), "a stop leaves what is switched on");
@@ -377,7 +375,6 @@ fn a_metas_command_words_and_options_reach_the_automation_and_the_world() {
               \t\t\tChat {/vt opt set OpenDoors true}\n\
               \t\t\tChat {/vt opt set AutoStack true}\n\
               \t\t\tChat {/vt opt set DoorIDRange .05}\n\
-              \t\t\tChat {/ub prepclick yes}\n\
               \t\t\tChat {/vt nav load Nowhere}\n\
               \t\t\tSetState {Done}\n~~ }\n\
               STATE: {Done} ~~ {\n\tIF:\tNever\n\t\tDO:\tNone\n~~ }\n";
@@ -399,12 +396,8 @@ fn a_metas_command_words_and_options_reach_the_automation_and_the_world() {
     assert!(s.summon, "SetOpt's value was evaluated");
     let hunt = &run.host().automation().expect("engine").where_to_hunt;
     assert!(hunt.open_doors, "OpenDoors turned opening doors on");
-    for said in [
-        "/vt opt set DoorIDRange .05: DoorIDRange is not available here: Pyreal knows every door near without a range.",
-        "/ub prepclick yes: /ub prepclick yes is not available here: Pyreal answers the game's yes-or-no questions only for a plugin's own combine.",
-    ] {
-        assert!(out.contains(&said.to_owned()), "{said} in {out:?}");
-    }
+    let said = "/vt opt set DoorIDRange .05: DoorIDRange is not available here: Pyreal knows every door near without a range.";
+    assert!(out.contains(&said.to_owned()), "{said} in {out:?}");
     assert!(!out.iter().any(|l| l.contains("AutoStack is")), "{out:?}");
     assert!(
         out.iter()
@@ -531,7 +524,22 @@ fn chosen_meta_run(
     af: &str,
     held: Vec<ScriptedObject>,
 ) -> (PluginRun, pyreal_dat::testing::ScratchDir) {
+    chosen_meta_run_with(name, af, held, &[])
+}
+
+/// As [`chosen_meta_run`], with `files` in the settings folder first.
+fn chosen_meta_run_with(
+    name: &str,
+    af: &str,
+    held: Vec<ScriptedObject>,
+    files: &[(&str, &str)],
+) -> (PluginRun, pyreal_dat::testing::ScratchDir) {
     let dir = pyreal_dat::testing::ScratchDir::new(name).expect("a scratch folder");
+    let auto = dir.path().join("automation");
+    std::fs::create_dir_all(&auto).expect("the automation folder");
+    for (f, text) in files {
+        std::fs::write(auto.join(f), text).expect("a settings file");
+    }
     let mut run = PluginRun::new();
     run.host().set_automation_dir(Some(dir.path().to_owned()));
     run.host().set_automation_wall(Some(1_796_076_000_000));
@@ -720,12 +728,22 @@ fn carried(id: u32, name: &str, stack: u16) -> ScriptedObject {
 
 /// The gives a meta saying `lines` in one go sends, as (item, how many).
 fn gives(name: &str, lines: &[&str], held: Vec<ScriptedObject>) -> Vec<(u32, u32)> {
+    gives_with(name, lines, held, &[])
+}
+
+/// As [`gives`], with `files` in the settings folder first.
+fn gives_with(
+    name: &str,
+    lines: &[&str],
+    held: Vec<ScriptedObject>,
+    files: &[(&str, &str)],
+) -> Vec<(u32, u32)> {
     let mut af = "STATE: {Default} ~~ {\n\tIF:\tSecsInStateGE 1\n\t\tDO:\tDoAll\n".to_owned();
     for l in lines {
         af.push_str(&format!("\t\t\tChat {{{l}}}\n"));
     }
     af.push_str("~~ }\n");
-    let (mut run, mut dir) = chosen_meta_run(name, &af, held);
+    let (mut run, mut dir) = chosen_meta_run_with(name, &af, held, files);
     run.advance(20.0);
     let sent = run
         .requests()
@@ -791,4 +809,82 @@ fn a_give_of_every_match_leaves_what_is_worn() {
     assert_eq!(sent, [(2, 1), (3, 1), (4, 1)]);
     let sent = gives("give-one", &["/mt give Leather Cap to Trainer"], caps());
     assert_eq!(sent, [(2, 1)]);
+}
+
+#[test]
+fn a_metas_give_of_every_match_leaves_what_the_loot_profile_keeps() {
+    // Keep: worth 5000, or of workmanship 8, which only an appraisal tells.
+    let profile = "UTL\r\n1\r\n2\r\nValuable\r\n\r\n0;1;3\r\n10\r\n5000\r\n19\r\n\
+                   Good work\r\n\r\n0;1;3\r\n8\r\n8\r\n105\r\n";
+    let files = [
+        ("auto-loot.toml", "profile = \"Loot.utl\"\n"),
+        ("Loot.utl", profile),
+    ];
+    let held = || {
+        let mut caps = caps();
+        caps[1].ints = vec![(105, 9)];
+        caps[2].ints = vec![(105, 5)];
+        caps[3].value = 9000;
+        caps
+    };
+    let all = ["/ub givep cap to Trainer"];
+    let sent = gives_with("give-loot", &all, held(), &files);
+    assert_eq!(sent, [(3, 1)]);
+    // One counted, and one of the first match, go by the name alone.
+    let counted = ["/ub givep 3 cap to Trainer"];
+    let sent = gives_with("give-loot-count", &counted, held(), &files);
+    assert_eq!(sent, [(2, 1), (3, 1), (4, 1)]);
+    let first = ["/mt give Leather Cap to Trainer"];
+    let sent = gives_with("give-loot-first", &first, held(), &files);
+    assert_eq!(sent, [(2, 1)]);
+}
+
+#[test]
+fn a_meta_finds_by_a_pattern_and_reads_a_property_only_an_appraisal_tells() {
+    let af = "STATE: {Default} ~~ {\n\tIF:\tSecsInStateGE 1\n\t\tDO:\tDoAll\n\
+              \t\t\tDoExpr {setvar[t,wobjectfindnearestbynameandobjectclass[\
+              37,`^TRAI`]]}\n\
+              \t\t\tChatExpr {`/vt echo found `+wobjectgetname[$t]}\n\
+              \t\t\tSetState {Read}\n~~ }\n\
+              STATE: {Read} ~~ {\n\tIF:\tExpr {wobjectgetintprop[\
+              wobjectfindininventorybyname[`Leather Cap`],105]==9}\n\
+              \t\tDO:\tDoAll\n\t\t\tChat {/vt echo read}\n\t\t\tSetState {Done}\n~~ }\n\
+              STATE: {Done} ~~ {\n\tIF:\tNever\n\t\tDO:\tNone\n~~ }\n";
+    let mut cap = carried(2, "Leather Cap", 1);
+    cap.ints = vec![(105, 9)];
+    let (mut run, mut dir) = chosen_meta_run("meta-reads", af, vec![cap]);
+    run.advance(10.0);
+    let said = run.printed();
+    for text in ["found Trainer", "read"] {
+        assert!(said.iter().any(|l| l.ends_with(text)), "{text}: {said:#?}");
+    }
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn a_metas_equip_any_wand_is_true_only_once_one_is_held() {
+    let af = "STATE: {Default} ~~ {\n\tIF:\tExpr {actiontryequipanywand[]==0}\n\
+              \t\tDO:\tChat {/vt echo not yet}\n\
+              \tIF:\tExpr {actiontryequipanywand[]}\n\t\tDO:\tDoAll\n\
+              \t\t\tChat {/vt echo held}\n\t\t\tSetState {Done}\n~~ }\n\
+              STATE: {Done} ~~ {\n\tIF:\tNever\n\t\tDO:\tNone\n~~ }\n";
+    let mut wand = carried(0x5000_0101, "Bone Wand", 1);
+    (wand.obj_type, wand.locations) = (item_type::CASTER, Some(0x0100_0000));
+    let (mut run, mut dir) = chosen_meta_run("meta-wand", af, vec![wand]);
+    run.advance(10.0);
+    let said = run.printed();
+    let (not_yet, held) = (at(&said, "not yet"), at(&said, "held"));
+    assert!(!not_yet.is_empty() && not_yet < held, "{said:#?}");
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn a_metas_first_quest_question_asks_for_a_list_never_read() {
+    let af = "STATE: {Default} ~~ {\n\tIF:\tExpr {testquestflag[arantah]}\n\
+              \t\tDO:\tNone\n~~ }\n";
+    let (mut run, mut dir) = chosen_meta_run("meta-quests", af, Vec::new());
+    run.advance(6.0);
+    let asks = talk(&run).iter().filter(|l| *l == "@myquests").count();
+    assert_eq!(asks, 1, "{:#?}", talk(&run));
+    dir.cleanup().expect("cleaned up");
 }

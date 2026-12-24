@@ -254,6 +254,28 @@ fn a_click_sends_its_one_line_and_the_lists_show_character_then_world_then_every
 }
 
 #[test]
+fn a_button_that_asks_sends_its_line_only_after_send() {
+    use pyreal_ui_kit::input::vk;
+    let state = in_world();
+    let mut h = opened(&state);
+    let asks = CommandButton {
+        ask: true,
+        ..CommandButton::new("Die", "/die")
+    };
+    h.ui.windows.command_buttons.add(Scope::Character, asks);
+    h.frame(&state);
+    assert!(click(&mut h, &state, "button Die").is_empty());
+    assert_eq!(h.ui.windows.button_asked.as_deref(), Some("/die"));
+    h.input.keys.push(vk::ESCAPE);
+    assert!(h.frame(&state).chat.is_empty(), "Cancel sends nothing");
+    assert!(h.ui.windows.button_asked.is_none());
+    click(&mut h, &state, "button Die");
+    h.input.keys.push(vk::ENTER);
+    assert_eq!(h.frame(&state).chat, ["/die"]);
+    assert!(h.ui.windows.button_asked.is_none());
+}
+
+#[test]
 fn editing_adds_changes_moves_and_removes_buttons() {
     let state = in_world();
     let mut h = opened(&state);

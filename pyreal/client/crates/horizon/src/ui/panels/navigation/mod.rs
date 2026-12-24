@@ -135,6 +135,8 @@ pub struct NavPicked {
     pub person: bool,
     /// Its place is known, for a waypoint where it stands.
     pub placed: bool,
+    /// Another player, who can be followed.
+    pub player: bool,
 }
 
 /// The area Hunting an area keeps to: where it started and how far from there it may roam.
@@ -173,6 +175,10 @@ pub struct NavView {
     pub hunts: bool,
     /// Hunting a route is on.
     pub running: bool,
+    /// What Follow is doing, while it is on.
+    pub following: Option<String>,
+    /// Why Follow can't be switched on, by the world or a plugin holding it.
+    pub follow_refused: Option<String>,
     /// Hunting a route has no route chosen to walk.
     pub no_route: bool,
     /// While a meta is on, what it chose.
@@ -223,6 +229,8 @@ impl Default for NavView {
             next: None,
             hunts: false,
             running: false,
+            following: None,
+            follow_refused: None,
             no_route: false,
             meta_says: None,
             progress: String::new(),
@@ -280,6 +288,10 @@ pub enum NavNewStep {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NavRequest {
     New,
+    /// Follow the player of this name, or the fellowship's leader for none.
+    Follow(Option<String>),
+    /// Follow off.
+    FollowOff,
     /// The route file of this name opened, and followed by Hunting a route.
     Open(String),
     Save,
@@ -362,9 +374,13 @@ pub enum NavPlanned {
         name: String,
         exit: MapSpot,
     },
-    Recall(u32),
+    /// Cast this recall spell; it lands at `lands`.
+    Recall {
+        spell: u32,
+        lands: MapSpot,
+    },
     Chat(String),
-    /// A wait, milliseconds.
+    /// A wait for a command recall, milliseconds, at the spot it lands on.
     Pause(u32),
 }
 
@@ -579,22 +595,21 @@ impl Windows {
     ) {
         let a = &self.automation.view;
         let route = BotFeature::CombatRoute;
-        let gate = super::automation::feature_gate(state, &a.gate_context, route);
-        let held = a
-            .features
-            .get(&route)
-            .and_then(|v| v.held.then(|| v.holder.clone()));
-        let refused = if gate.is_refused() {
-            gate.sentence()
-                .or_else(|| Some("Blocked by the server.".to_owned()))
-        } else {
-            held.map(|h| {
-                format!(
-                    "{} runs it: it is held until that lets go.",
-                    h.unwrap_or_else(|| "A plugin".to_owned())
-                )
-            })
+        let refusal = |f: BotFeature| {
+            let gate = super::automation::feature_gate(state, &a.gate_context, f);
+            if gate.is_refused() {
+                return gate
+                    .sentence()
+                    .or_else(|| Some("Blocked by the server.".to_owned()));
+            }
+            let held = a.features.get(&f).filter(|v| v.held)?;
+            Some(format!(
+                "{} runs it: it is held until that lets go.",
+                held.holder.as_deref().unwrap_or("A plugin")
+            ))
         };
+        let refused = refusal(route);
+        let follow_refused = refusal(BotFeature::Follow);
         let running = a.features.get(&route).is_some_and(|v| v.on);
         let places = self.world_places(p.art, state);
         let panel = &mut self.navigation;
@@ -604,6 +619,7 @@ impl Windows {
             .follow(crate::art::AcArt::ac_data(p.art), &steps);
         panel.view.running = running;
         panel.view.run_refused = refused;
+        panel.view.follow_refused = follow_refused;
         if !state.in_world {
             panel.view.in_world = false;
         }

@@ -45,8 +45,8 @@ A creature is found by its weenie class id when the row at that id bears its nam
 name (the mean of the rows of that name), so a world that numbers its creatures otherwise still
 finds them. The world's folder is named as the players' files name it.
 
-The same tables tell Import Settings which monster rules name a creature this world doesn't have:
-a name that none of the world's table, Pyreal's table, the learned rows or the seed knows is
+The same tables tell the report in `files/import.rs` which monster rules name a creature this world
+doesn't have: a name that none of the world's table, Pyreal's table, the learned rows or the seed knows is
 marked "Not in this world". With no table for the world, no monster is marked.
 
 ## The file

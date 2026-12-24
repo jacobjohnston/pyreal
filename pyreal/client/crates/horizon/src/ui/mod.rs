@@ -189,6 +189,8 @@ pub struct Outcome {
     /// A command button dropped by a drag: its id, the bar slot it was picked up from, and the
     /// one it was dropped on.
     pub button_place: Option<(u32, Option<u32>, Option<u32>)>,
+    /// A command button's line to ask about before it is sent.
+    pub button_ask: Option<String>,
     /// An item shortcut dropped on a bar slot: the slot, and the one it was picked up from.
     pub item_on_bar: Option<(u32, Option<u32>)>,
     /// Where each drop on the world among the requests was let go, in order.
@@ -211,6 +213,17 @@ pub struct Outcome {
     pub watch_appraisals: Vec<pyreal_primitives::ObjectId>,
     /// A tab's menu asked for Settings on the Chat page's rules.
     pub open_chat_rules: bool,
+}
+
+impl Outcome {
+    /// A command button's `line` sent, or put to the player first when it is one that asks.
+    pub fn send_button(&mut self, line: String, ask: bool) {
+        if ask {
+            self.button_ask = Some(line);
+        } else {
+            self.chat.push(line);
+        }
+    }
 }
 
 /// The interface's whole state.
@@ -1331,6 +1344,9 @@ impl HorizonUi {
                         text,
                     });
                 }
+                if std::mem::take(&mut self.hud.log.why_asked) {
+                    out.requests.push(self.windows.automation_why());
+                }
                 if let Some(asked) = self.hud.log.mob_asked.take() {
                     let name = if asked.is_empty() {
                         state
@@ -1364,6 +1380,7 @@ impl HorizonUi {
                     .options_questions(&mut p, &mut ctx, state, &mut out);
                 self.windows.questions(&mut p, &mut ctx, state, &mut out);
                 self.windows.keep_question(&mut p, &mut ctx);
+                self.windows.button_question(&mut p, &mut ctx, &mut out);
                 self.windows.group_question(&mut p, &mut ctx, &mut out);
                 // A window's box not drawn with the keyboard this frame lets it go; one in a
                 // popped-out window is drawn there.
@@ -1394,6 +1411,9 @@ impl HorizonUi {
                     .hold_keep(state, ctx.input.mouse, &mut out.requests);
                 if let Some((slot, bind)) = out.cross_bind.take() {
                     self.hud.cross.assign(slot, Some(bind));
+                }
+                if let Some(line) = out.button_ask.take() {
+                    self.windows.button_asked = Some(line);
                 }
                 if let Some((id, from, to)) = out.button_place.take() {
                     self.windows
@@ -1719,7 +1739,7 @@ fn drag_step(
         out.requests.extend(drag.on_click);
         // A command button clicked sends its one line.
         if let Some(b) = drag.button.filter(|b| b.send) {
-            out.chat.push(b.line);
+            out.send_button(b.line, b.ask);
         }
         return;
     }

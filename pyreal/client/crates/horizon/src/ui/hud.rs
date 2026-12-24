@@ -738,7 +738,7 @@ impl Hud {
                             if let Some(b) = button.filter(|_| primary) {
                                 let line = b.line.trim();
                                 if state.in_world && state.connected && !line.is_empty() {
-                                    out.chat.push(line.to_owned());
+                                    out.send_button(line.to_owned(), b.ask);
                                 }
                             }
                             continue;
@@ -1283,6 +1283,7 @@ impl Hud {
         self.log.dock = self.layout.map_rect("chat", self.log.dock, p.scale);
         element!("parameter", self.parameter_bar(p, ctx, state));
         windows.follow_away_report(ctx.time);
+        windows.follow_profile_import(state, ctx.time, out);
         self.spell_drag = ctx
             .drag
             .as_ref()
@@ -2769,7 +2770,7 @@ impl Hud {
                             ctx.input.mouse,
                         ));
                     } else if send {
-                        out.chat.push(b.line.clone());
+                        out.send_button(b.line.clone(), b.ask);
                     }
                 } else if pressed {
                     // A shortcut is picked up by the press, and selected by a release that did

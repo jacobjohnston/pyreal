@@ -149,6 +149,7 @@ fn every_rynthcore_action_is_kept_with_its_id_and_those_pyreal_lacks_say_why() {
         "stamina",
         "mana",
         "vt:recharge",
+        "vt:navprio",
         "vt:meleehigh",
         "panel:Settings",
         "panel:Lua",

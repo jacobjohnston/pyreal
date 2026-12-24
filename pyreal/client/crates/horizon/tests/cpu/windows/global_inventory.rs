@@ -203,3 +203,21 @@ fn ra_ginv_opens_the_window_on_a_search_and_answers_status() {
         .is_some());
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// The same words sent from a button, a key or a meta reach the windows through the chat log.
+#[test]
+fn a_windows_word_sent_from_elsewhere_is_answered_as_a_typed_one() {
+    let state = in_world();
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    assert!(!h.ui.hud.log.window_word("/ra start"));
+    assert!(h.ui.hud.log.window_word("/ra ginv ring"));
+    h.frame(&state);
+    assert!(h.ui.windows.is_open(WindowId::GlobalInventory));
+    assert!(h.ui.hud.log.window_word("/ra find follow"));
+    h.frame(&state);
+    assert!(h.ui.windows.is_open(WindowId::FindFeature));
+    assert!(h.ui.hud.log.window_word("/ra why"));
+    let said = format!("{:?}", h.frame(&state).requests);
+    assert!(said.contains("RynthAi: nothing is running."), "{said}");
+}

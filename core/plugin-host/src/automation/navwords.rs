@@ -1,4 +1,4 @@
-//! RynthAi's route words typed in chat: `/ra nav` (save, list, import, addjump), `/ra navtrail`
+//! RynthAi's route words typed in chat: `/ra nav` (save, list, import, addjump, restart), `/ra navtrail`
 //! (the breadcrumb trail, and a route made of it) and `/ra navrec` (recording on or off), as its
 //! `HandleNavCommand`, `HandleNavTrailCommand` and `HandleNavRecordCommand` answer them. Each
 //! goes through the Navigation window's own asks, so the window, the hunt and the route's file
@@ -10,7 +10,7 @@ use super::route_edit::{At, NavAsk, NewStep};
 use super::Native;
 
 /// What `/ra nav` answers (RynthAi's `NavUsage`, for the words Pyreal answers).
-pub const NAV_USAGE: &str = "/ra nav save [name], /ra nav load <name>, /ra nav list, /ra nav import, or /ra nav addjump [ms] [shift] [heading <degrees>].";
+pub const NAV_USAGE: &str = "/ra nav save [name], /ra nav load <name>, /ra nav list, /ra nav import, /ra nav restart, or /ra nav addjump [ms] [shift] [heading <degrees>].";
 
 /// Whether the word only reads: a list, or the trail's state.
 #[must_use]
@@ -106,6 +106,7 @@ impl Native {
                     })
                 }
                 "import" => self.nav_import(),
+                "restart" => self.nav_restart_word(),
                 "addjump" => {
                     let step = jump_args(args.get(1..).unwrap_or_default())?;
                     let recording = self.route_edit.recording().is_some();
@@ -136,6 +137,47 @@ impl Native {
                 other => Err(format!("/ra nav doesn't know {other}. {NAV_USAGE}")),
             },
         }
+    }
+
+    /// `/vt reverseroute`: the route hunted walked the other way round, or the way `want` says,
+    /// from the same step. The file stays as it is, and a route newly loaded is its own way round.
+    ///
+    /// # Errors
+    /// No route is loaded, or it is one a patrol, an explore or a dungeon hunt made.
+    pub fn reverse_route(&mut self, want: Option<bool>) -> Result<String, String> {
+        // Each of these knows its route by itself.
+        if self.where_to_hunt.patrol
+            || self.dun_explore.is_active()
+            || self.dun_hunt.is_busy()
+            || self.dun_nav_to.on_trip()
+        {
+            return Err(
+                "The route a Dungeon Patrol, an explore or a dungeon hunt makes can't be reversed."
+                    .into(),
+            );
+        }
+        let was = self.hunt.reversed();
+        let want = want.unwrap_or(!was);
+        if !self.hunt.reverse(want) {
+            return Err("No route is loaded to reverse.".into());
+        }
+        Ok(match (want == was, want) {
+            (true, true) => "The route is already walked the other way round.".into(),
+            (true, false) => "The route is already walked its own way round.".into(),
+            (false, true) => "The route is walked the other way round.".into(),
+            (false, false) => "The route is walked its own way round again.".into(),
+        })
+    }
+
+    /// `/ra nav restart`: the route followed begins again from its first step, a finished one too.
+    fn nav_restart_word(&mut self) -> Result<String, String> {
+        let route = self.hunt.route().filter(|r| !r.points.is_empty());
+        let route = route.ok_or("No route is loaded to restart.")?;
+        if route.kind == pyreal_automation::hunt::RouteKind::Follow {
+            return Err("A follow route has no steps to restart.".into());
+        }
+        self.hunt.restart();
+        Ok(format!("{} starts over at its first step.", route.name))
     }
 
     /// `/ra navtrail [on|off|toggle|clear|route [name]|back [name]]`.
@@ -242,7 +284,7 @@ impl Native {
             "{{\"name\":{},\"points\":{},\"index\":{},\"type\":\"{kind}\",\"finished\":{},\"nav\":{},\"macro\":{}}}",
             serde_json::to_string(&name).unwrap_or_else(|_| "\"\"".into()),
             route.as_ref().map_or(0, |r| r.points.len()),
-            self.hunt.next_point().unwrap_or(0),
+            self.hunt.next_walked().unwrap_or(0),
             self.hunt.route_finished(),
             self.engine
                 .is_on(pyreal_plugin_api::BotFeature::CombatRoute),

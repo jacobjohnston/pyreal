@@ -122,6 +122,10 @@ pub struct Done {
     pub line: String,
     pub reload: bool,
     pub layout: Option<LayoutDoc>,
+    /// Lines told after it, for an import.
+    pub notes: Vec<String>,
+    /// What an import sets for this computer, by RynthAi's name.
+    pub display: Vec<(&'static str, f64)>,
 }
 
 impl Done {
@@ -707,7 +711,7 @@ impl super::super::Native {
                 Act::Reload => Ok(Done {
                     line: "Read the buff profiles again.".into(),
                     reload: true,
-                    layout: None,
+                    ..Done::default()
                 }),
                 _ => Err("Buff profiles share a list in character settings. They have no separate files. Pyreal cannot edit them yet.".into()),
             },
@@ -759,8 +763,31 @@ impl super::super::Native {
         Ok(Done {
             line: format!("Loaded profile {name}: your settings are its now.{saved}"),
             reload: true,
-            layout: None,
+            ..Done::default()
         })
+    }
+
+    /// The character's settings as a profile, all of them read.
+    pub(super) fn settings_as_profile(&self) -> Result<toml::Table, String> {
+        doc_whole(&self.doc)?;
+        Ok(snapshot(&self.doc))
+    }
+
+    /// Load an imported profile; with a meta of its own, that meta stays off.
+    pub(super) fn load_imported(
+        &mut self,
+        f: &Files,
+        name: &str,
+        meta: bool,
+    ) -> Result<Done, String> {
+        let was = self.doc.clone();
+        if meta {
+            let mut m = self.doc.section("metas");
+            m.insert("on".into(), false.into());
+            self.doc.set_section("metas", m);
+        }
+        self.load_profile(f, name, true)
+            .inspect_err(|_| self.doc = was)
     }
 
     fn profile_act(&mut self, f: &Files, act: Act) -> Result<Done, String> {
@@ -898,6 +925,7 @@ impl super::super::Native {
                     line: format!("Loaded layout {name}."),
                     reload: false,
                     layout: Some(l),
+                    ..Done::default()
                 })
             }
             Act::Reload => {
@@ -907,6 +935,7 @@ impl super::super::Native {
                     line: format!("Read layout {cur} again."),
                     reload: false,
                     layout: Some(l),
+                    ..Done::default()
                 })
             }
             Act::Save => {

@@ -554,7 +554,7 @@ fn assist_heals_the_leader_its_client_says_is_hurt_then_buffs_it() {
     std::fs::create_dir_all(folder.join("automation")).expect("a folder");
     std::fs::write(
         folder.join("automation").join("follow.toml"),
-        "buffs = [\"Strength Other\"]\n",
+        "assist = true\nbuffs = [\"Strength Other\"]\n",
     )
     .expect("settings");
     let mut healer = PluginRun::new()
@@ -987,4 +987,129 @@ end)
         .expect("engine")
         .engine
         .is_on(BotFeature::SelfBuff));
+}
+
+// ---------------------------------------------------------------------------------------------
+// `/ra follow`, typed, and the navigation switch
+// ---------------------------------------------------------------------------------------------
+
+/// One in a fellowship-less world: a player, a monster and a corpse near the character.
+fn one_near(dir: &ScratchDir) -> PluginRun {
+    use pyreal_rules::weenie::{bitfield, item_type};
+    let near = |id: u32, name: &str, flags: u32, north: f64| ScriptedObject {
+        id,
+        name: name.into(),
+        obj_type: item_type::CREATURE,
+        bitfield: flags,
+        place: Some(at(north, 0.0)),
+        ..ScriptedObject::default()
+    };
+    let mut run = PluginRun::new().with_player_id(FOLLOWER);
+    run.host().set_automation_dir(Some(dir.path().join("Alba")));
+    run.scripted_world(
+        "Alba",
+        vec![
+            near(0x8000_0001, "Corpse of Hamar", bitfield::CORPSE, 5.0),
+            near(LEADER, "Hamar the Bold", bitfield::PLAYER, 25.0),
+        ],
+    );
+    run.place_player(START_NS, START_EW);
+    run
+}
+
+fn told(run: &mut PluginRun, line: &str) -> Vec<String> {
+    let before = run.printed().len();
+    run.type_line(line);
+    run.advance(0.3);
+    run.printed().split_off(before)
+}
+
+fn north(run: &PluginRun) -> f64 {
+    (run.player_place().expect("a place").0 - START_NS) / UNIT
+}
+
+#[test]
+fn follow_typed_with_part_of_a_name_follows_that_player_and_keeps_it_for_the_next_login() {
+    let dir = ScratchDir::new("follow-typed").expect("a scratch folder");
+    let mut run = one_near(&dir);
+    let has = |lines: &[String], t: &str| assert!(lines.iter().any(|l| l.contains(t)), "{lines:?}");
+    has(
+        &told(&mut run, "/ra follow Bren"),
+        "No one named Bren is nearby. Usage: /ra follow [on|off|status|<name>]",
+    );
+    assert!(!engine_on(&mut run, BotFeature::Follow));
+    has(
+        &told(&mut run, "/ub followp hamar"),
+        "Follow is on. Following Hamar the Bold.",
+    );
+    run.advance(10.0);
+    assert!((20.0..25.0).contains(&north(&run)), "{}", north(&run));
+    has(
+        &told(&mut run, "/ra follow status"),
+        "Follow is on. Next to Hamar the Bold.",
+    );
+    let leader = |dir: &ScratchDir| {
+        let mut folders = vec![dir.path().to_path_buf()];
+        while let Some(f) = folders.pop() {
+            for e in std::fs::read_dir(f).expect("a folder").flatten() {
+                if e.path().is_dir() {
+                    folders.push(e.path());
+                } else if e.path().extension().is_some_and(|x| x == "toml")
+                    && std::fs::read_to_string(e.path())
+                        .is_ok_and(|t| t.contains("leader = \"Hamar the Bold\""))
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    };
+    assert!(leader(&dir), "the next login follows the same one");
+    // Alone it turns off what is on, then on for the fellowship's leader.
+    has(&told(&mut run, "/ra follow"), "Follow is off.");
+    assert!(!engine_on(&mut run, BotFeature::Follow));
+    has(
+        &told(&mut run, "/ub follow"),
+        "Follow is on. Following the fellowship's leader. You are in no fellowship yet.",
+    );
+    assert!(!leader(&dir));
+    has(&told(&mut run, "/ra follow off"), "Follow is off.");
+    assert!(!engine_on(&mut run, BotFeature::Follow));
+}
+
+#[test]
+fn enable_nav_typed_is_the_navigation_switch_and_turns_no_follow_on() {
+    let dir = ScratchDir::new("follow-nav-switch").expect("a scratch folder");
+    let mut run = one_near(&dir);
+    told(&mut run, "/vt opt set EnableNav true");
+    assert!(engine_on(&mut run, BotFeature::CombatRoute));
+    assert!(!engine_on(&mut run, BotFeature::Follow));
+    told(&mut run, "/ra follow Hamar the Bold");
+    told(&mut run, "/vt opt set EnableNav false");
+    assert!(!engine_on(&mut run, BotFeature::CombatRoute));
+    assert!(!engine_on(&mut run, BotFeature::Follow));
+    let lines = told(&mut run, "/vt opt get EnableNav");
+    assert!(
+        lines.iter().any(|l| l.contains("Navigation is off.")),
+        "{lines:?}"
+    );
+    // On again, it goes on as it was, after the same one.
+    told(&mut run, "/vt opt set EnableNav true");
+    run.advance(10.0);
+    assert!(engine_on(&mut run, BotFeature::Follow));
+    assert!(north(&run) > 20.0, "{}", north(&run));
+}
+
+/// The player's own switch of another way to move takes Follow's place.
+#[test]
+fn hunting_an_area_switched_on_ends_follow() {
+    let dir = ScratchDir::new("follow-one-way").expect("a scratch folder");
+    let mut run = one_near(&dir);
+    told(&mut run, "/ra follow Hamar the Bold");
+    assert!(engine_on(&mut run, BotFeature::Follow));
+    run.host()
+        .ask_automation(Ask::Switch(BotFeature::CombatRoam, true));
+    run.advance(0.3);
+    assert!(!engine_on(&mut run, BotFeature::Follow));
+    assert!(engine_on(&mut run, BotFeature::CombatRoam));
 }

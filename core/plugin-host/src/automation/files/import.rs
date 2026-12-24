@@ -1,6 +1,7 @@
 //! Importing a file from the import folder: read it into what it brings, report what comes in,
 //! what is left out and how the world's rules apply, and write it into the character's settings
-//! as one step that can be undone. No window calls it since the import desk went.
+//! as one step that can be undone. The Profile file menu's Import ([`super::profile`]) reads by
+//! [`read`]; no window calls the rest.
 
 use std::path::PathBuf;
 
@@ -146,7 +147,7 @@ pub fn read(name: &str, bytes: &[u8], names: &dyn WorldNames) -> Result<Plan, St
 }
 
 /// A file's name as the window shows it: at most 60 characters, no control characters.
-fn shown(name: &str) -> String {
+pub(crate) fn shown(name: &str) -> String {
     let n: String = name.chars().filter(|c| !c.is_control()).take(60).collect();
     if name.chars().count() > 60 {
         format!("{n}…")

@@ -590,6 +590,11 @@ pub struct PluginHost {
     pending: VecDeque<Pending>,
     /// `/ra` words a window's buttons asked for, answered with the next frame's game.
     window_words: Vec<Vec<String>>,
+    /// The files picked for the Profile file menu's Import, by name, with the text or why it could
+    /// not be read, for the next frame.
+    imports: Vec<(String, Result<String, String>)>,
+    /// What an import set for this computer, for the interface to take.
+    imported_display: Vec<(&'static str, f64)>,
     /// A route's chat lines that are no bot's command, taken as typed with the next frame.
     route_lines: Vec<String>,
     observer: observe::Observer,
@@ -805,6 +810,8 @@ impl PluginHost {
             plugins: Vec::new(),
             pending: VecDeque::new(),
             window_words: Vec::new(),
+            imports: Vec::new(),
+            imported_display: Vec::new(),
             route_lines: Vec::new(),
             observer: observe::Observer::default(),
             fights: combat_events::CombatTracker::new(),
@@ -1039,6 +1046,46 @@ impl PluginHost {
         }
     }
 
+    /// Import the file `file` as a new settings profile at the next frame, which knows the
+    /// character's items and the world's spells: what came of it is told in the chat.
+    pub fn import_profile(&mut self, file: String, text: Result<String, String>) {
+        self.imports.push((file, text));
+    }
+
+    fn import_profile_now(
+        &mut self,
+        file: &str,
+        text: Result<String, String>,
+        frame: &HookFrame<'_>,
+    ) {
+        let Some(n) = self.shared.automation.as_mut() else {
+            return;
+        };
+        let names = n.names_for_import(frame);
+        let text = text.map_err(|why| {
+            let file = automation::files::import::shown(file);
+            format!("{file}: {why} Nothing changed.")
+        });
+        match text.and_then(|t| n.import_profile(file, &t, &names)) {
+            Ok(done) => {
+                self.reload_automation();
+                if let Some(n) = self.shared.automation.as_mut() {
+                    n.tell(done.line);
+                    for l in done.notes {
+                        n.tell(l);
+                    }
+                }
+                self.imported_display.extend(done.display);
+            }
+            Err(why) => n.tell(why),
+        }
+    }
+
+    /// What an import set for this computer since the last call, by RynthAi's name.
+    pub fn take_imported_display(&mut self) -> Vec<(&'static str, f64)> {
+        std::mem::take(&mut self.imported_display)
+    }
+
     /// The player's Keep and Junk marks on the items carried, for automation; kept for an
     /// engine made later in the session.
     pub fn set_automation_marks(
@@ -1084,6 +1131,16 @@ impl PluginHost {
             .automation
             .as_mut()
             .is_some_and(automation::Native::take_ammo_window)
+    }
+
+    /// The lines sent for a window to answer (`/ra ginv` from a button or a meta) since the last
+    /// call.
+    pub fn take_window_lines(&mut self) -> Vec<String> {
+        self.shared
+            .automation
+            .as_mut()
+            .map(|n| std::mem::take(&mut n.window_lines))
+            .unwrap_or_default()
     }
 
     /// Whether Auto-Loot asked for the main pack to be tidied since the last call.
@@ -1420,12 +1477,33 @@ impl PluginHost {
                 return;
             }
         };
+        let runner = self
+            .slot(automation::metas::RUNNER)
+            .is_some_and(|s| s.state.status == Status::Running);
         let Some(n) = self.shared.automation.as_mut() else {
             self.tell("The client's automation starts once you are in the world.");
             return;
         };
         let said = match word {
-            botwords::Word::MetaLine(line) => Err(botwords::meta_line_refused(&line)),
+            // Unloaded by the player: a stop of its own is told by `run_line`.
+            botwords::Word::MetaLine(line) if !runner && !n.metas.runner_stopped() => {
+                let id = automation::metas::RUNNER;
+                self.tell(&format!(
+                    "{line} was not run: the {id} plugin is not loaded. /plugin reload {id} loads it."
+                ));
+                return;
+            }
+            // The meta runner's words, at the player's own asking.
+            botwords::Word::MetaLine(line) => {
+                if let Err(why) = n.metas.run_line(&line, true) {
+                    self.tell(&why);
+                    return;
+                }
+                if let Some(i) = self.index(automation::metas::RUNNER) {
+                    self.plugins[i].state.activation_until = self.now + actions::ACTIVATION_SECS;
+                }
+                return;
+            }
             // About what the player has selected.
             botwords::Word::Loot(word) => n.loot_word(word, Some(frame)),
             // About what the character carries.
@@ -3813,6 +3891,7 @@ impl PluginHost {
                     self.release_character(automation::NATIVE);
                     self.route_lines.clear();
                     self.window_words.clear();
+                    self.imports.clear();
                     self.automation_marks.clear();
                     self.selected_weakness = None;
                     self.flush();
@@ -3883,6 +3962,9 @@ impl PluginHost {
             self.read_welcome_line(line);
             let action = line.feedback.cause.and_then(actions::marked_action);
             events.push((Target::All, observe::chat_event(i, line, action)));
+        }
+        for (file, text) in std::mem::take(&mut self.imports) {
+            self.import_profile_now(&file, text, frame);
         }
         for words in std::mem::take(&mut self.window_words) {
             self.bot_command("ra", &words, frame);

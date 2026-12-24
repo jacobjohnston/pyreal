@@ -29,6 +29,9 @@ pub(crate) mod crafting;
 /// The server's Yes/No questions after a plugin's own give or use.
 pub(crate) mod questions;
 
+/// The Mag-Tools and UtilityBelt words typed.
+mod typed_words;
+
 /// `nav.move_along` heard point by point, and stopped from a point's handler.
 pub(crate) mod move_along;
 

@@ -17,6 +17,10 @@ pub fn step(app: &mut crate::app::App) {
         match r {
             FileRequest::Import(subject, kinds) => {
                 if let Some(path) = pick(kinds) {
+                    ex.file = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
                     ex.reply = Some((subject, read(&path)));
                 }
             }

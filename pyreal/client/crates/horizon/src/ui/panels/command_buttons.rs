@@ -89,6 +89,8 @@ pub struct CommandButton {
     pub line: String,
     pub colour: u32,
     pub id: u32,
+    /// Its line is sent only after the player says so (RynthAi's Ask).
+    pub ask: bool,
 }
 
 impl CommandButton {
@@ -199,7 +201,7 @@ fn colour(field: Option<&str>) -> u32 {
 }
 
 /// A file's text: `button label line colour id` a line, tab-separated, the colour as `#RRGGBB`
-/// (empty for the default) and the id in hexadecimal; and for a character a `slot n id` for each
+/// (empty for the default), the id in hexadecimal and `ask` for one that asks first; and for a character a `slot n id` for each
 /// bar slot holding a button. A field after those is passed over, and so is a line it cannot read,
 /// such as the `place` and `shown` of the window Command Buttons once had.
 #[must_use]
@@ -216,6 +218,7 @@ pub fn parse(text: &str) -> ButtonsFile {
                 let id = hex(f.next());
                 file.buttons.push(CommandButton {
                     id,
+                    ask: f.next().is_some_and(|v| v.trim() == "ask"),
                     ..CommandButton::new(label, line).with_colour(colour)
                 });
             }
@@ -243,10 +246,11 @@ pub fn to_text(file: &ButtonsFile) -> String {
             format!("#{:06X}", b.colour & 0x00FF_FFFF)
         };
         text.push_str(&format!(
-            "button\t{}\t{}\t{colour}\t{:08X}\n",
+            "button\t{}\t{}\t{colour}\t{:08X}{}\n",
             flat(&b.label),
             flat(&b.line),
-            b.id
+            b.id,
+            if b.ask { "\task" } else { "" }
         ));
     }
     for (slot, id) in &file.bar {
@@ -563,6 +567,7 @@ pub struct ButtonDrag {
     pub line: String,
     pub from_slot: Option<u32>,
     pub send: bool,
+    pub ask: bool,
     /// An equipment set rather than a button.
     pub set: bool,
     /// Its tile, which follows the pointer.
@@ -772,6 +777,8 @@ impl Windows {
             if ui.ctx.input.hover(&r) {
                 let says = if line.is_empty() {
                     "No chat command assigned.".to_owned()
+                } else if live && b.ask {
+                    format!("Asks, then sends {line}")
                 } else if live {
                     format!("Sends {line}")
                 } else {
@@ -833,13 +840,16 @@ impl Windows {
         let up_x = gone_x - ui.px(2.0) - ctl;
         let scope_w = ui.px(132.0);
         let scope_x = up_x - gap - scope_w;
-        let line_w = (scope_x - gap - line_x).max(ui.px(40.0));
+        let ask_w = ui.px(24.0);
+        let ask_x = scope_x - gap - ask_w;
+        let line_w = (ask_x - gap - line_x).max(ui.px(40.0));
         flat::table_head(
             ui,
             head,
             &[
                 ("Label", label_x + ui.px(2.0)),
                 ("Chat line", line_x + ui.px(2.0)),
+                ("Ask", ask_x),
                 ("Shown for", scope_x + ui.px(2.0)),
             ],
         );
@@ -923,10 +933,19 @@ impl Windows {
                     ..flat::Entry::words()
                 },
             );
-            if label != b.label || line != b.line {
+            let ask_r = Rect::new(ask_x + ui.px(4.0), cy, ui.px(16.0), ctl);
+            let ask = flat::check(ui, &format!("ask {n}"), ask_r, "", b.ask, Look::Plain);
+            if ui.ctx.input.hover(&ask_r) {
+                ui.tip(
+                    "Ask Before Sending",
+                    &["Asks you before this button sends its line."],
+                );
+            }
+            if label != b.label || line != b.line || ask.is_some() {
                 let changed = CommandButton {
                     label,
                     line,
+                    ask: ask.unwrap_or(b.ask),
                     ..b.clone()
                 };
                 self.command_buttons.replace(*scope, *i, changed);
@@ -1144,6 +1163,7 @@ pub fn button_in_hand(
             line: b.line.trim().to_owned(),
             from_slot,
             send,
+            ask: b.ask,
             colour: b.tile_colour(),
             letter: b.letter(),
             set: false,
@@ -1152,6 +1172,27 @@ pub fn button_in_hand(
 }
 
 impl Windows {
+    /// The question before a button that asks sends its line.
+    pub fn button_question(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        out: &mut crate::ui::Outcome,
+    ) {
+        let Some(line) = self.button_asked.clone() else {
+            return;
+        };
+        let text = format!("Send {line}?");
+        let title = "Command Button";
+        let keys = ["Send", "Cancel"];
+        if let Some(b) = crate::ui::pregame::dialog_box(p, ctx, title, &text, &keys, true, 0) {
+            self.button_asked = None;
+            if b == 0 {
+                out.chat.push(line);
+            }
+        }
+    }
+
     /// The command button in shortcut bar slot `slot`. None while RynthSuite is off: its buttons
     /// leave the bar until it is on again.
     #[must_use]
@@ -1207,6 +1248,7 @@ mod tests {
         let buttons = vec![
             CommandButton {
                 id: 0x1234,
+                ask: true,
                 ..CommandButton::new("Start", "/ra start").with_colour(0xFF2E_4A9E)
             },
             CommandButton::new("Snow\tangel", "*snow angel*"),
@@ -1218,7 +1260,7 @@ mod tests {
         };
         let text = to_text(&file);
         assert!(
-            text.contains("button\tStart\t/ra start\t#2E4A9E\t00001234\n"),
+            text.contains("button\tStart\t/ra start\t#2E4A9E\t00001234\task\n"),
             "{text}"
         );
         assert!(text.contains("slot\t3\t00001234\n"), "{text}");

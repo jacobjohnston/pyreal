@@ -306,12 +306,18 @@ pub fn read_value(name: &str, unit: Unit, value: &str) -> Result<String, String>
             .map(|n| n.round().min(1000.0).to_string())
             .ok_or_else(|| format!("{name} takes a whole number.")),
         Unit::Height => match value.trim().to_ascii_lowercase().as_str() {
-            "1" | "high" => Ok("high".into()),
-            "2" | "medium" | "mid" => Ok("medium".into()),
-            "3" | "low" => Ok("low".into()),
-            _ => Err(format!(
-                "{name} is 1 (high), 2 (medium) or 3 (low), not {value}."
-            )),
+            "low" => Ok("low".into()),
+            "medium" | "mid" => Ok("medium".into()),
+            "high" => Ok("high".into()),
+            // Rounded, and one past either end is that end, as RynthAi takes it.
+            v => match number(v).map(f64::round) {
+                Some(n) if n <= 1.0 => Ok("low".into()),
+                Some(n) if n < 3.0 => Ok("medium".into()),
+                Some(_) => Ok("high".into()),
+                None => Err(format!(
+                    "{name} is 1 (low), 2 (medium) or 3 (high), not {value}."
+                )),
+            },
         },
         Unit::Element => match value.trim().to_ascii_lowercase().as_str() {
             "" | "any" | "auto" | "none" => Ok("any".into()),
@@ -333,14 +339,24 @@ pub enum Asker {
     Runner,
 }
 
+/// What the meta runner hears of a [`Word::MetaLine`] it sends on: it carries those out itself, so
+/// one that comes back here is a word it has nothing for.
+#[must_use]
+pub fn sent_on_by_the_runner(line: &str) -> String {
+    format!("{line} is not answered.")
+}
+
 /// Who may ask `word`.
 #[must_use]
 pub fn asker(word: &Word) -> Asker {
     Asker::Feature(match word {
-        Word::MetaLine(_) => return Asker::Runner,
+        Word::MetaLine(_) | Word::Boost { .. } => return Asker::Runner,
         Word::Get(_)
         | Word::GetSetting(_)
         | Word::Noted(_)
+        | Word::Window(_)
+        | Word::Help
+        | Word::RouteWay
         | Word::VendorOption(_, None)
         | Word::BuffsLeftOut => return Asker::Anyone,
         Word::Vendor(_) | Word::VendorOption(..) => BotFeature::VendorTrip,
@@ -380,8 +396,11 @@ pub fn asker(word: &Word) -> Asker {
         Word::HealOthers(Some(crate::botwords::HealOthersWord::Status)) => return Asker::Anyone,
         Word::HealOthers(_) => BotFeature::Vitals,
         Word::Set(f, _) => *f,
-        Word::Hunt(..) => BotFeature::CombatRoam,
-        Word::NavLoad(_) => BotFeature::CombatRoute,
+        Word::Follow(super::following::FollowAsk::Status) => return Asker::Anyone,
+        Word::Follow(_) => BotFeature::Follow,
+        Word::HuntWord(args) if super::hunt_words::only_reads(args) => return Asker::Anyone,
+        Word::Hunt(..) | Word::HuntWord(_) => BotFeature::CombatRoam,
+        Word::NavLoad(_) | Word::ReverseRoute(_) => BotFeature::CombatRoute,
         // The status reads; the rest walk the character.
         Word::DunNav {
             explore: true,
@@ -414,7 +433,7 @@ pub fn asker(word: &Word) -> Asker {
         {
             return Asker::Anyone
         }
-        Word::DunRoute { .. } | Word::DunNavTo(_) => BotFeature::CombatRoute,
+        Word::DunRoute { .. } | Word::DunNavTo { .. } => BotFeature::CombatRoute,
         // The lists and the trail's state read; the rest change routes and their files.
         Word::Nav { verb, args } if super::navwords::only_reads(verb, args) => {
             return Asker::Anyone
@@ -485,6 +504,26 @@ fn file_named(names: &[String], name: &str, ext: &str) -> Option<String> {
 }
 
 impl Native {
+    /// RynthAi's `NextPriority`: the boosts named set, or with nothing said on unless they are on
+    /// already.
+    fn boost(&mut self, nav: bool, loot: bool, on: Option<bool>) -> Result<String, String> {
+        let boosts = [
+            (nav, "NavPriorityBoost", "Boost Nav Priority"),
+            (loot, "LootPriorityBoost", "Boost Loot Priority"),
+        ];
+        let asked = || boosts.iter().filter(|b| b.0);
+        let on = on.unwrap_or_else(|| {
+            !asked().all(|b| self.meta_setting_now(b.1) == Some(Value::Bool(true)))
+        });
+        let value = if on { "true" } else { "false" };
+        let mut said = Vec::new();
+        for (_, setting, name) in asked() {
+            self.meta_setting(setting, value)?;
+            said.push(format!("{name} is {}.", if on { "on" } else { "off" }));
+        }
+        Ok(said.join(" "))
+    }
+
     /// A command word, read by [`crate::botwords::read`], carried out: what to tell the player
     /// (or the meta's log). `by_meta`: the client's meta runner asked it, so an option line rests
     /// or wakes a feature for the meta rather than switching it.
@@ -503,10 +542,13 @@ impl Native {
                     | Word::Hunt(..)
                     | Word::NavLoad(_)
                     | Word::ForceBuff(true)
-                    | Word::DunNavTo(_)
+                    | Word::DunNavTo { .. }
             ) || matches!(&word, Word::Vendor(w) if w.acts())
                 || matches!(&word, Word::DunNav { args, .. } if !args.first().is_some_and(|a| {
                     ["stop", "status", "done"].iter().any(|w| a.eq_ignore_ascii_case(w))
+                }))
+                || matches!(&word, Word::HuntWord(args) if args.first().is_none_or(|a| {
+                    ["start", "on"].iter().any(|w| a.eq_ignore_ascii_case(w))
                 }))
                 || matches!(&word, Word::DunHunt(args) if !args.first().is_some_and(|a| {
                     ["stop", "off", "status"].iter().any(|w| a.eq_ignore_ascii_case(w))
@@ -517,13 +559,31 @@ impl Native {
         let any_on = BotFeature::ALL.iter().any(|f| self.engine.is_on(*f));
         let onoff = |on: bool| if on { "on" } else { "off" };
         match word {
-            // A route's line: the meta that walks the route does it, with its own variables.
-            Word::MetaLine(line) if !by_meta && self.engine.meta().is_some() => {
-                self.metas.run_line(&line);
+            // A route's line, or a timed one: as the meta's own, with its variables, while one is on.
+            Word::MetaLine(line) if !by_meta => {
+                let tell = self.engine.meta().is_none();
+                self.metas.run_line(&line, tell).map(|()| String::new())
+            }
+            Word::MetaLine(line) => Err(sent_on_by_the_runner(&line)),
+            // The window that answers it says what comes of it.
+            Word::Window(line) => {
+                if self.window_lines.len() < 8 {
+                    self.window_lines.push(line);
+                }
                 Ok(String::new())
             }
-            Word::MetaLine(line) => Err(crate::botwords::meta_line_refused(&line)),
-            Word::Start if !any_on && self.engine.meta().is_none() && !matches!(self.engine.phase(), pyreal_automation::Phase::Paused { .. }) => Err("Nothing is switched on. Switch features on in RynthAi, or with /vt opt set EnableCombat true.".to_owned()),
+            Word::Help => Ok(crate::botwords::help().to_owned()),
+            Word::ReverseRoute(want) => self.reverse_route(want),
+            Word::RouteWay => Ok(if self.hunt.reversed() {
+                "The route is walked the other way round.".into()
+            } else {
+                "The route is walked its own way round.".into()
+            }),
+            Word::Boost { nav, loot, on } => self.boost(nav, loot, on),
+            Word::Start if !any_on && self.engine.meta().is_none() && !self.run_waits() => {
+                self.ask(Ask::Resume);
+                Err("Nothing is switched on. Switch features on in RynthAi, or with /vt opt set EnableCombat true.".to_owned())
+            }
             Word::Start => {
                 self.ask(Ask::Resume);
                 Ok("Automation carries on.".to_owned())
@@ -539,6 +599,18 @@ impl Native {
             Word::Panic => {
                 self.ask(Ask::Panic);
                 Ok("Automation is off, at peace.".to_owned())
+            }
+            // EnableNav, RynthAi's one switch of whatever moves the character.
+            Word::Set(BotFeature::CombatRoute, on) if !by_meta || self.engine.meta().is_none() => {
+                self.asks.push(Ask::Navigation(on));
+                Ok(format!("Navigation is switched {}.", onoff(on)))
+            }
+            Word::Get(BotFeature::CombatRoute) => {
+                Ok(format!("Navigation is {}.", onoff(self.navigation_on())))
+            }
+            Word::Follow(ask) => {
+                self.follow(ask, by_meta);
+                Ok(String::new())
             }
             Word::Set(f, on) => {
                 if by_meta && self.engine.meta().is_some() {
@@ -558,6 +630,7 @@ impl Native {
             Word::MetaLoad(name) => self.meta_load(&name),
             Word::MetaState(state) => self.meta_go_to(&state),
             Word::Hunt(option, value) => self.hunt_option(&option, &value),
+            Word::HuntWord(args) => self.hunt_word(&args),
             Word::NavLoad(name) => self.nav_load(&name, false),
             Word::LootLoad(name) => self.loot_load(&name),
             Word::ForceBuff(on) => self.force_buff(on),
@@ -573,7 +646,10 @@ impl Native {
             Word::Loot(word) => self.loot_word(word, None),
             Word::Scribe(word) => self.scribe_word(word, None),
             Word::AutoTrade(args) => self.trade_command(&args, !by_meta),
-            Word::DunNav { explore: true, args } => Ok(self.dun_explore_word(&args)),
+            Word::DunNav {
+                explore: true,
+                args,
+            } => Ok(self.dun_explore_word(&args)),
             Word::DunNav { explore: false, .. } => {
                 self.want_patrol();
                 Ok(String::new())
@@ -581,7 +657,7 @@ impl Native {
             Word::DunHunt(args) => Ok(self.dun_hunt_word(&args)),
             Word::Hazard(args) => self.hazard_word(&args, None, None),
             Word::DunRoute { patrol_save, args } => self.dun_route_word(patrol_save, &args),
-            Word::DunNavTo(args) => self.dun_nav_to_word(&args),
+            Word::DunNavTo { coords, args } => self.dun_nav_to_word(coords, &args),
             Word::Nav { verb, args } => self.nav_word(&verb, &args),
             Word::NoRecharge { vitals, on } => self.no_recharge(vitals, on),
             Word::PetElement(arg) => self.pet_element_word(arg.as_deref()),
@@ -943,6 +1019,22 @@ impl Native {
         }
     }
 
+    /// What an option just changed of Auto-Combat, from `was`, is the meta's and not kept.
+    fn note_combat_set_by_meta(&mut self, was: &pyreal_automation::CombatSettings) {
+        let now = super::combat::by_key(&self.combat.settings());
+        let was = super::combat::by_key(was);
+        for k in was.keys().chain(now.keys()) {
+            if was.get(k) != now.get(k) {
+                let set = self
+                    .metas
+                    .combat_set
+                    .entry(k.clone())
+                    .or_insert_with(|| (None, was.get(k).cloned()));
+                set.0 = now.get(k).cloned();
+            }
+        }
+    }
+
     /// VTank's option `name` (one of [`SETTINGS`]) set to `value` as VTank writes it: in force at
     /// once, not kept in the character's files. The line saying what it is now.
     ///
@@ -1033,7 +1125,9 @@ impl Native {
                         )
                     }
                 };
+                let was = self.combat.settings();
                 self.combat.set_settings(c);
+                self.note_combat_set_by_meta(&was);
                 Ok(said)
             }
             Target::Loot(key) => {
@@ -1182,11 +1276,13 @@ impl Native {
         let count = |n: u32| Value::Int(i64::from(n));
         #[allow(clippy::cast_possible_wrap)]
         let seconds = |d: std::time::Duration| Value::Int(d.as_secs() as i64);
-        // A switch the meta turned off only rests, and a route is walked by either feature.
+        // A switch the meta turned off only rests.
         let works = |f| self.engine.is_on(f) && self.engine.resting(f).is_none();
         if let Some(f) = crate::calls::vtank_option(name) {
-            let route = f == BotFeature::Follow && works(BotFeature::CombatRoute);
-            return Some((works(f) || route).into());
+            if f == BotFeature::CombatRoute {
+                return Some(self.navigation_on().into());
+            }
+            return Some(works(f).into());
         }
         let hunt = &self.where_to_hunt;
         let Some(s) = setting_of(name) else {
@@ -1207,9 +1303,9 @@ impl Native {
                 "range" => map_units(combat.range),
                 "approach" => map_units(combat.approach),
                 "height" => Value::Int(match combat.height {
-                    Height::High => 1,
+                    Height::Low => 1,
                     Height::Medium => 2,
-                    Height::Low => 3,
+                    Height::High => 3,
                 }),
                 "summon" => combat.summon.into(),
                 "pet_monsters" => count(combat.pet_monsters),
@@ -1442,7 +1538,10 @@ mod tests {
         assert_eq!(read_value("a", Unit::Percent, "30"), Ok("30".into()));
         assert_eq!(read_value("a", Unit::Percent, "0.5"), Ok("50".into()));
         assert_eq!(read_value("a", Unit::Minutes, "5400"), Ok("90".into()));
-        assert_eq!(read_value("a", Unit::Height, "3"), Ok("low".into()));
+        assert_eq!(read_value("a", Unit::Height, "1"), Ok("low".into()));
+        assert_eq!(read_value("a", Unit::Height, "2"), Ok("medium".into()));
+        assert_eq!(read_value("a", Unit::Height, "3"), Ok("high".into()));
+        assert_eq!(read_value("a", Unit::Height, "0"), Ok("low".into()));
         assert!(read_value("a", Unit::Metres, "far").is_err());
     }
 

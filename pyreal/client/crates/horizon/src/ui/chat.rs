@@ -729,6 +729,8 @@ pub struct ChatLog {
     /// `/ra xp` or `/ub xp` typed, with the level asked about (empty for the next): answered from
     /// the Experience Tracker's session.
     pub xp_asked: Option<String>,
+    /// `/ra why` typed: what the automation does now is said.
+    pub why_asked: bool,
     lines: Vec<ChatLine>,
     /// The tab each window shows, by window number.
     shown: BTreeMap<u32, u32>,
@@ -912,6 +914,27 @@ fn mob_where(text: &str) -> Option<String> {
 }
 
 impl ChatLog {
+    /// A line for a window to answer (`/ra find`, `/ra xp`), typed here or sent from a button, a
+    /// key or a meta. Whether it is one.
+    pub fn window_word(&mut self, text: &str) -> bool {
+        if let Some(name) = mob_where(text) {
+            self.mob_asked = Some(name);
+        } else if let Some(words) = ra_find(text) {
+            self.find_asked = Some(words);
+        } else if let Some(words) = ra_word(text, "ginv") {
+            self.ginv_asked = Some(words);
+        } else if let Some(words) = ra_word(text, "translate") {
+            self.translate_asked = Some(words);
+        } else if let Some(level) = xp_word(text) {
+            self.xp_asked = Some(level);
+        } else if ra_word(text, "why").is_some() {
+            self.why_asked = true;
+        } else {
+            return false;
+        }
+        true
+    }
+
     /// Take this frame's lines, the game's `@clear`, and what the game did to the entry; and the
     /// alert they call for at `time`, in seconds ([`Self::alert`]). `retell` gives the words a
     /// kept line shows in place of its own; the chat file keeps the line as it came.
@@ -3087,16 +3110,7 @@ impl ChatLog {
             } else if let Some(listen) = crate::ui::channels::command(&text) {
                 // Joining and leaving act here: the client stays subscribed to every channel.
                 self.join_or_leave(listen, out);
-            } else if let Some(name) = mob_where(&text) {
-                self.mob_asked = Some(name);
-            } else if let Some(words) = ra_find(&text) {
-                self.find_asked = Some(words);
-            } else if let Some(words) = ra_word(&text, "ginv") {
-                self.ginv_asked = Some(words);
-            } else if let Some(words) = ra_word(&text, "translate") {
-                self.translate_asked = Some(words);
-            } else if let Some(level) = xp_word(&text) {
-                self.xp_asked = Some(level);
+            } else if self.window_word(&text) {
             } else if let Some(channel) = crate::ui::channels::Channel::of_focus(focus_now)
                 .filter(|c| self.tell.is_none() && !is_command(&text) && self.left.contains(c))
                 .filter(|_| !text.trim().is_empty())

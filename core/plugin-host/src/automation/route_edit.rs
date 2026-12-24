@@ -98,6 +98,7 @@ pub struct Picked {
 pub const PORTAL_CLASS: u32 = 14;
 pub const VENDOR_CLASS: u32 = 25;
 pub const NPC_CLASS: u32 = 37;
+pub const PLAYER_CLASS: u32 = 24;
 
 /// A step to add.
 #[derive(Debug, Clone, PartialEq)]
@@ -1537,7 +1538,7 @@ pub struct Spot {
 
 impl Spot {
     /// The spot as a route can hold it: in its dungeon cell when it has one, else on the land.
-    fn place(self) -> Result<Position, String> {
+    pub(super) fn place(self) -> Result<Position, String> {
         if let Some(cell) = self.cell.filter(|c| c & 0xFFFF >= 0x0100) {
             let (bx, by) = (f64::from(cell >> 24), f64::from((cell >> 16) & 0xFF));
             #[allow(clippy::cast_possible_truncation)]
@@ -1566,6 +1567,8 @@ impl Spot {
 /// What the Navigation window asks of the route open in it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum NavAsk {
+    /// Follow (`HandleNavPanelCommand`): the fellowship's leader or one by name, or off.
+    Follow(super::following::FollowAsk),
     /// A new, empty route.
     New,
     /// The route file of this name, opened and followed by Hunting a route.
@@ -1644,9 +1647,13 @@ pub enum PlannedStep {
         name: String,
         exit: Spot,
     },
-    Recall(u32),
+    /// Cast this recall spell; it lands at `lands`, when the plan knows.
+    Recall {
+        spell: u32,
+        lands: Option<Spot>,
+    },
     Chat(String),
-    /// A wait of this many milliseconds.
+    /// A wait of this many milliseconds for a command recall, at the spot it lands on.
     Pause(u32),
 }
 
@@ -1869,6 +1876,9 @@ impl super::Native {
     fn nav_carry(&mut self, ask: NavAsk) -> Result<(), String> {
         const STAND: &str = "Your character is not in the world.";
         match ask {
+            NavAsk::Follow(who) => {
+                self.nav_panel_follow(who);
+            }
             NavAsk::New => {
                 self.nav_end_recording()?;
                 self.route_edit.new_route();
@@ -2089,7 +2099,7 @@ impl super::Native {
             }
             NavAsk::Restart => {
                 self.nav_hunts_or_why()?;
-                self.hunt.set_next(Some(0));
+                self.hunt.restart();
                 self.route_edit.said = Some("Starts over at step 1.".into());
             }
             NavAsk::Crumbs(on) => {
@@ -2121,6 +2131,11 @@ impl super::Native {
                 said,
                 to_waypoint,
             } => {
+                if to_waypoint {
+                    self.trip.planned(&steps);
+                } else {
+                    self.trip.forget();
+                }
                 let steps = steps
                     .into_iter()
                     .map(|(step, at)| {
@@ -2131,7 +2146,7 @@ impl super::Native {
                                 class: PORTAL_CLASS,
                                 exit: exit.place()?,
                             },
-                            PlannedStep::Recall(spell) => Step::Recall(spell),
+                            PlannedStep::Recall { spell, .. } => Step::Recall(spell),
                             PlannedStep::Chat(text) => Step::Chat(text),
                             PlannedStep::Pause(ms) => Step::Pause(ms),
                         };

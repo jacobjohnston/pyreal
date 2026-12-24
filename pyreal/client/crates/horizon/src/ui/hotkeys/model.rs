@@ -634,20 +634,17 @@ pub static BUILT_INS: [HotkeyAction; 49] = [
         act("vt:recharge", "Recharge", Does::Chat("/ra recharge")),
         "Restore one vital using its Top Off threshold. Same as /ra recharge.",
     )),
-    more(lacks(
-        "vt:navprio",
-        "NavPrio",
-        "No hotkey available for Boost Nav Priority.",
+    more(tip(
+        act("vt:navprio", "NavPrio", Does::Chat("/ra navprio")),
+        "Turn Boost Nav Priority on or off. Same as /ra navprio.",
     )),
-    more(lacks(
-        "vt:lootprio",
-        "LootPrio",
-        "No hotkey available for Boost Loot Priority.",
+    more(tip(
+        act("vt:lootprio", "LootPrio", Does::Chat("/ra lootprio")),
+        "Turn Boost Loot Priority on or off. Same as /ra lootprio.",
     )),
-    more(lacks(
-        "vt:navlootprio",
-        "NavLootPrio",
-        "No hotkey available to toggle Boost Nav Priority and Boost Loot Priority together.",
+    more(tip(
+        act("vt:navlootprio", "NavLootPrio", Does::Chat("/ra navlootprio")),
+        "Turn both boosts on, or off when both are on. Same as /ra navlootprio.",
     )),
     more(lacks(
         "vt:lootthiscont",

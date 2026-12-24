@@ -106,6 +106,7 @@ pub fn file_verbs(k: FileKind, in_use: bool) -> Vec<(FileVerb, Option<String>)> 
         }
     }
 }
+use super::file_exchange::{FileRequest, Subject};
 use super::{WindowId, Windows};
 use crate::draw::Rect;
 use crate::ui::game::GameState;
@@ -120,6 +121,8 @@ pub(super) const METRES_PER_YARD: f32 = 0.9144;
 #[derive(Debug, Default)]
 pub struct RynthAiWindow {
     pub state: panel::State,
+    /// What an import set of the marks this computer keeps, by RynthAi's names.
+    pub imported_marks: Vec<(&'static str, f64)>,
     /// The window's size in layout units, as its panel and drawers want it: [`Windows::geometry_of`].
     pub size: Option<(f32, f32)>,
     /// When the client and the run came up, on the interface's clock.
@@ -471,6 +474,11 @@ pub(super) fn bare_window(
     }
 }
 
+/// Whether Start goes on with a run automation stopped itself.
+fn waits(a: &super::automation::AutomationView) -> bool {
+    a.meta_waits || !a.waiting.is_empty()
+}
+
 impl Windows {
     /// What the panel is shown this frame.
     pub(super) fn rynthai_view(&mut self, state: &GameState, now: f64) -> View {
@@ -484,7 +492,7 @@ impl Windows {
                 .get(&f)
                 .and_then(|v| v.held.then(|| v.holder.clone()));
             Switch {
-                on: on(f),
+                on: on(f) || a.waiting.contains(&f),
                 not: if g.is_refused() {
                     g.sentence()
                         .or_else(|| Some("Blocked by the server.".to_owned()))
@@ -520,7 +528,7 @@ impl Windows {
         let meta = metas.map_or_else(
             || Switch::not("No character in the world."),
             |m| Switch {
-                on: m.on,
+                on: m.on || a.meta_waits,
                 not: m
                     .chosen
                     .is_none()
@@ -576,13 +584,19 @@ impl Windows {
                     .chosen
                     .as_ref()
                     .and_then(|c| r.items.iter().position(|x| x.eq_ignore_ascii_case(c)));
+                let mut verbs = file_verbs(kind, chosen.is_some());
+                if kind == FileKind::Profile {
+                    let why = (!self.exchange.can_browse)
+                        .then(|| "This system has no file picker for Pyreal to open.".to_owned());
+                    verbs.push((FileVerb::Import, why));
+                }
                 files.push((
                     kind,
                     FileRow {
                         items: r.items.clone(),
                         chosen,
                         not: None,
-                        verbs: file_verbs(kind, chosen.is_some()),
+                        verbs,
                     },
                 ));
             }
@@ -704,7 +718,7 @@ impl Windows {
             // With nothing on, Run starts Auto-Heal alone: the bot runs, healing and recharging
             // items, with none of the keys on.
             run_not: match a.run {
-                RunState::Off | RunState::Stopped => switch(BotFeature::Vitals).not,
+                RunState::Off | RunState::Stopped if !waits(a) => switch(BotFeature::Vitals).not,
                 _ => None,
             },
             run_line: a.run_line.clone(),
@@ -1134,6 +1148,8 @@ impl Windows {
         if let Some(v) = a.features.get_mut(&BotFeature::CombatRoute) {
             v.on = false;
         }
+        // A trip being planned again is not walked once planned.
+        self.navigate.pending.take_if(|p| p.start);
         self.automation.request(AutomationRequest::EndNavigation);
     }
 
@@ -1268,6 +1284,21 @@ impl Windows {
     }
 
     /// Report a Bug opened from here starts with the automation logs ticked.
+    /// What the automation does now, as a chat line (Why Is It Doing That? and `/ra why`).
+    pub(crate) fn automation_why(&self) -> pyreal_client_contract::UiRequest {
+        let line = self.automation.view.run_line.trim();
+        let line = if line.is_empty() {
+            "nothing is running."
+        } else {
+            line
+        };
+        pyreal_client_contract::UiRequest::DisplayChatText {
+            feedback: pyreal_client_contract::feedback::Feedback::LOCAL,
+            channel: pyreal_client_model::chat::text_type::DEFAULT,
+            text: format!("RynthAi: {line}"),
+        }
+    }
+
     fn note_from_automation(&mut self, w: Window) {
         if w == Window::ReportProblem && !self.is_open(WindowId::BugReport) {
             self.bug_report.from_automation = true;
@@ -1283,7 +1314,10 @@ impl Windows {
     ) {
         match r {
             Request::Run(true) => {
-                if matches!(self.automation.view.run, RunState::Off | RunState::Stopped) {
+                // After automation stopped itself Start goes on with what it turned off.
+                if matches!(self.automation.view.run, RunState::Off | RunState::Stopped)
+                    && !waits(&self.automation.view)
+                {
                     let f = BotFeature::Vitals;
                     self.automation.view.features.entry(f).or_default().on = true;
                     self.automation.request(AutomationRequest::Switch {
@@ -1319,6 +1353,7 @@ impl Windows {
                 }
                 if let Some(f) = feature(key) {
                     self.automation.view.features.entry(f).or_default().on = on;
+                    self.automation.view.waiting.remove(&f);
                     self.automation
                         .request(AutomationRequest::Switch { feature: f, on });
                 }
@@ -1379,19 +1414,7 @@ impl Windows {
             Request::ClearBusy => out
                 .requests
                 .push(pyreal_client_contract::UiRequest::ClearBusy),
-            Request::Why => {
-                let line = if self.automation.view.run_line.trim().is_empty() {
-                    "RynthAi: nothing is running.".to_owned()
-                } else {
-                    format!("RynthAi: {}", self.automation.view.run_line)
-                };
-                out.requests
-                    .push(pyreal_client_contract::UiRequest::DisplayChatText {
-                        feedback: pyreal_client_contract::feedback::Feedback::LOCAL,
-                        channel: pyreal_client_model::chat::text_type::DEFAULT,
-                        text: line,
-                    });
-            }
+            Request::Why => out.requests.push(self.automation_why()),
             Request::Choose(FileKind::Loot, i) => {
                 let name = self
                     .rynthai
@@ -1516,10 +1539,53 @@ impl Windows {
                     FileAct::New(n) => NamedAct::New(n),
                     FileAct::Rename(n) => NamedAct::Rename(n),
                     FileAct::Delete => NamedAct::Delete,
+                    FileAct::Import => {
+                        self.exchange
+                            .requests
+                            .push(FileRequest::Import(Subject::Profile, &["json", "usd"]));
+                        return;
+                    }
                 };
                 self.automation
                     .request(AutomationRequest::Named(named_kind(k), act));
                 let _ = state;
+            }
+        }
+    }
+}
+
+/// The settings row each of RynthAi's marks an import may set is kept in.
+const IMPORTED_MARKS: [(&str, &str); 5] = [
+    (
+        "NavRingThickness",
+        "navigation/nav-marker-display/ring-thickness",
+    ),
+    (
+        "NavLineThickness",
+        "navigation/nav-marker-display/line-thickness",
+    ),
+    (
+        "NavLabelMode",
+        "navigation/nav-marker-display/waypoint-labels",
+    ),
+    ("NavGuideLine", "navigation/nav-marker-display/guide-line"),
+    ("ShowLosLine", "combat/line-of-sight/show-line-of-sight"),
+];
+
+impl Windows {
+    /// A profile the host read for the Profile file menu goes to the engine, and the marks an
+    /// import set are kept as this computer's settings.
+    pub fn follow_profile_import(&mut self, state: &GameState, now: f64, out: &mut Outcome) {
+        if let Some(text) = self.exchange.take_reply(Subject::Profile) {
+            let file = std::mem::take(&mut self.exchange.file);
+            self.automation.request(AutomationRequest::Named(
+                NamedKind::Profile,
+                NamedAct::Import { file, text },
+            ));
+        }
+        for (name, n) in std::mem::take(&mut self.rynthai.imported_marks) {
+            if let Some((_, id)) = IMPORTED_MARKS.iter().find(|(m, _)| *m == name) {
+                self.rynth_write(state, id, &Val::Num(n), now, out);
             }
         }
     }

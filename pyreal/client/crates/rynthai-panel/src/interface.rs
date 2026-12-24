@@ -203,10 +203,12 @@ pub enum FileVerb {
     /// Open folder.
     Folder,
     Reload,
+    /// A file of another tool's made into a new profile (the Profile row's alone).
+    Import,
 }
 
 impl FileVerb {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Save,
         Self::SaveAs,
         Self::New,
@@ -214,6 +216,7 @@ impl FileVerb {
         Self::Delete,
         Self::Folder,
         Self::Reload,
+        Self::Import,
     ];
 }
 
@@ -232,6 +235,8 @@ pub enum FileAct {
     Rename(String),
     /// Move the file in use to the Deleted folder.
     Delete,
+    /// Pick a RynthAi or VTank profile and make a new profile of it.
+    Import,
 }
 
 /// A row of the Loaded files drawer: the files there are, the one in use, and what the host can

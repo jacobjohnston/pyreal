@@ -1,4 +1,5 @@
-//! The Import and Export buttons of Loot Sorting, Sense and the chat rules. Import asks the host
+//! The Import and Export buttons of Loot Sorting, Sense and the chat rules, and the Import of
+//! RynthSuite's Profile file menu. Import asks the host
 //! for the system's file picker and reads the file it picks; Export hands the host the text to
 //! save where the player says. The formats are other tools' (`crate::interchange`).
 
@@ -12,6 +13,8 @@ pub enum Subject {
     Sort,
     Sense,
     Chat,
+    /// RynthSuite's settings profiles, in the Profile file menu.
+    Profile,
 }
 
 /// What the host is asked to do with its file pickers.
@@ -39,6 +42,8 @@ pub struct Exchange {
     pub requests: Vec<FileRequest>,
     /// The text of the file the host read, or why it could not; taken by the feature.
     pub reply: Option<(Subject, Result<String, String>)>,
+    /// The name of the file `reply` was read from.
+    pub file: String,
     /// The line to show after a save, or why it failed; taken by the feature.
     pub saved: Option<(Subject, Result<String, String>)>,
     /// Whether the host has a file picker.

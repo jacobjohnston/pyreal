@@ -600,7 +600,13 @@ fn a_planned_route_opens_unsaved_with_each_step_in_order() {
         }
     };
     let steps = vec![
-        (PlannedStep::Recall(1635), spot(north(0.0), 33.0)),
+        (
+            PlannedStep::Recall {
+                spell: 1635,
+                lands: None,
+            },
+            spot(north(0.0), 33.0),
+        ),
         (PlannedStep::Point, spot(north(30.0), 33.0)),
         (
             PlannedStep::Portal {
@@ -830,6 +836,50 @@ fn a_new_plan_to_the_waypoint_starts_at_its_first_step_not_where_the_last_one_wa
     assert_eq!(n.hunt.next_point(), None, "not the old plan's step 10");
 }
 
+/// `/vt reverseroute` and `/ra nav restart` typed: the route followed is turned and begun again,
+/// and the one open in the window stays as it was.
+#[test]
+fn the_route_words_turn_the_route_round_and_begin_it_again() {
+    use super::{NavAsk, PlannedStep, Spot};
+    let s = Scratch::new("turned");
+    let mut n = crate::automation::Native::open(Some(&s.0), "Thistledown", "Mira");
+    assert!(n.reverse_route(None).is_err(), "no route");
+    assert!(n.nav_word("nav", &["restart".into()]).is_err(), "no route");
+    stand(&mut n, &at(42.0, 33.0));
+    n.nav_ask(NavAsk::NewRoute {
+        steps: (0..3)
+            .map(|i| {
+                let spot = Spot {
+                    east: (33.0 + 101.95) * 240.0,
+                    north: (42.0 + 101.95) * 240.0 + 20.0 * f64::from(i),
+                    up: 0.0,
+                    cell: None,
+                };
+                (PlannedStep::Point, spot)
+            })
+            .collect(),
+        said: "To 42.1N 33.0E: 3 steps.".into(),
+        to_waypoint: true,
+    });
+    let open = n.route_edit.points().to_vec();
+    n.hunt.set_next(Some(1));
+    assert_eq!(
+        n.reverse_route(None).as_deref(),
+        Ok("The route is walked the other way round.")
+    );
+    assert_eq!(n.hunt.next_point(), Some(1), "still the same step");
+    assert!(n.hunt.reversed());
+    assert!(n.nav_word("nav", &["restart".into()]).is_ok());
+    assert_eq!(n.hunt.next_point(), Some(2), "its first step as walked now");
+    assert_eq!(n.route_edit.points(), open, "the route open stays");
+    assert_eq!(
+        n.reverse_route(Some(false)).as_deref(),
+        Ok("The route is walked its own way round again.")
+    );
+    n.where_to_hunt.patrol = true;
+    assert!(n.reverse_route(None).is_err(), "the patrol's");
+}
+
 /// Navigate's route through the Town Network: its points there are read in the dungeon's cell,
 /// so the area check finds them where the character is, though their map coordinates fall in the
 /// landblock beside it.
@@ -939,13 +989,9 @@ fn stopping_nav_ends_navigation_and_leaves_rynthsuite_running() {
     use crate::automation::Ask;
     use pyreal_plugin_api::BotFeature;
     type Stop = fn(&mut crate::automation::Native);
-    let stops: [(&str, Stop); 3] = [
+    let stops: [(&str, Stop); 2] = [
         ("Stop or the Nav switch", |n| {
             n.ask(Ask::Switch(BotFeature::CombatRoute, false));
-        }),
-        ("a typed switch", |n| {
-            let w = crate::botwords::Word::Set(BotFeature::CombatRoute, false);
-            n.answer_word("ra", w, false).expect("answered");
         }),
         ("End Navigation", |n| n.ask(Ask::EndNavigation)),
     ];
@@ -966,6 +1012,22 @@ fn stopping_nav_ends_navigation_and_leaves_rynthsuite_running() {
         assert!(!n.where_to_hunt.patrol, "{what}: no patrol");
         // The route stays open in the window for the next Start.
         assert_eq!(n.route_edit.file.as_deref(), Some("Loop.nav"), "{what}");
+    }
+}
+
+/// `EnableNav` typed is RynthAi's switch: off keeps the route, and on goes on with it.
+#[test]
+fn enable_nav_typed_keeps_the_route_for_when_it_is_on_again() {
+    use pyreal_plugin_api::BotFeature;
+    let s = Scratch::new("nav-typed");
+    let mut n = walking_a_saved_route(&s);
+    for on in [false, true] {
+        let w = crate::botwords::Word::Set(BotFeature::CombatRoute, on);
+        n.answer_word("ra", w, false).expect("answered");
+        tick_asks(&mut n);
+        assert_eq!(n.engine.is_on(BotFeature::CombatRoute), on);
+        assert_eq!(n.where_to_hunt.route.as_deref(), Some("Loop.nav"));
+        assert!(n.hunt.route().is_some());
     }
 }
 

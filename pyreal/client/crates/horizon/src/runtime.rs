@@ -2557,6 +2557,11 @@ impl HorizonFrontEnd {
         self.ui.windows.rynthai.set_prefs_lines(panel);
     }
 
+    /// The marks an imported profile set, by RynthAi's names, to keep as this computer's settings.
+    pub fn set_imported_marks(&mut self, marks: Vec<(&'static str, f64)>) {
+        self.ui.windows.rynthai.imported_marks.extend(marks);
+    }
+
     /// Show the While You Were Away report (none says there is no run yet) and open its window.
     pub fn show_away_report(
         &mut self,

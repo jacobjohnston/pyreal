@@ -914,7 +914,12 @@
   },
   {
    "id": "inv.global-inventory",
-   "hide": "Not ported: the RynthAi dashboard's Char menu lists Global Inventory as unported. Character Backup saves each character's items to a file."
+   "where": [
+    "RynthAi panel > Char (right-click) > Global Inventory",
+    "Chat > /ra ginv"
+   ],
+   "command": "/ra ginv [item] | /ra ginv status",
+   "open": "window:global-inventory"
   },
   {
    "id": "inv.search",
@@ -926,35 +931,48 @@
   },
   {
    "id": "inv.equipped",
-   "hide": "Pyreal has no Global Inventory."
+   "open": "window:global-inventory"
   },
   {
    "id": "inv.storage",
-   "hide": "Pyreal has no Global Inventory."
+   "open": "window:global-inventory"
   },
   {
    "id": "inv.keep-storage",
-   "hide": "Pyreal has no Global Inventory."
+   "where": [
+    "Chat > /ra ginv keep"
+   ],
+   "command": "/ra ginv keep",
+   "open": "window:global-inventory"
   },
   {
    "id": "inv.item-details",
-   "hide": "Pyreal has no Global Inventory."
+   "open": "window:global-inventory"
   },
   {
    "id": "inv.characters",
-   "hide": "Pyreal has no Global Inventory."
+   "open": "window:global-inventory"
   },
   {
    "id": "inv.rescan",
-   "hide": "Pyreal has no Global Inventory."
+   "where": [
+    "Global Inventory > Characters > Record Now",
+    "Global Inventory > Characters > Reload Files"
+   ],
+   "command": "/ra ginv scan | /ra ginv reload",
+   "open": "window:global-inventory"
   },
   {
    "id": "inv.icons",
-   "hide": "Pyreal has no Global Inventory."
+   "hide": "Pyreal's Global Inventory has no switch for icons."
   },
   {
    "id": "inv.help",
-   "hide": "Pyreal has no /ginv command."
+   "where": [
+    "Chat > /ra ginv help"
+   ],
+   "command": "/ra ginv help",
+   "open": "ra:ginv help"
   },
   {
    "id": "lua.lua-window",
@@ -1341,7 +1359,13 @@
   },
   {
    "id": "oracle.markers",
-   "hide": "Pyreal has no exploration marker tracker."
+   "name": "Exploration Markers",
+   "summary": "The Exploration Markers of Dereth: which this character has found, how far the next reward is, and each marker's place and level, with Show on Map and Navigate.",
+   "where": [
+    "Journal > Exploration"
+   ],
+   "command": "",
+   "open": "window:journal"
   },
   {
    "id": "oracle.trackers",
@@ -2042,9 +2066,10 @@
   },
   {
    "id": "ai.settings-profiles",
-   "summary": "Character settings save automatically. Save a named profile, load or rename a profile, or move it to Deleted.",
+   "summary": "Character settings save automatically. Save a named profile, load or rename a profile, or move it to Deleted. Import makes a new profile from a RynthAi (.json) or Virindi Tank (.usd) profile.",
    "where": [
-    "RynthSuite dashboard > LOADED FILES drawer > PROFILE"
+    "RynthSuite dashboard > LOADED FILES drawer > PROFILE",
+    "RynthSuite dashboard > LOADED FILES drawer > PROFILE file menu > Import"
    ],
    "command": "",
    "open": "window:rynthai"
@@ -2607,7 +2632,11 @@
   },
   {
    "id": "ai.start-macro-on-login",
-   "hide": "The RynthSuite Settings window has no Start Macro On Login row; Hunt On Login and Patrol On Login start a hunt at login."
+   "summary": "Start the macro when the character logs in. While this is off, the features stay as you left them and the macro waits for Start.",
+   "where": [
+    "RynthSuite Settings > General > Start Macro On Login"
+   ],
+   "open": "rsettings:general/starting-up/start-macro-on-login"
   },
   {
    "id": "ai.peace-mode-when-idle",
@@ -2649,7 +2678,7 @@
     "RynthSuite dashboard > Hunt (right-click) > Start hunting here",
     "RynthSuite dashboard > Hunt (right-click) > Roam when nothing is in range"
    ],
-   "command": "",
+   "command": "/ra hunt [start|stop|status]",
    "open": "window:rynthai"
   },
   {
@@ -2661,7 +2690,7 @@
     "RynthSuite Settings > Navigation > Hunt Range (m)",
     "RynthSuite Settings > Navigation > Hunt Radius (m)"
    ],
-   "command": "/vt opt set OutdoorHuntRange <m> | /vt opt set OutdoorHuntRadius <m, 0 = anywhere>",
+   "command": "/ra hunt range <m> | /ra hunt radius <m, 0 = anywhere>",
    "open": "rsettings:navigation/outdoor-hunt/hunt-range-yd"
   },
   {
@@ -2671,7 +2700,7 @@
     "RynthSuite dashboard > Hunt (right-click) > Go for",
     "RynthSuite Settings > Navigation > Go for"
    ],
-   "command": "/vt opt set OutdoorHuntPick nearest|pack|experience",
+   "command": "/ra hunt pick [nearest|pack|xp]",
    "open": "rsettings:navigation/outdoor-hunt/go-for"
   },
   {
@@ -2691,7 +2720,7 @@
     "RynthSuite dashboard > Hunt (right-click) > Hunt On Login",
     "RynthSuite Settings > General > Hunt On Login"
    ],
-   "command": "/vt opt set HuntOnLogin <true|false>",
+   "command": "/ra hunt login [on|off]",
    "open": "rsettings:general/starting-up/hunt-on-login"
   },
   {
@@ -2790,7 +2819,7 @@
     "Navigation > Route > Rename",
     "Navigation > Route > Delete route file"
    ],
-   "command": "/ra nav save [name] | load <name> | list | /vt nav load <name>",
+   "command": "/ra nav save [name] | load <name> | list | restart | /vt nav load <name> | /vt reverseroute [true|false]",
    "summary": "Select, save, copy, rename or delete routes in the Nav folder."
   },
   {
@@ -2949,7 +2978,17 @@
   },
   {
    "id": "ai.follow",
-   "hide": "Pyreal doesn't answer /ra follow typed and has no control that starts following; a meta's /ub follow line is the only way in."
+   "summary": "Follow the fellowship's leader or a player you name instead of a route, through portals too. Fights and looting go on along the way.",
+   "where": [
+    "Navigation window > Start's menu > Follow the fellowship's leader",
+    "Navigation window > Start's menu > Follow the selected player",
+    "Chat: /ra follow [on|off|status|<name>]"
+   ],
+   "open": "window:navigation",
+   "keywords_add": [
+    "ub followp",
+    "assist"
+   ]
   },
   {
    "id": "ai.nav-heading",
@@ -2957,7 +2996,8 @@
   },
   {
    "id": "ai.dungeon-goto",
-   "hide": "Pyreal doesn't answer /ra dunnav with coordinates, and its waypoint isn't used in dungeons. /ra dunnav-to walks to an object or a cell (ai.dungeon-walk-to)."
+   "summary": "Walk to map coordinates in the dungeon you are in, on the floor you stand on, fighting and looting as configured. South and west are written with a minus.",
+   "command": "/ra dunnav <north> <east>"
   },
   {
    "id": "ai.dungeon-routes",
@@ -3176,7 +3216,10 @@
   },
   {
    "id": "ai.buff-bot",
-   "hide": "Pyreal has no buff bot: the Buffing tab has no Buff bot row and nothing answers a buff keyword told to you."
+   "where": [
+    "Settings > Buffing > Buff Bot"
+   ],
+   "open": "rsettings:buffing/buff-bot/buff-players-who-ask-by-tell"
   },
   {
    "id": "ai.trade-shop",
@@ -3289,7 +3332,11 @@
   },
   {
    "id": "ai.tinkering",
-   "hide": "Pyreal's Crafting window holds only Auto-confirm crafting and Make Kits; it has no tinkering benches."
+   "name": "Tinkering Benches",
+   "where": [
+    "Crafting window > Tinkering"
+   ],
+   "open": "window:crafting"
   },
   {
    "id": "ai.auto-confirm-crafting",
@@ -3458,7 +3505,10 @@
   },
   {
    "id": "ai.chat-translate",
-   "hide": "Pyreal has no chat translation: /ra translate is not answered and the Mini Remote's Translate key is not ported."
+   "where": [
+    "Chat > /ra translate window"
+   ],
+   "open": "window:translate"
   },
   {
    "id": "ai.active-gear",
@@ -3514,7 +3564,10 @@
   },
   {
    "id": "ai.use-when-passing",
-   "hide": "Pyreal's Navigation tab has no Use When Passing row."
+   "where": [
+    "Settings > Navigation > Use When Passing > Objects"
+   ],
+   "open": "rsettings:navigation/use-when-passing/objects"
   },
   {
    "id": "ai.command-buttons",

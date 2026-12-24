@@ -6,9 +6,10 @@ use pyreal_horizon::ui::panels::navigation::{
     NavRequest, NavView,
 };
 use pyreal_plugin_api::BotFeature;
+use pyreal_plugin_host::automation::following::FollowAsk;
 use pyreal_plugin_host::automation::route_edit::{
-    self as edit, At, End, Kind, NavAsk, NewStep, PlannedStep, Spot, NPC_CLASS, PORTAL_CLASS,
-    VENDOR_CLASS,
+    self as edit, At, End, Kind, NavAsk, NewStep, PlannedStep, Spot, NPC_CLASS, PLAYER_CLASS,
+    PORTAL_CLASS, VENDOR_CLASS,
 };
 use pyreal_plugin_host::automation::Native;
 use pyreal_plugin_host::places;
@@ -135,6 +136,7 @@ pub(crate) fn nav_view(n: &Native) -> NavView {
         vendor: p.class == VENDOR_CLASS,
         person: p.class == NPC_CLASS || p.class == VENDOR_CLASS,
         placed: p.at.is_some(),
+        player: p.class == PLAYER_CLASS,
     });
     NavView {
         in_world: n.nav_here().is_some(),
@@ -154,6 +156,8 @@ pub(crate) fn nav_view(n: &Native) -> NavView {
         next: if hunts { n.hunt.next_point() } else { None },
         hunts,
         running: n.engine.is_on(BotFeature::CombatRoute),
+        following: n.follow_doing(),
+        follow_refused: None,
         no_route: n.hunt.route().is_none(),
         meta_says: n.engine.meta().map(|m| match &m.route {
             Some(r) => format!("The meta chooses the route: now {r}."),
@@ -207,6 +211,9 @@ pub(crate) fn ask_of(r: NavRequest) -> NavAsk {
     let tenths = |t: u32| f32::from(u16::try_from(t).unwrap_or(u16::MAX)) / 10.0;
     match r {
         NavRequest::New => NavAsk::New,
+        NavRequest::Follow(None) => NavAsk::Follow(FollowAsk::Leader),
+        NavRequest::Follow(Some(name)) => NavAsk::Follow(FollowAsk::Named(name)),
+        NavRequest::FollowOff => NavAsk::Follow(FollowAsk::Off),
         NavRequest::Open(f) => NavAsk::Open(f),
         NavRequest::Save => NavAsk::Save,
         NavRequest::SaveAs(n) => NavAsk::SaveAs(n),
@@ -279,7 +286,10 @@ pub(crate) fn ask_of(r: NavRequest) -> NavAsk {
                             name,
                             exit: spot(exit),
                         },
-                        NavPlanned::Recall(s) => PlannedStep::Recall(s),
+                        NavPlanned::Recall { spell, lands } => PlannedStep::Recall {
+                            spell,
+                            lands: Some(spot(lands)),
+                        },
                         NavPlanned::Chat(t) => PlannedStep::Chat(t),
                         NavPlanned::Pause(ms) => PlannedStep::Pause(ms),
                     };

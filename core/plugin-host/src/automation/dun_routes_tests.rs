@@ -167,7 +167,10 @@ fn the_bot_words_read_the_route_makers_commands() {
     );
     assert_eq!(
         read("ra", &words("dunnav-to 0x80123456 walkonly")),
-        Ok(Word::DunNavTo(words("0x80123456 walkonly")))
+        Ok(Word::DunNavTo {
+            coords: false,
+            args: words("0x80123456 walkonly")
+        })
     );
     assert_eq!(
         read("ra", &words("nav load Hive exit")),

@@ -736,6 +736,7 @@ pub fn set_in_hand(
             line: String::new(),
             from_slot,
             send: false,
+            ask: false,
             colour: GOLD,
             letter: set.shown_name().chars().next().unwrap_or('?'),
             set: true,

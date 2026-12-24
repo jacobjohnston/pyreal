@@ -151,6 +151,14 @@ pub fn strip_private(t: &mut toml::Table) {
     }
 }
 
+/// A file a RynthAi profile had loaded, by its name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Loaded {
+    Route(String),
+    Loot(String),
+    Meta(String),
+}
+
 /// What a file brings.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Bundle {
@@ -162,6 +170,12 @@ pub struct Bundle {
     pub options: Vec<String>,
     /// Names the world may not have: `(what, name)`, `what` one of `monster`, `spell`, `item`.
     pub names: Vec<(&'static str, String)>,
+    /// The features the file has switched on or off.
+    pub switches: Vec<(pyreal_plugin_api::BotFeature, bool)>,
+    /// What this computer keeps for every character, by RynthAi's name; a switch is 0 or 1.
+    pub display: Vec<(&'static str, f64)>,
+    /// The route, loot profile and meta it had loaded, to choose where the folder has them.
+    pub loaded: Vec<Loaded>,
 }
 
 impl Bundle {
@@ -179,6 +193,17 @@ impl Bundle {
             .entry(section.to_owned())
             .or_default()
             .insert(key.to_owned(), value.into());
+    }
+
+    /// Set `key` in the table `sub` of feature table `section`.
+    pub fn set_in(&mut self, section: &str, sub: &str, key: &str, value: impl Into<toml::Value>) {
+        let t = self.sections.entry(section.to_owned()).or_default();
+        if let toml::Value::Table(inner) = t
+            .entry(sub.to_owned())
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+        {
+            inner.insert(key.to_owned(), value.into());
+        }
     }
 
     /// Add a row to the list `key` of `section`.
@@ -242,6 +267,10 @@ pub trait WorldNames {
     /// The family of spell `id`, by its name in this world.
     fn family_of_spell(&self, _id: i64) -> Option<String> {
         None
+    }
+    /// The families of spell category `id`, by their names in this world.
+    fn families_of_category(&self, _id: i64) -> Vec<String> {
+        Vec::new()
     }
     /// The first spell of the family named `name`.
     fn spell_of_family(&self, _name: &str) -> Option<i64> {

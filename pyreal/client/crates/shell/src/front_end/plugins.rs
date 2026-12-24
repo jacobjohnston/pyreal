@@ -502,6 +502,9 @@ impl<H: Host> ClientShell<H> {
                         pyreal_client_runtime::hitch::open_folder(&dir);
                     }
                 }
+                super::automation::ToEngine::ImportProfile(file, text) => {
+                    host.import_profile(file, text);
+                }
                 super::automation::ToEngine::Named(kind, act) => {
                     // A layout saved is the HUD and the panel as they are; one loaded is put
                     // in place and kept in their own files.
@@ -517,6 +520,10 @@ impl<H: Host> ClientShell<H> {
         }
         for r in ui.take_combat_requests() {
             super::automation::combat_request(host, r);
+        }
+        let imported = host.take_imported_display();
+        if !imported.is_empty() {
+            ui.set_imported_marks(imported);
         }
         // A run of Keep Hunting While I Am Away that ended without the player shows its report.
         if let Some(r) = host.take_away_report() {
@@ -574,6 +581,10 @@ impl<H: Host> ClientShell<H> {
         // RynthAi's /ra tradeshop: its window open or closed.
         if let Some(open) = host.take_trade_shop_window() {
             ui.trade_shop_window(open);
+        }
+        // /ra find, ginv, translate, mobwhere, xp and why, sent from a button, a key or a meta.
+        for line in host.take_window_lines() {
+            ui.ui.hud.log.window_word(&line);
         }
         // RynthAi's /ra ammo show. Its Crafting tab's Ammo part is on the Settings window's
         // Combat tab.

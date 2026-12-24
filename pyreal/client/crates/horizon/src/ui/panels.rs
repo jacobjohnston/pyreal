@@ -688,6 +688,8 @@ pub struct Windows {
     /// and those the player said yes to.
     pub marks: marks::Marks,
     pub keep_asked: Vec<marks::KeepAsked>,
+    /// The line of a command button waiting for the player's yes.
+    pub button_asked: Option<String>,
     /// The marks of the items carried, for Auto-Loot and Auto-Sell, and how often they changed.
     pub automation_marks: (u64, std::collections::BTreeMap<u32, marks::Mark>),
     /// Auto-Loot asked for the main pack to be tidied.

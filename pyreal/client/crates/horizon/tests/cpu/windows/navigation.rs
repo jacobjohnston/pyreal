@@ -469,6 +469,7 @@ fn a_portal_vendor_or_npc_step_needs_that_selected_in_the_game() {
             name: "Portal to Yaraq".into(),
             portal: true,
             placed: true,
+            player: false,
             ..NavPicked::default()
         }),
         ..route()
@@ -698,6 +699,48 @@ fn start_asks_for_the_route_open_and_the_run_and_stop_turns_the_route_off() {
     );
 }
 
+/// Follow is on Start's menu, with a route that can't be started too, and Stop ends it.
+#[test]
+fn follow_is_chosen_from_starts_menu_and_stop_ends_it() {
+    let bren = |player: bool| NavView {
+        file: None,
+        hunts: false,
+        points: Vec::new(),
+        picked: Some(NavPicked {
+            name: "Bren".into(),
+            portal: false,
+            vendor: false,
+            person: !player,
+            placed: true,
+            player,
+        }),
+        ..route()
+    };
+    let (mut h, state) = opened(bren(true));
+    pick(
+        &mut h,
+        &state,
+        "start menu",
+        "Follow the fellowship's leader",
+    );
+    assert_eq!(asked(&mut h), vec![NavRequest::Follow(None)]);
+    pick(&mut h, &state, "start menu", "Follow Bren");
+    assert_eq!(asked(&mut h), vec![NavRequest::Follow(Some("Bren".into()))]);
+    assert!(switched(&mut h).is_empty(), "no route is started");
+    // Following, the key stops it, and leaves a route that isn't on alone.
+    let (mut h, state) = opened(NavView {
+        following: Some("Following Bren, 12 meters behind.".into()),
+        ..bren(true)
+    });
+    click(&mut h, &state, "stop");
+    assert_eq!(asked(&mut h), vec![NavRequest::FollowOff]);
+    assert!(switched(&mut h).is_empty());
+    // A townsperson is not followed from here.
+    let (mut h, state) = opened(bren(false));
+    pick(&mut h, &state, "start menu", "Follow the selected player");
+    assert!(asked(&mut h).is_empty());
+}
+
 #[test]
 fn the_hunt_is_started_or_sent_to_a_step_from_start_the_list_and_its_menu() {
     let (mut h, state) = opened(route());
@@ -748,15 +791,14 @@ fn the_hunt_is_started_or_sent_to_a_step_from_start_the_list_and_its_menu() {
     pick(&mut h, &state, "start menu", "Start from the nearest step");
     assert_eq!(asked(&mut h), vec![NavRequest::Nearest]);
     assert_eq!(switched(&mut h), [true]);
-    // Unsaved, Start and its menu are greyed with the reason.
+    // Unsaved, Start and the menu's starts are greyed with the reason.
     let (mut h, state) = opened(NavView {
         file: None,
         hunts: false,
         dirty: true,
         ..route()
     });
-    click(&mut h, &state, "start menu");
-    assert!(find(&h, "item Start from the nearest step").is_none());
+    pick(&mut h, &state, "start menu", "Start from the nearest step");
     assert!(asked(&mut h).is_empty() && switched(&mut h).is_empty());
 }
 

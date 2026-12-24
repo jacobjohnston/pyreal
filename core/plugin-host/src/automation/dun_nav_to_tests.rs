@@ -45,6 +45,17 @@ fn the_words_an_object_or_a_cell_with_its_name() {
     }
 }
 
+#[test]
+fn dunnav_takes_map_coordinates_north_then_east() {
+    assert_eq!(
+        read_nav_coords(&words("12.5, -34.2")).map(|c| c.goal),
+        Ok(NavToGoal::Coords(12.5, -34.2))
+    );
+    for bad in ["", "12.5", "12.5N 34.2W", "cell 009C0270"] {
+        assert_eq!(read_nav_coords(&words(bad)), Err(DUN_NAV_USAGE.into()));
+    }
+}
+
 fn trip() -> WalkTrip {
     WalkTrip {
         route: Arc::new(Route {

@@ -177,6 +177,8 @@ impl Pen<'_, '_, '_, '_> {
         let total = v.points.len();
         let (word, colour, lit) = if v.recording.is_some() {
             ("Recording", accent::RED_LIGHT, true)
+        } else if v.following.is_some() {
+            ("Following", t.accent, true)
         } else if v.running && v.hunts {
             ("Running", t.accent, true)
         } else if v.running {
@@ -200,7 +202,7 @@ impl Pen<'_, '_, '_, '_> {
             colour,
             Align::Left,
         ) + self.u(12.0);
-        if let (true, true, Some(i)) = (v.running, v.hunts, v.next) {
+        if let (true, true, Some(i), None) = (v.running, v.hunts, v.next, &v.following) {
             let figures = format!("STEP {} / {total}", i + 1);
             let text = t.text;
             let style = self.ui.style(Face::Dash10, text, 0.0);
@@ -219,6 +221,8 @@ impl Pen<'_, '_, '_, '_> {
                 1 => "1 step taken. Walk the route.".to_owned(),
                 n => format!("{n} steps taken. Walk the route."),
             }
+        } else if let Some(doing) = &v.following {
+            doing.clone()
         } else if v.running && v.hunts {
             let next = v.next.and_then(|i| v.points.get(i));
             if !v.progress.is_empty() {
@@ -282,29 +286,24 @@ impl Pen<'_, '_, '_, '_> {
         // Start, or Stop; and its menu.
         let kr = Rect::new(r.right() - key_w, r.y, key_w, r.h);
         let start_why = self.start_why();
-        let steer = self.steer_why();
-        let (name, label, look, menu) = if v.running {
-            (
-                "stop",
-                "Stop",
-                Look::Lit,
-                steer.map_or(Look::Plain, Look::Off),
-            )
+        // Follow is on the menu, so it opens whether or not the route can be walked.
+        let (name, label, look, menu) = if v.running || v.following.is_some() {
+            ("stop", "Stop", Look::Lit, Look::Plain)
         } else {
             let look = start_why.as_deref().map_or(Look::Lit, Look::Off);
-            ("start", "Start", look, look)
-        };
-        let menu = if look == Look::Lit && !v.running {
-            Look::Plain
-        } else {
-            menu
+            ("start", "Start", look, Look::Plain)
         };
         let held = self.showing(Pop::Start);
         self.s.texts.push(label.to_owned());
         let (main, caret) =
             flat::split_key(&mut self.ui, name, kr, None, label, [look, menu], held);
         if main {
-            self.run = Some(!v.running);
+            if v.following.is_some() {
+                self.ask(NavRequest::FollowOff);
+            }
+            if v.running || v.following.is_none() {
+                self.run = Some(!v.running);
+            }
         }
         if caret {
             self.open(Pop::Start, kr);
@@ -1122,10 +1121,23 @@ impl Pen<'_, '_, '_, '_> {
             _ => Some("Choose one step to walk to next."),
         };
         let verb = if v.running { "Go to" } else { "Start from" };
+        let player = v.picked.as_ref().filter(|p| p.player);
+        let no_player = player.is_none().then_some("Select a player first.");
+        let follow = player.map_or_else(
+            || "Follow the selected player".to_owned(),
+            |p| format!("Follow {}", p.name),
+        );
         vec![
             Item::new("first", &format!("{verb} step 1")).not(why.as_deref()),
             Item::new("nearest", &format!("{verb} the nearest step")).not(why.as_deref()),
             Item::new("selected", &format!("{verb} the selected step")).not(why.as_deref().or(one)),
+            Item::new("follow leader", "Follow the fellowship's leader")
+                .ruled()
+                .not(v.follow_refused.as_deref())
+                .says("Follow the leader instead of a route, through portals too."),
+            Item::new("follow player", &follow)
+                .not(v.follow_refused.as_deref().or(no_player))
+                .says("Follow this player instead of a route."),
         ]
     }
 
@@ -1335,6 +1347,11 @@ impl Pen<'_, '_, '_, '_> {
                     }
                     _ => {}
                 }
+            }
+            Pop::Start if key == "follow leader" => self.ask(NavRequest::Follow(None)),
+            Pop::Start if key == "follow player" => {
+                let name = v.picked.as_ref().map(|p| p.name.clone());
+                self.ask(NavRequest::Follow(name));
             }
             Pop::Start => {
                 match key.as_str() {

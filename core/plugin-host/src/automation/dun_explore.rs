@@ -26,6 +26,7 @@ use pyreal_navigation::dungeon::explore_run::{
     PUZZLE_LEVER_WCID,
 };
 use pyreal_navigation::dungeon::hazards::HazardStore;
+use pyreal_navigation::dungeon::patrol::PATROL_OFF_MESSAGE;
 use pyreal_navigation::dungeon::{
     BlockerCandidate, DoorCandidate, DunBuildRefusal, DunExploreRun, DunExploreState, ExploreAsk,
     ExploreDoor, LaidRoute, PatrolOutcome, PatrolPoint, StuckAsk,
@@ -209,6 +210,8 @@ pub struct DunExplore {
     /// The clock and the run at the last frame, for the commands between frames.
     now_ms: i64,
     running: bool,
+    /// The server's owners asked for no dungeon patrol here (`ServerPolicy.PatrolOff`).
+    pub patrol_off: bool,
 }
 
 /// The place `here` in metres.
@@ -491,6 +494,23 @@ impl DunExplore {
             if self.refused_seen.insert(*id) {
                 self.note_door_refused(*id, "wouldn't open");
             }
+        }
+        if self.patrol_off && self.is_active() {
+            self.queued.clear();
+            self.pending = None;
+            if self.run.as_ref().is_some_and(DunExploreRun::active) {
+                self.end(
+                    DunExploreState::Stopped,
+                    "the server asks for no dungeon patrols here",
+                    true,
+                    f.running,
+                    &mut out,
+                );
+            } else if f.flag {
+                out.push(Do::Flag(false));
+            }
+            out.push(Do::Say(PATROL_OFF_MESSAGE.to_owned()));
+            return out;
         }
         // The travel lays the walk off the frame: nothing more is decided until it answers, but
         // the rooms entered meanwhile count.
@@ -2078,6 +2098,12 @@ impl super::Native {
     /// `/ra dunnav-explore ...`: what can be done now is done and said, the rest at the next
     /// frame.
     pub(super) fn dun_explore_word(&mut self, words: &[String]) -> String {
+        let starts = words
+            .first()
+            .is_none_or(|w| w.trim().eq_ignore_ascii_case("start"));
+        if starts && !self.dun_explore.is_active() {
+            self.follow_gives_way();
+        }
         let dos = self.dun_explore.word(words);
         let mut said = Vec::new();
         for d in dos {

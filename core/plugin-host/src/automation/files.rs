@@ -16,8 +16,10 @@
 //!   file menu's Save As, New, Rename and Move to Deleted for them and for routes, loot profiles
 //!   and metas.
 //!
-//! A file is data: reading one sets settings and lists, never runs code, and never switches a
-//! feature on.
+//! - [`profile`]: the Profile file menu's Import, a RynthAi or VTank profile made into a named one.
+//!
+//! A file is data: reading one sets settings and lists and never runs code. What an import has
+//! switched on waits for the player to start the macro.
 
 pub mod bundle;
 pub mod hazards;
@@ -28,6 +30,7 @@ pub mod metaf;
 pub mod named;
 pub mod nav;
 pub mod navs;
+pub mod profile;
 pub mod rynth;
 pub mod seed;
 pub mod suite;

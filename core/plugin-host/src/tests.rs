@@ -15,6 +15,8 @@ use pyreal_plugin_api::{ApiVersion, HostCapability, Limits, Value};
 use pyreal_plugin_lua::LuauEngine;
 use pyreal_primitives::ObjectId;
 
+/// The Profile file menu's Import.
+mod importing;
 /// What plugins got with API 0.17, and RynthSuite's own paths beside it.
 mod rynthsuite;
 /// RynthSuite as the player changes character or world.

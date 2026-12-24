@@ -766,6 +766,7 @@ pub const fn verb_words(v: FileVerb) -> &'static str {
         FileVerb::Delete => "Move to Deleted",
         FileVerb::Folder => "Open folder",
         FileVerb::Reload => "Reload",
+        FileVerb::Import => "Import",
     }
 }
 
@@ -853,7 +854,7 @@ fn file_items(view: &View, kind: FileKind) -> Vec<Item> {
         }
     };
     let open = |p: Popup, text: &str| Act::Open(p, text.to_owned());
-    vec![
+    let mut items = vec![
         Item::new(
             Glyph::Files,
             "Save",
@@ -919,7 +920,20 @@ fn file_items(view: &View, kind: FileKind) -> Vec<Item> {
                 },
             ),
         ),
-    ]
+    ];
+    if kind == FileKind::Profile {
+        items.push(Item::new(
+            Glyph::ArrowSquareIn,
+            "Import",
+            "",
+            "Pick a RynthAi profile (.json) or a Virindi Tank profile (.usd). It becomes a new profile and is loaded. What it turns on waits until you start the macro.",
+            act(
+                FileVerb::Import,
+                Act::Ask(Request::File(kind, FileAct::Import)),
+            ),
+        ));
+    }
+    items
 }
 
 /// The name box's focus id in the kit's terms.
@@ -1461,11 +1475,17 @@ mod tests {
             (FileVerb::Folder, None),
             (FileVerb::Reload, None),
             (FileVerb::New, Some("Not here.".into())),
+            (FileVerb::Import, None),
         ];
         let mut view = View::default();
         view.files.push((FileKind::Profile, r));
         let items = file_items(&view, FileKind::Profile);
-        assert_eq!(items.len(), 7);
+        assert_eq!(items.len(), 8);
+        assert_eq!(items[7].label, "Import");
+        assert!(matches!(
+            &items[7].act,
+            Act::Ask(Request::File(FileKind::Profile, FileAct::Import))
+        ));
         assert!(matches!(
             &items[0].act,
             Act::Ask(Request::File(FileKind::Profile, FileAct::Save))
