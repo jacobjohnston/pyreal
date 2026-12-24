@@ -508,6 +508,11 @@ fn quiver_runs_out(pace: &Pace) -> Report {
 
 fn a_pack_of_four_gets_a_ring(pace: &Pace) -> Report {
     let mut spec = mage("a-pack-of-four-gets-a-ring", 300.0);
+    // A new rule casts bolts only, so the ring is ticked.
+    spec.files = vec![(
+        "auto-combat.toml".into(),
+        "[[monster]]\nshapes = [\"bolt\", \"ring\"]\n".into(),
+    )];
     // A ring is told by its spell category, as the game files them.
     spec.prepare = Some(|r| {
         r.with_spells(&[(FLAME_RING, "Flame Ring I", 1)], true)

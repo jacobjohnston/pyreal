@@ -71,16 +71,21 @@ impl Windows {
             );
             ui.text(dim, item_r.x, y, ctl, &none);
         } else {
-            let names: Vec<&str> = v.items.iter().map(|i| i.name.as_str()).collect();
+            // The chosen one gone from the packs, another is to be chosen.
+            let gone = usize::from(v.item.is_none());
+            let names: Vec<&str> = std::iter::repeat_n("Choose an item", gone)
+                .chain(v.items.iter().map(|i| i.name.as_str()))
+                .collect();
             let at = v.item.unwrap_or(0);
-            if let Some(i) = flat::stepper(ui, "item", item_r, &names, at, Look::Plain) {
+            let stepped = flat::stepper(ui, "item", item_r, &names, at, Look::Plain);
+            if let Some(i) = stepped.and_then(|i| i.checked_sub(gone)) {
                 words.push(vec![
                     "tinker".into(),
                     "item".into(),
                     v.items[i].id.to_string(),
                 ]);
             }
-            if let Some(i) = v.items.get(at) {
+            if let Some(i) = v.item.and_then(|at| v.items.get(at)) {
                 let about_x = item_r.right() + gap;
                 let about_w = (x + w - assess_w - gap - about_x).max(0.0);
                 let about = wrapped(ui, &dim, about_w, &i.about);

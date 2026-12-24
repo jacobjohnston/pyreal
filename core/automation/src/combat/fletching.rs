@@ -490,11 +490,12 @@ impl Fletcher {
         self.last_kind
     }
 
-    /// Loose ammunition for the launcher. By its name, or an item for the ammunition slot whose
-    /// type fits the launcher's, or that has no type.
+    /// Loose ammunition for the launcher. By its name, unless its own type is one the launcher
+    /// can't shoot, or an item for the ammunition slot whose type fits the launcher's, or that has
+    /// no type.
     fn is_loose_ammo(&self, item: &Item, kind: Kind) -> bool {
         if recipes::is_loose_ammo_name(&item.name, kind) {
-            return true;
+            return item.kind == 0 || self.launcher_type == 0 || item.kind == self.launcher_type;
         }
         if !item.slot {
             return false;
@@ -1758,6 +1759,9 @@ impl super::State {
             return f;
         }
         f.busy_why = self.ammo_busy_why(world, scene, true, readying);
+        if f.busy_why.is_empty() && self.kits_under_way() {
+            f.busy_why = "kits are being made".into();
+        }
         f.vitals_why = vitals_why(world);
         f.nearest = nearest_monster(world);
         f.since_hurt = self.fletcher.since_hurt(scene.now);

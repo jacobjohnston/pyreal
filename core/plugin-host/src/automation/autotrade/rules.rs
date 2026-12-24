@@ -16,7 +16,6 @@ pub struct Facts {
     /// Named on the Items window's lists or by a monster rule.
     pub in_use: bool,
     pub attuned: bool,
-    pub bonded: bool,
     pub retained: bool,
     pub rare: bool,
     pub tinkered: bool,
@@ -35,7 +34,6 @@ impl Facts {
             (self.keep_marked, "marked Keep"),
             (self.in_use, "on your weapon or consumable lists"),
             (self.attuned, "attuned"),
-            (self.bonded, "bonded"),
             (self.retained, "retained"),
             (self.rare, "a rare"),
             (self.tinkered, "tinkered"),

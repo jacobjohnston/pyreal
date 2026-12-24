@@ -223,8 +223,12 @@ impl RynthLoot {
         })
     }
 
-    /// A pickup the server would not make is passed over for a long while.
-    pub(super) fn ground_refused(&mut self, now: Duration) {
+    /// The server would not make a pickup: passed over for a long while where no second try would
+    /// change that, else tried again as one that never came.
+    pub(super) fn ground_refused(&mut self, why: &str, now: Duration) {
+        if !super::take::for_good(why) {
+            return;
+        }
         if let Some(target) = self.ground.target.take() {
             self.ground.pass_over(target.taking.item, now + FAILED);
         }

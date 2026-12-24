@@ -365,7 +365,10 @@ impl Nearby {
             .retain(|id, _| inv.containers.iter().any(|c| c.id == *id));
         if !facts.on {
             if self.running() {
-                self.stand_down("Loot Nearby Chests or looting was turned off", notes);
+                self.stand_down(
+                    "Loot Nearby Chests was turned off or your pack is full",
+                    notes,
+                );
             }
             return;
         }
@@ -780,7 +783,10 @@ impl RynthLoot {
             (s.current, s.trained)
         });
         Facts {
-            on: self.settings.nearby_chests && !self.chest_keys.running(),
+            // A full pack takes nothing, so no key is spent on a chest (NearbyChestsEnabled).
+            on: self.settings.nearby_chests
+                && !self.chest_keys.running()
+                && (looting || !self.blocked_by_pack(inv)),
             fighting: view.world.threat.engaged(),
             hold: Self::nearby_hold(inv, view),
             looting,

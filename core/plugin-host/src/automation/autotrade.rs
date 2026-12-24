@@ -47,14 +47,12 @@ const SECTION: &str = "auto_trade";
 const ACCEPT_LIST: &str = "autoAcceptList.json";
 /// Int property 114, `Attuned`.
 const ATTUNED: u32 = 114;
-/// Int property 33, `Bonded`.
-const BONDED: u32 = 33;
 
 const USAGE: &str = "Usage: /ub autotrade [<lootProfile>.utl | autoaccept {add[g|s] <namePattern> | \
                      remove[g|s] <namePattern> | list}], or /ra autotrade on | off | status | stop.";
 
-/// RynthAi's Give Interval when the file names none, in milliseconds.
-pub const GIVE_INTERVAL_MS: u32 = 150;
+/// RynthAi's Give Interval when the file names none: the next give goes when the last is answered.
+pub const GIVE_INTERVAL_MS: u32 = 0;
 
 /// AutoTrade's settings, all off or empty until the player says otherwise, and the Give Interval.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1004,7 +1002,6 @@ fn carried(
             in_use: in_use.contains(&w.pwd.name.trim().to_lowercase()),
             attuned: safety.attuned || crate::reads::int(world, id, ATTUNED).is_some_and(|v| v > 0),
             // Bonded (1) and sticky (2); slippery items are below nought.
-            bonded: crate::reads::int(world, id, BONDED).is_some_and(|v| v > 0),
             retained: safety.retained,
             rare: safety.rare,
             tinkered: safety.tinkered,

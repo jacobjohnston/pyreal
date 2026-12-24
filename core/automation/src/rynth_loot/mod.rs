@@ -73,6 +73,9 @@ const BOOST_GRACE: Duration = Duration::from_secs(4);
 const PEACE_WAIT: Duration = Duration::from_millis(2500);
 /// A container that opens this long after it was asked for was opened by the player.
 const OPEN_LATE: Duration = Duration::from_secs(60);
+/// How long the character takes to stand up once a pickup is answered. In simulated hunts every
+/// use sent sooner came back too busy, and none after it.
+const PICKUP_RETURN: Duration = Duration::from_millis(950);
 /// A gap longer than this between two turns is time spent on something else.
 const TURN_GAP: Duration = Duration::from_millis(500);
 /// How many refusals to open a corpse give it up.
@@ -185,6 +188,8 @@ struct Claim {
     /// It shut again after opening.
     shut: bool,
     opened_at: Duration,
+    /// When it first opened.
+    first_opened: Option<Duration>,
     listed_at: Option<Duration>,
     /// Items decided.
     processed: BTreeSet<u32>,
@@ -192,6 +197,8 @@ struct Claim {
     taking: Option<Taking>,
     /// Failed tries and too-busy sends, by item.
     tries: BTreeMap<u32, (u32, u32)>,
+    /// Items and the packs that did not take them.
+    packs_tried: BTreeSet<(u32, u32)>,
     taken: u32,
     /// The items it was decided to take, by id, with their names.
     wanted: BTreeMap<u32, String>,
@@ -215,11 +222,13 @@ impl Claim {
             opened: false,
             shut: false,
             opened_at: Duration::ZERO,
+            first_opened: None,
             listed_at: None,
             processed: BTreeSet::new(),
             waiting: BTreeMap::new(),
             taking: None,
             tries: BTreeMap::new(),
+            packs_tried: BTreeSet::new(),
             taken: 0,
             wanted: BTreeMap::new(),
             crowded: false,
@@ -233,7 +242,8 @@ enum Sent {
     Walk,
     Peace,
     Open,
-    Appraise(u32),
+    /// A corpse's items asked about at once.
+    Appraise(Vec<u32>),
     Take,
     /// A jump before a pickup (Jump When Looting).
     Jump,
@@ -253,6 +263,8 @@ struct JumpFacts {
     vitals: Option<(u32, (u32, u32))>,
 }
 
+/// How long after a corpse first opened one that shut gets its time afresh.
+const REOPEN_BUDGET: Duration = Duration::from_secs(120);
 /// A jump costs stamina: it is made only with more than this.
 const JUMP_STAMINA: u32 = 5;
 /// No jump while health is under this share of its most, so a heal is never held for one.
@@ -335,6 +347,8 @@ pub struct RynthLoot {
     unshared: BTreeMap<String, Duration>,
     /// Corpses appraised: how often, and when last.
     descriptions: BTreeMap<u32, (u32, Duration)>,
+    /// The corpse or chest the looter opened and is done with, shut unless another is next.
+    to_close: Option<u32>,
     /// The open chest already looted, until it shuts.
     chest_done: Option<u32>,
     /// Items left for good, by id, and why.
@@ -344,6 +358,8 @@ pub struct RynthLoot {
     /// Items just taken by a Keep # rule, until they are judged in the pack.
     counted: BTreeMap<u32, String>,
     refused_packs: BTreeMap<u32, Duration>,
+    /// The item each pack last refused, and when: only a second item's refusal is the pack's.
+    pack_strikes: BTreeMap<u32, (u32, Duration)>,
     salvager: Salvager,
     salvage_shown: SalvageShown,
     /// Keep # per day's pickups, shared with the host that keeps their file, and the time of day
@@ -413,9 +429,8 @@ pub struct RynthLoot {
     asked_open: BTreeMap<u32, Duration>,
     /// The container open at the last look, and whether the looter opened it or took it over.
     open_seen: Option<(u32, bool)>,
-    /// The mana stones and charges the Items list names: where it names any, only these are
-    /// mana stones to the looter, as to Recharge Items (`IsManaStone`).
-    stone_names: Vec<String>,
+    /// When the character stands again after the last pickup (`LastPickupSettling`).
+    standing_at: Duration,
 }
 
 impl RynthLoot {
@@ -430,7 +445,7 @@ impl RynthLoot {
     /// With the Items list's mana stones and charges, which `rynth_stone_names` changes later.
     #[must_use]
     pub fn with_stone_names(mut self, names: Vec<String>) -> Self {
-        self.stone_names = names;
+        self.mana.named = names;
         self
     }
 
@@ -496,10 +511,12 @@ impl RynthLoot {
             if matches!(sent, Sent::Peace) {
                 claim.peace_at = None;
             }
-            // It may never have gone, so it is asked for afresh.
-            if let Sent::Appraise(id) = sent {
-                if let Some(w) = claim.waiting.get_mut(id) {
-                    w.asked = None;
+            // They may never have gone, so they are asked for afresh.
+            if let Sent::Appraise(ids) = sent {
+                for id in ids {
+                    if let Some(w) = claim.waiting.get_mut(id) {
+                        w.asked = None;
+                    }
                 }
             }
         }
@@ -527,7 +544,7 @@ impl RynthLoot {
             },
             "rynth_salvage_now" => self.look_command(value),
             "rynth_stone_names" => {
-                self.stone_names = value
+                self.mana.named = value
                     .lines()
                     .map(str::trim)
                     .filter(|n| !n.is_empty())
@@ -540,11 +557,11 @@ impl RynthLoot {
                 Ok(())
             }
             "rynth_cram_now" => {
-                self.packs.cram_now(self.now);
+                self.packs.cram_now();
                 Ok(())
             }
             "rynth_stack_now" => {
-                self.packs.stack_now(self.now);
+                self.packs.stack_now();
                 Ok(())
             }
             _ => return None,
@@ -596,8 +613,8 @@ impl RynthLoot {
             Extra::Chest(_) => self.chest_keys.answered(failed, now),
             Extra::Nearby(_) => self.nearby.answered(failed, now),
             Extra::GroundTake => {
-                if failed.is_some_and(|w| !w.is_empty() && !too_busy(w)) {
-                    self.ground_refused(now);
+                if let Some(why) = failed.filter(|w| !w.is_empty() && !too_busy(w)) {
+                    self.ground_refused(why, now);
                 }
             }
             Extra::Unbox(_) => self.aetheria.answered(failed, now),
@@ -742,7 +759,10 @@ impl RynthLoot {
         } else {
             GRACE
         };
-        self.killed_at.is_some_and(|t| now.saturating_sub(t) < wait) && !self.blocked_by_pack(inv)
+        self.killed_at.is_some_and(|t| now.saturating_sub(t) < wait)
+            && !self.settings.only_rare_corpses
+            && !self.settings.rares_mode
+            && !self.blocked_by_pack(inv)
     }
 
     fn act<C: From<Command>>(
@@ -816,6 +836,33 @@ impl RynthLoot {
         )
     }
 
+    /// Shut what the looter opened and is done with, so that others may open it. With another corpse
+    /// next it is left: the server shuts it as that one opens.
+    fn close_done<C: From<Command>>(
+        &mut self,
+        inv: &Inventory,
+        view: &View<'_>,
+    ) -> Option<Action<C>> {
+        let id = self.to_close?;
+        if inv.open != Some(id) {
+            self.to_close = None;
+            return None;
+        }
+        if self.claim.is_some()
+            || self.sent.is_some()
+            || inv.busy
+            || view.now < self.standing_at
+            || view.world.fight.on()
+            || self.claimable(inv, view.now).is_some()
+        {
+            return None;
+        }
+        self.to_close = None;
+        let what = "closing what was looted".to_owned();
+        let close = C::from(Command::CloseContainer(id));
+        Some(Action::command(ActionKind::Use, Some(AutoDomain::Loot), close, what).routine())
+    }
+
     fn side_held(&self, now: Duration) -> bool {
         self.side_hold.is_some_and(|t| now < t)
     }
@@ -868,6 +915,13 @@ impl RynthLoot {
             claim.shut = true;
             claim.used_at = None;
             claim.taking = None;
+            // Opened again, it gets its time afresh (RestartCorpseClockAfterClose).
+            if claim
+                .first_opened
+                .is_some_and(|t| now.saturating_sub(t) < REOPEN_BUDGET)
+            {
+                claim.spent = Duration::ZERO;
+            }
         }
         if !may_open {
             return Step::Working;
@@ -925,6 +979,10 @@ impl RynthLoot {
             .used_at
             .is_some_and(|t| now.saturating_sub(t) < self.settings.open_retry)
         {
+            return Step::Working;
+        }
+        // The server refuses a use while the character still gets up from a pickup.
+        if now < self.standing_at {
             return Step::Working;
         }
         self.asked_open.insert(id, now);
@@ -1066,25 +1124,36 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
     }
 
     // With Auto-Loot off, the drains the looter took go on, and so do Auto Cram and Auto Stack
-    // while the run goes, as RynthAi's heartbeat moves things whenever the macro runs.
+    // while the run goes, as RynthAi's heartbeat moves things whenever the macro runs. A pass the
+    // player asked for goes with the run paused or both off (`RunManual`).
     fn off_duty(&mut self, view: &View<'_>) -> Option<Action<C>> {
         self.run_going = view.world.run_going;
-        if let Some(job) = self.drain_while_off(view) {
-            self.packs_off = false;
-            return Some(Action::command(
-                job.kind,
-                Some(job.domain),
-                C::from(job.command),
-                job.what,
-            ));
+        self.now = view.now;
+        self.packs.begin(view.now);
+        let asked = self.packs.asked(view.now);
+        if view.world.run_going || !asked {
+            if let Some(job) = self.drain_while_off(view) {
+                self.packs_off = false;
+                return Some(Action::command(
+                    job.kind,
+                    Some(job.domain),
+                    C::from(job.command),
+                    job.what,
+                ));
+            }
         }
-        if !view.world.run_going || !(self.settings.auto_stack || self.settings.auto_cram) {
+        let goes = view.world.run_going && (self.settings.auto_stack || self.settings.auto_cram);
+        if !goes && !asked {
             return None;
         }
         let inv = Arc::clone(Self::inventory(view)?);
         let action = self.packs_aside(&inv, view)?;
         self.packs_off = true;
         Some(action)
+    }
+
+    fn asked_pending(&self) -> bool {
+        self.packs.asked(self.now)
     }
 
     fn off_duty_answered(&mut self, answer: &Answer, view: &View<'_>) {
@@ -1107,6 +1176,9 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
     fn aside(&mut self, view: &View<'_>) -> Option<Action<C>> {
         let inv = Arc::clone(Self::inventory(view)?);
         let now = view.now;
+        if let Some(close) = self.close_done(&inv, view) {
+            return Some(close);
+        }
         let described = (!view.world.fight.on() && now >= self.halt_until)
             .then(|| self.to_describe(&inv, now))
             .flatten()
@@ -1473,7 +1545,10 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
                     }
                 }
             }
-            Sent::Take => self.take_answered(&inv, failed, now),
+            Sent::Take => {
+                self.standing_at = now + PICKUP_RETURN;
+                self.take_answered(&inv, failed, now);
+            }
             Sent::Salvage(batch) => {
                 // A panel that was closed meanwhile is opened again for the next batch.
                 if failed.is_some() {

@@ -306,7 +306,7 @@ impl WhenLow {
                 Block::Pack => {
                     // Said once for each reason, but not that the skill can't be read yet, since
                     // the skills come late after a login.
-                    if self.said != why && !why.starts_with("can't read") {
+                    if self.said != why && !why.contains("skill can't be read") {
                         self.said.clone_from(&why);
                         let n = f.counted(f.carried);
                         self.lines.push(format!(

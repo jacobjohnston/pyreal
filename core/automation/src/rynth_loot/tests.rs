@@ -984,13 +984,47 @@ fn an_item_the_rule_cannot_decide_is_appraised_and_then_left_with_a_line() {
     );
     let mut e = errands(inv);
     e.run(200);
-    assert!(e.commands().contains(&Command::Appraise(SWORD)));
+    assert!(e.commands().contains(&Command::AppraiseAll(vec![SWORD])));
     assert!(taken(&e).is_empty());
     assert!(
         notes(&e).iter().any(|n| n.contains("appraisal never came")),
         "{:?}",
         notes(&e)
     );
+}
+
+/// As RynthAi does: one step asks about them all, and what needs no answer goes meanwhile.
+#[test]
+fn a_corpses_items_are_asked_about_at_once_and_decided_ones_taken_while_the_answers_come() {
+    let mut inv = inventory(20);
+    let unsure = |id, name: &str| judged(thing(id, name, CORPSE), Verdict::Appraise, "Wands");
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of Drudge", 5.0),
+        vec![
+            unsure(SWORD, "Wand"),
+            keep(RING, "Ring", CORPSE),
+            unsure(OLD, "Orb"),
+        ],
+    );
+    let mut e = errands(inv);
+    e.silent = vec![SWORD, OLD];
+    e.run(30);
+    let asks: Vec<Vec<u32>> = e
+        .commands()
+        .iter()
+        .filter_map(|c| match c {
+            Command::AppraiseAll(ids) => Some(ids.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asks, [vec![SWORD, OLD]], "{:?}", e.commands());
+    assert_eq!(taken(&e), [RING], "{:?}", e.commands());
+    // The unanswered are asked about again, together.
+    e.run(20);
+    let again = Command::AppraiseAll(vec![SWORD, OLD]);
+    let twice = e.commands().iter().filter(|c| **c == again).count();
+    assert_eq!(twice, 2, "{:?}", e.commands());
 }
 
 #[test]
@@ -1599,7 +1633,7 @@ fn an_item_whose_mana_shows_only_when_appraised_is_appraised_taken_and_drained()
     e.hidden_mana.push((RING, 3000));
     e.run(150);
     assert!(
-        e.commands().contains(&Command::Appraise(RING)),
+        e.commands().contains(&Command::AppraiseAll(vec![RING])),
         "{:?}",
         e.commands()
     );
@@ -1679,6 +1713,22 @@ fn the_drain_goes_before_the_next_item_on_the_corpse() {
         })
         .collect();
     assert_eq!(order, ["ring", "drain", "cloak"], "{:?}", e.commands());
+}
+
+#[test]
+fn a_drain_goes_into_the_stone_the_items_list_names_and_no_other() {
+    let mut inv = inventory(20);
+    put(&mut inv, thing(STONE, "Mana Stone", ME));
+    put(&mut inv, thing(STONE + 1, "Aligned Mana Stone", ME));
+    add_corpse(
+        &mut inv,
+        my_kill(CORPSE, "Corpse of a Drudge", 2.0),
+        vec![magical(RING, "Glowing Ring", CORPSE, 3000)],
+    );
+    let mut e = errands(inv);
+    option(&mut e, "rynth_stone_names", "Aligned Mana Stone");
+    e.run(150);
+    assert_eq!(drains(&e), [(STONE + 1, RING)], "{:?}", e.commands());
 }
 
 #[test]
@@ -1930,6 +1980,38 @@ fn cramming_is_off_until_asked_and_moves_loose_items_to_a_side_pack() {
             container: ME + 1
         }]
     );
+}
+
+#[test]
+fn a_cram_asked_for_goes_with_the_run_paused_or_auto_loot_off() {
+    for paused in [true, false] {
+        let mut inv = inventory(20);
+        inv.packs.push(Pack {
+            id: ME + 1,
+            slots: 10,
+            used: 0,
+        });
+        put(&mut inv, thing(SWORD, "Sword", ME));
+        let mut e = errands(inv);
+        e.run(300);
+        if paused {
+            e.engine.pause(&mut e.world);
+        } else {
+            e.switch(BotFeature::Loot, false).expect("off");
+        }
+        e.run(30);
+        assert!(e.commands().is_empty());
+        option(&mut e, "rynth_cram_now", "now");
+        e.run(60);
+        assert_eq!(
+            e.commands(),
+            [Command::Take {
+                item: SWORD,
+                container: ME + 1
+            }],
+            "paused: {paused}"
+        );
+    }
 }
 
 #[test]
@@ -2297,7 +2379,7 @@ fn an_action_dropped_without_an_answer_does_not_stop_the_looter() {
         world: &obs,
     };
     let mut loot = super::RynthLoot {
-        sent: Some(super::Sent::Appraise(0)),
+        sent: Some(super::Sent::Appraise(vec![0])),
         ..super::RynthLoot::default()
     };
     let mut budget = crate::clock::Budget::new(&clock, std::time::Duration::from_secs(1), 100);
@@ -3372,4 +3454,225 @@ fn a_pickup_refused_after_a_jump_leaves_the_rest_of_the_corpse_without_one() {
         .position(|s| *s == Some(RING))
         .expect("the ring");
     assert_ne!(seen[ring - 1], None, "{seen:?}");
+}
+
+fn closes(e: &Errands) -> Vec<u32> {
+    e.commands()
+        .iter()
+        .filter_map(|c| match c {
+            Command::CloseContainer(id) => Some(*id),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_looted_corpse_is_shut_once_no_other_is_next() {
+    let mut inv = inventory(20);
+    for (c, item) in [(CORPSE, SWORD), (SECOND, RING)] {
+        let near = corpse(c, "Corpse of Drudge", 1.0);
+        add_corpse(&mut inv, near, vec![keep(item, "Sword", c)]);
+    }
+    let mut e = errands(inv);
+    e.run(100);
+    assert_eq!(taken(&e).len(), 2, "{:?}", e.commands());
+    assert_eq!(closes(&e), [opened(&e)[1]], "{:?}", e.commands());
+    assert_eq!(e.inv.open, None);
+    // Shut, it is done with.
+    e.run(100);
+    assert_eq!(opened(&e).len(), 2, "{:?}", e.commands());
+}
+
+#[test]
+fn a_corpse_the_player_opened_is_left_open() {
+    let mut inv = inventory(20);
+    let mut mine = corpse(CORPSE, "Corpse of Drudge", 1.0);
+    mine.open = true;
+    add_corpse(&mut inv, mine, vec![keep(SWORD, "Sword", CORPSE)]);
+    inv.open = Some(CORPSE);
+    let mut e = errands(inv);
+    e.run(100);
+    assert_eq!(taken(&e), [SWORD]);
+    assert!(closes(&e).is_empty(), "{:?}", e.commands());
+}
+
+#[test]
+fn a_nearby_chest_is_left_shut_while_the_pack_is_full() {
+    let mut inv = inventory(20);
+    let mut key = thing(KEY, "Rusted Key", ME);
+    key.key = true;
+    put(&mut inv, key);
+    add_corpse(&mut inv, locked_chest(), vec![keep(SWORD, "Sword", CHEST)]);
+    inv.packs[0].used = 20;
+    let mut e = with(nearby_on(), inv);
+    e.run(100);
+    assert!(e.commands().is_empty(), "{:?}", e.commands());
+    e.inv.packs[0].used = 5;
+    e.run(100);
+    assert_eq!(uses_on_chest(&e), [KEY], "{:?}", notes(&e));
+}
+
+/// The packs each pickup of `e` went for, in order.
+fn packs_used(e: &Errands) -> Vec<(u32, u32)> {
+    e.commands()
+        .iter()
+        .filter_map(|c| match c {
+            Command::Take { item, container } => Some((*item, *container)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_pack_is_ruled_out_by_two_items_and_never_by_one() {
+    let side = ME + 1;
+    let world = |refused: &[u32]| {
+        let mut inv = inventory(20);
+        inv.packs.push(Pack {
+            id: side,
+            slots: 24,
+            used: 0,
+        });
+        let items = vec![
+            keep(SWORD, "Sword", CORPSE),
+            keep(RING, "Ring", CORPSE),
+            keep(CLOAK, "Cloak", CORPSE),
+        ];
+        add_corpse(&mut inv, corpse(CORPSE, "Corpse of Drudge", 1.0), items);
+        let mut e = errands(inv);
+        e.refuse = refused.iter().map(|i| (*i, "no".to_owned())).collect();
+        e.run(150);
+        e
+    };
+    // One item no pack takes: the others still go to the main pack.
+    let one = world(&[SWORD]);
+    let used = packs_used(&one);
+    assert_eq!(used[..2], [(SWORD, ME), (SWORD, side)], "{used:?}");
+    assert!(used.contains(&(RING, ME)) && used.contains(&(CLOAK, ME)));
+    // Two items the main pack would not take: it is the pack.
+    let pack = world(&[ME]);
+    let used = packs_used(&pack);
+    let tries = [(SWORD, ME), (SWORD, side), (RING, ME), (RING, side)];
+    assert_eq!(used[..4], tries, "{used:?}");
+    assert_eq!(used[4..], [(CLOAK, side)], "{used:?}");
+}
+
+#[test]
+fn a_corpse_that_shuts_and_opens_again_gets_its_time_afresh() {
+    let mut inv = inventory(20);
+    let wand = judged(thing(SWORD, "Wand", CORPSE), Verdict::Appraise, "Wands");
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of Drudge", 1.0),
+        vec![wand],
+    );
+    let mut e = errands(inv);
+    e.silent = vec![SWORD];
+    let mut left = |shut: bool| {
+        e.run(80);
+        if shut {
+            e.inv.open = None;
+            e.inv.containers.iter_mut().for_each(|c| c.open = false);
+        }
+        notes(&e).iter().any(|n| n.contains("appraisal never came"))
+    };
+    // The 12 s a corpse is given run from the last time it opened.
+    assert!(!left(true));
+    assert!(!left(true));
+    assert!(!left(false));
+    assert!(left(false));
+}
+
+#[test]
+fn a_kill_holds_the_character_for_no_corpse_in_the_rare_modes() {
+    for (rares_mode, only_rare_corpses, waits) in [
+        (false, false, true),
+        (true, false, false),
+        (false, true, false),
+    ] {
+        let settings = RynthSettings {
+            rares_mode,
+            only_rare_corpses,
+            ..RynthSettings::default()
+        };
+        let mut e = with(settings, inventory(20));
+        e.world.obs.combat = vec![pyreal_plugin_api::CombatEvent::Kill {
+            id: 7,
+            name: "Drudge".into(),
+            own: true,
+        }];
+        e.run(1);
+        e.world.obs.combat.clear();
+        e.run(5);
+        let on_way = e
+            .engine
+            .log()
+            .lines()
+            .any(|l| l.text.contains("corpse may be on its way"));
+        assert_eq!(on_way, waits, "{rares_mode} {only_rare_corpses}");
+    }
+}
+
+#[test]
+fn a_ground_item_refused_is_tried_three_times_and_a_quests_once() {
+    for (why, sent) in [("no", 3), ("too recently (0x043E)", 1)] {
+        let mut inv = inventory(20);
+        lies(&mut inv, keep(LYING, "Sword", 0), 3.0, true);
+        let settings = RynthSettings {
+            ground_loot: true,
+            ..RynthSettings::default()
+        };
+        let mut e = with(settings, inv);
+        e.refuse.push((LYING, why.to_owned()));
+        e.run(400);
+        assert_eq!(taken(&e).len(), sent, "{why}: {:?}", e.commands());
+    }
+}
+
+#[test]
+fn another_copy_of_a_scroll_that_would_not_be_read_is_left() {
+    let scroll = |id, container| {
+        let mut t = thing(id, "Scroll of Strength Self I", container);
+        t.learn = Some(2);
+        t
+    };
+    let mut inv = inventory(20);
+    put(&mut inv, scroll(SWORD, ME));
+    let mut e = errands(inv);
+    e.refuse.push((SWORD, "failed".to_owned()));
+    e.run(300);
+    assert!(notes(&e).iter().any(|n| n.contains("could not be read")));
+    // The player gives the first away.
+    crate::sample_loot::take_out(&mut e.inv, SWORD);
+    let near = corpse(CORPSE, "Corpse of Drudge", 1.0);
+    add_corpse(&mut e.inv, near, vec![scroll(RING, CORPSE)]);
+    e.run(100);
+    assert!(taken(&e).is_empty(), "{:?}", e.commands());
+}
+
+#[test]
+fn the_next_corpse_opens_once_the_character_stands_again_after_a_pickup() {
+    let mut inv = inventory(20);
+    for (id, item) in [(CORPSE, SWORD), (CORPSE + 1, RING)] {
+        add_corpse(
+            &mut inv,
+            my_kill(id, "Corpse of a Drudge", 2.0),
+            vec![keep(item, "Thing", id)],
+        );
+    }
+    let mut e = errands(inv);
+    let (mut took, mut next) = (None, None);
+    for tick in 0..400 {
+        e.run(1);
+        if took.is_none() && !taken(&e).is_empty() {
+            took = Some(tick);
+        }
+        if next.is_none() && opened(&e).len() > 1 {
+            next = Some(tick);
+        }
+    }
+    let ticks = next.expect("opened") - took.expect("taken");
+    let waited = std::time::Duration::from_millis(100) * ticks;
+    assert!(waited >= super::PICKUP_RETURN, "{waited:?}");
+    assert!(waited < super::PICKUP_RETURN * 3, "{waited:?}");
 }

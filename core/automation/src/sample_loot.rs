@@ -186,7 +186,8 @@ pub struct Errands {
     pub wares: Vec<Ware>,
     /// The item types the vendor buys.
     pub buys: u32,
-    /// Items the server refuses to move or containers it refuses to open, with the refusal.
+    /// Items the server refuses to move, packs it puts nothing in or containers it refuses to
+    /// open, with the refusal.
     pub refuse: Vec<(u32, String)>,
     /// Items whose move, appraisal or containers whose use gets no answer.
     pub silent: Vec<u32>,
@@ -384,7 +385,8 @@ impl Errands {
                 if self.silent.contains(item) {
                     return None;
                 }
-                if let Some((_, why)) = self.refuse.iter().find(|(i, _)| i == item) {
+                let no = |i: &u32| i == item || i == container;
+                if let Some((_, why)) = self.refuse.iter().find(|(i, _)| no(i)) {
                     return Some(Err(why.clone()));
                 }
                 let join = matches!(cmd, Command::Join { .. });
@@ -525,6 +527,22 @@ The {name} is destroyed."
                 }
                 if let Some(c) = inv.containers.iter_mut().find(|c| c.id == *id) {
                     c.described = true;
+                }
+            }
+            Command::AppraiseAll(ids) => {
+                for id in ids.iter().filter(|id| !self.silent.contains(id)) {
+                    if let Some(t) = inv.items.get_mut(id) {
+                        t.appraised = true;
+                        if let Some((_, mana)) = self.hidden_mana.iter().find(|(i, _)| i == id) {
+                            t.extra.mana = *mana;
+                        }
+                    }
+                }
+            }
+            Command::CloseContainer(id) => {
+                inv.open = inv.open.filter(|o| o != id);
+                if let Some(c) = inv.containers.iter_mut().find(|c| c.id == *id) {
+                    c.open = false;
                 }
             }
             Command::CloseShop => inv.shop = None,

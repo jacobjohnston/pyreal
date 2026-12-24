@@ -644,6 +644,13 @@ impl Kits {
         self.run.is_some()
     }
 
+    /// A run under way takes a changed floor at its next combine.
+    pub fn set_floor(&mut self, floor: u32) {
+        if let Some(r) = self.run.as_mut() {
+            r.floor = floor;
+        }
+    }
+
     /// The run going was started by Make kits when low.
     #[must_use]
     pub fn auto_running(&self) -> bool {

@@ -31,6 +31,14 @@ pub(super) fn is_rare(t: &Thing) -> bool {
     t.extra.rare || t.never_sell == Some(NeverSell::Rare)
 }
 
+/// Whether the server's refusal of a pickup is one no second try would change.
+pub(super) fn for_good(why: &str) -> bool {
+    matches!(
+        code_of(why),
+        Some(0x0584 | 0x043E | 0x043F | 0x0445 | 0x002A)
+    )
+}
+
 /// What becomes of an item in a corpse.
 pub(super) enum Decision {
     Take(Kind),
@@ -147,7 +155,8 @@ impl RynthLoot {
         if self.settings.rares_mode {
             return stone(self.stone_wanted(inv, t) == Some(true));
         }
-        if let Some(spell) = t.learn.filter(|_| self.settings.read_unknown_scrolls) {
+        let learn = t.learn.filter(|s| !self.scrolls.failed(*s));
+        if let Some(spell) = learn.filter(|_| self.settings.read_unknown_scrolls) {
             // One copy a spell.
             let had = inv
                 .carried()
@@ -223,6 +232,7 @@ impl RynthLoot {
             claim.opened = true;
             claim.shut = false;
             claim.opened_at = now;
+            claim.first_opened.get_or_insert(now);
             claim.listed_at = None;
             self.wedged = 0;
         }
@@ -243,7 +253,7 @@ impl RynthLoot {
                 }
                 Some(_) => {
                     claim.taking = None;
-                    self.pickup_failed(inv, &taking, "the server would not let it go", now);
+                    self.pickup_failed(inv, &taking, "the server would not let it go");
                     return Step::Working;
                 }
                 None => claim.taking = None,
@@ -266,8 +276,7 @@ impl RynthLoot {
             }
         }
 
-        let mut ask = None;
-        let mut again = None;
+        let mut ask = Vec::new();
         let mut take: Option<(u32, Kind, bool)> = None;
         let mut pending = false;
         for id in c.items.clone() {
@@ -298,7 +307,7 @@ impl RynthLoot {
                     Decision::NotJudged => keep_waiting = true,
                     Decision::NeedsId => match waiting.asked {
                         None => {
-                            ask.get_or_insert(id);
+                            ask.push(id);
                             keep_waiting = true;
                         }
                         // Given up just before the corpse's own time runs out.
@@ -307,7 +316,7 @@ impl RynthLoot {
                             self.leave(&t, &name, "its appraisal never came");
                         }
                         Some(at) if now.saturating_sub(at) >= APPRAISE_AGAIN => {
-                            again.get_or_insert(id);
+                            ask.push(id);
                             keep_waiting = true;
                         }
                         Some(_) => keep_waiting = true,
@@ -330,14 +339,12 @@ impl RynthLoot {
                 }
             }
         }
-        if let Some(id) = ask {
-            return self.appraise(inv, id, now);
+        // Asked at once, as RynthAi does: what is decided is taken while the answers come.
+        if !ask.is_empty() {
+            return self.appraise(inv, ask, now);
         }
         if let Some((id, kind, rare)) = take {
             return self.pick_up(inv, c, id, kind, rare, own, now);
-        }
-        if let Some(id) = again {
-            return self.appraise(inv, id, now);
         }
         if !pending {
             self.complete(inv, now);
@@ -358,31 +365,50 @@ impl RynthLoot {
         }
     }
 
-    fn appraise<C: From<Command>>(&mut self, inv: &Inventory, id: u32, now: Duration) -> Step<C> {
-        if let Some(w) = self.claim.as_mut().and_then(|c| c.waiting.get_mut(&id)) {
-            w.asked = Some(now);
+    fn appraise<C: From<Command>>(
+        &mut self,
+        inv: &Inventory,
+        ids: Vec<u32>,
+        now: Duration,
+    ) -> Step<C> {
+        for id in &ids {
+            if let Some(w) = self.claim.as_mut().and_then(|c| c.waiting.get_mut(id)) {
+                w.asked = Some(now);
+            }
         }
-        let name = inv.items.get(&id).map_or("item", |t| t.name.as_str());
-        let what = format!("appraising the {name}");
+        let what = match ids.as_slice() {
+            [id] => {
+                let name = inv.items.get(id).map_or("item", |t| t.name.as_str());
+                format!("appraising the {name}")
+            }
+            _ => format!("appraising {} items", ids.len()),
+        };
+        // Beside the pickups' pace: the next corpse's opening does not wait for it.
         self.act(
-            Sent::Appraise(id),
-            ActionKind::Use,
+            Sent::Appraise(ids.clone()),
+            ActionKind::PickUp,
             AutoDomain::Loot,
-            Command::Appraise(id),
+            Command::AppraiseAll(ids),
             what,
         )
     }
 
-    /// The pack an item goes into: the main pack, else the side pack with the most room, leaving
-    /// aside one that refused lately.
-    fn pack_for(&self, inv: &Inventory, now: Duration) -> Option<u32> {
+    /// The pack `item` goes into: the main pack, else the side pack with the most room, leaving
+    /// aside one that refused lately or that did not take it a moment ago.
+    fn pack_for(&self, inv: &Inventory, item: u32, now: Duration) -> Option<u32> {
+        let tried = |id: u32| {
+            self.claim
+                .as_ref()
+                .is_some_and(|c| c.packs_tried.contains(&(item, id)))
+        };
         let open = |refused_too: bool| {
             let usable = |id: u32| {
                 refused_too
-                    || self
-                        .refused_packs
-                        .get(&id)
-                        .is_none_or(|t| now.saturating_sub(*t) >= PACK_REFUSED)
+                    || !tried(id)
+                        && self
+                            .refused_packs
+                            .get(&id)
+                            .is_none_or(|t| now.saturating_sub(*t) >= PACK_REFUSED)
             };
             let main = inv.packs.first().filter(|p| p.free() > 0 && usable(p.id));
             main.or_else(|| {
@@ -458,7 +484,7 @@ impl RynthLoot {
                 self.complete(inv, now);
                 return Step::Working;
             }
-            let Some(pack) = self.pack_for(inv, now) else {
+            let Some(pack) = self.pack_for(inv, id, now) else {
                 return Step::Working;
             };
             (
@@ -525,6 +551,11 @@ impl RynthLoot {
             crate::activity::Routine::LootPickup,
             format!("Looted [{}] {}", taking.kind.label(), taking.name),
         ));
+        // It has room after all.
+        if let Some(pack) = &taking.pack {
+            self.refused_packs.remove(pack);
+            self.pack_strikes.remove(pack);
+        }
         if let Some(claim) = self.claim.as_mut().filter(|c| c.id == taking.from) {
             claim.taking = None;
             claim.taken += 1;
@@ -556,15 +587,15 @@ impl RynthLoot {
     }
 
     /// A pickup that did not work: tried again, up to three times.
-    fn pickup_failed(&mut self, inv: &Inventory, taking: &Taking, because: &str, now: Duration) {
+    fn pickup_failed(&mut self, inv: &Inventory, taking: &Taking, because: &str) {
         let name = self.claim_name();
-        // A pack that would not take it is avoided for a while.
-        if let Some(pack) = taking.pack {
-            self.refused_packs.insert(pack, now);
-        }
         let Some(claim) = self.claim.as_mut() else {
             return;
         };
+        // The next try goes to another pack.
+        if let Some(pack) = taking.pack {
+            claim.packs_tried.insert((taking.item, pack));
+        }
         let tries = claim.tries.entry(taking.item).or_insert((0, 0));
         tries.0 += 1;
         if tries.0 >= TRIES {
@@ -609,21 +640,27 @@ impl RynthLoot {
             }
         }
         // What no second try would change.
-        if matches!(
-            code_of(why),
-            Some(0x0584 | 0x043E | 0x043F | 0x0445 | 0x002A)
-        ) {
+        if for_good(why) {
             if let Some(t) = inv.items.get(&taking.item).cloned() {
                 let because = crate::loot::refusal(why);
                 self.leave(&t, &name, &because);
             }
             return;
         }
+        // A pack that would not take a second item either is avoided for a while (PackRefusals).
+        if let Some(pack) = taking.pack.filter(|_| !why.is_empty()) {
+            let before = self.pack_strikes.insert(pack, (taking.item, now));
+            if before.is_some_and(|(item, at)| {
+                item != taking.item && now.saturating_sub(at) < PACK_REFUSED
+            }) {
+                self.refused_packs.insert(pack, now);
+            }
+        }
         let because = if why.is_empty() {
             "the server did not answer"
         } else {
             "the server would not let it go to the pack"
         };
-        self.pickup_failed(inv, &taking, because, now);
+        self.pickup_failed(inv, &taking, because);
     }
 }

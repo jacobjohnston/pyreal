@@ -318,6 +318,24 @@ fn a_plugins_appraisal_neither_waits_for_the_automation_nor_holds_it_back() {
     );
 }
 
+/// The answers are not waited for, and no rate holds a corpse's items back.
+#[test]
+fn the_automations_appraisals_asked_at_once_go_in_one_frame_and_hold_nothing_back() {
+    let mut h = running(PLUGIN, "");
+    let ids: Vec<u32> = (0..12).map(|i| 0x8000_1000 + i).collect();
+    let all = crate::actions::appraise_all(&ids);
+    let now = h.time;
+    let actions = &mut h.host.shared.actions;
+    actions.push(NATIVE, all, now).expect("queued");
+    queued(&mut h, NATIVE, "act.select", DRUDGE);
+    let looks: Vec<UiRequest> = ids
+        .iter()
+        .map(|i| UiRequest::Appraise(ObjectId(*i)))
+        .collect();
+    assert_eq!(next(&mut h), looks);
+    assert_eq!(asked(&mut h, 2), [UiRequest::Select(DRUDGE)]);
+}
+
 #[test]
 fn a_plugins_appraisals_past_its_rate_wait_and_other_actions_go_on() {
     let mut h = running(PLUGIN, "");

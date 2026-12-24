@@ -70,6 +70,8 @@ pub enum Command {
     Confirm { question: u32, yes: bool },
     /// Ask the server to appraise an object.
     Appraise(u32),
+    /// Ask the server to appraise several objects at once, waiting for none of the answers.
+    AppraiseAll(Vec<u32>),
     /// Wield an item from the pack.
     Wield(u32),
     /// Wield a second weapon from the pack in the off hand, where [`Self::Wield`] would take the
@@ -116,6 +118,8 @@ pub enum Command {
     Buy(Vec<(u32, u32)>),
     /// Close the vendor's wares.
     CloseShop,
+    /// Shut the open corpse or chest.
+    CloseContainer(u32),
     /// Tidy the main pack, as the inventory's Tidy button does.
     Tidy,
     /// Walk or run to an object until within `metres` of it.
@@ -148,6 +152,8 @@ pub enum Command {
     /// A jump in place with no charge, answered as the character leaves the ground: a pickup sent
     /// next goes while it is in the air (Jump When Looting).
     TapJump,
+    /// Step aside for a moment, facing the same way ([`Command::SIDESTEP_FOR`]).
+    Sidestep { left: bool },
     /// Turn at once to face this heading, degrees clockwise from north.
     Face(f32),
     /// Stop the character where it stands: the walk under way and the run lock let go, as after
@@ -182,6 +188,8 @@ impl Command {
         hold: 0.2,
         walk: false,
     };
+    /// How long [`Self::Sidestep`] holds the strafe key, seconds (RynthAi's `ResyncStepMs`).
+    pub const SIDESTEP_FOR: f64 = 0.3;
 }
 
 impl From<Command> for String {

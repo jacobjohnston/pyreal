@@ -417,7 +417,8 @@ fn two_drudges_of_one_name_the_dead_ones_corpse_is_looted_and_the_living_one_fou
         .into_iter()
         .filter(|s| s.starts_with("use "))
         .collect();
-    assert_eq!(uses.len(), 1, "one corpse opened: {uses:?}");
+    // Opened, then closed: a corpse is closed by the same use.
+    assert_eq!(uses, vec!["use 0x80000601"; 2], "one corpse opened");
     // The second dies: its corpse, by its own id, is looted too.
     fight(&mut run, 10);
     kill(&mut run, b);
@@ -439,7 +440,11 @@ fn two_drudges_of_one_name_the_dead_ones_corpse_is_looted_and_the_living_one_fou
         .into_iter()
         .filter(|s| s.starts_with("use "))
         .collect();
-    assert_eq!(uses.len(), 2, "each corpse opened once: {uses:?}");
+    assert_eq!(
+        uses,
+        ["0x80000601", "0x80000601", "0x80000602", "0x80000602"].map(|c| format!("use {c}")),
+        "each corpse opened once and closed"
+    );
     dir.cleanup().expect("cleaned up");
 }
 
@@ -501,7 +506,9 @@ fn a_cleave_killing_three_loots_three_corpses_and_a_corpse_never_fought_for_is_l
         .into_iter()
         .filter(|s| s.starts_with("use "))
         .collect();
-    assert_eq!(uses.len(), 3, "{uses:?}");
+    // Each is opened once, and the last one closed.
+    assert_eq!(uses.len(), 4, "{uses:?}");
+    assert_eq!(uses[2], uses[3], "{uses:?}");
     dir.cleanup().expect("cleaned up");
 }
 
@@ -616,7 +623,7 @@ fn a_strangers_corpse_that_comes_before_its_kill_is_told_is_not_taken_for_the_ch
         .into_iter()
         .filter(|s| s.starts_with("use "))
         .collect();
-    assert_eq!(uses, vec![format!("use {:#x}", 0x8000_0601_u32)]);
+    assert_eq!(uses, vec!["use 0x80000601"; 2], "opened and closed");
     dir.cleanup().expect("cleaned up");
 }
 

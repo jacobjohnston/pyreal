@@ -161,6 +161,7 @@ impl Native {
     pub fn set_item_lists(&mut self, change: ItemsChange) -> Result<(), String> {
         match change {
             ItemsChange::Weapons(list) => {
+                self.lists_are_set();
                 let mut s = self.combat.settings();
                 s.weapons = tidy(list);
                 self.combat.set_settings(s);
@@ -237,6 +238,7 @@ impl Native {
                         t.into()
                     })
                     .collect();
+                self.lists_are_set();
                 let mut t = self.doc.section("items");
                 if assist.is_empty() {
                     t.remove("assist");
@@ -290,6 +292,11 @@ impl Native {
                 Ok(())
             }
         }
+    }
+
+    /// The lists are the player's from here, so an empty one is not filled from the pack again.
+    fn lists_are_set(&mut self) {
+        self.pack_fill = None;
     }
 
     /// The consumables' kits and potions for Auto-Heal, and their stones and charges for

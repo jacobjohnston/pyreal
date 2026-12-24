@@ -407,6 +407,9 @@ impl RynthLoot {
         };
         self.done
             .retain(|_, at| now.saturating_sub(*at) < DONE_KEPT);
+        if claim.used_at.is_some() || self.nearby.chest_id() == Some(claim.id) {
+            self.to_close = Some(claim.id);
+        }
         let name = claim.name;
         let said = match claim.taken {
             0 if claim.crowded => None,

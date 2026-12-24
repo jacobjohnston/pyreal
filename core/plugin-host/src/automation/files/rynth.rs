@@ -11,12 +11,16 @@ use std::collections::BTreeMap;
 
 use serde_json::Value as Json;
 
-use super::bundle::{table, Bundle, Kind, WorldNames};
+use pyreal_plugin_api::BotFeature;
+
+use super::bundle::{table, Bundle, Kind, Loaded, WorldNames};
 
 /// The deepest a file read here may nest.
 pub const MAX_DEPTH: usize = 32;
 /// The most monster rules and list entries read.
 pub const MAX_ENTRIES: usize = 100_000;
+/// The most names read of a Monster Blacklist.
+const MAX_BLACKLIST: usize = 1_000;
 
 /// Which RynthAi file it is, from its text: a list is a monster list, an object a settings
 /// profile. Answers the parsed text.
@@ -532,8 +536,14 @@ enum Conv {
     Whole(i64, i64),
     /// A name, as written.
     Text,
-    /// Stop Macro On Death: on is Staying Safe's "Stop".
-    StopOnDeath,
+    /// A whole number, clamped; 0 or less is the first number.
+    WholeOr(i64, i64, i64),
+    /// [`Conv::Number`]; 0 or less is the first number, in hundredths too.
+    NumberOr(i32, i32, i32),
+    /// A list of names.
+    Names,
+    /// Milliseconds between gives: RynthAi's old 150 is its 0 of now (`MigrateGiveQueueIntervalMs`).
+    GiveInterval,
     /// RynthAi's 0 off, 1 a spell, 2 an item.
     RecallMode,
     /// RynthAi's 0 my kills, 1 my fellowship's, 2 everyone's: the looter's Loot From.
@@ -546,7 +556,7 @@ enum Conv {
     Environment,
 }
 
-const OPTIONS: [(&str, &str, &str, Conv); 147] = [
+const OPTIONS: [(&str, &str, &str, Conv); 183] = [
     (
         "PeaceModeWhenIdle",
         "auto_combat",
@@ -591,16 +601,16 @@ const OPTIONS: [(&str, &str, &str, Conv); 147] = [
         Conv::Bool,
     ),
     (
+        "LootChestsMacroOff",
+        "auto_loot",
+        "rynth_pickup_chests",
+        Conv::Bool,
+    ),
+    (
         "LootChestsMacroOffLeaveOpen",
         "auto_loot",
         "rynth_pickup_leave_open",
         Conv::Bool,
-    ),
-    (
-        "StopMacroOnDeath",
-        "keep_hunting",
-        "after_death",
-        Conv::StopOnDeath,
     ),
     (
         "DeathRecallMode",
@@ -612,7 +622,7 @@ const OPTIONS: [(&str, &str, &str, Conv); 147] = [
         "DeathRecallSpellId",
         "keep_hunting",
         "recall_spell",
-        Conv::Whole(1, 100_000),
+        Conv::WholeOr(48, 1, 100_000),
     ),
     ("DeathRecallItem", "keep_hunting", "recall_item", Conv::Text),
     (
@@ -625,13 +635,13 @@ const OPTIONS: [(&str, &str, &str, Conv); 147] = [
         "LowCompsTaperMin",
         "keep_hunting",
         "low_tapers",
-        Conv::Whole(0, 10_000),
+        Conv::Whole(0, 1_000),
     ),
     (
         "LowCompsScarabMin",
         "keep_hunting",
         "low_scarabs",
-        Conv::Whole(0, 10_000),
+        Conv::Whole(0, 100),
     ),
     ("HealAt", "auto_heal", "health_below", Conv::Percent),
     ("RestamAt", "auto_heal", "stamina_below", Conv::Percent),
@@ -920,7 +930,7 @@ const OPTIONS: [(&str, &str, &str, Conv); 147] = [
         "BlacklistCastSettleMs",
         "auto_combat",
         "attack_settle_ms",
-        Conv::Whole(500, 5000),
+        Conv::WholeOr(1500, 500, 5000),
     ),
     (
         "BlacklistTimeoutSec",
@@ -1056,7 +1066,7 @@ const OPTIONS: [(&str, &str, &str, Conv); 147] = [
         "LootByNameRadius",
         "auto_loot",
         "rynth_loot_name_radius_yards",
-        Conv::Number(300, 20_000),
+        Conv::NumberOr(3_000, 300, 20_000),
     ),
     (
         "ChestRelockWaitSec",
@@ -1201,19 +1211,177 @@ const OPTIONS: [(&str, &str, &str, Conv); 147] = [
         "wall_distance",
         Conv::Number(50, 400),
     ),
+    ("UseBuffItems", "auto_buff", "use_buff_items", Conv::Bool),
+    (
+        "UseDispelItems",
+        "auto_heal",
+        "use_dispel_items",
+        Conv::Bool,
+    ),
+    (
+        "UnboxAetheriaWhenIdle",
+        "auto_loot",
+        "rynth_unbox_aetheria",
+        Conv::Bool,
+    ),
+    ("HuntOnLogin", "hunt", "on_login", Conv::Bool),
+    ("PatrolOnLogin", "hunt", "patrol_on_login", Conv::Bool),
+    (
+        "StartMacroOnLogin",
+        "keep_hunting",
+        "start_on_login",
+        Conv::Bool,
+    ),
+    (
+        "EnableManaTapping",
+        "auto_loot",
+        "rynth_mana_tapping",
+        Conv::Bool,
+    ),
+    (
+        "ManaTapMinMana",
+        "auto_loot",
+        "rynth_mana_tap_min",
+        Conv::Whole(0, 1_000_000),
+    ),
+    (
+        "ManaStoneKeepCount",
+        "auto_loot",
+        "rynth_mana_stones_keep",
+        Conv::Whole(0, 999),
+    ),
+    (
+        "ManaTapMacroOff",
+        "auto_loot",
+        "rynth_mana_tap_macro_off",
+        Conv::Bool,
+    ),
+    ("AutoConfirmCraft", "crafting", "auto_confirm", Conv::Bool),
+    (
+        "AutoConfirmCraftPercent",
+        "crafting",
+        "auto_confirm_percent",
+        Conv::Whole(50, 100),
+    ),
+    ("MakeKitsWhenLow", "crafting", "kits_when_low", Conv::Bool),
+    (
+        "MakeKitsBelow",
+        "crafting",
+        "kits_below",
+        Conv::Whole(1, 50),
+    ),
+    (
+        "MakeKitsUpTo",
+        "crafting",
+        "kits_up_to",
+        Conv::Whole(1, 100),
+    ),
+    (
+        "ChatLootPickups",
+        "diagnostics",
+        "show_loot_pickups",
+        Conv::Bool,
+    ),
+    ("ChatLootRule", "diagnostics", "show_loot_rule", Conv::Bool),
+    (
+        "ChatLootDetails",
+        "diagnostics",
+        "show_loot_details",
+        Conv::Bool,
+    ),
+    ("ChatCasting", "diagnostics", "show_casting", Conv::Bool),
+    ("ChatStatus", "diagnostics", "show_progress", Conv::Bool),
+    ("AutoTradeEnabled", "auto_trade", "enabled", Conv::Bool),
+    ("AutoTradeTestMode", "auto_trade", "test_mode", Conv::Bool),
+    ("AutoTradeThink", "auto_trade", "think", Conv::Bool),
+    (
+        "AutoTradeOnlyFromMainPack",
+        "auto_trade",
+        "only_main_pack",
+        Conv::Bool,
+    ),
+    (
+        "AutoTradeAutoAccept",
+        "auto_trade",
+        "auto_accept",
+        Conv::Bool,
+    ),
+    (
+        "AutoTradeAutoAcceptChars",
+        "auto_trade",
+        "accept_from",
+        Conv::Names,
+    ),
+    (
+        "GiveQueueIntervalMs",
+        "auto_trade",
+        "give_interval_ms",
+        Conv::GiveInterval,
+    ),
+    ("AutoVendorEnabled", "auto_vendor", "enabled", Conv::Bool),
+    ("AutoVendorEnableBuying", "auto_vendor", "buy", Conv::Bool),
+    ("AutoVendorEnableSelling", "auto_vendor", "sell", Conv::Bool),
+    ("AutoVendorTestMode", "auto_vendor", "test_mode", Conv::Bool),
+    ("AutoVendorThink", "auto_vendor", "think", Conv::Bool),
+    (
+        "AutoVendorShowMerchantInfo",
+        "auto_vendor",
+        "merchant_info",
+        Conv::Bool,
+    ),
+    (
+        "AutoVendorOnlyFromMainPack",
+        "auto_vendor",
+        "main_pack_only",
+        Conv::Bool,
+    ),
+    (
+        "AutoVendorTries",
+        "auto_vendor",
+        "tries",
+        Conv::Whole(1, 20),
+    ),
+    (
+        "AutoVendorTriesTime",
+        "auto_vendor",
+        "tries_ms",
+        Conv::Whole(500, 30_000),
+    ),
 ];
 
-/// RynthAi's switches: which features are on stays with the player's character.
-const SWITCHES: [&str; 5] = [
-    "EnableCombat",
-    "EnableLooting",
-    "EnableNavigation",
-    "EnableBuffing",
-    "EnableMeta",
+/// RynthAi's switches, and the features they are here.
+const SWITCHES: [(&str, BotFeature); 5] = [
+    ("EnableCombat", BotFeature::Combat),
+    ("EnableLooting", BotFeature::Loot),
+    ("EnableNavigation", BotFeature::CombatRoute),
+    ("EnableBuffing", BotFeature::SelfBuff),
+    ("KeepHuntingAfterDeath", BotFeature::CombatUnattended),
+];
+
+/// RynthAi's marks in the world, which Pyreal keeps for this computer, with their bounds.
+const DISPLAY: [(&str, f64, f64); 5] = [
+    ("NavRingThickness", 1.0, 16.0),
+    ("NavLineThickness", 1.0, 16.0),
+    ("NavLabelMode", 0.0, 2.0),
+    ("NavGuideLine", 0.0, 1.0),
+    ("ShowLosLine", 0.0, 1.0),
 ];
 
 /// RynthAi's lists that come in, besides the monster rules, and the settings read with others.
-const LISTS: [&str; 38] = [
+const LISTS: [&str; 51] = [
+    "StopMacroOnDeath",
+    "LeaveGameOnDeath",
+    "TravelToOwnCorpse",
+    "MonsterNameBlacklist",
+    "BlacklistedBuffFamilies",
+    "ExtraBuffSpellIds",
+    "NavOverlay",
+    "TradeShop",
+    "BuffBot",
+    "CurrentNavPath",
+    "CurrentLootPath",
+    "CurrentMetaPath",
+    "LosDebugLog",
     "EmergencyHealOn",
     "StaminaToHealthOn",
     "MissileEnvironmentResponse",
@@ -1256,10 +1424,11 @@ const LISTS: [&str; 38] = [
 
 /// RynthAi's line of sight settings, as Auto-Combat's `[sight]` table: the name, the key, and
 /// the least and most a speed or height may be.
-const SIGHT: [(&str, &str, f64, f64); 8] = [
+const SIGHT: [(&str, &str, f64, f64); 9] = [
     ("EnableRaycasting", "check", 0.0, 0.0),
     ("UseArcs", "missile_arcs", 0.0, 0.0),
     ("MeleeThroughWalls", "melee_through_walls", 0.0, 0.0),
+    ("LosDebugLog", "log", 0.0, 0.0),
     ("BowArcVelocity", "bow", 10.0, 80.0),
     ("CrossbowArcVelocity", "crossbow", 10.0, 80.0),
     ("AtlatlArcVelocity", "thrown", 10.0, 80.0),
@@ -1569,38 +1738,8 @@ fn pets_and_kite(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
     }
 }
 
-/// Switches that use or take items unasked: a file may turn one off, never on.
-const OFF_UNTIL_ASKED: [(&str, &str, &str); 6] = [
-    ("UseBuffItems", "auto_buff", "use_buff_items"),
-    ("UseDispelItems", "auto_heal", "use_dispel_items"),
-    ("LootChestsMacroOff", "auto_loot", "rynth_pickup_chests"),
-    ("UnboxAetheriaWhenIdle", "auto_loot", "rynth_unbox_aetheria"),
-    ("HuntOnLogin", "hunt", "on_login"),
-    ("PatrolOnLogin", "hunt", "patrol_on_login"),
-];
-
-/// RynthAi's settings with a row here that no import carries.
-const SET_HERE: [&str; 16] = [
-    "KeepHuntingAfterDeath",
-    "LeaveGameOnDeath",
-    "TravelToOwnCorpse",
-    "GiveQueueIntervalMs",
-    "TrackBreadcrumbs",
-    "NavLabelMode",
-    "NavGuideLine",
-    "AutoVendorEnabled",
-    "AutoVendorEnableBuying",
-    "AutoVendorEnableSelling",
-    "AutoVendorTestMode",
-    "AutoVendorThink",
-    "AutoVendorShowMerchantInfo",
-    "AutoVendorOnlyFromMainPack",
-    "AutoVendorTries",
-    "AutoVendorTriesTime",
-];
-
 /// Fields RynthAi saves and never reads: not carried, and not listed as left out.
-const INERT: [&str; 28] = [
+const INERT: [&str; 34] = [
     "MacroSettingsIdx",
     "T11ItemAugsOverride",
     "FeatureServerNames",
@@ -1629,13 +1768,396 @@ const INERT: [&str; 28] = [
     "UsePyrealRefillPath",
     "AutoCaptureEnabled",
     "CaptureLensIndex",
+    "FastWeaponSwap",
+    "HpFailsafeRecall",
+    "EmbeddedNavs",
+    "BuffRules",
+    "MetaRules",
+    "MetaRulesStructuralVersion",
 ];
+
+/// The starts of the fields holding RynthAi's own windows: where they are, how they look and what
+/// was picked in them.
+const WINDOWS: [&str; 21] = [
+    "Window",
+    "Dash",
+    "Map",
+    "Radar",
+    "ShowRadar",
+    "ShowRynth",
+    "SuppressRetail",
+    "ChatOpacity",
+    "ChatMaxLines",
+    "ChatShowTimestamps",
+    "ChatClickThrough",
+    "BgOpacity",
+    "ShowAdvancedWindow",
+    "ShowSpellsWindow",
+    "Selected",
+    "ActiveNavIndex",
+    "NavProfileIdx",
+    "LootProfileIdx",
+    "MetaProfileIdx",
+    "BuffProfileIdx",
+    "ProfileItemsChecked",
+];
+
+/// Settings Pyreal keeps elsewhere, or that say something about RynthAi's own setup, and why each
+/// is left.
+const ELSEWHERE: [(&str, &str); 9] = [
+    ("FirstRunSetupDone", ""),
+    ("MetaUnsaved", ""),
+    ("YieldToVTank", ""),
+    ("EnableFPSLimit", FRAME_RATE),
+    ("TargetFPSFocused", FRAME_RATE),
+    ("TargetFPSBackground", FRAME_RATE),
+    (
+        "TrackMobLocations",
+        "Pyreal notes where monsters are for every character, with one switch in the RynthSuite \
+         Settings window",
+    ),
+    ("EnableMeta", "An import never turns a meta on"),
+    (
+        "CurrentBuffProfilePath",
+        "Pyreal's buff profiles are made in the RynthSuite window",
+    ),
+];
+const FRAME_RATE: &str = "The frame rate is set in Pyreal's own options";
 
 /// RynthAi's Heal Others lines, which a RynthAi without the switch kept but never acted on.
 const HELPER_LINES: [&str; 3] = ["HealOthersAt", "RestamOthersAt", "InfuseOthersAt"];
 
-/// Fields that are another player's words, a key or a log, never read.
+/// The starts of fields that are another player's words, a key or a log: any not read by its own
+/// name is neither read nor named.
 const PRIVATE: [&str; 3] = ["TradeShop", "AutoTrade", "Chat"];
+
+/// Whether `k` starts with one of `starts`.
+fn starts(k: &str, starts: &[&str]) -> bool {
+    starts.iter().any(|p| {
+        k.get(..p.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(p))
+    })
+}
+
+/// The names of a list, trimmed, without the empty ones.
+fn names_of(v: &Json) -> Vec<String> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Json::as_str)
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .take(MAX_ENTRIES)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The whole numbers over 0 of a list, each once.
+fn ids_of(o: &serde_json::Map<String, Json>, name: &str) -> Vec<i64> {
+    let mut seen = std::collections::BTreeSet::new();
+    field(o, name)
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten()
+        .take(MAX_ENTRIES)
+        .filter_map(int)
+        .filter(|n| *n > 0 && seen.insert(*n))
+        .collect()
+}
+
+/// What is done after a death: Stop Macro On Death, which Leave Game goes with, then Travel To
+/// Own Corpse.
+fn after_death(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
+    let stop = field(o, "StopMacroOnDeath").and_then(boolean);
+    let travel = field(o, "TravelToOwnCorpse").and_then(boolean);
+    let leave = field(o, "LeaveGameOnDeath")
+        .and_then(int)
+        .map(|n| n.clamp(0, 2));
+    for (name, there) in [
+        ("StopMacroOnDeath", stop.is_some()),
+        ("TravelToOwnCorpse", travel.is_some()),
+        ("LeaveGameOnDeath", leave.is_some()),
+    ] {
+        if there {
+            b.options.push(name.to_owned());
+        }
+    }
+    if stop.is_none() && travel.is_none() && leave.is_none() {
+        return;
+    }
+    let leaves = leave.unwrap_or(0) > 0;
+    let after = if stop == Some(true) || leaves {
+        "stop"
+    } else if travel == Some(true) {
+        "go_back"
+    } else {
+        "leave_corpse"
+    };
+    b.set("keep_hunting", "after_death", after);
+    if let Some(n) = leave {
+        b.set("keep_hunting", "log_out_minutes", i64::from(n > 0));
+        b.set("keep_hunting", "close_game", n == 2);
+    }
+}
+
+/// RynthAi's Extra Buff Spells and Blacklisted Buff Families, which are a spell's id and a spell
+/// category here made into the families of this world's spells.
+fn buff_lists(b: &mut Bundle, o: &serde_json::Map<String, Json>, names: &dyn WorldNames) {
+    let mut skip: Vec<String> = Vec::new();
+    for id in ids_of(o, "BlacklistedBuffFamilies") {
+        let found = names.families_of_category(id);
+        if found.is_empty() {
+            b.leave_out(
+                format!("Family {id} of BlacklistedBuffFamilies"),
+                "This world has no buff of that family",
+            );
+        }
+        skip.extend(found);
+    }
+    // A blacklisted family stands over an extra spell of it.
+    let mut extra: Vec<String> = Vec::new();
+    for id in ids_of(o, "ExtraBuffSpellIds") {
+        match names.family_of_spell(id) {
+            Some(f) if skip.contains(&f) || extra.contains(&f) => {}
+            Some(f) => extra.push(f),
+            None => b.leave_out(
+                format!("Spell {id} of ExtraBuffSpellIds"),
+                "This world has no buff of that number",
+            ),
+        }
+    }
+    for (key, list) in [("skip", skip), ("extra", extra)] {
+        for f in list {
+            b.push("auto_buff", key, f);
+        }
+    }
+}
+
+/// RynthAi's Monster Blacklist as rules that leave a monster alone: any name holding one of its
+/// words, whatever another rule says.
+fn blacklist(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
+    let mut seen = std::collections::BTreeSet::new();
+    let words: Vec<String> = field(o, "MonsterNameBlacklist")
+        .map(names_of)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|w| seen.insert(w.to_lowercase()))
+        .collect();
+    if words.is_empty() {
+        return;
+    }
+    if words.len() > MAX_BLACKLIST {
+        b.leave_out(
+            "MonsterNameBlacklist",
+            format!("It has more than {MAX_BLACKLIST} names"),
+        );
+        return;
+    }
+    b.options.push("MonsterNameBlacklist".to_owned());
+    let mut rows: Vec<toml::Value> = words
+        .iter()
+        .map(|w| {
+            table([
+                ("name", w.as_str().into()),
+                ("priority", (-1).into()),
+                ("attack", true.into()),
+                ("match", "part".into()),
+            ])
+            .into()
+        })
+        .collect();
+    let low: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
+    let t = b.sections.entry("auto_combat".to_owned()).or_default();
+    if let Some(toml::Value::Array(old)) = t.remove("monster") {
+        // A rule for a longer name would stand over the blacklist's.
+        rows.extend(old.into_iter().map(|mut r| {
+            let name = r
+                .get("name")
+                .and_then(toml::Value::as_str)
+                .unwrap_or_default()
+                .to_lowercase();
+            if low.iter().any(|w| name.contains(w)) {
+                if let Some(t) = r.as_table_mut() {
+                    t.insert("priority".into(), (-1).into());
+                }
+            }
+            r
+        }));
+    }
+    t.insert("monster".into(), rows.into());
+}
+
+/// RynthAi's Nav Overlay: the recording and the breadcrumb trail. Its colors are Pyreal's own.
+fn nav_overlay(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
+    let Some(nav) = field(o, "NavOverlay").and_then(Json::as_object) else {
+        return;
+    };
+    for (name, key, conv) in [
+        (
+            "RecordSpacingYards",
+            "record_spacing",
+            Conv::Number(100, 5_000),
+        ),
+        ("RecordPortals", "record_portals", Conv::Bool),
+        (
+            "RecordPauseAfterPortalMs",
+            "portal_pause_ms",
+            Conv::Whole(0, 30_000),
+        ),
+        ("TrackBreadcrumbs", "breadcrumbs", Conv::Bool),
+        (
+            "BreadcrumbSpacingYards",
+            "breadcrumb_spacing",
+            Conv::Number(50, 5_000),
+        ),
+        (
+            "BreadcrumbMaxPoints",
+            "breadcrumbs_most",
+            Conv::Whole(20, 2_000),
+        ),
+    ] {
+        if let Some(v) = field(nav, name).and_then(|v| convert(conv, v)) {
+            b.set("routes", key, v);
+            b.options.push(name.to_owned());
+        }
+    }
+}
+
+/// RynthAi's Trade Shop: its ways and its listings. Its ledger, which names buyers, is not read,
+/// and the shop itself never comes in open.
+fn trade_shop(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
+    const CHANNELS: [&str; 6] = ["trade", "general", "lfg", "roleplay", "society", "local"];
+    let Some(shop) = field(o, "TradeShop").and_then(Json::as_object) else {
+        return;
+    };
+    let whole =
+        |o: &serde_json::Map<String, Json>, k: &str| field(o, k).and_then(int).filter(|n| *n >= 0);
+    let mut set = |key: &str, v: Option<toml::Value>| {
+        if let Some(v) = v {
+            b.set("trade_shop", key, v);
+        }
+    };
+    let on = |o: &serde_json::Map<String, Json>, k: &str| {
+        field(o, k).and_then(boolean).map(toml::Value::from)
+    };
+    set(
+        "mode",
+        whole(shop, "Mode").map(|n| if n == 1 { "text" } else { "stock" }.into()),
+    );
+    set("confirm_each_sale", on(shop, "ConfirmEachSale"));
+    if let Some(rates) = field(shop, "Rates").and_then(Json::as_object) {
+        set("pyreals", on(rates, "AcceptPyreals"));
+        set("notes", on(rates, "AcceptTradeNotes"));
+        set("keys", on(rates, "AcceptLegendaryKeys"));
+        set(
+            "pyreals_per_key",
+            field(rates, "PyrealsPerLegendaryKey")
+                .and_then(int)
+                .map(|n| n.max(0).into()),
+        );
+    }
+    set("advertise", on(shop, "AdvertiseEnabled"));
+    set(
+        "channel",
+        whole(shop, "AdvertiseChannel")
+            .and_then(|n| CHANNELS.get(usize::try_from(n).ok()?))
+            .map(|c| (*c).into()),
+    );
+    set(
+        "advertise_seconds",
+        whole(shop, "AdvertiseIntervalSec").map(|n| n.clamp(300, 3_600).into()),
+    );
+    set(
+        "prefix",
+        field(shop, "AdvertisePrefix")
+            .and_then(Json::as_str)
+            .map(toml::Value::from),
+    );
+    for l in field(shop, "Listings")
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Json::as_object)
+        .take(MAX_ENTRIES)
+    {
+        let words = |k: &str| field(l, k).and_then(Json::as_str).unwrap_or_default();
+        let mut row = table([
+            ("name", words("Name").into()),
+            ("price", whole(l, "PricePyreals").unwrap_or(0).into()),
+            (
+                "enabled",
+                field(l, "Enabled").and_then(boolean).unwrap_or(true).into(),
+            ),
+        ]);
+        for (key, k) in [("description", "Description"), ("held_by", "HeldBy")] {
+            if !words(k).is_empty() {
+                row.insert(key.into(), words(k).into());
+            }
+        }
+        for (key, k) in [
+            ("object", "ObjectId"),
+            ("class", "Wcid"),
+            ("stack", "Stack"),
+        ] {
+            if let Some(n) = whole(l, k).filter(|n| *n > 0) {
+                row.insert(key.into(), n.into());
+            }
+        }
+        b.push("trade_shop", "listing", row);
+    }
+    b.options.push("TradeShop".to_owned());
+}
+
+/// RynthAi's Buff Bot.
+fn buff_bot(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
+    let Some(bot) = field(o, "BuffBot").and_then(Json::as_object) else {
+        return;
+    };
+    for (name, key, conv) in [
+        ("Enabled", "enabled", Conv::Bool),
+        ("Keyword", "keyword", Conv::Text),
+        ("RangeMeters", "range", Conv::Number(200, 6_000)),
+        ("AnyoneMayAsk", "anyone_may_ask", Conv::Bool),
+        ("AllowList", "allow", Conv::Names),
+        ("AllowFellowship", "allow_fellowship", Conv::Bool),
+        ("AllowAllegiance", "allow_allegiance", Conv::Bool),
+        ("Buffs", "buffs", Conv::Names),
+        ("MaxQueue", "max_queue", Conv::Whole(1, 50)),
+    ] {
+        if let Some(v) = field(bot, name).and_then(|v| convert(conv, v)) {
+            b.set("buff_bot", key, v);
+        }
+    }
+    b.options.push("BuffBot".to_owned());
+}
+
+/// The route, loot profile and meta the profile had loaded, by file name alone.
+fn loaded(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
+    for (name, of) in [
+        ("CurrentNavPath", Loaded::Route as fn(String) -> Loaded),
+        ("CurrentLootPath", Loaded::Loot),
+        ("CurrentMetaPath", Loaded::Meta),
+    ] {
+        let file = field(o, name)
+            .and_then(Json::as_str)
+            .and_then(|p| p.rsplit(['/', '\\']).next())
+            .map(str::trim)
+            .filter(|f| !f.is_empty());
+        if let Some(f) = file {
+            b.loaded.push(of(f.to_owned()));
+        } else if name == "CurrentMetaPath"
+            && field(o, "MetaRules")
+                .and_then(Json::as_array)
+                .is_some_and(|r| !r.is_empty())
+        {
+            b.leave_out(
+                "MetaRules",
+                "The meta loaded there has no file of its own; export it in RynthAi and copy it \
+                 into the Meta folder",
+            );
+        }
+    }
+}
 
 /// A RynthAi consumable type as an `[items].assist` kind: kits are `kit`, its potions `health`,
 /// `stamina` and `mana`, mana stones `stone`, and lockpicks and the rest kept by kind.
@@ -1762,7 +2284,25 @@ fn convert(c: Conv, v: &Json) -> Option<toml::Value> {
             _ => "patrol",
         }
         .into(),
-        Conv::StopOnDeath => if boolean(v)? { "stop" } else { "go_back" }.into(),
+        Conv::WholeOr(own, lo, hi) => match int(v)? {
+            n if n > 0 => n.clamp(lo, hi).into(),
+            _ => own.into(),
+        },
+        Conv::NumberOr(own, lo, hi) => {
+            if num(v)? > 0.0 {
+                return convert(Conv::Number(lo, hi), v);
+            }
+            (f64::from(own) / 100.0).into()
+        }
+        Conv::Names => names_of(v)
+            .into_iter()
+            .map(toml::Value::from)
+            .collect::<Vec<_>>()
+            .into(),
+        Conv::GiveInterval => match int(v)? {
+            n if n > 0 && n != 150 => n.min(2_000).into(),
+            _ => 0.into(),
+        },
         Conv::RecallMode => match int(v)? {
             1 => "spell",
             2 => "item",
@@ -1795,11 +2335,14 @@ pub fn bundle(kind: Kind, v: &Json, names: &dyn WorldNames) -> Bundle {
                 names,
             };
             let mut default_off = None;
+            let mut windows = false;
             for (key, value) in o {
                 let k = key.as_str();
-                if PRIVATE.iter().any(|p| k.starts_with(p))
-                    || INERT.iter().any(|i| i.eq_ignore_ascii_case(k))
-                {
+                if INERT.iter().any(|i| i.eq_ignore_ascii_case(k)) {
+                    continue;
+                }
+                if starts(k, &WINDOWS) {
+                    windows = true;
                     continue;
                 }
                 if HELPER_LINES.iter().any(|h| h.eq_ignore_ascii_case(k))
@@ -1919,18 +2462,58 @@ pub fn bundle(kind: Kind, v: &Json, names: &dyn WorldNames) -> Bundle {
                             );
                         }
                     }
-                } else if let Some((n, section, key)) = OFF_UNTIL_ASKED
-                    .iter()
-                    .find(|(n, ..)| n.eq_ignore_ascii_case(k))
-                {
-                    if boolean(value) == Some(false) {
-                        b.set(section, key, toml::Value::Boolean(false));
-                        b.options.push((*n).to_owned());
-                    } else {
+                } else if k.eq_ignore_ascii_case("CustomBuffItems") {
+                    for name in value
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Json::as_object)
+                        .take(MAX_ENTRIES)
+                        .filter_map(|r| field(r, "Name").and_then(Json::as_str))
+                        .map(str::trim)
+                        .filter(|n| !n.is_empty())
+                    {
                         b.leave_out(
-                            k,
-                            "It acts on its own, so turn it on in the RynthSuite Settings window",
+                            format!("{name} of CustomBuffItems"),
+                            "Use Buff Items tries its own three items here",
                         );
+                    }
+                } else if let Some((n, f)) =
+                    SWITCHES.iter().find(|(n, _)| n.eq_ignore_ascii_case(k))
+                {
+                    match boolean(value) {
+                        Some(on) => {
+                            b.switches.push((*f, on));
+                            b.options.push((*n).to_owned());
+                        }
+                        None => b.leave_out(k, "Its value isn't one Pyreal can use"),
+                    }
+                } else if let Some((n, lo, hi)) =
+                    DISPLAY.iter().find(|(n, ..)| n.eq_ignore_ascii_case(k))
+                {
+                    let v = boolean(value)
+                        .filter(|_| *hi == 1.0)
+                        .map(f64::from)
+                        .or_else(|| num(value));
+                    match v.filter(|v| v.is_finite()) {
+                        // A Waypoint Labels RynthAi has no name for is off.
+                        Some(v) if *n == "NavLabelMode" && !(*lo..=*hi).contains(&v) => {
+                            b.display.push((n, 0.0));
+                        }
+                        Some(v) => b.display.push((n, v.clamp(*lo, *hi))),
+                        None => {
+                            b.leave_out(k, "Its value isn't one Pyreal can use");
+                            continue;
+                        }
+                    }
+                    b.options.push((*n).to_owned());
+                } else if let Some((_, why)) =
+                    ELSEWHERE.iter().find(|(n, _)| n.eq_ignore_ascii_case(k))
+                {
+                    let says = value.as_str().is_none_or(|t| !t.trim().is_empty())
+                        && !(k.eq_ignore_ascii_case("EnableMeta") && boolean(value) != Some(true));
+                    if !why.is_empty() && says {
+                        b.leave_out(k, *why);
                     }
                 } else if let Some((n, section, key, conv)) =
                     OPTIONS.iter().find(|(n, ..)| n.eq_ignore_ascii_case(k))
@@ -1942,24 +2525,18 @@ pub fn bundle(kind: Kind, v: &Json, names: &dyn WorldNames) -> Bundle {
                         }
                         None => b.leave_out(k, "Its value isn't one Pyreal can use"),
                     }
-                } else if SWITCHES.iter().any(|s| s.eq_ignore_ascii_case(k)) {
-                    b.leave_out(
-                        k,
-                        "Which features are switched on stays with your character",
-                    );
                 } else if !is_spell_difficulty(k)
                     && !LISTS.iter().any(|l| l.eq_ignore_ascii_case(k))
+                    && !starts(k, &PRIVATE)
                 {
-                    let here = SET_HERE.iter().any(|s| s.eq_ignore_ascii_case(k));
-                    b.leave_out(
-                        k,
-                        if here {
-                            "Set it in the RynthSuite Settings window"
-                        } else {
-                            "Pyreal has no setting for this RynthAi option"
-                        },
-                    );
+                    b.leave_out(k, "Pyreal has no setting for this RynthAi option");
                 }
+            }
+            if windows {
+                b.leave_out(
+                    "RynthAi's own windows, map, radar and chat",
+                    "Pyreal's windows keep their own places and looks",
+                );
             }
             idle_rebuff(&mut b, o);
             spell_difficulty(&mut b, o);
@@ -1968,6 +2545,13 @@ pub fn bundle(kind: Kind, v: &Json, names: &dyn WorldNames) -> Bundle {
             environment(&mut b, o);
             lines_off(&mut b, o);
             old_wall_distance(&mut b, o);
+            after_death(&mut b, o);
+            blacklist(&mut b, o);
+            buff_lists(&mut b, o, names);
+            nav_overlay(&mut b, o);
+            trade_shop(&mut b, o);
+            buff_bot(&mut b, o);
+            loaded(&mut b, o);
             // RynthAi's one nav reach is its follow distance and its route points' both.
             if let Some(reach) = b.sections.get("follow").and_then(|t| t.get("range")) {
                 let reach = reach.clone();

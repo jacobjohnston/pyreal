@@ -166,8 +166,8 @@ impl Default for RynthSettings {
             unbox_aetheria: false,
             auto_cram: false,
             auto_stack: true,
-            pickup_chests: false,
-            pickup_leave_open: false,
+            pickup_chests: true,
+            pickup_leave_open: true,
             loot_like_kept: false,
         }
     }

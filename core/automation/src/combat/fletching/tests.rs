@@ -392,6 +392,17 @@ fn in_a_fight_the_ammunition_carried_goes_on_before_better_is_crafted() {
         &f,
         "A fight is on, so Arrow is wielded now in place of crafting Deadly Arrow."
     ));
+    // Arrows by name that the bow's type can't shoot are none: ammunition is crafted.
+    let mut f = Fletcher::default();
+    let mut wrong = items.clone();
+    wrong[2].kind = 2;
+    let mut sc = scene(0, wrong);
+    sc.fight = true;
+    f.process(&sc, &s);
+    sc.now = ms(100);
+    f.process(&sc, &s);
+    assert_eq!(f.state, CraftState::Combining);
+    assert_eq!(f.count_ammo(&sc, Kind::Bow), 0);
     // Out of the fight the better kind is crafted first.
     let mut f = Fletcher::default();
     f.process(&scene(0, items.clone()), &s);

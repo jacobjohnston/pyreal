@@ -43,14 +43,21 @@ pub struct Tinkering {
     stale: BTreeMap<u32, u64>,
 }
 
+/// Apply with the chosen item gone from the packs.
+pub const ITEM_GONE: &str =
+    "The item you chose is no longer in your packs. Choose another item to tinker.";
+
 /// The calculator as the Crafting window shows it.
 #[derive(Debug, Clone, Default)]
 pub struct TinkerSeen {
     pub bench: Bench,
     /// The bench's items.
     pub items: Vec<Item>,
-    /// The chosen one, by its place in `items`.
+    /// The chosen one, by its place in `items`: the first while none is chosen, none when the
+    /// one chosen is gone.
     pub item: Option<usize>,
+    /// The chosen item is gone from the packs.
+    pub gone: bool,
     /// How many of each salvage the plan asks for, by material.
     pub counts: BTreeMap<u32, u32>,
     pub steps: Vec<Step>,
@@ -133,7 +140,9 @@ impl Native {
                 continue;
             }
             if d.obj_type & SALVAGE_TYPE != 0 {
-                if d.structure == Some(FULL_BAG) {
+                // An Abyssal-Touched Gem has Black Garnet's material and is not one.
+                let abyssal = d.name.to_ascii_lowercase().contains("abyssal");
+                if d.structure == Some(FULL_BAG) && !abyssal {
                     bags.push(Bag {
                         id,
                         material: d.material_type.unwrap_or(0),
@@ -189,6 +198,11 @@ impl Native {
         };
     }
 
+    /// Asks for the appraisals of `items`, one by one.
+    pub(super) fn assess_carried(&mut self, items: Vec<u32>) {
+        self.tinker.assess.extend(items);
+    }
+
     /// Each frame: a run's item assessed again once the run ends, as its tinks changed, and the
     /// next assessment asked for, one every [`ASSESS_GAP`] seconds.
     pub(crate) fn tinker_step(&mut self, frame: &mut HookFrame<'_>) {
@@ -236,9 +250,10 @@ impl Native {
             .get("item")
             .and_then(toml::Value::as_integer)
             .and_then(|v| u32::try_from(v).ok());
-        let item = chosen
-            .and_then(|id| items.iter().position(|i| i.id == id))
-            .or_else(|| (!items.is_empty()).then_some(0));
+        let item = match chosen {
+            Some(id) => items.iter().position(|i| i.id == id),
+            None => (!items.is_empty()).then_some(0),
+        };
         let counts = self.tinker_counts(bench);
         let c = self
             .world
@@ -290,6 +305,7 @@ impl Native {
             bench,
             items,
             item,
+            gone: chosen.is_some() && item.is_none(),
             counts,
             steps,
             bags,
@@ -430,6 +446,9 @@ impl Native {
             return Err("Stop the macro before tinkering.".into());
         }
         let s = self.tinker_seen();
+        if s.gone {
+            return Err(ITEM_GONE.into());
+        }
         let Some(item) = s.item.and_then(|i| s.items.get(i)) else {
             return Err(format!(
                 "No items in your packs match the {} bench.",
@@ -656,5 +675,17 @@ mod tests {
             n.run_bot_line("/ra tinker stop"),
             "No tinkering is in progress."
         );
+        // The chosen item destroyed: the next Apply goes to no other in its place.
+        let cap = n.world.obs.tinker_items[1].clone();
+        n.world.obs.tinker_items.push(Item { id: 9, ..cap });
+        n.run_bot_line("/ra tinker item 9");
+        n.world.obs.tinker_items.pop();
+        assert_eq!((n.tinker_seen().item, n.tinker_seen().gone), (None, true));
+        assert_eq!(n.run_bot_line("/ra tinker apply"), super::ITEM_GONE);
+        assert!(!n.tinker_seen().run.running);
+        n.run_bot_line("/ra tinker item 8");
+        assert!(n
+            .run_bot_line("/ra tinker apply")
+            .starts_with("Tinkering the Leather Cap"));
     }
 }

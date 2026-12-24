@@ -86,6 +86,9 @@ struct Drain {
 
 #[derive(Debug, Default)]
 pub(super) struct Mana {
+    /// The mana stones and charges the Items list names: where it names any, only these are mana
+    /// stones to the looter, as to Recharge Items (`IsManaStone`).
+    pub(super) named: Vec<String>,
     /// Items taken only to be drained, and when their pickup went out or came in. Session memory:
     /// nothing else is drained.
     tap: BTreeMap<u32, Duration>,
@@ -176,13 +179,24 @@ impl Mana {
         self.stone_park.get(&id).is_some_and(|until| now < *until)
     }
 
+    /// A stone that may be drained into: a named one, or with none named, any ordinary one.
+    fn is_tap_stone(&self, name: &str) -> bool {
+        if self.named.is_empty() {
+            is_stone(name)
+        } else {
+            self.named
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case(name.trim()))
+        }
+    }
+
     /// An empty stone in the pack (`FindEmptyStone`). A charge is never one. A stone is empty when
     /// the server said it gave its mana away, or when it reads no mana and shows no magical glow
     /// (the server lights it when a drain fills it), unless the server called it charged.
     fn empty_stone(&self, inv: &Inventory, now: Duration) -> Option<u32> {
         inv.carried()
             .find(|t| {
-                if !is_stone(&t.name)
+                if !self.is_tap_stone(&t.name)
                     || is_charge(&t.name)
                     || is_eternal(&t.name)
                     || self.known_charged.contains(&t.id)
@@ -353,7 +367,7 @@ impl RynthLoot {
     /// not apply and the item is judged as any other. Where the Items list names stones, only
     /// those count and are taken, with Mana Stone Tapping off too (`IsManaStone`).
     pub(super) fn stone_wanted(&self, inv: &Inventory, t: &Thing) -> Option<bool> {
-        let named = &self.stone_names;
+        let named = &self.mana.named;
         if (!self.settings.mana_tapping && named.is_empty()) || !self.counts_as_stone(&t.name) {
             return None;
         }
@@ -370,12 +384,13 @@ impl RynthLoot {
     /// A mana stone to the looter: an Eternal charge always; else one the Items list names, or
     /// with none named, any stone or charge.
     fn counts_as_stone(&self, name: &str) -> bool {
-        if self.stone_names.is_empty() {
+        if self.mana.named.is_empty() {
             is_stone(name)
         } else {
             is_eternal(name)
                 || self
-                    .stone_names
+                    .mana
+                    .named
                     .iter()
                     .any(|n| n.eq_ignore_ascii_case(name.trim()))
         }

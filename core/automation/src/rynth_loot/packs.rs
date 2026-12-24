@@ -215,14 +215,29 @@ fn side_pack(inv: &Inventory) -> Option<u32> {
 }
 
 impl Packs {
-    pub(super) fn cram_now(&mut self, now: Duration) {
-        self.cram_until = Some(now + MANUAL);
+    pub(super) fn cram_now(&mut self) {
+        self.cram_until = Some(Duration::MAX);
         self.next = Duration::ZERO;
     }
 
-    pub(super) fn stack_now(&mut self, now: Duration) {
-        self.stack_until = Some(now + MANUAL);
+    pub(super) fn stack_now(&mut self) {
+        self.stack_until = Some(Duration::MAX);
         self.next = Duration::ZERO;
+    }
+
+    /// A pass asked for by hand has its minute from the first look after the asking.
+    pub(super) fn begin(&mut self, now: Duration) {
+        for until in [&mut self.cram_until, &mut self.stack_until] {
+            *until = until.map(|u| u.min(now + MANUAL));
+        }
+    }
+
+    /// Whether a pass the player asked for is still to be done.
+    pub(super) fn asked(&self, now: Duration) -> bool {
+        [self.cram_until, self.stack_until]
+            .iter()
+            .flatten()
+            .any(|until| now < *until)
     }
 
     /// The passes asked for by hand are over, and nothing sent is waited for.
@@ -252,6 +267,7 @@ impl Packs {
         now: Duration,
         notes: &mut Vec<String>,
     ) -> Option<(Command, String)> {
+        self.begin(now);
         let by_hand = |until: Option<Duration>| until.is_some_and(|u| now < u);
         let cram = settings.auto_cram || by_hand(self.cram_until);
         let stack = settings.auto_stack || by_hand(self.stack_until);

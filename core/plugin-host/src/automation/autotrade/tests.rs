@@ -187,13 +187,12 @@ fn nothing_unsafe_is_ever_put_in() {
     assert_eq!(safe().held_back(), None);
     assert_eq!(Facts::default().held_back(), Some("not identified"));
     type Set = fn(&mut Facts);
-    let unsafe_ones: [(Set, &str); 11] = [
+    let unsafe_ones: [(Set, &str); 10] = [
         (|f| f.worn = true, "equipped"),
         (|f| f.pack = true, "a pack or focus"),
         (|f| f.keep_marked = true, "marked Keep"),
         (|f| f.in_use = true, "on your weapon or consumable lists"),
         (|f| f.attuned = true, "attuned"),
-        (|f| f.bonded = true, "bonded"),
         (|f| f.retained = true, "retained"),
         (|f| f.rare = true, "a rare"),
         (|f| f.tinkered = true, "tinkered"),

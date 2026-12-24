@@ -261,6 +261,7 @@ impl State {
     ) -> Option<String> {
         let k = &mut self.kitting;
         k.decided = None;
+        k.kits.set_floor(k.settings.floor);
         if k.tinker.running() {
             // Tinkering stops on its next tick, as the run is going.
             let skill = skill_of(world);
@@ -409,6 +410,11 @@ impl State {
             return;
         };
         k.kits.answered(refused, now);
+    }
+
+    /// A kit run goes or gets ready, so no ammunition top-off starts.
+    pub(in crate::combat) fn kits_under_way(&self) -> bool {
+        self.kitting.kits.running() || self.kitting.kits.auto.readying()
     }
 
     /// The want held the turn for kits.

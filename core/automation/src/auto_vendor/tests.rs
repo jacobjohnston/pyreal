@@ -409,6 +409,44 @@ fn nothing_auto_sell_keeps_is_sold_whatever_the_rule_says() {
 }
 
 #[test]
+fn a_salvage_bag_sells_with_no_rule_or_only_its_salvage_rule_unless_a_keep_rule_may_match() {
+    let bag = |id, name: &str, verdict, rule: Option<&str>| {
+        let mut t = judged(thing(id, name, ME), verdict, rule.unwrap_or("none"));
+        let j = t.judged.as_mut().expect("judged");
+        j.rule = rule.map(str::to_owned);
+        t.bag = Some(crate::inventory::Bag {
+            material: 60,
+            workmanship: 5.0,
+            units: 100,
+        });
+        t
+    };
+    let mut kept = bag(0x5000_0033, "kept", Verdict::Leave, None);
+    kept.judged.as_mut().expect("judged").kept_by = Some(crate::inventory::KeptBy {
+        rule: "K: bags".to_owned(),
+        how: crate::inventory::KeepMatch::Matches,
+    });
+    let mut unsure = bag(0x5000_0034, "unsure", Verdict::Salvage, Some("S: low"));
+    unsure.judged.as_mut().expect("judged").certain = false;
+    let mut plain = judged(thing(0x5000_0036, "not a bag", ME), Verdict::Leave, "none");
+    plain.judged.as_mut().expect("judged").rule = None;
+    let s = seen(
+        pack_of(vec![
+            bag(0x5000_0031, "no rule", Verdict::Leave, None),
+            bag(0x5000_0032, "salvaged", Verdict::Salvage, Some("S: low")),
+            kept,
+            unsure,
+            bag(0x5000_0035, "ruled out", Verdict::Leave, Some("No loot")),
+            plain,
+        ]),
+        Vec::new(),
+    );
+    let mut names = sold(&s, &live());
+    names.sort_unstable();
+    assert_eq!(names, ["no rule", "salvaged"]);
+}
+
+#[test]
 fn bonded_sells_side_pack_contents_sell_and_main_pack_only_keeps_them() {
     let mut bonded = junk(0x5000_0001, "bonded pea");
     bonded.bonded = true;

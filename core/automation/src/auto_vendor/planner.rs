@@ -247,6 +247,9 @@ pub fn never_sold(seen: &Seen, t: &Thing, main_pack_only: bool) -> Option<&'stat
 /// Whether the profile sells `t` by Auto-Sell's test. A trade note is judged as any other item
 /// here: only the planner decides when one goes.
 fn profile_sells(gate: &AutoSell, t: &Thing) -> bool {
+    if spare_bag(t) {
+        return true;
+    }
     if t.never_sell == Some(NeverSell::TradeNote) {
         let mut t = t.clone();
         t.never_sell = None;
@@ -254,6 +257,20 @@ fn profile_sells(gate: &AutoSell, t: &Thing) -> bool {
     } else {
         gate.sells(t)
     }
+}
+
+/// A salvage bag sells with no rule of its own, or with only the Salvage rule that looted the item,
+/// unless a Keep rule may match it (`AutoVendorRules.JudgeSell`): salvage is farmed for pyreals.
+fn spare_bag(t: &Thing) -> bool {
+    t.bag.is_some()
+        && t.judged.as_ref().is_some_and(|j| {
+            j.kept_by.is_none()
+                && match j.verdict {
+                    Verdict::Leave => j.rule.is_none(),
+                    Verdict::Salvage => j.certain,
+                    _ => false,
+                }
+        })
 }
 
 /// Whether `t` is a single trade note.

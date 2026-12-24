@@ -243,7 +243,8 @@ fn a_cleave_killing_three_ends_three_fights_and_auto_loot_loots_three_corpses() 
         .into_iter()
         .filter(|s| s.starts_with("use "))
         .count();
-    assert_eq!(uses, 3);
+    // Each corpse is opened once, and the last one closed.
+    assert_eq!(uses, 4);
     dir.cleanup().expect("cleaned up");
 }
 

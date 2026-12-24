@@ -45,6 +45,8 @@ pub(crate) struct Scrolls {
     waiting: BTreeMap<u32, Scroll>,
     /// Scrolls that would not be read, kept.
     kept: BTreeSet<u32>,
+    /// Their spells: another copy is neither looted nor read.
+    failed: BTreeSet<u32>,
     last_sweep: Option<Duration>,
     last_read: Option<Duration>,
 }
@@ -59,7 +61,7 @@ impl Scrolls {
         from_profile: bool,
         now: Duration,
     ) {
-        if self.kept.contains(&id) {
+        if self.kept.contains(&id) || spell.is_some_and(|s| self.failed.contains(&s)) {
             return;
         }
         let scroll = self.waiting.entry(id).or_insert_with(|| Scroll {
@@ -140,8 +142,7 @@ impl Scrolls {
             self.waiting.remove(&id);
         }
         for id in keep {
-            self.waiting.remove(&id);
-            self.kept.insert(id);
+            self.keep(id);
         }
     }
 
@@ -237,8 +238,19 @@ impl Scrolls {
                 "The {} could not be read to learn its spell. The scroll was retained.",
                 s.name
             ));
-            self.waiting.remove(&id);
-            self.kept.insert(id);
+            self.keep(id);
         }
+    }
+
+    /// The scroll `id` would not be read: it and its spell are left alone from now on.
+    fn keep(&mut self, id: u32) {
+        let spell = self.waiting.remove(&id).and_then(|s| s.spell);
+        self.failed.extend(spell);
+        self.kept.insert(id);
+    }
+
+    /// Whether a scroll of `spell` would not be read this session.
+    pub(crate) fn failed(&self, spell: u32) -> bool {
+        self.failed.contains(&spell)
     }
 }
