@@ -191,6 +191,7 @@ mod tests {
             glow: None,
             soft: false,
             beam,
+            spark: None,
         }
     }
 

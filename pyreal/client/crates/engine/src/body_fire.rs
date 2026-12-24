@@ -520,7 +520,7 @@ pub fn torch_picture(store: &RetailDatStore, gid: DataId) -> Option<Vec3> {
 
 /// The colour of picture `gid` if it is picture `model` recoloured: additive, bright and of a
 /// colour.
-fn recoloured(store: &RetailDatStore, gid: DataId, model: u32) -> Option<Vec3> {
+pub(crate) fn recoloured(store: &RetailDatStore, gid: DataId, model: u32) -> Option<Vec3> {
     let gfx: GfxObj = decode(store, DbType::GfxObj, gid)?;
     let src = TextureSource::new(store);
     let (puff, _) = shape_of(&src, DataId(model))?;
@@ -596,7 +596,7 @@ fn cone(e: &ParticleEmitterInfo) -> (f32, f32, f32) {
 }
 
 /// A stable seed for a body: where its driver lives, which holds while it does.
-fn seed_of(driver: &MotionDriver) -> u32 {
+pub(crate) fn seed_of(driver: &MotionDriver) -> u32 {
     let mut h = std::ptr::from_ref(driver) as usize as u64;
     h ^= h >> 33;
     h = h.wrapping_mul(0xFF51_AFD7_ED55_8CCD);

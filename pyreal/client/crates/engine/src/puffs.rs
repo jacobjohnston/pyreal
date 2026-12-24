@@ -432,6 +432,18 @@ pub fn steam_of(tone: Tone, additive: bool, e: &Stream) -> Option<u8> {
     })
 }
 
+/// The part retail gives a body where nothing is drawn.
+const NO_PART: DataId = DataId(0x0100_01EC);
+
+/// Whether `driver` has a solid body under what its emitters draw (a Glacial Knight's), whose snow
+/// ([`SNOW`]) is drawn as retail's pictures: a volume would hide the body. An elemental's one part
+/// is its vapour's.
+#[must_use]
+pub fn solid_body(driver: &pyreal_animation::MotionDriver) -> bool {
+    let parts = &driver.part_array.parts;
+    parts.iter().filter(|p| p.gfxobj_id != NO_PART).count() > 1
+}
+
 /// What a placed vent's steam puffs' alpha is multiplied by: retail's opacity at their most. A
 /// vent's puffs born three quarters clear make a veil half as thick (a ball's strength is the root
 /// of its alpha), a creature's born whole a body.

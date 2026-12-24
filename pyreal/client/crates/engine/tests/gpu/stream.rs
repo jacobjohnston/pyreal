@@ -529,6 +529,8 @@ fn a_jump_behind_portal_space_is_placed_over_frames() {
     let mut frames = 0;
     let mut longest = 0.0_f64;
     loop {
+        // A frame's submission, as the game makes: the uploads' memory comes back to be used again.
+        engine.gpu.queue.submit([]);
         let t = std::time::Instant::now();
         let changed = stream.update(&mut engine, &mut loader, yaraq, eye);
         longest = longest.max(t.elapsed().as_secs_f64() * 1e3);

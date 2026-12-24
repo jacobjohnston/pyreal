@@ -57,6 +57,7 @@ fn sprite(store: &RetailDatStore, gid: DataId) -> pyreal_engine::particles::Spri
         glow: pyreal_engine::glow::glow_of(store, gid),
         soft: pyreal_engine::particles::soft_edge(store, gid),
         beam: pyreal_engine::beams::beam_of(store, gid),
+        spark: None,
     }
 }
 

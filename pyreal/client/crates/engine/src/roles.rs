@@ -88,6 +88,37 @@ pub fn lone(sprite: &Sprite, e: &ParticleEmitterInfo) -> Role {
     }
 }
 
+/// The fewest parts of a solid body that burn when it is wrapped in fire.
+const WRAPPED_PARTS: usize = 8;
+
+/// Whether `driver` is a solid body wrapped in fire (a burning knight), its emitters' `roles` in
+/// order. Its flames are drawn as retail's pictures: as a body of fire they are thinner than the
+/// limbs they are on, and hidden by them.
+#[must_use]
+pub fn wrapped(driver: &MotionDriver, roles: &[Option<Role>]) -> bool {
+    let mut parts: Vec<u32> = driver
+        .particles
+        .iter()
+        .zip(roles)
+        .filter(|(_, r)| matches!(r, Some(Role::Fire(_))))
+        .map(|(e, _)| e.part_index)
+        .collect();
+    parts.sort_unstable();
+    parts.dedup();
+    parts.len() >= WRAPPED_PARTS
+        && crate::puffs::solid_body(driver)
+        && !crate::body_fire::molten_core(driver)
+}
+
+/// The colour of the light an emitter's sparks shed on the solid body that wears them: an endless
+/// stream of retail's lightning.
+#[must_use]
+pub fn spark(sprite: &Sprite, e: &ParticleEmitterInfo) -> Option<glam::Vec3> {
+    sprite
+        .spark
+        .filter(|_| e.total_particles <= 0 && e.total_seconds <= 0.0)
+}
+
 /// The roles kept: each by its emitter info (held, so its address is never another's) and picture.
 // ORDER-OK: looked up by emitter, never iterated.
 pub type Roles = std::collections::HashMap<(usize, u32), (Arc<ParticleEmitterInfo>, Role)>;
@@ -122,7 +153,14 @@ impl Particles {
     pub fn carries(&self, driver: &MotionDriver) -> (bool, bool) {
         let (mut fire, mut light) = (false, false);
         let molten = crate::body_fire::molten_core(driver);
+        let solid = self.smoke && crate::puffs::solid_body(driver);
         for e in driver.particles.iter() {
+            light |= solid
+                && self
+                    .sprites
+                    .get(&sprite_of(&e.info).0)
+                    .and_then(|s| spark(s.as_ref()?, &e.info))
+                    .is_some();
             match self.role_now(e) {
                 Some(Role::Fire(_)) => fire |= self.fire_bodies && !molten,
                 Some(Role::Glow(_)) => {

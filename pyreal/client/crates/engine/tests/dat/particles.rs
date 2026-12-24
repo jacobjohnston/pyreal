@@ -679,6 +679,7 @@ fn an_emissary_is_a_figure_of_light_that_lights_nothing() {
                 glow: None,
                 soft: false,
                 beam: None,
+                spark: None,
             }),
         );
         let frame = Frame::new(Vec3::new(30.0, 40.0, 12.0), Quat::IDENTITY);
@@ -1444,6 +1445,7 @@ fn a_ring_waves_dressing_fades_out_once_it_stops() {
         glow: None,
         soft: false,
         beam: None,
+        spark: None,
     };
     // Its ground light, frame by frame: flying 0.5 s at 2 m/s, then stopped 0.6 s.
     let run = |fade_out: bool, impact: bool| -> Vec<f32> {
@@ -1640,6 +1642,7 @@ fn a_ring_casts_waves_draw_one_spinning_ring_in_place_of_their_bands() {
         glow: None,
         soft: false,
         beam: None,
+        spark: None,
     };
     let band = WAVES[0].0;
     let centre = glam::Vec3::new(30.0, 40.0, 12.0);
@@ -1751,6 +1754,7 @@ fn acid_strikes_cast_all_round_draw_as_the_acid_ring() {
         glow: None,
         soft: false,
         beam: None,
+        spark: None,
     };
     let (band, puff) = (band_of(Ring::Acid), STRIKES[0].0);
     let centre = glam::Vec3::new(30.0, 40.0, 12.0);
@@ -1943,6 +1947,7 @@ fn a_thing_gathered_unseen_keeps_only_its_lights() {
         glow: None,
         soft: false,
         beam: None,
+        spark: None,
     };
     let run = |unseen: bool| -> (usize, usize, usize) {
         let mut d = MotionDriver::new(Arc::clone(&assets));
@@ -2099,6 +2104,7 @@ fn a_vent_placed_twice_in_one_place_draws_its_gas_once_for_both() {
         glow: None,
         soft: false,
         beam: None,
+        spark: None,
     };
     let turn = Quat {
         w: -std::f32::consts::FRAC_1_SQRT_2,
@@ -2541,4 +2547,196 @@ fn a_big_creatures_armour_keeps_to_its_own_body() {
             shell.size
         );
     }
+}
+
+/// A frost elemental (0x02000CAC, 0x020018F5) is its snow, drawn as a volume; the same snow worn
+/// by a solid body (0x02000D5F, a Glacial Knight 0x02001482, a drudge playing the elemental's
+/// script) is retail's pictures, with the body seen through it.
+#[test]
+fn snow_worn_over_a_solid_body_is_drawn_as_pictures() {
+    use pyreal_engine::particles::Look;
+    use pyreal_engine::puffs::{picture, picture_half, SNOW};
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let assets: Arc<dyn AnimAssets> = Arc::new(DatAnimAssets::new(Arc::clone(&store)));
+    let snow = DataId(0x0100_0FC3);
+    let looks = |setup: u32, script: Option<DataId>| -> Vec<Look> {
+        let mut d = MotionDriver::new(Arc::clone(&assets));
+        assert!(d.set_setup(assets.setup(DataId(setup)).expect("the setup")));
+        d.env.in_cell = true;
+        let (size, colour, slender) = picture(&store, snow);
+        let mut p = Particles {
+            smoke: true,
+            ..Particles::default()
+        };
+        p.sprites.insert(
+            snow.0,
+            Some(pyreal_engine::particles::Sprite {
+                mesh: pyreal_engine::scene::MeshId(0),
+                draws: vec![pyreal_engine::scene::Draw {
+                    first_index: 0,
+                    index_count: 0,
+                    material: 0,
+                    pipeline: pyreal_engine::scene::PipelineKind::Additive,
+                    marks: pyreal_engine::object_shaders::Effects::NONE,
+                }],
+                mode: 0,
+                reach: 100.0,
+                tone: pyreal_engine::lamps::tone(&store, snow),
+                size,
+                colour,
+                slender,
+                half: picture_half(&store, snow),
+                bound: 1.0,
+                fire: None,
+                glow: None,
+                soft: false,
+                beam: None,
+                spark: None,
+            }),
+        );
+        let frame = Frame::new(Vec3::new(30.0, 40.0, 12.0), Quat::IDENTITY);
+        for k in 0..120 {
+            d.env.position = Position::new(CellId(0x1134_0025), frame);
+            d.cur_time = ServerTime(1000.0 + f64::from(k) / 60.0);
+            if let (1, Some(s)) = (k, script) {
+                assert!(d.play_script_id(s), "the script plays");
+            }
+            d.update_parts(&frame);
+            d.update_scripts();
+            d.update_particles(true);
+        }
+        let none = (Vec::new(), Vec::new());
+        p.gather(
+            &d,
+            OUTSIDE,
+            glam::Vec3::ZERO,
+            glam::Vec3::new(30.0, 35.0, 13.0),
+            false,
+            false,
+            &none,
+        );
+        let drawn = p.external.iter().filter(|x| x.sprite == snow.0);
+        drawn.map(|x| x.look).collect()
+    };
+    let volume = |l: &Look| matches!(l, Look::Puff(SNOW) | Look::Flake(_));
+    for elemental in [0x0200_0CAC, 0x0200_18F5] {
+        let l = looks(elemental, None);
+        assert!(
+            !l.is_empty() && l.iter().all(volume),
+            "{elemental:#X}: {l:?}"
+        );
+    }
+    let script = assets
+        .setup(DataId(0x0200_18F5))
+        .and_then(|s| s.default_script);
+    for (body, plays) in [
+        (0x0200_0D5F, None),
+        (0x0200_1482, None),
+        (0x0200_07DD, script),
+    ] {
+        let l = looks(body, plays);
+        assert!(!l.is_empty() && !l.iter().any(volume), "{body:#X}: {l:?}");
+    }
+}
+
+/// A knight wrapped in lightning (0x02000D60) lights what is round it in its sparks' violet, from the
+/// arcs jumping between them too while spells are enhanced, and one wrapped in fire (0x02001483) in
+/// its flames' orange, those drawn as retail's pictures; an archer with fire on one part (0x020012D1)
+/// keeps a body of fire.
+#[test]
+fn a_solid_bodys_sparks_and_flames_light_what_is_round_it() {
+    use pyreal_engine::puffs::{picture, picture_half};
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let assets: Arc<dyn AnimAssets> = Arc::new(DatAnimAssets::new(Arc::clone(&store)));
+    let run =
+        |setup: u32, spells: bool| -> (Vec<pyreal_engine::lamps::Lamp>, usize, usize, usize) {
+            let mut d = MotionDriver::new(Arc::clone(&assets));
+            assert!(d.set_setup(assets.setup(DataId(setup)).expect("the setup")));
+            d.env.in_cell = true;
+            let frame = Frame::new(Vec3::new(30.0, 40.0, 12.0), Quat::IDENTITY);
+            for k in 0..120 {
+                d.env.position = Position::new(CellId(0x1134_0025), frame);
+                d.cur_time = ServerTime(1000.0 + f64::from(k) / 60.0);
+                d.update_parts(&frame);
+                d.update_scripts();
+                d.update_particles(true);
+            }
+            let mut p = Particles {
+                smoke: true,
+                fire_bodies: true,
+                spells,
+                clock: 1002.0,
+                ..Particles::default()
+            };
+            for e in d.particles.iter() {
+                let id = pyreal_engine::particles::sprite_of(&e.info);
+                let (size, colour, slender) = picture(&store, id);
+                p.sprites.insert(
+                    id.0,
+                    Some(pyreal_engine::particles::Sprite {
+                        mesh: pyreal_engine::scene::MeshId(0),
+                        draws: vec![pyreal_engine::scene::Draw {
+                            first_index: 0,
+                            index_count: 0,
+                            material: 0,
+                            pipeline: pyreal_engine::scene::PipelineKind::Additive,
+                            marks: pyreal_engine::object_shaders::Effects::NONE,
+                        }],
+                        mode: 0,
+                        reach: 100.0,
+                        tone: pyreal_engine::lamps::tone(&store, id),
+                        size,
+                        colour,
+                        slender,
+                        half: picture_half(&store, id),
+                        bound: 1.0,
+                        fire: pyreal_engine::body_fire::fire_picture(&store, id),
+                        glow: None,
+                        soft: false,
+                        beam: None,
+                        spark: pyreal_engine::bolts::lightning_picture(&store, id),
+                    }),
+                );
+            }
+            let none = (Vec::new(), Vec::new());
+            let eye = glam::Vec3::new(30.0, 35.0, 13.0);
+            // Four seconds of frames, each gathered and collected as the game does (collecting drops
+            // the arcs that are over): the frame with the most lamps, and the arcs thrown in all.
+            let (mut most, mut fires, mut drawn) = (Vec::new(), 0, 0);
+            let mut arcs = std::collections::HashSet::new();
+            for _ in 0..120 {
+                p.clock += 1.0 / 30.0;
+                (p.glow_lamps, p.fires, p.external) = Default::default();
+                p.gather(&d, OUTSIDE, glam::Vec3::ZERO, eye, false, false, &none);
+                (fires, drawn) = (p.fires.len(), p.external.len());
+                assert!(p.strikes.len() <= pyreal_engine::spell_lightning::WORN_MOST);
+                arcs.extend(p.strikes.keys().copied());
+                if p.glow_lamps.len() > most.len() {
+                    most.clone_from(&p.glow_lamps);
+                }
+                p.collect(eye, &[], |_| true);
+            }
+            (most, fires, drawn, arcs.len())
+        };
+    let (steady, fires, drawn, arcs) = run(0x0200_0D60, false);
+    assert!(steady.len() == pyreal_engine::glow::WORN_LAMPS && fires == 0 && drawn > 0);
+    assert_eq!(arcs, 0);
+    let (storm, _, sparks, arcs) = run(0x0200_0D60, true);
+    assert!(
+        arcs > pyreal_engine::spell_lightning::WORN_MOST,
+        "{arcs} arcs"
+    );
+    assert!(storm.len() > steady.len(), "{} lamps", storm.len());
+    assert_eq!(sparks, drawn, "retail's sparks stay");
+    assert!(storm
+        .iter()
+        .all(|l| l.colour.z > l.colour.x && l.colour.x > l.colour.y));
+    let (burning, fires, drawn, arcs) = run(0x0200_1483, true);
+    assert_eq!(arcs, 0);
+    assert!(burning.len() == pyreal_engine::glow::WORN_LAMPS && fires == 0 && drawn > 0);
+    assert!(burning
+        .iter()
+        .all(|l| l.colour.x > l.colour.y && l.colour.y > l.colour.z));
+    let (archer, fires, ..) = run(0x0200_12D1, true);
+    assert!(archer.is_empty() && fires == 1, "{} {fires}", archer.len());
 }

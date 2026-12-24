@@ -10,6 +10,13 @@
 // reaches (metres) and shares of that.
 const BOLT_GAIN: f32 = 9.0;
 const BOLT_GLOW: vec4<f32> = vec4<f32>(0.12, 0.5, 0.9, 0.4);
+// The core width under which a channel is a fine arc over a body, metres: how far its glow reaches,
+// over that width, its glow's share, and how near what stands behind it it still shows, metres.
+const BOLT_FINE: f32 = 0.014;
+const BOLT_FINE_GLOW: vec2<f32> = vec2<f32>(3.5, 0.3);
+const BOLT_FINE_FADE: f32 = 0.03;
+// How white a core burns, and a fine arc's.
+const BOLT_WHITE: vec2<f32> = vec2<f32>(0.85, 0.5);
 // How far round a strike's chord its light is whole inside the cloud, metres, and how far it
 // carries past that.
 const BOLT_LIGHT_CORE: f32 = 0.9;
@@ -54,6 +61,11 @@ struct BoltOut {
     @location(4) @interpolate(flat) seen: f32,
 }
 
+// The reach (metres) and share of the narrow glow round a core `w` wide.
+fn bolt_narrow(w: f32) -> vec2<f32> {
+    return select(BOLT_GLOW.xz, BOLT_FINE_GLOW * vec2<f32>(w, 1.0), w < BOLT_FINE);
+}
+
 @vertex
 fn vs_bolt(@builtin(vertex_index) vi: u32, @builtin(instance_index) i: u32) -> BoltOut {
     let r = particles[i];
@@ -69,7 +81,7 @@ fn vs_bolt(@builtin(vertex_index) vi: u32, @builtin(instance_index) i: u32) -> B
     side = normalize(side);
     // As wide as its glow reaches (a fine piece its narrow glow, a glow's piece its wide one), and
     // a few pixels however far it is.
-    let reach = select(BOLT_GLOW.x, BOLT_GLOW.y, r.m0.w < 0.0);
+    let reach = select(bolt_narrow(r.m0.w).x, BOLT_GLOW.y, r.m0.w < 0.0);
     let half = max(reach * BOLT_CARD, distance(frame.camera.xyz, mid) * 0.006);
     let corners = array<vec2<f32>, 6>(vec2<f32>(-1.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
                                       vec2<f32>(-1.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0));
@@ -131,9 +143,12 @@ fn bolt_seen(in: BoltOut) -> vec4<f32> {
         glow = BOLT_GLOW.w * bolt_line(in.at.x, in.at.y, len, BOLT_GLOW.y);
     } else {
         core = bolt_line(in.at.x, in.at.y, len, w);
-        glow = BOLT_GLOW.z * bolt_line(in.at.x, in.at.y, len, BOLT_GLOW.x);
+        let narrow = bolt_narrow(in.shape.y);
+        glow = narrow.y * bolt_line(in.at.x, in.at.y, len, max(narrow.x, w));
     }
-    var c = (mix(in.colour, vec3<f32>(1.0), 0.85) * core + in.colour * glow) * BOLT_GAIN * in.shape.z * in.shape.w;
+    let fine = in.shape.y >= 0.0 && in.shape.y < BOLT_FINE;
+    let white = select(BOLT_WHITE.x, BOLT_WHITE.y, fine);
+    var c = (mix(in.colour, vec3<f32>(1.0), white) * core + in.colour * glow) * BOLT_GAIN * in.shape.z * in.shape.w;
     c *= in.seen;
     // It fades where it meets what stands behind it, and into the fog.
     let px = vec2<i32>(in.clip.xy);
@@ -142,7 +157,7 @@ fn bolt_seen(in: BoltOut) -> vec4<f32> {
         let ndc = vec2<f32>(in.clip.x / frame.params.z * 2.0 - 1.0, 1.0 - in.clip.y / frame.params.w * 2.0);
         let h = frame.inv_view_proj * vec4<f32>(ndc, dz, 1.0);
         let behind = view_depth_at(h.xyz / h.w) - view_depth_at(in.world);
-        c *= clamp(behind / 0.3, 0.0, 1.0);
+        c *= clamp(behind / select(0.3, BOLT_FINE_FADE, fine), 0.0, 1.0);
     }
     c *= 1.0 - fog_amount(distance(in.world.xy, frame.camera.xy));
     return vec4<f32>(c, 1.0);

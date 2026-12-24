@@ -67,6 +67,8 @@ pub struct Sprite {
     pub soft: bool,
     /// It is a rod of light, drawn as a beam where its emitter holds it still ([`crate::beams`]).
     pub beam: Option<crate::beams::Beam>,
+    /// The colour of the lightning it pictures, if it does ([`crate::bolts::lightning_picture`]).
+    pub spark: Option<Vec3>,
 }
 
 impl Sprite {
@@ -1572,8 +1574,10 @@ impl Particles {
                 }
             })
             .collect();
+        let solid = crate::puffs::solid_body(driver);
+        let wrapped = self.fire_bodies && crate::roles::wrapped(driver, &roles);
         // A molten body's fire is its glowing cracks: its flames are left out.
-        if self.fire_bodies && !crate::body_fire::molten_core(driver) {
+        if self.fire_bodies && !wrapped && !crate::body_fire::molten_core(driver) {
             let burning = driver
                 .particles
                 .iter()
@@ -1599,8 +1603,13 @@ impl Particles {
             self.spell_ring(driver, cell, eye, stands);
             self.rolling_death(driver, cell, eye, stands);
         }
+        let pictured = |r: Role| solid && r == Role::Volume(crate::puffs::SNOW);
         // A body with a volume has lightning in it ([`crate::bolts`]).
-        let clouded = self.smoke && roles.iter().any(|r| matches!(r, Some(Role::Volume(_))));
+        let clouded = self.smoke
+            && roles
+                .iter()
+                .flatten()
+                .any(|&r| matches!(r, Role::Volume(_)) && !pictured(r));
         // A frost elemental's sparkles are glints in its snow: they light nothing round it.
         let snowy = self.smoke
             && roles
@@ -1612,16 +1621,26 @@ impl Particles {
         // The creature's lamps, its light's and its acid's: where each is, weighed by its
         // emitters, and its colour.
         let mut lamps = [(Vec3::ZERO, Vec3::ZERO, 0.0f32); 2];
+        // The sparks and flames a solid body wears: where they are, and their colour.
+        let mut sparks = (Vec::new(), Vec3::ZERO);
+        // Where the sparks it wears are now, for the arcs between them.
+        let mut worn: Vec<Vec3> = Vec::new();
         for (e, role) in driver.particles.iter().zip(&roles) {
             let id = sprite_of(&e.info).0;
             let (Some(role), Some(Some(sprite))) = (*role, self.sprites.get(&id)) else {
                 continue;
             };
+            let flame = match role {
+                Role::Fire(c) if wrapped => Some(c),
+                _ => None,
+            };
+            let shaped = self.smoke && !pictured(role) && flame.is_none();
             let role = match role {
+                Role::Fire(_) if wrapped => Role::Picture,
                 Role::Fire(_) if self.fire_bodies => continue,
                 Role::Fire(_) => crate::roles::lone(sprite, &e.info),
                 Role::Bolt if !clouded => crate::roles::lone(sprite, &e.info),
-                Role::Volume(_) if !self.smoke => Role::Picture,
+                Role::Volume(_) if !shaped => Role::Picture,
                 Role::Blob(crate::spell_acid::KIND) if !self.spells => Role::Picture,
                 r => r,
             };
@@ -1654,6 +1673,18 @@ impl Particles {
                     self.strikes.insert(seed, s);
                 }
                 continue;
+            }
+            let spark = crate::roles::spark(sprite, &e.info).filter(|_| solid && self.smoke);
+            if let Some(c) = flame.or(spark).filter(|_| !e.stopped) {
+                let o = e.object_origin;
+                sparks.0.push(Vec3::new(o.x, o.y, o.z) + offset);
+                sparks.1 += c;
+            }
+            if self.spells && spark.is_some() && !e.stopped {
+                worn.extend(e.live().map(|p| {
+                    let o = p.frame.origin;
+                    Vec3::new(o.x, o.y, o.z) + offset - stands
+                }));
             }
             let eyes = shadow && is_eye(e, sprite.additive());
             let (light, glow) = if eyes {
@@ -1707,7 +1738,7 @@ impl Particles {
                 Role::Volume(k) => Look::Puff(k),
                 Role::Glow(g) if !eyes => Look::Glow(g),
                 Role::Beam if self.beams => Look::Beam,
-                _ => look_of(sprite, &e.info, self.smoke),
+                _ => look_of(sprite, &e.info, shaped),
             };
             let look = match (tint, crate::sparks::mote(id)) {
                 (Some(tint), Some(mote)) => Look::Spark { tint, mote },
@@ -1914,6 +1945,11 @@ impl Particles {
                 }
             }
         }
+        let arcing =
+            !worn.is_empty() && stands.distance(eye) < crate::spell_lightning::WORN_DISTANCE;
+        if arcing {
+            self.worn_arcs(body, &worn, sparks.1);
+        }
         // Its strikes, each on its own clock, lasting after the particle that started it.
         let mut mine: Vec<(u32, f32, f32, bool)> = self
             .strikes
@@ -1933,9 +1969,36 @@ impl Particles {
             } else {
                 crate::bolts::flash(age, seed)
             } * strength;
-            let glow = crate::bolts::glow(age) * strength;
+            let mut glow = crate::bolts::glow(age) * strength;
+            // An arc over a solid body lights it from outside the limb it is on.
+            if arcing {
+                if let Some(s) = self.strikes.get(&seed) {
+                    let at = stands + (s.chord.0 + s.chord.1) * 0.5;
+                    self.glow_lamps
+                        .push(crate::glow::arc_lamp(at, (stands, cell), sparks.1, glow));
+                    glow = 0.0;
+                }
+            }
             self.struck
                 .push((self.gathered, stands, seed, flash, cell, glow));
+        }
+        if !sparks.0.is_empty() {
+            self.glow_lamps.extend(crate::glow::spark_lamps(
+                &sparks.0,
+                (stands, cell),
+                (
+                    sparks.1,
+                    if wrapped {
+                        crate::glow::FLAMES_SHARE
+                    } else if arcing {
+                        crate::glow::ARCING_SHARE
+                    } else {
+                        1.0
+                    },
+                ),
+                crate::body_fire::seed_of(driver),
+                self.clock,
+            ));
         }
         // A creature's light carries a magic light's lamp, its acid a wider green glow.
         for (k, (at, colour, weight)) in lamps.into_iter().enumerate() {
@@ -3146,6 +3209,29 @@ impl Particles {
                     (self.clock, sl::BURST_LIFE, body, sl::STRENGTH, true);
                 self.strikes.insert(s, arc);
             }
+        }
+    }
+
+    /// Throws the arcs that jump between the sparks a solid body wears
+    /// ([`crate::spell_lightning::worn_arc`]), at `worn` from where it stands.
+    fn worn_arcs(&mut self, body: usize, worn: &[Vec3], colour: Vec3) {
+        use crate::spell_lightning as sl;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // slots of time
+        let slot = (self.clock / sl::WORN_EVERY).max(0.0) as u64;
+        #[allow(clippy::cast_possible_truncation)] // a body's seed
+        let s = sl::arc_seed(body as u32, slot);
+        if self.strikes.contains_key(&s)
+            || self.strikes.len() >= crate::bolts::MOST
+            || self.strikes.values().filter(|s| s.body == body).count() >= sl::WORN_MOST
+        {
+            return;
+        }
+        if let Some(mut arc) = sl::worn_arc(s, worn, sl::arc_colour(colour)) {
+            #[allow(clippy::cast_precision_loss)] // slots of time
+            let born = slot as f64 * sl::WORN_EVERY;
+            (arc.born, arc.life, arc.body, arc.strength, arc.crackle) =
+                (born, sl::WORN_LIFE, body, sl::WORN_STRENGTH, true);
+            self.strikes.insert(s, arc);
         }
     }
 
@@ -4736,6 +4822,7 @@ pub fn prepare_sprite(
             glow: crate::glow::glow_of(store, gfx),
             soft: soft_edge(store, gfx),
             beam: crate::beams::beam_of(store, gfx),
+            spark: crate::bolts::lightning_picture(store, gfx),
         })
     });
     engine.particles.sprites.insert(gfx.0, sprite);

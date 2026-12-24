@@ -102,6 +102,54 @@ pub fn arc(seed: u32, head: Vec3, ahead: Vec3, scale: f32, colour: Vec3) -> Stri
     Strike::arc(seed, start, dir, len, colour)
 }
 
+/// How often a solid body wrapped in sparks throws an arc between them, seconds, the share of those
+/// it lets pass, how long one lasts, how strong it is, and the most it has alive.
+pub const WORN_EVERY: f64 = 0.13;
+const WORN_REST: f32 = 0.3;
+pub const WORN_LIFE: f32 = 0.34;
+pub const WORN_STRENGTH: f32 = 0.6;
+pub const WORN_MOST: usize = 4;
+/// How far apart the two sparks an arc joins may be, and how far out from the body it stands,
+/// shares of how far the sparks reach.
+const WORN_JUMP: (f32, f32) = (0.12, 0.45);
+const WORN_CLEAR: f32 = 0.05;
+/// How far off a body's arcs are thrown, metres.
+pub const WORN_DISTANCE: f32 = 60.0;
+
+/// The arc seeded `seed` over a solid body wearing sparks at `sparks`, from one to another near it,
+/// clear of the body, all relative to where it stands; `None` when it rests or none are near.
+#[must_use]
+pub fn worn_arc(seed: u32, sparks: &[Vec3], colour: Vec3) -> Option<Strike> {
+    if roll(seed, 6) < WORN_REST {
+        return None;
+    }
+    let (low, high) = sparks
+        .iter()
+        .fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(l, h), &s| {
+            (l.min(s), h.max(s))
+        });
+    let reach = (high - low).max_element();
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    let pick = |n: usize, salt| ((roll(seed, salt) * n as f32) as usize).min(n.saturating_sub(1));
+    let from = *sparks.get(pick(sparks.len(), 7))?;
+    let near: Vec<Vec3> = sparks
+        .iter()
+        .copied()
+        .filter(|s| {
+            let d = s.distance(from);
+            d >= WORN_JUMP.0 * reach && d <= WORN_JUMP.1 * reach && d > 1e-3
+        })
+        .collect();
+    let to = *near.get(pick(near.len(), 8))?;
+    let clear = |s: Vec3| s + s.with_z(0.0).normalize_or_zero() * WORN_CLEAR * reach;
+    let (from, to) = (clear(from), clear(to));
+    Some(Strike::fine(seed, from, to, colour))
+}
+
 /// How bright a spell's arc is at `age` (0 to 1 of its life): at its brightest at once, dying
 /// away, its brightness jumping as it crackles.
 #[must_use]
@@ -156,6 +204,32 @@ pub fn light(colour: Vec3) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_worn_arc_joins_two_sparks_near_each_other() {
+        // Eight sparks up a body 2 m tall, by turns on either side of it.
+        let sparks: Vec<Vec3> = (0..8u8)
+            .map(|k| {
+                Vec3::new(
+                    if k % 2 == 0 { 0.3 } else { -0.3 },
+                    0.0,
+                    f32::from(k) * 0.28,
+                )
+            })
+            .collect();
+        let arcs: Vec<Strike> = (0..200)
+            .filter_map(|k| worn_arc(arc_seed(7, k), &sparks, VIOLET))
+            .collect();
+        assert!((100..180).contains(&arcs.len()), "{} of 200", arcs.len());
+        for a in &arcs {
+            let len = a.chord.0.distance(a.chord.1);
+            assert!((0.2..1.3).contains(&len), "{len} m");
+            let near = |p: Vec3| sparks.iter().any(|s| s.distance(p) < 0.12);
+            assert!(near(a.chord.0) && near(a.chord.1));
+            assert!(a.chord.0.x.abs() > 0.3, "clear of the body");
+        }
+        assert!((0..50).all(|k| worn_arc(arc_seed(7, k), &sparks[..1], VIOLET).is_none()));
+    }
 
     #[test]
     fn an_arc_lashes_back_from_the_head() {

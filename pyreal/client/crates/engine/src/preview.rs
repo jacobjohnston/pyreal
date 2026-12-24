@@ -109,7 +109,7 @@ pub fn particles(
     let roles: Vec<Option<Role>> = driver.particles.iter().map(|e| particles.role(e)).collect();
     let mut made = PreviewParticles::default();
     // A molten body's fire is its glowing cracks: its flames are left out.
-    let fire_bodies = particles.fire_bodies;
+    let fire_bodies = particles.fire_bodies && !crate::roles::wrapped(driver, &roles);
     if fire_bodies && !crate::body_fire::molten_core(driver) {
         let burning = driver
             .particles

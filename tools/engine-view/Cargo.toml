@@ -24,6 +24,9 @@ pyreal-world-data.workspace = true
 pyreal-navigation.workspace = true
 # Motion commands for the bodies it places.
 pyreal-animation.workspace = true
+# A creature's object description, written and read as the wire carries it.
+pyreal-protocol.workspace = true
+pyreal-client-runtime.workspace = true
 # A character dressed as creation dresses one: the creation tables and their palette sets.
 pyreal-chargen.workspace = true
 pyreal-assets.workspace = true

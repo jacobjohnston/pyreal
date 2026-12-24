@@ -48,6 +48,18 @@ pub fn is_bolt(sprite: &Sprite, e: &pyreal_animation::data::ParticleEmitterInfo)
     sprite.additive() && sprite.slender && e.lifespan <= BOLT_LONGEST
 }
 
+/// Retail's picture of lightning, which its sparks of other colours share.
+const LIGHTNING: u32 = 0x0500_1726;
+
+/// The colour of picture `gid` if it is retail's lightning in any colour.
+#[must_use]
+pub fn lightning_picture(
+    store: &pyreal_dat::RetailDatStore,
+    gid: pyreal_primitives::DataId,
+) -> Option<Vec3> {
+    crate::body_fire::recoloured(store, gid, LIGHTNING)
+}
+
 /// A strike's strokes: when each comes (a share of its life, and how far a seed moves it) and how
 /// bright it is; how short a stroke's flash is (of its life); and the glow left after.
 const STROKES: [(f32, f32, f32); 3] = [(0.0, 0.0, 1.0), (0.22, 0.1, 0.75), (0.45, 0.15, 0.55)];
@@ -105,10 +117,11 @@ fn glow_along(path: &[Vec3], share: f32, out: &mut Vec<Piece>) {
 /// The shortest piece a channel is halved to, metres: a short strike is halved fewer times.
 const PIECE_LEAST: f32 = 0.15;
 
-/// How many times a channel `len` metres long is halved, at most `most`.
-fn splits(len: f32, most: u32) -> u32 {
+/// How many times a channel `len` metres long is halved, at most `most`, to pieces no shorter than
+/// `least`.
+fn splits(len: f32, most: u32, least: f32) -> u32 {
     let mut n = 1;
-    while n < most && len / f32::from(1u16 << n) > PIECE_LEAST {
+    while n < most && len / f32::from(1u16 << n) > least {
         n += 1;
     }
     n
@@ -119,6 +132,10 @@ const FORK_TURN: (f32, f32) = (0.45, 1.0);
 /// A channel's core width, metres, and a fork's share of its parent's width and brightness.
 const CORE: f32 = 0.045;
 const FORK_SHARE: f32 = 0.6;
+/// The core width and shortest piece of a fine arc ([`Strike::fine`]), metres. `bolts.wgsl` draws a
+/// core under its `BOLT_FINE` with a glow as fine.
+const FINE_CORE: f32 = 0.012;
+const FINE_PIECE: f32 = 0.04;
 
 /// One piece of a channel, relative to its body: its ends, its width and its brightness's share.
 /// A piece of no width ([`GLOW_ONLY`]) carries only the channel's wide glow, along a coarse run
@@ -213,7 +230,7 @@ impl Strike {
             },
         )
         .normalize_or(Vec3::NEG_Z);
-        Self::branch(&mut rng, start, dir, len, colour)
+        Self::branch(&mut rng, start, dir, len, colour, (CORE, PIECE_LEAST))
     }
 
     /// A spell's arc ([`crate::spell_lightning`]) seeded `seed` from `start` (relative to its
@@ -221,7 +238,8 @@ impl Strike {
     #[must_use]
     pub fn arc(seed: u32, start: Vec3, dir: Vec3, len: f32, colour: Vec3) -> Self {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9) | 1);
-        let mut s = Self::branch(&mut rng, start, dir.normalize_or(Vec3::NEG_Z), len, colour);
+        let dir = dir.normalize_or(Vec3::NEG_Z);
+        let mut s = Self::branch(&mut rng, start, dir, len, colour, (CORE, PIECE_LEAST));
         // In open air, with no cloud to scatter it, its wide glow is a faint haze.
         for p in s.pieces.iter_mut().filter(|p| p.width == GLOW_ONLY) {
             p.share *= ARC_GLOW;
@@ -229,23 +247,42 @@ impl Strike {
         s
     }
 
-    /// The channel from `start` along `dir`, `len` metres, with its forks.
-    fn branch(rng: &mut Rng, start: Vec3, dir: Vec3, len: f32, colour: Vec3) -> Self {
+    /// A thin arc seeded `seed` from `from` to `to` (relative to its body), close over what it
+    /// crosses: finely jagged, with no wide glow.
+    #[must_use]
+    pub fn fine(seed: u32, from: Vec3, to: Vec3, colour: Vec3) -> Self {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9) | 1);
+        let (dir, len) = (to - from).normalize_and_length();
+        let mut s = Self::branch(&mut rng, from, dir, len, colour, (FINE_CORE, FINE_PIECE));
+        s.pieces.retain(|p| p.width != GLOW_ONLY);
+        s
+    }
+
+    /// The channel from `start` along `dir`, `len` metres, with its forks, its core
+    /// `core` wide and its pieces no shorter than `least`.
+    fn branch(
+        rng: &mut Rng,
+        start: Vec3,
+        dir: Vec3,
+        len: f32,
+        colour: Vec3,
+        (core, least): (f32, f32),
+    ) -> Self {
         let end = start + dir * len;
         let mut pieces = Vec::new();
-        let main = channel(rng, start, end, splits(len, SPLITS));
+        let main = channel(rng, start, end, splits(len, SPLITS, least));
         for w in main.windows(2) {
             pieces.push(Piece {
                 a: w[0],
                 b: w[1],
-                width: CORE,
+                width: core,
                 share: 1.0,
             });
         }
         glow_along(&main, 1.0, &mut pieces);
         // Forks from its joints, each a shorter channel turned off the main one, with forks of
         // their own now and then.
-        let mut forks = vec![(main, CORE, 1.0f32, 0u32)];
+        let mut forks = vec![(main, core, 1.0f32, 0u32)];
         while let Some((path, width, share, depth)) = forks.pop() {
             if depth >= 2 {
                 continue;
@@ -266,7 +303,7 @@ impl Strike {
                     rng,
                     path[k],
                     path[k] + fdir * flen,
-                    splits(flen, FORK_SPLITS - depth),
+                    splits(flen, FORK_SPLITS - depth, least),
                 );
                 let (fw, fs) = (width * FORK_SHARE, share * FORK_SHARE);
                 for w in fpath.windows(2) {

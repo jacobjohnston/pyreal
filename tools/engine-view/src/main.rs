@@ -5,7 +5,8 @@
 //! `pyreal-primitives` (the ids of objects a report names), `pyreal-world-data` (the region and
 //! the animation assets), `pyreal-animation` (motion commands), `pyreal-chargen` with
 //! `pyreal-assets` (a character dressed as creation dresses one), `pyreal-navigation` (the
-//! passable land overlay) and `pyreal-machine-lock` (a headless run's heavy hold on the machine). **Used by** nothing; people run it to work on the
+//! passable land overlay), `pyreal-protocol` with `pyreal-client-runtime` (a creature's object
+//! description, read as the client reads it) and `pyreal-machine-lock` (a headless run's heavy hold on the machine). **Used by** nothing; people run it to work on the
 //! engine.
 //!
 //! **Must never** be depended on by the client: it is a development viewer.
@@ -83,7 +84,9 @@
 //! settings (`stance`, `motion`, `facing`, `time`, `stride`, `swing` (RADIUS,DEG_PER_SECOND: swung
 //! round where it was put, its length pointing out, as a weapon in a swing), `dress`, `wear`, `script`,
 //! `translucency`, `state` (the weenie's state word, hex: without lighting on, 0x800, its lights are off), `placement` (the description's, 103 for an item on a house hook), `lift`, metres over the ground it keeps as it walks, `fall`, metres a second it climbs beside its stride, facing along its flight, `table` (its weenie's script table), `launch` (its Launch script's intensity, played as it is made) and `preroll` (seconds its default script runs first)) win over those flags
-//! for it alone; `fade` fades every part as the close camera fades the player; `appear` and
+//! for it alone; `base` (a palette), `sub` (PALETTE:OFFSET:LENGTH) and `part` (INDEX:MODEL), the last
+//! two repeated, are a creature's own palette and part rows, sent through the object description's
+//! wire form and printed part by part; `fade` fades every part as the close camera fades the player; `appear` and
 //! `vanish` (seconds into the clip) have it come into view and be deleted as a server object is;
 //! `hit` has it stop there, hidden as a spell's impact hides it, and play its Explode script.
 //! `hidden=1` marks its weenie hidden from the interface, so `--select` and `--hover` pass it by.

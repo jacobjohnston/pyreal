@@ -112,6 +112,91 @@ pub fn carried_source(colour: Vec3, held: bool) -> crate::lamps::LampSource {
     }
 }
 
+/// How many lamps light from the flames or sparks a solid body wears, how long each stays with one
+/// (seconds), and how far out from the body's middle it stands, metres: past the limb it is on.
+pub const WORN_LAMPS: usize = 3;
+const WORN_STAY: f64 = 0.9;
+const WORN_OUT: f32 = 0.6;
+/// The light of the sparks or flames a solid body wears, all its lamps' together.
+const SPARKS_INTENSITY: f32 = 1.2 * LAMP_INTENSITY;
+/// The share of it small flames give.
+pub const FLAMES_SHARE: f32 = 0.35;
+/// The share of it sparks keep where arcs light the body too, and an arc's at a full flash.
+pub const ARCING_SHARE: f32 = 0.3;
+const ARC_SHARE: f32 = 1.3;
+
+/// Where the light of what a solid body wears at `spots` stands at `now`, and each lamp's share of
+/// it: a lamp swells and fades at one spot, then moves to another, the shares always one together.
+/// `middle` is the body's, `seed` its own.
+#[must_use]
+pub fn worn(spots: &[Vec3], middle: Vec3, seed: u32, now: f64) -> [(Vec3, f32); WORN_LAMPS] {
+    std::array::from_fn(|k| {
+        #[allow(clippy::cast_precision_loss)] // a few lamps
+        let turn = now / WORN_STAY + k as f64 / WORN_LAMPS as f64;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // any number will do
+        let (stay, along, lamp) = (turn.floor() as i64 as u32, turn.fract() as f32, k as u32);
+        let mut h = seed ^ stay.wrapping_mul(0x9E37_79B9) ^ lamp.wrapping_mul(0x85EB_CA6B);
+        h = (h ^ h >> 15).wrapping_mul(0x2C1B_3C6D);
+        h ^= h >> 13;
+        let at = spots
+            .get(h as usize % spots.len().max(1))
+            .map_or(middle, |s| {
+                *s + ((*s - middle) * Vec3::new(1.0, 1.0, 0.0)).normalize_or_zero() * WORN_OUT
+            });
+        let swell = pyreal_primitives::num::math::sinf(along * std::f32::consts::PI);
+        (at, swell * swell / 1.5)
+    })
+}
+
+/// The lamps ([`worn`]) of a solid body's sparks or flames in `colour`, `share` as strong as sparks',
+/// crackling.
+#[must_use]
+pub fn spark_lamps(
+    spots: &[Vec3],
+    (middle, cell): (Vec3, u32),
+    (colour, share): (Vec3, f32),
+    seed: u32,
+    now: f64,
+) -> [crate::lamps::Lamp; WORN_LAMPS] {
+    use pyreal_primitives::num::math::sinf;
+    #[allow(clippy::cast_possible_truncation)] // seconds of a crackle
+    let t = (now % 1000.0) as f32 + (seed & 0xFF) as f32;
+    let crackle = 1.0 + 0.35 * sinf(t * 23.0) * sinf(t * 8.7);
+    worn(spots, middle, seed, now).map(|(at, part)| {
+        let source = crate::lamps::LampSource {
+            intensity: SPARKS_INTENSITY * share * part * crackle,
+            ..carried_source(colour, false)
+        };
+        let at = glam::Affine3A::from_translation(at);
+        // Their own colour, unpaled, as a held crystal's.
+        crate::lamps::Lamp {
+            colour: source.colour,
+            ..crate::lamps::place(&source, &at, cell, u32::MAX)
+        }
+    })
+}
+
+/// The lamp of an arc over a solid body in `colour`, `glow` as [`crate::bolts::glow`] has it: out
+/// from the body's `middle` past `at`, where the arc is.
+#[must_use]
+pub fn arc_lamp(
+    at: Vec3,
+    (middle, cell): (Vec3, u32),
+    colour: Vec3,
+    glow: f32,
+) -> crate::lamps::Lamp {
+    let out = ((at - middle) * Vec3::new(1.0, 1.0, 0.0)).normalize_or_zero() * WORN_OUT;
+    let source = crate::lamps::LampSource {
+        intensity: SPARKS_INTENSITY * ARC_SHARE * glow,
+        ..carried_source(colour, false)
+    };
+    let at = glam::Affine3A::from_translation(at + out);
+    crate::lamps::Lamp {
+        colour: source.colour,
+        ..crate::lamps::place(&source, &at, cell, u32::MAX)
+    }
+}
+
 /// `lamp` as a held thing's light: its sprite's own `colour`, unpaled, so a purple crystal lights
 /// purple.
 #[must_use]
@@ -247,6 +332,25 @@ pub fn measure(w: u32, h: u32, px: &[u8]) -> Option<Glow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The lamps of what a solid body wears share one light at every moment, each standing past a
+    /// spot that is lit, and move on from spot to spot.
+    #[test]
+    fn worn_lamps_share_one_light_and_move_from_spot_to_spot() {
+        let spots = [Vec3::X, Vec3::Y, -Vec3::X, Vec3::new(0.0, -1.0, 1.0)];
+        let mut stood = std::collections::BTreeSet::new();
+        for k in 0..400 {
+            let lamps = worn(&spots, Vec3::ZERO, 7, f64::from(k) * 0.05);
+            let sum: f32 = lamps.iter().map(|l| l.1).sum();
+            assert!((sum - 1.0).abs() < 1e-4, "{sum}");
+            for (at, _) in lamps {
+                let near = |s: &Vec3| (s.distance(at) - WORN_OUT).abs() < 1e-4;
+                stood.insert(spots.iter().position(near).expect("past a spot"));
+            }
+        }
+        assert_eq!(stood.len(), spots.len());
+        assert!(worn(&[], Vec3::Z, 7, 3.0).iter().all(|l| l.0 == Vec3::Z));
+    }
 
     /// A held thing's light (Ethangar's Staff's crystal) lights a quarter as brightly as a
     /// creature's, over the same reach, in its own colour, and says so to the outdoor shading.

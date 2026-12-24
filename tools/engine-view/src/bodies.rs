@@ -79,6 +79,8 @@ pub struct Pose {
     pub swing: Option<(f32, f32)>,
     pub dress: Vec<Dress>,
     pub wear: Vec<Dress>,
+    /// The object description the server sends for it, in place of a dress.
+    pub look: pyreal_protocol::types::ObjDesc,
     /// Scripts played on it (a spell's cast) that far into the clip, seconds.
     pub scripts: Vec<(u32, f64)>,
     /// Metres over the ground, kept as it walks (a missile in flight).
@@ -114,7 +116,8 @@ pub struct Pose {
 }
 
 /// A body spec's `;KEY=VALUE` tail (`stance`, `motion`, `facing`, `time`, `stride`, `swing`, `dress`,
-/// `wear`, `script=SCRIPT@SECONDS`, the last three repeated, `lift`, `fall`, `table`, `launch`, `preroll`, `translucency`, `state`, `fade`,
+/// `wear`, `script=SCRIPT@SECONDS`, the last three repeated, `base=PALETTE`, `sub=PALETTE:OFFSET:LENGTH`
+/// and `part=INDEX:MODEL` (a creature's own palette and part rows, the last two repeated), `lift`, `fall`, `table`, `launch`, `preroll`, `translucency`, `state`, `fade`,
 /// `appear`, `vanish`, `hit`, `dissolve`, `id`, `placement`, `wcid`, `hidden`), split from the rest.
 fn pose(spec: &str) -> Result<(&str, Pose), String> {
     let mut it = spec.split(';');
@@ -158,6 +161,9 @@ fn pose(spec: &str) -> Result<(&str, Pose), String> {
             }
             "dress" => p.dress.push(dress(v)?),
             "wear" => p.wear.push(dress(v)?),
+            "base" => p.look.palette_id = hex(v)?,
+            "sub" => p.look.subpalettes.push(sub_palette(v)?),
+            "part" => p.look.anim_part_changes.push(part_change(v)?),
             "script" => {
                 let (id, at) = v.split_once('@').ok_or("script takes SCRIPT@SECONDS")?;
                 p.scripts.push((hex(id)?, f64::from(n(at)?)));
@@ -166,6 +172,58 @@ fn pose(spec: &str) -> Result<(&str, Pose), String> {
         }
     }
     Ok((head, p))
+}
+
+/// `PALETTE:OFFSET:LENGTH`, the offset and length as the server's row and the wire hold them.
+fn sub_palette(s: &str) -> Result<pyreal_protocol::types::Subpalette, String> {
+    let byte = |v: &str| v.trim().parse::<u8>().map_err(|e| format!("{v}: {e}"));
+    let [id, offset, length] = s.split(':').collect::<Vec<_>>()[..] else {
+        return Err(format!("{s}: a sub-palette is PALETTE:OFFSET:LENGTH"));
+    };
+    Ok(pyreal_protocol::types::Subpalette {
+        sub_id: hex(id)?,
+        offset: byte(offset)?,
+        num_colors: byte(length)?,
+    })
+}
+
+/// `INDEX:MODEL`.
+fn part_change(s: &str) -> Result<pyreal_protocol::types::AnimPartChange, String> {
+    let (index, id) = s
+        .split_once(':')
+        .ok_or(format!("{s}: a part change is INDEX:MODEL"))?;
+    Ok(pyreal_protocol::types::AnimPartChange {
+        part_index: index.trim().parse().map_err(|e| format!("{index}: {e}"))?,
+        part_id: hex(id)?,
+    })
+}
+
+/// `look` written as the server writes it and read back as the client reads it off the wire.
+fn described(look: &pyreal_protocol::types::ObjDesc) -> Result<ObjDesc, String> {
+    use pyreal_protocol::archive::{Reader, Writer};
+    let mut w = Writer::new();
+    look.write(&mut w).map_err(|e| e.to_string())?;
+    let bytes = w.into_inner();
+    let read = pyreal_protocol::types::ObjDesc::read(&mut Reader::new(&bytes))
+        .map_err(|e| e.to_string())?;
+    println!("description: {} bytes, {read:02X?}", bytes.len());
+    Ok(pyreal_client_runtime::movement::to_anim_objdesc(&read))
+}
+
+/// Prints each part's model, base palette and whether the description's colours reach it.
+fn report_look(driver: &pyreal_animation::driver::MotionDriver) {
+    for (i, p) in driver.part_array.parts.iter().enumerate() {
+        let shifted = p
+            .surface_overrides
+            .as_ref()
+            .is_some_and(|s| s.shift_palette.is_some());
+        println!(
+            "part {i}: {} base palette {}{}",
+            p.gfxobj_id,
+            p.original_palette_id,
+            if shifted { ", recoloured" } else { "" }
+        );
+    }
 }
 
 fn hex(s: &str) -> Result<u32, String> {
@@ -524,7 +582,10 @@ pub fn make(
     ));
     let (setup, od, table, scale) = match spec.kind {
         Kind::Setup(s, t) => {
-            let od = if !worn.is_empty() {
+            let look = &spec.pose.look;
+            let od = if *look != pyreal_protocol::types::ObjDesc::default() {
+                Some(described(look)?)
+            } else if !worn.is_empty() {
                 let own = assets
                     .setup(DataId(s))
                     .map(|d| d.parts.clone())
@@ -557,6 +618,9 @@ pub fn make(
         "{setup}: the setup or one of its parts will not load"
     ))?;
     body.wcid = spec.pose.wcid;
+    if spec.pose.look != pyreal_protocol::types::ObjDesc::default() {
+        report_look(&body.driver);
+    }
     if let Some(t) = table.filter(|t| t.0 != 0) {
         if !body.driver.set_motion_table(t) {
             return Err(format!("{t}: the motion table will not load"));
