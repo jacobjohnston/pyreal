@@ -457,12 +457,13 @@ fn sort_by_is_a_list_of_the_four_orders() {
         let row = b.h.max(24.0 * k);
         Rect::new(b.x, b.bottom() + 5.0 * k + i * row, b.w, row)
     };
-    let mut now = "Sorted by Nearest";
+    // It opens by level.
+    let mut now = "Sorted by Level";
     for (i, (name, sort)) in [
-        (1.0, ("Sorted by Level", Sort::Level)),
+        (0.0, ("Sorted by Nearest", Sort::Nearest)),
         (2.0, ("Sorted by Name", Sort::Name)),
         (3.0, ("Sorted by Title", Sort::Title)),
-        (0.0, ("Sorted by Nearest", Sort::Nearest)),
+        (1.0, ("Sorted by Level", Sort::Level)),
     ] {
         let b = part(&h, now).expect("the box shows the order");
         click(&mut h, &state, b);
@@ -505,10 +506,10 @@ fn not_found_navigate_and_show_on_map_act_on_their_row() {
         part(&h, "Holtburg").is_none(),
         "the one found is not listed"
     );
-    let near = rows(
+    let listed = rows(
         &h.ui.windows.exploration,
         Shown::NotFound,
-        Sort::Nearest,
+        Sort::Level,
         state.here,
     );
     let go = part(&h, "Navigate").expect("the first row's Navigate");
@@ -522,7 +523,7 @@ fn not_found_navigate_and_show_on_map_act_on_their_row() {
             _ => None,
         })
         .expect("a plan is asked");
-    let (ns, ew) = near[0].at.expect("on the map");
+    let (ns, ew) = listed[0].at.expect("on the map");
     assert!(
         (to.0 - ns).abs() < 0.01 && (to.1 - ew).abs() < 0.01,
         "{to:?}"
@@ -574,11 +575,18 @@ fn only_the_row_a_journey_leads_to_reads_navigation() {
     let state = world();
     let mut h = session(None, &state);
     on_tab(&mut h, &state);
-    journey(&mut h, marker("Obsidian Span"), true);
+    let listed = rows(
+        &h.ui.windows.exploration,
+        Shown::All,
+        Sort::Level,
+        state.here,
+    );
+    let (to, beside) = (listed[0].name, listed[1].name);
+    journey(&mut h, marker(to), true);
     h.frame(&state);
-    let (label, on_the_way) = go(&h, "Obsidian Span");
+    let (label, on_the_way) = go(&h, to);
     assert_eq!(label, NAVIGATION);
-    let (label, other) = go(&h, "Peddler's Hut");
+    let (label, other) = go(&h, beside);
     assert_eq!(label, NAVIGATE);
     let labels = h.ui.windows.exploration_parts().iter();
     assert_eq!(labels.filter(|(n, _)| n == NAVIGATION).count(), 1);
@@ -597,9 +605,9 @@ fn only_the_row_a_journey_leads_to_reads_navigation() {
 
     let mut h = session(None, &state);
     on_tab(&mut h, &state);
-    journey(&mut h, marker("Obsidian Span"), false);
+    journey(&mut h, marker(to), false);
     h.frame(&state);
-    assert_eq!(go(&h, "Obsidian Span").0, NAVIGATE);
+    assert_eq!(go(&h, to).0, NAVIGATE);
 }
 
 /// Each marker has the level its surroundings' creatures ask for, a dungeon's by its own; a marker
@@ -734,8 +742,12 @@ fn nothing_on_the_tab_overlaps_at_any_scale() {
         );
         h.screen = screen;
         h.frame(&state);
-        journey(&mut h, marker("Obsidian Span"), true);
+        journey(&mut h, marker("Holtburg"), true);
         on_tab(&mut h, &state);
+        assert!(
+            part(&h, NAVIGATION).is_some(),
+            "the row travelled to is shown"
+        );
         let k = h.ui.layout_scale(screen);
         let (_, window) =
             h.ui.windows

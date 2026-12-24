@@ -39,9 +39,9 @@ pub enum Shown {
 /// The order they are listed in.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Sort {
-    #[default]
     Nearest,
     /// The lowest first, those with no level last.
+    #[default]
     Level,
     Name,
     Title,

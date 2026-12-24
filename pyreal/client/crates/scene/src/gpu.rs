@@ -260,6 +260,22 @@ pub fn nav_mark_draw(
     }
 }
 
+/// Where a navigation mark in `cell`, at `at` in render space, is laid: over the water, as a route
+/// recorded wading lies at the feet under it. With the character in a dungeon (`sealed`) it stays,
+/// as a route file names a dungeon's floor by the land cell over it, often the sea's.
+#[must_use]
+pub fn nav_mark_place(
+    land: Option<&pyreal_engine::land::LandField>,
+    cell: pyreal_primitives::CellId,
+    at: glam::Vec3,
+    sealed: bool,
+) -> glam::Vec3 {
+    match land {
+        Some(l) if cell.is_outdoor() && !sealed => l.over_water(at),
+        _ => at,
+    }
+}
+
 /// Keep the frame's own ambient light for the plugins, the room's in one sealed from the sky, and
 /// lay the floor a plugin asked for under it.
 fn floor_ambient(light: SkyLight, open_to_sky: bool, look: &Look) -> SkyLight {
@@ -2142,16 +2158,16 @@ impl SceneRenderer {
         self.engine.renderer.land_shade = self.land_shade.frame(ws.character.as_ref(), offset);
         // The navigation marks, where the character's own frame puts their places.
         self.engine.renderer.nav.clear();
+        let sealed = ws.character.as_ref().is_some_and(|c| {
+            let cell = c.position().cell;
+            !cell.is_outdoor() && !ws.cell_seen_outside(cell)
+        });
         for m in &self.nav_marks {
             let at = ws.character.as_ref().map_or_else(
                 || bridge.point_of(&m.at, ws),
                 |c| crate::bridge::frame_point(&c.render_frame_of(m.at)) + offset,
             );
-            // A route recorded wading lies at the feet, under the water it is drawn on.
-            let at = match &self.engine.land {
-                Some(l) if m.at.cell.is_outdoor() => l.over_water(at),
-                _ => at,
-            };
+            let at = nav_mark_place(self.engine.land.as_ref(), m.at.cell, at, sealed);
             if !self.engine.renderer.nav.push(nav_mark_draw(m, at)) {
                 break;
             }
@@ -4226,6 +4242,33 @@ mod tests {
                 code
             );
         }
+    }
+
+    /// A route file's point on a dungeon's floor under the sea stays on the floor, and one recorded
+    /// wading lies on the water.
+    #[test]
+    fn a_dungeon_routes_marks_stay_on_its_floor_under_the_sea() {
+        use pyreal_engine::land::{BlockLand, LandField};
+        let mut sea = LandField::new((0, 0xAD), (1, 1), glam::Vec2::ZERO);
+        sea.add_block(&BlockLand {
+            block: (0, 0xAD),
+            heights: [0.0; 81],
+            // Standing water (type 17) at every vertex.
+            terrain: [17 << 2; 81],
+            buildings: Vec::new(),
+            footprints: Vec::new(),
+            clearings: Vec::new(),
+            drawn: None,
+        });
+        sea.finish(&pyreal_engine::water::WaterTable::default());
+        let land_cell = pyreal_primitives::CellId(0x00AD_0015);
+        let height = |z: f32, sealed: bool| {
+            let at = glam::Vec3::new(72.0, 114.0, z);
+            super::nav_mark_place(Some(&sea), land_cell, at, sealed).z
+        };
+        assert!((height(-12.0, true) + 12.0).abs() < 1e-5);
+        assert!(height(-0.9, false).abs() < 1e-5);
+        assert!((height(3.0, false) - 3.0).abs() < 1e-5);
     }
 
     /// Capabilities listing `formats`, each with its colour spaces.
