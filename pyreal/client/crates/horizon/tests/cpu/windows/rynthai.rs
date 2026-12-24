@@ -400,6 +400,33 @@ fn run_with_nothing_on_starts_auto_heal_so_the_bot_runs_with_every_key_off() {
     );
 }
 
+/// After automation stopped itself its keys stay lit, one pressed out is left off, and Start
+/// asks for the rest alone.
+#[test]
+fn start_after_automation_stopped_itself_asks_for_what_waits() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    h.ui.windows.automation.view.run = RunState::Stopped;
+    h.ui.windows.automation.view.waiting = [BotFeature::Combat, BotFeature::Loot].into();
+    open(&mut h, &state);
+    let _ = h.ui.windows.automation.take_requests();
+    let r = control(&h, "key Combat");
+    click(&mut h, &state, r);
+    assert_eq!(
+        h.ui.windows.automation.take_requests(),
+        [AutomationRequest::Switch {
+            feature: BotFeature::Combat,
+            on: false
+        }]
+    );
+    let r = control(&h, "run");
+    click(&mut h, &state, r);
+    assert_eq!(
+        h.ui.windows.automation.take_requests(),
+        [AutomationRequest::Resume]
+    );
+}
+
 #[test]
 fn the_ranges_ask_the_client() {
     let state = in_world();
@@ -959,6 +986,86 @@ fn move_to_deleted_and_a_profiles_reload_ask_first() {
         h.ui.windows.automation.take_requests(),
         [named(NamedKind::Profile, NamedAct::Reload)]
     );
+}
+
+/// Import asks the host's picker for a file, hands the engine what was read, and keeps the marks
+/// the import set as this computer's settings; with no picker it is greyed.
+#[test]
+fn import_picks_another_tools_profile_for_the_engine() {
+    use pyreal_horizon::ui::panels::file_exchange::{FileRequest, Subject};
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    with_profiles(&mut h);
+    drawer_open(&mut h, &state, "tab files");
+    file_menu(&mut h, &state, "PROFILE", "Import");
+    assert!(h.ui.windows.exchange.requests.is_empty(), "no picker here");
+    h.ui.windows.exchange.can_browse = true;
+    h.ui.windows.rynthai.state.popup = None;
+    h.frame(&state);
+    file_menu(&mut h, &state, "PROFILE", "Import");
+    assert_eq!(
+        std::mem::take(&mut h.ui.windows.exchange.requests),
+        [FileRequest::Import(Subject::Profile, &["json", "usd"])]
+    );
+    assert!(h.ui.windows.automation.take_requests().is_empty());
+    for text in [
+        Ok("{}".to_owned()),
+        Err("That file is too large.".to_owned()),
+    ] {
+        h.ui.windows.exchange.file = "Mira.json".into();
+        h.ui.windows.exchange.reply = Some((Subject::Profile, text.clone()));
+        h.frame(&state);
+        assert_eq!(
+            h.ui.windows.automation.take_requests(),
+            [named(
+                NamedKind::Profile,
+                NamedAct::Import {
+                    file: "Mira.json".into(),
+                    text
+                }
+            )]
+        );
+    }
+    h.ui.windows.rynthai.imported_marks = vec![
+        ("NavRingThickness", 3.0),
+        ("NavLabelMode", 2.0),
+        ("NavGuideLine", 1.0),
+    ];
+    let out = h.frame(&state);
+    use pyreal_horizon::nav_marks::{GUIDE_KEY, LABELS_KEY, RING_KEY};
+    assert_eq!(
+        out.settings,
+        [(RING_KEY, "3"), (LABELS_KEY, "2"), (GUIDE_KEY, "true")]
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+    );
+    assert!(h.frame(&state).settings.is_empty(), "set once");
+}
+
+/// Not a claim: an instrument. With `PYREAL_UI_SHOTS` set, draws the Profile row's file menu open
+/// into `<PYREAL_UI_SHOTS>/rynthai-profile-menu.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_profile_file_menu_for_a_person_to_look_at() {
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let state = in_world();
+    let (mut h, art) = harness_and_art(ColourScheme::Horizon);
+    running(&mut h);
+    with_profiles(&mut h);
+    h.ui.windows.exchange.can_browse = true;
+    drawer_open(&mut h, &state, "tab files");
+    let r = control(&h, "file menu PROFILE");
+    click(&mut h, &state, r);
+    h.frame(&state);
+    let r = control(&h, "menu Import");
+    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    for _ in 0..90 {
+        h.frame(&state);
+    }
+    crate::ui_shots::write(&dir.join("rynthai-profile-menu.png"), &h, &art);
 }
 
 #[test]

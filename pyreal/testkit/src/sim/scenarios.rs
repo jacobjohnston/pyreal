@@ -1723,7 +1723,8 @@ fn metas_keep_vt_lines_off_chat(pace: &Pace) -> Report {
          \t\tDO:\tChat {/say never}\n",
     ));
     let mut sim = Sim::new(pace, spec);
-    sim.run_for(5.0);
+    // /ra loot waits 8 s for a corpse to open before it answers.
+    sim.run_for(10.0);
     let leaked: Vec<String> = sim
         .sent_at
         .iter()
@@ -1744,7 +1745,7 @@ fn metas_keep_vt_lines_off_chat(pace: &Pace) -> Report {
         .run
         .console("sim.meta")
         .iter()
-        .any(|l| l == "/ra loot on: no corpse or chest is open.");
+        .any(|l| l == "/ra loot on: no corpse or chest was opened.");
     sim.check(
         "the /ra line was answered with a line, not sent",
         dropped,
@@ -1910,7 +1911,10 @@ fn killer() -> MobSpec {
 
 fn death_recovery_walks_back(pace: &Pace) -> Report {
     let mut spec = fighter("death-recovery-walks-back");
-    spec.files = vec![("keep-hunting.toml".into(), "hours = 1\n".into())];
+    spec.files = vec![(
+        "keep-hunting.toml".into(),
+        "after_death = \"go_back\"\n".into(),
+    )];
     spec.me.lifestone = (41.60, 33.60);
     spec.me.drops_at_death = 2;
     spec.objects

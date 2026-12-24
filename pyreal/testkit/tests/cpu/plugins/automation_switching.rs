@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use pyreal_automation::Phase;
 use pyreal_plugin_api::{BotFeature, BotRule, WorldPolicy};
+use pyreal_plugin_host::automation::away::StaySafe;
 use pyreal_plugin_host::automation::files::named::{Act, Kind};
 use pyreal_plugin_host::automation::metas::MetaAsk;
 use pyreal_plugin_host::automation::Ask;
@@ -72,6 +73,17 @@ struct Left {
     on: Vec<BotFeature>,
     paused: bool,
     meta: bool,
+    /// A safety stop's line kept: Start Macro On Login leaves that run paused.
+    safety: bool,
+}
+
+impl Left {
+    /// As it comes back: Alba has Start Macro On Login on, Bryn off.
+    fn at_login(mut self, starts: bool) -> Self {
+        let any = self.paused || self.meta || !self.on.is_empty();
+        self.paused = self.safety || (any && !starts);
+        self
+    }
 }
 
 struct Trip {
@@ -98,6 +110,7 @@ impl Trip {
                 .collect(),
             paused: matches!(n.engine.phase(), Phase::Paused { until: None }),
             meta: n.engine.meta().is_some(),
+            safety: false,
         }
     }
 
@@ -142,6 +155,10 @@ impl Trip {
         assert_eq!(n.character, NAMES[at.1]);
         let now = self.now();
         let left = self.left.get(&at).cloned().unwrap_or_default();
+        let left = Left {
+            safety: false,
+            ..left.at_login(at.1 == 0)
+        };
         assert_eq!(now, left, "{}: {:#?}", Self::mark(at), self.notes);
         self.check();
     }
@@ -152,17 +169,24 @@ impl Trip {
         // A timed pause is over at the next login; a stop leaves nothing on.
         let how = self.rng.below(4);
         if how < 2 {
-            // The link lost, or quiet for a minute: what was on comes back paused.
+            // The link lost, or quiet for a minute, a stop of automation's own.
             if how == 0 {
                 self.run.disconnect();
             } else {
                 self.run.set_link_quiet(Some(61_000));
             }
             self.run.advance(2.0);
-            left.paused |= !left.on.is_empty();
             let on = self.now().on;
             assert!(on.is_empty(), "{how}: {on:?} {:#?}", self.notes);
         }
+        let n = self.run.host().automation().expect("an engine");
+        left.safety = n
+            .doc()
+            .kept("automation")
+            .get("paused_why")
+            .and_then(toml::Value::as_str)
+            .is_some_and(|w| !w.contains("disconnected"));
+        assert!(how != 1 || left.on.is_empty() || left.safety);
         self.notes.push(format!("leaving {how}: {left:?}"));
         self.left.insert(self.at, left);
         self.run.set_link_quiet(None);
@@ -184,6 +208,10 @@ impl Trip {
     /// The character's first time on this world: a meta and a timed command that say whose they
     /// are.
     fn furnish(&mut self) {
+        self.run.host().set_stay_safe(StaySafe {
+            start_on_login: self.at.1 == 0,
+            ..StaySafe::default()
+        });
         let mine = Self::mark(self.at);
         let n = self.run.host().automation().expect("an engine");
         let folder = n.files().expect("files").metas_dir();

@@ -2,9 +2,9 @@
 //! how a journey back went, and the While You Were Away report once a run ends.
 //!
 //! The character's `[keep_hunting]` table (what earlier layouts would have kept in
-//! `keep-hunting.toml`) holds what to do after a death, the logout after a stop and the stops of
-//! its own. The run stops after [`DEATHS`] deaths in an hour or after [`HOURS`] hours; an older
-//! file's `deaths`, `within_minutes` and `hours` are passed over.
+//! `keep-hunting.toml`) holds what to do after a death, the logout after a stop, the stops of its
+//! own and Start Macro On Login. An older file's `deaths`, `within_minutes` and `hours` are passed
+//! over: its stops are `stop_after_deaths` and `stop_after_hours`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -19,10 +19,10 @@ pub const FILE: &str = "keep-hunting.toml";
 /// What happens after a death.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AfterDeath {
-    /// Rebuff, go back and take the corpse back.
-    #[default]
+    /// Rebuff, go back and take the corpse back (Travel Back To My Corpse).
     GoBack,
-    /// Rebuff and go back, leaving the corpse.
+    /// Leave the corpse, going back only with Keep Hunting.
+    #[default]
     LeaveCorpse,
     /// End the run.
     Stop,
@@ -53,11 +53,9 @@ impl AfterDeath {
     }
 }
 
-/// Deaths in an hour that stop the run.
-pub const DEATHS: u32 = 3;
-
-/// The longest a run goes, in hours.
-pub const HOURS: u32 = 8;
+/// The most deaths in an hour, and hours, the two limits take.
+pub const DEATHS_MOST: u32 = 50;
+pub const HOURS_MOST: u32 = 168;
 
 /// The Staying Safe settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +63,8 @@ pub struct StaySafe {
     pub after_death: AfterDeath,
     /// Log out this many minutes after a stop the player didn't ask for; 0 stays in the world.
     pub log_out_minutes: u32,
+    /// The macro runs at login (RynthAi's Start Macro On Login); off, it comes back paused.
+    pub start_on_login: bool,
     /// That log out closes the game too (RynthAi's Leave Game On Death: Exit the game).
     pub close_game: bool,
     /// Walk back out of lava and acid.
@@ -73,17 +73,24 @@ pub struct StaySafe {
     pub components_stop: bool,
     /// A full pack with nowhere to sell stops the run; off, only looting stops.
     pub pack_full_stops: bool,
+    /// This many deaths in an hour stop the run; 0 stops for none.
+    pub stop_after_deaths: u32,
+    /// A run this many hours long stops; 0 has no limit.
+    pub stop_after_hours: u32,
 }
 
 impl Default for StaySafe {
     fn default() -> Self {
         Self {
-            after_death: AfterDeath::GoBack,
+            after_death: AfterDeath::LeaveCorpse,
             log_out_minutes: 0,
+            start_on_login: false,
             close_game: false,
             escape_hazards: true,
             components_stop: false,
             pack_full_stops: false,
+            stop_after_deaths: 0,
+            stop_after_hours: 0,
         }
     }
 }
@@ -106,13 +113,11 @@ impl StaySafe {
     #[must_use]
     pub fn limits(&self) -> Limits {
         Limits {
-            deaths: if self.after_death == AfterDeath::Stop {
-                1
-            } else {
-                DEATHS
-            },
+            on_death: self.after_death == AfterDeath::Stop,
+            deaths: self.stop_after_deaths,
             deaths_within: Duration::from_secs(3600),
-            session: Some(Duration::from_secs(u64::from(HOURS) * 3600)),
+            session: (self.stop_after_hours > 0)
+                .then(|| Duration::from_secs(u64::from(self.stop_after_hours) * 3600)),
             log_out_after: (self.log_out_minutes > 0)
                 .then(|| Duration::from_secs(u64::from(self.log_out_minutes) * 60)),
             components_stop: self.components_stop,
@@ -133,14 +138,25 @@ impl StaySafe {
     /// When it stops, in a sentence.
     #[must_use]
     pub fn stop_line(&self) -> String {
-        let deaths = if self.after_death == AfterDeath::Stop {
-            "a death".to_owned()
-        } else {
-            format!("{DEATHS} deaths in an hour")
-        };
-        format!(
-            "After {deaths}, a full pack with nowhere to sell, after {HOURS} hours, or when you stop it."
-        )
+        let mut at = Vec::new();
+        match (self.after_death, self.stop_after_deaths) {
+            (AfterDeath::Stop, _) => at.push("after a death".to_owned()),
+            (_, 0) => {}
+            (_, 1) => at.push("after a death in an hour".to_owned()),
+            (_, n) => at.push(format!("after {n} deaths in an hour")),
+        }
+        match self.stop_after_hours {
+            0 => {}
+            1 => at.push("after an hour".to_owned()),
+            n => at.push(format!("after {n} hours")),
+        }
+        if self.pack_full_stops {
+            at.push("with a full pack and nowhere to sell".to_owned());
+        }
+        if at.is_empty() {
+            return "Stops when you stop it.".to_owned();
+        }
+        format!("Stops {}, or when you stop it.", at.join(", "))
     }
 
     /// What it does after a stop, in a sentence.
@@ -182,7 +198,14 @@ pub fn stay_safe(text: &str) -> (StaySafe, Option<String>) {
     if let Some(v) = int("log_out_minutes", 0, 240) {
         s.log_out_minutes = v;
     }
+    if let Some(v) = int("stop_after_deaths", 0, i64::from(DEATHS_MOST)) {
+        s.stop_after_deaths = v;
+    }
+    if let Some(v) = int("stop_after_hours", 0, i64::from(HOURS_MOST)) {
+        s.stop_after_hours = v;
+    }
     for (key, on) in [
+        ("start_on_login", &mut s.start_on_login),
         ("close_game", &mut s.close_game),
         ("escape_hazards", &mut s.escape_hazards),
         ("components_stop", &mut s.components_stop),
@@ -204,10 +227,19 @@ pub fn stay_safe_toml(s: &StaySafe) -> String {
         "log_out_minutes".into(),
         i64::from(s.log_out_minutes).into(),
     );
+    doc.insert("start_on_login".into(), s.start_on_login.into());
     doc.insert("close_game".into(), s.close_game.into());
     doc.insert("escape_hazards".into(), s.escape_hazards.into());
     doc.insert("components_stop".into(), s.components_stop.into());
     doc.insert("pack_full_stops".into(), s.pack_full_stops.into());
+    doc.insert(
+        "stop_after_deaths".into(),
+        i64::from(s.stop_after_deaths).into(),
+    );
+    doc.insert(
+        "stop_after_hours".into(),
+        i64::from(s.stop_after_hours).into(),
+    );
     doc.to_string()
 }
 
@@ -316,17 +348,19 @@ mod tests {
         let s = StaySafe {
             after_death: AfterDeath::LeaveCorpse,
             log_out_minutes: 10,
+            start_on_login: true,
             close_game: true,
             escape_hazards: false,
             components_stop: false,
             pack_full_stops: true,
+            stop_after_deaths: 4,
+            stop_after_hours: 12,
         };
         assert_eq!(stay_safe(&stay_safe_toml(&s)), (s, None));
         // An older file's death count and hours are passed over.
         let (s, why) = stay_safe("after_death = \"sleep\"\ndeaths = 5\nhours = 2\n");
         assert_eq!(s, StaySafe::default());
         assert!(why.is_some_and(|w| w.contains("sleep")));
-        assert!(!stay_safe_toml(&s).contains("deaths") && !stay_safe_toml(&s).contains("hours"));
         assert!(stay_safe("deaths = [").1.is_some());
     }
 
@@ -395,27 +429,43 @@ mod tests {
     fn the_settings_make_the_watchdogs_limits_and_the_sections_lines() {
         let s = StaySafe::default();
         let l = s.limits();
-        assert_eq!(l.deaths, 3);
+        assert!(!l.on_death);
+        assert_eq!((l.deaths, l.session), (0, None), "none until one is set");
         assert_eq!(l.deaths_within, Duration::from_secs(3600));
-        assert_eq!(l.session, Some(Duration::from_secs(8 * 3600)));
         assert_eq!(l.log_out_after, None);
-        assert!(s.away().corpse);
+        assert!(!s.away().corpse, "off until it is set, as in RynthAi");
+        let limited = StaySafe {
+            stop_after_deaths: 5,
+            stop_after_hours: 2,
+            ..s
+        };
+        assert_eq!(limited.limits().deaths, 5);
         assert_eq!(
-            s.stop_line(),
-            "After 3 deaths in an hour, a full pack with nowhere to sell, after 8 hours, or when you stop it."
+            limited.limits().session,
+            Some(Duration::from_secs(2 * 3600))
         );
+        assert_eq!(
+            limited.stop_line(),
+            "Stops after 5 deaths in an hour, after 2 hours, or when you stop it."
+        );
+        let free = StaySafe {
+            stop_after_deaths: 0,
+            stop_after_hours: 0,
+            ..s
+        };
+        assert_eq!((free.limits().deaths, free.limits().session), (0, None));
+        assert_eq!(free.stop_line(), "Stops when you stop it.");
         assert_eq!(s.then_line(), "Stays where it stopped, at peace.");
         let stop = StaySafe {
             after_death: AfterDeath::Stop,
             log_out_minutes: 5,
-            ..s
+            ..free
         };
-        assert_eq!(stop.limits().deaths, 1);
-        assert_eq!(stop.limits().session, Some(Duration::from_secs(8 * 3600)));
+        assert!(stop.limits().on_death);
         assert_eq!(stop.limits().log_out_after, Some(Duration::from_secs(300)));
         assert_eq!(
             stop.stop_line(),
-            "After a death, a full pack with nowhere to sell, after 8 hours, or when you stop it."
+            "Stops after a death, or when you stop it."
         );
         assert_eq!(stop.then_line(), "Logs out 5 minutes after it stops.");
         assert!(

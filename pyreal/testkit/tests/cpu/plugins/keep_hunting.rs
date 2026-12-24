@@ -54,11 +54,18 @@ fn mote(id: u32) -> ScriptedObject {
     }
 }
 
-/// The scripted character at the hunt with Keep Hunting's `settings` file.
+/// The scripted character at the hunt with Keep Hunting's `settings` file, Travel Back To My
+/// Corpse on.
 fn rig(name: &str, settings: &str) -> (PluginRun, pyreal_dat::testing::ScratchDir) {
     let dir = pyreal_dat::testing::ScratchDir::new(name).expect("a scratch folder");
     let auto = dir.path().join("automation");
     std::fs::create_dir_all(&auto).expect("the automation folder");
+    let back = if settings.contains("after_death") {
+        ""
+    } else {
+        "after_death = \"go_back\"\n"
+    };
+    let settings = format!("{back}{settings}");
     std::fs::write(auto.join("keep-hunting.toml"), settings).expect("the settings file");
     let mut run = PluginRun::new().with_fights(ScriptedFights::new(30));
     run.host().set_automation_dir(Some(dir.path().to_owned()));

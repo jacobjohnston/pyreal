@@ -21,6 +21,9 @@ use super::dun_patrol::Facts;
 /// What `/ra dunnav-to` alone says (`DunNavToUsage`).
 pub const DUN_NAV_TO_USAGE: &str = "/ra dunnav-to <object id> [walkonly], or /ra dunnav-to cell <XXXXXXXX> [name] [walkonly], walks to an object or a cell in this dungeon, on any floor. With walkonly there is no fighting, looting, buffing or meta on the way, and they are put back after.";
 
+/// What `/ra dunnav` alone says.
+pub const DUN_NAV_USAGE: &str = "/ra dunnav <north> <east> walks to map coordinates in this dungeon, on the floor you stand on. South and west are written with a minus, as in /ra dunnav 12.5 -34.2.";
+
 /// The word for a walk-only trip (`WalkOnlyWord`).
 pub const WALK_ONLY: &str = "walkonly";
 
@@ -28,16 +31,18 @@ pub const WALK_ONLY: &str = "walkonly";
 pub const ROUTE_NAME: &str = "DunNav-To";
 
 /// What `/ra dunnav-to` goes to.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum NavToGoal {
     /// An object, by id.
     Object(u32),
     /// A cell of this dungeon, and the name to call it by.
     Cell(u32, String),
+    /// Map coordinates, north then east, on the character's own floor (`/ra dunnav`).
+    Coords(f64, f64),
 }
 
 /// `/ra dunnav-to` read (`HandleDunNavToCommand`'s words, `TryParseDunNavCell`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NavToCmd {
     pub goal: NavToGoal,
     pub walk_only: bool,
@@ -90,6 +95,24 @@ pub fn read_nav_to(args: &[String]) -> Result<NavToCmd, String> {
         goal,
         walk_only,
         jump,
+    })
+}
+
+/// The words after `/ra dunnav` (`HandleDungeonNavCommand`): north and east.
+///
+/// # Errors
+/// The usage line.
+pub fn read_nav_coords(args: &[String]) -> Result<NavToCmd, String> {
+    let n = |i: usize| {
+        args.get(i)
+            .and_then(|a| a.trim().trim_end_matches(',').parse::<f64>().ok())
+            .filter(|x| x.is_finite())
+            .ok_or(DUN_NAV_USAGE)
+    };
+    Ok(NavToCmd {
+        goal: NavToGoal::Coords(n(0)?, n(1)?),
+        walk_only: false,
+        jump: false,
     })
 }
 
@@ -254,12 +277,16 @@ impl DunNavTo {
 }
 
 impl super::Native {
-    /// `/ra dunnav-to`: the walk queued, or why not.
+    /// `/ra dunnav-to`, or `/ra dunnav` with `coords`: the walk queued, or why not.
     ///
     /// # Errors
     /// What to tell the player instead.
-    pub fn dun_nav_to_word(&mut self, args: &[String]) -> Result<String, String> {
-        self.dun_nav_to.wanted = Some(read_nav_to(args)?);
+    pub fn dun_nav_to_word(&mut self, coords: bool, args: &[String]) -> Result<String, String> {
+        self.dun_nav_to.wanted = Some(if coords {
+            read_nav_coords(args)?
+        } else {
+            read_nav_to(args)?
+        });
         Ok(String::new())
     }
 
@@ -278,6 +305,12 @@ impl super::Native {
             cat_log!(info, "automation", LogCat::Navigation, "{line}");
             n.world.told.push(line);
         };
+        // Off in a Thread on DreamWeave, as the patrol and the explore are. `/ra dunnav` isn't,
+        // as in RynthAi.
+        if self.dun_patrol.patrol_off && !matches!(cmd.goal, NavToGoal::Coords(..)) {
+            say(self, super::threads::DUN_NAV_TO_OFF_MESSAGE.to_owned());
+            return;
+        }
         let Some(here) = f.here.filter(Place::indoors) else {
             say(self, "DunNav-To: you're not in a dungeon.".into());
             return;
@@ -296,6 +329,29 @@ impl super::Native {
                 };
                 let what = format!("'{name}'");
                 (*cell, (0.0, 0.0, 0.0), name, what)
+            }
+            // No cell is named: the map's nearest to them on this floor.
+            NavToGoal::Coords(ns, ew) => {
+                let Some(at) = crate::places::from_coords(*ns, *ew, f64::from(here.z)) else {
+                    say(self, DUN_NAV_USAGE.to_owned());
+                    return;
+                };
+                let (hx, hy, _) = here.global();
+                let to = super::inventory::place_of(&at);
+                let (x, y, _) = to.global();
+                let name = pyreal_automation::away::where_words(Some(&to))
+                    .trim_start_matches("around ")
+                    .to_owned();
+                (
+                    0,
+                    (
+                        f64::from(here.x + x - hx),
+                        f64::from(here.y + y - hy),
+                        f64::from(here.z),
+                    ),
+                    name.clone(),
+                    name,
+                )
             }
             NavToGoal::Object(id) => {
                 let oid = ObjectId(*id);
@@ -433,7 +489,7 @@ impl super::Native {
         let n = route.points.len();
         let label = match &s.cmd.goal {
             NavToGoal::Cell(..) => format!("'{}'", s.name),
-            NavToGoal::Object(_) => s.what.clone(),
+            NavToGoal::Object(_) | NavToGoal::Coords(..) => s.what.clone(),
         };
         if s.cmd.walk_only {
             self.begin_walk_trip(Arc::clone(&route), s.landblock, label);
@@ -539,8 +595,9 @@ impl super::Native {
         if !self.engine.is_allowed()
             || matches!(self.engine.phase(), pyreal_automation::Phase::Stopped(_))
         {
-            if self.engine.hard_stop().is_some() {
+            if self.stopped_run.is_some() || self.engine.hard_stop().is_some() {
                 self.kept.on.extend(t.features());
+                self.metas.stopped_on |= t.meta;
             }
             let line = format!("Walk-only trip to {} ended (the run was stopped).", t.label);
             cat_log!(info, "automation", LogCat::Navigation, "{line}");

@@ -9,6 +9,10 @@
 //! vitae, waits for the buffs the death took off to come back, and goes back to where the
 //! character died by the cheapest journey. The corpse run takes the corpse back, its actions gated
 //! by Auto-Loot's rule as well, and death recovery then walks back to where the hunt began.
+//!
+//! With the feature off, Travel Back To My Corpse alone does the way back and the corpse while
+//! anything else runs, as RynthAi's setting does: no tally, no walk back to the hunt, and fights,
+//! buffs and heals first.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,7 +23,9 @@ use pyreal_plugin_api::combat::Side;
 use pyreal_plugin_api::{AutoDomain, BotFeature, CombatEvent, LogCat};
 
 use crate::action::{Action, ActionKind};
-use crate::activity::{Activity, After, Answer, Priority, Report, Signal, Step, View, Want};
+use crate::activity::{
+    Activity, After, Answer, Priority, Report, Signal, Step, View, Want, GAVE_WAY,
+};
 use crate::clock::Budget;
 use crate::command::Command;
 use crate::inventory::{Container, Source};
@@ -129,6 +135,10 @@ struct State {
     settings: AwaySettings,
     /// The last tick the tally saw: a run begins when it has seen none.
     seen: bool,
+    /// Keep Hunting is off, and the corpse is taken back on its own.
+    alone: bool,
+    /// What it runs under then.
+    under: Option<BotFeature>,
     /// Where the hunt began.
     anchor: Option<Place>,
     /// Where a hunt of a route, an area or a dungeon's rooms goes on from.
@@ -249,6 +259,21 @@ impl State {
             .containers
             .iter()
             .find(|c| c.source == Source::Mine && !self.corpses_done.contains(&c.id))
+    }
+
+    /// Before the fights in a run of Keep Hunting. On its own the way back waits for them, the
+    /// buffs and the heals, as RynthAi's does (`OwnCorpseTravelBlockedBy`).
+    fn class(&self) -> Priority {
+        if self.alone {
+            Priority::Loot
+        } else {
+            Priority::Buffs
+        }
+    }
+
+    /// What the three run under with Keep Hunting off: whatever is on, for the corpse alone.
+    fn runs_under(&self) -> Option<BotFeature> {
+        self.under.filter(|_| self.alone && self.settings.corpse)
     }
 
     fn phase(&self) -> Recovering {
@@ -418,6 +443,36 @@ impl<C: From<Command>> Activity<C> for Tally {
         Some(BotFeature::CombatUnattended)
     }
 
+    fn runs_under(&self) -> Option<BotFeature> {
+        self.s.borrow().runs_under()
+    }
+
+    fn follow(&mut self, running: &dyn Fn(BotFeature) -> bool) {
+        let mut s = self.s.borrow_mut();
+        s.under = BotFeature::ALL
+            .into_iter()
+            .find(|f| *f != BotFeature::CombatUnattended && running(*f));
+        if running(BotFeature::CombatUnattended) {
+            // Keep Hunting begins a run of its own once the corpse is seen to.
+            if s.alone && s.phase() == Recovering::Hunting {
+                s.alone = false;
+                s.seen = false;
+            }
+        } else if !s.seen {
+            s.alone = true;
+        }
+    }
+
+    // Travel Back To My Corpse was turned off, or nothing it goes with is on.
+    fn see_off(&mut self, _: &View<'_>) {
+        let mut s = self.s.borrow_mut();
+        if s.seen {
+            s.seen = false;
+            s.phase = None;
+            s.doing = None;
+        }
+    }
+
     fn see(&mut self, view: &View<'_>) {
         let w = view.world;
         let now = view.now;
@@ -442,8 +497,10 @@ impl<C: From<Command>> Activity<C> for Tally {
             s.graves.clear();
             s.corpses_done.clear();
             s.struck_by = None;
-            let line = format!("{HUNTING}{}.", where_words(w.position.as_ref()));
-            s.notes.push(line);
+            if !s.alone {
+                let line = format!("{HUNTING}{}.", where_words(w.position.as_ref()));
+                s.notes.push(line);
+            }
         }
         s.experience.1 = s.experience.1.max(w.experience);
         s.luminance.1 = s.luminance.1.max(w.luminance);
@@ -518,8 +575,10 @@ impl<C: From<Command>> Activity<C> for Tally {
         }
         if now.saturating_sub(s.tallied) >= s.settings.tally_every {
             s.tallied = now;
-            let t = s.tally();
-            s.notes.extend(t);
+            if !s.alone {
+                let t = s.tally();
+                s.notes.extend(t);
+            }
         }
     }
 
@@ -539,8 +598,10 @@ impl<C: From<Command>> Activity<C> for Tally {
     fn reset(&mut self) {
         let mut s = self.s.borrow_mut();
         if s.seen {
-            let t = s.tally();
-            s.notes.extend(t);
+            if !s.alone {
+                let t = s.tally();
+                s.notes.extend(t);
+            }
             s.seen = false;
             s.phase = None;
             s.doing = None;
@@ -553,7 +614,7 @@ impl<C: From<Command>> Activity<C> for Tally {
 
     fn report(&self) -> Report {
         let s = self.s.borrow();
-        if !s.seen {
+        if !s.seen || s.alone {
             return Report {
                 settings: Some(settings_line(&s.settings)),
                 ..Report::default()
@@ -626,15 +687,32 @@ impl<C: From<Command>> Activity<C> for Recovery {
 
     /// Safety while the character lies dead, so nothing casts or heals then; the buffs' after.
     fn priority(&self) -> Priority {
-        if self.s.borrow().phase() == Recovering::Dead {
+        let s = self.s.borrow();
+        if s.phase() == Recovering::Dead {
             Priority::Safety
         } else {
-            Priority::Buffs
+            s.class()
         }
+    }
+
+    fn class(&self) -> Priority {
+        self.s.borrow().class()
+    }
+
+    fn gives_way_to_fights(&self) -> bool {
+        self.s.borrow().alone
+    }
+
+    fn gives_way_to_heals(&self) -> bool {
+        self.s.borrow().alone
     }
 
     fn feature(&self) -> Option<BotFeature> {
         Some(BotFeature::CombatUnattended)
+    }
+
+    fn runs_under(&self) -> Option<BotFeature> {
+        self.s.borrow().runs_under()
     }
 
     fn signals(&self) -> &[Signal] {
@@ -822,6 +900,11 @@ impl<C: From<Command>> Activity<C> for Recovery {
             Answer::TimedOut => "it took too long".into(),
         };
         match s.phase() {
+            // Stopped for a fight or a heal: it goes on after.
+            Recovering::Back { tries, .. } if matches!(answer, Answer::Failed(w) if w == GAVE_WAY) =>
+            {
+                s.phase = Some(Recovering::Back { sent: false, tries });
+            }
             Recovering::Back { tries, .. } => {
                 if ok {
                     let line = way_back(view.world.journeys.last());
@@ -965,6 +1048,7 @@ impl CorpseRun {
 
     /// On to a corpse left behind by dying again, else back to the hunt.
     fn next_or_return(s: &mut State, view: &View<'_>) {
+        let alone = s.alone;
         s.return_tries = 0;
         s.way_again = Duration::ZERO;
         s.returned = false;
@@ -985,6 +1069,13 @@ impl CorpseRun {
                 tries: 0,
             });
             s.doing = Some("Returning to the location of death.".into());
+            return;
+        }
+        // What runs goes on from here, as RynthAi's does.
+        if alone {
+            s.phase = Some(Recovering::Hunting);
+            s.death = None;
+            s.doing = None;
             return;
         }
         s.phase = Some(Recovering::Return { sent: false });
@@ -1012,17 +1103,29 @@ impl<C: From<Command>> Activity<C> for CorpseRun {
         let s = self.s.borrow();
         match s.phase() {
             _ if s.fight_first.is_some() => Priority::Loot,
-            Recovering::Corpse(CorpseStep::Taking(_)) => Priority::Vitals,
-            _ => Priority::Buffs,
+            Recovering::Corpse(CorpseStep::Taking(_)) if !s.alone => Priority::Vitals,
+            _ => s.class(),
         }
     }
 
     fn class(&self) -> Priority {
-        Priority::Buffs
+        self.s.borrow().class()
+    }
+
+    fn gives_way_to_fights(&self) -> bool {
+        self.s.borrow().alone
+    }
+
+    fn gives_way_to_heals(&self) -> bool {
+        self.s.borrow().alone
     }
 
     fn feature(&self) -> Option<BotFeature> {
         Some(BotFeature::CombatUnattended)
+    }
+
+    fn runs_under(&self) -> Option<BotFeature> {
+        self.s.borrow().runs_under()
     }
 
     fn also_gated_by(&self) -> &[BotFeature] {
@@ -1172,6 +1275,11 @@ impl<C: From<Command>> Activity<C> for CorpseRun {
                 s.graves.clear();
                 s.corpses_done.extend(mine_in_view(view));
                 Self::done(&mut s, line, view, None);
+            }
+            Answer::Failed(why) if why == GAVE_WAY => {
+                if matches!(s.phase(), Recovering::Corpse(_)) {
+                    s.phase = Some(Recovering::Corpse(CorpseStep::Looking(view.now)));
+                }
             }
             Answer::Failed(_) | Answer::TimedOut => {
                 let why = match answer {

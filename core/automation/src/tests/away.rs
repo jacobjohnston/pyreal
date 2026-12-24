@@ -156,6 +156,83 @@ fn a_death_waits_out_the_respawn_counts_vitae_rebuffs_goes_back_and_takes_the_co
     assert!(matches!(h.fight.engine.phase(), Phase::Running));
 }
 
+/// Auto-Combat and Auto-Buff on, Keep Hunting off, Travel Back To My Corpse as `corpse`.
+fn without_keep_hunting(corpse: bool) -> Hunt {
+    let mut h = Hunt::new(AwaySettings {
+        corpse,
+        ..AwaySettings::default()
+    });
+    h.switch(BotFeature::SelfBuff, true).expect("Auto-Buff on");
+    h.switch(BotFeature::Combat, true).expect("Auto-Combat on");
+    h.run_for(20.0);
+    h
+}
+
+#[test]
+fn travel_back_to_my_corpse_works_with_keep_hunting_off() {
+    let mut h = without_keep_hunting(true);
+    for deaths in 1..=2 {
+        let before = h.commands().len();
+        h.die("Drudge Skulker");
+        // A fight by the corpse goes first, as in RynthAi.
+        let crowd = std::mem::replace(&mut h.crowd, 0);
+        h.fight.field.monsters = vec![crate::sample_combat::monster(9, "Drudge Skulker", 3.0)];
+        h.fight.tough(9, 100_000);
+        let n = attacks(&h);
+        h.run_for(60.0);
+        assert!(attacks(&h) > n, "it fights by the corpse");
+        assert!(
+            !since(&h, before)
+                .iter()
+                .any(|c| matches!(c, Command::Take { .. })),
+            "the fight first: {:#?}",
+            h.log()
+        );
+        h.fight.field.monsters.clear();
+        h.run_for(120.0);
+        h.crowd = crowd;
+        let after = since(&h, before);
+        assert!(
+            after
+                .iter()
+                .any(|c| matches!(c, Command::Journey(p) if !p.moved_from(&HERE, 10.0))),
+            "back to where it died: {after:?}"
+        );
+        let takes = after
+            .iter()
+            .filter(|c| matches!(c, Command::Take { .. }))
+            .count();
+        assert_eq!(takes, CORPSE_ITEMS.len(), "death {deaths}: {:#?}", h.log());
+        assert_eq!(h.away.recovering(), Recovering::Hunting);
+        assert!(matches!(h.fight.engine.phase(), Phase::Running));
+    }
+    // Only the corpse is seen to: nothing of a hunt's.
+    assert!(!has(&h, "Back where the hunt began"), "{:#?}", h.log());
+    assert!(!has(&h, "Hunting around"), "{:#?}", h.log());
+    // Keep Hunting turned on afterwards begins a run of its own.
+    let n = attacks(&h);
+    h.switch(BotFeature::CombatUnattended, true)
+        .expect("Keep Hunting on");
+    h.run_for(30.0);
+    assert!(has(&h, "Hunting around"), "{:#?}", h.log());
+    assert!(attacks(&h) > n);
+}
+
+#[test]
+fn with_travel_back_and_keep_hunting_off_a_death_sends_nobody_back() {
+    let mut h = without_keep_hunting(false);
+    let before = h.commands().len();
+    h.die("Drudge Skulker");
+    h.run_for(120.0);
+    let after = since(&h, before);
+    assert!(
+        !after
+            .iter()
+            .any(|c| matches!(c, Command::Journey(_) | Command::Take { .. })),
+        "{after:?}"
+    );
+}
+
 #[test]
 fn the_way_back_says_how_it_went_by_recall_portals_or_walking() {
     let j = |portals, recalls, walked| Journey {
@@ -656,7 +733,8 @@ fn three_deaths_in_an_hour_end_the_run_and_a_fourth_outside_the_hour_does_not() 
     );
     assert_eq!(h.away.deaths(), 3);
     die_at(&mut h, 80.0);
-    let said = "Automation stopped because you died 3 times within an hour.";
+    let said =
+        "Automation stopped because you died 3 times within an hour (Stop Macro After Deaths).";
     assert_eq!(h.fight.engine.phase(), Phase::Stopped(said.into()));
     assert!(h.fight.world.told.contains(&said.to_owned()));
     // The clean ending: everything off, nothing moves or casts, peace.
@@ -682,7 +760,7 @@ fn every_hard_stop_ends_the_unattended_run_with_its_reason() {
                     ..Limits::default()
                 });
             },
-            "Automation stopped because it reached your limit of 2 hours.",
+            "Automation stopped because it reached your limit of 2 hours (Stop Macro After Hours).",
         ),
         (
             "the server's limit",
@@ -729,7 +807,7 @@ fn every_hard_stop_ends_the_unattended_run_with_its_reason() {
                     h.run_for(1.5);
                 }
             },
-            "Automation stopped because you died 3 times within an hour.",
+            "Automation stopped because you died 3 times within an hour (Stop Macro After Deaths).",
         ),
     ];
     for (what, cause, said) in cases {

@@ -1,6 +1,6 @@
 //! What the player switched on, pressed in and paused, kept per character between logins in the
-//! `[kept.automation]` table. A run the watchdog stopped keeps its switches and comes back paused,
-//! with why. An older file's `buff_bot` and `shop` switches are passed over.
+//! `[kept.automation]` table. A run automation stopped itself keeps its switches and comes back
+//! paused, with why. An older file's `buff_bot` and `shop` switches are passed over.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,7 +15,7 @@ const ONE_AT_A_TIME: [(BotFeature, BotFeature); 1] =
 pub struct Kept {
     pub on: BTreeSet<BotFeature>,
     pub paused: bool,
-    /// The line saying why, when the watchdog's stop paused it.
+    /// The line saying why, when automation's own stop paused it.
     pub why: Option<String>,
     pub toggles: BTreeMap<BotFeature, BTreeSet<u8>>,
 }
@@ -163,7 +163,7 @@ impl Kept {
         self.why = None;
     }
 
-    /// The watchdog stopped the run: the switches stay, and the next login comes back paused
+    /// Automation stopped the run itself: the switches stay, and the next login comes back paused
     /// saying `why`.
     pub fn stopped(&mut self, why: String) {
         self.paused = true;
@@ -174,12 +174,6 @@ impl Kept {
     pub fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
         self.why = None;
-    }
-
-    /// A run begun again after a stop: what is on now, running.
-    pub fn begun(&mut self, on: BTreeSet<BotFeature>) {
-        self.on = on;
-        self.set_paused(false);
     }
 }
 

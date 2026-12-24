@@ -2,19 +2,19 @@
 
 Written by the `rynth_settings` window's audit from the tables the window draws from, so it matches the window: do not edit it by hand. A row is ported when it is bound to a Pyreal setting that the window reads and writes live. Every other row is drawn greyed with Not ported yet, and the sentence below says what Pyreal is missing. Stable releases, built without the `rynth-unported` feature, leave those rows and the counts out (RELEASING.md).
 
-348 of 348 settings are ported; 0 are not.
+352 of 352 settings are ported; 0 are not.
 
 | Tab | Ported | Settings |
 | --- | --- | --- |
 | Interface | 15 | 15 |
 | Game Client | 1 | 1 |
 | Hotkeys | 1 | 1 |
-| General | 41 | 41 |
+| General | 44 | 44 |
 | Recharge | 25 | 25 |
 | Combat | 66 | 66 |
 | Spell Combat | 23 | 23 |
 | Ranges | 7 | 7 |
-| Navigation | 46 | 46 |
+| Navigation | 47 | 47 |
 | Buffing | 47 | 47 |
 | Looting | 42 | 42 |
 | Inventory | 16 | 16 |
@@ -53,17 +53,20 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | --- | --- | --- | --- |
 | Hotkeys | Hotkeys editor | yes | Pyreal's own hotkeys. Kept in hotkeys.txt in Pyreal's settings folder for every character on this PC, in RynthCore's own format, so a copy of RynthCore's file works here. The actions Pyreal can't do are kept in the file and never fire, and RynthCore's one-touch heal keys on F6, F7 and F8 are not added. |
 
-## General (41 of 41 ported)
+## General (44 of 44 ported)
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
+| Starting Up: Start Macro On Login | On/off, default off | yes | Staying Safe (safe.start_on_login). When this is off, the character logs in with its features as you left them and the macro paused. Press Start to go on. After one of the safety stops the macro stays paused at the next login even when this is on. |
 | Starting Up: Patrol On Login | On/off, default off | yes | Where to Hunt: patrol on login. As in RynthAi, one or the other with Hunt On Login: ticking it clears Hunt On Login. |
 | Starting Up: Hunt On Login | On/off, default off | yes | Where to Hunt: on login. Start Outdoor Hunt with Auto-Combat at login if the character is outdoors. In a dungeon it starts Dungeon Patrol. Enabling this option clears Patrol On Login. |
 | Between Fights: Peace Mode When Idle | On/off, default off | yes | Auto-Combat (combat.peace_when_idle). With Auto-Combat enabled, switch to peace mode two seconds after combat ends. On by default. |
 | Between Fights: Weapons Back After Heals | On/off, default off | yes | Auto-Heal (heal.weapons_back). After Auto-Heal casts a spell to restore health, stamina or mana, wait one second before re-equipping the last melee or missile weapons if no targets are available. Stop trying after 15 seconds. Kits and potions do not trigger this action. |
 | Between Fights: Keep Hunting After Death | On/off, default off | yes | the Keep Hunting While I Am Away switch. Keep Hunting While I Am Away applies to all hunts. After death, the macro waits for respawn and rebuffing, then returns to where the hunt left off or the start of the hunt. Travel Back To My Corpse controls whether it recovers items first. |
 | Safety Stops: Escape Acid and Lava | On/off, default on | yes | Staying Safe (safe.escape_hazards). Move out of lava and acid during Auto-Combat, route hunts and area hunts. |
-| Safety Stops: Stop Macro On Death | On/off, default off | yes | Staying Safe: after a death is Stop. When Stop Macro On Death is turned off, the macro rebuffs and returns to recover items after death. An existing setting to leave the corpse remains in effect. |
+| Safety Stops: Stop Macro On Death | On/off, default off | yes | Staying Safe: after a death is Stop. When Stop Macro On Death is turned off, Travel Back To My Corpse and Keep Hunting After Death decide what the macro does after a death. Turning it on turns Travel Back To My Corpse off. |
+| Safety Stops: Stop Macro After Deaths | Whole number 0 to 50, default 0 | yes | Staying Safe (safe.stop_after_deaths) |
+| Safety Stops: Stop Macro After Hours | Whole number 0 to 168, default 0 | yes | Staying Safe (safe.stop_after_hours) |
 | Safety Stops: Leave Game On Death | Choice of Off, Log out, Exit the game, default Off | yes | Staying Safe (safe.leave_on_death). Log out enables Stop Macro On Death and waits at least a minute after the macro stops before logging out. Exit the game also closes the client. Both apply to other automatic stops. |
 | Safety Stops: Stop Macro On No Components | On/off, default off | yes | Staying Safe (safe.components_stop). Stop automation after three missing component errors in one minute or when you run out of a component you started with. Off by default. |
 | Safety Stops: Recall When Out Of Components | Choice of 6 choices, default No recall | yes | Keep Hunting's recalls (recall.after_no_components) |
@@ -119,12 +122,12 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Kits & Potions: Stamina To Health Min Stamina | Whole number 0 to 100, default 20 | yes | the dashboard's stamina-to-health-min-stamina |
 | Kits & Potions: Kit Min Success % | Whole number 0 to 100, default 70 | yes | Auto-Heal (heal.min_chance). Stamina kits have their own line. |
 | Kits & Potions: Stamina Kit Min Success % | Whole number 0 to 100, default 70 | yes | Auto-Heal (heal.stamina_kit_min_chance). Skip stamina kits with a success chance below this threshold. |
-| Heal Others (%): Heal Others | On/off, default on | yes | Auto-Heal (heal.heal_others). Disabled by default. Set at least one threshold above 0 to begin. All three default to 0. Heal Others also applies to your characters on other local clients. |
-| Heal Others (%): Heal Others At | Whole number 0 to 100, default 50 | yes | the dashboard's heal-others. The default is 0. |
-| Heal Others (%): Re-stam Others At | Whole number 0 to 100, default 10 | yes | the dashboard's restam-others. The default is 0. |
-| Heal Others (%): Infuse Others At | Whole number 0 to 100, default 10 | yes | the dashboard's infuse-others. The default is 0. |
+| Heal Others (%): Heal Others | On/off, default on | yes | Auto-Heal (heal.heal_others). Disabled by default. Heal Others also applies to your characters on other local clients. |
+| Heal Others (%): Heal Others At | Whole number 0 to 100, default 50 | yes | the dashboard's heal-others |
+| Heal Others (%): Re-stam Others At | Whole number 0 to 100, default 10 | yes | the dashboard's restam-others |
+| Heal Others (%): Infuse Others At | Whole number 0 to 100, default 10 | yes | the dashboard's infuse-others |
 | Heal Others (%): Minimum Mana for Infusion (%) | Whole number 0 to 100, default 50 | yes | Auto-Heal (heal.infuse_own_mana_above) |
-| Heal Others (%): Heal Others Range (m) | Whole number 1 to 200, default 20 | yes | Auto-Heal (heal.others_range). The default is 20 m, the same as Follow and Assist. |
+| Heal Others (%): Heal Others Range (m) | Whole number 1 to 200, default 30 | yes | Auto-Heal (heal.others_range) |
 | Heal Others (%): Heal Others Top Off To | Whole number 0 to 100, default 0 | yes | Auto-Heal (heal.health_others_to). Top Off stops after 30 seconds without a cast or when a cast fails to restore the vital. |
 | Heal Others (%): Re-stam Others Top Off To | Whole number 0 to 100, default 0 | yes | Auto-Heal (heal.stamina_others_to) |
 | Heal Others (%): Infuse Others Top Off To | Whole number 0 to 100, default 0 | yes | Auto-Heal (heal.mana_others_to) |
@@ -204,12 +207,12 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
-| Attack Spell Shapes (Default monster): Use streaks | On/off, default off | yes | The monster rule for anything else (shape.streak). Whether the monster rule for anything else may cast this shape. War and Void Magic try rings, walls and, with Blast Range set, blasts first, then arcs, streaks, blasts and bolts. |
-| Attack Spell Shapes (Default monster): Use arcs | On/off, default off | yes | The monster rule for anything else (shape.arc). Whether the monster rule for anything else may cast this shape. War and Void Magic try rings, walls and, with Blast Range set, blasts first, then arcs, streaks, blasts and bolts. |
-| Attack Spell Shapes (Default monster): Use blasts | On/off, default off | yes | The monster rule for anything else (shape.blast). Whether the monster rule for anything else may cast this shape. War and Void Magic try rings, walls and, with Blast Range set, blasts first, then arcs, streaks, blasts and bolts. |
-| Attack Spell Shapes (Default monster): Use bolts | On/off, default on | yes | The monster rule for anything else (shape.bolt). Whether the monster rule for anything else may cast this shape. War and Void Magic try rings, walls and, with Blast Range set, blasts first, then arcs, streaks, blasts and bolts. |
-| Attack Spell Shapes (Default monster): Use rings when monsters crowd | On/off, default off | yes | The monster rule for anything else (shape.ring). Whether the monster rule for anything else may cast this shape. War and Void Magic try rings, walls and, with Blast Range set, blasts first, then arcs, streaks, blasts and bolts. |
-| Attack Spell Shapes (Default monster): Use walls when monsters line up | On/off, default off | yes | The monster rule for anything else (shape.wall). Whether the monster rule for anything else may cast this shape. War and Void Magic try rings, walls and, with Blast Range set, blasts first, then arcs, streaks, blasts and bolts. |
+| Attack Spell Shapes (Default monster): Use streaks | On/off, default off | yes | The monster rule for anything else (shape.streak). Whether the monster rule for anything else may cast this shape. A new character's casts bolts alone; one whose rule was saved before 0.5.7 keeps rings and walls on. War and Void Magic try rings, walls and, with Blast Range set, blasts first, then arcs, streaks, blasts and bolts. |
+| Attack Spell Shapes (Default monster): Use arcs | On/off, default off | yes | The monster rule for anything else (shape.arc). Whether the monster rule for anything else may cast this shape. A new character's casts bolts alone; one whose rule was saved before 0.5.7 keeps rings and walls on. War and Void Magic try rings, walls and, with Blast Range set, blasts first, then arcs, streaks, blasts and bolts. |
+| Attack Spell Shapes (Default monster): Use blasts | On/off, default off | yes | The monster rule for anything else (shape.blast). Whether the monster rule for anything else may cast this shape. A new character's casts bolts alone; one whose rule was saved before 0.5.7 keeps rings and walls on. War and Void Magic try rings, walls and, with Blast Range set, blasts first, then arcs, streaks, blasts and bolts. |
+| Attack Spell Shapes (Default monster): Use bolts | On/off, default on | yes | The monster rule for anything else (shape.bolt). Whether the monster rule for anything else may cast this shape. A new character's casts bolts alone; one whose rule was saved before 0.5.7 keeps rings and walls on. War and Void Magic try rings, walls and, with Blast Range set, blasts first, then arcs, streaks, blasts and bolts. |
+| Attack Spell Shapes (Default monster): Use rings when monsters crowd | On/off, default off | yes | The monster rule for anything else (shape.ring). Whether the monster rule for anything else may cast this shape. A new character's casts bolts alone; one whose rule was saved before 0.5.7 keeps rings and walls on. War and Void Magic try rings, walls and, with Blast Range set, blasts first, then arcs, streaks, blasts and bolts. |
+| Attack Spell Shapes (Default monster): Use walls when monsters line up | On/off, default off | yes | The monster rule for anything else (shape.wall). Whether the monster rule for anything else may cast this shape. A new character's casts bolts alone; one whose rule was saved before 0.5.7 keeps rings and walls on. War and Void Magic try rings, walls and, with Blast Range set, blasts first, then arcs, streaks, blasts and bolts. |
 | Attack Spell Shapes (Default monster): Per monster | Button "Open Monsters" | yes | opens the Monsters window. Open the Monsters window. |
 | Casting: Attack Spell Delay (ms) | Whole number 0 to 5000, default 1500 | yes | Auto-Combat (combat.spell_delay_ms). This interval also applies to debuffs. The maximum delay for the first spell against a new target is 300 ms. |
 | Casting: Cast Dispel Self | On/off, default off | yes | Auto-Heal (heal.cast_dispel_self). Auto-Heal casts this after restoring your vitals and before healing others, as in VTank. RynthAi only stores it for metas. |
@@ -234,19 +237,20 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | --- | --- | --- | --- |
 | Standard Ranges (Meters): Monster Range | Whole number 1 to 200, default 50 | yes | the dashboard's monster-range. RynthAi's combat "yards" are the game's meters, as Pyreal's are. |
 | Standard Ranges (Meters): Ring Range | Whole number 1 to 50, default 5 | yes | the dashboard's ring-range. RynthAi's combat "yards" are the game's meters, as Pyreal's are. |
-| Standard Ranges (Meters): Approach Range | Whole number 1 to 50, default 2 | yes | the dashboard's approach-range. RynthAi's combat "yards" are the game's meters, as Pyreal's are. |
+| Standard Ranges (Meters): Approach Range | Whole number 1 to 50, default 4 | yes | the dashboard's approach-range. RynthAi's combat "yards" are the game's meters, as Pyreal's are. |
 | Standard Ranges (Meters): Disengage Range | Whole number 0 to 200, default 0 | yes | Auto-Combat (combat.disengage). RynthAi's combat "yards" are the game's meters, as Pyreal's are. |
 | Corpse Acquisition (Yards): Corpse Max (yd) | Number 0.5 to 50, default 10 | yes | the dashboard's corpse-range. Stored in yards for RynthAi compatibility. |
 | Corpse Acquisition (Yards): Corpse Min (yd) | Number 0.5 to 20, default 2 | yes | The Rynth looter (rynth.range_min_yards). How close to get before looting a corpse. Capped at Corpse Max. |
 | Corpse Acquisition (Yards): Walk to Corpse Min before opening | On/off, default on | yes | The Rynth looter (rynth.walk_to_corpse_min). Before opening a corpse, move within Corpse Min. Pyreal avoids known traps on the way. When disabled, the server handles movement after the open request. Enabled by default. |
 
-## Navigation (46 of 46 ported)
+## Navigation (47 of 47 ported)
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
 | Boost Nav Priority | On/off, default off | yes | Where to Hunt: boost nav priority |
 | Nav point reach (m) | Number 0.5 to 20, default 1.5 | yes | the dashboard's nav-reach. The minimum distance is 0.5 meters. Adjust in increments of 0.1 meters. |
-| Follow Through Portals | On/off, default off | yes | Where to Hunt (hunt.follow_portals). In Pyreal, you can disable portal use while following. RynthAi follows the leader through portals automatically. |
+| Follow Through Portals | On/off, default on | yes | Where to Hunt (hunt.follow_portals). In Pyreal, you can disable portal use while following. RynthAi follows the leader through portals automatically. |
+| Assist The Leader | On/off, default off | yes | The engine (follow.assist). Pyreal only. |
 | Nav Marker Display: Breadcrumbs | On/off, default on | yes | the breadcrumb trail switch. The one switch for the trail: on, it is kept and drawn on the ground and on the Navigation window's map. How far apart the breadcrumbs are laid and how many are kept are under Route Recording. |
 | Nav Marker Display: Ring Thickness | Number 1 to 16, default 6 | yes | the navigation marks' ring thickness |
 | Nav Marker Display: Line Thickness | Number 1 to 16, default 6 | yes | the navigation marks' line thickness |
@@ -266,8 +270,8 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Doors: Open Doors While Navigating | On/off, default off | yes | Where to Hunt: open doors. When off, Pyreal still opens doors blocking your path. |
 | Doors: Door Detection Range (yd) | Number 0.1 to 70, default 5 | yes | Where to Hunt: door range |
 | Doors: Only Doors On My Path | On/off, default off | yes | Where to Hunt: only doors on my path |
-| Doors: Auto-Unlock Doors | On/off, default off | yes | Where to Hunt: unlock doors. Try keys in your packs before using a lockpick. On by default. |
-| Doors: Attack Through Doors | On/off, default on | yes | Where to Hunt (hunt.attack_through_doors). A locked door gets no key or lockpick from it. Those are tried when a route's walk fails at the door. |
+| Doors: Auto-Unlock Doors | On/off, default off | yes | Where to Hunt: unlock doors. Up to four keys in your packs are tried on a locked door, then three lockpicks, on a route, the Dungeon Patrol and a hunt, before the way round it. |
+| Doors: Attack Through Doors | On/off, default on | yes | Where to Hunt (hunt.attack_through_doors). A locked door gets no key or lockpick from it. Auto-Unlock Doors tries those on a walk. |
 | Use When Passing: Objects | Text, default empty | yes | Where to Hunt (hunt.use_names) |
 | Use When Passing: Activation Range (yd) | Number 1 to 20, default 5 | yes | Where to Hunt (hunt.use_reach) |
 | Getting Back On Route: Go To Closest Waypoint | On/off, default on | yes | Where to Hunt: go to closest waypoint. A route started again still begins as Pyreal begins one. |
@@ -307,7 +311,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Use fellowship buffs in a fellowship | On/off, default off | yes | Auto-Buff (buff.fellowship). Off until turned on, since the buffs land on other players. |
 | Buffs Left Out | Button "List in chat" | yes | lists the left out buffs in chat |
 | Buff Spell Interval (ms) | Whole number 100 to 1500, default 400 | yes | Auto-Buff (buff.cast_interval_ms) |
-| Use Buff Items | On/off, default on | yes | Auto-Buff (buff.use_items). Off by default. Items are used only while Auto-Buff is on and out of a fight. |
+| Use Buff Items | On/off, default on | yes | Auto-Buff (buff.use_items). Items are used only while Auto-Buff is on and out of a fight. |
 | Buff with the best melee-defense wand | On/off, default off | yes | Auto-Buff (buff.wand_defense). A caster whose melee defense isn't known until it is looked at counts as none. |
 | Protections (untick to skip): Armor | On/off, default on | yes | Auto-Buff (buff.cast.armor). When unchecked, Auto-Buff skips this spell. |
 | Protections (untick to skip): Fire Protection | On/off, default on | yes | Auto-Buff (buff.cast.fire_protection). When unchecked, Auto-Buff skips this spell. |
@@ -353,8 +357,8 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Loot Mode | Choice of Profile, Rares and needed mana stones only, default Profile | yes | The Rynth looter (rynth.loot_mode) |
 | Loot Only Rare Corpses | On/off, default off | yes | The Rynth looter (rynth.only_rare_corpses) |
 | Learn Unknown Spells | On/off, default on | yes | The Rynth looter (rynth.read_unknown_scrolls) |
-| Pickup with macro off | On/off, default on | yes | The Rynth looter (rynth.pickup_chests). Off by default. It only takes, by the looter's rules, from a chest you open while Looting is off. |
-| Leave the chest open | On/off, default off | yes | The Rynth looter (rynth.pickup_leave_open) |
+| Pickup with macro off | On/off, default on | yes | The Rynth looter (rynth.pickup_chests). It only takes, by the looter's rules, from a chest you open while Looting is off. |
+| Leave the chest open | On/off, default on | yes | The Rynth looter (rynth.pickup_leave_open) |
 | Loot Nearby Chests | On/off, default off | yes | The Rynth looter (rynth.nearby_chests). Loot corpses before chests. Skip chests on floor tiles that previously caused damage. If approaching a chest triggers a trap, ignore that chest until it disappears. |
 | Chest relock wait (s) | Whole number 5 to 600, default 125 | yes | The Rynth looter (rynth.chest_relock_seconds). The wait of the chest looter with keys. |
 | Stop Looting When Pack Full | On/off, default on | yes | The Rynth looter (rynth.stop_when_pack_full) |
@@ -378,7 +382,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Loot By Name: Radius (yd) | Number 3 to 200, default 30 | yes | The Rynth looter (rynth.loot_name_radius_yards) |
 | Corpse Ownership: Loot From | Choice of My Kills Only, Fellowship Kills, All Corpses, default My Kills Only | yes | The Rynth looter (rynth.loot_from) |
 | Corpse Ownership: Recover My Corpse | On/off, default on | yes | The Rynth looter (rynth.own_corpse) |
-| Corpse Ownership: Travel Back To My Corpse | On/off, default off | yes | Staying Safe (safe.travel_back). Keep Hunting returns to the location of death before resuming the hunt. Enable this option to recover items from the corpse during the return trip. |
+| Corpse Ownership: Travel Back To My Corpse | On/off, default off | yes | Staying Safe (safe.travel_back). It works with Keep Hunting After Death on or off. With it off, the macro goes on from the corpse with whatever is on. |
 | Corpse Ownership: Where Is My Corpse | Button "Say in chat" | yes | sets a waypoint at the recorded outdoor corpse location and opens the map. Open the map and set a waypoint at your last recorded outdoor corpse location. |
 | Corpse Ownership: Go To My Corpse | Button "Go" | yes | requests a route to the recorded outdoor corpse location and starts travel when the route is ready. Navigate plans and follows a single route to the recorded corpse location. Available only for outdoor deaths. |
 | Corpse Ownership: Stop Travel to My Corpse | Button "Stop" | yes | cancels pending travel to your corpse or stops the trip in progress, turning off Nav without interrupting other RynthSuite features |
@@ -409,7 +413,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Salvage What You Carry: List What Would Go | Button "List" | yes | sends the Rynth looter a command |
 | Salvage What You Carry: Salvage Them Now | Button "Salvage" | yes | sends the Rynth looter a command |
 | Salvage What You Carry: Salvage Status | Button "Say in chat" | yes | sends the Rynth looter a command |
-| Giving And Trading: Give Interval (ms) | Whole number 50 to 2000, default 150 | yes | AutoTrade (trade.give_interval_ms). The least time between two items a meta gives. Plugins give as fast as the server takes them. |
+| Giving And Trading: Give Interval (ms) | Whole number 0 to 2000, default 0 | yes | AutoTrade (trade.give_interval_ms). The least time between two items a meta gives. Plugins give as fast as the server takes them. |
 
 ## Vendoring (15 of 15 ported)
 

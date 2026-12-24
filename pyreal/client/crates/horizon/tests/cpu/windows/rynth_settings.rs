@@ -320,7 +320,7 @@ fn the_tabs_and_their_rows_are_rynthais_in_its_order() {
     // Items panel's), the 5 for salvaging what you
     // carry, the 4 of route recording that RynthAi keeps out of its window, Record Spacing from
     // its Nav panel, Lines to Other Monsters, which RynthAi draws with Show Line of Sight, and
-    // Pyreal's own No melee on monsters in lava or acid and Traverse Known Traps; less the 102 rows that can never do
+    // Pyreal's own No melee on monsters in lava or acid and Traverse Known Traps; less the 101 rows that can never do
     // anything in Pyreal, that RynthAi never reads or that Pyreal does its own way. The Hotkeys
     // editor and Remember Open Windows and Positions were among those, and they work in Pyreal
     // now, so they are counted again. The 7 of RynthAi's Crafting tab's Ammo part sit under
@@ -333,12 +333,26 @@ fn the_tabs_and_their_rows_are_rynthais_in_its_order() {
     // schema's. Fast Weapon Swap, the 2 of Debuff While Armed and Weapon Swaps Per Minute (its
     // Advanced Settings') too, and the 2 of Use When Passing. Debuffs only and Vulned monsters
     // first came with its 2026-12-22 snapshot. Follow Through Portals is Pyreal's own, as
-    // RynthAi's follow takes the leader's portal with no switch. So are the 18 of Safety Stops'
-    // stops for burden, kits, ammunition, vitae and the route's end, and the recall after each
-    // stop.
+    // RynthAi's follow takes the leader's portal with no switch, and so is Assist The Leader, as
+    // RynthAi's follow only follows. So are the 20 of Safety Stops'
+    // stops for deaths, hours, burden, kits, ammunition, vitae and the route's end, and the
+    // recall after each stop.
     assert_eq!(
         rows,
-        362 + 14 + 5 + 4 + 1 + 1 + 1 + 1 - 102 + 2 + 7 + 1 + 1 + 11 + 9 + 1 + 9 + 4 + 2 + 1 + 20
+        362 + 14 + 5 + 4 + 1 + 1 + 1 + 1 - 101
+            + 2
+            + 7
+            + 1
+            + 1
+            + 11
+            + 9
+            + 1
+            + 9
+            + 4
+            + 2
+            + 1
+            + 1
+            + 22
     );
     let sections: usize = tabs
         .iter()

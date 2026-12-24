@@ -9,7 +9,7 @@ pub mod combat;
 pub mod loot;
 pub mod metas;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use pyreal_plugin_api::{gate, BotFeature, Gate, GateContext};
@@ -261,6 +261,10 @@ pub struct TradeShopView {
 pub struct AutomationView {
     /// Each feature's switch and what it is doing; a feature not here is off.
     pub features: BTreeMap<BotFeature, FeatureView>,
+    /// The features automation's own stop turned off, while nothing runs: Start turns them on.
+    pub waiting: BTreeSet<BotFeature>,
+    /// The meta is on again with Start too.
+    pub meta_waits: bool,
     /// Where the run stands.
     pub run: RunState,
     /// The run's one line: what it does, or why it paused or stopped. The Low-Power card shows it.
@@ -397,6 +401,12 @@ pub enum NamedAct {
     Reload,
     /// Open the row's folder in the system's file window.
     OpenFolder,
+    /// Make a new profile of a RynthAi or VTank one: the file's name, and its text or why it
+    /// could not be read.
+    Import {
+        file: String,
+        text: Result<String, String>,
+    },
 }
 
 /// The named files of a Loaded files row the host keeps (profiles, layouts), and the one in use.

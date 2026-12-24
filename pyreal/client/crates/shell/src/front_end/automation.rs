@@ -96,6 +96,9 @@ pub(crate) enum ToEngine {
     MetasFolder,
     /// A Loaded files row's file menu or list.
     Named(NamedFile, NamedDo),
+    /// Make a new settings profile of another tool's: the file's name, and its text or why it
+    /// could not be read.
+    ImportProfile(String, Result<String, String>),
     /// Open a Loaded files row's folder in the system's file window.
     NamedFolder(NamedFile),
     /// A change in the Items window's lists.
@@ -143,6 +146,7 @@ pub(crate) fn ask_of(r: AutomationRequest) -> ToEngine {
             let k = named_file(k);
             return match act {
                 NamedAct::OpenFolder => ToEngine::NamedFolder(k),
+                NamedAct::Import { file, text } => ToEngine::ImportProfile(file, text),
                 NamedAct::Choose(n) => ToEngine::Named(k, NamedDo::Choose(n)),
                 NamedAct::Save => ToEngine::Named(k, NamedDo::Save),
                 NamedAct::SaveAs { name, replace } => {
@@ -506,6 +510,8 @@ fn tinker_view(
         "Stop the macro before tinkering.".to_owned()
     } else if s.run.running {
         "Tinkering is in progress.".to_owned()
+    } else if s.gone {
+        tinkering::ITEM_GONE.to_owned()
     } else if item.is_none() {
         "No item selected for tinkering.".to_owned()
     } else if s.steps.is_empty() {
@@ -1030,6 +1036,10 @@ pub(crate) fn hunt_view(n: &Native) -> HuntView {
         route,
         has_route: n.hunt.route().is_some(),
         to_waypoint: n.nav_walks_to_waypoint(),
+        trip_again: {
+            let (again, why) = n.nav_trip_again();
+            (again, why.to_owned())
+        },
         route_line,
         radius: w.radius,
         range: w.range,
@@ -1332,6 +1342,13 @@ impl AutomationSurface {
     pub(crate) fn view(&mut self, native: &Native) -> Option<AutomationView> {
         let status = native.status();
         let mut view = self.view_of(&status);
+        if !matches!(
+            view.run,
+            RunState::Running | RunState::HeldByControls | RunState::HeldAway
+        ) {
+            view.waiting = native.waiting();
+            view.meta_waits = native.meta_waits();
+        }
         view.combat = combat_page(native);
         let mut metas = metas_view(&native.meta_view());
         metas.edit = Some(self.meta_edit.view(native, self.meta_shown).clone());
@@ -1540,6 +1557,11 @@ mod tests {
             };
             for word in words {
                 let mut s = settings.clone();
+                // Bolts are the shape cast when none is on, so another is on here.
+                if key == "shape.bolt" {
+                    let arc = knob_of("shape.arc").expect("a setting");
+                    arc.write(&mut s, "yes").expect("taken");
+                }
                 match knob.write(&mut s, &word) {
                     Err(why) => wrong.push(format!("{key} {word}: {why}")),
                     Ok(()) => {
@@ -1560,10 +1582,10 @@ mod tests {
     #[test]
     fn find_a_features_commands_and_opens_are_words_pyreal_answers() {
         use pyreal_horizon::ui::panels::find_feature::catalog::CATALOG;
-        use pyreal_plugin_host::botwords::{read, BOT_VERBS, META_ONLY};
+        use pyreal_plugin_host::botwords::{read, BOT_VERBS, RUNNERS};
         let answered = |verb: &str, words: &[String]| {
             let first = words.first().map(String::as_str).unwrap_or_default();
-            META_ONLY.contains(&(verb, first))
+            RUNNERS.contains(&(verb, first))
                 || read(verb, words).map_or_else(
                     |e| {
                         !e.starts_with("The client's automation doesn't answer")
@@ -1619,7 +1641,7 @@ mod tests {
     #[test]
     fn the_settings_windows_tooltips_name_only_commands_pyreal_answers() {
         use pyreal_horizon::ui::panels::rynth_settings::{ports, tabs};
-        use pyreal_plugin_host::botwords::{read, BOT_VERBS, META_ONLY};
+        use pyreal_plugin_host::botwords::{read, BOT_VERBS, RUNNERS};
 
         /// The game's own commands a tooltip may name.
         const GAME: [&str; 2] = ["tell", "fellowship"];
@@ -1656,7 +1678,7 @@ mod tests {
                 named += 1;
                 // A word answered with its usage counts; one the automation doesn't know doesn't.
                 let answered = if BOT_VERBS.contains(&verb.as_str()) {
-                    META_ONLY.contains(&(verb.as_str(), first))
+                    RUNNERS.contains(&(verb.as_str(), first))
                         || read(&verb, &words).map_or_else(
                             |e| {
                                 !e.starts_with("The client's automation doesn't answer")
@@ -1882,6 +1904,17 @@ mod tests {
         assert_eq!(
             ask_of(named(NamedKind::Profile, NamedAct::Save)),
             ToEngine::Named(NamedFile::Profile, NamedDo::Save)
+        );
+        let text = Ok("{}".to_owned());
+        assert_eq!(
+            ask_of(named(
+                NamedKind::Profile,
+                NamedAct::Import {
+                    file: "Mira.json".into(),
+                    text: text.clone()
+                }
+            )),
+            ToEngine::ImportProfile("Mira.json".into(), text)
         );
     }
 
@@ -2594,7 +2627,7 @@ mod tests {
             // a_monster_nothing_hurts_is_left_and_stays_left_while_it_hits
             (
                 "combat/targeting/blacklist-timeout-sec",
-                "for up to 5 minutes",
+                "or do no damage to",
             ),
             // a_kit_waiting_under_its_least_chance_is_said_once_not_each_tick
             (
@@ -2615,14 +2648,6 @@ mod tests {
             let (_, row) = setting_rows().find(|(_, r)| r.id == id).expect(id);
             assert!(row.tip.contains(says), "{id}: {}", row.tip);
         }
-        let (_, death) = setting_rows()
-            .find(|(_, r)| r.id == "general/safety-stops/stop-macro-on-death")
-            .expect("Stop Macro On Death");
-        let most = format!(
-            "after {} deaths in an hour",
-            pyreal_plugin_host::automation::away::DEATHS
-        );
-        assert!(death.tip.contains(&most), "{}", death.tip);
         // a_pack_the_looter_fills_stops_the_run_where_it_is_set_to
         let left = format!(
             "only {} free slots left",
@@ -2716,7 +2741,10 @@ mod tests {
         use pyreal_plugin_host::automation::away::{AfterDeath, StaySafe};
         let (mut n, _) = native();
         let page = super::combat_page(&n);
-        assert_eq!(page.safe.choice, SafeChoice::default());
+        assert_eq!(
+            page.safe.choice.after_death, 1,
+            "the corpse is left at first"
+        );
         let was = n.away_host.stay_safe;
         let choice = SafeChoice { after_death: 2 };
         let s = super::stay_safe_of(choice, &was);
@@ -2730,7 +2758,7 @@ mod tests {
         n.set_stay_safe(s);
         assert_eq!(super::combat_page(&n).safe.choice, choice);
         let limits = &n.engine.watchdog().limits;
-        assert_eq!(limits.deaths, 1, "Stop after a death");
+        assert!(limits.on_death, "Stop after a death");
         assert!(!n.away.settings().corpse);
         // Stop taken off again takes leaving the game with it, which its row shows as off.
         n.set_knob("safe.leave_on_death", "exit").expect("taken");

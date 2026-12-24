@@ -27,7 +27,7 @@ mod chain;
 mod holds;
 mod lease;
 
-pub use chain::MetaSwitch;
+pub use chain::{MetaKept, MetaSwitch, NAVIGATION};
 pub use holds::BACK_AFTER;
 pub use lease::{Lease, LeaseNews};
 
@@ -241,6 +241,15 @@ enum Ending {
     Hard(HardStop),
 }
 
+/// A run automation ended itself: what Start needs to go on with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndedItself {
+    /// The line at the next login, when the run comes back paused.
+    pub paused_line: String,
+    /// What the meta had switched.
+    pub meta: MetaKept,
+}
+
 struct Slot<C> {
     activity: Box<dyn Activity<C>>,
     state: ActivityState,
@@ -274,6 +283,8 @@ pub struct Automation<W: World> {
     stopped: Option<String>,
     /// The watchdog's stop that ended the run, while it stays stopped.
     hard: Option<HardStop>,
+    /// The run ended without the player, until the host has read it.
+    ended_itself: Option<EndedItself>,
     run_started: Option<Duration>,
     /// The run's start before this engine took it over ([`Self::go_on_run`]).
     went_on: Option<Duration>,
@@ -342,6 +353,8 @@ pub struct Automation<W: World> {
     carried: Option<usize>,
     /// A corpse near was to be looted at the last decision.
     looting: bool,
+    /// Its loot goes before combat.
+    loot_first: bool,
     /// The full pack was said, while it stays full.
     pack_full_said: bool,
     /// The last action sent was a heal's, and when a heal's was last sent.
@@ -384,6 +397,7 @@ impl<W: World> Automation<W> {
             paused: None,
             stopped: None,
             hard: None,
+            ended_itself: None,
             run_started: None,
             went_on: None,
             current: None,
@@ -425,6 +439,7 @@ impl<W: World> Automation<W> {
             granted: None,
             carried: None,
             looting: false,
+            loot_first: false,
             pack_full_said: false,
             last_sent_vitals: false,
             last_vitals_at: None,
@@ -798,9 +813,6 @@ impl<W: World> Automation<W> {
 
     /// Pause until [`Self::resume`], the log saying `why` in place of "Paused by you."
     pub fn pause_because(&mut self, world: &mut W, why: &str) {
-        if self.on.is_empty() {
-            return;
-        }
         self.paused = Some(None);
         self.pending = None;
         world.end_fight();
@@ -1021,7 +1033,9 @@ impl<W: World> Automation<W> {
         let stop = self.slots.iter_mut().find_map(|s| s.activity.stops_run());
         if let Some(why) = stop {
             self.drain_notes();
-            self.pause_because(world, &why);
+            if !self.on.is_empty() {
+                self.pause_because(world, &why);
+            }
         }
         let over = self.slots.iter_mut().find_map(|s| s.activity.ends_run());
         if let Some(why) = over {
@@ -1166,6 +1180,7 @@ impl<W: World> Automation<W> {
         });
         // The looting turn before the activities see the tick: Auto-Heal's lines go by it.
         obs.looting = self.looting;
+        obs.loot_first = self.loot_first;
         let view = View { now, world: &obs };
         for i in 0..self.slots.len() {
             let on = match self.slots[i].activity.feature() {
@@ -1452,7 +1467,7 @@ impl<W: World> Automation<W> {
     }
 
     /// A walk in flight of an activity that gives way stops for any enabled activity before it
-    /// that wants a turn.
+    /// that wants a turn, or for the one it yields to.
     fn give_way(&mut self, world: &mut W, obs: &Observation, now: Duration) {
         let Some(slot) = self.in_flight.as_ref().map(|fl| fl.slot) else {
             return;
@@ -1462,14 +1477,16 @@ impl<W: World> Automation<W> {
         }
         let view = View { now, world: obs };
         let p = self.slots[slot].activity.priority();
-        let mut first: Option<String> = None;
+        let mut first = self.waits_on(slot).map(str::to_owned);
         for j in 0..self.slots.len() {
+            if first.is_some() {
+                break;
+            }
             if j == slot || !self.enabled(j) || self.slots[j].activity.priority() >= p {
                 continue;
             }
             if self.slots[j].activity.want(&view).is_some() {
                 first = Some(self.slots[j].activity.name().to_owned());
-                break;
             }
         }
         let Some(other) = first else {
@@ -1888,9 +1905,6 @@ impl<W: World> Automation<W> {
         if self.errand && waits_for_errand(a.as_ref()) {
             return false;
         }
-        if a.yields_to().is_some_and(|y| self.on.contains(&y)) {
-            return false;
-        }
         match a.feature() {
             None => !self.on.is_empty(),
             Some(_) => self.runs(i),
@@ -1905,8 +1919,21 @@ impl<W: World> Automation<W> {
             self.on.contains(&f) && !self.away.contains(&f) && !self.resting.contains_key(&f)
         };
         let a = &self.slots[i].activity;
+        if self.waits_on(i).is_some() {
+            return false;
+        }
         let own_off = a.feature().is_none_or(|f| !self.on.contains(&f));
         a.feature().is_some_and(running) || (own_off && a.runs_under().is_some_and(running))
+    }
+
+    /// The name of what activity `i` yields to, while that holds it.
+    fn waits_on(&self, i: usize) -> Option<&str> {
+        let y = self.slots[i].activity.yields_to()?;
+        let runs =
+            self.on.contains(&y) && !self.away.contains(&y) && !self.resting.contains_key(&y);
+        let mut of = self.slots.iter().map(|s| &s.activity);
+        runs.then(|| of.find(|a| a.feature() == Some(y) && a.holds_travel()))?
+            .map(|a| a.name())
     }
 
     /// The server's answer to the action in flight, or its timeout.
@@ -2301,6 +2328,9 @@ impl<W: World> Automation<W> {
         }
         let looting = wants.iter().flatten().any(|w| w.looting);
         self.looting = looting;
+        self.loot_first = wants.iter().zip(&self.slots).any(|(w, s)| {
+            w.as_ref().is_some_and(|w| w.looting) && s.activity.priority() < Priority::Combat
+        });
         let to_fight = (0..wants.len()).any(|i| wants[i].is_some() && self.fights(i));
         if self.controls_at.is_none() || !to_fight {
             self.sidelined.clear();
@@ -2396,7 +2426,8 @@ impl<W: World> Automation<W> {
                 Hold::HandCast => self.hand_cast_at.is_none(),
                 Hold::RateLimited(_) => false,
             };
-            let stale = over && now.saturating_sub(p.since) >= STALE;
+            let fits = self.slots[p.slot].activity.still_fits(&view);
+            let stale = !fits || (over && now.saturating_sub(p.since) >= STALE);
             if higher.is_none() && !stale {
                 self.current = Some(p.slot);
                 self.slots[p.slot].state = ActivityState::Running;
@@ -2410,6 +2441,7 @@ impl<W: World> Automation<W> {
                     p.action.what,
                     self.slots[j].activity.name()
                 ),
+                None if !fits => format!("{name}: {} no longer fits.", p.action.what),
                 None => format!(
                     "{name}: {} is chosen again after {}.",
                     p.action.what,
@@ -2424,7 +2456,7 @@ impl<W: World> Automation<W> {
                 self.detail_of(p.slot, LineKind::Decision, &text);
                 self.waiting = None;
             }
-            let why = if higher.is_some() {
+            let why = if higher.is_some() || !fits {
                 GAVE_WAY
             } else {
                 PLAYER_TOOK_OVER
@@ -2729,6 +2761,15 @@ impl<W: World> Automation<W> {
     /// or a stop the player didn't ask for also goes to peace mode.
     fn end(&mut self, world: &mut W, ending: Ending) {
         let now = self.clock.now();
+        self.ended_itself = match &ending {
+            Ending::Hard(stop) => Some(stop.paused_line()),
+            Ending::Because(why) => Some(format!("Automation is paused because it stopped: {why}")),
+            Ending::Player { .. } | Ending::Disabled | Ending::Panic => None,
+        }
+        .map(|paused_line| EndedItself {
+            paused_line,
+            meta: self.meta_kept(),
+        });
         for s in &mut self.slots {
             s.activity.reset();
             s.activity.switched_off();
@@ -2812,6 +2853,11 @@ impl<W: World> Automation<W> {
     #[must_use]
     pub fn hard_stop(&self) -> Option<&HardStop> {
         self.hard.as_ref()
+    }
+
+    /// The run automation ended itself since the last call.
+    pub fn take_ended_itself(&mut self) -> Option<EndedItself> {
+        self.ended_itself.take()
     }
 
     /// Whether `f` is on.

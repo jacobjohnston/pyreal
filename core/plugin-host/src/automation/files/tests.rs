@@ -36,7 +36,7 @@ impl Drop for Scratch {
     }
 }
 
-/// Every file under `dir` with its bytes.
+/// Each file under `dir` with its bytes, but for the backup copies the saves keep.
 fn tree(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     let mut out = BTreeMap::new();
     let mut stack = vec![dir.to_owned()];
@@ -45,7 +45,7 @@ fn tree(dir: &Path) -> BTreeMap<String, Vec<u8>> {
             let p = e.path();
             if p.is_dir() {
                 stack.push(p);
-            } else {
+            } else if p.extension().is_none_or(|e| e != "bak") {
                 let rel = p
                     .strip_prefix(dir)
                     .unwrap_or(&p)
@@ -76,6 +76,11 @@ impl WorldNames for Names {
     }
     fn family_of_spell(&self, id: i64) -> Option<String> {
         self.spells.get(&id).map(|s| (*s).to_owned())
+    }
+    fn families_of_category(&self, id: i64) -> Vec<String> {
+        // Blood Drinker's category, and none other known.
+        let found = (id == 4).then(|| "Blood Drinker".to_owned());
+        found.into_iter().collect()
     }
     fn spell_of_family(&self, name: &str) -> Option<i64> {
         self.spells
@@ -231,6 +236,67 @@ fn every_file_written_starts_with_format_one_and_reads_back_as_it_was() {
         doc.feature_text("auto-buff.toml")
     );
     assert!(back.refused.is_empty());
+}
+
+#[test]
+fn a_save_keeps_the_file_before_it_and_one_a_day_for_a_week() {
+    let s = Scratch::new("copies");
+    let f = Files::new(&s.0, "Thistledown", "Mira");
+    let mut doc = f.load();
+    let mut save = |range: u32, day: &str| {
+        doc.today = Some(day.to_owned());
+        doc.set_feature_text("auto-heal.toml", &format!("range = {range}"))
+            .expect("reads");
+        doc.save(&f).expect("saved");
+    };
+    save(0, "2026-12-01");
+    for day in 1..=9 {
+        save(day * 10, &format!("2026-12-{day:02}"));
+        save(day * 10 + 1, &format!("2026-12-{day:02}"));
+    }
+    let at = |suffix: &str| {
+        let p = f.character_path();
+        let name = p
+            .file_name()
+            .expect("a name")
+            .to_string_lossy()
+            .into_owned();
+        std::fs::read_to_string(p.with_file_name(format!("{name}{suffix}"))).ok()
+    };
+    assert!(at("").expect("the file").contains("range = 91"));
+    assert!(at(".bak").expect("the save before").contains("range = 90"));
+    // The day's first save, and nothing of the days before the last seven.
+    let ninth = at(".2026-12-09.bak").expect("the day's");
+    assert!(ninth.contains("range = 81"), "{ninth}");
+    assert!(at(".2026-12-03.bak").is_some());
+    assert!(at(".2026-12-02.bak").is_none());
+}
+
+#[test]
+fn a_file_cut_off_or_emptied_goes_back_to_its_backup_copy() {
+    let s = Scratch::new("cut-off");
+    let f = Files::new(&s.0, "Thistledown", "Mira");
+    let path = f.character_path();
+    for broken in ["format = 1\n[auto_heal]\nrange = ", "", "\0\0\0"] {
+        let mut doc = f.load();
+        for range in [4, 5] {
+            doc.set_feature_text("auto-heal.toml", &format!("range = {range}"))
+                .expect("reads");
+            doc.save(&f).expect("saved");
+        }
+        layout::write_file(&path, broken.as_bytes()).expect("written");
+        let mut back = f.load();
+        assert_eq!(back.section("auto_heal")["range"].as_integer(), Some(4));
+        assert!(back.refused.is_empty(), "{:?}", back.refused);
+        assert!(
+            back.restored[0].contains("Mira.toml"),
+            "{:?}",
+            back.restored
+        );
+        back.save(&f).expect("changes are kept again");
+        assert!(f.load().restored.is_empty());
+    }
+    assert!(path.with_file_name("Mira.toml.damaged").exists());
 }
 
 #[test]
@@ -513,11 +579,13 @@ fn a_profile_without_a_count_reads_its_loose_options_as_settings() {
         (combat["range"].as_float().unwrap_or(0.0) - 72.0).abs() < 1e-6,
         "0.3 map units are 72 metres"
     );
-    assert!(b.left_out.iter().any(|l| l.name == "MinimumRingTargets"));
-    assert!(b
-        .left_out
-        .iter()
-        .any(|l| l.name.starts_with("Ring on 1 monster rule")));
+    assert_eq!(combat["ring_targets"].as_integer(), Some(2));
+    assert!(b.left_out.is_empty(), "{:?}", b.left_out);
+    assert!(rows_of(combat, "monster").iter().any(|r| {
+        r["shapes"]
+            .as_array()
+            .is_some_and(|s| s.contains(&"ring".into()))
+    }));
     assert_eq!(usd::read(&usd::write(&u)).expect("reads back"), u);
 }
 
@@ -568,7 +636,7 @@ fn settings_go_to_options_by_vtank_name_and_every_option_left_out_is_named() {
         &usd::read(&fixture("files/mira-hunting.usd")).expect("reads"),
         &dereth(),
     );
-    assert_eq!(b.sections["auto_combat"]["height"].as_str(), Some("high"));
+    assert_eq!(b.sections["auto_combat"]["height"].as_str(), Some("low"));
     assert_eq!(
         b.sections["auto_heal"]["health_below"].as_integer(),
         Some(55)
@@ -603,12 +671,13 @@ fn settings_go_to_options_by_vtank_name_and_every_option_left_out_is_named() {
         "IdleCraftCount_HealthKits",
         "SpellCompMin-Critical",
     ] {
-        assert_eq!(left.get(name), Some(&"Unsupported setting"), "{name}");
+        assert_eq!(
+            left.get(name),
+            Some(&"Pyreal has no setting for this Virindi Tank option"),
+            "{name}"
+        );
     }
-    assert_eq!(
-        left.get("EnableCombat"),
-        Some(&"Which features are switched on stays with your character")
-    );
+    assert!(b.switches.iter().any(|(f, _)| *f == BotFeature::Combat));
     assert_eq!(
         left.get("NotAnOption"),
         Some(&"This isn't a Virindi Tank option Pyreal knows")
@@ -619,7 +688,7 @@ fn settings_go_to_options_by_vtank_name_and_every_option_left_out_is_named() {
     let named = b
         .left_out
         .iter()
-        .filter(|l| !l.name.contains(" on "))
+        .filter(|l| !l.name.contains(" on ") && !l.name.starts_with("Spell "))
         .count();
     assert_eq!(b.options.len() + named, given);
     // The report carries every one of them.
@@ -691,16 +760,10 @@ fn buffed_items_buff_lists_gem_food_and_item_lists_come_in() {
         .filter_map(toml::Value::as_str)
         .collect();
     assert_eq!(extra, ["Focus Self"]);
-    let skip: Vec<&str> = buff["skip"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(toml::Value::as_str)
-        .collect();
-    assert_eq!(
-        skip,
-        ["spell 1234"],
-        "a spell the world doesn't have is kept by its id"
+    assert!(!buff.contains_key("skip"));
+    assert!(
+        b.left_out.iter().any(|l| l.name == "Spell 1234"),
+        "a spell the world doesn't have is named"
     );
     let items = rows_of(buff, "item");
     assert_eq!(items[0]["name"].as_str(), Some("Iron Sword"));
@@ -986,6 +1049,41 @@ fn metaf_keeps_braces_whole_and_says_the_line_where_it_stopped() {
     );
 }
 
+/// Embedded routes keep their whole names, so two that begin alike are two routes.
+#[test]
+fn metaf_keeps_an_embedded_routes_whole_name() {
+    let route = |x: u32| format!("uTank2 NAV 1.2\n1\n1\n0\n{x}\n42.2\n0\n0\n");
+    let m = metaf::parse(&format!(
+        "STATE: {{S}} ~~ {{\n\tIF:\tAlways\n\t\tDO:\tDoAll\n\t\t\tEmbedNav Hive North {{[none]}}\n\
+         \t\t\tEmbedNav hive south {{[none]}}\n\t\t\tEmbedNav walk {{[none]}}\n\
+         \t\t\tEmbedNav Hive West {{[none]}}\n~~ }}\n\
+         NAVDATA: Hive North 8 ~~ {{\n{}~~ }}\nNAVDATA: Hive South 8 ~~ {{\n{}~~ }}\n\
+         NAVDATA: walk 8 ~~ {{\n{}~~ }}\n",
+        route(1),
+        route(2),
+        route(3)
+    ))
+    .expect("reads");
+    let all = m.get("rules").as_list().expect("rules")[0]
+        .get("action")
+        .get("data")
+        .as_list()
+        .expect("actions")
+        .to_vec();
+    let of = |i: usize| {
+        let d = all[i].get("data");
+        (
+            d.get("name").as_str().unwrap_or_default().to_owned(),
+            d.get("text").as_str().map(str::to_owned),
+        )
+    };
+    assert_eq!(of(0), ("Hive North".into(), Some(route(1))));
+    assert_eq!(of(1), ("hive south".into(), Some(route(2))));
+    assert_eq!(of(2), ("walk".into(), Some(route(3))));
+    // A route the meta doesn't carry is still missed by its own name.
+    assert_eq!(of(3), ("Hive West".into(), None));
+}
+
 #[test]
 fn metaf_reads_a_rule_marked_disabled_as_disabled_and_only_that_rule() {
     let m = metaf::parse(
@@ -1042,6 +1140,20 @@ fn metaf_reads_rynthais_own_vital_vitae_and_kill_conditions() {
     let c = cond("SecsOnSpellLE 2087 60");
     assert_eq!(c.get("kind").as_str(), Some("spell_time_le"));
     assert_eq!(c.get("data").get("sec").as_i64(), Some(60));
+    // Seconds may have a fraction, as RynthAi takes them.
+    let c = cond("SecsOnSpellLE 1000 2.5");
+    assert_eq!(c.get("data").get("sec").as_f64(), Some(2.5));
+    for line in ["SecsInStateGE 2.5", "PSecsInStateGE 2.5"] {
+        assert_eq!(cond(line).get("data").as_f64(), Some(2.5), "{line}");
+    }
+    // A watchdog whose numbers don't read watches 5 meters for 5 seconds.
+    let rules =
+        metaf::parse("STATE: {S} ~~ {\n\tIF:\tAlways\n\t\tDO:\tSetWatchdog x y {S}\n~~ }\n")
+            .expect("reads");
+    let text = format!("{rules:?}");
+    assert!(text.contains("5.0"), "{text}");
+    let c = cond("NoMobsInDist ");
+    assert_eq!(c.get("data").get("r").as_f64(), Some(0.0));
     assert!(
         metaf::parse("STATE: {S} ~~ {\n\tIF:\tNoKillsInMins -1\n\t\tDO:\tNone\n~~ }\n").is_err()
     );
@@ -1556,17 +1668,274 @@ fn rynthai_settings_bring_rules_lists_and_options_and_name_what_is_left_out() {
         Some("kit")
     );
     let left: Vec<&str> = b.left_out.iter().map(|l| l.name.as_str()).collect();
-    for n in ["EnableCombat", "WindowX"] {
-        assert!(left.contains(&n), "{n} in {left:?}");
-    }
+    assert!(left.contains(&RYNTH_WINDOWS), "{left:?}");
+    assert!(b.switches.iter().any(|(f, _)| *f == BotFeature::Combat));
     assert_eq!(
         rules[2]["shapes"].as_array().map(Vec::len),
         Some(2),
         "Tusker Slave casts bolts and, in a crowd, rings: {rules:?}"
     );
     // The Shop's ledger and buyers are never read.
-    assert!(!left.iter().any(|l| l.contains("TradeShop")));
     assert!(!format!("{:?}", b.sections).contains("Someone"));
+}
+
+/// How a file's own window settings are named among what is left out.
+const RYNTH_WINDOWS: &str = "RynthAi's own windows, map, radar and chat";
+
+#[test]
+fn a_whole_rynthai_profile_comes_in_and_no_setting_is_dropped_without_a_word() {
+    let text = fixture("files/rynthai-full.json");
+    let (kind, v) = rynth::read(&text).expect("reads");
+    let b = rynth::bundle(kind, &v, &dereth());
+    let left: Vec<&str> = b.left_out.iter().map(|l| l.name.as_str()).collect();
+    let mut sorted = left.clone();
+    sorted.sort_unstable();
+    assert_eq!(sorted, NOT_HERE, "{left:?}");
+    // Its switches and the marks this computer keeps.
+    let mut on = b.switches.clone();
+    on.sort_unstable();
+    assert_eq!(
+        on,
+        [
+            (BotFeature::SelfBuff, true),
+            (BotFeature::Loot, true),
+            (BotFeature::Combat, true),
+            (BotFeature::CombatRoute, true),
+            (BotFeature::CombatUnattended, true),
+        ]
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>()
+    );
+    let marks: BTreeMap<&str, f64> = b.display.iter().copied().collect();
+    for (name, want) in [
+        ("NavRingThickness", 3.0),
+        ("NavLineThickness", 16.0),
+        ("NavLabelMode", 2.0),
+        ("NavGuideLine", 1.0),
+        ("ShowLosLine", 1.0),
+    ] {
+        assert_eq!(marks.get(name), Some(&want), "{name}");
+    }
+    use super::bundle::Loaded;
+    assert_eq!(
+        b.loaded,
+        [
+            Loaded::Route("Holtburg Loop.nav".into()),
+            Loaded::Loot("Keepers.utl".into())
+        ]
+    );
+    // A table by table look at what the others hold.
+    for (section, key, want) in [
+        ("hunt", "on_login", true),
+        ("keep_hunting", "start_on_login", true),
+        ("auto_heal", "use_dispel_items", true),
+        ("auto_heal", "failsafe_recall", true),
+        ("auto_loot", "rynth_unbox_aetheria", true),
+        ("auto_loot", "rynth_mana_tapping", true),
+        ("crafting", "auto_confirm", true),
+        ("crafting", "kits_when_low", true),
+        ("diagnostics", "show_casting", true),
+        ("diagnostics", "show_progress", false),
+        ("auto_trade", "enabled", true),
+        ("auto_trade", "auto_accept", true),
+        ("auto_vendor", "enabled", true),
+        ("auto_vendor", "test_mode", false),
+        ("routes", "record_portals", false),
+        ("routes", "breadcrumbs", true),
+        ("trade_shop", "confirm_each_sale", false),
+        ("trade_shop", "notes", false),
+        ("trade_shop", "advertise", true),
+        ("buff_bot", "enabled", true),
+        ("buff_bot", "anyone_may_ask", false),
+        ("buff_bot", "allow_allegiance", true),
+    ] {
+        assert_eq!(
+            b.sections[section][key].as_bool(),
+            Some(want),
+            "{section}.{key}"
+        );
+    }
+    for (section, key, want) in [
+        ("auto_loot", "rynth_mana_tap_min", 1200),
+        ("auto_loot", "rynth_mana_stones_keep", 7),
+        ("crafting", "auto_confirm_percent", 80),
+        ("crafting", "kits_below", 3),
+        ("crafting", "kits_up_to", 8),
+        // RynthAi's old 150 is its 0 of now.
+        ("auto_trade", "give_interval_ms", 0),
+        ("auto_vendor", "tries", 6),
+        ("auto_vendor", "tries_ms", 500),
+        ("routes", "portal_pause_ms", 2500),
+        ("routes", "breadcrumbs_most", 600),
+        ("trade_shop", "pyreals_per_key", 400_000),
+        ("trade_shop", "advertise_seconds", 300),
+        ("buff_bot", "max_queue", 4),
+        ("keep_hunting", "low_tapers", 1000),
+    ] {
+        assert_eq!(
+            b.sections[section][key].as_integer(),
+            Some(want),
+            "{section}.{key}"
+        );
+    }
+    assert_eq!(b.sections["auto_combat"]["height"].as_str(), Some("high"));
+    assert_eq!(
+        b.sections["auto_combat"]["sight"]["log"].as_bool(),
+        Some(true)
+    );
+    assert_eq!(b.sections["routes"]["record_spacing"].as_float(), Some(8.0));
+    // The Trade Shop reads its own table back, and is not open.
+    let shop = crate::automation::trade_shop::ShopSettings::from_table(&b.sections["trade_shop"]);
+    assert!(!shop.enabled);
+    assert_eq!(shop.listings.len(), 1);
+    assert_eq!(
+        (shop.listings[0].price, shop.listings[0].stack),
+        (50_000, 10)
+    );
+    // The blacklist goes before every rule, and stands over a rule for a longer name.
+    let rules = rows_of(&b.sections["auto_combat"], "monster");
+    assert_eq!(rules.len(), 4);
+    assert_eq!(rules[0]["name"].as_str(), Some("Olthoi"));
+    assert_eq!(rules[0]["match"].as_str(), Some("part"));
+    assert_eq!(rules[3]["name"].as_str(), Some("Olthoi Soldier"));
+    assert_eq!(rules[3]["priority"].as_integer(), Some(-1));
+    // The blacklisted family stands over an extra spell of it.
+    let buff = &b.sections["auto_buff"];
+    assert_eq!(buff["extra"], vec!["Defender"].into());
+    assert_eq!(buff["skip"], vec!["Focus Self", "Blood Drinker"].into());
+    // Nobody else's words: the shop's ledger.
+    let all = format!("{b:?}");
+    assert!(!all.contains("Someone Else") && !all.contains("thanks"));
+    // Each field alone comes in or is named, but for the quiet ones.
+    let mut quiet = Vec::new();
+    for (name, value) in v.as_object().expect("a profile") {
+        let one = serde_json::json!({ name: value });
+        let b = rynth::bundle(kind, &one, &dereth());
+        let said = !b.options.is_empty()
+            || !b.sections.is_empty()
+            || !b.left_out.is_empty()
+            || !b.loaded.is_empty();
+        if !said {
+            quiet.push(name.as_str());
+        }
+    }
+    assert_eq!(quiet, QUIET);
+}
+
+/// What the whole profile names as left out.
+const NOT_HERE: [&str; 37] = [
+    "AllowMetaKeystrokes",
+    "BuffShield",
+    "DayNightBox",
+    "Elixir of Testing of CustomBuffItems",
+    "EnableFPSLimit",
+    "EnableMeta",
+    "EnableVaultedDungeons",
+    "Family 161 of BlacklistedBuffFamilies",
+    "FastBuffChain",
+    "ItemInfoSettings",
+    "MetaDebug",
+    "NavHeightOffset",
+    "NavMaxDetourAttempts",
+    "NavOffTrackYards",
+    "NavRecoveryEnabled",
+    "NavRingStyle",
+    "NavSlopeSink",
+    "NavTier1TurnSpeed",
+    "PetRefillWhileManual",
+    "PreferDualWield",
+    "ResumeMetaOnReload",
+    RYNTH_WINDOWS,
+    "SalvageAddDelayFastMs",
+    "SalvageAddDelayFirstMs",
+    "SalvageOpenDelayFastMs",
+    "SalvageOpenDelayFirstMs",
+    "SalvageResultDelayFastMs",
+    "SalvageResultDelayFirstMs",
+    "SalvageSalvageDelayMs",
+    "ShowNoComponentsWarning",
+    "ShowTargetStaminaMana",
+    "Spell 999999 of ExtraBuffSpellIds",
+    "StuckCastBreakMs",
+    "TargetFPSBackground",
+    "TargetFPSFocused",
+    "TrackMobLocations",
+    "UseNativeAttack",
+];
+
+/// The whole profile's fields that say nothing on their own: the ones RynthAi never reads, its own
+/// setup, the empty ones and those read beside another.
+const QUIET: [&str; 41] = [
+    "AdvancedOptions",
+    "AmmoRules",
+    "BlockedBuffItems",
+    "BuffRules",
+    "CurrentBuffProfilePath",
+    "CurrentMetaPath",
+    "DunPatrolWallOneMetre",
+    "EmbeddedNavs",
+    "FeatureServerNames",
+    "FirstRunSetupDone",
+    "ForceServerFeatures",
+    "HandlerRingEvade",
+    "HealOthersAt",
+    "InfuseOthersAt",
+    "LootClosingDelayMs",
+    "LootInterItemDelayMs",
+    "LootJumpHeight",
+    "MChargesWhenOff",
+    "MacroSettingsIdx",
+    "MaxMonRange",
+    "MetaRules",
+    "MetaUnsaved",
+    "MinBlastTargets",
+    "MinWallTargets",
+    "MineOnly",
+    "MissileCraftAmmoThreshold",
+    "MovementMode",
+    "NavShortcutYards",
+    "PetElement",
+    "RebuffIdleMarginMinutes",
+    "RestamOthersAt",
+    "ShowEditor",
+    "ShowTerrainPassability",
+    "T11ItemAugsOverride",
+    "T2DistanceTo",
+    "T2MaxLandblocks",
+    "T2MaxRangeYd",
+    "T2ReissueMs",
+    "T2Speed",
+    "T2WalkWithinYd",
+    "YieldToVTank",
+];
+
+#[test]
+fn rynthais_window_marks_are_held_in_their_range() {
+    let read = |json: &str| {
+        let (kind, v) = rynth::read(json).expect("reads");
+        rynth::bundle(kind, &v, &dereth()).display
+    };
+    assert_eq!(
+        read(r#"{"NavLabelMode": 9}"#),
+        [("NavLabelMode", 0.0)],
+        "a number RynthAi has no labels for"
+    );
+    assert_eq!(
+        read(r#"{"NavRingThickness": -4}"#),
+        [("NavRingThickness", 1.0)]
+    );
+    assert_eq!(read(r#"{"NavGuideLine": "x"}"#), []);
+}
+
+#[test]
+fn a_long_monster_blacklist_is_refused_whole() {
+    let names: Vec<String> = (0..1001).map(|n| format!("Monster {n}")).collect();
+    let v = serde_json::json!({ "MonsterNameBlacklist": names });
+    let b = rynth::bundle(Kind::RynthSettings, &v, &dereth());
+    assert!(b.sections.is_empty());
+    assert_eq!(b.left_out[0].name, "MonsterNameBlacklist");
 }
 
 #[test]
@@ -1819,7 +2188,7 @@ fn rynthai_settings_it_never_reads_itself_are_neither_carried_nor_listed() {
     .expect("reads");
     let b = rynth::bundle(kind, &v, &dereth());
     let left: Vec<&str> = b.left_out.iter().map(|l| l.name.as_str()).collect();
-    assert_eq!(left, ["WindowX"]);
+    assert_eq!(left, [RYNTH_WINDOWS]);
     assert!(b.sections.is_empty(), "{:?}", b.sections);
 }
 
@@ -1892,6 +2261,7 @@ fn rynthai_helper_lines_stay_out_and_recovery_retry_comes_into_auto_heal() {
     assert!(b.left_out.is_empty(), "{:?}", b.left_out);
     let (s, why) = crate::automation::heal_settings(&toml::to_string(heal).expect("text"));
     assert!(why.is_none());
+    assert!(!s.heal_others);
     assert_eq!(
         (
             s.health_others_below,
@@ -1899,7 +2269,7 @@ fn rynthai_helper_lines_stay_out_and_recovery_retry_comes_into_auto_heal() {
             s.mana_others_below,
             s.recovery_retry_ms
         ),
-        (0, 0, 0, 1000)
+        (50, 10, 10, 1000)
     );
     let (kind, v) = rynth::read(r#"{"RecoveryRetryMs": 3500}"#).expect("reads");
     let b = rynth::bundle(kind, &v, &dereth());
@@ -2014,24 +2384,19 @@ fn rynthai_settings_with_a_row_here_come_in() {
     ] {
         assert_eq!(env[key].as_integer(), Some(n), "{key}");
     }
-    // What acts on its own is left for the player, and what isn't carried says where it is set.
+    // What acts on its own comes in as saved, and what has no setting is named.
     let (kind, v) = rynth::read(
         r#"{"HuntOnLogin": true, "AutoVendorEnabled": true, "KeepHuntingAfterDeath": true,
             "UseNativeAttack": true}"#,
     )
     .expect("reads");
     let b = rynth::bundle(kind, &v, &dereth());
-    let why = |name: &str| {
-        b.left_out
-            .iter()
-            .find(|l| l.name == name)
-            .map(|l| l.why.clone())
-            .unwrap_or_default()
-    };
-    for name in ["HuntOnLogin", "AutoVendorEnabled", "KeepHuntingAfterDeath"] {
-        assert!(why(name).contains("Settings window"), "{}", why(name));
-    }
-    assert!(why("UseNativeAttack").contains("no setting"));
+    assert_eq!(b.sections["hunt"]["on_login"].as_bool(), Some(true));
+    assert_eq!(b.sections["auto_vendor"]["enabled"].as_bool(), Some(true));
+    assert_eq!(b.switches, [(BotFeature::CombatUnattended, true)]);
+    assert_eq!(b.left_out.len(), 1);
+    assert_eq!(b.left_out[0].name, "UseNativeAttack");
+    assert!(b.left_out[0].why.contains("no setting"));
 }
 
 #[test]
@@ -2044,7 +2409,7 @@ fn rynthai_death_and_recall_settings_come_into_staying_safe() {
     .expect("reads");
     let b = rynth::bundle(kind, &v, &dereth());
     let safe = &b.sections["keep_hunting"];
-    assert_eq!(safe["after_death"].as_str(), Some("go_back"));
+    assert_eq!(safe["after_death"].as_str(), Some("leave_corpse"));
     assert_eq!(safe["recall_after_death"].as_str(), Some("item"));
     assert_eq!(safe["recall_spell"].as_integer(), Some(48));
     assert_eq!(safe["recall_item"].as_str(), Some("Portal Recall Gem"));
@@ -2068,6 +2433,38 @@ fn rynthai_death_and_recall_settings_come_into_staying_safe() {
         b.sections["keep_hunting"]["recall_after_death"].as_str(),
         Some("spell")
     );
+}
+
+#[test]
+fn rynthais_corpse_and_leave_game_choices_come_into_staying_safe() {
+    use crate::automation::away::{stay_safe, AfterDeath};
+    let read = |json: &str| {
+        let (kind, v) = rynth::read(json).expect("reads");
+        let b = rynth::bundle(kind, &v, &dereth());
+        assert!(b.left_out.is_empty(), "{:?}", b.left_out);
+        let text = toml::to_string(&b.sections["keep_hunting"]).expect("text");
+        let (s, why) = stay_safe(&text);
+        assert_eq!(why, None);
+        (s.after_death, s.log_out_minutes, s.close_game)
+    };
+    for (json, want) in [
+        (
+            r#"{"TravelToOwnCorpse": true, "LeaveGameOnDeath": 0}"#,
+            (AfterDeath::GoBack, 0, false),
+        ),
+        (
+            r#"{"TravelToOwnCorpse": false}"#,
+            (AfterDeath::LeaveCorpse, 0, false),
+        ),
+        (
+            r#"{"TravelToOwnCorpse": true, "StopMacroOnDeath": true}"#,
+            (AfterDeath::Stop, 0, false),
+        ),
+        (r#"{"LeaveGameOnDeath": 1}"#, (AfterDeath::Stop, 1, false)),
+        (r#"{"LeaveGameOnDeath": 7}"#, (AfterDeath::Stop, 1, true)),
+    ] {
+        assert_eq!(read(json), want, "{json}");
+    }
 }
 
 #[test]
@@ -2109,30 +2506,214 @@ fn vtank_top_off_lines_and_stop_on_death_come_in() {
     );
 }
 
+/// A VTank profile of these options alone: the type and the value of each.
+fn vtank_options(rows: &[(&str, &str, &str)]) -> super::bundle::Bundle {
+    let mut text = format!(
+        "1\r\nSettings\r\n2\r\nSetting\r\nValue\r\ny\r\nn\r\n{}\r\n",
+        rows.len()
+    );
+    for (name, tag, value) in rows {
+        text.push_str(&format!("s\r\n{name}\r\n{tag}\r\n{value}\r\n"));
+    }
+    usd::bundle(&usd::read(&text).expect("reads"), &dereth())
+}
+
 #[test]
-fn vtank_target_lock_and_blacklist_timeout_are_left_out_not_mapped_to_other_settings() {
+fn every_vtank_option_pyreal_has_a_setting_for_comes_in_by_its_meaning() {
+    let b = vtank_options(&[
+        ("ApproachDistance", "d", "0.025"),
+        ("RingDistance", "d", "0.025"),
+        ("MinimumRingTargets", "i", "3"),
+        ("TargetLock", "b", "False"),
+        ("TargetSelectMethod", "i", "2"),
+        ("IdlePeaceMode", "b", "False"),
+        ("UseRecklessness", "b", "True"),
+        ("DebuffEachFirst", "i", "3"),
+        ("BlacklistMonsterAttemptCount", "i", "5"),
+        ("BlacklistMonsterTimeoutSeconds", "i", "45"),
+        ("AutoAttackPower", "b", "True"),
+        ("UseArcs", "i", "0"),
+        ("SummonPets", "b", "True"),
+        ("PetCustomRange", "d", "0.05"),
+        ("CastDispelSelf", "b", "True"),
+        ("UseDispelItems", "b", "True"),
+        ("UseKitsInMagicMode", "b", "False"),
+        ("GoToPeaceModeToUseKits", "b", "True"),
+        ("DoHelp", "b", "True"),
+        ("Recharge-Helper-HitP", "i", "45"),
+        ("Recharge-Helper-Stam", "i", "25"),
+        ("Recharge-Helper-Mana", "i", "15"),
+        ("CorpseApproachRange-Min", "d", "0.0125"),
+        ("AutoCram", "b", "True"),
+        ("AutoStack", "b", "False"),
+        ("ReadUnknownScrolls", "b", "False"),
+        ("LootOnlyRareCorpses", "b", "True"),
+        ("LootPriorityBoost", "b", "True"),
+        ("ManaStoneLootCount", "i", "9"),
+        ("ManaTankMinimumMana", "i", "3000"),
+        ("ManaChargesWhenOff", "b", "False"),
+        ("AutoFellowManagement", "b", "True"),
+        ("OpenDoors", "b", "True"),
+        ("DoorOpenRange", "d", "0.025"),
+        ("NavPriorityBoost", "b", "True"),
+        ("EnableBuffing", "b", "True"),
+        ("EnableNav", "b", "False"),
+        ("EnableMeta", "b", "False"),
+    ]);
+    assert!(b.left_out.is_empty(), "{:?}", b.left_out);
+    assert_eq!(
+        b.switches,
+        [
+            (BotFeature::SelfBuff, true),
+            (BotFeature::CombatRoute, false)
+        ]
+    );
+    let text = |t: &str| toml::to_string(&b.sections[t]).expect("text");
+    let (s, why) = crate::automation::combat::combat_settings(&text("auto_combat"));
+    assert!(why.is_none(), "{why:?}");
+    // Map units are 240 meters each.
+    assert!((s.approach - 6.0).abs() < 1e-3 && (s.ring_range - 6.0).abs() < 1e-3);
+    assert_eq!((s.ring_targets, s.tries), (3, 5));
+    assert!(!s.target_lock && !s.peace_when_idle && s.use_recklessness && s.debuff_all);
+    assert_eq!(s.leave_unreached.as_secs(), 45);
+    assert_eq!(s.ranking.key(), "least_turning");
+    assert_eq!(b.sections["auto_combat"]["power"].as_str(), Some("auto"));
+    assert_eq!(
+        b.sections["auto_combat"]["missile_power"].as_str(),
+        Some("auto")
+    );
+    assert!(!s.sight.missile_arcs && s.summon);
+    assert!((s.pet_range - 12.0).abs() < 1e-3);
+    let (h, why) = crate::automation::heal_settings(&text("auto_heal"));
+    assert_eq!(why, None);
+    assert!(h.cast_dispel_self && h.use_dispel_items);
+    let heal = &b.sections["auto_heal"];
+    for (key, want) in [
+        ("health_others_below", 45),
+        ("stamina_others_below", 25),
+        ("mana_others_below", 15),
+    ] {
+        assert_eq!(heal[key].as_integer(), Some(want), "{key}");
+    }
+    for (key, want) in [
+        ("kits_in_magic", false),
+        ("peace_for_kits", true),
+        ("heal_others", true),
+    ] {
+        assert_eq!(heal[key].as_bool(), Some(want), "{key}");
+    }
+    let (loot, problems) = crate::automation::inventory::rynth_settings(&text("auto_loot"));
+    assert!(problems.is_empty(), "{problems:?}");
+    // 3 meters, as the looter's yards.
+    assert!((loot.range_min_yards - 3.28).abs() < 1e-3);
+    assert!(loot.auto_cram && !loot.auto_stack && !loot.read_unknown_scrolls);
+    assert!(loot.only_rare_corpses && loot.boost && !loot.mana_tap_macro_off);
+    assert_eq!((loot.mana_stones_keep, loot.mana_tap_min), (9, 3000));
+    assert_eq!(b.sections["fellowship"]["manage"].as_bool(), Some(true));
+    let (hunt, why) = crate::automation::hunt::where_to_hunt(&text("hunt"));
+    assert_eq!(why, None);
+    assert_eq!(b.sections["hunt"]["open_doors"].as_bool(), Some(true));
+    assert_eq!(b.sections["hunt"]["door_range"].as_float(), Some(6.0));
+    assert_eq!(b.sections["hunt"]["boost_nav"].as_bool(), Some(true));
+    drop(hunt);
+}
+
+#[test]
+fn a_vtank_attack_height_counts_up_from_low() {
+    for (n, want) in [("1", "low"), ("2", "medium"), ("3", "high"), ("0", "low")] {
+        let b = vtank_options(&[("DefaultMeleeAttackHeight", "i", n)]);
+        assert_eq!(
+            b.sections["auto_combat"]["height"].as_str(),
+            Some(want),
+            "{n}"
+        );
+    }
+}
+
+#[test]
+fn a_vtank_choice_with_no_equal_here_is_named_and_changes_nothing() {
+    let b = vtank_options(&[
+        ("TargetSelectMethod", "i", "3"),
+        ("DebuffEachFirst", "i", "2"),
+        ("EnableMeta", "b", "True"),
+    ]);
+    assert!(b.sections.is_empty(), "{:?}", b.sections);
+    let left: Vec<&str> = b.left_out.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(
+        left,
+        ["TargetSelectMethod", "DebuffEachFirst", "EnableMeta"]
+    );
+    // Off leaves the attack powers as they are.
+    let b = vtank_options(&[("AutoAttackPower", "b", "False")]);
+    assert!(
+        b.sections.is_empty() && b.left_out.is_empty(),
+        "{:?}",
+        b.sections
+    );
+}
+
+#[test]
+fn a_vtank_rules_shapes_pet_off_hand_and_second_vulnerability_come_in() {
+    let columns = [
+        "MonsterName",
+        "Ring",
+        "Streak",
+        "SecondaryVuln",
+        "SecondaryEquip",
+        "PetDamageType",
+        "WeaponToUse",
+    ];
+    let row = |name: &str, ring: bool, streak: bool, ints: [i64; 4]| {
+        let mut r = vec![
+            usd::Cell::Str(name.into()),
+            usd::Cell::Bool(ring),
+            usd::Cell::Bool(streak),
+        ];
+        r.extend(ints.map(usd::Cell::Int));
+        r
+    };
     let u = usd::Usd {
         tables: vec![(
-            "Settings".into(),
+            "MyMonsters".into(),
             usd::Table {
-                columns: vec!["Setting".into(), "Value".into()],
+                columns: columns.map(str::to_owned).to_vec(),
                 rows: vec![
-                    vec![usd::Cell::Str("TargetLock".into()), usd::Cell::Bool(true)],
-                    vec![
-                        usd::Cell::Str("BlacklistMonsterTimeoutSeconds".into()),
-                        usd::Cell::Int(45),
-                    ],
+                    row("<DEFAULT>", false, false, [98, 0, 101, -1]),
+                    row("Drudge", true, true, [5, -2_147_000_123, 5, 0]),
+                    row("Tusker", true, false, [98, 77, 0, 78]),
                 ],
             },
         )],
     };
     let b = usd::bundle(&u, &dereth());
-    let combat = b.sections.get("auto_combat");
-    assert!(!combat.is_some_and(|t| t.contains_key("selected_first")));
-    assert!(!combat.is_some_and(|t| t.contains_key("give_up_seconds")));
+    let mut t = toml::Table::new();
+    t.insert(
+        "monster".into(),
+        b.sections["auto_combat"]["monster"].clone(),
+    );
+    let (s, why) = crate::automation::combat::combat_settings(&toml::to_string(&t).expect("text"));
+    assert!(why.is_none(), "{why:?}");
+    let [plain, drudge, tusker] = &s.rules.rules[..] else {
+        panic!("three rules")
+    };
+    use pyreal_automation::combat::Shape;
+    use pyreal_plugin_api::combat::DamageType;
+    assert_eq!(plain.shapes, [Shape::Bolt]);
+    assert_eq!((plain.pet_damage, plain.second_vulnerability), (None, None));
+    assert_eq!(drudge.shapes, [Shape::Streak, Shape::Ring]);
+    // A pet's elements are numbered apart from a weapon's: 5 is cold there and fire here.
+    assert_eq!(drudge.pet_damage, Some(DamageType::Cold));
+    assert_eq!(drudge.second_vulnerability, Some(DamageType::Fire));
+    assert_eq!(drudge.off_hand_item.as_deref(), Some("Iron Sword"));
+    assert_eq!(tusker.shapes, [Shape::Bolt, Shape::Ring]);
     let left: Vec<&str> = b.left_out.iter().map(|l| l.name.as_str()).collect();
-    assert!(left.contains(&"TargetLock"), "{left:?}");
-    assert!(left.contains(&"BlacklistMonsterTimeoutSeconds"), "{left:?}");
+    assert_eq!(
+        left,
+        [
+            "WeaponToUse on 1 monster rule",
+            "SecondaryEquip on 1 monster rule"
+        ]
+    );
 }
 
 // ---- The damage seed ----
@@ -2203,7 +2784,10 @@ fn the_report_says_what_comes_in_how_much_and_marks_names_not_in_this_world() {
     assert_eq!(rows.get("Monster rules"), Some(&"4"));
     assert_eq!(rows.get("Items to keep buffed"), Some(&"2"));
     assert_eq!(rows.get("Kits, potions and food for Auto-Heal"), Some(&"1"));
-    assert_eq!(rows.get("Options, by their Virindi Tank names"), Some(&"9"));
+    assert_eq!(
+        rows.get("Options, by their Virindi Tank names"),
+        Some(&"10")
+    );
     let marked: Vec<(&str, &str)> = r
         .not_in_world
         .iter()
@@ -2213,7 +2797,7 @@ fn the_report_says_what_comes_in_how_much_and_marks_names_not_in_this_world() {
         marked.contains(&("monster", "Olthoi Queen of the Hidden Isle")),
         "{marked:?}"
     );
-    assert!(marked.contains(&("spell", "spell 1234")), "{marked:?}");
+    assert!(r.left_out.iter().any(|l| l.name == "Spell 1234"));
     assert!(!marked.iter().any(|(_, n)| *n == "Drudge Skulker"));
     // Kept all the same: the rule is in what comes in.
     let Content::Settings(b) = &plan.content else {
@@ -2613,10 +3197,13 @@ fn keep_huntings_settings_are_kept_in_the_characters_file_without_its_switch() {
     let safe = StaySafe {
         after_death: AfterDeath::LeaveCorpse,
         log_out_minutes: 15,
+        start_on_login: true,
         close_game: false,
         escape_hazards: false,
         components_stop: false,
         pack_full_stops: true,
+        stop_after_deaths: 3,
+        stop_after_hours: 8,
     };
     let mut n = Native::open(Some(&s.0), "Thistledown", "Ethangar");
     n.set_stay_safe(safe);
@@ -2813,8 +3400,8 @@ families = [\"Strength\"]
     n.set_heal("recharge_now", "").expect("taken");
     n.set_heal("one_touch", "health").expect("taken");
     assert!(n.set_heal("one_touch", "all").is_err());
-    // Heal, Re-stam and Infuse Others, off until set, and Recovery Retry in milliseconds.
-    assert_eq!(line(&n, "health_others_below"), 0);
+    // Heal, Re-stam and Infuse Others, and Recovery Retry in milliseconds.
+    assert_eq!(line(&n, "health_others_below"), 50);
     assert_eq!(line(&n, "recovery_retry_ms"), 1000);
     n.set_heal("health_others_below", "45").expect("taken");
     n.set_heal("stamina_others_below", "20").expect("taken");
@@ -3213,7 +3800,7 @@ fn rynthai_spell_difficulty_rows_come_in_as_each_features_levels() {
 }
 
 #[test]
-fn rynthai_casting_fellowship_and_pickup_options_come_in_and_none_turns_on_unasked() {
+fn rynthai_casting_fellowship_and_pickup_options_come_in() {
     let read = |json: &str| {
         let (kind, v) = rynth::read(json).expect("reads");
         rynth::bundle(kind, &v, &dereth())
@@ -3230,7 +3817,7 @@ fn rynthai_casting_fellowship_and_pickup_options_come_in_and_none_turns_on_unask
     let (buff, why) = crate::automation::buff_settings(&text("auto_buff"));
     assert_eq!(why, None);
     assert!(!buff.recast_dispelled && !buff.skip_unusable && buff.fellowship);
-    assert!(!buff.use_items);
+    assert!(buff.use_items);
     assert_eq!(buff.cast_interval, std::time::Duration::from_millis(600));
     let combat = &b.sections["auto_combat"];
     assert_eq!(combat["peace_when_idle"].as_bool(), Some(false));
@@ -3239,9 +3826,8 @@ fn rynthai_casting_fellowship_and_pickup_options_come_in_and_none_turns_on_unask
     assert!(fellow.manage && !fellow.open_on_create);
     let loot = &b.sections["auto_loot"];
     assert_eq!(loot["rynth_pickup_leave_open"].as_bool(), Some(true));
-    assert!(!loot.contains_key("rynth_pickup_chests"));
-    let left: Vec<&str> = b.left_out.iter().map(|l| l.name.as_str()).collect();
-    assert_eq!(left, ["LootChestsMacroOff", "UseBuffItems"]);
+    assert_eq!(loot["rynth_pickup_chests"].as_bool(), Some(true));
+    assert!(b.left_out.is_empty(), "{:?}", b.left_out);
     // Off comes in as off.
     let b = read(r#"{"UseBuffItems": false, "LootChestsMacroOff": false}"#);
     assert!(b.left_out.is_empty(), "{:?}", b.left_out);
@@ -3266,10 +3852,8 @@ fn rynthai_weapons_back_dispels_approach_and_the_salvage_panel_come_in() {
     let heal = &b.sections["auto_heal"];
     assert_eq!(heal["weapons_back"].as_bool(), Some(true));
     assert_eq!(heal["cast_dispel_self"].as_bool(), Some(true));
-    // Dispel items are used up: a file may turn them off, never on.
-    assert!(!heal.contains_key("use_dispel_items"));
-    let left: Vec<&str> = b.left_out.iter().map(|l| l.name.as_str()).collect();
-    assert_eq!(left, ["UseDispelItems"]);
+    assert_eq!(heal["use_dispel_items"].as_bool(), Some(true));
+    assert!(b.left_out.is_empty(), "{:?}", b.left_out);
     // RynthAi's combat yards are the game's metres.
     assert_eq!(b.sections["auto_combat"]["approach"].as_float(), Some(6.0));
     assert_eq!(
@@ -3279,7 +3863,7 @@ fn rynthai_weapons_back_dispels_approach_and_the_salvage_panel_come_in() {
     let text = toml::to_string(heal).expect("text");
     let (s, why) = crate::automation::heal_settings(&text);
     assert_eq!(why, None);
-    assert!(s.weapons_back && s.cast_dispel_self && !s.use_dispel_items);
+    assert!(s.weapons_back && s.cast_dispel_self && s.use_dispel_items);
 }
 
 #[test]

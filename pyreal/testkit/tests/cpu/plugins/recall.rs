@@ -167,6 +167,20 @@ fn low_components_stop_the_run_and_recall_to_the_lifestone_until_it_lands() {
         matches!(phase, pyreal_automation::Phase::Stopped(_)),
         "{phase:?}"
     );
+    // And it comes back paused at the next login, saying so.
+    let kept = run
+        .host()
+        .automation()
+        .expect("engine")
+        .doc()
+        .kept("automation");
+    assert_eq!(kept["paused"].as_bool(), Some(true));
+    assert!(
+        kept["paused_why"]
+            .as_str()
+            .is_some_and(|w| w.contains("Low components (Lead Scarab 2)")),
+        "{kept:?}"
+    );
     assert_eq!(said(&run), 1, "{:?}", run.sent());
     // Refused (too busy with a cast, say), it is tried again 8 s on.
     run.advance(7.0);

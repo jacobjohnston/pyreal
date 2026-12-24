@@ -271,7 +271,8 @@ impl EndRules {
             HardStop::ComponentsOut => self.no_components,
             HardStop::SessionLimit(_) | HardStop::NoProgress { .. } => self.other,
             // At the lifestone already, not in the world, or not to go on without the player.
-            HardStop::Deaths { .. }
+            HardStop::Died
+            | HardStop::Deaths { .. }
             | HardStop::ServerSessionLimit(_)
             | HardStop::Away(_)
             | HardStop::Lag(_)

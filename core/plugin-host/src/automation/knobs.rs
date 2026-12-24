@@ -17,7 +17,7 @@ use pyreal_plugin_api::combat::Height;
 use pyreal_plugin_api::BotFeature;
 
 use super::autotrade::{name_pattern, TradeSettings};
-use super::away::{AfterDeath, StaySafe};
+use super::away::{AfterDeath, StaySafe, DEATHS_MOST, HOURS_MOST};
 use super::buff_bot::{split_names, BuffBotSettings, MAX_QUEUE, RANGE_METRES};
 use super::end_rules::{Home, AMMO, BURDEN, KITS, VITAE};
 use super::fellow::FellowSettings;
@@ -68,6 +68,7 @@ pub struct Settings {
     pub safe: StaySafe,
     pub recall: RecallSettings,
     pub hunt: WhereToHunt,
+    pub follow: pyreal_automation::FollowSettings,
     pub vendor: VendorSettings,
     pub trade: TradeSettings,
     /// RynthSuite's buff bot, kept in `[buff_bot]`.
@@ -89,6 +90,7 @@ pub enum Group {
     Safe,
     Recall,
     Hunt,
+    Follow,
     Vendor,
     Trade,
     /// RynthSuite's buff bot, which the world gates by its own `[bots] buff_bot` key.
@@ -114,6 +116,7 @@ impl Group {
             | Self::Safe
             | Self::Recall
             | Self::Hunt
+            | Self::Follow
             | Self::Trade
             | Self::BuffBot
             | Self::Routes
@@ -252,7 +255,7 @@ fn missile_percent(c: &CombatSettings) -> u8 {
 /// Whether the rule for anything else casts `shape`, as Auto-Combat reads a rule that names none.
 fn casts(c: &CombatSettings, shape: Shape) -> String {
     let d = c.rules.default_rule();
-    yes(d.shapes_cast(c.blast_range).contains(&shape))
+    yes(d.shapes_cast().contains(&shape))
 }
 
 /// The rule for anything else may cast `shape`, or may not. The shapes are always written by
@@ -263,7 +266,7 @@ fn set_shape(c: &mut CombatSettings, shape: Shape, v: &str) -> Result<(), String
     let Some(d) = list.iter_mut().find(|r| MonsterRule::is_default(r)) else {
         return Ok(());
     };
-    let was = d.shapes_cast(c.blast_range);
+    let was = d.shapes_cast().to_vec();
     if was.contains(&shape) == on {
         return Ok(());
     }
@@ -903,9 +906,24 @@ pub static KNOBS: &[Knob] = &[
             Ok(())
         },
     ),
+    flags!("safe.start_on_login", Safe, safe.start_on_login),
     flags!("safe.escape_hazards", Safe, safe.escape_hazards),
     flags!("safe.components_stop", Safe, safe.components_stop),
     flags!("safe.pack_full_stops", Safe, safe.pack_full_stops),
+    wholes!(
+        "safe.stop_after_deaths",
+        Safe,
+        safe.stop_after_deaths,
+        0,
+        DEATHS_MOST
+    ),
+    wholes!(
+        "safe.stop_after_hours",
+        Safe,
+        safe.stop_after_hours,
+        0,
+        HOURS_MOST
+    ),
     // The recalls.
     knob(
         "recall.after_death",
@@ -1015,6 +1033,7 @@ pub static KNOBS: &[Knob] = &[
     flags!("hunt.traverse_traps", Hunt, hunt.traverse_traps),
     flags!("hunt.follows_monsters", Hunt, hunt.follows_monsters),
     flags!("hunt.follow_portals", Hunt, hunt.follow_portals),
+    flags!("follow.assist", Follow, follow.assist),
     flags!("hunt.attack_through_doors", Hunt, hunt.attack_through_doors),
     reals!(
         "hunt.wall_metres",
@@ -1332,7 +1351,7 @@ pub static KNOBS: &[Knob] = &[
         "trade.give_interval_ms",
         Trade,
         trade.give_interval_ms,
-        50,
+        0,
         2000
     ),
     // The buff bot.
@@ -1440,6 +1459,7 @@ impl Native {
             safe: self.away_host.stay_safe,
             recall: self.recall_settings.clone(),
             hunt: self.where_to_hunt.clone(),
+            follow: self.follow.clone(),
             vendor: self.vendor_settings(),
             trade: self.trade_settings(),
             buff_bot: self.buff_bot_settings(),
@@ -1519,6 +1539,7 @@ impl Native {
                 self.set_where_to_hunt(now.hunt);
                 Ok(())
             }
+            Group::Follow => self.set_assist(now.follow.assist),
             Group::Vendor => self.set_vendor_settings(now.vendor),
             Group::Trade => self.set_trade_settings(now.trade),
             Group::BuffBot => self.set_buff_bot_settings(now.buff_bot),

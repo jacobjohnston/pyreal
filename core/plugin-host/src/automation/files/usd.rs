@@ -17,6 +17,8 @@
 //! name, a tag, the value); they are read as the `Settings` table. Writing follows the Tank's
 //! layout: the count, the eight tables in name order, line ends `\r\n`.
 
+use pyreal_plugin_api::BotFeature;
+
 use super::bundle::{table, Bundle, Kind, WorldNames};
 
 /// The most tables, columns, rows and cells a profile read here may hold.
@@ -372,14 +374,22 @@ enum Conv {
     /// Seconds, as whole minutes.
     Minutes,
     Bool,
-    /// 1 high, 2 medium, 3 low.
+    /// 1 low, 2 medium, 3 high, as RynthAi's `/vt opt` takes it.
     Height,
+    /// A distance, in metres within its bounds; 0 stays 0 where the least is.
+    MetresIn(i64, i64),
+    /// TargetSelectMethod: 1 by range, 2 by angle; 3, both, has no equal here.
+    Targeting,
+    /// UseArcs, a mode number: any but 0 is on.
+    Mode,
+    /// DebuffEachFirst: 1 debuffs one, 3 debuffs all; 2, by priority, has no equal here.
+    DebuffAll,
     /// Stop Macro On Death: on is Staying Safe's "Stop".
     StopOnDeath,
 }
 
 /// VTank's options that set one of Pyreal's own: VTank's name, the table, the key, how.
-const OPTIONS: [(&str, &str, &str, Conv); 20] = [
+const OPTIONS: [(&str, &str, &str, Conv); 54] = [
     (
         "StopMacroOnDeath",
         "keep_hunting",
@@ -485,15 +495,158 @@ const OPTIONS: [(&str, &str, &str, Conv); 20] = [
         Conv::Bool,
     ),
     ("NavCloseStopRange", "follow", "range", Conv::Metres),
+    ("ApproachDistance", "auto_combat", "approach", Conv::Metres),
+    (
+        "RingDistance",
+        "auto_combat",
+        "ring_range",
+        Conv::MetresIn(1, 50),
+    ),
+    (
+        "MinimumRingTargets",
+        "auto_combat",
+        "ring_targets",
+        Conv::Int(1, 20),
+    ),
+    ("TargetLock", "auto_combat", "target_lock", Conv::Bool),
+    (
+        "TargetSelectMethod",
+        "auto_combat",
+        "ranking",
+        Conv::Targeting,
+    ),
+    (
+        "IdlePeaceMode",
+        "auto_combat",
+        "peace_when_idle",
+        Conv::Bool,
+    ),
+    (
+        "UseRecklessness",
+        "auto_combat",
+        "use_recklessness",
+        Conv::Bool,
+    ),
+    (
+        "DebuffEachFirst",
+        "auto_combat",
+        "debuff_all",
+        Conv::DebuffAll,
+    ),
+    (
+        "BlacklistMonsterAttemptCount",
+        "auto_combat",
+        "tries",
+        Conv::Int(1, 20),
+    ),
+    (
+        "BlacklistMonsterTimeoutSeconds",
+        "auto_combat",
+        "unreached_seconds",
+        Conv::Int(5, 600),
+    ),
+    ("UseArcs", "auto_combat.sight", "missile_arcs", Conv::Mode),
+    ("SummonPets", "auto_combat.summons", "summon", Conv::Bool),
+    (
+        "PetCustomRange",
+        "auto_combat.summons",
+        "range",
+        Conv::MetresIn(1, 50),
+    ),
+    (
+        "CastDispelSelf",
+        "auto_heal",
+        "cast_dispel_self",
+        Conv::Bool,
+    ),
+    (
+        "UseDispelItems",
+        "auto_heal",
+        "use_dispel_items",
+        Conv::Bool,
+    ),
+    (
+        "UseKitsInMagicMode",
+        "auto_heal",
+        "kits_in_magic",
+        Conv::Bool,
+    ),
+    (
+        "GoToPeaceModeToUseKits",
+        "auto_heal",
+        "peace_for_kits",
+        Conv::Bool,
+    ),
+    ("DoHelp", "auto_heal", "heal_others", Conv::Bool),
+    (
+        "Recharge-Helper-HitP",
+        "auto_heal",
+        "health_others_below",
+        Conv::Percent,
+    ),
+    (
+        "Recharge-Helper-Stam",
+        "auto_heal",
+        "stamina_others_below",
+        Conv::Percent,
+    ),
+    (
+        "Recharge-Helper-Mana",
+        "auto_heal",
+        "mana_others_below",
+        Conv::Percent,
+    ),
+    (
+        "CorpseApproachRange-Min",
+        "auto_loot",
+        "rynth_range_min_yards",
+        Conv::Yards,
+    ),
+    ("AutoCram", "auto_loot", "rynth_auto_cram", Conv::Bool),
+    ("AutoStack", "auto_loot", "rynth_auto_stack", Conv::Bool),
+    (
+        "ReadUnknownScrolls",
+        "auto_loot",
+        "rynth_read_unknown_scrolls",
+        Conv::Bool,
+    ),
+    (
+        "LootOnlyRareCorpses",
+        "auto_loot",
+        "rynth_only_rare_corpses",
+        Conv::Bool,
+    ),
+    ("LootPriorityBoost", "auto_loot", "rynth_boost", Conv::Bool),
+    (
+        "ManaStoneLootCount",
+        "auto_loot",
+        "rynth_mana_stones_keep",
+        Conv::Int(0, 999),
+    ),
+    (
+        "ManaTankMinimumMana",
+        "auto_loot",
+        "rynth_mana_tap_min",
+        Conv::Int(0, 1_000_000),
+    ),
+    (
+        "ManaChargesWhenOff",
+        "auto_loot",
+        "rynth_mana_tap_macro_off",
+        Conv::Bool,
+    ),
+    ("AutoFellowManagement", "fellowship", "manage", Conv::Bool),
+    ("OpenDoors", "hunt", "open_doors", Conv::Bool),
+    ("DoorOpenRange", "hunt", "door_range", Conv::Metres),
+    ("NavPriorityBoost", "hunt", "boost_nav", Conv::Bool),
 ];
 
-/// VTank's switches: which features are on stays with the player's character.
-const SWITCHES: [&str; 5] = [
-    "EnableCombat",
-    "EnableLooting",
-    "EnableNav",
-    "EnableBuffing",
-    "EnableMeta",
+/// VTank's switches, and the features they are here.
+const SWITCHES: [(&str, BotFeature); 4] = [
+    ("EnableCombat", BotFeature::Combat),
+    ("EnableLooting", BotFeature::Loot),
+    ("EnableNav", BotFeature::CombatRoute),
+    ("EnableBuffing", BotFeature::SelfBuff),
 ];
 
 /// VTank's options, as its Options List names them (the Tank's copy of it).
@@ -562,12 +715,35 @@ fn convert(c: Conv, v: &Cell) -> Option<toml::Value> {
         }
         Conv::Bool => v.as_bool()?.into(),
         Conv::Height => match v.as_i64()? {
-            1 => "high",
-            3 => "low",
-            _ => "medium",
+            n if n <= 1 => "low",
+            2 => "medium",
+            _ => "high",
         }
         .into(),
-        Conv::StopOnDeath => if v.as_bool()? { "stop" } else { "go_back" }.into(),
+        Conv::MetresIn(lo, hi) => {
+            let m = metres(v.as_f64()?);
+            pyreal_primitives::num::to_i64_f64(m.round())
+                .clamp(lo, hi)
+                .into()
+        }
+        Conv::Targeting => match v.as_i64()? {
+            1 => "nearest",
+            2 => "least_turning",
+            _ => return None,
+        }
+        .into(),
+        Conv::Mode => match v {
+            Cell::Bool(on) => *on,
+            other => other.as_f64()? != 0.0,
+        }
+        .into(),
+        Conv::DebuffAll => match v.as_i64()? {
+            1 => false,
+            3 => true,
+            _ => return None,
+        }
+        .into(),
+        Conv::StopOnDeath => if v.as_bool()? { "stop" } else { "leave_corpse" }.into(),
     })
 }
 
@@ -586,6 +762,9 @@ pub const DEBUFF_COLUMNS: [(&str, &str); 11] = [
     ("Corrosion", "corrosion"),
 ];
 
+/// Why a spell or a kept-buffed item isn't carried.
+const NO_SPELL: &str = "This world has no spell of that number";
+
 /// VTank's damage type numbers, as RynthSuite's importer reads them (8, auto, is the one the
 /// published profiles show); any other number is auto.
 pub const DAMAGE_TYPES: [(i64, &str); 8] = [
@@ -597,6 +776,18 @@ pub const DAMAGE_TYPES: [(i64, &str); 8] = [
     (5, "fire"),
     (6, "cold"),
     (7, "lightning"),
+];
+
+/// VTank's pet element numbers, as RynthSuite reads them; any other is the pet's own.
+pub const PET_TYPES: [(i64, &str); 8] = [
+    (1, "slash"),
+    (2, "pierce"),
+    (3, "bludgeon"),
+    (4, "fire"),
+    (5, "cold"),
+    (6, "lightning"),
+    (7, "acid"),
+    (8, "nether"),
 ];
 
 /// What a row left at its defaults holds: auto damage, no extra vulnerability, the pet's own
@@ -731,11 +922,8 @@ pub fn bundle(usd: &Usd, names: &dyn WorldNames) -> Bundle {
 }
 
 fn monsters(b: &mut Bundle, t: &Table, names: &dyn WorldNames) {
-    let mut rings = 0;
-    let mut streaks = 0;
-    let mut pets = 0;
     let mut offhands = 0;
-    let mut exvulns = 0;
+    let mut weapons = 0;
     for r in &t.rows {
         let name = t.get(r, "MonsterName").map(Cell::text).unwrap_or_default();
         let name = name.trim();
@@ -772,17 +960,45 @@ fn monsters(b: &mut Bundle, t: &Table, names: &dyn WorldNames) {
             })
             .unwrap_or_else(|| "auto".to_owned());
         row.insert("damage".into(), damage.into());
-        let weapon = t
-            .get(r, "DerethWeapon")
-            .and_then(Cell::as_str)
-            .filter(|w| !w.trim().is_empty())
-            .map(str::to_owned)
-            .or_else(|| {
-                let id = t.get(r, "WeaponToUse").and_then(Cell::as_i64)?;
-                (id != 0 && id != -1).then(|| names.item_name(id)).flatten()
-            });
-        if let Some(w) = weapon {
+        let text = |c: &str| {
+            t.get(r, c)
+                .and_then(Cell::as_str)
+                .map(str::trim)
+                .filter(|w| !w.is_empty())
+        };
+        // An item by its name, or by the id of one the character carries.
+        let item = |own: &str, column: &str, lost: &mut usize| {
+            text(own).map(str::to_owned).or_else(|| {
+                let id = t.get(r, column).and_then(Cell::as_i64)?;
+                if matches!(id, 0 | -1 | -5) {
+                    return None;
+                }
+                let name = names.item_name(id);
+                *lost += usize::from(name.is_none());
+                name
+            })
+        };
+        if let Some(w) = item("DerethWeapon", "WeaponToUse", &mut weapons) {
             row.insert("weapon".into(), w.into());
+        }
+        if let Some(o) = item("DerethOffhand", "SecondaryEquip", &mut offhands) {
+            b.names.push(("item", o.clone()));
+            row.insert("off_hand_item".into(), o.into());
+        }
+        let element = |own: &str, column: &str, from: &[(i64, &'static str)]| {
+            text(own)
+                .and_then(pyreal_plugin_api::combat::DamageType::from_key)
+                .map(|d| d.key())
+                .or_else(|| {
+                    let n = t.get(r, column).and_then(Cell::as_i64)?;
+                    from.iter().find(|(k, _)| *k == n).map(|(_, d)| *d)
+                })
+        };
+        if let Some(d) = element("DerethPetDamage", "PetDamageType", &PET_TYPES) {
+            row.insert("pet_damage".into(), d.into());
+        }
+        if let Some(d) = element("DerethExVuln", "SecondaryVuln", &DAMAGE_TYPES[1..]) {
+            row.insert("second_vulnerability".into(), d.into());
         }
         let debuffs: Vec<toml::Value> = DEBUFF_COLUMNS
             .iter()
@@ -793,16 +1009,19 @@ fn monsters(b: &mut Bundle, t: &Table, names: &dyn WorldNames) {
             row.insert("debuffs".into(), debuffs.into());
         }
         let on = |c: &str| t.get(r, c).and_then(Cell::as_bool) == Some(true);
-        rings += usize::from(on("Ring"));
-        streaks += usize::from(on("Streak"));
-        let set = |c: &str, none: &[i64]| {
-            t.get(r, c)
-                .and_then(Cell::as_i64)
-                .is_some_and(|v| !none.contains(&v))
-        };
-        pets += usize::from(set("PetDamageType", &[0, PET_AUTO]));
-        offhands += usize::from(set("SecondaryEquip", &[0, -1]));
-        exvulns += usize::from(set("SecondaryVuln", &[0, EXVULN_NONE]));
+        // RynthAi casts one shape at a monster, and a ring over it when enough are near.
+        let mut shapes = vec![if on("Arc") {
+            "arc"
+        } else if on("Streak") {
+            "streak"
+        } else {
+            "bolt"
+        }];
+        if on("Ring") {
+            shapes.push("ring");
+        }
+        let shapes: Vec<toml::Value> = shapes.into_iter().map(toml::Value::from).collect();
+        row.insert("shapes".into(), shapes.into());
         if !name.is_empty() {
             b.names.push(("monster", name));
         }
@@ -814,23 +1033,9 @@ fn monsters(b: &mut Bundle, t: &Table, names: &dyn WorldNames) {
             b.leave_out(format!("{what} on {n} monster {rules}"), why);
         }
     };
-    note(rings, "Ring", "Auto-Combat doesn't cast rings yet");
-    note(streaks, "Streak", "Auto-Combat doesn't cast streaks yet");
-    note(
-        pets,
-        "PetDamageType",
-        "A rule's pet element is read from RynthAi files only",
-    );
-    note(
-        offhands,
-        "SecondaryEquip",
-        "Auto-Combat doesn't choose an offhand item yet",
-    );
-    note(
-        exvulns,
-        "SecondaryVuln",
-        "Auto-Combat doesn't cast a second vulnerability yet",
-    );
+    let why = "The character isn't carrying the item, and the file only has its number";
+    note(weapons, "WeaponToUse", why);
+    note(offhands, "SecondaryEquip", why);
 }
 
 fn settings(b: &mut Bundle, t: &Table) {
@@ -849,15 +1054,7 @@ fn settings(b: &mut Bundle, t: &Table) {
             match convert(*conv, value) {
                 Some(v) => {
                     match section.split_once('.') {
-                        Some((s, sub)) => {
-                            let t = b.sections.entry(s.to_owned()).or_default();
-                            let sub = t
-                                .entry(sub.to_owned())
-                                .or_insert_with(|| toml::Table::new().into());
-                            if let Some(sub) = sub.as_table_mut() {
-                                sub.insert((*key).to_owned(), v);
-                            }
-                        }
+                        Some((s, sub)) => b.set_in(s, sub, key, v),
                         None => b.set(section, key, v),
                     }
                     b.options.push((*n).to_owned());
@@ -879,13 +1076,29 @@ fn settings(b: &mut Bundle, t: &Table) {
         {
             all = Some(on);
             b.options.push("LootAllCorpses".into());
-        } else if SWITCHES.iter().any(|s| s.eq_ignore_ascii_case(&name)) {
-            b.leave_out(
-                name,
-                "Which features are switched on stays with your character",
-            );
+        } else if let Some(on) = value
+            .as_bool()
+            .filter(|_| name.eq_ignore_ascii_case("AutoAttackPower"))
+        {
+            // Off keeps the powers set, as RynthAi does.
+            if on {
+                b.set("auto_combat", "power", "auto");
+                b.set("auto_combat", "missile_power", "auto");
+            }
+            b.options.push("AutoAttackPower".into());
+        } else if let Some(((n, f), on)) = SWITCHES
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(&name))
+            .zip(value.as_bool())
+        {
+            b.switches.push((*f, on));
+            b.options.push((*n).to_owned());
+        } else if name.eq_ignore_ascii_case("EnableMeta") {
+            if value.as_bool() == Some(true) {
+                b.leave_out(name, "An import never turns a meta on");
+            }
         } else if is_vtank_option(&name) {
-            b.leave_out(name, "Unsupported setting");
+            b.leave_out(name, "Pyreal has no setting for this Virindi Tank option");
         } else {
             b.leave_out(name, "This isn't a Virindi Tank option Pyreal knows");
         }
@@ -933,9 +1146,10 @@ fn families(b: &mut Bundle, t: &Table, key: &str, names: &dyn WorldNames) {
         let Some(id) = t.get(r, "ExemplarId").and_then(Cell::as_i64) else {
             continue;
         };
-        let family = names
-            .family_of_spell(id)
-            .unwrap_or_else(|| format!("spell {id}"));
+        let Some(family) = names.family_of_spell(id) else {
+            b.leave_out(format!("Spell {id}"), NO_SPELL);
+            continue;
+        };
         b.names.push(("spell", family.clone()));
         b.push("auto_buff", key, family);
     }
@@ -970,17 +1184,19 @@ fn buffed_items(b: &mut Bundle, t: &Table, names: &dyn WorldNames) {
         if list.iter().all(|s| *s == -1) {
             row.insert("never".into(), true.into());
         } else {
-            let fams: Vec<toml::Value> = list
-                .iter()
-                .filter(|s| **s != -1)
-                .map(|s| {
-                    let f = names
-                        .family_of_spell(*s)
-                        .unwrap_or_else(|| format!("spell {s}"));
-                    b.names.push(("spell", f.clone()));
-                    toml::Value::from(f)
-                })
-                .collect();
+            let mut fams: Vec<toml::Value> = Vec::new();
+            for s in list.iter().filter(|s| **s != -1) {
+                match names.family_of_spell(*s) {
+                    Some(f) => {
+                        b.names.push(("spell", f.clone()));
+                        fams.push(f.into());
+                    }
+                    None => b.leave_out(format!("Spell {s}"), NO_SPELL),
+                }
+            }
+            if fams.is_empty() {
+                continue;
+            }
             row.insert("families".into(), fams.into());
         }
         b.push("auto_buff", "item", row);

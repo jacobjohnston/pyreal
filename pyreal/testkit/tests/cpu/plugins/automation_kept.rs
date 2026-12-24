@@ -131,8 +131,9 @@ fn every_switch_the_rows_toggles_and_the_pause_come_back_after_a_relog() {
         BotFeature::Vitals,
         BotFeature::Loot,
         BotFeature::VendorTrip,
-        BotFeature::Follow,
         BotFeature::CombatRoute,
+        // Last, as a route turned on after it ends it.
+        BotFeature::Follow,
         BotFeature::CombatUnattended,
     ];
     for f in first {
@@ -170,6 +171,7 @@ fn every_switch_the_rows_toggles_and_the_pause_come_back_after_a_relog() {
     );
     // Resumed, the fighting off, then an area in place of the route.
     ask(&mut run, Ask::Resume);
+    starts_on_login(&mut run);
     ask(&mut run, Ask::Switch(BotFeature::Combat, false));
     ask(&mut run, Ask::Switch(BotFeature::CombatRoute, false));
     ask(&mut run, Ask::Switch(BotFeature::CombatRoam, true));
@@ -325,6 +327,29 @@ fn an_older_file_without_the_new_keys_loads_as_before() {
 }
 
 #[test]
+fn a_damaged_settings_file_goes_back_to_its_backup_copy_and_chat_says_so() {
+    let (mut run, dir) = rig("automation-kept-damaged");
+    for feature in [BotFeature::Vitals, BotFeature::Loot] {
+        ask(&mut run, Ask::Switch(feature, true));
+    }
+    run.log_off();
+    run.advance(1.0);
+    let world = std::fs::read_dir(dir.path().join("RynthSuite"))
+        .expect("the suite's folder")
+        .filter_map(Result::ok)
+        .find(|e| e.path().join("Character/Alba.toml").exists())
+        .expect("the world's folder");
+    let path = world.path().join("Character/Alba.toml");
+    std::fs::write(&path, "").expect("emptied");
+    run.log_on("Alba");
+    run.advance(1.0);
+    let said = "Your settings file Alba.toml could not be read, so its backup copy was put back.";
+    let printed = run.printed();
+    assert!(printed.iter().any(|l| l.contains(said)), "{printed:?}");
+    assert!(on(&mut run).contains(&BotFeature::Vitals));
+}
+
+#[test]
 fn stop_all_and_panic_leave_everything_off_at_the_next_login() {
     let (mut run, mut dir) = rig("kept-stop-all");
     for stop in [Ask::StopAll, Ask::Panic] {
@@ -357,6 +382,100 @@ fn running(run: &mut PluginRun) {
     run.advance(1.0);
 }
 
+/// Stop Macro After Deaths at 3.
+fn stop_after_three_deaths(run: &mut PluginRun) {
+    run.host().set_stay_safe(StaySafe {
+        stop_after_deaths: 3,
+        ..StaySafe::default()
+    });
+}
+
+/// Start Macro On Login on, whatever else is set.
+fn starts_on_login(run: &mut PluginRun) {
+    let safe = run
+        .host()
+        .automation()
+        .expect("an engine")
+        .away_host
+        .stay_safe;
+    run.host().set_stay_safe(StaySafe {
+        start_on_login: true,
+        ..safe
+    });
+}
+
+const AT_LOGIN: &str =
+    "Automation is paused at login. Press Start to go on, or turn on Start Macro On Login.";
+
+#[test]
+fn a_character_logs_in_with_its_features_on_and_the_macro_paused_until_start() {
+    let (mut run, mut dir) = rig("kept-login-paused");
+    running(&mut run);
+    assert_eq!(phase(&mut run), Phase::Running);
+    relog(&mut run, "Alba");
+    back_paused(&mut run, AT_LOGIN);
+    // One press of Start goes on with all of it.
+    ask(&mut run, Ask::Resume);
+    assert_eq!(phase(&mut run), Phase::Running);
+    assert_eq!(on(&mut run), STOPPED.to_vec());
+    // A settings profile loaded is no login.
+    two_profiles(&mut run);
+    choose(&mut run, "Main");
+    assert_eq!(phase(&mut run), Phase::Running);
+    // Nor is one loaded before Start a start.
+    relog(&mut run, "Alba");
+    choose(&mut run, "Tank");
+    assert_eq!(phase(&mut run), Phase::Paused { until: None });
+    dir.cleanup().expect("cleaned up");
+}
+
+/// As RynthAi's, whatever the macro was doing when the character left.
+#[test]
+fn start_macro_on_login_starts_after_a_pause_and_a_lost_link() {
+    let (mut run, mut dir) = rig("kept-login-start");
+    starts_on_login(&mut run);
+    running(&mut run);
+    relog(&mut run, "Alba");
+    assert_eq!(phase(&mut run), Phase::Running);
+    ask(&mut run, Ask::Pause);
+    relog(&mut run, "Alba");
+    assert_eq!(phase(&mut run), Phase::Running);
+    run.disconnect();
+    run.advance(2.0);
+    relog(&mut run, "Alba");
+    assert_eq!(phase(&mut run), Phase::Running);
+    assert_eq!(on(&mut run), STOPPED.to_vec());
+    dir.cleanup().expect("cleaned up");
+}
+
+/// A stop for a lag, for one, whatever Start Macro On Login says.
+#[test]
+fn a_run_a_safety_stop_ended_waits_for_start_with_start_macro_on_login_too() {
+    let (mut run, mut dir) = rig("kept-login-safety");
+    starts_on_login(&mut run);
+    running(&mut run);
+    run.set_link_quiet(Some(61_000));
+    run.advance(2.0);
+    run.set_link_quiet(None);
+    let t = file(&dir, "Conformance", "Alba");
+    let line = t["kept"]["automation"]["paused_why"]
+        .as_str()
+        .expect("why")
+        .to_owned();
+    kept_paused(&mut run, &dir, &line);
+    relog(&mut run, "Alba");
+    back_paused(&mut run, &line);
+    // The link lost meanwhile changes nothing.
+    run.disconnect();
+    run.advance(2.0);
+    relog(&mut run, "Alba");
+    back_paused(&mut run, &line);
+    ask(&mut run, Ask::Resume);
+    relog(&mut run, "Alba");
+    assert_eq!(phase(&mut run), Phase::Running);
+    dir.cleanup().expect("cleaned up");
+}
+
 /// Just after the watchdog's stop: the file keeps the switches and says paused, and why.
 fn kept_paused(run: &mut PluginRun, dir: &pyreal_dat::testing::ScratchDir, line: &str) {
     assert!(matches!(phase(run), Phase::Stopped(_)), "{:?}", phase(run));
@@ -385,12 +504,15 @@ fn back_paused(run: &mut PluginRun, line: &str) {
 #[test]
 fn a_watchdog_stop_keeps_the_switches_and_the_next_login_comes_back_paused_saying_why() {
     let (mut run, mut dir) = rig("kept-deaths");
+    stop_after_three_deaths(&mut run);
+    starts_on_login(&mut run);
     running(&mut run);
     for _ in 0..3 {
         run.die();
         run.advance(2.0);
     }
-    let deaths = "Automation is paused because it stopped after 3 deaths in an hour.";
+    let deaths =
+        "Automation is paused because it stopped after 3 deaths in an hour (Stop Macro After Deaths).";
     kept_paused(&mut run, &dir, deaths);
     relog(&mut run, "Alba");
     back_paused(&mut run, deaths);
@@ -401,6 +523,22 @@ fn a_watchdog_stop_keeps_the_switches_and_the_next_login_comes_back_paused_sayin
     ask(&mut run, Ask::Resume);
     relog(&mut run, "Alba");
     assert_eq!(phase(&mut run), Phase::Running);
+    dir.cleanup().expect("cleaned up");
+}
+
+/// With no limit set, deaths stop nothing.
+#[test]
+fn deaths_end_no_run_until_a_limit_is_set() {
+    let (mut run, mut dir) = rig("kept-no-limit");
+    running(&mut run);
+    for _ in 0..5 {
+        run.die();
+        run.advance(2.0);
+    }
+    assert_eq!(phase(&mut run), Phase::Running);
+    stop_after_three_deaths(&mut run);
+    run.advance(2.0);
+    assert!(matches!(phase(&mut run), Phase::Stopped(_)));
     dir.cleanup().expect("cleaned up");
 }
 
@@ -415,16 +553,114 @@ fn a_disconnect_keeps_the_switches_and_the_next_login_comes_back_paused() {
     // Back at the character list, the world gone, and in again.
     relog(&mut run, "Alba");
     back_paused(&mut run, line);
-    // A new run after a stop is kept as it is: only what is on now, running.
-    ask(&mut run, Ask::StopAll);
+    dir.cleanup().expect("cleaned up");
+}
+
+/// The link lost after a safety stop leaves the run waiting for what it waited for.
+#[test]
+fn a_link_lost_after_a_safety_stop_keeps_the_stops_own_line() {
+    let (mut run, mut dir) = rig("kept-lag-then-link");
     running(&mut run);
+    lag_stops(&mut run);
+    let t = file(&dir, "Conformance", "Alba");
+    let line = t["kept"]["automation"]["paused_why"]
+        .as_str()
+        .expect("why")
+        .to_owned();
+    run.disconnect();
+    run.advance(2.0);
+    relog(&mut run, "Alba");
+    back_paused(&mut run, &line);
+    dir.cleanup().expect("cleaned up");
+}
+
+/// The watchdog's stop for a lag, and the link well again.
+fn lag_stops(run: &mut PluginRun) {
     run.set_link_quiet(Some(61_000));
     run.advance(2.0);
     run.set_link_quiet(None);
-    ask(&mut run, Ask::Switch(BotFeature::Vitals, true));
+    run.advance(1.0);
+    assert!(matches!(phase(run), Phase::Stopped(_)), "{:?}", phase(run));
+    assert!(on(run).is_empty());
+}
+
+fn waiting(run: &mut PluginRun) -> Vec<BotFeature> {
+    let n = run.host().automation().expect("an engine");
+    n.waiting().into_iter().collect()
+}
+
+#[test]
+fn start_after_automations_own_stop_goes_on_with_what_it_turned_off() {
+    let (mut run, mut dir) = rig("kept-start-again");
+    running(&mut run);
+    for start in ["/ra start", "/vt start"] {
+        lag_stops(&mut run);
+        assert_eq!(waiting(&mut run), STOPPED);
+        run.type_line(start);
+        run.advance(0.5);
+        assert_eq!(on(&mut run), STOPPED, "{start}");
+        assert_eq!(phase(&mut run), Phase::Running);
+        assert!(waiting(&mut run).is_empty());
+    }
     let t = file(&dir, "Conformance", "Alba");
-    assert_eq!(kept_on(&t), ["vitals"], "{t:#?}");
     assert_eq!(t["kept"]["automation"]["paused"].as_bool(), Some(false));
+    // Paused by hand after the stop, Start is what goes on with it.
+    lag_stops(&mut run);
+    run.type_line("/ra pause");
+    run.advance(0.5);
+    run.type_line("/ra start");
+    run.advance(0.5);
+    assert_eq!(on(&mut run), STOPPED);
+    assert_eq!(phase(&mut run), Phase::Running);
+    // Stopped by the player, Start has nothing to go on with.
+    ask(&mut run, Ask::StopAll);
+    assert!(waiting(&mut run).is_empty());
+    ask(&mut run, Ask::Resume);
+    assert!(on(&mut run).is_empty());
+    dir.cleanup().expect("cleaned up");
+}
+
+/// One left out goes on without it, one added runs at once, and the rest waits for Start.
+#[test]
+fn a_feature_switched_after_automations_own_stop_changes_what_start_goes_on_with() {
+    let (mut run, mut dir) = rig("kept-start-changed");
+    running(&mut run);
+    lag_stops(&mut run);
+    ask(&mut run, Ask::Switch(BotFeature::Combat, false));
+    assert_eq!(waiting(&mut run), [BotFeature::Vitals]);
+    ask(&mut run, Ask::Switch(BotFeature::Follow, true));
+    assert_eq!(on(&mut run), [BotFeature::Follow]);
+    assert_eq!(waiting(&mut run), [BotFeature::Vitals]);
+    ask(&mut run, Ask::Resume);
+    assert_eq!(on(&mut run), [BotFeature::Vitals, BotFeature::Follow]);
+    let t = file(&dir, "Conformance", "Alba");
+    assert_eq!(kept_on(&t), ["vitals", "follow"], "{t:#?}");
+    assert_eq!(t["kept"]["automation"]["paused"].as_bool(), Some(false));
+    // All of it switched off by the player: nothing is left to go on with.
+    lag_stops(&mut run);
+    ask(&mut run, Ask::Switch(BotFeature::Vitals, false));
+    ask(&mut run, Ask::Switch(BotFeature::Follow, false));
+    let t = file(&dir, "Conformance", "Alba");
+    assert!(kept_on(&t).is_empty(), "{t:#?}");
+    assert_eq!(t["kept"]["automation"]["paused"].as_bool(), Some(false));
+    ask(&mut run, Ask::Resume);
+    assert!(on(&mut run).is_empty());
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn start_at_the_login_after_automations_own_stop_goes_on_with_it() {
+    let (mut run, mut dir) = rig("kept-start-relog");
+    running(&mut run);
+    lag_stops(&mut run);
+    ask(&mut run, Ask::Switch(BotFeature::Combat, false));
+    relog(&mut run, "Alba");
+    assert_eq!(phase(&mut run), Phase::Paused { until: None });
+    assert_eq!(on(&mut run), [BotFeature::Vitals]);
+    run.type_line("/ra start");
+    run.advance(0.5);
+    assert_eq!(on(&mut run), [BotFeature::Vitals]);
+    assert_eq!(phase(&mut run), Phase::Running);
     dir.cleanup().expect("cleaned up");
 }
 
@@ -541,6 +777,10 @@ fn hunt_on_login_turns_on_auto_combat_and_hunting_an_area_at_the_next_login() {
         "{now:?}: {:?}",
         log(&mut run)
     );
+    // It starts the macro itself, whatever Start Macro On Login says.
+    assert_eq!(phase(&mut run), Phase::Running);
+    relog(&mut run, "Alba");
+    assert_eq!(phase(&mut run), Phase::Running, "with features kept on");
     // Off again: the next login keeps what was on when the character left, as before.
     run.host().set_where_to_hunt(WhereToHunt::default());
     ask(&mut run, Ask::Switch(BotFeature::CombatRoam, false));
@@ -550,6 +790,7 @@ fn hunt_on_login_turns_on_auto_combat_and_hunting_an_area_at_the_next_login() {
         now.contains(&BotFeature::Combat) && !now.contains(&BotFeature::CombatRoam),
         "{now:?}"
     );
+    assert_eq!(phase(&mut run), Phase::Paused { until: None });
     // Bryn has a file of its own, with Hunt On Login off.
     relog(&mut run, "Bryn");
     assert!(on(&mut run).is_empty());
@@ -671,6 +912,30 @@ fn sung(run: &PluginRun) -> usize {
     run.sent().iter().filter(|l| l.contains("sings")).count()
 }
 
+#[test]
+fn start_after_automations_own_stop_goes_on_with_the_meta() {
+    let (mut run, mut dir) = rig("kept-meta-start");
+    singing(&mut run);
+    ask(&mut run, Ask::Switch(BotFeature::Vitals, true));
+    lag_stops(&mut run);
+    let before = sung(&run);
+    run.advance(2.0);
+    assert_eq!(sung(&run), before, "stopped");
+    ask(&mut run, Ask::Resume);
+    run.advance(2.0);
+    assert_eq!(on(&mut run), [BotFeature::Vitals]);
+    assert!(sung(&run) > before, "goes on");
+    // The meta alone, switched off by the player: Start leaves it off.
+    lag_stops(&mut run);
+    run.host().meta_ask(MetaAsk::Switch(false)).expect("asked");
+    run.advance(0.2);
+    ask(&mut run, Ask::Resume);
+    let before = sung(&run);
+    run.advance(2.0);
+    assert_eq!(sung(&run), before, "off");
+    dir.cleanup().expect("cleaned up");
+}
+
 /// The watchdog's stop leaves the switches as they were, the meta's among them.
 #[test]
 fn a_meta_on_at_a_disconnect_is_on_and_paused_at_the_next_login() {
@@ -708,8 +973,8 @@ fn a_timed_pause_in_place_of_a_pause_is_not_kept() {
     ask(&mut run, Ask::PauseFor(1));
     run.advance(3.0);
     assert_eq!(phase(&mut run), Phase::Running);
-    relog(&mut run, "Alba");
-    assert_eq!(phase(&mut run), Phase::Running);
+    let t = file(&dir, "Conformance", "Alba");
+    assert_eq!(t["kept"]["automation"]["paused"].as_bool(), Some(false));
     dir.cleanup().expect("cleaned up");
 }
 
@@ -728,6 +993,7 @@ fn a_timed_pause_cut_by_a_disconnect_comes_back_paused() {
 #[test]
 fn a_characters_meta_says_nothing_for_the_next_who_logs_in() {
     let (mut run, mut dir) = rig("kept-meta");
+    starts_on_login(&mut run);
     singing(&mut run);
     // Off, and on again as soon as the character list is there.
     let switch = |run: &mut PluginRun, to: &str, wait: f64| {
@@ -775,6 +1041,12 @@ fn a_recording_under_way_is_saved_at_logout() {
     dir.cleanup().expect("cleaned up");
 }
 
+/// What was sent, without the appraisals that fill a new character's Items lists.
+fn done(sent: &[String]) -> Vec<String> {
+    let of_the_pack = |s: &&String| !s.starts_with("appraise ");
+    sent.iter().filter(of_the_pack).cloned().collect()
+}
+
 /// A meta's variables and those it keeps are its character's, on its world.
 #[test]
 fn a_metas_variables_are_each_characters_on_each_world() {
@@ -799,7 +1071,7 @@ fn a_metas_variables_are_each_characters_on_each_world() {
         }
         run.host().meta_ask(MetaAsk::Switch(false)).expect("off");
         run.advance(0.5);
-        run.sent()[from..].to_vec()
+        done(&run.sent()[from..])
     };
     let said = |kept: u32| vec![format!("emote kept {kept} new 1")];
     assert_eq!(counts(&mut run), said(1));
@@ -840,7 +1112,10 @@ fn a_metas_quest_flags_are_its_characters_own() {
                 text_type: 0,
             },
         )]);
-        run.sent().last().cloned()
+        // The list the meta's question asked for ends unbounded, so it is taken in later.
+        let said = done(&run.sent()).pop();
+        run.advance(11.0);
+        said
     };
     assert_eq!(flag(&mut run).as_deref(), Some("emote done False"));
     assert_eq!(flag(&mut run).as_deref(), Some("emote done True"));
@@ -888,6 +1163,7 @@ fn a_profile_loaded_after_a_safety_stop_starts_nothing() {
 #[test]
 fn a_runs_deaths_are_counted_on_when_a_settings_profile_loads() {
     let (mut run, mut dir) = rig("kept-deaths");
+    stop_after_three_deaths(&mut run);
     singing(&mut run);
     for n in ["One", "Two"] {
         let act = Act::SaveAs {
@@ -910,7 +1186,10 @@ fn a_runs_deaths_are_counted_on_when_a_settings_profile_loads() {
     run.advance(3.0);
     assert_eq!(
         phase(&mut run),
-        Phase::Stopped("Automation stopped because you died 3 times within an hour.".into())
+        Phase::Stopped(
+            "Automation stopped because you died 3 times within an hour (Stop Macro After Deaths)."
+                .into()
+        )
     );
     dir.cleanup().expect("cleaned up");
 }
@@ -939,7 +1218,8 @@ fn what_a_meta_put_off_is_not_done_by_the_next_character() {
         run.advance(away);
         run.log_on("Bryn");
         run.advance(4.0);
-        assert!(run.sent().is_empty(), "{away}: {:?}", run.sent());
+        let sent = done(&run.sent());
+        assert!(sent.is_empty(), "{away}: {sent:?}");
         dir.cleanup().expect("cleaned up");
     }
 }
@@ -1043,7 +1323,7 @@ fn crafting_cut_short_uses_nothing_more() {
             run.advance(8.0);
             assert_eq!(used(&run), 1, "{tinker} {how}: {:?}", run.sent());
             let running = phase(&mut run) == Phase::Running;
-            assert_eq!(running, how > 2, "{tinker} {how}: {:?}", phase(&mut run));
+            assert_eq!(running, how == 3, "{tinker} {how}: {:?}", phase(&mut run));
             dir.cleanup().expect("cleaned up");
         }
     }

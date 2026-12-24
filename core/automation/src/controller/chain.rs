@@ -17,6 +17,20 @@ pub struct MetaSwitch {
     pub route: Option<String>,
 }
 
+/// What moves the character by itself: RynthAi's `EnableNavigation` is the one switch of them.
+pub const NAVIGATION: [BotFeature; 3] = [
+    BotFeature::CombatRoute,
+    BotFeature::CombatRoam,
+    BotFeature::Follow,
+];
+
+/// What the meta had turned on and what it rested.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MetaKept {
+    pub on: Vec<BotFeature>,
+    pub resting: Vec<BotFeature>,
+}
+
 /// What a feature does, for a rest's sentence: "turned fighting off".
 const fn doing(f: BotFeature) -> &'static str {
     match f {
@@ -225,6 +239,27 @@ impl<W: World> Automation<W> {
         self.line_in(LogCat::Meta, LineKind::Note, &format!("Meta: {text}"));
     }
 
+    /// What the meta switches now.
+    pub(super) fn meta_kept(&self) -> MetaKept {
+        MetaKept {
+            on: self.by_meta.iter().copied().collect(),
+            resting: self.resting.keys().copied().collect(),
+        }
+    }
+
+    /// The meta, on again after a stop, has back what it had switched.
+    pub fn meta_goes_on(&mut self, world: &mut W, kept: &MetaKept) {
+        for f in &kept.on {
+            let _ = self.meta_option(world, *f, true);
+        }
+        for f in &kept.resting {
+            if self.on.contains(f) {
+                let why = format!("{} turned {} off", self.meta_words(), doing(*f));
+                self.rest(world, *f, why);
+            }
+        }
+    }
+
     /// The meta is in `state` now: its rests and switches name it.
     pub fn meta_state(&mut self, state: &str) {
         if let Some(m) = &mut self.meta {
@@ -243,8 +278,8 @@ impl<W: World> Automation<W> {
     /// A meta's option line (`EnableCombat`, `EnableBuffing`, `EnableLooting`, `EnableNav`) while
     /// the meta is on: off rests a feature that is on, on wakes it. A free feature that is off is
     /// switched on, and goes off with the meta. Auto-Heal never rests while Auto-Combat is on.
-    /// `EnableNav` rests the meta's route when it walks one. A feature a plugin holds is left to
-    /// it.
+    /// `EnableNav` (Hunting a route) is all of navigation, see [`NAVIGATION`]. A feature a plugin
+    /// holds is left to it.
     ///
     /// # Errors
     /// No meta is on, a plugin holds the feature, or Auto-Heal asked to rest.
@@ -252,14 +287,40 @@ impl<W: World> Automation<W> {
         if self.meta.is_none() {
             return Err("No meta is on.".to_owned());
         }
-        let f = if f == BotFeature::Follow
-            && !self.on.contains(&BotFeature::Follow)
-            && self.on.contains(&BotFeature::CombatRoute)
-        {
-            BotFeature::CombatRoute
-        } else {
-            f
-        };
+        if f == BotFeature::CombatRoute {
+            let moves: Vec<BotFeature> = NAVIGATION
+                .into_iter()
+                .filter(|m| self.on.contains(m))
+                .collect();
+            for m in &moves {
+                self.meta_switch(world, *m, on)?;
+            }
+            if !moves.is_empty() {
+                return Ok(());
+            }
+        }
+        self.meta_switch(world, f, on)
+    }
+
+    /// The meta's own word for `f` (`/ra follow`): on as its option line, off for good, so
+    /// `EnableNav` doesn't wake it.
+    ///
+    /// # Errors
+    /// No meta is on, or a plugin holds the feature.
+    pub fn meta_turn(&mut self, world: &mut W, f: BotFeature, on: bool) -> Result<(), String> {
+        if self.meta.is_none() {
+            return Err("No meta is on.".to_owned());
+        }
+        if on {
+            return self.meta_switch(world, f, true);
+        }
+        let by = self.meta_words();
+        self.meta_leased(f, false, &by)?;
+        self.switch(world, f, false, false)
+    }
+
+    /// One feature rested, woken or switched on by the meta's option line.
+    fn meta_switch(&mut self, world: &mut W, f: BotFeature, on: bool) -> Result<(), String> {
         let by = self.meta_words();
         self.meta_leased(f, on, &by)?;
         if on {

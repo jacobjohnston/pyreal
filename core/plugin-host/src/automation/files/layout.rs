@@ -23,6 +23,10 @@
 //! ([`safe_name`]). Where `<suite>` is, and how the files of the earlier `automation/` folder come
 //! across once, is [`super::suite`].
 //!
+//! Each save keeps the file it writes over as `<file>.bak`, and the first of a day as
+//! `<file>.yyyy-MM-dd.bak`, the last [`DAILY_KEPT`] days of them, as RynthAi does. A file cut off
+//! or emptied goes back to its `.bak`.
+//!
 //! Every TOML file starts with `format = 1`. A file of a newer format is refused with a line
 //! saying so, and never written over. A character's file has a table per feature, named after the
 //! file earlier versions kept it in (`auto-combat.toml` is `[auto_combat]`), so the feature reads
@@ -369,13 +373,13 @@ impl Files {
         } else {
             self.defaults_path()
         };
-        if let Some(t) = doc.read(&from) {
+        if let Some(t) = doc.read_mended(&from) {
             doc.character = t;
         }
         for kind in LIST_KINDS {
             let name = doc.list_name(kind);
             let path = self.list_path(kind, &name);
-            let read = doc.read(&path);
+            let read = doc.read_mended(&path);
             if !doc.refused.iter().any(|(r, _)| *r == path) {
                 let seen = read.clone().unwrap_or_default();
                 doc.seen.insert(kind.to_owned(), (path, seen));
@@ -399,9 +403,97 @@ pub struct Doc {
     pub refused: Vec<(PathBuf, String)>,
     /// Each list as this client last read or wrote it, with its file: what it changed since.
     seen: BTreeMap<String, (PathBuf, toml::Table)>,
+    /// A line for each damaged file its backup copy took the place of.
+    pub restored: Vec<String>,
+    /// The day for the daily copies, as `yyyy-MM-dd`; none is made without it.
+    pub today: Option<String>,
+}
+
+/// The copy of a file as it was before the last save (RynthAi's BackupSuffix).
+const BACKUP: &str = ".bak";
+/// Daily copies kept of each file.
+pub const DAILY_KEPT: usize = 7;
+
+/// `path` with `suffix` after its whole name.
+fn beside(path: &Path, suffix: &str) -> PathBuf {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    path.with_file_name(format!("{name}{suffix}"))
+}
+
+/// Keep `path` as it is before `text` is written over it: the save before, and the first of
+/// `today`. A copy that fails never stops the save.
+fn keep_copies(path: &Path, text: &str, today: Option<&str>) {
+    let Ok(was) = files::read(path) else {
+        return;
+    };
+    if was == text.as_bytes() {
+        return;
+    }
+    let _ = files::write(&beside(path, BACKUP), &was);
+    let Some(daily) = today.map(|d| beside(path, &format!(".{d}{BACKUP}"))) else {
+        return;
+    };
+    if files::exists(&daily) {
+        return;
+    }
+    let _ = files::write(&daily, &was);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut days: Vec<PathBuf> = path
+        .parent()
+        .and_then(|d| files::list(d).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| {
+            let n = p.file_name().unwrap_or_default().to_string_lossy();
+            n.strip_prefix(&format!("{name}."))
+                .and_then(|n| n.strip_suffix(BACKUP))
+                .is_some_and(is_day)
+        })
+        .collect();
+    days.sort();
+    let over = days.len().saturating_sub(DAILY_KEPT);
+    for p in &days[..over] {
+        let _ = files::remove_file(p);
+    }
+}
+
+/// Whether `s` is a day as `yyyy-MM-dd`.
+fn is_day(s: &str) -> bool {
+    s.len() == 10
+        && s.char_indices().all(|(i, c)| match i {
+            4 | 7 => c == '-',
+            _ => c.is_ascii_digit(),
+        })
 }
 
 impl Doc {
+    /// `path`'s table, a file cut off or emptied going back to its backup copy first, with the
+    /// damaged one kept beside it.
+    fn read_mended(&mut self, path: &Path) -> Option<toml::Table> {
+        let damaged = files::read(path)
+            .ok()
+            .filter(|b| b.len() <= MAX_BYTES)
+            .is_some_and(|b| {
+                let text = String::from_utf8_lossy(&b).into_owned();
+                text.trim().is_empty() || text.parse::<toml::Table>().is_err()
+            });
+        if damaged {
+            let copy = files::read(&beside(path, BACKUP))
+                .ok()
+                .filter(|b| read_doc(&String::from_utf8_lossy(b)).is_ok());
+            if let Some(copy) = copy {
+                keep_damaged(path);
+                if write_file(path, &copy).is_ok() {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    self.restored.push(format!(
+                        "Your settings file {name} could not be read, so its backup copy was put back."
+                    ));
+                }
+            }
+        }
+        self.read(path)
+    }
+
     /// `path`'s table when it is there and reads; a refusal is noted.
     fn read(&mut self, path: &Path) -> Option<toml::Table> {
         if !files::exists(path) {
@@ -575,6 +667,7 @@ impl Doc {
         }
         let mut written = Vec::new();
         for (p, text) in out {
+            keep_copies(&p, &text, self.today.as_deref());
             write_file(&p, text.as_bytes())?;
             written.push(p);
         }

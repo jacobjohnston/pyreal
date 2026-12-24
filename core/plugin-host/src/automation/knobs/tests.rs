@@ -104,6 +104,8 @@ const VALUES: &[(&str, &str)] = &[
     ("heal.mana_others_to", "70"),
     ("combat.switch_wait_ms", "1200"),
     ("safe.leave_on_death", "logout"),
+    ("safe.stop_after_deaths", "5"),
+    ("safe.stop_after_hours", "9"),
     ("recall.after_death", "spell"),
     ("recall.spell", "157"),
     ("recall.item", "Lugian Orb"),
@@ -187,6 +189,13 @@ fn other(key: &str, now: &str) -> String {
     }
 }
 
+/// Bolts are the shape cast when none is on, so another is on before they are turned off.
+fn before_writing(n: &mut Native, key: &str) {
+    if key == "shape.bolt" {
+        n.set_knob("shape.arc", "yes").expect("taken");
+    }
+}
+
 /// The settings that may change along with `key`, because Pyreal keeps them together.
 fn with(key: &str) -> &'static [&'static str] {
     match key {
@@ -220,6 +229,7 @@ fn a_setting_written_is_in_force_and_found_again_at_the_next_login() {
     for k in KNOBS {
         let s = Scratch::new();
         let mut n = s.login();
+        before_writing(&mut n, k.key);
         let before = all(&n);
         let value = other(k.key, &before[k.key]);
         assert_ne!(before[k.key], value, "{} would not change", k.key);
@@ -284,6 +294,7 @@ fn every_setting_comes_back_with_the_settings_profile_it_was_saved_in() {
 fn a_setting_is_in_force_with_no_settings_folder() {
     for k in KNOBS {
         let mut n = Native::open(None, "Thistledown", "Mira");
+        before_writing(&mut n, k.key);
         let value = other(k.key, &all(&n)[k.key]);
         n.set_knob(k.key, &value)
             .unwrap_or_else(|e| panic!("{}: {e}", k.key));
@@ -560,9 +571,9 @@ fn default_shapes(n: &Native) -> Vec<Shape> {
 fn a_rule_naming_no_shape_shows_the_shapes_auto_combat_casts() {
     let mut n = Native::open(None, "Thistledown", "Mira");
     assert!(default_shapes(&n).is_empty());
-    assert_eq!(shape_rows(&n), ["yes", "no", "no", "yes", "no", "yes"]);
+    assert_eq!(shape_rows(&n), ["yes", "no", "no", "no", "no", "no"]);
     n.set_combat_range(RangeChange::Blast(12.0));
-    assert_eq!(shape_rows(&n), ["yes", "no", "no", "yes", "yes", "yes"]);
+    assert_eq!(shape_rows(&n), ["yes", "no", "no", "no", "no", "no"]);
     // A row written as it reads leaves the rule naming none.
     n.set_knob("shape.bolt", "yes").expect("taken");
     assert!(default_shapes(&n).is_empty());
@@ -572,19 +583,12 @@ fn a_rule_naming_no_shape_shows_the_shapes_auto_combat_casts() {
 fn ticking_or_unticking_a_shape_names_the_ones_left_on() {
     let mut n = Native::open(None, "Thistledown", "Mira");
     n.set_knob("shape.arc", "yes").expect("taken");
-    assert_eq!(
-        default_shapes(&n),
-        [Shape::Bolt, Shape::Arc, Shape::Ring, Shape::Wall]
-    );
-    let mut n = Native::open(None, "Thistledown", "Mira");
-    n.set_knob("shape.ring", "no").expect("taken");
-    assert_eq!(default_shapes(&n), [Shape::Bolt, Shape::Wall]);
-    let mut n = Native::open(None, "Thistledown", "Mira");
-    n.set_combat_range(RangeChange::Blast(12.0));
-    n.set_knob("shape.wall", "no").expect("taken");
-    assert_eq!(default_shapes(&n), [Shape::Bolt, Shape::Ring, Shape::Blast]);
+    assert_eq!(default_shapes(&n), [Shape::Bolt, Shape::Arc]);
+    n.set_knob("shape.ring", "yes").expect("taken");
+    n.set_knob("shape.arc", "no").expect("taken");
+    assert_eq!(default_shapes(&n), [Shape::Bolt, Shape::Ring]);
     // The last one off leaves bolts.
-    for s in ["bolt", "ring", "blast"] {
+    for s in ["bolt", "ring"] {
         n.set_knob(&format!("shape.{s}"), "no").expect("taken");
     }
     assert_eq!(default_shapes(&n), [Shape::Bolt]);
@@ -594,7 +598,7 @@ fn ticking_or_unticking_a_shape_names_the_ones_left_on() {
 fn all_six_shapes_ticked_are_saved_by_name_and_found_again_at_the_next_login() {
     let s = Scratch::new();
     let mut n = s.login();
-    for shape in ["streak", "arc", "blast"] {
+    for shape in ["streak", "arc", "ring", "blast", "wall"] {
         n.set_knob(&format!("shape.{shape}"), "yes").expect("taken");
     }
     assert_eq!(default_shapes(&n), Shape::ALL);

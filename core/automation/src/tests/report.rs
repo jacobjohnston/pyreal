@@ -283,7 +283,10 @@ fn an_unattended_hour_with_two_deaths_reads_back_as_its_report() {
         r.deaths[0].corpse.as_deref(),
         Some("Took 3 items back from the corpse.")
     );
-    assert_eq!(r.why().as_deref(), Some("it reached your limit of an hour"));
+    assert_eq!(
+        r.why().as_deref(),
+        Some("it reached your limit of an hour (Stop Macro After Hours)")
+    );
     assert!(r.last_decision.is_some());
     assert!(r.kills > 100, "{}", r.kills);
     for t in texts(&r) {

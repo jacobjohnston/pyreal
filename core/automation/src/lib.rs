@@ -86,7 +86,9 @@ pub use activity::{
 };
 pub use auto_vendor::{AutoVendor, VendorSettings};
 pub use away::{keep_hunting, AwayHandle, AwaySettings, Recovering};
-pub use buff::{AutoBuff, BuffNeed, BuffSettings, BuffedItem, Profile, Recharge};
+pub use buff::{
+    AutoBuff, BuffNeed, BuffSettings, BuffedItem, KeptCast, KeptCasts, Profile, Recharge,
+};
 pub use character::{
     buff_name, same_buff, Aim, Appraised, Arms, Catalogue, Character, Effect, Family, FamilyKey,
     Item, ItemSpell, ManaSource, School, Skill, Spell, Spellbook, Stance,
@@ -105,8 +107,8 @@ pub use combat::{
 pub use combat::{power, Power, PowerMode};
 pub use command::{Command, Leg, Steering};
 pub use controller::{
-    player_yield, Automation, Hold, InputKind, Lease, LeaseNews, MetaSwitch, PlayerInput, Settings,
-    AUTOMATIONS_OFF,
+    player_yield, Automation, EndedItself, Hold, InputKind, Lease, LeaseNews, MetaKept, MetaSwitch,
+    PlayerInput, Settings, AUTOMATIONS_OFF, NAVIGATION,
 };
 pub use follow::{follow_and_assist, FollowSettings, Mate, MateBuff, Party, Vitals};
 pub use heal::{

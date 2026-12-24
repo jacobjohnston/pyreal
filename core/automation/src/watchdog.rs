@@ -16,6 +16,8 @@ pub const MOVED_METRES: f32 = 0.5;
 /// The watchdog's limits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Limits {
+    /// The first death stops the run (RynthAi's Stop Macro On Death).
+    pub on_death: bool,
     /// This many deaths within [`Self::deaths_within`] stop the run.
     pub deaths: u32,
     pub deaths_within: Duration,
@@ -45,6 +47,7 @@ pub const NO_COMPONENTS_WITHIN: Duration = Duration::from_secs(60);
 impl Default for Limits {
     fn default() -> Self {
         Self {
+            on_death: false,
             deaths: 0,
             deaths_within: Duration::from_secs(3600),
             session: None,
@@ -60,6 +63,9 @@ impl Default for Limits {
 /// Why the watchdog stopped the run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HardStop {
+    /// The first death, with Stop Macro On Death.
+    Died,
+    /// The player's own limit of deaths.
     Deaths {
         count: u32,
         within: Duration,
@@ -85,12 +91,14 @@ impl HardStop {
     #[must_use]
     pub fn sentence(&self) -> String {
         match self {
+            Self::Died => "Automation stopped because you died (Stop Macro On Death).".to_owned(),
             Self::Deaths { count, within } => format!(
-                "Automation stopped because you died {count} times within {}.",
+                "Automation stopped because you died {} within {} (Stop Macro After Deaths).",
+                if *count == 1 { "once".to_owned() } else { format!("{count} times") },
                 spoken(*within)
             ),
             Self::SessionLimit(d) => format!(
-                "Automation stopped because it reached your limit of {}.",
+                "Automation stopped because it reached your limit of {} (Stop Macro After Hours).",
                 spoken(*d)
             ),
             Self::ServerSessionLimit(1) => {
@@ -128,13 +136,19 @@ impl HardStop {
     #[must_use]
     pub fn paused_line(&self) -> String {
         let after = match self {
-            Self::Deaths { count: 1, within } => {
-                format!("it stopped after a death in {}", spoken(*within))
-            }
-            Self::Deaths { count, within } => {
-                format!("it stopped after {count} deaths in {}", spoken(*within))
-            }
-            Self::SessionLimit(d) => format!("it stopped at your limit of {}", spoken(*d)),
+            Self::Died => "it stopped when you died (Stop Macro On Death)".to_owned(),
+            Self::Deaths { count: 1, within } => format!(
+                "it stopped after a death in {} (Stop Macro After Deaths)",
+                spoken(*within)
+            ),
+            Self::Deaths { count, within } => format!(
+                "it stopped after {count} deaths in {} (Stop Macro After Deaths)",
+                spoken(*within)
+            ),
+            Self::SessionLimit(d) => format!(
+                "it stopped at your limit of {} (Stop Macro After Hours)",
+                spoken(*d)
+            ),
             Self::ServerSessionLimit(1) => {
                 "it stopped at this server's limit of 1 hour at a time".to_owned()
             }
@@ -348,6 +362,8 @@ impl Watchdog {
         };
         if let Some(stop) = self.hard_stop(w, started) {
             self.forget_progress();
+            // Counted anew for the next run, as RynthAi clears them at its stop.
+            self.no_components.clear();
             return Verdict::Stop(stop);
         }
         let Some(r) = w.running else {
@@ -367,8 +383,14 @@ impl Watchdog {
             }
             return Verdict::Fine;
         }
+        // One that waits by its nature has its minute from when it stops waiting.
+        if r.signals.is_empty() {
+            self.last_progress = now;
+            self.ladder = None;
+            return Verdict::Fine;
+        }
         let stalled_for = now.saturating_sub(self.last_progress);
-        if r.signals.is_empty() || stalled_for < r.stall_after {
+        if stalled_for < r.stall_after {
             return Verdict::Fine;
         }
         let step = self.next_step(r);
@@ -424,6 +446,9 @@ impl Watchdog {
             return Some(HardStop::Lag(self.limits.lag));
         }
         let deaths = u32::try_from(self.deaths.len()).unwrap_or(u32::MAX);
+        if self.limits.on_death && deaths > 0 {
+            return Some(HardStop::Died);
+        }
         if self.limits.deaths > 0 && deaths >= self.limits.deaths {
             return Some(HardStop::Deaths {
                 count: deaths,

@@ -263,13 +263,13 @@ fn each_hard_stop_ends_the_run_with_its_reason_and_peace_mode() {
                 }
             },
             2.0,
-            "Automation stopped because you died 3 times within an hour.",
+            "Automation stopped because you died 3 times within an hour (Stop Macro After Deaths).",
         ),
         (
             "player's session limit",
             |r| r.run(7190.0, 10.0),
             12.0,
-            "Automation stopped because it reached your limit of 2 hours.",
+            "Automation stopped because it reached your limit of 2 hours (Stop Macro After Hours).",
         ),
         (
             "away",
@@ -372,7 +372,7 @@ fn hard_stop_sentences_name_their_limit() {
             within: Duration::from_secs(1800)
         }
         .sentence(),
-        "Automation stopped because you died 5 times within 30 minutes."
+        "Automation stopped because you died 5 times within 30 minutes (Stop Macro After Deaths)."
     );
     assert_eq!(
         HardStop::Lag(Duration::from_secs(45)).sentence(),
@@ -403,6 +403,23 @@ fn deaths_before_the_run_or_spread_out_do_not_stop_it() {
     }
     r.run(5.0, 1.0);
     assert_eq!(r.auto.phase(), Phase::Running, "2 deaths an hour at most");
+}
+
+#[test]
+fn stop_macro_on_death_stops_at_the_first_death() {
+    let mut r = Rig::new();
+    r.auto.set_limits(crate::Limits {
+        on_death: true,
+        ..crate::Limits::default()
+    });
+    stalling(&mut r, BotFeature::Loot, &[]);
+    r.run(2.0, 1.0);
+    r.world.obs.deaths += 1;
+    r.run(2.0, 1.0);
+    assert_eq!(
+        r.auto.phase(),
+        Phase::Stopped("Automation stopped because you died (Stop Macro On Death).".into())
+    );
 }
 
 #[test]
@@ -544,7 +561,7 @@ fn the_paused_line_names_the_stop_in_a_plain_sentence() {
             within: hour
         }
         .paused_line(),
-        "Automation is paused because it stopped after 3 deaths in an hour."
+        "Automation is paused because it stopped after 3 deaths in an hour (Stop Macro After Deaths)."
     );
     assert_eq!(
         HardStop::Deaths {
@@ -552,13 +569,14 @@ fn the_paused_line_names_the_stop_in_a_plain_sentence() {
             within: hour
         }
         .paused_line(),
-        "Automation is paused because it stopped after a death in an hour."
+        "Automation is paused because it stopped after a death in an hour (Stop Macro After Deaths)."
     );
     assert_eq!(
         HardStop::Disconnected.paused_line(),
         "Automation is paused because it stopped when you were disconnected."
     );
     for s in [
+        HardStop::Died,
         HardStop::SessionLimit(hour),
         HardStop::ServerSessionLimit(1),
         HardStop::ServerSessionLimit(4),
@@ -584,7 +602,8 @@ fn the_paused_line_names_the_stop_in_a_plain_sentence() {
 #[test]
 fn the_safety_stops_are_off_until_turned_on() {
     let l = crate::Limits::default();
-    assert_eq!(l.deaths, 0);
+    assert!(!l.on_death);
+    assert_eq!((l.deaths, l.session), (0, None));
     assert!(!l.components_stop);
     assert!(!l.pack_full_stops);
     let mut r = Rig::new();
@@ -629,6 +648,49 @@ fn three_refusals_for_missing_components_within_a_minute_stop_the_run() {
             assert_eq!(r.auto.phase(), Phase::Running, "{gaps:?}");
         }
     }
+}
+
+/// The refusals that stopped a run are cleared at the stop, as RynthAi clears them.
+#[test]
+fn a_run_started_after_the_components_stop_counts_its_refusals_anew() {
+    let mut r = Rig::new();
+    r.auto.set_limits(crate::Limits {
+        components_stop: true,
+        ..crate::Limits::default()
+    });
+    r.add(
+        TestActivity::new("buff", Priority::Buffs, Some(BotFeature::SelfBuff)),
+        Some("a buff is due"),
+        Some(action(ActionKind::Cast, "casting Strength Self")),
+    );
+    r.on(BotFeature::SelfBuff).unwrap();
+    r.tick();
+    for _ in 0..3 {
+        r.after(1.0);
+        r.world.answer_last(Err("failed (0x0400)"));
+        r.tick();
+    }
+    r.run(3.0, 1.0);
+    assert!(matches!(r.auto.phase(), Phase::Stopped(_)));
+    r.on(BotFeature::SelfBuff).unwrap();
+    r.run(5.0, 1.0);
+    assert_eq!(r.auto.phase(), Phase::Running);
+}
+
+/// A run automation ends itself is told once, with the meta's switches; the player's stop isn't.
+#[test]
+fn a_run_automation_ends_itself_is_told_once() {
+    let mut r = Rig::new();
+    stalling(&mut r, BotFeature::Loot, &[]);
+    r.tick();
+    r.auto.stop_all(&mut r.world);
+    assert_eq!(r.auto.take_ended_itself(), None);
+    r.on(BotFeature::Loot).unwrap();
+    r.world.obs.connected = false;
+    r.run(2.0, 1.0);
+    let end = r.auto.take_ended_itself().expect("the disconnect");
+    assert_eq!(end.paused_line, HardStop::Disconnected.paused_line());
+    assert_eq!(r.auto.take_ended_itself(), None);
 }
 
 /// An engine with other settings takes the run over: its hours and deaths go on, and a run

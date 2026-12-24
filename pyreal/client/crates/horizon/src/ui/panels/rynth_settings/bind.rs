@@ -613,9 +613,10 @@ pub(super) fn data(w: &Windows, state: &GameState) -> Data {
                 if let Some(why) = gate(f) {
                     held.insert(port.id, why);
                 }
-                state
-                    .in_world
-                    .then(|| Val::Bool(a.features.get(&f).is_some_and(|v| v.on)))
+                state.in_world.then(|| {
+                    let on = a.features.get(&f).is_some_and(|v| v.on);
+                    Val::Bool(on || a.waiting.contains(&f))
+                })
             }
             Bind::StopOnDeath => state
                 .in_world
@@ -765,16 +766,17 @@ impl Windows {
             Bind::Feature(feature) => {
                 let on = n > 0.5;
                 self.automation.view.features.entry(feature).or_default().on = on;
+                self.automation.view.waiting.remove(&feature);
                 self.automation
                     .request(AutomationRequest::Switch { feature, on });
             }
             Bind::StopOnDeath => {
                 let mut c = self.automation.view.combat.safe.choice;
-                // Stop is the last way; off goes back to the first unless another was in use.
+                // Stop is the last way; off leaves the corpse unless another was in use.
                 c.after_death = if n > 0.5 {
                     2
                 } else if c.after_death == 2 {
-                    0
+                    1
                 } else {
                     c.after_death
                 };

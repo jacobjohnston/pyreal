@@ -865,6 +865,9 @@ pub struct MetaView {
     pub folder: Option<PathBuf>,
 }
 
+/// A setting as a meta's option left it, and as it was kept before.
+pub type SetByMeta = (Option<toml::Value>, Option<toml::Value>);
+
 /// The host's share of the metas: the folder, the chosen meta, what goes to the runner and what
 /// it said last.
 #[derive(Debug, Default)]
@@ -905,7 +908,10 @@ pub struct Metas {
     pub on_kept: bool,
     /// What a meta's options set of Auto-Loot, by key, with what the character's file held then.
     pub loot_set: std::collections::BTreeMap<&'static str, (String, Option<toml::Value>)>,
-    /// It was on at the watchdog's stop, and is kept on until a new run or the player's switch.
+    /// What a meta's options set of Auto-Combat, by its key in the character's file, with what
+    /// was kept there: a row the player changes writes none of these.
+    pub combat_set: std::collections::BTreeMap<String, SetByMeta>,
+    /// It was on as automation stopped itself, and is kept on until Start or the player's switch.
     pub stopped_on: bool,
 }
 
@@ -1053,10 +1059,27 @@ impl Metas {
             .push_back(Value::map().with("kind", "clear").with("unloaded", true));
     }
 
-    /// `line`, in a word a meta's lines alone answer, for the runner to carry out.
-    pub(super) fn run_line(&mut self, line: &str) {
-        self.to_runner
-            .push_back(Value::map().with("kind", "line").with("text", line));
+    /// Whether the host stopped the runner and it is not back yet.
+    pub(crate) const fn runner_stopped(&self) -> bool {
+        self.runner_stopped.is_some()
+    }
+
+    /// `line`, in a word the runner answers as a meta's lines, for it to carry out; what comes of it
+    /// is told to the player with `tell`, else noted as the meta's.
+    ///
+    /// # Errors
+    /// The runner is stopped: a line kept for it would act long after it was sent.
+    pub(crate) fn run_line(&mut self, line: &str, tell: bool) -> Result<(), String> {
+        if let Some(why) = &self.runner_stopped {
+            return Err(format!("{line} was not run: {why}"));
+        }
+        self.to_runner.push_back(
+            Value::map()
+                .with("kind", "line")
+                .with("text", line)
+                .with("tell", tell),
+        );
+        Ok(())
     }
 
     /// The rules the runner says ran, kept by their own number for the panel. With Meta Debug on,
@@ -1462,6 +1485,9 @@ impl super::Native {
         self.metas.runner_stopped = Some(format!(
             "the meta runner was stopped ({reason}). /plugin reload {RUNNER} starts it again."
         ));
+        // A line sent before the stop is not run once the runner is back.
+        let line = |a: &Value| a.get("kind").as_str() == Some("line");
+        self.metas.to_runner.retain(|a| !line(a));
         let Some(file) = self.metas.chosen.clone() else {
             return;
         };
@@ -1610,8 +1636,7 @@ impl super::Native {
     pub(super) fn keep_metas(&mut self) {
         let now = (self.metas.chosen.clone(), self.engine.meta().is_some());
         let debug = self.metas.edit.debug;
-        let stopped = self.engine.hard_stop().is_some();
-        self.metas.stopped_on = stopped && !now.1 && (self.metas.stopped_on || self.metas_kept.1);
+        self.metas.stopped_on &= self.stopped_run.is_some() && !now.1;
         // The switch stays kept on while a login waits for the runner to turn it on.
         let on =
             now.1 || self.metas.want_on || self.metas.stopped_on || self.dun_nav_to.took_meta_off();
