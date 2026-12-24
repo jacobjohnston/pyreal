@@ -7,6 +7,432 @@ and the versions follow [Semantic Versioning](https://semver.org/). While the ve
 
 ## [Unreleased]
 
+## [0.5.7] - 2026-12-24
+
+### Added
+
+- Wider View on Ultrawide Screens, under Field of View on the Graphics tab. On a screen wider than 16:9, such as 21:9 or 32:9, it shows more to the sides and keeps the view as tall as on a 16:9 screen, at each Field of View. It is off until you turn it on, and other screens look the same with it on or off.
+- The Plugins screen lists the websites each plugin can connect to, for the plugins a source offers and for the ones you installed. It also shows the websites an update adds.
+- The sign-in screen reminds you to use a password you don't use anywhere else. The original game's login isn't encrypted, so a world's owner can read it.
+- The Allegiance window can name your allegiance. If you are its monarch, Set Name or Change Name beside the title opens a box for a name of up to 40 letters, spaces, hyphens and apostrophes, and Clear Name takes the name away. Pyreal asks before it sends the change, because a server may allow only one in 24 hours. When the server refuses a name, the window says why. A Castellan sees the button too, on a server that tells Pyreal who the allegiance's officers are. On other servers a Castellan can type /allegiance name set and the name. February 2005 and 1999 worlds have no allegiance names, so the button isn't there.
+- The Journal has an Exploration tab on End of Retail worlds. It lists the 100 Exploration Markers with their places and a level for each, shows which ones your character has found and says how many more you need for Sean the Speedy's next reward. List all of them, those not found or those found, lowest level first, or choose Nearest, Name or Title under Sort By. The level comes from the creatures that live near the marker or in its dungeon: most of them are that level or lower. The map button shows a marker's place, and the compass button plans a route there. For a marker inside a dungeon, both go to the dungeon's entrance. Markers you found before are read from the world when you log in. Where a world does not answer, the tab marks the ones you use while playing with Pyreal and says that earlier finds may be missing.
+- The Plugins screen tells you what a plugin can reach before you install it. When a plugin can connect to websites or see your account name, Pyreal lists the websites and asks before it installs the plugin. An update asks when it adds a website or your account name. The list of installed plugins also says which ones see your account name.
+- Pyreal runs plugins made for plugin API 0.17, such as the newest Tank and Buffbot from Dereth. Plugins made for older versions still load.
+- Debuffs only (no attack spells), on the Combat tab of RynthSuite's settings, for a character that casts vulnerabilities for a group. With a wand in hand your character casts each monster's debuffs from the Monsters rules on the monsters in range, casts them again as they run out, and casts no attack spell. Melee and missile fights stay as they are. It is off until you turn it on.
+- Vulned monsters first, on the Combat tab of RynthSuite's settings. Of the monsters in range with the same priority, your character attacks one with a vulnerability or Imperil on it first, whoever cast it, and Target Lock lets go for it. It is off until you turn it on. Metas can set both of these options, as DebuffsOnly and VulnedFirst.
+- RynthSuite can stop and recall when your character is too encumbered, low on healing kits, low on ammunition or at high vitae, and when a route ends or a dungeon is explored. Each is under Safety Stops on the General tab of the Settings window, with its own limit. After each stop, and after the stops for a full pack, components, the hour limit and no progress, choose where your character goes: nowhere, to the lifestone with the /lifestone command or Lifestone Recall, or through Primary Portal Recall, Secondary Portal Recall or Portal Recall. When a recall can't be done, chat says why and your character stays where it stopped. The new stops and recalls are off until you turn them on. Recall On Death can cast the other three recall spells too.
+- A selected corpse has a bag beside its name that shows whether you have looted it. The bag is tied until you open the corpse. After that it is open with things in it and a count of the items left, or open and empty. Hover over it to read which. The count is what you last saw in the corpse, so it changes when you open the corpse again if someone else took something. Turn it off with Show Corpse Loot on the Interface tab.
+- The Low-Power Mode card shows your character's burden, as a share of what they can carry. It turns orange when your character is overloaded, as the burden gauge in the Inventory window does.
+- Recall spells say where they lead. Point at Primary or Secondary Portal Recall, Lifestone Recall, Portal Recall, Lifestone Sending or a spell that summons your tied portal, on the spell bar, a shortcut or in your spellbook, and the tooltip names the town or dungeon with its coordinates, such as Destination: Arwic (33.5N 56.8E). The three tie spells say what you are tied to now. Pyreal learns this as you tie, recall and use portals, and keeps it for each character on each world. It uses the names of the world you are on, so a lifestone in a world's own marketplace reads Marketplace. A place Pyreal doesn't know yet isn't shown until you tie or recall again.
+- The Profile file menu in the RynthSuite window has an Import entry. It makes a new profile from a RynthAi profile (.json) or a Virindi Tank profile (.usd) and loads it, and chat names anything that did not come in. What the profile turns on waits until you start the macro.
+- You can follow another player with /ra follow or /ub follow and a name, or your fellowship's leader with no name. The Start menu in Navigation has both too. Before, you could only turn on Follow in RynthAi.
+- Mag-Tools and UtilityBelt commands such as /mt use, /mt give, /mt loot and /ub cast work when you type them or send them from a command button, a hotkey, a timed command or a route. They used to work only in a meta.
+- /ra hunt starts and stops the outdoor hunt, says how it is set, and changes its range, radius, pick and Hunt On Login. /vt reverseroute walks your route the other way round, /ra nav restart starts it over, and /ra dunnav with a north and an east number walks to map coordinates in a dungeon.
+- /ub delay, /ub portal, /ub closestportal, /ub count and /ub prepclick work, and so do the UtilityBelt commands to dismiss a fellow, pass on the lead or show the fellowship. /ra help lists the commands RynthSuite answers, and /ra why says what it is doing.
+- /ra navprio, /ra lootprio and /ra navlootprio turn Boost Nav Priority and Boost Loot Priority on or off, and each can have a hotkey.
+- A command button can ask before it sends its line. Tick Ask beside it in Command Buttons.
+- RynthSuite fills the Items lists of a character with no RynthSuite settings once from their pack, as RynthAi does for a new profile. Chat says what it added, and what it left out because you can't use it. A character with settings keeps the lists it has.
+- Auto-Combat puts on a shield from your Items list by itself. With Off hand set to Weapon it fights with two weapons if you have trained Dual Wield.
+- Stop Macro After Deaths and Stop Macro After Hours, under Safety Stops. Both are off until you set a number. Before, the macro always stopped after 3 deaths in an hour or after 8 hours.
+
+### Changed
+
+- RynthSuite's combat fights only the monsters your character can see, as RynthAi does. With melee, missile weapons or magic, your character stays where it stands when the monsters in range are behind a wall or around a corner, and the combat row says how many are out of sight. Melee still strikes a monster within 4 meters through a thin wall when Melee through walls is on. Hunt and Patrol walk your character to monsters as before, and combat takes over when one comes in sight. Approach Range is kept for metas and starts at 4, as in RynthAi, and combat does not use it.
+- A character with no saved RynthSuite combat settings starts with RynthAi's own: Monster Range 50, Targeting on Lowest health, automatic attack power at Medium height, Fight selected monster first off, No Progress Timeout off, and 3 monsters for a blast or a wall. A character with saved settings keeps them.
+- RynthSuite reads the Monsters rules as RynthAi does. Of the rules whose name is part of a monster's name, the one with the longest name decides, wherever it is in the list. A rule with only a match expression decides when no named rule covers the monster.
+- When your missiles or spells keep hitting walls and the response is to move closer, your character runs straight toward the monster for up to 8 seconds, as in RynthAi. It looks for no way around a wall, and a move that is blocked is not held against the monster.
+- In dungeons, RynthSuite's combat checks five lines to a monster before a spell or a missile, as RynthAi does: the line from the middle of your character's body, one on each side of it, one above it and one below it. A monster in another room is in sight when all five are clear, so fewer spells and arrows hit a corner. Melee and fights outdoors check the middle line alone, as before.
+- RynthSuite's Hunt key starts Dungeon Patrol when your character is in a dungeon, as the Patrol key does, and chat says so. Pressing Hunt again stops the patrol, and the Hunt and Patrol keys both show it running. Hunt On Login starts Dungeon Patrol in a dungeon too. A hunt started outdoors stops when a portal takes your character into a dungeon, as RynthAi's does, and chat says to press Hunt or Patrol there. Outdoors and in buildings the Hunt key hunts as before.
+- RynthSuite's Recall When Low On Components stops once when a component runs low. If you start the macro again while still low, it goes on and chat says so. It stops for that component again only after you have restocked and run low again. It used to stop and recall each time you started it.
+- The Journal is as large as the Character window, so its tabs show their whole names.
+- Portals in the world look like the tunnel you travel through when you use one. Each is an opening onto a tunnel in the portal's own color, with bright threads and rings streaming out from a far light and small lights flying inside, and it shows its depth as you walk past. The world shows faintly through it and it fades away toward its edge, as the classic swirl does, and it is the same size as that swirl. This is part of Enhanced under Portal Style. Original keeps the classic swirl.
+- A world can offer an art pack of up to 4 GB. Pyreal downloads one of up to 512 MB by itself, and asks you before it downloads a larger one. A single art pack file can hold at most 2 GB, so Pyreal refuses a larger one before downloading it.
+- Chat Translate starts with tells, fellowship and allegiance channels off, so private chat goes to the translation service only on the channels you select. Channels you already chose stay as they are.
+- Chat Translate keeps your API key in your system's password store. A key saved by an earlier version moves there, and is removed from the settings file.
+- Chat Translate sends Google's API key outside the web address, and uses only https addresses unless the translation server is on your computer.
+- While you are on the way to a place, its Navigate button reads Navigation. It opens the Navigation window on the route you are walking and your progress, and the journey goes on. This is so on the Navigation card, in the Map's right-click menu, on Navigate's key and for @travel, also while the journey is paused or waits at a portal. When you arrive, or the journey is stopped or gives up, the button reads Navigate again. Navigate for another place starts a new journey as before. To plan the way again from where you stand, choose To Waypoint in the Navigation window's route list.
+- RynthSuite is now listed with your plugins, first on the Plugins screen and in the /plugin window, with Built-In as its location. Turning it on or off there is the same as Enable RynthSuite in Options. That option moved to Built-In Integrations, a new group at the bottom of the Interface page, and has a new tooltip. The Experimental Features group is hidden while it has nothing in it.
+- A plugin sees your account name only when it says it needs it. Plugins written before this get an empty name until their authors ask for it. RynthSuite works as before.
+- A plugin can no longer save a program, a script or a shortcut in its data folder. It can still save settings, routes, loot profiles, metas and text.
+- A plugin that is slow now and then is no longer turned off for it. It waits out the time it took over the next frames, and is stopped only when one step takes a tenth of a second. A plugin stopped three times in a minute is still turned off.
+- A plugin that buys or sells at a vendor leaves alone what you put in the Buy or Sell list yourself. It says the vendor has a pending cart, and its order isn't sent.
+- A plugin can identify an item or a creature while your character attacks, casts or uses something. Before, it waited until that was over, so Tank could be late to drink a potion during a long swing.
+- Forests draw faster, above all at high resolutions. Leaves, plants and plain objects no longer pay for effects such as live lava and acid that only other surfaces use. The picture is the same.
+- With the Enhanced Environment pack, forests draw faster. Trees farther away cast their shadows from a light shape made for it, and look the same.
+- Forests, towns at night, dungeons and waterfalls draw faster. Leaves and grass are made of fewer triangles, sunlight and lamps take less work, and shadows far from you update every other frame. The picture looks the same.
+- Towns, forests and dungeons take less of the processor's time on Windows and Linux, because Pyreal hands the graphics card many objects in one step. The picture is the same. At each start Pyreal checks that your graphics card does this right, and keeps the old way if it doesn't. It also keeps the old way for a week after a graphics driver reset. If objects still flicker or go missing, put a file named diagnose.txt with the word draws in it in the settings folder and start Pyreal again.
+- Rain and wet ground draw faster, above all at high resolutions, and so does the land on a dry day. The puddles, the wet stone and the drops landing on them look the same.
+- The built-in Enhanced Environment pack is about 200 MB smaller, so Pyreal is a smaller download and takes less space on your disk. The world looks the same, the pack's pictures load faster, and some of them use half as much graphics memory.
+- The base art pack is Enhanced Environment 0.6.5. Tuskers, the Tusker King and the snow tuskers have relief in their fur, faces and armor, and their steel plates, studs and rings shine as metal.
+- A character logs in with its RynthSuite features chosen and the macro paused until you press Start. Turn on Start Macro On Login to have it run at login, as it did before.
+- Start goes on with everything a safety stop turned off, including the patrol and the meta, even after a new login. Before, you had to turn on each feature again.
+- Travel Back To My Corpse works without Keep Hunting After Death, and fights, buffs and healing go first. It is off for characters with no saved choice.
+- Auto-Loot asks about all of a corpse's items at once, as RynthAi does, so the first item comes out in under a second where it took about two. It opens the next corpse as soon as your character stands up again, and closes a corpse once it is looted.
+- Pickup with macro off is on for characters with no saved choice, and leaves the chest open.
+- Auto-Unlock Doors is off until you turn it on, as in RynthAi. If you have saved a choice, it stays.
+- Hunt Range starts at 192 meters. It was 175. The hunt looks as far as you set it, where it used to stop at 175 meters.
+- The outdoor hunt looks at the six nearest monsters and goes for the one with the highest priority. It walks right up to a monster, and turns from roaming to one that comes into range.
+- On DreamWeave, Dungeon Patrol, the explore and /ra dunnav-to are off in Threads, because that server's owners asked for it. A patrol that is running stops and says so.
+- Follow Through Portals is on for characters that have not set it. A follower no longer heals or buffs its leader unless you turn on Assist The Leader in Navigation's settings.
+- The macro changes stance and casts with shorter waits, as RynthAi does. Before, it changed stance at most once in 2 seconds.
+- A combat stance you take yourself is kept until the next corpse is opened. Before, the macro put it away when nothing was left to fight.
+- A new monster rule that names no spell shapes casts bolts only. Tick Use rings, Use walls or Use blasts for the others. Rules you have saved cast what they did before.
+- A monster rule's own damage type comes before the weapon of the Default row. Auto-Combat reads the damage of your listed weapons and ammunition first, and picks a bow or crossbow by the ammunition you carry for it.
+- Blacklist Timeout now covers monsters your attacks fail at, don't reach or do no damage to. Some of them used to be left alone for 5 minutes.
+- Armor and weapon spells are renewed during a long fight. They used to wait for the fight to end and could run out. Auto-Buff also remembers when they run out after you log out, and counts Archmage's Endurance.
+- Heal At holds through a fight. Top Off HP applies with a monster near only when Boost Loot Priority puts looting first.
+- Top Off Stamina starts at 95 percent for characters with nothing saved.
+- Use Buff Items is on for characters with nothing saved.
+- Heal Others starts at 50 percent health, 10 percent stamina and 10 percent mana, within 30 meters, for characters with nothing saved.
+- AutoVendor sells salvage bags unless a Keep rule may match them, and AutoTrade gives bonded items such as trade notes, peas and salvage bags when the profile keeps them. Items a meta gives go as fast as the server takes them, and Give Interval starts at 0.
+- Making kits goes before making ammunition.
+- EnableNav stops and resumes whatever moves your character. It used to turn Follow and Assist on.
+- A meta's DefaultMeleeAttackHeight is 1 for low, 2 for medium and 3 for high, as in RynthAi. It was the other way around.
+- When a meta gives away every item that matches, it leaves the items your loot profile keeps, as RynthAi does.
+- Settings files keep a backup copy of the last save and one for each of the last seven days. A damaged file goes back to its backup, and chat says so.
+
+### Removed
+
+- RynthSuite's combat no longer steps back from a fight when your health falls fast. RynthAi has no such step, and in testing it saved no lives. Your character stays and fights while healing works as before. An older settings file's stay_alive table is ignored.
+
+### Fixed
+
+- RynthSuite's Auto-Combat fights in deep water, such as the sea around Dark Isle. It took every monster there to be out of sight, so your character walked around them without attacking. Archers and casters shoot from where they stand again, melee characters attack as they do on land, and Show Line of Sight draws the line as clear. Routes you recorded in the water work as they are.
+- A navigation route drawn across deep water lies on the surface. The dashed line between its points used to break up there, and points saved well under the water did not show at all.
+- Your character no longer stops short after you double-click a corpse, a portal or anything else to use it. It happened when you let go of a movement key as your character started walking there, or held the right mouse button while you double-clicked. For some players who brought their settings over from the original game, double-clicking walked the character there and then did nothing.
+- The sun rises and sets smoothly, and the light and the sky's colors change smoothly with it.
+- Far objects in dungeons and other rooms no longer shine as if the sun were on them. From down a hall in the Town Network, the bar and its two kegs in the next room showed as bright, flickering lights by day until you came closer. The hedges and doorways there looked too bright from far away for the same reason.
+- Sunlight no longer shines through the walls of houses with Global Illumination on, and the daylight that comes in through a door or window stays when you turn away from it.
+- No sun hangs in the sky at midnight with Enhanced Lighting off, and water no longer mirrors one at night.
+- Waterfalls no longer mirror a round sun that showed even in the shade.
+- Trees and other objects no longer show wrongly lit specks while they change between two levels of detail on Vulkan, which Pyreal uses on Linux, and on Windows where DirectX 12 is not available.
+- Grass and plants cost the graphics card much less on Vulkan, which Pyreal uses on Linux, and on Windows where DirectX 12 is not available.
+- Falling rain shows as clearly with Pyreal's own upscaler as with MetalFX and FSR. It blended the drops away, so on Windows and Linux rain could hardly be seen with Upscaler on Automatic. Waterfalls are sharper too.
+- A thin dark band no longer runs down the left side and along the top of the picture. It was plain to see on Windows and faint on a Mac.
+- With God Rays on, the air in a room no longer glows with sunlight when the outdoors is out of sight.
+- A Whirling Blade no longer glints toward the sun indoors, and glints less as night falls.
+- Kegs and other objects that Enhanced Environment draws with the game's own pictures no longer turn plain white when seen from far away.
+- The world list, the update check and the DreamWeave Market no longer follow a redirect to an unencrypted address.
+- An address a world publishes can no longer point Pyreal at your own computer or home network, unless the world itself runs on your computer.
+- The Privacy section of the README names everything Pyreal connects to.
+- Navigate goes on through a portal that stands right where the last one lets you out, such as the Obsidian Rim Portal beside the drop of the Northwest Direlands Portal. The server allows the next portal only a few seconds after you arrive, and the journey used it too soon, was refused and then stood there. It now waits until the server allows it, says so on its status line, and uses the portal again if it is still refused for this. Such a portal is never remembered as closed. RynthSuite's route files and journeys, and journeys that plugins start, wait the same way.
+- Settings opened from the server list showed Enable RynthSuite unticked while RynthSuite was on.
+- In RynthSuite's Monsters rules, a single = in an expression means ==, as in species=drudge. Such a rule used to apply to any monster whose species was known.
+- RynthSuite casts Broadside and Gravity at the levels your character knows. Only the seventh levels, Broadside of a Barn and Gravity Well, were cast before. Other debuffs whose seventh level has its own name, such as Gossamer Flesh for Imperil and Inferno's Gift for Fire Vulnerability, are cast at that level too.
+- A RynthSuite route uses a portal again when it takes your character nowhere. After 8 seconds your character walks back to an earlier point of the route and uses the portal from there, twice at most. Before, the route waited a minute and then went on or stopped.
+- RynthSuite puts back on the shield you wore when your character died, once you have it in your pack again. It looks for it for an hour, and leaves it off if you put something else in that hand.
+- The target bar no longer draws a creature's health over its name. A name too long to fit beside the health is cut short, and its tooltip shows the whole name.
+- A plugin that brightens the world's light now brightens dungeons and other rooms with no view of the sky too. Before, it changed only places lit by the sky. A plugin that reads the light in such a room gets the room's own light.
+- RynthSuite's dashboard makes room for its drawers. By an edge of the screen, it slides over as Ranges, Loaded Files, Patrol, Mini Remote or another drawer opens, and goes back when the drawer closes. Before, they opened past the edge.
+- Stopping or pausing RynthSuite also stops the attack Auto-Combat started. Before, a bow or a melee weapon could go on attacking while the panel showed STOPPED.
+- Auto-Combat no longer leaves a monster alone for five minutes when its first shots come before your bow is ready. It tries again, and leaves the monster alone only when the shots still don't go out after a few seconds.
+- With a wand or a bow, Auto-Combat no longer keeps running at a monster it can't get to, such as one behind a wall, because that monster goes on hitting you. After a minute without hurting it, Auto-Combat leaves it alone.
+- RynthSuite's Pickup with macro off counts a Keep # per day rule over all the chests you open, and with what Auto-Loot picked up. It took the rule's full count again from each chest.
+- A Keep # loot rule in RynthSuite no longer loots past its count when it meets an item while your packs are still being looked over, as just after a loot profile loads or a chest is opened.
+- A Keep # loot rule in RynthSuite no longer stops early because one large stack matches it by the value or burden of the whole stack, and two Keep # rules of the same name, or without a name, each count their own items.
+- RynthSuite's Trade Shop sells one item when you listed one. If you listed a single Mana Scarab and later carried a stack of them, a buyer could get the whole stack for the price of one.
+- RynthSuite's AutoTrade counts each Keep # rule on its own. With two rules of the same name, or two without a name, that each keep a number of their items, it gave away the items of the second one.
+- RynthSuite's Auto-Combat fights on when a monster it leaves alone hits you: one whose rule has Attack off, or one that no spell you have can be cast at. It took such a monster up again several times a second and did nothing else.
+- RynthSuite knows which spells you have the components for on every server that uses them, war and void bolts included. On worlds that run ACE it tried spell after spell that the server refused.
+- RynthSuite's Auto-Combat waits for a scroll or a healing kit to finish before it raises your weapon. The server put the weapon away again as the use ended, and your character swung at nothing for up to two minutes. It also leaves a monster that five attacks in a row got no answer about.
+- Your character walks to the chest, corpse, item or portal you double-click while RynthSuite patrols a dungeon or a journey is under way, and uses it. The journey waits until then and goes on afterward. Before, it walked your character off again after a step or two, so the chest never opened.
+- RynthSuite's dungeon patrol rests between rounds when your character is shut in, and walks once a round to a monster behind a door that won't open. Before, it tried again several times a second.
+- RynthSuite opens your corpse again, and other corpses, when the server is still busy with the last thing you did. It took the corpse for empty and left your items in it.
+- RynthSuite's Auto-Combat waits for your bow to be drawn before it shoots. The client dropped the first shot at each new monster, and it was sent again later.
+- RynthSuite and plugins no longer take the Lifestone's protection from a monster's attack, or another notice of the server's, for a refusal of what they just did.
+- RynthSuite's salvage goes on at once when the server leaves an item unsalvaged. It waited five seconds each time.
+- RynthSuite's log says once, and no longer many times a second, that a healing kit is used under its Kit Min Success.
+- RynthSuite's Auto-Loot keeps its turn while it reads a chest's lock. It began and ended many times a second and filled the log.
+- A RynthSuite meta that divides by zero gets 0, as in RynthAi. Remainders, bit operations and hexadecimal numbers also come out as they do there.
+- A RynthSuite meta's `$name=value` takes the value up to the next `&&`, `||` or `;`, so a condition can use the variable it has just set.
+- A name of several words without quotes in a RynthSuite meta's expression, such as Hunt Loop, matches when an operator follows it.
+- Patterns such as \d+ in quotes work in the expressions of RynthSuite's metas.
+- ifthen in a RynthSuite meta runs the branch it picks when the branch is in quotes.
+- The case of a variable's name no longer matters in RynthSuite's metas, nor the case of a state's name.
+- RynthSuite's metas can use RynthAi's other function names, such as if, createlist, refreshquests and getcellid.
+- When one action of a RynthSuite meta's rule fails, the actions and rules after it still run, and the chat names the state it failed in.
+- A RynthSuite meta counts and finds items by name in any case, and finds how long a spell lasts from part of its name.
+- A list a RynthSuite meta keeps for the character or for all characters is still a list when it is read again, also after a restart.
+- What a RynthSuite meta put off with delayexec no longer runs for another character who logs in before it is due.
+- getequippedweapontype in a RynthSuite meta says Melee, Missile, Wand or None, as in RynthAi, and setcombatstate leaves the stance alone when its word is none it knows.
+- getfreeitemslots, getfreecontainerslots and getcontaineritemcount in a RynthSuite meta read the container you give them, and your own pack when you give none.
+- getisnight in a RynthSuite meta is true at night. It was always false.
+- getdatetimelocal and getdatetimeutc in a RynthSuite meta take the formats RynthAi's reference shows, such as `HH:mm`.
+- /vt opt set and a meta's options reach RynthSuite's Auto Stack, Auto Cram and rares-only looting by the names AutoStack, AutoCram and LootOnlyRareCorpses.
+- When you type a /ra, /vt or /ub word that RynthSuite does not have, the answer lists all the words it has.
+- The buff bot no longer skips a player's buff because of the time it spent fighting or waiting for Auto-Buff.
+- RynthSuite loots on beside a monster Auto-Combat has left alone, such as one behind a gate, until it hits you. Auto-Loot started toward the corpse and turned back again and again while the monster was in sight.
+- Follow and Assist casts nothing on a leader who has died, and buffs them again once they are back. Its line also tells how far away a leader out of reach is now.
+- A loot profile from another program loads whole in RynthSuite. Accented letters in a requirement RynthSuite doesn't know no longer stop it, its salvage settings are kept, and rules past the number given at the top of the file are read as RynthAi reads them.
+- A loot profile with accented letters saved in an older text format still loots after you rename it or read its folder again, and one copied in by hand is found whatever its name.
+- Saving a loot profile over another leaves the other where it is when the new one can't be saved.
+- A route with accented letters saved in an older text format can be walked, and recording into it keeps the letters. When a route could be read only in part, its file is kept as a copy ending in .bak before an edit is saved over it.
+- A damaged meta no longer freezes or closes Pyreal when its folder is listed or it is opened. RynthSuite says what it could not read.
+- Saving a meta again in the Meta Editor keeps its views that run over several lines.
+- Renaming a route, loot profile, meta or settings profile by the case of its letters alone never replaces another file, and a rename that fails leaves the file as it was.
+- Hotkeys edited in another program and saved in an older text format are no longer replaced by the defaults.
+- RynthSuite leaves a locked door alone for half a minute and the dungeon patrol goes round it, also when the server first steps your character to the door. Your character stood at the door and tried it for as long as the hunt ran.
+- RynthSuite and plugins see the death of a K'nath, or another monster that vanishes the moment it dies, as your kill.
+- RynthSuite no longer writes over a settings profile, monster list or character file it can't read. The message names the file, so you can mend it or move it away.
+- A settings profile or layout copied into its folder by hand loads whatever its name.
+- A RynthSuite list whose file was removed while you play is saved whole again at your next change to it.
+- When RynthSuite can't read its Timed Commands, Keep # per day counts or learned weaknesses, it keeps a copy of the file ending in .damaged and then starts afresh.
+- The buff bot tells a player just out of its range a distance that is past the range, and the log names the buffs it can't cast on others once instead of again and again.
+- A monster behind a closed door, or one Auto-Combat passes over for another reason, no longer keeps Hunt an Area standing still when it hits you.
+- RynthSuite's Auto-Sell goes to a vendor that buys what you have to sell, sells no more at once than your free slots hold in pyreals, and waits two minutes after a trip that sold nothing. Before, it walked to the same vendor again and again when nothing could be sold there. It also goes on right after a pause, where it could stand still for 90 seconds.
+- A RynthSuite meta saved by an older program in Latin-1 keeps its accented letters, so its chat patterns match and its routes keep their names.
+- The buff bot no longer counts a buff the server refused for lack of mana as sent. It waits for the mana and casts the buff again.
+- Hunt an Area goes on roaming when it stops a few meters short of a place, as at the edge of water. It asked for the same walk several times a second and stood still.
+- A character who fights with a melee or missile weapon and holds a wand only to heal or buff fights on when mana runs low. Auto-Heal held the attacks until mana came back, as it does for a mage.
+- Follow and Assist finds a way around when it is stuck at a wall, such as inside a building its leader has left. Before, it ran at the wall until the leader came back.
+- RynthSuite's Auto-Sell waits 5 seconds for a vendor's wares and asks up to three times. Before, it gave up 3 seconds after asking once and walked back with nothing sold.
+- RynthSuite's AutoVendor no longer walks to a vendor and trades there after it has given up on opening it, or after you pressed Stop or Panic.
+- While RynthSuite runs with Auto-Combat on, /ra kits make and /ra tinker apply ask you to stop it first. Make kits when low and Make ammo when low no longer say the run is stopped while it goes.
+- RynthSuite's /ra ammo and /ra ammo make work with Auto-Combat off. Before, they said no bow, crossbow or atlatl was in hand, whatever was wielded.
+- RynthSuite's Make kits and Make ammo stop when the pack has no free slot for what they make, and say so. Before, the herbs, arrowheads and arrowshafts were used up and what they made was lost.
+- The buff bot equips a wand, staff or orb from your pack when you hold none, and puts your weapon and shield back once the buffs are cast. Before, it told the player that the buffs were skipped.
+- RynthSuite's Auto-Sell takes everything your loot profile sells on its first trip. Before, it could leave most of it behind and log that the items could not be appraised.
+- RynthSuite's AutoVendor no longer counts your magic foci as packs when a Keep # rule buys packs, and counts foci when a Keep # rule buys a focus. Before, three foci made a rule for three packs buy none.
+- After a death Auto-Combat fights again at once. A wait to recover begun just before the death went on for up to 30 seconds after it, while the hunt walked on past monsters it would not fight.
+- Auto-Loot opens a corpse while a monster Auto-Combat can't reach, as one behind a closed door, attacks you. It gave way to a fight that never came, and the hunt walked off.
+- Auto-Buff casts a weaker buff once when a stronger one is about to run out. The game keeps the weaker one beneath it, but Auto-Buff took it for a failure and cast it five times, then again two minutes later.
+- Auto-Sell asks a vendor for their wares again when your character was too busy at first, as right after a fight. Before, it gave the trip up.
+- RynthSuite no longer takes a character you play on another world, in a second Pyreal, for one on this world. Follow and Assist could walk to where it stood there, and Auto-Heal could count it among the characters to heal.
+- When you log out in the middle of something RynthSuite is doing, such as selling, giving or dropping an item, the character you log in next no longer carries it out. The same goes for what was still to do when you load another settings profile.
+- A world's own weakness table that arrives after you have gone to another world is no longer used, or saved, for that other world.
+- A change you make to RynthSuite's Timed Commands just before you log out is kept, and so is the last item a Keep # per day loot rule counted.
+- Loading a settings profile in RynthSuite no longer starts Hunt On Login or Patrol On Login, which wait for a login. What a meta had turned on is no longer taken for your own choice when a profile loads.
+- A pause you set for a time, as with /ra pause 60, goes on when you load another settings profile and ends when it would have. RynthSuite went on at once.
+- RynthSuite's Timed Commands keep their times when you load another settings profile. They started counting again.
+- A dungeon patrol that finds a locked door walks round it. It laid the way round but went on pushing at the door, for as long as it ran. Loading another route now also takes effect at once.
+- A route with a line that pauses or stops automation, such as /ra pause 30, goes on after it. It used to say the line again each time automation went on.
+- Routes and metas can use a route that only talks to someone, uses a portal, casts a recall or says a line. They were refused with "has no point to walk to".
+- Learn Unknown Spells no longer gives up on a scroll because the server was still busy with the last item looted. It reads the scroll a few seconds later. Unbox Aetheria waits and tries again the same way.
+- Auto-Loot leaves a corpse at once when the server says you may not loot it. It opened it again and again for 12 seconds, up to three times over. With Fellowship Kills it also learns which fellows don't share their loot, and with All Corpses it tries again later.
+- Auto-Heal stays off at the next login, and when you load a settings profile, when you turned it off while Auto-Combat, Auto-Buff, Auto-Loot or a hunt was on. It came back on with them.
+- Hunting an area goes round the portals of a dungeon. Beside a portal in a doorway it stepped into the portal and went on hunting outside.
+- Auto-Loot no longer salvages an item or combines a salvage bag that you have put in a trade or on a vendor's sell list, and puts no loot onto a stack you are trading or selling.
+- RynthSuite's Trade Shop stays open, with a sale under way, when you load another settings profile. It closed without a word.
+- Hunting an area in a dungeon of one room waits there for monsters to come back. It went round the room several times a second, then recalled or stopped.
+- A meta's Nav Route Empty rule waits for the route it walks to end. It was always true, so a meta went on the moment it started a route. A state that is entered again walks its route again from the start, and a meta's distance to its route counts a route it loaded with /vt nav load.
+- A meta's route can use the words its own lines can, such as /ub give and /mt use. Those chat points were refused, which stopped metas such as the Training Academy ones.
+- A meta's /ub give hands over every match, or as many as its count from as many stacks as it takes, one give after another. It gave one item, and refused a count above the first stack. No give hands over what you wear, and giving an item that is already gone no longer blocks other actions for 30 seconds.
+- A trap that hits the character no longer makes automation stand still for four seconds beside it. That wait is for a monster out of sight.
+- A RynthSuite meta that was on when the link was lost, or when a safety stop ended the run, is on again at the next login and goes on when you resume. Only the other switches came back, so the hunt stood still without its meta.
+- Loading a RynthSuite settings profile no longer starts automation again after it paused itself, such as after an emergency recall to the Lifestone. It stays paused until you resume.
+- Exploring a dungeon goes round a door that is locked, and says how many rooms are behind it. It kept trying the same door for good.
+- Learn Unknown Spells no longer gives a scroll up while a slow server is still reading it.
+- RynthSuite no longer comes back paused at the next login after a timed pause, such as /ra pause 60, took the place of a pause and ran out.
+- Auto-Loot no longer tries for minutes to salvage an item that has no material, such as a healing kit a Salvage rule matched. The automation log says why it stays in your pack.
+- Auto-Loot no longer leaves an item in a corpse because a fight began while it was being appraised.
+- A meta's /ub give that a route walks away from is tried again. It was dropped with "action cancelled".
+- In a meta's expression, iif[] runs only the branch it chooses. It ran both, so a line in the other branch was said too. Text that is no number now chooses the third, as in RynthSuite.
+- A meta's expressions read numbers in text as RynthSuite does, so a number caught from chat can be added to. A variable that was never set reads 0 instead of nothing.
+- With Traverse Known Traps off, Auto-Loot says when a corpse is left because it lies by a trap, and three such corpses no longer stop it for 20 seconds.
+- Turning Auto-Combat off in a fight, or setting the monster's rule to leave it alone, now ends the attack at once. With Auto Repeat Attacks on, your character went on swinging until the monster died.
+- A meta with a rule left empty (an Expression, a chat pattern or a Not) or with a comma in an item's or monster's name loads. The whole meta was refused, and saving lost such a name.
+- Logging out or loading a settings profile while a route records now saves the last waypoints. Up to nine were lost.
+- Auto-Loot no longer leaves a corpse half looted when it holds many items or a fight comes in between: Corpse Timeout starts again with each item taken, as in RynthAi.
+- Loading or making a RynthSuite settings profile when no profile is in use now keeps a copy of your settings in the Profiles folder's Deleted folder. They were replaced with nothing kept.
+- Loading a RynthSuite settings profile no longer replaces the Meta Manager's rules or stops its countdowns. An old countdown saved in a profile could run out again and start a meta.
+- A meta that says several words that save a setting (/ra lootname add, /ra healothers on) keeps running. Three slow saves within a minute stopped the meta until it was reloaded.
+- Auto-Loot no longer stops looting for good after a corpse did not open: it took the last corpse for one you had opened yourself, and waited for you to close it. Auto Cram and Auto Stack waited the same way.
+- A meta's Get Option and /vt opt get read every option Set Option sets, such as AttackDistance and OpenDoors, so a meta can put a setting back. They read nothing, and a feature the meta had turned off still read as on.
+- What a meta was giving away, such as with /ub give, now ends when you log out, press Stop All or Panic, or a safety stop ends the run. The next character to log in could give away its own items of the same name to someone near by.
+- A meta's quest checks no longer answer from the last character's quests after you switch characters.
+- /vt meta load of the meta that is running starts it again from its first state, so a meta can begin itself again. Variables a meta set carry over to the next meta it loads, as in RynthSuite.
+- Auto-Combat steps up once to a monster that strikes at you and that your melee swings never reach, such as one behind a door frame. When the step up brings no blow, your character sends the attack again, then goes to peace mode and back, until a blow lands. It used to swing from the same spot until something else moved.
+- A hunt or patrol whose walks are all refused at once now goes through the steps for automation that makes no progress, then stops and says why. It used to ask for the same walks for as long as it was on.
+- A meta's Chat or chatbox with an empty line does nothing, as in RynthSuite, in place of an error with a code trace in the log.
+- Auto-Loot goes on with the corpse it was looting after a pause or Stop, where it left the rest of it because it took too long.
+- Auto-Loot no longer says nothing in a corpse was wanted when it left items there for their weight or because they could not be taken.
+- Auto-Combat takes up your weapon again at the next monster after Auto-Heal held a wand to cast. A fighter or archer used to be left with the wand, sometimes with no spell to cast at what was hitting them.
+- A route a meta loads by name with /vt nav load goes on where it was when automation is stopped or paused and started again, as an embedded route does. It started over, and a finished route was walked again.
+- Loading a settings profile no longer starts the count of deaths in an hour and the hours automation has run over again, so your stop settings and the server's own limit still end the run on time.
+- A meta's own /ra pause ends when its time is up. The meta said it again as automation carried on and stayed paused for good.
+- A hunt opens a locked door as soon as its key or lockpick works. It used to pick the open lock twice more, call the door shut and go round it.
+- Auto-Loot no longer stops for good when a slow server opens a corpse after Auto-Loot has gone on to the next one.
+- A meta's /mt use and /mt select find an item with "on" in its name, such as Treatise on Locks. The name was cut at the word.
+- A patrol's line at the end of a round counts the rooms it walked and how long the round took. It used to count rooms it had given up on, up to nearly the whole dungeon while it stood shut in three rooms.
+- Stop All and Panic now end tinkering, Make kits and Make ammo now as well. They went on to the next bag of salvage or the next combine.
+- Turning RynthSuite off now ends the tinkering, kits and ammunition you had it make. They went on by themselves once it was turned on again.
+- Auto Stack and Auto Cram wait longer and longer when the server refuses their moves one after another, as it does for a character at its carry limit, so the refusals no longer fill the chat.
+- A meta whose rules hold no Default state begins in its file's first rule's state, as in RynthSuite. It began in an empty Default when one of its rules named that state, or in the first state by name, and did nothing.
+- With a bow or wand in hand, Auto-Combat leaves a monster alone after a few tries when a locked door or a wall shuts the way round to it, even while the monster hits you through it. It is fought again as soon as it comes in sight. It used to try the same walk about three times a second for a minute.
+- A .met whose chat line, state or name holds a { or } without its partner runs. The whole meta was refused, or the text cut there.
+- A meta left on by one character no longer runs its rules once for the next character to log in.
+- Hunting an area goes on after a lag or a short break in the connection. It used to take the server putting your character back on its own way for a teleport, and paused until you walked back or turned it off and on.
+- A .met whose Set Option values are written as true or false values, such as the Dereth client's Academy metas, sets them. They read as empty and turned the options off.
+- Pickup with macro off no longer stops partway through a big chest on a slow server.
+- Auto-Sell walks on to the vendor when you resume after a pause on the way. It stood still for 22 seconds and then gave the trip up.
+- Auto-Loot no longer starts and stops many times a second while it waits to learn what an item on the ground is.
+- Stop All, Panic and turning RynthSuite off now stay in force when you use them during a /ra dunnav-to walk with walkonly. Fighting, looting and buffing came back on by themselves. Logging out during such a walk no longer leaves them off at the next login.
+- Stop All and Panic now also drop a /ra dunnav-to walk that is still being worked out. Your character set off on it a moment later.
+- Auto-Combat no longer switches back and forth with the hunt for minutes over a monster behind a locked door. It leaves the monster alone after a few tries.
+- Stop All and Panic now also drop a /ra dunnav-explore that is still being worked out. Your character set off through the dungeon a moment later.
+- Turning RynthSuite off now calls off a recall it was still making after a stop, as Stop All does.
+- A meta's Nav Close Stop Range stays when the same meta then sets Open Doors or Nav Priority Boost, and Get Option reads it back.
+- Auto-Combat leaves a monster alone after three walks that run out of time on the way to it, such as at a door that will not open. It used to start each one over and could stand at the door for ten minutes.
+- Picking up something from the ground that vanished at that moment, such as a thrown dagger, no longer leaves every later pickup, equip and corpse refused with "You can only move or use one item at a time".
+- A character no longer logs in with automation paused after you turned RynthSuite off and on again while it was paused.
+- A meta stopped because the machine was busy starts again by itself, first after 10 seconds. It stayed off until /plugin reload pyreal.metas was typed.
+- Auto-Loot no longer tries to pick up a thrown weapon while it flies past you.
+- A meta's rule cut off in the middle on a busy machine finishes its remaining actions at the next check, and chat lines the check had not reached are still matched.
+- A door the server called locked for one character is tried again by the next one you play. Walks went round it until you restarted Pyreal.
+- RynthSuite stops when the game lags for a minute, as it was meant to. The client's own connection check started the count over each two seconds, so the stop never came, and Hunting an area could still take the end of a long lag for a teleport and pause.
+- The automation log says how long it really waited for an action the game never answered. It said 20 seconds where it had waited 10.
+- A bow out of arrows no longer tries to wield Yarrow, a herb, and stops counting it as arrows. It kept trying and never made any. Items such as Black Marrow Key and Bolt of Velvet were mistaken for ammunition too.
+- cstrf in a meta rounds a half up in formats such as 0 and 0.00, so 2.5 is 3, and an empty format gives the number itself.
+- A patrol leaves out all the rooms behind a locked door at the first try, wherever the doorway belongs. It could try the same door again for each room behind it, up to a hundred times a round.
+- Auto-Combat waits for a monster's corpse again after one of them came late, and learns the longer wait. After two late corpses it stopped waiting for that monster and walked off from the loot.
+- A route that can't get to its next point tries again less often, up to once in 5 seconds, and the log says so once. It started the same walk about 6 times a second and filled the log.
+- Long lists in RynthSuite's Settings window scroll. Ammo to Make has more choices than fit in the window, so the later ones could not be picked, and a long list of loot profiles was cut off the same way.
+- Ring Range in RynthSuite goes down to 0, which turns ring spells off as its tooltip says. Monster Range now starts at 2 meters and Corpse Max at 1 yard, the least that RynthSuite uses.
+- Navigate to a place that is itself a portal, such as Samsur, stops beside the portal. It walked into the portal before and was sent away.
+- Navigate more often stops where the character can walk straight on to the portal it is going to use. It could stop behind a wall or on a ledge where the portal was out of reach.
+- Journeys know the walls of the buildings at the end of their first walk when they plan it. They could lead into a wall beside a portal.
+- Navigate leads to the floor a place is on. It could lead to a cellar under the place, or to the ground below a room upstairs. Go To My Corpse uses the height your corpse lies at too.
+- When Navigate knows no way to a place, it says why: the portal on the way and the levels it admits, or that no known portal or path leads out of where you are or into where you are going.
+- Walks through Fort Tethana's front gate ask the Fort Tethana Sentry to open it. They used the gate itself before, which only its lever opens.
+- A walk remembers a door that was locked for five minutes, so the next walk doesn't try it again. It forgets the door sooner when you unlock it or see it open.
+- A walk that comes to a door only its lever opens goes round it, or to the lever, at once. It used the door 4 times first and waited 4 seconds for each, on each walk there.
+- After a second death on the way back to a corpse, Corpse Recovery takes both corpses back. It forgot the later one, and your wand or armor stayed in it. A walk cut short or one item it can't pick up no longer makes it leave the rest of the corpse.
+- Auto-Heal leaves healing kits alone while an item of yours is in an open trade, because the server refuses them. It tried one about once a second for as long as the trade was open.
+- Auto-Buff and Follow and Assist cast again as soon as your character has a wand, staff or orb back, such as from its corpse. They waited out a minute first, and the hunt went on without buffs.
+- Auto-Combat passes over a pet essence that needs more Summoning than you have and uses the next one in your list. It tried the same essence first for each pet and waited 8 seconds for a pet that couldn't come.
+- Turning Stop Macro On Death off, or Travel Back To My Corpse on, also turns Leave Game On Death off. Its row said Off, but the game could still log out or close a minute after RynthSuite stopped for another reason.
+- RynthSuite's Stop Macro When Pack Full and Recall When Pack Full work when looting fills your packs. The looter always leaves slots free for weapon swaps, so your packs never counted as full and the macro went on without looting.
+- A dungeon patrol no longer runs back and forth between two rooms for minutes. In some dungeons it walked through a room without counting it as visited, and walked there again.
+- Hunt Radius says that it starts at 60 m. Its tooltip said 0, which is anywhere.
+- When no way leads back to your corpse, Death Recovery tries 6 times over 2 minutes and then goes back to the hunt. It asked for a way 4 times a second without end, and the hunt never went on.
+- The buff bot casts a buff again when the spell fizzles, or when your character is busy or the player is dead. It counted such a buff as sent and told the player that all of them had been.
+- After a death, the hunt goes on as soon as the walk back has ended. When the walk ended a step short, across the line between two map cells, Death Recovery asked for the same walk 4 times a second and your character stood there.
+- When your only wand, staff or orb is in your corpse, Death Recovery fetches the corpse first. It waited half a minute for buffs your character couldn't cast.
+- Autocram leaves the weapons on your Items list in the main pack, as its tooltip says.
+- The tooltips of Target Lock, No Swap Under Target Health, Ring Range, Get Mana At and Stop Macro When Low On Ammunition say when each one applies.
+- The buff bot casts the buff again that was being cast when your character died.
+- With the main pack full, Death Recovery puts what the corpse holds into your side packs. With no room anywhere it says so and takes the rest later, once the packs have room and the corpse is in sight. It left everything in the corpse.
+- Healing in a fight no longer stalls when the kit cuts an attack short. RynthSuite took the attack's "Action cancelled!" for the kit failing, drank a potion behind it and could then wait 5 seconds. Opening corpses and taking up weapons had the same trouble.
+- Importing a RynthAi settings profile also brings in the settings for looting, the outdoor hunt, Safety Stops and Hitting the Environment. Before, the report said Pyreal had no setting for them. An Emergency Heal or Stamina To Health that is off in RynthAi now stays off too.
+- A character with no attack magic takes up a weapon from the pack when only a wand is in hand, as after it dies, loses its weapon and buffs again. Auto-Combat said it had no spell for each monster and stood there being hit.
+- Auto-Buff waits until there is mana to pay for a buff. After a minute it cast the buff anyway, and the server refused it each ten seconds. A buff that costs more than your full mana is still tried when you have Mana Conversion trained.
+- Heal Others heals a fellow left with under 1 percent of its health. It took such a fellow for dead and stood by.
+- Recall On Death takes up a spare wand when the death took yours out of your hand. Where no try can work, such as an unknown spell or an item you do not carry, it says why and goes on at once. It stood still for half a minute.
+- Melee Power keeps the percent you chose while Melee Auto Power is on. After logging in again, turning Auto Power off gave 85%.
+- Bringing in a RynthAi profile keeps No Progress Timeout at 0, which is off. It was left out.
+- A meta's LootOnlyRareCorpses option sets Loot Only Rare Corpses, so corpses with a rare are still looted by your profile. It changed Loot Mode.
+- When /ra dunroute info can't find a route, its answer names /ra nav list, which lists them.
+- The dashboard's Ring Range tooltip says when a ring is cast, and Keep Hunting After Death's names the setting that recovers your items.
+- Auto-Loot leaves two pack slots free for weapon swaps, as its message says. It used one of them, and a character with a shield or a second weapon could no longer take up a wand to buff.
+- The Items window says that Auto-Unlock Doors and Loot Nearby Chests use a lockpick. It said Pyreal picks no locks yet.
+- Follow and Assist goes on after the leader half a second after a change of combat stance cut its movement short. It stood still for 3 seconds as if you had taken the controls.
+- Auto-Loot goes on taking back what you dropped when you died while the monster hitting you is one Auto-Combat passes over. The patrol took its turn and walked off, and a weapon could stay behind in the corpse.
+- The Idle Margin you chose for buffs is kept when Rebuff When Idle is turned off and on again. A meta can also turn it on for a character that has it off.
+- Corpse recovery takes the rest out of your corpse before Auto-Buff casts with the wand it got back. The other items lay there for a minute and a half while your buffs were cast.
+- The tooltips of Stop Macro When Pack Full and Stop Looting When Pack Full say that 2 free slots count as full.
+- Escape Hazards walks straight out of a wide pool of lava or acid. Hurt a second time on the way, it turned round and walked back in to where it was first hurt.
+- The tooltips of Kit Min Success and Use Potions say when a kit under that chance is still used, and that any potion in your packs may be drunk.
+- A dungeon hunt no longer tries a locked door again for each monster left in the rooms behind it.
+- A Virindi Tank profile with idle buff top-off turned off no longer turns Rebuff When Idle on.
+- Automation puts a weapon or shield away only where a pack has room for it. With the main pack full, the server took it out of the hand and had nowhere to put it, and the character stood in the fight without attacking.
+- A Virindi Tank profile that loots all corpses sets Loot From to all corpses. It came in as your own kills.
+- After a death, a monster in the way to your corpse is fought first, for up to 30 seconds at a time. The character pushed against it 8 times, left the corpse with its items, and only then fought.
+- The Nav Min Distance of a Virindi Tank profile sets how close to walk to each nav point as well as the follow distance.
+- Your own corpse, a vendor or a chest is found again after you were out of its sight for half a minute. Your corpse was passed over then, with "No corpse was found at the location of death", and the items in it were lost.
+- A dungeon patrol shut in by a locked door no longer tries that door again for each room behind it.
+- A shield or second weapon that no pack has room for stays on, and the character fights with what it holds. Auto-Combat kept trying to put it away for a bow, a wand or a two-handed weapon and did not attack.
+- A monster in the way to your corpse holds Corpse Recovery up for a moment only when Auto-Combat leaves that monster alone. The hunt walked on from the corpse meanwhile.
+- Recording a route in the Navigation window keeps its last points when you open another route or make a new one. Up to nine points walked since the last save were lost.
+- A route in the Navigation window no longer counts as changed after an edit that changes nothing, such as moving the first step up. The next route you chose for the hunt didn't open in the window until you saved.
+- A listing in RynthSuite's Trade Shop sells only the item you picked for it. When that item was gone, a buyer could get another of the same name, which could be worth more. Now the shop answers that it is out of stock. If a listed stack was merged or split, list it again.
+- A Trade Shop advert whose Starts With text is long fits in one chat line, with how to ask for the list at its end.
+- Timed commands and Keep # per day counts are read from a file that a text editor saved with a byte order mark. The list came up empty before.
+- Editing a meta keeps the text of its chat and expression rules that hold braces or two tildes, such as a match on \d{3}. A change the meta file could not hold is refused, and the meta stays as it was.
+- A recall that finds no wand your character can hold says so and ends. It took up the same wand every 2 seconds without end.
+- The Meta Manager goes on checking /myquests and switching metas when your computer's clock is set back. It waited until the clock was where it had been.
+- The Loot Editor renames a profile only when its file still reads. It renamed the file and then said it had failed.
+- Renaming a profile in the Loot Editor keeps the changes you have not saved. They were dropped without a question.
+- Typing a new interval in the Timed Commands window no longer sends the command early. Typing 600 passed through 6, and the command ran 6 seconds later if you paused.
+- A price typed in the Trade Shop window counts once you press Enter or leave the box, and Escape puts the old one back. A buyer who asked while you were typing could get the item for the first digits of the new price. The pyreals per key and the minutes between ads work the same way.
+- Auto-Combat no longer throws the cups, mugs, plates and bowls you looted, which were lost. It throws thrown weapons, and a cup only when its name is on your weapons list. Add From Pack leaves them off the list.
+- Auto-Loot leaves other players' corpses alone, whatever Loot From says, also when you killed the player or were given permission. It still takes back everything from your own corpse and loots monsters' corpses as before.
+- RynthSuite puts the armor and jewelry you wore back on after a death, once they are back from your corpse and before the hunt goes on. They stayed in the pack and your character hunted on without them.
+- RynthSuite stops and says so when a death took your only weapon and it can't be recovered from the corpse. It hunted on with bare hands, or a wand it could cast nothing with, and died again.
+- RynthSuite no longer stands at a locked door for half a minute, pressing to reach a monster on the other side. It gives up on that monster within a few seconds and goes on hunting.
+- An item you tinker or tailor is assessed again the next time you look at it. Before, it could go on showing its details from before the tinkering, even after you logged in again.
+- An item that leaves your packs and comes back is assessed again the next time you look at it, so you see what another character tinkered or cast on it.
+- An item in a corpse that closed while the item was being assessed is assessed again when you open the corpse and look at the item. Before, its tooltip said it couldn't be assessed, and Auto-Loot could leave it behind.
+- In a long session, a new item no longer shows the details of an older one whose number the server used again.
+- An item assessed while you cast a spell at it is assessed again after the spell lands, so its details show the spell.
+- An item's details show the mana and the time it has left as the world sends them.
+- An item in your DreamWeave mule's storage keeps its newest details, with when it was assessed.
+- Assess Looted Items asks once more about an item when no answer came.
+- Plugins and their name tags read a monster's health as an Empyrean world sends it. Before, they could go on reading its health from when it was assessed.
+- After you log out to another character on an Empyrean world, the health bars over creatures stay live, combat numbers show and Loot All takes a corpse in one pickup. Before, they stopped until you connected again.
+- A Journal file that can't be read is kept beside the new one, with .bad after its name. Before, the next save replaced it with an empty journal.
+- Your Keep and Junk marks are no longer lost if the computer or Pyreal stops while they are being saved.
+- An item is assessed again after a spell lands on it or runs out, after its mana runs low, runs out or is refilled, after something is used on it, and after you inscribe it.
+- Your weapon is assessed again when a spell on you that changes it comes or goes, or when you wield it or put it away under one, and a pack when its contents change.
+- Selecting an item with mana brings the mana in its details up to date.
+- An item you carry or wear that changes after it was assessed is assessed again within a few seconds, without being looked at, while Automatically Identify Loot is on. An item whose details are on screen is assessed again at once.
+- Details on screen follow an item's mana, remaining time and experience as they change. Before, they stayed as they were until the item was assessed again.
+- A plugin that runs out of memory says so. Its error could read "<nil>".
+- Auto-Combat attacks while you move your character, as RynthAi does. It used to wait until 3 seconds after you last ran or turned, so monsters often struck first. A bow, crossbow or thrown weapon shoots when you stop running. Its own walking still waits for those 3 seconds.
+- You can cast a spell by hand while RynthSuite runs. It waits until 3 seconds after your last cast, as RynthAi does, so your next cast is no longer refused with "You're too busy!". An emergency heal still goes.
+- Pyreal learns your portal and lifestone ties as you make them on ACE worlds such as DreamWeave. It used to miss them there, so Navigate didn't know where those recalls lead until you used one.
+- Navigate no longer expects Portal Recall to return to a portal that the spell can't return to, such as many dungeon and quest portals. When you walk into a portal, Portal Recall follows that one too.
+- When you tie to a portal Pyreal has never seen you use, it forgets where that recall led before. It also forgets a recall that the world says has no tie.
+- RynthSuite's looting opens a kill's corpse as soon as the corpse appears, as RynthAi does. Before, your character stood still until 4 seconds after the last blow it took, even when the monster that dealt it was dead. Looting still waits while a living monster is attacking your character.
+- A creature wrapped in frost, such as a Glacial Knight, shows through its frost as in retail. The frost was drawn as thick as a frost elemental's body, which hid the creature.
+- A creature wrapped in fire, such as a burning knight, shows its flames as in retail. Its limbs hid most of them, and the fire's light came from inside its body.
+- A creature or player that changes one piece of clothing keeps the rest of its look. When it came back into view later, the pieces the change didn't name could be missing.
+- The bar for your selected object counts a stack and names it in the plural, such as 25 Arrows, as in retail. For your pyreals it also shows the total you carry.
+- On 1999 worlds, raised attributes show their real value on servers that send the starting part of an attribute. It was counted twice.
+- On 1999 worlds, the update bar fills while a data update downloads. The screen said Connecting until the download was over.
+- On 1999 worlds, an item you buy, make or are given is yours at once, so you can use it right away, and spell components bought that way are counted.
+- On 1999 worlds, the help texts of character creation no longer end in a stray character.
+- Ground pictures that a world serves from data files of 2005 to 2009 have their right colors. Red and blue were swapped.
+- Lightning crackling over a creature lights the creature and the ground around it in its own color. With Enhanced Spell Effects on, forked arcs also jump between its sparks, and their flashes light it.
+- Auto-Combat casts an arc spell only when it would reach the monster. It now works out the path the way the server does, from your character's height to near the top of the monster, so far fewer arcs burst on a low ceiling, a doorway or the floor above. When an arc would hit something, it casts a bolt or the next spell your rule allows at once. If you know no other spell for that monster, it looks again after 5 seconds, where it used to leave the monster alone for 5 minutes.
+- Loot rules on a weapon's damage, speed and defense and on an armor's protections read the item's figures. They read 0 before.
+- A refused pickup no longer counts your pack as full until two different items were refused. With a full pack, Nearby Chests no longer uses up keys on chests it can't loot.
+- Mana Tap fills the mana stones named on the Items list. /ub autocram and /ub autostack work while the macro is stopped.
+- An Abyssal-Touched Gem is no longer used up as Black Garnet when tinkering. Tinkering stops with a message when the item you chose has left your packs. It used to take the first item in its place.
+- Make Ammo no longer counts ammunition that your launcher can't shoot.
+- With Auto-Unlock Doors on, a route, Dungeon Patrol and a hunt try your keys and lockpicks on a locked door before they look for a way round. They used to stand at the door or turn back.
+- An outdoor hunt that goes into a building hunts on. It used to stand there for minutes. It leaves a monster it can't get to, such as one on another floor, and steps back from a spot it can't walk away from.
+- A character waiting for monsters with roaming off no longer backs up and jumps every two minutes.
+- Exploring a dungeon no longer stays at one spot for many minutes when it can't get through a way. It marks that way as closed and goes on with the rest of the dungeon.
+- A hunt on a route no longer stands still for up to 20 minutes after it uses a locked or distant door. It walks on as soon as the server has answered.
+- A route keeps walking to a vendor or person until it gets there. It used to skip them after two tries.
+- A hunt fence that a script leaves behind is lifted when you enter a dungeon or go far from it.
+- Navigate plans your trip again when a portal refuses you or you land far from where you should, up to four times. It no longer stands at a gate for good when a lever is out of reach.
+- A follower no longer gives up on a leader more than 100 meters away. When the leader is out of sight, it walks to where it last saw them. A meta that follows a player keeps following after a fight or a corpse.
+- Healing kits are no longer used with no stamina left, when the game refuses them. A worn-out fighter rests while nothing strikes it.
+- Auto-Heal goes on as soon as the game says a healing spell landed, and heals a fellow again as soon as it hears the fellow's new health. A spell on a fellow refused for mana no longer holds up healing yourself.
+- Auto-Buff and Auto-Heal try the next wand when one can't be held. Auto-Buff no longer swaps weapons over and over when there isn't enough mana for an armor spell.
+- Auto-Combat notices sooner when a melee attack or a close shot has stalled, and sends it again. A mage whose casts land nothing three times in a row takes one step aside.
+- Melee no longer runs at monsters seen through a building's window until they are near the doorway.
+- Auto-Combat tries a weapon you picked by name even when its requirement seems unmet, and rests it when the server says your skill is too low. A monster the server allows no spells on is left alone at once.
+- Combat pets count monsters that are around a corner or past Monster Range, as long as they are within Pet Range, and are summoned between two swings.
+- A meta that casts a spell equips a wand and enters magic mode first. The spell used to be lost with a weapon in hand or in peace mode.
+- A meta with several routes whose names start with the same word walks the right one. It used to walk the last one in the file.
+- A recall in a route inside an .af meta casts the spell it names. Most recalls, such as Facility Hub Recall and Colosseum Recall, used to do nothing, and the Meta Editor wrote some of them as other spells.
+- A meta can use seconds with a fraction, such as 2.5. Such a meta did not load before.
+- In a meta, {0}, {1} and so on are filled in with what its Chat Capture caught. Vendor Closed holds once, when a vendor's window closes, where it used to hold whenever no vendor was open. A meta knows when a quest that can be done only once is done.
+- A meta's persistent seconds in state go on after it calls another state and returns, and its watchdog starts over when RynthSuite starts again. Its chat conditions see the last second of chat, so a state can react to the line that led to it.
+- Metas compare text in any case, find objects by part of their name, and ask for an item's appraisal when they need it. Slayer and golem counters are listed with the kill tasks.
+- /mt loot waits up to 8 seconds for the corpse or chest to open. It used to fail at once. /ra ginv, /ra find, /ra translate, /ra mobwhere and /ra xp work from command buttons, hotkeys, timed commands and metas.
+- Changing an Auto-Combat setting while a meta runs saves only that setting. Before, the meta's temporary values were saved with it.
+- After a safety stop and a lost connection, the next login says why the macro stopped. Before, it only said that you were disconnected.
+- Find a Feature lists Global Inventory, Chat Translate, Buff Bot, tinkering, Use When Passing and exploration markers.
+
+### Thanks
+
+- tombohar, the author of RynthSuite, made the features and rules brought over from it.
+- secbitchris reported Stop leaving a bow attack going, a good target left alone for five minutes, the target bar's health over its name, and plugins that could not brighten sealed rooms.
+- kazin, of the Dereth project, made plugin API 0.17 and the fixes brought over for stacks, creatures' looks, older ground pictures and 1999 worlds.
+
 ## [0.5.7-preview.2] - 2026-12-23
 
 ### Added
@@ -2379,7 +2805,8 @@ work.
 - Far terrain pipelines are made once, and the ray scene gathers nearby statics once a frame.
 - Startup makes its pipelines side by side on several threads, warms up the ray-tracing builders in the background, and keeps a Vulkan pipeline cache in the settings folder, so a first launch on Windows reaches the world about twice as fast and later launches sooner still. The front door says when shaders are being prepared.
 
-[Unreleased]: https://github.com/jacobjohnston/pyreal/compare/v0.5.7-preview.2...HEAD
+[Unreleased]: https://github.com/jacobjohnston/pyreal/compare/v0.5.7...HEAD
+[0.5.7]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.5.7
 [0.5.7-preview.2]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.5.7-preview.2
 [0.5.7-preview.1]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.5.7-preview.1
 [0.5.6]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.5.6
