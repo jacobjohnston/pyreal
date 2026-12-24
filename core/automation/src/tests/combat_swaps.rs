@@ -5,7 +5,7 @@ use pyreal_plugin_api::{BotFeature, DamageType};
 
 use crate::character::Stance;
 use crate::combat::{Arm, CombatSettings, Debuff, MonsterRule, MonsterRules, Weapon, WeaponChoice};
-use crate::sample_combat::{monster, weapon, Fight, AXE, BOW, SWORD, WAND};
+use crate::sample_combat::{ammo, monster, weapon, Fight, AXE, BOW, SWORD, WAND};
 use crate::weakness::{slot, Row, Shares, Table, Weakness};
 use crate::{Command, School, SpellKind};
 
@@ -153,6 +153,8 @@ fn weapon_swaps_per_minute_keeps_the_weapon_in_hand_past_its_count() {
                 monster(2, "Drudge Skulker", 4.0),
             ],
         );
+        // The second lives through both fights.
+        f.tough(2, 100_000);
         wand_out(&mut f);
         on(&mut f);
         f.run(40);
@@ -392,4 +394,165 @@ fn a_cup_neither_picks_the_damage_nor_is_the_best_weapon() {
     let cmds = f.commands();
     assert!(!cmds.contains(&Command::Wield(CUP)), "{cmds:?}");
     assert!(f.struck().contains(&1));
+}
+
+const MACE: u32 = 0x5000_2021;
+
+/// A rule for Drudge Skulkers of `damage` type, with the Default row's `weapon`, over a fighter
+/// with `listed` weapons and a mace beside the sample's, the sword in hand.
+fn typed(damage: DamageType, any: WeaponChoice, listed: &[&str]) -> Fight {
+    let mut own = MonsterRule {
+        name: "Drudge Skulker".into(),
+        ..MonsterRule::default()
+    };
+    own.damage = Some(damage);
+    let mut rest = MonsterRule::anything_else();
+    rest.weapon = any;
+    let mut f = Fight::new(
+        CombatSettings {
+            rules: MonsterRules::new(vec![own, rest]),
+            weapons: listed.iter().map(|n| (*n).to_owned()).collect(),
+            ..crate::sample_combat::settings()
+        },
+        vec![monster(1, "Drudge Skulker", 3.0)],
+    );
+    f.tough(1, 100_000);
+    f.field.weapons.push(weapon(
+        MACE,
+        "Mace",
+        Arm::Melee,
+        DamageType::Bludgeon,
+        false,
+    ));
+    f
+}
+
+/// A row where bludgeoning gets through three times as well as anything else.
+fn weak_to_bludgeon(f: &Fight) {
+    let mut shares = [0.5; 8];
+    shares[slot(DamageType::Bludgeon).expect("an element")] = 1.5;
+    f.handle.set_weaknesses(Box::new(Weakness {
+        world: Some(Table::new(
+            "Test World",
+            "eor",
+            "2026-12-23",
+            "made by hand for a test",
+            vec![Row {
+                wcid: None,
+                name: "Drudge Skulker".into(),
+                species: None,
+                shares: Shares::known(shares, shares),
+            }],
+        )),
+        ..Weakness::default()
+    }));
+}
+
+/// The weapon in hand once the fight is on.
+fn fought_with(mut f: Fight) -> Option<u32> {
+    on(&mut f);
+    f.run(30);
+    assert!(f.struck().contains(&1), "{:?}", f.commands());
+    f.field.held().map(|w| w.id)
+}
+
+#[test]
+fn a_rules_own_damage_type_goes_before_the_weapon_the_default_row_names() {
+    let mace = || WeaponChoice::Named("Mace".into());
+    let all = ["Mace", "Jagged Sword", "Fire Axe"];
+    let hand = |d, any, listed: &[&str]| fought_with(typed(d, any, listed));
+    assert_eq!(hand(DamageType::Fire, mace(), &all), Some(AXE));
+    // With no listed weapon of it the Default row's stays.
+    assert_eq!(hand(DamageType::Acid, mace(), &all), Some(MACE));
+    assert_eq!(
+        hand(DamageType::Fire, mace(), &["Mace", "Jagged Sword"]),
+        Some(MACE)
+    );
+}
+
+#[test]
+fn a_rules_damage_type_no_listed_weapon_has_leaves_the_choice_to_the_monsters_weakness() {
+    let all = ["Jagged Sword", "Mace"];
+    let mut f = typed(DamageType::Acid, WeaponChoice::Auto, &all);
+    weak_to_bludgeon(&f);
+    assert_eq!(fought_with(f), Some(MACE));
+    // One of it wins over the weakness.
+    f = typed(DamageType::Slash, WeaponChoice::Auto, &all);
+    weak_to_bludgeon(&f);
+    assert_eq!(fought_with(f), Some(SWORD));
+}
+
+#[test]
+fn the_launcher_whose_ammunition_the_rule_or_the_weakness_asks_for_is_taken_up() {
+    const XBOW: u32 = 0x5000_3009;
+    // Both launchers deal piercing damage of their own; the arrows held do too, the quarrels
+    // in the pack fire.
+    let archer = |quarrels: DamageType| {
+        let mut f = typed(
+            DamageType::Fire,
+            WeaponChoice::Auto,
+            &["Longbow", "Light Crossbow"],
+        );
+        let mut xbow = weapon(
+            XBOW,
+            "Light Crossbow",
+            Arm::Missile,
+            DamageType::Pierce,
+            false,
+        );
+        xbow.ammo = 2;
+        f.field.weapons.push(xbow);
+        for w in &mut f.field.weapons {
+            w.held = w.id == BOW;
+            if w.id == BOW {
+                w.ammo = 1;
+            }
+        }
+        let mut fire = ammo(0x5000_3011, "Quarrels", 2, 500, false);
+        fire.damage = quarrels.mask();
+        f.field.ammo = vec![ammo(0x5000_3010, "Arrows", 1, 500, true), fire];
+        f.character.stance = Stance::Missile;
+        f
+    };
+    assert_eq!(fought_with(archer(DamageType::Fire)), Some(XBOW));
+    assert_eq!(fought_with(archer(DamageType::Acid)), Some(BOW));
+}
+
+#[test]
+fn a_weapon_and_ammunition_of_no_known_damage_are_read_before_a_rules_damage_type_is_looked_for() {
+    let mut f = typed(
+        DamageType::Fire,
+        WeaponChoice::Default,
+        &["Jagged Sword", "Fire Axe", "Longbow"],
+    );
+    for w in &mut f.field.weapons {
+        if w.id == AXE {
+            w.damage = 0;
+        }
+    }
+    on(&mut f);
+    f.run(10);
+    assert!(
+        f.commands().contains(&Command::Appraise(AXE)),
+        "{:?}",
+        f.commands()
+    );
+    const ARROWS: u32 = 0x5000_3011;
+    let mut g = typed(DamageType::Fire, WeaponChoice::Default, &["Longbow"]);
+    for w in &mut g.field.weapons {
+        w.held = w.id == BOW;
+        if w.id == BOW {
+            w.ammo = 1;
+        }
+    }
+    g.field.ammo = vec![ammo(ARROWS, "Arrows", 1, 500, true)];
+    g.field.ammo[0].damage = 0;
+    g.character.stance = Stance::Missile;
+    on(&mut g);
+    g.run(10);
+    assert!(
+        g.commands().contains(&Command::Appraise(ARROWS)),
+        "{:?}",
+        g.commands()
+    );
 }

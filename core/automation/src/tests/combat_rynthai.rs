@@ -343,6 +343,18 @@ fn no_pet_without_summoning_trained_with_summons_off_or_with_too_few_monsters_ne
     f.run(20);
     assert_eq!(uses(&f, ESSENCE), 0, "none within the pet range");
 
+    // One out of sight and past Monster Range counts, as long as it is within Pet Range.
+    let mut f = summoner(CombatSettings {
+        range: 3.0,
+        pet_range: 30.0,
+        ..crate::sample_combat::settings()
+    });
+    f.field.monsters[0].distance = 20.0;
+    f.field.monsters[0].in_sight = Some(false);
+    on(&mut f);
+    f.run(20);
+    assert_eq!(uses(&f, ESSENCE), 1, "round the corner");
+
     // A monster its rule leaves alone is not counted.
     let mut f = summoner(rules(vec![MonsterRule {
         priority: -1,
@@ -351,6 +363,40 @@ fn no_pet_without_summoning_trained_with_summons_off_or_with_too_few_monsters_ne
     on(&mut f);
     f.run(20);
     assert_eq!(uses(&f, ESSENCE), 0, "the only monster is left alone");
+}
+
+#[test]
+fn a_monster_out_of_sight_or_past_monster_range_brings_the_pet_out() {
+    let summons = |metres: f32, seen: bool| {
+        let mut f = summoner(CombatSettings {
+            range: 8.0,
+            pet_range: 20.0,
+            ..crate::sample_combat::settings()
+        });
+        let m = &mut f.field.monsters[0];
+        m.distance = metres;
+        m.in_sight = Some(seen);
+        on(&mut f);
+        f.run(20);
+        uses(&f, ESSENCE)
+    };
+    assert_eq!(summons(15.0, true), 1, "past Monster Range");
+    assert_eq!(summons(6.0, false), 1, "round the corner");
+    assert_eq!(summons(25.0, true), 0, "past Pet Range");
+}
+
+#[test]
+fn a_summon_goes_in_the_first_moment_between_two_swings() {
+    let mut f = summoner(crate::sample_combat::settings());
+    f.character.items_ready = false;
+    on(&mut f);
+    f.run(15);
+    assert_eq!(uses(&f, ESSENCE), 0, "a swing under way");
+    f.character.items_ready = true;
+    f.run(1);
+    f.character.items_ready = false;
+    f.run(5);
+    assert_eq!(uses(&f, ESSENCE), 1, "{:?}", f.commands());
 }
 
 #[test]

@@ -368,6 +368,7 @@ pub fn caster(cat: Catalogue, skill: u32) -> Character {
         stance: Stance::Magic,
         fighting: false,
         busy: false,
+        animating: false,
         items_ready: true,
         ..Character::default()
     }

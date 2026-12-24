@@ -1428,6 +1428,18 @@ fn with_nothing_to_fight_the_character_goes_to_peace_unless_set_not_to() {
     }
 }
 
+/// A stance the player took is kept, as RynthAi's StanceHold does.
+#[test]
+fn a_stance_the_player_took_is_not_put_away_with_nothing_to_fight() {
+    let mut f = Fight::new(crate::sample_combat::settings(), Vec::new());
+    f.character.stance = crate::Stance::Melee;
+    f.world.obs.stance_held = true;
+    f.set();
+    on(&mut f);
+    f.run(190);
+    assert!(f.commands().is_empty(), "{:?}", f.commands());
+}
+
 /// What ends Attack Through Doors' hold early: a monster struck at the character a moment ago.
 #[test]
 fn a_blow_at_the_character_reads_as_struck_lately_for_a_few_seconds() {

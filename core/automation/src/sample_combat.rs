@@ -288,6 +288,8 @@ pub struct Fight {
     pub evaders: Vec<u32>,
     /// Weapons, shields and ammunition the server refuses to wield.
     pub refuse_wield: Vec<u32>,
+    /// The code those wields are refused with, when not for a skill too low.
+    pub refuse_wield_with: Option<u32>,
     /// The packs have no room for what is put away.
     pub no_room: bool,
     /// The monsters drained, in order.
@@ -379,6 +381,7 @@ impl Fight {
             stuck: Vec::new(),
             evaders: Vec::new(),
             refuse_wield: Vec::new(),
+            refuse_wield_with: None,
             no_room: false,
             drained: Vec::new(),
             hidden_health: Vec::new(),
@@ -416,6 +419,7 @@ impl Fight {
                 m.health = Some(h);
             }
         }
+        self.field.load_launchers();
         self.world.obs.field = Some(Arc::new(self.field.clone()));
         self.world.obs.character = Some(Arc::new(self.character.clone()));
         let fresh = std::mem::take(&mut self.events);
@@ -664,7 +668,8 @@ impl Fight {
                 self.lagging = Some(*id);
             }
             Command::Wield(id) if self.refuse_wield.contains(id) => {
-                return Err("failed (0x0468)".into());
+                let code = self.refuse_wield_with.unwrap_or(0x0468);
+                return Err(format!("failed (0x{code:04X})"));
             }
             Command::Wield(id) if self.field.ammo.iter().any(|a| a.id == *id) => {
                 for a in &mut self.field.ammo {

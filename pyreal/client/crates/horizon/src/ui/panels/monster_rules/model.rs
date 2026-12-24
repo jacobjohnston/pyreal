@@ -369,8 +369,7 @@ pub fn flip_debuff(rule: &mut RuleView, key: &str) {
     rule.debuffs.insert(at, key.to_owned());
 }
 
-/// Turns the spell shape `key` on or off. With none on, bolts are cast, and rings, walls and
-/// blasts where their ranges are set.
+/// Turns the spell shape `key` on or off. With none on, bolts are cast.
 pub fn flip_shape(rule: &mut RuleView, key: &str) {
     if rule.shapes.iter().any(|s| s == key) {
         rule.shapes.retain(|s| s != key);
@@ -390,7 +389,7 @@ pub fn casts_line(rule: &RuleView) -> String {
             .to_owned();
     }
     if rule.shapes.is_empty() {
-        return "With no shape chosen, bolts go, and rings, walls and blasts where their ranges are set.".to_owned();
+        return "With no shape chosen, bolts go.".to_owned();
     }
     let on = |k: &str| rule.shapes.iter().any(|s| s == k);
     let names = |keys: &[&str]| -> Vec<&'static str> {

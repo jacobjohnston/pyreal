@@ -117,7 +117,7 @@ pub fn weapon_worth(
 ) -> Option<(DamageType, f32)> {
     let mut best: Option<(DamageType, f32)> = None;
     for t in DamageType::ELEMENTS {
-        if w.damage & t.mask() == 0 {
+        if w.strikes() & t.mask() == 0 {
             continue;
         }
         let Some(mut s) = share(t) else {

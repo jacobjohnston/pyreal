@@ -257,13 +257,14 @@ impl RateLimits {
 
 impl Default for RateLimits {
     fn default() -> Self {
-        let s = Duration::from_secs;
+        let (s, ms) = (Duration::from_secs, Duration::from_millis);
         let mut r = Self {
             paces: BTreeMap::new(),
         };
         for (kind, most, window) in [
             (ActionKind::Move, 4, s(1)),
-            (ActionKind::Cast, 1, s(1)),
+            // RynthAi's Spell Cast Interval; an attack spell's own wait is Auto-Combat's.
+            (ActionKind::Cast, 1, ms(400)),
             (ActionKind::Attack, 2, s(1)),
             (ActionKind::Use, 2, s(1)),
             (ActionKind::PickUp, 4, s(1)),
@@ -271,7 +272,8 @@ impl Default for RateLimits {
             (ActionKind::Trade, 1, s(2)),
             (ActionKind::Vendor, 2, s(1)),
             (ActionKind::Chat, 3, s(3)),
-            (ActionKind::Mode, 1, s(2)),
+            // RynthAi's ModeSettleMs: the stance's animation before the next change.
+            (ActionKind::Mode, 1, ms(800)),
             (ActionKind::Recall, 1, s(10)),
         ] {
             r = r.with(kind, most, window);

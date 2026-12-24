@@ -223,6 +223,10 @@ pub enum Answer {
 pub const FIZZLED: u32 = 0x0402;
 /// The game's "You're too busy!".
 pub const TOO_BUSY: u32 = 0x001D;
+/// The game's refusal of an attack or a spell in the air.
+pub const IN_THE_AIR: u32 = 0x04EB;
+/// The game's code for a skill too low to use or wield something.
+pub const SKILL_TOO_LOW: u32 = 0x0468;
 /// The game's "The lock is already unlocked."
 pub const ALREADY_UNLOCKED: u32 = 0x04AF;
 /// The game's refusal for a spell whose components are missing.
@@ -386,9 +390,13 @@ pub trait Activity<C> {
     fn on_vendor_trip(&self) -> bool {
         false
     }
-    /// A feature that does its work while on: this activity waits meanwhile.
+    /// A feature that does its work while it runs: this activity waits meanwhile.
     fn yields_to(&self) -> Option<BotFeature> {
         None
+    }
+    /// Whether the activities that yield to its feature wait for it now.
+    fn holds_travel(&self) -> bool {
+        false
     }
     /// Its walks stop for any activity before it that wants a turn: the walk is answered
     /// [`GAVE_WAY`] and the other has its turn at once.
@@ -471,6 +479,10 @@ pub trait Activity<C> {
 
     fn replans(&self) -> bool {
         self.gives_way() || self.gives_way_to_heals()
+    }
+    /// Whether its action held back can still go as it was decided.
+    fn still_fits(&self, _view: &View<'_>) -> bool {
+        true
     }
     /// Each tick its walk is in flight: whether it no longer wants it. The walk is stopped and
     /// answered [`LET_GO`] (a follow, which runs until stopped).

@@ -744,14 +744,23 @@ impl State {
             && (m.seen() || melee_through)
     }
 
-    /// At least Pet Min Monsters of the monsters combat's scan counts are within Pet Range.
+    /// Whether `m` brings a pet out, as RynthAi's `CountsForPets`: alive, no ghost, and left alone
+    /// by neither its rule nor the fight, in sight or not and past Monster Range too.
+    fn counts_for_pets(&self, m: &Monster) -> bool {
+        !matches!(
+            self.bar_of(m, f32::INFINITY, f32::INFINITY),
+            Some(super::Bar::Dead | super::Bar::Predicted | super::Bar::Ghost | super::Bar::Left)
+        ) && !self.settings.rules.rule_of(m, &self.matching).ignores()
+    }
+
+    /// At least Pet Min Monsters of the monsters that bring a pet out are within Pet Range.
     fn pets_monsters_near(&self, field: &Field) -> bool {
         let need = self.settings.pet_monsters.max(1);
         let range = self.settings.pet_range.max(1.0);
         let near = field
             .monsters
             .iter()
-            .filter(|m| m.distance <= range && self.scanned(field, m))
+            .filter(|m| m.distance <= range && self.counts_for_pets(m))
             .count();
         u32::try_from(near).unwrap_or(u32::MAX) >= need
     }
@@ -781,11 +790,7 @@ impl State {
         if self.summons.pass_spent {
             return false;
         }
-        let hurt = self
-            .hurt_by
-            .values()
-            .any(|t| now.saturating_sub(*t) < super::PASS_PAUSE);
-        if hurt || self.debuff_pass(0, field, Some(c), now).is_none() {
+        if self.on_you(field, now) || self.debuff_pass(0, field, Some(c), now).is_none() {
             if self.summons.pass_since.is_some() {
                 self.summons.pass_spent = true;
             }
@@ -1097,6 +1102,8 @@ impl State {
     ) -> Option<Action<C>> {
         let s = &mut self.summons;
         if !s.open(c.items_ready) {
+            // Between two swings or shots is a moment: it is looked for at once, not a second on.
+            s.last_think = None;
             return None;
         }
         s.doing = Doing::Summoning;
@@ -1119,7 +1126,7 @@ impl State {
         ))
     }
 
-    /// Refill at or below: with no monster within Pet Range, the first essence at or under
+    /// Refill at or below: with fewer than Pet Min Monsters within Pet Range, the first essence at or under
     /// [`crate::combat::CombatSettings::pet_refill_at`] charges is refilled, as RynthAi's (0 leaves it to the
     /// empty ones in a fight).
     fn top_up_due<C: From<Command>>(
@@ -1132,12 +1139,7 @@ impl State {
         if !self.settings.pet_refill || at == 0 || !c.skill(SUMMONING).trained {
             return None;
         }
-        let range = self.settings.pet_range.max(1.0);
-        if field
-            .monsters
-            .iter()
-            .any(|m| m.distance <= range && self.scanned(field, m))
-        {
+        if self.pets_monsters_near(field) {
             return None;
         }
         let spirit = field.spirits.first().copied()?;
@@ -1179,6 +1181,8 @@ impl State {
     ) -> Option<Action<C>> {
         let s = &mut self.summons;
         if !s.open(c.items_ready) {
+            // Between two swings or shots is a moment: it is looked for at once, not a second on.
+            s.last_think = None;
             return None;
         }
         s.doing = Doing::Refilling;

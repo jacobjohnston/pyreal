@@ -16,8 +16,9 @@ use pyreal_automation::{
 };
 use pyreal_client_runtime::flight::{self, Flight};
 use pyreal_client_runtime::frame_hook::HookFrame;
+use pyreal_client_runtime::sight::ArcShot;
 use pyreal_plugin_api::combat::{CombatEvent, DamageType, Height, Side};
-use pyreal_primitives::ObjectId;
+use pyreal_primitives::{ObjectId, Position};
 use pyreal_rules::slots::loc;
 use pyreal_rules::weenie::{bitfield, item_type};
 
@@ -26,9 +27,23 @@ use super::inventory::place_of;
 /// How far monsters are looked for, in metres.
 pub const LOOK_RANGE: f32 = 60.0;
 
-/// How far monsters are looked for while an area hunt is on, in metres (192 yards): the hunt
+/// How far monsters are looked for at the least while an area hunt is on, in metres: the hunt
 /// walks to them, and Auto-Combat still fights only within its own range.
-pub const HUNT_LOOK: f32 = 175.0;
+const HUNT_LOOK: f32 = 192.0;
+
+/// How far monsters are looked for with a Hunt Range of `range`, in metres: twice as far, so the
+/// one walked to is kept while the way round leads off from it (RynthAi's `KeepFactor`).
+#[must_use]
+pub fn hunt_look(range: u32) -> f32 {
+    let range = f32::from(u16::try_from(range).unwrap_or(u16::MAX));
+    HUNT_LOOK.max(2.0 * range)
+}
+
+/// How far monsters are looked for with an area hunt of Hunt Range `hunt` on, or none.
+#[must_use]
+pub fn look_for(hunt: Option<u32>) -> f32 {
+    hunt.map_or(LOOK_RANGE, hunt_look)
+}
 
 /// Monsters past [`LOOK_RANGE`] are looked at again this often, seconds; between, the last look
 /// stands, and no line of sight is swept to them.
@@ -816,6 +831,41 @@ fn wield_sets(world: &pyreal_client_model::World, id: ObjectId) -> Vec<(i64, i64
         .collect()
 }
 
+/// A monster's line of sight as last swept: whether it is clear, whether an arc spell would land
+/// on it, when it was looked at (frame time), whether an arc told to be walled was clear at that
+/// look, and where the caster and the monster stood when the arc was judged.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Look {
+    clear: bool,
+    lob: Option<bool>,
+    at: f64,
+    opening: bool,
+    ends: (Position, Position),
+}
+
+/// How far the caster or a monster goes before an arc between them is judged anew, metres.
+const ARC_MOVED: f64 = 0.5;
+
+impl Look {
+    /// This look after `was`: an arc that was walled is told clear at the second look in a row
+    /// that finds it so, so one at the edge of a doorway does not change the spell every second;
+    /// at the first when either has moved.
+    fn after(mut self, was: Option<Self>) -> Self {
+        self.opening = self.lob == Some(true)
+            && was.is_some_and(|w| w.lob == Some(false) && !w.opening && !w.moved(self.ends));
+        if self.opening {
+            self.lob = Some(false);
+        }
+        self
+    }
+
+    /// Whether either end has gone [`ARC_MOVED`] since this look.
+    fn moved(&self, (here, there): (Position, Position)) -> bool {
+        let gone = |a: &Position, b: &Position| crate::places::distance(a, b) > ARC_MOVED;
+        gone(&self.ends.0, &here) || gone(&self.ends.1, &there)
+    }
+}
+
 /// What the character attacks with, as far as the way it flies goes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Aim {
@@ -890,9 +940,8 @@ pub struct Fighting {
     /// How long the last build took.
     pub took: std::time::Duration,
     pub builds: u64,
-    /// Each monster's line of sight as last swept, whether an arc spell would fly to it, and
-    /// when (frame time).
-    sights: BTreeMap<u32, (bool, Option<bool>, f64)>,
+    /// Each monster's line of sight as last swept.
+    sights: BTreeMap<u32, Look>,
     /// What the sights were swept for.
     aim: Aim,
     /// How the player has sight judged.
@@ -1331,6 +1380,7 @@ impl Fighting {
                     .map(|m| m as f32)
                     .filter(|m| *m > 0.0),
                 improvised,
+                shoots: None,
             });
         }
         field.unusable = uses
@@ -1339,6 +1389,7 @@ impl Fighting {
             .collect();
         field.weapons.sort_by_key(|w| w.id);
         field.ammo.sort_by_key(|a| a.id);
+        field.load_launchers();
         field.shields.sort_by_key(|sh| sh.id);
         field.pets.sort_by_key(|p| p.id);
         field.fletching.sort_by_key(|b| b.id);
@@ -1387,7 +1438,7 @@ impl Fighting {
             .monsters
             .iter()
             .map(|m| {
-                let at = self.sights.get(&m.id).map_or(f64::MIN, |(.., t)| *t);
+                let at = self.sights.get(&m.id).map_or(f64::MIN, |l| l.at);
                 (at, m.distance, m.id)
             })
             .filter(|(at, ..)| now - *at >= SIGHT_KEPT)
@@ -1415,17 +1466,21 @@ impl Fighting {
                 }
                 Aim::Arcs if clear => {
                     self.sweeps += 1;
-                    let head = crate::places::raised(&here, f64::from(flight::ARC_SPELL_FROM));
-                    let arc = Flight::Lob {
-                        speed: self.rules.arc_spell,
-                        room: self.rules.spell_height,
-                    };
-                    lob = frame.places.flies(&head, &eye(&at), arc);
+                    lob = self.arc(frame, &here, &at, id);
                 }
                 _ => {}
             }
-            let was = self.sights.get(&id).map(|(c, l, _)| (*c, *l));
-            if was != Some((clear, lob)) {
+            let was = self.sights.get(&id).copied();
+            let look = Look {
+                clear,
+                lob,
+                at: now,
+                opening: false,
+                ends: (here, at),
+            }
+            .after(was);
+            let lob = look.lob;
+            if was.map(|w| (w.clear, w.lob)) != Some((clear, lob)) {
                 if let Some(m) = field.monsters.iter().find(|m| m.id == id) {
                     if let Some(why) = blocked_line(self.aim, straight, clear, lob) {
                         cat_log!(
@@ -1439,18 +1494,62 @@ impl Fighting {
                     }
                 }
             }
-            self.sights.insert(id, (clear, lob, now));
+            self.sights.insert(id, look);
+        }
+        if self.aim == Aim::Arcs {
+            self.arcs_anew(frame, &here, field);
         }
         for m in &mut field.monsters {
             let seen = self.sights.get(&m.id);
-            m.in_sight = seen.map(|(c, ..)| *c);
-            m.lob = seen.and_then(|(_, l, _)| *l);
+            m.in_sight = seen.map(|l| l.clear);
+            m.lob = seen.and_then(|l| l.lob);
         }
         if self.aim == Aim::Hand && self.rules.melee_through_walls {
             let cell_of = |id: u32| frame.places.object(ObjectId(id)).map(|p| p.cell);
             field.through_walls = melee_through_walls(here.cell, &cell_of, &mut field.monsters);
         }
         arc_limits(self.aim, &self.rules, &mut field.monsters);
+    }
+
+    /// Whether an arc spell from `here` lands on monster `id` at `at`: by the server's own path, or
+    /// RynthAi's where the client holds no body for it.
+    fn arc(&self, frame: &HookFrame<'_>, here: &Position, at: &Position, id: u32) -> Option<bool> {
+        let (speed, room) = (self.rules.arc_spell, self.rules.spell_height);
+        let shot = ArcShot {
+            speed,
+            room,
+            radius: flight::ARC_SPELL_RADIUS,
+        };
+        let lands = frame.places.arc_lands(here, at, ObjectId(id), shot);
+        lands.or_else(|| {
+            let head = crate::places::raised(here, f64::from(flight::ARC_SPELL_FROM));
+            let eye = crate::places::raised(at, crate::places::SIGHT_HEIGHT);
+            frame.places.flies(&head, &eye, Flight::Lob { speed, room })
+        })
+    }
+
+    /// Judges the arc anew, nearest first, to monsters in sight whose arc was judged from
+    /// elsewhere: a caster that has just stopped running may stand where it fits. The straight
+    /// line keeps its own time.
+    fn arcs_anew(&mut self, frame: &HookFrame<'_>, here: &Position, field: &Field) {
+        let mut near: Vec<(f32, u32)> = field.monsters.iter().map(|m| (m.distance, m.id)).collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut left = SWEEPS_PER_BUILD;
+        for (_, id) in near {
+            let was = self.sights.get(&id).copied();
+            let (Some(was), Some(at)) = (was, frame.places.object(ObjectId(id))) else {
+                continue;
+            };
+            if left == 0 || !was.clear || !was.moved((*here, at)) {
+                continue;
+            }
+            left -= 1;
+            self.sweeps += 1;
+            let lob = self.arc(frame, here, &at, id);
+            let ends = (*here, at);
+            let look = Look { lob, ends, ..was };
+            self.sights.insert(id, look.after(Some(was)));
+        }
     }
 
     /// Whether the straight line from `from` to `to` is clear. With `body` it is five lines, the
@@ -1503,9 +1602,10 @@ fn blocked_line(aim: Aim, straight: bool, clear: bool, lob: Option<bool>) -> Opt
             })
         }
         Aim::Arcs if !clear => Some("a wall or an object stands in the straight line.".to_owned()),
-        Aim::Arcs if lob == Some(false) => {
-            Some("the straight line is clear, but an arc spell's arc meets a ceiling.".to_owned())
-        }
+        Aim::Arcs if lob == Some(false) => Some(
+            "the straight line is clear, but an arc spell would hit a wall or a ceiling."
+                .to_owned(),
+        ),
         Aim::Line if !clear => Some("a wall or an object stands in the straight line.".to_owned()),
         _ => None,
     }
@@ -2034,6 +2134,14 @@ pub fn combat_settings(text: &str) -> (CombatSettings, Option<String>) {
                 None => problems.push(format!("{} has an unknown shape {sh}.", r.title())),
             }
         }
+        // Files saved before every rule named its shapes: one that names none keeps what it cast.
+        if r.spells && !t.contains_key("shapes") {
+            r.shapes = vec![Shape::Bolt, Shape::Ring];
+            if s.blast_range > 0.0 {
+                r.shapes.push(Shape::Blast);
+            }
+            r.shapes.push(Shape::Wall);
+        }
         match text_of(t, "second_vulnerability") {
             None => {}
             Some(d) => match DamageType::from_key(&d) {
@@ -2087,6 +2195,45 @@ pub fn combat_settings(text: &str) -> (CombatSettings, Option<String>) {
     s.rules = MonsterRules::for_play(rules);
     let why = (!problems.is_empty()).then(|| format!("auto-combat.toml: {}", problems.join(" ")));
     (s, why)
+}
+
+/// Auto-Combat's settings by their keys in the character's file, one in a table of its own as
+/// `summons.range`.
+pub(super) fn by_key(s: &CombatSettings) -> BTreeMap<String, toml::Value> {
+    let table: toml::Table = combat_toml(s).parse().unwrap_or_default();
+    let mut out = BTreeMap::new();
+    for (k, v) in table {
+        match v {
+            toml::Value::Table(t) => {
+                out.extend(t.into_iter().map(|(own, v)| (format!("{k}.{own}"), v)));
+            }
+            v => {
+                out.insert(k, v);
+            }
+        }
+    }
+    out
+}
+
+/// The table those keys make.
+pub(super) fn of_keys(keys: BTreeMap<String, toml::Value>) -> toml::Table {
+    let mut out = toml::Table::new();
+    for (k, v) in keys {
+        match k.split_once('.') {
+            Some((table, own)) => {
+                let t = out
+                    .entry(table)
+                    .or_insert_with(|| toml::Table::new().into());
+                if let Some(t) = t.as_table_mut() {
+                    t.insert(own.to_owned(), v);
+                }
+            }
+            None => {
+                out.insert(k, v);
+            }
+        }
+    }
+    out
 }
 
 /// `settings` written as `auto-combat.toml`, which [`combat_settings`] reads back the same.
@@ -2338,7 +2485,7 @@ pub fn combat_toml(s: &CombatSettings) -> String {
             if r.style != Style::Auto {
                 t.insert("style".into(), r.style.key().into());
             }
-            if !r.shapes.is_empty() {
+            if r.spells || !r.shapes.is_empty() {
                 let sh: Vec<toml::Value> = r.shapes.iter().map(|s| s.key().into()).collect();
                 t.insert("shapes".into(), sh.into());
             }
@@ -2588,6 +2735,38 @@ fn listed(
 mod tests {
     use super::*;
 
+    /// An arc that would hit something is told at once, and told clear only at the second clear
+    /// look in a row, or at the first once the caster has moved.
+    #[test]
+    fn a_walled_arc_is_told_clear_at_the_second_clear_look_or_once_the_caster_moves() {
+        let place = |x: f32| {
+            let origin = pyreal_primitives::Vec3::new(x, 0.0, 0.0);
+            let frame = pyreal_primitives::Frame::new(origin, pyreal_primitives::Quat::IDENTITY);
+            Position::new(pyreal_primitives::CellId(0x5B48_0100), frame)
+        };
+        let told = |looks: &[(bool, f32)]| {
+            let mut was = None;
+            let mut told = Vec::new();
+            for &(lob, x) in looks {
+                let look = Look {
+                    clear: true,
+                    lob: Some(lob),
+                    at: 0.0,
+                    opening: false,
+                    ends: (place(x), place(20.0)),
+                }
+                .after(was);
+                told.push(look.lob == Some(true));
+                was = Some(look);
+            }
+            told
+        };
+        let still = [true, false, true, false, true, true, true].map(|lob| (lob, 0.0));
+        let expected = [true, false, false, false, false, true, true];
+        assert_eq!(told(&still), expected);
+        assert_eq!(told(&[(false, 0.0), (true, 1.0)]), [false, true]);
+    }
+
     /// Only the player's own selection reaches the fight as "the monster I select": Auto
     /// Target's and a plugin's or automation's do not.
     #[test]
@@ -2603,6 +2782,15 @@ mod tests {
             let frame = HookFrame::new(&NoView, &world, &table, 0.0, 0.0, &[], &[]);
             assert_eq!(Fighting::default().build(&frame).selected, fought);
         }
+    }
+
+    #[test]
+    fn an_area_hunt_looks_as_far_as_its_hunt_range() {
+        use super::{look_for, HUNT_LOOK, LOOK_RANGE};
+        let near = |a: f32, b: f32| (a - b).abs() < f32::EPSILON;
+        assert!(near(look_for(None), LOOK_RANGE));
+        assert!(near(look_for(Some(60)), HUNT_LOOK));
+        assert!(look_for(Some(2000)) >= 2000.0);
     }
 
     /// Vulned Monsters First reads a vulnerability's or Imperil's effect landing on a monster,
@@ -3509,6 +3697,39 @@ cosmetic_again = 9000
         assert!(why
             .expect("said")
             .starts_with("auto-combat.toml could not be read"));
+    }
+
+    #[test]
+    fn an_area_hunt_looks_for_monsters_as_far_as_its_hunt_range() {
+        assert!(hunt_look(60) >= 192.0);
+        assert!(hunt_look(300) >= 300.0, "a Hunt Range past 192 metres");
+        assert!(hunt_look(2000) >= 2000.0);
+    }
+
+    #[test]
+    fn a_new_rule_casts_bolts_and_one_saved_with_no_shapes_keeps_its_rings_and_walls() {
+        let shapes = |text: &str| {
+            let (s, why) = combat_settings(text);
+            assert_eq!(why, None);
+            let read = |s: &CombatSettings| s.rules.default_rule().shapes_cast().to_vec();
+            let (again, _) = combat_settings(&combat_toml(&s));
+            assert_eq!(read(&again), read(&s), "written back the same");
+            read(&s)
+        };
+        // No settings saved, and none for the rule for anything else.
+        assert_eq!(shapes(""), [Shape::Bolt]);
+        // Saved before every rule named its shapes.
+        let old = "[[monster]]\nname = \"\"\npriority = 1\n";
+        assert_eq!(shapes(old), [Shape::Bolt, Shape::Ring, Shape::Wall]);
+        assert_eq!(
+            shapes(&format!("blast_range = 12.0\n{old}")),
+            [Shape::Bolt, Shape::Ring, Shape::Blast, Shape::Wall]
+        );
+        let bolts = "[[monster]]\nname = \"\"\nshapes = [\"bolt\"]\n";
+        assert_eq!(shapes(bolts), [Shape::Bolt]);
+        // One that casts nothing gains no shape.
+        let (s, _) = combat_settings("[[monster]]\nname = \"\"\nspells = false\n");
+        assert!(s.rules.default_rule().shapes.is_empty());
     }
 
     #[test]

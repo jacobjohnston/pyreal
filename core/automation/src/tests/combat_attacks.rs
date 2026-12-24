@@ -49,6 +49,13 @@ fn rule(name: &str) -> MonsterRule {
     }
 }
 
+/// The rule for Drudge Skulkers with bolts and `shape` on.
+fn shaped(shape: Shape) -> MonsterRule {
+    let mut r = rule("Drudge Skulker");
+    r.shapes = vec![Shape::Bolt, shape];
+    r
+}
+
 fn on(f: &mut Fight) {
     f.switch(BotFeature::Combat, true).expect("allowed");
 }
@@ -127,7 +134,7 @@ fn a_ring_goes_when_four_monsters_are_near() {
         ));
         f.character.mana = (100_000, 100_000);
     };
-    let mut f = Fight::new(wand(vec![]), pack(4));
+    let mut f = Fight::new(wand(vec![shaped(Shape::Ring)]), pack(4));
     ring(&mut f);
     on(&mut f);
     f.run(10);
@@ -141,20 +148,23 @@ fn a_ring_goes_when_four_monsters_are_near() {
         f.commands()
     );
     // Three near: a bolt.
-    let mut g = Fight::new(wand(vec![]), pack(3));
+    let mut g = Fight::new(wand(vec![shaped(Shape::Ring)]), pack(3));
     ring(&mut g);
     on(&mut g);
     g.run(10);
     assert_eq!(casts_of(&g, RING), 0);
     assert!(casts_of(&g, FLAME_BOLT) > 0);
-    // A rule that leaves rings out never casts one.
+    // A rule that names no shape, and one that leaves rings out, never cast one.
     let mut bolts = rule("Drudge Skulker");
     bolts.shapes = vec![Shape::Bolt];
-    let mut h = Fight::new(wand(vec![bolts]), pack(4));
-    ring(&mut h);
-    on(&mut h);
-    h.run(10);
-    assert_eq!(casts_of(&h, RING), 0);
+    for rules in [vec![], vec![bolts]] {
+        let mut h = Fight::new(wand(rules), pack(4));
+        ring(&mut h);
+        on(&mut h);
+        h.run(10);
+        assert_eq!(casts_of(&h, RING), 0);
+        assert!(casts_of(&h, FLAME_BOLT) > 0);
+    }
 }
 
 /// Four Drudges near and a wand with Cassius' Ring of Fire.
@@ -162,7 +172,7 @@ fn ring_pack() -> Fight {
     let pack = (1..=4_u8)
         .map(|i| monster(u32::from(i), "Drudge Skulker", 2.0 + f32::from(i) * 0.5))
         .collect();
-    let mut f = Fight::new(wand(vec![]), pack);
+    let mut f = Fight::new(wand(vec![shaped(Shape::Ring)]), pack);
     f.field.spells.push(spell(
         RING,
         "Cassius' Ring of Fire",
@@ -247,7 +257,7 @@ fn a_rings_reach_and_count_are_the_settings() {
         let settings = CombatSettings {
             ring_range,
             ring_targets,
-            ..wand(vec![])
+            ..wand(vec![shaped(Shape::Ring)])
         };
         let mut f = Fight::new(settings, pack());
         f.field.spells.push(spell(
@@ -545,6 +555,75 @@ fn casts_to_kill_are_learned_by_name_and_stand_in_for_health_not_appraised() {
 }
 
 #[test]
+fn three_casts_that_land_nothing_bring_one_step_aside_then_none_for_thirty_seconds() {
+    let steps = |f: &Fight| -> Vec<bool> {
+        f.commands()
+            .iter()
+            .filter_map(|c| match c {
+                Command::Sidestep { left } => Some(*left),
+                _ => None,
+            })
+            .collect()
+    };
+    let monsters = vec![
+        monster(1, "Drudge Skulker", 12.0),
+        monster(2, "Drudge Skulker", 13.0),
+    ];
+    let mut f = Fight::new(wand(vec![]), monsters.clone());
+    f.character.mana = (100_000, 100_000);
+    f.ghosts = vec![1, 2];
+    on(&mut f);
+    f.run(200);
+    assert_eq!(steps(&f), [false], "{:?}", f.commands());
+    let cmds = f.commands();
+    let at = cmds
+        .iter()
+        .position(|c| matches!(c, Command::Sidestep { .. }))
+        .expect("stepped");
+    let before = cmds[..at]
+        .iter()
+        .filter(|c| matches!(c, Command::Cast { .. }))
+        .count();
+    assert!((3..=6).contains(&before), "after {before} casts: {cmds:?}");
+    assert!(cmds[at + 1..]
+        .iter()
+        .any(|c| matches!(c, Command::Cast { .. })));
+    f.run(300);
+    assert_eq!(steps(&f), [false, true], "the other way next time");
+    // Casts that land never bring one.
+    let mut f = Fight::new(wand(vec![]), monsters);
+    f.character.mana = (100_000, 100_000);
+    f.tough(1, 100_000);
+    f.tough(2, 100_000);
+    on(&mut f);
+    f.run(400);
+    assert!(steps(&f).is_empty());
+}
+
+#[test]
+fn a_monster_the_server_takes_no_spells_at_is_left_alone_at_once() {
+    let mut f = Fight::new(
+        wand(vec![]),
+        vec![
+            monster(1, "Allegiance Avatar", 10.0),
+            monster(2, "Drudge Skulker", 14.0),
+        ],
+    );
+    f.tough(1, 100_000);
+    f.tough(2, 100_000);
+    on(&mut f);
+    f.run(10);
+    let line = "Flame Bolt V cannot be cast on Allegiance Avatar.";
+    f.world.obs.fight_lines.push(line.into());
+    f.run(2);
+    let before = casts(&f).iter().filter(|(_, at)| *at == Some(1)).count();
+    f.run(200);
+    let after = casts(&f).iter().filter(|(_, at)| *at == Some(1)).count();
+    assert_eq!(before, after, "{:?}", casts(&f));
+    assert!(casts(&f).iter().any(|(_, at)| *at == Some(2)));
+}
+
+#[test]
 fn a_bolt_short_of_components_is_said_and_a_lower_level_is_cast() {
     let mut f = Fight::new(wand(vec![]), vec![monster(1, "Drudge Skulker", 12.0)]);
     f.tough(1, 100_000);
@@ -747,17 +826,22 @@ fn the_debuff_pass_debuffs_every_monster_in_sight_before_the_fight_goes_on() {
     assert!(casts(&g)
         .iter()
         .all(|(s, t)| *s != IMPERIL || *t == Some(1)));
-    // A monster hurting the character holds the pass back.
-    let mut h = Fight::new(settings, three());
-    for id in 1..=3 {
-        h.tough(id, 100_000);
+    // A monster within six yards hurting the character holds the pass back, one farther off
+    // does not.
+    for (metres, held) in [(5.0, true), (6.0, false)] {
+        let mut h = Fight::new(settings.clone(), three());
+        h.field.monsters[0].distance = metres;
+        for id in 1..=3 {
+            h.tough(id, 100_000);
+        }
+        on(&mut h);
+        for _ in 0..20 {
+            h.hit_by(1);
+            h.run(1);
+        }
+        let only_it = casts(&h).iter().all(|(_, t)| *t == Some(1));
+        assert_eq!(only_it, held, "{metres} m: {:?}", casts(&h));
     }
-    on(&mut h);
-    for _ in 0..20 {
-        h.hit_by(1);
-        h.run(1);
-    }
-    assert!(casts(&h).iter().all(|(_, t)| *t == Some(1)));
 }
 
 #[test]
@@ -787,11 +871,13 @@ fn a_blast_or_a_wall_goes_when_several_monsters_stand_in_its_path() {
         ));
         f.character.mana = (100_000, 100_000);
     };
+    let mut walls = rule("Drudge Skulker");
+    walls.shapes = vec![Shape::Bolt, Shape::Wall];
     // Three in a row: the wall's five balls reach all three, the blast's three bolts too.
     let mut f = Fight::new(
         CombatSettings {
             wall_range: 20.0,
-            ..wand(vec![])
+            ..wand(vec![walls])
         },
         line(3),
     );
@@ -1100,6 +1186,28 @@ fn an_arc_that_would_meet_the_ceiling_is_not_cast_and_a_bolt_goes_in_its_place()
 }
 
 #[test]
+fn a_walled_arc_with_no_bolt_known_is_not_cast_and_the_monster_is_looked_at_again_soon() {
+    const ARC: u32 = 0x1014;
+    let mut m = monster(1, "Drudge Skulker", 20.0);
+    m.lob = Some(false);
+    let mut r = rule("Drudge Skulker");
+    r.shapes = vec![Shape::Arc];
+    let mut f = Fight::new(wand(vec![r]), vec![m]);
+    f.field.spells = vec![spell(
+        ARC,
+        "Flame Arc VI",
+        SpellKind::Attack(Shape::Arc, DamageType::Fire),
+        6,
+    )];
+    on(&mut f);
+    f.run(20);
+    assert!(casts(&f).is_empty(), "{:?}", casts(&f));
+    f.field.monsters[0].lob = Some(true);
+    f.run(200);
+    assert_eq!(casts(&f).first().map(|c| c.0), Some(ARC));
+}
+
+#[test]
 fn a_rule_with_all_six_shapes_casts_arcs_and_one_naming_none_casts_bolts() {
     const ARC: u32 = 0x1014;
     let cast = |shapes: Vec<Shape>, with_arc: bool| {
@@ -1134,21 +1242,13 @@ fn a_rule_with_all_six_shapes_casts_arcs_and_one_naming_none_casts_bolts() {
 }
 
 #[test]
-fn a_rule_naming_no_shape_casts_bolts_rings_and_walls_and_blasts_with_blast_range_set() {
-    let empty = MonsterRule::anything_else();
-    assert_eq!(
-        empty.shapes_cast(0.0),
-        [Shape::Bolt, Shape::Ring, Shape::Wall]
-    );
-    assert_eq!(
-        empty.shapes_cast(12.0),
-        [Shape::Bolt, Shape::Ring, Shape::Blast, Shape::Wall]
-    );
+fn a_rule_naming_no_shape_casts_bolts_alone() {
+    assert_eq!(MonsterRule::anything_else().shapes_cast(), [Shape::Bolt]);
     let named = MonsterRule {
         shapes: vec![Shape::Arc, Shape::Ring],
         ..MonsterRule::anything_else()
     };
-    assert_eq!(named.shapes_cast(12.0), [Shape::Arc, Shape::Ring]);
+    assert_eq!(named.shapes_cast(), [Shape::Arc, Shape::Ring]);
 }
 
 /// The swings sent, as height and power.
@@ -1269,7 +1369,7 @@ const WALL: u32 = 0x1015;
 
 /// A wand with a wall of flame and three monsters in a line to the east.
 fn waller(heading: f32) -> Fight {
-    let mut settings = wand(vec![]);
+    let mut settings = wand(vec![shaped(Shape::Wall)]);
     (settings.wall_range, settings.wall_targets) = (20.0, 2);
     let line = (1..=3_u8)
         .map(|i| monster(u32::from(i), "Drudge Skulker", 6.0 + f32::from(i) * 2.0))

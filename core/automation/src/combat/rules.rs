@@ -221,8 +221,7 @@ pub struct MonsterRule {
     pub power_mode: PowerMode,
     /// How it is fought.
     pub style: Style,
-    /// The spell shapes it may be fought with; empty casts bolts, and rings, walls and blasts
-    /// where their ranges are set.
+    /// The spell shapes it may be fought with; empty casts bolts, as a new RynthAi rule does.
     pub shapes: Vec<super::Shape>,
     /// Attack spells are cast at it. Off, a caster only debuffs it, while a melee or missile
     /// weapon still swings, as with a RynthAi rule that has no shape box on.
@@ -283,20 +282,14 @@ impl MonsterRule {
         Self::default()
     }
 
-    /// The spell shapes it casts: those named, else bolts, rings and walls, and blasts while
-    /// Blast Range (`blast_range`) is set.
+    /// The spell shapes it casts: those named, else bolts alone.
     #[must_use]
-    pub fn shapes_cast(&self, blast_range: f32) -> Vec<super::Shape> {
-        use super::Shape;
-        if !self.shapes.is_empty() {
-            return self.shapes.clone();
+    pub fn shapes_cast(&self) -> &[super::Shape] {
+        if self.shapes.is_empty() {
+            &[super::Shape::Bolt]
+        } else {
+            &self.shapes
         }
-        let mut cast = vec![Shape::Bolt, Shape::Ring];
-        if blast_range > 0.0 {
-            cast.push(Shape::Blast);
-        }
-        cast.push(Shape::Wall);
-        cast
     }
 
     /// Whether this is the rule for anything else.

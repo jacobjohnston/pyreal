@@ -168,26 +168,25 @@ fn a_send_the_client_refuses_reaches_the_activity() {
     );
 }
 
-/// Each kind, sent back to back with instant answers for two seconds: never more than its limit
-/// in any window.
+/// Each kind, sent back to back with instant answers for two windows: never more than its limit
+/// in any window, and the next one as soon as the window is over.
 #[test]
 fn each_kind_of_action_keeps_to_its_rate_limit() {
     let limits = [
-        (ActionKind::Move, 4, 1),
-        (ActionKind::Cast, 1, 1),
-        (ActionKind::Attack, 2, 1),
-        (ActionKind::Use, 2, 1),
-        (ActionKind::PickUp, 4, 1),
-        (ActionKind::Give, 1, 1),
-        (ActionKind::Trade, 1, 2),
-        (ActionKind::Vendor, 2, 1),
-        (ActionKind::Chat, 3, 3),
-        (ActionKind::Mode, 1, 2),
-        (ActionKind::Recall, 1, 10),
+        (ActionKind::Move, 4, 1.0),
+        (ActionKind::Cast, 1, 0.4),
+        (ActionKind::Attack, 2, 1.0),
+        (ActionKind::Use, 2, 1.0),
+        (ActionKind::PickUp, 4, 1.0),
+        (ActionKind::Give, 1, 1.0),
+        (ActionKind::Trade, 1, 2.0),
+        (ActionKind::Vendor, 2, 1.0),
+        (ActionKind::Chat, 3, 3.0),
+        (ActionKind::Mode, 1, 0.8),
+        (ActionKind::Recall, 1, 10.0),
     ];
     assert_eq!(limits.len(), ActionKind::ALL.len());
-    for (kind, most, window_secs) in limits {
-        let window = f64::from(window_secs);
+    for (kind, most, window) in limits {
         let mut r = Rig::new();
         let a = if kind == ActionKind::Chat {
             Action::say("Buffs here", "saying buffs are here")
@@ -202,8 +201,11 @@ fn each_kind_of_action_keeps_to_its_rate_limit() {
         r.on(BotFeature::Macros).unwrap();
         let mut times = Vec::new();
         let mut held = false;
-        for tick in 0..=window_secs * 40 {
+        for tick in 0.. {
             let t = f64::from(tick) * 0.05;
+            if t > window * 2.0 + 0.04 {
+                break;
+            }
             if tick > 0 {
                 r.after(0.05);
             } else {
@@ -226,7 +228,8 @@ fn each_kind_of_action_keeps_to_its_rate_limit() {
                 "{kind:?}: {in_window} in a window from {t}: {times:?}"
             );
         }
-        assert!(times.len() >= most, "{kind:?}: {times:?}");
+        assert!(times.len() > most, "{kind:?}: {times:?}");
+        assert!(times[most] <= window + 0.051, "{kind:?}: {times:?}");
     }
 }
 

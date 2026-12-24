@@ -239,14 +239,14 @@ fn random_runs_keep_every_rule_of_the_controller() {
             let times = sends.entry(a.kind).or_default();
             times.push(now);
             let (most, window) = match a.kind {
-                ActionKind::Use | ActionKind::Attack => (2, 1),
-                ActionKind::Cast => (1, 1),
-                ActionKind::Move => (4, 1),
+                ActionKind::Use | ActionKind::Attack => (2, 1000),
+                ActionKind::Cast => (1, 400),
+                ActionKind::Move => (4, 1000),
                 _ => unreachable!(),
             };
             let recent = times
                 .iter()
-                .filter(|t| now - **t < Duration::from_secs(window))
+                .filter(|t| now - **t < Duration::from_millis(window))
                 .count();
             assert!(recent <= most, "{ctx}: over its rate limit");
         }

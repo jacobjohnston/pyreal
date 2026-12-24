@@ -852,6 +852,36 @@ fn corpses_that_come_late_are_waited_for_again_and_longer() {
 }
 
 #[test]
+fn melee_leaves_a_monster_seen_through_a_window_until_it_is_at_the_doorway() {
+    let begins = |metres: f32, mine: u32, its: u32, bow: bool| {
+        let mut m = monster(1, "Drudge Skulker", metres);
+        m.place = Some(Place { cell: its, ..HERE });
+        let mut f = Fight::new(rules(vec![]), vec![m]);
+        f.world.obs.position = Some(Place { cell: mine, ..HERE });
+        if bow {
+            for w in &mut f.field.weapons {
+                w.held = w.arm == Arm::Missile;
+            }
+            f.character.stance = Stance::Missile;
+            f.set();
+        }
+        on(&mut f);
+        f.run(20);
+        !f.struck().is_empty()
+    };
+    let (out, room, next) = (
+        HERE.cell,
+        HERE.cell & 0xFFFF_0000 | 0x0101,
+        HERE.cell & 0xFFFF_0000 | 0x0102,
+    );
+    assert!(!begins(8.0, out, room, false), "in at a window");
+    assert!(!begins(8.0, room, out, false), "out of a window");
+    assert!(begins(3.0, out, room, false), "at the doorway");
+    assert!(begins(8.0, room, next, false), "both inside");
+    assert!(begins(8.0, out, room, true), "a bow shoots through");
+}
+
+#[test]
 fn a_long_run_in_by_the_server_is_no_stall_and_no_reason_to_leave() {
     // Attacked from 20 metres: the server runs the character in, and the swing is answered only
     // when it gets there, nearly 5 seconds on; its blow is heard a moment after.
@@ -862,6 +892,7 @@ fn a_long_run_in_by_the_server_is_no_stall_and_no_reason_to_leave() {
     f.run(2);
     f.serving = false;
     for _ in 0..47 {
+        f.world.obs.position.as_mut().expect("placed").x += 0.4;
         f.after(0.1);
     }
     f.serving = true;
@@ -1092,7 +1123,7 @@ fn a_monster_nothing_hurts_is_left_and_stays_left_while_it_hits() {
     assert!(
         logged(
             &f,
-            "Dual Fragment is left alone for 5 minutes: 5 attacks in a row hit it for no damage."
+            "Dual Fragment is left alone for 30 seconds: 5 attacks in a row hit it for no damage."
         ),
         "{:?}",
         f.commands()
@@ -1106,6 +1137,9 @@ fn a_monster_nothing_hurts_is_left_and_stays_left_while_it_hits() {
     }
     assert_eq!(f.struck().len(), before, "{:?}", f.commands());
     assert!(!logged(&f, "is hitting you from"));
+    // Blacklist Timeout over, it is tried again.
+    f.run(200);
+    assert!(f.struck().len() > before, "{:?}", f.commands());
 }
 
 #[test]
@@ -1564,7 +1598,7 @@ fn a_swap_after_a_switch_from_a_live_monster_waits_and_one_after_a_kill_does_not
 /// Approach Range is kept for metas. As in RynthAi, the fighting doesn't use it.
 #[test]
 fn approach_range_is_kept_and_sends_the_fight_on_no_walk() {
-    assert!((CombatSettings::default().approach - 2.0).abs() < f32::EPSILON);
+    assert!((CombatSettings::default().approach - 4.0).abs() < f32::EPSILON);
     for approach in [2.0, 8.0] {
         let mut m = monster(1, "Drudge Skulker", 5.0);
         m.in_sight = Some(false);
