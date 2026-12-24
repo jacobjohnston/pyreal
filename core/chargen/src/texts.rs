@@ -161,7 +161,7 @@ impl CreationTexts {
 }
 
 /// A text record: its own id, then the text, a 16-bit length (`0xFFFF` and a 32-bit one for a
-/// long text) and that many Windows-1252 bytes.
+/// long text) and that many Windows-1252 bytes. Some lengths count the zero that ends the text.
 #[must_use]
 pub fn decode(id: DataId, bytes: &[u8]) -> Option<String> {
     let word = |at: usize| -> Option<u32> {
@@ -177,6 +177,7 @@ pub fn decode(id: DataId, bytes: &[u8]) -> Option<String> {
         (usize::from(short), 6)
     };
     let text = bytes.get(start..start.checked_add(len)?)?;
+    let text = text.split(|b| *b == 0).next()?;
     Some(pyreal_primitives::text::cp1252::decode(text))
 }
 
@@ -194,6 +195,12 @@ mod tests {
             Some("Hello")
         );
         assert_eq!(decode(DataId(0x3100_0002), &short), None);
+        short[4] = 6;
+        assert_eq!(
+            decode(DataId(0x3100_0001), &short).as_deref(),
+            Some("Hello"),
+            "a length that counts the ending zero"
+        );
         let mut long = 0x3100_0003u32.to_le_bytes().to_vec();
         long.extend_from_slice(&0xFFFFu16.to_le_bytes());
         long.extend_from_slice(&3u32.to_le_bytes());

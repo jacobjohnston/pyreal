@@ -27,6 +27,19 @@ const SAME: [u32; 8] = [
     0x0022, 0x0023, 0x0024, 0x0052, 0x0196, 0x019A, 0x01C7, 0x00A0,
 ];
 
+/// The item and the container a move puts it in: 0 when it is worn or dropped.
+pub(super) fn placed(opcode: u32, message: &[u8]) -> Option<(u32, u32)> {
+    let word = |at: usize| {
+        let w = message.get(at..at + 4)?;
+        Some(u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
+    };
+    match opcode {
+        0x0022 => Some((word(4)?, word(8)?)),
+        0x0023 | 0x019A => Some((word(4)?, 0)),
+        _ => None,
+    }
+}
+
 /// A word of all ones is an absent value.
 const ABSENT: u32 = u32::MAX;
 /// The table size hint of the appraisal tables.

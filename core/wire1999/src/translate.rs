@@ -29,6 +29,10 @@ pub struct Shared {
     pub squelched: Vec<u32>,
     /// Confirmations the server asked (`0x0274`) that the player has not answered.
     pub questions_owed: u32,
+    /// The bytes the dat push now coming will bring, as the server counts them.
+    pub patch_bytes: Option<u64>,
+    /// Items put in a container (or, with 0, taken out of any) that the objects have not heard of.
+    pub put_in: Vec<(u32, u32)>,
     /// The status text (`0x0016`) the previous message was, if it was one.
     pub last_status: Option<String>,
 }

@@ -110,6 +110,12 @@ impl ClientNetwork {
         self.ac1999.is_some()
     }
 
+    /// The bytes a 1999 world's data patch brings, once it has said.
+    #[must_use]
+    pub fn patch_bytes_1999(&self) -> Option<u64> {
+        self.session.transport.link1999()?.shared().patch_bytes
+    }
+
     fn link(&mut self) -> Option<&mut Link1999> {
         self.session.transport.link1999_mut()
     }

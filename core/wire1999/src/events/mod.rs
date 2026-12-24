@@ -246,6 +246,7 @@ impl EventState {
         if DROPPED.contains(&opcode) || (0x01FD..=0x0207).contains(&opcode) {
             return Some(Ok(Handled::Drop));
         }
+        shared.put_in.extend(items::placed(opcode, message));
         magic::translate(opcode, message)
             .or_else(|| {
                 chat::translate(&mut self.squelch, shared, previous_status, opcode, message)

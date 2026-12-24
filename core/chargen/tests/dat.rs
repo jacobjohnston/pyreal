@@ -709,11 +709,16 @@ fn every_world_carries_naming_help_for_each_heritage_and_sex_it_offers() {
     for (store, heritages) in [(&eor, 13), (&launch, 3), (&classic, 3)] {
         let t = CreationTables::read(store).unwrap();
         let texts = CreationTexts::read(store, &t.chargen);
+        for &id in &t.chargen.help_strings {
+            let help = texts.get(Some(id)).unwrap_or_default();
+            assert!(!help.contains('\0'), "{id:?}: {help:?}");
+        }
         for h in 1..=heritages {
             for sex in [1, 2] {
                 let record = t.chargen.heritage_groups[&h].sexes[&sex].naming_help;
                 let help = texts.naming_help(record, h, sex).expect("naming help");
                 assert!(help.contains("Examples") || h >= 12, "{h}/{sex}: {help}");
+                assert!(!help.contains('\0'), "{h}/{sex}: {help:?}");
             }
         }
     }

@@ -172,6 +172,13 @@ impl<S: Shell> App<S> {
             self.duties.creating_character = false;
         }
         match state {
+            // A 1999 world's patch starts as its first records come, long before its `0xF7E7`.
+            SessionState::Connected
+                if link.net.is_1999()
+                    && self.ddd.phase() == crate::ddd::DddPhase::InterrogationReceved =>
+            {
+                GamePhase::Patching
+            }
             SessionState::Connected => GamePhase::Connecting,
             SessionState::Patching => GamePhase::Patching,
             SessionState::CharacterSelect if !self.host_state.connected => GamePhase::Connecting,
@@ -810,6 +817,12 @@ impl<S: Shell> App<S> {
                     self.ddd.answered_for(world.as_deref());
                     self.pending_ddd
                         .push(pyreal_client_contract::pregame::DddEvent::PatchtimeInterrogation);
+                    // A 1999 world says how much is coming here; its `0xF7E7` is made at the end.
+                    if let Some(expected) = link.net.patch_bytes_1999() {
+                        self.pending_ddd.push(
+                            pyreal_client_contract::pregame::DddEvent::PatchtimeBegin { expected },
+                        );
+                    }
                     tracing::debug!("DDD Interrogation({interrogation:?})");
                 }
                 SessionEvent::Ddd(d) => {
@@ -837,7 +850,8 @@ impl<S: Shell> App<S> {
                                 // the DDD state becomes end-sent and `0xF7EA` goes out now.
                                 link.net.session.send_ddd_end();
                             }
-                            (expected != 0).then_some(UiDdd::PatchtimeBegin { expected })
+                            (expected != 0 && !link.net.is_1999())
+                                .then_some(UiDdd::PatchtimeBegin { expected })
                         }
                         // Queued above, and applied a frame's share at a time.
                         pyreal_client_net::client_session::DddEvent::Data(_) => None,

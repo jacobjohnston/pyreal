@@ -101,7 +101,8 @@ impl Link1999 {
         }
     }
 
-    fn translate(&mut self, queue: u16, message: &[u8]) {
+    /// Turn one whole 1999 message from the server, opcode included, into later ones.
+    pub fn translate(&mut self, queue: u16, message: &[u8]) {
         let Some(opcode) = message
             .get(..4)
             .map(|o| u32::from_le_bytes([o[0], o[1], o[2], o[3]]))
@@ -209,6 +210,7 @@ impl Transport for Link1999 {
         } else if opcode == Opcode::LOGIN_SEND_ENTER_WORLD {
             stamps.clear();
             cx.shared.stamps.enter_world();
+            cx.shared.put_in.clear();
             // The character picked is the player: AC1999 can send its first updates before
             // `0xF746`, which then only confirms it.
             if let Some(id) = payload
@@ -301,6 +303,35 @@ mod tests {
             .iter()
             .flat_map(|w: &u32| w.to_le_bytes())
             .collect()
+    }
+
+    #[test]
+    fn a_push_says_how_much_is_coming_as_the_patch_opens() {
+        let mut l = link();
+        l.translate(7, &begin(0, 0));
+        assert_eq!(l.shared().patch_bytes, None);
+        let mut l = link();
+        let mut m = begin(1, 1);
+        m[20..24].copy_from_slice(&700u32.to_le_bytes());
+        m[24..28].copy_from_slice(&300u32.to_le_bytes());
+        l.translate(7, &m);
+        assert_eq!(l.inbox.len(), 1, "the interrogation");
+        assert_eq!(l.shared().patch_bytes, Some(1000));
+    }
+
+    #[test]
+    fn an_item_put_in_a_pack_first_is_created_there_and_not_after_another_character_enters() {
+        let words = |ws: &[u32]| -> Vec<u8> { ws.iter().flat_map(|w| w.to_le_bytes()).collect() };
+        let put = words(&[0x0022, 9, 0x5000_0001, 0, 0]);
+        let mut l = link();
+        l.translate(7, &put);
+        assert_eq!(l.shared().put_in, [(9, 0x5000_0001)]);
+        assert_eq!(l.inbox.len(), 1, "the move passes as it came");
+        l.translate(7, &words(&[0x0023, 9, 2]));
+        l.translate(7, &words(&[0x019A, 9]));
+        assert_eq!(l.shared().put_in[1..], [(9, 0), (9, 0)]);
+        l.translate(7, &words(&[0xF746, 0x5000_0001]));
+        assert!(l.shared().put_in.is_empty(), "the objects have heard");
     }
 
     #[test]

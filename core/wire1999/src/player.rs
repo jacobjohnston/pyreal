@@ -13,7 +13,7 @@ use pyreal_protocol::types::{ContentProfile, InventoryPlacement, PositionWire};
 use pyreal_protocol::{MessageError, Reader};
 
 use crate::events::codec;
-use crate::qualities::{later_int, later_skill};
+use crate::qualities::{later_attribute, later_int, later_skill};
 
 /// `0x0013`.
 pub const PLAYER_DESCRIPTION: u32 = 0x0013;
@@ -69,7 +69,22 @@ impl PlayerDescription {
             ..AcQualities::default()
         };
         if has(quality_flags::ATTRIBUTE_CACHE) {
-            qualities.attribute_cache = Some(AttributeCache::read(&mut r)?);
+            let mut cache = AttributeCache::read(&mut r)?;
+            // The vitals are the later ones as they are.
+            for a in [
+                &mut cache.strength,
+                &mut cache.endurance,
+                &mut cache.quickness,
+                &mut cache.coordination,
+                &mut cache.focus,
+                &mut cache.self_,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                *a = later_attribute(*a);
+            }
+            qualities.attribute_cache = Some(cache);
         }
         if has(quality_flags::SKILLS) {
             qualities.skills = Some(r.packed_hash(|r| Ok((r.u32()?, Skill::read(r)?)))?);
@@ -299,7 +314,7 @@ mod tests {
         let mut cache = AttributeCache {
             flags: 0x41,
             strength: Some(Attribute {
-                level_from_cp: 0,
+                level_from_cp: 70,
                 init_level: 60,
                 cp_spent: 0,
             }),
@@ -394,6 +409,14 @@ mod tests {
         let strings = d.qualities.base.tables.strings.as_ref().unwrap();
         assert_eq!(strings.entries[0], (1, "Ann".to_owned()));
         assert_eq!(strings.entries[1], (5, String::new()));
+        let cache = d.qualities.attribute_cache.as_ref().unwrap();
+        let strength = cache.strength.unwrap();
+        assert_eq!(
+            (strength.level_from_cp, strength.init_level),
+            (10, 60),
+            "ten raises over an innate 60 were sent as 70"
+        );
+        assert_eq!(cache.health.unwrap().current_level, 30);
         assert_eq!(d.module.options, 0x0402);
         assert_eq!(d.module.spell_bar, vec![0x2B, 0x2C]);
         assert_eq!(d.module.shortcuts.as_ref().unwrap().len(), 1);

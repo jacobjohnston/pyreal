@@ -114,6 +114,14 @@ pub fn later_skill(mut s: Skill) -> Skill {
     s
 }
 
+/// A 1999 primary attribute without the innate part in its value: the later client adds the
+/// innate part the attribute states beside it. One that states none is unchanged.
+#[must_use]
+pub fn later_attribute(mut a: Attribute) -> Attribute {
+    a.level_from_cp = a.level_from_cp.saturating_sub(a.init_level);
+    a
+}
+
 /// A 1999 quality update's value.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
@@ -210,7 +218,7 @@ impl QualityUpdate {
             Value::String(v) => emit.one(s::STRING, k, AlignedString(v.clone()), PStr, UStr),
             Value::SkillLevel(v) => emit.one(s::SKILL, k, *v, PSl, USl),
             Value::DataId(v) => emit.one(s::DID, k, *v, PD, UD),
-            Value::Attribute(v) => emit.one(s::ATTRIBUTE, k, *v, PAt, UAt),
+            Value::Attribute(v) => emit.one(s::ATTRIBUTE, k, later_attribute(*v), PAt, UAt),
             Value::Skill(v) => emit.one(s::SKILL, k, later_skill(*v), PS, US),
             Value::Vital(v) if k % 2 == 1 => emit.one(s::ATTRIBUTE_2ND, k, *v, PV, UV),
             Value::Vital(v) => emit.one(s::ATTRIBUTE_2ND, k, v.current_level, PVl, UVl),
@@ -373,6 +381,32 @@ mod tests {
         assert_eq!(c.opcode, 0x02CE);
         let c: q::QualitiesUpdateInt = read_body(&c.body).unwrap();
         assert_eq!((c.0.sequence, c.0.object.0, c.0.value), (1, 0x8000_0002, 3));
+    }
+
+    /// A raised attribute's value holds its innate part; one that states none passes as it is.
+    #[test]
+    fn a_raised_attribute_is_passed_without_its_innate_part() {
+        for (server, client) in [
+            ([71, 60, 900], [11, 60, 900]),
+            ([55, 0, 9], [55, 0, 9]),
+            ([5, 10, 0], [0, 10, 0]),
+        ] {
+            let m = msg(UPDATE_ATTRIBUTE, |w| {
+                w.u32(ME);
+                w.u32(1);
+                for v in server {
+                    w.u32(v);
+                }
+            });
+            let l = QualityUpdate::read(&m)
+                .unwrap()
+                .to_later(Some(ME), &mut Stamps::default())
+                .unwrap();
+            assert_eq!(l.opcode, 0x02E3);
+            let a: q::QualitiesPrivateUpdateAttribute = read_body(&l.body).unwrap();
+            let v = a.0.value;
+            assert_eq!([v.level_from_cp, v.init_level, v.cp_spent], client);
+        }
     }
 
     #[test]

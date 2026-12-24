@@ -10,7 +10,9 @@ use std::collections::BTreeMap;
 
 use pyreal_primitives::text::cp1252;
 use pyreal_primitives::ObjectId;
+use pyreal_protocol::items::ItemUpdateStackSize;
 use pyreal_protocol::objects::{is_newer, ItemCreateObject, ObjectCreatePayload};
+use pyreal_protocol::qualities::stat_type;
 use pyreal_protocol::types::objdesc::{MODEL_BASE, PALETTE_BASE, TEXTURE_BASE};
 use pyreal_protocol::types::physicsdesc::flags as physics;
 use pyreal_protocol::types::weeniedesc::{header, ICON_BASE};
@@ -19,6 +21,7 @@ use pyreal_protocol::types::{
 };
 use pyreal_protocol::{MessageError, Reader};
 
+use crate::qualities::keys;
 use crate::stamps::Stamps;
 #[cfg(doc)]
 use crate::strings;
@@ -36,6 +39,9 @@ pub const HEADER_1999: u32 = 0x01FF_FFBF;
 pub const VENDOR_CLASS: u32 = header::BURDEN;
 /// Description flags the 1999 server sets; `0xFC000000` (the second header among them) never.
 pub const DESCRIPTION_FLAGS_1999: u32 = 0x03FF_FFFF;
+
+/// The item type of a spell component.
+const SPELL_COMPONENTS: u32 = 0x1000;
 
 /// Map a later reader's error onto this crate's.
 pub(crate) fn read_error(e: MessageError) -> ReadError {
@@ -284,6 +290,10 @@ impl Create1999 {
 pub struct Objects {
     instances: BTreeMap<u32, u16>,
     vendor_classes: BTreeMap<u32, u16>,
+    /// The container each item was put in before its create.
+    placed: BTreeMap<u32, u32>,
+    /// The spell component the last create made in a container: its id, stack and value.
+    new_component: Option<(u32, u32, u32)>,
 }
 
 impl Objects {
@@ -302,8 +312,28 @@ impl Objects {
         stamps: &mut Stamps,
         message: &[u8],
     ) -> Result<ItemCreateObject, ReadError> {
-        let c = Create1999::read(message)?;
+        let mut c = Create1999::read(message)?;
         let id = c.payload.id.0;
+        self.new_component = None;
+        if let Some(container) = self.placed.remove(&id) {
+            let lies_somewhere = c
+                .payload
+                .physicsdesc
+                .position
+                .is_some_and(|p| p.objcell_id != 0);
+            let d = &mut c.payload.wdesc;
+            if d.container_id.is_none() && d.wielder_id.is_none() && !lies_somewhere {
+                d.container_id = Some(ObjectId(container));
+                d.header |= header::CONTAINER_ID;
+            }
+        }
+        let d = &c.payload.wdesc;
+        if stamps.player() != 0 && !self.knows(id) && d.container_id.is_some() {
+            self.new_component = d
+                .stack_size
+                .filter(|_| d.obj_type & SPELL_COMPONENTS != 0)
+                .map(|n| (id, u32::from(n), d.value.unwrap_or(0)));
+        }
         let instance = c.payload.physicsdesc.timestamps.instance;
         if let Some(&known) = self.instances.get(&id) {
             if is_newer(known, instance) {
@@ -330,7 +360,30 @@ impl Objects {
         }
         self.instances.remove(&id);
         self.vendor_classes.remove(&id);
+        self.placed.remove(&id);
         stamps.forget_object(id);
+    }
+
+    /// The later stack size for a spell component the last create made in a container. Pyreal
+    /// counts a component when its stack changes, and a create is not a change.
+    pub fn new_component_stack(&mut self, stamps: &mut Stamps) -> Option<ItemUpdateStackSize> {
+        let (id, amount, new_value) = self.new_component.take()?;
+        Some(ItemUpdateStackSize {
+            sequence: stamps.next_property(id, stat_type::key(stat_type::INT, keys::STACK_SIZE)),
+            item: ObjectId(id),
+            amount,
+            new_value,
+        })
+    }
+
+    /// The server put the item `id` in `container`, or took it out of any with 0. One it has not
+    /// created yet (just bought, made or given) keeps the container for a create that names none.
+    pub fn put_in(&mut self, id: u32, container: u32) {
+        if container == 0 || self.knows(id) {
+            self.placed.remove(&id);
+        } else {
+            self.placed.insert(id, container);
+        }
     }
 
     /// Whether a create for `id` has come since the last enter-world and not been deleted.
@@ -349,6 +402,7 @@ impl Objects {
     pub fn enter_world(&mut self) {
         self.instances.clear();
         self.vendor_classes.clear();
+        self.placed.clear();
     }
 }
 
@@ -623,6 +677,124 @@ pub(crate) mod tests {
         assert!(!o.knows(id));
         assert_eq!(o.vendor_class(id), None);
         assert_eq!(s.next_event(id), 1);
+    }
+
+    /// A create of `obj_type` for a stack of 20 worth 100, with what `f` adds after the common
+    /// header fields: `h` are its header bits, `cell` where it lies.
+    fn item_1999(
+        id: u32,
+        obj_type: u32,
+        cell: Option<u32>,
+        h: u32,
+        f: impl Fn(&mut Writer),
+    ) -> Vec<u8> {
+        let mut m = W::new(OBJECT_CREATE);
+        m.0.u32(id);
+        objdesc_1999(&mut m.0);
+        m.0.u32(cell.map_or(0, |_| physics::POSITION));
+        m.0.u32(0);
+        if let Some(cell) = cell {
+            m.0.u32(cell);
+            for v in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0] {
+                m.0.f32(v);
+            }
+        }
+        for _ in 0..9 {
+            m.0.u16(1);
+        }
+        m.0.align4();
+        m.0.u32(header::VALUE | header::STACK_SIZE | h);
+        m.string("Prismatic Taper");
+        m.0.u16(691);
+        m.0.u16(0x1234);
+        m.0.u32(obj_type);
+        m.0.u32(0);
+        m.0.u32(100);
+        m.0.u16(20);
+        f(&mut m.0);
+        m.0.align4();
+        m.0.into_inner()
+    }
+
+    const ITEM: u32 = 0x8000_0011;
+    const PACK: u32 = 0x8000_0077;
+
+    fn bare() -> Vec<u8> {
+        item_1999(ITEM, 1, None, 0, |_| {})
+    }
+
+    fn container(o: &mut Objects, m: &[u8]) -> Option<ObjectId> {
+        let w = o.create(&mut Stamps::new(), m).unwrap().0.wdesc;
+        assert_eq!(
+            w.container_id.is_some(),
+            w.header & header::CONTAINER_ID != 0
+        );
+        w.container_id
+    }
+
+    #[test]
+    fn an_item_put_in_a_pack_before_its_create_is_created_in_it_once() {
+        let mut o = Objects::new();
+        o.put_in(ITEM, 0x5000_0001);
+        o.put_in(ITEM, PACK);
+        assert_eq!(container(&mut o, &bare()), Some(ObjectId(PACK)), "the last");
+        // Known now, a later create speaks for itself.
+        o.put_in(ITEM, PACK);
+        assert_eq!(container(&mut o, &bare()), None);
+
+        let place = |cell, h, f: fn(&mut Writer)| {
+            let mut o = Objects::new();
+            o.put_in(ITEM, PACK);
+            container(&mut o, &item_1999(ITEM, 1, cell, h, f))
+        };
+        assert_eq!(place(Some(0), 0, |_| {}), Some(ObjectId(PACK)), "no cell");
+        assert_eq!(place(Some(0xA9B4_0001), 0, |_| {}), None, "on the ground");
+        assert_eq!(
+            place(None, header::WIELDER_ID, |w| w.u32(0x5000_0001)),
+            None,
+            "wielded"
+        );
+        assert_eq!(
+            place(None, header::CONTAINER_ID, |w| w.u32(0x5000_0002)),
+            Some(ObjectId(0x5000_0002)),
+            "its own word"
+        );
+    }
+
+    #[test]
+    fn a_place_the_item_has_left_is_forgotten() {
+        let after = |f: fn(&mut Objects)| {
+            let mut o = Objects::new();
+            o.put_in(ITEM, PACK);
+            f(&mut o);
+            container(&mut o, &bare())
+        };
+        assert_eq!(after(|_| {}), Some(ObjectId(PACK)));
+        assert_eq!(after(|o| o.put_in(ITEM, 0)), None);
+        assert_eq!(after(|o| o.delete(&mut Stamps::new(), ITEM, 1)), None);
+        assert_eq!(after(Objects::enter_world), None);
+    }
+
+    #[test]
+    fn only_a_new_spell_component_in_a_container_says_its_stack() {
+        let mut s = Stamps::new();
+        s.set_player(0x5000_0001);
+        let mut stack = |obj_type, put: bool| {
+            let mut o = Objects::new();
+            if put {
+                o.put_in(ITEM, PACK);
+            }
+            let m = item_1999(ITEM, obj_type, None, 0, |_| {});
+            o.create(&mut s, &m).unwrap();
+            let said = o
+                .new_component_stack(&mut s)
+                .map(|m| (m.item.0, m.amount, m.new_value));
+            assert_eq!(o.new_component_stack(&mut s), None, "once");
+            said
+        };
+        assert_eq!(stack(SPELL_COMPONENTS, true), Some((ITEM, 20, 100)));
+        assert_eq!(stack(SPELL_COMPONENTS, false), None, "in no container");
+        assert_eq!(stack(1, true), None, "another kind of item");
     }
 
     #[test]

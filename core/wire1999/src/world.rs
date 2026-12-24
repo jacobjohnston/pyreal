@@ -134,8 +134,15 @@ impl Translate for World {
         if !handles(opcode) {
             return Ok(false);
         }
-        if let Some(m) = self.translate(&mut cx.shared.stamps, message)? {
+        for (item, container) in cx.shared.put_in.drain(..) {
+            self.objects.put_in(item, container);
+        }
+        let stamps = &mut cx.shared.stamps;
+        if let Some(m) = self.translate(stamps, message)? {
             cx.inbox.push_back(m);
+        }
+        if let Some(m) = self.objects.new_component_stack(stamps) {
+            cx.inbox.push_back(deliver(stamps, &m)?);
         }
         Ok(true)
     }

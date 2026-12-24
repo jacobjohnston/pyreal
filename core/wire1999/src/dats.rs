@@ -316,6 +316,15 @@ impl DatPush {
         self.dropped
     }
 
+    /// The bytes the server says the download under way brings; `None` when it names none.
+    fn total_bytes(&self) -> Option<u64> {
+        let Phase::Armed { begin, .. } = self.phase else {
+            return None;
+        };
+        let total = u64::from(begin.portal_bytes) + u64::from(begin.cell_bytes);
+        (total > 0).then_some(total)
+    }
+
     /// Whether the download is over.
     #[must_use]
     pub fn done(&self) -> bool {
@@ -502,7 +511,10 @@ impl Translate for DatPush {
         }
         for out in self.on_message(opcode, message)? {
             let pushed = match out {
-                DatOut::Interrogation(i) => cx.push(NetQueue::ClientCache, &i),
+                DatOut::Interrogation(i) => {
+                    cx.shared.patch_bytes = self.total_bytes();
+                    cx.push(NetQueue::ClientCache, &i)
+                }
                 DatOut::Begin(b) => cx.push(NetQueue::ClientCache, &b),
                 DatOut::Data(d) => cx.push(NetQueue::ClientCache, d.as_ref()),
                 DatOut::End => {
