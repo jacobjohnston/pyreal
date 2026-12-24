@@ -43,8 +43,11 @@ impl Combine {
 /// The blows at the character, and the monsters that dealt them.
 #[derive(Debug, Default)]
 pub(crate) struct Attacks {
-    /// When something last struck, missed or cast at the character.
-    struck: Option<Duration>,
+    /// When each monster, by id and name, last struck, missed or cast at the character. Those of
+    /// one that died are forgotten, as RynthAi's IsBeingHitByScanned counts only living ones.
+    struck: BTreeMap<(Option<u32>, String), Duration>,
+    /// The monsters that died, by id and name, and when: a last blow can land after the death.
+    died: BTreeMap<(u32, String), Duration>,
     /// The monsters that attacked it, and when each last did.
     engaged: BTreeMap<u32, Duration>,
 }
@@ -59,17 +62,18 @@ impl Attacks {
                 CombatEvent::Damage {
                     side: Side::Taken,
                     other,
+                    name,
                     ..
                 }
                 | CombatEvent::Evaded {
                     side: Side::Taken,
                     other,
-                    ..
+                    name,
                 }
                 | CombatEvent::Resisted {
                     side: Side::Taken,
                     other,
-                    ..
+                    name,
                 } => {
                     // A monster Auto-Combat can't fight, as one behind a door, is given no way:
                     // the turn would go to a walk away from the corpse.
@@ -83,27 +87,53 @@ impl Attacks {
                     {
                         continue;
                     }
-                    self.struck = Some(now);
+                    let living = |of: &str| {
+                        view.world.field.as_ref().is_some_and(|f| {
+                            f.monsters.iter().any(|m| {
+                                m.name == of
+                                    && m.seen()
+                                    && m.health.is_none_or(|h| h > 0.0)
+                                    && !self.died.keys().any(|(id, _)| *id == m.id)
+                            })
+                        })
+                    };
+                    let late = self.died.keys().any(|(id, of)| match other {
+                        Some(by) => by == id,
+                        None => of == name && !living(of),
+                    });
+                    if late {
+                        continue;
+                    }
+                    self.struck.insert((*other, name.clone()), now);
                     if let Some(id) = other {
                         self.engaged.insert(*id, now);
                     }
                 }
-                CombatEvent::Kill { id, .. } => {
+                CombatEvent::Kill { id, name, .. } => {
                     self.engaged.remove(id);
+                    self.died.insert((*id, name.clone()), now);
+                    self.struck
+                        .retain(|(by, of), _| by.map_or(of != name, |by| by != *id));
                 }
                 _ => {}
             }
         }
+        self.struck
+            .retain(|_, t| now.saturating_sub(*t) < ATTACKED_QUIET);
+        self.died
+            .retain(|_, t| now.saturating_sub(*t) < ATTACKED_QUIET);
         self.engaged
             .retain(|_, t| now.saturating_sub(*t) < ENGAGED_FOR);
     }
 
-    /// Struck at lately, or a reachable monster that attacked it still standing in sight.
+    /// Struck at lately by one not dead since, or a reachable monster that attacked it still
+    /// standing in sight.
     pub(crate) fn attacked(&self, view: &View<'_>) -> bool {
         let now = view.now;
         if self
             .struck
-            .is_some_and(|t| now.saturating_sub(t) < ATTACKED_QUIET)
+            .values()
+            .any(|t| now.saturating_sub(*t) < ATTACKED_QUIET)
         {
             return true;
         }

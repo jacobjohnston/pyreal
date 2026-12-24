@@ -740,6 +740,49 @@ fn the_own_death_corpse_is_emptied_under_the_blows_of_a_monster_nothing_fights()
 }
 
 #[test]
+fn the_blows_of_a_monster_that_died_hold_no_looting_and_those_of_a_living_one_do() {
+    use pyreal_plugin_api::combat::{CombatEvent, Side};
+    const DRUDGE: u32 = 0x8000_5000;
+    const RAT: u32 = 0x8000_5001;
+    let blow = |other: Option<u32>, name: &str| CombatEvent::Evaded {
+        side: Side::Taken,
+        other,
+        name: name.into(),
+    };
+    let killed = || CombatEvent::Kill {
+        id: DRUDGE,
+        name: "Drudge".into(),
+        own: true,
+    };
+    let looted_at_once = |events: Vec<CombatEvent>| {
+        let mut inv = inventory(20);
+        add_corpse(
+            &mut inv,
+            corpse(CORPSE, "Corpse of Drudge", 2.0),
+            vec![keep(SWORD, "Sword", CORPSE)],
+        );
+        let mut e = errands(inv);
+        e.world.obs.combat = events;
+        e.run(1);
+        e.world.obs.combat.clear();
+        e.run(30);
+        !opened(&e).is_empty()
+    };
+    assert!(looted_at_once(vec![blow(Some(DRUDGE), "Drudge"), killed()]));
+    assert!(looted_at_once(vec![blow(None, "Drudge"), killed()]));
+    // A last blow that lands after the death.
+    assert!(looted_at_once(vec![killed(), blow(Some(DRUDGE), "Drudge")]));
+    assert!(looted_at_once(vec![killed(), blow(None, "Drudge")]));
+    assert!(!looted_at_once(vec![killed(), blow(None, "Rat")]));
+    assert!(!looted_at_once(vec![blow(Some(DRUDGE), "Drudge")]));
+    assert!(!looted_at_once(vec![
+        blow(Some(DRUDGE), "Drudge"),
+        blow(Some(RAT), "Rat"),
+        killed()
+    ]));
+}
+
+#[test]
 fn a_rare_corpse_goes_first_and_a_rare_is_taken_into_the_kept_slots() {
     let mut inv = inventory(20);
     inv.packs = vec![Pack {
