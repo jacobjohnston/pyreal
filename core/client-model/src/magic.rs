@@ -1663,6 +1663,9 @@ pub struct MagicState {
     /// for after it yet answered by the acknowledgement that ends an action, nor given up on
     /// ([`MagicState::still_casting`]).
     pub casting: bool,
+    /// How many casts the player's own clicks and keys have sent, none of a plugin's or
+    /// automation's among them.
+    pub hand_casts: u64,
     /// How many of the casts asked for are still waiting on their answer.
     pub casts_unanswered: u32,
     /// When the cast in progress was first seen being cast.

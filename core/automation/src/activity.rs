@@ -400,6 +400,10 @@ pub trait Activity<C> {
     fn gives_way_to_heals(&self) -> bool {
         false
     }
+    /// Its want is a health emergency: its actions go even while the player casts by hand.
+    fn emergency(&self, _: &View<'_>) -> bool {
+        false
+    }
     /// Its next action uses a kit or a potion, which changes no stance: it keeps its place while
     /// combat has the turn because no heal is landing.
     fn next_is_kit_or_potion(&self) -> bool {

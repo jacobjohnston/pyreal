@@ -1139,6 +1139,8 @@ pub struct Native {
     hurt_at: Option<f64>,
     /// When a cast none of automation's was last seen under way: the player's.
     player_cast_at: Option<f64>,
+    /// The player's casts by hand counted at the last frame.
+    hand_casts: u64,
     /// Items automation sent out of the main pack since the shell last asked.
     moved_out: Vec<u32>,
     /// Requests asked since the last tick, each carried out once.
@@ -1650,6 +1652,7 @@ impl Native {
             deaths: deaths::DeathCount::default(),
             hurt_at: None,
             player_cast_at: None,
+            hand_casts: 0,
             moved_out: Vec::new(),
             asks,
             frames: None,
@@ -3613,7 +3616,12 @@ impl Native {
         self.trace_step(printed);
         self.timed_step(frame);
         self.per_day_step(frame);
-        if frame.world.magic.casting && !actions.casting(NATIVE) {
+        let by_hand = frame.world.magic.hand_casts > self.hand_casts;
+        self.hand_casts = frame.world.magic.hand_casts;
+        if by_hand {
+            self.engine.note_hand_cast();
+        }
+        if by_hand || (frame.world.magic.casting && !actions.casting(NATIVE)) {
             self.player_cast_at = Some(frame.local_time);
         }
         self.observe(frame);
@@ -4652,6 +4660,7 @@ impl Native {
                 .map(|p| crate::places::heading(&p) as f32);
         }
         obs.airborne = frame.body.is_some_and(|b| b.airborne);
+        obs.on_foot = frame.body.is_some_and(|b| b.on_foot);
         obs.position = frame.places.player().map(|p| Place {
             cell: p.cell.0,
             x: p.frame.origin.x,

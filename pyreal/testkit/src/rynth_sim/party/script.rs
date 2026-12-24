@@ -240,6 +240,15 @@ impl Until {
     }
 }
 
+/// A movement key a script holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    Forward,
+    Back,
+    Left,
+    Right,
+}
+
 /// What a player does, as the scripts write it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Act {
@@ -273,6 +282,9 @@ pub enum Act {
     Fight(Option<(String, Option<u32>)>),
     /// `go <cell> <x> <y> <z>`: walk there by the client's journey planner.
     Go(String),
+    /// `hold <key>`, `release <key>`: a movement key pressed and let go by hand: `forward`,
+    /// `back`, `left` or `right` (the turning keys).
+    Key(Way, bool),
     /// `journey <cell>`: go there by the planner, through portals too.
     Journey(u32),
     /// `navigate <ns> <ew> [<up> [<cell>]]`: Navigate to those map coordinates, north and east
@@ -344,6 +356,16 @@ impl Act {
                 Self::Fight(Some((whom.into(), spell)))
             }
             "go" => Self::Go(named(rest)?),
+            "hold" | "release" => {
+                let way = match rest {
+                    "forward" => Way::Forward,
+                    "back" => Way::Back,
+                    "left" => Way::Left,
+                    "right" => Way::Right,
+                    _ => return Err(format!("\"{rest}\" is no movement key")),
+                };
+                Self::Key(way, verb == "hold")
+            }
             "journey" => Self::Journey(
                 u32::from_str_radix(rest.trim_start_matches("0x"), 16)
                     .map_err(|_| format!("{rest} is no cell"))?,
@@ -433,6 +455,9 @@ mod tests {
         assert_eq!(Act::parse("press patrol"), Ok(Act::Press(false)));
         assert!(Act::parse("press").is_err());
         assert!(Act::parse("press combat").is_err());
+        assert_eq!(Act::parse("hold left"), Ok(Act::Key(Way::Left, true)));
+        assert_eq!(Act::parse("release left"), Ok(Act::Key(Way::Left, false)));
+        assert!(Act::parse("hold up").is_err());
         assert!(Act::parse("dance").is_err());
         assert!(Until::parse("trade maybe").is_err());
     }

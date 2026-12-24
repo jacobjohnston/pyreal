@@ -66,7 +66,7 @@ pub const ALL: &[Scenario] = &[
     },
     Scenario {
         name: "player-takes-the-controls",
-        about: "The player moves the character for 6 s in the middle of a fight: the engine holds while they do and fights on after.",
+        about: "The player moves the character for 6 s in the middle of a fight: Auto-Combat attacks while they do and fights on after.",
         features: &[F::Combat],
         activities: &[],
         rows: &["session:57"],
@@ -846,15 +846,9 @@ fn player_takes_the_controls(pace: &Pace) -> Report {
     sim.run_until(240.0, |s| {
         ids.iter().all(|id| !s.world.mobs.contains_key(id))
     });
-    let held = sim.metrics.held;
     sim.check(
-        "the engine held while the player moved",
-        held >= 5.0,
-        format!("{held:.1} s held"),
-    );
-    sim.check(
-        "no attack went out while the player moved",
-        during == 0,
+        "attacks went out while the player moved",
+        during > 0,
         format!("{during} attacks"),
     );
     let kills = sim.metrics.kills;

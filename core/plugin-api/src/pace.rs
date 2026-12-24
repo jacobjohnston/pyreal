@@ -10,8 +10,12 @@ pub const CHAT_LINES: usize = 3;
 /// The window [`CHAT_LINES`] counts over, in seconds.
 pub const CHAT_WINDOW_SECS: f64 = 3.0;
 /// Seconds after the player moves the character themselves during which automated movement (and,
-/// for the native engine, casting) waits: RynthAi's PlayerHoldMaxMs.
+/// for the native engine, casting outside a fight) waits. The rule is Pyreal's own: RynthAi's 3 s
+/// holds follow a shortcut press and a cast by hand, and none follows the player's movement.
 pub const PLAYER_YIELD_SECS: f64 = 3.0;
+/// Seconds after the player's last cast by hand during which RynthSuite starts nothing but an
+/// emergency heal, so that their next cast is not refused as too busy (RynthAi's `HandCastHoldMs`).
+pub const HAND_CAST_SECS: f64 = 3.0;
 /// Whether the player's game actions that move nothing (a cast, an attack, a use, a target chosen,
 /// a click on the world) start that wait too. Off, only the player's movement of the character does.
 /// Moving the camera alone never starts it.

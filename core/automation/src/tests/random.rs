@@ -226,7 +226,9 @@ fn random_runs_keep_every_rule_of_the_controller() {
                     "{ctx}: sent while the player was away"
                 );
             }
-            if a.kind.yields_to_player() {
+            // Auto-Combat's own attacks go on while the player moves.
+            let fights = f == BotFeature::Combat && a.domain == Some(AutoDomain::Combat);
+            if a.kind.yields_to_player() && !fights {
                 if let Some(t) = last_takeover {
                     assert!(
                         now - t >= crate::player_yield(),

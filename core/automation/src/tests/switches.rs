@@ -169,7 +169,6 @@ fn the_players_movement_takes_the_controls_and_hands_them_back() {
     for kind in [
         ActionKind::Move,
         ActionKind::Cast,
-        ActionKind::Attack,
         ActionKind::Recall,
         ActionKind::Mode,
     ] {
@@ -183,7 +182,7 @@ fn the_players_movement_takes_the_controls_and_hands_them_back() {
         assert_eq!(r.auto.hold(), Some(Hold::PlayerHasControls), "{kind:?}");
         assert_eq!(
             r.auto.status().line,
-            "You have the controls. Automated movement and casting wait a few seconds."
+            "You have the controls. Automated movement, and casting outside a fight, wait a few seconds."
         );
         assert_eq!(r.auto.status().held, Some(Held::Controls));
         r.after(2.8);
@@ -205,6 +204,98 @@ fn the_players_movement_takes_the_controls_and_hands_them_back() {
         assert_eq!(said.len(), 1, "{kind:?}: {said:?}");
         assert!(said[0].starts_with("You took the controls: "), "{said:?}");
     }
+}
+
+/// `kind` in Auto-Combat's own domain, as its stances, casts and attacks are.
+fn fight(kind: ActionKind, what: &str) -> crate::Action<String> {
+    crate::Action {
+        domain: Some(pyreal_plugin_api::AutoDomain::Combat),
+        ..action(kind, what)
+    }
+}
+
+#[test]
+fn auto_combat_fights_on_while_the_player_moves() {
+    for a in [
+        fight(ActionKind::Mode, "into the combat stance"),
+        fight(ActionKind::Use, "taking up the wand").yielding(),
+        fight(ActionKind::Move, "turning to face a drudge"),
+        fight(ActionKind::Cast, "casting at a drudge"),
+        fight(ActionKind::Attack, "attacking a drudge"),
+    ] {
+        let what = a.what.clone();
+        let mut r = Rig::new();
+        r.add(
+            TestActivity::new("a", Priority::Combat, Some(BotFeature::Combat)),
+            Some("a drudge is near"),
+            Some(a),
+        );
+        r.on(BotFeature::Combat).unwrap();
+        // The player runs the whole time.
+        r.auto.note_input(InputKind::Movement);
+        r.tick();
+        assert_eq!(r.world.sent.len(), 1, "{what}: at once");
+        r.auto.note_input(InputKind::Movement);
+        r.after(0.5);
+        assert_eq!(r.world.count("halt"), 0, "{what}: not stopped");
+        r.world.answer_last(Ok(()));
+        for _ in 0..3 {
+            r.auto.note_input(InputKind::Movement);
+            r.after(1.0);
+        }
+        assert!(r.world.sent.len() > 1, "{what}: and again");
+        assert!(r.auto.player_has_controls(), "{what}: walks still wait");
+    }
+}
+
+#[test]
+fn only_auto_combat_fights_on_while_the_player_moves() {
+    let mut r = Rig::new();
+    r.add(
+        TestActivity::new("a", Priority::Errands, Some(BotFeature::Macros)),
+        Some("go"),
+        Some(fight(ActionKind::Cast, "casting at a drudge")),
+    );
+    r.on(BotFeature::Macros).unwrap();
+    r.auto.note_input(InputKind::Movement);
+    r.tick();
+    assert!(r.world.sent.is_empty());
+    assert_eq!(r.auto.hold(), Some(Hold::PlayerHasControls));
+}
+
+#[test]
+fn a_fights_walk_waiting_for_the_player_does_not_keep_an_attack_waiting() {
+    let mut r = Rig::new();
+    let a = r.add(
+        TestActivity::new("a", Priority::Combat, Some(BotFeature::Combat)).heals_first(),
+        Some("a drudge is near"),
+        Some(action(ActionKind::Move, "stepping up to a drudge")),
+    );
+    r.on(BotFeature::Combat).unwrap();
+    r.auto.note_input(InputKind::Movement);
+    r.tick();
+    assert!(r.world.sent.is_empty(), "the walk waits");
+    a.borrow_mut().repeat = Some(fight(ActionKind::Attack, "attacking a mosswart"));
+    for _ in 0..3 {
+        r.auto.note_input(InputKind::Movement);
+        r.after(0.5);
+    }
+    assert_eq!(r.world.whats(), ["attacking a mosswart"]);
+    // A walk still wanted is held with one line, however often it is chosen again.
+    a.borrow_mut().repeat = Some(action(ActionKind::Move, "stepping up to a drudge"));
+    r.world.answer_last(Ok(()));
+    for _ in 0..10 {
+        r.auto.note_input(InputKind::Movement);
+        r.after(0.5);
+    }
+    assert_eq!(r.world.sent.len(), 1);
+    let held = r
+        .auto
+        .log()
+        .lines()
+        .filter(|l| l.text.contains("while you have the controls"))
+        .count();
+    assert_eq!(held, 2, "once for each walk");
 }
 
 #[test]
@@ -567,4 +658,97 @@ fn a_stop_because_ends_the_run_saying_why() {
     r.auto.resume();
     r.tick();
     assert_eq!(r.auto.phase(), Phase::Stopped(why.into()));
+}
+
+#[test]
+fn an_action_waiting_for_the_player_gives_its_turn_to_a_fight() {
+    let mut r = Rig::new();
+    let heal = r.add(
+        TestActivity::new("heal", Priority::Vitals, Some(BotFeature::SelfBuff)).heals_first(),
+        Some("health is low"),
+        Some(action(ActionKind::Cast, "casting Heal Self")),
+    );
+    let fight_ = r.add(
+        TestActivity::new("fight", Priority::Combat, Some(BotFeature::Combat)).heals_first(),
+        None,
+        Some(fight(ActionKind::Attack, "attacking a mosswart")),
+    );
+    r.on(BotFeature::Combat).unwrap();
+    r.on(BotFeature::SelfBuff).unwrap();
+    r.auto.note_input(InputKind::Movement);
+    r.after(0.1);
+    assert!(r.world.whats().is_empty(), "the heal waits");
+    // With a monster to fight, the heal still waits and the fight goes on.
+    fight_.borrow_mut().want = Some("a mosswart is near".into());
+    r.after(0.1);
+    r.after(0.1);
+    assert_eq!(r.world.whats(), ["attacking a mosswart"]);
+    assert_eq!(heal.borrow().answers.len(), 1, "it gave way once");
+    r.world.answer_last(Ok(()));
+    r.after(0.1);
+    // The hold over, the heal is first again.
+    r.after(3.0);
+    r.world.answer_last(Ok(()));
+    r.after(0.1);
+    r.after(0.1);
+    assert!(
+        r.world.whats().contains(&"casting Heal Self".to_owned()),
+        "{:?}",
+        r.world.whats()
+    );
+}
+
+#[test]
+fn nothing_starts_until_3_seconds_after_the_players_last_cast_by_hand() {
+    for kind in [
+        ActionKind::Attack,
+        ActionKind::Cast,
+        ActionKind::Mode,
+        ActionKind::Move,
+        ActionKind::Use,
+        ActionKind::PickUp,
+    ] {
+        let mut r = Rig::new();
+        r.add(
+            TestActivity::new("a", Priority::Combat, Some(BotFeature::Combat)).heals_first(),
+            Some("a drudge is near"),
+            Some(fight(kind, "going on")),
+        );
+        r.on(BotFeature::Combat).unwrap();
+        // Three casts two seconds apart: one wait, to 3 seconds after the last.
+        for _ in 0..3 {
+            r.auto.note_hand_cast();
+            r.tick();
+            r.after(1.9);
+            assert!(r.world.sent.is_empty(), "{kind:?}");
+            assert_eq!(r.auto.hold(), Some(Hold::HandCast), "{kind:?}");
+            assert!(!r.auto.player_has_controls(), "{kind:?}: a wait of its own");
+        }
+        assert_eq!(
+            r.auto.status().line,
+            "You are casting by hand. Automation waits until 3 seconds after your last cast."
+        );
+        r.after(1.2);
+        r.after(0.1);
+        assert_eq!(r.world.sent.len(), 1, "{kind:?}");
+        let said = r
+            .auto
+            .log()
+            .lines()
+            .filter(|l| l.text.starts_with("You are casting by hand"))
+            .count();
+        assert_eq!(said, 1, "{kind:?}");
+    }
+}
+
+#[test]
+fn a_cast_by_hand_stops_a_walk_in_flight_and_leaves_an_attack_to_its_answer() {
+    for (kind, halts) in [(ActionKind::Move, 1), (ActionKind::Attack, 0)] {
+        let (mut r, _) = rig_with(kind);
+        r.tick();
+        assert_eq!(r.world.sent.len(), 1);
+        r.auto.note_hand_cast();
+        r.after(0.1);
+        assert_eq!(r.world.count("halt"), halts, "{kind:?}");
+    }
 }

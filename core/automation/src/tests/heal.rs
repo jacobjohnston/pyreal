@@ -1661,6 +1661,21 @@ fn under_the_emergency_line_out_of_the_magic_stance_a_kit_or_potion_comes_first(
 }
 
 #[test]
+fn only_an_emergency_heal_goes_while_the_player_casts_by_hand() {
+    let mut c = with_kits();
+    // Under Heal At and over the emergency line of 30.
+    c.health = (160, 400);
+    let mut r = rig_with(&c, no_failsafe());
+    r.auto.note_hand_cast();
+    r.run(2.5, 0.5);
+    assert!(commands(&r).is_empty(), "{:?}", commands(&r));
+    c.health = (100, 400);
+    set(&mut r, &c);
+    r.after(0.1);
+    assert_eq!(commands(&r).len(), 1, "within the wait");
+}
+
+#[test]
 fn stamina_to_health_goes_first_under_its_line_while_stamina_is_over_its_share() {
     let mut c = with_kits();
     knows_stamina_to_health(&mut c);

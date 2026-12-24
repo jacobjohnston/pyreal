@@ -2681,6 +2681,8 @@ impl PluginRun {
         // The plugins' own windows are kept on a screen of this size, one pixel to one.
         run.host
             .set_immediate_screen(IMMEDIATE_SCREEN.0, IMMEDIATE_SCREEN.1, 1.0);
+        // The engine reads the frame time alone, so the machine's load never moves its clock.
+        run.host.set_automation_steady(true);
         run
     }
 

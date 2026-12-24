@@ -625,6 +625,8 @@ impl Client {
         me.pwd.name = "Alba".to_owned();
         world.tables.weenies.insert(PLAYER, me);
         c.install(plugin_host(Vec::new()));
+        // The engine reads the frame time alone, so the machine's load never moves its clock.
+        c.host().set_automation_steady(true);
         c.frames(2);
         c.host()
             .ask_automation(pyreal_plugin_host::automation::Ask::Switch(

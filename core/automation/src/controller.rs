@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use pyreal_plugin_api::pace::{chat_line_fits, PLAYER_ACTIONS_TAKE_CONTROLS, PLAYER_YIELD_SECS};
+use pyreal_plugin_api::pace::{
+    chat_line_fits, HAND_CAST_SECS, PLAYER_ACTIONS_TAKE_CONTROLS, PLAYER_YIELD_SECS,
+};
 use pyreal_plugin_api::{
     gate, AutoDomain, BotFeature, Gate, GateContext, LogCat, Reason, WorldPolicy,
 };
@@ -32,8 +34,9 @@ pub use lease::{Lease, LeaseNews};
 /// Said once a session when Boost Nav Priority keeps a fight or a corpse waiting behind a route.
 pub const BOOST_NAV_NOTICE: &str = "Boost Nav Priority pauses combat and looting while following a route. Turn it off to hunt along the way.";
 
-/// How long movement and casting wait after the player's last input that takes the controls
-/// ([`PLAYER_YIELD_SECS`], RynthAi's PlayerHoldMaxMs); each new input asks again.
+/// How long movement, and casting outside a fight, wait after the player's last input that takes
+/// the controls ([`PLAYER_YIELD_SECS`]); each new input asks again. The rule is Pyreal's own:
+/// RynthAi waits for no movement of the player's.
 #[must_use]
 pub fn player_yield() -> Duration {
     Duration::from_secs_f64(PLAYER_YIELD_SECS)
@@ -148,8 +151,10 @@ impl PlayerInput {
 /// Why the chosen activity isn't acting this tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hold {
-    /// The player has the controls (movement and casting wait).
+    /// The player has the controls (movement, and casting outside a fight, wait).
     PlayerHasControls,
+    /// The player is casting by hand.
+    HandCast,
     /// Its kind of action has reached its rate limit.
     RateLimited(ActionKind),
 }
@@ -163,7 +168,8 @@ struct Pending<C> {
     by: Hold,
 }
 
-/// A held action older than this is chosen afresh once the player's hold ends.
+/// A held action older than this is chosen afresh once the player's hold ends, and a fight's walk
+/// during it.
 const STALE: Duration = Duration::from_secs(1);
 
 /// The least time between two pieces of work beside the turn, across the activities.
@@ -284,6 +290,10 @@ pub struct Automation<W: World> {
     controls_at: Option<Duration>,
     /// The player took the controls since the last tick: a yielding action in flight gives way.
     took_controls: bool,
+    /// When the player last cast by hand, while automation waits for it.
+    hand_cast_at: Option<Duration>,
+    /// They cast since the last tick: a walk in flight stops.
+    cast_by_hand: bool,
     log_out_at: Option<Duration>,
     signals: BTreeSet<Signal>,
     watchdog: Watchdog,
@@ -314,6 +324,9 @@ pub struct Automation<W: World> {
     heals_yield: bool,
     /// Since when each activity has wanted a turn and not had one.
     starving: BTreeMap<usize, Duration>,
+    /// Those whose action waits for the player while Auto-Combat has something to fight: their
+    /// turns are its until the player's hold ends.
+    sidelined: BTreeSet<usize>,
     /// When Auto-Combat last attacked or cast: its target is locked a few seconds after.
     fought_at: Option<Duration>,
     /// Work beside the turn under way, and when the last was sent.
@@ -383,6 +396,8 @@ impl<W: World> Automation<W> {
             last_input: None,
             controls_at: None,
             took_controls: false,
+            hand_cast_at: None,
+            cast_by_hand: false,
             log_out_at: None,
             signals: BTreeSet::new(),
             log,
@@ -401,6 +416,7 @@ impl<W: World> Automation<W> {
             heal_hold: holds::HealHold::default(),
             heals_yield: false,
             starving: BTreeMap::new(),
+            sidelined: BTreeSet::new(),
             fought_at: None,
             background: None,
             background_at: None,
@@ -965,6 +981,27 @@ impl<W: World> Automation<W> {
         }
     }
 
+    /// The player cast a spell by hand: nothing but an emergency heal starts until a few seconds
+    /// after the last one, as in RynthAi, so that their next is not refused as too busy.
+    pub fn note_hand_cast(&mut self) {
+        if self.hand_cast_at.is_none() && !self.on.is_empty() {
+            self.detail(
+                LineKind::Note,
+                "You are casting by hand, so automation waits until 3 seconds after your last cast.",
+            );
+        }
+        self.hand_cast_at = Some(self.clock.now());
+        self.cast_by_hand = true;
+    }
+
+    /// Whether activity `i`'s action waits for the player's casts by hand.
+    fn waits_for_hand_cast(&self, i: usize, action: &Action<W::Command>, view: &View<'_>) -> bool {
+        self.hand_cast_at.is_some()
+            && (action.waits_for_player()
+                || matches!(action.kind, ActionKind::Use | ActionKind::PickUp))
+            && !self.slots[i].activity.emergency(view)
+    }
+
     /// The player's hold is over, and nothing waits on it.
     fn end_controls(&mut self) {
         self.controls_at = None;
@@ -1028,6 +1065,7 @@ impl<W: World> Automation<W> {
     fn tick_inner(&mut self, world: &mut W) {
         let now = self.clock.now();
         let took_controls = std::mem::take(&mut self.took_controls);
+        let cast_by_hand = std::mem::take(&mut self.cast_by_hand);
         let mut obs = world.observe();
         obs.wall = Some(self.clock.wall());
         let (slots, on) = (&self.slots, &self.on);
@@ -1095,6 +1133,12 @@ impl<W: World> Automation<W> {
             .is_some_and(|t| now.saturating_sub(t) >= player_yield())
         {
             self.end_controls();
+        }
+        if self
+            .hand_cast_at
+            .is_some_and(|t| now.saturating_sub(t).as_secs_f64() >= HAND_CAST_SECS)
+        {
+            self.hand_cast_at = None;
         }
         let (on, away, resting) = (&self.on, &self.away, &self.resting);
         let running = |f| on.contains(&f) && !away.contains(&f) && !resting.contains_key(&f);
@@ -1176,7 +1220,10 @@ impl<W: World> Automation<W> {
         }
         self.heal_turn(&mut obs, now);
         if took_controls {
-            self.yield_to_player(world, &obs, now);
+            self.yield_to_player(world, &obs, now, |fl| fl.yields);
+        }
+        if cast_by_hand {
+            self.yield_to_player(world, &obs, now, |fl| fl.kind == ActionKind::Move);
         }
         self.let_go(world, &obs, now);
         self.give_way(world, &obs, now);
@@ -1316,10 +1363,22 @@ impl<W: World> Automation<W> {
         a.feature() == Some(BotFeature::Combat) && a.priority() == Priority::Combat
     }
 
+    /// Whether activity `i`'s action waits while the player has the controls. Auto-Combat's
+    /// stances, wields, turns, casts and attacks go on, as in RynthAi; its walks wait.
+    fn waits_for_player(&self, i: usize, action: &Action<W::Command>) -> bool {
+        action.waits_for_player() && !(self.fights(i) && action.domain == Some(AutoDomain::Combat))
+    }
+
     /// An action in flight that waits for the player stops when the player takes the controls,
     /// and goes again once the hold ends.
-    fn yield_to_player(&mut self, world: &mut W, obs: &Observation, now: Duration) {
-        let Some(fl) = self.in_flight.take_if(|fl| fl.yields) else {
+    fn yield_to_player(
+        &mut self,
+        world: &mut W,
+        obs: &Observation,
+        now: Duration,
+        stops: impl Fn(&InFlight) -> bool,
+    ) {
+        let Some(fl) = self.in_flight.take_if(|fl| stops(fl)) else {
             return;
         };
         world.halt();
@@ -2076,7 +2135,9 @@ impl<W: World> Automation<W> {
                 continue;
             };
             // A stance change beside the turn waits for the player too.
-            if action.waits_for_player() && self.controls_at.is_some() {
+            if (self.waits_for_player(i, &action) && self.controls_at.is_some())
+                || self.waits_for_hand_cast(i, &action, &view)
+            {
                 self.slots[i]
                     .activity
                     .background_answered(&Answer::Refused(PLAYER_TOOK_OVER.into()), &view);
@@ -2240,6 +2301,14 @@ impl<W: World> Automation<W> {
         }
         let looting = wants.iter().flatten().any(|w| w.looting);
         self.looting = looting;
+        let to_fight = (0..wants.len()).any(|i| wants[i].is_some() && self.fights(i));
+        if self.controls_at.is_none() || !to_fight {
+            self.sidelined.clear();
+        } else if let Some(p) = &self.pending {
+            if p.by == Hold::PlayerHasControls && !self.fights(p.slot) {
+                self.sidelined.insert(p.slot);
+            }
+        }
         let mut best: Option<(usize, Rank, String, bool)> = None;
         let mut whys: BTreeMap<usize, String> = BTreeMap::new();
         let mut ranks: BTreeMap<usize, Rank> = BTreeMap::new();
@@ -2248,6 +2317,7 @@ impl<W: World> Automation<W> {
                 continue;
             }
             match want {
+                Some(_) if self.sidelined.contains(&i) => {}
                 Some(w) => {
                     let rank = self.rank(i, w, looting);
                     ranks.insert(i, rank);
@@ -2313,12 +2383,20 @@ impl<W: World> Automation<W> {
             let higher = best
                 .as_ref()
                 .filter(|(j, bp, _, _)| {
-                    *j != p.slot && (bp.priority, bp.after) < (mine.priority, mine.after)
+                    *j != p.slot
+                        && (self.sidelined.contains(&p.slot)
+                            || (bp.priority, bp.after) < (mine.priority, mine.after))
                 })
                 .map(|(j, ..)| *j);
-            let stale = p.by == Hold::PlayerHasControls
-                && self.controls_at.is_none()
-                && now.saturating_sub(p.since) >= STALE;
+            // A fight's held walk is chosen again while the player still has the controls: there
+            // may be something to attack by now.
+            let fight_goes_on = self.controls_at.is_some() && self.fights(p.slot);
+            let over = match p.by {
+                Hold::PlayerHasControls => self.controls_at.is_none() || fight_goes_on,
+                Hold::HandCast => self.hand_cast_at.is_none(),
+                Hold::RateLimited(_) => false,
+            };
+            let stale = over && now.saturating_sub(p.since) >= STALE;
             if higher.is_none() && !stale {
                 self.current = Some(p.slot);
                 self.slots[p.slot].state = ActivityState::Running;
@@ -2333,12 +2411,19 @@ impl<W: World> Automation<W> {
                     self.slots[j].activity.name()
                 ),
                 None => format!(
-                    "{name}: {} is chosen again after you had the controls.",
-                    p.action.what
+                    "{name}: {} is chosen again after {}.",
+                    p.action.what,
+                    if p.by == Hold::HandCast {
+                        "you cast by hand"
+                    } else {
+                        "you had the controls"
+                    }
                 ),
             };
-            self.detail_of(p.slot, LineKind::Decision, &text);
-            self.waiting = None;
+            if higher.is_some() || !fight_goes_on {
+                self.detail_of(p.slot, LineKind::Decision, &text);
+                self.waiting = None;
+            }
             let why = if higher.is_some() {
                 GAVE_WAY
             } else {
@@ -2463,7 +2548,10 @@ impl<W: World> Automation<W> {
                 return;
             }
         }
-        let held = if action.waits_for_player() && self.controls_at.is_some() {
+        let yields = self.waits_for_player(i, &action);
+        let held = if self.waits_for_hand_cast(i, &action, &view) {
+            Some(Hold::HandCast)
+        } else if yields && self.controls_at.is_some() {
             Some(Hold::PlayerHasControls)
         } else if !self.settings.rates.ready(action.kind, now) {
             Some(Hold::RateLimited(action.kind))
@@ -2474,6 +2562,9 @@ impl<W: World> Automation<W> {
             self.say_wait(match by {
                 Hold::PlayerHasControls => {
                     format!("{name} holds {} while you have the controls.", action.what)
+                }
+                Hold::HandCast => {
+                    format!("{name} holds {} while you cast by hand.", action.what)
                 }
                 Hold::RateLimited(kind) => format!(
                     "{name} waits a moment before the next {}: {}.",
@@ -2516,7 +2607,7 @@ impl<W: World> Automation<W> {
                     sent: now,
                     timeout: action.timeout,
                     routine: action.is_routine(),
-                    yields: action.waits_for_player(),
+                    yields,
                     kind: action.kind,
                     what: action.what,
                 });
@@ -2929,7 +3020,11 @@ impl<W: World> Automation<W> {
         let name = self.slots[i].activity.name();
         match self.hold {
             Some(Hold::PlayerHasControls) => {
-                return "You have the controls. Automated movement and casting wait a few seconds."
+                return "You have the controls. Automated movement, and casting outside a fight, wait a few seconds."
+                    .to_owned()
+            }
+            Some(Hold::HandCast) => {
+                return "You are casting by hand. Automation waits until 3 seconds after your last cast."
                     .to_owned()
             }
             Some(Hold::RateLimited(kind)) => {

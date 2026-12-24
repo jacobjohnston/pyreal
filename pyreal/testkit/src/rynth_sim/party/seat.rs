@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 
 use super::super::{build_app, clock, server_addr, RunPaths, Scenario, SIM_HOST, SIM_PORT};
 use super::navigate::Navigating;
-use super::script::{Act, Player, Until};
+use super::script::{Act, Player, Until, Way};
 
 /// The client's requests go by this name of the world.
 pub const WORLD: &str = "Sim";
@@ -615,8 +615,13 @@ fn act(
         }
         Act::Cast(spell, who) => {
             let who = id(who)?;
-            s.asks.push(UiRequest::Select(who));
-            s.asks.push(UiRequest::CastSpell { spell_id: *spell });
+            // As a click on the spell bar: the player's own, not a hook's.
+            for r in [
+                UiRequest::Select(who),
+                UiRequest::CastSpell { spell_id: *spell },
+            ] {
+                let _ = app.run_request(r, pyreal_primitives::LocalTime(t), &mut |_| {});
+            }
         }
         Act::Attack(who) => swing(&mut s.asks, id(who)?),
         Act::Fight(whom) => {
@@ -627,6 +632,20 @@ fn act(
             }
             script.fight.clone_from(whom);
             script.fight_next = t;
+        }
+        Act::Key(way, down) => {
+            use pyreal_client_contract::actions::{movement as m, Action};
+            let key = match way {
+                Way::Forward => m::MOVE_FORWARD,
+                Way::Back => m::MOVE_BACKWARD,
+                Way::Left => m::TURN_LEFT,
+                Way::Right => m::TURN_RIGHT,
+            };
+            app.inject_action(if *down {
+                Action::begin(key)
+            } else {
+                Action::end(key)
+            });
         }
         Act::Go(place) => s.walk_to = Some(TravelTarget::Place(position(place)?)),
         Act::Journey(cell) => {

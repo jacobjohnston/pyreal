@@ -1150,6 +1150,12 @@ feedback,channel: 0x1A, text},
                             // nothing, so "handled" is not "cast" and the two are counted apart.
                             if req.0.len() > sent {
                                 self.stats.spells_cast += 1;
+                                if matches!(
+                                    from,
+                                    SelectionSource::Mouse | SelectionSource::Keyboard
+                                ) {
+                                    game.magic.hand_casts += 1;
+                                }
                                 // **The free-hands-and-cast step's first statement.**
                                 //
                                 // Retail obtains the viewport's command interpreter

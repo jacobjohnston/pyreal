@@ -2,6 +2,7 @@
 //! requests reach it once each, the player's input holds its casting, its log opens for each
 //! character, and Auto-Buff and Recharge Items work through the host's own actions.
 
+use pyreal_automation::controller::Hold;
 use pyreal_automation::{InputKind, LineKind, Phase};
 use pyreal_plugin_api::{BotFeature, BotRule, PolicyOrigin, PolicySource, WorldPolicy};
 use pyreal_plugin_host::automation::Ask;
@@ -148,7 +149,7 @@ fn the_players_movement_holds_casting_a_few_seconds() {
     let status = run.host().automation().expect("engine").status();
     assert_eq!(
         status.line,
-        "You have the controls. Automated movement and casting wait a few seconds."
+        "You have the controls. Automated movement, and casting outside a fight, wait a few seconds."
     );
     assert_eq!(status.held, Some(pyreal_automation::Held::Controls));
     run.advance(13.0);
@@ -183,6 +184,30 @@ fn a_player_who_attacks_casts_or_turns_the_camera_standing_still_takes_no_contro
 }
 
 #[test]
+fn a_spell_the_player_casts_by_hand_holds_automations_casts_for_three_seconds() {
+    let mut run = caster_run();
+    run.host()
+        .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
+    for _ in 0..200 {
+        run.advance(0.1);
+        if !casts(&run).is_empty() {
+            break;
+        }
+    }
+    assert_eq!(casts(&run).len(), 1, "{:?}", run.sent());
+    let engine_hold = |run: &mut PluginRun| run.host().automation().expect("engine").engine.hold();
+    // The first of three buffs is its own and starts no wait; the player casts after it.
+    assert_ne!(engine_hold(&mut run), Some(Hold::HandCast));
+    run.player_casts(2);
+    assert_eq!(casts(&run).len(), 2, "{:?}", run.sent());
+    run.advance(2.8);
+    assert_eq!(casts(&run).len(), 2, "{:?}", run.sent());
+    assert_eq!(engine_hold(&mut run), Some(Hold::HandCast));
+    run.advance(8.0);
+    assert_eq!(casts(&run).len(), 4, "the other two: {:?}", run.sent());
+}
+
+#[test]
 fn a_player_who_keeps_moving_keeps_the_hold_until_three_seconds_after_stopping() {
     let mut run = caster_run();
     run.host()
@@ -196,7 +221,7 @@ fn a_player_who_keeps_moving_keeps_the_hold_until_three_seconds_after_stopping()
         assert_eq!(status.held, Some(pyreal_automation::Held::Controls));
     }
     assert!(casts(&run).is_empty(), "{:?}", run.sent());
-    // RynthAi holds at most 3 seconds for each ask of the player's turn (PlayerHoldMaxMs).
+    // The hold is 3 seconds from the last movement.
     run.player_keeps_moving(false);
     run.advance(2.5);
     assert!(casts(&run).is_empty(), "2.5 s after: {:?}", run.sent());

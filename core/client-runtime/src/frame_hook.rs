@@ -365,6 +365,8 @@ pub struct BodyMotion {
     pub pickup_secs: Option<f64>,
     /// It is off the ground: in a jump, or falling.
     pub airborne: bool,
+    /// It walks or runs, forward or back.
+    pub on_foot: bool,
 }
 
 impl BodyMotion {
@@ -379,6 +381,10 @@ impl BodyMotion {
             C::PICKUP | C::PICKUP5 | C::PICKUP10 | C::PICKUP15 | C::PICKUP20
         );
         Self {
+            on_foot: matches!(
+                forward,
+                C::WALK_FORWARD | C::WALK_BACKWARDS | C::RUN_FORWARD
+            ),
             stooping,
             motions_pending: driver.movement.motions_pending(),
             pickup_secs: if stooping {

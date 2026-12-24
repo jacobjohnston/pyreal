@@ -1416,11 +1416,9 @@ fn with_nothing_to_fight_the_character_goes_to_peace_unless_set_not_to() {
         f.character.stance = crate::Stance::Melee;
         f.set();
         on(&mut f);
-        // Not while the player has the controls.
+        // The player's movement holds back only its walks.
         f.engine.note_input(InputKind::Movement);
-        f.run(25);
-        assert!(f.commands().is_empty(), "{:?}", f.commands());
-        f.run(165);
+        f.run(190);
         let want: &[Command] = if peace_when_idle {
             &[Command::Fight(false)]
         } else {

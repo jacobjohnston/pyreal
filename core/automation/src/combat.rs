@@ -1617,6 +1617,8 @@ struct State {
     /// A monster hitting the character that nothing sent reaches, though the client sees it, to
     /// step up to once.
     blocked: BTreeSet<u32>,
+    /// Monsters stepped up to, until a blow lands on one or the fight takes it up anew.
+    stepped_up: BTreeSet<u32>,
     /// Debuffs on each monster, by id, until when.
     debuffed: BTreeMap<u32, BTreeMap<Debuff, Duration>>,
     /// Debuffs resisted or failed on each monster, to cast again.
@@ -1880,6 +1882,7 @@ pub fn auto_combat<C: From<Command> + 'static>(
         env_closer: BTreeMap::new(),
         env_blanks: None,
         blocked: BTreeSet::new(),
+        stepped_up: BTreeSet::new(),
         debuffed: BTreeMap::new(),
         retry: BTreeSet::new(),
         resisted: BTreeMap::new(),
@@ -2468,6 +2471,7 @@ impl State {
                 if word {
                     self.no_walks.remove(&id);
                     self.silent.remove(&id);
+                    self.stepped_up.remove(&id);
                 }
                 if let Some(t) = self.target.as_mut().filter(|t| t.id == id) {
                     t.spoke = now;
@@ -6117,6 +6121,9 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
             s.reach.remove(&m.id);
         }
         if s.target.as_ref().is_none_or(|t| t.id != m.id) {
+            // Taken up anew it may be stepped up to again; chosen again by the stall ladder, not.
+            let laddered = s.stall.is_some_and(|(id, ..)| id == m.id);
+            s.stepped_up.retain(|id| *id == m.id && laddered);
             let switched = s
                 .target
                 .as_ref()
@@ -6444,9 +6451,10 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
             && t.attacking
                 .is_some_and(|a| now.saturating_sub(a) >= UNREACHED_FOR);
         let on_you = s.hurting(m.id, now) || s.attacking_you(&m);
-        // A swing at one the character evades is stepped in with; one that hurts it is the stall
-        // ladder's.
-        let step_in = blank && on_you && (flies || !s.hurting(m.id, now));
+        // A swing at one the character evades is stepped in with, once; one that hurts it, or
+        // that the step brought no blow on, is the stall ladder's.
+        let step_in =
+            blank && on_you && (flies || !s.hurting(m.id, now)) && s.stepped_up.insert(m.id);
         if blank && !on_you {
             let leave = s.settings.leave_unreached;
             s.leave_for(
@@ -7009,6 +7017,13 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
             .as_ref()
             .is_some_and(|w| matches!(w.arm, Arm::Missile | Arm::Thrown))
         {
+            // The client sends no shot while the character runs, which says nothing of the monster.
+            if view.world.on_foot {
+                if let Some(tt) = s.target.as_mut() {
+                    tt.attacking = None;
+                }
+                return Step::Working;
+            }
             match s.back_aim(&m, view.world.position, view.world.heading, now) {
                 Aimed::Ready => {}
                 Aimed::Wait => return Step::Working,

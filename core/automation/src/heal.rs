@@ -3179,6 +3179,14 @@ impl<C: From<Command>> Activity<C> for AutoHeal {
         true
     }
 
+    fn emergency(&self, view: &View<'_>) -> bool {
+        let line = self.settings.emergency_line(Vital::Health);
+        view.world
+            .character
+            .as_deref()
+            .is_some_and(|c| under(c, Vital::Health, line))
+    }
+
     fn feature(&self) -> Option<BotFeature> {
         Some(BotFeature::Vitals)
     }

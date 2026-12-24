@@ -370,6 +370,46 @@ fn a_monster_hitting_you_that_no_swing_reaches_is_walked_up_to_not_swung_at_for_
     assert!(!logged(&f, "is left alone"));
 }
 
+/// The logged case: a Banderling Striker by a door strikes at the character, no swing at it is
+/// answered and the step up is cut short at once.
+#[test]
+fn a_step_up_that_brings_no_blow_is_not_made_again_and_the_stall_ladder_runs() {
+    let mut f = Fight::new(rules(vec![]), vec![monster(1, "Banderling Striker", 2.0)]);
+    f.field.monsters[0].in_sight = Some(true);
+    f.ghosts = vec![1];
+    f.refuse_walks = Some(crate::activity::INTERRUPTED.into());
+    let stood = f.field.monsters[0].place.expect("placed");
+    on(&mut f);
+    let peace = Command::Fight(false);
+    let mut ticks = 0;
+    while count(&f, &peace) == 0 && ticks < 600 {
+        // It strikes at the character, which evades it each time, and shifts on its feet.
+        if ticks % 34 == 0 {
+            f.event(CombatEvent::Evaded {
+                side: Side::Taken,
+                other: None,
+                name: "Banderling Striker".into(),
+            });
+            let x = stood.x + if ticks % 68 == 0 { 0.1 } else { 0.0 };
+            f.field.monsters[0].place = Some(Place { x, ..stood });
+        }
+        f.run(1);
+        ticks += 1;
+    }
+    let cmds = f.commands();
+    let walks = cmds
+        .iter()
+        .filter(|c| matches!(c, Command::Walk { .. }))
+        .count();
+    assert_eq!(walks, 1, "{cmds:?}");
+    assert!(logged(&f, "to peace and back"));
+    assert!(
+        ticks <= 250,
+        "to peace and back after {ticks} tenths of a second"
+    );
+    assert!(!logged(&f, "is left alone"));
+}
+
 #[test]
 fn an_attack_the_server_never_answers_is_cancelled_and_sent_again_after_six_seconds() {
     let mut f = Fight::new(rules(vec![]), vec![monster(1, "Drudge Skulker", 3.0)]);
@@ -2005,4 +2045,26 @@ fn a_monster_passed_over_keeps_no_hunt_waiting_though_it_hits_the_character() {
         }
         assert!(f.struck().is_empty(), "{what}: not fought");
     }
+}
+
+#[test]
+fn a_bow_waits_while_the_character_runs_and_the_monster_is_not_left_alone_for_it() {
+    let mut f = Fight::new(
+        CombatSettings {
+            weapon: Some("Longbow".into()),
+            ..rules(vec![])
+        },
+        vec![monster(1, "Drudge Skulker", 12.0)],
+    );
+    archer(&mut f, true);
+    f.field.ammo = vec![ammo(ARROWS, "Arrows", ARROW, 50, true)];
+    f.tough(1, 100_000);
+    f.world.obs.on_foot = true;
+    on(&mut f);
+    f.run(40);
+    assert!(f.struck().is_empty(), "{:?}", f.commands());
+    assert!(!logged(&f, "left alone"));
+    f.world.obs.on_foot = false;
+    f.run(10);
+    assert!(!f.struck().is_empty(), "{:?}", f.commands());
 }

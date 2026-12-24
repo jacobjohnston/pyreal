@@ -179,6 +179,8 @@ pub struct Observation {
     pub portal_too_soon: bool,
     /// The character is off the ground: in a jump, or falling.
     pub airborne: bool,
+    /// The character walks or runs: the client sends no shot until it stands.
+    pub on_foot: bool,
     /// The client is recalling the character after a death: nothing new starts until it lands.
     pub recalling: bool,
     /// The player's own trip from the interface's Travel is under way: automation waits until a
@@ -257,6 +259,7 @@ impl Default for Observation {
             arriving: false,
             portal_too_soon: false,
             airborne: false,
+            on_foot: false,
             recalling: false,
             travelling: false,
             fight: Fight::None,
