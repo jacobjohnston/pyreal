@@ -15,7 +15,9 @@ use crate::{ActionKind, Body, Command, InputKind, LineKind, Place, Stance};
 
 fn settings() -> FollowSettings {
     FollowSettings {
+        assist: true,
         buffs: vec!["Strength Other".into()],
+        take_portals: false,
         ..FollowSettings::default()
     }
 }
@@ -318,6 +320,7 @@ fn a_leader_out_of_view_is_followed_to_where_its_client_says_it_is() {
 #[test]
 fn following_waits_for_a_leader_out_of_reach_and_goes_on_when_it_is_back() {
     let mut s = run(150.0);
+    s.party.mates[0].in_view = false;
     s.after(0.1);
     assert_eq!(moves(&s), 0);
     assert_eq!(
@@ -327,6 +330,48 @@ fn following_waits_for_a_leader_out_of_reach_and_goes_on_when_it_is_back() {
     hamar_at(&mut s, 60.0);
     s.after(1.0);
     assert_eq!(moves(&s), 1, "back within the reach of 100 metres");
+}
+
+/// RynthAi's follow has no distance limit while the leader is in view.
+#[test]
+fn a_leader_in_view_is_followed_however_far_off_it_is() {
+    let mut s = run(150.0);
+    s.after(0.1);
+    assert!(matches!(last_command(&s), Command::Follow { .. }));
+    assert_eq!(doing(&s), "Following Hamar, 150 meters behind.");
+}
+
+/// One out of view with no word of its place is walked to where it was last seen, once, and then
+/// waited for; back in view it is followed again.
+#[test]
+fn a_leader_lost_from_view_is_walked_to_where_it_was_last_seen_and_waited_for_there() {
+    let mut s = FollowSample::new(
+        FollowSettings {
+            leader: Some("Hamar".into()),
+            ..settings()
+        },
+        40.0,
+    );
+    s.after(0.1);
+    // Neither a fellow nor in view any more: no longer among those about.
+    let hamar = s.party.mates.clone();
+    s.party.mates.clear();
+    s.after(0.1);
+    s.after(0.1);
+    match last_command(&s) {
+        Command::Walk { to, .. } => assert!((to.y - 136.0).abs() < 1e-3, "{to:?}"),
+        c => panic!("{c:?}"),
+    }
+    assert_eq!(doing(&s), "Walking to where Hamar was last seen.");
+    let n = moves(&s);
+    s.sample.serve();
+    s.after(5.0);
+    s.after(5.0);
+    assert_eq!(moves(&s), n, "there once");
+    assert_eq!(doing(&s), "Waiting to hear where Hamar is.");
+    s.party.mates = hamar;
+    s.after(0.1);
+    assert!(matches!(last_command(&s), Command::Follow { .. }));
 }
 
 #[test]
@@ -366,6 +411,7 @@ fn the_row_says_how_far_a_leader_out_of_reach_is_now() {
     s.after(0.1);
     assert!(doing(&s).starts_with("Waiting for a fellowship leader"));
     s.party.mates = vec![hamar(96.0, 96.0 + 150.0, 400)];
+    s.party.mates[0].in_view = false;
     for metres in [150.0, 140.0] {
         hamar_at(&mut s, metres);
         s.after(1.0);
@@ -425,7 +471,7 @@ fn a_leader_whose_client_goes_quiet_or_leaves_is_waited_for() {
     named.after(0.1);
     assert_eq!(
         doing(&named),
-        "Searching for Corwin. No match was found among fellowship members or your characters on other local clients."
+        "Searching for Corwin. No match was found nearby, among fellowship members or among your characters on other local clients."
     );
     assert_eq!(moves(&named), 0);
 }
@@ -969,6 +1015,16 @@ fn the_row_says_its_settings_and_what_it_is_doing() {
     let row = st.feature(BotFeature::Follow).expect("row");
     assert_eq!(
         row.report.settings.as_deref(),
+        Some("Follows the fellowship's leader, or your character that leads, within 3 meters."),
+        "assist starts off"
+    );
+    let assists = FollowSample::new(settings(), 20.0);
+    assert_eq!(
+        assists
+            .status()
+            .feature(BotFeature::Follow)
+            .and_then(|r| r.report.settings.clone())
+            .as_deref(),
         Some("Follows the fellowship's leader, or your character that leads, within 3 meters. Heals under 60 percent and buffs.")
     );
     let named = FollowSample::new(

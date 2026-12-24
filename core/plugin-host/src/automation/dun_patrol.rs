@@ -24,6 +24,7 @@ use pyreal_navigation::dungeon::known_hazards::{
 use pyreal_navigation::dungeon::options::{
     DungeonPatrolOptions, PatrolCoverage, PatrolSettingsWatch,
 };
+use pyreal_navigation::dungeon::patrol::PATROL_OFF_MESSAGE;
 use pyreal_navigation::dungeon::stuck::may_close_stuck_opening;
 use pyreal_navigation::dungeon::{
     nearest_approach, portal_keep_out_radius, DoorwayThing, DunBuildRefusal, DunPatrolBuild,
@@ -408,6 +409,8 @@ pub struct DunPatrol {
     /// When the character last died, and the deaths seen.
     last_death: Option<i64>,
     deaths_seen: Option<u32>,
+    /// The server's owners asked for no dungeon patrol here (`ServerPolicy.PatrolOff`).
+    pub patrol_off: bool,
 }
 
 impl DunPatrol {
@@ -489,6 +492,21 @@ impl DunPatrol {
             }
         }
         self.deaths_seen = Some(f.deaths);
+        // Where the patrol is off one running is stood down, and a start is refused
+        // (`StopPatrolForServer`).
+        if self.patrol_off && (self.active || self.is_starting()) {
+            self.cancel_start();
+            self.pending = None;
+            if let Some(r) = self.route.take().filter(|_| self.active) {
+                out.push(Do::Clear(r));
+            }
+            self.stand_down();
+            out.push(Do::Say(PATROL_OFF_MESSAGE.to_owned()));
+            if f.flag {
+                out.push(Do::Flag(false));
+            }
+            return out;
+        }
         // RynthAi lays a patrol at once, and here the travel lays it off the frame: nothing more
         // is decided until it answers.
         if self.pending.is_some() {
@@ -728,6 +746,7 @@ impl DunPatrol {
             f64::from(here.z),
         );
         ask.options = f.options;
+        ask.patrol_off = self.patrol_off;
         ask.live_hazards = self.hazards.get_hazard_cells();
         ask.sheet_cells = self.hazards.sheet_cells();
         // The world's server list: the sheets as floors, the smaller spots as circles.
@@ -1413,11 +1432,12 @@ impl super::Native {
             self.where_to_hunt.on_login,
             indoors,
         );
-        if start == super::hunt::LoginStart::Patrol {
-            self.want_patrol();
+        if start == super::hunt::LoginStart::Nothing {
             return;
         }
-        if start == super::hunt::LoginStart::Nothing {
+        self.end_login_pause();
+        if start == super::hunt::LoginStart::Patrol {
+            self.want_patrol();
             return;
         }
         if indoors {
@@ -1525,18 +1545,7 @@ impl super::Native {
                 self.patrol_do(dos, nav, frame, actions);
             }
         }
-        let mut given_up = self.hunt.take_given_up();
-        // Every detour for the point used up and stuck there again: RynthAi's patrol takes it as
-        // a way it can't get through (`DetoursUsedUpAndStuck`).
-        if let Some(why) = nav.take_stuck_for_good() {
-            if let Some(i) = self
-                .hunt
-                .next_point()
-                .filter(|_| self.dun_patrol.is_active() || self.dun_hunt.is_active())
-            {
-                given_up.push((i, why));
-            }
-        }
+        let given_up = self.ways_stuck(nav);
         let f = self.patrol_facts(frame, given_up.clone(), &world);
         let x = self.explore_facts();
         let dos = self
@@ -1566,6 +1575,22 @@ impl super::Native {
         }
         // The patrol keeps the point it walks to after a fight (`KeepWaypointAfterPause`).
         self.hunt.set_keep_point(self.dun_patrol.is_active());
+    }
+
+    /// The route's points given up on since the last frame. Every detour for one used up and stuck
+    /// there again: RynthAi's patrol and explore take it as a way they can't get through
+    /// (`DetoursUsedUpAndStuck`), as the dungeon hunt does here.
+    pub(super) fn ways_stuck(&mut self, nav: &mut crate::nav::Nav) -> Vec<(usize, String)> {
+        let mut given_up = self.hunt.take_given_up();
+        if let Some(why) = nav.take_stuck_for_good() {
+            let ours = self.dun_patrol.is_active()
+                || self.dun_hunt.is_active()
+                || self.dun_explore.is_active();
+            if let Some(i) = self.hunt.next_point().filter(|_| ours) {
+                given_up.push((i, why));
+            }
+        }
+        given_up
     }
 
     /// The doors the opener gave up on as locked, told to the lap, the dungeon hunt and the

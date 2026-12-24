@@ -91,6 +91,7 @@ struct Rig {
     finished: bool,
     asked: u64,
     last_ask: Option<PatrolAsk>,
+    given_up: Vec<(usize, String)>,
 }
 
 impl Rig {
@@ -107,6 +108,7 @@ impl Rig {
             finished: false,
             asked: 0,
             last_ask: None,
+            given_up: Vec::new(),
         }
     }
 
@@ -124,7 +126,7 @@ impl Rig {
             portal_radius: 3.0,
             deaths: 0,
             keep_after_death: false,
-            given_up: Vec::new(),
+            given_up: self.given_up.clone(),
             world,
         }
     }
@@ -457,6 +459,36 @@ fn a_locked_door_the_opener_gives_up_on_is_told_to_the_explore() {
     );
 }
 
+/// The explore's walk with every detour used up and stuck there again is told to the explore,
+/// which closes the way; the player's own route hears nothing of it.
+#[test]
+fn a_walk_stuck_for_good_is_told_to_the_explore() {
+    let mut r = Rig::new();
+    r.start(4);
+    let clock: Arc<dyn pyreal_automation::Clock> = Arc::new(pyreal_automation::FakeClock::new(
+        pyreal_automation::WallTime {
+            unix_ms: 1_796_040_000_000,
+            utc_offset_secs: 0,
+        },
+    ));
+    let mut n =
+        super::super::Native::with(clock, pyreal_automation::Log::in_memory(), "Alba", None);
+    let mut nav = crate::nav::Nav::default();
+    n.install_walk(r.explore.route().cloned().expect("a route"), 2);
+    nav.stick_for_good("cell 1");
+    assert_eq!(n.ways_stuck(&mut nav), [], "no explore on");
+    n.dun_explore = std::mem::take(&mut r.explore);
+    nav.stick_for_good("cell 1");
+    let given_up = n.ways_stuck(&mut nav);
+    assert_eq!(given_up, [(2, "cell 1".to_owned())]);
+    assert_eq!(n.ways_stuck(&mut nav), [], "once");
+    r.explore = std::mem::take(&mut n.dun_explore);
+    r.given_up = given_up;
+    r.tick();
+    let ask = r.last_ask.clone().expect("the rest laid again");
+    assert!(ask.stuck.is_some(), "round where it stuck");
+}
+
 #[test]
 fn a_lever_errand_walks_pulls_and_goes_through_the_door() {
     let mut r = Rig::new();
@@ -769,4 +801,26 @@ fn things_named_like_webs_are_candidates_in_this_dungeon() {
     let got = scan_blockers(&run, LB, &seen);
     assert_eq!(got.iter().map(|b| b.id).collect::<Vec<_>>(), vec![1]);
     assert_eq!(class_of("Monster"), ExploreObjectClass::Monster);
+}
+
+/// In a Thread on DreamWeave an explore under way ends with the line, and none starts.
+#[test]
+fn where_the_patrol_is_off_an_explore_ends_and_none_starts() {
+    let mut r = Rig::new();
+    r.start(4);
+    r.explore.patrol_off = true;
+    let dos = r.tick();
+    let lines = said(&dos);
+    assert!(
+        lines[0].contains("asks for no dungeon patrols"),
+        "{lines:?}"
+    );
+    assert_eq!(lines[1], PATROL_OFF_MESSAGE);
+    assert!(!r.explore.is_active() && r.route.is_none() && !r.flag);
+    assert!(r.tick().is_empty(), "once");
+    r.explore.want_key();
+    r.flag = true;
+    let dos = r.tick();
+    assert_eq!(said(&dos), vec![PATROL_OFF_MESSAGE.to_owned()]);
+    assert!(asks(&dos) == 0 && !r.explore.is_active() && !r.flag);
 }

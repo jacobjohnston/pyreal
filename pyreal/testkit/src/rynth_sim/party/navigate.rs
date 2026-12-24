@@ -80,6 +80,9 @@ pub struct Navigating {
     pub travel: TravelState,
     stage: Stage,
     trail_at: f64,
+    /// The plan as asked, asked again when a portal refuses the character, and how often it was.
+    asked: TravelRequest,
+    again: u32,
 }
 
 fn spot(s: MapSpot) -> Spot {
@@ -132,6 +135,8 @@ impl Navigating {
             },
         };
         Ok(Self {
+            asked: ask.clone(),
+            again: 0,
             ask: Some(ask),
             to,
             ground: Ground::open(dats)?,
@@ -190,6 +195,23 @@ impl Navigating {
             out.push(self.end("died", "", at));
             return out;
         }
+        // Stopped to be planned again, as Navigate does it.
+        let stopped = host
+            .automation()
+            .map(|n| n.nav_trip_again())
+            .filter(|(n, _)| *n > self.again)
+            .map(|(n, why)| (n, why.to_owned()));
+        if let Some((n, why)) = stopped {
+            if n > pyreal_horizon::ui::travel::MAX_REPLANS {
+                out.push(self.end("stopped", &why, at));
+                return out;
+            }
+            self.again = n;
+            out.push(json!({ "kind": "planned_again", "text": why }));
+            self.ask = Some(self.asked.clone());
+            self.stage = Stage::Planning(t);
+            return out;
+        }
         match self.stage {
             Stage::Planning(since) => match self.travel.plan.take() {
                 Some(Ok(legs)) => {
@@ -224,7 +246,10 @@ impl Navigating {
                                         name,
                                         exit: spot(exit),
                                     },
-                                    NavPlanned::Recall(s) => PlannedStep::Recall(s),
+                                    NavPlanned::Recall { spell, lands } => PlannedStep::Recall {
+                                        spell,
+                                        lands: Some(spot(lands)),
+                                    },
                                     NavPlanned::Chat(t) => PlannedStep::Chat(t),
                                     NavPlanned::Pause(ms) => PlannedStep::Pause(ms),
                                 };

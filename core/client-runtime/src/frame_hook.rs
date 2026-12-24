@@ -150,7 +150,8 @@ pub struct HookFrame<'a> {
     /// Whether the server is walking the character to something the client asked to use, pick
     /// up, use an item on or give to (the player's request or automation's): a hook neither moves
     /// nor turns it meanwhile, as its keys would cancel the walk and the use. The server's chase
-    /// of a monster attacked, its turn toward a target and a stance change are not this.
+    /// of a monster attacked, its turn toward a target, a stance change, and a walk still going
+    /// once the server has answered are not this.
     pub server_control: bool,
     /// The objects whose use the server answered as locked (a locked door, a locked chest) since
     /// the hook last ran.
@@ -546,6 +547,18 @@ pub trait Places {
     ) -> Option<bool> {
         None
     }
+    /// Whether an arc spell cast from `from` at object `target`, whose feet are at `to`, lands on
+    /// its body by the path the server gives it (see [`crate::sight::Sight::arc_lands`]); `None`
+    /// where it cannot tell.
+    fn arc_lands(
+        &self,
+        _from: &pyreal_primitives::Position,
+        _to: &pyreal_primitives::Position,
+        _target: pyreal_primitives::ObjectId,
+        _shot: crate::sight::ArcShot,
+    ) -> Option<bool> {
+        None
+    }
     /// Whether a body standing at `from` walks straight to `to`, both on the floor: clear at its
     /// width from its knees to its head, with floor under it the whole way (see
     /// [`crate::sight::Sight::walkable`]); `None` where it cannot tell.
@@ -752,6 +765,16 @@ impl Places for StreamPlaces<'_> {
         flight: crate::flight::Flight,
     ) -> Option<bool> {
         self.sight?.flies(from, to, flight)
+    }
+
+    fn arc_lands(
+        &self,
+        from: &pyreal_primitives::Position,
+        to: &pyreal_primitives::Position,
+        target: pyreal_primitives::ObjectId,
+        shot: crate::sight::ArcShot,
+    ) -> Option<bool> {
+        self.sight?.arc_lands(from, to, target, shot)
     }
 
     fn walkable(

@@ -277,6 +277,39 @@ fn a_vendor_whose_shop_never_opens_is_said_and_passed() {
     );
 }
 
+/// A vendor no walk gets to is walked to for as long as it takes, as RynthAi's is; and on the land
+/// one whose step was saved at another height is reached.
+#[test]
+fn a_vendor_is_never_passed_over_and_its_steps_height_counts_only_indoors() {
+    let next = Beat::off(-20.0, 0.0);
+    let shop = |up: f32| {
+        let mut at = Beat::off(20.0, 0.0);
+        at.z += up;
+        once(vec![
+            Waypoint::Vendor {
+                at,
+                id: None,
+                name: "Shopkeeper".into(),
+            },
+            Waypoint::Walk(next),
+        ])
+    };
+    let mut b = Beat::new(vec![]);
+    b.stuck.push((Beat::off(20.0, 0.0), 8.0));
+    route_on(&mut b, shop(0.0));
+    b.run_for(120.0);
+    assert!(b.here().across(&next) > 20.0, "{:?}", b.log());
+    assert_eq!(said(&b, "could not be reached"), 0);
+    let mut b = Beat::new(vec![]);
+    b.people.push((
+        0x7200_0002,
+        "Shopkeeper Renald".into(),
+        Beat::off(21.0, 0.0),
+    ));
+    route_on(&mut b, shop(9.0));
+    assert!(b.run_until(30.0, |b| used_named(b) > 0), "{:?}", b.log());
+}
+
 /// The land at the tests' landblock, and a dungeon at 0x0285 whose cells stand at
 /// [`dungeon`]'s places.
 fn blocks(b: &Beat, dungeon_here: bool) {

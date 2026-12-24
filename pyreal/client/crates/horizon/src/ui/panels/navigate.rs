@@ -13,7 +13,7 @@ use crate::art::Art;
 use crate::ui::game::GameState;
 use crate::ui::travel::{
     find, navigate_allowed, plan_request, route_of, spot_of, Destination, NavigateButton, Pending,
-    NAVIGATE, NAVIGATE_SAYS, NAVIGATION, NAVIGATION_SAYS, PLAN_WAIT, REFUSED,
+    MAX_REPLANS, NAVIGATE, NAVIGATE_SAYS, NAVIGATION, NAVIGATION_SAYS, PLAN_WAIT, REFUSED,
 };
 use crate::ui::Outcome;
 use pyreal_primitives::Position;
@@ -129,6 +129,7 @@ impl Windows {
         };
         out.requests.push(ask);
         self.navigate.walks = start;
+        self.navigate.replans = 0;
         self.navigate.pending = Some(Pending {
             to,
             answers: state.travel.answers,
@@ -210,6 +211,31 @@ impl Windows {
         String::new()
     }
 
+    /// The trip was stopped by a portal that refused the character or a landing far off: another
+    /// way is planned from here and walked, [`MAX_REPLANS`] times at most (RynthNav's
+    /// `ReplanTrip`).
+    fn trip_again(&mut self, state: &GameState, now: f64, out: &mut Outcome) {
+        let again = self.automation.view.combat.hunt.trip_again.0;
+        if std::mem::replace(&mut self.navigate.seen_again, again) >= again {
+            return;
+        }
+        let Some(to) = self.navigate.journey.clone() else {
+            return;
+        };
+        let (walks, replans) = (self.navigate.walks, self.navigate.replans);
+        if replans >= MAX_REPLANS {
+            let why = &self.automation.view.combat.hunt.trip_again.1;
+            let said = format!(
+                "Navigate stopped: {why} The way was planned again {MAX_REPLANS} times already."
+            );
+            self.navigate_said(said, now);
+            return;
+        }
+        self.navigate_with(to, state, now, out, true);
+        self.navigate.walks = walks;
+        self.navigate.replans = replans + 1;
+    }
+
     /// Follow Navigate: a typed `@travel` is looked up, and a plan answered is opened in the
     /// Navigation window as a new route, or its reason shown there when there is no way.
     pub fn follow_navigate(&mut self, art: &Art, state: &GameState, now: f64, out: &mut Outcome) {
@@ -231,6 +257,7 @@ impl Windows {
                 None => self.navigate_said(format!("No place called {typed} was found."), now),
             }
         }
+        self.trip_again(state, now, out);
         let Some(pending) = self.navigate.pending.clone() else {
             return;
         };
@@ -280,7 +307,12 @@ impl Windows {
         }
         self.navigation.note = None;
         self.navigate.journey = Some(pending.to);
-        self.open(WindowId::Navigation, now);
+        if self.navigate.replans == 0 {
+            self.open(WindowId::Navigation, now);
+        } else {
+            let why = &self.automation.view.combat.hunt.trip_again.1;
+            said = format!("{why} {said}");
+        }
         self.automation
             .combat_request(CombatRequest::Nav(NavRequest::NewRoute {
                 steps: route.steps,

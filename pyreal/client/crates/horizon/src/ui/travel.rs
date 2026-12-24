@@ -89,6 +89,9 @@ pub struct Pending {
     pub start: bool,
 }
 
+/// How many times a trip is planned again before it stops (RynthNav's `MaxTripReplans`).
+pub const MAX_REPLANS: u32 = 4;
+
 /// Navigate's state across frames.
 #[derive(Debug, Default)]
 pub struct Navigate {
@@ -103,6 +106,10 @@ pub struct Navigate {
     pub journey: Option<Destination>,
     /// The last plan was walked once made, without a press of Start (Go To My Corpse).
     pub walks: bool,
+    /// The trips stopped to be planned again, as last seen in the automation's view, and how many
+    /// times this one was.
+    pub seen_again: u32,
+    pub replans: u32,
     /// Navigate's controls this frame by name, and the lines they showed, for tests.
     pub controls: Vec<(String, crate::draw::Rect)>,
     pub texts: Vec<String>,
@@ -387,7 +394,12 @@ pub fn route_of(
                 use pyreal_navigation::Recall as R;
                 match recall {
                     R::Spell(spell) => {
-                        out.steps.push((NavPlanned::Recall(*spell), at, cell));
+                        let lands = spot(to);
+                        let step = NavPlanned::Recall {
+                            spell: *spell,
+                            lands,
+                        };
+                        out.steps.push((step, at, cell));
                         if item.is_some() {
                             out.notes.push(format!(
                                 "Step {} uses {name} where the plan used an item. Your character must know the spell.",
@@ -404,7 +416,7 @@ pub fn route_of(
                         out.steps
                             .push((NavPlanned::Chat(line.to_owned()), at, cell));
                         out.steps
-                            .push((NavPlanned::Pause(COMMAND_RECALL_MS), at, cell));
+                            .push((NavPlanned::Pause(COMMAND_RECALL_MS), spot(to), cell));
                     }
                 }
                 (at, cell) = (spot(to), dungeon_cell(to));
@@ -615,7 +627,10 @@ mod tests {
         assert_eq!(
             kinds,
             [
-                &NavPlanned::Recall(2645),
+                &NavPlanned::Recall {
+                    spell: 2645,
+                    lands: spot_of(&at(40.0, 30.0), &flat),
+                },
                 &NavPlanned::Point,
                 &NavPlanned::Portal {
                     name: "Portal to Yaraq".into(),

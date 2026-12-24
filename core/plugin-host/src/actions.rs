@@ -57,6 +57,8 @@ pub enum Kind {
         target: ObjectId,
     },
     Appraise(ObjectId),
+    /// Several appraisals asked for at once, done as they are sent.
+    AppraiseAll,
     /// What the character's `items` make used on one another, asked of the server.
     Recipes(Vec<ObjectId>),
     /// The answer to the craft question `context` about the plugin's own combine.
@@ -144,7 +146,7 @@ impl Kind {
             Self::Use(_) => "act.use",
             Self::UseShortcut(_) => "character.use_shortcut",
             Self::UseOn { .. } => "act.use_on",
-            Self::Appraise(_) => "act.appraise",
+            Self::Appraise(_) | Self::AppraiseAll => "act.appraise",
             Self::Recipes(_) => "craft.recipes",
             Self::Confirm { .. } => "act.confirm",
             Self::Answer { .. } => "social.answer",
@@ -242,7 +244,8 @@ impl Kind {
             | Self::SetOption(..)
             | Self::CancelAttack
             | Self::Confirm { .. }
-            | Self::Answer { .. } => t::QUICK,
+            | Self::Answer { .. }
+            | Self::AppraiseAll => t::QUICK,
             Self::Appraise(_) => t::APPRAISE,
             Self::CombatMode(_) => t::MODE,
             Self::Attack(_) => t::ATTACK,
@@ -345,6 +348,12 @@ const SPELL_BENEFICIAL: u32 = 0x4;
 
 /// The spell table's flag of a spell cast only on oneself.
 const SPELL_SELF_TARGETED: u32 = 0x8;
+
+/// Whether a spell of these flags helps and is cast on someone picked.
+#[must_use]
+pub const fn lands_on_another(flags: u32) -> bool {
+    flags & SPELL_BENEFICIAL != 0 && flags & SPELL_SELF_TARGETED == 0
+}
 
 /// Whether `plugin` is part of RynthSuite: its automation, or the runner of its metas.
 fn of_rynthsuite(plugin: &str) -> bool {
@@ -1428,6 +1437,18 @@ pub fn wear(item: ObjectId, slots: u32, frame: &HookFrame<'_>) -> Plan {
     }
 }
 
+/// Automation's own action, not a plugin's: a corpse's items asked about at once.
+#[must_use]
+pub fn appraise_all(items: &[u32]) -> Plan {
+    let asks = items.iter().filter(|id| **id != 0);
+    Plan {
+        kind: Kind::AppraiseAll,
+        requests: asks.map(|id| UiRequest::Appraise(ObjectId(*id))).collect(),
+        domain: None,
+        gesture_only: false,
+    }
+}
+
 /// Automation's own action, not a plugin's: a second weapon put back in the off hand, which
 /// `items.wield` would put in the main hand.
 #[must_use]
@@ -1633,6 +1654,8 @@ pub struct ActionQueue {
     own_give_gap: f64,
     /// When the last of those gives went.
     last_own_give: Option<f64>,
+    /// What RynthSuite last sent that changes the character's stance.
+    pub(crate) ours: crate::automation::stance_hold::Ours,
 }
 
 /// Whether `plugin` is one of the client's own packages (RynthSuite's runner and the like).
@@ -2280,6 +2303,20 @@ impl ActionQueue {
         if matches!(q.plan.kind, Kind::Give { .. }) && is_own(&q.plugin) {
             self.last_own_give = Some(now);
         }
+        if of_rynthsuite(&q.plugin) {
+            match &q.plan.kind {
+                Kind::CombatMode(fight) => self.ours.stance = Some((*fight, now)),
+                Kind::Use(id) if frame.world.weenie(*id).is_some_and(|w| w.is_corpse()) => {
+                    self.ours.corpses = self.ours.corpses.wrapping_add(1);
+                }
+                Kind::Use(_)
+                | Kind::UseShortcut(_)
+                | Kind::UseOn { .. }
+                | Kind::Wield(_)
+                | Kind::WieldOffHand(_) => self.ours.item = Some(now),
+                _ => {}
+            }
+        }
         Sent {
             q,
             at: now,
@@ -2296,7 +2333,7 @@ impl ActionQueue {
 const SAC_TRAINED: u32 = 2;
 
 /// A skill's advancement class (0 when the character has no such skill).
-fn skill_class(frame: &HookFrame<'_>, skill: u32) -> i64 {
+pub(crate) fn skill_class(frame: &HookFrame<'_>, skill: u32) -> i64 {
     frame
         .view
         .skill_advancement(skill)
@@ -2609,7 +2646,9 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
         Kind::Inscribe(_) | Kind::FillComponents | Kind::SetOption(..) if matches!(s.q.plan.kind, Kind::SetOption(o, v) if view.player_option(o) != v) => {
             None
         }
-        Kind::Inscribe(_) | Kind::FillComponents | Kind::SetOption(..) => Some(Ok(Value::Nil)),
+        Kind::Inscribe(_) | Kind::FillComponents | Kind::SetOption(..) | Kind::AppraiseAll => {
+            Some(Ok(Value::Nil))
+        }
         Kind::Appraise(id) => {
             (w.appraisal.delivery(id) > s.base.delivery).then(|| Ok(crate::reads::appraisal(w, id)))
         }

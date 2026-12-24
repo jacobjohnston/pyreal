@@ -1327,3 +1327,23 @@ fn the_laps_follow_is_armed_only_while_its_key_shows_on() {
         "{dos:?}"
     );
 }
+
+/// In a Thread on DreamWeave a lap running is stood down with the line, once, and the Patrol key
+/// lays none.
+#[test]
+fn where_the_patrol_is_off_one_running_is_stood_down_and_none_starts() {
+    let world = Scripted::default();
+    let store = Kept::default();
+    let (mut p, route) = running(&world, &store);
+    p.patrol_off = true;
+    let dos = p.tick(&facts(&world, 100, Some(&route)), &store);
+    assert_eq!(said(&dos), vec![PATROL_OFF_MESSAGE.to_owned()]);
+    assert!(dos.contains(&Do::Clear(Arc::clone(&route))) && dos.contains(&Do::Flag(false)));
+    assert!(!p.is_active());
+    assert!(p.tick(&facts(&world, 200, None), &store).is_empty(), "once");
+    p.want_start();
+    let dos = p.tick(&facts(&world, 300, None), &store);
+    assert_eq!(said(&dos), vec![PATROL_OFF_MESSAGE.to_owned()]);
+    assert!(asks(&dos).is_empty() && dos.contains(&Do::Flag(false)));
+    assert!(!p.is_active() && !p.is_starting());
+}

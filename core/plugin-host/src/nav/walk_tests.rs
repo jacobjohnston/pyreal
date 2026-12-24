@@ -1464,3 +1464,250 @@ fn a_leg_gone_round_by_a_journey_lets_go_of_the_walks_run() {
         "and the forward key"
     );
 }
+
+/// The pack of a character with three keys, two of one name, and a lockpick it is trained to use.
+#[derive(Debug)]
+struct Keyring([ObjectId; 5]);
+impl pyreal_client_contract::GameView for Keyring {
+    fn container_contents(&self, _id: ObjectId) -> &[ObjectId] {
+        &self.0
+    }
+    fn skill_advancement(&self, id: u32) -> Option<pyreal_client_contract::SkillAdvancement> {
+        (id == pyreal_automation::hunt::LOCKPICK_SKILL).then(|| {
+            pyreal_client_contract::SkillAdvancement {
+                sac: 2,
+                ..Default::default()
+            }
+        })
+    }
+}
+
+/// A route's leg past the locked door at (3, 10), which `opener` unlocks: what was used in turn, a
+/// use of the door itself as the door, and whether the leg arrived. The door is answered through
+/// a journey standing at it when `journey`.
+fn leg_by_a_locked_door(opener: u32, on: bool, journey: bool) -> (Vec<u32>, bool) {
+    use pyreal_client_contract::UiRequest;
+    use pyreal_client_runtime::frame_hook::Outcome;
+    let door = ObjectId(0x7200_0001);
+    let me = ObjectId(0x5000_0001);
+    let ids = [11, 12, 13, 14, 15].map(ObjectId);
+    let names = [
+        "Old Key",
+        "Old Key",
+        "Sturdy Iron Key",
+        "Crystal Keyring",
+        "Reliable Lockpick",
+    ];
+    let view = Keyring(ids);
+    let table = CommandInterp::new();
+    let mut world = World::new();
+    world.player = Some(me);
+    for (id, name) in ids.into_iter().zip(names) {
+        let mut it = pyreal_client_model::Weenie::new(id);
+        it.pwd.name = name.into();
+        world.tables.weenies.insert(id, it);
+    }
+    let mut it = pyreal_client_model::Weenie::new(door);
+    it.pwd.name = "Door".into();
+    it.pwd.bitfield = 0x1000;
+    it.valid = true;
+    world.tables.weenies.insert(door, it);
+    let mut scene = Scene::new(Vec::new());
+    scene.objects.insert(door, place(3.0, 10.0, 0.0));
+    let mut nav = Nav {
+        unlock_doors: on,
+        ..Nav::default()
+    };
+    assert!(nav
+        .start_walk(PLUGIN, 1, place(0.0, 20.0, 0.0), 1.0, Vec::new(), 0.0)
+        .is_none());
+    nav.steer_as_route(crate::nav::Steering::default(), None, false, false, false);
+    let mut status = TravelStatus::default();
+    if journey {
+        assert!(nav.go_round().is_empty());
+        status.trip = Some(pyreal_client_runtime::travel::TripView {
+            id: nav.journey.as_ref().expect("a journey").travel,
+            legs: Vec::new(),
+            leg: 0,
+            target: None,
+            route: Vec::new(),
+            way: Vec::new(),
+            goal: place(0.0, 20.0, 0.0),
+            locked_door: Some(door),
+        });
+    } else {
+        nav.open_doors_on_walk(OpensDoors {
+            range: 4.5,
+            on_path: false,
+        });
+    }
+    let (mut used, mut unlocked) = (Vec::new(), false);
+    let (mut said, mut outcomes) = (Vec::new(), Vec::new());
+    let mut now = 0.0;
+    while now < 90.0 {
+        now += 1.0 / 30.0;
+        scene.carry(1.0 / 30.0);
+        let mut frame = HookFrame::new(&view, &world, &table, now, now, &[], &[])
+            .with_places(&scene)
+            .with_travel(&status, None)
+            .with_outcomes(&outcomes);
+        frame.locked = &said;
+        let ended = nav.step(&mut frame);
+        nav.flush_travel(&mut frame);
+        let out = frame.into_output();
+        scene.apply(&out.nav);
+        said.clear();
+        outcomes.clear();
+        for r in &out.requests {
+            match r {
+                UiRequest::Use(o) if *o == door => {
+                    used.push(door.0);
+                    if unlocked {
+                        return (used, true);
+                    }
+                    said.push(door);
+                    outcomes.push(Outcome::UseDone { failure: 0 });
+                }
+                UiRequest::UseOn { item, target, .. } if *target == door => {
+                    used.push(item.0);
+                    unlocked = item.0 == opener;
+                    let fits = unlocked || item.0 == 15;
+                    outcomes.push(Outcome::UseDone {
+                        failure: if fits { 0 } else { 0x4B2 },
+                    });
+                }
+                _ => {}
+            }
+        }
+        let shut =
+            |r: &TravelRequest| matches!(r, TravelRequest::DoorShut { door: d, .. } if *d == door);
+        if out.travel.iter().any(shut) {
+            return (used, false);
+        }
+        if ended.is_some() {
+            return (used, false);
+        }
+    }
+    panic!("still at it: {used:?}");
+}
+
+/// A route's leg using the shut door at (3, 10), and a second leg started in its place after the
+/// use, one that goes round by a journey. `between` is done to the navigation as it starts, and the
+/// server says the door is locked a second in. How often the door was used after that, and how
+/// long after the first use the journey was asked for.
+fn leg_changed_at_a_door(between: impl Fn(&mut Nav)) -> (usize, Option<f64>) {
+    let (view, table) = (NoView, CommandInterp::new());
+    let id = ObjectId(0x7200_0001);
+    let mut world = World::new();
+    let mut it = pyreal_client_model::Weenie::new(id);
+    it.pwd.name = "Door".into();
+    it.pwd.bitfield = 0x1000;
+    it.valid = true;
+    world.tables.weenies.insert(id, it);
+    let mut scene = Scene::new(Vec::new());
+    scene.objects.insert(id, place(3.0, 10.0, 0.0));
+    let doors = OpensDoors {
+        range: 4.5,
+        on_path: false,
+    };
+    let mut nav = Nav::default();
+    let leg = |nav: &mut Nav, n: i64, y: f64, now: f64| {
+        let _ = nav.start_walk(PLUGIN, n, place(0.0, y, 0.0), 1.0, Vec::new(), now);
+        nav.steer_as_route(crate::nav::Steering::default(), None, false, false, false);
+        nav.open_doors_on_walk(doors);
+    };
+    leg(&mut nav, 1, 20.0, 0.0);
+    let (mut now, mut uses, mut changed) = (0.0, 0, None);
+    let dt = 1.0 / 30.0;
+    let said = [id];
+    while now < 60.0 {
+        now += dt;
+        scene.carry(dt);
+        let mut frame =
+            HookFrame::new(&view, &world, &table, now, now, &[], &[]).with_places(&scene);
+        if changed.is_some_and(|t| now >= t + 1.0 && now < t + 1.0 + dt) {
+            frame.locked = &said;
+        }
+        nav.step(&mut frame);
+        nav.flush_travel(&mut frame);
+        let out = frame.into_output();
+        scene.apply(&out.nav);
+        if out
+            .travel
+            .iter()
+            .any(|r| matches!(r, TravelRequest::Go { .. }))
+        {
+            return (uses, changed.map(|t| now - t));
+        }
+        let used = out
+            .requests
+            .iter()
+            .any(|r| matches!(r, pyreal_client_contract::UiRequest::Use(o) if *o == id));
+        if used && changed.is_none() {
+            changed = Some(now);
+            between(&mut nav);
+            leg(&mut nav, 2, -20.0, now);
+            assert!(nav.go_round().is_empty());
+        } else if used {
+            uses += 1;
+        }
+    }
+    (uses, None)
+}
+
+/// RynthAi's door holds its navigation whatever the route: a leg started in place of the one
+/// that used a door stands at it too, until the server's answer and the cooldown after it, and
+/// then goes round. The door was used again from wherever the second leg had walked.
+#[test]
+fn a_leg_started_while_a_door_is_being_opened_waits_for_it_and_then_goes_round() {
+    let (uses, round) = leg_changed_at_a_door(|_| {});
+    assert_eq!(uses, 0, "not used again");
+    let round = round.expect("it goes round");
+    assert!((5.9..6.3).contains(&round), "{round:.2} s");
+}
+
+/// RynthAi's `ResetDoorState`: a fight that takes the turn, or the run stopping, lets go of the
+/// door, and the leg after it is not held by it. A door asked for stays its asker's.
+#[test]
+fn a_fight_or_a_stop_lets_go_of_the_door_being_opened() {
+    for (fighting, running) in [(true, true), (false, false)] {
+        let (uses, round) = leg_changed_at_a_door(|nav| nav.door_turn(fighting, running));
+        assert_eq!(uses, 0);
+        assert!(round.is_some_and(|t| t < 0.1), "at once: {round:?}");
+    }
+    let door = ObjectId(0x7200_0001);
+    let mut nav = Nav::default();
+    nav.door_turn(true, true);
+    assert!(nav.ask_door(door, "a fight", 0.0));
+    nav.door_turn(true, true);
+    nav.door_turn(false, true);
+    nav.door_turn(true, true);
+    assert_eq!(nav.door_busy(), Some((door, false)));
+}
+
+/// RynthAi's `OnDoorLocked`: with Auto-Unlock Doors on, a door the server says is locked gets each
+/// key carried, one of a name, then three lockpicks, on a route's straight walk and on its way
+/// round alike. With it off the door is left alone.
+#[test]
+fn a_routes_locked_door_is_tried_with_the_keys_then_the_lockpicks() {
+    const DOOR: u32 = 0x7200_0001;
+    assert_eq!(
+        leg_by_a_locked_door(13, true, false),
+        (vec![DOOR, 11, 13, DOOR], true)
+    );
+    assert_eq!(
+        leg_by_a_locked_door(0, true, false),
+        (vec![DOOR, 11, 13, 15, DOOR, 15, DOOR, 15, DOOR], false)
+    );
+    assert_eq!(leg_by_a_locked_door(13, false, false), (vec![DOOR], false));
+    // The journey used the door already.
+    assert_eq!(
+        leg_by_a_locked_door(13, true, true),
+        (vec![11, 13, DOOR], true)
+    );
+    assert_eq!(
+        leg_by_a_locked_door(0, true, true),
+        (vec![11, 13, 15, DOOR, 15, DOOR, 15, DOOR], false)
+    );
+    assert_eq!(leg_by_a_locked_door(13, false, true), (vec![], false));
+}

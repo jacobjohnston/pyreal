@@ -623,8 +623,12 @@ impl<S: NavSource> NavWorld<S> {
         let i = self
             .regions
             .iter()
-            .position(|r| r.covers(at) && r.window().is_none())
-            .ok_or_else(|| String::from("no_place"))?;
+            .position(|r| r.covers(at) && r.window().is_none());
+        let Some(i) = i else {
+            // The land's region round it: a building's inside, or the land itself.
+            let land = self.regions.iter().any(|r| r.covers(at));
+            return Err(if land { "outdoors" } else { "no_place" }.to_owned());
+        };
         let region = &self.regions[i];
         let drops = self.drops_of(region);
         crate::RoomBuild::new(region, at)
@@ -1640,6 +1644,8 @@ mod tests {
             ),
             "{done:?}"
         );
+        // The land has no rooms to patrol, and says that it is the land.
+        assert_eq!(nav.room_build(&from).err().as_deref(), Some("outdoors"));
     }
 
     #[test]

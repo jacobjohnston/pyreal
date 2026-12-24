@@ -40,7 +40,7 @@ pub struct RuleView {
     pub second_vulnerability: Option<String>,
     /// The off hand's key; `None` as the fight says.
     pub off_hand: Option<String>,
-    /// The spell shapes it may be fought with, by key; empty for any.
+    /// The spell shapes it may be fought with, by key; empty for bolts.
     pub shapes: Vec<String>,
     /// Attack spells are cast at it; off, a caster only debuffs it.
     pub spells: bool,
@@ -150,6 +150,8 @@ pub struct HuntView {
     pub has_route: bool,
     /// Hunting a route walks Navigate's To Waypoint and has not come to its end.
     pub to_waypoint: bool,
+    /// How many of Navigate's trips were stopped to be planned again, and why the last was.
+    pub trip_again: (u32, String),
     /// What the route is, or why it can't be followed.
     pub route_line: String,
     /// The area's radius, metres; 0 for anywhere.
@@ -182,9 +184,10 @@ impl Default for HuntView {
             route: None,
             has_route: false,
             to_waypoint: false,
+            trip_again: (0, String::new()),
             route_line: NO_ROUTES.into(),
             radius: 60,
-            range: 175,
+            range: 192,
             roam: true,
             pick: 0,
             on_login: false,
@@ -299,7 +302,7 @@ pub enum HuntAsk {
 /// What happens after a death.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SafeChoice {
-    /// 0 goes back and takes the corpse back, 1 goes back and leaves it, 2 stops the run.
+    /// 0 takes the corpse back, 1 leaves it, 2 stops the run.
     pub after_death: usize,
 }
 

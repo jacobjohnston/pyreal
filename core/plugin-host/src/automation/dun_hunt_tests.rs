@@ -640,8 +640,10 @@ fn where_the_patrol_is_off_the_rounds_are_refused_and_the_plain_hunt_runs() {
     assert_eq!(r.info()["state"], 4);
     // Refused: the patrol and the rounds. The plain hunt runs.
     r.hunt.want_patrol();
+    r.flag = true;
     let dos = r.tick();
     assert!(says(&dos, "turned off in Threads") && r.info()["state"] == 4);
+    assert!(!r.flag, "the Patrol key off again");
     let dos = r.word("rounds");
     assert!(says(&dos, "turned off in Threads") && r.info()["state"] == 4);
     r.start(Some(""), &graph);

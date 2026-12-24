@@ -34,7 +34,8 @@
 //! moves the character themselves (a movement key, the run lock, a jump), and the frame the server
 //! starts moving it (the approach to something used or attacked); after the player's own
 //! movement, a movement no gesture asked for is refused for [`PLAYER_YIELD_SECS`]. While the
-//! server has control a movement started since waits, pressing nothing and asking no turn. While the player's own trip from the
+//! server has control, until it has answered what it walks to, a movement started since waits,
+//! pressing nothing and asking no turn. While the player's own trip from the
 //! interface's Travel is under way, a movement running fails `travelling` and every movement is
 //! refused `travelling`, gesture or not, until it ends.
 //!
@@ -157,11 +158,15 @@ const DOOR_OPENED_SKIP: f64 = 60.0;
 const DOOR_LOCKED_SKIP: f64 = 30.0;
 /// Uses of a door that stays shut before the cooldown (`DoorMaxAttempts`).
 const DOOR_ATTEMPTS: u32 = 3;
+/// The keys tried on a locked door, one of each name, and the lockpicks after them
+/// (`DoorMaxKeyTries`, `DoorMaxPicks`).
+const DOOR_KEYS: usize = 4;
+const DOOR_PICKS: u32 = 3;
 /// A follow opens only a door shut right in front of the character, this near along its way
-/// (RynthAi's 2.5 yards, `FollowDoorYd`), and shut this many seconds with the character at it
+/// (RynthAi's `FollowDoorYd`), and shut this many seconds with the character at it
 /// (`FollowDoorWaitMs`): the leader opens the doors, and a use on top of theirs shuts the door
 /// again.
-pub const FOLLOW_DOOR: f64 = 2.29;
+pub const FOLLOW_DOOR: f64 = 2.5;
 pub const FOLLOW_DOOR_WAIT: f64 = 1.0;
 /// The server's answer to a use: too busy (`DoorTooBusyErr`).
 const DOOR_TOO_BUSY: u32 = 0x1D;
@@ -175,9 +180,14 @@ enum DoorState {
     Opening { sent: f64 },
     /// The server answered then, with this error, and the door has a moment to swing.
     Settling { sent: f64, at: f64, err: u32 },
+    /// A key (or a lockpick) went on the door then, with no answer yet.
+    Unlocking { sent: f64, key: bool },
     /// Given up for now, since then.
     Cooldown { since: f64 },
 }
+
+/// Who asks for a locked door a route's journey stands at.
+const JOURNEY: &str = "a route's way round";
 
 /// The door a walk is opening.
 #[derive(Debug, Clone, Copy)]
@@ -190,6 +200,11 @@ struct DoorWork {
     asked: Option<&'static str>,
     /// A walk running has stood for the asked door.
     stood: bool,
+    /// Auto-Unlock Doors goes for this door, the key or lockpick to use on it next (`true` for a
+    /// key), and the lockpicks used.
+    unlocks: bool,
+    tool: Option<(ObjectId, bool)>,
+    picks: u32,
 }
 
 impl DoorWork {
@@ -498,11 +513,16 @@ pub struct Nav {
     left_doors: std::collections::BTreeMap<ObjectId, f64>,
     /// The door a walk is opening, as RynthAi's `DoorInteractionController` opens one.
     door_work: Option<DoorWork>,
+    /// Auto-Unlock Doors is on, and the names of the keys tried on the door being opened.
+    pub unlock_doors: bool,
+    door_keys: Vec<String>,
     /// The shut door in front of a follow, and since when.
     follow_door: Option<(ObjectId, f64)>,
     /// The doors the opener gave up on because the server said they are locked, since the
     /// dungeon patrol last asked ([`Nav::take_door_refusals`]).
     door_refusals: Vec<ObjectId>,
+    /// A fight had the turn at the last frame ([`Nav::door_turn`]).
+    door_fought: bool,
     /// When the character was last in portal space: no door is used for a moment after.
     last_portal: f64,
     /// A movement just arrived, what it ran with still held.
@@ -898,6 +918,12 @@ impl Nav {
             out.clear();
         }
         out
+    }
+
+    /// The portal standing at `at` took the character nowhere: left out of plans for `secs`.
+    pub fn leave_portal_out(&mut self, at: Position, secs: f64) {
+        self.travel_out
+            .push(TravelRequest::LeavePortalOut { at, secs });
     }
 
     /// The floor at `at` hurt the character: the travel keeps walks out of floors like it.
@@ -1565,6 +1591,7 @@ impl Nav {
                 self.chain = Some(c);
             }
         }
+        self.unlock_for_journey(frame, now);
         // Using a door may have the server turn the character to it, or step it nearer: a move
         // along or a walk opening one carries on.
         let opening = self
@@ -2236,8 +2263,9 @@ impl Nav {
     /// answered while the door holds the walk. The server has [`DOOR_ANSWER`] to answer a use
     /// and the door [`DOOR_SETTLE`] to swing after it. After [`DOOR_ATTEMPTS`] uses, or the
     /// server saying it is locked, the walk stands [`DOOR_COOLDOWN`] and goes on. A door that
-    /// opened is left alone for [`DOOR_OPENED_SKIP`], a locked one for [`DOOR_LOCKED_SKIP`]. A door
-    /// only a lever works, and the keys and lockpicks, are left to the hunt. It never ends the
+    /// opened is left alone for [`DOOR_OPENED_SKIP`], a locked one for [`DOOR_LOCKED_SKIP`]. On a
+    /// route's walk the keys and lockpicks go on a locked one first ([`Self::unlock_doors`]). A door only a
+    /// lever works, and another walk's keys and lockpicks, are left to the hunt. It never ends the
     /// walk.
     /// `following`: a follow's door, which takes one opened lately too ([`Self::door_to_open`]).
     #[allow(clippy::cast_possible_truncation)]
@@ -2293,12 +2321,17 @@ impl Nav {
                 attempts: 0,
                 asked: None,
                 stood: true,
+                unlocks: r.leg.is_some(),
+                tool: None,
+                picks: 0,
             });
+            self.door_keys.clear();
             return true;
         };
         // The walk stands for a door asked for, as for one it found itself.
         if !work.stood {
             work.stood = true;
+            work.unlocks |= r.leg.is_some();
             self.run(frame, &r.plugin, false);
             self.set_held(frame, NavKey::Forward, false);
             self.set_turn(frame, None);
@@ -2360,6 +2393,22 @@ impl Nav {
         // Given up on: the dungeon patrol lays its lap round it (RynthAi's
         // `NotePatrolDoorRefused`, 2026-12-15).
         let locked = |nav: &mut Self, work: &mut DoorWork| {
+            // Auto-Unlock Doors: the next key, else a lockpick, before it is given up on
+            // (`OnDoorLocked`).
+            if let Some(tool) = nav.next_door_tool(frame, work) {
+                cat_log!(
+                    info,
+                    "nav",
+                    LogCat::Doors,
+                    "door {:08X}: locked, {} {:08X} next{by}",
+                    door.0,
+                    if tool.1 { "key" } else { "lockpick" },
+                    tool.0 .0
+                );
+                work.tool = Some(tool);
+                work.state = DoorState::Pending { since: now };
+                return;
+            }
             cat_log!(
                 info,
                 "nav",
@@ -2380,7 +2429,19 @@ impl Nav {
                     return false;
                 }
                 let busy = frame.world.magic.busy_count;
-                if busy == 0 || now - since >= DOOR_BUSY_WAIT {
+                let ready = busy == 0 || now - since >= DOOR_BUSY_WAIT;
+                if let Some((item, key)) = work.tool.filter(|_| ready) {
+                    work.tool = None;
+                    if !key {
+                        work.picks += 1;
+                    }
+                    frame.request(pyreal_client_contract::UiRequest::UseOn {
+                        item,
+                        target: door,
+                        equipped: false,
+                    });
+                    work.state = DoorState::Unlocking { sent: now, key };
+                } else if ready {
                     if work.attempts == 0 && work.asked.is_some() {
                         cat_log!(info, "nav", LogCat::Doors, "door {:08X}: used{by}", door.0);
                     }
@@ -2399,6 +2460,23 @@ impl Nav {
                     work.state = DoorState::Settling { sent, at: now, err };
                 } else if now - sent >= DOOR_ANSWER {
                     failed(&mut work, "the server never answered the use");
+                }
+            }
+            DoorState::Unlocking { sent, key } => {
+                if open(door) {
+                    opened(self, sent);
+                    return false;
+                }
+                let late = now - sent >= DOOR_ANSWER;
+                // A lock a key opened, or a lockpick was tried on, is found out by using the door;
+                // a key that does not fit gives way to the next.
+                let used = answered.is_some_and(|e| {
+                    !key || e == 0 || e == pyreal_automation::activity::ALREADY_UNLOCKED
+                });
+                if used || (late && !key) {
+                    work.state = DoorState::Pending { since: now };
+                } else if answered.is_some() || late {
+                    locked(self, &mut work);
                 }
             }
             DoorState::Settling { sent, at, err } => {
@@ -2431,6 +2509,97 @@ impl Nav {
         true
     }
 
+    /// The next thing to use on the locked door of `work`: a carried key of a name not tried on it
+    /// yet, [`DOOR_KEYS`] at most, then a lockpick, [`DOOR_PICKS`] times. A key's is `true`.
+    fn next_door_tool(
+        &mut self,
+        frame: &HookFrame<'_>,
+        work: &DoorWork,
+    ) -> Option<(ObjectId, bool)> {
+        if !self.unlock_doors || !work.unlocks {
+            return None;
+        }
+        let me = frame.world.player?;
+        let packs = std::iter::once(me).chain(frame.view.contained_containers(me).iter().copied());
+        let carried: Vec<(ObjectId, &str)> = packs
+            .flat_map(|p| frame.view.container_contents(p).iter().copied())
+            .filter_map(|id| Some((id, frame.world.weenie(id)?.pwd.name.as_str())))
+            .collect();
+        let key = carried
+            .iter()
+            .find(|(_, n)| {
+                pyreal_automation::hunt::is_key(n) && !self.door_keys.iter().any(|k| k == n)
+            })
+            .filter(|_| self.door_keys.len() < DOOR_KEYS);
+        if let Some((id, name)) = key {
+            self.door_keys.push((*name).to_owned());
+            return Some((*id, true));
+        }
+        let picks = work.picks < DOOR_PICKS
+            && crate::actions::skill_class(frame, pyreal_automation::hunt::LOCKPICK_SKILL) >= 2;
+        carried
+            .iter()
+            .find(|(_, n)| picks && n.contains("Lockpick"))
+            .map(|(id, _)| (*id, false))
+    }
+
+    /// The locked door a route's journey stands at ([`TravelRequest::Unlocks`]) tried with the
+    /// keys and lockpicks carried, one frame of it: the journey goes on through it, or is told it
+    /// would not unlock and goes round.
+    fn unlock_for_journey(&mut self, frame: &mut HookFrame<'_>, now: f64) {
+        let at = frame
+            .travel
+            .trip
+            .as_ref()
+            .filter(|t| self.parked.as_ref().is_some_and(|(id, _)| *id == t.id))
+            .and_then(|t| Some((t.id, t.locked_door?)));
+        let Some((id, door)) = at else {
+            // The journey went on, or ended: its door is let go of.
+            self.door_work.take_if(|w| w.asked == Some(JOURNEY));
+            return;
+        };
+        if self.door_work.is_none_or(|w| w.door != door) {
+            let lever = frame.world.weenie(door).is_some_and(|w| {
+                crate::automation::combat::lever_only(w.pwd.useability) == Some(true)
+            });
+            let mut work = DoorWork {
+                door,
+                state: DoorState::Pending { since: now },
+                attempts: 0,
+                asked: Some(JOURNEY),
+                stood: true,
+                unlocks: true,
+                tool: None,
+                picks: 0,
+            };
+            self.door_keys.clear();
+            let left = self.left_doors.get(&door).is_some_and(|t| now < *t);
+            work.tool = (!lever && !left)
+                .then(|| self.next_door_tool(frame, &work))
+                .flatten();
+            if work.tool.is_none() {
+                self.travel_out.push(TravelRequest::DoorShut { id, door });
+                if !left {
+                    self.left_doors.insert(door, now + DOOR_LOCKED_SKIP);
+                    self.door_refusals.push(door);
+                }
+                return;
+            }
+            self.door_work = Some(work);
+        }
+        self.keep_detour(now);
+        if let Some(work) = self.door_work.take() {
+            self.work_door(work, frame, now);
+        }
+        if self
+            .door_work
+            .take_if(|w| matches!(w.state, DoorState::Cooldown { .. }))
+            .is_some()
+        {
+            self.travel_out.push(TravelRequest::DoorShut { id, door });
+        }
+    }
+
     /// Ask the door opener for `door` on behalf of `who` (RynthAi's `RequestDoorOpen(door, by)`):
     /// opened whether the walk running opens doors or not, or with no walk at all (a fight's
     /// turn, by [`Self::work_asked_door`]). `false` while the opener is at a door already.
@@ -2451,7 +2620,11 @@ impl Nav {
             attempts: 0,
             asked: Some(who),
             stood: false,
+            unlocks: false,
+            tool: None,
+            picks: 0,
         });
+        self.door_keys.clear();
         true
     }
 
@@ -2468,6 +2641,30 @@ impl Nav {
                 "door {:08X}: let go of{}",
                 w.door.0,
                 w.by()
+            );
+        }
+    }
+
+    /// Each frame's turn: a fight taking it, or the run stopping, lets go of the door a walk was
+    /// opening, which the walk after it starts far from (RynthAi's `ResetDoorState` when combat
+    /// takes the tick, and when the macro stops). A door asked for is its asker's to let go of.
+    pub fn door_turn(&mut self, fighting: bool, running: bool) {
+        let fought = std::mem::replace(&mut self.door_fought, fighting);
+        if running && (fought || !fighting) {
+            return;
+        }
+        if let Some(w) = self.door_work.take_if(|w| w.asked.is_none()) {
+            cat_log!(
+                info,
+                "nav",
+                LogCat::Doors,
+                "door {:08X}: let go of, {}",
+                w.door.0,
+                if running {
+                    "a fight took the turn"
+                } else {
+                    "the run stopped"
+                }
             );
         }
     }

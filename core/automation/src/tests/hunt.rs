@@ -155,6 +155,46 @@ fn a_route_laid_again_with_the_same_points_is_the_one_handed_in() {
     assert_eq!(b.hunt.next_point(), None, "another route starts over");
 }
 
+/// `/vt reverseroute` turns the route round from the point walked to, and the same route given
+/// again keeps the way it is walked.
+#[test]
+fn a_route_turned_round_goes_back_from_the_point_it_had_come_to() {
+    let mut b = Beat::new(vec![]);
+    let places = [20.0, 40.0, 60.0].map(|n| Beat::off(n, 0.0));
+    let route = Arc::new(Route {
+        name: "Out".into(),
+        kind: RouteKind::Once,
+        points: places.iter().map(|p| Waypoint::Walk(*p)).collect(),
+    });
+    assert!(!b.hunt.reverse(true), "no route yet");
+    b.hunt.set_route(Some(Arc::clone(&route)));
+    b.hunt.set_next(Some(1));
+    route_on(&mut b, Arc::clone(&route));
+    b.run_for(1.0);
+    assert!(b.hunt.reverse(true) && b.hunt.reversed());
+    assert_eq!(b.hunt.next_point(), Some(1), "the same step of the file");
+    b.hunt.set_route(Some(Arc::clone(&route)));
+    assert!(b.hunt.reversed(), "a setting changed keeps the way round");
+    assert!(
+        b.run_until(60.0, |b| b.hunt.route_finished()),
+        "{:?}",
+        b.log()
+    );
+    let walks = b.walks();
+    assert!(
+        walks.last().expect("walks").distance(&places[0]) < 0.5,
+        "{walks:?}"
+    );
+    b.hunt.restart();
+    assert_eq!(
+        b.hunt.next_point(),
+        Some(2),
+        "its first step now is the file's last"
+    );
+    b.hunt.load_route(route);
+    assert!(!b.hunt.reversed(), "a route loaded is its own way round");
+}
+
 #[test]
 fn a_circular_route_is_followed_point_by_point_from_the_nearest_and_starts_over() {
     let mut b = Beat::new(vec![]);
@@ -249,6 +289,33 @@ fn a_route_starts_at_its_point_nearest_the_character() {
     b.run_for(60.0);
     let order = visited(&b.walks(), &places(&r));
     assert_eq!(order[..2], [2, 3], "{order:?}");
+}
+
+/// `/vt reverseroute`: the route goes back the way it came from the point it was walking to, its
+/// points still told by their places in the file; and `/ra nav restart` begins a finished one again.
+#[test]
+fn a_route_turned_round_goes_back_the_way_it_came_and_restarts_from_its_other_end() {
+    let mut b = Beat::new(vec![]);
+    assert!(!b.hunt.reverse(true), "no route");
+    let r = square(RouteKind::Once);
+    route_on(&mut b, Arc::clone(&r));
+    b.hunt.set_next(Some(2));
+    b.run_for(0.5);
+    assert!(b.hunt.reverse(true) && b.hunt.reversed());
+    assert_eq!(b.hunt.next_point(), Some(2), "the same point goes first");
+    b.run_for(120.0);
+    let order = visited(&b.walks(), &places(&r));
+    assert_eq!(order, [2, 1, 0], "{order:?}");
+    assert!(b.hunt.route_finished());
+    let walks = b.walks().len();
+    b.hunt.restart();
+    b.run_for(120.0);
+    let again = visited(&b.walks()[walks..], &places(&r));
+    assert_eq!(again, [3, 2, 1, 0], "{again:?}");
+    // Asked for the way it already goes, nothing changes; and back to the file's order.
+    assert!(b.hunt.reverse(true) && b.hunt.reversed());
+    assert!(b.hunt.reverse(false) && !b.hunt.reversed());
+    assert_eq!(b.hunt.route(), Some(r));
 }
 
 #[test]
@@ -789,6 +856,35 @@ fn a_teleport_the_route_did_not_make_stands_it_a_moment_and_its_next_leg_turns_f
         "the first leg after turns in place first"
     );
     assert!(after.iter().skip(1).all(|l| !l.turn_first));
+}
+
+/// Hunting a route waits while Follow has someone to follow, and goes on after it, as RynthAi's
+/// Follow goes over the route loaded.
+#[test]
+fn a_route_waits_while_someone_is_followed() {
+    use crate::follow::{follow_and_assist, FollowSettings};
+    let mut b = Beat::new(vec![]);
+    for a in follow_and_assist::<Command>(FollowSettings::default()) {
+        b.fight.engine.add(a);
+    }
+    route_on(&mut b, square(RouteKind::Circular));
+    let sent = |b: &Beat| b.commands().len();
+    let set = |b: &mut Beat, leader: &str| {
+        b.fight
+            .engine
+            .set_option(BotFeature::Follow, "leader", leader)
+            .expect("a setting");
+    };
+    b.switch(BotFeature::Follow, true).expect("allowed");
+    b.run_for(20.0);
+    let walked = sent(&b);
+    assert!(walked > 1, "no one to follow: the route is walked");
+    set(&mut b, "Hamar");
+    b.run_for(30.0);
+    assert_eq!(sent(&b), walked, "someone is followed: the route waits");
+    b.switch(BotFeature::Follow, false).expect("allowed");
+    b.run_for(20.0);
+    assert!(sent(&b) > walked, "and goes on");
 }
 
 #[test]
@@ -1521,6 +1617,39 @@ fn a_fence_keeps_the_hunts_picks_and_roaming_inside_it() {
         !struck(&b).contains(&0x8000_0081),
         "the drudge outside the fence was not fought"
     );
+}
+
+/// A script's fence left behind: from 300 metres past it the hunt goes on without it; and from
+/// outside it a monster beside the character is fought.
+#[test]
+fn a_fence_for_another_place_is_lifted_and_one_beside_the_character_is_fought_outside_it() {
+    let beside = vec![Beat::at(
+        0x8000_0081,
+        "Drudge Skulker",
+        Beat::off(-8.0, 0.0),
+    )];
+    let fence = |east: f32| {
+        let (x, y, _) = Beat::off(east, 0.0).global();
+        Fence {
+            x,
+            y,
+            radius: 30.0,
+            walk: 45.0,
+        }
+    };
+    let mut b = hunting_within(60.0, beside);
+    b.hunt.set_fence(Some(fence(200.0)));
+    b.run_for(20.0);
+    assert!(struck(&b).contains(&0x8000_0081), "{:?}", b.log());
+    assert!(b.hunt.fence().is_some(), "near enough to its place");
+    let mut b = hunting_within(60.0, Vec::new());
+    b.hunt.set_fence(Some(fence(400.0)));
+    b.run_for(5.0);
+    assert!(b.hunt.fence().is_none(), "{:?}", b.log());
+    assert!(b
+        .log()
+        .iter()
+        .any(|l| l.contains("The fence round the hunt is lifted: it was for another place.")));
 }
 
 #[test]

@@ -479,3 +479,38 @@ fn a_journey_stands_aside_for_the_servers_walk_to_an_item_and_then_goes_on() {
         app.shutdown();
     }
 }
+
+/// The server gave up on a pickup while the body still walks to it (a use's walk into a wall goes
+/// on for good): once its answer is in, the journey waiting for that walk takes the controls.
+#[test]
+fn a_journey_goes_on_once_the_server_has_answered_though_its_walk_has_not_ended() {
+    let (mut app, item, at) = player_steered_with_item(40.0);
+    crate::common::sim_app::player_description(&mut app, "early-inventory-and-casting");
+    app.clock = Box::new(pyreal_client_runtime::platform::clock::FixedStepClock::new(
+        1.0 / 30.0,
+    ));
+    let hook = Journeys::default();
+    let ask = Rc::clone(&hook.ask);
+    app.install_frame_hook(Box::new(hook));
+    app.probe_mut().mark_playable();
+    app.travel.wait_for_plans = true;
+    frames(&mut app, 2);
+    let mut goal = position(&app);
+    goal.frame.origin.x -= 20.0;
+    *ask.borrow_mut() = Some(TravelRequest::Go {
+        id: 7,
+        target: TravelTarget::Place(goal),
+        allow: TravelAllow::default(),
+    });
+    frames(&mut app, 45);
+    let sent = press_pick_up(&mut app, item);
+    assert!(sends_the_pickup(&sent, item), "{sent:?}");
+    approach(&mut app, Some(item), at);
+    frames(&mut app, 2);
+    frames(&mut app, 60);
+    assert!(character(&app).is_moving_to(), "the journey stands aside");
+    app.probe_mut().objects_mut().world.request_lock.clear();
+    frames(&mut app, 60);
+    assert!(!character(&app).is_moving_to(), "the journey has the body");
+    app.shutdown();
+}

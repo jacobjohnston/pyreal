@@ -48,12 +48,12 @@ const LOOK_WAIT: Duration = Duration::from_secs(5);
 /// point (RynthAi, Tusker Cave 0x5B46, 2026-12-14): 8 legs and 80 m back, 3 and 45 m on, was
 /// often a few metres away in a straight line where a patrol goes in and out of a hub's side
 /// rooms, so after each fight the character walked back onto an earlier leg and ran the loop of
-/// side rooms again. RynthAi's 15 and 20 yards, in metres.
+/// side rooms again. RynthAi's 15 and 20.
 const IN_SIGHT_LEGS_BACK: usize = 2;
-const IN_SIGHT_BACK: f32 = 13.7;
+const IN_SIGHT_BACK: f32 = 15.0;
 /// Legs out of the point looked along, passing over at most this much route before one starts.
 const IN_SIGHT_LEGS_AHEAD: usize = 2;
-const IN_SIGHT_AHEAD: f32 = 18.3;
+const IN_SIGHT_AHEAD: f32 = 20.0;
 /// A spot ahead costs this much of the route it passes over.
 const IN_SIGHT_SKIP_COST: f32 = 0.5;
 /// Spots along a leg this far apart, metres (and the one nearest the character).

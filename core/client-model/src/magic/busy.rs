@@ -99,6 +99,12 @@ impl World {
         self.magic.busy_count > 0 && self.magic.busy_watch.use_awaited
     }
 
+    /// Whether the server has yet to answer an action or an item request.
+    #[must_use]
+    pub fn answer_awaited(&self) -> bool {
+        self.magic.busy_count > 0 || !self.request_lock.is_idle()
+    }
+
     /// Ends the busy state when its answer is overdue: once a frame, with `held` the share a
     /// teleport holds and `retakes` the count of key presses that took control back from the
     /// server. The casting state ends with it.
@@ -149,6 +155,7 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pyreal_primitives::ServerTime;
 
     fn at(t: f64) -> LocalTime {
         LocalTime(t)
@@ -178,6 +185,27 @@ mod tests {
         // Nothing is waited on, so the watch has nothing to end later.
         assert!(run(&mut w, 0.0, BUSY_TIMEOUT + 1.0, 0, 0).is_none());
         assert_eq!(w.clear_busy(), 0);
+    }
+
+    #[test]
+    fn an_answer_is_awaited_from_the_request_to_the_servers_answer() {
+        use crate::inventory::requests::InventoryRequest;
+        let mut w = World::default();
+        assert!(!w.answer_awaited());
+        // A use, with something appraised on the way: both answers are waited for.
+        w.raise_busy_for_use();
+        w.magic.raise_busy();
+        w.magic.busy_count -= 1;
+        assert!(w.answer_awaited());
+        w.magic.busy_count -= 1;
+        assert!(!w.answer_awaited());
+        // A pickup raises no busy count.
+        let item = pyreal_primitives::ObjectId(0x8000_0001);
+        w.request_lock
+            .record(item, InventoryRequest::PickUp, ServerTime(1.0));
+        assert!(w.answer_awaited());
+        w.request_lock.clear();
+        assert!(!w.answer_awaited());
     }
 
     #[test]

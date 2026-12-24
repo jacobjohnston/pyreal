@@ -47,7 +47,7 @@ pub const NAV_REACH: (f32, f32) = (0.5, 20.0);
 pub const REVISIT: Duration = Duration::from_secs(10 * 60);
 
 /// The Hunt Range a hunt starts with, metres.
-pub const HUNT_RANGE: u32 = 175;
+pub const HUNT_RANGE: u32 = 192;
 
 /// Where to Hunt's settings.
 #[derive(Debug, Clone, PartialEq)]
@@ -115,7 +115,7 @@ pub struct WhereToHunt {
     /// come due. Off, the fixed lap through every room.
     pub follows_monsters: bool,
     /// A follow (Follow and Assist, a follow route) takes the portal its leader takes, as
-    /// RynthAi's follow does. Pyreal's own switch; off, it waits for the leader to come back.
+    /// RynthAi's follow does. Pyreal's own switch, on as there; off, it waits for the leader to come back.
     pub follow_portals: bool,
     /// The objects a route uses once as it passes them, whole names separated by commas;
     /// empty for off (RynthAi's Use When Passing).
@@ -145,7 +145,7 @@ impl Default for WhereToHunt {
             open_doors: false,
             door_range: 5.0,
             doors_on_path: false,
-            unlock_doors: true,
+            unlock_doors: false,
             attack_through_doors: true,
             dead_ends: HuntSettings::default().dead_ends,
             look_in: HuntSettings::default().look_in,
@@ -154,7 +154,7 @@ impl Default for WhereToHunt {
             traverse_traps: false,
             wall_distance: HuntSettings::default().wall_distance,
             follows_monsters: true,
-            follow_portals: false,
+            follow_portals: true,
             use_names: String::new(),
             use_reach: HuntSettings::default().use_reach,
         }
@@ -185,7 +185,7 @@ impl WhereToHunt {
             ),
             resume_nearest: self.closest_waypoint,
             boost_nav: self.boost_nav,
-            range: f32::from(u16::try_from(self.range.clamp(RANGE.0, RANGE.1)).unwrap_or(175)),
+            range: f32::from(u16::try_from(self.range.clamp(RANGE.0, RANGE.1)).unwrap_or(192)),
             roam: self.roam,
             unlock: self.unlock_doors,
             patrol: self.patrol,
@@ -205,10 +205,11 @@ impl WhereToHunt {
     /// Which doors a walk opens as it goes, if any.
     #[must_use]
     pub fn opens_doors(&self) -> Option<crate::nav::OpensDoors> {
-        /// RynthAi's door range is in yards.
+        /// RynthAi's door range is in yards, and taken as it stands for the doors on the path only.
         const YARD: f64 = 0.9144;
+        let unit = if self.doors_on_path { 1.0 } else { YARD };
         self.open_doors.then(|| crate::nav::OpensDoors {
-            range: f64::from(self.door_range.clamp(DOOR_RANGE.0, DOOR_RANGE.1)) * YARD,
+            range: f64::from(self.door_range.clamp(DOOR_RANGE.0, DOOR_RANGE.1)) * unit,
             on_path: self.doors_on_path,
         })
     }
@@ -982,7 +983,7 @@ mod tests {
             open_doors: true,
             door_range: 12.5,
             doors_on_path: true,
-            unlock_doors: false,
+            unlock_doors: true,
             attack_through_doors: false,
             dead_ends: 3,
             look_in: 25.0,
@@ -991,7 +992,7 @@ mod tests {
             traverse_traps: true,
             wall_distance: 1.75,
             follows_monsters: false,
-            follow_portals: true,
+            follow_portals: false,
             use_names: "Crystal, Lever".into(),
             use_reach: 7.5,
         };
@@ -1014,10 +1015,15 @@ mod tests {
             where_to_hunt("").0.attack_through_doors,
             "Attack Through Doors starts on"
         );
+        assert!(
+            !where_to_hunt("radius = 60\n").0.unlock_doors
+                && where_to_hunt("unlock_doors = true\n").0.unlock_doors,
+            "Auto-Unlock Doors starts off, and one saved on stays on"
+        );
         assert!(!where_to_hunt("").0.on_login, "Hunt On Login starts off");
         assert!(
-            !where_to_hunt("").0.follow_portals,
-            "Follow Through Portals starts off"
+            where_to_hunt("").0.follow_portals,
+            "Follow Through Portals starts on, as RynthAi's follow"
         );
         assert!(
             !where_to_hunt("").0.patrol_on_login,

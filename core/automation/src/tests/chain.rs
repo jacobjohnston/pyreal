@@ -312,11 +312,38 @@ fn the_metas_route_takes_the_place_of_hunting_an_area() {
     assert!(!r.auto.is_on(BotFeature::CombatRoam));
     // EnableNav off rests the meta's route.
     r.auto
-        .meta_option(&mut r.world, BotFeature::Follow, false)
+        .meta_option(&mut r.world, BotFeature::CombatRoute, false)
         .unwrap();
     assert!(feature(&r, BotFeature::CombatRoute).resting.is_some());
     r.auto.set_meta(&mut r.world, "Hunt", false).unwrap();
     assert!(!r.auto.is_on(BotFeature::CombatRoute));
+}
+
+/// `EnableNav` is RynthAi's one navigation switch: it rests and wakes whatever moves the
+/// character, and before a route is chosen it turns Hunting a route on and never Follow.
+#[test]
+fn enable_nav_rests_and_wakes_what_moves_the_character_and_starts_no_follow() {
+    let (route, follow) = (BotFeature::CombatRoute, BotFeature::Follow);
+    let mut r = rig();
+    for (name, f) in [("route", route), ("follow", follow)] {
+        r.add(
+            TestActivity::new(name, Priority::Travel, Some(f)),
+            None,
+            None,
+        );
+    }
+    r.auto.set_meta(&mut r.world, "Hunt", true).unwrap();
+    r.auto.meta_option(&mut r.world, route, true).unwrap();
+    assert!(r.auto.is_on(route) && !r.auto.is_on(follow));
+    r.on(follow).unwrap();
+    r.auto.meta_option(&mut r.world, route, false).unwrap();
+    assert!(feature(&r, route).resting.is_some() && feature(&r, follow).resting.is_some());
+    r.auto.meta_option(&mut r.world, route, true).unwrap();
+    assert!(feature(&r, route).resting.is_none() && feature(&r, follow).resting.is_none());
+    // With Follow alone on, navigation is on: no route is turned on beside it.
+    r.auto.set_feature(&mut r.world, route, false).unwrap();
+    r.auto.meta_option(&mut r.world, route, true).unwrap();
+    assert!(!r.auto.is_on(route) && r.auto.is_on(follow));
 }
 
 #[test]

@@ -168,6 +168,13 @@ pub enum TravelRequest {
     },
     /// End journey `id` with `reason`.
     Cancel { id: u64, reason: String },
+    /// Whoever asked for journey `id` may unlock a door: its walk stands at one the server says is
+    /// locked ([`TripView::locked_door`]) until the door opens or [`TravelRequest::DoorShut`].
+    Unlocks { id: u64 },
+    /// The portal standing at `at` is left out of every plan for `secs` wall seconds.
+    LeavePortalOut { at: Position, secs: f64 },
+    /// `door`, stood at by journey `id`, would not unlock: it is planned round.
+    DoorShut { id: u64, door: ObjectId },
     /// The floor where the character stands hurt it (lava, acid): walks keep out of the cells
     /// floored like it, for the rest of the session.
     Hazard { at: Position },
@@ -481,6 +488,8 @@ pub struct TripView {
     pub way: Vec<Position>,
     /// The goal.
     pub goal: Position,
+    /// The locked door the walk stands at for whoever may unlock it ([`TravelRequest::Unlocks`]).
+    pub locked_door: Option<ObjectId>,
 }
 
 /// What the travel tells a frame: this frame's events and the journey in progress.
@@ -661,9 +670,17 @@ const DOOR_PERSON_WAIT: f64 = 10.0;
 /// How long a door the server answered as locked is remembered from one journey to the next, wall
 /// seconds, when it is not seen open or unlocked before.
 const DOOR_REMEMBERED: f64 = 300.0;
+/// How long the walk stands at a locked door for whoever may unlock it, wall seconds: four keys
+/// and three lockpicks, each answered.
+const DOOR_UNLOCK_WAIT: f64 = 60.0;
 
 /// How long a use's answer is waited for once the server's walk to it is over, seconds.
 const APPROACH_ANSWER: f64 = 1.0;
+/// The server's walk to something that has left the body within [`SERVER_WALK_STANDS`] metres of
+/// one spot this long is over, seconds: the server gives its walk up after 15 without a word that
+/// ends it here (a lever behind the gate it opens).
+const SERVER_WALK_OVER: f64 = 15.0;
+const SERVER_WALK_STANDS: f32 = 0.5;
 
 /// How near a portal stands to a place no walk reaches for it to be that portal, metres: the walk
 /// aims at the nearest place to stand, which may be a few metres off the portal.
@@ -877,6 +894,11 @@ struct Trip {
     lock_answers: BTreeSet<u32>,
     /// Doors that have had their second go: if they stay shut, the journey has no way through them.
     tried_again: BTreeSet<u32>,
+    /// Its owner may unlock a door, the locked door the walk stands at for it, since when (wall
+    /// seconds), and those that would not unlock.
+    unlocks: bool,
+    at_locked: Option<(ObjectId, f64)>,
+    unlock_failed: BTreeSet<u32>,
     /// Whether the journey was planned again because only a drop led on from a walk: once the
     /// walk's places are built, its floors no walk joins are told apart.
     drop_replanned: bool,
@@ -1299,6 +1321,9 @@ pub struct Travel {
     outside_use: Option<OutsideUse>,
     /// Wall seconds from which the server takes the next portal's use, a journey's or not.
     portal_from: f64,
+    /// Portals left out of every plan ([`TravelRequest::LeavePortalOut`]), each until when (wall
+    /// seconds).
+    left_out: Vec<(Position, f64)>,
     /// The doors the server answered as locked, and when (wall seconds): another journey does not
     /// use them again to hear it, until they are seen open or unlocked, or for [`DOOR_REMEMBERED`].
     locked_doors: BTreeMap<u32, f64>,
@@ -1320,6 +1345,9 @@ pub struct Travel {
     pub used: Option<ObjectId>,
     /// When the server's walk to something else was last seen under way (wall seconds).
     gave_way: Option<f64>,
+    /// Where the server's walk to something else last had the body moving, and the seconds it has
+    /// stood there since.
+    server_walk: Option<(Position, f64)>,
     /// When the character was first seen in the magic stance, while getting ready to cast.
     magic_since: Option<f64>,
     obstacles: Vec<WorldObstacle>,
@@ -1387,6 +1415,7 @@ impl Travel {
             trip: None,
             outside_use: None,
             portal_from: 0.0,
+            left_out: Vec::new(),
             locked_doors: BTreeMap::new(),
             door_openers: BTreeMap::new(),
             events: Vec::new(),
@@ -1397,6 +1426,7 @@ impl Travel {
             walk_held: false,
             used: None,
             gave_way: None,
+            server_walk: None,
             magic_since: None,
             obstacles: Vec::new(),
             creatures_seen: Vec::new(),
@@ -1672,6 +1702,7 @@ impl Travel {
             route,
             way,
             goal,
+            locked_door: t.at_locked.map(|(d, _)| d),
         })
     }
 
@@ -2350,11 +2381,7 @@ impl Travel {
     ) -> Option<u64> {
         self.send_traps(!allow.cross_traps);
         let teleports = self.teleports(allow, disabled);
-        let unwalkable = self
-            .trip
-            .as_ref()
-            .map(|t| t.unwalkable.clone())
-            .unwrap_or_default();
+        let unwalkable = self.portals_unwalkable();
         let (portals, hand_backs) = if allow.portals {
             (
                 self.portals
@@ -2398,6 +2425,19 @@ impl Travel {
             route,
         });
         Some(id)
+    }
+
+    fn leave_portal_out(&mut self, at: Position, secs: f64) {
+        self.left_out.retain(|(_, until)| *until > self.wall);
+        self.left_out.push((at, self.wall + secs));
+    }
+
+    /// Where the portals stand that no plan goes through now: those this trip could not walk to,
+    /// and those left out for a while ([`TravelRequest::LeavePortalOut`]).
+    fn portals_unwalkable(&self) -> Vec<Position> {
+        let trip = self.trip.iter().flat_map(|t| t.unwalkable.iter().copied());
+        let left_out = self.left_out.iter().filter(|(_, until)| *until > self.wall);
+        trip.chain(left_out.map(|(at, _)| *at)).collect()
     }
 
     /// The portals known that a journey over `used` leaves out: the character may not use them, or
@@ -3517,6 +3557,17 @@ impl Travel {
                         self.end(out, input.at.as_ref(), Some(&reason));
                     }
                 }
+                TravelRequest::Unlocks { id } => {
+                    if let Some(t) = self.trip.as_mut().filter(|t| t.id == id) {
+                        t.unlocks = true;
+                    }
+                }
+                TravelRequest::DoorShut { id, door } => {
+                    if let Some(t) = self.trip.as_mut().filter(|t| t.id == id) {
+                        t.unlock_failed.insert(door.0);
+                    }
+                }
+                TravelRequest::LeavePortalOut { at, secs } => self.leave_portal_out(at, secs),
                 TravelRequest::Hazard { at } => {
                     if at.cell.0 & 0xFFFF >= 0x0100 {
                         self.hazards.push(at);
@@ -3863,12 +3914,26 @@ impl Travel {
             )
         );
         if !moves {
+            self.server_walk = None;
             return false;
+        }
+        let over = approach == Approach::Walking && {
+            // A frame that took long counts as one second: the body had no chance to walk in it.
+            let frame = (self.wall - self.wall_before).clamp(0.0, 1.0);
+            let (at, stood) = self
+                .server_walk
+                .filter(|(at, _)| global_distance(at, p) < SERVER_WALK_STANDS)
+                .map_or((*p, 0.0), |(at, stood)| (at, stood + frame));
+            self.server_walk = Some((at, stood));
+            stood >= SERVER_WALK_OVER
+        };
+        if approach != Approach::Walking {
+            self.server_walk = None;
         }
         match approach {
             // Not even a key let go of: the server would take it for the player walking off.
             Approach::Asked => true,
-            Approach::Walking => {
+            Approach::Walking if !over => {
                 self.release_keys(out);
                 self.gave_way = Some(self.wall);
                 if let Some(t) = self.trip.as_mut() {
@@ -3883,7 +3948,7 @@ impl Travel {
             {
                 true
             }
-            Approach::Unanswered | Approach::None => {
+            Approach::Unanswered | Approach::None | Approach::Walking => {
                 if self.gave_way.take().is_some() {
                     self.replan_leg(p, out);
                 }
@@ -4435,7 +4500,11 @@ impl Travel {
         let Some(t) = self.trip.as_mut() else { return };
         let Some(f) = t.follower.as_mut() else { return };
         let facing = pyreal_primitives::frame::get_heading(&p.frame);
-        match f.update(p, facing, now) {
+        let steer = f.update(p, facing, now);
+        if !matches!(steer, Steer::OpenDoor(d) if t.at_locked.is_some_and(|(at, _)| at == d)) {
+            t.at_locked = None;
+        }
+        match steer {
             Steer::Arrived => {
                 t.follower = None;
                 match t.step.clone() {
@@ -4585,6 +4654,22 @@ impl Travel {
                     .door
                     .filter(|(d, ..)| *d == door)
                     .map(|(_, since, tries)| (since, tries));
+                // One its owner may unlock is stood at, and used by no one else meanwhile.
+                let since = t.at_locked.map_or(wall, |(_, since)| since);
+                if !open
+                    && (answered || t.at_locked.is_some())
+                    && t.unlocks
+                    && !t.unlock_failed.contains(&door.0)
+                    && wall - since < DOOR_UNLOCK_WAIT
+                {
+                    t.at_locked = Some((door, since));
+                    if self.forward {
+                        out.push(TravelCommand::Forward(false));
+                        self.forward = false;
+                    }
+                    return;
+                }
+                t.at_locked = None;
                 match at_door(open, answered, used, wait, wall) {
                     AtDoor::Through => {
                         tracing::info!(target: "travel", "door {:08X} is open", door.0);
@@ -4694,6 +4779,9 @@ impl Trip {
             locked: BTreeSet::new(),
             lock_answers: BTreeSet::new(),
             tried_again: BTreeSet::new(),
+            unlocks: false,
+            at_locked: None,
+            unlock_failed: BTreeSet::new(),
             drop_replanned: false,
             cooldown: Cooldown::default(),
             disabled: BTreeSet::new(),
@@ -5247,6 +5335,22 @@ mod tests {
             Some("You must complete a quest to interact with that portal.")
         );
         std::fs::remove_dir_all(&dir).expect("cleared");
+    }
+
+    #[test]
+    fn a_portal_left_out_is_in_no_plan_until_its_time_is_up() {
+        let mut t = Travel::new(StoreFiles::default());
+        let portal = Position::new(
+            CellId(0xA9B4_0011),
+            Frame::new(Vec3::new(20.0, 20.0, 0.0), Quat::IDENTITY),
+        );
+        t.wall = 100.0;
+        t.leave_portal_out(portal, 1800.0);
+        assert_eq!(t.portals_unwalkable(), [portal]);
+        t.wall = 1899.0;
+        assert_eq!(t.portals_unwalkable(), [portal]);
+        t.wall = 1901.0;
+        assert!(t.portals_unwalkable().is_empty());
     }
 
     #[test]
@@ -5914,6 +6018,37 @@ mod tests {
         assert_eq!(walk.uses, 1, "a locked door is not tried again");
     }
 
+    /// The keys and lockpicks go on a locked door before the way round it (RynthAi's
+    /// `RequestDoorOpen`): the walk stands there, uses nothing, and goes on once it opens.
+    #[test]
+    fn a_locked_door_its_owner_may_unlock_is_stood_at_until_it_opens_or_is_given_up_on() {
+        let stood_at = |walk: &at_a_door::Walk| walk.travel.trip.as_ref()?.at_locked;
+        let mut walk = at_a_door::Walk::new();
+        walk.travel.trip.as_mut().expect("a journey").unlocks = true;
+        walk.frame(at_a_door::only_through_it);
+        walk.travel.door_answered_locked(at_a_door::DOOR);
+        for _ in 0..20 {
+            walk.frame(at_a_door::only_through_it);
+        }
+        assert_eq!(stood_at(&walk).map(|(d, _)| d), Some(at_a_door::DOOR));
+        assert_eq!(walk.uses, 1);
+        // The key turned, and its owner uses the door.
+        walk.travel.door_unlocked(at_a_door::DOOR);
+        walk.frame(at_a_door::only_through_it);
+        assert!(stood_at(&walk).is_some() && walk.uses == 1);
+        walk.door_is(DoorState::Open);
+        walk.frame(at_a_door::only_through_it);
+        assert!(stood_at(&walk).is_none() && !walk.planned_round());
+        // Nothing opens it: planned round.
+        let mut walk = at_a_door::Walk::new();
+        let t = walk.travel.trip.as_mut().expect("a journey");
+        t.unlocks = true;
+        t.unlock_failed.insert(at_a_door::DOOR.0);
+        walk.travel.door_answered_locked(at_a_door::DOOR);
+        let why = walk.until_it_ends(at_a_door::only_through_it);
+        assert_eq!(why.as_deref(), Some(DOOR_SHUT));
+    }
+
     /// Another journey to the same shut door, as [`at_a_door::Walk::new`] begins one.
     fn another_journey(walk: &mut at_a_door::Walk) {
         walk.travel.trip = None;
@@ -5946,6 +6081,34 @@ mod tests {
         another_journey(&mut walk);
         walk.frame(at_a_door::only_through_it);
         assert_eq!(walk.uses, 4, "a while later");
+    }
+
+    /// The server walks the body to a lever it can't get to, and gives up without a word: the
+    /// journey stands aside for the walk, and not for ever.
+    #[test]
+    fn a_server_walk_that_gets_nowhere_is_not_waited_for_for_ever() {
+        let mut walk = at_a_door::Walk::new();
+        let mut gives_way = |wall: f64, x: f32| {
+            walk.travel.wall_before = std::mem::replace(&mut walk.travel.wall, wall);
+            walk.travel
+                .gives_way(&at_a_door::at(x), Approach::Walking, &mut Vec::new())
+        };
+        // It walks for as long as it takes.
+        for s in 0..20_u8 {
+            assert!(gives_way(f64::from(s), f32::from(s)), "{s}");
+        }
+        for s in 20..33_u8 {
+            assert!(
+                gives_way(f64::from(s), 19.0),
+                "standing for 13 seconds: {s}"
+            );
+        }
+        assert!(
+            gives_way(90.0, 19.4),
+            "one long frame is not a minute stood"
+        );
+        assert!(!gives_way(91.0, 19.0), "and for 15");
+        assert!(!gives_way(91.1, 19.0));
     }
 
     /// Fort Tethana's gate: the walk talks to the sentry, waits for the gate and goes through.

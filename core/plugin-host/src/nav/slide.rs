@@ -14,14 +14,14 @@ const STILL_SECS: f64 = 0.08;
 /// (`SlideMinSec`, `SlideMaxSec`).
 pub const LEAST_SECS: f64 = 0.04;
 pub const MOST_SECS: f64 = 0.4;
-/// A move farther than this between two frames is no run: a teleport, metres (RynthAi's 5 yards).
-const JUMP: f64 = 4.5;
+/// A move farther than this between two frames is no run: a teleport, metres.
+const JUMP: f64 = 5.0;
 /// A move shorter than this is standing, metres.
 const MOVED: f64 = 0.01;
 /// A run's speed is taken only over moves this close together, seconds.
 const RUN_FRAME: f64 = 0.25;
-/// Slower than this, metres a second, it wasn't running: no slide is measured (RynthAi's 1 yd/s).
-const LEAST_RUN: f64 = 0.9;
+/// Slower than this, metres a second, it wasn't running: no slide is measured .
+const LEAST_RUN: f64 = 1.0;
 /// How much of each new measure the running averages take.
 const EASE: f64 = 0.3;
 /// After a point is reached, the straight walk to the next is first looked at once the slide

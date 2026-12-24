@@ -477,12 +477,13 @@ impl<S: Shell> App<S> {
         self.approached_by_server().is_some()
     }
 
-    /// The things [`Self::server_control`]'s walk goes to: the one sought, and what holds it.
+    /// The things [`Self::server_control`]'s walk goes to: the one sought, and what holds it. None
+    /// once the server has answered: a walk it gave up on would press against a wall for good.
     pub(super) fn approached_by_server(&self) -> Option<[pyreal_primitives::ObjectId; 2]> {
         use pyreal_animation::{motion::moveto, table::MovementType};
         let d = self.world.as_ref()?.character.as_ref()?.driver();
         let m = &d.movement;
-        if !m.is_moving_to() {
+        if !m.is_moving_to() || !self.objects.world.answer_awaited() {
             return None;
         }
         // To a portal used, the server walks the player to its place and names no object.

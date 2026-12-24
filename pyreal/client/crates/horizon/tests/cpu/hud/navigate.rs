@@ -624,3 +624,36 @@ fn a_journey_under_way_is_shown_where_the_world_turns_navigate_off() {
     click(&mut h, &state, middle(r));
     assert!(h.ui.windows.is_open(WindowId::Navigation));
 }
+
+/// RynthNav's `ReplanTrip`: a trip stopped by a portal that refused the character is planned again
+/// from where it stands and walked with no press of Start, four times at most, then it says why it
+/// stopped. A plan the player asks for begins the count again.
+#[test]
+fn a_trip_a_portal_stopped_is_planned_again_four_times() {
+    let state = standing();
+    let mut h = on_the_way(&state);
+    let mut stops = 0;
+    let mut stop = |h: &mut Harness| {
+        stops += 1;
+        let view = &mut h.ui.windows.automation.view;
+        view.combat.hunt.trip_again = (stops, "Arwic Portal turned you away.".into());
+        walks(h, false, false);
+        travel_plans(&h.frame(&state).requests).len()
+    };
+    for n in 1..=4 {
+        assert_eq!(stop(&mut h), 1, "time {n}");
+        let p = h.ui.windows.navigate.pending.take().expect("planned again");
+        assert!(p.start, "and walked");
+        assert!(travel_plans(&h.frame(&state).requests).is_empty(), "once");
+    }
+    assert_eq!(stop(&mut h), 0, "no fifth time");
+    let note = h.ui.windows.navigation.note.clone().unwrap_or_default();
+    assert_eq!(
+        note,
+        "Navigate stopped: Arwic Portal turned you away. The way was planned again 4 times already."
+    );
+    h.ui.windows.travel_command("");
+    assert_eq!(travel_plans(&h.frame(&state).requests).len(), 1);
+    h.ui.windows.navigate.pending = None;
+    assert_eq!(stop(&mut h), 1, "a new trip");
+}

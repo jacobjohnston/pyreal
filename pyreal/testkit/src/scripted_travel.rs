@@ -1041,7 +1041,10 @@ impl ScriptedTravel {
                     }
                 }
                 // The scripted walks plan on no dungeon's floor map.
-                TravelRequest::FloorHazards { .. } => {}
+                TravelRequest::FloorHazards { .. }
+                | TravelRequest::LeavePortalOut { .. }
+                | TravelRequest::Unlocks { .. }
+                | TravelRequest::DoorShut { .. } => {}
                 TravelRequest::LearnRecalls { id } => events.push(TravelEvent::Failed {
                     id,
                     reason: String::from("no_recalls"),
@@ -1066,6 +1069,7 @@ impl ScriptedTravel {
         self.status = TravelStatus {
             events,
             trip: self.trip.as_ref().map(|t| TripView {
+                locked_door: None,
                 id: t.id,
                 legs: Self::view(&t.journey).legs,
                 leg: t.leg,

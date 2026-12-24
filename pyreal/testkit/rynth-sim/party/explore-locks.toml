@@ -12,6 +12,7 @@ range = 10
 
 [player.settings.hunt]
 open_doors = false
+unlock_doors = true
 coverage = "explore"
 
 [[player.step]]

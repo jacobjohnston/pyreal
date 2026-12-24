@@ -144,6 +144,8 @@ pub(super) struct Escape {
     due: bool,
     /// The dungeon patrol's own route: a plain point it is stuck near is passed as blocked.
     patrol: bool,
+    /// The walk goes round by a journey once the door being opened is done with.
+    round: bool,
 }
 
 impl Escape {
@@ -913,6 +915,16 @@ impl Nav {
             self.running = Some(r);
             return Vec::new();
         }
+        if self.door_work.is_some_and(|w| w.stood) && r.opens.is_some() {
+            // The door the walk before stood at holds this one too, as RynthAi's holds its
+            // navigation whatever the route.
+            let mut r = r;
+            if let Some(e) = r.walk.as_mut() {
+                e.round = true;
+            }
+            self.running = Some(r);
+            return Vec::new();
+        }
         self.park(r, to)
     }
 
@@ -927,6 +939,10 @@ impl Nav {
         self.drop_held();
         let out = self.start_journey(&plugin, id, TravelTarget::Place(to), detour(), false);
         if let Some(j) = self.journey.as_ref() {
+            if r.leg.is_some() && self.unlock_doors {
+                self.travel_out
+                    .push(TravelRequest::Unlocks { id: j.travel });
+            }
             self.parked = Some((j.travel, Box::new(r)));
         }
         out
@@ -955,6 +971,12 @@ impl Nav {
     /// (`DetoursUsedUpAndStuck`).
     pub fn take_stuck_for_good(&mut self) -> Option<String> {
         self.recovery.for_good.take()
+    }
+
+    /// Stuck for good at `why`, for the tests of what hears of it.
+    #[cfg(test)]
+    pub(crate) fn stick_for_good(&mut self, why: &str) {
+        self.recovery.for_good = Some(why.to_owned());
     }
 
     /// The lines for the chat since the last call.
@@ -997,6 +1019,23 @@ impl Nav {
     ) -> Recovered {
         let plugin = r.plugin.clone();
         self.recovery.seen = Some(*me);
+        // The door that held it is done with: the walk goes round by its journey now.
+        if r.walk
+            .as_mut()
+            .is_some_and(|e| std::mem::take(&mut e.round))
+        {
+            self.run(frame, &plugin, false);
+            Self::let_go_of(frame, &mut self.held);
+            for s in self.park(r.clone(), *at) {
+                cat_log!(
+                    warn,
+                    "nav",
+                    LogCat::Navigation,
+                    "a way round replaced {s:?}"
+                );
+            }
+            return Recovered::Journey;
+        }
         // A detour stopped for a fight goes on, planned again when the fight took the body away.
         if let Some(d) = self.recovery.detour.as_mut() {
             if let Some((since, there)) = d.paused.take() {
@@ -1425,6 +1464,13 @@ impl Nav {
             .is_some_and(|d| d.travel == Some(travel) && now > d.deadline);
         if late {
             self.cancel_parked(travel, "timed out", now);
+        }
+    }
+
+    /// The time a detour stands at a locked door being unlocked is not its walk's.
+    pub(super) fn keep_detour(&mut self, now: f64) {
+        if let Some(d) = self.recovery.detour.as_mut() {
+            d.deadline = d.deadline.max(now + DETOUR_SECS);
         }
     }
 

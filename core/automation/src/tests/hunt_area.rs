@@ -7,7 +7,7 @@ use std::time::Duration;
 use pyreal_plugin_api::BotFeature;
 
 use crate::combat::{CombatSettings, MonsterRule, MonsterRules};
-use crate::hunt::{Area, HuntPick, HuntSettings};
+use crate::hunt::{Area, HuntPick, HuntSettings, Walked};
 use crate::sample_combat::HERE;
 use crate::sample_hunt::Beat;
 use crate::Place;
@@ -374,6 +374,14 @@ fn with_roaming_off_it_waits_where_it_is() {
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     b.run_for(60.0);
     assert!(b.walks().is_empty(), "{:?}", b.walks());
+    // Standing there is what it does, so the watchdog doesn't back it up and jump.
+    b.run_for(600.0);
+    assert!(b.walks().is_empty(), "{:?}", b.walks());
+    let log = b.log();
+    assert!(
+        !log.iter().any(|l| l.contains("made no progress")),
+        "{log:?}"
+    );
 }
 
 /// A new radius set while hunting keeps the middle the hunt took.
@@ -531,6 +539,267 @@ fn the_player_s_trip_from_travel_ending_out_of_the_area_pauses_it() {
         b.log()
             .iter()
             .any(|l| l.contains("Your trip from Travel moved you 300 m from the center.")),
+        "{:?}",
+        b.log()
+    );
+}
+
+/// A hunt over `monsters` with one rule, that `wanted` is of priority 5, switched on.
+fn hunting_for(wanted: &str, pick: HuntPick, monsters: Vec<crate::combat::Monster>) -> Beat {
+    let mut b = Beat::with(
+        CombatSettings {
+            rules: MonsterRules::new(vec![MonsterRule {
+                name: wanted.into(),
+                priority: 5,
+                ..MonsterRule::default()
+            }]),
+            ..crate::sample_combat::settings()
+        },
+        HuntSettings {
+            pick,
+            ..HuntSettings::default()
+        },
+        monsters,
+    );
+    area_here(&b, 100.0);
+    b.switch(BotFeature::Combat, true).expect("allowed");
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    b
+}
+
+/// RynthAi's order: the six nearest first, then the highest priority among them. One of a high
+/// priority past six nearer ones is not run to.
+#[test]
+fn the_higher_priority_counts_among_the_six_nearest_only() {
+    let near = |n: u8| {
+        let north = 4.0 * f32::from(n);
+        Beat::at(
+            0x8000_0100 + u32::from(n),
+            "Drudge Skulker",
+            Beat::off(-30.0, north),
+        )
+    };
+    let wanted = Beat::at(0x8000_0110, "Drudge Ravener", Beat::off(75.0, 0.0));
+    for (nearer, east) in [(6, false), (5, true)] {
+        let mut monsters: Vec<_> = (0..nearer).map(near).collect();
+        monsters.push(wanted.clone());
+        let mut b = hunting_for("Drudge Ravener", HuntPick::Nearest, monsters);
+        b.sees = 100.0;
+        assert!(b.run_until(30.0, |b| !b.walks().is_empty()));
+        let to_it = b.walks()[0].across(&Beat::off(75.0, 0.0)) < 1.0;
+        assert_eq!(to_it, east, "{nearer} nearer: {:?}", b.walks());
+    }
+}
+
+/// By the biggest pack, a pack with a monster of a higher priority in it goes first, and of that
+/// pack the monster itself.
+#[test]
+fn a_pack_with_a_higher_priority_in_it_goes_first() {
+    let mut monsters: Vec<_> = (0..4u8)
+        .map(|n| {
+            let north = 3.0 * f32::from(n);
+            Beat::at(
+                0x8000_0120 + u32::from(n),
+                "Drudge Skulker",
+                Beat::off(-30.0, north),
+            )
+        })
+        .collect();
+    monsters.push(Beat::at(
+        0x8000_0130,
+        "Drudge Skulker",
+        Beat::off(50.0, 0.0),
+    ));
+    monsters.push(Beat::at(
+        0x8000_0131,
+        "Drudge Ravener",
+        Beat::off(55.0, 0.0),
+    ));
+    let mut b = hunting_for("Drudge Ravener", HuntPick::Pack, monsters);
+    assert!(b.run_until(30.0, |b| !b.walks().is_empty()));
+    let first = b.walks()[0];
+    assert!(first.across(&Beat::off(55.0, 0.0)) < 1.0, "{first:?}");
+}
+
+/// With Monster Range under 12, a monster in sight nearer than that is walked up to and fought.
+#[test]
+fn a_monster_in_sight_past_a_short_monster_range_is_walked_up_to() {
+    let near = Beat::at(0x8000_0140, "Drudge Skulker", Beat::off(9.0, 0.0));
+    let mut b = Beat::with(
+        CombatSettings {
+            range: 4.0,
+            ..crate::sample_combat::settings()
+        },
+        HuntSettings::default(),
+        vec![near],
+    );
+    area_here(&b, 60.0);
+    b.switch(BotFeature::Combat, true).expect("allowed");
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    assert!(
+        b.run_until(20.0, |b| b.fight.struck().contains(&0x8000_0140)),
+        "{:?}",
+        b.log()
+    );
+}
+
+/// One Auto-Combat does not take is left alone two seconds after the walk up to it.
+#[test]
+fn a_monster_walked_up_to_and_not_fought_is_left_alone() {
+    let near = Beat::at(0x8000_0141, "Drudge Skulker", Beat::off(9.0, 0.0));
+    let mut b = Beat::with(
+        CombatSettings {
+            range: 1.0,
+            ..crate::sample_combat::settings()
+        },
+        HuntSettings::default(),
+        vec![near],
+    );
+    area_here(&b, 60.0);
+    b.switch(BotFeature::Combat, true).expect("allowed");
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    let left = "Leaving the Drudge Skulker alone for two minutes: it was not fought.";
+    assert!(
+        b.run_until(20.0, |b| b.log().iter().any(|l| l.contains(left))),
+        "{:?}",
+        b.log()
+    );
+}
+
+/// A monster coming into range ends a roam walk at once, though Auto-Combat can't reach it yet.
+#[test]
+fn a_monster_coming_into_range_ends_a_roam_walk() {
+    let mut b = Beat::new(vec![Beat::at(
+        0x8000_0150,
+        "Drudge Skulker",
+        Beat::off(0.0, 900.0),
+    )]);
+    b.sees = 100.0;
+    area_here(&b, 100.0);
+    b.switch(BotFeature::Combat, true).expect("allowed");
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    let start = b.here();
+    assert!(b.run_until(30.0, |b| b.here().across(&start) > 4.0));
+    assert_eq!(b.walks().len(), 1, "on its first roam walk");
+    let to = b.walks()[0];
+    let left = b.here().across(&to) / b.pace;
+    assert!(left > 3.0, "a good way to go yet: {left} s");
+    // Behind it, farther than Auto-Combat fights.
+    let (hx, hy, _) = b.here().global();
+    let (tx, ty, _) = to.global();
+    let k = 45.0 / b.here().across(&to);
+    let behind = b.here().offset((hx - tx) * k, (hy - ty) * k);
+    b.monsters[0].place = Some(behind);
+    b.run_for(2.5);
+    let last = *b.walks().last().expect("a walk");
+    assert!(last.across(&behind) < 1.0, "{:?}", b.log());
+}
+
+/// Under a monster on another floor, the walk's end no nearer than its height: it is left alone,
+/// and the others in its room with it.
+#[test]
+fn a_monster_a_floor_above_the_walks_end_is_left_with_the_others_in_its_room() {
+    let up = |east: f32, z: f32| Place {
+        cell: 0xA9B4_0105,
+        z: HERE.z + z,
+        ..Beat::off(east, 0.0)
+    };
+    let mut b = Beat::with(
+        CombatSettings {
+            range: 1.0,
+            ..crate::sample_combat::settings()
+        },
+        HuntSettings::default(),
+        vec![
+            Beat::at(0x8000_0160, "Drudge Skulker", up(40.0, 0.0)),
+            Beat::at(0x8000_0161, "Drudge Prowler", up(46.0, 8.0)),
+        ],
+    );
+    area_here(&b, 60.0);
+    b.switch(BotFeature::Combat, true).expect("allowed");
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    assert!(b.run_until(10.0, |b| b.here().across(&HERE) > 5.0));
+    // It goes up a floor while it is walked to.
+    b.monsters[0].place = Some(up(40.0, 8.0));
+    b.run_for(60.0);
+    let log = b.log();
+    assert!(
+        log.iter().any(|l| l
+            .contains("Leaving the Drudge Skulker alone for two minutes: it is on another floor.")),
+        "{log:?}"
+    );
+    assert!(
+        !log.iter()
+            .any(|l| l.contains("walking to the Drudge Prowler")),
+        "{log:?}"
+    );
+}
+
+/// No walk to any of three monsters from where it stands: the hunt steps back the way it came,
+/// at most twice.
+#[test]
+fn off_a_spot_no_walk_leaves_the_hunt_steps_back_the_way_it_came() {
+    let far = |n: u8| Beat::off(-40.0, 5.0 * f32::from(n));
+    let ids = [0x8000_0170, 0x8000_0171, 0x8000_0172];
+    let monsters = (0..3u8).zip(ids);
+    let mut b = Beat::with(
+        crate::sample_combat::settings(),
+        HuntSettings {
+            roam: false,
+            ..HuntSettings::default()
+        },
+        monsters
+            .map(|(n, id)| Beat::at(id, "Drudge Skulker", far(n)))
+            .collect(),
+    );
+    b.sees = 100.0;
+    b.planned = ids.map(|id| (id, Walked::NoWay)).to_vec();
+    area_here(&b, 100.0);
+    b.plans_walks = false;
+    b.switch(BotFeature::Combat, true).expect("allowed");
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    // The way it came: 5 metres, and 5 more.
+    b.run_for(0.4);
+    b.stand(Beat::off(5.5, 0.0));
+    b.run_for(0.4);
+    b.stand(Beat::off(11.0, 0.0));
+    b.plans_walks = true;
+    assert!(
+        b.run_until(20.0, |b| !b.walks().is_empty()),
+        "{:?}",
+        b.log()
+    );
+    let first = b.walks()[0];
+    assert!(first.across(&Beat::off(5.5, 0.0)) < 1.0, "{first:?}");
+    b.run_for(60.0);
+    let steps = b
+        .walks()
+        .iter()
+        .filter(|w| (0..3u8).all(|n| w.across(&far(n)) > 1.0))
+        .count();
+    assert!((1..=2).contains(&steps), "{steps}: {:?}", b.walks());
+}
+
+/// RynthAi's too far round: a walk over three times the straight way and 60 metres more.
+#[test]
+fn a_monster_whose_walk_goes_far_round_is_left() {
+    let near = Beat::at(0x8000_0180, "Drudge Skulker", Beat::off(-30.0, 0.0));
+    let far = Beat::at(0x8000_0181, "Drudge Prowler", Beat::off(45.0, 0.0));
+    let mut b = Beat::new(vec![near, far]);
+    b.planned.push((
+        0x8000_0180,
+        Walked::Way {
+            length: 155.0,
+            end: Beat::off(-30.0, 0.0),
+        },
+    ));
+    area_here(&b, 60.0);
+    b.switch(BotFeature::Combat, true).expect("allowed");
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    let left = "Leaving the Drudge Skulker alone for two minutes: the walking distance to the \
+                monster is 155 m.";
+    assert!(
+        b.run_until(10.0, |b| b.log().iter().any(|l| l.contains(left))),
         "{:?}",
         b.log()
     );

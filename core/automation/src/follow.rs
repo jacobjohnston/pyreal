@@ -6,7 +6,8 @@
 //! followed by one [`Command::Follow`] that runs until the leader stands next to the character or
 //! goes out of view; out of view, by a move to its place. The world tells them who is about in a
 //! [`Party`]: the fellows the fellowship panel lists, the characters the player's other clients
-//! say they are, where each one is and, where known, its vitals and buffs. Buffs are chosen as
+//! say they are, the one named to be followed, where each one is and, where known, its vitals and
+//! buffs. The heals and buffs are given only with Assist switched on. Buffs are chosen as
 //! Auto-Buff chooses its own ([`buff::choose`]), heals as Auto-Heal chooses its spells
 //! ([`heal::spell_for_other`]).
 
@@ -108,7 +109,7 @@ pub struct FollowSettings {
     pub lead: bool,
     /// How close to keep, in metres.
     pub range: f32,
-    /// Beyond this many metres the leader is out of reach and following waits.
+    /// Beyond this many metres a leader the client doesn't see is out of reach.
     pub reach: f32,
     /// Heal the leader's vitals under these percents (0: never).
     pub heal_below: u32,
@@ -138,7 +139,7 @@ impl Default for FollowSettings {
             heal_below: 60,
             stamina_below: 30,
             mana_below: 30,
-            assist: true,
+            assist: false,
             buffs: [
                 "Strength Other",
                 "Endurance Other",
@@ -152,7 +153,7 @@ impl Default for FollowSettings {
             rebuff_before: Duration::from_secs(5 * 60),
             skill_margin: 20,
             max_level: None,
-            take_portals: false,
+            take_portals: true,
         }
     }
 }
@@ -225,6 +226,11 @@ const FOLLOW_FOR: Duration = Duration::from_secs(600);
 /// How long a follow is held on after the leader goes out of view, when it takes the leader's
 /// portal: the host's 40 s for the portal, and a moment to come out.
 pub const PORTAL_HOLD: Duration = Duration::from_secs(45);
+
+/// No one in view is farther off (RynthAi's `FlFarAwayYd`), nor is a place last seen walked to.
+const FAR_AWAY: f32 = 300.0;
+/// How often the place the leader was last seen at is walked to before it is given up.
+const SIGHT_TRIES: u32 = 3;
 
 /// A whole number of metres for a sentence.
 fn metres(m: f32) -> String {
@@ -309,6 +315,8 @@ enum Walk {
     Place,
     /// A move to the leader's place, there, by a planned way: the follow got no farther.
     Around(Place),
+    /// A planned way to where the leader was last seen.
+    LastSeen,
 }
 
 /// What the three activities share.
@@ -326,6 +334,8 @@ struct State {
     ported: bool,
     /// The leader's place at the last look, and when.
     last_seen: Option<(Place, Duration)>,
+    /// Where the client last saw the leader itself, and the walks there that failed.
+    sight: Option<(Place, u32)>,
     /// Where the leader last moved from, and when.
     still: Option<(Place, Duration)>,
     walk: Option<Walk>,
@@ -374,19 +384,28 @@ impl State {
         }
         self.looked_at = Some(view.now);
         let party = view.world.party.as_deref();
-        let found = party.and_then(|p| leader(p, &self.settings)).cloned();
+        let mut found = party.and_then(|p| leader(p, &self.settings)).cloned();
+        // One named that left view and is no fellow is the leader still.
+        if found.is_none() && self.settings.leader.is_some() {
+            found = self.leader.take().map(|m| Mate {
+                in_view: false,
+                place: None,
+                ..m
+            });
+        }
         let me = view.world.position;
         self.away = None;
         let Some(mut m) = found else {
             self.waiting = Some(match &self.settings.leader {
                 Some(n) => format!(
-                    "Searching for {n}. No match was found among fellowship members or your characters on other local clients."
+                    "Searching for {n}. No match was found nearby, among fellowship members or among your characters on other local clients."
                 ),
                 None => "Waiting for a fellowship leader or one of your characters designated as leader on another local client.".to_owned(),
             });
             self.leader = None;
             self.ported = false;
             self.last_seen = None;
+            self.sight = None;
             self.still = None;
             return;
         };
@@ -414,7 +433,12 @@ impl State {
             let name = m.name.to_lowercase();
             self.cast_on.retain(|(n, _), _| *n != name);
         }
-        let near = d.is_some_and(|d| d <= self.settings.reach);
+        // In view it is followed however far off it is; else its client's word goes this far.
+        let in_sight = m.in_view && d.is_none_or(|d| d <= FAR_AWAY);
+        if in_sight {
+            self.sight = Some((place, 0));
+        }
+        let near = in_sight || d.is_some_and(|d| d <= self.settings.reach);
         self.ported = !near && (self.ported || jumped);
         if near {
             self.waiting = None;
@@ -440,6 +464,20 @@ impl State {
     /// The leader, when it can be followed and helped.
     fn reachable(&self) -> Option<&Mate> {
         self.leader.as_ref().filter(|_| self.waiting.is_none())
+    }
+
+    /// Where the leader was last seen, while following waits for it and that is worth a walk.
+    fn last_sight(&self, view: &View<'_>) -> Option<(Place, f32)> {
+        self.waiting.as_ref()?;
+        let (place, tries) = self.sight?;
+        let d = distance(&view.world.position?, &place);
+        let walks = tries < SIGHT_TRIES && d > self.settings.range + SLACK && d <= FAR_AWAY;
+        walks.then_some((place, d))
+    }
+
+    /// The leader, when it can be followed and helped, or was seen.
+    fn has_leader(&self) -> bool {
+        !self.settings.lead && (self.settings.leader.is_some() || self.leader.is_some())
     }
 
     /// The leader stands, and has for a while.
@@ -594,6 +632,7 @@ pub fn follow_and_assist<C: From<Command> + 'static>(
         waiting: None,
         ported: false,
         last_seen: None,
+        sight: None,
         still: None,
         walk: None,
         doing: None,
@@ -666,15 +705,35 @@ impl<C: From<Command>> Activity<C> for Follow {
     }
 
     /// `range`: how near the leader is kept, in metres; `portals`: whether the follow takes the
-    /// leader's portal (`yes` or `no`).
+    /// leader's portal, and `assist`: whether the leader is healed and buffed (`yes` or `no`);
+    /// `leader`: whom to follow by name, empty for the fellowship's leader.
     fn set_option(&mut self, key: &str, value: &str) -> Result<(), String> {
-        if key == "portals" {
+        if key == "leader" {
+            let mut s = self.s.borrow_mut();
+            let name = Some(value.trim().to_owned()).filter(|n| !n.is_empty());
+            if name != s.settings.leader {
+                s.settings.leader = name;
+                s.leader = None;
+                s.sight = None;
+                s.last_seen = None;
+                s.stuck_at = None;
+                s.looked_at = None;
+                s.ported = false;
+            }
+            return Ok(());
+        }
+        if key == "portals" || key == "assist" {
             let on = match value.trim().to_ascii_lowercase().as_str() {
                 "yes" | "on" | "true" | "1" => true,
                 "no" | "off" | "false" | "0" => false,
                 _ => return Err(format!("{key} takes yes or no.")),
             };
-            self.s.borrow_mut().settings.take_portals = on;
+            let settings = &mut self.s.borrow_mut().settings;
+            if key == "portals" {
+                settings.take_portals = on;
+            } else {
+                settings.assist = on;
+            }
             return Ok(());
         }
         if key != "range" {
@@ -694,6 +753,10 @@ impl<C: From<Command>> Activity<C> for Follow {
         true
     }
 
+    fn holds_travel(&self) -> bool {
+        self.s.borrow().has_leader()
+    }
+
     fn lets_go(&mut self, view: &View<'_>) -> bool {
         let mut s = self.s.borrow_mut();
         s.look(view);
@@ -701,6 +764,9 @@ impl<C: From<Command>> Activity<C> for Follow {
             return false;
         };
         let target = s.target().map(|(_, id)| id);
+        if walk == Walk::LastSeen {
+            return s.settings.lead || s.reachable().is_some();
+        }
         // The host goes after the leader through the portal it took: its follow is held on
         // while the leader is out of view.
         if s.settings.take_portals && matches!(walk, Walk::Leader(_)) && !s.settings.lead {
@@ -736,7 +802,7 @@ impl<C: From<Command>> Activity<C> for Follow {
                 .last_seen
                 .is_some_and(|(p, _)| distance(&p, &to) > AROUND_AGAIN),
             // Back in view: it follows the leader itself.
-            Walk::Place => target.is_some(),
+            Walk::Place | Walk::LastSeen => target.is_some(),
         }
     }
 
@@ -749,7 +815,15 @@ impl<C: From<Command>> Activity<C> for Follow {
         }
         if s.reachable().is_none() {
             s.doing = s.waiting.clone();
-            return None;
+            let (_, d) = s.last_sight(view)?;
+            if view.now < s.move_again {
+                return None;
+            }
+            let name = s.leader.as_ref().map(|m| m.name.clone())?;
+            return Some(Want::because(format!(
+                "{name} was last seen {} meters away.",
+                metres(d)
+            )));
         }
         let (range, again) = (s.settings.range, s.move_again);
         let m = s.leader.clone()?;
@@ -773,6 +847,22 @@ impl<C: From<Command>> Activity<C> for Follow {
     fn next(&mut self, view: &View<'_>, _: &mut Budget<'_>) -> Step<C> {
         let mut s = self.s.borrow_mut();
         let range = s.settings.range;
+        if let Some((to, d)) = s.last_sight(view) {
+            let name = s.leader.as_ref().map_or("the leader", |m| m.name.as_str());
+            let doing = format!("Walking to where {name} was last seen.");
+            let what = format!("walking to where {name} was last seen");
+            s.doing = Some(doing);
+            s.walk = Some(Walk::LastSeen);
+            return Step::Act(
+                Action::command(
+                    ActionKind::Move,
+                    Some(AutoDomain::Nav),
+                    C::from(Command::Walk { to, within: range }),
+                    what,
+                )
+                .with_timeout(Duration::from_secs_f32((d + 20.0).min(120.0))),
+            );
+        }
         let (Some(m), Some(d)) = (s.leader.clone(), s.away) else {
             return Step::Working;
         };
@@ -840,6 +930,20 @@ impl<C: From<Command>> Activity<C> for Follow {
             if [crate::GAVE_WAY, crate::LET_GO].contains(&why.as_str()));
         if matches!(walk, Some(Walk::Around(_))) && !cut {
             s.stuck_at = None;
+        }
+        if walk == Some(Walk::LastSeen) && !cut {
+            if let Some((_, tries)) = &mut s.sight {
+                *tries = match answer {
+                    Answer::Done => SIGHT_TRIES,
+                    Answer::Failed(why)
+                        if why.contains("player_moving")
+                            || why.contains(crate::activity::INTERRUPTED) =>
+                    {
+                        *tries
+                    }
+                    _ => *tries + 1,
+                };
+            }
         }
         match answer {
             Answer::Done => {}

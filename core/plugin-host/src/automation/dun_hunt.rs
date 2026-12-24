@@ -171,8 +171,7 @@ pub struct DunHunt {
     started: bool,
     now_ms: i64,
     running: bool,
-    /// The server's owners asked for no dungeon patrol here (`ServerPolicy.PatrolOff`). Nothing
-    /// in Pyreal reads a policy yet, so it stays off unless set.
+    /// The server's owners asked for no dungeon patrol here (`ServerPolicy.PatrolOff`).
     pub patrol_off: bool,
 }
 
@@ -603,6 +602,11 @@ impl DunHunt {
             self.forget_follow(out);
             return;
         }
+        if self.patrol_off {
+            self.forget_follow(out);
+            out.push(Do::Say(PATROL_OFF_MESSAGE.to_owned()));
+            return;
+        }
         if !f.running {
             self.arrived_running = false;
         }
@@ -670,6 +674,9 @@ impl DunHunt {
     ) {
         if self.patrol_off {
             out.push(Do::Say(PATROL_OFF_MESSAGE.to_owned()));
+            if f.flag && !self.is_patrol() {
+                out.push(Do::Flag(false));
+            }
             return;
         }
         let here_lb = f.here.map_or(0, |h| h.cell >> 16);
@@ -1537,9 +1544,9 @@ impl super::Native {
         &self,
         frame: &pyreal_client_runtime::frame_hook::HookFrame<'_>,
     ) -> HuntFacts {
-        const YARD: f32 = 0.9144;
+        // LINT-OK: a small constant.
         #[allow(clippy::cast_possible_truncation)]
-        let range = (RANGE_YD as f32) * YARD;
+        let range = RANGE_YD as f32;
         let busy = self.dun_hunt.is_busy();
         let monsters = self
             .world
@@ -1596,7 +1603,11 @@ impl super::Native {
 
     /// `/ra dunhunt ...`: what can be done now is done and said, the rest at the next frame.
     pub(super) fn dun_hunt_word(&mut self, words: &[String]) -> String {
+        let was = self.dun_hunt.is_busy();
         let dos = self.dun_hunt.word(words);
+        if !was && self.dun_hunt.is_busy() {
+            self.follow_gives_way();
+        }
         self.said_of(dos)
     }
 
@@ -1619,6 +1630,7 @@ impl super::Native {
     /// Explore chosen, the explore; Patrol Follows Monsters on, the hunt making its rounds;
     /// else the fixed lap.
     pub(super) fn want_patrol(&mut self) {
+        self.follow_gives_way();
         if self.where_to_hunt.coverage == pyreal_automation::Coverage::Explore {
             self.dun_explore.want_key();
         } else if self.where_to_hunt.follows_monsters {
