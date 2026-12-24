@@ -202,6 +202,23 @@ internet address, and nearly all of them see Pyreal's name and version. It conne
 Links and website buttons open in your browser. Saved passwords and the Chat Translate API key are
 kept in your system's password store.
 
+## Contributors
+
+Thank you to everyone who has given Pyreal their time.
+
+- [kazin](https://github.com/dereth-network/dereth) and the Dereth Network contributors, for Dereth,
+  which Pyreal is built on, and for the fixes and plugin features brought over since.
+- [tombohar](https://github.com/tombohar), the author of RynthSuite, for bringing RynthAi's
+  automation into Pyreal and for the features added to it since.
+- [vicomte](https://github.com/vicomte), for keeping AMD Radeon RX 6800 cards from hanging, for
+  fixing a crash at startup on Windows and for the lists in Loot Sorting.
+- [secbitchris](https://github.com/secbitchris), for a dozen careful bug reports on metas, looting,
+  dungeon patrols, combat and long walks, with patches for seven of them.
+- [MaBu-NL](https://github.com/MaBu-NL), for finding why large metas never ran and why the quest
+  list was empty on Conquest.
+- [Detritus78](https://github.com/Detritus78), for the first reports here, on following, vendor
+  currencies and side packs in chests.
+
 ## License
 
 Pyreal is under Dereth's MIT license, inherited from Dereth along with its code. You can read it in
