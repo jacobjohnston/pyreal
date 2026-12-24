@@ -1166,6 +1166,7 @@ impl HorizonFrontEnd {
         }
         self.travel.follow(cx.travel_status());
         state.travel.clone_from(&self.travel);
+        state.spell_places = std::sync::Arc::clone(cx.spell_places());
         self.wanted_projections = crate::state::nameplate_candidates(&state);
         // Where each thing the pad can select stands on screen, and which can be seen: the
         // alternate selection goes across the screen, and a thing on the ground is chosen only
@@ -1892,6 +1893,7 @@ impl HorizonFrontEnd {
                 crate::options::MONSTER_WEAKNESSES_KEY => {
                     options.monster_weaknesses = value == "true";
                 }
+                crate::options::CORPSE_LOOT_KEY => options.corpse_loot = value == "true",
                 crate::options::POPOUTS_KEY => options.allow_popouts = value == "true",
                 crate::options::REMEMBER_WINDOWS_KEY => {
                     options.remember_windows = value == "true";

@@ -46,6 +46,7 @@ pub mod scheme;
 pub mod sense;
 pub mod session_rates;
 pub mod spawns;
+pub mod spell_places;
 pub mod surface;
 pub mod travel;
 pub mod waypoint;
@@ -358,6 +359,11 @@ impl HorizonUi {
     fn follow_discovery(&mut self, state: &game::GameState, who: &str, out: &mut Outcome) {
         // The plugins read the same places, wherever the character is.
         let places = self.windows.world_places(&self.art, state);
+        self.windows.spell_lines.follow(
+            &state.spell_places,
+            &places,
+            self.art.ac_data().as_deref(),
+        );
         if self
             .plugin_places
             .as_ref()
@@ -503,6 +509,7 @@ impl HorizonUi {
         windows.server_interfaces = options.server_interfaces;
         windows.vendor_terms = options.vendor_terms;
         windows.monster_weaknesses = options.monster_weaknesses;
+        windows.corpse_loot = options.corpse_loot;
         for w in &options.open {
             windows.open_by_name(w);
         }
@@ -1140,6 +1147,8 @@ impl HorizonUi {
                 self.windows.options_page.vendor_terms = self.options.vendor_terms;
                 self.windows.monster_weaknesses = self.options.monster_weaknesses;
                 self.windows.options_page.monster_weaknesses = self.options.monster_weaknesses;
+                self.windows.corpse_loot = self.options.corpse_loot;
+                self.windows.options_page.corpse_loot = self.options.corpse_loot;
                 self.windows.options_page.announce_places = self.options.announce_places;
                 self.windows.show_item_counts = self.options.item_counts;
                 self.windows.sort_loot = self.options.sort_loot;

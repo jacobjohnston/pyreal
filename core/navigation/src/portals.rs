@@ -27,6 +27,9 @@ use crate::path::global_distance;
 use crate::requirement::{self, PkStatus, Requirement};
 use crate::traits::{self, Trait};
 
+mod ties;
+pub use ties::{portal_place, RecallPlace, RecallTie};
+
 /// The store's format version, the first line's second field. Version 1 had no `requires` field;
 /// a version 3 line's last field is the portal's body (the server's published table), read past;
 /// version 4's is its traits ([`crate::traits`]).
@@ -171,7 +174,7 @@ impl PortalEdge {
                 Trait::Hidden | Trait::Spawned => true,
                 Trait::StandsAmongMonsters { .. } => elsewhere(&self.from),
                 Trait::LeadsAmongMonsters { .. } => self.to.as_ref().is_some_and(elsewhere),
-                Trait::Other(_) => false,
+                Trait::NoRecall | Trait::Other(_) => false,
             })
     }
 }
@@ -245,6 +248,8 @@ pub struct PortalStore {
     pub world: String,
     portals: Vec<PortalEdge>,
     recalls: Vec<RecallEdge>,
+    /// What set each recall last.
+    ties: Vec<RecallTie>,
     /// Counts the changes, so a reader can tell when to read again.
     revision: Revision,
 }
@@ -340,6 +345,7 @@ impl PortalStore {
             world: world.into(),
             portals: Vec::new(),
             recalls: Vec::new(),
+            ties: Vec::new(),
             revision: Revision::default(),
         }
     }
@@ -375,6 +381,7 @@ impl PortalStore {
                 .cloned()
                 .collect(),
             recalls: self.recalls.clone(),
+            ties: self.ties.clone(),
             revision: self.revision,
         }
     }
@@ -470,8 +477,8 @@ impl PortalStore {
 
     /// Fill in what each edge does not say, from `reference` (the world's portal list) and the
     /// store's own edges: a learned edge's levels and requirements from another edge of the same
-    /// portal; whether it is hidden or spawned likewise; and whether it stands in or leads into a
-    /// dungeon with monsters, from the dungeons any edge says have them.
+    /// portal; whether it is hidden, spawned or not recalled to likewise; and whether it stands in
+    /// or leads into a dungeon with monsters, from the dungeons any edge says have them.
     pub fn fill_known(&mut self, reference: &[PortalEdge]) {
         self.revision.0 += 1;
         let others: Vec<PortalEdge> = reference.iter().chain(&self.portals).cloned().collect();
@@ -516,7 +523,7 @@ impl PortalStore {
                     e.requires.clone_from(&o.requires);
                     e.levels = o.levels;
                 }
-                for t in [Trait::Hidden, Trait::Spawned] {
+                for t in [Trait::Hidden, Trait::Spawned, Trait::NoRecall] {
                     if o.traits.contains(&t) && !e.traits.contains(&t) {
                         e.traits.push(t);
                     }
@@ -562,6 +569,7 @@ impl PortalStore {
                 None => self.recalls.push(r.clone()),
             }
         }
+        self.take_in_ties(other);
     }
 
     /// Take in published or seeded edges. An edge replaces one of the same source for the same
@@ -617,28 +625,6 @@ impl PortalStore {
         out
     }
 
-    /// `character`'s `recall` sent it to `arrival` at `now`.
-    pub fn learn_recall(&mut self, character: &str, recall: Recall, arrival: &Position, now: u64) {
-        self.revision.0 += 1;
-        if let Some(r) = self
-            .recalls
-            .iter_mut()
-            .find(|r| r.character == character && r.recall == recall)
-        {
-            r.to = *arrival;
-            r.verified = now;
-            r.uses += 1;
-            return;
-        }
-        self.recalls.push(RecallEdge {
-            character: character.to_owned(),
-            recall,
-            to: *arrival,
-            verified: now,
-            uses: 1,
-        });
-    }
-
     /// Where `character`'s `recall` sent it last.
     #[must_use]
     pub fn recall_destination(&self, character: &str, recall: Recall) -> Option<Position> {
@@ -655,7 +641,10 @@ impl PortalStore {
     /// world<TAB><identity>
     /// portal<TAB>source<TAB>wcid<TAB>name<TAB>from<TAB>to<TAB>verified<TAB>uses<TAB>failures<TAB>min<TAB>max<TAB>retired<TAB>requires<TAB>traits
     /// recall<TAB>character<TAB>recall<TAB>to<TAB>verified<TAB>uses
+    /// #tie<TAB>character<TAB>recall<TAB>portal<TAB>since
     /// ```
+    ///
+    /// A `#` line is a comment to a client from before ties, which reads the rest.
     ///
     /// A position is `0xCELLID x y z`; an absent value is `-`; names and reasons have their tabs,
     /// line breaks and backslashes escaped.
@@ -698,6 +687,18 @@ impl PortalStore {
                 r.uses
             );
         }
+        for t in &self.ties {
+            let _ = writeln!(
+                out,
+                "#tie\t{}\t{}\t{}\t{}",
+                escape(&t.character),
+                t.recall.word(),
+                t.portal
+                    .as_deref()
+                    .map_or_else(|| String::from("-"), escape),
+                t.since
+            );
+        }
         out
     }
 
@@ -721,6 +722,10 @@ impl PortalStore {
         }
         let mut store = Self::default();
         for (n, line) in lines {
+            if let Some(tie) = line.strip_prefix("#tie\t").and_then(read_tie) {
+                store.ties.push(tie);
+                continue;
+            }
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
@@ -778,8 +783,24 @@ impl PortalStore {
                 _ => return Err(bad("unknown record")),
             }
         }
+        // A client from before ties may have kept a landing its tie was moved from.
+        store.drop_doubted();
         Ok(store)
     }
+}
+
+/// A `#tie` line's fields after the first; `None` for one that does not read.
+fn read_tie(line: &str) -> Option<RecallTie> {
+    let f: Vec<&str> = line.split('\t').collect();
+    let [character, recall, portal, since] = f[..] else {
+        return None;
+    };
+    Some(RecallTie {
+        character: unescape(character),
+        recall: Recall::parse(recall)?,
+        portal: (portal != "-").then(|| unescape(portal)),
+        since: since.parse().ok()?,
+    })
 }
 
 /// What the frames after a portal or recall is used show.

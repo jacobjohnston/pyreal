@@ -924,6 +924,12 @@ impl<'a, S: Shell> UiContext<'a, S> {
         &self.app.travel_status
     }
 
+    /// Where the character's recall, summoning and tie spells lead, as far as the travel knows.
+    #[must_use]
+    pub fn spell_places(&self) -> &std::sync::Arc<crate::travel::SpellPlaces> {
+        self.app.travel.told_spell_places()
+    }
+
     /// Whether the player stands in a dungeon, a room that sees no outside.
     #[must_use]
     pub fn viewer_in_dungeon(&self) -> bool {

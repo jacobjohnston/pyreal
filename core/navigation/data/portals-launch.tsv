@@ -1,6 +1,7 @@
 dereth-navigation-store	4
 # Launch: empyrean-world v0.1.2 layer base (Empyrean's worlds).
 # Written by tools/portal-lists; the last column is each portal's traits.
+# The no-recall traits are by class, from Empyrean's world pack of 2026-11-17.
 portal	hint	5668	Surface Portal	0x01390389 129.910 -116.863 -17.524	0x96DC0027 115.475 165.277 303.182	0	0	0	-	-	-	-	stands-among-monsters 5 105
 portal	hint	5668	Surface Portal	0x01390396 40.000 -57.000 0.000	0x96DC0027 115.475 165.277 303.182	0	0	0	-	-	-	-	stands-among-monsters 5 105
 portal	hint	5591	Surface Portal	0x013A027D 110.000 -10.000 12.000	0x3761000C 37.310 80.170 40.000	0	0	0	-	-	-	-	stands-among-monsters 1 2
@@ -59,10 +60,10 @@ portal	hint	4948	Surface Portal	0x015A010F 90.045 -27.594 -48.000	0x99790022 108
 portal	hint	4948	Surface Portal	0x015A01A6 2.886 -79.126 0.000	0x99790022 108.000 27.190 26.000	0	0	0	-	-	-	-	stands-among-monsters 2 5
 portal	hint	4940	Surface Portal	0x015B0168 19.541 -13.071 6.000	0x8A59003E 173.756 122.291 21.000	0	0	0	-	-	-	-	stands-among-monsters 2 4
 portal	hint	5128	Surface Portal	0x015C0115 20.000 -50.000 0.000	0xE23B0038 165.081 173.395 82.456	0	0	0	-	-	-	-	stands-among-monsters 1 5
-portal	hint	5114	Magical Portal	0x015D0100 120.000 -5.000 -30.000	0x015D0187 199.840 -75.840 -5.990	0	0	0	-	-	-	-	-
-portal	hint	5113	Magical Portal	0x015D0107 145.000 -10.000 -30.000	0x015D01EB 199.900 -46.000 0.000	0	0	0	-	-	-	-	-
-portal	hint	5112	Magical Portal	0x015D010A 140.000 -35.000 -30.000	0x015D022E 200.000 -14.000 6.000	0	0	0	-	-	-	-	-
-portal	hint	5110	Surface	0x015D024C 5.058 -49.769 36.000	0x86CD0008 19.427 189.157 113.369	0	0	0	-	-	-	-	-
+portal	hint	5114	Magical Portal	0x015D0100 120.000 -5.000 -30.000	0x015D0187 199.840 -75.840 -5.990	0	0	0	-	-	-	-	no-recall
+portal	hint	5113	Magical Portal	0x015D0107 145.000 -10.000 -30.000	0x015D01EB 199.900 -46.000 0.000	0	0	0	-	-	-	-	no-recall
+portal	hint	5112	Magical Portal	0x015D010A 140.000 -35.000 -30.000	0x015D022E 200.000 -14.000 6.000	0	0	0	-	-	-	-	no-recall
+portal	hint	5110	Surface	0x015D024C 5.058 -49.769 36.000	0x86CD0008 19.427 189.157 113.369	0	0	0	-	-	-	-	no-recall
 portal	hint	4976	Surface Portal	0x015E015C 71.717 -170.106 0.013	0x828E001E 73.000 126.700 124.000	0	0	0	-	-	-	-	stands-among-monsters 34 35
 portal	hint	4976	Surface Portal	0x015E0266 68.148 -27.999 18.005	0x828E001E 73.000 126.700 124.000	0	0	0	-	-	-	-	stands-among-monsters 34 35
 portal	hint	4960	Surface	0x01610131 63.968 -50.013 -29.491	0xE53B0038 150.177 178.138 90.652	0	0	0	-	-	-	-	stands-among-monsters 4 10
@@ -192,7 +193,7 @@ portal	hint	2365	Surface Portal	0x01BE01C6 80.000 -60.000 -6.000	0x228E0026 101.
 portal	hint	2338	Surface	0x01BF01A2 40.010 -51.749 0.119	0x519D0032 148.557 40.118 27.625	0	0	0	-	-	-	-	stands-among-monsters 5 20
 portal	hint	2336	Surface	0x01C00103 0.628 -58.939 0.120	0x3C4E002D 121.056 118.175 32.000	0	0	0	-	-	-	-	stands-among-monsters 7 20
 portal	hint	2332	Surface	0x01C10234 62.501 -130.033 6.000	0x33890002 3.000 36.900 26.000	0	0	0	-	-	-	-	stands-among-monsters 4 27
-portal	hint	2096	Fort Witshire Surface	0x01C201BB 50.000 0.000 0.000	0xAE9E0025 115.800 118.700 90.000	0	0	0	-	-	-	-	stands-among-monsters 3 18
+portal	hint	2096	Fort Witshire Surface	0x01C201BB 50.000 0.000 0.000	0xAE9E0025 115.800 118.700 90.000	0	0	0	-	-	-	-	no-recall;stands-among-monsters 3 18
 portal	hint	2342	Surface	0x01C30106 9.693 -83.642 0.000	0xC4360022 111.900 28.900 63.000	0	0	0	-	-	-	-	stands-among-monsters 9 33
 portal	hint	2363	Surface	0x01C40110 16.895 -119.812 0.000	0x9E5A000F 28.500 165.900 42.000	0	0	0	-	-	-	-	stands-among-monsters 5 34
 portal	hint	2345	Surface	0x01C50138 40.000 0.000 -6.000	0xC0600021 108.200 2.400 6.000	0	0	0	-	-	-	-	stands-among-monsters 6 15
@@ -402,7 +403,7 @@ portal	hint	4571	Al-Arqas Portal	0x7E620028 108.086 178.462 11.937	0x8F58003B 18
 portal	hint	1023	Qalaba'r Portal	0x7E91001F 93.700 146.000 124.000	0x9722003A 168.354 24.618 102.005	0	0	0	-	-	-	-	-
 portal	hint	1339	Moss Chamber	0x7E910021 111.800 15.700 76.100	0x01DB0129 10.000 -40.000 0.000	0	0	0	-	-	-	-	leads-among-monsters 6 6
 portal	hint	1026	Samsur Portal	0x7F62000E 24.000 120.000 10.000	0x977B000C 25.811 73.853 0.005	0	0	0	-	-	-	-	-
-portal	hint	4971	Darkened Halls Portal	0x80650100 54.000 125.200 74.805	0x014401B4 30.000 -50.000 12.000	0	0	0	-	-	-	-	leads-among-monsters 2 5
+portal	hint	4971	Darkened Halls Portal	0x80650100 54.000 125.200 74.805	0x014401B4 30.000 -50.000 12.000	0	0	0	-	-	-	-	no-recall;leads-among-monsters 2 5
 portal	hint	1014	Cragstone Portal	0x80910018 57.643 185.034 65.117	0xBB9F0040 169.358 168.251 54.005	0	0	0	-	-	-	-	-
 portal	hint	4632	Tutorial Dungeon Portal	0x81640005 20.791 107.940 29.937	0x0170016E 30.000 -130.000 0.000	0	0	0	-	1	-	-	leads-among-monsters 1 1
 portal	hint	1512	Halls of the Helm	0x8196001F 74.573 158.331 179.199	0x01CC01E5 70.500 -71.000 12.000	0	0	0	10	-	-	-	leads-among-monsters 8 20
@@ -513,7 +514,7 @@ portal	hint	1903	Desert Ridge Border	0xAE71000C 36.939 83.898 20.927	0xB178001C 
 portal	hint	1905	North Desert Edge	0xAE710012 59.998 29.575 21.005	0x7B790025 115.100 111.200 7.700	0	0	0	-	-	-	-	-
 portal	hint	2391	Abandoned Arena	0xAE710013 60.000 65.000 22.021	0x01A80156 40.000 -10.000 0.000	0	0	0	-	-	-	-	leads-among-monsters 9 13
 portal	hint	1906	Riverbend	0xAE71001A 76.372 41.902 20.005	0xCE7C0025 105.400 109.600 24.000	0	0	0	-	-	-	-	-
-portal	hint	2095	Witshire Dungeon Portal	0xAE9E0108 105.445 110.079 90.005	0x01C201BE 50.860 -10.700 0.000	0	0	0	7	-	-	-	leads-among-monsters 3 18
+portal	hint	2095	Witshire Dungeon Portal	0xAE9E0108 105.445 110.079 90.005	0x01C201BE 50.860 -10.700 0.000	0	0	0	7	-	-	-	no-recall;leads-among-monsters 3 18
 portal	hint	1020	Holtburg Portal	0xAEC7001C 94.669 76.674 105.997	0xA9B40019 84.000 7.100 94.000	0	0	0	-	-	-	-	-
 portal	hint	1547	Colier Mine	0xAFC6015C 102.548 63.312 116.005	0x01AE032C 76.590 -97.360 0.000	0	0	0	-	-	-	-	leads-among-monsters 4 16
 portal	hint	1329	A Ruin	0xB0AC003D 183.300 116.000 35.500	0x01E00121 13.009 -27.016 6.005	0	0	0	-	-	-	-	-
@@ -559,7 +560,7 @@ portal	hint	1099	Underground City Portal	0xC29A0032 166.547 25.265 73.893	0x01E9
 portal	hint	4403	Tutorial Dungeon Portal	0xC380000C 47.817 84.108 39.937	0x017C016E 30.000 -130.000 0.000	0	0	0	-	1	-	-	leads-among-monsters 1 1
 portal	hint	1595	Abandoned Mine	0xC3AB0021 109.221 12.924 116.005	0x01C9022D 72.900 -30.200 0.000	0	0	0	-	-	-	-	leads-among-monsters 4 60
 portal	hint	2341	Trialos	0xC4360021 111.782 16.470 64.713	0x01C30105 11.300 -72.920 0.000	0	0	0	-	-	-	-	leads-among-monsters 9 33
-portal	hint	1122	Trothyr's Rest	0xC48C0004 10.264 72.976 29.150	0x01FD02B5 88.760 -59.916 12.000	0	0	0	-	-	-	-	leads-among-monsters 8 35
+portal	hint	1122	Trothyr's Rest	0xC48C0004 10.264 72.976 29.150	0x01FD02B5 88.760 -59.916 12.000	0	0	0	-	-	-	-	no-recall;leads-among-monsters 8 35
 portal	hint	2067	A Ruin	0xC48D000F 45.268 154.041 15.743	0x01B8012E 30.290 -48.720 0.000	0	0	0	-	-	-	-	leads-among-monsters 2 4
 portal	hint	1603	A Ruin	0xC4A80006 15.979 125.227 66.493	0x0187011D 10.000 -30.000 0.000	0	0	0	-	-	-	-	leads-among-monsters 4 60
 portal	hint	4961	Forgotten Temple Portal	0xC5800102 51.603 108.000 30.805	0x015101FE 70.000 -60.000 30.000	0	0	0	-	-	-	-	leads-among-monsters 2 4

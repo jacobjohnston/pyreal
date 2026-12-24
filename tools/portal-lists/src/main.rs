@@ -12,6 +12,7 @@
 //!
 //! - `hidden`: its weenie hides it from the interface.
 //! - `spawned`: a spawner makes it, so it may not be standing.
+//! - `no-recall`: its bitmask says Portal Recall does not return to it.
 //! - `stands-among-monsters <low> <high>`, `leads-among-monsters <low> <high>`: it stands in, or
 //!   leads into, a dungeon where creatures anyone may fight are placed or spawned, with the lowest
 //!   and highest of their levels (0 when none is known).
@@ -34,6 +35,9 @@ use empyrean_content::PackContent;
 
 /// How deep spawners that make spawners are followed, as the map marks follow them.
 const SPAWN_DEPTH: u32 = 4;
+
+/// `PortalBitmask`'s flag for a portal Portal Recall does not return to.
+const NO_RECALL: i32 = 0x20;
 
 /// The creatures in one dungeon: how many, and their lowest and highest levels.
 #[derive(Debug, Default, Clone, Copy)]
@@ -150,6 +154,12 @@ fn run(pack: &str, out: &str, source: &str) -> Result<String, String> {
         }
         if matches!(p.standing, Standing::Spawned(_)) {
             traits.push("spawned".to_owned());
+        }
+        let bitmask = content
+            .weenie(p.wcid)
+            .and_then(|w| w.int(id::int::PORTAL_BITMASK));
+        if bitmask.is_some_and(|b| b & NO_RECALL != 0) {
+            traits.push("no-recall".to_owned());
         }
         if let Some(m) = among(&dungeons, &p.from) {
             traits.push(m.term("stands-among-monsters"));

@@ -647,9 +647,11 @@ impl Windows {
             let room = row.right() - icon_r.right() - 14.0 * k;
             let shown = p.fit(&name, &s.name, room);
             p.text(&name, icon_r.right() + 10.0 * k, row.y + 0.5 * k, &shown);
-            // A name cut short is given whole under the pointer.
-            if shown != s.name && ctx.over(&visible) {
-                self.tip = Some((s.name.clone(), Vec::new()));
+            // A name cut short is given whole under the pointer, and a recall says where it leads.
+            let leads = self.spell_lines.line(s.id);
+            if (shown != s.name || leads.is_some()) && ctx.over(&visible) {
+                let lines = leads.map(str::to_owned).into_iter().collect();
+                self.tip = Some((s.name.clone(), lines));
             }
             p.text(
                 &dim,
@@ -743,7 +745,7 @@ impl Windows {
     }
 
     /// A spell's details as the game's spell examination words them, in `r`: its icon and name,
-    /// its school, mana, duration and range, then `extra` lines, a red line when its school is
+    /// its school, mana, duration, range and where a recall leads, then `extra` lines, a red line when its school is
     /// untrained, its description, and the
     /// components it burns in a row of their icons at the foot of `r`.
     pub(super) fn spell_details(
@@ -794,6 +796,9 @@ impl Windows {
             None => words::duration_text(d.duration),
         });
         lines.extend(words::range_text(d.range));
+        if let Some(leads) = self.spell_lines.line(id) {
+            lines.extend(p.wrap(&dim, leads, w));
+        }
         lines.extend(extra.iter().cloned());
         for l in &lines {
             p.text(&dim, x, y, l);

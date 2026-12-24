@@ -151,6 +151,10 @@ impl<S: Shell> App<S> {
                 .is_some_and(|w| w.pwd.obj_type & pyreal_rules::weenie::item_type::LIFESTONE != 0)
         };
         let character = self.world.as_ref().and_then(|w| w.character.as_ref());
+        if character.is_some_and(crate::character::Character::is_dead) {
+            // The next teleport is to where the dead wake.
+            self.travel.sent_elsewhere(wall);
+        }
         let portal = |id| character.and_then(|c| super::nav_portal(world, c, id, None));
         for r in &sent {
             if let R::CastTargetedSpell(m) = r {
@@ -166,6 +170,17 @@ impl<S: Shell> App<S> {
             }
             if let Some(recall) = crate::travel::recall_set_off(r, &recall_spell, &item_spell) {
                 self.travel.recall_used(recall, wall);
+                continue;
+            }
+            if matches!(
+                r,
+                R::TeleToHouse(_)
+                    | R::TeleToMansion(_)
+                    | R::TeleToPkArena(_)
+                    | R::TeleToPklArena(_)
+                    | R::AllegianceRecallHometown(_)
+            ) {
+                self.travel.sent_elsewhere(wall);
                 continue;
             }
             let R::UseEvent(u) = r else { continue };
@@ -191,8 +206,22 @@ impl<S: Shell> App<S> {
         }
         if let Some(at) = at {
             let portal_space = self.teleport.anim.state != crate::teleport::TeleportAnimState::Off;
+            if let Some(stood) = self.travel.left_unexplained(at, portal_space, wall) {
+                let away = |p: &crate::travel::PortalSeen| {
+                    pyreal_navigation::global_distance(&p.sighting.position, &stood)
+                };
+                let nearest = super::nav_portals(world, character, None)
+                    .into_iter()
+                    .filter(|p| away(p) <= crate::travel::WALKED_INTO)
+                    .min_by(|a, b| away(a).total_cmp(&away(b)));
+                if let Some(seen) = nearest {
+                    self.travel.walked_into(seen);
+                }
+            }
+            self.travel.walked_landing(at, portal_space, &name);
             self.travel.recall_landing(at, portal_space, wall, &name);
         }
+        self.travel.note_spell_places(&name);
     }
 
     /// What the server said this frame (`events`, and the chat `lines` they made): a tie or a
@@ -220,13 +249,13 @@ impl<S: Shell> App<S> {
             })
             .collect();
         self.travel.server_errors(&codes, wall, &name);
-        let kinds: Vec<u8> = lines.iter().map(|l| l.ty).collect();
+        let lines: Vec<(u8, &str)> = lines.iter().map(|l| (l.ty, l.body.as_str())).collect();
         let body = self
             .world
             .as_ref()
             .and_then(|w| w.character.as_ref())
             .map(crate::character::Character::position);
-        self.travel.server_lines(&kinds, body.as_ref(), wall, &name);
+        self.travel.server_lines(&lines, body.as_ref(), wall, &name);
     }
 
     /// The travel's frame, with `--nav-proof`'s before it: read where the player is and what

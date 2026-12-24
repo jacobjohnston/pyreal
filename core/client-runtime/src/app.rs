@@ -1521,8 +1521,16 @@ fn nav_portal(
         .world
         .by_object_id(id)
         .and_then(|h| character.world.get(h))?;
+    let no_recall = world.appraisal.get(id).is_some_and(|p| {
+        pyreal_client_model::appraisal_model::inq::int(
+            p,
+            pyreal_client_contract::panels::examination::PORTAL_BITMASK,
+        )
+        .is_some_and(|bits| bits & crate::travel::NO_RECALL != 0)
+    });
     Some(crate::travel::PortalSeen {
         id,
+        no_recall,
         sighting: pyreal_navigation::PortalSighting {
             wcid: (w.pwd.wcid != 0).then_some(w.pwd.wcid),
             name: w.pwd.name.clone(),

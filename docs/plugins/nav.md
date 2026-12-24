@@ -438,12 +438,14 @@ The character's recalls are learned for it, kept with the store across sessions:
 - **A recall used,** by a journey or by hand (the lifestone, marketplace, house, mansion and
   hometown commands, a recall spell cast, an item that casts one used): where it landed the
   character, once a teleport within 30 seconds of the use has taken the body more than 15 meters.
-- **Portal Recall:** where the last portal the character took sent it, at each portal.
+- **Portal Recall:** where the last portal the character took sent it, at each portal it returns to.
+  A portal the world marks as one it does not return to leaves it as it was.
 - **A tie's recall** (Primary and Secondary Portal Recall, Lifestone Recall) is learned like any
   other the first time it is used.
 - **A portal tie:** the tie's recall lands where the portal tied to sends, once the server says the
-  tie took and the store knows that portal's destination; **Lifestone Tie** sets Lifestone Recall
-  to land at the lifestone tied to.
+  tie took and the store knows that portal's destination; with none known, where it lands is not
+  known until it is used. **Lifestone Tie** sets Lifestone Recall to land at the lifestone tied to.
+- **A recall the server refuses for want of a tie** is forgotten.
 - **A lifestone used:** the lifestone command lands where the character stood when the lifestone
   took its spirit.
 - **The Marketplace recall** lands every character at the Marketplace, where this world's places

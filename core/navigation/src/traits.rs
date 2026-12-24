@@ -7,6 +7,7 @@
 //! |---|---|
 //! | `hidden` | is hidden from the interface (a trap's, or a dungeon's own way between its rooms) |
 //! | `spawned` | is made by a spawner, so it may not be standing |
+//! | `no-recall` | is one Portal Recall does not return to once it is used |
 //! | `stands-among-monsters <low> <high>` | stands in a dungeon where creatures of these levels spawn |
 //! | `leads-among-monsters <low> <high>` | leads into one |
 //!
@@ -21,6 +22,8 @@ pub enum Trait {
     Hidden,
     /// A spawner makes it.
     Spawned,
+    /// Portal Recall does not return to it: using it leaves that spell's landing as it was.
+    NoRecall,
     /// It stands in a dungeon where creatures of these levels spawn.
     StandsAmongMonsters { low: i32, high: i32 },
     /// It leads into a dungeon where creatures of these levels spawn.
@@ -42,6 +45,7 @@ impl Trait {
         match words.next() {
             Some("hidden") if term == "hidden" => Self::Hidden,
             Some("spawned") if term == "spawned" => Self::Spawned,
+            Some("no-recall") if term == "no-recall" => Self::NoRecall,
             Some("stands-among-monsters") => levels(&mut words).map_or_else(
                 || Self::Other(term.to_owned()),
                 |(low, high)| Self::StandsAmongMonsters { low, high },
@@ -60,6 +64,7 @@ impl fmt::Display for Trait {
         match self {
             Self::Hidden => f.write_str("hidden"),
             Self::Spawned => f.write_str("spawned"),
+            Self::NoRecall => f.write_str("no-recall"),
             Self::StandsAmongMonsters { low, high } => {
                 write!(f, "stands-among-monsters {low} {high}")
             }
@@ -100,6 +105,7 @@ mod tests {
         let all = vec![
             Trait::Hidden,
             Trait::Spawned,
+            Trait::NoRecall,
             Trait::StandsAmongMonsters { low: 5, high: 30 },
             Trait::LeadsAmongMonsters { low: 0, high: 0 },
             Trait::Other("tidal".into()),

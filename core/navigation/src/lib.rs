@@ -98,8 +98,8 @@ pub use places::{
 };
 pub use portal_lists::{portal_list, PortalWorld};
 pub use portals::{
-    EdgeSource, PortalEdge, PortalSighting, PortalStore, Recall, RecallEdge, StoreError,
-    TeleportOutcome, TeleportWatch, STORE_VERSION,
+    portal_place, EdgeSource, PortalEdge, PortalSighting, PortalStore, Recall, RecallEdge,
+    RecallPlace, RecallTie, StoreError, TeleportOutcome, TeleportWatch, STORE_VERSION,
 };
 pub use region::{BuildReport, Place, Region};
 pub use requirement::{PkStatus, Requirement};

@@ -186,3 +186,68 @@ fn a_spell_slot_names_an_untrained_school_in_red() {
         "before the skills are known"
     );
 }
+
+/// A recall on the spell bar or the shortcut bar says where it leads once the client knows, and
+/// nothing of it before.
+#[test]
+fn a_recall_s_tooltip_says_where_it_leads_when_known() {
+    use pyreal_client_runtime::travel::{SpellPlace, SpellPlaces};
+    use pyreal_horizon::ui::game::Shortcut;
+    let to = pyreal_primitives::Position::new(
+        pyreal_primitives::CellId(0x01F5_0229),
+        pyreal_primitives::Frame::default(),
+    );
+    let place = |ties| SpellPlace {
+        ties,
+        place: pyreal_navigation::RecallPlace {
+            to: Some(to),
+            name: Some("Marketplace".into()),
+            portal: None,
+        },
+    };
+    let mut state = bar();
+    state.spells = vec![
+        spell(1635, "Lifestone Recall"),
+        spell(2644, "Lifestone Tie"),
+        spell(48, "Primary Portal Recall"),
+    ];
+    state.spell_tabs = vec![vec![1635, 2644, 48]];
+    state.spell_unready = [(1635, SpellUnready::OutOfRange)].into_iter().collect();
+    state.shortcuts = vec![Shortcut {
+        index: 0,
+        name: "Lifestone Recall".into(),
+        object: None,
+        spell: Some(1635),
+        ac_icon: None,
+        cooldown: None,
+        look: None,
+    }];
+    let mut h = Harness::new(HorizonOptions::default());
+    assert_eq!(tip_over(&mut h, &state, 1), ["Spell"], "nothing is known");
+    state.spell_places = std::sync::Arc::new(SpellPlaces::from([
+        (1635, place(false)),
+        (2644, place(true)),
+    ]));
+    assert_eq!(
+        tip_over(&mut h, &state, 0),
+        [
+            "Spell",
+            "Destination: Marketplace",
+            "Your target is out of range."
+        ]
+    );
+    assert_eq!(
+        h.ui.hud.shown_tip_colours(),
+        [0, 0, pyreal_horizon::ui::hud::OUT_OF_RANGE_TEXT]
+    );
+    assert_eq!(
+        tip_over(&mut h, &state, 1),
+        ["Spell", "Tied to: Marketplace"]
+    );
+    assert_eq!(tip_over(&mut h, &state, 2), ["Spell"], "one not known");
+    let (r, _) = h.ui.hud.drop_slots[0];
+    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    h.frame(&state);
+    let (_, lines) = h.ui.hud.shown_tip().expect("the shortcut's tooltip");
+    assert_eq!(lines, ["Shortcut", "Destination: Marketplace"]);
+}

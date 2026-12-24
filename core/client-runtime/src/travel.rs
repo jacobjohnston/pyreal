@@ -47,7 +47,10 @@ use pyreal_world_data::land_source::DatLandSource;
 use crate::planning::{Answer, Goal, Job, NoWay, Planning};
 
 mod recalls;
-pub use recalls::{recall_set_off, TieTarget, LIFESTONE_RECALL, TIES};
+pub use recalls::{
+    recall_set_off, SpellPlace, SpellPlaces, TieTarget, LIFESTONE_RECALL, NO_RECALL, TIES,
+    WALKED_INTO,
+};
 
 /// A setup resolver over the dat store, memoised.
 pub type Setups = Box<dyn Fn(DataId) -> Option<Arc<SetupGeometry>>>;
@@ -529,6 +532,8 @@ pub struct WorldObstacle {
 pub struct PortalSeen {
     pub id: ObjectId,
     pub sighting: PortalSighting,
+    /// Its appraisal, where the client has one, says Portal Recall does not return to it.
+    pub no_recall: bool,
 }
 
 /// A person in sight who sends the character on when it hands back the token they give it (the
@@ -1241,6 +1246,8 @@ pub struct Travel {
     published_places: Option<pyreal_navigation::PlaceStore>,
     /// The recalls the player sets off, and the ties and lifestones that set their landings.
     recall_watch: recalls::RecallWatch,
+    /// Where the character's spells lead, as last told.
+    told_places: recalls::ToldPlaces,
     planning: Option<Planning>,
     /// The planning's next job number.
     jobs: u64,
@@ -1350,6 +1357,7 @@ impl Travel {
             published_sendings: Vec::new(),
             published_places: None,
             recall_watch: recalls::RecallWatch::default(),
+            told_places: recalls::ToldPlaces::default(),
             planning: None,
             jobs: 0,
             routes_asked: BTreeMap::new(),
@@ -1410,6 +1418,8 @@ impl Travel {
         self.requests.clear();
         self.trip = None;
         self.outside_use = None;
+        self.recall_watch = recalls::RecallWatch::default();
+        self.told_places = recalls::ToldPlaces::default();
         self.portal_from = 0.0;
         self.locked_doors.clear();
         self.door_openers.clear();
@@ -1580,10 +1590,7 @@ impl Travel {
         let t = unix_now();
         self.portals.learn_use(&u.seen.sighting, &p, t);
         // Portal Recall sends a character to where the last portal it used sent it.
-        if !u.character.is_empty() {
-            self.portals
-                .learn_recall(&u.character, Recall::Spell(PORTAL_RECALL), &p, t);
-        }
+        self.learn_last_portal(&u.character, &u.seen.sighting, u.seen.no_recall, &p);
         self.save_store();
     }
 
@@ -4037,8 +4044,7 @@ impl Travel {
                         );
                         self.portals.learn_use(s, &p, t);
                         // Portal Recall sends a character to where the last portal it used sent it.
-                        self.portals
-                            .learn_recall(&name, Recall::Spell(PORTAL_RECALL), &p, t);
+                        self.learn_last_portal(&name, s, false, &p);
                         self.events.push(TravelEvent::Learned {
                             id,
                             what: Learned::Portal {
@@ -4083,8 +4089,7 @@ impl Travel {
                             p.frame.origin
                         );
                         self.portals.learn_use(s, &p, t);
-                        self.portals
-                            .learn_recall(&name, Recall::Spell(PORTAL_RECALL), &p, t);
+                        self.learn_last_portal(&name, s, false, &p);
                         self.save_store();
                         self.events.push(TravelEvent::Learned {
                             id,
@@ -5187,6 +5192,7 @@ mod tests {
         };
         let seen = |n: u32| PortalSeen {
             id: ObjectId(0x7000_0000 + n),
+            no_recall: false,
             sighting: PortalSighting {
                 wcid: Some(1000 + n),
                 name: format!("Portal {n}"),
@@ -5415,6 +5421,7 @@ mod tests {
             travel.planning = Some(Planning::held());
             travel.sighted.push(PortalSeen {
                 id: PORTAL,
+                no_recall: false,
                 sighting: sighting(),
             });
             let allow = TravelAllow::default();

@@ -684,7 +684,7 @@ fn hypot(a: f64, b: f64) -> f64 {
 }
 
 #[allow(clippy::cast_possible_truncation)] // LINT-OK: a coordinate within the world.
-fn coords_text_f64((ns, ew): (f64, f64)) -> String {
+pub(crate) fn coords_text_f64((ns, ew): (f64, f64)) -> String {
     coords_text(ns as f32, ew as f32)
 }
 
