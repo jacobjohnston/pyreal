@@ -510,11 +510,13 @@ fn an_inscribed_item_is_appraised_again_a_second_later() {
         target: Some(Target {
             id: SWORD,
             name: "Sword".into(),
+            label: String::new(),
             relation: Relation::Object,
             health: None,
             level: None,
             icon: None,
             look: None,
+            loot: None,
         }),
         examine_opened: true,
         examined: Some(Examined {

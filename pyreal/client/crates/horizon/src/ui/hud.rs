@@ -26,6 +26,7 @@ use crate::ui::Outcome;
 
 pub mod ammo;
 mod corpse;
+pub mod corpse_loot;
 pub mod cross;
 pub mod effects_ending;
 pub(crate) mod glyphs;
@@ -2701,6 +2702,17 @@ impl Hud {
                         if item.is_some() && carried.is_none() {
                             lines.push("You are not carrying this item.".into());
                         }
+                        // Where a recall leads, on the spell bar and on a spell's shortcut.
+                        let spell = if bar == 2 {
+                            self.spell_at(j)
+                        } else {
+                            (button.is_none() && set.is_none())
+                                .then(|| state.shortcuts.iter().find(|s| s.index as usize == i))
+                                .flatten()
+                                .and_then(|s| s.spell)
+                        };
+                        let leads = spell.and_then(|id| windows.spell_lines.line(id));
+                        lines.extend(leads.map(str::to_owned));
                         let mut colours = vec![0; lines.len()];
                         if let Some(why) = unready {
                             lines.push(why.sentence());
@@ -2954,7 +2966,12 @@ impl Hud {
             Relation::Object => 0xFFFF_FFFF,
         };
         let name = TextStyle::new(Family::Body, 18.0, name_colour).edge(0xFF00_0000);
-        let mut label = t.name.clone();
+        let named = if t.label.is_empty() {
+            &t.name
+        } else {
+            &t.label
+        };
+        let mut label = named.clone();
         if let Some(l) = t.level {
             label = format!("Lv{l} {label}");
         }
@@ -2974,8 +2991,16 @@ impl Hud {
         let room = health
             .as_ref()
             .map_or(f32::INFINITY, |h| w - h.3 - 10.0 * k);
+        // A corpse's loot icon stands after its name, so the name leaves room for it.
+        let loot = t.loot.filter(|_| windows.corpse_loot);
+        let room = if loot.is_some() {
+            w - corpse_loot::WIDTH * k
+        } else {
+            room
+        };
         let shown = p.fit(&name, &label, room);
         p.text(&name, x, y - 26.0 * k, &shown);
+        let name_end = x + p.measure(&name, &shown);
         if let Some((full, s, style, width)) = health {
             let fill: Argb = match t.relation {
                 Relation::Hostile | Relation::Engaged => 0xFFD6_4B3A,
@@ -3021,8 +3046,11 @@ impl Hud {
                 .map(|(_, w)| w.clone());
             // And its whole name, where the bar cuts it short.
             if weak.is_some() || shown != label {
-                self.tip(t.name.clone(), weak.into_iter().collect());
+                self.tip(named.clone(), weak.into_iter().collect());
             }
+        }
+        if let Some(loot) = loot {
+            self.loot_icon(p, ctx, loot, (name_end, y));
         }
         if self.alt.is_none() && ctx.input.right_clicked(&whole) {
             windows.ask_world_menu(t.id);

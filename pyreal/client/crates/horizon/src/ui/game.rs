@@ -55,6 +55,8 @@ pub enum Relation {
 pub struct Target {
     pub id: ObjectId,
     pub name: String,
+    /// The name as the bar shows it: a stack counted and in the plural.
+    pub label: String,
     pub relation: Relation,
     /// Health as a ratio, when the client knows it.
     pub health: Option<f32>,
@@ -63,6 +65,8 @@ pub struct Target {
     pub icon: Option<u32>,
     /// The object as an item tile shows it, for its picture.
     pub look: Option<Item>,
+    /// For a corpse, whether it has been opened and what was left in it.
+    pub loot: Option<pyreal_client_contract::view::CorpseLoot>,
 }
 
 /// An active enchantment, for the status row.
@@ -799,6 +803,8 @@ pub struct GameState {
     /// Why each spell on the tabs cannot be cast now, for the bar to dim it.
     pub spell_unready:
         std::collections::BTreeMap<u32, pyreal_client_contract::spellbook::SpellUnready>,
+    /// Where the recall, summoning and tie spells lead, as far as the client knows.
+    pub spell_places: std::sync::Arc<pyreal_client_runtime::travel::SpellPlaces>,
     /// The keys that turn the spell bar to the previous and the next tab, as the key map names
     /// them, for the bar to show; empty while unknown or unbound.
     pub spell_tab_keys: (String, String),
@@ -1101,11 +1107,13 @@ impl GameState {
             target: Some(Target {
                 id: pyreal_primitives::ObjectId(0x8000_1234),
                 name: "Drudge Prowler".into(),
+                label: String::new(),
                 relation: Relation::Engaged,
                 health: Some(0.43),
                 level: Some(38),
                 icon: None,
                 look: None,
+                loot: None,
             }),
             blips: vec![
                 Blip {

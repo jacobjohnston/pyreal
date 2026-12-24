@@ -40,7 +40,8 @@ pub enum SourcePixels<'a> {
     },
     /// `PFID_CUSTOM_RAW_JPEG`.
     Jpeg(&'a [u8]),
-    /// `PFID_CUSTOM_LSCAPE_R8G8B8` — 24-bit BGR-ordered landscape texture.
+    /// `PFID_CUSTOM_LSCAPE_R8G8B8` — 24-bit landscape texture, given here blue, green, red. The
+    /// data files store it red first.
     LandscapeRgb(&'a [u8]),
     /// `PFID_CUSTOM_LSCAPE_ALPHA` — 8-bit alpha-only landscape mask.
     LandscapeAlpha(&'a [u8]),
@@ -186,8 +187,7 @@ pub fn decode_surface(
             (TextureFormat::Bgra8, out)
         }
         SourcePixels::LandscapeRgb(bits) => {
-            // PFID_CUSTOM_LSCAPE_R8G8B8 shares R8G8B8's descriptor: 24 bits, R = 0x00FF0000, so the
-            // bytes are B, G, R. The loader expands it to X8R8G8B8.
+            // Taken in R8G8B8's order: 24 bits, R = 0x00FF0000, so the bytes are B, G, R.
             let expected = n * 3;
             if bits.len() < expected {
                 return Err(RenderError::ShortSourceData {
@@ -398,9 +398,15 @@ pub fn decode_dat_picture(
         };
         return decode_surface(src, width, height).map_err(PictureError::Decode);
     }
-    // The older files store a landscape picture as three colour planes.
-    if format == PixelFormatId::CustomLscapeR8G8B8 && classic {
-        let bgr = interleave_rgb_planes(payload, width, height).ok_or(PictureError::Incomplete)?;
+    // The older files store a landscape picture as three colour planes, the later ones as red,
+    // green, blue pixels.
+    if format == PixelFormatId::CustomLscapeR8G8B8 {
+        let bgr = if classic {
+            interleave_rgb_planes(payload, width, height)
+        } else {
+            red_first_as_blue_first(payload, width, height)
+        }
+        .ok_or(PictureError::Incomplete)?;
         return decode_surface(SourcePixels::LandscapeRgb(&bgr), width, height)
             .map_err(PictureError::Decode);
     }
@@ -414,7 +420,6 @@ pub fn decode_dat_picture(
             blocks: payload,
         },
         PixelFormatId::CustomRawJpeg => SourcePixels::Jpeg(payload),
-        PixelFormatId::CustomLscapeR8G8B8 => SourcePixels::LandscapeRgb(payload),
         PixelFormatId::CustomLscapeAlpha => SourcePixels::LandscapeAlpha(payload),
         PixelFormatId::P8 => SourcePixels::Palettised8 {
             indices: payload,
@@ -445,6 +450,13 @@ pub fn interleave_rgb_planes(planes: &[u8], width: u32, height: u32) -> Option<V
     Some(out)
 }
 
+/// A picture of red, green, blue pixels as one of blue, green, red pixels; `None` when it is short.
+fn red_first_as_blue_first(pixels: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+    let pixels = pixels.get(..width as usize * height as usize * 3)?;
+    let (rgb, _) = pixels.as_chunks::<3>();
+    Some(rgb.iter().flat_map(|&[r, g, b]| [b, g, r]).collect())
+}
+
 #[cfg(test)]
 mod tests {
     /// Three planes become one picture whose pixels are blue, green, red, each taken from the
@@ -457,6 +469,28 @@ mod tests {
             Some(vec![100, 10, 1, 200, 20, 2])
         );
         assert_eq!(super::interleave_rgb_planes(&planes[..5], 2, 1), None);
+    }
+
+    /// The same picture in either era's files decodes to the same colours; a short one is refused.
+    #[test]
+    fn a_landscape_picture_has_the_same_colours_in_both_eras_files() {
+        let picture = |payload, classic| {
+            let pic = DatPicture {
+                format: PixelFormatId::CustomLscapeR8G8B8,
+                width: 2,
+                height: 1,
+                payload,
+                classic,
+            };
+            decode_dat_picture(pic, None, false).map(|t| t.levels)
+        };
+        let want = vec![vec![100, 10, 1, 255, 200, 20, 2, 255]];
+        assert_eq!(picture(&[1, 2, 10, 20, 100, 200], true).unwrap(), want);
+        assert_eq!(picture(&[1, 10, 100, 2, 20, 200], false).unwrap(), want);
+        assert!(matches!(
+            picture(&[1, 10, 100, 2, 20], false),
+            Err(PictureError::Incomplete)
+        ));
     }
 
     #[test]
@@ -810,7 +844,7 @@ mod tests {
         assert_eq!(alphas, vec![1, 2, 3, 4]);
     }
 
-    // The observed landscape RGB format is 24-bit BGR (red bit mask = 0x00FF0000), expanded
+    // The landscape RGB format is taken as 24-bit BGR (red bit mask = 0x00FF0000), expanded
     // to X8R8G8B8. The landscape alpha format is an 8-bit alpha-only mask with the same
     // flags and bit depth as PFID_A8.
     #[test]

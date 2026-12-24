@@ -335,11 +335,13 @@ fn the_swear_button_follows_the_shared_rule_for_whom_the_character_may_swear_to(
         state.target = Some(Target {
             id: someone,
             name: "Someone".into(),
+            label: String::new(),
             relation: Relation::Player,
             health: None,
             level: None,
             icon: None,
             look: None,
+            loot: None,
         });
         state.swear_target = swear_target;
         let mut h = Harness::new(Default::default());

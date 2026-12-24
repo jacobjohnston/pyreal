@@ -1213,12 +1213,14 @@ pub fn target_of(
         look: Some(item_of(view, id)),
         id,
         name: view.name(id).unwrap_or_default().to_owned(),
+        label: view.selected_name(id).unwrap_or_default(),
         relation,
         health: None,
         level: view
             .int_stat(id, int::LEVEL)
             .and_then(|l| u32::try_from(l).ok()),
         icon: view.icon(id).map(|d| d.0),
+        loot: view.corpse_loot(id),
     }
 }
 
@@ -1514,6 +1516,26 @@ mod tests {
             )
         );
         assert_eq!(t.health, None, "the selection's health is not its own");
+        assert_eq!(
+            t.label, "Drudge Skulker",
+            "one thing is labelled by its name"
+        );
+    }
+
+    #[test]
+    fn a_selected_stack_keeps_its_name_and_is_labelled_with_its_count() {
+        #[derive(Debug)]
+        struct View;
+        impl GameView for View {
+            fn name(&self, _: pyreal_primitives::ObjectId) -> Option<&str> {
+                Some("Arrow")
+            }
+            fn selected_name(&self, _: pyreal_primitives::ObjectId) -> Option<String> {
+                Some("25 Arrows".into())
+            }
+        }
+        let t = target_of(&View, pyreal_primitives::ObjectId(7));
+        assert_eq!((t.name.as_str(), t.label.as_str()), ("Arrow", "25 Arrows"));
     }
 
     #[test]
@@ -1699,11 +1721,13 @@ mod tests {
             target: Some(Target {
                 id: door,
                 name: "Door".into(),
+                label: String::new(),
                 relation: crate::ui::game::Relation::Object,
                 health: None,
                 level: None,
                 icon: None,
                 look: None,
+                loot: None,
             }),
             ..GameState::default()
         };

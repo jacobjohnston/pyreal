@@ -529,10 +529,11 @@ pub struct Presence {
     /// `TurnToObject`): what its player clicked to use, as the server tells everyone round. Its
     /// own next step (an autonomous movement) calls it off; `None` until one comes.
     pub walks_to: Option<ObjectId>,
-    /// The object description — part swaps, texture-map swaps, and the shift palette.
+    /// What the object wears: part swaps, texture-map swaps, and the shift palette.
     ///
-    /// Object-description unpacking opens by clearing the description, so this always *replaces* rather than
-    /// merges, whether it arrived on a `0xF745` or on a `0xF625`.
+    /// A create's description as it came. A later one is put on the body that already wears this,
+    /// so what it does not name stays on ([`worn_after`]): a body built afresh from this looks the
+    /// same.
     pub objdesc: pyreal_protocol::types::ObjDesc,
 }
 
@@ -647,6 +648,38 @@ impl Default for Presence {
     }
 }
 
+/// What a body wears once `new` is put on it over `worn`: the palette starts again from the body's
+/// own, a part `new` swaps loses the pictures `worn` had put on it, and a part or a picture `new`
+/// does not name stays as it is.
+fn worn_after(
+    worn: &pyreal_protocol::types::ObjDesc,
+    new: &pyreal_protocol::types::ObjDesc,
+) -> pyreal_protocol::types::ObjDesc {
+    let swapped = |part: u8| new.anim_part_changes.iter().any(|c| c.part_index == part);
+    let mut out = new.clone();
+    out.anim_part_changes = worn
+        .anim_part_changes
+        .iter()
+        .filter(|c| !swapped(c.part_index))
+        .chain(&new.anim_part_changes)
+        .cloned()
+        .collect();
+    out.texture_changes = worn
+        .texture_changes
+        .iter()
+        .filter(|c| {
+            !swapped(c.part_index)
+                && !new
+                    .texture_changes
+                    .iter()
+                    .any(|n| (n.part_index, n.old_tex_id) == (c.part_index, c.old_tex_id))
+        })
+        .chain(&new.texture_changes)
+        .cloned()
+        .collect();
+    out
+}
+
 /// [`pyreal_client_model::World`] plus the render facts, driven by the session's event stream.
 #[derive(Debug)]
 pub struct ObjectStream {
@@ -657,7 +690,7 @@ pub struct ObjectStream {
     presences: BTreeMap<ObjectId, Presence>,
     /// Objects created since the renderer last synchronised, in arrival order.
     created: Vec<ObjectId>,
-    /// Objects given a new appearance (`0xF625`) since then, in arrival order.
+    /// Objects given a new appearance (a `0xF625`, or a create of one held) since then, in arrival order.
     appearance_changed: Vec<ObjectId>,
     /// Objects removed since then.
     removed: Vec<ObjectId>,
@@ -1900,7 +1933,7 @@ impl ObjectStream {
                 };
                 match self.presences.get_mut(&m.id) {
                     Some(e) => {
-                        e.objdesc = m.objdesc;
+                        e.objdesc = worn_after(&e.objdesc, &m.objdesc);
                         self.stats.objdesc_events += 1;
                         // Applied to the object as it is: its motion, stance and scripts carry
                         // on. Rebuilding is `0xF7DB`'s job.
@@ -2291,9 +2324,17 @@ impl ObjectStream {
             // rather than use move-or-teleport, which belongs to received-position handling.
             e.position_from_create = true;
         }
-        // Object creation applies the whole descriptor, including the object description;
-        // the equal-instance merge path re-applies it too, which is why this is unconditional.
-        e.objdesc = p.objdesc.clone();
+        // Object creation applies the whole descriptor, including the object description. The
+        // equal-instance merge path puts it on the body it holds.
+        if !merged {
+            e.objdesc = p.objdesc.clone();
+        } else {
+            let worn = worn_after(&e.objdesc, &p.objdesc);
+            if e.objdesc != worn {
+                e.objdesc = worn;
+                self.appearance_changed.push(id);
+            }
+        }
         // The three position stamps are the received-position handler's on the merge, which
         // advances each one only past its own gate.
         if !merged {
@@ -2497,8 +2538,8 @@ impl ObjectStream {
             self.project_parent(id);
         }
 
-        // A recreate deletes and rebuilds, so its geometry is rebuilt too; a merge changes nothing
-        // the renderer has to be told about.
+        // A recreate deletes and rebuilds, so its geometry is rebuilt too; all a merge has to tell
+        // the renderer about is a new appearance, above.
         if !existed || recreate {
             self.created.push(id);
         }
@@ -2525,6 +2566,7 @@ impl ObjectStream {
                 }
                 notices.0.push(notice);
             });
+        self.world.forget_corpse_loot(id);
         self.apply_notice_projection(notices, dispatch.is_none());
     }
 
@@ -3656,6 +3698,29 @@ mod tests {
         .expect("encode")
     }
 
+    #[test]
+    fn a_deleted_corpse_s_loot_count_is_forgotten() {
+        let id = ObjectId(0x38);
+        let mut s = ObjectStream::new();
+        s.apply_event(
+            &ev(
+                Opcode::ITEM_CREATE_OBJECT,
+                create_blob(id.0, 0, 0x0200_0124, Some(0x00A9_B401)),
+            ),
+            LocalTime(1.0),
+        );
+        s.world.corpse_items_seen.insert(id, 2);
+        let delete = ItemDeleteObject {
+            id,
+            instance_sequence: 0,
+        };
+        s.apply_event(
+            &ev(ItemDeleteObject::OPCODE, write_body(&delete).unwrap()),
+            LocalTime(2.0),
+        );
+        assert!(s.world.corpse_items_seen.is_empty());
+    }
+
     /// Synthetic wire-only marker lifetime controls; no body placement is asserted here.
     #[test]
     fn accepted_remote_position_marker_dies_with_its_object_or_session_not_with_shared_stamp() {
@@ -3973,6 +4038,76 @@ mod tests {
         );
         assert_eq!(s.stats.merges, 1);
         assert!(s.take_created().is_empty());
+    }
+
+    /// A `0xF625` that names one part leaves the others as they were, and a create of the object
+    /// already held with another look is offered as a new look, once.
+    #[test]
+    fn a_new_look_keeps_the_parts_it_does_not_name() {
+        use pyreal_protocol::types::{AnimPartChange, PhysicsEventStamp, TextureMapChange};
+        let id = ObjectId(0x5000_0001);
+        let part = |part_index, part_id| AnimPartChange {
+            part_index,
+            part_id,
+        };
+        let picture = |part_index, old_tex_id, new_tex_id| TextureMapChange {
+            part_index,
+            old_tex_id,
+            new_tex_id,
+        };
+        let look = |parts: &[AnimPartChange], pictures: &[TextureMapChange]| ObjDesc {
+            anim_part_changes: parts.to_vec(),
+            texture_changes: pictures.to_vec(),
+            ..ObjDesc::default()
+        };
+        let create = |objdesc: &ObjDesc| {
+            let blob = create_blob(id.0, 1, 0x0200_0001, None);
+            let mut m: ItemCreateObject = pyreal_protocol::read_body(&blob).expect("reads");
+            m.0.objdesc = objdesc.clone();
+            ev(Opcode::ITEM_CREATE_OBJECT, write_body(&m).expect("encode"))
+        };
+        let mut s = ObjectStream::new();
+        let dressed = look(
+            &[part(1, 0x0100_0001), part(2, 0x0100_001C)],
+            &[
+                picture(1, 0x0500_0001, 0x0500_0002),
+                picture(2, 0x0500_0001, 0x0500_0002),
+            ],
+        );
+        s.apply_event(&create(&dressed), LocalTime(0.0));
+        assert_eq!(s.take_created(), [id]);
+        assert_eq!(s.presence(id).unwrap().objdesc, dressed);
+
+        // The sleeve comes off by naming the arm, which takes its picture too; the glove is only
+        // dyed.
+        let m = ItemObjDescEvent {
+            id,
+            objdesc: look(
+                &[part(1, 0x0100_0055)],
+                &[picture(2, 0x0500_0001, 0x0500_0003)],
+            ),
+            timestamps: PhysicsEventStamp {
+                instance: 1,
+                event: 1,
+            },
+        };
+        s.apply_event(
+            &ev(Opcode::ITEM_OBJ_DESC_EVENT, write_body(&m).expect("encode")),
+            LocalTime(1.0),
+        );
+        let worn = look(
+            &[part(2, 0x0100_001C), part(1, 0x0100_0055)],
+            &[picture(2, 0x0500_0001, 0x0500_0003)],
+        );
+        assert_eq!(s.presence(id).unwrap().objdesc, worn);
+        assert_eq!(s.take_appearance_changed(), [id]);
+
+        s.apply_event(&create(&dressed), LocalTime(2.0));
+        assert_eq!(s.presence(id).unwrap().objdesc, dressed);
+        assert_eq!(s.take_appearance_changed(), [id], "a new look");
+        s.apply_event(&create(&dressed), LocalTime(3.0));
+        assert!(s.take_appearance_changed().is_empty(), "the same look");
+        assert!(s.take_created().is_empty(), "never a new object");
     }
 
     /// A create at `x` along the cell, with its position and teleport stamps.

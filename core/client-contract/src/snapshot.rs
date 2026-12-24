@@ -77,6 +77,8 @@ pub const ATTRIBUTE_IDS: std::ops::RangeInclusive<u32> = 1..=6;
 pub struct ObjectSnapshot {
     /// [`GameView::name`].
     pub name: Option<String>,
+    /// [`GameView::selected_name`].
+    pub selected_name: Option<String>,
     /// [`GameView::icon`].
     pub icon: Option<DataId>,
     /// [`GameView::vital`], in [`Vital::ALL`] order.
@@ -368,6 +370,7 @@ impl GameSnapshot {
                 id,
                 ObjectSnapshot {
                     name: view.name(id).map(str::to_owned),
+                    selected_name: view.selected_name(id),
                     icon: view.icon(id),
                     vitals,
                     container_contents: view.container_contents(id).to_vec(),
@@ -554,6 +557,9 @@ impl GameView for GameSnapshot {
     }
     fn name(&self, id: ObjectId) -> Option<&str> {
         self.object(id)?.name.as_deref()
+    }
+    fn selected_name(&self, id: ObjectId) -> Option<String> {
+        self.object(id)?.selected_name.clone()
     }
     fn icon(&self, id: ObjectId) -> Option<DataId> {
         self.object(id)?.icon

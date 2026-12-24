@@ -308,6 +308,27 @@ mod tests {
         assert!(r > g && g > b, "barren rock {r} {g} {b}");
     }
 
+    /// The later files still hold two of February 2005's ground pictures, stored pixel by pixel
+    /// instead of in planes. Both copies decode to the same pixels.
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the February 2005 and end-of-retail dats: --features retail-dats"
+    )]
+    fn a_later_landscape_image_has_the_colours_of_its_february_2005_copy() {
+        let old = pyreal_dat::testing::open_classic_store_or_fail();
+        let later =
+            RetailDatStore::open_dir(&pyreal_dat::testing::dat_dir()).expect("the retail dats");
+        for id in [DataId(0x0500_1B1B), DataId(0x0500_1B1C)] {
+            let read = |store: &RetailDatStore| {
+                let img = TextureStore::new(store).bgra8(id).expect("decodes");
+                assert_eq!((img.width, img.height), (128, 128));
+                img.pixels
+            };
+            assert!(read(&later) == read(&old), "{id:?} differs");
+        }
+    }
+
     /// A February 2005 icon image carries no alpha, and its pure black is its transparent colour:
     /// drawn as an icon, its surround is transparent where the end-of-retail file's copy of the
     /// same icon is, and an item-type background tile, which has no black, stays opaque. The same

@@ -37,6 +37,11 @@ pub trait GameView: std::fmt::Debug {
     fn name(&self, _id: ObjectId) -> Option<&str> {
         None
     }
+    /// The line that names `id` while it is selected: a stack counted and in the plural, the
+    /// player's own coins with how many there are in all, anything else as [`Self::name`] has it.
+    fn selected_name(&self, id: ObjectId) -> Option<String> {
+        self.name(id).map(str::to_owned)
+    }
     fn icon(&self, _id: ObjectId) -> Option<DataId> {
         None
     }
@@ -50,6 +55,10 @@ pub trait GameView: std::fmt::Debug {
     }
     fn container_contents(&self, _id: ObjectId) -> &[ObjectId] {
         &[]
+    }
+    /// Whether the corpse `id` has been opened and what was left in it; `None` for anything else.
+    fn corpse_loot(&self, _id: ObjectId) -> Option<super::CorpseLoot> {
+        None
     }
     /// Whether a Loot All run is moving the ground container's items.
     fn loot_all_running(&self) -> bool {

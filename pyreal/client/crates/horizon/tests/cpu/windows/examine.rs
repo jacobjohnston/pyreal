@@ -15,11 +15,13 @@ fn selecting(id: u32) -> GameState {
         target: Some(Target {
             id: ObjectId(id),
             name: "Drudge".into(),
+            label: String::new(),
             relation: Relation::Hostile,
             health: None,
             level: None,
             icon: None,
             look: None,
+            loot: None,
         }),
         ..GameState::default()
     }

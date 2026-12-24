@@ -199,6 +199,12 @@ impl GameView for HudView<'_> {
         (!n.is_empty()).then_some(n)
     }
 
+    fn selected_name(&self, id: ObjectId) -> Option<String> {
+        let material = self.world.weenie(id)?.pwd.material_type.unwrap_or(0);
+        let material = material_name_of(self.hud.material_names.as_ref(), material);
+        self.world.selected_name(id, material.as_deref())
+    }
+
     /// The Book panel's whole model, and the title the open-book handler's tail composes.
     ///
     /// The title is the one field this side has to build rather than copy: an **unsigned** book
@@ -344,6 +350,9 @@ impl GameView for HudView<'_> {
         self.world.inventory(id).map_or(&[][..], |i| &i.items)
     }
 
+    fn corpse_loot(&self, id: ObjectId) -> Option<pyreal_client_contract::view::CorpseLoot> {
+        self.world.corpse_loot(id)
+    }
     fn loot_all_running(&self) -> bool {
         self.world.loot_all_running()
     }
