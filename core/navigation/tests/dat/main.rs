@@ -1,6 +1,7 @@
 //! Routes planned over the retail dungeons and walked through the physics world.
 
 mod approach;
+mod arc_lands;
 mod common;
 mod drive;
 mod drops;

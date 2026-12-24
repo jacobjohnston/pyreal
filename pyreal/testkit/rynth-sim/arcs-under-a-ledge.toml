@@ -1,0 +1,27 @@
+name = "arcs-under-a-ledge"
+about = "Ethangar from DreamWeave, his rules casting arc spells, stands in the Sufut Zefirs' cave (0xDD34) below a ledge whose edge an arc meets and a straight line does not: arcs that would burst on it are not cast, and its results count the arcs that reached and fell short."
+what_if = ["debug-spells"]
+character = "~/Developer/Asheron's Call/Sim Characters/Ethangar 2026-12-17.json"
+settings_world = "DreamWeave"
+settings_host = "play_acdreamweave_com_9000"
+at = "0xEA7B0001 9.452 23.534 54.044"
+minutes = 8
+
+[monster_rules]
+shapes = ["arc"]
+
+[[step]]
+after = 3
+on = ["self_buff", "vitals"]
+say = "Buffs up outside."
+
+[[step]]
+until_log = "Auto-Buff finished"
+max_wait = 600
+console = ["playtest-character teleloc {character} 0xDD340100 157.41 96.576 134.805"]
+say = "Goes into the Zefirs' cave."
+
+[[step]]
+after = 6
+on = ["combat", "loot"]
+say = "Fights from where he stands, and loots."

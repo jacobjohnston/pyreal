@@ -104,6 +104,7 @@ pub fn more() -> impl Iterator<Item = Scenario> {
         .chain(super::scenarios_hold::ALL)
         .chain(super::scenarios_fights::ALL)
         .chain(super::scenarios_order::ALL)
+        .chain(super::scenarios_arcs::ALL)
         .copied()
 }
 

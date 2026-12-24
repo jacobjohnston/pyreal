@@ -22,7 +22,7 @@ use pyreal_primitives::{ObjectId, Position, Vec3};
 
 use crate::frame_hook::{RayHit, RayWhat, SightAsk, SightSeen, WalkSeen, WalkWhy};
 
-use crate::flight::{Flight, FLAT};
+use crate::flight::{Flight, Path, ARC_SPELL_AIM, ARC_SPELL_CLOSE, FLAT, GRAVITY};
 
 /// The radius of the sphere swept along a line of sight, metres: about a bolt's.
 pub const SIGHT_RADIUS: f32 = 0.15;
@@ -57,6 +57,25 @@ impl std::fmt::Debug for Sight<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Sight").finish_non_exhaustive()
     }
+}
+
+/// An arc spell to judge ([`Sight::arc_lands`]): its speed over the ground, the room its path is
+/// given above its middle, and the radius it is swept at.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ArcShot {
+    pub speed: f32,
+    pub room: f32,
+    pub radius: f32,
+}
+
+/// The radius the server reads of a body: its first cylinder's, else its first sphere's.
+fn body_radius(o: &pyreal_physics::PhysicsObj) -> f32 {
+    let g = &o.geometry;
+    let cylinder = g.cyl_spheres.first().map(|c| c.radius);
+    cylinder
+        .or_else(|| g.spheres.first().map(|s| s.radius))
+        .unwrap_or(0.0)
+        * o.scale
 }
 
 impl<'w> Sight<'w> {
@@ -143,13 +162,117 @@ impl<'w> Sight<'w> {
             return self.clear(from, to);
         }
         let mut world = self.world.try_borrow_mut().ok()?;
+        self.follow(&mut world, &start, end, &path, 1.0, SIGHT_RADIUS)
+    }
+
+    /// Whether an arc spell cast from `from` at the body of `target`, whose feet are at `to`,
+    /// lands on it, by the path the server gives it: from the caster's own height, a little ahead
+    /// of the caster, to [`ARC_SPELL_AIM`] of the target's height, going `speed` metres a second
+    /// over the ground, with `room` above its middle, till a sphere of `radius` touches the body.
+    /// The server also bursts it at once where a wall is between its start and the caster's head.
+    /// `None` where the client holds no body for either or the sweep cannot be made.
+    #[must_use]
+    pub fn arc_lands(
+        &self,
+        from: &Position,
+        to: &Position,
+        target: ObjectId,
+        shot: ArcShot,
+    ) -> Option<bool> {
+        let mut world = self.world.try_borrow_mut().ok()?;
+        let me = world.get(self.mover)?;
+        let (my_radius, my_height) = (body_radius(me), me.height());
+        let them = world.get(world.by_object_id(target)?)?;
+        let (its_radius, its_height) = (body_radius(them), them.height());
+        if my_height <= 0.0 || its_height <= 0.0 {
+            return None;
+        }
+        let r = shot.radius;
+        let feet = pyreal_physics::math::pos_localtoglobal(from, to, Vec3::ZERO);
+        let a = from.frame.origin;
+        let (dx, dy, dz) = (feet.x - a.x, feet.y - a.y, feet.z - a.z);
+        let run = (dx * dx + dy * dy).sqrt();
+        let aim = dz + its_height * ARC_SPELL_AIM;
+        // Where the server puts it: ahead by both radii twice, once at a body this near, and
+        // moved along the slope from the head to the aim.
+        let both = my_radius + r;
+        let apart = pyreal_primitives::position::cylinder_distance(
+            my_radius, my_height, from, its_radius, its_height, to,
+        );
+        let ahead = if apart < ARC_SPELL_CLOSE {
+            both
+        } else {
+            both * 2.0
+        };
+        let slope = (run * run + (aim - my_height).powi(2)).sqrt().max(0.01);
+        let ahead = ahead + (run / slope - 1.0) * both;
+        let up = my_height + (aim - my_height) / slope * both;
+        let (ux, uy) = if run < 0.05 {
+            (0.0, 0.0)
+        } else {
+            (dx / run, dy / run)
+        };
+        // Its start, looked at from the head, which stands clear of the walls.
+        let head = Self::placed(&mut world, &raised(from, my_height - 2.0 * r));
+        let mut spawn = *from;
+        spawn.frame.origin = Vec3::new(a.x + ux * ahead, a.y + uy * ahead, a.z + up);
+        let mut first = head;
+        first.frame.origin = pyreal_physics::math::pos_localtoglobal(&head, &spawn, Vec3::ZERO);
+        let swept = self.sweep(&mut world, &head, &first, r)?;
+        if pyreal_physics::math::distance(&swept, &first) > REACH {
+            return Some(false);
+        }
+        let left = run - ahead;
+        let touch = its_radius + r;
+        if left <= touch {
+            return Some(true);
+        }
+        // No object goes faster than the server's limit: an arc sent up or down a steep slope is
+        // slowed to it, and falls short of where it was aimed.
+        let secs = left / shot.speed;
+        let climb = (aim - up) / secs + GRAVITY * secs / 2.0;
+        let fast = (shot.speed * shot.speed + climb * climb).sqrt();
+        let slowed = (pyreal_physics::globals::MAX_VELOCITY / fast).min(1.0);
+        let secs = secs / slowed;
+        let falls = up + climb * slowed * secs - GRAVITY * secs * secs / 2.0;
+        let flight = Flight::Lob {
+            speed: shot.speed * slowed,
+            room: shot.room,
+        };
+        let Some(path) = flight.path(left, falls - up) else {
+            return Some(false);
+        };
+        let share = (left - touch) / left;
+        // Between the body's edge and its middle it has to pass the body's height.
+        let edge = up + path.height(share);
+        if edge.min(falls) > dz + its_height + r || edge.max(falls) < dz - r {
+            return Some(false);
+        }
+        let mut end = *from;
+        end.frame.origin = Vec3::new(feet.x, feet.y, a.z + falls);
+        let end = pyreal_physics::math::pos_localtoglobal(&swept, &end, Vec3::ZERO);
+        self.follow(&mut world, &swept, end, &path, share, r)
+    }
+
+    /// Whether a sphere of `radius` flies `path` from `start` toward `end`, in `start`'s space,
+    /// as far as `share` of the way over the ground, swept a straight piece at a time.
+    fn follow(
+        &self,
+        world: &mut PhysicsWorld,
+        start: &Position,
+        end: Vec3,
+        path: &Path,
+        share: f32,
+        radius: f32,
+    ) -> Option<bool> {
+        let a = start.frame.origin;
         let pieces = path.pieces();
-        let mut here = start;
+        let mut here = *start;
         for k in 1..=pieces {
             #[allow(clippy::cast_precision_loss)]
-            let t = k as f32 / pieces as f32;
+            let t = share * k as f32 / pieces as f32;
             // The point in the start's space, then in that of the cell the flight has reached.
-            let mut aim = start;
+            let mut aim = *start;
             aim.frame.origin = Vec3::new(
                 a.x + (end.x - a.x) * t,
                 a.y + (end.y - a.y) * t,
@@ -157,20 +280,33 @@ impl<'w> Sight<'w> {
             );
             let mut next = here;
             next.frame.origin = pyreal_physics::math::pos_localtoglobal(&here, &aim, Vec3::ZERO);
-            let swept = world.sweep_sight(
-                self.mover,
-                pyreal_physics::globals::VIEWER_OBJECT_INFO_STATE,
-                Sphere::new(Vec3::ZERO, SIGHT_RADIUS),
-                here.cell,
-                &here,
-                &next,
-            )?;
-            if pyreal_physics::math::distance(&swept.sphere_path.curr_pos, &next) > REACH {
+            let swept = self.sweep(world, &here, &next, radius)?;
+            if pyreal_physics::math::distance(&swept, &next) > REACH {
                 return Some(false);
             }
-            here = swept.sphere_path.curr_pos;
+            here = swept;
         }
         Some(true)
+    }
+
+    /// Where a sphere of `radius` sent from `from` to `to`, in one cell's space, comes to rest.
+    fn sweep(
+        &self,
+        world: &mut PhysicsWorld,
+        from: &Position,
+        to: &Position,
+        radius: f32,
+    ) -> Option<Position> {
+        world
+            .sweep_sight(
+                self.mover,
+                pyreal_physics::globals::VIEWER_OBJECT_INFO_STATE,
+                Sphere::new(Vec3::ZERO, radius),
+                from.cell,
+                from,
+                to,
+            )
+            .map(|t| t.sphere_path.curr_pos)
     }
 
     /// Whether a body standing at `from` walks straight to `to`, both on the floor: the line is

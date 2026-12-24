@@ -94,6 +94,40 @@ pub struct Recorder {
     xp_last: Option<(i64, i64)>,
     /// Auto-Loot's takes not yet seen arrive: when, the item's name and the corpse's.
     taking: Vec<(f64, String, String)>,
+    /// The attack spell last cast, and whether it is an arc; and what became of the arcs and of
+    /// the other attack spells.
+    casting: Option<bool>,
+    arcs: Flights,
+    others: Flights,
+}
+
+/// What became of attack spells sent: how many were cast, how many ended at their target and how
+/// many short of it, as the server's `spell_end` facts tell (the `debug-spells` what-if).
+#[derive(Debug, Clone, Copy, Default)]
+struct Flights {
+    cast: u32,
+    reached: u32,
+    short: u32,
+}
+
+impl Flights {
+    fn json(self) -> Value {
+        json!({"cast": self.cast, "reached": self.reached, "short": self.short})
+    }
+}
+
+/// How near its target's middle a spell that reached it ends, over the ground, metres: a large
+/// body's radius and the last step of the flight.
+const REACHED_M: f64 = 3.0;
+
+/// Whether a `spell_end` fact ended at its target; `None` where it had none.
+fn reached(v: &Value) -> Option<bool> {
+    let xy = |k: &str| {
+        let p = v.get(k)?.as_array()?;
+        Some((p.first()?.as_f64()?, p.get(1)?.as_f64()?))
+    };
+    let ((ax, ay), (tx, ty)) = (xy("at")?, xy("target_at")?);
+    Some(((ax - tx).powi(2) + (ay - ty).powi(2)).sqrt() <= REACHED_M)
 }
 
 fn f(v: &Value, k: &str) -> f64 {
@@ -127,6 +161,9 @@ impl Recorder {
             xp_first: None,
             xp_last: None,
             taking: Vec::new(),
+            casting: None,
+            arcs: Flights::default(),
+            others: Flights::default(),
         })
     }
 
@@ -160,6 +197,15 @@ impl Recorder {
             let kind = format!("{:?}", l.kind).to_lowercase();
             if let Some(took) = taking(&l.text) {
                 self.taking.push((t, took.0, took.1));
+            }
+            if let Some((spell, _)) = l
+                .text
+                .strip_prefix("Auto-Combat: casting ")
+                .and_then(|l| l.split_once(" at "))
+            {
+                let arc = spell.split(" ").any(|w| w == "Arc");
+                self.casting = Some(arc);
+                self.flights(arc).cast += 1;
             }
             self.push(
                 t,
@@ -235,6 +281,14 @@ impl Recorder {
         !self.places.is_empty()
     }
 
+    fn flights(&mut self, arc: bool) -> &mut Flights {
+        if arc {
+            &mut self.arcs
+        } else {
+            &mut self.others
+        }
+    }
+
     /// One of the server's facts.
     pub fn fact(&mut self, v: &Value) {
         let t = f(v, "t");
@@ -292,6 +346,16 @@ impl Recorder {
                 self.got.push(v.clone());
                 self.push(t, v);
                 return;
+            }
+            "spell_end" => {
+                if let (Some(arc), Some(there)) = (self.casting, reached(v)) {
+                    let f = self.flights(arc);
+                    if there {
+                        f.reached += 1;
+                    } else {
+                        f.short += 1;
+                    }
+                }
             }
             "trap" => self.traps.push(v.clone()),
             "died" => self.deaths.push(t),
@@ -467,6 +531,8 @@ impl Recorder {
             "wall_seconds": wall,
             "speed_up": t / wall.max(1e-9),
             "deaths": deaths,
+            "arcs": self.arcs.json(),
+            "other_attack_spells": self.others.json(),
             "kills": {"total": kills, "by_name": self.kills, "per_hour": kills_per_hour},
             "experience": {
                 "start": self.xp_first,

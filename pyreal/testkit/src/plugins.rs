@@ -218,7 +218,8 @@ pub struct ScriptedPlaces {
     /// ramp that hides what stands below it.
     pub screens: Vec<(Position, Position)>,
     /// What lies in the way of a missile's or an arc spell's rise and of nothing else, each a
-    /// straight stretch on the ground, as a low ceiling past a straight line of sight.
+    /// straight stretch on the ground, as a low ceiling past a straight line of sight. One with
+    /// its ends off the ground is as high as they are: an arc spell passes under it.
     pub lintels: Vec<(Position, Position)>,
     /// The ledges, each a straight stretch on the ground and how high it stands: the character
     /// steps off one, moving across it, but no walking route takes it, and a journey that only a
@@ -304,6 +305,56 @@ impl ScriptedPlaces {
         })
     }
 }
+/// How tall the scripted world's bodies are, metres, and how thick an arc spell's ball is.
+const BODY_TALL: f64 = 1.835;
+const ARC_BALL: f64 = 0.15;
+
+impl ScriptedPlaces {
+    /// Whether an arc spell cast at `speed` metres a second over the ground from the feet at
+    /// `from` at a body with its feet at `to` lands on it: from the caster's height to five sixths
+    /// of the target's, clear of the walls, screens, shut doors, lintels and ceilings.
+    #[must_use]
+    pub fn arc_clear(&self, from: &Position, to: &Position, speed: f64) -> bool {
+        const G: f64 = 9.8;
+        let ((ax, ay, az), (bx, by, bz)) = (
+            pyreal_plugin_host::places::global(from),
+            pyreal_plugin_host::places::global(to),
+        );
+        let run = ((bx - ax).powi(2) + (by - ay).powi(2)).sqrt();
+        let (start, end) = (az + BODY_TALL, bz + BODY_TALL * 5.0 / 6.0);
+        let bend = G * run * run / (2.0 * speed * speed);
+        let at = |t: f64| {
+            let z = start + (end - start) * t + bend * t * (1.0 - t);
+            ((ax + (bx - ax) * t, ay + (by - ay) * t), z)
+        };
+        let door = self
+            .doors_between(from, to)
+            .any(|(_, d)| point_segment_distance(flat(d), (ax, ay), (bx, by)) < DOOR_RADIUS);
+        let crossed = |c: &Position, d: &Position| {
+            crossing_along((ax, ay), (bx, by), flat(c), flat(d)).map(|t| at(t).1)
+        };
+        let walled = self
+            .walls
+            .iter()
+            .chain(&self.screens)
+            .any(|(c, d)| crossed(c, d).is_some_and(|z| under_top(c, z, ARC_BALL)));
+        let low = self.lintels.iter().any(|(c, d)| {
+            crossed(c, d).is_some_and(|z| wall_top(c).is_none_or(|under| z + ARC_BALL > under))
+        });
+        // The ceilings, looked at every hundredth of the way.
+        let ceiling = (0..=100).any(|k| {
+            let ((x, y), z) = at(f64::from(k) / 100.0);
+            self.ceilings.iter().any(|(c, d, height)| {
+                let (c, d) = (flat(c), flat(d));
+                (z - height).abs() < ARC_BALL
+                    && (c.0.min(d.0)..=c.0.max(d.0)).contains(&x)
+                    && (c.1.min(d.1)..=c.1.max(d.1)).contains(&y)
+            })
+        });
+        !(door || walled || low || ceiling)
+    }
+}
+
 /// How near a creature's middle a line of sight asked to stop at creatures comes before it is
 /// blocked, metres.
 pub const CREATURE_RADIUS: f64 = 0.5;
@@ -436,6 +487,20 @@ impl Places for ScriptedPlaces {
             .iter()
             .any(|(c, d)| segments_cross(a, b, flat(c), flat(d)));
         Some(self.sight(from, to) != Some(false) && !low)
+    }
+
+    fn arc_lands(
+        &self,
+        from: &Position,
+        to: &Position,
+        _target: ObjectId,
+        shot: pyreal_client_runtime::sight::ArcShot,
+    ) -> Option<bool> {
+        let geometry = self.geometry.is_some() && !pyreal_plugin_host::places::outdoors(from.cell);
+        if geometry || !self.is_loaded(from) || !self.is_loaded(to) {
+            return None;
+        }
+        Some(self.arc_clear(from, to, f64::from(shot.speed)))
     }
 
     fn sight_detail(
@@ -2029,6 +2094,8 @@ pub struct PluginRun {
     /// Other spells of the scripted spell table ([`PluginRun::with_spells`]): id, name, school,
     /// and whether the character knows it.
     extra_spells: Vec<(u32, String, u32, bool)>,
+    /// The spells of [`SCRIPTED_SPELLS`] the character does not know.
+    unknown_spells: Vec<u32>,
     /// The scripted character's untrained skills a case lists, with their names and the skill
     /// credits training each costs.
     trainable_skills: Vec<(u32, String, i32)>,
@@ -2636,6 +2703,7 @@ impl PluginRun {
             item_spells: Vec::new(),
             armor_spells: Vec::new(),
             extra_spells: Vec::new(),
+            unknown_spells: Vec::new(),
             trainable_skills: Vec::new(),
             buffs_for_others: Vec::new(),
             categories: Vec::new(),
@@ -2899,6 +2967,13 @@ impl PluginRun {
                 .iter()
                 .map(|(id, name, school)| (*id, (*name).to_owned(), *school, known)),
         );
+        self
+    }
+
+    /// The same run, its character without `spells` of [`SCRIPTED_SPELLS`] in its book.
+    #[must_use]
+    pub fn without_spells(mut self, spells: &[u32]) -> Self {
+        self.unknown_spells.extend_from_slice(spells);
         self
     }
 
@@ -3316,9 +3391,15 @@ impl PluginRun {
     /// Something low over the ground from map coordinates `from` to `to` (each `(ns, ew)`): a
     /// straight line of sight passes under it, and nothing that rises on its way does.
     pub fn lintel(&mut self, from: (f64, f64), to: (f64, f64)) {
+        self.beam(from, to, 0.0);
+    }
+
+    /// A lintel ([`Self::lintel`]) whose underside is `height` metres up, as over a doorway: an
+    /// arc spell that stays under it passes.
+    pub fn beam(&mut self, from: (f64, f64), to: (f64, f64), height: f64) {
         if let (Some(a), Some(b)) = (
-            pyreal_plugin_host::places::from_coords(from.0, from.1, 0.0),
-            pyreal_plugin_host::places::from_coords(to.0, to.1, 0.0),
+            pyreal_plugin_host::places::from_coords(from.0, from.1, height),
+            pyreal_plugin_host::places::from_coords(to.0, to.1, height),
         ) {
             self.places.lintels.push((a, b));
         }
@@ -4381,6 +4462,7 @@ impl PluginRun {
             SCRIPTED_SPELLS
                 .iter()
                 .map(|(id, _)| *id)
+                .filter(|id| !self.unknown_spells.contains(id))
                 .chain(self.item_spells.iter().map(|(id, _)| *id))
                 .chain(
                     self.extra_spells

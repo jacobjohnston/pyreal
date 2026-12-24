@@ -28,6 +28,7 @@ pub mod retail;
 pub mod rng;
 pub mod scenario;
 pub mod scenarios;
+pub mod scenarios_arcs;
 pub mod scenarios_fights;
 pub mod scenarios_hold;
 pub mod scenarios_lanes;

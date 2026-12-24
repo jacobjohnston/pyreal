@@ -98,6 +98,8 @@ pub struct Metrics {
     /// Casts that fizzled, and requests the server refused.
     pub fizzles: u32,
     pub refusals: u32,
+    /// Arc spells that burst on a wall or a ceiling.
+    pub walled: u32,
     pub hits_taken: u32,
     pub checks: Vec<Check>,
 }
@@ -146,6 +148,7 @@ impl Metrics {
                     }
                 }
                 Happening::Fizzled => self.fizzles += 1,
+                Happening::Walled { .. } => self.walled += 1,
                 Happening::Refused { .. } => self.refusals += 1,
                 Happening::Hit { .. } => self.hits_taken += 1,
                 _ => {}

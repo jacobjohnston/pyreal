@@ -208,6 +208,12 @@ mod more {
         mage_and_a_drudge_behind_a_wall => "mage-and-a-drudge-behind-a-wall",
         mage_and_a_drudge_behind_a_wall_on_a_route => "mage-and-a-drudge-behind-a-wall-on-a-route",
         mage_and_a_drudge_in_sight => "mage-and-a-drudge-in-sight",
+        arcs_under_a_low_ceiling => "arcs-under-a-low-ceiling",
+        arcs_at_a_doorway => "arcs-at-a-doorway",
+        arcs_up_a_stair => "arcs-up-a-stair",
+        arcs_past_a_pillar => "arcs-past-a-pillar",
+        arcs_in_the_open => "arcs-in-the-open",
+        arcs_and_no_bolt_known => "arcs-and-no-bolt-known",
     }
 
     #[test]

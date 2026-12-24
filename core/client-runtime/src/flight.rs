@@ -22,6 +22,15 @@ pub const ARC_SPELL_SPEED: f32 = 40.0;
 /// attacks leave from the body's middle.
 pub const ARC_SPELL_FROM: f32 = 1.8;
 
+/// How high up its target's body the server aims an arc spell, as a share of the body's height.
+pub const ARC_SPELL_AIM: f32 = 5.0 / 6.0;
+
+/// The radius an arc spell is swept at, metres.
+pub const ARC_SPELL_RADIUS: f32 = 0.1;
+
+/// Bodies nearer than this have an arc spell start at the caster's own edge, not ahead of it, metres.
+pub const ARC_SPELL_CLOSE: f32 = 0.6;
+
 /// Room a missile's path is given above itself at its middle, none at its ends, metres, until a
 /// player sets it: its own size, and what its launch height and speed are not known to.
 pub const CLEARANCE: f32 = 0.5;
