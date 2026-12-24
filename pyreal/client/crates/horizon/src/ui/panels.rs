@@ -473,6 +473,9 @@ pub fn burden_percent(burden: f32) -> String {
     )
 }
 
+/// The colour a burden over what can be carried is shown in.
+pub const OVER_BURDEN: crate::draw::Argb = 0xFFFF_9040;
+
 /// The equipment slots of the character window, each one location of the game's paper doll
 /// (its own bits, so a shirt and chest armour are two slots), with its name. Over the head: the
 /// trinket, the head and the cloak.
@@ -908,6 +911,8 @@ pub struct Windows {
     pub vendor_terms: bool,
     /// Show Monster Weaknesses: the target bar's and the Spawns tab's weakness line.
     pub monster_weaknesses: bool,
+    /// Show Corpse Loot: the loot icon beside a selected corpse's name.
+    pub corpse_loot: bool,
     /// The items on Item Counts, whether the setting shows it, and where the Quest Tracker's
     /// foot was last drawn, which it stands under.
     pub item_counts: item_counts::ItemCounts,
@@ -1078,6 +1083,8 @@ pub struct Windows {
     pub dungeon: crate::ui::dungeon::DungeonMap,
     /// The places the player has come across, which the map shows them.
     pub discovery: crate::ui::discovery::Discovery,
+    /// What the recall, summoning and tie spells' tooltips say of where they lead.
+    pub spell_lines: crate::ui::spell_places::SpellLines,
     /// Where the Character tab drew the Share Discovered Places box this frame.
     pub share_found_box: Option<Rect>,
     /// The waypoint followed, which the map, the notebook and the minimap set and clear.
@@ -2680,7 +2687,7 @@ impl Windows {
                 p,
                 gauge,
                 b / 3.0,
-                if b > 1.0 { 0xFFFF_9040 } else { 0xFF6E_CB5C },
+                if b > 1.0 { OVER_BURDEN } else { 0xFF6E_CB5C },
             );
             if ctx.input.hover(&gauge) {
                 self.tip = Some(("Burden".into(), vec![burden_percent(b)]));

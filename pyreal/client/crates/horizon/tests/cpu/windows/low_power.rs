@@ -1,5 +1,5 @@
 //! Low-Power Mode's card: drawn alone with the character, their vitals, their experience and its
-//! rate, what runs, the last tell, and the client's use; the Low-Power switch kept for the character; and every line held to the
+//! rate, their burden, what runs, the last tell, and the client's use; the Low-Power switch kept for the character; and every line held to the
 //! text rules.
 
 use pyreal_client_contract::overlay::{OverlayItem, PreviewSpace};
@@ -9,7 +9,7 @@ use pyreal_horizon::draw::{Overlay, Rect};
 use pyreal_horizon::ui::game::{ChatLine, GameState, Vital};
 use pyreal_horizon::ui::low_power::{FOOT, LEAVE};
 use pyreal_horizon::ui::panels::automation::{self, FeatureView, RunState};
-use pyreal_horizon::ui::panels::WindowId;
+use pyreal_horizon::ui::panels::{WindowId, OVER_BURDEN};
 use pyreal_plugin_api::BotFeature;
 
 use crate::Harness;
@@ -498,6 +498,106 @@ fn a_world_without_the_tracker_gives_the_card_no_rate() {
     assert!(!texts.iter().any(|t| t.contains("No XP")), "{texts:?}");
 }
 
+/// The Burden row's value on the card, and whether it is drawn in the over-burden colour.
+fn burden_on_card(h: &Harness) -> Option<(String, bool)> {
+    let texts = &h.ui.low_power.texts;
+    texts.iter().find(|t| *t == "Burden")?;
+    let value = texts.iter().find(|t| t.ends_with('%'))?;
+    let over = h.list.quads.iter().any(|q| q.colour == OVER_BURDEN);
+    Some((value.clone(), over))
+}
+
+/// The burden is the first row, worded as the Character window's, and follows what is carried from
+/// frame to frame; from the load the burden lamp lights at, it takes the inventory gauge's colour.
+#[test]
+fn the_card_shows_the_burden_and_colours_it_over_what_can_be_carried() {
+    let mut h = Harness::with_built_in_art();
+    let mut state = keep_hunting(&mut h);
+    for (load, want, over) in [
+        (0.0, "0%", false),
+        (0.64, "64%", false),
+        (0.99, "99%", false),
+        (1.0, "100%", true),
+        (1.42, "142%", true),
+        (2.5, "250%", true),
+        (0.3, "30%", false),
+    ] {
+        state.burden = Some(load);
+        h.frame(&state);
+        assert_eq!(burden_on_card(&h), Some((want.to_owned(), over)), "{load}");
+        let texts = &h.ui.low_power.texts;
+        let at = |t: &str| texts.iter().position(|x| x == t);
+        assert!(
+            at("Burden") < at("Keep Hunting While I Am Away"),
+            "{texts:?}"
+        );
+    }
+
+    // Before the character's figures come, and out of the world, there is no row.
+    state.burden = None;
+    h.frame(&state);
+    assert_eq!(burden_on_card(&h), None);
+    h.frame(&GameState {
+        in_world: false,
+        burden: Some(0.5),
+        ..state
+    });
+    assert_eq!(burden_on_card(&h), None);
+
+    // The burden doesn't stand in for automation: with nothing running the card still says so.
+    let mut idle = Harness::with_built_in_art();
+    idle.frame(&GameState {
+        low_power_for: Some(5.0),
+        burden: Some(0.5),
+        ..in_world()
+    });
+    let texts = &idle.ui.low_power.texts;
+    assert!(texts.iter().any(|t| t == "Nothing is running"), "{texts:?}");
+}
+
+/// With a heavy load, a hunt, a tell and every figure, the whole card stands on the screen at the
+/// smallest window and at each interface scale on the smallest window that offers it, with the
+/// Burden row clear of its value and inside the card.
+#[test]
+fn the_card_with_a_burden_fits_small_windows_and_large_scales() {
+    let mut screens = vec![(800.0, 600.0), (640.0, 480.0), (1280.0, 720.0)];
+    for step in pyreal_horizon::scale::STEPS {
+        #[allow(clippy::cast_precision_loss)] // a window's size
+        let (w, h) = {
+            let (w, h) = pyreal_horizon::scale::smallest_window(step);
+            (w as f32, h as f32)
+        };
+        screens.push((w, h));
+    }
+    for screen in screens {
+        for step in pyreal_horizon::scale::STEPS {
+            let mut h = Harness::with_built_in_art();
+            h.screen = screen;
+            h.ui.options.scale = Some(step);
+            let state = GameState {
+                burden: Some(2.99),
+                xp_this: Some(705_000),
+                xp_next: Some(1_410_000),
+                level: 43,
+                ..keep_hunting(&mut h)
+            };
+            h.frame(&state);
+            assert!(burden_on_card(&h).is_some_and(|(_, over)| over));
+            let card = card_rect(&h);
+            assert!(
+                card.x >= 0.0
+                    && card.y >= 0.0
+                    && card.right() <= screen.0
+                    && card.bottom() <= screen.1,
+                "{screen:?} at {step}: {card:?}"
+            );
+            let (name, value) = h.ui.low_power.placed[0];
+            assert!(name.right() <= value.x, "{screen:?} at {step}");
+            assert!(value.right() <= card.right(), "{screen:?} at {step}");
+        }
+    }
+}
+
 /// Why `text` breaks the interface's text rules: an em-dash or en-dash, or contrast framing.
 /// Figures read as figures ("2% of one core", "610 MB"), as the mockup shows them.
 fn breaks_text_rules(text: &str) -> Option<&'static str> {
@@ -518,7 +618,10 @@ fn breaks_text_rules(text: &str) -> Option<&'static str> {
 fn every_line_of_the_card_follows_the_text_rules() {
     let mut all: Vec<String> = Vec::new();
     let mut h = Harness::with_built_in_art();
-    let state = keep_hunting(&mut h);
+    let state = GameState {
+        burden: Some(1.42),
+        ..keep_hunting(&mut h)
+    };
     h.frame(&state);
     all.extend(h.ui.low_power.texts.clone());
 
@@ -561,6 +664,7 @@ fn no_name_on_the_card_runs_under_its_value_at_either_scale() {
     }
     let small = GameState {
         low_power_for: Some(60.0),
+        burden: Some(1.42),
         monitor: Some(low_power_figures()),
         ..in_world()
     };

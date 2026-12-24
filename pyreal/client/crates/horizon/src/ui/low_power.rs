@@ -1,6 +1,6 @@
 //! Low-Power Mode's card: the only thing drawn while the world isn't. The character and where
-//! they stand, their vitals, their progress to the next level and the session's XP an hour, what
-//! automation is doing, the last tell, the client's own CPU, RAM, VRAM and power, and the one way
+//! they stand, their vitals, their progress to the next level and the session's XP an hour, their
+//! burden, what automation is doing, the last tell, the client's own CPU, RAM, VRAM and power, and the one way
 //! back to the game, its Leave Low-Power Mode button.
 
 use std::collections::VecDeque;
@@ -161,14 +161,34 @@ pub fn xp_meter(state: &GameState, rates: Option<&Rates>) -> XpMeter {
     }
 }
 
-/// The card's rows: name and value.
+/// One of the card's rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardRow {
+    pub name: String,
+    pub value: String,
+    /// Whether the value is drawn in the over-burden colour.
+    pub over: bool,
+}
+
+/// The burden row, worded as the Character window's; over from the load the burden lamp lights at.
+#[must_use]
+pub fn burden_row(state: &GameState) -> Option<CardRow> {
+    let load = state.burden.filter(|_| state.in_world)?;
+    Some(CardRow {
+        name: "Burden".to_owned(),
+        value: super::panels::burden_percent(load),
+        over: super::panels::info::burden_icon(Some(load)).is_some(),
+    })
+}
+
+/// The card's rows, in order.
 #[must_use]
 pub fn card_rows(
     state: &GameState,
     view: &crate::ui::panels::automation::AutomationView,
     memory: &CardMemory,
-) -> Vec<(String, String)> {
-    let mut rows = Vec::new();
+) -> Vec<CardRow> {
+    let mut rows: Vec<(String, String)> = Vec::new();
     for (f, v) in view.features.iter().filter(|(_, v)| v.on) {
         let doing = v
             .doing
@@ -207,7 +227,14 @@ pub fn card_rows(
         }
         rows.push((monitor::power_label(f).to_owned(), monitor::power_words(f)));
     }
-    rows
+    burden_row(state)
+        .into_iter()
+        .chain(rows.into_iter().map(|(name, value)| CardRow {
+            name,
+            value,
+            over: false,
+        }))
+        .collect()
 }
 
 /// The line under the card.
@@ -263,7 +290,7 @@ pub fn draw_card(
     let gap = 12.0 * k;
     let widest = rows
         .iter()
-        .map(|(n, _)| p.measure(&name_style, n))
+        .map(|row| p.measure(&name_style, &row.name))
         .fold(0.0_f32, f32::max);
     let name_w = (widest + gap).clamp(90.0 * k, (inner * 0.55).max(90.0 * k));
     let who = if state.name.is_empty() {
@@ -276,10 +303,10 @@ pub fn draw_card(
     };
     let wrapped: Vec<(Vec<String>, Vec<String>)> = rows
         .iter()
-        .map(|(n, v)| {
+        .map(|row| {
             (
-                p.wrap(&name_style, n, name_w - gap),
-                p.wrap(&value, v, inner - name_w),
+                p.wrap(&name_style, &row.name, name_w - gap),
+                p.wrap(&value, &row.value, inner - name_w),
             )
         })
         .collect();
@@ -406,7 +433,12 @@ pub fn draw_card(
     }
     y += 10.0 * k;
     memory.placed.clear();
-    for ((name, _), (names, lines)) in rows.iter().zip(&wrapped) {
+    for (row, (names, lines)) in rows.iter().zip(&wrapped) {
+        let value = if row.over {
+            value.colour(super::panels::OVER_BURDEN)
+        } else {
+            value
+        };
         let mut name_right = 0.0_f32;
         for (i, l) in names.iter().enumerate() {
             #[allow(clippy::cast_precision_loss)] // a line or two
@@ -419,7 +451,7 @@ pub fn draw_card(
             let ly = y + row_h * i as f32;
             value_right = value_right.max(p.text(&value, x + name_w, ly, l));
         }
-        memory.texts.push(name.clone());
+        memory.texts.push(row.name.clone());
         let n = names.len().max(lines.len()).max(1);
         #[allow(clippy::cast_precision_loss)] // a few lines
         let tall = row_h * n as f32;
@@ -429,8 +461,8 @@ pub fn draw_card(
         ));
         y += tall;
     }
-    for (_, v) in &rows {
-        memory.texts.push(v.clone());
+    for row in &rows {
+        memory.texts.push(row.value.clone());
     }
     y += 10.0 * k;
     for l in &foot_lines {

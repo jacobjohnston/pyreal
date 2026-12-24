@@ -10725,7 +10725,7 @@ fn draw_the_components_tab_for_a_person_to_look_at() {
 }
 
 /// Low-Power Mode's card: Keep Hunting While I Am Away with a tell waiting and the session's XP an
-/// hour, the pointer over Leave Low-Power Mode, nothing running, and the last level.
+/// hour, a heavy load, the pointer over Leave Low-Power Mode, nothing running, and the last level.
 #[test]
 #[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
 #[allow(clippy::too_many_lines)]
@@ -10818,6 +10818,14 @@ fn draw_low_power_for_a_person_to_look_at() {
     };
     settle(&mut h, &card);
     write(&dir.join("low-power-card-keep-hunting.png"), &h, &art);
+
+    // The same carrying nearly half as much again as they can.
+    let heavy = GameState {
+        burden: Some(1.42),
+        ..card.clone()
+    };
+    settle(&mut h, &heavy);
+    write(&dir.join("low-power-card-heavy-load.png"), &h, &art);
 
     // The pointer over Leave Low-Power Mode.
     let leave = h.ui.low_power.leave.expect("the button");
@@ -13725,6 +13733,68 @@ fn draw_the_interface_feature_switches_for_a_person_to_look_at() {
         let part = Rect::new(560.0, 0.0, 800.0, 200.0);
         write_part(
             &dir.join(format!("weakness-{word}.png")),
+            &h,
+            &art,
+            Some(part),
+        );
+    }
+}
+
+/// Not a claim: a selected corpse's loot icon in each state with the pointer on it, into
+/// `<PYREAL_UI_SHOTS>/corpse-loot-<state>-<scale>.png`. `PYREAL_UI_SCALE` is the interface scale
+/// (default 1), on a window 1920 by 1080 times it.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_a_corpse_s_loot_icons_for_a_person_to_look_at() {
+    use pyreal_client_contract::view::CorpseLoot;
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let k: f32 = std::env::var("PYREAL_UI_SCALE")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1.0);
+    for (word, loot) in [
+        ("unopened", CorpseLoot::Unopened),
+        ("items", CorpseLoot::Items(3)),
+        ("empty", CorpseLoot::Empty),
+    ] {
+        let mut h = Harness::with_built_in_art();
+        h.screen = (W as f32 * k, H as f32 * k);
+        h.ui.options.scale = Some(k);
+        let state = GameState {
+            in_world: true,
+            connected: true,
+            name: "Tester".into(),
+            target: Some(pyreal_horizon::ui::game::Target {
+                id: pyreal_primitives::ObjectId(0x8000_0C01),
+                name: "Corpse of Drudge Prowler".into(),
+                loot: Some(loot),
+                ..Default::default()
+            }),
+            ..GameState::default()
+        };
+        settle(&mut h, &state);
+        let icon = h.ui.art.piece(
+            pyreal_horizon::ui::hud::corpse_loot::piece(loot),
+            h.ui.layout_scale(h.screen),
+        );
+        let icon = icon.expect("the icon");
+        let at = h
+            .list
+            .quads
+            .iter()
+            .find(|q| q.tex == Some(icon.tex) && q.src == icon.src)
+            .map(|q| q.dst)
+            .expect("drawn");
+        h.move_to(at.x + at.w / 2.0, at.y + at.h / 2.0);
+        settle(&mut h, &state);
+        let part = pyreal_horizon::draw::Rect::new(660.0 * k, 30.0 * k, 760.0 * k, 110.0 * k);
+        let art = Arc::clone(&h.ui.art);
+        write_part(
+            &dir.join(format!("corpse-loot-{word}-{k}.png")),
             &h,
             &art,
             Some(part),
