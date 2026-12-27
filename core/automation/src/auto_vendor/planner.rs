@@ -259,10 +259,17 @@ fn profile_sells(gate: &AutoSell, t: &Thing) -> bool {
     }
 }
 
+/// Whether `t` is a bag of salvage. A server's own crafting items and Foolproof materials share the
+/// item type, and the name tells them apart ("Tourmaline Hammer").
+fn is_bag(t: &Thing) -> bool {
+    let name = t.name.to_ascii_lowercase();
+    t.bag.is_some() && name.contains("salvage") && !name.contains("foolproof")
+}
+
 /// A salvage bag sells with no rule of its own, or with only the Salvage rule that looted the item,
 /// unless a Keep rule may match it (`AutoVendorRules.JudgeSell`): salvage is farmed for pyreals.
 fn spare_bag(t: &Thing) -> bool {
-    t.bag.is_some()
+    is_bag(t)
         && t.judged.as_ref().is_some_and(|j| {
             j.kept_by.is_none()
                 && match j.verdict {

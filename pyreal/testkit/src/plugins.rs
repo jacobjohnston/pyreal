@@ -171,6 +171,8 @@ pub const SCRIPTED_PLAYER: u32 = 0x5000_0001;
 
 /// `YoureTooBusy`: the server's refusal of what it cannot do while it holds the character busy.
 const TOO_BUSY: u32 = 0x001D;
+/// A cast that fizzled.
+const FIZZLED: u32 = 0x0402;
 
 /// The name of the world a run reports to the host.
 pub const WORLD_NAME: &str = "Conformance";
@@ -2084,6 +2086,12 @@ pub struct PluginRun {
     /// Whether a cast that ends well takes effect: a self buff's enchantment shows on the
     /// character, an item buff's on the item's appraisal.
     casts_land: bool,
+    /// How many of the next casts the scripted server never finishes.
+    sticking_casts: u32,
+    /// It is stuck on one: a cast is answered "too busy" until a jump or a change of stance.
+    stuck_on_cast: bool,
+    /// Whether a jump ends the stuck cast.
+    jumps_break_casts: bool,
     /// Item spells the scripted character knows besides [`SCRIPTED_SPELLS`]: id and name, each
     /// an Item Enchantment spell cast on an item (an aura on the character), its own category,
     /// level 1.
@@ -2454,9 +2462,12 @@ fn insert_objects(w: &mut pyreal_client_model::World, player: u32, objects: &[Sc
             // A door stands where it is: used, it opens rather than being picked up.
             it.pwd.bitfield |= DOOR_FLAG | pyreal_rules::weenie::bitfield::STUCK;
         }
-        if o.door.is_some() || o.obj_type & item_type::PORTAL != 0 {
+        let person = o.obj_type & item_type::CREATURE != 0
+            && o.bitfield & pyreal_rules::weenie::bitfield::STUCK != 0;
+        if o.door.is_some() || o.obj_type & item_type::PORTAL != 0 || person {
             // A door closed is not ethereal. A portal is in the world's physics as the game's
-            // portals are, where the walks look for the portals to keep off.
+            // portals are, where the walks look for the portals to keep off, and a person who
+            // stays put is, where they are looked for by name.
             w.tables.physics.insert(
                 id,
                 pyreal_client_model::objects::PhysicsPresence {
@@ -2700,6 +2711,9 @@ impl PluginRun {
             swing_seconds: SCRIPTED_SWING,
             cast_failures: VecDeque::new(),
             casts_land: false,
+            sticking_casts: 0,
+            stuck_on_cast: false,
+            jumps_break_casts: true,
             item_spells: Vec::new(),
             armor_spells: Vec::new(),
             extra_spells: Vec::new(),
@@ -3223,6 +3237,14 @@ impl PluginRun {
     /// The scripted server fails the next casts with `codes`, one each, from now on.
     pub fn fail_casts(&mut self, codes: impl IntoIterator<Item = u32>) {
         self.cast_failures.extend(codes);
+    }
+
+    /// The scripted server never finishes the next `n` casts, and answers any other cast "too busy"
+    /// meanwhile. A change of stance ends a stuck cast with a fizzle, as does a jump if
+    /// `jumps_break`.
+    pub fn stick_casts(&mut self, n: u32, jumps_break: bool) {
+        self.sticking_casts = n;
+        self.jumps_break_casts = jumps_break;
     }
 
     /// Whether casts that end well take effect from now on: a self buff's enchantment shows on
@@ -4973,6 +4995,14 @@ impl PluginRun {
                     ));
                     if let Some(leap) = self.places.hold(key, down, self.now) {
                         self.moves.push(leap);
+                        if self.jumps_break_casts && std::mem::take(&mut self.stuck_on_cast) {
+                            let at = self.now + SCRIPTED_LATENCY;
+                            let i = self.replies.partition_point(|(t, _)| *t <= at);
+                            let e = ui_event(&pyreal_protocol::objects::ItemUseDone {
+                                failure_type: FIZZLED,
+                            });
+                            self.replies.insert(i, (at, e));
+                        }
                     }
                 }
                 NavRequest::CancelJump => {
@@ -5472,8 +5502,13 @@ impl PluginRun {
                                 });
                             }
                             // The server holds the character busy until a pickup's motion ends.
-                            let busy = self.pickup.is_some_and(|p| self.now < p.free);
-                            if busy {
+                            let busy = self.stuck_on_cast
+                                || self.pickup.is_some_and(|p| self.now < p.free);
+                            if !busy && self.sticking_casts > 0 {
+                                self.sticking_casts -= 1;
+                                self.stuck_on_cast = true;
+                                failed = true;
+                            } else if busy {
                                 answers.push((
                                     SCRIPTED_LATENCY,
                                     ui_event(&pyreal_protocol::objects::ItemUseDone {
@@ -5517,6 +5552,15 @@ impl PluginRun {
                             } else if self.casts_land {
                                 on_items.push((target, spell));
                             }
+                            SCRIPTED_LATENCY
+                        }
+                        Request::ChangeCombatMode(_) if std::mem::take(&mut self.stuck_on_cast) => {
+                            answers.push((
+                                SCRIPTED_LATENCY,
+                                ui_event(&pyreal_protocol::objects::ItemUseDone {
+                                    failure_type: FIZZLED,
+                                }),
+                            ));
                             SCRIPTED_LATENCY
                         }
                         _ => SCRIPTED_LATENCY,

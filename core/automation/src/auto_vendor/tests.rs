@@ -421,29 +421,72 @@ fn a_salvage_bag_sells_with_no_rule_or_only_its_salvage_rule_unless_a_keep_rule_
         });
         t
     };
-    let mut kept = bag(0x5000_0033, "kept", Verdict::Leave, None);
+    let mut kept = bag(0x5000_0033, "Kept Salvage (100)", Verdict::Leave, None);
     kept.judged.as_mut().expect("judged").kept_by = Some(crate::inventory::KeptBy {
         rule: "K: bags".to_owned(),
         how: crate::inventory::KeepMatch::Matches,
     });
-    let mut unsure = bag(0x5000_0034, "unsure", Verdict::Salvage, Some("S: low"));
+    let mut unsure = bag(
+        0x5000_0034,
+        "Unsure Salvage (100)",
+        Verdict::Salvage,
+        Some("S: low"),
+    );
     unsure.judged.as_mut().expect("judged").certain = false;
     let mut plain = judged(thing(0x5000_0036, "not a bag", ME), Verdict::Leave, "none");
     plain.judged.as_mut().expect("judged").rule = None;
     let s = seen(
         pack_of(vec![
-            bag(0x5000_0031, "no rule", Verdict::Leave, None),
-            bag(0x5000_0032, "salvaged", Verdict::Salvage, Some("S: low")),
+            bag(0x5000_0031, "Gold Salvage (91)", Verdict::Leave, None),
+            bag(
+                0x5000_0032,
+                "Salvage (100)",
+                Verdict::Salvage,
+                Some("S: low"),
+            ),
             kept,
             unsure,
-            bag(0x5000_0035, "ruled out", Verdict::Leave, Some("No loot")),
+            bag(
+                0x5000_0035,
+                "Ruled Out Salvage (100)",
+                Verdict::Leave,
+                Some("No loot"),
+            ),
             plain,
         ]),
         Vec::new(),
     );
     let mut names = sold(&s, &live());
     names.sort_unstable();
-    assert_eq!(names, ["no rule", "salvaged"]);
+    assert_eq!(names, ["Gold Salvage (91)", "Salvage (100)"]);
+}
+
+#[test]
+fn a_crafting_item_of_the_salvage_type_is_not_sold_as_a_salvage_bag() {
+    let material = |id, name: &str, verdict, rule: Option<&str>| {
+        let mut t = judged(thing(id, name, ME), verdict, "none");
+        t.judged.as_mut().expect("judged").rule = rule.map(str::to_owned);
+        t.bag = Some(crate::inventory::Bag {
+            material: 60,
+            workmanship: 5.0,
+            units: 0,
+        });
+        t
+    };
+    let salvage = Some("S: Tourmaline");
+    let s = seen(
+        pack_of(vec![
+            material(0x5000_0031, "Tourmaline Hammer", Verdict::Leave, None),
+            material(0x5000_0032, "Tourmaline Hammer", Verdict::Salvage, salvage),
+            material(0x5000_0033, "Foolproof Salvage", Verdict::Leave, None),
+            material(0x5000_0034, "Salvaged Iron", Verdict::Leave, None),
+            material(0x5000_0035, "Ruled Hammer", Verdict::Sell, Some("Sell it")),
+        ]),
+        Vec::new(),
+    );
+    let mut names = sold(&s, &live());
+    names.sort_unstable();
+    assert_eq!(names, ["Ruled Hammer", "Salvaged Iron"]);
 }
 
 #[test]

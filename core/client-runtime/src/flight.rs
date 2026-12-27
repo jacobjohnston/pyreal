@@ -31,6 +31,21 @@ pub const ARC_SPELL_RADIUS: f32 = 0.1;
 /// Bodies nearer than this have an arc spell start at the caster's own edge, not ahead of it, metres.
 pub const ARC_SPELL_CLOSE: f32 = 0.6;
 
+/// A missile weapon's launch speed where it has none of its own, metres a second, what Use Fast
+/// Missiles makes of a speed, and the fastest any object goes.
+pub const NO_SPEED: f32 = 20.0;
+pub const FAST_MISSILES: f32 = 1.2;
+pub const TOP_SPEED: f32 = 50.0;
+
+/// How high up its shooter's body the server has a missile leave, as a share of the body's height.
+pub const MISSILE_FROM: f32 = 0.8454;
+
+/// How high up both bodies a bolt spell leaves and is aimed, as a share of each one's height.
+pub const BOLT_AT: f32 = 2.0 / 3.0;
+
+/// The radius a missile is swept at, metres.
+pub const MISSILE_RADIUS: f32 = 0.1;
+
 /// Room a missile's path is given above itself at its middle, none at its ends, metres, until a
 /// player sets it: its own size, and what its launch height and speed are not known to.
 pub const CLEARANCE: f32 = 0.5;
@@ -115,6 +130,12 @@ impl Path {
         // Above the line it is `x * (slope - rise / run) - bend * x * x`, and the line's own slope
         // is the path's less `bend * run`.
         self.bend * self.run * self.run / 4.0
+    }
+
+    /// The slope it leaves its start at.
+    #[must_use]
+    pub const fn leaves(&self) -> f32 {
+        self.slope
     }
 
     /// How many straight pieces the path is swept as.

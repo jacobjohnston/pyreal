@@ -336,7 +336,8 @@ fn the_tabs_and_their_rows_are_rynthais_in_its_order() {
     // RynthAi's follow takes the leader's portal with no switch, and so is Assist The Leader, as
     // RynthAi's follow only follows. So are the 20 of Safety Stops'
     // stops for deaths, hours, burden, kits, ammunition, vitae and the route's end, and the
-    // recall after each stop.
+    // recall after each stop. RynthAi's Stuck Cast Break was left out until
+    // Pyreal could break a stuck cast. The 6 of Void Magic Debuffs are Pyreal's own.
     assert_eq!(
         rows,
         362 + 14 + 5 + 4 + 1 + 1 + 1 + 1 - 101
@@ -353,6 +354,8 @@ fn the_tabs_and_their_rows_are_rynthais_in_its_order() {
             + 1
             + 1
             + 22
+            + 1
+            + 6
     );
     let sections: usize = tabs
         .iter()
@@ -364,8 +367,9 @@ fn the_tabs_and_their_rows_are_rynthais_in_its_order() {
         })
         .sum();
     // Less the 11 sections left with no row; RynthAi's Monster Locations, Chat Messages, Heal
-    // Others, the Buff Bot, Debuff While Armed and Use When Passing came after.
-    assert_eq!(sections, 65 + 4 - 11 + 2 + 1 + 1 + 1 + 1);
+    // Others, the Buff Bot, Debuff While Armed and Use When Passing came after, and Pyreal's Void
+    // Magic Debuffs.
+    assert_eq!(sections, 65 + 4 - 11 + 2 + 1 + 1 + 1 + 1 + 1);
     // Ids are unique, and every row a condition names is there.
     let mut ids: Vec<&str> = rynth_settings::setting_rows().map(|(_, r)| r.id).collect();
     ids.sort_unstable();
@@ -1151,6 +1155,14 @@ fn a_per_monster_button_opens_the_monsters_window() {
         "spell-combat/attack-spell-shapes-default-monster/per-monster",
     );
     assert!(h.ui.windows.is_open(WindowId::Monsters));
+    let (mut h, state) = opened();
+    tab(&mut h, &state, "Spell Combat");
+    click(
+        &mut h,
+        &state,
+        "spell-combat/void-magic-debuffs-default-monster/other-debuffs",
+    );
+    assert!(h.ui.windows.is_open(WindowId::Monsters));
 }
 
 #[test]
@@ -1600,13 +1612,16 @@ fn the_buttons_do_what_they_say_and_wait_while_there_is_nothing_to_do() {
     assert!(h.ui.windows.waypoints.active.is_none());
     assert!(!h.ui.windows.is_open(WindowId::Map));
 
-    h.ui.windows.waypoints.corpse.active = Some(Corpse {
-        ns: 40.4,
-        ew: 34.5,
-        in_dungeon: false,
-        cell: None,
-        z: None,
-    });
+    h.ui.windows.waypoints.corpse.mark(
+        Corpse {
+            ns: 40.4,
+            ew: 34.5,
+            in_dungeon: false,
+            cell: None,
+            z: None,
+        },
+        0.0,
+    );
     set_row(&mut h, &state, press_row(Press::MarkCorpse), &yes);
     assert!(h.ui.windows.waypoints.active.is_some());
     assert!(h.ui.windows.is_open(WindowId::Map));
@@ -1648,13 +1663,40 @@ fn go_to_my_corpse_walks_the_way_planned_and_stop_ends_the_walk() {
     set_row(&mut h, &state, stop, &yes);
     assert!(asked(&mut h).is_empty());
 
-    h.ui.windows.waypoints.corpse.active = Some(Corpse {
-        ns: 40.4,
-        ew: 34.5,
-        in_dungeon: false,
-        cell: None,
-        z: None,
-    });
+    h.ui.windows.waypoints.corpse.mark(
+        Corpse {
+            ns: 40.4,
+            ew: 34.5,
+            in_dungeon: false,
+            cell: None,
+            z: None,
+        },
+        0.0,
+    );
+    // Forgotten, an older corpse still marked is not gone to in its place.
+    let newest = h.ui.windows.waypoints.corpse.mark(
+        Corpse {
+            ns: 12.0,
+            ew: 30.0,
+            in_dungeon: false,
+            cell: None,
+            z: None,
+        },
+        0.0,
+    );
+    h.ui.windows.waypoints.corpse.forget(newest);
+    assert!(h.ui.windows.waypoints.corpse.newest().is_some());
+    assert!(plan_of(&set_row(&mut h, &state, go, &yes)).is_none());
+    h.ui.windows.waypoints.corpse.mark(
+        Corpse {
+            ns: 40.4,
+            ew: 34.5,
+            in_dungeon: false,
+            cell: None,
+            z: None,
+        },
+        0.0,
+    );
     // A route with unsaved changes in the Navigation window is not dropped for it.
     h.ui.windows.navigation.view.dirty = true;
     assert!(plan_of(&set_row(&mut h, &state, go, &yes)).is_none());
@@ -1729,6 +1771,7 @@ fn draw_the_rynth_settings_window_for_a_person_to_look_at() {
         for (name, list) in [
             ("Recharge", None),
             ("Combat", None),
+            ("Spell Combat", None),
             ("Combat", Some("combat/targeting/targeting")),
             ("Navigation", None),
             ("Looting", None),
@@ -2000,7 +2043,7 @@ fn a_drawers_setting_has_the_same_range_as_its_row() {
 fn the_dashboards_tips_agree_with_the_rows() {
     let (_, _, ring) = pyreal_rynthai_panel::drawers::spec(Setting::RingRange);
     assert!(
-        ring.contains("counts toward the minimum when it is that near"),
+        ring.contains("Count the current target only if it is within range"),
         "{ring}"
     );
     let death = pyreal_rynthai_panel::hunt::AFTER_DEATH_TIP;

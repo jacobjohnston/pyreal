@@ -241,6 +241,8 @@ impl Salvager {
             Some("it is already a salvage bag")
         } else if is_foolproof(&t.name) {
             Some("it is a Foolproof material")
+        } else if t.bag.is_some() {
+            Some("it is a tinkering material already")
         } else if t.worn {
             Some("you are wearing it")
         } else if inv.salvage_tool == Some(t.id) || t.item_type & TINKERING_TOOL != 0 {

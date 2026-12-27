@@ -112,6 +112,55 @@ fn a_target_switch_cancels_the_attack_on_the_last_monster_but_not_after_a_kill()
     assert_eq!(count(&g, &Command::CancelAttack), 1);
 }
 
+/// The server repeats an attack with no look for a wall. With nothing else to fight, nothing used
+/// to end it.
+#[test]
+fn an_attack_the_server_repeats_into_a_wall_is_cancelled() {
+    let walled = |bow: bool| {
+        let mut f = Fight::new(rules(vec![]), vec![monster(1, "Drudge Skulker", 3.0)]);
+        f.tough(1, 100_000);
+        if bow {
+            for w in &mut f.field.weapons {
+                w.held = w.id == BOW;
+            }
+            f.character.stance = Stance::Missile;
+        }
+        on(&mut f);
+        f.run(20);
+        assert!(!f.struck().is_empty());
+        let sent = f.commands().len();
+        f.field.monsters[0].in_sight = Some(false);
+        (f, sent)
+    };
+    // A shot at the first look, and once.
+    let (mut f, sent) = walled(true);
+    f.run(2);
+    assert_eq!(f.commands()[sent..], [Command::CancelAttack]);
+    f.run(60);
+    let after = f.commands().split_off(sent + 1);
+    let fights = |c: &Command| matches!(c, Command::Attack { .. } | Command::CancelAttack);
+    assert!(!after.iter().any(fights), "{after:?}");
+    // Back in sight, it is shot at again.
+    f.field.monsters[0].in_sight = Some(true);
+    f.run(20);
+    assert!(f.commands()[sent..]
+        .iter()
+        .any(|c| matches!(c, Command::Attack { target: 1, .. })));
+    // A door jamb passing between does not end a swing; a wall that stays does.
+    let (mut f, sent) = walled(false);
+    f.run(3);
+    f.field.monsters[0].in_sight = Some(true);
+    f.run(3);
+    let cancelled = |f: &Fight| {
+        let all = f.commands();
+        all[sent..].contains(&Command::CancelAttack)
+    };
+    assert!(!cancelled(&f), "{:?}", f.commands());
+    f.field.monsters[0].in_sight = Some(false);
+    f.run(7);
+    assert!(cancelled(&f), "{:?}", f.commands());
+}
+
 #[test]
 fn a_monster_nothing_reaches_is_left_after_about_three_and_a_half_seconds() {
     let pair = || {
@@ -1040,7 +1089,7 @@ fn a_shield_comes_off_for_a_caster_or_two_hander_and_goes_back_on_beside_the_swo
     g.run(30);
     assert_eq!(g.commands()[..2], [off.clone(), Command::Wield(AXE)]);
     assert!(!g.commands().contains(&Command::Wield(BUCKLER)));
-    // None leaves the off hand to the player; Shield puts one on.
+    // None gives back the shield it took off for the wand; Shield puts one on.
     let mut h = Fight::new(
         CombatSettings {
             off_hand: OffHand::None,
@@ -1051,9 +1100,28 @@ fn a_shield_comes_off_for_a_caster_or_two_hander_and_goes_back_on_beside_the_swo
     h.field.shields = vec![shield(BUCKLER, "Buckler", true)];
     h.tough(1, 100_000);
     on(&mut h);
-    h.run(40);
-    assert!(!h.commands().contains(&off));
-    assert!(!h.commands().contains(&Command::Wield(BUCKLER)));
+    h.run(60);
+    let cmds = h.commands();
+    assert_eq!(cmds[..2], [off, Command::Wield(WAND)], "{cmds:?}");
+    let sword = position(&cmds, 0, &Command::Wield(SWORD)).expect("the sword back");
+    assert!(
+        position(&cmds, sword, &Command::Wield(BUCKLER)).is_some(),
+        "{cmds:?}"
+    );
+    assert!(h.field.shields[0].held);
+    // One the player left off stays off.
+    let mut j = Fight::new(
+        CombatSettings {
+            off_hand: OffHand::None,
+            ..rules(vec![])
+        },
+        vec![monster(1, "Drudge Skulker", 3.0)],
+    );
+    j.field.shields = vec![shield(BUCKLER, "Buckler", false)];
+    j.tough(1, 100_000);
+    on(&mut j);
+    j.run(40);
+    assert!(!j.commands().contains(&Command::Wield(BUCKLER)));
     let mut k = Fight::new(
         CombatSettings {
             off_hand: OffHand::Shield,
@@ -1066,6 +1134,40 @@ fn a_shield_comes_off_for_a_caster_or_two_hander_and_goes_back_on_beside_the_swo
     on(&mut k);
     k.run(20);
     assert_eq!(k.commands()[..2], [Command::Ready, Command::Wield(BUCKLER)]);
+}
+
+#[test]
+fn a_picked_two_hander_takes_the_shield_off_and_gives_it_back_with_off_hand_none() {
+    let mut axe = rule("Drudge Skulker", 1);
+    axe.weapon = WeaponChoice::Named("Fire Axe".into());
+    let mut sword = rule("Drudge Skulker", 1);
+    sword.weapon = WeaponChoice::Named("Jagged Sword".into());
+    let none = |r: MonsterRule| CombatSettings {
+        off_hand: OffHand::None,
+        ..rules(vec![r])
+    };
+    let mut f = Fight::new(none(axe), vec![monster(1, "Drudge Skulker", 3.0)]);
+    f.field.shields = vec![shield(BUCKLER, "Buckler", true)];
+    f.field
+        .weapons
+        .iter_mut()
+        .find(|w| w.id == AXE)
+        .expect("axe")
+        .two_handed = true;
+    f.tough(1, 1_000_000);
+    let me = f.character.id;
+    on(&mut f);
+    f.run(40);
+    let off = Command::Take {
+        item: BUCKLER,
+        container: me,
+    };
+    assert_eq!(f.commands()[..2], [off, Command::Wield(AXE)]);
+    assert_eq!(count(&f, &Command::Wield(BUCKLER)), 0);
+    f.handle.set_settings(none(sword));
+    f.run(60);
+    assert_eq!(count(&f, &Command::Wield(BUCKLER)), 1, "{:?}", f.commands());
+    assert!(f.field.shields[0].held);
 }
 
 #[test]
@@ -1256,7 +1358,7 @@ fn a_weapon_that_will_not_come_to_hand_rests_after_three_tries() {
     assert_eq!(count(&f, &Command::Wield(AXE)), 3);
     assert!(logged(
         &f,
-        "The Fire Axe did not come to hand after 3 tries, so it is left in the pack for a minute."
+        "The Fire Axe could not be equipped after 3 attempts. Auto-Combat will skip it for a minute."
     ));
     assert!(f
         .commands()
@@ -1307,7 +1409,7 @@ fn a_weapon_picked_by_name_is_tried_whatever_its_requirement_reads_and_auto_neve
     // The server says no: it stays in the pack and the fight goes on.
     let mut f = fight(rules(vec![named]), true);
     assert_eq!(count(&f, &Command::Wield(AXE)), 1, "{:?}", f.commands());
-    let said = "The Fire Axe did not come to hand: it needs 300 Heavy Weapons, so it is left in the pack for 10 minutes.";
+    let said = "The Fire Axe could not be equipped: it needs 300 Heavy Weapons. Auto-Combat will skip it for 10 minutes.";
     assert!(logged(&f, said));
     assert!(f.struck().contains(&1));
     // A buff that lets it be wielded ends the wait.
@@ -1342,8 +1444,54 @@ fn a_weapon_picked_by_name_is_tried_whatever_its_requirement_reads_and_auto_neve
     assert_eq!(count(&h, &Command::Wield(AXE)), 1);
     assert!(logged(
         &h,
-        "The Fire Axe did not come to hand: the server says your skill is too low to wield it, so it is left in the pack for 30 minutes."
+        "The Fire Axe could not be equipped because the server requires a higher skill level to wield it. Auto-Combat will skip it for 30 minutes."
     ));
+}
+
+#[test]
+fn a_picked_weapon_that_cant_be_used_is_told_of_in_chat_once() {
+    let fight = |pick: WeaponChoice, change: &dyn Fn(&mut Fight)| {
+        let mut r = rule("Drudge Skulker", 1);
+        r.weapon = pick;
+        let mut f = Fight::new(rules(vec![r]), vec![monster(1, "Drudge Skulker", 3.0)]);
+        f.handle.set_weaknesses(Box::new({
+            let shares = Shares::default();
+            shares.set(&[(DamageType::Slash, 0.5), (DamageType::Fire, 1.5)]);
+            shares
+        }));
+        change(&mut f);
+        f.tough(1, 1_000_000);
+        f.blow = 1;
+        on(&mut f);
+        // Past the minute a refused pick rests, so it is refused again.
+        f.run(1500);
+        assert!(f.struck().contains(&1), "fought on: {:?}", f.commands());
+        f.handle.take_kit_lines()
+    };
+    let named = |n: &str| WeaponChoice::Named(n.into());
+    let refuse = |f: &mut Fight| f.refuse_wield = vec![AXE];
+    assert_eq!(
+        fight(named("Fire Axe"), &refuse),
+        ["The Fire Axe could not be equipped because the server requires a higher skill level to wield it. Auto-Combat will skip it for a minute."]
+    );
+    assert_eq!(
+        fight(named("Lost Mace"), &|_| ()),
+        ["The Lost Mace selected for Drudge Skulker is missing from your packs. Switching weapons."]
+    );
+    let empty = |f: &mut Fight| {
+        for w in &mut f.field.weapons {
+            if w.id == BOW {
+                w.ammo = ARROW;
+            }
+        }
+    };
+    assert_eq!(
+        fight(named("Longbow"), &empty),
+        ["No ammunition is available for the Longbow selected for Drudge Skulker. Switching weapons."]
+    );
+    // One the fight chose itself, and a pick that works, say nothing.
+    assert!(fight(WeaponChoice::Auto, &refuse).is_empty());
+    assert!(fight(named("Fire Axe"), &|_| ()).is_empty());
 }
 
 #[test]
@@ -2219,7 +2367,7 @@ fn a_monster_the_server_answers_no_attack_at_is_left_though_it_goes_out_of_range
     f.unanswered = vec![1];
     on(&mut f);
     let left =
-        "Drudge Skulker is left alone for 30 seconds: the game answered none of the attacks at it.";
+        "Drudge Skulker is left alone for 30 seconds: the server did not respond to any attacks against this target.";
     let mut tries = 0;
     while !logged(&f, left) && tries < 20 {
         tries += 1;

@@ -16,7 +16,7 @@ use pyreal_automation::{
 };
 use pyreal_client_runtime::flight::{self, Flight};
 use pyreal_client_runtime::frame_hook::HookFrame;
-use pyreal_client_runtime::sight::ArcShot;
+use pyreal_client_runtime::sight::{ArcShot, MissileShot};
 use pyreal_plugin_api::combat::{CombatEvent, DamageType, Height, Side};
 use pyreal_primitives::{ObjectId, Position};
 use pyreal_rules::slots::loc;
@@ -55,6 +55,8 @@ pub const SWEEPS_PER_BUILD: usize = 6;
 
 /// How long a line of sight is taken as still holding, seconds.
 pub const SIGHT_KEPT: f64 = 1.0;
+/// The same for the monster fought, so every build looks at it anew.
+pub const WATCHED_KEPT: f64 = 0.1;
 
 /// How long, seconds, the creatures of a name that struck the character are told of when the
 /// field leaves them out.
@@ -869,12 +871,13 @@ impl Look {
 /// What the character attacks with, as far as the way it flies goes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Aim {
-    /// Along the straight line: a caster without arc spells.
+    /// Along the straight line: a caster without arc spells, or missiles without their rise.
     Line,
     /// By hand: a melee weapon, or none.
     Hand,
-    /// A launcher or thrown weapons, whose missiles rise on their way.
-    Missile(Flight),
+    /// A launcher or thrown weapons, whose missiles rise on their way: how they fly, and whether
+    /// at the weapon's own speed or one set for its kind.
+    Missile(Flight, bool),
     /// A caster, knowing arc spells.
     Arcs,
 }
@@ -906,7 +909,10 @@ impl Aim {
             if !rules.missile_arcs {
                 return Self::Line;
             }
-            let speed = if w.pwd.max_stack_size.is_some_and(|n| n > 1) {
+            let own = launch_speed(world, w.id);
+            let speed = if let Some(speed) = own {
+                speed
+            } else if w.pwd.max_stack_size.is_some_and(|n| n > 1) {
                 rules.thrown
             } else {
                 match w
@@ -921,13 +927,36 @@ impl Aim {
                     _ => rules.bow,
                 }
             };
-            return Self::Missile(Flight::Missile {
+            let flight = Flight::Missile {
                 speed,
                 room: rules.arrow_height,
-            });
+            };
+            return Self::Missile(flight, own.is_some());
         }
         Self::Hand
     }
+}
+
+/// The speed the server launches weapon `id`'s missiles at, metres a second: its own Maximum
+/// Velocity, [`flight::NO_SPEED`] without one, more with Use Fast Missiles, no more than any object
+/// goes. `None` until it is appraised.
+fn launch_speed(world: &pyreal_client_model::World, id: ObjectId) -> Option<f32> {
+    use pyreal_client_model::player::option;
+    let profile = world.appraisal.get(id)?.weapon_profile.as_ref()?;
+    #[allow(clippy::cast_possible_truncation)]
+    let own = profile.max_velocity as f32;
+    if !own.is_finite() || own <= 0.0 {
+        return None;
+    }
+    // The server sends 1 for a weapon with no speed of its own.
+    let own = if own <= 1.0 { flight::NO_SPEED } else { own };
+    let fast = world.player_system.options.get(option::USE_FAST_MISSILES);
+    let own = if fast {
+        own * flight::FAST_MISSILES
+    } else {
+        own
+    };
+    Some(own.min(flight::TOP_SPEED))
 }
 
 /// What the client keeps between frames for Auto-Combat.
@@ -942,6 +971,12 @@ pub struct Fighting {
     pub builds: u64,
     /// Each monster's line of sight as last swept.
     sights: BTreeMap<u32, Look>,
+    /// The monsters whose sight is looked at in every build.
+    watched: [Option<u32>; 2],
+    /// How high up each monster's body a missile is aimed, as a share of its height.
+    aimed: BTreeMap<u32, f32>,
+    /// The monsters that are walls ([`is_wall`]), at the last look.
+    walls: Vec<ObjectId>,
     /// What the sights were swept for.
     aim: Aim,
     /// How the player has sight judged.
@@ -976,6 +1011,9 @@ impl Default for Fighting {
             took: std::time::Duration::ZERO,
             builds: 0,
             sights: BTreeMap::new(),
+            watched: [None; 2],
+            aimed: BTreeMap::new(),
+            walls: Vec::new(),
             aim: Aim::Line,
             rules: pyreal_automation::SightRules::default(),
             sweeps: 0,
@@ -1022,6 +1060,17 @@ impl Fighting {
         }
     }
 
+    /// Look at the lines of sight of `ids` in every build: a shot must not go out on an old look.
+    pub fn watch(&mut self, ids: [Option<u32>; 2]) {
+        self.watched = ids;
+    }
+
+    /// Judge missiles as aimed so high up each monster's body, as shares of its height; a half at
+    /// any other.
+    pub fn aim_missiles(&mut self, at: BTreeMap<u32, f32>) {
+        self.aimed = at;
+    }
+
     /// How sight is judged now.
     #[must_use]
     pub const fn sight_rules(&self) -> pyreal_automation::SightRules {
@@ -1037,6 +1086,12 @@ impl Fighting {
             self.far.clear();
             self.far_at = None;
         }
+    }
+
+    /// How far monsters are looked for, in metres.
+    #[must_use]
+    pub const fn reach(&self) -> f32 {
+        self.reach
     }
 
     /// Whether the monsters past the near ones are due another look at `now`.
@@ -1356,7 +1411,7 @@ impl Fighting {
                 Gear::Weapon
             };
             let why = if improvised {
-                Some("it is no weapon.".to_owned())
+                Some("the item is not a weapon.".to_owned())
             } else {
                 (!held).then(|| use_unmet(world, id, &who, gear)).flatten()
             };
@@ -1418,7 +1473,7 @@ impl Fighting {
         field
     }
 
-    /// Each monster's line of sight: those never swept or swept longest ago first, nearest first
+    /// Each monster's line of sight: the one fought first, then those never swept or swept longest ago first, nearest first
     /// among equals, at most [`SWEEPS_PER_BUILD`] a build; the rest keep an answer younger than
     /// [`SIGHT_KEPT`].
     fn sight(&mut self, frame: &HookFrame<'_>, field: &mut Field) {
@@ -1434,6 +1489,13 @@ impl Fighting {
         let Some(here) = frame.places.player() else {
             return;
         };
+        self.walls = (field.monsters.iter())
+            .filter(|m| {
+                let at = frame.places.object(ObjectId(m.id));
+                is_wall(m) && at.is_some_and(|p| crate::places::outdoors(p.cell))
+            })
+            .map(|m| ObjectId(m.id))
+            .collect();
         let mut due: Vec<(f64, f32, u32)> = field
             .monsters
             .iter()
@@ -1441,35 +1503,23 @@ impl Fighting {
                 let at = self.sights.get(&m.id).map_or(f64::MIN, |l| l.at);
                 (at, m.distance, m.id)
             })
-            .filter(|(at, ..)| now - *at >= SIGHT_KEPT)
+            .filter(|(at, _, id)| {
+                let watched = self.watched.contains(&Some(*id));
+                now - *at >= if watched { WATCHED_KEPT } else { SIGHT_KEPT }
+            })
             .collect();
-        due.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-        // Indoors a spell or a missile is judged by the body's outline, as RynthAi's isDungeon.
-        let indoors = self.aim != Aim::Hand && !crate::places::outdoors(here.cell);
+        due.sort_by(|a, b| {
+            let unwatched = |id| !self.watched.contains(&Some(id));
+            let first = unwatched(a.2).cmp(&unwatched(b.2));
+            first.then(a.0.total_cmp(&b.0)).then(a.1.total_cmp(&b.1))
+        });
         for (.., id) in due.into_iter().take(SWEEPS_PER_BUILD) {
             let Some(at) = frame.places.object(ObjectId(id)) else {
                 continue;
             };
-            let eye = |p| crate::places::raised(p, crate::places::SIGHT_HEIGHT);
-            // In one room its own walls stop no side line of RynthAi's: the middle line alone.
-            let body = indoors && at.cell != here.cell;
-            let Some(mut clear) = self.straight(frame, &eye(&here), &eye(&at), body) else {
+            let Some((straight, clear, lob)) = self.judge(frame, &here, &at, id) else {
                 continue;
             };
-            let straight = clear;
-            let mut lob = None;
-            match self.aim {
-                // An arrow that would hit the ceiling on its way is no shot.
-                Aim::Missile(flight) if clear => {
-                    self.sweeps += 1;
-                    clear = frame.places.flies(&eye(&here), &eye(&at), flight) != Some(false);
-                }
-                Aim::Arcs if clear => {
-                    self.sweeps += 1;
-                    lob = self.arc(frame, &here, &at, id);
-                }
-                _ => {}
-            }
             let was = self.sights.get(&id).copied();
             let look = Look {
                 clear,
@@ -1509,6 +1559,109 @@ impl Fighting {
             field.through_walls = melee_through_walls(here.cell, &cell_of, &mut field.monsters);
         }
         arc_limits(self.aim, &self.rules, &mut field.monsters);
+    }
+
+    /// Whether an attack from `here` reaches monster `id` at `at`: whether its straight line is clear
+    /// (`None` where only the path it flies was looked at), whether it gets there, and whether an
+    /// arc spell lands. `None` where that can't be told.
+    fn judge(
+        &mut self,
+        frame: &HookFrame<'_>,
+        here: &Position,
+        at: &Position,
+        id: u32,
+    ) -> Option<(Option<bool>, bool, Option<bool>)> {
+        let outdoors = crate::places::outdoors(here.cell);
+        // Outdoors, with the heights and the speed known, a missile is judged by the path it flies
+        // and nothing else, as RynthAi's: one that rises over a low wall gets there.
+        if let (true, Aim::Missile(Flight::Missile { speed, .. }, true)) = (outdoors, self.aim) {
+            let flight = Flight::Missile { speed, room: 0.0 };
+            if let Some(lands) = self.missile(frame, (here, at), id, flight) {
+                self.sweeps += 1;
+                return Some((None, lands, None));
+            }
+        }
+        let (from, to, known) = self.ends(frame, here, at, id);
+        // Indoors a spell or a missile is judged by the body's outline, as RynthAi's isDungeon; in
+        // one room its own walls stop no side line of RynthAi's, so the middle line alone.
+        let body = self.aim != Aim::Hand && !outdoors && at.cell != here.cell;
+        let rise = if known {
+            crate::places::SHOT_RISE
+        } else {
+            crate::places::BODY_RISE
+        };
+        // A creature that is a wall stops a swing at anything but itself.
+        let mut walls = Vec::new();
+        if self.aim == Aim::Hand && outdoors {
+            walls.clone_from(&self.walls);
+            walls.retain(|w| w.0 != id);
+        }
+        let straight = self.straight(frame, &from, &to, body.then_some(rise), &walls)?;
+        let (mut clear, mut lob) = (straight, None);
+        match self.aim {
+            // An arrow that would hit the ceiling on its way is no shot.
+            Aim::Missile(flight, _) if clear => {
+                self.sweeps += 1;
+                let lands = self.missile(frame, (here, at), id, flight);
+                let lands = lands.or_else(|| frame.places.flies(&from, &to, flight));
+                clear = lands != Some(false);
+            }
+            Aim::Arcs if clear => {
+                self.sweeps += 1;
+                lob = self.arc(frame, here, at, id);
+            }
+            _ => {}
+        }
+        Some((Some(straight), clear, lob))
+    }
+
+    /// Where an attack on monster `id` at `at` leaves and lands, and whether both bodies' heights
+    /// are known: the server has a missile leave high on the shooter and land where it is aimed, and
+    /// a bolt leave and land at two thirds of each body. By hand, or with a height not known, both
+    /// are at [`crate::places::SIGHT_HEIGHT`].
+    fn ends(
+        &self,
+        frame: &HookFrame<'_>,
+        here: &Position,
+        at: &Position,
+        id: u32,
+    ) -> (Position, Position, bool) {
+        let shares = match self.aim {
+            Aim::Hand => None,
+            Aim::Missile(..) => Some((flight::MISSILE_FROM, self.aimed_at(id))),
+            Aim::Line | Aim::Arcs => Some((flight::BOLT_AT, flight::BOLT_AT)),
+        };
+        let known = shares.zip(frame.places.heights(ObjectId(id)));
+        let (from, to) = known.map_or(
+            (crate::places::SIGHT_HEIGHT, crate::places::SIGHT_HEIGHT),
+            |((from, to), (mine, its))| (f64::from(from * mine), f64::from(to * its)),
+        );
+        let raised = crate::places::raised;
+        (raised(here, from), raised(at, to), known.is_some())
+    }
+
+    /// How high up monster `id`'s body a missile is aimed, as a share of its height.
+    fn aimed_at(&self, id: u32) -> f32 {
+        self.aimed.get(&id).copied().unwrap_or(0.5)
+    }
+
+    /// Whether a missile from `here` lands on monster `id` at `at` by the server's own path; `None`
+    /// where the client holds no body for it.
+    fn missile(
+        &self,
+        frame: &HookFrame<'_>,
+        (here, at): (&Position, &Position),
+        id: u32,
+        flight: Flight,
+    ) -> Option<bool> {
+        let (Flight::Missile { speed, room } | Flight::Lob { speed, room }) = flight;
+        let shot = MissileShot {
+            speed,
+            aim: self.aimed_at(id),
+            room,
+            radius: flight::MISSILE_RADIUS,
+        };
+        frame.places.missile_lands(here, at, ObjectId(id), shot)
     }
 
     /// Whether an arc spell from `here` lands on monster `id` at `at`: by the server's own path, or
@@ -1552,7 +1705,8 @@ impl Fighting {
         }
     }
 
-    /// Whether the straight line from `from` to `to` is clear. With `body` it is five lines, the
+    /// Whether the straight line from `from` to `to` is clear. With `body`, how far above and under
+    /// it the outer lines run, it is five lines, the
     /// middle one and its [`crate::places::outline`], and any one blocked blocks it, as RynthAi's
     /// multi-ray test: a thin corner the middle line slips past stops a spell or a missile.
     /// `None` where a line has no answer and none is blocked.
@@ -1561,15 +1715,20 @@ impl Fighting {
         frame: &HookFrame<'_>,
         from: &pyreal_primitives::Position,
         to: &pyreal_primitives::Position,
-        body: bool,
+        body: Option<f64>,
+        walls: &[ObjectId],
     ) -> Option<bool> {
         self.sweeps += 1;
-        let middle = frame.places.sight(from, to);
-        if middle != Some(true) || !body {
+        let middle = if walls.is_empty() {
+            frame.places.sight(from, to)
+        } else {
+            frame.places.sight_past(from, to, walls)
+        };
+        let Some(rise) = body.filter(|_| middle == Some(true)) else {
             return middle;
-        }
+        };
         let mut told = true;
-        for (a, b) in crate::places::outline(from, to) {
+        for (a, b) in crate::places::outline(from, to, rise) {
             self.sweeps += 1;
             match frame.places.sight(&a, &b) {
                 Some(false) => return Some(false),
@@ -1587,24 +1746,40 @@ impl Fighting {
     }
 }
 
+/// The weenie classes of the Drudge Fort's walls, which are monsters.
+const FORT_WALLS: std::ops::RangeInclusive<u32> = 35582..=35585;
+
+/// Whether a monster is a wall of the Drudge Fort still standing. Smaller creatures of that name
+/// stand in dungeons.
+fn is_wall(m: &Monster) -> bool {
+    m.name == "Wall" && m.wcid.is_none_or(|w| FORT_WALLS.contains(&w)) && m.health != Some(0.0)
+}
+
 /// Why a sweep found a monster out of a missile's or a spell's reach, for the LoS log; `None`
 /// when it is in reach.
-fn blocked_line(aim: Aim, straight: bool, clear: bool, lob: Option<bool>) -> Option<String> {
+fn blocked_line(
+    aim: Aim,
+    straight: Option<bool>,
+    clear: bool,
+    lob: Option<bool>,
+) -> Option<String> {
     match aim {
-        Aim::Missile(Flight::Missile { speed, .. } | Flight::Lob { speed, .. }) if !clear => {
-            Some(if straight {
-                format!(
+        Aim::Missile(Flight::Missile { speed, .. } | Flight::Lob { speed, .. }, _) if !clear => {
+            Some(match straight {
+                Some(true) => format!(
                     "the straight line is clear, but a missile at {speed:.0} m a second rises \
-                     into a ceiling or an object."
-                )
-            } else {
-                "a wall or an object stands in the straight line.".to_owned()
+                     into a ceiling or an object, or falls short."
+                ),
+                Some(false) => "a wall or an object stands in the straight line.".to_owned(),
+                None => format!(
+                    "a missile at {speed:.0} m a second meets a hill, a wall or an object on its \
+                     way, or falls short."
+                ),
             })
         }
         Aim::Arcs if !clear => Some("a wall or an object stands in the straight line.".to_owned()),
         Aim::Arcs if lob == Some(false) => Some(
-            "the straight line is clear, but an arc spell would hit a wall or a ceiling."
-                .to_owned(),
+            "the straight line is clear, but a wall or ceiling blocks the arc spell.".to_owned(),
         ),
         Aim::Line if !clear => Some("a wall or an object stands in the straight line.".to_owned()),
         _ => None,
@@ -1643,7 +1818,7 @@ fn arc_limits(aim: Aim, rules: &pyreal_automation::SightRules, monsters: &mut [M
     use pyreal_automation::SightRules;
     for m in monsters {
         match aim {
-            Aim::Missile(_) if SightRules::past(rules.arrow_length, m.distance) => {
+            Aim::Missile(..) if SightRules::past(rules.arrow_length, m.distance) => {
                 m.in_sight = Some(false);
             }
             Aim::Arcs if SightRules::past(rules.spell_length, m.distance) => m.lob = Some(false),
@@ -2870,6 +3045,58 @@ mod tests {
         );
     }
 
+    /// A shot goes out on a look of this build at the monster fought; the others keep theirs.
+    #[test]
+    fn the_monster_fought_has_its_sight_looked_at_in_every_build() {
+        use pyreal_primitives::{CellId, Frame, ObjectId, Position};
+        #[derive(Debug)]
+        struct NoView;
+        impl pyreal_client_contract::GameView for NoView {}
+        struct Wall(bool);
+        impl pyreal_client_runtime::frame_hook::Places for Wall {
+            fn player(&self) -> Option<Position> {
+                Some(Position::new(CellId(0x5D45_0231), Frame::default()))
+            }
+            fn object(&self, _: ObjectId) -> Option<Position> {
+                self.player()
+            }
+            fn autorun(&self) -> bool {
+                false
+            }
+            fn sight(&self, _: &Position, _: &Position) -> Option<bool> {
+                Some(!self.0)
+            }
+        }
+        let mut world = pyreal_client_model::World::new();
+        world.player = Some(ObjectId(1));
+        for id in 10..30 {
+            let mut w = pyreal_client_model::weenie::Weenie::new(ObjectId(id));
+            w.pwd.name = "Drudge Skulker".into();
+            w.pwd.obj_type = item_type::CREATURE;
+            w.pwd.bitfield = bitfield::ATTACKABLE;
+            world.tables.weenies.insert(ObjectId(id), w);
+        }
+        let table = pyreal_client_model::cmd::CommandInterp::new();
+        let mut fighting = Fighting::default();
+        fighting.set_sight_rules(pyreal_automation::SightRules {
+            melee_through_walls: false,
+            ..Default::default()
+        });
+        let mut hidden = |wall: bool, now: f64, watched: [Option<u32>; 2]| {
+            let places = Wall(wall);
+            let frame = HookFrame::new(&NoView, &world, &table, now, now, &[], &[]);
+            fighting.watch(watched);
+            let field = fighting.build(&frame.with_places(&places));
+            let hidden = |m: &&Monster| m.in_sight == Some(false);
+            let hidden = field.monsters.iter().filter(hidden);
+            hidden.map(|m| m.id).collect::<Vec<_>>()
+        };
+        for k in 0..4 {
+            assert_eq!(hidden(false, f64::from(k) * 0.1, [None; 2]), [0_u32; 0]);
+        }
+        assert_eq!(hidden(true, 0.6, [Some(25), None]), [25]);
+    }
+
     #[test]
     fn a_creature_with_a_place_in_the_world_is_not_in_a_container() {
         use pyreal_primitives::ObjectId;
@@ -2882,27 +3109,30 @@ mod tests {
     #[test]
     fn the_los_log_says_what_stands_in_the_way_of_each_aim() {
         use super::{blocked_line, Aim, Flight};
-        let bow = Aim::Missile(Flight::Missile {
-            speed: 25.0,
-            room: 0.5,
-        });
+        let bow = Aim::Missile(
+            Flight::Missile {
+                speed: 25.0,
+                room: 0.5,
+            },
+            false,
+        );
         assert_eq!(
-            blocked_line(bow, true, false, None).as_deref(),
+            blocked_line(bow, Some(true), false, None).as_deref(),
             Some(
                 "the straight line is clear, but a missile at 25 m a second rises into a \
-                 ceiling or an object."
+                 ceiling or an object, or falls short."
             )
         );
         assert_eq!(
-            blocked_line(bow, false, false, None).as_deref(),
+            blocked_line(bow, Some(false), false, None).as_deref(),
             Some("a wall or an object stands in the straight line.")
         );
-        assert_eq!(blocked_line(bow, true, true, None), None);
-        assert!(blocked_line(Aim::Arcs, true, true, Some(false))
+        assert_eq!(blocked_line(bow, Some(true), true, None), None);
+        assert!(blocked_line(Aim::Arcs, Some(true), true, Some(false))
             .is_some_and(|l| l.contains("arc spell")));
-        assert_eq!(blocked_line(Aim::Arcs, true, true, Some(true)), None);
+        assert_eq!(blocked_line(Aim::Arcs, Some(true), true, Some(true)), None);
         assert_eq!(
-            blocked_line(Aim::Hand, false, false, None),
+            blocked_line(Aim::Hand, Some(false), false, None),
             None,
             "melee is not logged"
         );
@@ -2983,10 +3213,18 @@ mod tests {
         mute: std::cell::Cell<bool>,
         /// The flights asked after.
         flights: std::cell::Cell<u32>,
+        /// The two bodies' heights, where the client holds them.
+        tall: Option<(f32, f32)>,
+        /// How high the lines asked after start and end.
+        lines: std::cell::RefCell<Vec<(f32, f32)>>,
+        /// The missiles asked after, and whether they land.
+        shots: std::cell::RefCell<Vec<MissileShot>>,
+        lands: std::cell::Cell<bool>,
     }
 
     impl Corner {
         const MONSTER: u32 = 10;
+        const WALL: u32 = 11;
 
         fn new(here: u32, there: u32) -> Self {
             Self {
@@ -2996,6 +3234,10 @@ mod tests {
                 low: std::cell::Cell::new(false),
                 mute: std::cell::Cell::new(false),
                 flights: std::cell::Cell::new(0),
+                tall: None,
+                lines: std::cell::RefCell::default(),
+                shots: std::cell::RefCell::default(),
+                lands: std::cell::Cell::new(true),
             }
         }
 
@@ -3015,7 +3257,11 @@ mod tests {
             Some(Self::at(self.here, 10.0))
         }
         fn object(&self, id: ObjectId) -> Option<pyreal_primitives::Position> {
-            (id.0 == Self::MONSTER).then(|| Self::at(self.there, 20.0))
+            match id.0 {
+                Self::MONSTER => Some(Self::at(self.there, 20.0)),
+                Self::WALL => Some(Self::at(self.there, 15.0)),
+                _ => None,
+            }
         }
         fn autorun(&self) -> bool {
             false
@@ -3023,9 +3269,10 @@ mod tests {
         fn sight(
             &self,
             from: &pyreal_primitives::Position,
-            _to: &pyreal_primitives::Position,
+            to: &pyreal_primitives::Position,
         ) -> Option<bool> {
             let (y, z) = (from.frame.origin.y, from.frame.origin.z);
+            self.lines.borrow_mut().push((z, to.frame.origin.z));
             if self.mute.get() && y > 10.1 {
                 return None;
             }
@@ -3039,6 +3286,28 @@ mod tests {
         ) -> Option<bool> {
             self.flights.set(self.flights.get() + 1);
             Some(true)
+        }
+        fn sight_past(
+            &self,
+            _from: &pyreal_primitives::Position,
+            _to: &pyreal_primitives::Position,
+            solid: &[ObjectId],
+        ) -> Option<bool> {
+            Some(!solid.contains(&ObjectId(Self::WALL)))
+        }
+        fn heights(&self, _target: ObjectId) -> Option<(f32, f32)> {
+            self.tall
+        }
+        fn missile_lands(
+            &self,
+            _from: &pyreal_primitives::Position,
+            _to: &pyreal_primitives::Position,
+            _target: ObjectId,
+            shot: MissileShot,
+        ) -> Option<bool> {
+            self.tall?;
+            self.shots.borrow_mut().push(shot);
+            Some(self.lands.get())
         }
     }
 
@@ -3060,6 +3329,19 @@ mod tests {
             world.tables.weenies.insert(ObjectId(20), w);
         }
         world
+    }
+
+    /// The item in hand appraised, with `max_velocity` told of it.
+    fn appraise(world: &mut pyreal_client_model::World, max_velocity: f64) {
+        let profile = pyreal_protocol::types::WeaponProfile {
+            max_velocity,
+            ..Default::default()
+        };
+        let told = pyreal_protocol::types::AppraisalProfile {
+            weapon_profile: Some(profile),
+            ..Default::default()
+        };
+        world.appraisal.set(ObjectId(20), told);
     }
 
     /// Whether the corner's monster is in sight at a look at `now`.
@@ -3111,6 +3393,122 @@ mod tests {
         let mut fighting = Fighting::default();
         assert_eq!(corner_look(&mut fighting, &world, &corner, 0.0), Some(true));
         assert_eq!((fighting.sweeps, corner.flights.get()), (6, 1));
+    }
+
+    /// Each kind of attack is looked along from where the server has it leave to where it lands:
+    /// a bolt at two thirds of each body, a missile from high on the shooter to where it is aimed,
+    /// melee a metre up.
+    #[test]
+    fn an_attack_is_judged_at_the_bodies_own_heights() {
+        let look = |wield, aimed: Option<f32>| {
+            let mut corner = Corner::dungeon();
+            corner.wall.set(false);
+            corner.tall = Some((2.0, 0.6));
+            let mut fighting = Fighting::default();
+            fighting.aim_missiles(aimed.map(|a| (Corner::MONSTER, a)).into_iter().collect());
+            let world = corner_world(Some(wield));
+            assert_eq!(corner_look(&mut fighting, &world, &corner, 0.0), Some(true));
+            let shots = corner.shots.take();
+            (corner.lines.take(), shots)
+        };
+        let near = |(a, b): (f32, f32), (x, y): (f32, f32)| {
+            assert!((a - x).abs() < 1e-3 && (b - y).abs() < 1e-3, "{a} to {b}");
+        };
+        let (lines, shots) = look(item_type::CASTER, None);
+        near(lines[0], (4.0 / 3.0, 0.4));
+        assert!(shots.is_empty());
+        // The lines above and under it keep to the shot's own size, off the floor.
+        assert!(lines.iter().all(|l| l.1 > 0.29), "{lines:?}");
+        let (lines, shots) = look(item_type::MISSILE_WEAPON, None);
+        near(lines[0], (1.6908, 0.3));
+        near((shots[0].aim, shots[0].speed), (0.5, 25.0));
+        let (lines, shots) = look(item_type::MISSILE_WEAPON, Some(1.0));
+        near(lines[0], (1.6908, 0.6));
+        near((shots[0].aim, shots[0].room), (1.0, 0.5));
+        near(look(item_type::MELEE_WEAPON, None).0[0], (1.0, 1.0));
+    }
+
+    /// Outdoors the path a missile flies is all that counts once the bodies' heights and the
+    /// weapon's speed are known: over a low wall it lands, and into a hill it does not. Until the
+    /// weapon is appraised, the straight line decides too.
+    #[test]
+    fn outdoors_a_missile_is_judged_by_the_path_it_flies_alone() {
+        let look = |appraised: bool, lands: bool| {
+            let mut corner = Corner::new(0xA9B4_0031, 0xA9B4_0032);
+            corner.low.set(true);
+            corner.tall = Some((1.0, 1.0));
+            corner.lands.set(lands);
+            let mut world = corner_world(Some(item_type::MISSILE_WEAPON));
+            if appraised {
+                appraise(&mut world, 27.3);
+            }
+            let seen = corner_look(&mut Fighting::default(), &world, &corner, 0.0);
+            (seen, corner.lines.take().len(), corner.shots.take())
+        };
+        let (seen, lines, shots) = look(true, true);
+        assert_eq!((seen, lines), (Some(true), 0));
+        assert!(shots.len() == 1 && shots[0].room.abs() < 1e-6, "{shots:?}");
+        assert_eq!(look(true, false).0, Some(false));
+        assert_eq!(look(false, true).0, Some(false));
+    }
+
+    /// A wall that is a creature, as the Drudge Fort's are, stops a swing at a monster behind it
+    /// and none at the wall itself. Shots pass every creature but their target.
+    #[test]
+    fn a_wall_that_is_a_monster_stops_melee_at_what_is_behind_it() {
+        let look = |wield, wcid, cell| {
+            let corner = Corner::new(cell, cell);
+            corner.wall.set(false);
+            let mut world = corner_world(wield);
+            let id = ObjectId(Corner::WALL);
+            let mut w = pyreal_client_model::weenie::Weenie::new(id);
+            w.pwd.name = "Wall".into();
+            w.pwd.wcid = wcid;
+            w.pwd.obj_type = item_type::CREATURE;
+            w.pwd.bitfield = bitfield::ATTACKABLE;
+            world.tables.weenies.insert(id, w);
+            let table = pyreal_client_model::cmd::CommandInterp::new();
+            let frame =
+                HookFrame::new(&Blind, &world, &table, 0.0, 0.0, &[], &[]).with_places(&corner);
+            let field = Fighting::default().build(&frame);
+            let seen = |id| field.monster(id).expect("a monster").in_sight;
+            (seen(Corner::MONSTER), seen(Corner::WALL))
+        };
+        let (fort, melee) = (0xA9B4_0031, Some(item_type::MELEE_WEAPON));
+        assert_eq!(look(melee, 35583, fort), (Some(false), Some(true)));
+        assert_eq!(look(None, 35583, fort).0, Some(false));
+        let bow = Some(item_type::MISSILE_WEAPON);
+        assert_eq!(look(bow, 35583, fort).0, Some(true));
+        // Another creature of the name, and one in a dungeon.
+        assert_eq!(look(melee, 1234, fort).0, Some(true));
+        assert_eq!(look(melee, 35583, 0x00D7_0136).0, Some(true));
+    }
+
+    /// A missile flies at its weapon's own speed once the weapon is appraised, as the server
+    /// launches it, and at the speed set for its kind until then.
+    #[test]
+    fn a_missile_flies_at_its_weapons_own_speed() {
+        use pyreal_client_model::player::option;
+        let mut world = corner_world(Some(item_type::MISSILE_WEAPON));
+        let speed = |world: &pyreal_client_model::World| super::launch_speed(world, ObjectId(20));
+        assert_eq!(speed(&world), None);
+        appraise(&mut world, 27.3);
+        assert_eq!(speed(&world), Some(27.3));
+        let mut corner = Corner::dungeon();
+        corner.wall.set(false);
+        corner.tall = Some((2.0, 2.0));
+        let _ = corner_look(&mut Fighting::default(), &world, &corner, 0.0);
+        assert!((corner.shots.borrow()[0].speed - 27.3).abs() < 1e-3);
+        // The server sends 1 for a weapon with none of its own.
+        appraise(&mut world, 1.0);
+        assert_eq!(speed(&world), Some(20.0));
+        world
+            .player_system
+            .options
+            .set(option::USE_FAST_MISSILES, true);
+        assert_eq!(speed(&world), Some(24.0));
+        appraise(&mut world, 45.0);
+        assert_eq!(speed(&world), Some(50.0), "no object goes faster");
     }
 
     /// Melee keeps the one line, chest to chest, as RynthAi's does: the side lines clip door

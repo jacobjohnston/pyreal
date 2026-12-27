@@ -110,6 +110,29 @@ fn swap_to_a_wand_for_debuffs_off_fights_on_with_the_weapon_and_says_why() {
 }
 
 #[test]
+fn a_monster_only_melee_reaches_through_a_wall_gets_no_debuff_swap() {
+    let mut f = debuffer(|_| {});
+    f.field.through_walls.insert(1);
+    on(&mut f);
+    f.run(40);
+    let cmds = f.commands();
+    assert!(!cmds.contains(&Command::Wield(WAND)), "{cmds:?}");
+    assert!(cmds.iter().any(|c| matches!(c, Command::Attack { .. })));
+    assert!(logged(&f, "because a wall stops spells to it."));
+    // Behind a wall once the wand is out: the sword comes straight back.
+    let mut g = debuffer(|_| {});
+    on(&mut g);
+    while !g.commands().contains(&Command::Wield(WAND)) {
+        g.run(1);
+    }
+    g.field.monsters[0].in_sight = Some(false);
+    g.run(10);
+    let cmds = g.commands();
+    assert!(cmds.contains(&Command::Wield(SWORD)), "{cmds:?}");
+    assert!(!cmds.iter().any(|c| matches!(c, Command::Cast { .. })));
+}
+
+#[test]
 fn no_detour_while_a_monster_is_hitting_you_unless_that_is_turned_off() {
     let hit = |skip: bool| {
         let mut f = debuffer(|s| s.debuff_swap_unhit = skip);
@@ -139,12 +162,26 @@ fn a_monster_gets_one_detour_a_fight_when_its_debuffs_run_out() {
     assert!(logged(&f, "a debuff swap was already attempted this fight"));
 }
 
+/// Everything takes blades best.
+struct WeakToSlash;
+
+impl crate::combat::Weaknesses for WeakToSlash {
+    fn share(&self, _: &crate::combat::Monster, d: DamageType) -> Option<f32> {
+        Some(if d == DamageType::Slash { 1.0 } else { 0.5 })
+    }
+}
+
 #[test]
 fn weapon_swaps_per_minute_keeps_the_weapon_in_hand_past_its_count() {
     let fight = |limit: u32| {
         let mut f = Fight::new(
             CombatSettings {
-                weapon: Some("Jagged Sword".into()),
+                weapons: vec!["Jagged Sword".into()],
+                rules: MonsterRules::new(vec![MonsterRule {
+                    name: "Drudge Skulker".into(),
+                    weapon: WeaponChoice::Auto,
+                    ..MonsterRule::default()
+                }]),
                 swaps_per_minute: limit,
                 ..crate::sample_combat::settings()
             },
@@ -153,6 +190,7 @@ fn weapon_swaps_per_minute_keeps_the_weapon_in_hand_past_its_count() {
                 monster(2, "Drudge Skulker", 4.0),
             ],
         );
+        f.handle.set_weaknesses(Box::new(WeakToSlash));
         // The second lives through both fights.
         f.tough(2, 100_000);
         wand_out(&mut f);
@@ -174,6 +212,67 @@ fn weapon_swaps_per_minute_keeps_the_weapon_in_hand_past_its_count() {
     );
     assert!(logged(&f, "Weapon Swaps Per Minute"));
     let f = fight(0);
+    assert_eq!(
+        count(&f.commands(), &Command::Wield(SWORD)),
+        2,
+        "{:?}",
+        f.commands()
+    );
+}
+
+#[test]
+fn a_weapon_picked_by_name_goes_in_past_the_swap_limit_and_soon_after_it_was_put_away() {
+    let pick = |name: &str, limit: u32| CombatSettings {
+        rules: MonsterRules::new(vec![MonsterRule {
+            name: "Drudge Skulker".into(),
+            weapon: WeaponChoice::Named(name.into()),
+            ..MonsterRule::default()
+        }]),
+        swaps_per_minute: limit,
+        ..crate::sample_combat::settings()
+    };
+    // The limit of one swap a minute, then no limit, with the sword picked again on the monster
+    // being fought.
+    for limit in [1, 0] {
+        let mut f = Fight::new(
+            pick("Fire Axe", limit),
+            vec![monster(1, "Drudge Skulker", 3.0)],
+        );
+        f.tough(1, 1_000_000);
+        on(&mut f);
+        f.run(5);
+        assert_eq!(count(&f.commands(), &Command::Wield(AXE)), 1);
+        f.handle.set_settings(pick("Jagged Sword", limit));
+        f.run(10);
+        assert_eq!(
+            count(&f.commands(), &Command::Wield(SWORD)),
+            0,
+            "a moment first, so rules by range can't flip the hands: {:?}",
+            f.commands()
+        );
+        f.run(50);
+        assert_eq!(
+            count(&f.commands(), &Command::Wield(SWORD)),
+            1,
+            "limit {limit}: {:?}",
+            f.commands()
+        );
+    }
+    // The fight's own weapon is a pick too.
+    let mut f = Fight::new(
+        CombatSettings {
+            weapon: Some("Jagged Sword".into()),
+            swaps_per_minute: 1,
+            ..crate::sample_combat::settings()
+        },
+        vec![monster(1, "Drudge Skulker", 3.0)],
+    );
+    f.tough(1, 1_000_000);
+    wand_out(&mut f);
+    on(&mut f);
+    f.run(20);
+    wand_out(&mut f);
+    f.run(20);
     assert_eq!(
         count(&f.commands(), &Command::Wield(SWORD)),
         2,

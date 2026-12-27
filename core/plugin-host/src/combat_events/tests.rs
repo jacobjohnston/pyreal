@@ -455,6 +455,49 @@ fn spell_lines_are_hits_drains_resists_and_debuffs_landed_with_their_types() {
     assert_eq!(e.len(), 7, "a spell on oneself is no combat event: {e:?}");
 }
 
+/// Some servers write big hits short; read as no number, the monster looked out of reach.
+#[test]
+fn spell_lines_with_short_or_grouped_numbers_are_hits_too() {
+    let mut w = Line::default();
+    w.creature(7, "Ironclaw", 5.0);
+    let e = CombatTracker::new().feed(
+        &[
+            magic("You nick Ironclaw for 48.7K points with Incantation of Force Streak."),
+            magic("With Harm Other I you drain 1,234 points of health from Ironclaw."),
+            magic("Ironclaw singes you for 1.2M points with Flame Bolt I."),
+        ],
+        &w,
+        1.0,
+    );
+    let amounts: Vec<u32> = e
+        .iter()
+        .filter_map(|e| match e {
+            CombatEvent::Damage { amount, .. } => Some(*amount),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(amounts, [48_700, 1_234, 1_200_000]);
+}
+
+#[test]
+fn a_debuff_cast_over_another_landed_on_the_monster_too() {
+    let mut w = Line::default();
+    w.creature(8, "Brown Rabbit", 6.0);
+    for also in [
+        "",
+        ", refreshing Corrosion VI",
+        ", surpassing Corrosion V",
+        ", but it is surpassed by Corrosion VII",
+    ] {
+        let line = format!("You cast Corrosion VI on Brown Rabbit{also}");
+        let e = CombatTracker::new().feed(&[magic(&line)], &w, 1.0);
+        assert!(
+            matches!(&e[..], [CombatEvent::Landed { other: Some(8), spell, .. }] if spell == "Corrosion VI"),
+            "{line}: {e:?}"
+        );
+    }
+}
+
 // --- Recorded sessions ---------------------------------------------------------------------------
 
 /// A recorded session's messages with its time, and the creatures it created, as the client

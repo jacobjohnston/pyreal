@@ -44,7 +44,7 @@ impl HazardHit {
     #[must_use]
     pub fn read(line: &str) -> Option<Self> {
         let rest = line.trim().strip_prefix("You suffer ")?;
-        let amount: u32 = rest.split_whitespace().next()?.parse().ok()?;
+        let amount = crate::amount::read(rest.split_whitespace().next()?)?;
         let (_, from) = rest.split_once(" damage from ")?;
         let what = from
             .trim()

@@ -511,7 +511,7 @@ impl super::CombatHandle {
         self.s.borrow_mut().kitting.room = Some(free);
     }
 
-    /// The kit runner's lines since the last look.
+    /// The kit runner's lines for the chat since the last look, and the fight's.
     pub fn take_kit_lines(&self) -> Vec<String> {
         let mut s = self.s.borrow_mut();
         let k = &mut s.kitting.kits;
@@ -519,6 +519,7 @@ impl super::CombatHandle {
         out.append(&mut k.auto.lines);
         out.append(&mut s.kitting.tinker.lines);
         out.append(&mut s.fletcher.answers);
+        out.append(&mut s.told);
         out
     }
 

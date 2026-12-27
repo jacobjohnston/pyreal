@@ -10,7 +10,8 @@ use pyreal_plugin_api::BotFeature;
 
 use crate::character::Skill;
 use crate::combat::{
-    power, CombatSettings, Debuff, MonsterRule, MonsterRules, PowerMode, Shape, SpellKind, Style,
+    power, CombatSettings, CombatSpell, Debuff, MonsterRule, MonsterRules, PowerMode, Shape,
+    SpellKind, Style,
 };
 use crate::heal::Vital;
 use crate::sample_combat::{monster, spell, Fight, SWORD, WAND};
@@ -715,6 +716,97 @@ fn debuffs_are_renewed_a_little_before_they_run_out() {
     assert_eq!(casts_of(&f, IMPERIL), 2, "renewed by 117 seconds");
 }
 
+/// The spell table gives Corrosion and Corruption no time, being bolts: RynthAi's 16 and 31
+/// seconds hold at each level, a fifth of the time early and 5 seconds at most.
+#[test]
+fn corrosion_and_corruption_are_renewed_before_they_run_out_at_each_level() {
+    let (id, war) = (0x1030, crate::School::War.skill());
+    // In ticks, ten a second.
+    for (debuff, renewed, lasts) in [
+        (Debuff::Corrosion, 128, 160),
+        (Debuff::Corruption, 260, 310),
+    ] {
+        for level in 1..=8 {
+            let mut r = rule("Drudge Skulker");
+            r.debuffs = vec![debuff];
+            let mut f = Fight::new(
+                CombatSettings {
+                    debuffs_only: true,
+                    ..wand(vec![r])
+                },
+                vec![monster(1, "Drudge Skulker", 12.0)],
+            );
+            f.field.spells.push(CombatSpell {
+                duration: None,
+                ..spell(id, debuff.name(), SpellKind::Debuff(debuff, None), level)
+            });
+            let mut skill = f.character.skills[&war].clone();
+            skill.current = 500;
+            f.character
+                .skills
+                .insert(crate::School::Void.skill(), skill);
+            f.tough(1, 1_000_000);
+            f.character.mana = (1_000_000, 1_000_000);
+            on(&mut f);
+            let mut at = Vec::new();
+            for tick in 0..1200 {
+                f.run(1);
+                if casts_of(&f, id) > at.len() {
+                    at.push(tick);
+                }
+            }
+            assert!(at.len() > 2, "{debuff:?} {level}: {at:?}");
+            for w in at.windows(2) {
+                let gap = w[1] - w[0];
+                assert!(
+                    (renewed..lasts).contains(&gap),
+                    "{debuff:?} {level}: cast again after {gap} ticks"
+                );
+            }
+        }
+    }
+}
+
+/// As RynthAi's `DebuffTimers.Landed`: by its line, or by none coming within 3 seconds.
+#[test]
+fn a_debuff_that_lands_has_its_three_tries_again_the_next_time() {
+    let (id, war) = (0x1030, crate::School::War.skill());
+    for untold in [false, true] {
+        let mut r = rule("Drudge Skulker");
+        r.debuffs = vec![Debuff::Corrosion];
+        let mut f = Fight::new(
+            CombatSettings {
+                debuffs_only: true,
+                ..wand(vec![r])
+            },
+            vec![monster(1, "Drudge Skulker", 12.0)],
+        );
+        f.field.spells.push(CombatSpell {
+            duration: None,
+            ..spell(
+                id,
+                "Corrosion I",
+                SpellKind::Debuff(Debuff::Corrosion, None),
+                1,
+            )
+        });
+        let mut skill = f.character.skills[&war].clone();
+        skill.current = 500;
+        f.character
+            .skills
+            .insert(crate::School::Void.skill(), skill);
+        f.tough(1, 1_000_000);
+        f.character.mana = (1_000_000, 1_000_000);
+        f.untold = untold;
+        // Two resists and a landing, five times over, then nothing but resists.
+        f.resists = [true, true, false].repeat(5).into();
+        f.resists.extend([true; 10]);
+        on(&mut f);
+        f.run(1500);
+        assert_eq!(casts_of(&f, id), 15 + 3, "untold: {untold}");
+    }
+}
+
 #[test]
 fn a_debuffs_seventh_level_is_cast_by_the_name_of_its_own_it_has() {
     let mut r = rule("Drudge Skulker");
@@ -842,6 +934,49 @@ fn the_debuff_pass_debuffs_every_monster_in_sight_before_the_fight_goes_on() {
         let only_it = casts(&h).iter().all(|(_, t)| *t == Some(1));
         assert_eq!(only_it, held, "{metres} m: {:?}", casts(&h));
     }
+}
+
+#[test]
+fn the_debuff_pass_reaches_every_monster_before_a_short_void_spell_is_renewed() {
+    const CORROSION: u32 = 0x1030;
+    const CORRUPTION: u32 = 0x1031;
+    let mut r = rule("");
+    r.debuffs = vec![Debuff::Corrosion, Debuff::Corruption];
+    let mut f = Fight::new(
+        CombatSettings {
+            debuff_all: true,
+            ..wand(vec![r])
+        },
+        (1..=4)
+            .map(|id| monster(id, "Drudge Skulker", 12.0))
+            .collect(),
+    );
+    for (id, name, d) in [
+        (CORROSION, "Corrosion V", Debuff::Corrosion),
+        (CORRUPTION, "Corruption V", Debuff::Corruption),
+    ] {
+        let mut sp = spell(id, name, SpellKind::Debuff(d, None), 5);
+        // Due again before the pass is halfway round.
+        sp.duration = Some(std::time::Duration::from_secs(2));
+        f.field.spells.push(sp);
+    }
+    let war = f.character.skills[&crate::School::War.skill()].clone();
+    f.character.skills.insert(crate::School::Void.skill(), war);
+    for id in 1..=4 {
+        f.tough(id, 1_000_000);
+    }
+    f.character.mana = (100_000, 100_000);
+    on(&mut f);
+    f.run(150);
+    let c = casts(&f);
+    let each: Vec<(u32, Option<u32>)> = (1..=4)
+        .flat_map(|id| [(CORROSION, Some(id)), (CORRUPTION, Some(id))])
+        .collect();
+    assert_eq!(c[..8], each[..], "{c:?}");
+    assert!(
+        c[8..].contains(&(CORROSION, Some(1))),
+        "renewed once the pass is over: {c:?}"
+    );
 }
 
 #[test]
@@ -1430,6 +1565,31 @@ fn a_wall_waits_until_the_character_faces_the_monster_and_the_turn_has_reached_t
     assert!(casts_of(&h, WALL) > 0, "{:?}", h.commands());
 }
 
+/// The line of sight goes to where the shot does: the height set for missiles, or the one Dirty
+/// Fighting is on for that monster. In melee there is none to tell.
+#[test]
+fn a_missiles_aim_is_told_for_each_monster_with_a_bow_in_hand() {
+    let aims = |missile_height, dirty_fighting, arm| {
+        let mut f = Fight::new(
+            CombatSettings {
+                missile_height,
+                dirty_fighting,
+                height: Height::Medium,
+                ..crate::sample_combat::settings()
+            },
+            vec![monster(1, "Drudge Skulker", 3.0)],
+        );
+        f.field.weapons = vec![weapon(BOW, "Longbow", arm, DamageType::Pierce, true)];
+        skilled(&mut f, power::DIRTY_FIGHTING);
+        let mut aims = f.handle.missile_aims(&f.field, Some(&f.character));
+        aims.remove(&1)
+    };
+    assert_eq!(aims(None, false, Arm::Missile), Some(0.5));
+    assert_eq!(aims(Some(Height::Low), false, Arm::Thrown), Some(1.0 / 3.0));
+    assert_eq!(aims(Some(Height::Low), true, Arm::Missile), Some(1.0));
+    assert_eq!(aims(None, false, Arm::Melee), None);
+}
+
 #[test]
 fn a_bow_is_turned_to_a_monster_point_blank_behind_it_that_no_shot_reaches() {
     let shoot = |metres: f32, heading: f32| {
@@ -1518,6 +1678,56 @@ fn a_rules_second_vulnerability_is_cast_after_the_first() {
         "{:?}",
         h.commands()
     );
+}
+
+#[test]
+fn a_nether_fight_casts_the_vulnerability_the_monster_takes_best() {
+    const FIRE_VULN: u32 = 0x1005;
+    const BLADE_VULN: u32 = 0x1006;
+    const COLD_VULN: u32 = 0x1017;
+    struct Table;
+    impl crate::combat::Weaknesses for Table {
+        fn share(&self, _: &crate::combat::Monster, d: DamageType) -> Option<f32> {
+            Some(match d {
+                DamageType::Nether => 2.0,
+                DamageType::Cold => 1.5,
+                DamageType::Slash => 0.0,
+                _ => 1.0,
+            })
+        }
+    }
+    let fight = |known: bool, second: Option<DamageType>| {
+        let r = MonsterRule {
+            name: "Drudge Skulker".into(),
+            damage: Some(DamageType::Nether),
+            debuffs: vec![Debuff::Vulnerability],
+            second_vulnerability: second,
+            ..MonsterRule::default()
+        };
+        let mut f = Fight::new(wand(vec![r]), vec![monster(1, "Drudge Skulker", 12.0)]);
+        f.field.spells.push(spell(
+            COLD_VULN,
+            "Cold Vulnerability Other V",
+            SpellKind::Debuff(Debuff::Vulnerability, Some(DamageType::Cold)),
+            5,
+        ));
+        if known {
+            f.handle.set_weaknesses(Box::new(Table));
+        }
+        f.character.mana = (100_000, 100_000);
+        f.tough(1, 1_000_000);
+        on(&mut f);
+        f.run(40);
+        [FIRE_VULN, BLADE_VULN, COLD_VULN].map(|v| casts_of(&f, v))
+    };
+    assert_eq!(fight(true, None), [0, 0, 1], "cold does it the most");
+    assert_eq!(
+        fight(false, None),
+        [0, 1, 0],
+        "nothing known: RynthAi's order"
+    );
+    // A second vulnerability chosen is the only one.
+    assert_eq!(fight(true, Some(DamageType::Fire)), [1, 0, 0]);
 }
 
 #[test]

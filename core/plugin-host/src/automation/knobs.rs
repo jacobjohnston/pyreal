@@ -8,6 +8,7 @@
 use std::time::Duration;
 
 use pyreal_automation::auto_vendor::{TRIES, TRIES_MS};
+use pyreal_automation::combat::Debuff;
 use pyreal_automation::LootFrom;
 use pyreal_automation::{
     same_buff, BuffSettings, CombatSettings, Coverage, HealSettings, MonsterRule, MonsterRules,
@@ -50,7 +51,7 @@ macro_rules! home {
             |s| s.$($f).+.word(),
             |s, v| {
                 s.$($f).+ = Home::from_word(v)
-                    .ok_or_else(|| format!("{v:?} is none, lifestone or a recall spell's number."))?;
+                    .ok_or_else(|| format!("{v:?} must be none, lifestone or a recall spell ID."))?;
                 Ok(())
             },
         )
@@ -282,6 +283,22 @@ fn set_shape(c: &mut CombatSettings, shape: Shape, v: &str) -> Result<(), String
     Ok(())
 }
 
+/// Whether the rule for anything else casts `debuff`.
+fn debuffs(c: &CombatSettings, debuff: Debuff) -> String {
+    yes(c.rules.default_rule().debuffs.contains(&debuff))
+}
+
+/// The rule for anything else casts `debuff`, or does not.
+fn set_debuff(c: &mut CombatSettings, debuff: Debuff, v: &str) -> Result<(), String> {
+    let on = flag(v)?;
+    let mut list = c.rules.rules.clone();
+    if let Some(d) = list.iter_mut().find(|r| MonsterRule::is_default(r)) {
+        d.set_debuff(debuff, on);
+        c.rules = MonsterRules::for_play(list);
+    }
+    Ok(())
+}
+
 /// Whether Auto-Buff casts `family`: it is not on the list of those never cast.
 fn buffs(b: &BuffSettings, family: &str) -> String {
     yes(!b.skip.iter().any(|k| same_buff(k, family)))
@@ -364,6 +381,17 @@ macro_rules! shapes {
             Group::Combat,
             |s| casts(&s.combat, Shape::$shape),
             |s, v| set_shape(&mut s.combat, Shape::$shape, v),
+        )
+    };
+}
+
+macro_rules! debuff_ticks {
+    ($key:literal, $debuff:ident) => {
+        knob(
+            $key,
+            Group::Combat,
+            |s| debuffs(&s.combat, Debuff::$debuff),
+            |s, v| set_debuff(&mut s.combat, Debuff::$debuff, v),
         )
     };
 }
@@ -825,6 +853,12 @@ pub static KNOBS: &[Knob] = &[
     shapes!("shape.blast", Blast),
     shapes!("shape.ring", Ring),
     shapes!("shape.wall", Wall),
+    // The void debuffs of the rule for anything else.
+    debuff_ticks!("debuff.corrosion", Corrosion),
+    debuff_ticks!("debuff.corruption", Corruption),
+    debuff_ticks!("debuff.destructive", Destructive),
+    debuff_ticks!("debuff.weaken", Weaken),
+    debuff_ticks!("debuff.festering", FesteringCurse),
     // Auto-Heal: the keys after "heal." are its own.
     flags!("heal.use_potions", Heal, heal.use_potions),
     flags!("heal.kits_in_magic", Heal, heal.kits_in_magic),
@@ -1156,6 +1190,15 @@ pub static KNOBS: &[Knob] = &[
         from_millis,
         100,
         1500
+    ),
+    times!(
+        "buff.stuck_cast_break_ms",
+        Buff,
+        buff.stuck_cast_break,
+        millis,
+        from_millis,
+        0,
+        20_000
     ),
     flags!("fellow.manage", Fellow, fellow.manage),
     flags!("fellow.open_on_create", Fellow, fellow.open_on_create),
@@ -1621,6 +1664,11 @@ impl Native {
             self.engine
                 .set_option(BotFeature::SelfBuff, "cast_interval_ms", &ms.to_string())?;
             t.insert("cast_interval_ms".into(), ms.into());
+        }
+        // The controller's own, which reads it from what is in force.
+        if was.stuck_cast_break != now.stuck_cast_break {
+            let ms = i64::try_from(now.stuck_cast_break.as_millis()).unwrap_or(8000);
+            t.insert("stuck_cast_break_ms".into(), ms.into());
         }
         if was.levels != now.levels {
             let levels = now.levels.unwrap_or_default();

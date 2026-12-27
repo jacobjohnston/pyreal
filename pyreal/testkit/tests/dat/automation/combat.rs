@@ -240,6 +240,37 @@ fn the_debuffs_a_rule_casts_are_in_each_era_and_the_void_curses_only_at_the_end(
     }
 }
 
+/// The spell table gives no time for the void bolts, at each of their eight levels, which the
+/// debuff itself times, nor for an Olthoi's Acid Spit Vulnerability, which RynthAi has none for.
+#[test]
+fn each_debuff_a_rule_casts_has_its_time_in_each_era() {
+    for era in [Era::Launch, Era::Classic, Era::Retail] {
+        let mut bolts: Vec<Debuff> = Vec::new();
+        let mut untimed: Vec<String> = Vec::new();
+        for s in spells(era) {
+            let SpellKind::Debuff(d, _) = s.kind else {
+                continue;
+            };
+            if s.duration.is_some() {
+                continue;
+            }
+            match d.lasts() {
+                Some(_) => bolts.push(d),
+                None => untimed.push(s.name),
+            }
+        }
+        bolts.sort_unstable();
+        untimed.sort_unstable();
+        let retail = era == Era::Retail;
+        let levels = if retail { 8 } else { 0 };
+        let mut want = vec![Debuff::Corruption; levels];
+        want.extend(vec![Debuff::Corrosion; levels]);
+        assert_eq!(bolts, want, "{era:?}");
+        let spit = ["Acid Spit Vulnerability 1", "Acid Spit Vulnerability 2"];
+        assert_eq!(untimed, if retail { &spit[..] } else { &[] }, "{era:?}");
+    }
+}
+
 /// Vulned Monsters First tells a vulnerability and Imperil by the effect they play on their
 /// target, in the later files' numbering.
 #[test]

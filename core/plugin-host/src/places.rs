@@ -49,15 +49,19 @@ pub fn raised(p: &Position, h: f64) -> Position {
 pub const BODY_SIDE: f64 = 0.35;
 pub const BODY_RISE: f64 = 0.30;
 
+/// How far above and under a line whose ends are where the shot leaves and lands, metres: the
+/// shot's own size, RynthAi's `KnownShotRadius`.
+pub const SHOT_RISE: f64 = 0.10;
+
 /// How far short of the far end the lines about a body stop, metres: with the 0.1 m a sweep may
 /// stop short itself, the 0.3 m before the target in which RynthAi counts no hit.
 pub const OUTLINE_SHORT: f64 = 0.2;
 
 /// The four lines about the line from `from` to `to`, both ends moved alike: to one side, to the
-/// other, up and down, each across the line, as RynthAi's `IsLinearPathBlockedCore` builds them.
-/// None for a line of no length.
+/// other, up and down by `rise`, each across the line, as RynthAi's `IsLinearPathBlockedCore`
+/// builds them. None for a line of no length.
 #[must_use]
-pub fn outline(from: &Position, to: &Position) -> Vec<(Position, Position)> {
+pub fn outline(from: &Position, to: &Position, rise: f64) -> Vec<(Position, Position)> {
     let ((ax, ay, az), (bx, by, bz)) = (global(from), global(to));
     let (dx, dy, dz) = (bx - ax, by - ay, bz - az);
     let len = (dx * dx + dy * dy + dz * dz).sqrt();
@@ -85,7 +89,7 @@ pub fn outline(from: &Position, to: &Position) -> Vec<(Position, Position)> {
         out
     };
     let side = (sx * BODY_SIDE, sy * BODY_SIDE, 0.0);
-    let rise = (ux * BODY_RISE, uy * BODY_RISE, uz * BODY_RISE);
+    let rise = (ux * rise, uy * rise, uz * rise);
     [
         (-side.0, -side.1, -side.2),
         side,
@@ -511,7 +515,7 @@ mod tests {
             )
         };
         let ends = |a: &Position, b: &Position| -> Vec<[f32; 6]> {
-            outline(a, b)
+            outline(a, b, super::BODY_RISE)
                 .iter()
                 .map(|(p, q)| {
                     let (p, q) = (p.frame.origin, q.frame.origin);
@@ -542,7 +546,7 @@ mod tests {
         // Up a slope the lines above and under it lean back with it.
         let slope = ends(&at(0.0, 0.0, 0.0), &at(3.0, 0.0, 4.0));
         assert_eq!(slope[2], [-0.24, 0.0, 0.18, 2.64, 0.0, 4.02]);
-        assert!(outline(&at(1.0, 1.0, 1.0), &at(1.0, 1.0, 1.0)).is_empty());
+        assert!(outline(&at(1.0, 1.0, 1.0), &at(1.0, 1.0, 1.0), 0.3).is_empty());
         // A short line's far ends stop no more than half of it short.
         assert_eq!(
             ends(&at(0.0, 0.0, 1.0), &at(0.2, 0.0, 1.0))[0],

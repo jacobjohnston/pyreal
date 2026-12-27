@@ -24,7 +24,7 @@ pub enum Phase {
 /// Why a run that is on waits instead of acting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Held {
-    /// The player has the controls: movement and casting wait a few seconds.
+    /// The player has the controls: movement waits a few seconds.
     Controls,
     /// Every feature on waits for the player to come back to the keyboard.
     Away,

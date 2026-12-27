@@ -88,8 +88,10 @@ const COMBAT_METRES: &str = "RynthAi's combat \"yards\" are the game's meters, a
 const WHOLE_MINUTES: &str = "Pyreal keeps whole minutes, so this steps by sixty seconds.";
 const SKIPPED: &str = "When unchecked, Auto-Buff skips this spell.";
 const SHAPE: &str =
-    "Whether the monster rule for anything else may cast this shape. A new character's casts bolts alone; one whose rule was saved before 0.5.7 keeps rings and walls on. War and Void Magic try \
-     rings, walls and, with Blast Range set, blasts first, then arcs, streaks, blasts and bolts.";
+    "Allow this spell shape in the default monster rule. New characters use bolts only. Older saved rules may also have rings and walls enabled. War Magic and Void Magic prioritize rings, walls and blasts with Blast Range set, then try arcs, streaks, blasts and bolts.";
+
+const VOID_DEBUFF: &str =
+    "The same switch as Debuffs in the DEFAULT row of the Monsters window. Requires Void Magic training, the spell and its components, and a caster.";
 
 /// Ammo to Make's kinds in their order, as the engine words them. A test holds them to the
 /// recipes' own list.
@@ -212,11 +214,11 @@ pub static PORTS: &[Port] = &[
     // Hotkeys.
     port("hotkeys/top/hotkeys", Bind::Hotkeys, "Kept in hotkeys.txt in Pyreal's settings folder for every character on this PC, in RynthCore's own format, so a copy of RynthCore's file works here. The actions Pyreal can't do are kept in the file and never fire, and RynthCore's one-touch heal keys on F6, F7 and F8 are not added."),
     // General.
-    port("general/starting-up/start-macro-on-login", Bind::Engine("safe.start_on_login", Code::Flag), "When this is off, the character logs in with its features as you left them and the macro paused. Press Start to go on. After one of the safety stops the macro stays paused at the next login even when this is on."),
+    port("general/starting-up/start-macro-on-login", Bind::Engine("safe.start_on_login", Code::Flag), "When disabled, Pyreal preserves your feature settings and pauses the macro at login until you select Start. After a safety stop, the macro remains paused at the next login even if this setting is enabled."),
     port("general/starting-up/patrol-on-login", Bind::Hunt(HuntField::PatrolOnLogin), "As in RynthAi, one or the other with Hunt On Login: ticking it clears Hunt On Login."),
-    port("general/starting-up/hunt-on-login", Bind::Hunt(HuntField::OnLogin), "Start Outdoor Hunt with Auto-Combat at login if the character is outdoors. In a dungeon it starts Dungeon Patrol. Enabling this option clears Patrol On Login."),
+    port("general/starting-up/hunt-on-login", Bind::Hunt(HuntField::OnLogin), "At login, start Auto-Combat and Outdoor Hunt outdoors or Dungeon Patrol in a dungeon. Enabling this option clears Patrol On Login."),
     port("general/safety-stops/escape-acid-and-lava", Bind::Engine("safe.escape_hazards", Code::Flag), "Move out of lava and acid during Auto-Combat, route hunts and area hunts."),
-    port("general/safety-stops/stop-macro-on-death", Bind::StopOnDeath, "When Stop Macro On Death is turned off, Travel Back To My Corpse and Keep Hunting After Death decide what the macro does after a death. Turning it on turns Travel Back To My Corpse off."),
+    port("general/safety-stops/stop-macro-on-death", Bind::StopOnDeath, "Enabling Stop Macro On Death disables Travel Back To My Corpse. When Stop Macro On Death is off, Travel Back To My Corpse and Keep Hunting After Death determine how the macro resumes."),
     port("general/safety-stops/stop-macro-after-deaths", Bind::Engine("safe.stop_after_deaths", Code::Num), ""),
     port("general/safety-stops/stop-macro-after-hours", Bind::Engine("safe.stop_after_hours", Code::Num), ""),
     port("general/safety-stops/leave-game-on-death", Bind::Engine("safe.leave_on_death", Code::Words(&["off", "logout", "exit"])), "Log out enables Stop Macro On Death and waits at least a minute after the macro stops before logging out. Exit the game also closes the client. Both apply to other automatic stops."),
@@ -271,9 +273,9 @@ pub static PORTS: &[Port] = &[
     port("recharge/kits-potions/use-kits-in-magic-mode", Bind::Engine("heal.kits_in_magic", Code::Flag), "When off, try the next healing method in magic mode."),
     port("recharge/kits-potions/peace-mode-for-kits", Bind::Engine("heal.peace_for_kits", Code::Flag), "As in RynthAi, the stance stays while combat holds it because no heal is landing."),
     port("recharge/kits-potions/use-potions", Bind::Engine("heal.use_potions", Code::Flag), "When off, Auto-Heal never uses potions."),
-    port("recharge/kits-potions/kit-min-success", Bind::Engine("heal.min_chance", Code::Num), "Stamina kits have their own line."),
+    port("recharge/kits-potions/kit-min-success", Bind::Engine("heal.min_chance", Code::Num), "Stamina kits use a separate threshold."),
     port("recharge/kits-potions/stamina-kit-min-success", Bind::Engine("heal.stamina_kit_min_chance", Code::Num), "Skip stamina kits with a success chance below this threshold."),
-    port("recharge/heal-others-fellowship-members/heal-others", Bind::Engine("heal.heal_others", Code::Flag), "Disabled by default. Heal Others also applies to your characters on other local clients."),
+    port("recharge/heal-others-fellowship-members/heal-others", Bind::Engine("heal.heal_others", Code::Flag), "Heal Others also applies to your characters on other local clients. Disabled by default."),
     pinned("recharge/heal-others-fellowship-members/heal-others-at", Setting::HealOthers, ""),
     pinned("recharge/heal-others-fellowship-members/re-stam-others-at", Setting::RestamOthers, ""),
     pinned("recharge/heal-others-fellowship-members/infuse-others-at", Setting::InfuseOthers, ""),
@@ -357,12 +359,19 @@ pub static PORTS: &[Port] = &[
     port("spell-combat/attack-spell-shapes-default-monster/use-rings-when-monsters-crowd", Bind::Engine("shape.ring", Code::Flag), SHAPE),
     port("spell-combat/attack-spell-shapes-default-monster/use-walls-when-monsters-line-up", Bind::Engine("shape.wall", Code::Flag), SHAPE),
     port("spell-combat/attack-spell-shapes-default-monster/per-monster", Bind::Open(WindowId::Monsters), "Open the Monsters window."),
+    port("spell-combat/void-magic-debuffs-default-monster/corrosion", Bind::Engine("debuff.corrosion", Code::Flag), VOID_DEBUFF),
+    port("spell-combat/void-magic-debuffs-default-monster/corruption", Bind::Engine("debuff.corruption", Code::Flag), VOID_DEBUFF),
+    port("spell-combat/void-magic-debuffs-default-monster/destructive-curse", Bind::Engine("debuff.destructive", Code::Flag), VOID_DEBUFF),
+    port("spell-combat/void-magic-debuffs-default-monster/weakening-curse", Bind::Engine("debuff.weaken", Code::Flag), VOID_DEBUFF),
+    port("spell-combat/void-magic-debuffs-default-monster/festering-curse", Bind::Engine("debuff.festering", Code::Flag), VOID_DEBUFF),
+    port("spell-combat/void-magic-debuffs-default-monster/other-debuffs", Bind::Open(WindowId::Monsters), ""),
     port("spell-combat/ring-spell-override/min-ring-targets", Bind::Engine("combat.ring_targets", Code::Num), ""),
     pinned("spell-combat/blast-spell-override/blast-range-yd", Setting::Blast, COMBAT_METRES),
     port("spell-combat/blast-spell-override/min-blast-targets", Bind::Engine("combat.blast_targets", Code::Num), ""),
     port("spell-combat/wall-spell-override/wall-range-yd", Bind::Engine("combat.wall_range", Code::Num), COMBAT_METRES),
     port("spell-combat/wall-spell-override/min-wall-targets", Bind::Engine("combat.wall_targets", Code::Num), ""),
     port("spell-combat/casting/attack-spell-delay-ms", Bind::Engine("combat.spell_delay_ms", Code::Num), "This interval also applies to debuffs. The maximum delay for the first spell against a new target is 300 ms."),
+    port("spell-combat/casting/stuck-cast-break-ms", Bind::Engine("buff.stuck_cast_break_ms", Code::Num), "Applies to healing, buffing and attack spells. Ring spells allow extra time because they take longer to cast."),
     port("spell-combat/casting/cast-dispel-self", Bind::Engine("heal.cast_dispel_self", Code::Flag), "Auto-Heal casts this after restoring your vitals and before healing others, as in VTank. RynthAi only stores it for metas."),
     port("spell-combat/casting/use-dispel-items", Bind::Engine("heal.use_dispel_items", Code::Flag), "Auto-Heal uses these after Cast Dispel Self, as in VTank. RynthAi only stores them for metas."),
     // Ranges.
@@ -452,7 +461,7 @@ pub static PORTS: &[Port] = &[
     port(
         "navigation/doors/auto-unlock-doors",
         Bind::Hunt(HuntField::Walking(Tune::UnlockDoors)),
-        "Up to four keys in your packs are tried on a locked door, then three lockpicks, on a route, the Dungeon Patrol and a hunt, before the way round it.",
+        "During navigation, patrols and hunts, try up to four keys from your packs and three lockpicks before looking for a path around a locked door.",
     ),
     port(
         "navigation/use-when-passing/objects",
@@ -467,7 +476,7 @@ pub static PORTS: &[Port] = &[
     port(
         "navigation/doors/attack-through-doors",
         Bind::Engine("hunt.attack_through_doors", Code::Flag),
-        "A locked door gets no key or lockpick from it. Auto-Unlock Doors tries those on a walk.",
+        "Attack Through Doors does not use keys or lockpicks. Enable Auto-Unlock Doors to use them while navigating.",
     ),
     port(
         "navigation/dungeon-patrol/coverage",
@@ -561,7 +570,7 @@ pub static PORTS: &[Port] = &[
     port(
         "navigation/nav-marker-display/guide-line",
         Bind::Client(Client::Mark(MarkField::Guide)),
-        "Off at first. Pyreal draws it as a trail like the one between the route's points, to the next point however far it is when both ends are outdoors, laid on the land there.",
+        "Draw a ground trail to the next route point. When both endpoints are outdoors, the trail extends to the point at any distance and follows the path around obstacles. Disabled by default.",
     ),
     port(
         "navigation/nav-marker-display/show-terrain-passability",
@@ -639,7 +648,7 @@ pub static PORTS: &[Port] = &[
     port("buffing/top/use-fellowship-buffs-in-a-fellowship", Bind::Engine("buff.fellowship", Code::Flag), "Off until turned on, since the buffs land on other players."),
     port("buffing/top/buffs-left-out", Bind::Press(Press::BuffsLeftOut), ""),
     port("buffing/top/buff-spell-interval-ms", Bind::Engine("buff.cast_interval_ms", Code::Num), ""),
-    port("buffing/top/use-buff-items", Bind::Engine("buff.use_items", Code::Flag), "Items are used only while Auto-Buff is on and out of a fight."),
+    port("buffing/top/use-buff-items", Bind::Engine("buff.use_items", Code::Flag), "Auto-Buff uses these items only when enabled and outside combat."),
     port("buffing/top/buff-with-the-best-melee-defense-wand", Bind::Engine("buff.wand_defense", Code::Flag), "A caster whose melee defense isn't known until it is looked at counts as none."),
     port("buffing/buff-bot/buff-players-who-ask-by-tell", Bind::Engine("buffbot.enabled", Code::Flag), "Buff Bot and Trade Shop each send at most one reply every 1.2 seconds. Server restrictions may apply."),
     port("buffing/buff-bot/keyword", Bind::Engine("buffbot.keyword", Code::Text), ""),
@@ -684,7 +693,7 @@ pub static PORTS: &[Port] = &[
     rynth_press("looting/looter/start-chest-looter", Press::Word(&["itemtool", "chest", "start"]), ""),
     rynth_press("looting/looter/stop-chest-looter", Press::Word(&["itemtool", "chest", "stop"]), ""),
     port("looting/top/loot-profile", Bind::Loot(LootField::Profile), "The first choice is Pyreal's Keep marks only, with no profile."),
-    port("looting/top/pickup-with-macro-off", Bind::Engine("rynth.pickup_chests", Code::Flag), "It only takes, by the looter's rules, from a chest you open while Looting is off."),
+    port("looting/top/pickup-with-macro-off", Bind::Engine("rynth.pickup_chests", Code::Flag), "Applies only to chests you open while Looting is off. The looter follows your loot rules."),
     port("looting/top/leave-the-chest-open", Bind::Engine("rynth.pickup_leave_open", Code::Flag), ""),
     port("looting/top/enable-looting", Bind::Feature(BotFeature::Loot), "Auto-Loot's switch."),
     rynth("looting/top/boost-loot-priority", "rynth.boost", Code::Flag, ""),
@@ -698,7 +707,7 @@ pub static PORTS: &[Port] = &[
     rynth("looting/loot-by-name/radius-yd", "rynth.loot_name_radius_yards", Code::Num, ""),
     rynth("looting/corpse-ownership/loot-from", "rynth.loot_from", Code::Words(&["my kills", "fellowship", "all corpses"]), ""),
     rynth("looting/corpse-ownership/recover-my-corpse", "rynth.own_corpse", Code::Flag, ""),
-    port("looting/corpse-ownership/travel-back-to-my-corpse", Bind::Engine("safe.travel_back", Code::Flag), "It works with Keep Hunting After Death on or off. With it off, the macro goes on from the corpse with whatever is on."),
+    port("looting/corpse-ownership/travel-back-to-my-corpse", Bind::Engine("safe.travel_back", Code::Flag), "Travel Back To My Corpse works independently of Keep Hunting After Death. If Keep Hunting After Death is off, other enabled features resume at the corpse."),
     port("looting/corpse-ownership/where-is-my-corpse", Bind::Press(Press::MarkCorpse), "Open the map and set a waypoint at your last recorded outdoor corpse location.").caption("Mark on map"),
     port("looting/corpse-ownership/go-to-my-corpse", Bind::Press(Press::GoToCorpse), "Navigate plans and follows a single route to the recorded corpse location. Available only for outdoor deaths."),
     port("looting/corpse-ownership/stop-going-to-my-corpse", Bind::Press(Press::StopCorpse), ""),

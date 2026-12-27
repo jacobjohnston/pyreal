@@ -181,6 +181,8 @@ pub struct Observation {
     pub airborne: bool,
     /// The character walks or runs: the client sends no shot until it stands.
     pub on_foot: bool,
+    /// The engine's cast the server has yet to answer, and once more as its answer comes.
+    pub open_cast: Option<crate::stuck_cast::OpenCast>,
     /// The client is recalling the character after a death: nothing new starts until it lands.
     pub recalling: bool,
     /// The player's own trip from the interface's Travel is under way: automation waits until a
@@ -266,6 +268,7 @@ impl Default for Observation {
             portal_too_soon: false,
             airborne: false,
             on_foot: false,
+            open_cast: None,
             recalling: false,
             travelling: false,
             fight: Fight::None,
@@ -321,6 +324,10 @@ pub trait World {
     fn peace(&mut self);
     /// Get unstuck: back up, turn and jump.
     fn unstick(&mut self);
+    /// Turn at once to face `heading`, degrees clockwise from north.
+    fn face(&mut self, _heading: f32) {}
+    /// Jump in place, which breaks a cast the server is stuck on.
+    fn jump(&mut self) {}
     /// Walk or run back to `place`.
     fn go_to(&mut self, place: &Place);
     /// Recall to the character's bound place; whether it could.
