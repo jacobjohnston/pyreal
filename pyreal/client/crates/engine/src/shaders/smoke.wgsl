@@ -275,7 +275,8 @@ fn smokes_volume(in: PuffOut) -> vec4<f32> {
     let first = p.material & 0x7FFFu;
     let all = (p.material >> 15u) & 0xFFu;
     let count = puff_count(first, all);
-    let fk = smokes_kind(select((p.material >> 23u) & 31u, PUFF_ONLY, PUFF_ONLY != PUFF_KINDS));
+    let kind = select((p.material >> 23u) & PUFF_KINDS, PUFF_ONLY, PUFF_ONLY != PUFF_KINDS);
+    let fk = smokes_kind(kind);
     let eye = frame.camera.xyz;
     let dir = normalize(in.world - eye);
     let px = in.clip.xy;
@@ -299,7 +300,7 @@ fn smokes_volume(in: PuffOut) -> vec4<f32> {
     var tint_w = 0.0;
     var aged = 0.0;
     // A crown's stream is bent out of its balls (`crown_at`): those it may reach are gathered.
-    let crown = ((p.material >> 23u) & PUFF_KINDS) == SMOKES_CROWN;
+    let crown = kind == SMOKES_CROWN;
     for (var k = 0u; k < count && n_near < SMOKES_NEAR; k++) {
         var b = smokes_ball(first + k);
         if (crown) {
@@ -350,7 +351,7 @@ fn smokes_volume(in: PuffOut) -> vec4<f32> {
     // Laid out from where the body stands, which moves only as it does.
     // A whirl's axis, from its first puff (the same in all of them).
     var axis = vec3<f32>(0.0);
-    if (((p.material >> 23u) & PUFF_KINDS) == SMOKES_WHIRLING) {
+    if (kind == SMOKES_WHIRLING) {
         axis = vec3<f32>(particles[first].m1.y, particles[first].m2.z, particles[first].m2.x);
     }
     let f = SmokesField(puff_body(first), fk, smokes_cs(time * fk.swirl), cells, carried, 0.0, size, albedo, axis,
