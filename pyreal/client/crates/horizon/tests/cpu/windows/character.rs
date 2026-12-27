@@ -488,6 +488,74 @@ fn the_skill_credits_tooltip_names_the_next_credit_level() {
 }
 
 /// Near the cap the "+10" buys fewer than ten, and its tooltip says how many.
+/// Press the "+1" of `row`, right of its stop: the raises asked for.
+fn press_raise(h: &mut Harness, state: &GameState, row: Rect) -> Vec<UiRequest> {
+    h.move_to(row.right() + 20.0, row.y + row.h / 2.0);
+    h.frame(state);
+    h.press();
+    let mut sent = h.frame(state).requests;
+    h.release();
+    sent.extend(h.frame(state).requests);
+    sent.retain(|r| {
+        matches!(
+            r,
+            UiRequest::TrainAttribute { .. }
+                | UiRequest::TrainAttribute2nd { .. }
+                | UiRequest::TrainSkill { .. }
+        )
+    });
+    sent
+}
+
+#[test]
+fn a_raise_waits_for_its_new_price_whatever_the_row_shows_meanwhile() {
+    let mut state = character();
+    state.unassigned_xp = 1_000_000;
+    for row in &mut state.stats {
+        row.cost = 100;
+    }
+    state.skills.iter_mut().for_each(|s| s.cost = 100);
+    // Strength, Health and the first skill.
+    for (skills, at) in [(false, 0), (false, 1), (true, 0)] {
+        let mut state = state.clone();
+        let mut h = opened(&state);
+        if skills {
+            to_skills(&mut h, &state);
+        }
+        let row = rows(&h)[at];
+        assert_eq!(press_raise(&mut h, &state, row).len(), 1, "{row:?}");
+        // Health spent and a spell ending change the values, and the price is still the old one.
+        state.stats[0].shown = "100".into();
+        state.stats[1].shown = "90 / 130".into();
+        state.skills.iter_mut().for_each(|s| s.value -= 5);
+        assert!(press_raise(&mut h, &state, row).is_empty(), "{row:?}");
+        // The answer brings the next price.
+        state.stats.iter_mut().for_each(|r| r.cost = 120);
+        state.skills.iter_mut().for_each(|s| s.cost = 120);
+        assert_eq!(press_raise(&mut h, &state, row).len(), 1, "{row:?}");
+        // With no answer the row opens again after a while.
+        h.ui.time += 4.0;
+        assert_eq!(press_raise(&mut h, &state, row).len(), 1, "{row:?}");
+    }
+}
+
+#[test]
+fn raising_another_row_leaves_the_first_still_waiting() {
+    let mut state = character();
+    state.unassigned_xp = 1_000_000;
+    state.stats.iter_mut().for_each(|r| r.cost = 100);
+    let mut h = opened(&state);
+    let (strength, health) = (rows(&h)[0], rows(&h)[1]);
+    assert_eq!(press_raise(&mut h, &state, health).len(), 1);
+    assert_eq!(press_raise(&mut h, &state, strength).len(), 1);
+    assert!(press_raise(&mut h, &state, health).is_empty());
+    assert!(press_raise(&mut h, &state, strength).is_empty());
+    // Health's answer opens Health alone.
+    state.stats[1].cost = 120;
+    assert!(press_raise(&mut h, &state, strength).is_empty());
+    assert_eq!(press_raise(&mut h, &state, health).len(), 1);
+}
+
 #[test]
 fn the_raise_by_ten_tooltip_says_how_many_it_buys_near_the_cap() {
     let state = GameState {

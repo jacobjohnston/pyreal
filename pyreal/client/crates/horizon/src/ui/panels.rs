@@ -863,8 +863,8 @@ pub struct Windows {
     pub exploration: crate::ui::exploration::Exploration,
     pub exploration_shown: bool,
     exploration_view: exploration_tab::View,
-    /// The row whose raise is waiting for the game's answer: its key, what it showed, and when.
-    raise_wait: Option<((bool, u32), String, f64)>,
+    /// The rows whose raises are waiting for the game's answer, by key: the price then, and when.
+    raise_wait: std::collections::BTreeMap<(bool, u32), (u32, f64)>,
     /// The skill whose training is being asked.
     train_asked: Option<stats::TrainAsked>,
     /// How far the skills list is scrolled.

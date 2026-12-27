@@ -117,20 +117,17 @@ pub(super) fn footer_top(p: &Painter<'_>, area: Rect) -> f32 {
 }
 
 impl Windows {
-    /// Whether the row keyed `key` is still waiting for the answer to a raise, given what it
-    /// shows now.
-    fn raising(&mut self, ctx: &Ctx<'_>, key: (bool, u32), shown: &str) -> bool {
-        match &self.raise_wait {
-            Some((k, was, at)) if *k == key => {
-                if was != shown || ctx.time - at > RAISE_WAIT {
-                    self.raise_wait = None;
-                    false
-                } else {
-                    true
-                }
-            }
-            _ => false,
+    /// Whether the row keyed `key` is still waiting for the answer to a raise, given its price
+    /// now. The value it shows also changes with spells and a vital's use.
+    fn raising(&mut self, ctx: &Ctx<'_>, key: (bool, u32), cost: u32) -> bool {
+        let waiting = self
+            .raise_wait
+            .get(&key)
+            .is_some_and(|(was, at)| *was == cost && ctx.time - at <= RAISE_WAIT);
+        if !waiting {
+            self.raise_wait.remove(&key);
         }
+        waiting
     }
 
     /// The "+1" and "+10" buttons at the end of a row: `Some(ten)` when one is pressed. `ten` is
@@ -224,7 +221,7 @@ impl Windows {
                 self.tip = Some((row.name.clone(), lines));
             }
             let key = (row.vital, row.wire);
-            let waiting = self.raising(ctx, key, &row.shown);
+            let waiting = self.raising(ctx, key, row.cost);
             if let Some(ten) = self.raise_buttons(
                 p,
                 ctx,
@@ -248,7 +245,7 @@ impl Windows {
                         xp,
                     }
                 });
-                self.raise_wait = Some((key, row.shown.clone(), ctx.time));
+                self.raise_wait.insert(key, (row.cost, ctx.time));
             }
             y += 26.0 * k;
         }
@@ -362,7 +359,7 @@ impl Windows {
                 self.tip = Some((s.name.clone(), lines));
             }
             let key = (true, 0x1000 + s.id);
-            let waiting = self.raising(ctx, key, &shown);
+            let waiting = self.raising(ctx, key, s.cost);
             if s.training >= 2 {
                 if let Some(ten) = self.raise_buttons(
                     p,
@@ -379,7 +376,7 @@ impl Windows {
                         skill: s.id,
                         xp: if ten { s.cost_10 } else { s.cost },
                     });
-                    self.raise_wait = Some((key, shown, ctx.time));
+                    self.raise_wait.insert(key, (s.cost, ctx.time));
                 }
             } else {
                 // Training an untrained skill costs credits; the game asks before it spends
@@ -393,7 +390,6 @@ impl Windows {
                         credits: s.cost,
                         name: s.name.clone(),
                         key,
-                        shown,
                     });
                 }
                 if ctx.input.hover(&b) && s.cost > 0 {
@@ -421,7 +417,6 @@ impl Windows {
             credits,
             name,
             key,
-            shown,
         }) = self.train_asked.clone()
         else {
             return;
@@ -437,7 +432,7 @@ impl Windows {
             if b == 0 {
                 out.requests
                     .push(UiRequest::TrainSkillAdvancementClass { skill, credits });
-                self.raise_wait = Some((key, shown, ctx.time));
+                self.raise_wait.insert(key, (credits, ctx.time));
             }
         }
     }
@@ -516,15 +511,14 @@ pub(crate) fn train_tip(cost: u32, have: i64, next: NextSkillCredit) -> Vec<Stri
     lines
 }
 
-/// A skill whose training is being asked: its id, credits and name, and its row's key and value
-/// for the raise wait.
+/// A skill whose training is being asked: its id, credits and name, and its row's key for the
+/// raise wait.
 #[derive(Debug, Clone)]
 pub(super) struct TrainAsked {
     skill: u32,
     credits: u32,
     name: String,
     key: (bool, u32),
-    shown: String,
 }
 
 /// Show Skill Formulas' lines under a skill's value: how attributes make its base, and what they
