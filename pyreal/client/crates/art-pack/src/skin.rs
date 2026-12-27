@@ -247,11 +247,26 @@ impl Slot {
 impl Clip {
     /// Lays its sample at `t` seconds over `locals` (each node's translation, rotation, scale).
     pub fn sample(&self, t: f32, locals: &mut [(Vec3, Quat, Vec3)]) {
+        self.sample_by(|_| t, locals);
+    }
+
+    /// [`Self::sample`] with each channel gone round at its own last key.
+    pub fn sample_looped(&self, t: f32, locals: &mut [(Vec3, Quat, Vec3)]) {
+        self.sample_by(
+            |c| match c.times.last() {
+                Some(&end) if end > 0.0 => t.rem_euclid(end),
+                _ => 0.0,
+            },
+            locals,
+        );
+    }
+
+    fn sample_by(&self, when: impl Fn(&Channel) -> f32, locals: &mut [(Vec3, Quat, Vec3)]) {
         for c in &self.channels {
             let Some(l) = locals.get_mut(usize::from(c.node)) else {
                 continue;
             };
-            let v = c.at(t);
+            let v = c.at(when(c));
             match c.path {
                 ChannelPath::Translation => l.0 = v.truncate(),
                 ChannelPath::Rotation => l.1 = Quat::from_vec4(v).normalize(),

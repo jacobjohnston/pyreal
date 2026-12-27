@@ -150,7 +150,7 @@ fn hit_light(dir: vec3<f32>, hit: RayIntersection, level: f32, fill: vec3<f32>) 
             let facing = max(dot(n, to / d), 0.0);
             if ((l.flags & 256u) == 0u && has(F_PHYSICAL)) {
                 // Outdoors, the same light the lamp throws directly.
-                outdoors += outdoor_lamp(l, d) * outdoor_lamp_scale() * facing * lamp_copies(l);
+                outdoors += outdoor_lamp(l, d) * outdoor_lamp_scale() * facing * lamp_copies(l) * hour_share(l);
             } else {
                 // A room's lamp as it lights the room directly, held to its colour.
                 e += room_lamp(l, dot(to, to)) * facing * lamp_copies(l);

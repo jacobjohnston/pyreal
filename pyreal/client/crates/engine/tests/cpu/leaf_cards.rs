@@ -67,6 +67,7 @@ fn cards(cutoff: Option<f32>, repeats: f32) -> PackLod {
             vertices: vertices.into(),
             indices: vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7].into(),
             material,
+            piece: None,
         }],
         views: None,
         shadows_only: false,

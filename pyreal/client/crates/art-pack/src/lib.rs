@@ -48,6 +48,7 @@ pub mod materials;
 pub mod packed;
 pub mod shared;
 pub mod skin;
+pub mod waking;
 
 pub use shared::Shared;
 
@@ -131,6 +132,9 @@ pub struct PackPrimitive {
     pub indices: Shared<u32>,
     /// How it is drawn.
     pub material: PackMaterial,
+    /// The piece of a model that wakes it moves with, by place in [`waking::Waking::pieces`]; none
+    /// for one that stands still.
+    pub piece: Option<u16>,
 }
 
 /// One level of detail.
@@ -181,6 +185,8 @@ pub struct PackModel {
     pub lights: Vec<pyreal_assets::art_pack::ManifestLight>,
     /// Its own fountain water, from its nearest level's glTF ([`gltf::Fountain`]).
     pub fountain: Option<gltf::Fountain>,
+    /// Its dull, waking and glowing states, from its nearest level's animations.
+    pub waking: Option<Arc<waking::Waking>>,
     /// Who made it, with what, and under which license.
     pub credit: Credit,
 }
@@ -1434,12 +1440,37 @@ impl ArtPack {
             let mut lods = Vec::with_capacity(entry.lods.len());
             let mut failed = None;
             let mut fountain = None;
+            let mut waking = None;
             for lod in &entry.lods {
                 let read_model = reader.file(&lod.file).and_then(|json| {
-                    if lods.is_empty() {
+                    let near = lods.is_empty();
+                    if near {
                         fountain = gltf::fountain(&json);
                     }
-                    gltf::decode(&json, &lod.file, &mut |p| reader.file(p))
+                    let wakes = near && gltf::may_wake(&json);
+                    // Its buffers kept for its states: each file is read, and hashed, once.
+                    let mut buffers: HashMap<String, Vec<u8>> = HashMap::new();
+                    let primitives = gltf::decode(&json, &lod.file, &mut |p| {
+                        let bytes = reader.file(p)?;
+                        if wakes {
+                            buffers.insert(p.to_owned(), bytes.clone());
+                        }
+                        Ok(bytes)
+                    })?;
+                    if wakes {
+                        let made = gltf::waking(&json, &lod.file, &mut |p| {
+                            buffers
+                                .get(p)
+                                .cloned()
+                                .ok_or_else(|| format!("{p}: not read"))
+                        });
+                        // One whose states do not read is drawn whole, as it rests.
+                        match made {
+                            Ok(w) => waking = w.map(Arc::new),
+                            Err(e) => problems.push(format!("{label}: {e}")),
+                        }
+                    }
+                    Ok(primitives)
                 });
                 match read_model {
                     Ok(primitives) => lods.push((lod, primitives)),
@@ -1517,6 +1548,7 @@ impl ArtPack {
                             vertices: p.vertices.into(),
                             indices: p.indices.into(),
                             material,
+                            piece: waking.as_ref().and_then(|w| w.piece_of(&p.under)),
                         }),
                         Err(e) => {
                             broken = Some(e);
@@ -1554,6 +1586,7 @@ impl ArtPack {
                 blocks: entry.blocks.clone(),
                 lights: entry.lights.clone(),
                 fountain,
+                waking,
                 credit: entry.credit.clone(),
             });
         }
@@ -2895,6 +2928,7 @@ mod tests {
             blocks: Vec::new(),
             lights: Vec::new(),
             fountain: None,
+            waking: None,
             credit: Credit::default(),
         };
         let top = ArtPack {
@@ -2934,6 +2968,7 @@ mod tests {
             blocks: Vec::new(),
             lights: Vec::new(),
             fountain: None,
+            waking: None,
             credit: Credit::default(),
         };
         let pack = ArtPack {
@@ -2989,6 +3024,7 @@ mod tests {
             blocks: Vec::new(),
             lights: Vec::new(),
             fountain: None,
+            waking: None,
             credit: Credit::default(),
         };
         let december = pyreal_assets::art_pack::Dated {
@@ -3061,6 +3097,7 @@ mod tests {
             blocks,
             lights: Vec::new(),
             fountain: None,
+            waking: None,
             credit: Credit::default(),
         };
         let bookcase = DataId(0x0200_0183);
@@ -3114,6 +3151,7 @@ mod tests {
             blocks: Vec::new(),
             lights: Vec::new(),
             fountain: None,
+            waking: None,
             credit: Credit::default(),
         };
         let pine = DataId(0x0200_0BC9);
@@ -3154,6 +3192,7 @@ mod tests {
             blocks: Vec::new(),
             lights: Vec::new(),
             fountain: None,
+            waking: None,
             credit: Credit::default(),
         };
         let pine = DataId(0x0200_0BC9);
@@ -3238,6 +3277,7 @@ mod tests {
                         coverage: false,
                         mirror: None,
                     },
+                    piece: None,
                 }],
                 views: None,
                 shadows_only: false,
@@ -3252,6 +3292,7 @@ mod tests {
             blocks: Vec::new(),
             lights: Vec::new(),
             fountain: None,
+            waking: None,
             credit: Credit::default(),
         };
         let sway = |id, wind| pyreal_assets::art_pack::ManifestSway {

@@ -31,6 +31,8 @@ struct Lamp {
 const LAMP_BEAM: u32 = 524288u;
 // A room's own authored lamp (`lamps::LampKind::Authored`, bit 20).
 const LAMP_AUTHORED: u32 = 1048576u;
+// A pack's light of a colour no lamp burns (`lamps::warm`, bit 21), lit in it at its brightness.
+const LAMP_COLOURED: u32 = 2097152u;
 
 // Where lamp `l` lights `p` from: its place, or a beam's rod's nearest point.
 // How many lamps alike in one place `l` stands for (`lamps::merge_copies`).
@@ -119,6 +121,8 @@ const PORTAL_LAMP: f32 = 0.5;
 const BEAM_LAMP: f32 = 0.025;
 // A held thing's light's share of its kind's outdoors (`glow::HELD_SHARE`).
 const HELD_SHARE: f32 = 0.25;
+// The candela, scene units, a pack's coloured light is as bright as its other lamps from: 30 lumens.
+const COLOURED_FULL: f32 = 2.39e-4;
 const OUTDOOR_CORE: f32 = 0.6;
 // A strike's lamp's intensity (the client's units) that lights as a bright lamp does.
 const LIGHTNING_UNITS: f32 = 40.0;
@@ -154,7 +158,7 @@ fn outdoor_colour(l: Lamp) -> vec3<f32> {
         return toward(retail.rgb / top, FIRE, 0.6);
     } else if ((l.flags & 255u) == 2u) {
         return EMBER;
-    } else if (magic(l)) {
+    } else if (magic(l) || (l.flags & LAMP_COLOURED) != 0u) {
         // Its own colour as paled, not lamplight's.
         return l.colour / max(max(l.colour.r, max(l.colour.g, l.colour.b)), 1e-8);
     }
@@ -187,6 +191,10 @@ fn outdoor_lamp(l: Lamp, d: f32) -> vec3<f32> {
         // A soft glow round it, as neither retail nor the old renderer lit the ground with one.
         bright = 0.25;
         reach = clamp(falloff, 3.0, 6.0);
+    } else if ((l.flags & LAMP_COLOURED) != 0u) {
+        // As bright as its lumens up to a pack lamp's, and by how much of it shows.
+        let candela = max(l.colour.r, max(l.colour.g, l.colour.b));
+        bright *= min(l.intensity, candela / COLOURED_FULL);
     }
     if ((l.flags & 16384u) != 0u) {
         // A strike of lightning: as bright as its flash, for a moment.
@@ -216,6 +224,15 @@ fn outdoor_share(l: Lamp) -> f32 {
 fn outdoor_lamp_scale() -> f32 {
     let lin_base = pow(min(frame.ambient.rgb, vec3<f32>(1.0)), vec3<f32>(2.2));
     return OUTDOOR_GAIN * luma(frame.sky_light.rgb) / max(luma(lin_base), 1e-6);
+}
+
+// The share of a pack's coloured light that shows by day: it tints the shade and leaves it shade.
+const COLOURED_DAY: f32 = 0.08;
+
+// How much of an outdoor lamp's light the hour leaves it: all but a pack's coloured one's.
+fn hour_share(l: Lamp) -> f32 {
+    let day = smoothstep(0.05, 0.4, saturate(frame.sun_dir.w));
+    return select(1.0, mix(1.0, COLOURED_DAY, day), (l.flags & LAMP_COLOURED) != 0u);
 }
 
 // The share of the brightest outdoor lamp's light a metre off that the day leaves it over the

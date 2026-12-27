@@ -17,6 +17,8 @@ use pyreal_assets::art_pack::Mirror;
 use pyreal_primitives::DataId;
 use serde_json::Value;
 
+use crate::skin::{Channel, ChannelPath, Clip, Interpolation, RigNode};
+
 /// The most node instances a model's tree is walked through.
 const MAX_NODE_VISITS: usize = 1 << 16;
 
@@ -34,6 +36,8 @@ pub struct Primitive {
     pub indices: Vec<u32>,
     /// How it is drawn.
     pub material: Material,
+    /// The names of the nodes it hangs under, its own first; a node without one is left out.
+    pub under: Vec<String>,
 }
 
 /// A metallic-roughness material, its pictures named by path relative to the pack.
@@ -796,11 +800,13 @@ pub fn decode(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let mut stack: Vec<(usize, Mat4, u32)> =
-        roots.into_iter().map(|n| (n, Mat4::IDENTITY, 0)).collect();
+    let mut stack: Vec<(usize, Mat4, u32, Vec<String>)> = roots
+        .into_iter()
+        .map(|n| (n, Mat4::IDENTITY, 0, Vec::new()))
+        .collect();
     let mut out = Vec::new();
     let mut visits = 0usize;
-    while let Some((n, parent, depth)) = stack.pop() {
+    while let Some((n, parent, depth, mut under)) = stack.pop() {
         if depth > 64 {
             return Err(format!("{at}: the node tree is deeper than 64"));
         }
@@ -813,10 +819,13 @@ pub fn decode(
         }
         let node = nodes.get(n).ok_or_else(|| format!("{at}: no node {n}"))?;
         let world = parent * local(node);
+        if let Some(name) = node.get("name").and_then(Value::as_str) {
+            under.insert(0, name.to_owned());
+        }
         if let Some(children) = node.get("children").and_then(Value::as_array) {
             for c in children {
                 if let Some(c) = c.as_u64().and_then(|c| usize::try_from(c).ok()) {
-                    stack.push((c, world, depth + 1));
+                    stack.push((c, world, depth + 1, under.clone()));
                 }
             }
         }
@@ -961,37 +970,18 @@ pub fn decode(
                 vertices,
                 indices,
                 material: material(&doc, at, index(p, "material"))?,
+                under: under.clone(),
             });
         }
     }
     Ok(out)
 }
 
-/// The skinned body whose glTF text is `json`, at `at` in the pack: the first node with a mesh
-/// and a skin, its primitives in bind space (glTF's axes), its skeleton and its animations.
-///
-/// # Errors
-/// No skinned mesh, a primitive with no joints or weights, a joint past the skin's, or anything
-/// [`decode`] refuses.
-#[allow(clippy::too_many_lines)] // one pass over the skin, its mesh and its clips
-pub fn decode_skin(
-    json: &[u8],
-    at: &str,
-    read: &mut dyn FnMut(&str) -> Result<Vec<u8>, Refusal>,
-) -> Result<crate::skin::SkinModel, Refusal> {
-    use crate::skin::{
-        Channel, ChannelPath, Clip, Interpolation, Joint, Rig, RigNode, SkinModel, SkinPrimitive,
-    };
-    let (doc, buffers) = document(json, at, read)?;
-    let nodes = doc
-        .get("nodes")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+/// Every node of a document's `nodes`, parents before their children, and each one's place there.
+fn tree(nodes: &[Value], at: &str) -> Result<(Vec<RigNode>, Vec<u16>), Refusal> {
     if nodes.len() > usize::from(u16::MAX) {
         return Err(format!("{at}: more than {} nodes", u16::MAX));
     }
-    let read_accessor = |i: usize| accessor(&doc, &buffers, i).map_err(|e| format!("{at}: {e}"));
     // Parents, and an order with each parent before its children.
     let mut parent: Vec<Option<u16>> = vec![None; nodes.len()];
     for (k, n) in nodes.iter().enumerate() {
@@ -1043,6 +1033,180 @@ pub fn decode_skin(
             }
         })
         .collect();
+    Ok((rig_nodes, at_place))
+}
+
+/// The document's animations of its nodes, each node by its place in [`tree`].
+fn clips(
+    doc: &Value,
+    buffers: &[Vec<u8>],
+    at_place: &[u16],
+    at: &str,
+) -> Result<Vec<Clip>, Refusal> {
+    let read_accessor = |i: usize| accessor(doc, buffers, i).map_err(|e| format!("{at}: {e}"));
+    let mut clips = Vec::new();
+    for (k, a) in doc
+        .get("animations")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .enumerate()
+    {
+        let samplers = a.get("samplers").and_then(Value::as_array);
+        let mut channels = Vec::new();
+        let mut duration = 0.0f32;
+        for c in a
+            .get("channels")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice)
+        {
+            let target = c.get("target");
+            let path = match target.and_then(|t| t.get("path")).and_then(Value::as_str) {
+                Some("translation") => ChannelPath::Translation,
+                Some("rotation") => ChannelPath::Rotation,
+                Some("scale") => ChannelPath::Scale,
+                // Morph weights move no joint.
+                _ => continue,
+            };
+            let Some(node) = target
+                .and_then(|t| index(t, "node"))
+                .filter(|n| *n < at_place.len())
+            else {
+                continue;
+            };
+            let sampler = index(c, "sampler")
+                .and_then(|s| samplers?.get(s))
+                .ok_or_else(|| format!("{at}: animation {k} names a sampler it has not"))?;
+            let interpolation = match sampler.get("interpolation").and_then(Value::as_str) {
+                Some("STEP") => Interpolation::Step,
+                Some("CUBICSPLINE") => Interpolation::CubicSpline,
+                _ => Interpolation::Linear,
+            };
+            let (times, _) = read_accessor(
+                index(sampler, "input").ok_or_else(|| format!("{at}: a sampler with no times"))?,
+            )?;
+            let (values, _) = read_accessor(
+                index(sampler, "output")
+                    .ok_or_else(|| format!("{at}: a sampler with no values"))?,
+            )?;
+            let width = if path == ChannelPath::Rotation { 4 } else { 3 };
+            let per_key = if interpolation == Interpolation::CubicSpline {
+                3
+            } else {
+                1
+            };
+            if values.width != width || values.count != times.count * per_key {
+                return Err(format!(
+                    "{at}: animation {k} has keys that do not match its times"
+                ));
+            }
+            let values: Vec<Vec4> = values
+                .values
+                .chunks(width)
+                .map(|v| Vec4::new(v[0], v[1], v[2], v.get(3).copied().unwrap_or(0.0)))
+                .collect();
+            duration = duration.max(times.values.last().copied().unwrap_or(0.0));
+            channels.push(Channel {
+                node: at_place[node],
+                path,
+                interpolation,
+                times: times.values,
+                values,
+            });
+        }
+        let extra = |key: &str| {
+            a.get("extras")
+                .and_then(|e| e.get(key))
+                .and_then(Value::as_f64)
+                .map(|v| {
+                    #[allow(clippy::cast_possible_truncation)] // a model's own number
+                    let v = v as f32;
+                    v
+                })
+                .filter(|v| v.is_finite() && *v > 0.0)
+        };
+        clips.push(Clip {
+            name: a
+                .get("name")
+                .and_then(Value::as_str)
+                .map_or_else(|| format!("animation {k}"), str::to_owned),
+            duration,
+            channels,
+            stride: extra("stride"),
+            hit: extra("hit"),
+        });
+    }
+    Ok(clips)
+}
+
+/// Whether the glTF text `json` may have the states [`waking`] reads: few models do.
+#[must_use]
+pub fn may_wake(json: &[u8]) -> bool {
+    json.windows(8).any(|w| w == b"\"waking\"")
+}
+
+/// The states of the model whose glTF text is `json`, at `at` in the pack: `None` for a model with
+/// no animation named `waking` ([`crate::waking`]).
+///
+/// # Errors
+/// A moving node with no name of its own, or animations [`decode_skin`] refuses.
+pub fn waking(
+    json: &[u8],
+    at: &str,
+    read: &mut dyn FnMut(&str) -> Result<Vec<u8>, Refusal>,
+) -> Result<Option<crate::waking::Waking>, Refusal> {
+    let (doc, buffers) = document(json, at, read)?;
+    let named = |name: &str| {
+        doc.get("animations")
+            .and_then(Value::as_array)?
+            .iter()
+            .find(|a| a.get("name").and_then(Value::as_str) == Some(name))
+    };
+    let Some(wakes) = named("waking") else {
+        return Ok(None);
+    };
+    let nodes = doc
+        .get("nodes")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let (rig, at_place) = tree(&nodes, at)?;
+    let clips = clips(&doc, &buffers, &at_place, at)?;
+    let mut glows = vec![false; rig.len()];
+    for (k, n) in nodes.iter().enumerate() {
+        glows[usize::from(at_place[k])] = n
+            .get("extras")
+            .and_then(|e| e.get("glows"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    }
+    let glow = wakes.get("extras").and_then(|e| floats::<2>(e, "glow"));
+    crate::waking::Waking::new(rig, &glows, clips, glow)
+        .map(Some)
+        .map_err(|e| format!("{at}: {e}"))
+}
+
+/// The skinned body whose glTF text is `json`, at `at` in the pack: the first node with a mesh
+/// and a skin, its primitives in bind space (glTF's axes), its skeleton and its animations.
+///
+/// # Errors
+/// No skinned mesh, a primitive with no joints or weights, a joint past the skin's, or anything
+/// [`decode`] refuses.
+#[allow(clippy::too_many_lines)] // one pass over the skin, its mesh and its clips
+pub fn decode_skin(
+    json: &[u8],
+    at: &str,
+    read: &mut dyn FnMut(&str) -> Result<Vec<u8>, Refusal>,
+) -> Result<crate::skin::SkinModel, Refusal> {
+    use crate::skin::{Joint, Rig, SkinModel, SkinPrimitive};
+    let (doc, buffers) = document(json, at, read)?;
+    let nodes = doc
+        .get("nodes")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let (rig_nodes, at_place) = tree(&nodes, at)?;
+    let read_accessor = |i: usize| accessor(&doc, &buffers, i).map_err(|e| format!("{at}: {e}"));
     let (mesh, skin) = nodes
         .iter()
         .find_map(|n| Some((index(n, "mesh")?, index(n, "skin")?)))
@@ -1220,98 +1384,7 @@ pub fn decode_skin(
             material: material(&doc, at, index(p, "material"))?,
         });
     }
-    let mut clips = Vec::new();
-    for (k, a) in doc
-        .get("animations")
-        .and_then(Value::as_array)
-        .map_or(&[][..], Vec::as_slice)
-        .iter()
-        .enumerate()
-    {
-        let samplers = a.get("samplers").and_then(Value::as_array);
-        let mut channels = Vec::new();
-        let mut duration = 0.0f32;
-        for c in a
-            .get("channels")
-            .and_then(Value::as_array)
-            .map_or(&[][..], Vec::as_slice)
-        {
-            let target = c.get("target");
-            let path = match target.and_then(|t| t.get("path")).and_then(Value::as_str) {
-                Some("translation") => ChannelPath::Translation,
-                Some("rotation") => ChannelPath::Rotation,
-                Some("scale") => ChannelPath::Scale,
-                // Morph weights move no joint.
-                _ => continue,
-            };
-            let Some(node) = target
-                .and_then(|t| index(t, "node"))
-                .filter(|n| *n < nodes.len())
-            else {
-                continue;
-            };
-            let sampler = index(c, "sampler")
-                .and_then(|s| samplers?.get(s))
-                .ok_or_else(|| format!("{at}: animation {k} names a sampler it has not"))?;
-            let interpolation = match sampler.get("interpolation").and_then(Value::as_str) {
-                Some("STEP") => Interpolation::Step,
-                Some("CUBICSPLINE") => Interpolation::CubicSpline,
-                _ => Interpolation::Linear,
-            };
-            let (times, _) = read_accessor(
-                index(sampler, "input").ok_or_else(|| format!("{at}: a sampler with no times"))?,
-            )?;
-            let (values, _) = read_accessor(
-                index(sampler, "output")
-                    .ok_or_else(|| format!("{at}: a sampler with no values"))?,
-            )?;
-            let width = if path == ChannelPath::Rotation { 4 } else { 3 };
-            let per_key = if interpolation == Interpolation::CubicSpline {
-                3
-            } else {
-                1
-            };
-            if values.width != width || values.count != times.count * per_key {
-                return Err(format!(
-                    "{at}: animation {k} has keys that do not match its times"
-                ));
-            }
-            let values: Vec<Vec4> = values
-                .values
-                .chunks(width)
-                .map(|v| Vec4::new(v[0], v[1], v[2], v.get(3).copied().unwrap_or(0.0)))
-                .collect();
-            duration = duration.max(times.values.last().copied().unwrap_or(0.0));
-            channels.push(Channel {
-                node: at_place[node],
-                path,
-                interpolation,
-                times: times.values,
-                values,
-            });
-        }
-        let extra = |key: &str| {
-            a.get("extras")
-                .and_then(|e| e.get(key))
-                .and_then(Value::as_f64)
-                .map(|v| {
-                    #[allow(clippy::cast_possible_truncation)] // a model's own number
-                    let v = v as f32;
-                    v
-                })
-                .filter(|v| v.is_finite() && *v > 0.0)
-        };
-        clips.push(Clip {
-            name: a
-                .get("name")
-                .and_then(Value::as_str)
-                .map_or_else(|| format!("animation {k}"), str::to_owned),
-            duration,
-            channels,
-            stride: extra("stride"),
-            hit: extra("hit"),
-        });
-    }
+    let clips = clips(&doc, &buffers, &at_place, at)?;
     Ok(SkinModel {
         rig: Rig {
             nodes: rig_nodes,

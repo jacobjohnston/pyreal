@@ -633,6 +633,7 @@ fn quad(half: f32, foot: f32, top: f32, roughness: f32) -> PackPrimitive {
             coverage: false,
             mirror: None,
         },
+        piece: None,
     }
 }
 
@@ -703,6 +704,7 @@ mod tests {
                         alpha_cutoff: None,
                         ..quad(1.0, 0.0, 1.0, 1.0).material
                     },
+                    piece: None,
                 }],
                 views: None,
                 shadows_only: false,
@@ -717,6 +719,7 @@ mod tests {
             blocks: Vec::new(),
             lights: Vec::new(),
             fountain: None,
+            waking: None,
             credit: pyreal_assets::art_pack::Credit::default(),
         }
     }
