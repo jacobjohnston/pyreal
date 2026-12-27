@@ -386,7 +386,7 @@ fn a_row_s_tooltip_names_its_contact_its_repeat_and_what_to_mind() {
 fn the_clock_cells_tell_each_reset_and_the_player_s_own_time() {
     // 20:00 US Eastern is 17:00 US Pacific; the player's clock is US Central.
     let [day, marks, event] = clock_cells(WALL, -6 * 3_600);
-    assert_eq!((day.0, day.1.as_str()), ("Daily reset", "in 4h"));
+    assert_eq!((day.0, day.1.as_str()), ("Daily Reset", "in 4h"));
     assert_eq!(day.2[1], "That is 11:00 PM on your clock.");
     assert_eq!((marks.0, marks.1.as_str()), ("Double Marks", "in 1h"));
     assert_eq!(marks.2[1], "The next hour starts at 8:00 PM on your clock.");

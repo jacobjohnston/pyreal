@@ -6422,7 +6422,7 @@ fn draw_the_quest_timer_views_for_a_person_to_look_at() {
 
 /// Not a claim: the Dailies view of the DreamWeave window's Quests page, its timers read from a
 /// made-up answer to `/myquests`, into `<PYREAL_UI_SHOTS>/dailies-*.png`: a row's tooltip, the
-/// list from its top, scrolled on to its end, and Ready now; and the Journal on DreamWeave.
+/// list from its top, scrolled on to its end, and Ready Now; and the Journal on DreamWeave.
 #[test]
 #[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
 fn draw_the_dreamweave_dailies_for_a_person_to_look_at() {
@@ -6562,7 +6562,7 @@ fn draw_the_dreamweave_dailies_for_a_person_to_look_at() {
         h.ui.windows
             .dailies_parts()
             .iter()
-            .find(|(n, _)| n.starts_with("Ready now"))
+            .find(|(n, _)| n.starts_with("Ready Now"))
             .map(|(_, r)| *r)
             .expect("the view");
     h.move_to(ready.x + ready.w / 2.0, ready.y + ready.h / 2.0);
@@ -7069,6 +7069,88 @@ fn draw_the_health_bars_over_a_creature_for_a_person_to_look_at() {
         Some(Spot::at(p.x, p.y))
     });
     write(&dir.join("health-bars.png"), &h, &art);
+}
+
+/// Not a claim: the health DreamWeave sends, read from its bytes, over the screenshot library's
+/// `graveyard-candles` monsters with All Nearby, into `<PYREAL_UI_SHOTS>/sent-healths.png`: the
+/// Champion selected with the server's own answer for it, a rat never named and so full, the
+/// others hurt. `PYREAL_UI_BACKDROP` puts that shot at 1920x1080 under them.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS"]
+fn draw_the_healths_dreamweave_sends_for_a_person_to_look_at() {
+    use pyreal_horizon::draw::{Rect, Spot};
+    use pyreal_horizon::ui::awareness::{HealthBars, Settings};
+    use pyreal_horizon::ui::game::{BlipKind, Nameplate, Relation, Target};
+    use pyreal_primitives::ObjectId;
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS").filter(|v| !v.is_empty()) else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let mut h = Harness::with_built_in_art();
+    let art = Arc::clone(&h.ui.art);
+    // Each monster, where its head is in the shot, and its percent as sent.
+    let monsters: [(&str, f32, f32, Option<u8>); 5] = [
+        ("Pyre Champion", 1019.0, 368.0, Some(62)),
+        ("Pyre Minion", 531.0, 340.0, Some(75)),
+        ("Pyre Minion", 1392.0, 384.0, Some(31)),
+        ("Grave Rat", 682.0, 538.0, None),
+        ("Grave Rat", 1241.0, 592.0, Some(8)),
+    ];
+    let ids = (0x8300_0A00u32..).map(ObjectId);
+    let mut sent = vec![1, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0];
+    let mut nameplates = Vec::new();
+    for (id, (name, x, y, percent)) in ids.zip(monsters) {
+        if let Some(percent) = percent {
+            sent.extend(id.0.to_le_bytes());
+            sent.push(percent);
+        }
+        let selected = nameplates.is_empty();
+        nameplates.push(Nameplate {
+            id,
+            name: name.into(),
+            x,
+            y,
+            kind: if selected {
+                BlipKind::Selected
+            } else {
+                BlipKind::Creature
+            },
+            selected,
+            bounds: Rect::new(x - 40.0, y, 80.0, 200.0),
+            distance: Some(8.0),
+            nearness: 1.0,
+        });
+    }
+    let mut state = GameState {
+        in_world: true,
+        connected: true,
+        name: "Tester".into(),
+        radar_range: 75.0,
+        target: Some(Target {
+            id: nameplates[0].id,
+            name: "Pyre Champion".into(),
+            relation: Relation::Hostile,
+            health: Some(0.62),
+            ..Target::default()
+        }),
+        nameplates,
+        ..GameState::default()
+    };
+    let mut model = pyreal_client_model::World::new();
+    assert!(model.server_feed.healths.receive_dreamweave(&sent));
+    pyreal_horizon::state::take_healths(&mut state, &model);
+    h.ui.options.awareness = Settings {
+        health_bars: HealthBars::All,
+        ..Settings::default()
+    };
+    h.move_to(-100.0, -100.0);
+    settle(&mut h, &state);
+    h.list.follow(|id, _| {
+        let p = state.nameplates.iter().find(|p| p.id == id)?;
+        Some(Spot::at(p.x, p.y))
+    });
+    write(&dir.join("sent-healths.png"), &h, &art);
 }
 
 /// Not a claim: two Drudge Ravener with health bars, into

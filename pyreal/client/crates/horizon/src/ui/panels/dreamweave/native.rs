@@ -4,6 +4,7 @@
 //! page is drawn by the windows ([`crate::ui::panels::gear_mods`]), which hold the assessments.
 
 pub mod guide_page;
+pub mod kill_tasks_page;
 pub mod market_page;
 pub mod mule_fighting;
 pub mod mule_page;
@@ -48,17 +49,20 @@ const PAGE_MARKS: [&str; 9] = [
 /// The pages' places among [`PAGES`].
 pub const OVERVIEW_PAGE: usize = 0;
 pub const QUESTS_PAGE: usize = 1;
-/// The Quests page's views, in their tabs' order, and those of the dailies and the map pins.
-pub const QUEST_VIEWS: [&str; 6] = [
+/// The Quests page's views, in their tabs' order, and those of the dailies, the map pins and the
+/// kill tasks. The last has a tab once the server has sent them.
+pub const QUEST_VIEWS: [&str; 7] = [
     "Tracked",
     "Quest Log",
     "Find Quests",
     "Dailies",
     "Quest Stamps",
     "Map Pins",
+    "Kill Tasks",
 ];
 pub const DAILIES_VIEW: usize = 3;
 pub const PINS_VIEW: usize = 5;
+pub const KILL_TASKS_VIEW: usize = 6;
 pub const ABILITIES_PAGE: usize = 2;
 pub const MODS_PAGE: usize = 3;
 pub const BANK_PAGE: usize = 4;
@@ -626,18 +630,18 @@ impl DreamWeave {
                 p.text(&st.number, c.x, c.y + 24.0 * k, "...");
             }
         }
-        p.text(&st.dim, c.x, c.y + 54.0 * k, "In the bank");
+        p.text(&st.dim, c.x, c.y + 54.0 * k, "In the Bank");
         match pg.luminance {
             Some((earned, per_hour)) => {
                 let c = Rect::new(c.x, c.y + 50.0 * k, c.w, c.h);
-                p.text(&st.dim, c.x, c.y + 24.0 * k, "Earned this session");
+                p.text(&st.dim, c.x, c.y + 24.0 * k, "Earned This Session");
                 p.text_in(
                     &st.text,
                     Rect::new(c.x, c.y + 24.0 * k, c.w, 16.0 * k),
                     Align::Right,
                     &abilities::num(earned),
                 );
-                p.text(&st.dim, c.x, c.y + 42.0 * k, "Per hour");
+                p.text(&st.dim, c.x, c.y + 42.0 * k, "Per Hour");
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let ph = per_hour.map_or("...".to_owned(), |v| abilities::num(v.max(0.0) as u64));
                 p.text_in(
@@ -777,8 +781,8 @@ impl DreamWeave {
             p.text(&st.dim, fx, r.y + 136.0 * k, note);
         } else {
             let label = match (self.bank_act, letter) {
-                (1, "k") => "Amount, in key uses",
-                (1, "n") => "Number of notes",
+                (1, "k") => "Amount, in Key Uses",
+                (1, "n") => "Number of Notes",
                 _ => "Amount",
             };
             p.text(&st.dim, fx, r.y + 114.0 * k, label);
@@ -793,7 +797,7 @@ impl DreamWeave {
         }
         let mut y = r.y + 166.0 * k;
         if self.bank_act == 2 {
-            p.text(&st.dim, fx, y, "To character");
+            p.text(&st.dim, fx, y, "To Character");
             kit::text_box(
                 p,
                 ctx,
@@ -828,7 +832,7 @@ impl DreamWeave {
         y += 10.0 * k;
         // The switch shows what the server says, so it waits until that is read.
         let row = Rect::new(fx, y, fw, 22.0 * k);
-        let label = "Put sale proceeds in the bank";
+        let label = "Put Sale Proceeds in the Bank";
         match self.proceeds_to_bank {
             Some(now_on) => {
                 if let Some(on) = kit::check_row(p, ctx, row, now_on, &st.text, label) {
@@ -1015,7 +1019,12 @@ impl DreamWeave {
         let tabs = Rect::new(r.x, r.y, r.w, 24.0 * k);
         let page = Rect::new(r.x, tabs.bottom(), r.w, r.bottom() - tabs.bottom());
         let before = self.quest_view;
-        kit::inner_tabs_on(p, ctx, tabs, page, &QUEST_VIEWS, &mut self.quest_view);
+        let mut views = &QUEST_VIEWS[..];
+        if !self.has_kill_tasks() {
+            views = &QUEST_VIEWS[..KILL_TASKS_VIEW];
+            self.quest_view = self.quest_view.min(PINS_VIEW);
+        }
+        kit::inner_tabs_on(p, ctx, tabs, page, views, &mut self.quest_view);
         if self.quest_view != before {
             self.quest_scroll = 0.0;
             if self.quest_view == 1 {
@@ -1057,6 +1066,7 @@ impl DreamWeave {
             0 => self.tracked_view(p, ctx, body, pg, st, out),
             1 => self.log_view(p, ctx, body, pg, st, out),
             2 => self.find_view(p, ctx, body, pg, st, out),
+            KILL_TASKS_VIEW => self.kill_tasks_view(p, ctx, body, pg, st, out),
             _ => self.stamps_view(p, ctx, body, st),
         }
     }
@@ -1071,6 +1081,7 @@ impl DreamWeave {
         out: &mut Outcome,
     ) {
         let k = p.scale;
+        self.part_buttons.clear();
         let Some(t) = self.quests.tracked.clone().filter(|t| t.has_quest) else {
             p.text(&st.text, r.x, r.y, "You are not tracking a quest.");
             p.text(
@@ -1080,7 +1091,13 @@ impl DreamWeave {
                 "Track one from the Quest Log or Find Quests, or let DreamWeave pick one.",
             );
             let b = Rect::new(r.x, r.y + 48.0 * k, 190.0 * k, 26.0 * k);
-            if kit::button(p, ctx, b, "Track a Random Quest", true) {
+            // From version 9 the pick is offered first.
+            let label = if self.quests.version >= quests::OFFERS {
+                "Pick a Random Quest"
+            } else {
+                "Track a Random Quest"
+            };
+            if kit::button(p, ctx, b, label, true) {
                 self.quest_request(quests::op::RANDOM, 0, "", pg.now, out);
             }
             let b2 = Rect::new(b.right() + 8.0 * k, b.y, 170.0 * k, 26.0 * k);
@@ -1142,6 +1159,14 @@ impl DreamWeave {
                 .as_ref()
                 .filter(|s| usize::from(s.parent) == i && !t.complete)
             {
+                // The parts of one step leave room for a button that shows the way to each.
+                let mut room = 0.0;
+                if subs.any_order && y <= foot {
+                    let says = "These can be done in any order.";
+                    p.text(&st.dim, r.x + 24.0 * k, y - 4.0 * k, says);
+                    y += 18.0 * k;
+                    room = 92.0 * k;
+                }
                 for (j, sub) in subs.steps.iter().enumerate() {
                     if sub.state == quests::StepState::Hidden || y > foot {
                         continue;
@@ -1149,12 +1174,25 @@ impl DreamWeave {
                     #[allow(clippy::cast_possible_truncation)]
                     let letter = char::from(b'a' + (j as u8 % 26));
                     let on = subs.current.map(usize::from) == Some(j);
+                    if subs.has_place(j) {
+                        let b = Rect::new(r.x + w - 84.0 * k, y - 3.0 * k, 84.0 * k, 22.0 * k);
+                        let lit = self.part_lit(j);
+                        let label = if lit {
+                            kill_tasks_page::STOP
+                        } else {
+                            kill_tasks_page::DIRECTIONS
+                        };
+                        self.part_buttons.push((j, b));
+                        if kit::button_lit(p, ctx, b, label, true, lit) {
+                            self.part_way(i, j, pg.now, out);
+                        }
+                    }
                     y = self.step_row(
                         p,
                         ctx,
                         r.x + 24.0 * k,
                         y,
-                        w - 24.0 * k,
+                        w - 24.0 * k - room,
                         sub,
                         &format!("{}{letter}", i + 1),
                         on,
@@ -1163,29 +1201,18 @@ impl DreamWeave {
                         st,
                         out,
                     );
-                }
-            }
-            // The way there, leg by leg, under the step the player is on.
-            if current == Some(i) && self.quests.showing_way {
-                if let Some(quests::Route::Legs { current: at, legs }) = self.quests.route.clone() {
-                    for (j, leg) in legs.iter().enumerate() {
-                        let mut style = st.dim;
-                        if j == usize::from(at) {
-                            style.colour = GOLD;
-                        }
-                        self.linked_line(
-                            p,
-                            ctx,
-                            &style,
-                            r.x + 48.0 * k,
-                            y,
-                            17.0 * k,
-                            &format!("{}. {}", j + 1, leg.label),
-                            out,
-                        );
-                        y += 17.0 * k;
+                    if subs.any_order && on && current == Some(i) {
+                        y = self.quest_legs(p, ctx, r.x + 48.0 * k, y, st, out);
                     }
                 }
+            }
+            // The way there, leg by leg, under the step the player is on, or under its part.
+            let in_part = t
+                .subs
+                .as_ref()
+                .is_some_and(|s| usize::from(s.parent) == i && s.any_order && s.current.is_some());
+            if current == Some(i) && !in_part {
+                y = self.quest_legs(p, ctx, r.x + 48.0 * k, y, st, out);
             }
         }
         if !t.rewards.is_empty() && y < foot {
@@ -1260,6 +1287,38 @@ impl DreamWeave {
             p.text(&st.dim, r.x, by - 20.0 * k, says);
         }
         self.stamps_strip(p, r, st);
+    }
+
+    /// The way to the tracked quest's place, leg by leg, while it is shown. Where the next row
+    /// starts.
+    fn quest_legs(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        x: f32,
+        mut y: f32,
+        st: &Styles,
+        out: &mut Outcome,
+    ) -> f32 {
+        let line = 17.0 * p.scale;
+        let Some(quests::Route::Legs { current, legs }) = self
+            .quests
+            .route
+            .clone()
+            .filter(|_| self.quests.showing_way)
+        else {
+            return y;
+        };
+        for (j, leg) in legs.iter().enumerate() {
+            let mut style = st.dim;
+            if j == usize::from(current) {
+                style.colour = GOLD;
+            }
+            let text = format!("{}. {}", j + 1, leg.label);
+            self.linked_line(p, ctx, &style, x, y, line, &text, out);
+            y += line;
+        }
+        y + 6.0 * p.scale
     }
 
     /// One step: its mark, its words, its count, and a box to mark it done where DreamWeave lets
@@ -1539,7 +1598,7 @@ impl DreamWeave {
             &st.dim,
             Rect::new(r.x, sy, 60.0 * k, 24.0 * k),
             Align::Left,
-            "Sort by",
+            "Sort By",
         );
         let by = ["LVL", "XP"];
         for (i, label) in by.iter().enumerate() {
@@ -1551,9 +1610,9 @@ impl DreamWeave {
             }
             if ctx.over(&b) {
                 let says = if i == 0 {
-                    "Sort by level"
+                    "Sort by Level"
                 } else {
-                    "Sort by experience"
+                    "Sort by Experience"
                 };
                 self.tip = Some((says.to_owned(), Vec::new()));
             }
@@ -1571,9 +1630,9 @@ impl DreamWeave {
         );
         if ctx.over(&dir) {
             let says = if self.find_descending {
-                "Highest first"
+                "Highest First"
             } else {
-                "Lowest first"
+                "Lowest First"
             };
             self.tip = Some((
                 says.to_owned(),
@@ -1682,7 +1741,8 @@ impl DreamWeave {
         let mut lines = vec![if e.levels.1 == 0 {
             format!("Levels {range}")
         } else {
-            format!("Levels {range}, best at {}", e.levels.1)
+            let best = best_levels((e.levels.1, e.recommended_to));
+            format!("Levels {range}, best at {best}")
         }];
         if !e.giver.is_empty() {
             lines.push(format!("Given by {}", e.giver));
@@ -1776,7 +1836,7 @@ impl DreamWeave {
         );
         let left = Rect::new(r.x, r.y + 30.0 * k, 220.0 * k, 16.0 * k);
         let mut y = left.y;
-        for (label, v) in [("On this account", s.account), ("By this character", s.own)] {
+        for (label, v) in [("On This Account", s.account), ("By This Character", s.own)] {
             p.text(&st.text, left.x, y, label);
             let mut vs = st.text;
             vs.colour = GOLD;
@@ -1800,7 +1860,7 @@ impl DreamWeave {
         let next = Rect::new(nx, r.y + 4.0 * k, r.right() - nx, 70.0 * k);
         if let (Some(row), Some((fill, to_go))) = (s.next(), s.progress()) {
             let title = format!(
-                "Next milestone at {}",
+                "Next Milestone at {}",
                 abilities::num(u64::from(row.threshold))
             );
             p.text(&st.card, next.x, next.y, &title);
@@ -1831,7 +1891,7 @@ impl DreamWeave {
                 x += w + 4.0 * k;
             }
         } else {
-            p.text(&st.card, next.x, next.y, "Every milestone reached");
+            p.text(&st.card, next.x, next.y, "Every Milestone Reached");
         }
         let waiting = s.gems_waiting();
         if waiting > 0 {
@@ -1862,7 +1922,7 @@ impl DreamWeave {
             tiles.push((
                 claimed.to_string(),
                 format!("of {gems}"),
-                "Portal gems".to_owned(),
+                "Portal Gems".to_owned(),
             ));
         }
         let ty = r.y + 98.0 * k;
@@ -2011,7 +2071,7 @@ impl DreamWeave {
                         );
                     }
                     self.tip = Some((
-                        format!("{} stamps", abilities::num(u64::from(row.threshold))),
+                        format!("{} Stamps", abilities::num(u64::from(row.threshold))),
                         lines,
                     ));
                 }
@@ -2148,7 +2208,7 @@ impl DreamWeave {
             );
             let bought = lane.bought.unwrap_or(0);
             let next = lane.next.unwrap_or_else(|| lane.curve.cost(bought + 1));
-            p.text(&st.card, c.x, c.y, &format!("Buy with {title}"));
+            p.text(&st.card, c.x, c.y, &format!("Buy With {title}"));
             let (can, _) = lane.curve.affordable(bought, have);
             p.text(
                 &st.dim,
@@ -2572,6 +2632,50 @@ fn levels(lo: u16, hi: u16) -> String {
     }
 }
 
+/// Recommended levels: "80", or "80-100" where they have a top.
+fn best_levels((lo, hi): (u16, u16)) -> String {
+    if hi > lo {
+        format!("{lo}-{hi}")
+    } else {
+        lo.to_string()
+    }
+}
+
+/// What the box says of a quest DreamWeave picked, whose rewards pay `xp` to a character's level;
+/// `tracked` is the quest accepting it would replace.
+pub(super) fn offer_words(o: &quests::Offer, xp: Option<u64>, tracked: Option<&str>) -> String {
+    let mut lines = vec![o.title.clone(), String::new()];
+    if o.recommended.0 > 0 {
+        let s = if o.recommended.1 > o.recommended.0 {
+            "s"
+        } else {
+            ""
+        };
+        lines.push(format!("Best at level{s} {}", best_levels(o.recommended)));
+    } else if o.levels != (0, 0) {
+        lines.push(format!("Levels {}", levels(o.levels.0, o.levels.1)));
+    }
+    if o.kill_task {
+        lines.push("Kill task".to_owned());
+    }
+    if o.group {
+        lines.push("Needs a fellowship".to_owned());
+    }
+    if !o.rewards.is_empty() {
+        let rewards: Vec<String> = o
+            .rewards
+            .iter()
+            .map(|l| quests::reward_text(l, xp))
+            .collect();
+        lines.push(format!("Rewards: {}", rewards.join(", ")));
+    }
+    if let Some(t) = tracked.filter(|_| !o.kill_task) {
+        lines.push(String::new());
+        lines.push(format!("Accepting it replaces {t} as your tracked quest."));
+    }
+    lines.join("\n")
+}
+
 /// Seconds as a short time: "3d", "14h", "25m".
 fn span(s: u64) -> String {
     match s {
@@ -2736,7 +2840,7 @@ fn share_tip(rewards: &[String], span: Option<u64>, level: u32) -> Option<(Strin
         ));
     }
     says.push("Experience bonuses are added on top when it is paid.".to_owned());
-    Some(("Experience for this character".to_owned(), says))
+    Some(("Experience for This Character".to_owned(), says))
 }
 
 /// A rung's rewards as chips: the words shown and the chip's fill and ink.
@@ -2763,7 +2867,7 @@ fn chips(label: &str) -> Vec<(String, u32, u32)> {
                 let lower = item.to_ascii_lowercase();
                 let short = item
                     .strip_suffix(" Quest Reward Crate")
-                    .map_or_else(|| item.clone(), |t| format!("{t} crate"));
+                    .map_or_else(|| item.clone(), |t| format!("{t} Crate"));
                 let (fill, ink) = if lower.contains("crate") && lower.starts_with("low") {
                     (0xFF4A_4028, 0xFFEE_DCA4)
                 } else if lower.contains("crate") && lower.starts_with("medium") {
@@ -2821,10 +2925,10 @@ fn amount(v: f64) -> String {
 /// What a bonus of the ladder gives, named in full where DreamWeave's short name is known.
 fn bonus_name(name: &str) -> String {
     match name.to_ascii_lowercase().as_str() {
-        "market" => "Market listings".to_owned(),
-        "mule" => "Mule space".to_owned(),
-        "buff" => "Buff duration".to_owned(),
-        "pickup" => "Pickup speed".to_owned(),
+        "market" => "Market Listings".to_owned(),
+        "mule" => "Mule Space".to_owned(),
+        "buff" => "Buff Duration".to_owned(),
+        "pickup" => "Pickup Speed".to_owned(),
         _ => name.to_owned(),
     }
 }

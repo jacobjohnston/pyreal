@@ -15,6 +15,11 @@ use serde::{Deserialize, Serialize};
 /// The shortest time between two `/mule` commands, in seconds: DreamWeave's wait and a little.
 pub const GAP: f64 = 5.5;
 
+/// How long after a full effigy is used the mule's form is read back, in seconds.
+pub const SWAP_SETTLE: f64 = 1.5;
+/// How long after a read-back that settled nothing the form is read once more, in seconds.
+const SWAP_AGAIN: f64 = 10.0;
+
 /// How long the storage's rows hold before they are kept, in seconds: a filter's line can come
 /// just after the rows it filters.
 pub const SETTLE: f64 = 0.5;
@@ -132,6 +137,26 @@ const REFUSALS: [&str; 14] = [
     "Usage: /mule",
     "[MULE] ",
 ];
+/// What a full effigy's refusal ends with: the form is kept though the mule was not summoned.
+const FORM_SAVED: &str = "The form is saved and your mule will wear it at your next /mule.";
+/// What using a full effigy prints, before its monster.
+const USING_EFFIGY: &str = "Using the Beast Effigy of the ";
+/// The `/mule` commands that summon no mule; a bare `/mule` and `/mule <owner>` do.
+const NO_SUMMON: [&str; 13] = [
+    "access",
+    "autosalvage",
+    "deposit",
+    "dismiss",
+    "filter",
+    "grant",
+    "help",
+    "log",
+    "revoke",
+    "search",
+    "status",
+    "upgrade",
+    "withdraw",
+];
 /// Refusals the game gives other commands too: the vault's only just after a `/mule` command.
 const SHARED_REFUSALS: [&str; 2] = ["You are too busy.", "You can't do that while in the air."];
 
@@ -163,11 +188,42 @@ fn seconds(c: &regex::Captures<'_>) -> u64 {
     u64::from(number(&c[1]).unwrap_or(0)) * unit
 }
 
-/// Whether `line` is one of DreamWeave's refusals of a `/mule` command.
+/// Whether `line` is one of DreamWeave's refusals of a `/mule` command, and not an effigy's.
 #[must_use]
 pub fn refusal(line: &str) -> bool {
     let line = line.trim();
-    REFUSALS.iter().any(|r| line.starts_with(r))
+    !line.ends_with(FORM_SAVED) && REFUSALS.iter().any(|r| line.starts_with(r))
+}
+
+/// Whether the command `text` is a `/mule` that summons a mule.
+fn summons(text: &str) -> bool {
+    let mut words = text.split_whitespace();
+    words
+        .next()
+        .is_some_and(|w| w.eq_ignore_ascii_case("/mule") || w.eq_ignore_ascii_case("@mule"))
+        && words
+            .next()
+            .is_none_or(|w| !NO_SUMMON.iter().any(|n| w.eq_ignore_ascii_case(n)))
+}
+
+/// Whether an effigy of `monster` gives the form DreamWeave names `form`.
+#[must_use]
+pub fn gives_form(monster: &str, form: &str) -> bool {
+    let (m, f) = (monster.trim(), form.trim());
+    !m.is_empty() && (m.eq_ignore_ascii_case(f) || f.eq_ignore_ascii_case(&format!("the {m}")))
+}
+
+/// A form the mule was told to take, until `/mule status` says what it wears.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Swap {
+    pub form: String,
+    /// When it was told.
+    at: f64,
+    /// When the status is read next, and how many times it was.
+    read_at: f64,
+    reads: u8,
+    /// DreamWeave had the form saved already, and `/mule` was to bring it.
+    saved: bool,
 }
 
 /// Whether `line` is a refusal the game gives other commands too.
@@ -215,8 +271,8 @@ impl Level {
     #[must_use]
     pub const fn words(self) -> &'static str {
         match self {
-            Self::DepositOnly => "Deposit only",
-            Self::Withdraw => "Deposit and withdraw",
+            Self::DepositOnly => "Deposit Only",
+            Self::Withdraw => "Deposit and Withdraw",
         }
     }
 }
@@ -443,6 +499,98 @@ pub fn fighter_name(character: &str) -> String {
 }
 
 impl Mule {
+    /// The mule is to take `form` at `now`: an effigy was used, or `/mule` sent with it `saved`.
+    pub fn swap_to(&mut self, form: &str, saved: bool, now: f64) {
+        // A press here is followed by the game's own line on it.
+        if self
+            .swap
+            .as_ref()
+            .is_some_and(|s| s.form == form && s.reads == 0 && now - s.at < SWAP_SETTLE)
+        {
+            return;
+        }
+        self.swap = Some(Swap {
+            form: form.to_owned(),
+            at: now,
+            read_at: now + SWAP_SETTLE,
+            reads: 0,
+            saved,
+        });
+        self.saved_form = None;
+        self.status_live = false;
+        self.said = None;
+        // One refused for coming too soon does not start DreamWeave's wait again.
+        if self.summon_wait(now).is_none() {
+            self.summoned = Some(now);
+        }
+    }
+
+    /// The command `text`, a `/mule` or `/mk`, went at `now`.
+    pub fn commanded(&mut self, text: &str, now: f64) {
+        self.last = Some(now);
+        if !summons(text) {
+            return;
+        }
+        let own = text.split_whitespace().nth(1).is_none();
+        if let Some(form) = self.saved_form.clone().filter(|_| own) {
+            self.swap_to(&form, true, now);
+        } else if self.summon_wait(now).is_none() {
+            self.summoned = Some(now);
+        }
+    }
+
+    /// The seconds at `now` until DreamWeave summons a mule again, by an effigy or `/mule`.
+    #[must_use]
+    pub fn summon_wait(&self, now: f64) -> Option<f64> {
+        self.summoned
+            .map(|t| t + GAP - now)
+            .filter(|left| *left > 0.0)
+    }
+
+    /// The mule was not summoned at `now`; `kept` when DreamWeave saved the form all the same.
+    fn summon_refused(&mut self, kept: bool, now: f64) {
+        let Some(s) = &self.swap else { return };
+        // After the read-back went, a plain refusal is the read's own.
+        if kept || (s.saved && s.reads == 0) {
+            self.saved_form = Some(s.form.clone());
+        }
+        // A summon not seen from here started the wait: it is counted from the refusal.
+        if self.summon_wait(now).is_none() {
+            self.summoned = Some(now);
+        }
+    }
+
+    /// Whether the mule's status is to be read at `now` to see which form it took.
+    pub fn read_back(&mut self, now: f64) -> bool {
+        let Some(s) = self.swap.as_mut().filter(|s| now >= s.read_at) else {
+            return false;
+        };
+        if s.reads == 2 {
+            // Neither read was answered: the last form told stands.
+            self.swap = None;
+            return false;
+        }
+        s.reads += 1;
+        s.read_at = now + SWAP_AGAIN;
+        true
+    }
+
+    /// The status said the mule's form.
+    fn settle(&mut self, form: &str) {
+        let Some(s) = self.swap.as_ref().filter(|s| s.reads > 0) else {
+            return;
+        };
+        if self.saved_form.is_some() || gives_form(&s.form, form) || s.reads == 2 {
+            self.swap = None;
+        }
+    }
+
+    /// Whether the mule standing near is known to wear [`Self::worn_form`].
+    #[must_use]
+    pub const fn look_known(&self) -> bool {
+        self.swap.is_none() && self.saved_form.is_none()
+    }
+
     /// The form the mule wears, as DreamWeave last named it, else as the last effigy worn here
     /// did.
     #[must_use]
@@ -552,6 +700,12 @@ pub struct Mule {
     pub status_live: bool,
     /// A line of `/mule status` was heard since the window last kept it.
     pub status_heard: bool,
+    /// The form the mule is taking, until its status says which it wears.
+    pub swap: Option<Swap>,
+    /// A form DreamWeave saved for the mule's next summon while it refused this one.
+    pub saved_form: Option<String>,
+    /// When a mule was last summoned from here, by an effigy or `/mule`.
+    summoned: Option<f64>,
     /// The mule gained a level since the window last looked.
     pub levelled: bool,
     /// The time now, in seconds since 1970, for the lines heard.
@@ -649,6 +803,19 @@ impl Mule {
             return false;
         }
         self.reading = Reading::Nothing;
+        if let Some(form) = text.strip_prefix(USING_EFFIGY) {
+            self.swap_to(form, false, now);
+            return true;
+        }
+        if let Some(why) = text.strip_suffix(FORM_SAVED).map(str::trim) {
+            self.summon_refused(true, now);
+            if let Some(c) = AREA.captures(why) {
+                self.area = Some(c[1].to_owned());
+            }
+            self.hear_fighter(why, now);
+            self.said = Some((text.to_owned(), true));
+            return true;
+        }
         if let Some(c) = ENTRIES.captures(text) {
             self.used = number(&c[1]);
             self.cap = number(&c[2]);
@@ -659,6 +826,7 @@ impl Mule {
             if !form.eq_ignore_ascii_case(PLAIN_FORM) {
                 self.form = Some(form.clone());
             }
+            self.settle(&form);
             let s = self.status.get_or_insert_with(Status::default);
             s.form = form;
             s.level = number(&c[2]).unwrap_or(0);
@@ -697,7 +865,7 @@ impl Mule {
             self.status_heard = true;
             return true;
         }
-        if self.hear_fighter(text) {
+        if self.hear_fighter(text, now) {
             return true;
         }
         if let Some(c) = UPGRADED.captures(text) {
@@ -800,6 +968,7 @@ impl Mule {
         }
         let just_sent = self.last.is_some_and(|t| now - t <= SHARED_REFUSAL_SECONDS);
         if refusal(text) || (just_sent && shared_refusal(text)) {
+            self.summon_refused(false, now);
             self.said = Some((text.to_owned(), true));
             return true;
         }
@@ -808,6 +977,9 @@ impl Mule {
         let lower = text.to_lowercase();
         if just_sent && lower.contains("mule") && !lower.contains("/mule") {
             let refused = REFUSING.iter().any(|w| lower.contains(w));
+            if refused {
+                self.summon_refused(false, now);
+            }
             self.said = Some((text.to_owned(), refused));
             return true;
         }
@@ -815,7 +987,7 @@ impl Mule {
     }
 
     /// A line about the mule's duels or its recovery.
-    fn hear_fighter(&mut self, text: &str) -> bool {
+    fn hear_fighter(&mut self, text: &str, now: f64) -> bool {
         let wall = self.wall;
         if let Some(c) = SLAIN.captures(text) {
             let until = wall + seconds(&c);
@@ -847,6 +1019,7 @@ impl Mule {
         }
         if let Some(c) = RECOVERING.captures(text) {
             self.recovered_at = Some(wall + seconds(&c));
+            self.summon_refused(false, now);
             self.said = Some((text.to_owned(), true));
             return true;
         }
@@ -1034,11 +1207,12 @@ impl Mule {
 
     /// The player's next command at `now`, when one may go.
     pub fn next_said(&mut self, now: f64) -> Option<String> {
-        if !self.ready(now) {
+        let waits = |c: &String| summons(c) && self.summon_wait(now).is_some();
+        if !self.ready(now) || self.queue.front().is_some_and(waits) {
             return None;
         }
         let c = self.queue.pop_front()?;
-        self.last = Some(now);
+        self.commanded(&c, now);
         Some(c)
     }
 
@@ -1394,6 +1568,73 @@ mod tests {
         let mut m = Mule::default();
         assert!(!m.hear(&format!("Borin says, \"{SLAIN_LINE}\""), 1.0));
         assert_eq!(m.duels, None);
+    }
+
+    #[test]
+    fn an_effigy_s_refusal_keeps_its_form_and_still_says_why() {
+        let saved = |why: &str| format!("{why} {FORM_SAVED}");
+        let use_line = format!("{USING_EFFIGY}Tusker Guard");
+        for (why, form) in [
+            (
+                "Your mule is still recovering. Try again in 54 seconds.",
+                "Tusker Guard",
+            ),
+            (
+                "You can only summon your vault vendor in the Marketplace.",
+                "Tusker Guard",
+            ),
+        ] {
+            let mut m = heard(&[&use_line, &saved(why)]);
+            assert_eq!(m.saved_form.as_deref(), Some(form));
+            assert_eq!(m.said, Some((saved(why), true)));
+            assert_eq!(
+                (m.recovering(0), m.area.as_deref()),
+                if why.contains("recovering") {
+                    (Some(54), None)
+                } else {
+                    (None, Some("the Marketplace"))
+                }
+            );
+            // DreamWeave names the saved form while no mule stands: it is still to come.
+            assert!(m.read_back(5.0));
+            m.hear(
+                "Your Tusker Guard mule is level 10 (32134 XP to level 11).",
+                5.1,
+            );
+            assert_eq!((m.swap.is_none(), m.saved_form.is_some()), (true, true));
+        }
+        // It is no answer to a `/mule status` out at the time.
+        assert_eq!(status_reply(&saved(REFUSALS[3])), None);
+        assert_eq!(status_reply(REFUSALS[3]), Some(true));
+    }
+
+    #[test]
+    fn a_form_not_yet_taken_is_read_once_more_and_then_the_status_stands() {
+        let status = "Your Mule Vendor mule is level 27.";
+        let mut m = heard(&[status, &format!("{USING_EFFIGY}Tusker Guard")]);
+        assert!(!m.read_back(0.0), "too soon");
+        assert!(m.read_back(3.0) && !m.read_back(3.1));
+        m.hear(status, 3.5);
+        assert!(m.swap.is_some());
+        assert!(m.read_back(13.5));
+        m.hear(status, 14.0);
+        assert_eq!((m.swap.is_none(), m.worn_form()), (true, Some(PLAIN_FORM)));
+        // Two reads with no answer end it as well.
+        m.swap_to("Tusker Guard", false, 20.0);
+        assert!(m.read_back(22.0) && m.read_back(33.0) && !m.read_back(44.0));
+        assert_eq!(m.swap, None);
+    }
+
+    #[test]
+    fn only_a_mule_called_starts_the_wait_between_summons() {
+        for quiet in ["/mule status", "/mule log", "/mk on", "/mule search all x"] {
+            let mut m = Mule::default();
+            m.commanded(quiet, 0.0);
+            assert_eq!(m.summon_wait(0.1), None, "{quiet}");
+        }
+        let mut m = Mule::default();
+        m.commanded("/mule \"Dark Ivy\"", 0.0);
+        assert!(m.summon_wait(5.0).is_some() && m.summon_wait(5.6).is_none());
     }
 
     #[test]

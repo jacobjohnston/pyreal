@@ -449,7 +449,8 @@ fn the_effigies_view_lists_the_effigies_carried_and_uses_or_attunes_them() {
         [UiRequest::Use(ObjectId(0x8000_0004))]
     );
     // The effigy worn is the row lit, with nothing to press, and the mule's body has its place.
-    h.frame(&state);
+    status_says(&mut h, &state, "Bokrok Lugian");
+    assert_eq!(h.ui.windows.dreamweave.mule.swap, None);
     let d = &h.ui.windows.dreamweave;
     assert!(!d.mule.controls.iter().any(|(k, _)| k.starts_with("Use ")));
     let (place, _, near, key) = d.mule_figure.clone().expect("a place for the body");
@@ -513,6 +514,119 @@ fn the_effigies_view_lists_the_effigies_carried_and_uses_or_attunes_them() {
     state.target.as_mut().unwrap().relation = Relation::Npc;
     h.frame(&state);
     assert!(click(&mut h, &state, "Attune Blank 2147483650").is_empty());
+}
+
+/// What an effigy used too soon after another answers, as DreamWeave said it on 2026-12-27.
+const TOO_SOON: &str = "You have used a vault command too recently. Try again in a few seconds. The form is saved and your mule will wear it at your next /mule.";
+const LUGIAN: &str = "Use Bokrok Lugian 2147483652";
+const PROWLER: &str = "Use Drudge Prowler 2147483653";
+
+/// Frames until `/mule status` is read back (at most twelve seconds), answered with `form`.
+fn status_says(h: &mut Harness, state: &GameState, form: &str) {
+    let asked = (0..720).any(|_| sent(&h.frame(state)).iter().any(|c| c == "/mule status"));
+    assert!(asked, "the form is read back");
+    let level = format!("Your {form} mule is level 10 (32134 XP to level 11).");
+    h.frame(&says(
+        state,
+        &[
+            &level,
+            "Mule bonus for your account: +130 vault entries, +26 market listings (highest mule level 27).",
+            "Monster kills: 0. Mule duel wins: 0.",
+        ],
+    ));
+    h.frame(state);
+}
+
+/// The Effigies view with two full effigies, the mule wearing the Bokrok Lugian's form.
+fn two_effigies(scale: f32) -> (Harness, GameState) {
+    let (mut h, mut state) = mule_page(4);
+    at_scale(&mut h, scale);
+    state.pack = vec![
+        effigy(0x8000_0004, "Beast Effigy of the Bokrok Lugian", 50, 50),
+        effigy(0x8000_0005, "Beast Effigy of the Drudge Prowler", 50, 50),
+    ];
+    h.ui.windows.dreamweave.mule_shown();
+    status_says(&mut h, &state, "Bokrok Lugian");
+    assert!(!enabled(&h, LUGIAN) && enabled(&h, PROWLER));
+    (h, state)
+}
+
+#[test]
+fn a_switch_of_effigies_waits_for_the_server_and_shows_the_form_read_back() {
+    for scale in [1.0, 1.5] {
+        let (mut h, state) = two_effigies(scale);
+        assert_eq!(
+            click(&mut h, &state, PROWLER),
+            [UiRequest::Use(ObjectId(0x8000_0005))]
+        );
+        // Until the form is read back, the row says it is switching and the old one stands.
+        h.frame(&state);
+        let m = &h.ui.windows.dreamweave.mule;
+        assert_eq!(m.worn_form(), Some("Bokrok Lugian"));
+        assert!(!m.look_known());
+        assert!(!enabled(&h, LUGIAN) && !enabled(&h, PROWLER));
+        status_says(&mut h, &state, "Drudge Prowler");
+        let m = &h.ui.windows.dreamweave.mule;
+        assert!(m.look_known());
+        assert_eq!(m.worn_form(), Some("Drudge Prowler"));
+        assert!(enabled(&h, LUGIAN) && !enabled(&h, PROWLER));
+    }
+}
+
+#[test]
+fn an_effigy_can_not_be_used_again_until_the_server_s_wait_is_over() {
+    let (mut h, state) = two_effigies(1.0);
+    // Used from the pack: the game's own line tells of it.
+    h.frame(&says(
+        &state,
+        &["Using the Beast Effigy of the Drudge Prowler"],
+    ));
+    h.frame(&state);
+    h.ui.windows.dreamweave.mule.swap = None;
+    h.frame(&state);
+    assert!(click(&mut h, &state, PROWLER).is_empty());
+    for _ in 0..330 {
+        h.frame(&state);
+    }
+    assert_eq!(
+        click(&mut h, &state, PROWLER),
+        [UiRequest::Use(ObjectId(0x8000_0005))]
+    );
+}
+
+#[test]
+fn an_effigy_refused_is_shown_as_saved_until_the_mule_is_summoned_in_it() {
+    for scale in [1.0, 1.5] {
+        let (mut h, state) = two_effigies(scale);
+        // Two uses a second apart, as heard on 2026-12-27: the second is refused and its form kept.
+        h.frame(&says(
+            &state,
+            &["Using the Beast Effigy of the Drudge Prowler"],
+        ));
+        for _ in 0..60 {
+            h.frame(&state);
+        }
+        h.frame(&says(
+            &state,
+            &["Using the Beast Effigy of the Bokrok Lugian", TOO_SOON],
+        ));
+        let m = &h.ui.windows.dreamweave.mule;
+        assert_eq!(m.said, Some((TOO_SOON.into(), true)));
+        assert_eq!(m.saved_form.as_deref(), Some("Bokrok Lugian"));
+        status_says(&mut h, &state, "Drudge Prowler");
+        // The Prowler is worn, and the Lugian can be used again.
+        assert!(enabled(&h, LUGIAN) && !enabled(&h, PROWLER));
+        let m = &h.ui.windows.dreamweave.mule;
+        assert_eq!(m.worn_form(), Some("Drudge Prowler"));
+        assert_eq!((m.swap.clone(), m.look_known()), (None, false));
+        // Summoned, the mule comes in the saved form, which is read back too.
+        assert_eq!(press(&mut h, &state, "Summon Mule"), ["/mule"]);
+        assert_eq!(h.ui.windows.dreamweave.mule.said, None);
+        status_says(&mut h, &state, "Bokrok Lugian");
+        let m = &h.ui.windows.dreamweave.mule;
+        assert_eq!((m.saved_form.as_deref(), m.look_known()), (None, true));
+        assert!(!enabled(&h, LUGIAN) && enabled(&h, PROWLER));
+    }
 }
 
 /// The fighting mule's lines as DreamWeave said them on 2026-12-21.
@@ -775,6 +889,54 @@ fn draw_the_fighting_view_for_a_person_to_look_at() {
                 r,
             );
         }
+    }
+}
+
+/// An instrument: the Effigies view while a switch waits and after one is refused, at 100% and
+/// 150%, into `<PYREAL_UI_SHOTS>/dreamweave-effigies-{switching,saved}-{100,150}.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_an_effigy_s_switch_for_a_person_to_look_at() {
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    for (scale, at) in [(1.0, 100), (1.5, 150)] {
+        let (mut h, mut state) = two_effigies(scale);
+        state.pack.extend([
+            effigy(0x8000_0003, "Beast Effigy (Tusker Guard)", 12, 50),
+            effigy(0x8000_0002, "Beast Effigy", 0, 50),
+        ]);
+        h.frame(&says(
+            &state,
+            &["Using the Beast Effigy of the Drudge Prowler"],
+        ));
+        let shot = |h: &mut Harness, name: &str| {
+            let r = control(h, "Summon Mule");
+            h.move_to(r.x + r.w / 2.0, r.bottom() + 60.0);
+            h.frame(&state);
+            h.frame(&state);
+            let r =
+                h.ui.windows
+                    .rects(scale)
+                    .into_iter()
+                    .find(|(id, _)| *id == WindowId::DreamWeave)
+                    .map(|(_, r)| r);
+            crate::ui_shots::write_part(
+                &dir.join(format!("dreamweave-effigies-{name}-{at}.png")),
+                h,
+                &h.ui.art.clone(),
+                r,
+            );
+        };
+        shot(&mut h, "switching");
+        h.frame(&says(
+            &state,
+            &["Using the Beast Effigy of the Bokrok Lugian", TOO_SOON],
+        ));
+        status_says(&mut h, &state, "Drudge Prowler");
+        shot(&mut h, "saved");
     }
 }
 

@@ -309,9 +309,9 @@ fn the_quest_tracker_is_subscribed_once_in_the_world_and_its_feed_read() {
                 }),
         );
     }
-    // The tracker at version 6, then the route feed, once.
+    // The tracker at version 10, then the route feed, once.
     assert_eq!(sent.len(), 2);
-    assert_eq!(sent[0], [0x0C, 0, 0x57, 0x44, 6, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(sent[0], [0x0C, 0, 0x57, 0x44, 10, 0, 0, 0, 0, 0, 0, 0]);
     assert_eq!(sent[1], [0x14, 0, 0x57, 0x44, 1, 0, 0, 0, 0, 0, 0, 0]);
     // A tracked quest, version 6, no steps, no pin, no sub-steps.
     let mut quest = vec![1u8, 0, 0xFF, 0, 0, 0, 0, 0];
@@ -1060,7 +1060,7 @@ fn a_share_of_a_level_shows_and_sorts_by_what_it_pays_this_character() {
         "Frozen Fury first"
     );
     let (title, says) = reward_tip(&mut h, &state, r).expect("a tip over the rewards");
-    assert_eq!(title, "Experience for this character");
+    assert_eq!(title, "Experience for This Character");
     assert!(
         says.iter()
             .any(|l| l == "For this character at level 344 it is worth 5,000,000,000 XP."),

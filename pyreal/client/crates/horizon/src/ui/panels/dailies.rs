@@ -498,7 +498,7 @@ fn clock_cells(wall: u64, utc_offset: i32) -> [Cell; 3] {
     marks_tip.extend(marks_at.map(|at| format!("The next hour starts at {at} on your clock.")));
     [
         (
-            "Daily reset",
+            "Daily Reset",
             format!("in {}", left(c.day_ends)),
             vec![
                 "Thread surveys, the Avatar's day and the Allegiance Blessing start over at midnight US Eastern.".to_owned(),
@@ -620,7 +620,7 @@ impl Windows {
         let mut cx = strip.x + 4.0 * k;
         for (caption, only) in [
             (ALL.to_owned(), false),
-            (format!("Ready now ({ready})"), true),
+            (format!("Ready Now ({ready})"), true),
         ] {
             let w = kit::button_label_width(p, &caption) + 24.0 * k;
             let r = Rect::new(cx, strip.y, w, strip.h);
@@ -887,7 +887,7 @@ impl Windows {
             (what, "Activity"),
             (level, "Level"),
             (done, "Progress"),
-            (left, "Ready in"),
+            (left, "Ready In"),
             (place, "Place"),
         ] {
             p.text_in(&dim, r, Align::Left, words);

@@ -10,7 +10,9 @@ use crate::draw::Rect;
 use crate::ui::game::Relation;
 use crate::ui::kit::{self, Ctx};
 use crate::ui::paint::{Align, Painter};
-use crate::ui::panels::dreamweave::mule::{self, arg, pattern, EffigyState, Level, Scope};
+use crate::ui::panels::dreamweave::mule::{
+    self, arg, gives_form, pattern, EffigyState, Level, Scope,
+};
 use crate::ui::panels::dreamweave::DreamWeave;
 use crate::ui::panels::item_counts::thousands as grouped;
 use crate::ui::panels::marks::carried;
@@ -409,11 +411,11 @@ impl DreamWeave {
             }
             let b = Rect::new(list.right() - 66.0 * k, y + 2.0 * k, 58.0 * k, 22.0 * k);
             let name_w = b.x - list.x - 20.0 * k;
-            let name = p.fit(&st.text, &format!("{}'s mule", s.name), name_w);
+            let name = p.fit(&st.text, &format!("{}'s Mule", s.name), name_w);
             p.text(&st.text, list.x + 10.0 * k, y + 3.0 * k, &name);
             if ctx.over(&Rect::new(list.x, y, b.x - list.x, row_h)) {
                 let level = s.level.map_or("Shared with you", Level::words);
-                self.tip = Some((format!("{}'s mule", s.name), vec![level.to_owned()]));
+                self.tip = Some((format!("{}'s Mule", s.name), vec![level.to_owned()]));
             }
             if self.mule_button(p, ctx, b, &format!("Open {}", s.name), "Open", true) {
                 self.mule.say(format!("/mule {}", arg(&s.name)));
@@ -946,10 +948,12 @@ pub const FORM_HOW: [&str; 4] = [
 const NO_BODY: &str = "Summon your mule to see it here.";
 const BODY_ELSEWHERE: &str = "Your mule is shown in the game window.";
 
-/// Whether an effigy of `monster` gives the form DreamWeave names `form`.
-fn gives_form(monster: &str, form: &str) -> bool {
-    let (m, f) = (monster.trim(), form.trim());
-    !m.is_empty() && (m.eq_ignore_ascii_case(f) || f.eq_ignore_ascii_case(&format!("the {m}")))
+/// How long until an effigy can be used again, `left` in seconds.
+#[must_use]
+pub fn switch_again(left: f64) -> String {
+    let n = left.ceil().max(1.0);
+    let s = if n > 1.0 { "s" } else { "" };
+    format!("You can switch your mule again in {n:.0} second{s}.")
 }
 
 impl DreamWeave {
@@ -988,6 +992,11 @@ impl DreamWeave {
             .worn_form()
             .filter(|f| !f.eq_ignore_ascii_case(mule::PLAIN_FORM))
             .map(str::to_owned);
+        // The form it is taking, the one DreamWeave kept for its next summon, and how long until
+        // DreamWeave summons again.
+        let taking = self.mule.swap.as_ref().map(|s| s.form.clone());
+        let saved = self.mule.saved_form.clone();
+        let wait = self.mule.summon_wait(pg.now);
         let mut gs = st.dim;
         gs.colour = GREEN;
         let row_h = 46.0 * k;
@@ -1013,11 +1022,16 @@ impl DreamWeave {
             if y + row_h > list.bottom() {
                 break;
             }
-            let is_worn = e.state == EffigyState::Full
-                && e.monster
-                    .as_deref()
-                    .zip(worn.as_deref())
-                    .is_some_and(|(m, f)| gives_form(m, f));
+            let gives = |form: &Option<String>| {
+                e.state == EffigyState::Full
+                    && e.monster
+                        .as_deref()
+                        .zip(form.as_deref())
+                        .is_some_and(|(m, f)| gives_form(m, f))
+            };
+            let is_taking = gives(&taking);
+            let is_saved = !is_taking && gives(&saved);
+            let is_worn = !is_taking && !is_saved && gives(&worn);
             if is_worn {
                 lit(p, y);
             }
@@ -1031,15 +1045,21 @@ impl DreamWeave {
             }
             let mut ss = st.dim;
             ss.colour = match e.state {
-                EffigyState::Full => GREEN,
-                EffigyState::Filling => GOLD,
+                EffigyState::Full if !is_saved && !is_taking => GREEN,
+                EffigyState::Full | EffigyState::Filling => GOLD,
                 EffigyState::Blank => st.dim.colour,
             };
             p.text_in(
                 &ss,
                 Rect::new(x, y + 4.0 * k, w, 16.0 * k),
                 Align::Right,
-                &e.status(),
+                &if is_taking {
+                    "Switching".to_owned()
+                } else if is_saved {
+                    "Next summon".to_owned()
+                } else {
+                    e.status()
+                },
             );
             let bar = Rect::new(x, y + 26.0 * k, w, 6.0 * k);
             p.fill(bar, 0xFF0C_1014);
@@ -1052,23 +1072,27 @@ impl DreamWeave {
                 EffigyState::Full if is_worn => {
                     p.text_in(&gs, b, Align::Centre, "Active");
                 }
+                EffigyState::Full if is_taking => {
+                    let tip = "Checking which body your mule took.".to_owned();
+                    self.busy_at(p, ctx, &st.dim, b, Align::Centre, "", tip);
+                }
                 EffigyState::Full => {
-                    if self.mule_button(p, ctx, b, &format!("Use {key}"), "Use", true) {
+                    let can = wait.is_none();
+                    if self.mule_button(p, ctx, b, &format!("Use {key}"), "Use", can) {
                         out.requests.push(UiRequest::Use(e.id));
-                        self.mule.form.clone_from(&e.monster);
-                        // The level is the form's own: read again when the view next shows.
-                        if let (Some(s), Some(m)) = (self.mule.status.as_mut(), &e.monster) {
-                            s.form.clone_from(m);
-                        }
-                        self.mule.status_live = false;
+                        self.mule.swap_to(name, false, pg.now);
                     }
                     if ctx.over(&b) {
-                        self.tip = Some((
-                            format!("Use the {name}"),
-                            vec![
-                                "Your mule takes this body on all the characters of your account, and comes to you.".to_owned(),
-                            ],
-                        ));
+                        let does = if is_saved {
+                            "This body is saved. Your mule takes it the next time you summon it."
+                        } else {
+                            "Your mule takes this body on all the characters of your account, and comes to you."
+                        };
+                        let mut tip = vec![does.to_owned()];
+                        if let Some(left) = wait {
+                            tip.push(switch_again(left));
+                        }
+                        self.tip = Some((format!("Use the {name}"), tip));
                     }
                 }
                 EffigyState::Blank => {
@@ -1197,7 +1221,7 @@ enum Row {
 
 #[cfg(test)]
 mod tests {
-    use super::gives_form;
+    use crate::ui::panels::dreamweave::mule::gives_form;
 
     #[test]
     fn an_effigy_gives_the_form_named_for_its_monster() {

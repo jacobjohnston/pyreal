@@ -275,7 +275,7 @@ impl DreamWeave {
             let mut ph = st.dim;
             ph.colour = 0xFF6C_6557;
             let at = Rect::new(box_r.x + 8.0 * k, box_r.y, box_r.w, box_r.h);
-            p.text_in(&ph, at, Align::Left, "Name, spell, set or mod");
+            p.text_in(&ph, at, Align::Left, "Name, Spell, Set or Mod");
         }
         self.market.controls.push(("Kind".to_owned(), kind_r));
         let kind = KINDS[self.market.kind].0;

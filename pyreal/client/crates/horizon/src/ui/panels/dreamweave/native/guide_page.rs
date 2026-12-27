@@ -168,7 +168,7 @@ impl DreamWeave {
             &mut self.guide_search,
             pg.typing,
             SEARCH_FIELD,
-            "Search the guide",
+            "Search the Guide",
         );
         if self.guide_search != before {
             self.guide_scroll = 0.0;
@@ -250,7 +250,7 @@ impl DreamWeave {
                     let a = &guide::all()[i];
                     (a.name.to_owned(), format!("Tier {}", a.tier))
                 }
-                Entry::Passives => ("Passive abilities".to_owned(), String::new()),
+                Entry::Passives => ("Passive Abilities".to_owned(), String::new()),
             };
             p.text_in(
                 &st.text,
@@ -278,7 +278,7 @@ impl DreamWeave {
         st: &Styles,
     ) {
         let k = p.scale;
-        let names = ["My skills", "Example"];
+        let names = ["My Skills", "Example"];
         let radios = Rect::new(r.x, r.y, 200.0 * k, r.h);
         if let Some(i) = kit::radios(
             p,
@@ -294,9 +294,9 @@ impl DreamWeave {
         }
         if ctx.over_quiet(&radios) {
             self.tip = Some((
-                "Whose skills".to_owned(),
+                "Whose Skills".to_owned(),
                 vec![
-                    "My skills uses your skills as the Character window shows them, buffs included. Example uses the skill value you type for every ability."
+                    "My Skills uses your skills as the Character window shows them, buffs included. Example uses the skill value you type for every ability."
                         .to_owned(),
                     guide::RULE.to_owned(),
                 ],
@@ -319,7 +319,7 @@ impl DreamWeave {
         self.guide_skill.truncate(4);
         if ctx.over_quiet(&field) {
             self.tip = Some((
-                "Example skill".to_owned(),
+                "Example Skill".to_owned(),
                 vec![
                     "The affinity skill's value for every ability on this page (its current, buffed value)."
                         .to_owned(),
@@ -368,9 +368,9 @@ impl DreamWeave {
                 y += 18.0 * k;
             }
             Some(Entry::Passives) => {
-                p.text(&st.head, area.x, y, "Passive abilities");
+                p.text(&st.head, area.x, y, "Passive Abilities");
                 y += 24.0 * k;
-                p.text(&st.dim, area.x, y, "Training, Enhanced stats and Ratings");
+                p.text(&st.dim, area.x, y, "Training, Enhanced Stats and Ratings");
                 y += 22.0 * k;
                 for para in guide::PASSIVES {
                     y = self.para(p, ctx, &st.text, area.x, y, w, para, out) + 6.0 * k;

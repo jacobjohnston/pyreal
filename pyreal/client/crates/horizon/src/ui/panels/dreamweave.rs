@@ -17,6 +17,7 @@ pub mod boards;
 pub mod cache;
 pub mod catalog;
 pub mod guide;
+pub mod kill_tasks;
 pub mod links;
 pub mod market;
 pub mod market_item;
@@ -227,6 +228,17 @@ pub struct DreamWeave {
     /// The server's commands, once asked for.
     pub commands: std::sync::Arc<Vec<crate::ui::command_suggestions::Command>>,
     commands_asked: bool,
+    /// How far the kill tasks are scrolled, the task just asked for with when it stops being lit
+    /// (0 until it is shown), and the list's buttons as drawn last, each with its task.
+    pub kill_scroll: f32,
+    pub kill_lit: Option<(String, f64)>,
+    pub kill_buttons: Vec<(String, &'static str, Rect)>,
+    /// The part of the tracked quest's step whose way is wanted, with its quest, step and when
+    /// the server is no longer waited for.
+    pub part_wanted: Option<(String, usize, usize, f64)>,
+    /// The buttons of the parts drawn last, by part, and those of the offered quest's box.
+    pub part_buttons: Vec<(usize, Rect)>,
+    pub offer_buttons: Vec<Rect>,
     /// The asks behind the ways shown, and whether the character just landed somewhere.
     pub watch: quests::Watch,
     landed: bool,
@@ -521,7 +533,7 @@ impl DreamWeave {
             .get(..5)
             .filter(|w| w.eq_ignore_ascii_case("/mule") || w.eq_ignore_ascii_case("@mule"));
         if word.is_some() && t[5..].chars().next().is_none_or(char::is_whitespace) {
-            self.mule.last = Some(now);
+            self.mule.commanded(t, now);
         }
     }
 
@@ -667,6 +679,10 @@ impl DreamWeave {
             if to == 0 {
                 self.quests.showing_way = false;
                 self.quests.route = Some(route);
+            } else if to == kill_tasks::WAY {
+                if let Some(w) = &mut self.quests.kill_tasks.way {
+                    w.route = route;
+                }
             } else if self.pins.way == Some(to) {
                 self.pins.way = None;
                 self.pins.route = Some(route);
@@ -678,6 +694,75 @@ impl DreamWeave {
         }
         self.quests.hear(quests::NAV_ROUTE, body, 0);
         self.pins.hear_way(to, &route);
+        self.quests.kill_tasks.hear_way(to, &route);
+    }
+
+    /// Show the way to kill task `id`'s NPC, or stop when it is the one shown. The server keeps
+    /// no way, so nothing is sent to stop one.
+    pub fn kill_way(&mut self, id: &str, out: &mut Outcome) {
+        let tasks = &mut self.quests.kill_tasks;
+        let shown = tasks.showing_way() && tasks.way.as_ref().is_some_and(|w| w.id == id);
+        tasks.way = None;
+        self.watch.stop(kill_tasks::WAY);
+        if !shown && self.quests.kill_tasks.start_way(id) {
+            out.requests
+                .push(UiRequest::DreamWeaveMessage(self.watch.ask_guide(id)));
+        }
+    }
+
+    /// Show the way to part `part` of the tracked quest's step `step`, or stop when it is the one
+    /// shown. A part other than the current one is chosen first, and its way asked for once the
+    /// server says it is current.
+    pub fn part_way(&mut self, step: usize, part: usize, now: f64, out: &mut Outcome) {
+        let Some(t) = &self.quests.tracked else {
+            return;
+        };
+        let id = t.id.clone();
+        let current = t.at().1.map(usize::from) == Some(part);
+        let waiting = self.part_wanted.take().is_some_and(|w| w.2 == part);
+        if waiting {
+            return;
+        }
+        if current {
+            self.show_way(!self.quests.showing_way, out);
+        } else if self.quest_request(
+            quests::op::CHOOSE_PART,
+            quests::part_page(step, part),
+            &id,
+            now,
+            out,
+        ) {
+            self.part_wanted = Some((id, step, part, now + quests::CHOOSE_SECONDS));
+        }
+    }
+
+    /// Whether the way to part `part` is shown or about to be.
+    #[must_use]
+    pub fn part_lit(&self, part: usize) -> bool {
+        if let Some(w) = &self.part_wanted {
+            return w.2 == part;
+        }
+        let at = self.quests.tracked.as_ref().and_then(|t| t.at().1);
+        self.quests.showing_way && at.map(usize::from) == Some(part)
+    }
+
+    /// Each frame at `now`: the way to a part just chosen is shown once it is the current one,
+    /// and given up when another quest or step comes or the server does not answer.
+    fn follow_part(&mut self, now: f64, out: &mut Outcome) {
+        let Some((id, step, part, until)) = &self.part_wanted else {
+            return;
+        };
+        let at = self.quests.tracked.as_ref().filter(|t| t.id == *id);
+        let (on, sub) = at.map_or((None, None), quests::Tracked::at);
+        if on != Some(*step) || now >= *until {
+            self.part_wanted = None;
+        } else if sub.map(usize::from) == Some(*part) {
+            self.part_wanted = None;
+            // A way already shown moves to the part by itself.
+            if !self.quests.showing_way {
+                self.show_way(true, out);
+            }
+        }
     }
 
     /// Each frame at `now`: the ways shown are asked for again after a landing, after a new
@@ -686,12 +771,14 @@ impl DreamWeave {
         let shown = |dw: &Self, to: u8| {
             if to == 0 {
                 dw.quests.showing_way
+            } else if to == kill_tasks::WAY {
+                dw.quests.kill_tasks.showing_way()
             } else {
                 dw.pins.way == Some(to)
             }
         };
         if std::mem::take(&mut self.landed) {
-            for to in 0..=pins::SLOTS {
+            for to in 0..=kill_tasks::WAY {
                 if shown(self, to) {
                     self.watch.later(to, now + quests::LANDED_SECONDS);
                 }
@@ -704,10 +791,14 @@ impl DreamWeave {
             return;
         }
         for to in self.watch.due(now) {
-            if shown(self, to) {
-                out.requests
-                    .push(UiRequest::DreamWeaveMessage(self.watch.ask(to)));
+            if !shown(self, to) {
+                continue;
             }
+            let ask = match &self.quests.kill_tasks.way {
+                Some(w) if to == kill_tasks::WAY => self.watch.ask_guide(&w.id),
+                _ => self.watch.ask(to),
+            };
+            out.requests.push(UiRequest::DreamWeaveMessage(ask));
         }
     }
 
@@ -886,6 +977,10 @@ impl Windows {
         if std::mem::take(&mut dw.mule.levelled) && watched {
             dw.want(Ask::MuleStatus);
         }
+        // An effigy used, here or from the pack: the form the mule took is read back.
+        if !dw.reading(Ask::MuleStatus) && dw.mule.read_back(now) {
+            dw.want(Ask::MuleStatus);
+        }
         // A sale or purchase moved trade notes in the bank.
         if std::mem::take(&mut dw.market.traded) && !dw.reading(Ask::Bank) {
             dw.want(Ask::Bank);
@@ -990,7 +1085,15 @@ impl Windows {
                 dw.catalog_asked = None;
             }
         }
+        dw.follow_part(now, out);
         dw.watch_ways(standing, now, out);
+        // A kill task just asked for joins their list: the quest views turn to it.
+        if let Some(id) = dw.quests.kill_tasks.asked.take() {
+            dw.kill_lit = Some((id, 0.0));
+            if dw.page == native::QUESTS_PAGE && dw.quest_view < native::DAILIES_VIEW {
+                dw.quest_view = native::KILL_TASKS_VIEW;
+            }
+        }
         let pointed = std::mem::take(&mut dw.giver_pointed);
         if pointed || (open && dw.page == native::QUESTS_PAGE && dw.quest_view == 2) {
             dw.want_catalog(now, out);
@@ -1006,14 +1109,62 @@ impl Windows {
         }
     }
 
+    /// The quest DreamWeave picked at random, for the player to accept, pass over or close. The
+    /// game goes on around it, as an answer to a chat command may come at any time.
+    fn quest_offer(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+        out: &mut Outcome,
+    ) {
+        let dw = &mut self.dreamweave;
+        dw.offer_buttons.clear();
+        let Some(offer) = dw.quests.offer.clone() else {
+            return;
+        };
+        let span = quests::level_span(state.xp_next, state.xp_capped);
+        let tracked = dw.quests.tracked.as_ref().filter(|t| t.has_quest);
+        let text = native::offer_words(&offer, span, tracked.map(|t| t.title.as_str()));
+        let buttons = ["Accept", "Pick Another", "Close"];
+        let (pressed, drawn) = crate::ui::pregame::dialog_box_keyed(
+            p,
+            ctx,
+            ("Random Quest", &text),
+            &buttons,
+            false,
+            0,
+            2,
+        );
+        dw.offer_buttons = drawn;
+        // One the server's limit holds back leaves the box up for another press.
+        match pressed {
+            Some(0) if dw.quest_request(quests::op::TRACK, 0, &offer.id, ctx.time, out) => {
+                dw.quests.offer = None;
+                if dw.page == native::QUESTS_PAGE && dw.quest_view < native::DAILIES_VIEW {
+                    dw.quest_view = 0;
+                }
+            }
+            Some(1) => {
+                dw.quest_request(quests::op::RANDOM, 0, "", ctx.time, out);
+            }
+            Some(2) => dw.quests.offer = None,
+            _ => {}
+        }
+    }
+
     /// The question before everything carried goes into the bank, or before a character stops
     /// sharing the vault, over everything else as the windows' other questions are.
     pub(super) fn dreamweave_question(
         &mut self,
         p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
+        state: &GameState,
         out: &mut Outcome,
     ) {
+        if self.dreamweave_shown(state) {
+            self.quest_offer(p, ctx, state, out);
+        }
         if let Some(c) = self.dreamweave.market.confirm.clone() {
             let (title, text, yes) = native::market_page::question(&c);
             if let Some(b) =

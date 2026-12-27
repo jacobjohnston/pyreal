@@ -68,7 +68,7 @@ pub const BOARDS: [Board; 20] = [
     ),
     board(
         "cap",
-        "Class ability points",
+        "Class Ability Points",
         "/top cap",
         Kind::Standard,
         "Class Ability Points",
@@ -76,7 +76,7 @@ pub const BOARDS: [Board; 20] = [
     ),
     board(
         "stamp",
-        "Quest stamps",
+        "Quest Stamps",
         "/top stamp",
         Kind::Standard,
         "Quest Stamps",
@@ -92,7 +92,7 @@ pub const BOARDS: [Board; 20] = [
     ),
     board(
         "knot",
-        "Knot clears",
+        "Knot Clears",
         "/top knot",
         Kind::Standard,
         "Knot Clears",
@@ -140,7 +140,7 @@ pub const BOARDS: [Board; 20] = [
     ),
     board(
         "speed",
-        "Speed trial",
+        "Speed Trial",
         "/top speed",
         Kind::Standard,
         "",
@@ -148,7 +148,7 @@ pub const BOARDS: [Board; 20] = [
     ),
     board(
         "winners",
-        "Speed trial winners",
+        "Speed Trial Winners",
         "/top speed winners",
         Kind::SpeedWinners,
         "Speed Trial Winners",
@@ -188,7 +188,7 @@ pub const BOARDS: [Board; 20] = [
     ),
     board(
         "mule",
-        "Mule level",
+        "Mule Level",
         "/top mule",
         Kind::Standard,
         "Top Mule Level",
@@ -196,7 +196,7 @@ pub const BOARDS: [Board; 20] = [
     ),
     board(
         "mulepvp",
-        "Mule duels",
+        "Mule Duels",
         "/top mulepvp",
         Kind::Standard,
         "Mule Duel Kills",

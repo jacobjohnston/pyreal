@@ -281,7 +281,7 @@ fn the_answer_fills_the_rows_and_ready_now_lists_what_can_be_done() {
     assert!(part(&h, "Unbidden Door, Holtburg: 3h 12m").is_some());
     assert!(part(&h, "Unbidden Door, Yaraq: Ready").is_some());
     assert!(part(&h, "Unbidden Door, Shoushi: Ready").is_some());
-    assert!(part(&h, "Daily reset in 4h").is_some());
+    assert!(part(&h, "Daily Reset in 4h").is_some());
     assert!(part(&h, "World Event in 30m").is_some());
     // 86 activities less the one waiting, the three with no timer, the two of the day and
     // those above level 120.
@@ -289,7 +289,7 @@ fn the_answer_fills_the_rows_and_ready_now_lists_what_can_be_done() {
         h.ui.windows
             .dailies_parts()
             .iter()
-            .find(|(n, _)| n.starts_with("Ready now ("))
+            .find(|(n, _)| n.starts_with("Ready Now ("))
             .map(|(n, r)| (n.clone(), *r))
             .expect("the view");
     click(&mut h, &state, ready.1);

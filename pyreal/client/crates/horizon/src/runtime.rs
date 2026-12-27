@@ -1158,17 +1158,7 @@ impl HorizonFrontEnd {
         {
             let view = cx.hud().view(cx.objects());
             state.assessed = crate::state::assessed(&view, &state);
-            let healths = &cx.model().healths;
-            state.health_feed = healths.sent();
-            if state.health_feed {
-                state.healths = state
-                    .nameplates
-                    .iter()
-                    .map(|n| n.id)
-                    .chain(state.target.as_ref().map(|t| t.id))
-                    .filter_map(|id| Some((id, healths.share(id)?)))
-                    .collect();
-            }
+            crate::state::take_healths(&mut state, cx.model());
             let feed = &cx.model().server_feed.debuffs;
             state.debuff_feed = feed.sent().then(|| {
                 state
@@ -2447,12 +2437,12 @@ impl HorizonFrontEnd {
         else {
             return;
         };
-        let key = self
-            .ui
-            .windows
-            .dreamweave
-            .mule
-            .look_key(&state.address, &state.name);
+        let mule = &self.ui.windows.dreamweave.mule;
+        // Between two forms, whose body it is isn't known.
+        if !mule.look_known() {
+            return;
+        }
+        let key = mule.look_key(&state.address, &state.name);
         if !self.looks.remember(&key, look) {
             self.errors
                 .push("the mule's look could not be saved".to_owned());
@@ -2474,11 +2464,12 @@ impl HorizonFrontEnd {
         use pyreal_ui_logic::paper_doll as pd;
         let id = PreviewSpace::Examine;
         let placed = self.ui.windows.dreamweave.mule_figure.take();
+        let known = self.ui.windows.dreamweave.mule.look_known();
         let look = placed.as_ref().and_then(|(_, _, near, key)| {
             let live = near.and_then(|n| creature_look(cx.objects().presence(n)?));
             match live {
                 Some(l) => {
-                    if !self.looks.remember(key, l.clone()) {
+                    if known && !self.looks.remember(key, l.clone()) {
                         self.errors
                             .push("the mule's look could not be saved".to_owned());
                     }
