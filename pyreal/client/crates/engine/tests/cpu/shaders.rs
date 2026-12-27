@@ -19,6 +19,9 @@ fn every_module_validates() {
     validate("cull", &source::cull());
     validate("gbuffer", &source::gbuffer());
     validate("forward", &source::forward());
+    let early = source::forward_early();
+    assert!(early.contains("@early_depth_test(less_equal)\nfn fs_blob("));
+    validate("forward with early depth", &early);
     validate("lighting", &source::lighting());
     validate("dry lighting", &source::lighting_dry());
     validate("roofs", &source::roofs());
@@ -54,6 +57,7 @@ fn every_module_validates() {
     validate("air froxels", &source::air_froxels());
     validate("air apply", &source::air_apply());
     validate("precipitation", &source::precipitation());
+    validate("sky bolts", &source::sky_bolts());
     validate("bulk check", pyreal_engine::bulk::check_source());
 }
 
@@ -126,6 +130,18 @@ fn the_shaders_know_each_kinds_wet_share() {
     assert!(source::lighting().contains(&format!("const KIND_WET = array<f32, {n}>({share});")));
 }
 
+/// The shaders take the lightning out of the sky's light as the renderer puts it in.
+#[test]
+fn the_shaders_know_the_lightnings_light() {
+    use pyreal_engine::weather::{FLASH_HUE, FLASH_SKY};
+    let lighting = source::lighting();
+    assert!(lighting.contains(&format!("const FLASH_SKY: f32 = {FLASH_SKY:?};")));
+    let [r, g, b] = FLASH_HUE.to_array();
+    assert!(lighting.contains(&format!(
+        "const FLASH_HUE: vec3<f32> = vec3<f32>({r:?}, {g:?}, {b:?});"
+    )));
+}
+
 /// Only the lighting tells the lamps a surface is wet: outdoors nothing else mirrors them.
 #[test]
 fn only_the_lighting_wets_what_the_lamps_light() {
@@ -167,10 +183,12 @@ fn a_navigation_mark_keeps_its_size_on_screen() {
 }
 
 /// The navigation marks go into the frame in their order with their flags, at most the frame's
-/// sixteen, and the tone map reads as many.
+/// number, and the tone map reads as many.
 #[test]
 fn the_navigation_marks_fill_the_frame_rows_the_tone_map_reads() {
-    use pyreal_engine::renderer::{nav_glyph, NavMarkDraw, NavMarks, NAV_MARKS};
+    use pyreal_engine::renderer::{
+        nav_glyph, NavMarkDraw, NavMarks, NAV_DASH, NAV_GROUP, NAV_MARKS,
+    };
     let mut marks = NavMarks::default();
     let fov = 60f32.to_radians();
     assert_eq!(marks.frame_rows(glam::Vec3::ZERO, fov, 1080).0[0], 0);
@@ -183,6 +201,7 @@ fn the_navigation_marks_fill_the_frame_rows_the_tone_map_reads() {
         next: true,
         joined: false,
         draped: false,
+        along: 0.0,
         ring_weight: 0.0,
         trail_weight: 0.0,
     };
@@ -196,6 +215,8 @@ fn the_navigation_marks_fill_the_frame_rows_the_tone_map_reads() {
     assert!(marks.push(NavMarkDraw {
         joined: true,
         draped: true,
+        // Two dashes and a quarter on.
+        along: NAV_DASH * 2.25,
         next: false,
         glyph: nav_glyph::POINT,
         ..jump
@@ -208,7 +229,7 @@ fn the_navigation_marks_fill_the_frame_rows_the_tone_map_reads() {
         [0xFF00_FF00, nav_glyph::JUMP | 0x100, 1.5f32.to_bits(), 0]
     );
     assert_eq!(styles[1][1], nav_glyph::PORTAL | 0x200);
-    assert_eq!(styles[2][1], nav_glyph::POINT | 0x200 | 0x400);
+    assert_eq!(styles[2][1], nav_glyph::POINT | 0x200 | 0x400 | 64 << 16);
     assert_eq!(places[3], [0.0; 4], "nothing past those laid");
     while marks.push(jump) {}
     assert_eq!(marks.laid().len(), NAV_MARKS);
@@ -216,8 +237,46 @@ fn the_navigation_marks_fill_the_frame_rows_the_tone_map_reads() {
     assert!(marks.laid().is_empty());
     assert!(source::tonemap().contains(&format!("const NAV_MARKS: u32 = {NAV_MARKS}u;")));
     assert!(source::tonemap().contains("const NAV_DRAPED: u32 = 0x400u;"));
+    assert!(source::tonemap().contains(&format!("const NAV_DASH: f32 = {NAV_DASH};")));
     assert!(source::gbuffer().contains(&format!("nav: array<vec4<f32>, {NAV_MARKS}>")));
     assert!(source::gbuffer().contains(&format!("nav_style: array<vec4<u32>, {NAV_MARKS}>")));
+    let groups = NAV_MARKS / NAV_GROUP;
+    assert!(source::gbuffer().contains(&format!("nav_groups: array<vec4<f32>, {groups}>")));
+    assert!(source::tonemap().contains(&format!("const NAV_GROUP: u32 = {NAV_GROUP}u;")));
+}
+
+/// Every mark, and the trail to it from the group before, lies in its group's circle.
+#[test]
+fn the_navigation_marks_groups_hold_their_marks_and_trails() {
+    use pyreal_engine::renderer::{NavMarkDraw, NavMarks, NAV_GROUP};
+    let mut marks = NavMarks::default();
+    for i in 0..NAV_GROUP * 2 + 3 {
+        let along = i as f32;
+        marks.push(NavMarkDraw {
+            at: glam::Vec3::new(along * 9.0, (i % 5) as f32 * 7.0, along),
+            radius: 0.5 + along * 0.1,
+            joined: i != NAV_GROUP,
+            ..NavMarkDraw::default()
+        });
+    }
+    let (_, places, _) = marks.frame_rows(glam::Vec3::ZERO, 1.0, 1080);
+    let groups = marks.groups(&places);
+    let holds = |g: usize, i: usize| {
+        let ([x, y, out, widest], p) = (groups[g], places[i]);
+        glam::Vec2::new(p[0] - x, p[1] - y).length() <= out + 1e-3 && p[3] <= widest
+    };
+    for (i, m) in marks.laid().iter().enumerate() {
+        assert!(holds(i / NAV_GROUP, i), "mark {i}");
+        assert!(
+            !m.joined || i == 0 || holds(i / NAV_GROUP, i - 1),
+            "trail {i}"
+        );
+    }
+    assert!(
+        !holds(1, NAV_GROUP - 1),
+        "no trail runs into the second group"
+    );
+    assert_eq!(groups[3], [0.0; 4]);
 }
 
 /// The cover's plants, the grass, its flowers and stones carry the ids bit the navigation marks

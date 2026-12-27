@@ -1,5 +1,6 @@
 //! The death recap: what killed the player and the last hits they took, on the Journal's Deaths
-//! tab, which opens on a death. The last few deaths are kept, the newest first.
+//! tab, which opens on a death. Each character keeps its own deaths on each world, the newest
+//! first, in a file in the settings folder ([`file_name`]), until the player removes them.
 //!
 //! The client keeps a rolling record of the damage, drains and healing the player took, read from
 //! the combat lines in chat as the floating combat numbers read them: the last fifteen seconds,
@@ -16,10 +17,22 @@
 //! The game sends no hit line for the blow that kills, only its death line. Unless the last hit
 //! seen took all the health the player had, the killing blow is added from the health they had
 //! left, with the killer and damage type the death line gives.
+//!
+//! DreamWeave ends its death line with the killing blow's numbers, " (Killing blow: 30 damage.
+//! You had 16/343 health.)". The ending is read wherever a line has it, and the blow takes its
+//! damage from it.
+//!
+//! The file holds a line of JSON for a death. A death is added at its end as it comes, and again
+//! whenever more of it is learnt: the last line with its number is the one that counts. Only
+//! removing a death, and reading a file with outdated lines, write the file anew.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::ui::combat_numbers::{self, Element, Over, Shown, Side};
+use crate::ui::corpse::{CorpseMarker, CorpseNews};
 use crate::ui::game::GameState;
 
 /// How long the record reaches back, in seconds.
@@ -37,9 +50,6 @@ pub const LATE_SECONDS: f64 = 3.0;
 
 /// How long after a death, in seconds, the game's line about the items it cost still counts.
 pub const LOSS_SECONDS: f64 = 30.0;
-
-/// The most deaths kept, the newest among them.
-pub const KEEP_DEATHS: usize = 10;
 
 /// The settings file's key for opening the recap on a death.
 pub const OPENS_KEY: &str = "death-recap-opens";
@@ -201,12 +211,56 @@ pub struct Death {
     pub killer: Option<String>,
     pub element: Option<Element>,
     pub critical: bool,
-    /// The line, without its timestamp.
+    /// The line, without its timestamp and without the killing blow's numbers.
     pub line: String,
+    /// The killing blow's numbers, when the line ends with them.
+    pub blow: Option<Blow>,
+}
+
+/// The killing blow's numbers, as a death line's ending gives them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Blow {
+    /// The damage it dealt.
+    pub damage: u32,
+    /// The health the player had before it.
+    pub health: u32,
+    /// The most health the player had.
+    pub max: u32,
+}
+
+/// What opens the ending a death line gives the killing blow's numbers in.
+const BLOW_OPENS: &str = "(Killing blow: ";
+
+/// `text` without the ending " (Killing blow: N damage. You had x/max health.)", and the
+/// ending's numbers; `None` for a line without one.
+#[must_use]
+pub fn split_blow(text: &str) -> Option<(String, Blow)> {
+    /// The whole number `s` starts with, commas and all, and what follows it.
+    fn number(s: &str) -> Option<(u32, &str)> {
+        let end = s
+            .find(|c: char| !c.is_ascii_digit() && c != ',')
+            .unwrap_or(s.len());
+        let n = s[..end].replace(',', "").parse().ok()?;
+        Some((n, &s[end..]))
+    }
+    let at = text.find(BLOW_OPENS)?;
+    let (damage, rest) = number(&text[at + BLOW_OPENS.len()..])?;
+    let (health, rest) = number(rest.strip_prefix(" damage. You had ")?)?;
+    let (max, rest) = number(rest.strip_prefix('/')?)?;
+    let after = rest.strip_prefix(" health.)")?;
+    let line = format!("{}{after}", text[..at].trim_end());
+    Some((
+        line,
+        Blow {
+            damage,
+            health,
+            max,
+        },
+    ))
 }
 
 /// What an entry of the record did to the player's health.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
     Damage,
     /// Health drained by life magic.
@@ -227,9 +281,9 @@ impl Kind {
 }
 
 /// One hit the player took, or healing they got.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Taken {
-    /// When it came, in the interface's seconds.
+    /// When it came, on its death's clock ([`Recap::at`]).
     pub at: f64,
     /// Who dealt or gave it, when the line names them.
     pub by: Option<Over>,
@@ -242,12 +296,14 @@ pub struct Taken {
 }
 
 /// How the killing blow is known.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Killing {
     /// Its hit line came and took all the health left.
     Seen,
     /// No hit line came: its amount is the health left, and its type is the death line's.
     FromHealth,
+    /// No hit line came: its amount is the damage the death line's ending gives.
+    Told,
 }
 
 impl Taken {
@@ -264,7 +320,8 @@ impl Taken {
     /// The words for what it was: the damage's type, a drain or healing, and a critical hit.
     #[must_use]
     pub fn type_words(&self) -> String {
-        if self.killing == Some(Killing::FromHealth) && self.element == Element::Health {
+        let worked_out = matches!(self.killing, Some(Killing::FromHealth | Killing::Told));
+        if worked_out && self.element == Element::Health {
             return if self.critical {
                 "Killing blow, critical".to_owned()
             } else {
@@ -307,10 +364,28 @@ impl Taken {
     }
 }
 
+/// What is known of a death's corpse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CorpseState {
+    /// A corpse marker stands where it lies.
+    Marked,
+    /// The player opened it.
+    #[serde(alias = "Emptied")]
+    Opened,
+    /// It was seen to be gone.
+    Gone,
+}
+
 /// One death, as the Deaths tab shows it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Recap {
-    /// When the death came, in the interface's seconds.
+    /// Its number among the character's deaths, which the later ones' are above.
+    pub number: u64,
+    /// When the death came, on the wall clock in Unix seconds.
+    pub wall: u64,
+    /// When the death came, in the interface's seconds; 0 for one read from the file.
+    #[serde(skip)]
     pub at: f64,
     /// The killer the game's death line names.
     pub named: Option<String>,
@@ -324,13 +399,27 @@ pub struct Recap {
     /// Whether the player died in a dungeon.
     pub in_dungeon: bool,
     /// The killer the game's death report gives by object id: `Some(None)` for none.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "reported")]
     pub reported: Option<Option<String>>,
     /// What the death cost in items, once the game has said.
     pub loss: Option<Loss>,
+    /// The killing blow's numbers, when the game's death line gave them.
+    pub blow: Option<Blow>,
+    /// What is known of the corpse.
+    pub corpse: Option<CorpseState>,
+    /// The number of the corpse's marker, while there is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mark: Option<u64>,
+}
+
+/// A report in the file: `null` is one with no killer, and no report is not written.
+fn reported<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::deserialize(d).map(Some)
 }
 
 /// What a death cost in items, as the game says a few seconds after it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Loss {
     /// The items lost, as the game words each; none when all were kept.
     pub items: Vec<String>,
@@ -440,7 +529,7 @@ impl Recap {
         } else if self
             .taken
             .iter()
-            .all(|t| t.killing == Some(Killing::FromHealth))
+            .all(|t| matches!(t.killing, Some(Killing::FromHealth | Killing::Told)))
         {
             "No hits were seen before your death.".to_owned()
         } else {
@@ -448,11 +537,20 @@ impl Recap {
         }
     }
 
-    /// The killing blow worked out from the health left, if it was.
+    /// The killing blow no hit line came for, if there is one.
     pub fn inferred_mut(&mut self) -> Option<&mut Taken> {
         self.taken
             .iter_mut()
-            .find(|t| t.killing == Some(Killing::FromHealth))
+            .find(|t| matches!(t.killing, Some(Killing::FromHealth | Killing::Told)))
+    }
+
+    /// The health graph's label: with the health before the killing blow, when the game told it.
+    #[must_use]
+    pub fn health_words(&self) -> String {
+        match self.blow {
+            Some(b) => format!("Health, {} of {} before the killing blow", b.health, b.max),
+            None => "Health".to_owned(),
+        }
     }
 
     /// Take the game's death report: the killer by object id, which also deals the worked-out
@@ -484,9 +582,41 @@ impl Recap {
     }
 
     /// Take what the game's death line tells: the killer, and the worked-out blow's dealer, type
-    /// and critical.
+    /// and critical. The blow takes its damage from the line's ending, and is added from it when
+    /// no blow was seen or worked out.
     pub fn learn(&mut self, death: Death) {
         let reported = self.reported.is_some();
+        if let Some(told) = death.blow {
+            self.blow = Some(told);
+            if self.taken.iter().all(|t| t.killing.is_none()) {
+                if self.taken.len() >= KEEP_ENTRIES {
+                    self.taken.remove(0);
+                }
+                // The reported killer's, else the last dealer's; the line's own killer follows.
+                let by = match &self.reported {
+                    Some(killer) => killer.clone().map(Over::Named),
+                    None => self
+                        .taken
+                        .iter()
+                        .rev()
+                        .find(|t| t.kind.hurts() && t.by.is_some())
+                        .and_then(|t| t.by.clone()),
+                };
+                self.taken.push(Taken {
+                    at: self.at,
+                    by,
+                    kind: Kind::Damage,
+                    amount: told.damage,
+                    element: Element::Health,
+                    critical: false,
+                    killing: Some(Killing::Told),
+                });
+            }
+            if let Some(blow) = self.inferred_mut() {
+                blow.amount = told.damage;
+                blow.killing = Some(Killing::Told);
+            }
+        }
         if let Some(blow) = self.inferred_mut() {
             if let (Some(killer), false) = (&death.killer, reported) {
                 blow.by = Some(Over::Named(killer.clone()));
@@ -509,9 +639,63 @@ impl Recap {
             .map(|t| t.amount)
             .sum()
     }
+
+    /// Its line in the file: the hits' times from the death, and short numbers.
+    fn to_line(&self) -> Option<String> {
+        let mut r = self.clone();
+        for t in &mut r.taken {
+            t.at = ((t.at - self.at) * 100.0).round() / 100.0;
+        }
+        for h in &mut r.health {
+            *h = (*h * 1000.0).round() / 1000.0;
+        }
+        serde_json::to_string(&r)
+            .inspect_err(|e| tracing::warn!("a death was not kept: {e}"))
+            .ok()
+            .map(|line| line + "\n")
+    }
 }
 
-/// The rolling record, the recaps of the last deaths, and the death count it watches.
+/// The file, in the settings folder, the deaths of character `name` on the world at `address` are
+/// kept in. No two characters share one: what is no letter or digit is written as its bytes.
+#[must_use]
+pub fn file_name(address: &str, name: &str) -> String {
+    let safe = |t: &str| -> String {
+        t.bytes()
+            .map(|b| {
+                if b.is_ascii_alphanumeric() {
+                    char::from(b).to_string()
+                } else {
+                    format!("_{b:02X}")
+                }
+            })
+            .collect()
+    };
+    format!("horizon-deaths-{}-{}.jsonl", safe(address), safe(name))
+}
+
+/// The deaths a file holds, the oldest first, and whether it is to be written anew: it has
+/// outdated lines, or its last one is cut short. A line it cannot read is passed over.
+fn parse(text: &str) -> (Vec<Recap>, bool) {
+    let mut deaths = BTreeMap::new();
+    let mut stale = !text.is_empty() && !text.ends_with('\n');
+    for line in text.lines() {
+        if let Ok(r) = serde_json::from_str::<Recap>(line) {
+            stale |= deaths.insert(r.number, r).is_some();
+        }
+    }
+    (deaths.into_values().collect(), stale)
+}
+
+/// The deaths whose removing is being asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asked {
+    /// The one with this number.
+    One(u64),
+    All,
+}
+
+/// The rolling record, the character's deaths, and the death count it watches.
 #[derive(Debug, Default)]
 pub struct DeathRecap {
     /// The hits taken, oldest first.
@@ -522,17 +706,57 @@ pub struct DeathRecap {
     deaths: Option<i32>,
     /// The last health above nothing seen, in points.
     alive_health: Option<u32>,
-    /// The last death's recap, kept until leaving the world.
+    /// The newest death kept.
     pub last: Option<Recap>,
-    /// The deaths before it, the newest first, at most [`KEEP_DEATHS`] in all with it.
+    /// The deaths before it, the newest first.
     pub earlier: VecDeque<Recap>,
+    /// When a death last came since entering the world, and how many of the newest deaths came
+    /// since then.
+    died_at: Option<f64>,
+    here: usize,
+    /// The removing being asked.
+    pub asked: Option<Asked>,
+    path: Option<PathBuf>,
+    loaded_for: Option<String>,
 }
 
 impl DeathRecap {
+    /// Read the deaths kept for character `name` on the world at `address` in `dir`, once per
+    /// character. Whether they were read now. With no folder, they last until another character's.
+    pub fn load_for(&mut self, dir: Option<&Path>, address: &str, name: &str) -> bool {
+        let key = format!("{address}|{name}");
+        if name.is_empty() || self.loaded_for.as_deref() == Some(key.as_str()) {
+            return false;
+        }
+        let path = dir.map(|d| d.join(file_name(address, name)));
+        let text = path
+            .as_ref()
+            .and_then(|p| pyreal_client_runtime::platform::files::read_to_string(p).ok())
+            .unwrap_or_default();
+        let (mut deaths, stale) = parse(&text);
+        let last = deaths.pop();
+        *self = Self {
+            last,
+            earlier: deaths.into_iter().rev().collect(),
+            path,
+            loaded_for: Some(key),
+            ..Self::default()
+        };
+        if stale {
+            self.rewrite();
+        }
+        true
+    }
+
     /// Follow a frame at `now`: keep this frame's hits and health, and make a recap on a death.
     /// Whether a new death came this frame.
     pub fn follow(&mut self, state: &GameState, now: f64) -> bool {
-        if !state.in_world || state.explore.is_some() {
+        if state.explore.is_some() || (state.in_world && state.name.is_empty()) {
+            // Nobody's deaths.
+            *self = Self::default();
+            return false;
+        }
+        if !state.in_world {
             self.out_of_world();
             return false;
         }
@@ -575,12 +799,15 @@ impl DeathRecap {
             return false;
         }
         // Another signal of a death already recapped.
-        if let Some(r) = self.last.as_mut().filter(|r| now - r.at <= LATE_SECONDS) {
-            if let Some(killer) = reported {
-                r.learn_report(killer);
-            }
-            if let Some(death) = named {
-                r.learn(death);
+        if self.died_at.is_some_and(|t| now - t <= LATE_SECONDS) {
+            if let Some(r) = self.fresh_mut(now, LATE_SECONDS) {
+                if let Some(killer) = reported {
+                    r.learn_report(killer);
+                }
+                if let Some(death) = named {
+                    r.learn(death);
+                }
+                self.append(0);
             }
             return false;
         }
@@ -615,14 +842,13 @@ impl DeathRecap {
             }
         }
         let mut recap = Recap {
+            number: self.last.as_ref().map_or(1, |r| r.number + 1),
+            wall: state.wall,
             at: now,
-            named: None,
-            line: None,
             taken,
             health: self.health.iter().map(|(_, h)| *h).collect(),
             in_dungeon: state.in_dungeon,
-            reported: None,
-            loss: None,
+            ..Recap::default()
         };
         // Without a death line, the worked-out blow is the last dealer's.
         let dealer = recap
@@ -642,8 +868,10 @@ impl DeathRecap {
         }
         if let Some(before) = self.last.replace(recap) {
             self.earlier.push_front(before);
-            self.earlier.truncate(KEEP_DEATHS - 1);
         }
+        self.died_at = Some(now);
+        self.here += 1;
+        self.append(0);
         self.record.clear();
         self.alive_health = None;
         true
@@ -651,29 +879,174 @@ impl DeathRecap {
 
     /// The game's lines about what the last death cost, which come a few seconds after it.
     fn follow_loss(&mut self, state: &GameState, now: f64) {
-        let Some(r) = self.last.as_mut().filter(|r| now - r.at <= LOSS_SECONDS) else {
+        let Some(r) = self.fresh_mut(now, LOSS_SECONDS) else {
             return;
         };
+        let mut learnt = false;
         for line in &state.new_chat {
             if let Some(loss) = loss_line(&line.text) {
                 r.learn_loss(loss);
+                learnt = true;
             }
+        }
+        if learnt {
+            self.append(0);
+        }
+    }
+
+    /// The death that came at most `seconds` before `now`, since entering the world.
+    #[must_use]
+    pub fn fresh(&self, now: f64, seconds: f64) -> Option<&Recap> {
+        self.last
+            .as_ref()
+            .filter(|r| self.here > 0 && now - r.at <= seconds)
+    }
+
+    fn fresh_mut(&mut self, now: f64, seconds: f64) -> Option<&mut Recap> {
+        let fresh = self.here > 0;
+        self.last
+            .as_mut()
+            .filter(|r| fresh && now - r.at <= seconds)
+    }
+
+    /// Follow the corpse markers and their `news`: each death says what became of its own corpse.
+    /// A marker set for a death this client did not see belongs to none of these.
+    pub fn follow_corpses(&mut self, news: &[(CorpseNews, u64)], marker: &CorpseMarker) {
+        for (_, id) in news.iter().filter(|(n, _)| *n == CorpseNews::Marked) {
+            let Some(died) = marker.get(*id).and_then(|m| m.died_at) else {
+                continue;
+            };
+            let its = self
+                .deaths()
+                .take(self.here)
+                .position(|r| r.mark.is_none() && (r.at - died).abs() <= LATE_SECONDS);
+            if let Some(i) = its {
+                self.set_corpse(i, Some(CorpseState::Marked), Some(*id));
+            }
+        }
+        let changed: Vec<_> = self
+            .deaths()
+            .enumerate()
+            .filter_map(|(i, r)| {
+                let now = match (r.mark, r.corpse) {
+                    (Some(id), was) => match marker.get(id) {
+                        Some(m) if m.gone => (Some(CorpseState::Gone), Some(id)),
+                        Some(_) => (Some(CorpseState::Marked), Some(id)),
+                        None if news.contains(&(CorpseNews::Opened, id)) => {
+                            (Some(CorpseState::Opened), None)
+                        }
+                        None => (was.filter(|c| *c != CorpseState::Marked), None),
+                    },
+                    // Kept before deaths had their marker's number: the one marked then.
+                    (None, Some(CorpseState::Marked)) => {
+                        let id = marker.recorded_mark().map(|m| m.id);
+                        (id.map(|_| CorpseState::Marked), id)
+                    }
+                    (None, was) => (was, None),
+                };
+                (now != (r.corpse, r.mark)).then_some((i, now))
+            })
+            .collect();
+        for (i, (corpse, mark)) in changed {
+            self.set_corpse(i, corpse, mark);
+        }
+    }
+
+    /// Set what is known of the corpse of the `i`th death, the newest being 0.
+    fn set_corpse(&mut self, i: usize, corpse: Option<CorpseState>, mark: Option<u64>) {
+        let r = match i {
+            0 => self.last.as_mut(),
+            _ => self.earlier.get_mut(i - 1),
+        };
+        if let Some(r) = r {
+            r.corpse = corpse;
+            r.mark = mark;
+        }
+        self.append(i);
+    }
+
+    /// Remove the deaths `asked` names, from the file too.
+    pub fn remove(&mut self, asked: Asked) {
+        match asked {
+            Asked::All => {
+                self.last = None;
+                self.earlier.clear();
+                self.here = 0;
+            }
+            Asked::One(number) => {
+                let Some(i) = self.deaths().position(|r| r.number == number) else {
+                    return;
+                };
+                if i < self.here {
+                    self.here -= 1;
+                }
+                if i == 0 {
+                    self.last = self.earlier.pop_front();
+                } else {
+                    self.earlier.remove(i - 1);
+                }
+            }
+        }
+        self.rewrite();
+    }
+
+    /// Add the `i`th death, the newest being 0, at the file's end as it now is.
+    fn append(&self, i: usize) {
+        use std::io::Write as _;
+        let (Some(path), Some(line)) = (&self.path, self.deaths().nth(i).and_then(Recap::to_line))
+        else {
+            return;
+        };
+        let written = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| {
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+            })
+            .and_then(|mut file| file.write_all(line.as_bytes()));
+        if let Err(e) = written {
+            tracing::warn!("a death was not kept: {e}");
+        }
+    }
+
+    /// Write the file anew with each death once, or remove it when there are none.
+    fn rewrite(&self) {
+        use pyreal_client_runtime::platform::files;
+        let Some(path) = &self.path else {
+            return;
+        };
+        let text: String = self
+            .earlier
+            .iter()
+            .rev()
+            .chain(&self.last)
+            .filter_map(Recap::to_line)
+            .collect();
+        let done = if !text.is_empty() {
+            files::write(path, text)
+        } else if files::exists(path) {
+            files::remove_file(path)
+        } else {
+            Ok(())
+        };
+        if let Err(e) = done {
+            tracing::warn!("the deaths were not kept: {e}");
         }
     }
 
     /// Keep `t`, and a hit that arrives just after a death in that death's recap.
     fn take(&mut self, t: Taken) {
-        if let Some(r) = self
-            .last
-            .as_mut()
-            .filter(|r| t.at - r.at <= LATE_SECONDS && t.kind.hurts())
-        {
+        let hurts = t.kind.hurts();
+        if let Some(r) = self.fresh_mut(t.at, LATE_SECONDS).filter(|_| hurts) {
             // The killing blow's own line, come late, replaces the one worked out.
             let mut t = t;
             if let Some(i) = r
                 .taken
                 .iter()
-                .position(|b| b.killing == Some(Killing::FromHealth))
+                .position(|b| matches!(b.killing, Some(Killing::FromHealth | Killing::Told)))
             {
                 r.taken.remove(i);
                 t.killing = Some(Killing::Seen);
@@ -682,6 +1055,7 @@ impl DeathRecap {
                 r.taken.remove(0);
             }
             r.taken.push(t);
+            self.append(0);
             return;
         }
         self.record.push_back(t);
@@ -711,9 +1085,15 @@ impl DeathRecap {
         self.last.iter().chain(&self.earlier)
     }
 
-    /// Out of the world: the record, the recaps and the death count are let go.
+    /// Out of the world: the record and the death count are let go, and the deaths stay.
     pub fn out_of_world(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            last: self.last.take(),
+            earlier: std::mem::take(&mut self.earlier),
+            path: self.path.take(),
+            loaded_for: self.loaded_for.take(),
+            ..Self::default()
+        };
     }
 }
 
@@ -758,7 +1138,9 @@ pub fn death_line(chat_type: u8, text: &str, name: &str) -> Option<Death> {
         return None;
     }
     let text = combat_numbers::without_timestamp(text.trim());
-    DEATH_LINES
+    let (told, blow) = split_blow(text).unzip();
+    let text = told.as_deref().unwrap_or(text);
+    let known = DEATH_LINES
         .iter()
         .find_map(|(template, element, critical)| {
             let template = template.replace("{0}", name);
@@ -778,8 +1160,19 @@ pub fn death_line(chat_type: u8, text: &str, name: &str) -> Option<Death> {
                 element: *element,
                 critical: *critical,
                 line: text.to_owned(),
+                blow,
             })
+        });
+    // The ending alone marks a death line whose words are not known here.
+    known.or_else(|| {
+        Some(Death {
+            killer: None,
+            element: None,
+            critical: false,
+            line: text.to_owned(),
+            blow: Some(blow?),
         })
+    })
 }
 
 /// The seconds before the death `at` that `t` came, as the tab shows them.

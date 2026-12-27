@@ -378,3 +378,77 @@ fn the_ring_and_the_radar_point_to_a_routes_step_ahead_of_the_waypoint() {
     let ring = h.ui.waypoint_ring.expect("the ring");
     assert!((ring.bearing - to_waypoint).abs() < 1e-6);
 }
+
+/// The Waypoint Beacon starts as the spiral. It stands at the waypoint, also while a route is walked
+/// whose step the arrows point to, and only while the player stands outdoors; Off takes it away.
+#[test]
+fn the_beacon_stands_at_the_waypoint_whatever_step_is_walked_to_and_only_outdoors() {
+    use pyreal_client_model::cmd::waypoint::place_at;
+    use pyreal_horizon::ui::waypoint::BeaconStyle;
+    let state = GameState {
+        cell: Some(0xA9B4_0031),
+        ..standing()
+    };
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    let (ns, ew) = place_at(0xABB2_0001, 12.0, 108.0);
+    h.ui.windows.waypoints.set(Waypoint {
+        ns,
+        ew,
+        name: Some("The well".into()),
+    });
+    h.frame(&state);
+    assert!(h.ui.waypoint_ring.is_some());
+    let at_the_well = h.ui.waypoint_beacon.expect("the beacon");
+    assert_eq!(at_the_well.cell, 0xABB2_0000);
+    assert!((at_the_well.x - 12.0).abs() < 0.01 && (at_the_well.y - 108.0).abs() < 0.01);
+    assert!(at_the_well.spiral);
+    h.ui.options.waypoint_beacon = BeaconStyle::Off;
+    h.frame(&state);
+    assert_eq!(h.ui.waypoint_beacon, None);
+    h.ui.options.waypoint_beacon = BeaconStyle::Pillar;
+    h.frame(&state);
+    let pillar = h.ui.waypoint_beacon.expect("the beacon");
+    assert!(!pillar.spiral && pillar.x == at_the_well.x);
+    let at_the_well = pillar;
+    // A route's step turns the ring, not the beacon.
+    h.ui.hud.nav_card = Some(pyreal_horizon::nav_marks::NavCard {
+        route: "Holtburg Loop".into(),
+        step: "Waypoint 2 of 10".into(),
+        place: None,
+        next: None,
+        left: None,
+        bearing: Some(3.0),
+        metres: Some(18.0),
+    });
+    h.frame(&state);
+    assert!((h.ui.waypoint_ring.expect("the ring").bearing - 3.0).abs() < 1e-6);
+    assert_eq!(h.ui.waypoint_beacon, Some(at_the_well));
+    // None in a building's room, in a dungeon or through portal space.
+    let elsewhere = [
+        GameState {
+            cell: Some(0xA9B4_0105),
+            ..standing()
+        },
+        GameState {
+            cell: Some(0x01D9_0105),
+            in_dungeon: true,
+            ..standing()
+        },
+        GameState {
+            teleporting: true,
+            ..state.clone()
+        },
+    ];
+    for there in &elsewhere {
+        h.frame(there);
+        assert_eq!(h.ui.waypoint_beacon, None, "{:?}", there.cell);
+        assert!(h.ui.windows.waypoints.active.is_some());
+    }
+    h.frame(&state);
+    assert_eq!(h.ui.waypoint_beacon, Some(at_the_well));
+    // A route with no waypoint has none.
+    h.ui.windows.waypoints.clear();
+    h.frame(&state);
+    assert_eq!(h.ui.waypoint_beacon, None);
+}

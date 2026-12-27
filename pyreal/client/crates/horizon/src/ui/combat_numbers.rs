@@ -79,7 +79,7 @@ pub enum Shown {
 }
 
 /// The damage's type, for the colour of the damage the player deals.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Element {
     Physical,
     Fire,
@@ -96,7 +96,7 @@ pub enum Element {
 }
 
 /// Who a number stands over.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Over {
     Player,
     /// Someone or something by the name the line gives.

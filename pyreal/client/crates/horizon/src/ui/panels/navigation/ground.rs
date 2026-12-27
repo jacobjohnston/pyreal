@@ -576,11 +576,11 @@ impl Pen<'_, '_, '_, '_> {
             spots.extend([(0.0, 0.0), (WORLD_SIDE, WORLD_SIDE)]);
         }
         let (west, south, east, north) = bounds(&spots)?;
-        // Fitted to the route, but never narrower than the radar zoomed all the way out.
+        // Fitted to the route, but never narrower than a few of the radar's reaches.
         let side = r.w.min(r.h);
         let extent = (east - west).max(north - south).max(1.0);
         let scale = ((side - self.u(ROOM)) / extent)
-            .min(side / crate::ui::hud::radar_widest(state))
+            .min(side / crate::ui::hud::nav_map_least(state))
             .max(1e-3);
         let centre = ((west + east) / 2.0, (south + north) / 2.0);
         let fitted = View::new(centre, scale, (r.x + r.w / 2.0, r.y + r.h / 2.0), 0.0);

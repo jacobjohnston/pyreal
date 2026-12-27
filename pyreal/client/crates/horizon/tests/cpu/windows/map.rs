@@ -1202,8 +1202,10 @@ fn the_corpse_stands_on_the_map_a_click_on_it_sets_the_waypoint_and_its_menu_for
     let mark =
         h.ui.windows
             .map_view
-            .corpse_mark
-            .expect("the corpse's stone");
+            .corpse_marks
+            .last()
+            .expect("the corpse's stone")
+            .1;
     // Its foot stands on the place.
     let area = h.ui.windows.map_picture.expect("the picture");
     let (_, y) = h.ui.windows.map_view.on_screen(area, map_pixel(40.4, 34.5));
@@ -1221,14 +1223,20 @@ fn the_corpse_stands_on_the_map_a_click_on_it_sets_the_waypoint_and_its_menu_for
     );
     // Its menu forgets it.
     h.frame(&risen);
-    let mark = h.ui.windows.map_view.corpse_mark.expect("still marked");
+    let mark =
+        h.ui.windows
+            .map_view
+            .corpse_marks
+            .last()
+            .expect("still marked")
+            .1;
     let rows = right_click(&mut h, &risen, middle(mark));
     assert!(rows.contains(&FORGET_CORPSE), "{rows:?}");
     let menu = h.ui.windows.map_view.menu.clone().expect("the menu");
     assert_eq!(menu.name.as_deref(), Some("Corpse of Tester"));
     choose(&mut h, &risen, FORGET_CORPSE);
-    assert_eq!(h.ui.windows.waypoints.corpse.active, None);
-    assert!(h.ui.windows.map_view.corpse_mark.is_none());
+    assert_eq!(h.ui.windows.waypoints.corpse.newest(), None);
+    assert!(h.ui.windows.map_view.corpse_marks.is_empty());
 }
 
 /// The map's menu has no walk, and its choices ask for none.

@@ -1711,3 +1711,23 @@ fn a_routes_locked_door_is_tried_with_the_keys_then_the_lockpicks() {
     );
     assert_eq!(leg_by_a_locked_door(13, false, true), (vec![], false));
 }
+
+/// The engine's own walk is told as it goes, straight or by a journey, and a plugin's never is.
+#[test]
+fn the_engines_own_walk_is_told_for_its_way_to_be_drawn() {
+    use crate::automation::NATIVE;
+    use crate::nav::OwnWalk;
+    let to = place(0.0, 20.0, 0.0);
+    let mut nav = Nav::default();
+    assert_eq!(nav.own_walk(), None);
+    assert!(nav
+        .start_walk(PLUGIN, 1, to, 1.0, Vec::new(), 0.0)
+        .is_none());
+    assert_eq!(nav.own_walk(), None, "a plugin's walk");
+    let _ = nav.start_walk(NATIVE, 2, to, 1.0, Vec::new(), 0.0);
+    nav.steer_as_route(crate::nav::Steering::default(), None, false, false, false);
+    assert_eq!(nav.own_walk(), Some(OwnWalk::Straight(to)));
+    assert!(nav.go_round().is_empty());
+    let travel = nav.journey.as_ref().expect("a journey").travel;
+    assert_eq!(nav.own_walk(), Some(OwnWalk::Journey(travel)));
+}

@@ -464,19 +464,21 @@ fn bed_depth(inside: f32, depth: f32, shelf: f32) -> f32 {
 // How wet a lit point is from the water beside it (x), and how much of it the water covers (y),
 // as a pixel covering `foot` metres sees it: the ground the swash reaches is damp and what it has
 // just left wetter, a band just over the level along a bank, and anything standing in it below
-// the level wholly.
+// the level wholly. Past the near field, by the far field's water.
 fn waterline_wet(world: vec3<f32>, foot: f32) -> vec2<f32> {
     if (!has(F_WATER) || !has_land()) {
         return vec2<f32>(0.0);
     }
+    let q = (world.xy - frame.land.xy) / LAND_CELL;
+    let far = far_rings.water_side > 0u && (any(q < vec2<f32>(0.0)) || any(q > frame.land.zw - 1.0));
     // Far from any water, one texel says so.
-    let g = vec2<i32>(round((world.xy - frame.land.xy) / LAND_CELL));
-    if (land_vertex(g).inside < -30.0) {
+    let cell = water_cell(world.xy, far);
+    if (water_vertex(vec2<i32>(round(cell.xy + cell.zw)), far).inside < -30.0) {
         return vec2<f32>(0.0);
     }
-    let w = water_here(world.xy, foot);
+    let w = water_from(world.xy, foot, far);
     // Nothing is wet where no pool can lie: down a fall's face, or over a drop beside one.
-    if (w.inside < -6.0 || no_pool(world.xy, false)) {
+    if (w.inside < -6.0 || no_pool(world.xy, far)) {
         return vec2<f32>(0.0);
     }
     let above = world.z - w.level;

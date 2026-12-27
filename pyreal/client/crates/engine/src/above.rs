@@ -1,5 +1,6 @@
 //! The world seen from straight above, for the radar: the ground, the water, the buildings and
-//! the scenery, with no creature, player or other dynamic object, no particle, fog or cloud. A
+//! the scenery, with no creature, player or other dynamic object, no particle, fog or cloud. Past
+//! the exact cells the ground is a far terrain of its own ([`Engine::above_land`]). A
 //! small renderer of its own draws it, so the main view's history and sizes are never touched,
 //! and the picture is read back without waiting, a frame or so later.
 
@@ -16,8 +17,14 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// The field of view looked down through, degrees: narrow, so walls lean little.
 const FOV_DEGREES: f32 = 30.0;
 
-/// How far over and under the middle things are kept, metres.
+/// How far over and under the middle things are kept, metres, and the least share of the metres
+/// across: a wider picture takes in higher hills.
 const DEPTH_REACH: f32 = 250.0;
+const DEPTH_SHARE: f32 = 0.25;
+
+/// How far from the middle a picture reaches with the exact cells alone, metres; past it
+/// [`crate::stream::Stream::land_above`] is asked for the ground beyond them.
+pub const EXACT_REACH: f32 = 500.0;
 
 /// What to draw: the point straight under the middle (render space), the metres across the
 /// square picture and its side in pixels.
@@ -34,13 +41,14 @@ impl AboveView {
     pub fn camera(&self) -> Camera {
         let half = (FOV_DEGREES / 2.0).to_radians();
         let height = self.across / 2.0 / pyreal_primitives::num::math::tanf(half);
+        let depth = DEPTH_REACH.max(self.across * DEPTH_SHARE);
         Camera {
             position: self.centre + Vec3::Z * height,
             yaw: 0.0,
             pitch: -89.9f32.to_radians(),
             fov_y: FOV_DEGREES.to_radians(),
-            near: (height - DEPTH_REACH).max(1.0),
-            far: height + DEPTH_REACH,
+            near: (height - depth).max(1.0),
+            far: height + depth,
             cell: None,
         }
     }
@@ -131,6 +139,7 @@ impl Engine {
                 above.land_given = Some(self.land_serial);
             }
         }
+        let wide = view.across / 2.0 > EXACT_REACH;
         let camera = view.camera();
         r.shadow_distance = camera.far;
         let target = match above.target.take() {
@@ -160,6 +169,10 @@ impl Engine {
             lod,
         );
         self.scene.write_cell_rects(&self.gpu.queue, &seen.rects);
+        // The finest far land, as the exact cells' ground is: from this high the rings are coarse.
+        if let Some(f) = self.above_land.as_mut().filter(|_| wide) {
+            f.update_finest(&self.gpu, camera.position, &camera.frustum(1.0));
+        }
         let output = target.create_view(&Default::default());
         r.render(
             &self.gpu,
@@ -173,7 +186,7 @@ impl Engine {
                 indoor_physical: glam::Vec3::ZERO,
                 lamps_lit: true,
                 sealed: false,
-                far: None,
+                far: self.above_land.as_ref().filter(|_| wide),
                 rects: &seen.rects,
                 heavens: None,
                 lamps: &[],
@@ -227,9 +240,10 @@ impl Engine {
         Some((p.view, out))
     }
 
-    /// Lets the renderer and its pictures go, while nothing above is wanted.
+    /// Lets the renderer, its pictures and its far land go, while nothing above is wanted.
     pub fn drop_above(&mut self) {
         self.above = None;
+        self.above_land = None;
     }
 
     /// Whether the renderer for [`Self::draw_above`] is made.

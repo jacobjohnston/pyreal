@@ -419,14 +419,14 @@ pub fn stairs(p: &mut Painter<'_>, scene: &Scene<'_>, shown: aw::Settings) -> Op
 
 /// What the game has sent of the dungeon, the kinds the radar's marker settings show: those on
 /// other levels dimmed with a sign of which way, the selection whole and ringed, nearer levels
-/// over farther, portals named. The player's corpse lying at `corpse` is left to [`corpse`]. The
+/// over farther, portals named. The player's corpses lying at `corpses` are left to [`corpses`]. The
 /// tooltip of the one under the pointer, with its level.
 pub fn marks(
     p: &mut Painter<'_>,
     scene: &Scene<'_>,
     state: &GameState,
     radar: aw::Settings,
-    corpse: Option<(f32, f32)>,
+    corpses: &[(f32, f32)],
 ) -> Option<(String, Vec<String>)> {
     let k = scene.k;
     let (x, y, z) = state.local.unwrap_or((0.0, 0.0, 0.0));
@@ -441,11 +441,16 @@ pub fn marks(
         let fellow = state.fellowship.iter().any(|f| f.0 == t.name);
         let mark = aw::mark_of(t.kind, bits, fellow);
         let chosen = selected == Some(t.id);
-        if !radar.shows(mark) && !chosen {
+        let pet = state.pets_near.get(&t.id).copied();
+        if !radar.shows_marker(mark, pet) && !chosen {
             continue;
         }
         let spot = dungeon::spot_of((x, y), state.heading, t.dx, t.dy);
-        if t.name == own && corpse.is_some_and(|c| hypotf(c.0 - spot.0, c.1 - spot.1) <= snap) {
+        if t.name == own
+            && corpses
+                .iter()
+                .any(|c| hypotf(c.0 - spot.0, c.1 - spot.1) <= snap)
+        {
             continue;
         }
         let dz = state.heights.get(&t.id).copied().unwrap_or(0.0);
@@ -464,6 +469,9 @@ pub fn marks(
             continue;
         }
         let from = p.list.mark();
+        if state.pets_near.get(&t.id) == Some(&true) {
+            aw::own_ring(p, at, k);
+        }
         aw::draw_mark(p, mark, at, k, aw::mark_colour(mark, t.colour));
         if chosen {
             aw::ring(p, at, 7.5 * k, 1.4 * k, 0xFFFF_E050, false);
@@ -502,18 +510,49 @@ pub fn corpse_spot(floors: &Floors, corpse: &Corpse) -> Option<((f32, f32), usiz
     Some((spot, floors.level_of(cell, corpse.z.unwrap_or(f32::MAX))))
 }
 
-/// The player's corpse where the corpse marker has it, unless Your Corpse is unticked under
-/// Marker Visibility: the stone's foot on the place, or at the map's edge the way to it while the
-/// place is off the map, dimmed with a sign of which way on another level and never left out. The
-/// stone, and its tooltip while the pointer is on it.
-pub fn corpse(
+/// Where the corpses `marker` shows lie on `floors`, in landblock metres.
+#[must_use]
+pub fn corpse_spots(floors: &Floors, marker: &cp::CorpseMarker) -> Vec<(f32, f32)> {
+    marker
+        .shown()
+        .filter_map(|m| Some(corpse_spot(floors, &m.corpse)?.0))
+        .collect()
+}
+
+/// The player's corpses where the corpse markers have them, each as [`corpse`] draws it, the
+/// newest over the others: their stones, and the number and tooltip of the one under the pointer.
+pub fn corpses(
     p: &mut Painter<'_>,
     scene: &Scene<'_>,
     state: &GameState,
-    corpse: Option<&Corpse>,
+    marker: &cp::CorpseMarker,
+    shown: aw::Settings,
+) -> (Vec<Rect>, Option<(u64, Tip)>) {
+    let mut stones = Vec::new();
+    let mut under = None;
+    for m in marker.shown() {
+        if let Some((stone, tip)) = corpse(p, scene, state, &m.corpse, shown) {
+            stones.push(stone);
+            under = tip.map(|t| (m.id, t)).or(under);
+        }
+    }
+    (stones, under)
+}
+
+/// The player's corpse where a corpse marker has it, unless Your Corpse is unticked under
+/// Marker Visibility: the stone's foot on the place, or at the map's edge the way to it while the
+/// place is off the map, dimmed with a sign of which way on another level and never left out. The
+/// stone, and its tooltip while the pointer is on it.
+fn corpse(
+    p: &mut Painter<'_>,
+    scene: &Scene<'_>,
+    state: &GameState,
+    c: &Corpse,
     shown: aw::Settings,
 ) -> Option<(Rect, Option<Tip>)> {
-    let c = corpse.filter(|_| shown.shows_your_corpse())?;
+    if !shown.shows_your_corpse() {
+        return None;
+    }
     let (spot, level) = corpse_spot(scene.floors, c)?;
     let mark = p.art.cached(cp::MARK_KEY, || Some(cp::mark_image()))?;
     let off = isize::try_from(level).unwrap_or(0) - isize::try_from(scene.level).unwrap_or(0);
@@ -810,7 +849,7 @@ pub fn pieces(nav: &NavView, steps: &[(Placed, (f32, f32), f32)], view: &View) -
             None => out.push(piece(
                 a.1,
                 b.1,
-                matches!(kind, NavKind::Recall | NavKind::Portal),
+                matches!(kind, NavKind::Recall | NavKind::Item | NavKind::Portal),
                 false,
                 walked,
             )),
@@ -832,7 +871,7 @@ pub struct RouteMarks {
 const fn badge(kind: NavKind) -> Option<(Argb, &'static str)> {
     Some(match kind {
         NavKind::Point | NavKind::Checkpoint => return None,
-        NavKind::Recall => (0xFF8C_B3FF, "R"),
+        NavKind::Recall | NavKind::Item => (0xFF8C_B3FF, "R"),
         NavKind::Pause => (0xFFE6_E6E6, "W"),
         NavKind::Chat => (0xFF8C_FFB3, "C"),
         NavKind::Portal => (0xFFE6_73FF, "P"),

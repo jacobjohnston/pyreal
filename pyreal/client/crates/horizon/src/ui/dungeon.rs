@@ -792,8 +792,8 @@ pub struct DungeonMap {
     /// number and where, for tests.
     pub controls: Vec<(&'static str, crate::draw::Rect)>,
     pub steps: Vec<(u64, (f32, f32))>,
-    /// The player's corpse's stone drawn on the Dungeon tab this frame.
-    pub corpse_stone: Option<crate::draw::Rect>,
+    /// The player's corpses' stones drawn on the Dungeon tab this frame, the oldest first.
+    pub corpse_stones: Vec<crate::draw::Rect>,
     /// An administrator's right-click menu on the Dungeon tab: where it opened, and Teleport
     /// Here's line or why it has none; its row as drawn this frame, and why it is greyed.
     pub menu: Option<((f32, f32), TeleportLine)>,
