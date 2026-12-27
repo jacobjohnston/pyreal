@@ -1,6 +1,6 @@
 //! The Activity card under the radar on DreamWeave: a World Event from its warning to its claim,
 //! its town a link that sets the waypoint with Navigate under it, and the Thread the character has
-//! open ([`crate::ui::activity`]). A HUD layout element of its own ("activity"); the trackers
+//! open ([`crate::ui::activity`]), and the kill tasks in progress. A HUD layout element of its own ("activity"); the trackers
 //! under the radar stand under it while it is at its own place.
 
 use pyreal_client_contract::UiRequest;
@@ -9,7 +9,9 @@ use pyreal_client_model::cmd::waypoint::{place_text, WaypointCommand};
 use super::Hud;
 use crate::art::Family;
 use crate::draw::Rect;
-use crate::ui::activity::{metres, Kind, Section, Shown, Tone, AT_EVENT, FEATURE};
+use crate::ui::activity::{
+    kill_tasks_section, metres, Kind, Section, Shown, Tone, AT_EVENT, FEATURE,
+};
 use crate::ui::game::GameState;
 use crate::ui::kit::{self, Ctx};
 use crate::ui::paint::{Align, Painter, TextStyle};
@@ -42,6 +44,7 @@ const URGENT: u32 = 0xFFFF_6A5A;
 
 /// The tooltip of a section's title.
 const EVENT_TIP: &str = "Right-click to put this event away.";
+const TASKS_TIP: &str = "Right-click to put your kill tasks away until you take another.";
 
 /// What the card drew this frame.
 #[derive(Debug, Default)]
@@ -109,11 +112,15 @@ impl Hud {
             .waypoint_card_bottom
             .map_or(y, |b| y.max(b + 8.0 * k));
         let shown = self.activity_shown(state, windows);
-        let sections = if state.in_world {
-            self.activity.sections(ctx.time, state.wall, shown)
-        } else {
-            Vec::new()
-        };
+        let mut sections = Vec::new();
+        if state.in_world {
+            sections = self.activity.sections(ctx.time, state.wall, shown);
+            if shown.card {
+                let quests = &windows.dreamweave.quests;
+                let now = quests.server_now(state.wall);
+                sections.extend(kill_tasks_section(&quests.kill_tasks, now));
+            }
+        }
         if sections.is_empty() {
             if editing && (shown.card || shown.notices) {
                 let r = Rect::new(x, y, WIDTH * k, 30.0 * k);
@@ -167,8 +174,10 @@ impl Hud {
                 .texts
                 .push((section.title.clone(), title));
             let event = section.kind == Kind::Event && self.activity.event.is_some();
-            if event && ctx.over(&title) {
-                tip = Some((section.title.clone(), vec![EVENT_TIP.to_owned()]));
+            let tasks = section.kind == Kind::KillTasks;
+            if (event || tasks) && ctx.over(&title) {
+                let says = if tasks { TASKS_TIP } else { EVENT_TIP };
+                tip = Some((section.title.clone(), vec![says.to_owned()]));
             }
             let mut y = top + CARD_HEAD * k;
             if let Some(about) = &section.about {
@@ -278,10 +287,13 @@ impl Hud {
                     tip = Some((row.name.clone(), vec![row.tip.to_owned()]));
                 }
             }
-            // A right click puts the event's section away until the next event.
-            if event && ctx.input.right_clicked(&band) {
-                if let Some(e) = &mut self.activity.event {
-                    e.hidden = true;
+            // A right click puts the event's section away until the next event, and the kill
+            // tasks' until another is taken.
+            if ctx.input.right_clicked(&band) {
+                match &mut self.activity.event {
+                    Some(e) if event => e.hidden = true,
+                    _ if tasks => windows.dreamweave.quests.kill_tasks.put_away = true,
+                    _ => {}
                 }
             }
             top += h + GAP * k;

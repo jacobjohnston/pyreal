@@ -14,6 +14,7 @@ mod contracts;
 mod crafting;
 mod dailies;
 mod dreamweave;
+mod dreamweave_kill_tasks;
 mod dreamweave_market;
 mod dreamweave_mule;
 mod dreamweave_mule_cache;

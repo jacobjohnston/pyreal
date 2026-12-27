@@ -1,7 +1,8 @@
 //! DreamWeave's quest tracker, read from its own messages as its web client reads them (the wire
 //! facts are in the shared notes' `dreamweave-quest-wire.md`; no code of the web client is used):
-//! the client subscribes once a session (`0x4457000C`, version 6) and the server pushes the
-//! tracked quest with its steps, the quests started and the quest stamps (`0x4457000D`); the
+//! the client subscribes once a session (`0x4457000C`, version 10) and the server, in that version
+//! or its own lower one, pushes the tracked quest with its steps, the quests started, the kill
+//! tasks ([`super::kill_tasks`]) and the quest stamps (`0x4457000D`); the
 //! quest log, the catalog of every quest and the character's standing in each come on request
 //! (`0x4457000E`), at most eight requests in two seconds. Directions to the tracked quest's next
 //! step come from the route feed (`0x44570014` and `0x44570015`).
@@ -10,6 +11,7 @@
 //! a `u16` byte length and UTF-8 with no padding. A broken message is dropped and the state it
 //! would have replaced is kept.
 
+use super::kill_tasks::{self, KillTasks};
 use pyreal_client_model::server_feed::quest_givers::QuestMark;
 use std::collections::{BTreeMap, VecDeque};
 
@@ -22,7 +24,11 @@ pub const NAV_REQUEST: u32 = 0x4457_0014;
 pub const NAV_ROUTE: u32 = 0x4457_0015;
 
 /// The highest version of the tracker's messages read here.
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 10;
+/// From this version a Random is answered with an [`Offer`] and tracks nothing by itself.
+pub const OFFERS: u32 = 9;
+/// From this version a step's parts can be chosen among.
+pub const PARTS: u32 = 10;
 
 /// Requests the server takes in [`LIMIT_SECONDS`]; more are dropped unanswered.
 pub const LIMIT: usize = 8;
@@ -43,6 +49,14 @@ pub mod op {
     pub const LIST: u8 = 8;
     pub const CATALOG: u8 = 9;
     pub const STATUS: u8 = 10;
+    /// The part of an any-order step to do next, its `page` as a part's mark has it.
+    pub const CHOOSE_PART: u8 = 12;
+}
+
+/// The `page` that names part `part` of step `step`.
+#[must_use]
+pub fn part_page(step: usize, part: usize) -> u16 {
+    u16::try_from(step).unwrap_or(0) & 0xFF | (u16::try_from(part + 1).unwrap_or(0) << 8)
 }
 
 /// Why a message was dropped.
@@ -109,6 +123,16 @@ impl<'a> Reader<'a> {
         std::str::from_utf8(b)
             .map(str::to_owned)
             .map_err(|_| Error::Utf8)
+    }
+
+    /// A string of at most `most` bytes.
+    pub(super) fn short(&mut self, most: usize) -> Result<String, Error> {
+        let at = self.at;
+        let s = self.str()?;
+        if self.at - at - 2 > most {
+            return Err(Error::Entry);
+        }
+        Ok(s)
     }
 
     /// A block: its `u16` length, at least `min`, and a reader over it; this reader moves past it.
@@ -260,24 +284,43 @@ pub struct SubSteps {
     pub current: Option<u8>,
     pub title: String,
     pub steps: Vec<Step>,
+    /// They are the parts of one step, done in any order.
+    pub any_order: bool,
+    /// The open ones the server can show the way to, a bit each.
+    places: u32,
 }
 
-fn sub_steps(b: &mut Reader<'_>, parents: usize) -> Result<SubSteps, Error> {
+impl SubSteps {
+    /// Whether the way to part `j` can be shown.
+    #[must_use]
+    pub fn has_place(&self, j: usize) -> bool {
+        let open = self
+            .steps
+            .get(j)
+            .is_some_and(|s| matches!(s.state, StepState::Todo | StepState::Current));
+        self.any_order && open && j < 32 && (self.places >> j) & 1 != 0
+    }
+}
+
+fn sub_steps(b: &mut Reader<'_>, version: u32, parents: usize) -> Result<SubSteps, Error> {
     let parent = b.u8()?;
     let current = b.u8()?;
     let n = b.u8()?;
-    let _ = b.u8()?;
+    let flags = b.u8()?;
     let _id = b.str()?;
     let title = b.str()?;
     if usize::from(parent) >= parents || n == 0 || n > 32 || (current != 0xFF && current >= n) {
         return Err(Error::Entry);
     }
     let steps = (0..n).map(|_| step(b)).collect::<Result<_, _>>()?;
+    let places = if version >= PARTS { b.u32()? } else { 0 };
     Ok(SubSteps {
         parent,
         current: (current != 0xFF).then_some(current),
         title,
         steps,
+        any_order: version >= PARTS && flags & 1 != 0,
+        places,
     })
 }
 
@@ -310,6 +353,12 @@ pub struct Tracked {
 }
 
 impl Tracked {
+    /// The step the player is on and the part of it, where it has parts.
+    #[must_use]
+    pub fn at(&self) -> (Option<usize>, Option<u8>) {
+        (self.current(), self.subs.as_ref().and_then(|s| s.current))
+    }
+
     /// The step the player is on.
     #[must_use]
     pub fn current(&self) -> Option<usize> {
@@ -331,6 +380,55 @@ impl Tracked {
         })
         .or_else(|| self.steps.iter().position(|s| s.state == StepState::Todo))
     }
+}
+
+/// The levels, the kind and at most four reward lines a quest's block ends in.
+#[allow(clippy::type_complexity)]
+fn quest_tail(q: &mut Reader<'_>) -> Result<((u16, u16), Kind, Vec<String>), Error> {
+    let levels = (q.u16()?, q.u16()?);
+    let kind = Kind::of(q.u8()?);
+    let _status = q.u8()?;
+    let _flags = q.u8()?;
+    let n = q.u8()?;
+    let mut rewards = (0..n).map(|_| q.str()).collect::<Result<Vec<_>, _>>()?;
+    rewards.truncate(4);
+    Ok((levels, kind, rewards))
+}
+
+/// The quest a Random picked, for the player to accept.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Offer {
+    pub exclusive: bool,
+    /// It needs a fellowship.
+    pub group: bool,
+    /// Accepted, it joins the kill tasks and the tracked quest stays.
+    pub kill_task: bool,
+    /// The same offer again, its rewards now known.
+    pub update: bool,
+    /// The recommended levels; 0 for none.
+    pub recommended: (u16, u16),
+    pub id: String,
+    pub title: String,
+    pub levels: (u16, u16),
+    pub kind: Kind,
+    pub rewards: Vec<String>,
+}
+
+fn offer(r: &mut Reader<'_>) -> Result<Offer, Error> {
+    let mut b = r.block(0)?;
+    let f = b.u8()?;
+    let mut o = Offer {
+        exclusive: f & 1 != 0,
+        group: f & 2 != 0,
+        kill_task: f & 4 != 0,
+        update: f & 8 != 0,
+        recommended: (b.u16()?, b.u16()?),
+        id: b.short(ID_BYTES)?,
+        title: b.short(64)?,
+        ..Offer::default()
+    };
+    (o.levels, o.kind, o.rewards) = quest_tail(&mut b)?;
+    Ok(o)
 }
 
 fn tracker(r: &mut Reader<'_>, version: u32, count: usize) -> Result<Tracked, Error> {
@@ -356,17 +454,7 @@ fn tracker(r: &mut Reader<'_>, version: u32, count: usize) -> Result<Tracked, Er
     t.wiki = q.str()?;
     t.attribution = q.str()?;
     if version >= 2 {
-        t.levels = (q.u16()?, q.u16()?);
-        t.kind = Kind::of(q.u8()?);
-        let _status = q.u8()?;
-        let _flags = q.u8()?;
-        let n = q.u8()?;
-        for _ in 0..n {
-            let line = q.str()?;
-            if t.rewards.len() < 4 {
-                t.rewards.push(line);
-            }
-        }
+        (t.levels, t.kind, t.rewards) = quest_tail(&mut q)?;
     }
     t.steps = (0..count).map(|_| step(r)).collect::<Result<_, _>>()?;
     // The pin and the sub-steps only cost themselves when broken inside.
@@ -381,7 +469,7 @@ fn tracker(r: &mut Reader<'_>, version: u32, count: usize) -> Result<Tracked, Er
         t.subs = if s.left() == 0 {
             None
         } else {
-            sub_steps(&mut s, t.steps.len()).ok()
+            sub_steps(&mut s, version, t.steps.len()).ok()
         };
     }
     Ok(t)
@@ -714,6 +802,8 @@ pub struct CatalogEntry {
     pub tier: u8,
     /// Lowest, recommended and highest level.
     pub levels: (u16, u16, u16),
+    /// The top of the recommended levels; 0 for none.
+    pub recommended_to: u16,
     pub id: String,
     pub title: String,
     pub giver: String,
@@ -761,11 +851,16 @@ fn catalog_entry(e: &mut Reader<'_>, version: u32) -> Result<CatalogEntry, Error
         }
     }
     if version >= 5 {
-        c.season = match e.u8()? {
+        let season = e.u8()?;
+        c.season = match season {
             1 => Some(None),
             2 => Some(Some((e.u32()?, e.u32()?))),
             _ => None,
         };
+        // Added with version 9, where the kind of season before it is one known here.
+        if season <= 2 && e.left() >= 2 {
+            c.recommended_to = e.u16()?;
+        }
     }
     Ok(c)
 }
@@ -1013,6 +1108,8 @@ pub enum Update {
         total: u16,
         records: Vec<Status>,
     },
+    KillTasks(kill_tasks::Rows),
+    Offer(Offer),
 }
 
 /// A `0x4457000D` body: its version, the server's time and what it says.
@@ -1039,6 +1136,8 @@ pub fn decode(body: &[u8]) -> Result<(u32, u32, Update), Error> {
         0..=2 => 1,
         3 | 4 => 2,
         5..=7 => 3,
+        8 => 8,
+        9 => OFFERS,
         _ => return Err(Error::Kind),
     };
     if version < needs {
@@ -1048,6 +1147,8 @@ pub fn decode(body: &[u8]) -> Result<(u32, u32, Update), Error> {
         0 => 32,
         1 => 256,
         4 => 64,
+        8 => kill_tasks::MAX_ROWS,
+        9 => 1,
         _ => usize::MAX,
     };
     if count > cap {
@@ -1115,6 +1216,8 @@ pub fn decode(body: &[u8]) -> Result<(u32, u32, Update), Error> {
                 entries,
             }
         }
+        8 => Update::KillTasks(kill_tasks::read(&mut r, count)?),
+        9 => Update::Offer(offer(&mut r)?),
         _ => {
             let hash = r.hash()?;
             let (first, total) = (r.u16()?, r.u16()?);
@@ -1264,6 +1367,15 @@ pub fn nav_numbered(op: u8, to: u8, number: u16) -> Vec<u8> {
     message(NAV_REQUEST, &b)
 }
 
+/// The ask for the way to a kill task's NPC, by the task's id.
+#[must_use]
+pub fn nav_guide(id: &str, number: u16) -> Vec<u8> {
+    let mut m = nav_numbered(3, kill_tasks::WAY, number);
+    m.extend(u16::try_from(id.len()).unwrap_or(0).to_le_bytes());
+    m.extend(id.as_bytes());
+    m
+}
+
 /// The number of the ask a `0x44570015` body answers, 0 when it carries none.
 #[must_use]
 pub fn route_number(body: &[u8]) -> u16 {
@@ -1299,8 +1411,14 @@ pub const PUT_OFF_SECONDS: f64 = 2.0;
 pub const PUT_OFF_TRIES: u8 = 10;
 /// How long after a landing the way is asked for from the new place.
 pub const LANDED_SECONDS: f64 = 1.0;
+/// How long the server is waited for after a part is chosen.
+pub const CHOOSE_SECONDS: f64 = 5.0;
 
-/// The asks behind the ways shown, the quest's (0) and each pin's (1 to 5). The server answers
+/// The most ways there are: the quest's, five pins' and a kill task's.
+const WAYS: usize = kill_tasks::WAY as usize + 1;
+
+/// The asks behind the ways shown, the quest's (0), each pin's (1 to 5) and a kill task's
+/// ([`kill_tasks::WAY`]). The server answers
 /// an ask with one route and keeps nothing, so a way is asked for again when the character
 /// lands somewhere new, when the quest's step changes, and when the server was not ready.
 #[derive(Debug, Clone, Default)]
@@ -1308,43 +1426,54 @@ pub struct Watch {
     /// The number of the last ask.
     last: u16,
     /// The number of the newest ask for each way, 0 for none.
-    newest: [u16; 6],
+    newest: [u16; WAYS],
     /// When each way is to be asked for again.
-    again: [Option<f64>; 6],
+    again: [Option<f64>; WAYS],
     /// How often in a row the server put each off.
-    put_off: [u8; 6],
+    put_off: [u8; WAYS],
 }
 
 impl Watch {
     /// The message that asks for the way `to`, numbered anew.
     pub fn ask(&mut self, to: u8) -> Vec<u8> {
+        let number = self.number(to);
+        nav_numbered(1, to, number)
+    }
+
+    /// The message that asks for the way to kill task `id`'s NPC, numbered anew.
+    pub fn ask_guide(&mut self, id: &str) -> Vec<u8> {
+        let number = self.number(kill_tasks::WAY);
+        nav_guide(id, number)
+    }
+
+    fn number(&mut self, to: u8) -> u16 {
         self.last = if self.last == u16::MAX {
             1
         } else {
             self.last + 1
         };
-        let i = usize::from(to).min(5);
+        let i = usize::from(to).min(WAYS - 1);
         self.newest[i] = self.last;
         self.again[i] = None;
-        nav_numbered(1, to, self.last)
+        self.last
     }
 
     /// Whether an answer numbered `number` for `to` is to its newest ask. One with no number
     /// (a server that sends none) always is.
     #[must_use]
     pub fn newest(&self, to: u8, number: u16) -> bool {
-        number == 0 || self.newest[usize::from(to).min(5)] == number
+        number == 0 || self.newest[usize::from(to).min(WAYS - 1)] == number
     }
 
     /// Ask for `to` again at `at`, or sooner if that was already set.
     pub fn later(&mut self, to: u8, at: f64) {
-        let slot = &mut self.again[usize::from(to).min(5)];
+        let slot = &mut self.again[usize::from(to).min(WAYS - 1)];
         *slot = Some(slot.map_or(at, |was| was.min(at)));
     }
 
     /// The server put `to` off at `now`: whether it is asked again, which it is a few times.
     pub fn put_off(&mut self, to: u8, now: f64) -> bool {
-        let i = usize::from(to).min(5);
+        let i = usize::from(to).min(WAYS - 1);
         self.put_off[i] = self.put_off[i].saturating_add(1);
         let again = self.put_off[i] <= PUT_OFF_TRIES;
         if again {
@@ -1355,12 +1484,12 @@ impl Watch {
 
     /// A route or a final answer came for `to`.
     pub fn answered(&mut self, to: u8) {
-        self.put_off[usize::from(to).min(5)] = 0;
+        self.put_off[usize::from(to).min(WAYS - 1)] = 0;
     }
 
     /// The way `to` is no longer shown.
     pub fn stop(&mut self, to: u8) {
-        let i = usize::from(to).min(5);
+        let i = usize::from(to).min(WAYS - 1);
         (self.newest[i], self.again[i], self.put_off[i]) = (0, None, 0);
     }
 
@@ -1527,6 +1656,9 @@ pub struct Quests {
     pub stamps: Option<Stamps>,
     /// Quests begun this session, newest last.
     pub started: Vec<Started>,
+    pub kill_tasks: KillTasks,
+    /// The quest a Random picked, until the player answers.
+    pub offer: Option<Offer>,
     pub catalog: Catalog,
     /// The route to the tracked quest's next step, while Show the Way is on.
     pub route: Option<Route>,
@@ -1573,7 +1705,7 @@ impl Quests {
                 if self
                     .tracked
                     .as_ref()
-                    .is_some_and(|o| o.id != t.id || o.current() != t.current())
+                    .is_some_and(|o| o.id != t.id || o.at() != t.at())
                 {
                     // Shown, the way to the new step is asked for.
                     self.ask_way_again = self.showing_way;
@@ -1595,6 +1727,8 @@ impl Quests {
                 self.tracked = None;
                 self.log = None;
                 self.stamps = None;
+                self.kill_tasks = KillTasks::default();
+                self.offer = None;
             }
             Update::Started(s) => {
                 self.started.push(s);
@@ -1603,6 +1737,14 @@ impl Quests {
                 }
             }
             Update::Stamps(s) => self.stamps = Some(s),
+            Update::KillTasks(rows) => self.kill_tasks.hear(now, rows),
+            Update::Offer(o) => {
+                // An update is only for the offer still up.
+                let up = self.offer.as_ref().is_some_and(|up| up.id == o.id);
+                if up || !o.update {
+                    self.offer = Some(o);
+                }
+            }
             Update::CatalogState { hash, .. } => self.catalog.announced = Some(hash),
             Update::CatalogChunk {
                 hash,
@@ -1646,11 +1788,16 @@ impl Quests {
         true
     }
 
+    /// The server's clock, in seconds since 1970, when ours says `wall`.
+    #[must_use]
+    pub fn server_now(&self, wall: u64) -> i64 {
+        i64::try_from(wall).unwrap_or(0) + self.skew
+    }
+
     /// Seconds until `at` on the server's clock, from `wall` on ours; `None` when it has come.
     #[must_use]
     pub fn until(&self, at: u32, wall: u64) -> Option<u64> {
-        let server_now = i64::try_from(wall).unwrap_or(0) + self.skew;
-        let left = i64::from(at) - server_now;
+        let left = i64::from(at) - self.server_now(wall);
         u64::try_from(left).ok().filter(|l| *l > 0)
     }
 }
@@ -1799,6 +1946,148 @@ pub(crate) mod tests {
         );
     }
 
+    /// The tracked quest at `version`, its second step's parts block ending in `tail`.
+    pub(crate) fn parts_body(version: u32, flags: u8, current: u8, tail: &[u8]) -> Vec<u8> {
+        let quest = W::default()
+            .bytes(&[1, 1, 1, 0])
+            .u32(0)
+            .s("three_keys")
+            .s("The Three Keys")
+            .s("")
+            .s("")
+            .u16(80)
+            .u16(0)
+            .bytes(&[1, 1, 0, 0]);
+        let step = |state: u8, text: &str| W::default().u8(state).u8(0).s(text);
+        let part = |j: u8, text: &str| step(if j == current { 1 } else { 0 }, text);
+        let subs = W::default()
+            .bytes(&[1, current, 3, flags])
+            .s("")
+            .s("Keys")
+            .block(part(0, "Find the red key"))
+            .block(part(1, "Find the blue key"))
+            .block(step(2, "Find the green key"))
+            .bytes(tail);
+        header(version, 0, 3)
+            .block(quest)
+            .block(step(2, "Speak with the locksmith"))
+            .block(step(1, "Find the three keys"))
+            .block(step(0, "Return to the locksmith"))
+            .block(W::default())
+            .block(subs)
+            .0
+    }
+
+    fn parts(body: &[u8]) -> Option<SubSteps> {
+        match decode(body).expect("decodes").2 {
+            Update::Tracker(t) => t.subs,
+            other => panic!("not a tracker: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_step_s_parts_read_from_version_10_with_the_places_of_the_open_ones() {
+        // The mask has all three; the third is done, so it has no way to show.
+        let subs = parts(&parts_body(10, 1, 0, &[7, 0, 0, 0, 9])).expect("parts");
+        assert!(subs.any_order);
+        assert_eq!(
+            [0, 1, 2, 3].map(|j| subs.has_place(j)),
+            [true, true, false, false]
+        );
+        // Below 10 the flags say nothing and there is no mask.
+        let old = parts(&parts_body(9, 1, 0, &[])).expect("sub-steps");
+        assert!(!old.any_order && !old.has_place(0));
+        // At 10 a block without its mask costs only itself.
+        assert_eq!(parts(&parts_body(10, 1, 0, &[7, 0])), None);
+        assert_eq!(part_page(1, 2), 0x0301);
+    }
+
+    #[test]
+    fn a_new_part_has_the_way_shown_asked_for_again() {
+        let mut q = Quests {
+            subscribed: true,
+            ..Quests::default()
+        };
+        q.hear(UPDATE, &parts_body(10, 1, 0, &[3, 0, 0, 0]), 0);
+        q.showing_way = true;
+        q.hear(UPDATE, &parts_body(10, 1, 0, &[3, 0, 0, 0]), 0);
+        assert!(!q.ask_way_again);
+        q.hear(UPDATE, &parts_body(10, 1, 1, &[3, 0, 0, 0]), 0);
+        assert!(q.ask_way_again);
+    }
+
+    /// The offer of quest `id`, `flags` with 4 a kill task's and 8 an update's.
+    pub(crate) fn offer_body(version: u32, flags: u8, id: &str, rewards: &[&str]) -> Vec<u8> {
+        let mut b = W::default()
+            .u8(flags)
+            .u16(80)
+            .u16(100)
+            .s(id)
+            .s("Gromnie Cull")
+            .u16(60)
+            .u16(120)
+            .bytes(&[3, 1, 0])
+            .u8(u8::try_from(rewards.len()).unwrap());
+        for l in rewards {
+            b = b.s(l);
+        }
+        header(version, 9, 1).block(b.u8(77)).0
+    }
+
+    #[test]
+    fn a_random_quest_is_offered_and_an_update_fills_only_the_one_still_up() {
+        let mut q = Quests {
+            subscribed: true,
+            ..Quests::default()
+        };
+        assert_eq!(decode(&offer_body(8, 0, "cull", &[])), Err(Error::Kind));
+        assert!(q.hear(UPDATE, &offer_body(9, 2 | 4, "cull", &[]), 0));
+        let o = q.offer.clone().expect("an offer");
+        assert!(o.group && o.kill_task && !o.exclusive);
+        assert_eq!((o.recommended, o.levels), ((80, 100), (60, 120)));
+        assert_eq!((o.id.as_str(), o.kind), ("cull", Kind::Repeatable));
+        q.hear(UPDATE, &offer_body(9, 8, "cull", &["1 quest stamp"]), 0);
+        assert_eq!(q.offer.as_ref().unwrap().rewards, ["1 quest stamp"]);
+        q.hear(UPDATE, &offer_body(9, 8, "other", &[]), 0);
+        assert_eq!(
+            q.offer.as_ref().unwrap().id,
+            "cull",
+            "an update for another"
+        );
+        q.offer = None;
+        q.hear(UPDATE, &offer_body(9, 8, "cull", &[]), 0);
+        assert_eq!(q.offer, None, "an update after it was closed");
+    }
+
+    #[test]
+    fn a_catalog_entry_s_recommended_top_reads_after_its_season() {
+        let entry = |tail: &[u8]| {
+            W::default()
+                .bytes(&[0, 1])
+                .u16(60)
+                .u16(80)
+                .u16(120)
+                .u32(0)
+                .s("cull")
+                .s("Gromnie Cull")
+                .s("")
+                .bytes(&[1, 0])
+                .u32(0)
+                .bytes(&[0, 0])
+                .bytes(tail)
+                .0
+        };
+        let top = |tail: &[u8]| {
+            catalog_entry(&mut Reader::new(&entry(tail)), 10)
+                .expect("reads")
+                .recommended_to
+        };
+        assert_eq!(top(&[0]), 0, "none sent");
+        assert_eq!(top(&[0, 100, 0]), 100);
+        assert_eq!(top(&[2, 1, 0, 0, 0, 2, 0, 0, 0, 100, 0]), 100);
+        assert_eq!(top(&[9, 100, 0]), 0, "after a season not known here");
+    }
+
     #[test]
     fn a_broken_pin_costs_only_itself_and_a_broken_message_is_dropped() {
         let quest = W::default()
@@ -1819,7 +2108,7 @@ pub(crate) mod tests {
             panic!("kept")
         };
         assert!(t.pin.is_none() && t.has_quest);
-        assert_eq!(decode(&header(7, 0, 0).0), Err(Error::Version));
+        assert_eq!(decode(&header(11, 0, 0).0), Err(Error::Version));
         assert_eq!(decode(&[6, 0, 0, 0, 0]), Err(Error::TooShort));
         assert_eq!(
             decode(&header(2, 5, 0).0),
@@ -2188,7 +2477,7 @@ pub(crate) mod tests {
 
     #[test]
     fn requests_are_framed_as_the_server_reads_them_and_kept_under_its_limit() {
-        assert_eq!(subscribe(), [0x0C, 0, 0x57, 0x44, 6, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(subscribe(), [0x0C, 0, 0x57, 0x44, 10, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(
             request(op::DONE, 0, "", None)[4..],
             [1, 0, 0, 0, 5, 0, 0, 0, 0, 0]

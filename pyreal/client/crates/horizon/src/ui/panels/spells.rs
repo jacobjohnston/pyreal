@@ -982,7 +982,7 @@ impl Windows {
         self.delete_question(p, ctx, out);
         self.train_question(p, ctx, out);
         self.examine_question(p, ctx, state, out);
-        self.dreamweave_question(p, ctx, out);
+        self.dreamweave_question(p, ctx, state, out);
         self.set_delete_question(p, ctx);
         self.deaths_question(p, ctx);
     }

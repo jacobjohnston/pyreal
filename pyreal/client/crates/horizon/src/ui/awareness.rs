@@ -317,7 +317,7 @@ pub enum HealthBars {
     Off,
     /// The selection alone.
     Target,
-    /// The selection and the creatures that hit the player lately.
+    /// The selection, all monsters, and the players who hit the player lately. Not pets.
     #[default]
     Attackers,
     /// Every creature with a name over it.
@@ -359,7 +359,8 @@ pub struct Settings {
     pub all_debuffs: bool,
     /// The player's health, stamina and mana as three thin bars on the screen.
     pub own_bars: bool,
-    /// The Activity card shows a Thread and a World Event on a world that has them (DreamWeave).
+    /// The Activity card shows a Thread, a World Event and kill tasks on a world that has them
+    /// (DreamWeave).
     pub activity_card: bool,
     /// World Events are announced, and the daily one counted down to.
     pub event_notices: bool,

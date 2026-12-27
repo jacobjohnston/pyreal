@@ -1,6 +1,7 @@
 //! DreamWeave's activity card and World Event notice: where a Thread run, a World Event or a
 //! Gambler's Cache wave stands, read from the server's chat lines ([`lines`]) and counted on
-//! locally between them, and the daily World Event's countdown ([`clock`]).
+//! locally between them, and the daily World Event's countdown ([`clock`]). Kill tasks in progress
+//! join it from the quest tracker's messages ([`kill_tasks_section`]).
 //!
 //! The server tells all of it in chat alone. A Thread's three hours run from the line its gem
 //! opens it with, so a Thread entered before the client started shows no closing time until
@@ -12,6 +13,7 @@ pub mod lines;
 
 use crate::ui::game::GameState;
 use crate::ui::panels::dreamweave::from_server;
+use crate::ui::panels::dreamweave::kill_tasks::{share, KillTasks, TaskState};
 pub use lines::Place;
 use lines::{EventLine, Line, ThreadLine, WaveLine};
 
@@ -222,6 +224,7 @@ impl Row {
 pub enum Kind {
     Event,
     Thread,
+    KillTasks,
 }
 
 /// A section of the card: a World Event or a Thread.
@@ -293,6 +296,15 @@ const CLAIM_TIP: &str =
     "Use the Weave Cache where the event stood to claim your reward before the time runs out.";
 const PAY_TIP: &str = "The share of the event you were inside the ring for.";
 const CRATE_TIP: &str = "What your Event Crate's reward is multiplied by.";
+
+const TASK_TIP: &str =
+    "Monsters killed for this kill task. The DreamWeave window's Quests page lists your kill tasks.";
+const MORE_TASKS_TIP: &str =
+    "Your other kill tasks in progress, listed on the DreamWeave window's Quests page.";
+const READY_TASKS_TIP: &str =
+    "Kill tasks with a full count. Their NPCs are on the DreamWeave window's Quests page.";
+/// The most kill tasks the card shows.
+const TASKS_SHOWN: usize = 5;
 
 /// `seconds` as the card writes a time left: minutes and seconds under ten minutes, whole
 /// minutes to an hour, then hours and minutes.
@@ -881,6 +893,53 @@ impl Activity {
             rows,
         }
     }
+}
+
+/// The kill tasks in progress at `now` on the server's clock, the last credited ones; none when
+/// there are none or the player put them away.
+#[must_use]
+pub fn kill_tasks_section(tasks: &KillTasks, now: i64) -> Option<Section> {
+    let (active, more) = tasks.active(now, TASKS_SHOWN);
+    if active.is_empty() || tasks.put_away {
+        return None;
+    }
+    let mut rows: Vec<Row> = active
+        .iter()
+        .map(|t| {
+            let Some(count) = t.count() else {
+                return Row::new(t.name(), "", Tone::Plain, TASK_TIP);
+            };
+            let value = format!("{} / {}", count.0, count.1);
+            Row::new(t.name(), value, Tone::Plain, TASK_TIP).share(share(count))
+        })
+        .collect();
+    if more > 0 {
+        let more = more.to_string();
+        rows.push(Row::new(
+            "More in progress",
+            more,
+            Tone::Plain,
+            MORE_TASKS_TIP,
+        ));
+    }
+    let ready = tasks.standing(&[TaskState::Ready]).len();
+    if ready > 0 {
+        let ready = ready.to_string();
+        rows.push(Row::new(
+            "Ready to turn in",
+            ready,
+            Tone::Good,
+            READY_TASKS_TIP,
+        ));
+    }
+    Some(Section {
+        kind: Kind::KillTasks,
+        title: "Kill Tasks".to_owned(),
+        about: None,
+        place: None,
+        said: None,
+        rows,
+    })
 }
 
 fn event_section(e: &Event, now: f64) -> Section {
