@@ -282,6 +282,8 @@ pub struct Fight {
     pub refuse: VecDeque<String>,
     /// Casts the server refuses, with why.
     pub refuse_casts: VecDeque<String>,
+    /// Debuff casts alone the server refuses, with why.
+    pub refuse_debuffs: VecDeque<String>,
     /// Why each walk fails, if it does.
     pub refuse_walks: Option<String>,
     /// Monsters whose health never changes.
@@ -384,6 +386,7 @@ impl Fight {
             untold: false,
             refuse: VecDeque::new(),
             refuse_casts: VecDeque::new(),
+            refuse_debuffs: VecDeque::new(),
             refuse_walks: None,
             ghosts: Vec::new(),
             immune: Vec::new(),
@@ -906,6 +909,11 @@ impl Fight {
                 let Some(sp) = self.field.spells.iter().find(|s| s.id == *spell).cloned() else {
                     return Err("unknown spell".into());
                 };
+                if self.is_debuff(cmd) {
+                    if let Some(why) = self.refuse_debuffs.pop_front() {
+                        return Err(why);
+                    }
+                }
                 self.character.mana.0 = self.character.mana.0.saturating_sub(sp.mana);
                 // A spell does its mean damage, a bolt the sample's blow.
                 let mean = sp.damage.map_or(self.blow, |(lo, hi)| {

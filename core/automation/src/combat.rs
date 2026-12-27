@@ -1073,6 +1073,10 @@ const PASS_NEAR: f32 = 5.49;
 const DEBUFF_RETRY: Duration = Duration::from_secs(5);
 /// A debuff no line tells of is taken as landed this long after the cast, as in RynthAi.
 const DEBUFF_UNTOLD: Duration = Duration::from_secs(3);
+/// How fast Corrosion and Corruption fly, metres a second: their line comes once they arrive.
+const DEBUFF_SPEED: f32 = 15.0;
+/// The longest their flight is waited for.
+const DEBUFF_FLIGHT: Duration = Duration::from_secs(4);
 /// A monster its rule only debuffs, or that nothing known can be cast at, is left alone this
 /// long; one out of sight that the attacks or the walk failed at, at most.
 const LEAVE_FOR: Duration = Duration::from_secs(300);
@@ -1084,8 +1088,52 @@ const UNHURT_AFTER: u32 = 5;
 const TRIES: u32 = 3;
 /// A monster that hurt the character this recently is never left alone.
 const HURT_WITHIN: Duration = Duration::from_secs(5);
-/// Resists or failures of one debuff on one monster before it is not cast on it again.
+/// Resists and fizzles of one debuff on one monster in a row before it is given up on, and the
+/// same for its refusals as out of range.
 const DEBUFF_TRIES: u32 = 3;
+/// A debuff sent at a monster.
+#[derive(Debug, Clone)]
+struct DebuffCast {
+    spell: String,
+    /// A line said it landed.
+    told: bool,
+    /// Once it is answered, when it is taken as landed with no line of it.
+    untold: Option<Duration>,
+}
+
+impl DebuffCast {
+    const fn new(spell: String) -> Self {
+        Self {
+            spell,
+            told: false,
+            untold: None,
+        }
+    }
+
+    /// Whether it flies to the monster, as Corrosion and Corruption do.
+    fn flies(&self, d: Debuff) -> bool {
+        match d {
+            Debuff::Corrosion | Debuff::Corruption => true,
+            Debuff::Custom(_) => {
+                self.spell.contains("Corrosion") || self.spell.contains("Corruption")
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Why a debuff cast came to nothing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum DebuffMiss {
+    Resisted,
+    Fizzled,
+    Refused,
+    /// The metres to the monster.
+    OutOfRange(f32),
+}
+
+/// Why a monster its rule only debuffs is left with a debuff given up on.
+const DEBUFFS_GIVEN_UP: &str = "its rule casts only debuffs at it, and one of them did not land.";
 /// A spell the server refused for its components is passed over this long.
 const NO_COMPONENTS_FOR: Duration = Duration::from_secs(600);
 /// A gap this long between the fight's steps is a pause, not time spent on the monster.
@@ -1739,11 +1787,17 @@ struct State {
     debuffed: BTreeMap<u32, BTreeMap<Debuff, Duration>>,
     /// Debuffs resisted or failed on each monster, to cast again.
     retry: BTreeSet<(u32, Debuff)>,
-    /// Resists and failures of each debuff on each monster since it last landed.
+    /// Resists and fizzles of each debuff on each monster since it last landed.
     resisted: BTreeMap<(u32, Debuff), u32>,
-    /// The spell last cast as each debuff on each monster, and once it is answered, when it is
-    /// taken as landed with no line of it.
-    debuff_casts: BTreeMap<(u32, Debuff), (String, Option<Duration>)>,
+    /// Refusals of each debuff on each monster as out of range since one last reached it, and the
+    /// nearest it was refused at.
+    out_of_range: BTreeMap<(u32, Debuff), (u32, f32)>,
+    /// Debuffs given up on for each monster, until when, and whether for being out of range.
+    given_up: BTreeMap<(u32, Debuff), (Duration, bool)>,
+    /// The monster the fight last took up.
+    fought_last: Option<u32>,
+    /// The spell last cast as each debuff on each monster.
+    debuff_casts: BTreeMap<(u32, Debuff), DebuffCast>,
     /// Spells the server refused for their components, passed over until then.
     no_components: BTreeMap<u32, Duration>,
     /// When each monster last hurt the character.
@@ -2033,6 +2087,9 @@ pub fn auto_combat<C: From<Command> + 'static>(
         debuffed: BTreeMap::new(),
         retry: BTreeSet::new(),
         resisted: BTreeMap::new(),
+        out_of_range: BTreeMap::new(),
+        given_up: BTreeMap::new(),
+        fought_last: None,
         debuff_casts: BTreeMap::new(),
         no_components: BTreeMap::new(),
         hurt_by: BTreeMap::new(),
@@ -2794,22 +2851,23 @@ impl State {
                 CombatEvent::Resisted {
                     side: Side::Dealt,
                     other: Some(id),
-                    ..
+                    name,
                 } => {
-                    for ((m, _), (_, untold)) in &mut self.debuff_casts {
+                    for ((m, _), cast) in &mut self.debuff_casts {
                         if m == id {
-                            *untold = None;
+                            cast.untold = None;
                         }
                     }
                     if let Some((m, d)) = self.last_debuff.take_if(|(m, _)| m == id) {
-                        self.debuff_missed(m, d, now, Duration::ZERO);
+                        self.out_of_range.remove(&(m, d));
+                        self.debuff_missed(m, d, name, now, DebuffMiss::Resisted);
                     }
                 }
                 CombatEvent::Landed {
                     other: Some(id),
                     spell,
                     ..
-                } => self.debuffs_landed(|m, name, _| m == *id && name == spell),
+                } => self.debuffs_landed(|m, cast| m == *id && cast.spell == *spell),
                 CombatEvent::Damage {
                     side: Side::Taken,
                     other,
@@ -2902,7 +2960,7 @@ impl State {
                 }
             }
         }
-        self.debuffs_landed(|_, _, untold| untold.is_some_and(|t| now >= t));
+        self.debuffs_landed(|_, cast| cast.untold.is_some_and(|t| now >= t));
         // A monster gone from sight is forgotten, save that it died.
         if let Some(f) = &w.field {
             let seen: BTreeSet<u32> = f.monsters.iter().map(|m| m.id).collect();
@@ -2912,6 +2970,8 @@ impl State {
             self.retry.retain(|(id, _)| seen.contains(id));
             self.resisted.retain(|(id, _), _| seen.contains(id));
             self.debuff_casts.retain(|(id, _), _| seen.contains(id));
+            self.out_of_range.retain(|(id, _), _| seen.contains(id));
+            self.debuffs_in_range_again(f, now);
             self.hurt_by
                 .retain(|id, t| seen.contains(id) && now.saturating_sub(*t) < HURT_WITHIN);
             let unreached = &self.unreached;
@@ -4882,6 +4942,7 @@ impl State {
         order
             .iter()
             .filter(|d| on.and_then(|m| m.get(d)).is_none_or(|until| now >= *until))
+            .filter(|d| !self.given_up.contains_key(&(monster.id, **d)))
             .filter_map(|d| {
                 let (kind, of) = match d {
                     Debuff::SecondVulnerability => (Debuff::Vulnerability, second?),
@@ -5054,33 +5115,138 @@ impl State {
         self.warning = warning;
     }
 
-    /// Leave `id` alone a while, and why.
-    /// A debuff resisted or failed on `m`: cast again after `wait`, a few times at most.
-    fn debuff_missed(&mut self, m: u32, d: Debuff, now: Duration, wait: Duration) {
-        let n = self.resisted.entry((m, d)).or_insert(0);
-        *n += 1;
-        if *n >= DEBUFF_TRIES {
-            self.retry.remove(&(m, d));
-            self.debuffed
-                .entry(m)
-                .or_default()
-                .insert(d, now + LEAVE_FOR);
+    /// A debuff cast at `m` came to nothing: cast again, or given up on after a few in a row.
+    fn debuff_missed(&mut self, m: u32, d: Debuff, name: &str, now: Duration, why: DebuffMiss) {
+        let key = (m, d);
+        let spell = self
+            .debuff_casts
+            .get(&key)
+            .map_or_else(|| d.name().to_owned(), |c| c.spell.clone());
+        let far = matches!(why, DebuffMiss::OutOfRange(_));
+        let n = if let DebuffMiss::OutOfRange(metres) = why {
+            let (n, nearest) = self.out_of_range.entry(key).or_insert((0, metres));
+            *n += 1;
+            *nearest = nearest.min(metres);
+            *n
+        } else {
+            let n = self.resisted.entry(key).or_insert(0);
+            *n += 1;
+            *n
+        };
+        if n >= DEBUFF_TRIES {
+            self.retry.remove(&key);
+            if let Some(on) = self.debuffed.get_mut(&m) {
+                on.remove(&d);
+            }
+            self.given_up.insert(key, (now + LEAVE_FOR, far));
+            let line = if far {
+                format!(
+                    "Giving up on {spell} for {name}: it was out of range {n} times in a row. It is tried again once {name} is nearer, or in 5 minutes."
+                )
+            } else {
+                format!(
+                    "Giving up on {spell} for {name}: {n} casts in a row were resisted or failed. It is tried again when the fight comes back to {name}, or in 5 minutes."
+                )
+            };
+            // As RynthAi, said in the chat too.
+            self.told.push(line.clone());
+            self.fresh.push(line);
             return;
         }
+        let (wait, line) = match why {
+            DebuffMiss::Resisted => (
+                Duration::ZERO,
+                format!("{name} resisted {spell}. Casting it again."),
+            ),
+            DebuffMiss::Fizzled => (
+                Duration::ZERO,
+                format!("{spell} on {name} fizzled. Casting it again."),
+            ),
+            DebuffMiss::Refused => (
+                DEBUFF_RETRY,
+                format!("{spell} on {name} failed. Casting it again in 5 seconds."),
+            ),
+            DebuffMiss::OutOfRange(_) => (
+                DEBUFF_RETRY,
+                format!("{name} is out of range of {spell}. Casting it again in 5 seconds."),
+            ),
+        };
+        self.routine
+            .push((crate::activity::Routine::Casting, line.clone()));
+        self.details.push(line);
         self.debuffed.entry(m).or_default().insert(d, now + wait);
-        self.passed.remove(&(m, d));
-        self.retry.insert((m, d));
+        self.passed.remove(&key);
+        self.retry.insert(key);
     }
 
-    /// The debuffs cast that `which` picks, by monster, spell and time, landed: as in RynthAi, the
-    /// next cast of each gets its own tries.
-    fn debuffs_landed(&mut self, which: impl Fn(u32, &str, Option<Duration>) -> bool) {
-        for (key, (spell, untold)) in &mut self.debuff_casts {
-            if which(key.0, spell, *untold) {
-                *untold = None;
+    /// The debuffs cast that `which` picks landed: as in RynthAi, the next cast of each gets its
+    /// own tries.
+    fn debuffs_landed(&mut self, which: impl Fn(u32, &DebuffCast) -> bool) {
+        for (key, cast) in &mut self.debuff_casts {
+            if which(key.0, cast) {
+                cast.told = true;
+                cast.untold = None;
                 self.resisted.remove(key);
+                self.out_of_range.remove(key);
             }
         }
+    }
+
+    /// Debuffs given up on are tried again after their time; one out of range also once the
+    /// monster is nearer than it was ever refused at, so one that stays away stays given up on.
+    fn debuffs_in_range_again(&mut self, field: &Field, now: Duration) {
+        let Self {
+            given_up,
+            out_of_range,
+            resisted,
+            left,
+            ..
+        } = self;
+        given_up.retain(|key, (until, far)| {
+            let Some(m) = field.monster(key.0) else {
+                return false;
+            };
+            if now >= *until {
+                resisted.remove(key);
+                out_of_range.remove(key);
+                return false;
+            }
+            let nearer = *far
+                && out_of_range
+                    .get(key)
+                    .is_some_and(|(_, d)| m.distance <= d - REACH_NEARER);
+            if nearer {
+                if let Some((n, _)) = out_of_range.get_mut(key) {
+                    *n = 0;
+                }
+                if left.get(&key.0).is_some_and(|(_, w)| w == DEBUFFS_GIVEN_UP) {
+                    left.remove(&key.0);
+                }
+            }
+            !nearer
+        });
+    }
+
+    /// The fight moved to `id` from another monster: as RynthAi's `NewTarget`, its resisted debuffs
+    /// get new tries. Out of range is no matter of tries: that stands until it is nearer.
+    fn new_debuff_tries(&mut self, id: u32) {
+        if self.fought_last.replace(id) != Some(id) {
+            self.resisted.retain(|(m, _), _| *m != id);
+            self.given_up.retain(|(m, _), (_, far)| *m != id || *far);
+        }
+    }
+
+    /// Whether a debuff on `id` is given up on.
+    fn debuff_given_up(&self, id: u32) -> bool {
+        self.given_up.keys().any(|(m, _)| *m == id)
+    }
+
+    /// The monster a debuff is still flying to, its line not in yet.
+    fn debuff_in_flight(&self, now: Duration) -> Option<u32> {
+        let (id, d) = self.last_debuff?;
+        let cast = self.debuff_casts.get(&(id, d))?;
+        (cast.flies(d) && cast.untold.is_some_and(|t| now < t) && !self.dead.contains(&id))
+            .then_some(id)
     }
 
     /// An attack or a walk to `id` failed for a reason of its own: after a few in a row it is
@@ -5993,6 +6159,7 @@ impl State {
         self.unhurt.insert(m.id);
     }
 
+    /// Leave `id` alone a while, and why.
     fn leave_for(&mut self, id: u32, name: &str, now: Duration, span: Duration, why: &str) {
         self.left.insert(id, (now + span, why.to_owned()));
         self.unreached.remove(&id);
@@ -6797,6 +6964,7 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
             s.reach.remove(&m.id);
         }
         if s.target.as_ref().is_none_or(|t| t.id != m.id) {
+            s.new_debuff_tries(m.id);
             // Taken up anew it may be stepped up to again; chosen again by the stall ladder, not.
             let laddered = s.stall.is_some_and(|(id, ..)| id == m.id);
             s.stepped_up.retain(|id| *id == m.id && laddered);
@@ -7246,6 +7414,15 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                 );
             }
         }
+        // As RynthAi, nothing goes out until a debuff's result is in: a resist does not say of which
+        // spell it is.
+        if let Some(id) = s.debuff_in_flight(now) {
+            let name = field
+                .monster(id)
+                .map_or_else(|| "the monster".to_owned(), |m| m.name.clone());
+            s.say(format!("Waiting for a debuff to reach {name}."), false);
+            return Step::Working;
+        }
         let damage = s.damage_for(&m, &rule, &field, c);
         let weapon = s.weapon_for(&m, &rule, &field, damage).cloned();
         // Said once a name when the held caster's own element is passed over for one that does more.
@@ -7384,7 +7561,8 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                         lasts: sp.duration,
                     });
                     s.last_debuff = Some((dm.id, d));
-                    s.debuff_casts.insert((dm.id, d), (sp.name.clone(), None));
+                    s.debuff_casts
+                        .insert((dm.id, d), DebuffCast::new(sp.name.clone()));
                     return Step::Act(act(
                         ActionKind::Cast,
                         AutoDomain::Combat,
@@ -7413,13 +7591,12 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                 s.say(format!("Waiting to debuff {} again.", m.name), false);
                 return Step::Working;
             }
-            s.leave_for(
-                m.id,
-                &m.name,
-                now,
-                LEAVE_FOR,
-                "its rule says only to debuff it, and it is debuffed.",
-            );
+            let why = if s.debuff_given_up(m.id) {
+                DEBUFFS_GIVEN_UP
+            } else {
+                "its rule says only to debuff it, and it is debuffed."
+            };
+            s.leave_for(m.id, &m.name, now, LEAVE_FOR, why);
             return Step::Done("debuffed".into());
         }
         if only {
@@ -7614,13 +7791,12 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                     s.say(format!("Waiting to debuff {} again.", m.name), false);
                     return Step::Working;
                 }
-                s.leave_for(
-                    m.id,
-                    &m.name,
-                    now,
-                    LEAVE_FOR,
-                    "its rule casts no attack spell at it, and it is debuffed.",
-                );
+                let why = if s.debuff_given_up(m.id) {
+                    DEBUFFS_GIVEN_UP
+                } else {
+                    "its rule casts no attack spell at it, and it is debuffed."
+                };
+                s.leave_for(m.id, &m.name, now, LEAVE_FOR, why);
                 s.nothing_to_cast.insert(m.id, now + RETAKE_AFTER);
                 return Step::Done("debuffed".into());
             }
@@ -7906,8 +8082,15 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                     .or_default()
                     .insert(debuff, now + lasts - lead);
                 let cast = s.last_spell.map_or(now, |(at, _)| at);
-                if let Some((_, untold)) = s.debuff_casts.get_mut(&(target, debuff)) {
-                    *untold = Some(now.max(cast + DEBUFF_UNTOLD));
+                let metres = field.monster(target).map_or(0.0, |m| m.distance);
+                if let Some(c) = s.debuff_casts.get_mut(&(target, debuff)) {
+                    let flight = if c.flies(debuff) {
+                        Duration::try_from_secs_f32(metres / DEBUFF_SPEED)
+                            .map_or(DEBUFF_FLIGHT, |t| t.min(DEBUFF_FLIGHT))
+                    } else {
+                        Duration::ZERO
+                    };
+                    c.untold = (!c.told).then(|| (now + flight).max(cast + DEBUFF_UNTOLD));
                 }
                 s.passed.insert((target, debuff));
                 s.retry.remove(&(target, debuff));
@@ -7926,14 +8109,25 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                 if answer.code() == Some(NO_COMPONENTS) {
                     s.no_components.insert(spell, now + NO_COMPONENTS_FOR);
                 }
-                if answer.is_soft() || answer.code() == Some(NO_COMPONENTS) {
+                let (name, metres) = field
+                    .monster(target)
+                    .map_or(("the monster".to_owned(), f32::MAX), |m| {
+                        (m.name.clone(), m.distance)
+                    });
+                let why = match answer.code() {
+                    Some(crate::activity::FIZZLED) => DebuffMiss::Fizzled,
+                    Some(OUT_OF_RANGE) => DebuffMiss::OutOfRange(metres),
+                    _ => DebuffMiss::Refused,
+                };
+                let fizzled = matches!(why, DebuffMiss::Fizzled);
+                if (answer.is_soft() && !fizzled) || answer.code() == Some(NO_COMPONENTS) {
                     s.debuffed
                         .entry(target)
                         .or_default()
                         .insert(debuff, now + DEBUFF_RETRY);
                     s.retry.insert((target, debuff));
                 } else if !resisted {
-                    s.debuff_missed(target, debuff, now, DEBUFF_RETRY);
+                    s.debuff_missed(target, debuff, &name, now, why);
                 }
                 After::More
             }

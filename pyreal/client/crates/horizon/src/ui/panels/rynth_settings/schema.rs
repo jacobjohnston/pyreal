@@ -135,7 +135,7 @@ pub static TABS: [Tab; 14] = [
             Row::boolean("general/chat-messages/show-loot-pickups", "Show Loot Pickups", "\"Looted [Keep] Pyreal\": one line for each item the looter picks up.\nMetas still see it while it is off, so a meta that watches\nchat for \"Looted [Keep]\" keeps working.", false, Cond::Always),
             Row::boolean("general/chat-messages/show-loot-rule", "Show Loot Rule", "Which loot rule an item matches, said for each item as it is picked up.", false, Cond::Always),
             Row::boolean("general/chat-messages/show-loot-details", "Show Loot Details", "Show loot decisions, daily Keep # counts and skipped items in chat. Enable Show Loot Rule as well to display the matching rule before each pickup. When chat details are off, decisions remain available to metas and in the log. Use /ra loot why at any time.", false, Cond::Always),
-            Row::boolean("general/chat-messages/show-casting", "Show Casting", "\"Casting: <spell>\" for each buff and debuff.\nOff by default: the game already says \"You cast ...\". Metas still see them.", false, Cond::Always),
+            Row::boolean("general/chat-messages/show-casting", "Show Casting", "\"Casting: <spell>\" for each buff and debuff, and a line when a debuff is resisted,\nfizzles or is out of range.\nOff by default: the game already says \"You cast ...\". Metas still see them.", false, Cond::Always),
             Row::boolean("general/chat-messages/show-progress-notes", "Show Progress Notes", "A rebuff done, with how many buffs were cast.\nOff, they go to the log. Metas still see them.", false, Cond::Always),
             Row::note("Warnings, errors and replies to your commands always show.", Cond::Always),
             Row::spacer(),

@@ -383,6 +383,29 @@ pub enum Happening {
     Hit { by: String, damage: f64 },
 }
 
+/// What comes of a debuff cast at a monster ([`DebuffScript`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DebuffFate {
+    Lands,
+    Resisted,
+    Fizzles,
+}
+
+/// Debuffs answered as ACE answers them: the line when the spell resolves, for Corrosion and
+/// Corruption once they reach the monster, and the cast's own answer after the recoil.
+#[derive(Debug, Clone, Default)]
+pub struct DebuffScript {
+    /// What comes of each cast in turn; those after land.
+    pub fates: std::collections::VecDeque<DebuffFate>,
+    /// Metres past which a debuff is refused as out of range.
+    pub reach: Option<f64>,
+}
+
+/// How long after a debuff's line its cast is answered, seconds.
+const DEBUFF_RECOIL: f64 = 1.0;
+/// How fast Corrosion and Corruption fly, metres a second.
+const CURSE_SPEED: f64 = 15.0;
+
 /// The simulated server's world.
 #[derive(Debug)]
 pub struct World {
@@ -449,6 +472,8 @@ pub struct World {
     pub refusals: Vec<u32>,
     /// Monsters' corpses never open (as a server's that lost one).
     pub sealed_corpses: bool,
+    /// The debuffs' answers, in place of the resists by chance.
+    pub debuffs: Option<DebuffScript>,
 }
 
 /// Where the character stands in the world's map.
@@ -676,6 +701,7 @@ impl World {
             stack_sequence: 0,
             refusals: Vec::new(),
             sealed_corpses: false,
+            debuffs: None,
         }
     }
 
@@ -1591,11 +1617,52 @@ impl World {
         }
     }
 
+    fn land_debuff(&mut self, run: &mut PluginRun, spell: &str, target: u32, now: f64) {
+        let (Some(m), Some(script)) = (self.mobs.get(&target), self.debuffs.as_mut()) else {
+            return;
+        };
+        let metres = here(run).map_or(0.0, |me| apart(&me, &m.at).0);
+        if script.reach.is_some_and(|r| metres > r) {
+            let code = refusal::MISSILE_OUT_OF_RANGE;
+            self.note(now, Happening::Refused { code });
+            run.reply_after(0.0, use_done(code));
+            run.reply_after(0.0, use_done(0));
+            return;
+        }
+        let fate = script.fates.pop_front().unwrap_or(DebuffFate::Lands);
+        if fate == DebuffFate::Fizzles {
+            self.note(now, Happening::Fizzled);
+            run.reply_after(
+                0.0,
+                ui_event(&pyreal_protocol::comms::CommunicationWeenieError {
+                    error_type: refusal::FIZZLED,
+                }),
+            );
+            run.reply_after(DEBUFF_RECOIL, use_done(0));
+            return;
+        }
+        let text = if fate == DebuffFate::Resisted {
+            format!("{} resists your spell", m.name)
+        } else {
+            format!("You cast {spell} on {}", m.name)
+        };
+        let flies = spell.contains("Corrosion") || spell.contains("Corruption");
+        run.reply_after(
+            if flies { metres / CURSE_SPEED } else { 0.0 },
+            ui_event(&pyreal_protocol::comms::CommunicationTextboxString { text, text_type: 7 }),
+        );
+        run.reply_after(DEBUFF_RECOIL, use_done(0));
+    }
+
     fn land_cast(&mut self, run: &mut PluginRun, spell: u32, target: u32, now: f64) {
         let Some(row) = run.spell_row(spell).cloned() else {
             run.reply_after(0.0, use_done(0));
             return;
         };
+        if self.debuffs.is_some() && self.mobs.contains_key(&target) && !damages(&row.name) {
+            self.land_debuff(run, &row.name, target, now);
+            return;
+        }
         let skill = self.me.skill(school_skill(row.school));
         let difficulty = f64::from(row.power.max(0));
         let cost = f64::from(row.base_mana.max(0));

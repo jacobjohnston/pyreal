@@ -99,7 +99,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Chat Messages: Show Loot Pickups | On/off, default off | yes | The engine (chat.loot_pickups). Off by default. |
 | Chat Messages: Show Loot Rule | On/off, default off | yes | The engine (chat.loot_rule). Requires Show Loot Details. Off by default. |
 | Chat Messages: Show Loot Details | On/off, default off | yes | The engine (chat.loot_details). Off by default. |
-| Chat Messages: Show Casting | On/off, default off | yes | The engine (chat.casting). Buffs from Auto-Buff and debuffs from Auto-Combat. |
+| Chat Messages: Show Casting | On/off, default off | yes | The engine (chat.casting). Buffs from Auto-Buff and debuffs from Auto-Combat, with a line for each debuff resisted, fizzled or out of range. |
 | Chat Messages: Show Progress Notes | On/off, default off | yes | The engine (chat.progress). Off by default. |
 
 ## Recharge (25 of 25 ported)

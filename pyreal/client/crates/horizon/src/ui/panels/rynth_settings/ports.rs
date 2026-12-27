@@ -254,7 +254,7 @@ pub static PORTS: &[Port] = &[
     port("general/chat-messages/show-loot-pickups", Bind::Engine("chat.loot_pickups", Code::Flag), "Off by default."),
     port("general/chat-messages/show-loot-rule", Bind::Engine("chat.loot_rule", Code::Flag), "Requires Show Loot Details. Off by default."),
     port("general/chat-messages/show-loot-details", Bind::Engine("chat.loot_details", Code::Flag), "Off by default."),
-    port("general/chat-messages/show-casting", Bind::Engine("chat.casting", Code::Flag), "Buffs from Auto-Buff and debuffs from Auto-Combat."),
+    port("general/chat-messages/show-casting", Bind::Engine("chat.casting", Code::Flag), "Buffs from Auto-Buff and debuffs from Auto-Combat, with a line for each debuff resisted, fizzled or out of range."),
     port("general/chat-messages/show-progress-notes", Bind::Engine("chat.progress", Code::Flag), "Off by default."),
     port("general/fellowship/auto-fellowship-management", Bind::Engine("fellow.manage", Code::Flag), "Only affects the setting below. Does not invite or dismiss anyone. Off by default."),
     port("general/fellowship/open-fellowship-on-create", Bind::Engine("fellow.open_on_create", Code::Flag), "Open a fellowship created by a meta once you become leader."),

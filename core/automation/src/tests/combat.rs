@@ -1219,6 +1219,210 @@ fn a_resisted_debuff_is_cast_again_before_the_attacks() {
     }
 }
 
+/// A caster's fight with one hardy drudge whose rule casts `debuffs`.
+fn debuffed_drudge(debuffs: &[Debuff], metres: f32) -> Fight {
+    let mut r = rule("Drudge Skulker", 1);
+    r.debuffs = debuffs.to_vec();
+    let mut f = Fight::new(
+        CombatSettings {
+            rules: MonsterRules::new(vec![r]),
+            range: 60.0,
+            ..wand()
+        },
+        vec![monster(1, "Drudge Skulker", metres)],
+    );
+    f.tough(1, 100_000_000);
+    f.character.mana = (100_000_000, 100_000_000);
+    f
+}
+
+fn cast_order(f: &Fight) -> Vec<(u32, Option<u32>)> {
+    f.commands()
+        .iter()
+        .filter_map(|c| match c {
+            Command::Cast { spell, target } => Some((*spell, *target)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn lines_with(f: &Fight, text: &str) -> usize {
+    f.engine
+        .log()
+        .lines()
+        .filter(|l| l.text.contains(text))
+        .count()
+}
+
+/// As RynthAi: a fizzle is cast again before the attacks, and counts with the resists.
+#[test]
+fn a_fizzled_debuff_is_cast_again_before_the_attacks_three_times_at_most() {
+    for (fizzles, resists) in [(1, 0), (2, 0), (5, 0), (2, 5)] {
+        let mut f = debuffed_drudge(&[Debuff::Imperil], 12.0);
+        f.refuse_casts = vec!["failed (0x0402)".to_owned(); fizzles.min(3)].into();
+        f.resists = vec![true; resists].into();
+        on(&mut f);
+        f.run(300);
+        let casts = cast_order(&f);
+        let tries = (fizzles + resists + 1).min(3);
+        assert!(casts.len() > tries, "{casts:?}");
+        assert!(casts[..tries].iter().all(|c| c.0 == 0x1004), "{casts:?}");
+        assert!(casts[tries..].iter().all(|c| c.0 != 0x1004), "{casts:?}");
+        assert!(lines_with(&f, "fizzled. Casting it again.") > 0);
+        let gave_up = lines_with(&f, "3 casts in a row were resisted or failed");
+        assert_eq!(gave_up, usize::from(fizzles + resists >= 3));
+    }
+}
+
+/// Out of range is counted apart from the resists and says so. A monster that stays out of range
+/// is given up on, whichever monster is fought between; one that comes nearer is tried again.
+#[test]
+fn a_debuff_out_of_range_is_given_up_on_until_the_monster_is_nearer() {
+    let far = |n: usize| vec!["failed (0x0550)".to_owned(); n];
+    let mut f = debuffed_drudge(&[Debuff::Imperil], 30.0);
+    f.refuse_debuffs = far(1000).into();
+    on(&mut f);
+    f.run(1500);
+    assert_eq!(casts_of(&f, 0x1004), 3, "{:?}", cast_order(&f));
+    assert!(casts_of(&f, 0x1001) > 10, "the attacks go on");
+    assert_eq!(lines_with(&f, "it was out of range 3 times in a row"), 1);
+    assert_eq!(lines_with(&f, "is out of range of"), 2);
+    assert_eq!(lines_with(&f, "resisted"), 0);
+    // Two metres nearer is not enough; three is, and out of range there it has three more tries.
+    f.field.monsters[0].distance = 28.0;
+    f.run(300);
+    assert_eq!(casts_of(&f, 0x1004), 3);
+    f.field.monsters[0].distance = 26.0;
+    f.run(300);
+    assert_eq!(casts_of(&f, 0x1004), 6);
+    // Going back and forth at that distance earns no more.
+    for metres in [30.0, 26.0, 30.0, 26.0] {
+        f.field.monsters[0].distance = metres;
+        f.run(200);
+    }
+    assert_eq!(casts_of(&f, 0x1004), 6);
+    // In range it lands.
+    f.refuse_debuffs.clear();
+    f.field.monsters[0].distance = 12.0;
+    f.run(300);
+    assert_eq!(casts_of(&f, 0x1004), 7);
+}
+
+/// A monster its rule only debuffs is left once its debuff is given up on as out of range, and
+/// taken up again as soon as it is nearer.
+#[test]
+fn a_monster_only_debuffed_and_out_of_range_is_left_until_it_is_nearer() {
+    let mut r = rule("Drudge Skulker", 1);
+    r.debuffs = vec![Debuff::Imperil];
+    r.attack = false;
+    let mut f = Fight::new(
+        CombatSettings {
+            range: 60.0,
+            ..rules(vec![r])
+        },
+        vec![monster(1, "Drudge Skulker", 30.0)],
+    );
+    f.refuse_debuffs = vec!["failed (0x0550)".to_owned(); 3].into();
+    on(&mut f);
+    f.run(600);
+    assert_eq!(casts_of(&f, 0x1004), 3, "{:?}", f.commands());
+    assert_eq!(lines_with(&f, "one of them did not land"), 1);
+    f.field.monsters[0].distance = 20.0;
+    f.run(100);
+    assert_eq!(casts_of(&f, 0x1004), 4, "{:?}", f.commands());
+}
+
+/// Refusals as out of range use up none of the resists' tries.
+#[test]
+fn a_debuff_out_of_range_twice_still_has_its_three_tries() {
+    let mut f = debuffed_drudge(&[Debuff::Imperil], 12.0);
+    f.refuse_debuffs = vec!["failed (0x0550)".to_owned(); 2].into();
+    f.resists = [true; 10].into();
+    on(&mut f);
+    f.run(600);
+    assert_eq!(casts_of(&f, 0x1004), 5, "{:?}", cast_order(&f));
+    assert_eq!(lines_with(&f, "out of range 3 times"), 0);
+    assert_eq!(lines_with(&f, "3 casts in a row were resisted"), 1);
+}
+
+/// As RynthAi's `NewTarget`: resisted debuffs get new tries when the fight comes back to the
+/// monster. One out of range does not.
+#[test]
+fn a_monster_fought_again_gets_new_tries_for_resists_and_none_for_out_of_range() {
+    for ranged in [false, true] {
+        let mut f = debuffed_drudge(&[Debuff::Imperil], 30.0);
+        if ranged {
+            f.refuse_debuffs = vec!["failed (0x0550)".to_owned(); 100].into();
+        } else {
+            f.resists = [true; 100].into();
+        }
+        on(&mut f);
+        f.run(400);
+        assert_eq!(casts_of(&f, 0x1004), 3, "out of range: {ranged}");
+        // Another comes and is killed, then the first is fought again.
+        f.field.monsters.push(monster(2, "Mosswart", 4.0));
+        f.field.monsters[0].in_sight = Some(false);
+        f.tough(2, 100);
+        f.run(100);
+        f.field.monsters.retain(|m| m.id == 1);
+        f.field.monsters[0].in_sight = Some(true);
+        f.run(400);
+        let again = if ranged { 3 } else { 6 };
+        assert_eq!(casts_of(&f, 0x1004), again, "out of range: {ranged}");
+    }
+}
+
+/// Corrosion and Corruption fly: far off, their line comes after the cast's answer. Nothing goes
+/// out until it is in, or until it would have come.
+#[test]
+fn a_far_corruptions_late_resist_is_waited_for() {
+    const CORRUPTION: u32 = 0x1031;
+    let fight = |metres| {
+        let mut f = debuffed_drudge(&[Debuff::Corruption], metres);
+        f.field.spells.push(crate::sample_combat::spell(
+            CORRUPTION,
+            "Corruption I",
+            crate::SpellKind::Debuff(Debuff::Corruption, None),
+            1,
+        ));
+        let mut skill = f.character.skills[&crate::School::War.skill()].clone();
+        skill.current = 500;
+        f.character
+            .skills
+            .insert(crate::School::Void.skill(), skill);
+        f.untold = true;
+        on(&mut f);
+        for _ in 0..100 {
+            if cast_order(&f).is_empty() {
+                f.run(1);
+            }
+        }
+        assert_eq!(cast_order(&f).len(), 1);
+        f
+    };
+    let mut f = fight(45.0);
+    f.run(25);
+    assert_eq!(cast_order(&f).len(), 1, "it waits for the line");
+    f.event(CombatEvent::Resisted {
+        side: pyreal_plugin_api::combat::Side::Dealt,
+        other: Some(1),
+        name: "Drudge Skulker".into(),
+    });
+    f.run(20);
+    let casts: Vec<u32> = cast_order(&f).iter().map(|c| c.0).collect();
+    assert_eq!(casts, [CORRUPTION, CORRUPTION]);
+    // With no line at all it is taken as landed and the attacks begin, also where the monster's
+    // distance is lost meanwhile.
+    let mut f = fight(45.0);
+    f.field.monsters[0].distance = f32::INFINITY;
+    f.run(2);
+    f.field.monsters[0].distance = 45.0;
+    f.run(80);
+    let casts: Vec<u32> = cast_order(&f).iter().map(|c| c.0).collect();
+    assert_eq!(casts[0], CORRUPTION);
+    assert!(casts.len() > 1 && casts[1..].iter().all(|s| *s != CORRUPTION));
+}
+
 #[test]
 fn a_debuff_another_monster_resists_is_cast_again_before_the_pass_ends() {
     for line_first in [false, true] {

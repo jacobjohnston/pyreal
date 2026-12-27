@@ -11,7 +11,7 @@ use pyreal_plugin_host::automation::hunt::WhereToHunt;
 use super::kit::{fighter, mage, nav, LAID_OUT_FOR};
 use super::scenario::{Activity, Pace, Scenario};
 use super::scenarios_lanes::archer;
-use super::world::{MobKind, MobSpec, Style};
+use super::world::{DebuffFate, DebuffScript, MobKind, MobSpec, Style};
 use super::{Report, Room, Sim};
 use crate::plugins::PluginRun;
 
@@ -21,6 +21,15 @@ use BotFeature as F;
 /// Heal Self I's and Drain Health Other VI's ids.
 const HEAL_SELF: u32 = 15;
 const DRAIN_HEALTH: u32 = 0x0E22;
+/// The debuffers' spells: id, name and school.
+const DEBUFFS: &[(u32, &str, u32)] = &[
+    (IMPERIL, "Imperil Other VI", 2),
+    (CORROSION, "Corrosion VI", 5),
+    (CORRUPTION, "Corruption VI", 5),
+];
+const IMPERIL: u32 = 0x0E30;
+const CORROSION: u32 = 0x0E31;
+const CORRUPTION: u32 = 0x0E32;
 
 /// The fights' scenarios.
 pub const ALL: &[Scenario] = &[
@@ -59,6 +68,42 @@ pub const ALL: &[Scenario] = &[
         rows: &[],
         gap: None,
         run: drain_heals_in_a_fight,
+    },
+    Scenario {
+        name: "far-corruption-is-cast-again",
+        about: "Two drudges of one name about 20 m off, Corruption on each before the attacks: the first one's is resisted, told only once it has flown there. It is cast at that one again, then once at the other, and no attack goes between.",
+        features: &[F::Combat],
+        activities: &[],
+        rows: &[],
+        gap: None,
+        run: far_corruption_is_cast_again,
+    },
+    Scenario {
+        name: "corrosion-then-corruption-far-off",
+        about: "A drudge 28 m off resists Corrosion: Corrosion is cast again before Corruption, and Corruption once.",
+        features: &[F::Combat],
+        activities: &[],
+        rows: &[],
+        gap: None,
+        run: corrosion_then_corruption_far_off,
+    },
+    Scenario {
+        name: "fizzled-debuff-before-the-attacks",
+        about: "Imperil fizzles twice: it is cast again each time before any attack, and the third lands.",
+        features: &[F::Combat],
+        activities: &[],
+        rows: &[],
+        gap: None,
+        run: fizzled_debuff_before_the_attacks,
+    },
+    Scenario {
+        name: "debuff-out-of-range-is-given-up-on",
+        about: "A drudge stays 20 m off, too far for Imperil and near enough for a bolt: Imperil is refused three times, given up on with a line that says it was out of range, and the attacks go on.",
+        features: &[F::Combat],
+        activities: &[],
+        rows: &[],
+        gap: None,
+        run: debuff_out_of_range_is_given_up_on,
     },
     Scenario {
         name: "fighter-and-a-drudge-behind-a-wall",
@@ -709,4 +754,132 @@ fn mage_and_a_drudge_in_sight(pace: &Pace) -> Report {
         false,
         false,
     )
+}
+
+/// A mage whose rule casts `debuffs`, on every monster first with `all`.
+fn debuffer(name: &str, debuffs: &str, all: bool) -> super::Spec {
+    let mut spec = mage(name, 400.0);
+    spec.me.skills.insert("Void Magic".into(), 400.0);
+    spec.me.regen = [50.0, 50.0, 50.0];
+    spec.prepare = Some(|r| {
+        r.with_spells(DEBUFFS, true)
+            .with_creature_targets(&DEBUFFS.iter().map(|d| d.0).collect::<Vec<_>>())
+    });
+    spec.files = vec![(
+        "auto-combat.toml".into(),
+        format!("debuff_all = {all}\n\n[[monster]]\ndamage = \"fire\"\ndebuffs = [{debuffs}]\n"),
+    )];
+    spec
+}
+
+/// A fight with hardy drudges that stand `metres` off, the debuffs answered by `script`: the
+/// spells cast, and at which.
+fn debuffed(sim: &mut Sim, metres: &[f64], script: DebuffScript, secs: f64) -> Vec<(u32, usize)> {
+    let ids: Vec<u32> = (metres.iter().enumerate())
+        .map(|(i, m)| {
+            let mob = MobSpec {
+                hp: 1_000_000,
+                aggro_range: 0.0,
+                wander: 0.0,
+                ..MobSpec::drudge()
+            };
+            #[allow(clippy::cast_precision_loss)]
+            sim.spawn_near(&mob, i as f64 * 1.5, *m)
+        })
+        .collect();
+    sim.world.debuffs = Some(script);
+    sim.run_for(0.5);
+    sim.switch(F::Combat, true);
+    sim.run_for(secs);
+    sim.sent_at
+        .iter()
+        .filter_map(|(_, l)| {
+            let mut words = l.split(' ');
+            (words.next() == Some("cast")).then_some(())?;
+            let spell = words.next()?.parse().ok()?;
+            let at = words.next()?;
+            Some((spell, ids.iter().position(|id| format!("{id:#x}") == at)?))
+        })
+        .collect()
+}
+
+/// Checks that `casts` begin with `first`, then hold nothing but attacks.
+fn debuffs_were(sim: &mut Sim, casts: &[(u32, usize)], first: &[(u32, usize)]) {
+    let detail = format!("{casts:x?}: {}", sim.log_tail(8));
+    sim.check(
+        "the debuffs go out in order before the attacks",
+        casts.starts_with(first),
+        detail.clone(),
+    );
+    let after = casts.get(first.len()..).unwrap_or_default();
+    sim.check(
+        "then only attacks",
+        !after.is_empty() && after.iter().all(|(s, _)| *s != IMPERIL && *s != CORRUPTION),
+        detail,
+    );
+}
+
+fn far_corruption_is_cast_again(pace: &Pace) -> Report {
+    let spec = debuffer("far-corruption-is-cast-again", "\"corruption\"", true);
+    let mut sim = Sim::new(pace, spec);
+    let script = DebuffScript {
+        fates: [DebuffFate::Resisted].into(),
+        reach: None,
+    };
+    let casts = debuffed(&mut sim, &[20.0, 21.0], script, 20.0);
+    let c = CORRUPTION;
+    debuffs_were(&mut sim, &casts, &[(c, 0), (c, 0), (c, 1)]);
+    sim.finish()
+}
+
+fn corrosion_then_corruption_far_off(pace: &Pace) -> Report {
+    let spec = debuffer(
+        "corrosion-then-corruption-far-off",
+        "\"corrosion\", \"corruption\"",
+        false,
+    );
+    let mut sim = Sim::new(pace, spec);
+    let script = DebuffScript {
+        fates: [DebuffFate::Resisted].into(),
+        reach: None,
+    };
+    let casts = debuffed(&mut sim, &[28.0], script, 14.0);
+    let first = [(CORROSION, 0), (CORROSION, 0), (CORRUPTION, 0)];
+    debuffs_were(&mut sim, &casts, &first);
+    sim.finish()
+}
+
+fn fizzled_debuff_before_the_attacks(pace: &Pace) -> Report {
+    let spec = debuffer("fizzled-debuff-before-the-attacks", "\"imperil\"", false);
+    let mut sim = Sim::new(pace, spec);
+    let script = DebuffScript {
+        fates: [DebuffFate::Fizzles; 2].into(),
+        reach: None,
+    };
+    let casts = debuffed(&mut sim, &[8.0], script, 20.0);
+    debuffs_were(&mut sim, &casts, &[(IMPERIL, 0); 3]);
+    sim.finish()
+}
+
+fn debuff_out_of_range_is_given_up_on(pace: &Pace) -> Report {
+    let spec = debuffer("debuff-out-of-range-is-given-up-on", "\"imperil\"", false);
+    let mut sim = Sim::new(pace, spec);
+    let script = DebuffScript {
+        fates: [].into(),
+        reach: Some(15.0),
+    };
+    let casts = debuffed(&mut sim, &[20.0], script, 90.0);
+    let tries = casts.iter().filter(|(s, _)| *s == IMPERIL).count();
+    let detail = format!("{casts:x?}: {}", sim.log_tail(8));
+    sim.check("three tries in 90 s", tries == 3, detail.clone());
+    sim.check(
+        "the attacks go on",
+        casts.iter().filter(|(s, _)| *s != IMPERIL).count() > 10,
+        detail,
+    );
+    let said = sim.logged("out of range 3 times in a row");
+    sim.check("the log says it was out of range", said, sim.log_tail(8));
+    let resisted = sim.logged("were resisted or failed");
+    sim.check("and not resisted", !resisted, sim.log_tail(8));
+    sim.finish()
 }
