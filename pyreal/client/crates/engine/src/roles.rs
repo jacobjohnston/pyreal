@@ -8,7 +8,8 @@
 //! ([`crate::body_fire`]), the volumes ([`crate::puffs`]), lightning ([`crate::bolts`]), liquid
 //! and light ([`crate::glow`]) all read it, and so do a body's lamps ([`Particles::setup_lamps`]).
 //! A spell's flame is never fire, nor a bolt's stream of smoke a volume: they stay retail's puffs
-//! ([`spell_flame`], [`crate::spell_fire`]); a Whirling Blade's sparkles stay retail's glints
+//! ([`spell_flame`], [`crate::spell_fire`]); a broad ball of light held still is no fire either
+//! ([`held_glow`]); a Whirling Blade's sparkles stay retail's glints
 //! ([`crate::spell_blade::sparkle`]).
 
 use std::sync::Arc;
@@ -60,7 +61,9 @@ pub fn role_of(id: u32, sprite: &Sprite, e: &ParticleEmitterInfo) -> Role {
         }
     } else if crate::bolts::is_bolt(sprite, e) {
         Role::Bolt
-    } else if (sprite.fire.is_some() && spell_flame(e)) || crate::spell_blade::sparkle(id, e) {
+    } else if (sprite.fire.is_some() && (spell_flame(e) || held_glow(sprite, e)))
+        || crate::spell_blade::sparkle(id, e)
+    {
         Role::Picture
     } else if let Some(c) = sprite.fire {
         Role::Fire(c)
@@ -76,6 +79,13 @@ pub fn role_of(id: u32, sprite: &Sprite, e: &ParticleEmitterInfo) -> Role {
 #[must_use]
 pub fn spell_flame(e: &ParticleEmitterInfo) -> bool {
     crate::spell_fire::stream(e) || crate::spell_fire::burst(e)
+}
+
+/// Whether `e` holds one broad ball of light still (a Festival Stone's haze): a glow, not a fire,
+/// though its picture is near a flame puff's. A torch's glow is smaller, and burns with it.
+#[must_use]
+pub fn held_glow(sprite: &Sprite, e: &ParticleEmitterInfo) -> bool {
+    is_light_sprite(e) && 2.0 * sprite.half * e.start_scale >= crate::lamps::BROAD
 }
 
 /// The role of an emitter that is no volume, fire or lightning: light, a lamp's sprite or a picture.
@@ -154,7 +164,8 @@ impl Particles {
         let (mut fire, mut light) = (false, false);
         let molten = crate::body_fire::molten_core(driver);
         let solid = self.smoke && crate::puffs::solid_body(driver);
-        for e in driver.particles.iter() {
+        let shown = |e: &&ParticleEmitter| !crate::eye_glow::stands_for(driver, e);
+        for e in driver.particles.iter().filter(shown) {
             light |= solid
                 && self
                     .sprites

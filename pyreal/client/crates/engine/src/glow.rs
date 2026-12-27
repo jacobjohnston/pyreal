@@ -214,6 +214,8 @@ const SECTORS: usize = 16;
 /// its brightness its rings explain; the most a star's rings may leave unexplained, and how much
 /// its brightness varies round (its rays) or how much brighter its heart is than the ring past it.
 const BALL_ROUND: f32 = 0.1;
+/// The same for a ball drawn off its card's middle, whose own middle is found only roughly.
+const BALL_OFF_ROUND: f32 = 0.15;
 const BALL_SYMMETRY: f32 = 0.8;
 const STAR_SYMMETRY: f32 = 0.5;
 const STAR_RAYS: f32 = 0.5;
@@ -238,29 +240,62 @@ pub fn glow_of(store: &RetailDatStore, gfx: DataId) -> Option<Glow> {
     measure(w, h, &px)
 }
 
-/// A picture's [`Glow`], from its texels (blue, green, red, alpha; rows from the top).
+/// A picture's [`Glow`], from its texels (blue, green, red, alpha; rows from the top). A ball
+/// drawn off its card's middle looks rayed from there: it is measured about its own light's.
 #[must_use]
+pub fn measure(w: u32, h: u32, px: &[u8]) -> Option<Glow> {
+    let g = measure_about(w, h, px, glam::Vec2::ZERO, BALL_ROUND)?;
+    if g.kind == GlowKind::Ball {
+        return Some(g);
+    }
+    measure_about(w, h, px, middle(w, h, px), BALL_OFF_ROUND)
+        .filter(|b| b.kind == GlowKind::Ball)
+        .or(Some(g))
+}
+
+/// A texel's colour (linear) and its brightness.
+fn light(p: &[u8]) -> (Vec3, f32) {
+    let lin = |c: u8| math::powf(f32::from(c) / 255.0, 2.2);
+    let c = Vec3::new(lin(p[2]), lin(p[1]), lin(p[0])) * (f32::from(p[3]) / 255.0);
+    (c, c.dot(Vec3::new(0.2126, 0.7152, 0.0722)))
+}
+
+/// Where the texel at `x`, `y` of a `w` by `h` picture lies, -1 to 1 across it.
+#[allow(clippy::cast_precision_loss)] // a picture's texel counts
+fn place(x: u32, y: u32, w: u32, h: u32) -> glam::Vec2 {
+    glam::Vec2::new((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32) * 2.0 - 1.0
+}
+
+/// Where the middle of a picture's light lies, -1 to 1 across it.
+#[must_use]
+pub fn middle(w: u32, h: u32, px: &[u8]) -> glam::Vec2 {
+    let (mut at, mut sum) = (glam::Vec2::ZERO, 0.0);
+    for (i, p) in (0u32..).zip(px.as_chunks::<4>().0.iter().take((w * h) as usize)) {
+        let l = light(p).1;
+        at += place(i % w, i / w, w, h) * l;
+        sum += l;
+    }
+    at / f32::max(sum, 1e-9)
+}
+
+/// A picture's [`Glow`] seen from `middle`, a ball varying at most `round` round its middle band.
 #[allow(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss
 )] // a picture's texel counts and places, and the ring or sector one falls in
-pub fn measure(w: u32, h: u32, px: &[u8]) -> Option<Glow> {
+fn measure_about(w: u32, h: u32, px: &[u8], middle: glam::Vec2, round: f32) -> Option<Glow> {
     if w == 0 || h == 0 || px.len() < (w * h * 4) as usize {
         return None;
     }
-    let lin = |c: u8| math::powf(f32::from(c) / 255.0, 2.2);
-    let (wf, hf) = (w as f32, h as f32);
     let mut texels = Vec::with_capacity((w * h) as usize);
     let (mut colour, mut heart, mut heart_n) = (Vec3::ZERO, Vec3::ZERO, 0.0);
     for y in 0..h {
         for x in 0..w {
             let p = &px[((y * w + x) * 4) as usize..][..4];
-            let a = f32::from(p[3]) / 255.0;
-            let c = Vec3::new(lin(p[2]), lin(p[1]), lin(p[0])) * a;
-            let l = c.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+            let (c, l) = light(p);
             colour += c * l;
-            let d = glam::Vec2::new((x as f32 + 0.5) / wf, (y as f32 + 0.5) / hf) * 2.0 - 1.0;
+            let d = place(x, y, w, h) - middle;
             if d.length() < 1.0 / RINGS as f32 {
                 heart += c;
                 heart_n += 1.0;
@@ -302,7 +337,7 @@ pub fn measure(w: u32, h: u32, px: &[u8]) -> Option<Glow> {
     if ring[0] <= 0.0 || ring.iter().any(|&r| r > ring[0]) || colour.max_element() <= 0.0 {
         return None;
     }
-    let kind = if rays <= BALL_ROUND && symmetry >= BALL_SYMMETRY {
+    let kind = if rays <= round && symmetry >= BALL_SYMMETRY {
         GlowKind::Ball
     } else if symmetry >= STAR_SYMMETRY && (rays >= STAR_RAYS || ring[0] >= STAR_POINT * ring[1]) {
         GlowKind::Star
@@ -310,11 +345,11 @@ pub fn measure(w: u32, h: u32, px: &[u8]) -> Option<Glow> {
         return None;
     };
     // Half its light within: the rings' light summed outward, to where it passes half.
-    let light: Vec<f32> = ring.iter().zip(ring_n).map(|(r, n)| r * n).collect();
-    let total = light.iter().sum::<f32>().max(1e-9);
+    let lit: Vec<f32> = ring.iter().zip(ring_n).map(|(r, n)| r * n).collect();
+    let total = lit.iter().sum::<f32>().max(1e-9);
     let mut within = 0.0;
     let mut spread = 1.0;
-    for (k, l) in light.iter().enumerate() {
+    for (k, l) in lit.iter().enumerate() {
         if within + l >= total * 0.5 {
             spread = (k as f32 + (total * 0.5 - within) / l.max(1e-9)) / RINGS as f32;
             break;
@@ -401,10 +436,16 @@ mod tests {
             let ray = |a: f32, b: f32| (1.0 - a.abs()) * (1.0 - b.abs() * 12.0).max(0.0);
             (ray(x, y) + ray(y, x)).max(1.0 - (x * x + y * y).sqrt() * 6.0)
         });
+        // The same soft ball drawn off its card's middle, and the star.
+        let off = picture(|x, y| 1.0 - ((x - 0.1).powi(2) + (y + 0.12).powi(2)).sqrt() * 1.2);
+        assert_eq!(measure(32, 32, &off).map(|g| g.kind), Some(GlowKind::Ball));
         let ring = picture(|x, y| 1.0 - ((x * x + y * y).sqrt() - 0.6).abs() * 4.0);
         assert_eq!(measure(32, 32, &ball).map(|g| g.kind), Some(GlowKind::Ball));
         assert_eq!(measure(32, 32, &star).map(|g| g.kind), Some(GlowKind::Star));
         assert_eq!(measure(32, 32, &ring), None);
+        // From its card's middle it is no ball.
+        let seen = measure_about(32, 32, &off, glam::Vec2::ZERO, BALL_ROUND).map(|g| g.kind);
+        assert_ne!(seen, Some(GlowKind::Ball));
         let g = measure(32, 32, &ball).expect("a ball");
         assert!(
             g.colour.z > g.colour.y && g.colour.x < 0.01,

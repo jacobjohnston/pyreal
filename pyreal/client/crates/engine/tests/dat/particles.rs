@@ -1368,6 +1368,12 @@ fn the_graveyards_gravestones_are_read_from_its_landblocks() {
     };
     let places = pyreal_engine::ambience::places(&zone, &store);
     assert_eq!(places.len(), 366);
+    // Its sky turns about the glow under the citadel hanging over them.
+    let eye = pyreal_engine::ambience::eye(&zone, &store).expect("the citadel's glow");
+    assert!(
+        eye.distance(glam::Vec2::new(13_883.9, 8_987.4)) < 0.1,
+        "{eye}"
+    );
     let block = |p: &glam::Vec2| (p / 192.0).floor();
     assert!(places.iter().all(|p| {
         let b = block(p);
@@ -2739,4 +2745,70 @@ fn a_solid_bodys_sparks_and_flames_light_what_is_round_it() {
         .all(|l| l.colour.x > l.colour.y && l.colour.y > l.colour.z));
     let (archer, fires, ..) = run(0x0200_12D1, true);
     assert!(archer.is_empty() && fires == 1, "{} {fires}", archer.len());
+}
+
+/// A Festival Stone's haze, one broad ball of light held still, is retail's picture and not a
+/// body of fire, though its picture passes for a flame's; its light is steady. A torch's smaller
+/// glow burns, and so does the haze's picture in a stream of puffs.
+#[test]
+fn a_festival_stones_haze_is_no_fire() {
+    use pyreal_engine::lamps::{self, Flicker};
+    use pyreal_engine::roles::{role_of, Role};
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let assets = DatAnimAssets::new(Arc::clone(&store));
+    let sprite = |id: DataId| pyreal_engine::particles::Sprite {
+        mesh: pyreal_engine::scene::MeshId(0),
+        draws: Vec::new(),
+        mode: 0,
+        reach: 1.0,
+        tone: lamps::tone(&store, id),
+        size: 1.0,
+        colour: glam::Vec3::ONE,
+        slender: false,
+        half: pyreal_engine::puffs::picture_half(&store, id),
+        bound: 1.0,
+        fire: pyreal_engine::body_fire::fire_picture(&store, id),
+        glow: None,
+        soft: false,
+        beam: None,
+        spark: None,
+    };
+    let role = |e: &pyreal_animation::data::ParticleEmitterInfo| {
+        let id = pyreal_engine::particles::sprite_of(e);
+        let s = sprite(id);
+        assert!(s.fire.is_some(), "{:#X} passes for a flame", id.0);
+        role_of(id.0, &s, e)
+    };
+    let haze = assets.emitter_info(DataId(0x3200_03E7)).expect("the haze");
+    assert_eq!(role(&haze), Role::Picture);
+    let glow = assets.emitter_info(DataId(0x3200_0141)).expect("a torch's");
+    assert!(matches!(role(&glow), Role::Fire(_)));
+    let mut puffs = *haze;
+    puffs.max_particles = 20;
+    assert!(matches!(role(&puffs), Role::Fire(_)));
+
+    let stone = lamps::examine(&store, DataId(0x0200_0642));
+    assert!(!stone.is_empty());
+    assert!(
+        stone.iter().all(|l| l.flicker == Flicker::Steady),
+        "{stone:?}"
+    );
+    let torch = lamps::examine(&store, DataId(0x0200_01E5));
+    assert!(torch.iter().any(|l| l.flicker == Flicker::Flame));
+}
+
+/// A Festival Stone's blue light, a soft ball drawn a little off its card's middle, is a ball in
+/// each era; the small stars that rise with it stay stars.
+#[test]
+fn a_festival_stones_blue_lights_are_soft_balls() {
+    use pyreal_engine::glow::{glow_of, GlowKind};
+    for store in [
+        pyreal_dat::testing::open_store_or_fail(),
+        pyreal_dat::testing::open_classic_store_or_fail(),
+        pyreal_dat::testing::open_launch_store_or_fail(),
+    ] {
+        let kind = |id: u32| glow_of(&store, DataId(id)).map(|g| g.kind);
+        assert_eq!(kind(0x0100_1925), Some(GlowKind::Ball));
+        assert_eq!(kind(0x0100_10ED), Some(GlowKind::Star));
+    }
 }
