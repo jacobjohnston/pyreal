@@ -315,7 +315,7 @@ pub fn read_value(name: &str, unit: Unit, value: &str) -> Result<String, String>
                 Some(n) if n < 3.0 => Ok("medium".into()),
                 Some(_) => Ok("high".into()),
                 None => Err(format!(
-                    "{name} is 1 (low), 2 (medium) or 3 (high), not {value}."
+                    "Invalid value for {name}. Enter 1 (low), 2 (medium) or 3 (high) instead of {value}."
                 )),
             },
         },
@@ -343,7 +343,7 @@ pub enum Asker {
 /// one that comes back here is a word it has nothing for.
 #[must_use]
 pub fn sent_on_by_the_runner(line: &str) -> String {
-    format!("{line} is not answered.")
+    format!("No response to {line}.")
 }
 
 /// Who may ask `word`.
@@ -575,9 +575,9 @@ impl Native {
             Word::Help => Ok(crate::botwords::help().to_owned()),
             Word::ReverseRoute(want) => self.reverse_route(want),
             Word::RouteWay => Ok(if self.hunt.reversed() {
-                "The route is walked the other way round.".into()
+                "Following the route in reverse.".into()
             } else {
-                "The route is walked its own way round.".into()
+                "Following the route in its original direction.".into()
             }),
             Word::Boost { nav, loot, on } => self.boost(nav, loot, on),
             Word::Start if !any_on && self.engine.meta().is_none() && !self.run_waits() => {
@@ -603,7 +603,7 @@ impl Native {
             // EnableNav, RynthAi's one switch of whatever moves the character.
             Word::Set(BotFeature::CombatRoute, on) if !by_meta || self.engine.meta().is_none() => {
                 self.asks.push(Ask::Navigation(on));
-                Ok(format!("Navigation is switched {}.", onoff(on)))
+                Ok(format!("Navigation is now {}.", onoff(on)))
             }
             Word::Get(BotFeature::CombatRoute) => {
                 Ok(format!("Navigation is {}.", onoff(self.navigation_on())))
@@ -618,12 +618,12 @@ impl Native {
                 } else {
                     self.ask(Ask::Switch(f, on));
                 }
-                Ok(format!("{} is switched {}.", f.name(), onoff(on)))
+                Ok(format!("{} is now {}.", f.name(), onoff(on)))
             }
             Word::Get(f) => Ok(format!("{} is {}.", f.name(), onoff(self.engine.is_on(f)))),
             Word::GetSetting(name) => {
                 let v = self.meta_setting_now(&name).ok_or_else(|| {
-                    format!("{name} is not an option this client's automation reads back.")
+                    format!("Pyreal cannot retrieve the current value of {name}.")
                 })?;
                 Ok(format!("{name} is {}.", crate::calls::value_text(Some(&v))))
             }

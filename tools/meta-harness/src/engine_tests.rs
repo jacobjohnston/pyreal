@@ -42,12 +42,12 @@ fn an_action_that_fails_leaves_the_ones_after_it_to_run() {
     );
     assert_eq!(said.len(), 4, "{said:?}");
     assert!(
-        said[0].starts_with("meta: an action failed in Default: an expression ends early"),
+        said[0].starts_with("Meta action failed in state Default (an expression ends early"),
         "{said:?}"
     );
     assert_eq!(said[1], "Next");
     assert!(
-        said[2].starts_with("meta: an action failed in Next: "),
+        said[2].starts_with("Meta action failed in state Next ("),
         "{said:?}"
     );
     assert_eq!(said[3], "1");
@@ -894,7 +894,9 @@ fn rynthais_loot_words_in_a_metas_line_reach_the_automation() {
         assert!(said.is_empty(), "{line}: {said:?}");
         assert_eq!(
             vm.last_timer_after(9.0).expect("waits"),
-            [format!("{line}: no corpse or chest was opened.")]
+            [format!(
+                "{line}: no corpse or chest opened within 8 seconds."
+            )]
         );
     }
 }

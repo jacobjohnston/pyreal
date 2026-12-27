@@ -2054,7 +2054,7 @@ builtin["dereth.meta"] = function()
 			if budget_left() <= 0 then
 				error(err, 0)
 			end
-			complain(ctx.meta, "meta: an action failed in " .. state .. ": " .. tostring(err))
+			complain(ctx.meta, "Meta action failed in state " .. state .. " (" .. tostring(err) .. ").")
 		end
 	end
 
@@ -3010,7 +3010,7 @@ builtin["dereth.meta"] = function()
 					if budget_left() <= 0 then
 						error(hit, 0)
 					end
-					complain(self, "meta: a condition failed in " .. state .. ": " .. tostring(hit))
+					complain(self, "Meta condition failed in state " .. state .. " (" .. tostring(hit) .. ").")
 					hit = false
 				end
 				if hit then
@@ -3212,7 +3212,7 @@ builtin["dereth.meta"] = function()
 				X.compile(c.actionexpr)(self.env)
 			end)
 			if not ok then
-				api.print("meta: a view's action failed: " .. tostring(err))
+				api.print("Meta view action failed (" .. tostring(err) .. ").")
 			end
 		end
 	end
@@ -3970,7 +3970,7 @@ builtin["dereth.botwords"] = function()
 		local function done()
 			table.remove(gives, 1)
 			if g.failed == nil and g.given == 0 and g.kept > 0 then
-				g.failed = "what you hold of it is kept (" .. tostring(g.why) .. ")"
+				g.failed = "no items transferred. All matching items were kept (" .. tostring(g.why) .. ")."
 			end
 			if g.failed ~= nil then
 				g.c.say(g.c.line .. ": " .. tostring(g.failed), true)
@@ -4046,7 +4046,7 @@ builtin["dereth.botwords"] = function()
 		end
 		local what, to = split_to(text)
 		if to == nil or what == "" then
-			return c.say(c.line .. ": give <item> to <someone>.", true)
+			return c.say(c.line .. ": use give <item> to <someone>.", true)
 		end
 		local loose = c.verb ~= "ra" or string.match(c.word, "[xp]p$") ~= nil
 		local target = B.find(to, false, true, false) or (loose and B.find(to, false, true, true) or nil)
@@ -4106,7 +4106,7 @@ builtin["dereth.botwords"] = function()
 	local function fellow_info(c, sub, name)
 		local f = api.game.player.fellowship
 		if f == nil then
-			return c.say(c.line .. ": the character is in no fellowship.", true)
+			return c.say(c.line .. ": your character is not in a fellowship.", true)
 		end
 		local names, leader = {}, "?"
 		for _, m in ipairs(f.members or {}) do
@@ -4120,12 +4120,12 @@ builtin["dereth.botwords"] = function()
 		end
 		local lines = {
 			leader = "Leader: " .. leader .. ".",
-			count = "Fellowship members: " .. #names .. ".",
+			count = "Fellowship size: " .. #names .. ".",
 			names = "Fellowship members: " .. table.concat(names, ", ") .. ".",
 			name = "Fellowship: " .. tostring(f.name) .. ".",
 			open = "Open: " .. yes(f.open) .. ".",
 			locked = "Locked: " .. yes(f.locked) .. ".",
-			sharexp = "Shares experience: " .. yes(f.share_xp) .. ".",
+			sharexp = "XP sharing: " .. yes(f.share_xp) .. ".",
 		}
 		if sub == "" or sub == "status" then
 			for _, k in ipairs({ "name", "leader", "names", "open", "locked", "sharexp" }) do
@@ -4137,7 +4137,7 @@ builtin["dereth.botwords"] = function()
 		elseif lines[sub] ~= nil then
 			api.chat.print(lines[sub])
 		else
-			c.say(c.line .. ": fellow status, leader, count, names, name, open, locked, sharexp or ismember <name>.", true)
+			c.say(c.line .. ": use fellow status, leader, count, names, name, open, locked, sharexp or ismember <name>.", true)
 		end
 	end
 
@@ -4166,7 +4166,7 @@ builtin["dereth.botwords"] = function()
 			act(c.line, c.say, api.social.fellowship_recruit, who.id)
 		elseif sub == "open" or sub == "close" then
 			if f == nil then
-				return c.say(c.line .. ": the character is in no fellowship.", true)
+				return c.say(c.line .. ": your character is not in a fellowship.", true)
 			end
 			-- The game toggles it: asked only when it is the other way.
 			if (f.open == true) ~= (sub == "open") then
@@ -4175,14 +4175,14 @@ builtin["dereth.botwords"] = function()
 		elseif sub == "dismiss" or sub == "dismissp" or sub == "leader" or sub == "leaderp" then
 			local m = f ~= nil and name ~= "" and fellow_named(f, name, string.sub(sub, -1) == "p") or nil
 			if m == nil then
-				return c.say(c.line .. ": no one called " .. name .. " is in the fellowship.", true)
+				return c.say(c.line .. ": " .. name .. " is not a member of this fellowship.", true)
 			end
 			local fn = string.sub(sub, 1, 6) == "leader" and api.social.fellowship_leader
 				or api.social.fellowship_dismiss
 			act(c.line, c.say, fn, m.id)
 		else
 			c.say(
-				c.line .. ": fellow create <name>, open, close, quit, disband, recruit, dismiss or leader <name>, or status.",
+				c.line .. ": use fellow create <name>, open, close, quit, disband, recruit, dismiss, leader <name> or status.",
 				true
 			)
 		end
@@ -4206,7 +4206,7 @@ builtin["dereth.botwords"] = function()
 			h = heading_to(c.after)
 		end
 		if h == nil then
-			return c.say(c.line .. ": face <degrees>, or face 42.1N, 33.6E.", true)
+			return c.say(c.line .. ": use face <degrees> or face 42.1N, 33.6E.", true)
 		end
 		act(c.line, c.say, api.nav.face, h)
 	end
@@ -4217,13 +4217,13 @@ builtin["dereth.botwords"] = function()
 	local function loot_word(c)
 		local lname = string.lower(trim(c.after))
 		if lname == "" then
-			return c.say(c.line .. ": loot <item>.", true)
+			return c.say(c.line .. ": use loot <item>.", true)
 		end
 		local partial = string.sub(c.word, -1) == "p"
 		local function take()
 			local open = api.game.inventory.open_container
 			if open == nil or open == 0 then
-				return false, "no corpse or chest was opened"
+				return false, "no corpse or chest opened within " .. LOOT_WAIT_SECS .. " seconds"
 			end
 			for _, o in ipairs(api.game.world:find({ container = open })) do
 				local n = string.lower(o.name or "")
@@ -4305,7 +4305,7 @@ builtin["dereth.botwords"] = function()
 		if c.word == "closestportal" then
 			best = B.find("closestportal", false, true, false)
 		elseif lname == "" then
-			return c.say(c.line .. ": portal <name>.", true)
+			return c.say(c.line .. ": use portal <name>.", true)
 		else
 			for _, o in ipairs(api.game.world:find({ name_contains = lname, sort = "distance" })) do
 				if
@@ -4318,7 +4318,7 @@ builtin["dereth.botwords"] = function()
 			end
 		end
 		if best == nil then
-			return c.say(c.line .. ": no such portal is nearby.", true)
+			return c.say(c.line .. ": no matching portal was found nearby.", true)
 		end
 		act(c.line, c.say, api.act.use, best.id)
 	end
@@ -4328,7 +4328,7 @@ builtin["dereth.botwords"] = function()
 	local function delay_word(c)
 		local ms, line = string.match(c.after, "^(%d+)%s+(.+)$")
 		if ms == nil then
-			return c.say(c.line .. ": delay <milliseconds> <command>.", true)
+			return c.say(c.line .. ": use delay <milliseconds> <command>.", true)
 		end
 		local after_stop = B.gives_over ~= nil and B.gives_over()
 		local answers = {
@@ -4369,9 +4369,9 @@ builtin["dereth.botwords"] = function()
 			for _, o in ipairs(api.game.world:find({ class = "Player", within = tonumber(what) })) do
 				n = n + (o.id ~= api.game.player.id and 1 or 0)
 			end
-			said = "There are " .. n .. " players within " .. what .. " meters."
+			said = "Player count: " .. n .. " within " .. what .. " m."
 		else
-			return c.say(c.line .. ": count item <name>, or count player <meters>.", true)
+			return c.say(c.line .. ": use count item <name> or count player <meters>.", true)
 		end
 		if think then
 			act(c.line, c.say, api.chat.command, "/tell " .. api.game.player.name .. ", " .. said)
@@ -4404,7 +4404,7 @@ builtin["dereth.botwords"] = function()
 			yes_until = nil
 			return
 		elseif say ~= "yes" and say ~= "y" then
-			return c.say(c.line .. ": prepclick yes or no, then how many seconds.", true)
+			return c.say(c.line .. ": use prepclick yes or no followed by the duration in seconds.", true)
 		end
 		local secs = math.clamp(tonumber(c.words[3]) or PREP_SECS, PREP_MIN_SECS, PREP_MAX_SECS)
 		if yes_until == nil then
@@ -5831,7 +5831,7 @@ builtin["dereth.expr"] = function()
 		elseif a.stance then
 			api.combat.set_mode("combat")
 		elseif a.wand == false then
-			e.note("The meta could not cast a spell. A wand, staff or orb must be equipped or in the pack.", true)
+			e.note("The meta could not cast the spell. Equip a wand, staff or orb, or keep one in your packs.", true)
 		elseif a.answer == 1 then
 			api.magic.cast(spell, target or (a.on_self and api.game.player.id) or nil)
 		end
@@ -6189,7 +6189,7 @@ builtin["dereth.expr"] = function()
 	fns.listfromrange = function(_, a, b)
 		local out = {}
 		local from, to = whole(a), whole(b)
-		need(math.abs(to - from) < MAX_RANGE, "listfromrange makes at most " .. MAX_RANGE .. " numbers")
+		need(math.abs(to - from) < MAX_RANGE, "listfromrange can generate up to " .. MAX_RANGE .. " numbers")
 		local step = from <= to and 1 or -1
 		for i = from, to, step do
 			table.insert(out, i)

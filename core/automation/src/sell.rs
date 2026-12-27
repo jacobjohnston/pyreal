@@ -438,7 +438,7 @@ impl AutoSell {
                 p.asked.insert(id, now);
                 p.again = false;
                 let name = inv.items.get(&id).map_or("item", |t| t.name.as_str());
-                let what = format!("appraising the {name} to sell it");
+                let what = format!("assessing the {name} to sell it");
                 self.planning = Some(p);
                 return self.act(
                     ActionKind::Use,
@@ -478,8 +478,8 @@ impl AutoSell {
             };
             if let Some(v) = vendor.filter(|v| !self.may_buy(v.id, &p.list, inv)) {
                 let line = match &self.settings.vendor {
-                    Some(_) => format!("{} buys none of the items to sell.", v.name),
-                    None => "No vendor in sight buys the items to sell.".to_owned(),
+                    Some(_) => format!("{} does not buy any of the items to sell.", v.name),
+                    None => "No visible vendor buys the items to sell.".to_owned(),
                 };
                 self.give_up(now, line.clone());
                 return Step::Failed(line);
@@ -900,8 +900,7 @@ impl<C: From<Command>> Activity<C> for AutoSell {
             (Stage::Sell { offered }, Some(_)) if trip.cramped => {
                 // The pyreals had no room: the items stay on offer for a later trip.
                 let line = format!(
-                    "The pack has too few free slots for the pyreals, so {} would not buy the \
-                     last {} items. Free a slot to sell them.",
+                    "Your packs lack space for the pyreals. {} could not buy the last {} items. Free a pack slot and try again.",
                     trip.vendor_name,
                     offered.len() + trip.list.len()
                 );

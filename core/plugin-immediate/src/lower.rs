@@ -112,6 +112,7 @@ pub fn window(
                         ],
                         color: packed(v.rgba),
                         uv: [v.u, v.v],
+                        grey: 0.0,
                     }
                 })
                 .collect();

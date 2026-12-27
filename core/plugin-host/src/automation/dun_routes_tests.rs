@@ -318,8 +318,8 @@ fn a_lap_is_a_loop_of_its_points() {
 fn a_route_not_found_names_a_command_that_lists_them() {
     let line = no_route("Hive exit");
     let command = line
-        .split_once("(/")
-        .and_then(|(_, rest)| rest.split_once(" shows them"))
+        .split_once("Use /")
+        .and_then(|(_, rest)| rest.split_once(" to view"))
         .map(|(c, _)| words(c))
         .expect("names a command");
     assert!(

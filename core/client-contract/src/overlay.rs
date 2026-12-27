@@ -42,13 +42,14 @@ pub enum OverlayReleased {
     Absent,
 }
 
-/// One vertex: clip-space position (`-1..1`, `y` up), the colour as packed `0xAARRGGBB`, and the
-/// texture coordinate.
+/// One vertex: clip-space position (`-1..1`, `y` up), the colour as packed `0xAARRGGBB`, the
+/// texture coordinate, and how far what is drawn is turned to grey (0..1).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OverlayVertex {
     pub position: [f32; 3],
     pub color: u32,
     pub uv: [f32; 2],
+    pub grey: f32,
 }
 
 /// How a batch's texture is sampled: point or linear filtering, and whether each axis repeats
@@ -108,6 +109,86 @@ pub enum PreviewSpace {
     Examine,
     /// A tool's own, which no game screen draws: the world builder's look at one object.
     Tool,
+}
+
+/// How far a preview object's body reaches about its own upright axis, in metres: how low and
+/// how high its parts go from where it stands, and how far out from the axis at each height,
+/// whichever way it faces.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct PreviewReach {
+    pub low: f32,
+    pub high: f32,
+    /// The furthest any part reaches from the axis.
+    pub out: f32,
+    /// The furthest it reaches in each of [`Self::BANDS`] equal bands of its height, the lowest
+    /// first: a head reaches less far than the arms under it, so it may stand nearer the view's
+    /// top.
+    pub bands: [f32; Self::BANDS],
+}
+
+impl PreviewReach {
+    /// The height of the view a body is framed in, in radians, and how much of the view's
+    /// half-height and half-width is left clear round it.
+    pub const FOV: f32 = std::f32::consts::FRAC_PI_4;
+    pub const ROOM: f32 = 0.1;
+    /// How many bands of its height a body's reach is kept in.
+    pub const BANDS: usize = 16;
+
+    /// The reach of a body whose parts' corners are `points`: each as how far it is from the
+    /// body's upright axis and how high above where the body stands. The body's own standing
+    /// place is part of it.
+    #[must_use]
+    pub fn of(points: &[(f32, f32)]) -> Self {
+        let mut reach = Self::default();
+        for (out, up) in points {
+            reach.low = reach.low.min(*up);
+            reach.high = reach.high.max(*up);
+            reach.out = reach.out.max(*out);
+        }
+        let tall = reach.high - reach.low;
+        for (out, up) in points {
+            #[allow(clippy::cast_precision_loss)] // sixteen bands
+            let at = if tall > 0.0 {
+                (up - reach.low) / tall * Self::BANDS as f32
+            } else {
+                0.0
+            };
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            // LINT-OK: a band's number, from a share of the height that is never below nought.
+            let band = (at.max(0.0) as usize).min(Self::BANDS - 1);
+            reach.bands[band] = reach.bands[band].max(*out);
+        }
+        reach
+    }
+
+    /// Where a camera looking level along the space's +y stands to hold the whole body, however
+    /// it is turned: `(back, up)`, the distance behind the body's axis and the height of the
+    /// body's middle. The view is `fov` radians high and `aspect` times as wide, and `room` of
+    /// its half-height and half-width (0 to 1) is left clear round the body.
+    #[must_use]
+    pub fn camera(self, fov: f32, aspect: f32, room: f32) -> (f32, f32) {
+        use pyreal_primitives::num::math::{hypotf, tanf};
+        let keep = (1.0 - room).clamp(0.1, 1.0);
+        let up = tanf(fov / 2.0) * keep;
+        let side = up * aspect.max(0.05);
+        let tall = (self.high - self.low).max(0.02);
+        let middle = (self.high + self.low) / 2.0;
+        let out = self.out.max(0.01);
+        // Each band of its height shows highest or lowest where it comes nearest the camera,
+        // which is as far forward as that band reaches.
+        #[allow(clippy::cast_precision_loss)] // sixteen bands
+        let step = tall / Self::BANDS as f32;
+        let mut back = 0.0_f32;
+        for (n, reach) in self.bands.iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let foot = self.low + step * n as f32;
+            let from_middle = (foot - middle).abs().max((foot + step - middle).abs());
+            back = back.max(reach + from_middle / up);
+        }
+        // Its sides show widest where the view's edge touches the round it turns in.
+        let wide = out * hypotf(1.0, 1.0 / side);
+        (back.max(wide).max(out + 0.05), middle)
+    }
 }
 
 /// The one light a preview space is lit by.
@@ -279,6 +360,31 @@ pub struct WaypointRing {
     pub camera_height: Option<f32>,
 }
 
+/// The waypoint's beacon: a pillar of light standing outdoors where the waypoint is, on the land's
+/// height there or its water's, however far off. A front end that wants it asks for it each frame;
+/// asking for none takes it away.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WaypointBeacon {
+    /// Its landblock, as a cell id's top half (`0xXXYY0000`).
+    pub cell: u32,
+    /// Metres into the landblock, east and north.
+    pub x: f32,
+    pub y: f32,
+    /// Two strands of light winding round each other, instead of a straight pillar.
+    pub spiral: bool,
+}
+
+/// Where something this character has woken stands (an exploration marker it has found): an object
+/// there that the art pack gives a dull and a glowing state is drawn glowing, and dull elsewhere.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AwakePlace {
+    pub cell: u32,
+    /// Metres into its landblock.
+    pub at: (f32, f32, f32),
+    /// Woken just now, in this session: one that was drawn dull is seen to wake.
+    pub fresh: bool,
+}
+
 /// What a navigation mark's route point does there: the picture inside its ring.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NavGlyph {
@@ -319,6 +425,8 @@ pub struct NavMark {
     pub joined: bool,
     /// That trail lies on the land under it, however the land rises between its ends.
     pub draped: bool,
+    /// How far along its line that trail starts, metres: its dashes run on from the trail before.
+    pub along: f32,
     /// How thick its ring's lines and the trail to it are drawn, as a share of the usual.
     pub ring_weight: f32,
     pub trail_weight: f32,
@@ -411,4 +519,68 @@ pub struct AbovePicture {
     /// Counts the pictures drawn, so one drawn again for the same ask tells itself apart.
     pub drawn: u64,
     pub bgra: Vec<u8>,
+}
+
+#[cfg(test)]
+mod reach_tests {
+    use super::PreviewReach;
+
+    /// The most of the view's half-height and half-width any of `points` takes, turned any way,
+    /// seen from `back` behind the axis at `up`.
+    fn taken(points: &[(f32, f32)], back: f32, up: f32, fov: f32, aspect: f32) -> (f32, f32) {
+        use pyreal_primitives::num::math::tanf;
+        let most = tanf(fov / 2.0);
+        let (mut tall, mut wide) = (0.0_f32, 0.0_f32);
+        for (out, high) in points {
+            // Nearest the camera it shows highest; at the view's edge it shows widest.
+            tall = tall.max((high - up).abs() / (back - out) / most);
+            wide = wide.max(out / (back * back - out * out).sqrt() / (most * aspect));
+        }
+        (tall, wide)
+    }
+
+    #[test]
+    fn the_camera_holds_tall_wide_and_huge_bodies_whole_with_room_round_them() {
+        let fov = PreviewReach::FOV;
+        // Each body by its corners: how far out, how high.
+        let bodies: [&[(f32, f32)]; 5] = [
+            // A person: feet, hands held out, shoulders, a head.
+            &[(0.2, 0.0), (0.5, 0.9), (0.3, 1.5), (0.12, 1.8)],
+            // Tall and thin, wide and low, long with a part under its feet, and very large.
+            &[(0.6, 0.0), (0.4, 4.5)],
+            &[(2.5, 0.0), (2.5, 0.8)],
+            &[(3.5, -0.2), (1.0, 1.2)],
+            &[(9.0, 0.0), (2.0, 14.0), (9.0, 7.0)],
+        ];
+        for points in bodies {
+            let r = PreviewReach::of(points);
+            for aspect in [0.5, 1.0, 1.8] {
+                let (back, up) = r.camera(fov, aspect, 0.1);
+                assert!((up - (r.high + r.low) / 2.0).abs() < 1e-5);
+                let (tall, wide) = taken(points, back, up, fov, aspect);
+                assert!(
+                    tall <= 0.901 && wide <= 0.901,
+                    "{r:?} {aspect}: {tall} {wide}"
+                );
+                // It is no smaller than it need be by more than a band's worth.
+                assert!(tall.max(wide) > 0.75, "{r:?} {aspect}: {tall} {wide}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_head_that_reaches_less_far_than_the_arms_stands_nearer_the_top() {
+        // The same height and the same arms, with a head as wide as the arms and a narrow one.
+        let block = PreviewReach::of(&[(0.5, 0.0), (0.5, 1.8)]);
+        let person = PreviewReach::of(&[(0.2, 0.0), (0.5, 0.9), (0.12, 1.8)]);
+        let fov = PreviewReach::FOV;
+        assert!(person.camera(fov, 2.0, 0.1).0 < block.camera(fov, 2.0, 0.1).0 - 0.2);
+    }
+
+    #[test]
+    fn a_reach_holds_where_the_body_stands_though_no_part_is_there() {
+        let r = PreviewReach::of(&[(0.3, 1.0), (0.3, 2.0)]);
+        assert_eq!((r.low, r.high, r.out), (0.0, 2.0, 0.3));
+        assert_eq!(PreviewReach::of(&[]), PreviewReach::default());
+    }
 }

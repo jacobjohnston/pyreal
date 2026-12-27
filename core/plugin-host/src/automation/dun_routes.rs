@@ -195,7 +195,7 @@ pub fn parse_route_words(raw: &[String]) -> Result<RouteCmd, String> {
 
 /// What `/ra dunroute info` says of a name with no file.
 fn no_route(name: &str) -> String {
-    format!("no route named '{name}' in the routes folder (/ra nav list shows them)")
+    format!("no route named '{name}' was found. Use /ra nav list to view available routes")
 }
 
 /// `/ra dunroute` with what follows it (`HandleDunRouteCommand`).

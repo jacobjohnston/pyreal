@@ -668,7 +668,7 @@ fn trip_seconds(
 
 /// Behaviour: world.teleport.a-trip-in-the-background-ends-as-soon-as-in-front
 ///
-/// **A portal trip taken while the window is in the background, with Slow Down in the Background
+/// **A portal trip taken while the window is in the background, with Limit Background FPS
 /// on, ends as soon as one taken with the window in front.** The device places the destination
 /// behind portal space a few milliseconds a drawn frame, so a trip whose frames were slowed to two
 /// a second sat in portal space thirty times as long. The trip's frames now run at full rate
@@ -683,7 +683,7 @@ fn a_portal_trip_in_the_background_ends_as_soon_as_one_in_front() {
     let (mut app, mut shell, time) = logged_in_paced();
     assert!(store::set_value(
         background::SLOW_DOWN_IN_BACKGROUND,
-        pyreal_client_contract::view::PrefValue::Bool(true)
+        pyreal_client_contract::view::PrefValue::Int(background::LEAST)
     ));
 
     app.pump.state.is_active_app = true;

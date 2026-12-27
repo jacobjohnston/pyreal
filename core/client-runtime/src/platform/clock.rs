@@ -83,7 +83,7 @@ pub trait Pacer {
 }
 
 /// The milliseconds a frame is spaced to, 0 for full speed: the slower of a hidden window's rest
-/// and Slow Down in the Background's rate (`background_ms`) while the window isn't the active one,
+/// and Limit Background FPS's rate (`background_ms`) while the window isn't the active one,
 /// that rate no slower than running automation's (`automation_ms`).
 #[must_use]
 pub fn paced_frame_ms(
@@ -105,7 +105,7 @@ pub fn paced_frame_ms(
 pub const SCREENS_BEFORE_WORLD_FRAME_MS: u32 = 16;
 
 /// Pace one frame: at full rate while the window is the active one; a window that can't be seen
-/// rests, and one in the background is slowed while Slow Down in the Background is on, which is
+/// rests, and one in the background is slowed by Limit Background FPS, which is
 /// read every frame, unless a teleport is `arriving` (its destination loads a few milliseconds a
 /// frame). While automation runs at `automation_ms` a slowed frame is no slower. No frame comes
 /// sooner than `least_ms` after the last. A slowed frame waits on `window`, so taking the focus or
@@ -119,7 +119,7 @@ pub fn pace_frame(
     automation_ms: Option<u32>,
     least_ms: u32,
 ) -> u32 {
-    let background_ms = slowed_in_background(arriving);
+    let background_ms = slowed_in_background(arriving, window_hidden);
     match paced_frame_ms(is_active_app, window_hidden, background_ms, automation_ms).max(least_ms) {
         0 => pacer.frame_sleep(true),
         ms if ms > HIDDEN_FRAME_MS => {
@@ -129,10 +129,11 @@ pub fn pace_frame(
     }
 }
 
-/// Slow Down in the Background's rate, `None` while it is off or a teleport is `arriving`.
+/// Limit Background FPS's rate, a window's that can't be seen the least, `None` while it is off or
+/// a teleport is `arriving`.
 #[must_use]
-pub fn slowed_in_background(arriving: bool) -> Option<u32> {
-    pyreal_client_contract::options::background::frame_ms().filter(|_| !arriving)
+pub fn slowed_in_background(arriving: bool, window_hidden: bool) -> Option<u32> {
+    pyreal_client_contract::options::background::frame_ms(window_hidden).filter(|_| !arriving)
 }
 
 /// Pace one Low-Power frame: `tick_ms` after the last, or a hidden window's rest while a teleport
@@ -742,7 +743,7 @@ mod tests {
     }
 
     /// A frame keeps the full rate while the window is the active one. A hidden window rests 17 ms,
-    /// a background one is slowed to 500 ms while Slow Down in the Background is on and no teleport
+    /// a background one is slowed to 500 ms while Limit Background FPS is on and no teleport
     /// is arriving, and the slower of the two wins. Only a slowed frame waits on the window.
     #[test]
     fn a_frame_is_paced_for_a_focused_a_background_and_a_hidden_window() {
@@ -798,7 +799,7 @@ mod tests {
         // On: a background frame waits on the window, a focused one doesn't, on the next frame.
         assert!(store::set_value(
             background::SLOW_DOWN_IN_BACKGROUND,
-            PrefValue::Bool(true)
+            PrefValue::Int(background::LEAST)
         ));
         assert_eq!(
             pace_frame(&mut pacer, &window, false, false, false, None, 0),
@@ -828,6 +829,27 @@ mod tests {
             ),
             0
         );
+        // 15 FPS: a window in view waits a fifteenth of a second, one that can't be seen as long as
+        // before, and neither the focus nor an arrival waits.
+        assert!(store::set_value(
+            background::SLOW_DOWN_IN_BACKGROUND,
+            PrefValue::Int(background::WATCHED)
+        ));
+        for (active, hidden, arriving, ms) in [
+            (false, false, false, 10_067),
+            (false, true, false, 10_500),
+            (true, false, false, 0),
+            (false, false, true, 0),
+        ] {
+            assert_eq!(
+                pace_frame(&mut pacer, &window, active, hidden, arriving, None, 0),
+                ms
+            );
+        }
+        assert!(store::set_value(
+            background::SLOW_DOWN_IN_BACKGROUND,
+            PrefValue::Int(background::LEAST)
+        ));
         // A teleport arriving is never slowed: full rate, or a hidden window's rest.
         assert_eq!(
             pace_frame(&mut pacer, &window, false, false, true, None, 0),
@@ -919,6 +941,7 @@ mod tests {
             500
         );
         assert_eq!(paced_frame_ms(false, false, None, fight), 0);
+        assert_eq!(paced_frame_ms(false, false, Some(67), fight), 67);
         assert_eq!(paced_frame_ms(true, false, Some(500), fight), 0);
         assert_eq!(paced_frame_ms(false, true, Some(500), Some(10)), 17);
 
@@ -927,7 +950,7 @@ mod tests {
         store::init();
         assert!(store::set_value(
             background::SLOW_DOWN_IN_BACKGROUND,
-            PrefValue::Bool(true)
+            PrefValue::Int(background::LEAST)
         ));
         let _ = c.frame_sleep(true);
         let slept = pace_frame(&mut c, &window, false, false, false, fight, 0);

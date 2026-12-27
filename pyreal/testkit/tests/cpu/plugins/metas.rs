@@ -269,7 +269,7 @@ fn the_bots_command_words_typed_switch_stop_pause_and_start_the_automation() {
     );
     let printed = run.printed();
     for said in [
-        "Auto-Buff is switched on.",
+        "Auto-Buff is now on.",
         "Auto-Buff is on.",
         "Automation is stopped until /ra start.",
         "Automation carries on.",
@@ -462,7 +462,7 @@ fn with_rynthsuite_off_the_bots_start_words_say_so_and_start_nothing() {
         .count();
     assert_eq!(said, 2, "{printed:?}");
     assert!(!printed.iter().any(|l| l.contains("carries on")));
-    assert!(!printed.iter().any(|l| l.contains("is switched on")));
+    assert!(!printed.iter().any(|l| l.contains("is now on")));
     assert!(!run
         .host()
         .automation()

@@ -521,7 +521,7 @@ fn what_was_worn_at_a_death_is_put_on_again_through_the_client() {
         "wield 0x80000932 0x80000",
     ];
     assert_eq!(wields, all, "{sent:#?} {l:#?}");
-    let line = "Death recovery: Put on again 3 items worn before the death.";
+    let line = "Death recovery: Re-equipped 3 items worn before death.";
     assert!(l.iter().any(|x| x == line), "{l:#?}");
     dir.cleanup().expect("cleaned up");
 }

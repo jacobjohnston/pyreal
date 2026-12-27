@@ -105,7 +105,7 @@ fn what_was_worn_before_a_death_goes_back_on_before_the_hunt_goes_on() {
     assert!(
         h.log()
             .iter()
-            .any(|l| l == "Death recovery: Put on again 4 items worn before the death."),
+            .any(|l| l == "Death recovery: Re-equipped 4 items worn before death."),
         "{:#?}",
         h.log()
     );
@@ -135,7 +135,7 @@ fn an_item_the_server_refuses_is_tried_twice_and_said_once() {
     h.run_for(180.0);
     assert_eq!(worn(&h).iter().filter(|i| **i == COAT).count(), 2);
     assert_eq!(at(&h, RING), GearAt::Worn);
-    let line = "Death recovery: The Leather Coat worn before the death would not go back on, so it stays in the pack.";
+    let line = "Death recovery: The Leather Coat could not be re-equipped after death. It remains in your packs.";
     assert_eq!(h.log().iter().filter(|l| *l == line).count(), 1);
     assert_eq!(h.away.recovering(), Recovering::Hunting);
 }

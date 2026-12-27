@@ -286,7 +286,7 @@ fn a_vendor_that_buys_none_of_the_list_is_visited_once_and_the_next_one_tried() 
     e.run(600);
     assert_eq!(walks(&e), [VENDOR]);
     assert!(
-        notes(&e).contains(&"Auto-Sell: No vendor in sight buys the items to sell.".to_owned()),
+        notes(&e).contains(&"Auto-Sell: No visible vendor buys the items to sell.".to_owned()),
         "{:?}",
         notes(&e)
     );
@@ -455,7 +455,7 @@ fn a_sale_the_pyreals_have_no_room_for_is_tried_again_later() {
     assert!(offered.len() >= 2 && offered.len() <= 3, "{offered:?}");
     assert!(offered.iter().all(|v| *v == [0x5000_0202]), "{offered:?}");
     assert!(notes(&e).contains(
-        &"Auto-Sell: The pack has too few free slots for the pyreals, so Thomas the Shopkeeper would not buy the last 3 items. Free a slot to sell them.".to_owned()
+        &"Auto-Sell: Your packs lack space for the pyreals. Thomas the Shopkeeper could not buy the last 3 items. Free a pack slot and try again.".to_owned()
     ), "{:?}", notes(&e));
 }
 

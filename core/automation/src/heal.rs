@@ -1363,7 +1363,7 @@ impl KitResult {
             .or_else(|| l.strip_prefix("You expertly heal yourself for "))
             .or_else(|| l.strip_prefix("You critically heal yourself for "))?;
         let mut words = rest.split_whitespace();
-        let amount = words.next()?.parse().ok()?;
+        let amount = crate::amount::read(words.next()?)?;
         let vital = Vital::named(words.next()?)?;
         Some(Self::Healed { vital, amount })
     }
@@ -2371,7 +2371,7 @@ impl AutoHeal {
             return Some("this character doesn't know it.".to_owned());
         }
         if !c.skill(School::Item.skill()).trained {
-            return Some("it needs the Item Enchantment skill.".to_owned());
+            return Some("it requires Item Enchantment.".to_owned());
         }
         let cost = c
             .book
@@ -3656,7 +3656,10 @@ impl<C: From<Command>> Activity<C> for AutoHeal {
                 }
                 let code = code_of(&why);
                 if matches!(d.act, Act::Cast(_)) && code == Some(0x0401) {
-                    self.note_once(format!("Auto-Heal waits for mana to cast {}.", d.what));
+                    self.note_once(format!(
+                        "Auto-Heal is waiting for enough mana to cast {}.",
+                        d.what
+                    ));
                     return After::More;
                 }
                 self.missed(
@@ -3709,7 +3712,10 @@ impl<C: From<Command>> Activity<C> for AutoHeal {
                         &o.choice.what,
                         now,
                         vitals::LOW_MANA_REST.as_secs(),
-                        format!("Auto-Heal waits for mana to cast {}.", o.choice.what),
+                        format!(
+                            "Auto-Heal is waiting for enough mana to cast {}.",
+                            o.choice.what
+                        ),
                     );
                 } else if let Some(h) = code.and_then(hopeless) {
                     self.set_aside_for(
@@ -3789,7 +3795,10 @@ impl<C: From<Command>> Activity<C> for AutoHeal {
             Sent::Stance => {
                 if let Some(why) = failure {
                     // Asked again 1, 2, 4 ... 30 seconds after, a wait for no answer counted in.
-                    let line = format!("Auto-Heal could not get ready to cast: {why}");
+                    let line = format!(
+                        "Auto-Heal could not prepare to cast ({}).",
+                        why.trim_end_matches('.')
+                    );
                     self.details.push(line.clone());
                     let waited = if *answer == Answer::TimedOut { 2 } else { 0 };
                     let wait = (1_u64 << self.stance_fails.min(5)).min(30);

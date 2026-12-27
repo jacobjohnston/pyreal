@@ -624,7 +624,7 @@ pub const fn spec(s: Setting) -> (&'static str, Kind, &'static str) {
                 hi: 50.0,
                 step: 1.0,
             },
-            "Cast a ring spell when at least Min Ring Targets monsters are within this distance. The target counts toward the minimum when it is that near. Set to 0 to disable ring spells.",
+            "Cast a ring spell when the number of monsters within this distance reaches Min Ring Targets. Count the current target only if it is within range. Set to 0 to disable ring spells.",
         ),
         Setting::ApproachRange => (
             "Approach range",

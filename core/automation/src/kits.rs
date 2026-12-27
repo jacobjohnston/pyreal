@@ -418,7 +418,7 @@ pub fn next_that_fits(
     let n = next(r, pack, skill, floor);
     match n.step {
         Some(s) if !fits(&n, pack, room) => Next::none(format!(
-            "the pack has no free slot for the {}",
+            "a free pack slot is required for the {}",
             s.product.name
         )),
         _ => n,

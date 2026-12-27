@@ -89,7 +89,7 @@ impl<S: Shell> App<S> {
         let slowed = !showing
             && !self.pump.state.is_active_app
             && self.low_power.running_tick_ms().is_some()
-            && crate::platform::clock::slowed_in_background(false).is_some();
+            && crate::platform::clock::slowed_in_background(false, false).is_some();
         if slowed && !self.slowed_watch {
             self.packet_watch = self
                 .window

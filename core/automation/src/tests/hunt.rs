@@ -974,7 +974,7 @@ fn a_point_no_walk_gets_to_is_tried_at_a_rest_and_said_once() {
     let said = b
         .log()
         .iter()
-        .filter(|l| l.contains("Point 1 of 1 can't be walked to from here"))
+        .filter(|l| l.contains("No path to point 1 of 1 from the current location"))
         .count();
     assert_eq!(said, 1, "{:?}", b.log());
 }
@@ -1649,7 +1649,8 @@ fn a_fence_for_another_place_is_lifted_and_one_beside_the_character_is_fought_ou
     assert!(b
         .log()
         .iter()
-        .any(|l| l.contains("The fence round the hunt is lifted: it was for another place.")));
+        .any(|l| l
+            .contains("The hunting boundary was removed because it applied to a different area.")));
 }
 
 #[test]
@@ -2982,6 +2983,10 @@ fn the_servers_line_for_lava_or_acid_is_read() {
             amount: 7,
             what: "acid".into()
         })
+    );
+    assert_eq!(
+        hit("You suffer 1.5K points of damage from the lava!").map(|h| h.amount),
+        Some(1_500)
     );
     assert_eq!(
         hit("The Drudge Skulker hits you for 12 points of damage."),

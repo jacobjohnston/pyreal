@@ -266,6 +266,7 @@ pub(crate) fn draw_picture(
                 position: [v.position[0], v.position[1], 0.0],
                 colour: v.color,
                 uv: v.uv,
+                grey: v.grey,
             })
             .collect();
         let sampling = Sampling {

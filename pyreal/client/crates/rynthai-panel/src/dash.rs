@@ -1295,7 +1295,7 @@ const LAUNCHERS: [Launcher; 9] = [
     Launcher {
         icon: Glyph::Crosshair,
         label: "Hunt",
-        tip: "Select to start or stop Outdoor Hunt at your current location. The character navigates around obstacles between monsters. In a dungeon it starts or stops Dungeon Patrol. Right-click to adjust search and roaming distances.",
+        tip: "Start or stop Outdoor Hunt at your current location. In a dungeon, this controls Dungeon Patrol instead. Right-click to adjust the search and roaming distances.",
     },
     Launcher {
         icon: Glyph::User,

@@ -16,6 +16,7 @@ fn quad((x0, y0, x1, y1): (f32, f32, f32, f32), colour: u32) -> [Vertex; 6] {
         position: [x, y, 0.0],
         colour,
         uv: [u, w],
+        grey: 0.0,
     };
     [
         v(x0, y1, 0.0, 0.0),

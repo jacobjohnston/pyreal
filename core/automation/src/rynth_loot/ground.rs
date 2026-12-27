@@ -152,7 +152,7 @@ impl RynthLoot {
                             command: Command::Appraise(id),
                             kind: ActionKind::Use,
                             domain: AutoDomain::Loot,
-                            what: format!("appraising the {} on the ground", t.name),
+                            what: format!("assessing the {} on the ground", t.name),
                             extra: Extra::GroundLook,
                         });
                     }

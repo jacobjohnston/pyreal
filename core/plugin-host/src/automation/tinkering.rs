@@ -45,7 +45,7 @@ pub struct Tinkering {
 
 /// Apply with the chosen item gone from the packs.
 pub const ITEM_GONE: &str =
-    "The item you chose is no longer in your packs. Choose another item to tinker.";
+    "The selected item is no longer in your packs. Choose another item to tinker.";
 
 /// The calculator as the Crafting window shows it.
 #[derive(Debug, Clone, Default)]

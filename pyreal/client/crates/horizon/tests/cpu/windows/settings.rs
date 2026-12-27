@@ -205,18 +205,34 @@ fn render_scale_shows_its_frame_rate_only_while_dynamic_and_keeps_anti_aliasing(
     }
 }
 
-/// Open the Quality Preset menu's list: its names, and the one the box shows. The list is closed
-/// again with that one chosen, which changes nothing.
-fn presets_shown(h: &mut Harness, state: &GameState) -> (Vec<String>, usize) {
-    assert!(
-        show(h, state, fidelity::PRESET_CAPTION),
-        "no Quality Preset row"
+/// A render scale saved off the menu shows as itself, and Limit Background FPS lists its rates.
+#[test]
+fn a_saved_render_scale_shows_as_itself_and_the_background_limit_lists_its_rates() {
+    use pyreal_client_contract::options::background;
+    let (mut h, state) = client_page(READY);
+    for (share, at, shown) in [(90, 1, "90%"), (85, 7, "85%")] {
+        store::set_value(names::RENDER_SCALE, PrefValue::Int(share));
+        h.frame(&state);
+        let (list, on) = list_shown(&mut h, &state, fidelity::SCALE_CAPTION);
+        assert_eq!((on, list[on].as_str()), (at, shown), "{list:?}");
+    }
+    let (list, on) = list_shown(&mut h, &state, background::CAPTION);
+    assert_eq!(
+        (list, on),
+        (vec!["Off".into(), "15 FPS".into(), "2 FPS".into()], 0)
     );
-    let r =
-        h.ui.windows
-            .options_page
-            .control(fidelity::PRESET_CAPTION)
-            .expect("its box");
+}
+
+/// Open the Quality Preset menu's list ([`list_shown`]).
+fn presets_shown(h: &mut Harness, state: &GameState) -> (Vec<String>, usize) {
+    list_shown(h, state, fidelity::PRESET_CAPTION)
+}
+
+/// Open the list of the menu captioned `caption`: its names, and the one the box shows. The list
+/// is closed again with that one chosen, which changes nothing.
+fn list_shown(h: &mut Harness, state: &GameState, caption: &str) -> (Vec<String>, usize) {
+    assert!(show(h, state, caption), "no {caption} row");
+    let r = h.ui.windows.options_page.control(caption).expect("its box");
     h.move_to(r.x + 10.0, r.y + r.h / 2.0);
     h.press();
     h.frame(state);
@@ -587,7 +603,9 @@ fn each_tab_s_defaults_put_back_its_own_rows() {
         "cursor-size",
         "colour-scheme",
         "status-bar-style",
+        "party-list-size",
         "waypoints",
+        "waypoint-beacon",
         "assess-on-hover",
         "assess-looted",
         "experience-tracker",
@@ -616,6 +634,19 @@ fn each_tab_s_defaults_put_back_its_own_rows() {
     assert!(own.contains(&("colour-scheme".to_owned(), "horizon".to_owned())));
     for kept in ["movement", "chat-input", "gamepad", "minimap-rotates"] {
         assert!(!keys.contains(&kept), "{kept}");
+    }
+
+    // DreamWeave's options go back to their defaults where the page shows them.
+    let server = pyreal_horizon::options::SERVER_KEYS;
+    assert!(!server.iter().any(|k| keys.contains(k)), "{keys:?}");
+    let dreamweave = GameState {
+        connected: true,
+        server_id: Some("dreamweave".into()),
+        ..state.clone()
+    };
+    let (_, own) = defaults_on(&mut h, &dreamweave, tab::INTERFACE);
+    for key in server {
+        assert!(own.contains(&(key.to_owned(), "true".to_owned())), "{key}");
     }
 
     let (named, own) = defaults_on(&mut h, &state, tab::GRAPHICS);
@@ -1169,6 +1200,30 @@ fn dim_unready_spells_is_an_interface_row_that_saves_its_setting() {
         "{:?}",
         out.settings
     );
+}
+
+/// Waypoint Beacon stands on the Interface tab, and its list turns it off or picks either look.
+#[test]
+fn waypoint_beacon_is_chosen_from_off_spiral_and_pillar() {
+    use pyreal_horizon::ui::panels::options::BEACON_CAPTION;
+    let (mut h, state) = sound_tab();
+    assert!(show_on(&mut h, &state, tab::INTERFACE, BEACON_CAPTION));
+    let r =
+        h.ui.windows
+            .options_page
+            .control(BEACON_CAPTION)
+            .expect("its list");
+    h.move_to(r.x + 10.0, r.y + r.h / 2.0);
+    h.press();
+    h.frame(&state);
+    h.release();
+    h.frame(&state);
+    let menu = h.ui.windows.options_page.menu.as_ref();
+    let listed = ["Off", "Spiral", "Pillar"].map(str::to_owned).to_vec();
+    assert_eq!(menu.map(|m| m.names.clone()), Some(listed));
+    h.ui.windows.options_page.choose_in_open_list(2);
+    let out = h.frame(&state).settings;
+    assert_eq!(out, [("waypoint-beacon".to_owned(), "pillar".to_owned())]);
 }
 
 /// Navigation on Character and Navigation on Radar are a box each in place of the Waypoints list,

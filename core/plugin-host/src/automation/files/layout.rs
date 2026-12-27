@@ -138,7 +138,7 @@ pub fn read_doc(text: &str) -> Result<toml::Table, String> {
         .map_err(|e| format!("could not read it: {e}"))?;
     match doc.remove("format") {
         Some(toml::Value::Integer(f)) if f > FORMAT => Err(format!(
-            "it was written by a newer Pyreal (format {f}); this version reads format {FORMAT}"
+            "it was saved by a newer version of Pyreal (format {f}); this version reads format {FORMAT}"
         )),
         Some(toml::Value::Integer(f)) if f >= 1 => Ok(doc),
         Some(_) => Err("its format line is not a number from 1 up".into()),
@@ -486,7 +486,7 @@ impl Doc {
                 if write_file(path, &copy).is_ok() {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
                     self.restored.push(format!(
-                        "Your settings file {name} could not be read, so its backup copy was put back."
+                        "Pyreal could not read {name} and restored the backup."
                     ));
                 }
             }

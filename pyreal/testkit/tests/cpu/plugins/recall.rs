@@ -198,7 +198,7 @@ fn low_components_stop_the_run_and_recall_to_the_lifestone_until_it_lands() {
     let still = |run: &PluginRun| {
         run.printed()
             .iter()
-            .filter(|l| l.contains("Components are still low (Lead Scarab 2)."))
+            .filter(|l| l.contains("Components remain low (Lead Scarab 2)."))
             .count()
     };
     restart(&mut run);
@@ -299,7 +299,10 @@ fn a_recall_not_known_or_not_allowed_says_so_and_the_run_stays_stopped() {
     );
     overburden(&mut run);
     assert!(stopped(&mut run));
-    assert_eq!(said(&run, "You don't know Secondary Portal Recall."), 1);
+    assert_eq!(
+        said(&run, "You have not learned Secondary Portal Recall."),
+        1
+    );
     let (mut run, _dir) = rig(
         "encumbered-denied",
         &format!("{ENCUMBERED}encumbered_recall = \"lifestone\"\n"),
@@ -315,7 +318,7 @@ fn a_recall_not_known_or_not_allowed_says_so_and_the_run_stays_stopped() {
     run.host().set_world_policy(p);
     overburden(&mut run);
     assert!(stopped(&mut run));
-    assert_eq!(said(&run, "This world does not allow automated travel"), 1);
+    assert_eq!(said(&run, "This server does not allow automated travel"), 1);
     run.advance(20.0);
     assert!(!run.sent().iter().any(|s| s == "TeleToLifestone"));
 }
@@ -338,7 +341,7 @@ fn stop_calls_a_recall_under_way_off() {
     run.host().ask_automation(Ask::StopAll);
     run.advance(30.0);
     assert_eq!(sent(&run), 1);
-    assert_eq!(said(&run, "The recall was called off."), 1);
+    assert_eq!(said(&run, "Recall canceled."), 1);
 }
 
 #[test]

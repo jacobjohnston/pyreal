@@ -553,7 +553,7 @@ impl AutoHeal {
         if self.vit.kit_traded && !trading {
             self.vit.kit_traded = false;
             self.details
-                .push("The trade is closed, so kits may be used again.".to_owned());
+                .push("Trade closed. Kits are available again.".to_owned());
         }
     }
 
@@ -586,7 +586,7 @@ impl AutoHeal {
         if code == Some(0x0453) && !self.vit.kit_traded {
             self.vit.kit_traded = true;
             self.details.push(
-                "The server lets no kit be used while an item of yours is in a trade. Kits wait until the trade closes."
+                "The server blocks kit use while one of your items is in the trade window. Kit use resumes when the trade closes."
                     .to_owned(),
             );
         }
@@ -687,10 +687,10 @@ impl AutoHeal {
             return Err(why.into());
         }
         if self.vit.kit_traded {
-            return Err("an item of yours is in a trade".into());
+            return Err("one of your items is in the trade window".into());
         }
         if exhausted(x.c) {
-            return Err("no kit works with no stamina left".into());
+            return Err("kits require stamina".into());
         }
         if self
             .vit
@@ -727,11 +727,11 @@ impl AutoHeal {
             });
         }
         if self.vit.kit_traded {
-            return Err("an item of yours is in a trade".into());
+            return Err("one of your items is in the trade window".into());
         }
         if exhausted(x.c) {
             return Err(Why {
-                text: "no kit works with no stamina left".to_owned(),
+                text: "kits require stamina".to_owned(),
                 under_min: true,
             });
         }
@@ -1478,7 +1478,7 @@ impl AutoHeal {
             if self.vit.resting && x.monster_near && !x.magic_fighter && !x.struck {
                 return Some(Outcome::Wait {
                     vital: Vital::Stamina,
-                    why: "The character is out of stamina and rests while nothing strikes it."
+                    why: "No stamina remains. Resting while the character is not taking hits."
                         .to_owned(),
                 });
             }

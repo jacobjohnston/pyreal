@@ -182,7 +182,7 @@ fn the_players_movement_takes_the_controls_and_hands_them_back() {
         assert_eq!(r.auto.hold(), Some(Hold::PlayerHasControls), "{kind:?}");
         assert_eq!(
             r.auto.status().line,
-            "You have the controls. Automated movement, and casting outside a fight, wait a few seconds."
+            "Manual movement detected. Automated movement will resume after a short delay."
         );
         assert_eq!(r.auto.status().held, Some(Held::Controls));
         r.after(2.8);
@@ -249,6 +249,48 @@ fn auto_combat_fights_on_while_the_player_moves() {
 }
 
 #[test]
+fn auto_heal_and_auto_buff_go_on_while_the_player_moves() {
+    for (feature, priority) in [
+        (BotFeature::Vitals, Priority::Vitals),
+        (BotFeature::SelfBuff, Priority::Buffs),
+    ] {
+        for a in [
+            action(ActionKind::Use, "holding a wand").yielding(),
+            action(ActionKind::Mode, "switching to magic mode"),
+            action(ActionKind::Cast, "casting a spell"),
+        ] {
+            let what = format!("{feature:?} {}", a.what);
+            let mut r = Rig::new();
+            r.add(
+                TestActivity::new("a", priority, Some(feature)),
+                Some("due"),
+                Some(a),
+            );
+            r.on(feature).unwrap();
+            // The player runs the whole time.
+            r.auto.note_input(InputKind::Movement);
+            r.tick();
+            assert_eq!(r.world.sent.len(), 1, "{what}: at once");
+            r.auto.note_input(InputKind::Movement);
+            r.after(0.5);
+            assert_eq!(r.world.count("halt"), 0, "{what}: not stopped");
+            r.world.answer_last(Ok(()));
+            for _ in 0..3 {
+                r.auto.note_input(InputKind::Movement);
+                r.after(1.0);
+            }
+            assert!(r.world.sent.len() > 1, "{what}: and again");
+            // A cast by hand still holds it.
+            r.world.answer_last(Ok(()));
+            r.auto.note_hand_cast();
+            let before = r.world.sent.len();
+            r.after(1.0);
+            assert_eq!(r.world.sent.len(), before, "{what}: a cast by hand");
+        }
+    }
+}
+
+#[test]
 fn only_auto_combat_fights_on_while_the_player_moves() {
     let mut r = Rig::new();
     r.add(
@@ -293,7 +335,7 @@ fn a_fights_walk_waiting_for_the_player_does_not_keep_an_attack_waiting() {
         .auto
         .log()
         .lines()
-        .filter(|l| l.text.contains("while you have the controls"))
+        .filter(|l| l.text.contains("during manual movement"))
         .count();
     assert_eq!(held, 2, "once for each walk");
 }
@@ -664,9 +706,9 @@ fn a_stop_because_ends_the_run_saying_why() {
 fn an_action_waiting_for_the_player_gives_its_turn_to_a_fight() {
     let mut r = Rig::new();
     let heal = r.add(
-        TestActivity::new("heal", Priority::Vitals, Some(BotFeature::SelfBuff)).heals_first(),
+        TestActivity::new("heal", Priority::Vitals, Some(BotFeature::Follow)).heals_first(),
         Some("health is low"),
-        Some(action(ActionKind::Cast, "casting Heal Self")),
+        Some(action(ActionKind::Cast, "casting Heal Other")),
     );
     let fight_ = r.add(
         TestActivity::new("fight", Priority::Combat, Some(BotFeature::Combat)).heals_first(),
@@ -674,7 +716,7 @@ fn an_action_waiting_for_the_player_gives_its_turn_to_a_fight() {
         Some(fight(ActionKind::Attack, "attacking a mosswart")),
     );
     r.on(BotFeature::Combat).unwrap();
-    r.on(BotFeature::SelfBuff).unwrap();
+    r.on(BotFeature::Follow).unwrap();
     r.auto.note_input(InputKind::Movement);
     r.after(0.1);
     assert!(r.world.whats().is_empty(), "the heal waits");
@@ -692,7 +734,7 @@ fn an_action_waiting_for_the_player_gives_its_turn_to_a_fight() {
     r.after(0.1);
     r.after(0.1);
     assert!(
-        r.world.whats().contains(&"casting Heal Self".to_owned()),
+        r.world.whats().contains(&"casting Heal Other".to_owned()),
         "{:?}",
         r.world.whats()
     );
@@ -726,7 +768,7 @@ fn nothing_starts_until_3_seconds_after_the_players_last_cast_by_hand() {
         }
         assert_eq!(
             r.auto.status().line,
-            "You are casting by hand. Automation waits until 3 seconds after your last cast."
+            "Manual casting detected. Automation resumes 3 seconds after your last cast."
         );
         r.after(1.2);
         r.after(0.1);
@@ -735,7 +777,7 @@ fn nothing_starts_until_3_seconds_after_the_players_last_cast_by_hand() {
             .auto
             .log()
             .lines()
-            .filter(|l| l.text.starts_with("You are casting by hand"))
+            .filter(|l| l.text.starts_with("Manual casting detected"))
             .count();
         assert_eq!(said, 1, "{kind:?}");
     }

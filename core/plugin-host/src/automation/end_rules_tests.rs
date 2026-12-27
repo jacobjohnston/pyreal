@@ -95,10 +95,7 @@ fn a_burden_reached_in_the_run_stops_it_once_and_a_run_begun_over_it_goes_on() {
     assert_eq!(w.look(&rules, 1.0, &carrying(101)), Ended::No, "for 2 s");
     assert_eq!(
         w.look(&rules, 3.0, &carrying(101)),
-        Ended::Stop(
-            "Too encumbered (101 percent burden)".into(),
-            Home::Spell(48)
-        )
+        Ended::Stop("Burden limit reached (101%)".into(), Home::Spell(48))
     );
     // Started again as it is: said once, and no second stop or recall.
     w.over();
@@ -162,7 +159,7 @@ fn a_finished_route_stops_the_run_in_the_frame_it_ends() {
     assert_eq!(w.look(&rules, 0.0, &f(false)), Ended::No);
     assert_eq!(
         w.look(&rules, 1.0, &f(true)),
-        Ended::Stop("The route is finished".into(), Home::Stay)
+        Ended::Stop("Route complete".into(), Home::Stay)
     );
 }
 
@@ -216,7 +213,7 @@ fn a_recall_that_cannot_go_says_why_and_ends() {
     };
     assert_eq!(
         over(Home::Spell(2647), unknown),
-        "You don't know Secondary Portal Recall. The character stays here."
+        "You have not learned Secondary Portal Recall. Your character will remain here."
     );
     let bare = Caster {
         held: false,
@@ -262,12 +259,12 @@ fn a_recall_gives_up_after_five_tries_or_a_minute() {
     };
     let (n, line) = run(Home::Spell(48), ready());
     assert_eq!(n, 5);
-    assert!(line.contains("in 5 tries"), "{line}");
+    assert!(line.contains("after 5 attempts"), "{line}");
     let (n, line) = run(Home::Lifestone, Caster::default());
     assert_eq!(n, 5);
     assert_eq!(
         line,
-        "The recall to the lifestone did not take the character anywhere in 5 tries."
+        "The lifestone recall command failed to teleport your character after 5 attempts."
     );
     let tired = Caster {
         mana: 10,
@@ -275,5 +272,5 @@ fn a_recall_gives_up_after_five_tries_or_a_minute() {
     };
     let (n, line) = run(Home::Spell(48), tired);
     assert_eq!(n, 0);
-    assert!(line.contains("too little mana"), "{line}");
+    assert!(line.contains("insufficient mana"), "{line}");
 }

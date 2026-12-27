@@ -456,13 +456,12 @@ fn the_rynthsuite_box_is_ticked_by_default_and_unticking_it_saves_it_off() {
 }
 
 /// Color Items by Rarity, Show Vendor Terms, Show Monster Weaknesses, Equipment Sets,
-/// Server-Specific Interfaces and Announce Discovered Places are boxes on the Interface tab,
-/// ticked by default, each with a tooltip; unticking one saves its key off.
+/// Announce Discovered Places and Open Spellbook for New Spells are boxes on the Interface tab, ticked by default, each with a tooltip; unticking one saves its key off.
 #[test]
 fn the_interface_tab_s_feature_boxes_are_ticked_with_tooltips_and_untick_to_off() {
     use pyreal_horizon::ui::panels::options::{
         ANNOUNCE_PLACES_CAPTION, CORPSE_LOOT_CAPTION, EQUIPMENT_SETS_CAPTION,
-        MONSTER_WEAKNESSES_CAPTION, RARITY_COLOURS_CAPTION, SERVER_INTERFACES_CAPTION,
+        LEARNED_SPELL_CAPTION, MONSTER_WEAKNESSES_CAPTION, RARITY_COLOURS_CAPTION,
         VENDOR_TERMS_CAPTION,
     };
     let state = in_world();
@@ -470,7 +469,7 @@ fn the_interface_tab_s_feature_boxes_are_ticked_with_tooltips_and_untick_to_off(
     let page = &h.ui.windows.options_page;
     assert!(page.rarity_colours && page.equipment_sets && page.server_interfaces);
     assert!(page.announce_places && page.vendor_terms && page.monster_weaknesses);
-    assert!(page.corpse_loot);
+    assert!(page.corpse_loot && page.learned_spell_opens);
     for (caption, key, tip) in [
         (
             RARITY_COLOURS_CAPTION,
@@ -481,11 +480,6 @@ fn the_interface_tab_s_feature_boxes_are_ticked_with_tooltips_and_untick_to_off(
             EQUIPMENT_SETS_CAPTION,
             "equipment-sets",
             "Show the Sets tab and equipment shortcuts. Turning this off keeps your sets and reserves their shortcut slots until you put something else there.",
-        ),
-        (
-            SERVER_INTERFACES_CAPTION,
-            "server-interfaces",
-            "Show windows specific to the current server. On DreamWeave, these include quests, banking, the mule vault and leaderboards. Disabling this option closes the windows and stops requests for their data.",
         ),
         (
             ANNOUNCE_PLACES_CAPTION,
@@ -505,7 +499,12 @@ fn the_interface_tab_s_feature_boxes_are_ticked_with_tooltips_and_untick_to_off(
         (
             CORPSE_LOOT_CAPTION,
             "corpse-loot",
-            "Show a bag beside a selected corpse's name. It is tied until you open the corpse, then shows how many items were left when you last looked.",
+            "Show a bag beside the selected corpse's name. A tied bag indicates an unopened corpse. After opening, the icon shows whether items remained at the last check.",
+        ),
+        (
+            LEARNED_SPELL_CAPTION,
+            "learned-spell-opens",
+            "Open the Spellbook to a spell when you learn it. New spells are added to your Spellbook even when this is off.",
         ),
     ] {
         scroll_to(&mut h, &state, caption);
@@ -523,11 +522,81 @@ fn the_interface_tab_s_feature_boxes_are_ticked_with_tooltips_and_untick_to_off(
     }
     assert_eq!(RARITY_COLOURS_CAPTION, "Color Items by Rarity");
     assert_eq!(EQUIPMENT_SETS_CAPTION, "Equipment Sets");
-    assert_eq!(SERVER_INTERFACES_CAPTION, "Server-Specific Interfaces");
     assert_eq!(ANNOUNCE_PLACES_CAPTION, "Announce Discovered Places");
     assert_eq!(VENDOR_TERMS_CAPTION, "Show Vendor Terms");
     assert_eq!(MONSTER_WEAKNESSES_CAPTION, "Show Monster Weaknesses");
     assert_eq!(CORPSE_LOOT_CAPTION, "Show Corpse Loot");
+    assert_eq!(LEARNED_SPELL_CAPTION, "Open Spellbook for New Spells");
+}
+
+/// Connected to the server known as `server`.
+fn on_server(server: Option<&str>) -> GameState {
+    GameState {
+        connected: true,
+        server_id: server.map(Into::into),
+        ..in_world()
+    }
+}
+
+/// The captions of a server's own options on the page, from the list's top to its end.
+fn server_rows(h: &mut Harness, state: &GameState) -> Vec<&'static str> {
+    const ALL: [&str; 3] = [
+        "Show DreamWeave Interface",
+        "Show Quest Markers on NPCs",
+        "Show Debuffs on All Monsters",
+    ];
+    let page = h.ui.windows.options_page.tab;
+    h.ui.windows.options_page.scroll[page] = 0.0;
+    let mut seen = Vec::new();
+    for _ in 0..200 {
+        h.frame(state);
+        for caption in ALL {
+            if h.ui.windows.options_page.control(caption).is_some() && !seen.contains(&caption) {
+                seen.push(caption);
+            }
+        }
+        h.ui.windows.options_page.scroll[page] += 20.0;
+    }
+    seen
+}
+
+/// DreamWeave's options are in a section of their own while connected to it: its switch, and the
+/// two rows under it while that is on. No other server has the section.
+#[test]
+fn dreamweave_s_options_show_only_while_connected_to_it() {
+    use pyreal_horizon::ui::panels::options::{DREAMWEAVE_CAPTION, SERVER_HEADING};
+    assert_eq!(SERVER_HEADING, "Server Specific Interfaces");
+    let whole = [
+        "Show DreamWeave Interface",
+        "Show Quest Markers on NPCs",
+        "Show Debuffs on All Monsters",
+    ];
+    let state = on_server(Some("dreamweave"));
+    let mut h = options_on("Interface", &state);
+    assert_eq!(server_rows(&mut h, &state), whole);
+    for (caption, key) in
+        whole
+            .into_iter()
+            .zip(["server-interfaces", "quest-markers", "all-debuffs"])
+    {
+        scroll_to(&mut h, &state, caption);
+        let r = control(&h, caption);
+        let out = click_at(&mut h, &state, r.x + 10.0, r.y + r.h / 2.0);
+        assert_eq!(out.settings, [(key.to_owned(), "false".to_owned())]);
+    }
+    h.ui.options.server_interfaces = false;
+    h.frame(&state);
+    assert_eq!(server_rows(&mut h, &state), [DREAMWEAVE_CAPTION]);
+    h.ui.options.server_interfaces = true;
+    // The window stays open over a change of server: another, one not known, and none.
+    let gone = GameState {
+        connected: false,
+        ..on_server(Some("dreamweave"))
+    };
+    for state in [on_server(Some("levistras")), on_server(None), gone] {
+        assert!(server_rows(&mut h, &state).is_empty());
+    }
+    assert_eq!(server_rows(&mut h, &on_server(Some("dreamweave"))), whole);
 }
 
 /// A saved off unticks each feature's box.
@@ -535,7 +604,7 @@ fn the_interface_tab_s_feature_boxes_are_ticked_with_tooltips_and_untick_to_off(
 fn saved_feature_switches_off_show_their_boxes_unticked() {
     let state = in_world();
     let mut h = Harness::new(HorizonOptions::parse(
-        "rarity-colours=false\nequipment-sets=false\nserver-interfaces=false\nannounce-places=false\nvendor-terms=false\nmonster-weaknesses=false\ncorpse-loot=false\n",
+        "rarity-colours=false\nequipment-sets=false\nserver-interfaces=false\nannounce-places=false\nvendor-terms=false\nmonster-weaknesses=false\ncorpse-loot=false\nlearned-spell-opens=false\n",
     ));
     h.frame(&state);
     h.ui.windows.open(WindowId::Options, -1.0);
@@ -543,7 +612,7 @@ fn saved_feature_switches_off_show_their_boxes_unticked() {
     let page = &h.ui.windows.options_page;
     assert!(!page.rarity_colours && !page.equipment_sets && !page.server_interfaces);
     assert!(!page.announce_places && !page.vendor_terms && !page.monster_weaknesses);
-    assert!(!page.corpse_loot);
+    assert!(!page.corpse_loot && !page.learned_spell_opens);
 }
 
 /// A saved off starts RynthSuite off, its windows not offered.
@@ -873,7 +942,10 @@ fn the_cursor_size_lists_every_size() {
     let fhd = (1920.0, 1080.0);
     let mut h = options_at("Interface", &state, fhd, HorizonOptions::default());
     let menu = open_list(&mut h, &state, "Cursor Size");
-    assert_eq!(menu.names, ["75%", "100%", "125%", "150%", "200%", "300%"]);
+    assert_eq!(
+        menu.names,
+        ["75%", "100%", "125%", "150%", "175%", "200%", "300%"]
+    );
     assert_eq!(menu.at, 1);
     assert!(
         menu.tips.iter().all(Option::is_none),
@@ -883,7 +955,7 @@ fn the_cursor_size_lists_every_size() {
     let out = h.frame(&state);
     assert_eq!(
         out.settings,
-        [("cursor-size".to_owned(), "2.00".to_owned())]
+        [("cursor-size".to_owned(), "1.75".to_owned())]
     );
     let chose = HorizonOptions {
         cursor_size: 0.75,
@@ -891,6 +963,33 @@ fn the_cursor_size_lists_every_size() {
     };
     let mut h = options_at("Interface", &state, fhd, chose);
     assert_eq!(open_list(&mut h, &state, "Cursor Size").at, 0);
+}
+
+/// A size saved in the settings file that the lists don't offer shows as itself, last in the
+/// list, and stays when it is picked there.
+#[test]
+fn a_saved_size_the_lists_do_not_offer_shows_as_itself() {
+    store::init();
+    let state = in_world();
+    let uhd = (3840.0, 2160.0);
+    let saved = HorizonOptions {
+        scale: Some(1.35),
+        cursor_size: 2.4,
+        ..HorizonOptions::default()
+    };
+    for (caption, name, sent) in [
+        ("Interface Scale", "135%", ("scale", "1.35")),
+        ("Cursor Size", "240%", ("cursor-size", "2.40")),
+    ] {
+        let mut h = options_at("Interface", &state, uhd, saved.clone());
+        let menu = open_list(&mut h, &state, caption);
+        assert_eq!(menu.names[menu.at], name);
+        assert_eq!(menu.at, menu.names.len() - 1);
+        h.ui.windows.options_page.choose_in_open_list(menu.at);
+        for (key, value) in h.frame(&state).settings {
+            assert_eq!((key.as_str(), value.as_str()), sent);
+        }
+    }
 }
 
 /// Interface Scale lists Auto and every step; a step the window does not offer is dim, with what
@@ -902,11 +1001,16 @@ fn the_interface_scale_lists_every_step_and_says_what_a_larger_one_needs() {
     let uhd = (3840.0, 2160.0);
     let mut h = options_at("Interface", &state, uhd, HorizonOptions::default());
     let menu = open_list(&mut h, &state, "Interface Scale");
-    assert_eq!(menu.names, ["Auto", "100%", "150%", "200%", "300%"]);
+    assert_eq!(
+        menu.names,
+        ["Auto", "100%", "125%", "150%", "175%", "200%", "300%"]
+    );
     assert_eq!(menu.at, 0);
     assert_eq!(
         menu.tips,
         [
+            None,
+            None,
             None,
             None,
             None,
@@ -918,11 +1022,11 @@ fn the_interface_scale_lists_every_step_and_says_what_a_larger_one_needs() {
             )
         ]
     );
-    h.ui.windows.options_page.choose_in_open_list(4);
+    h.ui.windows.options_page.choose_in_open_list(6);
     let out = h.frame(&state);
     assert_eq!(out.settings, [("scale".to_owned(), "3.00".to_owned())]);
 
-    // A 1080p window: every step past 100% is dim, and a choice shows until Auto is picked.
+    // A 1080p window: every step past 125% is dim, and a choice shows until Auto is picked.
     let fhd = (1920.0, 1080.0);
     let chose = HorizonOptions {
         scale: Some(1.5),
@@ -930,9 +1034,9 @@ fn the_interface_scale_lists_every_step_and_says_what_a_larger_one_needs() {
     };
     let mut h = options_at("Interface", &state, fhd, chose);
     let menu = open_list(&mut h, &state, "Interface Scale");
-    assert_eq!(menu.at, 2);
+    assert_eq!(menu.at, 3);
     let dim: Vec<bool> = menu.tips.iter().map(Option::is_some).collect();
-    assert_eq!(dim, [false, false, true, true, true]);
+    assert_eq!(dim, [false, false, false, true, true, true, true]);
     h.ui.windows.options_page.choose_in_open_list(0);
     let out = h.frame(&state);
     assert_eq!(out.settings, [("scale".to_owned(), "auto".to_owned())]);
@@ -1503,13 +1607,12 @@ fn the_hud_layout_s_default_puts_the_windows_back_in_their_column() {
     assert_eq!(h.ui.hud.log.popped_at(w), Some((1300.0, 600.0)));
     h.ui.windows.open(WindowId::Layout, -1.0);
     h.frame(&state);
-    // The HUD Layout window's first button, Default, at the foot of its body; then Save, at its
-    // right.
-    let (x, y) = h.ui.windows.state(WindowId::Layout).pos.expect("placed");
-    let out = click_at(&mut h, &state, x + 80.0, y + 207.0);
+    let default = h.layout_button("Default");
+    let out = click_at(&mut h, &state, default.0, default.1);
     assert!(out.settings.is_empty(), "nothing is forgotten before Save");
     assert!(h.ui.hud.layout_unsaved());
-    let mut out = click_at(&mut h, &state, x + 400.0, y + 207.0);
+    let save = h.layout_button("Save");
+    let mut out = click_at(&mut h, &state, save.0, save.1);
     out.settings.extend(h.frame(&state).settings);
     assert_eq!(
         out.settings,
@@ -1558,13 +1661,12 @@ fn a_window_over_a_chat_window_of_its_own_takes_the_press() {
 #[test]
 fn the_hud_layout_window_over_a_chat_window_of_its_own_takes_the_press() {
     let state = with_chat_windows();
-    // Where the HUD Layout window shows Default: the first of its three buttons.
+    // Where the HUD Layout window shows Default.
     let mut h = Harness::new(Default::default());
     h.frame(&state);
     h.ui.windows.open(WindowId::Layout, -1.0);
     h.frame(&state);
-    let (x, y) = h.ui.windows.state(WindowId::Layout).pos.expect("placed");
-    let reset = (x + 80.0, y + 207.0);
+    let reset = h.layout_button("Default");
     // The Combat tab in a window with its tab right under Default.
     let mut options = HorizonOptions::default();
     let w = in_window(&mut options, 2, (reset.0 - 10.0, reset.1 - 5.0));
@@ -1950,9 +2052,9 @@ fn hud_layout_moves_the_log_window_alone_and_each_window_of_its_own_on_its_own()
     assert!(out.settings.is_empty());
     let (w2, h2) = h.ui.hud.log.window_size(1, 1.0);
     assert!(w2 > w && h2 > hh, "a notch up makes it larger");
-    // Save, at the right of the HUD Layout window's foot, keeps its place and its size.
-    let (x, y) = h.ui.windows.state(WindowId::Layout).pos.expect("placed");
-    let mut out = click_at(&mut h, &state, x + 400.0, y + 207.0);
+    // Save keeps its place and its size.
+    let save = h.layout_button("Save");
+    let mut out = click_at(&mut h, &state, save.0, save.1);
     out.settings.extend(h.frame(&state).settings);
     assert!(out.settings.contains(&(
         "chat-window-1-at".to_owned(),
@@ -2007,6 +2109,12 @@ fn the_chat_page_s_general_sets_how_the_log_reads_and_a_world_can_grey_it() {
     assert_eq!(
         out.settings,
         [("chat-target-death-line".to_owned(), "true".to_owned())]
+    );
+    scroll_to(&mut h, &state, "Suggest Commands as I Type");
+    let out = click(&mut h, &state, "Suggest Commands as I Type");
+    assert_eq!(
+        out.settings,
+        [("chat-command-suggestions".to_owned(), "false".to_owned())]
     );
     let out = choose(&mut h, &state, "Timestamps", 2);
     assert!(out

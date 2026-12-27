@@ -351,7 +351,7 @@ fn condition_line(text: &str, rule: &mut MetaRule, warn: &mut Vec<String>, depth
     if depth > MAX_DEPTH {
         rule.condition = Cond::Never;
         warn.push(format!(
-            "a condition nested more than {MAX_DEPTH} deep, which never matches"
+            "conditions nested more than {MAX_DEPTH} levels deep never match"
         ));
         return depth;
     }

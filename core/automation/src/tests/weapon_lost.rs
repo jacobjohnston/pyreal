@@ -8,7 +8,7 @@ use crate::sample_combat::{SWORD, WAND};
 use crate::{AwaySettings, Phase, Recovering};
 
 const LINE: &str =
-    "The Jagged Sword was lost in a death and no weapon is left to fight with. Macro stopped.";
+    "The Jagged Sword was lost on death. The macro stopped because no weapon remains for combat.";
 
 /// A swordsman with no attack spell, whose sword and wand are all it has to fight with.
 fn swordsman(s: AwaySettings) -> Hunt {

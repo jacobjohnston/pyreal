@@ -266,7 +266,7 @@ fn arcs_and_no_bolt_known(pace: &Pace) -> Report {
     );
     sim.check(
         "the log says why",
-        sim.logged("an arc spell would hit a wall or a ceiling on its way"),
+        sim.logged("a wall or ceiling blocks the arc spell"),
         sim.log_tail(8),
     );
     // It comes near, where an arc stays under the ceiling.

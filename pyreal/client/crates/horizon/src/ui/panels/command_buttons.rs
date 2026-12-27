@@ -58,8 +58,8 @@ impl Scope {
     }
 }
 
-/// The shortcut bar slots a button can stand in: the twelve of the first bar.
-pub const BAR_SLOTS: u32 = 12;
+/// The shortcut bar slots a button can stand in: those of all its rows, shown or not.
+pub const BAR_SLOTS: u32 = 36;
 
 /// The colours a button's tile can have, by name.
 pub const PALETTE: [(&str, u32); 16] = [
@@ -359,7 +359,7 @@ impl CommandButtons {
 
     /// The bar slots holding a set, as a mask of slot numbers.
     #[must_use]
-    pub fn set_slots(&self) -> u32 {
+    pub fn set_slots(&self) -> u64 {
         self.bar
             .iter()
             .filter(|(_, id)| self.sets.contains(id))
@@ -446,7 +446,7 @@ impl CommandButtons {
 
     /// The bar slots holding a button, as a mask of slot numbers.
     #[must_use]
-    pub fn held_slots(&self) -> u32 {
+    pub fn held_slots(&self) -> u64 {
         self.bar.keys().fold(0, |m, s| m | 1 << s)
     }
 
@@ -778,7 +778,7 @@ impl Windows {
                 let says = if line.is_empty() {
                     "No chat command assigned.".to_owned()
                 } else if live && b.ask {
-                    format!("Asks, then sends {line}")
+                    format!("Request confirmation before sending {line}")
                 } else if live {
                     format!("Sends {line}")
                 } else {
@@ -938,7 +938,7 @@ impl Windows {
             if ui.ctx.input.hover(&ask_r) {
                 ui.tip(
                     "Ask Before Sending",
-                    &["Asks you before this button sends its line."],
+                    &["Request confirmation before sending this button's command."],
                 );
             }
             if label != b.label || line != b.line || ask.is_some() {
@@ -1205,7 +1205,7 @@ impl Windows {
     /// The bar slots holding a command button or a set, as a mask; the buttons' only while
     /// RynthSuite is on, and the sets' only while Equipment Sets is on.
     #[must_use]
-    pub fn bar_button_slots(&self) -> u32 {
+    pub fn bar_button_slots(&self) -> u64 {
         let sets = self.command_buttons.set_slots();
         let buttons = self.command_buttons.held_slots() & !sets;
         (if self.rynthsuite { buttons } else { 0 }) | (if self.sets_shown { sets } else { 0 })
@@ -1256,7 +1256,7 @@ mod tests {
         ];
         let file = ButtonsFile {
             buttons: buttons.clone(),
-            bar: BTreeMap::from([(3, 0x1234)]),
+            bar: BTreeMap::from([(3, 0x1234), (35, 0x1234)]),
         };
         let text = to_text(&file);
         assert!(
@@ -1264,6 +1264,7 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("slot\t3\t00001234\n"), "{text}");
+        assert!(text.contains("slot\t35\t00001234\n"), "{text}");
         let read = parse(&text);
         assert_eq!(read.buttons[0], buttons[0]);
         assert_eq!(read.buttons[1].label, "Snow angel", "a tab is made a space");
@@ -1274,7 +1275,7 @@ mod tests {
         // the bar, the old window's place and a line it cannot read are passed over.
         let read = parse(
             "place\t60\t540\nshown\tyes\nbutton\tA\t/a\nbutton\tB\t/b\t0600127E\t2\t300\n\
-             slot\t12\t2\nnonsense\nbutton\tC\n",
+             slot\t36\t2\nnonsense\nbutton\tC\n",
         );
         assert_eq!(
             read.buttons,
@@ -1313,6 +1314,10 @@ mod tests {
         b.follow_shortcuts(&[(7, ObjectId(9))]);
         assert!(b.on_bar(7).is_none());
         assert!(b.find(a).is_some(), "the button stays in the window");
+        // The third row's last slot takes one too.
+        b.put_on_bar(35, a, None, None);
+        assert_eq!(b.held_slots(), 1 << 2 | 1 << 35);
+        b.take_off_bar(35);
         // Removing a button takes it off the bar.
         b.remove(Scope::World, 0);
         assert_eq!(b.held_slots(), 0);

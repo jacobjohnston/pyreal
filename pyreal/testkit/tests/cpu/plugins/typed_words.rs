@@ -142,7 +142,7 @@ fn delay_count_and_portal_typed_do_as_utility_belts_do() {
     let (sent, _) = after(&mut run, "/ub closestportal", 1.0);
     has(&sent, &format!("use {GATEWAY:#x}"));
     let (_, printed) = after(&mut run, "/ub portal Nowhere", 1.0);
-    has(&printed, "no such portal is nearby");
+    has(&printed, "no matching portal was found nearby");
 }
 
 #[test]
@@ -201,7 +201,7 @@ fn hunters(run: &mut PluginRun) {
 fn the_fellowship_words_typed_say_and_change_the_fellowship() {
     let (mut run, _dir) = run("typed-fellow");
     let (_, printed) = after(&mut run, "/ra fellow", 0.5);
-    has(&printed, "the character is in no fellowship");
+    has(&printed, "your character is not in a fellowship");
     hunters(&mut run);
     run.advance(0.5);
     let (_, printed) = after(&mut run, "/ub fellow status", 0.5);
@@ -214,7 +214,7 @@ fn the_fellowship_words_typed_say_and_change_the_fellowship() {
         has(&printed, said);
     }
     let (_, printed) = after(&mut run, "/ub fellow dismiss Bryn", 0.5);
-    has(&printed, "no one called Bryn is in the fellowship");
+    has(&printed, "Bryn is not a member of this fellowship");
     let (sent, _) = after(&mut run, "/ub fellow leaderp bryn", 0.5);
     has(&sent, &format!("fellowship_leader {FRIEND:#x}"));
     // The game answers the new leader before the next is sent.
@@ -255,5 +255,5 @@ fn the_windows_words_sent_from_elsewhere_reach_the_interface() {
     assert!(printed.len() > 4, "{printed:?}");
     has(&printed, "/ra follow");
     let (_, printed) = after(&mut run, "/ra scan", 0.3);
-    has(&printed, "Type /ra help for its words.");
+    has(&printed, "Enter /ra help for available commands.");
 }

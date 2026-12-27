@@ -117,8 +117,7 @@ impl Interaction {
         // to -1), which is what stops the corpse window's copy being decorated.
         // An item moving between the player's own containers is still `is_owned_by_player`, so this
         // cannot disturb an ordinary move.
-        if game.player_system.shortcut_slot_of(object).is_some() && !game.is_owned_by_player(object)
-        {
+        if self.shortcut_slot_of(object, game).is_some() && !game.is_owned_by_player(object) {
             self.remove_shortcut(object, game, req);
         }
         if !game.is_owned_by_player(object) {
@@ -232,7 +231,10 @@ impl Interaction {
                     game.vendor_split_item_attributes_changed(item, kind, &mut selection);
                     self.absorb(game, selection, RecordingRequests::default());
                 }
-                TradeSplitNotice::AttemptFailed => game.clear_pending_trade_split(),
+                TradeSplitNotice::AttemptFailed(item) => {
+                    game.clear_pending_trade_split();
+                    game.vendor_split_refused(item);
+                }
             }
         }
         // Fold the inventory pending-row pair to its final state.

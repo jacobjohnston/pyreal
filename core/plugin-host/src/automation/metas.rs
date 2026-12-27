@@ -1071,7 +1071,7 @@ impl Metas {
     /// The runner is stopped: a line kept for it would act long after it was sent.
     pub(crate) fn run_line(&mut self, line: &str, tell: bool) -> Result<(), String> {
         if let Some(why) = &self.runner_stopped {
-            return Err(format!("{line} was not run: {why}"));
+            return Err(format!("{line} could not run: {why}"));
         }
         self.to_runner.push_back(
             Value::map()

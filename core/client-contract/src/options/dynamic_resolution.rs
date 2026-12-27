@@ -11,7 +11,7 @@ pub const CAPTION: &str = "Target Frame Rate";
 pub const NOTE: &str = "Dynamic render scaling adjusts resolution to maintain this frame rate.";
 
 /// The frame rates offered.
-pub const CHOICES: [u32; 4] = [30, 60, 90, 120];
+pub const CHOICES: [u32; 5] = [30, 45, 60, 90, 120];
 
 /// The frame rate until the player chooses one.
 pub const DEFAULT: i32 = 60;
@@ -86,7 +86,8 @@ mod tests {
                 Some(i32::try_from(rate).unwrap())
             );
         }
-        assert_eq!(parse_value(DYNAMIC_RESOLUTION, "45 FPS"), None);
+        assert_eq!(parse_value(DYNAMIC_RESOLUTION, "45 FPS"), Some(45));
+        assert_eq!(parse_value(DYNAMIC_RESOLUTION, "50 FPS"), None);
         assert_eq!(parse_value("Fidelity.Other", "30"), None);
     }
 }

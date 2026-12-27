@@ -379,9 +379,9 @@ impl RynthLoot {
         let what = match ids.as_slice() {
             [id] => {
                 let name = inv.items.get(id).map_or("item", |t| t.name.as_str());
-                format!("appraising the {name}")
+                format!("assessing the {name}")
             }
-            _ => format!("appraising {} items", ids.len()),
+            _ => format!("assessing {} items", ids.len()),
         };
         // Beside the pickups' pace: the next corpse's opening does not wait for it.
         self.act(

@@ -203,6 +203,8 @@ pub struct ChatSettings {
     pub alert_sound: AlertFor,
     /// A rule is drawn under the death line of the creature the player fought or selected.
     pub target_death_line: bool,
+    /// The commands that begin with what is typed are listed over the chat line.
+    pub command_suggestions: bool,
 }
 
 impl Default for ChatSettings {
@@ -218,6 +220,7 @@ impl Default for ChatSettings {
             save_log: false,
             alert_sound: AlertFor::Tells,
             target_death_line: false,
+            command_suggestions: true,
         }
     }
 }
@@ -239,6 +242,7 @@ impl ChatSettings {
             save_log: false,
             alert_sound: self.alert_sound,
             target_death_line: false,
+            command_suggestions: self.command_suggestions,
         }
     }
 
@@ -274,6 +278,10 @@ impl ChatSettings {
             ("chat-log", self.save_log.to_string()),
             ("chat-alert-sound", self.alert_sound.word().to_owned()),
             ("chat-target-death-line", self.target_death_line.to_string()),
+            (
+                "chat-command-suggestions",
+                self.command_suggestions.to_string(),
+            ),
         ]
         .map(|(k, v)| (k.to_owned(), v))
         .to_vec()
@@ -317,6 +325,9 @@ impl ChatSettings {
             }
             "chat-target-death-line" => {
                 self.target_death_line = crate::options::parse_switch(value);
+            }
+            "chat-command-suggestions" => {
+                self.command_suggestions = crate::options::parse_switch(value);
             }
             _ => return false,
         }
@@ -409,6 +420,7 @@ mod tests {
             save_log: true,
             alert_sound: AlertFor::TellsAndMentions,
             target_death_line: false,
+            command_suggestions: false,
         };
         let mut back = ChatSettings::default();
         for (k, v) in s.entries() {

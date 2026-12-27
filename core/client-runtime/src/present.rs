@@ -469,6 +469,21 @@ pub trait Presentation: std::fmt::Debug {
     fn set_ground_markers(&mut self, markers: &[pyreal_client_contract::overlay::GroundMarker]) {
         let _ = markers;
     }
+    /// How far over the client's own camera the last frame's world was drawn from, metres.
+    fn eye_lift(&self) -> f32 {
+        0.0
+    }
+    /// How far above `at` what is there is drawn, metres: object `of` when one is named, else a
+    /// mark on the place.
+    fn drawn_lift(
+        &self,
+        world: &crate::world_state::WorldState,
+        at: &pyreal_primitives::Position,
+        of: Option<pyreal_primitives::ObjectId>,
+    ) -> f32 {
+        let _ = (world, at, of);
+        0.0
+    }
     /// Lay `marks` on the ground at their places for the frames until the next call, over the
     /// ground markers, a later one over an earlier one; none takes them away. A presentation with
     /// no world draws nothing.
@@ -484,6 +499,19 @@ pub trait Presentation: std::fmt::Debug {
     /// it away. A presentation with no world draws nothing.
     fn set_waypoint_ring(&mut self, ring: Option<pyreal_client_contract::overlay::WaypointRing>) {
         let _ = ring;
+    }
+    /// Stand the waypoint's beacon where the waypoint is for the frames until the next call; `None`
+    /// takes it away. A presentation with no world draws nothing.
+    fn set_waypoint_beacon(
+        &mut self,
+        beacon: Option<pyreal_client_contract::overlay::WaypointBeacon>,
+    ) {
+        let _ = beacon;
+    }
+    /// The places where what this character has woken stands, for the frames until the next call;
+    /// what stands anywhere else is dull. A presentation with no world draws nothing.
+    fn set_awake(&mut self, places: &[pyreal_client_contract::overlay::AwakePlace]) {
+        let _ = places;
     }
     /// Lay the navigation marks on the ground at a route's points, in the route's order, for the
     /// frames until the next call; none takes them away. A presentation with no world draws
@@ -570,6 +598,16 @@ pub trait Presentation: std::fmt::Debug {
     ) -> Result<Option<usize>, PresentError>;
     fn preview_set_heading(&mut self, id: PreviewSpace, index: usize, degrees: f32);
     fn preview_set_scale(&mut self, id: PreviewSpace, index: usize, scale: f32);
+    /// How far object `index` of space `id` reaches about its own upright axis as it stands now
+    /// ([`pyreal_client_contract::overlay::PreviewReach`]); none where nothing measures it.
+    fn preview_reach(
+        &mut self,
+        _id: PreviewSpace,
+        _index: usize,
+        _store: &pyreal_dat::RetailDatStore,
+    ) -> Option<pyreal_client_contract::overlay::PreviewReach> {
+        None
+    }
     fn preview_set_sequence_animation(
         &mut self,
         id: PreviewSpace,
@@ -644,6 +682,7 @@ pub struct NullPresentation {
     ground_marks: Vec<pyreal_client_contract::overlay::GroundMark>,
     world_bands: Vec<pyreal_client_contract::overlay::WorldBand>,
     waypoint_ring: Option<pyreal_client_contract::overlay::WaypointRing>,
+    waypoint_beacon: Option<pyreal_client_contract::overlay::WaypointBeacon>,
     nav_marks: Vec<pyreal_client_contract::overlay::NavMark>,
     land_shade: Option<pyreal_client_contract::overlay::LandShade>,
     /// Told when this presentation is dropped.
@@ -674,6 +713,7 @@ impl NullPresentation {
             ground_marks: Vec::new(),
             world_bands: Vec::new(),
             waypoint_ring: None,
+            waypoint_beacon: None,
             nav_marks: Vec::new(),
             land_shade: None,
             #[cfg(test)]
@@ -716,6 +756,12 @@ impl NullPresentation {
     #[must_use]
     pub const fn waypoint_ring(&self) -> Option<pyreal_client_contract::overlay::WaypointRing> {
         self.waypoint_ring
+    }
+
+    /// The waypoint's beacon asked for.
+    #[must_use]
+    pub const fn waypoint_beacon(&self) -> Option<pyreal_client_contract::overlay::WaypointBeacon> {
+        self.waypoint_beacon
     }
 
     /// The navigation marks last asked for, as a world would draw them.
@@ -811,6 +857,12 @@ impl Presentation for NullPresentation {
     }
     fn set_waypoint_ring(&mut self, ring: Option<pyreal_client_contract::overlay::WaypointRing>) {
         self.waypoint_ring = ring;
+    }
+    fn set_waypoint_beacon(
+        &mut self,
+        beacon: Option<pyreal_client_contract::overlay::WaypointBeacon>,
+    ) {
+        self.waypoint_beacon = beacon;
     }
     fn set_nav_marks(&mut self, marks: &[pyreal_client_contract::overlay::NavMark]) {
         self.nav_marks.clear();

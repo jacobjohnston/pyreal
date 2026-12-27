@@ -147,7 +147,7 @@ impl<C> Activity<C> for WeaponLost {
             self.lost = None;
             self.none_since = None;
             self.stop = Some(format!(
-                "The {name} was lost in a death and no weapon is left to fight with. Macro stopped."
+                "The {name} was lost on death. The macro stopped because no weapon remains for combat."
             ));
         }
     }

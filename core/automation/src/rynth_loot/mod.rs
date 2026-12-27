@@ -81,7 +81,7 @@ const TURN_GAP: Duration = Duration::from_millis(500);
 /// How many refusals to open a corpse give it up.
 const OPEN_REFUSALS: u32 = 3;
 /// The client's word for what lies by a known trap, with Traverse Known Traps off.
-const BY_A_TRAP: &str = "it lies by a trap";
+const BY_A_TRAP: &str = "it is near a trap";
 /// How many lines of what was left the row shows.
 const ROW_LINES: usize = 3;
 /// How long a key use is waited for: the server walks to the chest first.
@@ -858,7 +858,7 @@ impl RynthLoot {
             return None;
         }
         self.to_close = None;
-        let what = "closing what was looted".to_owned();
+        let what = "closing the looted container".to_owned();
         let close = C::from(Command::CloseContainer(id));
         Some(Action::command(ActionKind::Use, Some(AutoDomain::Loot), close, what).routine())
     }
@@ -1193,7 +1193,7 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
                 ActionKind::Use,
                 Some(AutoDomain::Loot),
                 C::from(Command::Appraise(id)),
-                format!("appraising the {name} to see whose kill it was"),
+                format!("assessing the {name} to see whose kill it was"),
             )
             .routine(),
         )

@@ -114,7 +114,7 @@ fn count_of(n: usize, thing: &str) -> String {
 /// RynthAi's chat line for a new profile's items.
 fn line(who: &str, f: &Filled) -> String {
     let mut line = format!(
-        "[RynthAi] New Items lists for {who}: added {} and {} from your pack.",
+        "[RynthAi] Created item lists for {who}. Added {} and {} from your packs.",
         count_of(f.weapons.len(), "weapon"),
         count_of(f.consumables.len(), "consumable")
     );
@@ -126,8 +126,8 @@ fn line(who: &str, f: &Filled) -> String {
         };
         let named: Vec<&str> = f.left_out.iter().take(NAMED).map(String::as_str).collect();
         line.push_str(&format!(
-            " Left out {} you can't use: {}{more}.",
-            f.left_out.len(),
+            " Skipped {}: {}{more}.",
+            count_of(f.left_out.len(), "unusable item"),
             named.join(", ")
         ));
     }
@@ -296,8 +296,8 @@ mod tests {
         );
         assert_eq!(
             line("Mira", &f),
-            "[RynthAi] New Items lists for Mira: added 3 weapons and 4 consumables from your \
-             pack. Left out 1 you can't use: Tetsubo (needs level 80)."
+            "[RynthAi] Created item lists for Mira. Added 3 weapons and 4 consumables from your \
+             packs. Skipped 1 unusable item: Tetsubo (needs level 80)."
         );
     }
 

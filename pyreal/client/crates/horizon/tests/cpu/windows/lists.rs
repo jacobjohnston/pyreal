@@ -481,7 +481,7 @@ fn save_name(h: &mut Harness, state: &GameState, b: Rect, text: &str) -> Option<
 fn asked_name(asked: &[UiRequest]) -> Option<String> {
     asked.iter().find_map(|r| match r {
         UiRequest::AllegianceNameConfirmation { name, prompt } => {
-            assert!(prompt.contains(name.as_str()) && prompt.contains("24 hours"));
+            assert!(prompt.contains(name.as_str()) && prompt.contains("24-hour wait"));
             assert_eq!(super::common::breaks_text_rules(prompt), None);
             Some(name.clone())
         }

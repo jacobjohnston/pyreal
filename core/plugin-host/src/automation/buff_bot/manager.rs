@@ -273,7 +273,7 @@ impl BuffBot {
         if ended == Ended::NoMana {
             job.index -= 1;
             job.spell_since = *job.mana_since.get_or_insert(now);
-            (job.again, job.wait) = (now + MANA_AGAIN_MS, "not enough mana");
+            (job.again, job.wait) = (now + MANA_AGAIN_MS, "insufficient mana");
             return;
         }
         job.refusals += 1;
@@ -288,7 +288,7 @@ impl BuffBot {
         } else {
             REFUSED_AGAIN_MS
         };
-        (job.again, job.wait) = (now + wait, "the last cast did not go");
+        (job.again, job.wait) = (now + wait, "the previous cast failed");
     }
 
     /// One tick: true while a job holds the bot.

@@ -77,7 +77,7 @@ fn place_text(
     below: &dyn Fn(u32) -> Option<bool>,
 ) -> String {
     if to.cell.0 & 0xFFFF >= 0x100 && below(to.cell.0) != Some(false) {
-        return name.unwrap_or("An unnamed dungeon").to_owned();
+        return name.unwrap_or("Unnamed dungeon").to_owned();
     }
     let (ns, ew) = spot(to);
     let nearest = marks

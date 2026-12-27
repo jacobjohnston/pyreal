@@ -110,7 +110,7 @@ fn a_whole_rynthai_profile_becomes_a_new_profile_in_use_and_starts_nothing() {
     let mut r = Rig::new("rynth");
     let said = r.import("Mira.json", &fixture("rynthai-full.json"));
     assert!(
-        has(&said, "Imported Mira.json as profile Mira") && has(&said, "in use now"),
+        has(&said, "Imported Mira.json as Mira with") && has(&said, "The new profile is active."),
         "{said:?}"
     );
     assert_eq!(r.profiles(), (vec!["Mira".to_owned()], Some("Mira".into())));
@@ -171,7 +171,7 @@ fn a_vtank_profile_comes_in_over_the_characters_settings_and_reads_back() {
     );
     let text = fixture("mira-hunting.usd");
     let said = r.import("Mira Hunting.usd", &text);
-    assert!(has(&said, "as profile Mira Hunting"), "{said:?}");
+    assert!(has(&said, "as Mira Hunting with"), "{said:?}");
     assert_eq!(r.profiles().1.as_deref(), Some("Mira Hunting"));
     assert_eq!(r.setting("auto_heal", "health_below"), Some(55.into()));
     assert_eq!(
@@ -197,7 +197,7 @@ fn a_vtank_profile_comes_in_over_the_characters_settings_and_reads_back() {
     let before = r.setting("auto_combat", "monster");
     let again = usd::write(&usd::read(&text).expect("reads"));
     let said = r.import("Mira Hunting.usd", &again);
-    assert!(has(&said, "as profile Mira Hunting 2"), "{said:?}");
+    assert!(has(&said, "as Mira Hunting 2 with"), "{said:?}");
     assert_eq!(r.setting("auto_combat", "monster"), before);
     assert_eq!(r.profiles().0.len(), 2);
 }
@@ -223,7 +223,7 @@ fn a_profile_that_is_neither_kind_or_is_broken_changes_nothing_and_says_so() {
         ("..\\..\\Mira.exe", "{}"),
     ] {
         let said = r.import(file, text);
-        assert!(has(&said, "Nothing changed."), "{file}: {said:?}");
+        assert!(has(&said, "No settings were changed."), "{file}: {said:?}");
         assert_eq!(r.profiles(), (Vec::new(), None), "{file}");
         assert_eq!(r.setting("auto_heal", "health_below"), Some(42.into()));
         assert_eq!(std::fs::read_to_string(&path).expect("the file"), was);

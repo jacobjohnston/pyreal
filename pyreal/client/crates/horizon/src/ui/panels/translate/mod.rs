@@ -724,7 +724,7 @@ impl Translate {
         let row_h = ui.px(22.0);
         let dim = ui.style(Face::Narrow11, t.dim, 0.0);
         let note =
-            "Listen translates incoming messages. Send translates outgoing messages. Private channels start off.";
+            "Listen translates incoming messages. Send translates outgoing messages. Private channels are off by default.";
         ui.text_clipped(dim, area.x, area.y, ui.px(flat::ROW_H), note, area);
         let mut y = area.y + ui.px(flat::ROW_H) + gap;
         let keys = [
@@ -887,7 +887,7 @@ impl Translate {
                 "API Key",
                 &[
                     "Enter your own API key for the selected service. Pyreal does not include one.",
-                    "Pyreal keeps the key with your saved passwords, in your system's password store.",
+                    "Pyreal stores the API key in your system password store alongside saved passwords.",
                 ],
             );
         }

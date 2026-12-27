@@ -38,7 +38,7 @@ act = []
 [[expect]]
 about = "The run said why it stopped or did not start"
 who = "Marcus"
-chat = "the pack has no free slot for the"
+chat = "a free pack slot is required for the"
 at_least = 1
 
 [[expect]]

@@ -218,7 +218,7 @@ fn the_worlds_stamps_mark_each_groups_markers_by_their_bits() {
     assert_eq!(note(e, &state), None);
     assert_eq!(
         reward_line(e),
-        "7 more for the next reward from Sean the Speedy, at 10."
+        "Find 7 more markers to reach 10 and earn the next reward from Sean the Speedy."
     );
 }
 
@@ -228,7 +228,7 @@ fn nothing_is_found_before_the_world_says_so_and_the_tab_says_what_may_be_missin
     let h = session(None, &state);
     let e = &h.ui.windows.exploration;
     assert!(found(&h).is_empty());
-    assert!(note(e, &state).is_some_and(|n| n.contains("earlier finds may be missing")));
+    assert!(note(e, &state).is_some_and(|n| n.contains("Earlier discoveries may be missing")));
     let mut refused = world();
     refused.journal = Arc::new(pyreal_client_contract::journal::JournalView {
         quests_refused: true,
@@ -236,12 +236,12 @@ fn nothing_is_found_before_the_world_says_so_and_the_tab_says_what_may_be_missin
     })
     .as_ref()
     .clone();
-    assert!(note(e, &refused).is_some_and(|n| n.contains("does not tell Pyreal")));
+    assert!(note(e, &refused).is_some_and(|n| n.contains("does not report past discoveries")));
     // A world that answered, for a character who never met Sean.
     let new = told(world(), &[]);
     let h = session(None, &new);
     let e = &h.ui.windows.exploration;
-    assert!(note(e, &new).is_some_and(|n| n.starts_with("Talk to Sean the Speedy")));
+    assert!(note(e, &new).is_some_and(|n| n.starts_with("Speak to Sean the Speedy")));
 }
 
 #[test]
@@ -348,6 +348,65 @@ fn finds_are_kept_per_world_and_character_over_a_relog() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The places the world draws glowing: each marker found, one used in this session fresh, and none
+/// but this character's, or out of the world.
+#[test]
+fn the_markers_this_character_has_found_are_awake() {
+    let awake = |h: &Harness| -> Vec<(u32, bool)> {
+        let places = h.ui.windows.exploration.awake();
+        places.iter().map(|p| (p.cell, p.fresh)).collect()
+    };
+    let cell = |name: &str| MARKERS[marker(name)].cell;
+    let (holtburg, dryreach) = (cell("Holtburg"), cell("Dryreach"));
+    let mut h = session(None, &world());
+    assert!(awake(&h).is_empty(), "none is known yet");
+    // Found before, as the world's answer says; then one used now, and one found before unknown
+    // to Pyreal used again.
+    let state = told(world(), &[("explorationmarkersfoundingroupa", 1, 1023)]);
+    h.frame(&state);
+    assert_eq!(awake(&h), [(holtburg, false)]);
+    let used = |name, line| says(at_marker(state.clone(), marker(name), 1.0), &[(0, line)]);
+    h.frame(&used("Dryreach", FOUND));
+    assert_eq!(awake(&h), [(holtburg, false), (dryreach, true)]);
+    h.frame(&used("Egg Orchard", ALREADY));
+    let orchards = [0x002B_010C, 0x0064_010C, 0x00C8_010C].map(|c| (c, true));
+    assert_eq!(awake(&h)[2..], orchards);
+    // One the table doesn't have is where the character stood.
+    let mut off = state.clone();
+    (off.cell, off.local) = (Some(0xA9B4_0019), Some((84.0, 7.0, 94.0)));
+    h.frame(&says(off, &[(0, FOUND)]));
+    assert_eq!(awake(&h).last(), Some(&(0xA9B4_0019, true)));
+    let whole = awake(&h);
+    // Out to the character list and in again; then in as another character.
+    h.frame(&GameState {
+        in_world: false,
+        ..state.clone()
+    });
+    assert!(awake(&h).is_empty(), "nobody is in the world");
+    h.frame(&state);
+    assert_eq!(awake(&h), whole);
+    let other = GameState {
+        name: "Other".into(),
+        player_id: Some(ObjectId(0x5000_0002)),
+        ..world()
+    };
+    h.frame(&other);
+    assert!(awake(&h).is_empty(), "another character found none");
+}
+
+#[test]
+fn finds_kept_from_before_are_awake_and_not_fresh() {
+    let dir = scratch("awake");
+    let i = marker("Dryreach");
+    let mut h = session(Some(&dir), &world());
+    h.frame(&says(at_marker(world(), i, 1.0), &[(0, FOUND)]));
+    let h = session(Some(&dir), &world());
+    let awake: Vec<_> = h.ui.windows.exploration.awake().iter().collect();
+    assert_eq!(awake.len(), 1);
+    assert_eq!((awake[0].cell, awake[0].fresh), (MARKERS[i].cell, false));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn an_older_answer_keeps_a_find_made_since_and_a_new_one_is_the_worlds_word() {
     let group = "explorationmarkersfoundingroupa";
@@ -379,13 +438,13 @@ fn a_reward_waits_until_sean_gives_it() {
     let mut h = session(None, &state);
     assert_eq!(
         reward_line(&h.ui.windows.exploration),
-        "Sean the Speedy in Holtburg has a reward for you."
+        "Claim a reward from Sean the Speedy in Holtburg."
     );
     let line = "Sean the Speedy tells you, \"Congratulations! You found your first 10 Exploration Markers! Let's see, I have your reward right here.\"";
     h.frame(&says(state, &[(3, line)]));
     assert_eq!(
         reward_line(&h.ui.windows.exploration),
-        "10 more for the next reward from Sean the Speedy, at 20."
+        "Find 10 more markers to reach 20 and earn the next reward from Sean the Speedy."
     );
 }
 
@@ -401,7 +460,7 @@ fn a_find_the_world_counts_and_pyreal_cannot_place_is_said() {
     let h = session(None, &state);
     assert_eq!(
         note(&h.ui.windows.exploration, &state).as_deref(),
-        Some("This world counts 2 more finds that Pyreal can't place.")
+        Some("The server reports 2 additional discoveries that Pyreal cannot match to markers.")
     );
 }
 

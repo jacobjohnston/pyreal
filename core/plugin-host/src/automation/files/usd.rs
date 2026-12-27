@@ -763,7 +763,7 @@ pub const DEBUFF_COLUMNS: [(&str, &str); 11] = [
 ];
 
 /// Why a spell or a kept-buffed item isn't carried.
-const NO_SPELL: &str = "This world has no spell of that number";
+const NO_SPELL: &str = "This spell ID is unavailable on this server";
 
 /// VTank's damage type numbers, as RynthSuite's importer reads them (8, auto, is the one the
 /// published profiles show); any other number is auto.
@@ -1033,7 +1033,7 @@ fn monsters(b: &mut Bundle, t: &Table, names: &dyn WorldNames) {
             b.leave_out(format!("{what} on {n} monster {rules}"), why);
         }
     };
-    let why = "The character isn't carrying the item, and the file only has its number";
+    let why = "The profile contains only the item ID and the character is not carrying the item";
     note(weapons, "WeaponToUse", why);
     note(offhands, "SecondaryEquip", why);
 }
@@ -1095,10 +1095,10 @@ fn settings(b: &mut Bundle, t: &Table) {
             b.options.push((*n).to_owned());
         } else if name.eq_ignore_ascii_case("EnableMeta") {
             if value.as_bool() == Some(true) {
-                b.leave_out(name, "An import never turns a meta on");
+                b.leave_out(name, "Importing a profile does not enable a meta");
             }
         } else if is_vtank_option(&name) {
-            b.leave_out(name, "Pyreal has no setting for this Virindi Tank option");
+            b.leave_out(name, "Pyreal does not support this Virindi Tank option");
         } else {
             b.leave_out(name, "This isn't a Virindi Tank option Pyreal knows");
         }

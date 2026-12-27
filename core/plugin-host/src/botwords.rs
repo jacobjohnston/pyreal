@@ -284,13 +284,7 @@ pub enum LootWord {
 }
 
 /// The words answered typed, as `/ra help` lists them, a line for each kind.
-const ANSWERED: &str = "Automation: /vt and /ra start, stop and pause, /ra panic, /ra why, /ra help, /ra timed, /vt opt set and get.
-Combat and buffs: /ra combat, /vt setattackbar, /ra petelement, /ra pets, /ra ammo, /vt forcebuff, /vt cancelforcebuff, /ra buff skipped, /ra recharge, /ra norecharge, /ra heal, /ra stam, /ra mana, /ra healothers.
-Moving: /ra follow, /ub follow, /ra hunt, /vt nav load, /vt reverseroute, /ra nav, /ra navtrail, /ra navrec, /ra dunnav-explore, /ra dunnav-patrol, /ra dunnav, /ra dunnav-to, /ra dunhunt, /ra dunroute, /ra dunpatrol-save, /ra hazard, /ra navprio, /ub portal.
-Items: /vt loot load, /ra loot, /ra lootname, /ra groundloot, /ra itemtool, /ra aetheria, /ra autocram, /ra autostack, /ra autosalvage, /ub autosalvage, /ra salvstate, /ra kits, /ra tinker, /ra autoconfirm, /ra scribe, /ub autovendor, /ub vendor, /ra tradeshop, /ra autotrade, /ub autotrade, /ub give, /ub count.
-Metas: /vt meta load, /vt setmetastate, /ra metamgr, /ub mexec, /ub delay, /ub prepclick.
-Windows and lists: /ra find, /ra ginv, /ra translate, /ra mobwhere, /ra xp, /ra fellow.
-As in Mag-Tools, /mt and /ub with use, select, cast, face, jump, loot, drop or give and a name.";
+const ANSWERED: &str = "Automation: /vt and /ra start, stop and pause, /ra panic, /ra why, /ra help, /ra timed, /vt opt set and get.\nCombat and buffs: /ra combat, /vt setattackbar, /ra petelement, /ra pets, /ra ammo, /vt forcebuff, /vt cancelforcebuff, /ra buff skipped, /ra recharge, /ra norecharge, /ra heal, /ra stam, /ra mana, /ra healothers.\nNavigation: /ra follow, /ub follow, /ra hunt, /vt nav load, /vt reverseroute, /ra nav, /ra navtrail, /ra navrec, /ra dunnav-explore, /ra dunnav-patrol, /ra dunnav, /ra dunnav-to, /ra dunhunt, /ra dunroute, /ra dunpatrol-save, /ra hazard, /ra navprio, /ub portal.\nItems: /vt loot load, /ra loot, /ra lootname, /ra groundloot, /ra itemtool, /ra aetheria, /ra autocram, /ra autostack, /ra autosalvage, /ub autosalvage, /ra salvstate, /ra kits, /ra tinker, /ra autoconfirm, /ra scribe, /ub autovendor, /ub vendor, /ra tradeshop, /ra autotrade, /ub autotrade, /ub give, /ub count.\nMetas: /vt meta load, /vt setmetastate, /ra metamgr, /ub mexec, /ub delay, /ub prepclick.\nWindows and lists: /ra find, /ra ginv, /ra translate, /ra mobwhere, /ra xp, /ra fellow.\nUse /mt or /ub followed by use, select, cast, face, jump, loot, drop or give and a name.";
 
 /// What `/ra help` says.
 #[must_use]
@@ -532,8 +526,8 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
                 (_, "" | "status") => vt(format!("opt get {option}")),
                 ("meta", "load") if !rest.is_empty() => vt(format!("meta load {rest}")),
                 ("meta", "state") if !rest.is_empty() => vt(format!("setmetastate {rest}")),
-                ("meta", _) => Err("/ub meta on, off, status, load <name> or state <name>.".into()),
-                (f, _) => Err(format!("/ub {f} on, off or status.")),
+                ("meta", _) => Err("Usage: /ub meta on|off|status|load <name>|state <name>".into()),
+                (f, _) => Err(format!("Usage: /ub {f} on|off|status")),
             }
         }
         ("vt" | "mt" | "ub", "opt") => {
@@ -577,7 +571,7 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
             "" => Ok(Word::ReverseRoute(None)),
             "true" | "on" | "yes" | "1" => Ok(Word::ReverseRoute(Some(true))),
             "false" | "off" | "no" | "0" => Ok(Word::ReverseRoute(Some(false))),
-            _ => Err("/vt reverseroute, or /vt reverseroute true or false.".into()),
+            _ => Err("Usage: /vt reverseroute [true|false]".into()),
         },
         ("vt", "reverseroutequery") => Ok(Word::RouteWay),
         ("vt", "nav") if w(1) == "load" => {
@@ -603,10 +597,10 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
             Ok(Word::MetaLine(format!("/{verb} {}", words.join(" "))))
         }
         _ => Err(format!(
-            "The client's automation doesn't answer /{verb} {}. Type /ra help for its words.",
+            "Unknown automation command /{verb} {}. Enter /ra help for available commands.",
             words.join(" ")
         )
-        .replace(" . Type", ". Type")),
+        .replace(" . Enter", ". Enter")),
     }
 }
 
@@ -1283,7 +1277,7 @@ mod tests {
         );
         let e = read("ra", &words("")).expect_err("no word");
         assert!(
-            e.starts_with("The client's automation doesn't answer /ra. Type /ra help"),
+            e.starts_with("Unknown automation command /ra. Enter /ra help"),
             "{e}"
         );
         let e = read("vt", &words("opt set EnableFlying true")).expect_err("unknown");

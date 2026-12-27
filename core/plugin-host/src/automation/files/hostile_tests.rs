@@ -347,12 +347,18 @@ fn a_meta_of_views_that_are_never_closed_reads_soon() {
 #[test]
 fn a_rule_with_nothing_after_its_if_or_do_is_refused() {
     for (rule, why) in [
-        ("\tIF:\n\t\tDO:\tNone\n", "line 2: an IF: with no condition"),
+        (
+            "\tIF:\n\t\tDO:\tNone\n",
+            "line 2: missing condition after IF:",
+        ),
         (
             "\tIF:\t~~ later\n\t\tDO:\tNone\n",
-            "line 2: an IF: with no condition",
+            "line 2: missing condition after IF:",
         ),
-        ("\tIF:\tAlways\n\t\tDO:\n", "line 3: a DO: with no action"),
+        (
+            "\tIF:\tAlways\n\t\tDO:\n",
+            "line 3: missing action after DO:",
+        ),
     ] {
         let text = format!("STATE: {{A}} ~~ {{\n{rule}~~ }}\n");
         let read = crate::automation::metas::parse(&text);

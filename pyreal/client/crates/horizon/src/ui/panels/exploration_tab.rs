@@ -17,15 +17,15 @@ use crate::ui::waypoint::{distance_text, Waypoint};
 use crate::ui::Outcome;
 
 /// What a found marker the list doesn't have is called.
-const UNLISTED: &str = "Marker not on this list";
+const UNLISTED: &str = "Marker not listed";
 const SHOW_ON_MAP: &str = "Show on Map";
-const SHOW_SAYS: &str = "Opens the Map at this marker.";
-const SHOW_WAY_IN_SAYS: &str = "Opens the Map at the way into this marker's dungeon.";
+const SHOW_SAYS: &str = "Center the map on this marker.";
+const SHOW_WAY_IN_SAYS: &str = "Show the dungeon entrance for this marker on the map.";
 /// The tab's foot, on what the world has said.
-const NOT_READ: &str = "Your finds have not been read from this world yet, so earlier finds may be missing. Refresh on the Timers tab reads them.";
-const NOT_TOLD: &str = "This world does not tell Pyreal which markers you found before. The tab marks those you use while playing with Pyreal, so earlier finds may be missing.";
+const NOT_READ: &str = "Earlier discoveries may be missing until Pyreal receives your quest history. Select Refresh on the Timers tab.";
+const NOT_TOLD: &str = "This server does not report past discoveries. Pyreal records markers you use while playing, so earlier discoveries may be missing.";
 const MEET_SEAN: &str =
-    "Talk to Sean the Speedy in Holtburg first. Markers only count once you have.";
+    "Speak to Sean the Speedy in Holtburg before visiting markers. Discoveries count only after that conversation.";
 
 /// Which markers are listed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -148,13 +148,14 @@ pub fn rows(found: &Exploration, shown: Shown, sort: Sort, here: Option<(f64, f6
 pub fn reward_line(found: &Exploration) -> String {
     let n = found.towards_rewards();
     if found.reward_waits() {
-        "Sean the Speedy in Holtburg has a reward for you.".to_owned()
+        "Claim a reward from Sean the Speedy in Holtburg.".to_owned()
     } else if n >= 100 {
-        "You have found enough for all of Sean the Speedy's rewards.".to_owned()
+        "You have found enough markers to earn all rewards from Sean the Speedy.".to_owned()
     } else {
         let more = REWARD_EVERY - n % REWARD_EVERY;
+        let markers = if more == 1 { "marker" } else { "markers" };
         format!(
-            "{more} more for the next reward from Sean the Speedy, at {}.",
+            "Find {more} more {markers} to reach {} and earn the next reward from Sean the Speedy.",
             n + more
         )
     }
@@ -196,9 +197,12 @@ pub fn note(found: &Exploration, state: &GameState) -> Option<String> {
             Some(MEET_SEAN.to_owned())
         }
         0 => None,
-        1 => Some("This world counts 1 more find that Pyreal can't place.".to_owned()),
+        1 => Some(
+            "The server reports one additional discovery that Pyreal cannot match to a marker."
+                .to_owned(),
+        ),
         n => Some(format!(
-            "This world counts {n} more finds that Pyreal can't place."
+            "The server reports {n} additional discoveries that Pyreal cannot match to markers."
         )),
     }
 }
@@ -312,7 +316,7 @@ impl Windows {
             let words = if view.shown == Shown::Found {
                 "No markers found yet."
             } else {
-                "You have found all the markers on this list."
+                "All markers on this list have been found."
             };
             p.text_in(&dim, list, Align::Centre, words);
         }
@@ -358,7 +362,7 @@ impl Windows {
                 if ctx.input.hover(&theme) {
                     self.tip = Some((
                         t.to_owned(),
-                        vec!["Finding the five markers of this title earns it.".to_owned()],
+                        vec!["Find all five markers for this title to earn it.".to_owned()],
                     ));
                 }
             }
@@ -375,7 +379,7 @@ impl Windows {
             }
             if row.in_dungeon && ctx.input.hover(&at) {
                 let line = if row.at.is_some() {
-                    "This marker is inside a dungeon. The location is the way in."
+                    "This marker is inside a dungeon. The coordinates indicate the dungeon entrance."
                 } else {
                     "You found this marker inside a dungeon."
                 };

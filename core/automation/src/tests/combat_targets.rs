@@ -68,7 +68,7 @@ fn only_monsters_in_sight_are_fought() {
         .unwrap_or_default();
     assert_eq!(
         row.doing.as_deref(),
-        Some("A monster in range is out of sight.")
+        Some("One monster in range is out of sight.")
     );
 }
 

@@ -343,7 +343,7 @@ fn a_damaged_settings_file_goes_back_to_its_backup_copy_and_chat_says_so() {
     std::fs::write(&path, "").expect("emptied");
     run.log_on("Alba");
     run.advance(1.0);
-    let said = "Your settings file Alba.toml could not be read, so its backup copy was put back.";
+    let said = "Pyreal could not read Alba.toml and restored the backup.";
     let printed = run.printed();
     assert!(printed.iter().any(|l| l.contains(said)), "{printed:?}");
     assert!(on(&mut run).contains(&BotFeature::Vitals));
@@ -405,7 +405,7 @@ fn starts_on_login(run: &mut PluginRun) {
 }
 
 const AT_LOGIN: &str =
-    "Automation is paused at login. Press Start to go on, or turn on Start Macro On Login.";
+    "Automation is paused at login. Select Start to resume or enable Start Macro On Login for future sessions.";
 
 #[test]
 fn a_character_logs_in_with_its_features_on_and_the_macro_paused_until_start() {
@@ -1327,4 +1327,36 @@ fn crafting_cut_short_uses_nothing_more() {
             dir.cleanup().expect("cleaned up");
         }
     }
+}
+
+/// A reconnect's hold, for the one login: whatever starts by itself waits for Start.
+#[test]
+fn a_hold_at_login_waits_for_start_whatever_starts_by_itself() {
+    const HELD: &str = "Held for the test.";
+    let (mut run, mut dir) = rig("kept-login-hold");
+    starts_on_login(&mut run);
+    running(&mut run);
+    run.host().hold_automation_at_login(Some(HELD.to_owned()));
+    relog(&mut run, "Alba");
+    back_paused(&mut run, HELD);
+    // Start goes on with all of it, and the next login starts by itself again.
+    ask(&mut run, Ask::Resume);
+    assert_eq!(phase(&mut run), Phase::Running);
+    relog(&mut run, "Alba");
+    assert_eq!(phase(&mut run), Phase::Running);
+    // Hunt On Login is held too.
+    run.host().set_where_to_hunt(WhereToHunt {
+        on_login: true,
+        ..WhereToHunt::default()
+    });
+    run.host().hold_automation_at_login(Some(HELD.to_owned()));
+    relog(&mut run, "Alba");
+    assert_eq!(phase(&mut run), Phase::Paused { until: None });
+    assert!(!on(&mut run).contains(&BotFeature::CombatRoam));
+    // A hold taken back holds nothing.
+    run.host().hold_automation_at_login(Some(HELD.to_owned()));
+    run.host().hold_automation_at_login(None);
+    relog(&mut run, "Alba");
+    assert_eq!(phase(&mut run), Phase::Running);
+    dir.cleanup().expect("cleaned up");
 }

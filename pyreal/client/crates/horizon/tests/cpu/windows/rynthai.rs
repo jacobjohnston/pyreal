@@ -3066,10 +3066,7 @@ fn the_outdoor_hunt_window_says_the_dungeon_patrol_hunts_while_it_runs_in_a_dung
     route_walk(&mut h, true);
     h.frame(&state);
     let texts = h.ui.windows.rynthai.state.texts.clone();
-    for t in [
-        "STOP HUNTING",
-        "The Dungeon Patrol is hunting this dungeon.",
-    ] {
+    for t in ["STOP HUNTING", "Dungeon Patrol is active in this dungeon."] {
         assert!(texts.iter().any(|x| x == t), "{t} is not drawn: {texts:?}");
     }
     assert!(

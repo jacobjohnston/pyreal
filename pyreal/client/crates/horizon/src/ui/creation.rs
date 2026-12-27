@@ -26,8 +26,6 @@ use crate::ui::Outcome;
 
 /// The way the model first faces, in degrees: three-quarters on.
 pub const HEADING: f32 = 150.0;
-/// How far the model turns for each point the pointer is dragged across it, in degrees.
-const TURN_DEGREES_PER_POINT: f32 = 0.6;
 
 /// The wizard's window's size, in layout units: the room its title bar keeps over its contents
 /// and bottom frame.
@@ -161,10 +159,8 @@ pub struct Creation {
     features: EraFeatures,
     /// Where the model is shown this frame.
     pub preview: Option<Rect>,
-    /// The way the model faces, in degrees, turned by dragging it.
-    pub heading: f32,
-    /// Where the pointer was last frame while the model is being turned.
-    turning: Option<f32>,
+    /// The way the model faces, turned by dragging it.
+    pub turn: crate::ui::turn::Turn,
     /// Asked to spend the attribute credits left before creating.
     confirm_unspent: bool,
     /// Warned that the skill credits left are lost, on a world where they are.
@@ -365,8 +361,7 @@ impl Creation {
             era: EraId::default(),
             features: EraFeatures::ALL,
             preview: None,
-            heading: HEADING,
-            turning: None,
+            turn: crate::ui::turn::Turn::default(),
             confirm_unspent: false,
             confirm_lost_skills: false,
             tod: account_has_tod,
@@ -482,30 +477,13 @@ impl Creation {
     /// Turn the model by dragging it, and say so under it.
     fn turn(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>, preview: Rect) {
         let k = p.scale;
-        let x = ctx.input.mouse.0;
-        // Over the model the pointer is the interface's, before the press as well: a press the
-        // interface doesn't keep goes on to the game's camera, which holds the pointer still.
-        let over = ctx.over(&preview);
-        if ctx.input.pressed[0] && over {
-            self.turning = Some(x);
-            ctx.input.captured = true;
-        }
-        if let Some(from) = self.turning {
-            if ctx.input.down[0] {
-                // The model turns the way the pointer pulls its front: a drag to the right
-                // brings its face round to the right, which is a smaller heading.
-                self.heading = (self.heading - (x - from) * TURN_DEGREES_PER_POINT / k) % 360.0;
-                self.turning = Some(x);
-            } else {
-                self.turning = None;
-            }
-        }
+        self.turn.step(ctx, k, preview, 0, true);
         let hint = TextStyle::new(Family::Body, 12.0, 0xC0E0_E0E0).edge(0xFF00_0000);
         p.text_in(
             &hint,
             Rect::new(preview.x, preview.bottom() + 6.0 * k, preview.w, 18.0 * k),
             Align::Centre,
-            "Drag to turn",
+            crate::ui::turn::HINT,
         );
     }
 
@@ -2713,7 +2691,11 @@ pub(crate) mod tests {
         for _ in 0..120 {
             turn_frame(&mut c, &mut input);
         }
-        assert_eq!(c.heading, HEADING, "left alone, it does not turn");
+        assert_eq!(
+            c.turn.heading(HEADING),
+            HEADING,
+            "left alone, it does not turn"
+        );
         input.pressed[0] = true;
         input.down[0] = true;
         turn_frame(&mut c, &mut input);
@@ -2721,14 +2703,17 @@ pub(crate) mod tests {
         input.mouse = (200.0, 300.0);
         turn_frame(&mut c, &mut input);
         // A drag to the right turns its front to the right.
-        assert!((c.heading - (HEADING - 50.0 * TURN_DEGREES_PER_POINT)).abs() < 1e-3);
+        assert!(
+            (c.turn.heading(HEADING) - (HEADING - 50.0 * crate::ui::turn::DEGREES_PER_POINT)).abs()
+                < 1e-3
+        );
         // Let go, and moving the pointer turns it no further.
         input.down[0] = false;
         turn_frame(&mut c, &mut input);
-        let held = c.heading;
+        let held = c.turn.turned;
         input.mouse = (260.0, 300.0);
         turn_frame(&mut c, &mut input);
-        assert_eq!(c.heading, held);
+        assert_eq!(c.turn.turned, held);
     }
 
     #[test]

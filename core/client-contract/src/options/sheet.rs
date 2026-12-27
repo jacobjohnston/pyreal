@@ -986,8 +986,8 @@ const CLIENT: [Heading; 10] = [
                 Impact::None,
                 pref(
                     super::background::CAPTION,
-                    Value::Check(crate::options::names::DISPLAY_SLOW_DOWN_IN_BACKGROUND),
-                    Bool(super::background::DEFAULT),
+                    Value::Menu(crate::options::names::DISPLAY_SLOW_DOWN_IN_BACKGROUND),
+                    Int(super::background::DEFAULT),
                 ),
             ),
             fidelity_box(4, Impact::Medium),

@@ -103,7 +103,7 @@ mod tests {
         assert_eq!(around, [(-1, 0), (0, -1), (0, 1), (1, 0)]);
     }
 
-    /// At 100%, 125% and 150%, and shrunk to fit a short window, text is drawn from the font's
+    /// At 100% to 175%, and shrunk to fit a short window, text is drawn from the font's
     /// own glyphs unscaled, each texel on one pixel: every glyph as many pixels as it has texels,
     /// on whole pixels, wherever the line was asked to start. (The font holds every whole size
     /// these ask for.)
@@ -116,7 +116,7 @@ mod tests {
             TextStyle::new(Family::BarNumbers, 20.0, 0xFFFF_FFFF),
             TextStyle::new(Family::Numerals, 12.0, 0xFFFF_FFFF).tracking(4.0),
         ];
-        for scale in [1.0, 1017.0 / 1080.0, 1.25, 1.5] {
+        for scale in [1.0, 1017.0 / 1080.0, 1.25, 1.5, 1.75] {
             for style in &styles {
                 let mut list = DrawList::default();
                 let mut p = Painter {

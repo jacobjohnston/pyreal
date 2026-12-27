@@ -387,7 +387,7 @@ fn a_full_main_pack_sends_the_corpses_items_to_a_side_pack_or_waits_for_room() {
     let left = |h: &Hunt| h.corpse.as_ref().map_or(0, |c| c.1.len());
     assert_eq!(left(&h), CORPSE_ITEMS.len() - 1, "{:#?}", h.log());
     assert_eq!(h.away.recovering(), Recovering::Hunting);
-    let said = "The packs are full.";
+    let said = "Your packs are full.";
     assert!(h.log().iter().any(|l| l.contains(said)), "{:#?}", h.log());
     // Room again, with the corpse in view.
     h.used = 20;
@@ -414,7 +414,7 @@ fn a_corpse_with_no_way_to_it_is_left_and_the_hunt_is_gone_back_to() {
     assert!(
         has(
             &h,
-            "Death recovery: The corpse was left because no way there was found, 6 times"
+            "Death recovery: The corpse was left because no route was found, 6 times"
         ),
         "{:#?}",
         h.log()
@@ -470,7 +470,10 @@ fn a_cut_walk_or_an_item_refused_does_not_leave_the_rest_of_the_corpse() {
     let left = h.corpse.as_ref().map(|c| c.1.clone());
     assert_eq!(left, Some(vec![CORPSE_ITEMS[0]]), "{:#?}", h.log());
     assert!(
-        has(&h, "Took 2 items back from the corpse. 1 is still in it"),
+        has(
+            &h,
+            "Took 2 items back from the corpse. One item remains on the corpse"
+        ),
         "{:#?}",
         h.log()
     );
@@ -550,11 +553,11 @@ fn a_monster_in_the_way_that_nothing_fights_holds_the_corpse_up_for_a_moment_onl
     });
     for _ in 0..1200 {
         h.run(1);
-        if has(&h, "A monster is in the way to the corpse") {
+        if has(&h, "Attacking the monster blocking the path to your corpse") {
             break;
         }
     }
-    assert!(h.in_the_way.is_some() && has(&h, "A monster is in the way"));
+    assert!(h.in_the_way.is_some() && has(&h, "Attacking the monster"));
     // It moves aside.
     let before = patrolled.get();
     h.run_for(1.0);
@@ -693,10 +696,7 @@ fn the_corpse_is_left_as_set_and_when_it_is_not_found() {
     h.run_for(20.0);
     h.die("Drudge Skulker");
     h.run_for(120.0);
-    assert!(has(
-        &h,
-        "Corpse recovery: Skipped according to the current settings."
-    ));
+    assert!(has(&h, "Corpse recovery: Skipped by the current settings."));
     assert!(!h
         .commands()
         .iter()

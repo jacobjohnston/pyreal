@@ -6,6 +6,7 @@
 //! ([`input::InputFrame`]), and what the player did comes back as requests the shell hands to the
 //! runtime ([`Outcome`]).
 
+pub mod activity;
 pub mod appraisals;
 pub mod auto_assess;
 pub mod awareness;
@@ -14,6 +15,7 @@ pub mod chat;
 pub mod clients;
 pub mod colours;
 pub mod combat_numbers;
+pub mod command_suggestions;
 pub mod corpse;
 pub mod creation;
 pub mod death_recap;
@@ -28,6 +30,7 @@ pub mod hide;
 pub mod hotkeys;
 pub mod hud;
 pub mod input;
+pub mod item_notes;
 pub mod kit;
 pub mod layout;
 pub mod low_health;
@@ -41,7 +44,10 @@ pub mod plates;
 pub mod plugins;
 pub mod pregame;
 pub mod procs;
+pub mod quest_marks;
 pub mod quiet;
+pub mod receding;
+pub mod release_notes;
 pub mod scheme;
 pub mod sense;
 pub mod session_rates;
@@ -49,6 +55,7 @@ pub mod spawns;
 pub mod spell_places;
 pub mod surface;
 pub mod travel;
+pub mod turn;
 pub mod waypoint;
 pub mod worlds;
 
@@ -285,8 +292,13 @@ pub struct HorizonUi {
     pub worlds: worlds::Worlds,
     /// The waypoint's ring the world is asked to lay round the player this frame.
     pub waypoint_ring: Option<pyreal_client_contract::overlay::WaypointRing>,
+    /// The waypoint's beacon the world is asked to stand at the waypoint this frame.
+    pub waypoint_beacon: Option<pyreal_client_contract::overlay::WaypointBeacon>,
     /// When the player hid the interface with Hide Interface, while it is hidden.
     pub hidden: Option<f64>,
+    /// How many frames the session's end has stood, and the server log-offs already said.
+    disconnect_frames: u32,
+    server_log_offs_said: u32,
 }
 
 /// The map's places as the plugins read them.
@@ -419,6 +431,7 @@ impl HorizonUi {
             None => String::new(),
         };
         self.windows.options_page.waypoint_style = self.options.waypoint_style;
+        self.windows.options_page.waypoint_beacon = self.options.waypoint_beacon;
         self.windows.options_page.distance_units = self.options.distance_units;
         self.windows.options_page.nav_marks = self.options.nav_marks;
         self.windows.options_page.rynth_colours = self.options.rynth_colours;
@@ -448,11 +461,15 @@ impl HorizonUi {
         } else {
             waypoints.load_for(self.hud.settings_dir.as_deref(), &who);
         }
-        // The corpse marker follows the character's deaths and its corpse.
+        // The corpse markers follow the character's deaths and corpses.
         if state.in_world && state.explore.is_none() {
-            let seen = corpse::Seen::of(state, self.windows.death_recap.last.as_ref(), self.time);
+            let deaths = &mut self.windows.death_recap;
+            let seen = corpse::Seen::of(state, deaths.fresh(self.time, death_recap::LOSS_SECONDS));
             let news = waypoints.corpse.follow(&seen, self.time);
-            if let Some(line) = news.and_then(corpse::CorpseNews::line) {
+            deaths.follow_corpses(&news, &waypoints.corpse);
+            let mut lines: Vec<_> = news.iter().filter_map(|(n, _)| n.line()).collect();
+            lines.dedup();
+            for line in lines {
                 out.requests.push(UiRequest::DisplayChatText {
                     feedback: pyreal_client_contract::feedback::Feedback::LOCAL,
                     channel: pyreal_client_model::chat::text_type::DEFAULT,
@@ -463,6 +480,7 @@ impl HorizonUi {
             waypoints.corpse.out_of_world();
         }
         self.waypoint_ring = None;
+        self.waypoint_beacon = None;
         let Some(here) = state.here.filter(|_| !who.is_empty() && !state.teleporting) else {
             return;
         };
@@ -488,6 +506,12 @@ impl HorizonUi {
                 });
             }
         }
+        // The beacon stands at the waypoint itself, whatever step of a route is walked to.
+        self.waypoint_beacon = waypoints
+            .active
+            .as_ref()
+            .filter(|_| waypoint::outdoors(state))
+            .and_then(|w| w.beacon(self.options.waypoint_beacon));
         // The ring points where the radar's arrow and the Navigation card's compass do.
         let Some((bearing, _)) =
             waypoint::target(self.hud.nav_card.as_ref(), state, waypoints.active.as_ref())
@@ -523,6 +547,7 @@ impl HorizonUi {
         windows.vendor_terms = options.vendor_terms;
         windows.monster_weaknesses = options.monster_weaknesses;
         windows.corpse_loot = options.corpse_loot;
+        windows.learned_spell_opens = options.learned_spell_opens;
         for w in &options.open {
             windows.open_by_name(w);
         }
@@ -565,7 +590,10 @@ impl HorizonUi {
             front_door_requests: Vec::new(),
             worlds: worlds::Worlds::default(),
             waypoint_ring: None,
+            waypoint_beacon: None,
             hidden: None,
+            disconnect_frames: 0,
+            server_log_offs_said: 0,
         }
     }
 
@@ -641,10 +669,16 @@ impl HorizonUi {
         let mut out = Outcome::default();
         // The world's own state, never the sample player's, and whether or not the chat is drawn.
         self.hud.log.look.clone_from(&self.options.chat_look);
+        let page = &mut self.windows.options_page;
+        page.chat_look.clone_from(&self.options.chat_look);
         self.hud.log.follow_world(world, self.time, &mut out);
         self.low_power.note_chat(&world.new_chat, world.wall);
         // The death recap keeps the hits taken, and opens the Journal at its Deaths tab on a death
         // unless the setting says not. The corpse marker reads what the death cost from it.
+        if state.in_world && state.explore.is_none() {
+            self.windows
+                .load_deaths(self.hud.settings_dir.as_deref(), state);
+        }
         if self.windows.death_recap.follow(state, self.time) {
             self.windows
                 .death_came(self.options.death_recap_opens, self.time);
@@ -652,6 +686,8 @@ impl HorizonUi {
         self.follow_waypoint(state, &mut out);
         self.windows
             .follow_dreamweave(state, self.hud.settings_dir.as_deref(), &mut out);
+        self.hud
+            .follow_activity(state, &mut self.windows, self.time, &mut out);
         self.windows.navigate.controls.clear();
         self.windows.navigate.texts.clear();
         self.windows
@@ -716,6 +752,8 @@ impl HorizonUi {
             if self.windows.exploration_shown {
                 self.windows.exploration.load_for(dir, state);
                 self.windows.exploration.follow(state);
+            } else {
+                self.windows.exploration.left_world();
             }
             self.windows
                 .sort_rules
@@ -748,6 +786,7 @@ impl HorizonUi {
         } else {
             self.windows.marks.left_world();
             self.windows.monsters.left_world();
+            self.windows.exploration.left_world();
             self.windows.keep_places_now();
         }
         // The scripted steps: the first three seconds into the world, then one every two.
@@ -792,6 +831,17 @@ impl HorizonUi {
         // presses on them: nothing under them takes one first. While the dialog is up, Escape is
         // its own: it refuses it.
         let (mx, my) = ctx.input.mouse;
+        // The reconnect box takes the presses and the keys: nothing under it takes one first.
+        let reconnect = self.front_door.as_ref().and_then(|d| d.reconnect.clone());
+        let held_for_reconnect = reconnect.is_some().then(|| {
+            let i = &mut ctx.input;
+            (
+                std::mem::take(&mut i.pressed),
+                std::mem::take(&mut i.released),
+                std::mem::take(&mut i.keys),
+                std::mem::take(&mut i.actions),
+            )
+        });
         let seat = &self.windows.plugins;
         let asked = state.host_question.is_some() && seat.host.asking.id().is_some();
         // A hidden interface's plugin windows take nothing; the host's question still does.
@@ -1069,6 +1119,7 @@ impl HorizonUi {
                 // The log window's popped-out tabs are over the HUD too.
                 ctx.input.occluders.extend(self.hud.log.popped_rects());
                 ctx.input.occluders.extend(self.hud.log.menu_rect());
+                ctx.input.occluders.extend(self.hud.log.suggested_rect());
                 // An open plugin choice's list is over it too. A plugin's HUD is not: the HUD's
                 // own elements and controls take the pointer under one.
                 ctx.input
@@ -1139,6 +1190,7 @@ impl HorizonUi {
                 self.windows.options_page.assess_on_hover = self.options.assess_on_hover;
                 self.windows.options_page.assess_looted = self.options.assess_looted;
                 self.windows.options_page.character_backup = self.options.character_backup;
+                self.windows.options_page.reconnect = self.options.reconnect;
                 self.windows.compare_worn = self.options.compare_worn;
                 self.hud.keep_spells_lit = !self.options.spell_dimming;
                 self.windows.options_page.spell_dimming = self.options.spell_dimming;
@@ -1162,6 +1214,8 @@ impl HorizonUi {
                 self.windows.options_page.monster_weaknesses = self.options.monster_weaknesses;
                 self.windows.corpse_loot = self.options.corpse_loot;
                 self.windows.options_page.corpse_loot = self.options.corpse_loot;
+                self.windows.learned_spell_opens = self.options.learned_spell_opens;
+                self.windows.options_page.learned_spell_opens = self.options.learned_spell_opens;
                 self.windows.options_page.announce_places = self.options.announce_places;
                 self.windows.show_item_counts = self.options.item_counts;
                 self.windows.sort_loot = self.options.sort_loot;
@@ -1172,20 +1226,26 @@ impl HorizonUi {
                 self.windows.options_page.low_health = self.options.low_health;
                 self.windows.options_page.death_recap_opens = self.options.death_recap_opens;
                 self.hud.spell_rows = self.options.spell_rows;
+                self.hud.action_rows = self.options.action_rows;
                 self.hud.status_style = self.options.status_style;
+                self.hud.party_size = self.options.party_size;
                 self.hud.combat_numbers.switches = self.options.combat_numbers;
                 self.windows.options_page.combat_numbers = self.options.combat_numbers;
                 self.windows.options_page.status_style = self.options.status_style;
+                self.windows.options_page.party_size = self.options.party_size;
                 self.windows.options_page.colour_scheme = self.options.colour_scheme;
                 self.windows.options_page.allow_popouts = self.options.allow_popouts;
                 self.windows.options_page.remember_windows = self.options.remember_windows;
                 self.windows.options_page.waypoint_style = self.options.waypoint_style;
+                self.windows.options_page.waypoint_beacon = self.options.waypoint_beacon;
                 self.windows.options_page.distance_units = self.options.distance_units;
                 self.windows.options_page.nav_marks = self.options.nav_marks;
                 self.windows.options_page.rynth_colours = self.options.rynth_colours;
                 self.windows.options_page.land_view = self.options.land_view;
                 self.hud.waypoint_style = self.options.waypoint_style;
                 self.hud.awareness = self.options.awareness;
+                // Under Show DreamWeave Interface, as the quest markers are.
+                self.hud.awareness.all_debuffs &= self.options.server_interfaces;
                 self.windows.options_page.awareness = self.options.awareness;
                 self.windows.options_page.chat = self.hud.log.tabs.clone();
                 self.windows
@@ -1200,6 +1260,7 @@ impl HorizonUi {
                 self.windows.options_page.key_layout = self.options.key_layout_in_effect();
                 self.windows.options_page.inverted_camera_keys = self.options.inverted_camera_keys;
                 self.hud.log.style = self.options.chat_style;
+                self.hud.log.server_commands = self.windows.dreamweave.commands.clone();
                 self.windows
                     .options_page
                     .chat_look
@@ -1233,6 +1294,9 @@ impl HorizonUi {
                 self.hud.layout_overlay(&mut p, &mut ctx, &mut self.windows);
                 if let Some(n) = self.hud.rows_saved.take() {
                     out.settings.push(("spell-rows".into(), n.to_string()));
+                }
+                if let Some(n) = self.hud.action_rows_saved.take() {
+                    out.settings.push(("action-rows".into(), n.to_string()));
                 }
                 self.windows.party_bars = !self.hud.retail_hidden.contains("party");
                 self.windows
@@ -1398,7 +1462,7 @@ impl HorizonUi {
                 drag_step(
                     &mut p,
                     &mut ctx,
-                    &self.hud.drop_slots,
+                    (&self.hud.drop_slots, &self.hud.named),
                     part,
                     &group,
                     &mut out,
@@ -1451,24 +1515,68 @@ impl HorizonUi {
         if let Some(since) = self.hidden {
             hide::draw_notice(&mut p, state.key_bindings.as_ref(), since, self.time);
         }
-        if state.disconnected {
-            let text = state
-                .failure
-                .clone()
-                .unwrap_or_else(|| "The connection to the server was lost.".to_owned());
-            // With the screens before any world, back to the world list; else the run ends.
-            let way = if self.front_door.is_some() {
-                "OK"
+        if let Some(r) = reconnect {
+            use crate::front_door::ReconnectAsk;
+            self.disconnect_frames = 0;
+            if let Some((pressed, released, keys, actions)) = held_for_reconnect {
+                let i = &mut ctx.input;
+                (i.pressed, i.released, i.keys, i.actions) = (pressed, released, keys, actions);
+            }
+            let asks: &[(&str, ReconnectAsk)] = if !r.trying {
+                &[("OK", ReconnectAsk::Close)]
+            } else if r.try_now {
+                &[
+                    ("Try Now", ReconnectAsk::TryNow),
+                    ("Cancel", ReconnectAsk::Cancel),
+                ]
             } else {
-                "Exit"
+                &[("Cancel", ReconnectAsk::Cancel)]
             };
-            if pregame::message_box(&mut p, &mut ctx, "Unable to Continue", &text, &[way]).is_some()
-            {
-                if self.front_door.is_some() {
-                    self.front_door_requests
-                        .push(crate::front_door::FrontDoorRequest::LogOut);
+            let words: Vec<&str> = asks.iter().map(|(w, _)| *w).collect();
+            if let Some(i) = pregame::message_box(&mut p, &mut ctx, &r.title, &r.text, &words) {
+                self.front_door_requests
+                    .push(crate::front_door::FrontDoorRequest::Reconnect(asks[i].1));
+            }
+        } else if state.disconnected {
+            // The screens before any world have a frame to say whether they try again.
+            self.disconnect_frames = self.disconnect_frames.saturating_add(1);
+            if self.front_door.is_none() || self.disconnect_frames > 1 {
+                let mut text = state
+                    .failure
+                    .clone()
+                    .unwrap_or_else(|| "The connection to the server was lost.".to_owned());
+                if let Some(line) = state.failure_line.as_deref() {
+                    text.push_str("\n\n");
+                    text.push_str(&pyreal_client_contract::disconnect::last_line_words(line));
+                }
+                // With the screens before any world, back to the world list; else the run ends.
+                let way = if self.front_door.is_some() {
+                    "OK"
                 } else {
-                    out.quit = true;
+                    "Exit"
+                };
+                if pregame::message_box(&mut p, &mut ctx, "Unable to Continue", &text, &[way])
+                    .is_some()
+                {
+                    if self.front_door.is_some() {
+                        self.front_door_requests
+                            .push(crate::front_door::FrontDoorRequest::LogOut);
+                    } else {
+                        out.quit = true;
+                    }
+                }
+            }
+        } else {
+            self.disconnect_frames = 0;
+            // The server logged the character off unasked: character select says so once.
+            if state.server_log_offs != self.server_log_offs_said && self.screen != Screen::Game {
+                let mut text = pyreal_client_contract::disconnect::SERVER_LOGGED_OFF.to_owned();
+                if let Some(line) = state.server_log_off_line.as_deref() {
+                    text.push_str("\n\n");
+                    text.push_str(&pyreal_client_contract::disconnect::last_line_words(line));
+                }
+                if pregame::message_box(&mut p, &mut ctx, "Logged Off", &text, &["OK"]).is_some() {
+                    self.server_log_offs_said = state.server_log_offs;
                 }
             }
         }
@@ -1503,7 +1611,11 @@ impl HorizonUi {
         hud::pad::overlays(&mut p, &mut ctx);
         self.drops = std::mem::take(&mut ctx.drops);
         self.pointer_over_ui = ctx.hot || ctx.input.captured;
-        self.drag_over_world = !ctx.hot && ctx.drag.as_ref().is_some_and(Drag::lands_in_world);
+        self.drag_over_world = !ctx.hot
+            && !ghost
+                .as_ref()
+                .is_some_and(panels::popout::Ghost::over_popped_out)
+            && ctx.drag.as_ref().is_some_and(Drag::lands_in_world);
         self.text_focus = ctx.input.text_focus;
         // Escape is the interface's while it has something to close or let go of; otherwise it is
         // the game's (cancel a use, let a power bar go).
@@ -1603,6 +1715,7 @@ pub fn takes_action(action: u32) -> bool {
         || action == hud::ACTION_LOG_OUT
         || action == hud::ACTION_QUIT
         || action == hud::ACTION_USE
+        || action == hud::ACTION_SPLIT
         || action == hud::ACTION_NEXT_MONSTER
         || action == hud::ACTION_PREVIOUS_MONSTER
         || action == pyreal_client_contract::actions::pyreal::HIDE_INTERFACE.0
@@ -1682,12 +1795,15 @@ fn draw_group_lifted(
     p.text_in(&style, badge, paint::Align::Centre, &text);
 }
 
+/// Places on screen an item can be let go on, each with whose it is.
+type Places<'a, T> = &'a [(crate::draw::Rect, T)];
+
 /// The drag's frame: it becomes a drag once the pointer moves; while it is one its icon follows
 /// the pointer; and the release either clicks what was pressed or drops what is in hand.
 fn drag_step(
     p: &mut paint::Painter<'_>,
     ctx: &mut kit::Ctx<'_>,
-    drop_slots: &[(crate::draw::Rect, u32)],
+    (drop_slots, named): (Places<'_, u32>, Places<'_, pyreal_primitives::ObjectId>),
     part: Option<(pyreal_primitives::ObjectId, u32, u32)>,
     group: &[&game::Item],
     out: &mut Outcome,
@@ -1830,10 +1946,18 @@ fn drag_step(
             item: drag.item,
             target: pyreal_client_contract::view::DropTarget::ShortcutSlot(slot),
         }),
-        (None, None) if !ctx.hot => {
+        // Let go outside the window, it is on nothing of the game's.
+        (None, None)
+            if !ctx.hot && mx >= 0.0 && my >= 0.0 && mx < p.screen.0 && my < p.screen.1 =>
+        {
+            // The names nearest the player are drawn last, over the others.
+            let onto = named.iter().rev().find(|(r, _)| r.contains(mx, my));
             out.requests.push(UiRequest::DragDrop {
                 item: drag.item,
-                target: pyreal_client_contract::view::DropTarget::World,
+                target: onto.map_or(
+                    pyreal_client_contract::view::DropTarget::World,
+                    |(_, id)| pyreal_client_contract::view::DropTarget::Object(*id),
+                ),
             });
             out.requests.push(UiRequest::Select(drag.item));
         }

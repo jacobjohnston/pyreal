@@ -73,7 +73,7 @@ impl Windows {
         } else {
             // The chosen one gone from the packs, another is to be chosen.
             let gone = usize::from(v.item.is_none());
-            let names: Vec<&str> = std::iter::repeat_n("Choose an item", gone)
+            let names: Vec<&str> = std::iter::repeat_n("Choose an Item", gone)
                 .chain(v.items.iter().map(|i| i.name.as_str()))
                 .collect();
             let at = v.item.unwrap_or(0);

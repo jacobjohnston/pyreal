@@ -1656,6 +1656,23 @@ pub struct ActionQueue {
     last_own_give: Option<f64>,
     /// What RynthSuite last sent that changes the character's stance.
     pub(crate) ours: crate::automation::stance_hold::Ours,
+    /// RynthSuite's last cast, until the server answers it: kept when its asker stops waiting.
+    open_cast: Option<OpenCast>,
+}
+
+/// A cast of RynthSuite's that went to the server.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OpenCast {
+    /// The action's id.
+    pub id: i64,
+    pub spell: u32,
+    pub target: Option<ObjectId>,
+    /// When it went, on the frame clock.
+    pub at: f64,
+    /// The client counts it as awaiting the server.
+    counted: bool,
+    /// The server's answer, for the frame that sees it: 0, or the refusal's code.
+    pub answered: Option<u32>,
 }
 
 /// Whether `plugin` is one of the client's own packages (RynthSuite's runner and the like).
@@ -1956,6 +1973,35 @@ impl ActionQueue {
             .is_some_and(|s| s.q.plugin == plugin && matches!(s.q.plan.kind, Kind::Cast(_)))
     }
 
+    /// RynthSuite's cast the server has yet to answer, or answered this frame.
+    #[must_use]
+    pub const fn open_cast(&self) -> Option<&OpenCast> {
+        self.open_cast.as_ref()
+    }
+
+    /// Whether the server answered the open cast this frame. A "too busy" while the client still
+    /// counts an answer to come refused something else.
+    fn watch_open_cast(&mut self, frame: &HookFrame<'_>) {
+        self.open_cast.take_if(|c| c.answered.is_some());
+        let Some(c) = &mut self.open_cast else {
+            return;
+        };
+        let waits = frame.world.magic.busy_count > 0;
+        c.answered = frame.outcomes.iter().find_map(|o| match *o {
+            Outcome::UseDone { failure }
+                if failure != pyreal_automation::activity::TOO_BUSY || !waits =>
+            {
+                Some(failure)
+            }
+            _ => None,
+        });
+        c.counted |= waits;
+        // Never sent, or given up on by the client.
+        if c.answered.is_none() && !waits && (c.counted || frame.local_time > c.at) {
+            self.open_cast = None;
+        }
+    }
+
     /// Whether anything is queued or in flight.
     #[must_use]
     pub fn is_idle(&self) -> bool {
@@ -1969,6 +2015,7 @@ impl ActionQueue {
     /// they were asked for, and queued ones that waited too long.
     pub fn settle(&mut self, frame: &HookFrame<'_>) -> Vec<Settled> {
         let now = frame.local_time;
+        self.watch_open_cast(frame);
         let mut out = std::mem::take(&mut self.early);
         let looks = std::mem::take(&mut self.looks);
         let mut flying: Vec<Sent> = self.sent.take().into_iter().chain(looks).collect();
@@ -2306,6 +2353,20 @@ impl ActionQueue {
         if of_rynthsuite(&q.plugin) {
             match &q.plan.kind {
                 Kind::CombatMode(fight) => self.ours.stance = Some((*fight, now)),
+                Kind::Cast(spell) => {
+                    let target = q.plan.requests.iter().find_map(|r| match r {
+                        UiRequest::Select(t) => Some(*t),
+                        _ => None,
+                    });
+                    self.open_cast = Some(OpenCast {
+                        id: q.id,
+                        spell: *spell,
+                        target,
+                        at: now,
+                        counted: false,
+                        answered: None,
+                    });
+                }
                 Kind::Use(id) if frame.world.weenie(*id).is_some_and(|w| w.is_corpse()) => {
                     self.ours.corpses = self.ours.corpses.wrapping_add(1);
                 }
@@ -2518,7 +2579,7 @@ fn use_done(frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
 fn client_refused(s: &Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
     (s.frames == 1 && !s.locked && frame.world.magic.busy_count <= s.base.busy).then(|| {
         Err(if s.base.missing_components {
-            format!("{CLIENT_REFUSED} (missing components)")
+            "the client rejected the request because spell components are missing".to_owned()
         } else {
             CLIENT_REFUSED.to_owned()
         })

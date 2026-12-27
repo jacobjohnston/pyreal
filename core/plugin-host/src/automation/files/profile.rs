@@ -158,8 +158,10 @@ pub fn left_out_lines(left: &[LeftOut]) -> Vec<String> {
         }
     }
     let untold = by.len().saturating_sub(LINES_SAID);
-    let last =
-        (untold > 0).then(|| format!("Not imported: {untold} more. Their values are wrong."));
+    let last = (untold > 0).then(|| {
+        let entries = if untold == 1 { "entry" } else { "entries" };
+        format!("Skipped {untold} additional {entries} with invalid values.")
+    });
     by.into_iter()
         .take(LINES_SAID)
         .map(|(why, names)| {
@@ -207,8 +209,8 @@ fn came_in(b: &Bundle) -> String {
         (items, "listed item", "listed items"),
         (
             b.count(Part::BuffChanges),
-            "buff added or left out",
-            "buffs added or left out",
+            "included or excluded buff",
+            "included or excluded buffs",
         ),
         (b.count(Part::Options), "setting", "settings"),
     ] {
@@ -259,7 +261,7 @@ impl Native {
                 }
                 None => b.leave_out(
                     name,
-                    format!("Copy it into the {what} folder and choose it in Loaded Files"),
+                    format!("Copy the file to the {what} folder and select it in Loaded Files"),
                 ),
             }
         }
@@ -284,20 +286,21 @@ impl Native {
         let (stem, ext) = file.rsplit_once('.').unwrap_or((file, ""));
         let not_one = || {
             format!(
-                "{shown} isn't a RynthAi profile (.json) or a Virindi Tank profile (.usd). \
-                 Nothing changed."
+                "{shown} is not a RynthAi (.json) or Virindi Tank (.usd) profile. No settings were changed."
             )
         };
         if !["json", "usd"].contains(&ext.to_ascii_lowercase().as_str()) {
             return Err(not_one());
         }
         let plan = import::read(file, text.as_bytes(), names)
-            .map_err(|why| format!("{why} Nothing changed."))?;
+            .map_err(|why| format!("{why} No settings were changed."))?;
         let Content::Settings(mut b) = plan.content else {
             return Err(not_one());
         };
         if b.options.is_empty() && b.sections.is_empty() {
-            return Err(format!("{shown} holds no settings. Nothing changed."));
+            return Err(format!(
+                "{shown} contains no settings. No settings were changed."
+            ));
         }
         Self::choose_loaded(&f, &mut b);
         // Keep Hunting goes on and off with Auto-Combat.
@@ -307,13 +310,13 @@ impl Native {
                 .retain(|(f, _)| *f != BotFeature::CombatUnattended);
             b.leave_out(
                 "KeepHuntingAfterDeath",
-                "It goes on with combat, which the file has off",
+                "Keep Hunting After Death requires Auto-Combat, which is disabled in this profile",
             );
         }
         let table = laid(self.settings_as_profile()?, &b);
         if layout::write_doc(&table).len() > MAX_BYTES {
             return Err(format!(
-                "{shown} holds more than a profile can. Nothing changed."
+                "{shown} exceeds the maximum profile size. No settings were changed."
             ));
         }
         let dir = named::profiles_dir(&f);
@@ -326,9 +329,9 @@ impl Native {
             })
             .find(|(_, p)| !files::exists(p))
             .ok_or_else(|| {
-                format!("There are too many profiles called {name}. Nothing changed.")
+                format!("Too many profiles share the name {name}. No settings were changed.")
             })?;
-        named::write_table(&path, &table).map_err(|e| format!("{e}. Nothing changed."))?;
+        named::write_table(&path, &table).map_err(|e| format!("{e}. No settings were changed."))?;
         let meta = b
             .sections
             .get("metas")
@@ -338,7 +341,7 @@ impl Native {
             let _ = files::remove_file(&path);
         })?;
         done.line = format!(
-            "Imported {shown} as profile {name}: {}. It is in use now.{}",
+            "Imported {shown} as {name} with {}. The new profile is active.{}",
             came_in(&b),
             done.line.split_once("now.").map_or("", |(_, rest)| rest)
         );
@@ -362,7 +365,7 @@ impl Native {
             self.ask(Ask::Pause);
             done.notes.insert(
                 0,
-                "The macro is stopped. Start it when you are ready.".to_owned(),
+                "The macro is stopped. Select Start to resume.".to_owned(),
             );
         }
     }

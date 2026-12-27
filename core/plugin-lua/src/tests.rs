@@ -504,7 +504,7 @@ print("no spell", X.str(X.eval("actiontrycastbyid[0]", env)), X.str(X.eval("acti
             "meta\t0",
             "meta\t0",
             "meta\t0",
-            "The meta could not cast a spell. A wand, staff or orb must be equipped or in the pack.",
+            "The meta could not cast the spell. Equip a wand, staff or orb, or keep one in your packs.",
             "meta\t0",
             "meta\t1",
             "meta\t2",

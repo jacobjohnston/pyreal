@@ -434,7 +434,7 @@ fn nothing_is_combined_in_a_full_pack_unless_a_stack_ends_and_leaves_its_slot() 
     let mut k = Kits::default();
     assert_eq!(
         b.start(&mut k, 0, false),
-        "the pack has no free slot for the Combined Hyssop and Mandrake"
+        "a free pack slot is required for the Combined Hyssop and Mandrake"
     );
     // The last mandrake leaves its slot to the herbs, and they leave it to the kit.
     b.pack = raw(5, 5, 1);
@@ -455,7 +455,7 @@ fn nothing_is_combined_in_a_full_pack_unless_a_stack_ends_and_leaves_its_slot() 
         "the kit in the herbs' slot"
     );
     assert!(k.lines[1].ends_with(
-        "It stopped because the pack has no free slot for the Combined Hyssop and Mandrake."
+        "It stopped because a free pack slot is required for the Combined Hyssop and Mandrake."
     ));
 }
 

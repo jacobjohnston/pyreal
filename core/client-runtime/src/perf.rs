@@ -391,6 +391,7 @@ pub fn panel_items(lines: &[String], size: (u32, u32)) -> Vec<OverlayItem> {
                 position: to_clip(px, py),
                 color,
                 uv: [u, t],
+                grey: 0.0,
             });
         }
     };

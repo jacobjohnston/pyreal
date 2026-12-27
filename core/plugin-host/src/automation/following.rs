@@ -134,17 +134,17 @@ impl Native {
             FollowAsk::Status => return Ok(self.follow_status()),
             FollowAsk::Off => {
                 self.follow_switch(false, by_meta)?;
-                return Ok("Follow is off.".to_owned());
+                return Ok("Follow is now off.".to_owned());
             }
             FollowAsk::Toggle if on => {
                 self.follow_switch(false, by_meta)?;
-                return Ok("Follow is off.".to_owned());
+                return Ok("Follow is now off.".to_owned());
             }
             FollowAsk::Toggle | FollowAsk::Leader => (None, None),
             FollowAsk::Named(name) => {
                 let (id, n) = named(frame, name).ok_or_else(|| {
                     format!(
-                        "No one named {name} is nearby. Usage: /ra follow [on|off|status|<name>]"
+                        "No nearby player named {name} was found. Usage: /ra follow [on|off|status|<name>]"
                     )
                 })?;
                 (Some(n.to_owned()), Some(id.0))
@@ -159,14 +159,14 @@ impl Native {
         self.set_leader(leader.clone(), id);
         self.follow_switch(true, by_meta)?;
         let mut said = match leader {
-            Some(n) => format!("Follow is on. Following {n}."),
-            None => "Follow is on. Following the fellowship's leader.".to_owned(),
+            Some(n) => format!("Follow enabled. Following {n}."),
+            None => "Follow enabled. Following the fellowship leader.".to_owned(),
         };
         if frame.view.fellowship().is_none() && id.is_none() {
-            said.push_str(" You are in no fellowship yet.");
+            said.push_str(" You are not in a fellowship.");
         }
         if matches!(self.engine.phase(), pyreal_automation::Phase::Paused { .. }) {
-            said.push_str(" Automation is paused. Resume it to start moving.");
+            said.push_str(" Automation is paused. Resume automation to begin moving.");
         }
         Ok(said)
     }
